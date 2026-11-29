@@ -669,6 +669,37 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
         res_val = merge_ans;
         return true;
     }
+    if (inst.imm_i64 == kNumberIsFinite || inst.imm_i64 == kNumberIsNaN) {
+        Value* raw = opd[0];
+        if (raw->type() == Type::i32()) {
+            res_val = b.build_iconst_i32(inst.imm_i64 == kNumberIsFinite ? 1 : 0);
+            return true;
+        }
+        if (raw->type() == Type::f64()) {
+            if (inst.imm_i64 == kNumberIsFinite) {
+                Value* bits = b.build_bitcast_i64_f64(raw);
+                Value* exp_mask = iconst64(b, 0x7FF0000000000000ULL);
+                res_val = b.build_ne(b.build_and(bits, exp_mask), exp_mask);
+            } else {
+                res_val = b.build_ne(raw, raw);
+            }
+            return true;
+        }
+        Value* v = ensure_type(raw, Type::i64(), b);
+        Value* is_f64 = b.build_ule(v, iconst64(b, kBronzeNumberMaxBits));
+        if (inst.imm_i64 == kNumberIsFinite) {
+            Value* is_i32 = b.build_eq(b.build_lshr(v, iconst64(b, BRONZE_ABI_VALUE_TAG_SHIFT)),
+                                       iconst64(b, BRONZE_ABI_TAG_INT32));
+            Value* exp_mask = iconst64(b, 0x7FF0000000000000ULL);
+            Value* f64_finite = b.build_ne(b.build_and(v, exp_mask), exp_mask);
+            res_val = b.build_or(is_i32, b.build_and(is_f64, f64_finite));
+            return true;
+        }
+        Value* safe_bits = b.build_select(is_f64, v, iconst64(b, 0));
+        Value* f = b.build_bitcast_f64_i64(safe_bits);
+        res_val = b.build_and(is_f64, b.build_ne(f, f));
+        return true;
+    }
     if (inst.imm_i64 == kImul) {
         res_val = b.build_mul(ensure_type(opd[0], Type::i32(), b), ensure_type(opd[1], Type::i32(), b));
         return true;
@@ -733,14 +764,12 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
         case kAtan2: return kernel("bronze_math_atan2_f64");
         case kExp: return kernel("bronze_math_exp_f64");
         case kLog: return kernel("bronze_math_log_f64");
-        case kNumberIsFinite:
         case kGlobalIsFinite: {
             Value* bits = b.build_bitcast_i64_f64(x);
             Value* exp_mask = iconst64(b, 0x7FF0000000000000ULL);
             res_val = b.build_ne(b.build_and(bits, exp_mask), exp_mask);
             return true;
         }
-        case kNumberIsNaN:
         case kGlobalIsNaN:
             res_val = b.build_ne(x, x);
             return true;

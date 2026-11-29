@@ -28,6 +28,7 @@
 #include "runtime/lockdown.h"
 #include "abi/bronze_abi.h"
 #include "runtime/array.h"
+#include "runtime/proto_shape_table.h"
 #include "runtime/atomics_wait.h"
 #include "runtime/bigint.h"
 #include "runtime/exception.h"
@@ -71,6 +72,7 @@ static thread_local std::vector<Shape*> g_rootShapes;
 // User-created prototype root shapes (e.g. from Object.create(proto) or setPrototypeOf).
 // Swept after collections so dead prototype objects and their subgraphs can be collected.
 static thread_local std::vector<Shape*> g_userPrototypeShapes;
+static thread_local UserProtoShapeCache g_userProtoCache;
 
 static void registerThreadRootSources(Heap& heap);
 
@@ -218,16 +220,14 @@ static Shape* rootShapeForPrototype(Value proto, bool bare, uint32_t inlineSlots
     // are memoized apart. Non-bare roots over the same prototype (whether
     // created by `Object.create(p)` or `new F()`) share ONE root shape unless
     // the caller requires exact `kDefaultInlineSlots` for internal slots.
-    for (Shape* root : g_userPrototypeShapes) {
-        if (root->prototype.rawBits() == proto.rawBits() &&
-            (bare ? root->inline_slots == 0
-                  : (exactInlineSlots ? root->inline_slots == inlineSlots : root->inline_slots > 0))) {
-            return root;
-        }
+    if (Shape* cached = g_userProtoCache.find(proto.rawBits(), bare, inlineSlots, exactInlineSlots,
+                                              g_userPrototypeShapes)) {
+        return cached;
     }
     Shape* root = bare ? Shape::createBareRoot(rtArena(), proto)
                        : Shape::createRoot(rtArena(), proto, inlineSlots);
     g_userPrototypeShapes.push_back(root);
+    g_userProtoCache.insert(root, bare);
     if (gcHoldsYoung(root->prototype)) {
         g_youngUserPrototypeShapes.add(static_cast<uint32_t>(g_userPrototypeShapes.size() - 1));
     }
@@ -258,6 +258,7 @@ size_t rtUserPrototypeShapeCount() {
 // was cleared and the object lost its whole chain. A young prototype that is
 // in fact dead lives until it is old, as every minor collection keeps it.
 static void visitUserPrototypeShapes(brass::gc::Tracer& t) {
+    g_userProtoCache.invalidate();
     auto slotAt = [](uint32_t i) { return prototypeSlot(g_userPrototypeShapes[i]); };
     if (rtRootRemsetPass(t)) {
         g_youngUserPrototypeShapes.visitMinor(t, slotAt);
@@ -274,6 +275,7 @@ static void visitUserPrototypeShapes(brass::gc::Tracer& t) {
 
 static void sweepUserPrototypeShapes() {
     if (!rtHeap().collecting_full()) return;
+    g_userProtoCache.invalidate();
     std::erase_if(g_userPrototypeShapes, [](Shape* root) { return root->prototype.isUndefined(); });
     // The erase shifted the indices the set holds. After a full collection
     // nothing is young and the rebuild finds the set empty; it rebuilds rather
@@ -1013,6 +1015,7 @@ static void releaseThreadDynamicModules() {
 }
 
 void rtTeardownThreadState() {
+    g_userProtoCache.invalidate();
     rtClearThreadAsyncAtomicsWaiters();
     rtForgetPublishedCells();
     g_plainObjectShape = nullptr;

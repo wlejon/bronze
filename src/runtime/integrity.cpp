@@ -231,6 +231,23 @@ uint64_t setIntegrity(Value receiver, IntegrityLevel want, const char* operation
             .rawBits();
     }
 
+    if (target == Target::Plain && want == IntegrityLevel::Frozen) {
+        auto* obj = receiver.asObject<ObjectHeader>();
+        if (obj->shape != nullptr && obj->shape->isDictionary() && !obj->shape->dict->extensible &&
+            obj->shape->dict->level == IntegrityLevel::Frozen) {
+            return receiver.rawBits();
+        }
+        if (receiver.asObject<HeapObjectHeader>()->flags == BRONZE_ABI_OBJ_FLAGS_PLAIN &&
+            obj->shape != nullptr && !obj->shape->isDictionary() && !obj->shape->used_as_prototype &&
+            !rtMaybeGlobalObjectShape(obj->shape)) {
+            Shape* prev = obj->shape;
+            Shape* shared = rtSharedFrozenShape(rtArena(), prev);
+            runtime::noteShapeLeave(prev, shared, ShapeLeave::Integrity);
+            obj->shape = shared;
+            return receiver.rawBits();
+        }
+    }
+
     Rooted<Value> self{receiver};
     ObjectHeader* owner = integrityTableOwner(self, target);
     if (!owner) return Value::fromUndefined().rawBits();

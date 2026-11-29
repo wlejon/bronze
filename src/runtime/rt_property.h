@@ -419,9 +419,14 @@ bool rtArrayTruncateFast(Value arrVal, uint32_t keyIndex, Value newLenVal);
 extern const bool g_checkIndexHazard;
 bool rtArrayChainHoldsIndexSlow(Value arr);
 inline bool rtArrayChainHoldsIndex(Value arr) {
-    if (rtTls()->array_index_hazard == 0 && !g_checkIndexHazard &&
-        !arr.asObject<ArrayHeader>()->hasExoticElements()) {
-        return false;
+    const auto* hdr = arr.asObject<ArrayHeader>();
+    if (!g_checkIndexHazard && !hdr->hasExoticElements()) {
+        const bronze_tls_block* tls = rtTls();
+        if (tls->array_index_hazard == 0) return false;
+        if (tls->bare_array_elems_tag_mask == 0xFFFF000000000000ULL &&
+            reinterpret_cast<uint64_t>(hdr->shape) == tls->array_shape) {
+            return false;
+        }
     }
     return rtArrayChainHoldsIndexSlow(arr);
 }

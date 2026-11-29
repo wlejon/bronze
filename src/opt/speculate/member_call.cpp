@@ -85,7 +85,10 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
     il::Module& module = ctx.module;
     const auto count = static_cast<uint32_t>(plan.callees.size());
     std::vector<uint32_t> cells;
-    if (count == 1 && plan.shapes.size() == 1) {
+    const bool anonymousDict =
+        plan.shapes.size() == 1 && plan.shapes[0].key.size() >= 6 &&
+        plan.shapes[0].key.compare(plan.shapes[0].key.size() - 6, 6, "{dict}") == 0;
+    if (count == 1 && plan.shapes.size() == 1 && !anonymousDict) {
         const uint32_t callee = plan.kind == SiteKind::MemberAbsent ? il::Module::kNoMemberCallee
                                                                     : ctx.entries.entryOf(plan.callees[0]);
         cells.push_back(ctx.cells.memberCellFor(kind, site.keyIndex, callee, plan.shapes[0].key));

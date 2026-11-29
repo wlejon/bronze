@@ -31,6 +31,7 @@
 #include "runtime/heap.h"
 #include "runtime/profile.h"
 #include "runtime/proxy.h"
+#include "runtime/realm.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
@@ -165,25 +166,29 @@ bool requireFunctionReceiver(Value self, const char* method) {
 // block this helper was entered with, and `bronze_dynamic_call` may reach a
 // callee that allocates before it reads it — so the values are re-rooted here
 // rather than assumed to still be where the caller left them.
-uint64_t functionCall(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
-    const Value selfVal(thisBits);
+static uint64_t dispatchForwardedCall(uint64_t calleeBits, uint64_t thisArgBits, uint32_t forwarded,
+                                      const uint64_t* fwdArgv) {
+    const Value selfVal(calleeBits);
     if (selfVal.isObject() && selfVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
         const auto* fnHdr = selfVal.asObject<FunctionHeader>();
-        const uint32_t forwarded = argc > 1 ? argc - 1 : 0;
-        if (fnHdr->isNativeCode() && fnHdr->realmSlot() == 0 && rtEntersWithoutScope(fnHdr) &&
-            (fnHdr->arity == 0 || forwarded >= fnHdr->arity)) {
-            const uint64_t thisArgBits = argc > 0 ? argv[0] : Value::fromUndefined().rawBits();
-            const uint64_t* fwdArgv = forwarded > 0 ? (argv + 1) : nullptr;
-            if (rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code))) {
+        if ((fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
+            rtEntersWithoutScope(fnHdr) && (fnHdr->arity == 0 || forwarded >= fnHdr->arity)) {
+            if (!fnHdr->isNativeCode() || rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code))) {
                 return rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArgBits, forwarded, fwdArgv);
             }
             return fnHdr->code(fnHdr->env_record.rawBits(), thisArgBits, forwarded, fwdArgv);
         }
-        // Any other function: the call it is, on the caller's own argument
-        // block past `thisArg` (rooted by the caller, as above), which is all
-        // `listener.fn.call(listener.context, a1)` asks for.
-        return bronze_dynamic_call(thisBits, argc > 0 ? argv[0] : Value::fromUndefined().rawBits(), forwarded,
-                                   forwarded > 0 ? (argv + 1) : nullptr);
+    }
+    return bronze_dynamic_call(calleeBits, thisArgBits, forwarded, fwdArgv);
+}
+
+uint64_t functionCall(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    const Value selfVal(thisBits);
+    if (selfVal.isObject() && selfVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+        const uint32_t forwarded = argc > 1 ? argc - 1 : 0;
+        const uint64_t thisArgBits = argc > 0 ? argv[0] : Value::fromUndefined().rawBits();
+        const uint64_t* fwdArgv = forwarded > 0 ? (argv + 1) : nullptr;
+        return dispatchForwardedCall(thisBits, thisArgBits, forwarded, fwdArgv);
     }
     RootedArgs args(argc, argv);
     Rooted<Value> fn{Value(thisBits)};
@@ -223,9 +228,32 @@ uint64_t functionApply(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
         const uint32_t count = arr->length;
         if (count <= kMaxAppliedArguments) {
             const uint64_t thisArg = argv[0];
+            if (count == 0) {
+                return dispatchForwardedCall(thisBits, thisArg, 0, nullptr);
+            }
+            const bool dense = arr->elements.isPointer() && arr->head_offset == 0 && count <= arr->capacity;
+            if (dense && count <= 8 && arr->elementsAreNumbers()) {
+                uint64_t stackArgs[8];
+                const Value* src = std::as_const(*arr).elementsData();
+                const uint64_t holeBits = Value::fromHole().rawBits();
+                const uint64_t undefBits = Value::fromUndefined().rawBits();
+                for (uint32_t i = 0; i < count; ++i) {
+                    const uint64_t bits = src[i].rawBits();
+                    stackArgs[i] = bits == holeBits ? undefBits : bits;
+                }
+                return dispatchForwardedCall(thisBits, thisArg, count, stackArgs);
+            }
             RootedBlock block(count);
-            for (uint32_t i = 0; i < count; ++i) block.set(i, arr->getElem(i));
-            return bronze_dynamic_call(thisBits, thisArg, count, block.data());
+            if (dense) {
+                const Value* src = std::as_const(*arr).elementsData();
+                for (uint32_t i = 0; i < count; ++i) {
+                    const Value v = src[i];
+                    block.set(i, v.isHole() ? Value::fromUndefined() : v);
+                }
+            } else {
+                for (uint32_t i = 0; i < count; ++i) block.set(i, arr->getElem(i));
+            }
+            return dispatchForwardedCall(thisBits, thisArg, count, block.data());
         }
     }
     RootedArgs args(argc, argv);

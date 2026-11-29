@@ -103,7 +103,26 @@ std::string shapeText(const Shape* sh, std::unordered_map<const Shape*, std::str
     if (sh->inline_slots != Shape::kDefaultInlineSlots) name += "#" + std::to_string(sh->inline_slots);
     name += "{";
     if (sh->isDictionary()) {
-        name += "dict";
+        if (sh->readCacheable() && sh->dict != nullptr) {
+            name += "dict:";
+            constexpr size_t kMaxKeys = 16;
+            size_t emitted = 0;
+            size_t total = 0;
+            for (const DictEntry& e : sh->dict->entries) {
+                if (!e.live()) continue;
+                ++total;
+                if (emitted < kMaxKeys) {
+                    if (emitted != 0) name += ",";
+                    if (e.accessor) name += "&";
+                    if (StringHeader* ks = e.key.string()) name += rtUtf8Chars(ks);
+                    else name += "@@symbol";
+                    ++emitted;
+                }
+            }
+            if (total > kMaxKeys) name += ",+" + std::to_string(total - kMaxKeys);
+        } else {
+            name += "dict";
+        }
     } else {
         std::vector<std::string> keys;
         for (const Shape* n = sh; n != nullptr && n->parent != nullptr; n = n->parent) {

@@ -822,17 +822,15 @@ uint64_t bronze_dynamic_call(uint64_t calleeBits, uint64_t thisBits, uint32_t ar
     // two thirds of such a call. Fewer arguments than its arity, a class
     // constructor and every non-native take the general path.
     if (calleeVal.isObject() && calleeVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-        auto* native = calleeVal.asObject<FunctionHeader>();
-        if (native->isNativeCode() && !(native->function_flags & BRONZE_ABI_FN_FLAG_CLASS_CTOR) &&
-            (native->arity == 0 || argc >= native->arity) && rtEntersWithoutScope(native)) {
-            CalleeRealmScope realm(native->realmSlot());
+        auto* fn = calleeVal.asObject<FunctionHeader>();
+        if (!(fn->function_flags & BRONZE_ABI_FN_FLAG_CLASS_CTOR) &&
+            (fn->arity == 0 || argc >= fn->arity) && rtEntersWithoutScope(fn)) {
+            CalleeRealmScope realm(fn->realmSlot());
             if (realm.dead()) return rtThrowTypeError(kDeadRealmCall).rawBits();
-            // A self-hosted builtin is compiled code behind a native's object
-            // (selfhost.h): the same call, through the generated-code entry.
-            if (rtIsSelfHostedCode(reinterpret_cast<const void*>(native->code))) {
-                return rtEnterJs(native->code, native->env_record.rawBits(), thisBits, argc, argvBits);
+            if (!fn->isNativeCode() || rtIsSelfHostedCode(reinterpret_cast<const void*>(fn->code))) {
+                return rtEnterJs(fn->code, fn->env_record.rawBits(), thisBits, argc, argvBits);
             }
-            return native->code(native->env_record.rawBits(), thisBits, argc, argvBits);
+            return fn->code(fn->env_record.rawBits(), thisBits, argc, argvBits);
         }
     }
     NewTargetScope targetScope(Value::fromUndefined());

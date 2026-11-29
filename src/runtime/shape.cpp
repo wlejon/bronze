@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "runtime/elem_ic.h"
+#include "runtime/dictionary.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
 #include "runtime/object.h"
@@ -185,6 +186,15 @@ thread_local uint32_t t_shapesMade = 0;
 }  // namespace
 
 uint32_t nextShapeMegaHash() noexcept { return ++t_shapesMade; }
+
+Shape::~Shape() {
+    if (frozen_shape != nullptr) {
+        delete frozen_shape->dict;
+        frozen_shape->dict = nullptr;
+        delete frozen_shape;
+        frozen_shape = nullptr;
+    }
+}
 
 bool Shape::refusesNewTransition(PropertyKey added) const noexcept {
     if (!added.isString() || added.immortal()) return false;

@@ -241,6 +241,9 @@ public:
     // test to be sound. Never given a property: those kinds answer every key
     // from their own dispatch before any shape is read.
     bool uncacheable{false};
+    // Shared frozen dictionary shape derived cleanly from this transition shape
+    // by Object.freeze(plainObj), so freezing many instances shares one shape.
+    Shape* frozen_shape{nullptr};
 
     // The slot-number split (bronze_abi.h BRONZE_ABI_OBJ_OVERFLOW_SLOT): a slot
     // below it is an inline Value, slot kOverflowSlot + i is Value i of the
@@ -270,6 +273,7 @@ public:
     }
 
     Shape() : root(this), prototype(Value::fromUndefined()) {}
+    ~Shape();
     Shape(Shape* parent_shape, PropertyKey prop_key, uint32_t slot, Shape* root_shape,
           bool is_enumerable, bool is_accessor, bool is_writable = true,
           bool is_configurable = true, SlotRepr slot_repr = SlotRepr::Boxed)
@@ -561,6 +565,8 @@ public:
 
     Value prototypeValue() const noexcept { return root ? root->prototype : Value::fromUndefined(); }
 };
+
+uint32_t nextShapeMegaHash() noexcept;
 
 // Part of the generated-code ABI: the depth > 0 proto-hit read walks
 // shape -> root -> prototype and refuses a dictionary not marked a prototype

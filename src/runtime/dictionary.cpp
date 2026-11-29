@@ -586,4 +586,34 @@ ObjectHeader* ObjectHeader::dictAddAbsent(Heap& heap, NonMovingArena& arena, Roo
     return ensureSlots(heap, self, d.nextSlot);
 }
 
+Shape* rtSharedFrozenShape(NonMovingArena& arena, Shape* old) {
+    if (old->frozen_shape != nullptr) return old->frozen_shape;
+    Shape* frozen = new Shape();
+    frozen->root = old->root;
+    frozen->copyInlineSlots(old);
+    frozen->mega_hash = nextShapeMegaHash();
+    frozen->has_symbol_keys = old->has_symbol_keys;
+    frozen->dict = new Dictionary();
+    Dictionary& d = *frozen->dict;
+    d.inlineSlots = old->inline_slots;
+    for (const Shape* curr = old; curr != nullptr; curr = curr->parent) {
+        if (!curr->key.valid()) continue;
+        PropertyKey stored = curr->key;
+        if (StringHeader* key = stored.string(); key && !key->isArena()) {
+            stored = PropertyKey::forString(StringHeader::internToArena(arena, key));
+        }
+        d.entries.push_back(DictEntry{stored, curr->slot_index, curr->enumerable,
+                                      curr->accessor, !curr->accessor ? false : curr->writable,
+                                      /*configurable=*/false});
+        const uint32_t past = curr->slot_index + curr->slotWidth();
+        if (past > d.nextSlot) d.nextSlot = past;
+    }
+    std::reverse(d.entries.begin(), d.entries.end());
+    d.extensible = false;
+    d.level = IntegrityLevel::Frozen;
+    d.reindex();
+    old->frozen_shape = frozen;
+    return frozen;
+}
+
 }  // namespace bronze

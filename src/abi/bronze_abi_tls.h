@@ -194,7 +194,7 @@ typedef struct bronze_tls_block {
      * by key id, `global_read_cell_count` cells of
      * BRONZE_ABI_GLOBAL_READ_CELL_STRIDE bytes: generated code reads a name
      * through cell.read while cell.epoch is the thread's. */
-#define BRONZE_ABI_MEGA_INSTANCEOF_BITS        8
+#define BRONZE_ABI_MEGA_INSTANCEOF_BITS        11
 #define BRONZE_ABI_MEGA_INSTANCEOF_ENTRIES     (1u << BRONZE_ABI_MEGA_INSTANCEOF_BITS)
 #define BRONZE_ABI_MEGA_INSTANCEOF_ENTRY_WORDS 4
 

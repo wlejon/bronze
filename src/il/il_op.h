@@ -888,7 +888,8 @@ inline bool isBoolIntrinsic(Intrinsic intr) noexcept {
 }
 
 inline bool isDynamicArgIntrinsic(Intrinsic intr) noexcept {
-    return intr == Intrinsic::ArrayIsArray;
+    return intr == Intrinsic::ArrayIsArray || intr == Intrinsic::NumberIsFinite ||
+           intr == Intrinsic::NumberIsNaN;
 }
 
 struct IntrinsicInfo {

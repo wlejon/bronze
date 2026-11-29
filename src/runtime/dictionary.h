@@ -218,4 +218,7 @@ private:
     uint32_t live_{0};
 };
 
+// Shared read-cacheable frozen dictionary shape cached on `old->frozen_shape`.
+Shape* rtSharedFrozenShape(NonMovingArena& arena, Shape* old);
+
 }  // namespace bronze
