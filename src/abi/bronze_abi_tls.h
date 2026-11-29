@@ -205,6 +205,14 @@ typedef struct bronze_tls_block {
     uint64_t bare_array_elems_tag_mask;
     uint64_t mega_instanceof[BRONZE_ABI_MEGA_INSTANCEOF_ENTRIES *
                              BRONZE_ABI_MEGA_INSTANCEOF_ENTRY_WORDS];
+    /* Non-moving table of 256 single-unit Latin-1 arena strings
+     * (StringHeader::latin1CharTableInArena), published on first string-index
+     * read so `build_elem_get_stub` can answer `str[i]` without a C++ call. */
+    uint64_t* latin1_char_table;
+    /* Empty root Shape whose [[Prototype]] is String.prototype, published when
+     * String.prototype is built: lets `build_prop_get_stub` dispatch `Tag::String`
+     * reads through the ordinary 4-way IC + mega_prop table at depth >= 1. */
+    uint64_t string_ic_shape;
 } bronze_tls_block;
 
 /* One cell of `global_read_cells` (the head of Realm::GlobalReadEntry):
@@ -266,6 +274,9 @@ typedef struct bronze_tls_block {
 #define BRONZE_TLS_ARRAY_PROTO_BITS_OFF          (BRONZE_TLS_GLOBAL_READ_CELL_COUNT_OFF + 8)
 #define BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF (BRONZE_TLS_ARRAY_PROTO_BITS_OFF + 8)
 #define BRONZE_TLS_MEGA_INSTANCEOF_OFF           (BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF + 8)
+#define BRONZE_TLS_LATIN1_CHAR_TABLE_OFF         (BRONZE_TLS_MEGA_INSTANCEOF_OFF + \
+    8 * BRONZE_ABI_MEGA_INSTANCEOF_ENTRIES * BRONZE_ABI_MEGA_INSTANCEOF_ENTRY_WORDS)
+#define BRONZE_TLS_STRING_IC_SHAPE_OFF           (BRONZE_TLS_LATIN1_CHAR_TABLE_OFF + 8)
 
 /*
  * ---- the constants below the block ---------------------------------------

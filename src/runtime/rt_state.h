@@ -190,6 +190,7 @@ void rtEndModuleEpoch(uint64_t epoch);
 // (accessor_cell.cpp): at a prototype-epoch bump, and before the memory a
 // cell lives in or the shapes it names can go.
 void rtForgetPublishedCells() noexcept;
+void rtVisitPublishedCells(const Heap::RootVisitor& visit);
 void rtDropModuleEpoch(uint64_t epoch);
 uint64_t rtCurrentModuleEpoch() noexcept;
 // Spans registered between these two are permanent (epoch 0) whatever bracket

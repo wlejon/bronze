@@ -32,6 +32,7 @@
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
 #include "runtime/rt_state.h"
+#include "runtime/ic_harvest.h"
 #include "runtime/string.h"
 #include "runtime/symbol.h"
 #include "runtime/value.h"
@@ -91,6 +92,48 @@ private:
     bool built_ = false;
 };
 
+// Install a read result on `String.prototype` (or its absence on the whole
+// prototype chain) into `ic` keyed on `rtStringPrimitiveIcShape()`, so both
+// `build_prop_get_stub` and `propGetHelperBody` can hit inline for `Tag::String`
+// without aliasing boxed `String` wrappers (whose own indices/length are exotic).
+void installStringProtoIc(InlineCacheSite* ic, Value protoVal, StringHeader* keyHeader,
+                          bool absentThroughChain, bool foundUndefined) {
+    if (!ic || rtIcHarvestArmed() || !protoVal.isObject() || !keyHeader) return;
+    Shape* strShape = rtStringPrimitiveIcShape();
+    auto* protoObj = protoVal.asObject<ObjectHeader>();
+    if (!strShape || !protoObj->chainIsCacheable()) return;
+
+    if (foundUndefined) {
+        if (!absentThroughChain) return;
+        if (InlineCache* into = ic->slotForInstall(strShape)) {
+            into->fillAbsent(strShape);
+        }
+        return;
+    }
+
+    const PropertyKey propKey = PropertyKey::forString(keyHeader);
+    ObjectHeader* cur = protoObj;
+    // Depth 1 is `String.prototype` itself (which is a String wrapper, so its
+    // HeapKind is Plain and internalSlotCount() == 1); links above it must stay
+    // Plain & readCacheable to match `walk_to_holder` in `il_prop_stubs.cpp`.
+    for (uint32_t d = 0; d < ObjectHeader::kMaxPrototypeDepth; ++d) {
+        if (!cur->shape || !cur->shape->readCacheable()) return;
+        PropertyInfo info;
+        if (cur->shape->lookupProperty(propKey, info)) {
+            if (InlineCache* into = ic->slotForInstall(strShape)) {
+                if (info.accessor) into->fillAccessor(strShape, info.slot, d + 1);
+                else into->fill(strShape, info.slot, d + 1);
+            }
+            return;
+        }
+        const Value nextProto = cur->shape->prototypeValue();
+        if (!nextProto.isObject()) return;
+        auto* nextHdr = nextProto.asObject<HeapObjectHeader>();
+        if (nextHdr->flags != HeapKind::Plain) return;
+        cur = reinterpret_cast<ObjectHeader*>(nextHdr);
+    }
+}
+
 Value stringMember(Value strVal, KeyText& keyText, Rooted<Value>& key, InlineCacheSite* ic) {
     // Rooted first: the single-code-unit string below allocates, and so can the
     // prototype walk's first touch of the lazily built intrinsic.
@@ -115,8 +158,21 @@ Value stringMember(Value strVal, KeyText& keyText, Rooted<Value>& key, InlineCac
             return Value::fromDouble(self.get().asString<StringHeader>()->getLength());
         }
     }
-    const Value found = protoMember(rtStringPrototype(), self, key, ic);
-    if (!found.isUndefined()) return found;
+    bool absentThroughChain = false;
+    Value found = Value::fromUndefined();
+    {
+        Rooted<Value> proto{rtStringPrototype()};
+        if (proto.get().isObject()) {
+            found = proto.get().asObject<ObjectHeader>()->getProp(
+                rtHeap(), key, /*ic=*/nullptr, self.slot_ptr(), &absentThroughChain);
+        }
+    }
+    if (!found.isUndefined()) {
+        Rooted<Value> res{found};
+        installStringProtoIc(ic, rtStringPrototype(), key.get().asString<StringHeader>(),
+                             absentThroughChain, /*foundUndefined=*/false);
+        return res.get();
+    }
     const std::string& keyStr = keyText.get();
     // A full-chain miss, checked against the two holders that were on the chain
     // and in that order: `String.prototype` is the NEARER one, so a name 22.1.3
@@ -124,6 +180,8 @@ Value stringMember(Value strVal, KeyText& keyText, Rooted<Value>& key, InlineCac
     // `Object.prototype`'s.
     rtCheckStringMember(keyStr);
     rtObjectProtoCheckMissingMember(keyStr);
+    installStringProtoIc(ic, rtStringPrototype(), key.get().asString<StringHeader>(),
+                         absentThroughChain, /*foundUndefined=*/true);
     return Value::fromUndefined();
 }
 

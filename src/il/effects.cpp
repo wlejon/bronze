@@ -419,6 +419,7 @@ Effects rawEffects(const Instruction& inst) {
             return e;
         }
         case Op::MemberCell:
+        case Op::MemberClosure:
             return reading(Loc::Protos);
         // A shape's own keys never change; its chain's answer is good for an
         // epoch, which a write to `Protos` may end. The cache it fills is the

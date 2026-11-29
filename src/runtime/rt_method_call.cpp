@@ -119,14 +119,18 @@ bool latchPrimitiveMethodIc(uint64_t* icEntry, Value thisVal, Value fnVal,
     // probe, which numberMember fills as stringMember does.
     const bool number = thisVal.isNumber();
     if (!number && !thisVal.isString()) return false;
-    if (!probe.isRealShape() || probe.isAccessor() || probe.isAbsent() || probe.realDepth() != 0) {
+    if (!probe.isRealShape() || probe.isAccessor() || probe.isAbsent()) {
         return false;
     }
     if (fnVal.asObject<HeapObjectHeader>()->flags != HeapKind::Function) return false;
     const Value proto = number ? rtNumberPrototype() : rtStringPrototype();
     if (!proto.isObject()) return false;
     const auto* holder = proto.asObject<ObjectHeader>();
-    if (probe.cached_shape != holder->shape) return false;
+    const Shape* strIcShape = number ? nullptr : rtStringPrimitiveIcShapeIfBuilt();
+    const bool matchesHolder = probe.realDepth() == 0 && probe.cached_shape == holder->shape;
+    const bool matchesStrIc =
+        !number && strIcShape != nullptr && probe.realDepth() == 1 && probe.cached_shape == strIcShape;
+    if (!matchesHolder && !matchesStrIc) return false;
     if (holder->getSlot(probe.cached_slot).rawBits() != fnVal.rawBits()) return false;
     const uint64_t kind = number ? BRONZE_ABI_METHOD_IC_KIND_NUMBER : BRONZE_ABI_TAG_STRING;
     const uint64_t newWord0 = (kind << BRONZE_ABI_METHOD_IC_KIND_SHIFT) | BRONZE_ABI_METHOD_IC_EXOTIC_BIT;

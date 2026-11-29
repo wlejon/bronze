@@ -843,6 +843,7 @@ static void registerThreadRootSources(Heap& heap) {
         rtVisitPreRealmHostGlobals(visit);
         rtVisitArrayMethodRoots(visit);
         rtVisitForInArrayRoots(visit);
+        rtVisitPublishedCells(visit);
         rtVisitRealmRoots(visit);
     });
     rtResetForInArrayCache();
@@ -1023,6 +1024,8 @@ void rtTeardownThreadState() {
     g_arrayShape = nullptr;
     bronze_tls_block_addr()->array_shape = 0;
     bronze_tls_block_addr()->array_proto_bits = 0;
+    bronze_tls_block_addr()->latin1_char_table = nullptr;
+    bronze_tls_block_addr()->string_ic_shape = 0;
     g_functionShape = nullptr;
     g_proxyShape = nullptr;
     g_namespaceShape = nullptr;

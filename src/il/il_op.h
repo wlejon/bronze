@@ -762,6 +762,11 @@ enum class Op : uint8_t {
     // thread's prototype epoch, or a word no shape has. The runtime empties every
     // such cell at each bump of the epoch. `immI32` = c. Reads `Protos`.
     MemberCell,
+    // a: dynamic = member.closure <c>. Word 2 of member cell c (Module::memberCells):
+    // the closure FunctionHeader* matching word 0's shape at the current epoch,
+    // passed as `__env` for a speculated closure getter/setter/method (`needsEnv`).
+    // Legal only after `shape == member.cell <c>` matched. `immI32` = c. Reads `Protos`.
+    MemberClosure,
     // member.publish %recv, <c>. Asks the runtime to check what %recv's
     // chain resolves the cell's key to and, when it is the cell's function
     // and no other cell of its group holds %recv's shape, to put that shape

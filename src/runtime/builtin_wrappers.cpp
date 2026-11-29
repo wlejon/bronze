@@ -117,6 +117,7 @@ thread_local Value g_stringPrototype = Value::fromUndefined();
 thread_local Value g_booleanPrototype = Value::fromUndefined();
 thread_local Value g_numberPrototype = Value::fromUndefined();
 thread_local Shape* g_stringWrapperShape = nullptr;
+thread_local Shape* g_stringPrimitiveIcShape = nullptr;
 thread_local Shape* g_booleanWrapperShape = nullptr;
 thread_local Shape* g_numberWrapperShape = nullptr;
 // The two boxes whose prototypes are ORDINARY objects (20.4.3, 21.2.3) — no
@@ -259,6 +260,9 @@ void ensureWrapperIntrinsics() {
     // wrapper cannot be allocated until there is a shape naming its prototype,
     // and nothing above allocates one.
     g_stringWrapperShape = rtNewRootShape(g_stringPrototype);
+    g_stringPrimitiveIcShape = rtNewRootShape(g_stringPrototype);
+    bronze_tls_block_addr()->string_ic_shape =
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_stringPrimitiveIcShape));
     g_booleanWrapperShape = rtNewRootShape(g_booleanPrototype);
     g_numberWrapperShape = rtNewRootShape(g_numberPrototype);
 }
@@ -287,6 +291,15 @@ Value rtStringPrototype() {
 
 Value rtStringPrototypeIfBuilt() {
     return g_stringPrototype;
+}
+
+Shape* rtStringPrimitiveIcShape() {
+    ensureWrapperIntrinsics();
+    return g_stringPrimitiveIcShape;
+}
+
+Shape* rtStringPrimitiveIcShapeIfBuilt() {
+    return g_stringPrimitiveIcShape;
 }
 
 Value rtBooleanPrototype() {

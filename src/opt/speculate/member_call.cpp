@@ -131,21 +131,40 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
     const BlockId exit = selfWarm ? warm : b.genericArm(join, std::move(publish));
     if (hasResult) b.resultParam(join);
 
-    // The test chain; an arm per distinct function, made on first use.
-    std::unordered_map<uint32_t, BlockId> arms;
-    std::vector<uint32_t> armOrder;
+    // The test chain; an arm per distinct non-env function, or one arm per cell
+    // when the function reads its closure environment (distinct cells can hold
+    // different closures sharing the same code).
+    struct ArmInfo {
+        BlockId block;
+        uint32_t f;
+        uint32_t cell;
+        bool needsEnv;
+    };
+    std::unordered_map<uint32_t, BlockId> sharedArms;
+    std::vector<ArmInfo> armList;
+    std::vector<BlockId> armOfCell(count);
     for (uint32_t k = 0; k < count; ++k) {
         const uint32_t f = plan.callees[k];
-        auto [it, fresh] = arms.emplace(f, il::kNoBlock);
-        if (fresh) {
-            it->second = b.newBlock();
-            armOrder.push_back(f);
+        const bool needsEnv =
+            plan.kind != SiteKind::MemberAbsent && module.functions[f].needsEnv;
+        BlockId armBlock = il::kNoBlock;
+        if (!needsEnv) {
+            auto [it, fresh] = sharedArms.emplace(f, il::kNoBlock);
+            if (fresh) {
+                it->second = b.newBlock();
+                armList.push_back(ArmInfo{it->second, f, cells[k], false});
+            }
+            armBlock = it->second;
+        } else {
+            armBlock = b.newBlock();
+            armList.push_back(ArmInfo{armBlock, f, cells[k], true});
         }
+        armOfCell[k] = armBlock;
         const ValueId cellShape = b.emit(il::Op::MemberCell, il::Type::Ptr, {}, static_cast<int32_t>(cells[k]));
         const ValueId hit = b.emit(il::Op::PtrEq, il::Type::Bool, {shape, cellShape});
         const bool last = k + 1 == count;
         const BlockId next = last ? exit : b.newBlock();
-        b.branch(hit, it->second, {}, next, {});
+        b.branch(hit, armBlock, {}, next, {});
         ++ctx.stats.guards;
         if (!last) b.moveTo(next);
     }
@@ -160,14 +179,21 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
             const bool last = k + 1 == count;
             const BlockId next = last ? realExit : b.newBlock();
             if (!last) b.context().speculated.blocks[next].cold = true;
-            b.branch(hit, arms.at(plan.callees[k]), {}, next, {});
+            b.branch(hit, armOfCell[k], {}, next, {});
             if (!last) b.moveTo(next);
         }
     }
-    for (uint32_t f : armOrder) {
-        b.moveTo(arms.at(f));
-        const ValueId r = plan.kind == SiteKind::MemberAbsent ? b.constUndefined()
-                                                              : emitDirectCallValue(b, f, il::kNoValue, receiver, args);
+    for (const ArmInfo& arm : armList) {
+        b.moveTo(arm.block);
+        ValueId r = il::kNoValue;
+        if (plan.kind == SiteKind::MemberAbsent) {
+            r = b.constUndefined();
+        } else {
+            const ValueId calleeVal =
+                arm.needsEnv ? b.emit(il::Op::MemberClosure, il::Type::Dynamic, {}, static_cast<int32_t>(arm.cell))
+                             : il::kNoValue;
+            r = emitDirectCallValue(b, arm.f, calleeVal, receiver, args);
+        }
         b.jump(join, hasResult ? std::vector<ValueId>{r} : std::vector<ValueId>{});
     }
     b.moveTo(join);

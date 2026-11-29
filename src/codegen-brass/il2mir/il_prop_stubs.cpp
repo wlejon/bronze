@@ -30,6 +30,7 @@ namespace il2mir {
 namespace {
 
 constexpr uint64_t kObjectTagBits = uint64_t{BRONZE_ABI_TAG_OBJECT} << 48;
+constexpr uint64_t kStringTagBits = uint64_t{BRONZE_ABI_TAG_STRING} << 48;
 constexpr int64_t kPayloadLimit = int64_t{1} << 48;
 constexpr int32_t kPlainHeaderLow = (BRONZE_ABI_OBJ_FLAGS_PLAIN << 16) | BRONZE_ABI_TAG_OBJECT;
 constexpr int64_t kAccessorFlag = BRONZE_ABI_IC_DEPTH_ACCESSOR_FLAG;
@@ -184,6 +185,11 @@ void build_prop_get_stub(Function* fn) {
     Value* key = b.add_block_param(entry, Type::i32());
     Value* site = b.add_block_param(entry, Type::ptr());
     BasicBlock* object = b.append_block("pg_object");
+    BasicBlock* not_obj = b.append_block("pg_not_obj");
+    BasicBlock* str_recv = b.append_block("pg_str_recv");
+    BasicBlock* lookup = b.append_block("pg_lookup");
+    Value* recv_ptr = b.add_block_param(lookup, Type::i64());
+    Value* shape = b.add_block_param(lookup, Type::i64());
     BasicBlock* hit = b.append_block("pg_hit");
     Value* word = b.add_block_param(hit, Type::i64());
     Value* epoch = b.add_block_param(hit, Type::i64());
@@ -191,10 +197,21 @@ void build_prop_get_stub(Function* fn) {
 
     b.position_at_end(entry);
     Value* ptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kObjectTagBits)));
-    b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), object, helper);
+    b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), object, not_obj);
 
     b.position_at_end(object);
-    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    Value* oshape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    b.build_br(lookup, {ptr, oshape});
+
+    b.position_at_end(not_obj);
+    Value* sptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kStringTagBits)));
+    b.build_br_if(b.build_ult(sptr, imm(b, kPayloadLimit)), str_recv, helper);
+
+    b.position_at_end(str_recv);
+    Value* sshape = b.build_load(Type::i64(), tls(b), BRONZE_TLS_STRING_IC_SHAPE_OFF);
+    b.build_br_if(b.build_ne(sshape, imm(b, 0)), lookup, {sptr, sshape}, helper, {});
+
+    b.position_at_end(lookup);
     for (int way = 0; way < BRONZE_ABI_IC_WAYS; ++way) {
         BasicBlock* cur = b.current_block();
         BasicBlock* next = b.append_block("pg_way" + std::to_string(way + 1));
@@ -207,7 +224,7 @@ void build_prop_get_stub(Function* fn) {
     mega_probe(b, site, BRONZE_ABI_IC_WAYS - 1, shape, b.build_zext_i64(key), hit, helper);
 
     b.position_at_end(hit);
-    answer_entry(b, obj, ptr, shape, word, epoch, helper, "pg");
+    answer_entry(b, obj, recv_ptr, shape, word, epoch, helper, "pg");
 
     b.position_at_end(helper);
     b.build_ret(b.build_call("bronze_prop_get", Type::i64(), {obj, key, site}));
@@ -229,6 +246,14 @@ void build_elem_get_stub(Function* fn) {
     Value* obj = b.add_block_param(entry, Type::i64());
     Value* key = b.add_block_param(entry, Type::i64());
     BasicBlock* object = b.append_block("eg_object");
+    BasicBlock* not_obj = b.append_block("eg_not_obj");
+    BasicBlock* str_recv = b.append_block("eg_str_recv");
+    BasicBlock* str_num = b.append_block("eg_str_num");
+    BasicBlock* str_check = b.append_block("eg_str_check");
+    BasicBlock* str_unview = b.append_block("eg_str_unview");
+    BasicBlock* str_view = b.append_block("eg_str_view");
+    BasicBlock* str_flat = b.append_block("eg_str_flat");
+    Value* data_str = b.add_block_param(str_flat, Type::i64());
     BasicBlock* plain = b.append_block("eg_plain");
     BasicBlock* str = b.append_block("eg_string");
     BasicBlock* str_tbl = b.append_block("eg_str_tbl");
@@ -255,7 +280,42 @@ void build_elem_get_stub(Function* fn) {
 
     b.position_at_end(entry);
     Value* ptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kObjectTagBits)));
-    b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), object, helper);
+    b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), object, not_obj);
+
+    b.position_at_end(not_obj);
+    Value* srecv = b.build_xor(obj, imm(b, static_cast<int64_t>(kStringTagBits)));
+    b.build_br_if(b.build_ult(srecv, imm(b, kPayloadLimit)), str_recv, helper);
+    b.position_at_end(str_recv);
+    b.build_br_if(b.build_ule(key, imm(b, static_cast<int64_t>(kBronzeNumberMaxBits))), str_num, helper);
+    b.position_at_end(str_num);
+    Value* df = b.build_bitcast_f64_i64(key);
+    Value* idx = b.build_fptosi_i32(df);
+    Value* exact = b.build_eq(b.build_sitofp_f64_i32(idx), df);
+    Value* slen = b.build_load(Type::i32(), srecv, BRONZE_ABI_STRING_LENGTH_OFFSET);
+    Value* in_range = b.build_and(b.build_sge(idx, b.build_iconst_i32(0)), b.build_ult(idx, slen));
+    b.build_br_if(b.build_and(exact, in_range), str_check, helper);
+    b.position_at_end(str_check);
+    Value* srecv_flags = b.build_load(Type::i32(), srecv, BRONZE_ABI_STRING_FLAGS_OFFSET);
+    Value* is_latin1 = b.build_eq(b.build_and(srecv_flags, b.build_iconst_i32(BRONZE_ABI_STRING_UTF16_BIT)),
+                                  b.build_iconst_i32(0));
+    Value* tbl = b.build_load(Type::i64(), tls(b), BRONZE_TLS_LATIN1_CHAR_TABLE_OFF);
+    b.build_br_if(b.build_and(is_latin1, b.build_ne(tbl, imm(b, 0))), str_unview, helper);
+    b.position_at_end(str_unview);
+    Value* hdr0 = b.build_load(Type::i32(), srecv, 0);
+    Value* is_view =
+        b.build_ne(b.build_and(hdr0, b.build_iconst_i32(BRONZE_ABI_STRING_VIEW_BIT << 16)), b.build_iconst_i32(0));
+    b.build_br_if(is_view, str_view, {}, str_flat, {srecv});
+    b.position_at_end(str_view);
+    Value* buf = b.build_xor(b.build_load(Type::i64(), srecv, BRONZE_ABI_STRING_DATA_OFFSET),
+                             imm(b, static_cast<int64_t>(kStringTagBits)));
+    b.build_br(str_flat, {buf});
+    b.position_at_end(str_flat);
+    Value* ch =
+        b.build_zext_i64(b.build_load(Type::i8(), b.build_add(data_str, b.build_zext_i64(idx)),
+                                      BRONZE_ABI_STRING_DATA_OFFSET));
+    Value* ch_ptr = b.build_load(Type::i64(), b.build_add(tbl, b.build_shl(ch, imm(b, 3))), 0);
+    b.build_ret(b.build_or(ch_ptr, imm(b, static_cast<int64_t>(kStringTagBits))));
+
     b.position_at_end(object);
     b.build_br_if(b.build_eq(b.build_load(Type::i32(), ptr, 0), b.build_iconst_i32(kPlainHeaderLow)), plain, helper);
     b.position_at_end(plain);

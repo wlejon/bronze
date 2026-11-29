@@ -14,8 +14,7 @@
 //   - `arguments` (needsArguments): built by the wrapper from the count it
 //     sees. Never a direct-call target anyway; refused.
 //   - a rest parameter: an array the caller of a direct call builds, so the
-//     binding would still be exact; refused all the same, since the
-//     speculation step never makes such a call and a lowered one is rare.
+//     binding is exact and rest-parameter callees can be inlined directly.
 //   - new.target and super() (get.new_target, call.super*): read the
 //     runtime's construct scope, which only the runtime's call pushes;
 //     functionEntersDirectly refuses them, with generators, async functions,
@@ -74,7 +73,7 @@ bool calleeInlinable(const il::Module& module, const il::Function& fn) {
     if (fn.isExternal || fn.blocks.empty() || fn.isEntryPoint) return false;
     if ((fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) return false;
     if (!il::functionEntersDirectly(module, fn)) return false;
-    if (fn.needsArguments || fn.hasRestParam) return false;
+    if (fn.needsArguments) return false;
     for (const il::Block& block : fn.blocks) {
         for (const il::Instruction& inst : block.instructions) {
             switch (inst.op) {

@@ -218,8 +218,8 @@ enum class BronzeOp {
     FnNativeIs,
     MathFn,
     // il_op.h's literal and construction forms: ObjectLiteral the literal in
-    // `imm_i64`, ProtoCell / ProtoPublish / MemberCell / MemberPublish the
-    // cell in `imm_i64` (MemberPublish its cell's function in `index` and
+    // `imm_i64`, ProtoCell / ProtoPublish / MemberCell / MemberClosure / MemberPublish
+    // the cell in `imm_i64` (MemberPublish its cell's function in `index` and
     // `callee_name`).
     ObjectLiteral,
     ArrayLiteral,
@@ -230,6 +230,7 @@ enum class BronzeOp {
     ProtoCell,
     ProtoPublish,
     MemberCell,
+    MemberClosure,
     MemberPublish,
     ConstructResult,
     ConcatN,

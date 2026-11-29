@@ -13,10 +13,11 @@
 // The operands are exactly the callee's parameter list (the verifier's rule
 // for a direct call): `__env` is the record the closure captured — `fn.env` of
 // the very closure the guard identified, so `callEnvHops` is 0 (that record,
-// no parent links) — `__this` the receiver, then one per source parameter.
+// no parent links) — `__this` the receiver, then one per source parameter,
+// and if `hasRestParam`, a trailing fresh array holding any extra arguments.
 // policy.h directCallFits is what makes this the uniform path's exact
-// equivalent: no `arguments`, no rest array, no conversions, no class
-// constructor, nothing that reads new.target. The receiver goes in as it is,
+// equivalent: no `arguments`, no conversions, no class constructor, nothing
+// that reads new.target. The receiver goes in as it is,
 // primitive or not, which is what the method cache's direct dispatch already
 // does (runtime/rt_method_call.cpp): a function's code binds `this` itself.
 //
@@ -88,6 +89,15 @@ ValueId directCall(GuardBuilder& b, uint32_t callee, ValueId calleeValue, ValueI
         }
         if (undefined == il::kNoValue) undefined = b.constUndefined();
         call.operands.push_back(undefined);
+    }
+    if (f.hasRestParam) {
+        il::Instruction rest;
+        rest.op = il::Op::ArrayLiteral;
+        rest.type = il::Type::Dynamic;
+        if (args.size() > fixed) {
+            rest.operands.assign(args.begin() + static_cast<std::ptrdiff_t>(fixed), args.end());
+        }
+        call.operands.push_back(b.emitInst(std::move(rest)));
     }
     assert(call.operands.size() == f.params.size());
 

@@ -329,6 +329,8 @@ void rtInstallNumberMethods(Rooted<Value>& proto);
 // it an ordinary object rather than a wrapper.
 Value rtStringPrototype();
 Value rtStringPrototypeIfBuilt();
+class Shape* rtStringPrimitiveIcShape();
+class Shape* rtStringPrimitiveIcShapeIfBuilt();
 Value rtBooleanPrototype();
 Value rtNumberPrototype();
 

@@ -582,6 +582,7 @@
 #define BRONZE_ABI_STRING_HASHED_BIT     2 /* StringHeader::kHasHashFlag */
 #define BRONZE_ABI_STRING_HASH_MASK     0xFFFFFFFCu
 #define BRONZE_ABI_STRING_BUILDER_BIT   1 /* StringHeader::kBuilderFlag (in HeapObjectHeader::flags) */
+#define BRONZE_ABI_STRING_VIEW_BIT      4 /* StringHeader::kViewFlag (in HeapObjectHeader::flags) */
 #define BRONZE_ABI_ELEM_HASH_MUL_SHAPE   0x9E3779B97F4A7C15ull
 #define BRONZE_ABI_ELEM_HASH_MUL_WITNESS 0xBF58476D1CE4E5B9ull
 #define BRONZE_ABI_ELEM_BUCKET_SHIFT     52 /* 64 - log2(BRONZE_ABI_ELEM_ENTRIES) */

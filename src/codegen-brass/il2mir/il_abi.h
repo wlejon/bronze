@@ -292,9 +292,9 @@ inline constexpr size_t kPretenureSiteBytes = 16;
 // module's per-thread data, the prototype epoch the runtime stamped it with
 // (runtime/transition_cells.cpp), zero (no epoch) until then.
 inline constexpr std::string_view kProtoCellsSymbol = "__bronze_proto_cells";
-// THE MEMBER CELLS (il.h Module::memberCells): two u64 per cell in the
-// module's per-thread data, (shape, epoch), zero until the runtime fills them
-// (runtime/accessor_cell.cpp).
+// THE MEMBER CELLS (il.h Module::memberCells): three u64 per cell in the
+// module's per-thread data, (shape, epoch, closure), zero until the runtime
+// fills them (runtime/accessor_cell.cpp).
 inline constexpr std::string_view kMemberCellsSymbol = "__bronze_member_cells";
 // A member cell's kind as bronze_member_cell_publish numbers it (il.h
 // Module::MemberKind): an absent cell names no function, and a data cell

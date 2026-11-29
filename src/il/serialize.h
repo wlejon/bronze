@@ -69,7 +69,8 @@ namespace bronze::il {
 // 56: forin.guard, forin.same and forin.live (il_op.h).
 // 57: remove pin flags and census table (PinGuard, FeedbackRecord).
 // 58: Module::arrayPinned.
-inline constexpr uint32_t kFormatVersion = 58;
+// 59: Op::MemberClosure (il_op.h) for closure-carrying member cells.
+inline constexpr uint32_t kFormatVersion = 59;
 
 std::string serializeModule(const Module& module);
 

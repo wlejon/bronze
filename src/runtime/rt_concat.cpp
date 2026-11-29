@@ -52,6 +52,8 @@ static_assert(offsetof(StringHeader, header) + offsetof(HeapObjectHeader, size) 
               "HeapObjectHeader::size offset mismatch");
 static_assert(StringHeader::kBuilderFlag == BRONZE_ABI_STRING_BUILDER_BIT,
               "StringHeader::kBuilderFlag mismatch");
+static_assert(StringHeader::kViewFlag == BRONZE_ABI_STRING_VIEW_BIT,
+              "StringHeader::kViewFlag mismatch");
 static_assert(offsetof(StringHeader, length) == BRONZE_ABI_STRING_LENGTH_OFFSET,
               "StringHeader::length offset mismatch");
 static_assert(offsetof(StringHeader, flags) == BRONZE_ABI_STRING_FLAGS_OFFSET,

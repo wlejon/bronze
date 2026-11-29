@@ -234,7 +234,8 @@ struct TranslatorOptions {
     };
     std::vector<ProtoCellMeta> proto_cells;
     // The module's member cells (il.h Module::memberCells): `member.cell n`
-    // reads word 2n of `__bronze_member_cells` (il_abi.h kMemberCellsSymbol).
+    // reads word 3n of `__bronze_member_cells`, and `member.closure n` word
+    // 3n + 2 (il_abi.h kMemberCellsSymbol).
     struct MemberCellMeta {
         uint32_t kind = 0;  // il::Module::MemberKind
         uint32_t key_index = 0;

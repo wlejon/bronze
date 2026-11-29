@@ -663,7 +663,7 @@ void emitDataSection(ObjectFile& obj, const std::string& entrySymbol, const il::
     if (!module.memberCells.empty()) {
         dataSec.align_to(8);
         const size_t cellOffset = dataSec.data.size();
-        const size_t cellBytes = module.memberCells.size() * 2 * sizeof(uint64_t);
+        const size_t cellBytes = module.memberCells.size() * 3 * sizeof(uint64_t);
         dataSec.data.resize(cellOffset + cellBytes, 0);
         defineSymbol(obj, moduleSymbolName(entrySymbol, std::string(il2mir::kMemberCellsSymbol)), dataIdx,
                      cellOffset, cellBytes, SymbolBinding::Local);

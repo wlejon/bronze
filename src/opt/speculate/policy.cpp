@@ -25,7 +25,7 @@ namespace {
 
 bool conventionFits(const il::Module& module, const il::Function& callee, size_t argc) {
     if (!il::functionEntersDirectly(module, callee)) return false;
-    if (callee.needsArguments || callee.hasRestParam) return false;
+    if (callee.needsArguments) return false;
     if (argc > 16) return false;
     for (size_t p = callee.firstSourceParam(); p < callee.params.size(); ++p) {
         if (callee.params[p].type != il::Type::Dynamic) return false;

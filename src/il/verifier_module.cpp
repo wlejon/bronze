@@ -266,7 +266,7 @@ bool verify(const Module& module, DiagnosticSink& diags, size_t threads) {
                                             std::to_string(module.protoCells.size()) + " prototype cells");
                     return false;
                 }
-                if ((inst.op == Op::MemberCell || inst.op == Op::MemberPublish) &&
+                if ((inst.op == Op::MemberCell || inst.op == Op::MemberClosure || inst.op == Op::MemberPublish) &&
                     (static_cast<uint32_t>(inst.immI32) >= module.memberCells.size() ||
                      (module.memberCells[inst.immI32].kind != Module::MemberKind::Absent &&
                       module.memberCells[inst.immI32].kind != Module::MemberKind::Data &&

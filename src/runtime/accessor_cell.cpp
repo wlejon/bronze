@@ -13,7 +13,7 @@
 // guess is what [[Get]] or [[Set]] (and the call after the [[Get]]) would
 // actually do.
 //
-// The cell is (shape, epoch), and the guard is
+// The cell is (shape, epoch, closure), and the guard is
 //
 //     receiver is plain  &&  receiver.shape == cell[0]
 //
@@ -22,6 +22,9 @@
 // the epoch empties each one before anything else runs
 // (`rtForgetPublishedCells`, called by `bumpProtoMutationEpoch`). The epoch
 // word is the slow path's alone: it says whether the miss should ask again.
+// Word 2 holds the tagged FunctionHeader* when the resolved member is a
+// function (`needsEnv` closures read it via `member.closure`), and is visited
+// by the garbage collector's root scanner (`rtVisitPublishedCells`).
 //
 // The SHAPE stands for everything about the receiver itself: a non-dictionary
 // shape fixes the object's own keys (so the key is still not own) and its
@@ -84,9 +87,11 @@ constexpr uint64_t kRefused = 1;
 // destructor, after a vector with its own destructor may be gone.
 thread_local std::vector<uint64_t*>* t_published = nullptr;
 
-void publish(uint64_t* cell, uint64_t word, uint64_t epoch) {
+void publish(uint64_t* cell, uint64_t word, uint64_t epoch, uint64_t closureBits = 0) {
     cell[0] = word;
     cell[1] = epoch;
+    cell[2] = closureBits;
+    if (closureBits != 0) gcShadeEdge(Value(closureBits));
     if (word != kRefused) {
         if (t_published == nullptr) t_published = new std::vector<uint64_t*>;
         t_published->push_back(cell);
@@ -219,9 +224,21 @@ void rtForgetPublishedCells() noexcept {
     for (uint64_t* cell : *t_published) {
         cell[0] = 0;
         cell[1] = 0;
+        cell[2] = 0;
     }
     delete t_published;
     t_published = nullptr;
+}
+
+void rtVisitPublishedCells(const Heap::RootVisitor& visit) {
+    if (t_published == nullptr) return;
+    for (uint64_t* cell : *t_published) {
+        if (cell[2] != 0) {
+            Value v(cell[2]);
+            visit(v);
+            cell[2] = v.rawBits();
+        }
+    }
 }
 
 extern "C" {
@@ -260,7 +277,7 @@ void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* c
     if (obj->shape == nullptr || !obj->shape->readCacheable()) return;
     const uint64_t shapeWord = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(obj->shape));
     for (uint32_t i = 0; group != nullptr && i < groupSize; ++i) {
-        if (group[2 * i] == shapeWord && group[2 * i + 1] == epoch) return;
+        if (group[3 * i] == shapeWord && group[3 * i + 1] == epoch) return;
     }
     uint64_t published = kRefused;
     if (kind == 3) {
@@ -280,11 +297,13 @@ void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* c
     }
     const Member want = kind == 0 ? Member::Method : kind == 1 ? Member::Getter : Member::Setter;
     const FunctionHeader* fn = resolvedMember(obj, PropertyKey::forString(key), want);
+    uint64_t closureBits = 0;
     if (fn != nullptr && fn->code == code && (fn->realmSlot() == 0 || fn->realmSlot() == rtCurrentRealmSlot()) &&
         (want == Member::Method ? !(fn->function_flags & BRONZE_ABI_FN_FLAG_CLASS_CTOR) : rtEntersWithoutScope(fn))) {
         published = shapeWord;
+        closureBits = Value::fromObject(const_cast<FunctionHeader*>(fn)).rawBits();
     }
-    publish(cell, published, epoch);
+    publish(cell, published, epoch, closureBits);
 }
 
 // A `shape.lacks` test's miss (il_op.h ShapeLacks): whether [[Get]] of the

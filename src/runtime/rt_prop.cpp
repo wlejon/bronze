@@ -323,19 +323,14 @@ static uint64_t propGetHelperBody(uint64_t objBits, uint32_t keyIndex, uint64_t*
             return Value::fromDouble(objVal.asString<StringHeader>()->getLength()).rawBits();
         }
         if (!ki.isElemIndex && site && site->ways[0].isRealShape()) {
-            // The filled way is usually the intrinsic's own, but a site that
-            // saw a plain object first may meet its first string before any
-            // string walk built `String.prototype` — and building it
-            // allocates, so the receiver (a movable heap string) is rooted
-            // across the fetch and re-read after it.
-            Rooted<Value> self{objVal};
-            const Value proto = rtStringPrototype();
-            objVal = self.get();
-            if (proto.isObject()) {
-                auto* holder = proto.asObject<ObjectHeader>();
-                InlineCache* hit = site->find(holder->shape);
-                if (hit && hit->describesOwn(holder->shape)) {
-                    return holder->getSlot(hit->cached_slot).rawBits();
+            const Shape* strShape = rtStringPrimitiveIcShapeIfBuilt();
+            if (InlineCache* hit = strShape ? site->find(strShape) : nullptr) {
+                if (hit->describesAbsent(strShape)) return BRONZE_ABI_UNDEFINED_BITS;
+                if (hit->describes(strShape) && !hit->isAccessor() && hit->realDepth() == 1) {
+                    const Value proto = rtStringPrototypeIfBuilt();
+                    if (proto.isObject()) {
+                        return proto.asObject<ObjectHeader>()->getSlot(hit->cached_slot).rawBits();
+                    }
                 }
             }
         }
@@ -345,6 +340,7 @@ static uint64_t propGetHelperBody(uint64_t objBits, uint32_t keyIndex, uint64_t*
     // it runs can move the receiver. Shapes are immortal, so the pointer
     // stays good across the call.
     const Shape* missShape = nullptr;
+    const bool trackStringMega = site && objVal.isString() && !rtIcHarvestArmed();
     if (site && objVal.isObject()) {
         const uint16_t recvFlags = objVal.asObject<HeapObjectHeader>()->flags;
         if (HeapKind::shapeNamesPrototype(recvFlags) ||
@@ -353,6 +349,7 @@ static uint64_t propGetHelperBody(uint64_t objBits, uint32_t keyIndex, uint64_t*
         }
     }
     const uint64_t result = propGetByName(objVal, nullptr, rtKeyHeader(keyIndex), site);
+    if (!missShape && trackStringMega) missShape = rtStringPrimitiveIcShapeIfBuilt();
     if (missShape) rtMegaPropFill(site, missShape, keyIndex);
     return result;
 }
@@ -703,7 +700,10 @@ static uint64_t elemGetHelperBody(uint64_t objBits, uint64_t idxBits) {
             const auto* s = objVal.asString<StringHeader>();
             if (idx < s->length && s->isLatin1()) {
                 const uint8_t ch = static_cast<uint8_t>(s->latin1Data()[idx]);
-                return Value::fromString(StringHeader::latin1CharTableInArena(rtArena())[ch]).rawBits();
+                StringHeader* const* tbl = StringHeader::latin1CharTableInArena(rtArena());
+                bronze_tls_block_addr()->latin1_char_table =
+                    reinterpret_cast<uint64_t*>(const_cast<StringHeader**>(tbl));
+                return Value::fromString(tbl[ch]).rawBits();
             }
         }
     }

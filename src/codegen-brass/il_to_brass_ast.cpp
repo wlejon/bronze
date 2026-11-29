@@ -596,6 +596,10 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
             out.op = il2mir::BronzeOp::MemberCell;
             out.imm_i64 = inst.immI32;
             break;
+        case il::Op::MemberClosure:
+            out.op = il2mir::BronzeOp::MemberClosure;
+            out.imm_i64 = inst.immI32;
+            break;
         case il::Op::MemberPublish:
             out.op = il2mir::BronzeOp::MemberPublish;
             out.imm_i64 = inst.immI32;

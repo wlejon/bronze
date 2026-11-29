@@ -51,6 +51,7 @@ bool is_literal_il_op(BronzeOp op) {
         case BronzeOp::ProtoCell:
         case BronzeOp::ProtoPublish:
         case BronzeOp::MemberCell:
+        case BronzeOp::MemberClosure:
         case BronzeOp::MemberPublish:
         case BronzeOp::ConstructResult:
             return true;
@@ -339,8 +340,16 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
         // ptr = member.cell <c>: the cell's shape word.
         case BronzeOp::MemberCell: {
             Value* cells = module_data_addr(b, std::string(kMemberCellsSymbol));
-            res_val = with_alias_class(b.build_load(Type::i64(), cells, static_cast<int32_t>(inst.imm_i64 * 16)),
+            res_val = with_alias_class(b.build_load(Type::i64(), cells, static_cast<int32_t>(inst.imm_i64 * 24)),
                                        kRuntimeWordAliasClass);
+            return true;
+        }
+        // dynamic = member.closure <c>: the cell's resolved closure FunctionHeader*.
+        case BronzeOp::MemberClosure: {
+            Value* cells = module_data_addr(b, std::string(kMemberCellsSymbol));
+            res_val = with_alias_class(
+                b.build_load(Type::i64(), cells, static_cast<int32_t>(inst.imm_i64 * 24 + 16)),
+                kRuntimeWordAliasClass);
             return true;
         }
         // member.publish %recv, <c>: bronze_member_cell_publish with the
@@ -357,8 +366,8 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
                 return inst_error(inst, "member.publish names no function");
             }
             Value* cells = module_data_addr(b, std::string(kMemberCellsSymbol));
-            Value* cell = b.build_add(cells, b.build_iconst_i64(inst.imm_i64 * 16));
-            Value* group = b.build_add(cells, b.build_iconst_i64(int64_t{c.group} * 16));
+            Value* cell = b.build_add(cells, b.build_iconst_i64(inst.imm_i64 * 24));
+            Value* group = b.build_add(cells, b.build_iconst_i64(int64_t{c.group} * 24));
             Value* code = function                   ? b.build_func_addr("__wrapper_" + resolved_names_[inst.index])
                           : c.kind == kMemberKindData ? b.build_iconst_i64(c.place)
                                                       : b.build_iconst_i64(0);

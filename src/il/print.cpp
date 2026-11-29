@@ -670,6 +670,7 @@ std::string print(const Module& module, const std::vector<std::string>& fnNames)
                         break;
                     }
                     case Op::MemberCell:
+                    case Op::MemberClosure:
                     case Op::MemberPublish: {
                         out += std::string(opName(inst.op));
                         for (ValueId v : inst.operands) out += " %" + std::to_string(v) + ",";
