@@ -35,11 +35,13 @@ Value rtMakeBigIntFromLimbs(const uint64_t* limbs, size_t n, bool negative) {
     while (n > 0 && limbs[n - 1] == 0) --n;
     if (n == 0) negative = false;
     const size_t payload = sizeof(uint32_t) * 2 + n * sizeof(uint64_t);
-    HeapObjectHeader* raw = rtHeap().allocate(payload, Tag::BigInt);
+    HeapObjectHeader* raw = rtHeap().tryAllocate(payload, Tag::BigInt);
+    if (!raw) raw = rtHeap().allocate(payload, Tag::BigInt);
     auto* big = reinterpret_cast<BigIntHeader*>(raw);
     big->limbCount = static_cast<uint32_t>(n);
     big->negative = negative ? 1u : 0u;
-    if (n > 0) std::memcpy(big->limbs(), limbs, n * sizeof(uint64_t));
+    uint64_t* dst = big->limbs();
+    for (size_t i = 0; i < n; ++i) dst[i] = limbs[i];
     return Value::fromBigInt(big);
 }
 
@@ -111,7 +113,9 @@ inline void mul64(uint64_t a, uint64_t b, uint64_t& hi, uint64_t& lo) noexcept {
 }
 
 inline void divmod128(uint64_t hi, uint64_t lo, uint64_t d, uint64_t& q, uint64_t& r) noexcept {
-#if defined(__SIZEOF_INT128__)
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    __asm__("divq %4" : "=a"(q), "=d"(r) : "a"(lo), "d"(hi), "rm"(d));
+#elif defined(__SIZEOF_INT128__)
     const unsigned __int128 n = (static_cast<unsigned __int128>(hi) << 64) | lo;
     q = static_cast<uint64_t>(n / d);
     r = static_cast<uint64_t>(n % d);
@@ -317,6 +321,23 @@ bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, Value& out) {
             if (an == 0 || bn == 0) {
                 out = rtMakeBigIntFromLimbs(nullptr, 0, false);
                 return true;
+            }
+            if (an == 4 && bn == 4) {
+#if defined(__SIZEOF_INT128__)
+                uint64_t prod[8]{};
+                for (size_t i = 0; i < 4; ++i) {
+                    unsigned __int128 carry = 0;
+                    const unsigned __int128 ai = a[i];
+                    for (size_t j = 0; j < 4; ++j) {
+                        const unsigned __int128 sum = ai * b[j] + prod[i + j] + carry;
+                        prod[i + j] = static_cast<uint64_t>(sum);
+                        carry = sum >> 64;
+                    }
+                    prod[i + 4] = static_cast<uint64_t>(carry);
+                }
+                out = rtMakeBigIntFromLimbs(prod, 8, aneg != bneg);
+                return true;
+#endif
             }
             if (an + bn > kFastLimbs) return false;
             uint64_t prod[kFastLimbs]{};

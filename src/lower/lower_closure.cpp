@@ -110,22 +110,41 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     const size_t nonModuleScopeThreshold =
         (moduleEnvScope_ != std::numeric_limits<size_t>::max()) ? 1 : 0;
     const bool envFreeKind =
-        !isGenerator && !isAsync && nfeEnv == il::kNoValue &&
-        (!isArrow || (!ast::usesThis(params, body) && !ast::usesArguments(params, body)));
-    // A derived class's home-only scope (EnvScopeInfo::homeOnly) is left out
-    // of a function that mentions neither of its bindings, when that is what
-    // stands between the function and the module function's convention: the
-    // body is lowered against the scopes outside the class, and the scope is
-    // put back below. A constructor (`super()`) or a method with a `super`
-    // member mentions one and keeps the record.
-    std::optional<EnvScopeInfo> skippedHomeScope;
-    if (envFreeKind && !envScopes_.empty() && envScopes_.back().homeOnly &&
-        outerEnvDepth - 1 <= nonModuleScopeThreshold) {
+        !isGenerator && !isAsync && !pendingDerivedCtor_ && nfeEnv == il::kNoValue &&
+        (!isArrow || (!ast::usesThis(params, body) && !ast::usesArguments(params, body) &&
+                      !ast::usesNewTarget(params, body)));
+    // Non-module enclosing scopes whose slots are never referenced by this
+    // body/params (and with no direct eval or private scopes) need not keep
+    // env-free methods/getters behind `needsEnv = true` inside IIFE wrappers.
+    std::vector<EnvScopeInfo> skippedOuterScopes;
+    if (envFreeKind && envScopes_.size() > nonModuleScopeThreshold && privateScopes_.empty()) {
+        auto referenced = ast::getReferencedNames(body);
+        for (auto& name : ast::getParamReferencedNames(params)) referenced.insert(std::move(name));
+        if (!referenced.contains("eval")) {
+            bool anySlotReferenced = false;
+            for (size_t i = nonModuleScopeThreshold; i < envScopes_.size() && !anySlotReferenced; ++i) {
+                for (const std::string& slot : envScopes_[i].slotNames) {
+                    if (referenced.contains(slot)) {
+                        anySlotReferenced = true;
+                        break;
+                    }
+                }
+            }
+            if (!anySlotReferenced) {
+                skippedOuterScopes.reserve(envScopes_.size() - nonModuleScopeThreshold);
+                for (size_t i = nonModuleScopeThreshold; i < envScopes_.size(); ++i) {
+                    skippedOuterScopes.push_back(std::move(envScopes_[i]));
+                }
+                envScopes_.resize(nonModuleScopeThreshold);
+            }
+        }
+    } else if (envFreeKind && !envScopes_.empty() && envScopes_.back().homeOnly &&
+               outerEnvDepth - 1 <= nonModuleScopeThreshold) {
         auto referenced = ast::getReferencedNames(body);
         for (auto& name : ast::getParamReferencedNames(params)) referenced.insert(std::move(name));
         const std::vector<std::string>& home = envScopes_.back().slotNames;  // its two slots
         if (!referenced.contains(home[0]) && !referenced.contains(home[1])) {
-            skippedHomeScope = std::move(envScopes_.back());
+            skippedOuterScopes.push_back(std::move(envScopes_.back()));
             envScopes_.pop_back();
         }
     }
@@ -266,7 +285,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     // expression — so it leaves the stack the moment the body is lowered, and
     // before the balance check below counts what is left.
     if (nfeEnv != il::kNoValue) envScopes_.pop_back();
-    if (skippedHomeScope) envScopes_.push_back(std::move(*skippedHomeScope));
+    for (auto& s : skippedOuterScopes) envScopes_.push_back(std::move(s));
 
     strictCode_ = outerStrict;
     varBindings_ = std::move(outerVarBindings);
@@ -328,7 +347,10 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     // one-slot record built above, which chains to it. `currentEnv` cannot
     // answer that: the record left the scope stack with the body, because
     // nothing outside the closure may resolve a name through it.
-    const il::ValueId enclosingEnv = nfeEnv != il::kNoValue ? nfeEnv : currentEnv(ilFn);
+    const il::ValueId enclosingEnv =
+        !ilModule_.functions[createdFnIdx].needsEnv
+            ? il::kNoValue
+            : (nfeEnv != il::kNoValue ? nfeEnv : currentEnv(ilFn));
     il::ValueId envArg =
         enclosingEnv == il::kNoValue ? emitConstUndefined(ilFn) : enclosingEnv;
     il::ValueId res = ilFn.valueCount++;

@@ -20,23 +20,6 @@ namespace bronze::runtime {
 
 namespace {
 
-// A cell waiting for its shape.
-struct PendingCell {
-    uint64_t* cell;
-    std::string key;
-    uint64_t epoch;
-};
-
-struct Registry {
-    std::vector<PendingCell> pending;
-    // Pending cells by the last key of their name (`` for none): what a new
-    // node must have added for its name to be one of theirs. Rebuilt after
-    // any removal.
-    std::unordered_map<std::string, std::vector<size_t>> byLastKey;
-};
-
-thread_local Registry t_cells;
-
 // A name parsed: `<prototype>[#N]{k1,...,kn}`. A key holding `,` or `{` does
 // not parse back; such a cell is found only by a new shape's full name.
 struct ParsedName {
@@ -45,6 +28,25 @@ struct ParsedName {
     std::vector<std::string> keys;
     bool dict = false;
 };
+
+// A cell waiting for its shape.
+struct PendingCell {
+    uint64_t* cell;
+    std::string key;
+    uint64_t epoch;
+    ParsedName parsed;
+    bool parsedValid = false;
+};
+
+struct Registry {
+    std::vector<PendingCell> pending;
+    // Pending cells by the last key of their name (`` for none) and by
+    // prototype name: rebuilt after any removal.
+    std::unordered_map<std::string, std::vector<size_t>> byLastKey;
+    std::unordered_map<std::string, std::vector<size_t>> byProto;
+};
+
+thread_local Registry t_cells;
 
 bool parseName(std::string_view name, ParsedName& out) {
     const size_t brace = name.find('{');
@@ -74,15 +76,18 @@ bool parseName(std::string_view name, ParsedName& out) {
     return true;
 }
 
-std::string lastKeyOf(std::string_view name) {
-    ParsedName p;
-    if (!parseName(name, p) || p.keys.empty()) return std::string();
-    return p.keys.back();
-}
-
 void reindex(Registry& r) {
     r.byLastKey.clear();
-    for (size_t i = 0; i < r.pending.size(); ++i) r.byLastKey[lastKeyOf(r.pending[i].key)].push_back(i);
+    r.byProto.clear();
+    for (size_t i = 0; i < r.pending.size(); ++i) {
+        const PendingCell& p = r.pending[i];
+        const std::string& last =
+            (p.parsedValid && !p.parsed.keys.empty()) ? p.parsed.keys.back() : std::string();
+        r.byLastKey[last].push_back(i);
+        if (p.parsedValid && !p.parsed.dict && !p.parsed.keys.empty()) {
+            r.byProto[p.parsed.proto].push_back(i);
+        }
+    }
 }
 
 // Whether a slot load and store may touch every property of an object at
@@ -181,14 +186,17 @@ void rtShapeCellsWarmPendingChildren(Shape* root) {
     if (!parseName(rootName, rootParsed) || rootParsed.dict || !rootParsed.keys.empty()) return;
 
     std::vector<ParsedName> targets;
-    for (const PendingCell& p : r.pending) {
-        if (p.cell == nullptr) continue;
-        ParsedName parsed;
-        if (!parseName(p.key, parsed) || parsed.dict || parsed.keys.empty()) continue;
-        if (parsed.proto == rootParsed.proto && parsed.inlineSlots == rootParsed.inlineSlots) {
-            targets.push_back(std::move(parsed));
+    if (const auto pit = r.byProto.find(rootParsed.proto); pit != r.byProto.end()) {
+        targets.reserve(pit->second.size());
+        for (size_t idx : pit->second) {
+            const PendingCell& p = r.pending[idx];
+            if (p.cell != nullptr && p.parsedValid && !p.parsed.dict && !p.parsed.keys.empty() &&
+                p.parsed.inlineSlots == rootParsed.inlineSlots) {
+                targets.push_back(p.parsed);
+            }
         }
     }
+    if (targets.empty()) return;
 
     for (const ParsedName& target : targets) {
         Shape* cur = root;
@@ -308,7 +316,9 @@ extern "C" void bronze_register_shape_cells(uint64_t* cells, const uint8_t* keys
     Registry& r = t_cells;
     const uint64_t epoch = rtCurrentModuleEpoch();
     for (uint32_t i = 0; i < count; ++i) {
-        if (cells[i] == 0) r.pending.push_back({&cells[i], std::move(names[i]), epoch});
+        if (cells[i] == 0) {
+            r.pending.push_back({&cells[i], std::move(names[i]), epoch, std::move(parsed[i]), open[i]});
+        }
     }
     reindex(r);
 }

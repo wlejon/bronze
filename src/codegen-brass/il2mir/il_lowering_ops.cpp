@@ -70,6 +70,52 @@ int strict_eq_number_side(Value* op0, Value* op1) {
     return -1;
 }
 
+inline bool is_exact_int32_fconst(double c) noexcept {
+    return std::isfinite(c) && std::trunc(c) == c && c >= -2147483648.0 && c <= 4294967295.0;
+}
+
+bool can_lower_to_int32_exact(Value* v, BasicBlock* cur, bool allow_cross_block, int& terms_left) {
+    if (!v || !v->is_instruction()) return false;
+    const brass::Instruction* def = v->defining_instruction();
+    if (!def || (!allow_cross_block && def->parent() != cur)) return false;
+    if (def->opcode() == brass::Opcode::sitofp_f64_i32 && def->operand_count() == 1 &&
+        def->operand(0)->type() == Type::i32()) {
+        return terms_left-- > 0;
+    }
+    if (def->opcode() == brass::Opcode::sitofp_f64_i64 && def->operand_count() == 1) {
+        Value* z = def->operand(0);
+        if (z && z->is_instruction()) {
+            const brass::Instruction* zdef = z->defining_instruction();
+            if (zdef && (allow_cross_block || zdef->parent() == cur) &&
+                zdef->opcode() == brass::Opcode::zext_i64 && zdef->operand_count() == 1 &&
+                zdef->operand(0)->type() == Type::i32()) {
+                return terms_left-- > 0;
+            }
+        }
+    }
+    if (def->opcode() == brass::Opcode::fconst_f64 && is_exact_int32_fconst(def->imm_f64())) {
+        return terms_left-- > 0;
+    }
+    if ((def->opcode() == brass::Opcode::add || def->opcode() == brass::Opcode::sub) &&
+        def->type() == Type::f64() && def->operand_count() == 2) {
+        return can_lower_to_int32_exact(def->operand(0), cur, allow_cross_block, terms_left) &&
+               can_lower_to_int32_exact(def->operand(1), cur, allow_cross_block, terms_left);
+    }
+    return false;
+}
+
+Value* emit_to_int32_exact(Builder& b, Value* v) {
+    const brass::Instruction* def = v->defining_instruction();
+    if (def->opcode() == brass::Opcode::sitofp_f64_i32) return def->operand(0);
+    if (def->opcode() == brass::Opcode::sitofp_f64_i64) return def->operand(0)->defining_instruction()->operand(0);
+    if (def->opcode() == brass::Opcode::fconst_f64) {
+        return b.build_iconst_i32(static_cast<int32_t>(static_cast<int64_t>(def->imm_f64())));
+    }
+    Value* lhs = emit_to_int32_exact(b, def->operand(0));
+    Value* rhs = emit_to_int32_exact(b, def->operand(1));
+    return def->opcode() == brass::Opcode::add ? b.build_add(lhs, rhs) : b.build_sub(lhs, rhs);
+}
+
 // ToInt32 of the Value or double `v` (`is_f64`): inline for a Number
 // int32_convertible accepts, else inline bit-extraction for f64 (zero calls,
 // so live XMM values in enclosing loops are never spilled across a call) or
@@ -454,7 +500,12 @@ bool lower_ops_instruction(
             if (op0->type() == Type::i32()) {
                 res_val = op0;
             } else if (op0->type() == Type::f64()) {
-                res_val = lower_to_int32(b, op0, /*is_f64=*/true, allow_cross_block);
+                int budget = 16;
+                if (can_lower_to_int32_exact(op0, b.current_block(), allow_cross_block, budget)) {
+                    res_val = emit_to_int32_exact(b, op0);
+                } else {
+                    res_val = lower_to_int32(b, op0, /*is_f64=*/true, allow_cross_block);
+                }
             } else {
                 Value* d = lowering->ensure_type(op0, Type::i64(), b);
                 res_val = lower_to_int32(b, d, /*is_f64=*/false, allow_cross_block);
