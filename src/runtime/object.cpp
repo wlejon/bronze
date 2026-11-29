@@ -345,8 +345,10 @@ ObjectHeader* ObjectHeader::cachedProtoHolder(uint32_t depth, bool& crossedDicti
     return cur;
 }
 
-bool ObjectHeader::chainIsCacheable() const noexcept {
-    if (!shape || !shape->readCacheable()) return false;
+bool ObjectHeader::chainIsCacheable(bool allowStableReceiverDict) const noexcept {
+    if (!shape || !(allowStableReceiverDict ? shape->receiverReadCacheable() : shape->readCacheable())) {
+        return false;
+    }
     // cachedProtoHolder's rule for a typed array or a String wrapper link.
     const bool hazard = runtime::rtTls()->array_index_hazard != 0;
     const ObjectHeader* cur = this;
@@ -387,6 +389,10 @@ void ObjectHeader::setPrototype(NonMovingArena& arena, Rooted<Value>& self, Shap
     {
         runtime::ShapeLeaveReason why(ShapeLeave::SetPrototype);
         toDictionary(arena, self);
+    }
+    if (auto* live = self.get().asObject<ObjectHeader>(); live->shape && live->shape->dict &&
+                                                          live->shape->dict->was_read_cached) {
+        detachCachedDictShape(live);
     }
     // Only the root of a transition tree carries a prototype, and a dictionary
     // shape belongs to exactly one object — so repointing its root moves this
@@ -463,10 +469,11 @@ Value ObjectHeader::getProp(Heap& heap, Rooted<Value>& key, InlineCacheSite* sit
         if (holder->shape && holder->shape->lookupProperty(prop_name, info)) {
             if (info.accessor) {
                 bool crossedDictionary = false;
-                if (site && shape && shape->readCacheable() &&
+                if (site && shape && shape->receiverReadCacheable() &&
                     (depth == 0 || cachedProtoHolder(depth, crossedDictionary) == holder)) {
                     if (InlineCache* into = site->slotForInstall(shape)) {
                         into->fillAccessor(shape, info.slot, depth);
+                        if (shape->isDictionary()) shape->dict->was_read_cached = true;
                     }
                 }
                 Rooted<Value> self{receiver ? *receiver : Value::fromObject(this)};
@@ -480,18 +487,12 @@ Value ObjectHeader::getProp(Heap& heap, Rooted<Value>& key, InlineCacheSite* sit
                 }
                 return callGetter(getter, self);
             }
-            // A dictionary receiver's shape is private to one object, so an
-            // entry naming it could only ever hit for that object and would go
-            // stale on its next delete — unless it is frozen and has no next
-            // delete (Shape::readCacheable). The proto-hit case fills only what
-            // the HIT path would accept — the walk is asked here rather than
-            // the condition restated, so the two cannot drift into disagreeing
-            // about the same entry.
             bool crossedDictionary = false;
-            if (site && shape && shape->readCacheable() &&
+            if (site && shape && shape->receiverReadCacheable() &&
                 (depth == 0 || cachedProtoHolder(depth, crossedDictionary) == holder)) {
                 if (InlineCache* into = site->slotForInstall(shape)) {
                     into->fill(shape, info.slot, depth);
+                    if (shape->isDictionary()) shape->dict->was_read_cached = true;
                 }
             }
             return holder->getSlot(info.slot);
@@ -694,9 +695,11 @@ ObjectHeader* ObjectHeader::setProp(Heap& heap, NonMovingArena& arena, Rooted<Va
         // A prototype's shape is never cached for a store: generated code's
         // inline store would overwrite a method without the epoch moving
         // (Shape::markObjectAsPrototype). Every such write lands here instead.
-        if ((setSite || ic) && !shape->isDictionary() && !shape->used_as_prototype) {
-            InlineCache* dst = setSite ? setSite->slotForSetInstall(shape) : ic;
-            dst->fillForStore(shape, own.slot);
+        if ((setSite || ic) && (!shape->isDictionary() || shape->sealedWriteCacheable()) &&
+            !shape->used_as_prototype) {
+            if (InlineCache* dst = setSite ? setSite->slotForSetInstall(shape) : ic) {
+                dst->fillForStore(shape, own.slot);
+            }
         }
         notePrototypeSlotOverwrite(own.slot);
         setSlot(own.slot, val.get());

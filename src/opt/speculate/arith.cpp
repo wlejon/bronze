@@ -58,6 +58,7 @@
 // checked `unbox.f64` first, which this does speculate), and an operation
 // with no Dynamic operand.
 
+#include <algorithm>
 #include "opt/speculate/sites.h"
 
 namespace bronze::opt::speculate {
@@ -105,6 +106,65 @@ ValueId toInt32(GuardBuilder& b, ValueId f) {
     conv.boxType = il::Type::F64;
     conv.operands = {f};
     return b.emitInst(std::move(conv));
+}
+
+bool isModularBitwiseOp(il::Op op) {
+    switch (op) {
+        case il::Op::BitAnd:
+        case il::Op::BitOr:
+        case il::Op::BitXor:
+        case il::Op::Shl:
+        case il::Op::Shr:
+        case il::Op::UShr:
+        case il::Op::BitNot:
+        case il::Op::ToInt32:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// True when an Add/Sub result in block `blk` of `generic` flows solely within
+// `blk` through an Add/Sub chain into bitwise/ToInt32 truncation.
+bool feedsModularBitwise(const il::Function& generic, BlockId block, uint32_t siteIdx, ValueId root) {
+    if (block >= generic.blocks.size() || root == kNoValue) return false;
+    const auto& insts = generic.blocks[block].instructions;
+    std::vector<ValueId> chain = {root};
+    auto inChain = [&](ValueId v) {
+        return std::find(chain.begin(), chain.end(), v) != chain.end();
+    };
+    bool sawBitwise = false;
+    const size_t limit = std::min<size_t>(insts.size(), static_cast<size_t>(siteIdx) + 48);
+    for (size_t j = static_cast<size_t>(siteIdx) + 1; j < limit; ++j) {
+        const il::Instruction& inst = insts[j];
+        bool usesChain = false;
+        for (ValueId op : inst.operands) {
+            if (inChain(op)) {
+                usesChain = true;
+                break;
+            }
+        }
+        if (il::isTerminator(inst.op)) {
+            for (ValueId arg : inst.target.args) {
+                if (inChain(arg)) return false;
+            }
+            for (ValueId arg : inst.elseTarget.args) {
+                if (inChain(arg)) return false;
+            }
+        }
+        if (!usesChain) continue;
+        if ((inst.op == il::Op::Add || inst.op == il::Op::Sub) && inst.result != kNoValue) {
+            if (chain.size() >= 24) return false;
+            chain.push_back(inst.result);
+            continue;
+        }
+        if (isModularBitwiseOp(inst.op)) {
+            sawBitwise = true;
+            continue;
+        }
+        return false;
+    }
+    return sawBitwise;
 }
 
 // ToInt32 of a Number operand, truncated inline whatever Number it holds: a
@@ -242,8 +302,22 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
     }
 
     const bool asInts = plan.form == ArithForm::Int;
+    const bool keepIntOperands =
+        !asInts && (site.op == il::Op::Add || site.op == il::Op::Sub) &&
+        feedsModularBitwise(ctx.generic, plan.block, plan.index, site.result);
     std::vector<ValueId> xs;
-    for (ValueId v : site.operands) xs.push_back(asInts ? asInt(b, v) : asDouble(b, v));
+    xs.reserve(site.operands.size());
+    for (size_t k = 0; k < site.operands.size(); ++k) {
+        const ValueId v = site.operands[k];
+        if (asInts) {
+            xs.push_back(asInt(b, v));
+        } else if (keepIntOperands && k < plan.operandTags.size() && plan.operandTags[k] == kTagInt &&
+                   b.typeOf(v) == il::Type::Dynamic) {
+            xs.push_back(b.emit(il::Op::I32ToF64, il::Type::F64, {asInt(b, v)}));
+        } else {
+            xs.push_back(asDouble(b, v));
+        }
+    }
     const il::Type num = asInts ? il::Type::I32 : il::Type::F64;
 
     switch (site.op) {

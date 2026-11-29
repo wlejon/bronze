@@ -248,9 +248,31 @@ uint64_t setIntegrity(Value receiver, IntegrityLevel want, const char* operation
         }
     }
 
+    if (target == Target::Plain && want == IntegrityLevel::Sealed) {
+        auto* obj = receiver.asObject<ObjectHeader>();
+        if (obj->shape != nullptr && obj->shape->isDictionary() && !obj->shape->dict->extensible &&
+            (obj->shape->dict->level == IntegrityLevel::Sealed ||
+             obj->shape->dict->level == IntegrityLevel::Frozen)) {
+            return receiver.rawBits();
+        }
+        if (receiver.asObject<HeapObjectHeader>()->flags == BRONZE_ABI_OBJ_FLAGS_PLAIN &&
+            obj->shape != nullptr && !obj->shape->isDictionary() && !obj->shape->used_as_prototype &&
+            !rtMaybeGlobalObjectShape(obj->shape)) {
+            Shape* prev = obj->shape;
+            Shape* shared = rtSharedSealedShape(rtArena(), prev);
+            runtime::noteShapeLeave(prev, shared, ShapeLeave::Integrity);
+            obj->shape = shared;
+            return receiver.rawBits();
+        }
+    }
+
     Rooted<Value> self{receiver};
     ObjectHeader* owner = integrityTableOwner(self, target);
     if (!owner) return Value::fromUndefined().rawBits();
+    if (owner->shape->dict->shared) {
+        ObjectHeader::reshapeDictionary(self);
+        owner = self.get().asObject<ObjectHeader>();
+    }
     Dictionary& d = *owner->shape->dict;
     // `preventExtensions` is [[PreventExtensions]] alone: 7.3.14's steps 4 and
     // 5 belong to `seal` and `freeze`, and running them here would take
@@ -258,13 +280,13 @@ uint64_t setIntegrity(Value receiver, IntegrityLevel want, const char* operation
     // difference `cases/object_prototype_statics` pins by deleting one
     // afterwards.
     if (want != IntegrityLevel::Open) stampEntries(d, want == IntegrityLevel::Frozen);
-    // A frozen dictionary is read-cacheable (Shape::readCacheable): inline
-    // caches, the element cache and the for-in cache may name its shape and
-    // keep its keys by address from here on, for as long as they like. So its
-    // shape outlives the object (releaseDictionaryShape) and its keys move to
-    // the arena, as a transition node's are. Nothing can be added to it again,
-    // so this happens once per key.
-    if (want == IntegrityLevel::Frozen) {
+    // A frozen or sealed dictionary is read-cacheable (Shape::readCacheable):
+    // inline caches, the element cache and the for-in cache may name its shape
+    // and keep its keys by address from here on, for as long as they like. So
+    // its shape outlives the object (releaseDictionaryShape) and its keys move
+    // to the arena, as a transition node's are.
+    if (want == IntegrityLevel::Frozen || want == IntegrityLevel::Sealed) {
+        owner->shape->immortal_dict = 1;
         for (DictEntry& e : d.entries) {
             if (StringHeader* key = e.key.string(); key && !key->isArena()) {
                 e.key = PropertyKey::forString(StringHeader::internToArena(rtArena(), key));

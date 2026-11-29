@@ -302,7 +302,9 @@ void Dictionary::releaseMemory() noexcept {
 void releaseDictionaryShape(void* shapePtr) {
     auto* shape = static_cast<Shape*>(shapePtr);
     Dictionary* d = shape->dict;
-    if (d->level == IntegrityLevel::Frozen || runtime::rtIcHarvestArmed()) {
+    if (!d) return;
+    if (d->level == IntegrityLevel::Frozen || d->level == IntegrityLevel::Sealed ||
+        d->was_read_cached || runtime::rtIcHarvestArmed()) {
         d->releaseMemory();
         return;
     }
@@ -391,13 +393,41 @@ void ObjectHeader::reshapeDictionary(Rooted<Value>& self) {
     Shape* fresh = new Shape();
     fresh->root = old->root;
     fresh->dict = new Dictionary(*old->dict);
+    fresh->dict->shared = false;
+    fresh->dict->was_read_cached = false;
     fresh->dict->retireAnswers();
     fresh->copyInlineSlots(old);
     fresh->used_as_prototype = old->used_as_prototype;
+    fresh->has_symbol_keys = old->has_symbol_keys;
+    fresh->immortal_dict =
+        (fresh->dict->level == IntegrityLevel::Frozen || fresh->dict->level == IntegrityLevel::Sealed) ? 1u : 0u;
     obj->shape = fresh;
     // The old shape is left to the finalizer already registered for it; a
-    // frozen table's shape outlives its object (releaseDictionaryShape), so
-    // no cache entry can come to name another object at its address.
+    // frozen/sealed or read-cached table's shape outlives its object
+    // (releaseDictionaryShape), so no cache entry can come to name another object.
+    Heap& heap = runtime::rtHeap();
+    if (heap.contains(obj)) {
+        heap.gc().add_finalizer(reinterpret_cast<uintptr_t>(obj), &releaseDictionaryShape, fresh);
+    }
+}
+
+void ObjectHeader::detachCachedDictShape(ObjectHeader* obj) {
+    if (!obj || !obj->shape || !obj->shape->isDictionary()) return;
+    Shape* old = obj->shape;
+    Dictionary* d = old->dict;
+    if (!d || !d->was_read_cached) return;
+    Shape* fresh = new Shape();
+    fresh->root = old->root;
+    fresh->copyInlineSlots(old);
+    fresh->mega_hash = nextShapeMegaHash();
+    fresh->used_as_prototype = old->used_as_prototype;
+    fresh->has_symbol_keys = old->has_symbol_keys;
+    fresh->immortal_dict = old->immortal_dict;
+    fresh->dict = d;
+    old->dict = nullptr;
+    d->was_read_cached = false;
+    if (d->read_cache_reshapes < 255) ++d->read_cache_reshapes;
+    obj->shape = fresh;
     Heap& heap = runtime::rtHeap();
     if (heap.contains(obj)) {
         heap.gc().add_finalizer(reinterpret_cast<uintptr_t>(obj), &releaseDictionaryShape, fresh);
@@ -425,6 +455,7 @@ bool ObjectHeader::deleteProperty(NonMovingArena& arena, PropertyKey name) {
         shape->dict->removeEntry(e);
         setSlot(slot, Value::fromUndefined());
         if (accessor) setSlot(slot + 1, Value::fromUndefined());
+        if (shape->dict->was_read_cached) detachCachedDictShape(this);
         return true;
     }
     PropertyInfo info;
@@ -457,6 +488,7 @@ bool ObjectHeader::deleteProperty(NonMovingArena& arena, PropertyKey name) {
     if (removed) {
         live->setSlot(info.slot, Value::fromUndefined());
         if (info.accessor) live->setSlot(info.slot + 1, Value::fromUndefined());
+        if (live->shape->dict->was_read_cached) detachCachedDictShape(live);
     }
     return removed;
 }
@@ -501,6 +533,10 @@ ObjectHeader* ObjectHeader::dictDefine(Heap& heap, NonMovingArena& arena, Rooted
     if (!obj->shape || !obj->shape->isDictionary()) {
         fatal("internal: a dictionary definition on an object that is not in dictionary mode");
     }
+    if (obj->shape->dict->shared) {
+        reshapeDictionary(self);
+        obj = self.get().asObject<ObjectHeader>();
+    }
     Dictionary& d = *obj->shape->dict;
 
     if (DictEntry* existing = d.find(name)) {
@@ -519,15 +555,18 @@ ObjectHeader* ObjectHeader::dictDefine(Heap& heap, NonMovingArena& arena, Rooted
         d.retireAnswers();
         out_slot = existing->slot;
         bumpProtoMutationEpoch();
+        if (d.was_read_cached) detachCachedDictShape(obj);
     } else {
         // The key the entry keeps (dictKeyToStore): never a young string,
         // which the next minor collection would move under it. Storing may
         // allocate, so the object is re-read from its root afterwards; the
         // table itself is off the heap and does not move.
+        if (d.was_read_cached) detachCachedDictShape(obj);
         PropertyKey stored = dictKeyToStore(heap, arena, name);
         obj = self.get().asObject<ObjectHeader>();
-        out_slot = d.allocateSlots(accessor ? 2u : 1u);
-        d.add(stored, out_slot, enumerable, accessor, /*writable=*/true, configurable);
+        Dictionary& liveDict = *obj->shape->dict;
+        out_slot = liveDict.allocateSlots(accessor ? 2u : 1u);
+        liveDict.add(stored, out_slot, enumerable, accessor, /*writable=*/true, configurable);
         // A depth > 0 entry can never be walking THROUGH this object — a
         // dictionary anywhere on the path is what `cachedProtoHolder` refuses
         // — and a negative entry never speaks for a chain with one on it
@@ -569,6 +608,7 @@ ObjectHeader* ObjectHeader::dictAddAbsent(Heap& heap, NonMovingArena& arena, Roo
     if (!obj->shape || !obj->shape->isDictionary()) {
         fatal("internal: a dictionary insert on an object that is not in dictionary mode");
     }
+    if (obj->shape->dict->was_read_cached) detachCachedDictShape(obj);
     Dictionary& d = *obj->shape->dict;
     out_slot = d.allocateSlots(1u);
     d.add(stored, out_slot, enumerable, /*accessor=*/false, writable, configurable);
@@ -593,6 +633,7 @@ Shape* rtSharedFrozenShape(NonMovingArena& arena, Shape* old) {
     frozen->copyInlineSlots(old);
     frozen->mega_hash = nextShapeMegaHash();
     frozen->has_symbol_keys = old->has_symbol_keys;
+    frozen->immortal_dict = 1;
     frozen->dict = new Dictionary();
     Dictionary& d = *frozen->dict;
     d.inlineSlots = old->inline_slots;
@@ -611,9 +652,42 @@ Shape* rtSharedFrozenShape(NonMovingArena& arena, Shape* old) {
     std::reverse(d.entries.begin(), d.entries.end());
     d.extensible = false;
     d.level = IntegrityLevel::Frozen;
+    d.shared = true;
     d.reindex();
     old->frozen_shape = frozen;
     return frozen;
+}
+
+Shape* rtSharedSealedShape(NonMovingArena& arena, Shape* old) {
+    if (old->sealed_shape != nullptr) return old->sealed_shape;
+    Shape* sealed = new Shape();
+    sealed->root = old->root;
+    sealed->copyInlineSlots(old);
+    sealed->mega_hash = nextShapeMegaHash();
+    sealed->has_symbol_keys = old->has_symbol_keys;
+    sealed->immortal_dict = 1;
+    sealed->dict = new Dictionary();
+    Dictionary& d = *sealed->dict;
+    d.inlineSlots = old->inline_slots;
+    for (const Shape* curr = old; curr != nullptr; curr = curr->parent) {
+        if (!curr->key.valid()) continue;
+        PropertyKey stored = curr->key;
+        if (StringHeader* key = stored.string(); key && !key->isArena()) {
+            stored = PropertyKey::forString(StringHeader::internToArena(arena, key));
+        }
+        d.entries.push_back(DictEntry{stored, curr->slot_index, curr->enumerable,
+                                      curr->accessor, curr->writable,
+                                      /*configurable=*/false});
+        const uint32_t past = curr->slot_index + curr->slotWidth();
+        if (past > d.nextSlot) d.nextSlot = past;
+    }
+    std::reverse(d.entries.begin(), d.entries.end());
+    d.extensible = false;
+    d.level = IntegrityLevel::Sealed;
+    d.shared = true;
+    d.reindex();
+    old->sealed_shape = sealed;
+    return sealed;
 }
 
 }  // namespace bronze

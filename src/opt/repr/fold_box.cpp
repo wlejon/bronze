@@ -45,6 +45,7 @@
 #include <cmath>
 #include <optional>
 
+#include "abi/bronze_abi.h"
 #include "il/effects.h"
 #include "opt/core/cfg.h"
 #include "opt/core/uses.h"
@@ -103,8 +104,9 @@ private:
     bool foldEquality(BlockId b, size_t i, const BoxSource& l, const BoxSource& r);
     bool foldRelational(BlockId b, size_t i, const BoxSource& l, const BoxSource& r);
     bool narrowCompare(BlockId b, size_t i);
-    // `x` as an f64 operand: itself, or an `i32.to_f64` planned before (b, i).
     ValueId asF64(BlockId b, size_t i, const BoxSource& s);
+    ValueId asExactInt32(BlockId b, size_t i, const BoxSource& s, bool& isConst);
+    bool foldUint32LoadToInt32(BlockId b, size_t i, ValueId f64Load);
 
     PhaseContext& ctx_;
     il::Function& fn_;
@@ -200,6 +202,8 @@ void BoxFolder::visit(BlockId b, size_t i) {
                         redundancy::makeI32Constant(inst, k->constant);
                         changed_ = true;
                     }
+                    ++ctx_.stats.conversionsFolded;
+                } else if (foldUint32LoadToInt32(b, i, inst.operands[0])) {
                     ++ctx_.stats.conversionsFolded;
                 }
                 return;
@@ -363,17 +367,59 @@ ValueId BoxFolder::asF64(BlockId b, size_t i, const BoxSource& s) {
     return v;
 }
 
+ValueId BoxFolder::asExactInt32(BlockId b, size_t i, const BoxSource& s, bool& isConst) {
+    isConst = false;
+    if (s.type == Type::I32) return s.value;
+    if (s.type != Type::F64) return kNoValue;
+    const std::optional<Int32Source> k = exactInt32(fn_, defs_, s.value);
+    if (!k) return kNoValue;
+    if (!k->isConst) return k->value;
+    isConst = true;
+    il::Instruction c = makeConstI32(fn_, k->constant, fn_.blocks[b].instructions[i].span);
+    const ValueId v = c.result;
+    edits_.insertBefore(b, i, std::move(c));
+    return v;
+}
+
+bool BoxFolder::foldUint32LoadToInt32(BlockId b, size_t i, ValueId f64Load) {
+    const il::Instruction* d = defs_.defInstIs(fn_, f64Load, Op::TypedLoad);
+    if (!d || d->type != Type::F64 || d->immI32 != BRONZE_ABI_TA_KIND_UINT32 || d->operands.size() != 2) {
+        return false;
+    }
+    const DefSite& site = defs_.def(f64Load);
+    if (site.kind != DefSite::Kind::Instruction || site.block != b || site.index >= i) return false;
+    const il::LocSet viewLocs = il::Loc::Views | il::Loc::TypedElements;
+    const auto& insts = fn_.blocks[b].instructions;
+    for (size_t k = static_cast<size_t>(site.index) + 1; k < i; ++k) {
+        const il::Effects fx = il::effectsOf(insts[k]);
+        if (fx.callsUnknown || fx.barrier || fx.writes.intersects(viewLocs)) return false;
+    }
+    il::Instruction& inst = fn_.blocks[b].instructions[i];
+    const std::vector<ValueId> ops = d->operands;
+    rewriteInPlace(inst, Op::TypedLoad, ops);
+    inst.immI32 = BRONZE_ABI_TA_KIND_INT32;
+    changed_ = true;
+    return true;
+}
+
 bool BoxFolder::foldEquality(BlockId b, size_t i, const BoxSource& l, const BoxSource& r) {
     il::Instruction& inst = fn_.blocks[b].instructions[i];
     if (isNumeric(l.type) && isNumeric(r.type)) {
         if (l.type == r.type) {
             rewriteInPlace(inst, Op::CmpEq, {l.value, r.value});
+            if (l.type == Type::F64) narrowCompare(b, i);
         } else {
-            const ValueId a = asF64(b, i, l);
-            const ValueId c = asF64(b, i, r);
-            // asF64 may have grown the block's plan, not the block: `inst`
-            // is still valid.
-            rewriteInPlace(fn_.blocks[b].instructions[i], Op::CmpEq, {a, c});
+            bool c0 = false;
+            bool c1 = false;
+            const ValueId i0 = asExactInt32(b, i, l, c0);
+            const ValueId i1 = asExactInt32(b, i, r, c1);
+            if (i0 != kNoValue && i1 != kNoValue) {
+                rewriteInPlace(fn_.blocks[b].instructions[i], Op::CmpEq, {i0, i1});
+            } else {
+                const ValueId a = asF64(b, i, l);
+                const ValueId c = asF64(b, i, r);
+                rewriteInPlace(fn_.blocks[b].instructions[i], Op::CmpEq, {a, c});
+            }
         }
         changed_ = true;
         return true;
@@ -408,10 +454,20 @@ bool BoxFolder::foldRelational(BlockId b, size_t i, const BoxSource& l, const Bo
     ValueId a = l.value;
     ValueId c = r.value;
     if (l.type != r.type) {
+        bool c0 = false;
+        bool c1 = false;
+        const ValueId i0 = asExactInt32(b, i, l, c0);
+        const ValueId i1 = asExactInt32(b, i, r, c1);
+        if (i0 != kNoValue && i1 != kNoValue) {
+            rewriteInPlace(fn_.blocks[b].instructions[i], op, {i0, i1});
+            changed_ = true;
+            return true;
+        }
         a = asF64(b, i, l);
         c = asF64(b, i, r);
     }
     rewriteInPlace(fn_.blocks[b].instructions[i], op, {a, c});
+    if (l.type == Type::F64 && r.type == Type::F64) narrowCompare(b, i);
     changed_ = true;
     return true;
 }

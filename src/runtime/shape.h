@@ -187,6 +187,9 @@ public:
     // they need no check of their own. Monotone, like the words above; no
     // generated code reads it.
     bool watched{false};
+    // True once this dictionary shape is guaranteed to outlive any IC / mega-cache
+    // reference to it (`Frozen`, `Sealed`, or detached read-cached dictionary).
+    uint8_t immortal_dict{0};
     // On a ROOT: how many overflow slots a transition run gives an object born
     // here that has no block yet (runtime/transition_run.cpp) — the most any
     // published run on this root's objects needed, so one allocation serves
@@ -244,6 +247,9 @@ public:
     // Shared frozen dictionary shape derived cleanly from this transition shape
     // by Object.freeze(plainObj), so freezing many instances shares one shape.
     Shape* frozen_shape{nullptr};
+    // Shared sealed dictionary shape derived cleanly from this transition shape
+    // by Object.seal(plainObj), so sealing many instances shares one shape.
+    Shape* sealed_shape{nullptr};
 
     // The slot-number split (bronze_abi.h BRONZE_ABI_OBJ_OVERFLOW_SLOT): a slot
     // below it is an inline Value, slot kOverflowSlot + i is Value i of the
@@ -384,7 +390,25 @@ public:
     // arena node and immortal, so an entry can never come to name a different
     // object at a reused address. Write paths keep refusing every dictionary.
     bool readCacheable() const noexcept {
-        return dict == nullptr || dict->level == IntegrityLevel::Frozen;
+        return dict == nullptr || dict->level == IntegrityLevel::Frozen ||
+               dict->level == IntegrityLevel::Sealed;
+    }
+
+    // Receiver-side IC caching (read / absent): also admits mutable dictionaries
+    // not used as prototypes, within `kMaxReadCacheReshapes` detachments so
+    // any structural change (add/delete/redefine/setPrototype) retires the old
+    // shape pointer and leaves prototype chains and for-in caches untouched.
+    bool receiverReadCacheable() const noexcept {
+        return readCacheable() ||
+               (!used_as_prototype && !uncacheable &&
+                dict->read_cache_reshapes < Dictionary::kMaxReadCacheReshapes);
+    }
+
+    // Own-slot write IC caching: allowed on shared `Object.seal` shapes where
+    // every property is non-configurable and no new properties can be added.
+    bool sealedWriteCacheable() const noexcept {
+        return dict != nullptr && dict->shared && dict->level == IntegrityLevel::Sealed &&
+               !used_as_prototype;
     }
 
     // May a read's chain entry walk through, or take its holder at, an object
@@ -606,6 +630,7 @@ static_assert(offsetof(Shape, family_stamp) == BRONZE_ABI_SHAPE_FAMILY_OFFSET);
 static_assert(offsetof(Shape, double_slots) == BRONZE_ABI_SHAPE_DOUBLESLOTS_OFFSET);
 static_assert(offsetof(Shape, repr) == BRONZE_ABI_SHAPE_REPR_OFFSET);
 static_assert(offsetof(Shape, repr_generalized) == BRONZE_ABI_SHAPE_REPR_GENERALIZED_OFFSET);
+static_assert(offsetof(Shape, immortal_dict) == BRONZE_ABI_SHAPE_IMMORTAL_DICT_OFFSET);
 static_assert(offsetof(Shape, object_slots) == BRONZE_ABI_SHAPE_OBJECTSLOTS_OFFSET);
 static_assert(offsetof(Shape, slot_keys) == BRONZE_ABI_SHAPE_SLOTKEYS_OFFSET);
 #if defined(__clang__) || defined(__GNUC__)

@@ -514,7 +514,7 @@ struct ObjectHeader {
     // Shape::addProperty carries the mark across transitions, so this holds
     // for every real chain — asking anyway is what keeps it a fact about the
     // cache rather than a fact about two other files.
-    bool chainIsCacheable() const noexcept;
+    bool chainIsCacheable(bool allowStableReceiverDict = false) const noexcept;
 
     // Called before a write REPLACES the value in own data slot `slot`. A
     // method-call site's DIRECT entry caches the code of a function it found on
@@ -581,6 +581,9 @@ struct ObjectHeader {
     // For the one change made to a FROZEN object (rt_replaceable_builtins.h):
     // a frozen table's shape is read-cacheable because nothing can change it.
     static void reshapeDictionary(Rooted<Value>& self);
+    // Retires a read-cached mutable dictionary shape shell (keeping it
+    // immortal so stale ICs miss cleanly) and gives `obj` a fresh shape.
+    static void detachCachedDictShape(ObjectHeader* obj);
 
     // Define an own property on a DICTIONARY-mode object, returning the live
     // object and, through `out_slot`, where the property's value goes. A name

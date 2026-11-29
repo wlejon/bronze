@@ -44,9 +44,13 @@ constexpr const char* kElemCellStub = "__bronze_elem_cell_stub";
 void build_elem_cell_stub(Function* fn);
 
 // (i64 obj, i64 ctor, i64 cell) -> i32: an `instanceof` with a site cell
-// (elem_cells.h): the cell's answer, else bronze_instanceof_cell.
+// (elem_cells.h): the cell's answer or mega_instanceof hit, else walk_sym.
 constexpr const char* kInstanceofStub = "__bronze_instanceof_stub";
-void build_instanceof_stub(Function* fn);
+void build_instanceof_stub(Function* fn, const std::string& walk_sym);
+// (i64 obj, i64 ctor, i64 cell, i64 ptr, i64 shape0, i64 target) -> i32:
+// cold prototype-chain walk and cache fill behind __bronze_instanceof_stub.
+constexpr const char* kInstanceofWalkStub = "__bronze_instanceof_walk_stub";
+void build_instanceof_walk_stub(Function* fn);
 
 // (i64 obj, i64 key) -> i64: a computed read no cell answers (no cell, or one
 // that has stopped taking fills): the thread's computed-read table

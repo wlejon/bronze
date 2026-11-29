@@ -50,10 +50,11 @@ void rtInstallAbsentEntry(InlineCacheSite* site, Value objVal, const std::string
     if (keyStr == "length" || rtKeyAsIndex(keyStr, index)) return;
 
     auto* obj = reinterpret_cast<ObjectHeader*>(hdr);
-    if (!obj->chainIsCacheable()) return;
+    if (!obj->chainIsCacheable(/*allowStableReceiverDict=*/true)) return;
 
     if (InlineCache* into = site->slotForInstall(obj->shape)) {
         into->fillAbsent(obj->shape);
+        if (obj->shape->isDictionary()) obj->shape->dict->was_read_cached = true;
     }
 }
 

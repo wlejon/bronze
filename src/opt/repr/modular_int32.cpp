@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
+#include "il/effects.h"
 #include "opt/core/cfg.h"
 #include "opt/core/uses.h"
 #include "opt/repr/phases.h"
@@ -30,11 +31,27 @@ using il::Op;
 using il::Type;
 
 constexpr uint64_t kMaxSafeBound = uint64_t{1} << 52;
-constexpr uint32_t kMaxTreeOps = 16;
+constexpr uint32_t kMaxTreeOps = 24;
 
 bool isIntegerTypedLoad(const il::Instruction& d) {
     return d.op == Op::TypedLoad && d.type == Type::F64 &&
            d.immI32 >= BRONZE_ABI_TA_KIND_INT8 && d.immI32 <= BRONZE_ABI_TA_KIND_UINT32;
+}
+
+bool canReissueUint32LoadInBlock(const il::Function& fn, const DefUse& defs, BlockId block, uint32_t beforeIdx,
+                                 ValueId v, const il::Instruction& d) {
+    if (d.immI32 != BRONZE_ABI_TA_KIND_UINT32 || d.operands.size() != 2) return false;
+    const DefSite& site = defs.def(v);
+    if (site.kind != DefSite::Kind::Instruction || site.block != block || site.index >= beforeIdx) {
+        return false;
+    }
+    const il::LocSet viewLocs = il::Loc::Views | il::Loc::TypedElements;
+    const auto& insts = fn.blocks[block].instructions;
+    for (uint32_t k = site.index + 1; k < beforeIdx; ++k) {
+        const il::Effects fx = il::effectsOf(insts[k]);
+        if (fx.callsUnknown || fx.barrier || fx.writes.intersects(viewLocs)) return false;
+    }
+    return true;
 }
 
 uint64_t treeBound(const il::Function& fn, const DefUse& defs, BlockId block, uint32_t beforeIdx,
@@ -95,11 +112,19 @@ ValueId emitModularI32(il::Function& fn, const DefUse& defs, BlockId block, uint
     } else if (isIntegerTypedLoad(*d)) {
         out = newValue(fn);
         il::Instruction inst;
-        inst.op = Op::ToInt32;
-        inst.type = Type::I32;
-        inst.boxType = Type::F64;
-        inst.result = out;
-        inst.operands = {v};
+        if (canReissueUint32LoadInBlock(fn, defs, block, beforeIdx, v, *d)) {
+            inst.op = Op::TypedLoad;
+            inst.type = Type::I32;
+            inst.immI32 = BRONZE_ABI_TA_KIND_INT32;
+            inst.result = out;
+            inst.operands = d->operands;
+        } else {
+            inst.op = Op::ToInt32;
+            inst.type = Type::I32;
+            inst.boxType = Type::F64;
+            inst.result = out;
+            inst.operands = {v};
+        }
         inst.span = d->span;
         edits.insertBefore(block, beforeIdx, std::move(inst));
     } else {

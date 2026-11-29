@@ -138,12 +138,26 @@ static void arrayAbsentFill(uint32_t keyIndex) {
     if (!protoShape || !keyHeader) return;
     const std::string& keyStr = rtKeyString(keyIndex);
     if (rtArrayMethodId(keyStr) != UINT32_MAX || rtArrayMemberUnimplemented(keyStr)) return;
+    if (const Value ap = rtArrayPrototypeObjectIfBuilt(); ap.isObject()) {
+        Value added;
+        if (rtIntrinsicAdditionAt(ap.asObject<ObjectHeader>(), PropertyKey::forString(keyHeader), added)) {
+            return;
+        }
+    }
     PropertyInfo info;
     if (const_cast<Shape*>(protoShape)->lookupProperty(PropertyKey::forString(keyHeader), info)) return;
     ArrayAbsentMemo::Slot& slot = t_arrayAbsent.slots[keyIndex % ArrayAbsentMemo::kSlots];
     slot.keyIndex = keyIndex;
     slot.objectProtoShape = protoShape;
     slot.epoch = protoMutationEpoch();
+}
+
+static void installBareArrayAbsentIc(InlineCacheSite* site, const ArrayHeader* arr, uint32_t keyIndex) {
+    if (!site || !arr->shape || rtIcHarvestArmed()) return;
+    if (InlineCache* into = site->slotForInstall(arr->shape)) {
+        into->fillAbsent(arr->shape);
+    }
+    rtMegaPropFill(site, arr->shape, keyIndex);
 }
 
 static uint64_t propGetHelperBody(uint64_t objBits, uint32_t keyIndex, uint64_t* icEntry) {
@@ -285,11 +299,17 @@ static uint64_t propGetHelperBody(uint64_t objBits, uint32_t keyIndex, uint64_t*
             if (ki.isLength) {
                 return Value::fromDouble(reinterpret_cast<const ArrayHeader*>(fastHdr)->length).rawBits();
             }
-            if (reinterpret_cast<const ArrayHeader*>(fastHdr)->isBare()) {
-                if (arrayAbsentHit(keyIndex)) return BRONZE_ABI_UNDEFINED_BITS;
+            if (const auto* bareArr = reinterpret_cast<const ArrayHeader*>(fastHdr); bareArr->isBare()) {
+                if (arrayAbsentHit(keyIndex)) {
+                    installBareArrayAbsentIc(site, bareArr, keyIndex);
+                    return BRONZE_ABI_UNDEFINED_BITS;
+                }
                 const uint64_t result =
                     propGetByName(objVal, &rtKeyString(keyIndex), rtKeyHeader(keyIndex), site);
-                if (result == BRONZE_ABI_UNDEFINED_BITS) arrayAbsentFill(keyIndex);
+                if (result == BRONZE_ABI_UNDEFINED_BITS) {
+                    arrayAbsentFill(keyIndex);
+                    if (arrayAbsentHit(keyIndex)) installBareArrayAbsentIc(site, bareArr, keyIndex);
+                }
                 return result;
             }
         } else if (fastHdr->flags == HeapKind::Function) {

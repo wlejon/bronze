@@ -151,6 +151,15 @@ public:
     // removal, retirement or integrity change moves the thread's global-read
     // epoch, which those cells hold while it stands.
     bool notifiesGlobalReads{false};
+    // Shared immutable-layout frozen or sealed dictionary shape cached on its
+    // source transition shape; must reshape before any per-object mutation.
+    bool shared{false};
+    // Set once any read IC (way or mega_prop, own/chain/absent) names this
+    // dictionary shape; mutable dictionaries detach to a fresh shape shell on
+    // structural change so stale ICs miss cleanly.
+    bool was_read_cached{false};
+    uint8_t read_cache_reshapes{0};
+    static constexpr uint8_t kMaxReadCacheReshapes = 8;
 
     const DictEntry* find(PropertyKey name) const noexcept;
     DictEntry* find(PropertyKey name) noexcept;
@@ -220,5 +229,7 @@ private:
 
 // Shared read-cacheable frozen dictionary shape cached on `old->frozen_shape`.
 Shape* rtSharedFrozenShape(NonMovingArena& arena, Shape* old);
+// Shared read/write-cacheable sealed dictionary shape cached on `old->sealed_shape`.
+Shape* rtSharedSealedShape(NonMovingArena& arena, Shape* old);
 
 }  // namespace bronze

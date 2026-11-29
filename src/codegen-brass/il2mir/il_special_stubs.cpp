@@ -37,13 +37,10 @@ Value* tls(Builder& b) {
 
 }  // namespace
 
-// An `instanceof` site's stub (BRONZE_ABI_INSTANCEOF_CELL_*): while `ctor`
-// matches the cell's instance & statics shapes and prototype epoch (covering
-// JS ctors and eligible natives like TypedArray/Number/Map/Set), answers
-// primitives false, Plain/TypedArray by memo shape or kMaxInstanceofWalk links,
-// and bare Arrays by memoized `rtArrayShape` before falling back to the helper.
-void build_instanceof_stub(Function* fn) {
-    constexpr int kMaxInstanceofWalk = 8;
+// An `instanceof` site's fast stub (BRONZE_ABI_INSTANCEOF_CELL_*): checks
+// ctor shapes & epoch, primitive tag, cell memo, and TLS mega_instanceof,
+// delegating the 8-link prototype walk and cache fill to walk_sym.
+void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     constexpr int32_t kFunctionHeaderLow = (BRONZE_ABI_OBJ_FLAGS_FUNCTION << 16) | BRONZE_ABI_TAG_OBJECT;
     constexpr int32_t kArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
     constexpr int32_t kTypedArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_TYPED_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
@@ -63,17 +60,11 @@ void build_instanceof_stub(Function* fn) {
     BasicBlock* memo_hit = b.append_block("io_memo_hit");
     BasicBlock* mega_probe = b.append_block("io_mega");
     BasicBlock* mega_hit = b.append_block("io_mega_hit");
-    BasicBlock* walk = b.append_block("io_walk");
-    BasicBlock* yes = b.append_block("io_yes");
-    BasicBlock* no = b.append_block("io_no");
+    BasicBlock* walk_bb = b.append_block("io_walk_call");
+    walk_bb->set_cold();
     BasicBlock* helper = b.append_block("io_helper");
+    helper->set_cold();
     auto word_at = [&](int32_t w) { return b.build_load(Type::i64(), cell, w * 8); };
-    auto plain_at = [&](Value* p) {
-        return b.build_eq(b.build_load(Type::i32(), p, 0), b.build_iconst_i32(kPlainHeaderLow));
-    };
-    auto ta_at = [&](Value* p) {
-        return b.build_eq(b.build_load(Type::i32(), p, 0), b.build_iconst_i32(kTypedArrayHeaderLow));
-    };
 
     b.position_at_end(entry);
     Value* cptr = b.build_xor(ctor, imm(b, static_cast<int64_t>(kObjectTagBits)));
@@ -125,15 +116,55 @@ void build_instanceof_stub(Function* fn) {
         b.build_eq(b.build_load(Type::i64(), mega_at, 0), shape0),
         b.build_and(b.build_eq(b.build_load(Type::i64(), mega_at, 8), target),
                     b.build_eq(b.build_load(Type::i64(), mega_at, 16), cur_epoch)));
-    b.build_br_if(mega_match, mega_hit, walk);
+    b.build_br_if(mega_match, mega_hit, walk_bb);
     b.position_at_end(mega_hit);
     b.build_ret(b.build_trunc_i32(b.build_load(Type::i64(), mega_at, 24)));
 
-    b.position_at_end(walk);
+    b.position_at_end(walk_bb);
+    b.build_ret(b.build_call(walk_sym, Type::i32(), {obj, ctor, cell, ptr, shape0, target}));
+
+    b.position_at_end(primitive);
+    b.build_ret(b.build_iconst_i32(0));
+    b.position_at_end(helper);
+    b.build_ret(b.build_call("bronze_instanceof_cell", Type::i32(), {obj, ctor, cell}));
+    fn->rebuild_cfg_predecessors();
+}
+
+void build_instanceof_walk_stub(Function* fn) {
+    constexpr int kMaxInstanceofWalk = 8;
+    constexpr int32_t kTypedArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_TYPED_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
+    Builder b(*fn->parent());
+    b.set_function(fn);
+    BasicBlock* entry = b.append_block("entry");
+    Value* obj = b.add_block_param(entry, Type::i64());
+    Value* ctor = b.add_block_param(entry, Type::i64());
+    Value* cell = b.add_block_param(entry, Type::i64());
+    Value* ptr = b.add_block_param(entry, Type::i64());
+    Value* shape0 = b.add_block_param(entry, Type::i64());
+    Value* target = b.add_block_param(entry, Type::i64());
+    BasicBlock* yes = b.append_block("iow_yes");
+    BasicBlock* no = b.append_block("iow_no");
+    BasicBlock* helper = b.append_block("iow_helper");
+    auto plain_at = [&](Value* p) {
+        return b.build_eq(b.build_load(Type::i32(), p, 0), b.build_iconst_i32(kPlainHeaderLow));
+    };
+    auto ta_at = [&](Value* p) {
+        return b.build_eq(b.build_load(Type::i32(), p, 0), b.build_iconst_i32(kTypedArrayHeaderLow));
+    };
+
+    b.position_at_end(entry);
+    Value* tls_base = tls(b);
+    Value* cur_epoch = b.build_load(Type::i64(), tls_base, BRONZE_TLS_PROTO_EPOCH_OFF);
+    Value* h_raw = b.build_mul(
+        b.build_xor(b.build_lshr(shape0, imm(b, 4)), b.build_lshr(target, imm(b, 4))),
+        imm(b, static_cast<int64_t>(0x9e3779b97f4a7c15ULL)));
+    Value* mega_idx = b.build_lshr(h_raw, imm(b, 64 - BRONZE_ABI_MEGA_INSTANCEOF_BITS));
+    Value* mega_at = b.build_add(
+        tls_base, b.build_add(b.build_shl(mega_idx, imm(b, 5)), imm(b, BRONZE_TLS_MEGA_INSTANCEOF_OFF)));
     Value* cur = ptr;
     for (int link = 1; link <= kMaxInstanceofWalk; ++link) {
         const bool last = link == kMaxInstanceofWalk;
-        const std::string at = "io_link" + std::to_string(link);
+        const std::string at = "iow_link" + std::to_string(link);
         BasicBlock* here = b.current_block();
         BasicBlock* plain = b.append_block(at + "_plain");
         BasicBlock* rooted = b.append_block(at + "_root");
@@ -164,16 +195,19 @@ void build_instanceof_stub(Function* fn) {
         cur = pptr;
     }
 
-    // Cache non-dictionary receiver shapes in the cell and TLS mega-cache.
+    // Cache non-dictionary and immortal (sealed/frozen) dictionary shapes in
+    // both the site cell and TLS mega_instanceof table.
     auto remember = [&](BasicBlock* from_bb, int64_t answer, const char* tag) {
-        BasicBlock* bb_store_mega = b.append_block(std::string("io_store_mega_") + tag);
-        BasicBlock* bb_done = b.append_block(std::string("io_done_") + tag);
+        BasicBlock* bb_store_mega = b.append_block(std::string("iow_store_mega_") + tag);
+        BasicBlock* bb_done = b.append_block(std::string("iow_done_") + tag);
         b.position_at_end(from_bb);
-        Value* is_dict = b.build_ne(b.build_load(Type::i64(), shape0, BRONZE_ABI_SHAPE_DICT_OFFSET), imm(b, 0));
+        Value* dict_ptr = b.build_load(Type::i64(), shape0, BRONZE_ABI_SHAPE_DICT_OFFSET);
+        Value* immortal = b.build_zext_i64(b.build_load(Type::i8(), shape0, BRONZE_ABI_SHAPE_IMMORTAL_DICT_OFFSET));
+        Value* cacheable = b.build_or(b.build_eq(dict_ptr, imm(b, 0)), b.build_ne(immortal, imm(b, 0)));
         b.build_store(Type::i64(), cell, BRONZE_ABI_INSTANCEOF_CELL_SHAPE * 8,
-                      b.build_select(is_dict, imm(b, 0), shape0));
+                      b.build_select(cacheable, shape0, imm(b, 0)));
         b.build_store(Type::i64(), cell, BRONZE_ABI_INSTANCEOF_CELL_ANSWER * 8, imm(b, answer));
-        b.build_br_if(is_dict, bb_done, {}, bb_store_mega, {});
+        b.build_br_if(cacheable, bb_store_mega, bb_done);
         b.position_at_end(bb_store_mega);
         b.build_store(Type::i64(), mega_at, 0, shape0);
         b.build_store(Type::i64(), mega_at, 8, target);
@@ -185,8 +219,6 @@ void build_instanceof_stub(Function* fn) {
     };
     remember(yes, 1, "yes");
     remember(no, 0, "no");
-    b.position_at_end(primitive);
-    b.build_ret(b.build_iconst_i32(0));
     b.position_at_end(helper);
     b.build_ret(b.build_call("bronze_instanceof_cell", Type::i32(), {obj, ctor, cell}));
     fn->rebuild_cfg_predecessors();
