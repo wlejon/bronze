@@ -125,7 +125,7 @@ Value rtMakeHandle(void* data, HandleDestructor dtor, Finalize when, Value proto
         // caches that come with it, which is the point of being born on the
         // prototype instead of setPrototypeOf'd onto it (that route is
         // dictionary mode forever).
-        shape = rtRootShapeForPrototype(prototype);
+        shape = rtDefaultRootShapeForPrototype(prototype);
     } else {
         if (!g_handleShape) g_handleShape = rtNewRootShape(Value::fromNull());
         shape = g_handleShape;

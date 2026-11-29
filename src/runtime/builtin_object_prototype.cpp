@@ -286,7 +286,10 @@ bool rtObjectSetPrototypeOfOrdinary(Rooted<Value>& self, Rooted<Value>& proto) {
             link = Value(objectGetPrototypeOf(0, 0, 1, call));
         }
     }
-    Shape* newRoot = rtRootShapeForPrototype(proto.get());
+    const bool hasInternal = isPlainObject(self.get()) &&
+                             self.get().asObject<ObjectHeader>()->internalSlotCount() != 0;
+    Shape* newRoot = hasInternal ? rtDefaultRootShapeForPrototype(proto.get())
+                                 : rtRootShapeForPrototype(proto.get());
     ObjectHeader::setPrototype(rtArena(), self, newRoot);
     return true;
 }

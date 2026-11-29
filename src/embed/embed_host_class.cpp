@@ -5,7 +5,10 @@
 #include <unordered_map>
 
 #include "runtime/fatal.h"
+#include "runtime/heap.h"
 #include "runtime/native_handle.h"
+#include "runtime/object.h"
+#include "runtime/proxy.h"
 #include "runtime/realm.h"
 
 namespace bronze::embed {
@@ -179,6 +182,29 @@ Value setPrototype(Value obj, Value proto) {
     const Value args[2] = {objP.get(), protoP.get()};
     call(setProto.get(), undefined(), std::span<const Value>(args, 2));
     return objP.get();
+}
+
+Value getPrototype(Value obj) {
+    if (!obj.isObject()) return Value::fromNull();
+    const auto* hdr = reinterpret_cast<const HeapObjectHeader*>(obj.asObject<void>());
+    if (hdr->tag != static_cast<uint16_t>(Tag::Object) ||
+        !HeapKind::carriesShape(hdr->flags)) {
+        return Value::fromNull();
+    }
+    const auto* oh = reinterpret_cast<const ObjectHeader*>(hdr);
+    Value p = oh->shape ? oh->shape->prototypeValue() : Value::fromUndefined();
+    return p.isUndefined() ? Value::fromNull() : p;
+}
+
+Value proxyTarget(Value val) {
+    if (!val.isObject()) return Value::fromUndefined();
+    const auto* hdr = reinterpret_cast<const HeapObjectHeader*>(val.asObject<void>());
+    if (hdr->tag != static_cast<uint16_t>(Tag::Object) ||
+        hdr->flags != HeapKind::Proxy) {
+        return Value::fromUndefined();
+    }
+    const auto* ph = reinterpret_cast<const ProxyHeader*>(hdr);
+    return ph->revoked() ? Value::fromUndefined() : ph->target.get();
 }
 
 void HostClass::inherit(const HostClass& base) const {

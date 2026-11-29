@@ -98,6 +98,8 @@ private:
 };
 
 BRONZE_EMBED_API Value setPrototype(Value obj, Value proto);
+BRONZE_EMBED_API Value getPrototype(Value obj);
+BRONZE_EMBED_API Value proxyTarget(Value val);
 BRONZE_EMBED_API Value hostArrayOf(size_t count, const std::function<Value(size_t)>& make);
 
 }  // namespace bronze::embed
