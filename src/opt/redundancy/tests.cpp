@@ -272,6 +272,13 @@ ValueId knownConstructResult(const il::Instruction& inst, const FactEnv& facts, 
     return *object ? r : inst.operands[1];
 }
 
+ValueId knownPatternCheckResult(const il::Instruction& inst, const FactEnv& facts, const ValueView& values) {
+    if (inst.op != Op::PatternCheck || inst.operands.size() != 1) return kNoValue;
+    const ValueId x = inst.operands[0];
+    if (isNullishTest(facts, tagByDefinition(values, x), x) == false) return x;
+    return kNoValue;
+}
+
 std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& facts,
                                     const ExprTable& exprs, const ValueView& values) {
     if (inst.result == kNoValue || inst.type != Type::Bool || inst.operands.empty()) return std::nullopt;

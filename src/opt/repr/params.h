@@ -79,6 +79,7 @@ struct ParamPlan {
     ValueId id = kNoValue;    // the parameter's value id
     il::Type type = il::Type::Void;
     bool widened = false;     // F64, with an I32 argument on some edge
+    bool truncateF64 = false; // I32, truncating any F64 edge argument with ToInt32
 };
 
 // Rule 2's solution: the parameters to retype, in block then parameter

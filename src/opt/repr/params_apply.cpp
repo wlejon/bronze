@@ -56,6 +56,23 @@ public:
         return v;
     }
 
+    ValueId toInt32(ValueId x) {
+        for (const auto& [from, to] : i32_) {
+            if (from == x) return to;
+        }
+        il::Instruction conv;
+        conv.op = Op::ToInt32;
+        conv.type = Type::I32;
+        conv.boxType = Type::F64;
+        conv.result = newValue(fn_);
+        conv.operands = {x};
+        conv.span = span_;
+        const ValueId v = conv.result;
+        i32_.emplace_back(x, v);
+        made_.push_back(std::move(conv));
+        return v;
+    }
+
     ValueId constI32(int32_t c) {
         for (const auto& [value, id] : consts_) {
             if (value == c) return id;
@@ -73,6 +90,7 @@ private:
     il::Function& fn_;
     Span span_;
     std::vector<std::pair<ValueId, ValueId>> f64_;
+    std::vector<std::pair<ValueId, ValueId>> i32_;
     std::vector<std::pair<int32_t, ValueId>> consts_;
     std::vector<il::Instruction> made_;
 };
@@ -90,7 +108,8 @@ private:
     void rewriteEdges();
     // The typed value of type `t` an edge from `from` passes where it passed
     // the dynamic `a`.
-    ValueId typedArg(const DefUse& defs, ValueId a, BlockId from, Type t, EdgeConversions& conv) const;
+    ValueId typedArg(const DefUse& defs, ValueId a, BlockId from, Type t, bool truncateF64,
+                     EdgeConversions& conv) const;
 
     il::Function& fn_;
     const std::vector<ParamPlan>& plan_;
@@ -144,17 +163,18 @@ void PlanApplier::boxAtBlockTops() {
     }
 }
 
-ValueId PlanApplier::typedArg(const DefUse& defs, ValueId a, BlockId from, Type t,
+ValueId PlanApplier::typedArg(const DefUse& defs, ValueId a, BlockId from, Type t, bool truncateF64,
                               EdgeConversions& conv) const {
+    (void)truncateF64;
     if (const std::optional<BoxSource> s = boxSource(fn_, defs, a)) {
         if (s->type == t) return s->value;
         if (s->type == Type::I32 && t == Type::F64) return conv.toF64(s->value);
         if (s->type == Type::F64 && t == Type::I32) {
-            // The solve only gave an I32 parameter a double box that is
-            // exactly an int32.
-            const std::optional<Int32Source> k = exactInt32(fn_, defs, s->value);
-            assert(k.has_value());
-            return k->isConst ? conv.constI32(k->constant) : k->value;
+            if (const std::optional<Int32Source> k = exactInt32(fn_, defs, s->value)) {
+                return k->isConst ? conv.constI32(k->constant) : k->value;
+            }
+            assert(truncateF64 && "a box the solve did not admit");
+            return conv.toInt32(s->value);
         }
         assert(false && "a box the solve did not admit");
         return kNoValue;
@@ -170,17 +190,24 @@ ValueId PlanApplier::typedArg(const DefUse& defs, ValueId a, BlockId from, Type 
     }
     assert(t == Type::I32);
     const ValueId i = unboxes_.available(a, Type::I32, from, dom_);
-    assert(i != kNoValue);
-    return i;
+    if (i != kNoValue) return i;
+    assert(truncateF64);
+    const ValueId f = unboxes_.available(a, Type::F64, from, dom_);
+    assert(f != kNoValue);
+    return conv.toInt32(f);
 }
 
 void PlanApplier::rewriteEdges() {
     // The retyped parameters of each block by position, Void where kept.
-    std::vector<std::vector<Type>> retyped(fn_.blocks.size());
+    struct TargetSlot {
+        Type type = Type::Void;
+        bool truncateF64 = false;
+    };
+    std::vector<std::vector<TargetSlot>> retyped(fn_.blocks.size());
     for (const ParamPlan& p : plan_) {
         auto& slots = retyped[p.block];
-        if (slots.size() <= p.index) slots.resize(fn_.blocks[p.block].params.size(), Type::Void);
-        slots[p.index] = p.type;
+        if (slots.size() <= p.index) slots.resize(fn_.blocks[p.block].params.size());
+        slots[p.index] = TargetSlot{p.type, p.truncateF64};
     }
 
     const DefUse defs(fn_);
@@ -199,10 +226,10 @@ void PlanApplier::rewriteEdges() {
             il::BlockTarget& target =
                 arm == 0 ? fn_.blocks[b].instructions.back().target : fn_.blocks[b].instructions.back().elseTarget;
             if (target.block >= retyped.size()) continue;
-            const std::vector<Type>& slots = retyped[target.block];
+            const std::vector<TargetSlot>& slots = retyped[target.block];
             for (size_t s = 0; s < slots.size() && s < target.args.size(); ++s) {
-                if (slots[s] == Type::Void) continue;
-                const ValueId typed = typedArg(defs, target.args[s], from, slots[s], conv);
+                if (slots[s].type == Type::Void) continue;
+                const ValueId typed = typedArg(defs, target.args[s], from, slots[s].type, slots[s].truncateF64, conv);
                 assert(typed != kNoValue);
                 target.args[s] = typed;
             }

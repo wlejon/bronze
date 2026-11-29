@@ -14,6 +14,7 @@
 
 #include "il/effects.h"
 #include "opt/core/cfg.h"
+#include "opt/core/cfg_edit.h"
 #include "opt/core/loops.h"
 #include "opt/core/uses.h"
 #include "opt/redundancy/location.h"
@@ -130,7 +131,11 @@ bool AllocSinker::trySink(BlockId allocBlock, size_t allocIdx, const il::Instruc
     if (scheduled_[v]) return false;
 
     const std::vector<UseSite>& uses = defs_.uses(v);
-    if (uses.empty()) return false;
+    if (uses.empty()) {
+        scheduled_[v] = 1;
+        edits_.remove(allocBlock, allocIdx);
+        return true;
+    }
 
     for (ValueId opd : allocInst.operands) {
         if (opd < scheduled_.size() && scheduled_[opd]) return false;
@@ -161,7 +166,6 @@ bool AllocSinker::trySink(BlockId allocBlock, size_t allocIdx, const il::Instruc
         stores.push_back(StoreSite{u.block, u.inst});
     }
 
-    if (exitBlocks.empty()) return false;
     std::sort(exitBlocks.begin(), exitBlocks.end());
 
     // Every non-exit store must either run on all paths from allocBlock to an
@@ -233,14 +237,121 @@ bool AllocSinker::run() {
     return true;
 }
 
+bool isShapeTestOp(Op op) {
+    return op == Op::PtrEq || op == Op::ShapeIn || op == Op::ShapeHasOwn;
+}
+
+bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
+    struct FoldBranch {
+        BlockId block = kNoBlock;
+        bool takeThen = false;
+    };
+
+    const Cfg cfg(fn);
+    const DomTree dom(cfg);
+    const DefUse defs(fn);
+    const redundancy::AliasInfo alias(fn, &dom);
+    const std::vector<uint8_t> exit = exitOnlyBlocks(fn, cfg);
+
+    std::vector<FoldBranch> folds;
+    std::vector<uint8_t> markBlock(fn.blocks.size(), 0);
+
+    for (BlockId b : cfg.rpo()) {
+        if (exit[b]) continue;
+        for (const il::Instruction& allocInst : fn.blocks[b].instructions) {
+            if (allocInst.op != Op::ObjectLiteral) continue;
+            const ValueId v = allocInst.result;
+            if (v == kNoValue || v >= fn.valueCount || !alias.isFreshUnescaped(v)) continue;
+
+            std::vector<FoldBranch> localFolds;
+            bool ok = true;
+            for (const UseSite& u : defs.uses(v)) {
+                if (!cfg.reachable(u.block) || exit[u.block]) continue;
+                if (u.kind != UseSite::Kind::Operand || u.slot != 0) {
+                    ok = false;
+                    break;
+                }
+                const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
+                if (isPrivateStore(uInst)) continue;
+                if (uInst.op != Op::LoadShape || uInst.result == kNoValue) {
+                    ok = false;
+                    break;
+                }
+                const ValueId sh = uInst.result;
+                for (const UseSite& su : defs.uses(sh)) {
+                    if (!cfg.reachable(su.block)) continue;
+                    if (exit[su.block] || su.kind != UseSite::Kind::Operand) {
+                        ok = false;
+                        break;
+                    }
+                    const il::Instruction& suInst = fn.blocks[su.block].instructions[su.inst];
+                    if (!isShapeTestOp(suInst.op) || suInst.result == kNoValue ||
+                        (suInst.op != Op::PtrEq && su.slot != 0)) {
+                        ok = false;
+                        break;
+                    }
+                    const ValueId cond = suInst.result;
+                    for (const UseSite& cu : defs.uses(cond)) {
+                        if (!cfg.reachable(cu.block)) continue;
+                        const auto& cInsts = fn.blocks[cu.block].instructions;
+                        if (exit[cu.block] || cu.kind != UseSite::Kind::Operand || cu.slot != 0 ||
+                            cu.inst + 1 != cInsts.size()) {
+                            ok = false;
+                            break;
+                        }
+                        const il::Instruction& br = cInsts[cu.inst];
+                        if (br.op != Op::Branch || br.operands.size() != 1 || br.operands[0] != cond) {
+                            ok = false;
+                            break;
+                        }
+                        const bool thenExit = br.target.block < exit.size() && exit[br.target.block] != 0;
+                        const bool elseExit = br.elseTarget.block < exit.size() && exit[br.elseTarget.block] != 0;
+                        if (thenExit == elseExit) {
+                            ok = false;
+                            break;
+                        }
+                        localFolds.push_back(FoldBranch{cu.block, !thenExit});
+                    }
+                    if (!ok) break;
+                }
+                if (!ok) break;
+            }
+            if (!ok || localFolds.empty()) continue;
+            for (const FoldBranch& f : localFolds) {
+                if (!markBlock[f.block]) {
+                    markBlock[f.block] = 1;
+                    folds.push_back(f);
+                }
+            }
+        }
+    }
+
+    if (folds.empty()) return false;
+    for (const FoldBranch& f : folds) {
+        il::Instruction& term = fn.blocks[f.block].instructions.back();
+        assert(term.op == Op::Branch);
+        il::BlockTarget chosen = f.takeThen ? std::move(term.target) : std::move(term.elseTarget);
+        const Span span = term.span;
+        term = il::Instruction{};
+        term.op = Op::Jump;
+        term.target = std::move(chosen);
+        term.span = span;
+    }
+    removeUnreachableBlocks(fn);
+    removeDeadInstructions(fn);
+    return true;
+}
+
 }  // namespace
 
 bool sinkAllocations(PhaseContext& ctx) {
     if (ctx.fn.blocks.empty()) return false;
     bool changed = false;
     for (uint32_t round = 0; round < kMaxAllocSinkRounds; ++round) {
+        bool roundChanged = elideUnescapedLiteralShapeGuards(ctx.fn);
         AllocSinker sinker(ctx);
-        if (!sinker.run()) break;
+        roundChanged |= sinker.run();
+        if (!roundChanged) break;
         changed = true;
     }
     return changed;

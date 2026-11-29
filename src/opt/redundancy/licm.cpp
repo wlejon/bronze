@@ -618,6 +618,112 @@ void LoopPlanner::planParamGuards(std::vector<Step>& steps) {
         }
     }
 
+    // Upgrade shift-register Need::Number components whose initial values,
+    // back-edges, and in-loop uses are purely 32-bit integer arithmetic to
+    // Need::I32 so their loop-carried registers stay in GPRs without f64 casts.
+    {
+        const uint32_t np = static_cast<uint32_t>(header.params.size());
+        std::vector<uint8_t> visited(np, 0);
+        auto inLoopIntInit = [&](ValueId initVal) -> bool {
+            if (preheaderFacts_.known(FactKind::I32, initVal) == true) return true;
+            const il::Instruction* d = a_.defs.defInst(fn_, initVal);
+            if (d == nullptr) return false;
+            if (d->op == Op::SlotLoad) return true;
+            if (d->op == Op::Box) {
+                if (d->boxType == il::Type::I32) return true;
+                if (d->boxType == il::Type::F64 && d->operands.size() == 1) {
+                    if (a_.defs.defInstIs(fn_, d->operands[0], Op::I32ToF64) != nullptr) return true;
+                    if (const il::Instruction* c = a_.defs.defInstIs(fn_, d->operands[0], Op::ConstF64)) {
+                        return isInt32Double(c->immF64);
+                    }
+                }
+            }
+            return false;
+        };
+        auto checkComp = [&](const std::vector<uint32_t>& comp, const std::vector<uint8_t>& inComp) -> bool {
+            bool sawIntUse = false;
+            auto isIntArithUse = [&](auto& self, ValueId v, int depth) -> bool {
+                if (depth > 8) return false;
+                bool hasLoopUse = false;
+                for (const UseSite& u : a_.defs.uses(v)) {
+                    if (!loop_.contains(u.block)) continue;
+                    hasLoopUse = true;
+                    const il::Instruction& ui = fn_.blocks[u.block].instructions[u.inst];
+                    if (u.kind != UseSite::Kind::Operand) {
+                        if (depth != 0) return false;
+                        const BlockId to = u.kind == UseSite::Kind::ThenArg ? ui.target.block : ui.elseTarget.block;
+                        if (to != loop_.header || u.slot >= np) return false;
+                        if (!inComp[u.slot] && active[u.slot] != Need::I32) return false;
+                        continue;
+                    }
+                    if (ui.op == Op::IsNumber || ui.op == Op::IsI32 || ui.op == Op::Leave) continue;
+                    if (ui.op == Op::ToInt32 || ui.op == Op::UnboxI32) {
+                        sawIntUse = true;
+                        continue;
+                    }
+                    if (depth == 0 && ui.op == Op::UnboxF64 && ui.result != kNoValue) {
+                        if (!self(self, ui.result, depth + 1)) return false;
+                        continue;
+                    }
+                    if (depth >= 1 && (ui.op == Op::Add || ui.op == Op::Sub) &&
+                        ui.type == il::Type::F64 && ui.result != kNoValue) {
+                        if (!self(self, ui.result, depth + 1)) return false;
+                        continue;
+                    }
+                    return false;
+                }
+                return depth == 0 || hasLoopUse;
+            };
+            for (uint32_t pIdx : comp) {
+                if (!inLoopIntInit(phJump.target.args[pIdx])) return false;
+                const ValueId paramId = header.params[pIdx].id;
+                for (const std::vector<ValueId>* args : backEdges) {
+                    const ValueId latchVal = (*args)[pIdx];
+                    if (const std::optional<uint32_t> qIdx = paramIndexOf(latchVal)) {
+                        if (*qIdx != pIdx && !inComp[*qIdx] && active[*qIdx] != Need::I32) return false;
+                    } else if (!latchMatches(latchVal, paramId, /*wantI32=*/true)) {
+                        return false;
+                    }
+                }
+                if (!isIntArithUse(isIntArithUse, paramId, 0)) return false;
+            }
+            return sawIntUse;
+        };
+
+        for (uint32_t start = 0; start < np; ++start) {
+            if (visited[start] || active[start] != Need::Number || !hasBox[start]) continue;
+            std::vector<uint32_t> comp{start};
+            std::vector<uint8_t> inComp(np, 0);
+            visited[start] = 1;
+            inComp[start] = 1;
+            for (size_t q = 0; q < comp.size(); ++q) {
+                const uint32_t u = comp[q];
+                for (const std::vector<ValueId>* args : backEdges) {
+                    if (const std::optional<uint32_t> src = paramIndexOf((*args)[u]);
+                        src && !visited[*src] && active[*src] == Need::Number && hasBox[*src]) {
+                        visited[*src] = 1;
+                        inComp[*src] = 1;
+                        comp.push_back(*src);
+                    }
+                }
+                for (uint32_t v = 0; v < np; ++v) {
+                    if (visited[v] || active[v] != Need::Number || !hasBox[v]) continue;
+                    for (const std::vector<ValueId>* args : backEdges) {
+                        if (paramIndexOf((*args)[v]) == u) {
+                            visited[v] = 1;
+                            inComp[v] = 1;
+                            comp.push_back(v);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (checkComp(comp, inComp)) {
+                for (uint32_t pIdx : comp) active[pIdx] = Need::I32;
+            }
+        }
+    }
+
     for (uint32_t pIdx = 0; pIdx < header.params.size(); ++pIdx) {
         if (active[pIdx] == Need::None || !hasBox[pIdx]) continue;
         const bool wantI32 = active[pIdx] == Need::I32;

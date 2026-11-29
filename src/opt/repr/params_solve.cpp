@@ -258,9 +258,81 @@ std::vector<ParamPlan> ParamSolver::solve() {
         }
         if (!grew) break;
     }
+    // Narrow F64 candidates whose every use only needs ToInt32 (direct `to.int32`,
+    // `is.number`, `unbox.f64` consumed strictly by `to.int32`, or edges into
+    // already-I32 / narrowed parameters) to I32 with `truncateF64 = true`.
+    std::vector<uint8_t> inW(cands_.size(), 0);
+    for (size_t i = 0; i < cands_.size(); ++i) {
+        if (!cands_[i].excluded && cands_[i].lat == Lat::F64) inW[i] = 1;
+    }
+    auto canNarrowUse = [&](const UseSite& use) -> bool {
+        const il::Instruction& inst = fn_.blocks[use.block].instructions[use.inst];
+        if (use.kind == UseSite::Kind::Operand) {
+            if (inst.op == Op::ToInt32 && inst.type == Type::I32 && inst.boxType == Type::Dynamic) return true;
+            if (inst.op == Op::IsNumber && inst.type == Type::Bool) return true;
+            if (inst.op == Op::UnboxF64 && inst.type == Type::F64 && inst.result != kNoValue) {
+                for (const UseSite& fu : defs_.uses(inst.result)) {
+                    if (fu.kind != UseSite::Kind::Operand) return false;
+                    const il::Instruction& fInst = fn_.blocks[fu.block].instructions[fu.inst];
+                    if (fInst.op != Op::ToInt32 || fInst.type != Type::I32) return false;
+                }
+                return true;
+            }
+            return false;
+        }
+        const BlockId to = use.kind == UseSite::Kind::ThenArg ? inst.target.block : inst.elseTarget.block;
+        if (to >= fn_.blocks.size() || use.slot >= fn_.blocks[to].params.size()) return false;
+        const ValueId qId = fn_.blocks[to].params[use.slot].id;
+        if (qId >= candIndex_.size() || candIndex_[qId] == kNotCandidate) return false;
+        const uint32_t qIdx = candIndex_[qId];
+        return !cands_[qIdx].excluded && (cands_[qIdx].lat == Lat::I32 || inW[qIdx]);
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t i = 0; i < cands_.size(); ++i) {
+            if (!inW[i]) continue;
+            for (const UseSite& use : defs_.uses(cands_[i].id)) {
+                if (!canNarrowUse(use)) {
+                    inW[i] = 0;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    std::vector<uint8_t> keepW(cands_.size(), 0);
+    for (size_t i = 0; i < cands_.size(); ++i) {
+        if (inW[i] && widened(cands_[i])) keepW[i] = 1;
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t i = 0; i < cands_.size(); ++i) {
+            if (!inW[i]) continue;
+            for (const InEdge& e : inEdges_[cands_[i].block]) {
+                const ValueId a = inEdgeArgs(fn_, e)[cands_[i].index];
+                if (a >= candIndex_.size() || candIndex_[a] == kNotCandidate) continue;
+                const uint32_t qIdx = candIndex_[a];
+                if (!inW[qIdx]) continue;
+                if (keepW[i] && !keepW[qIdx]) {
+                    keepW[qIdx] = 1;
+                    changed = true;
+                }
+                if (keepW[qIdx] && !keepW[i]) {
+                    keepW[i] = 1;
+                    changed = true;
+                }
+            }
+        }
+    }
+
     std::vector<ParamPlan> plan;
-    for (const Cand& c : cands_) {
+    for (size_t i = 0; i < cands_.size(); ++i) {
+        const Cand& c = cands_[i];
         if (c.excluded) continue;
+        if (inW[i] && keepW[i]) {
+            plan.push_back(ParamPlan{c.block, c.index, c.id, Type::I32, false, true});
+            continue;
+        }
         const Type t = latType(c.lat);
         assert(t != Type::Void);
         plan.push_back(ParamPlan{c.block, c.index, c.id, t, widened(c)});

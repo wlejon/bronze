@@ -237,8 +237,10 @@ std::optional<SitePlan> Evidence::planPropRead(uint32_t /*fn*/, const il::Instru
     if (!isNamedKey(key)) return std::nullopt;
 
     std::vector<std::string> names;
+    bool saturated = false;
     if (const spec::HarvestSite* h = harvested(inst.icIndex)) {
         if (h->method || h->mega || h->ways.empty()) return std::nullopt;
+        saturated = h->ways.size() >= BRONZE_ABI_IC_WAYS;
         if (h->ways.front().form == "accessor") {
             if (h->full || h->uncached > kMaxUncachedReceivers) return std::nullopt;
             return planMember(*h, SiteKind::MemberGet, 0, block, index);
@@ -307,6 +309,11 @@ std::optional<SitePlan> Evidence::planPropRead(uint32_t /*fn*/, const il::Instru
         }
         plan.shapes.push_back(ShapeSlot{name, *slot});
     }
+    if (saturated && plan.shapes.size() >= 2 &&
+        std::all_of(plan.shapes.begin() + 1, plan.shapes.end(),
+                    [&](const ShapeSlot& s) { return s.slot == plan.shapes.front().slot; })) {
+        return planSlotKeyed(SiteKind::PropSlotRead, names, key, block, index);
+    }
     return plan;
 }
 
@@ -365,8 +372,10 @@ std::optional<SitePlan> Evidence::planPropWrite(uint32_t /*fn*/, const il::Instr
     if (!isNamedKey(key)) return std::nullopt;
 
     std::vector<std::string> names;
+    bool saturated = false;
     if (const spec::HarvestSite* h = harvested(inst.icIndex)) {
         if (h->method || h->ways.empty()) return std::nullopt;
+        saturated = h->ways.size() >= BRONZE_ABI_IC_WAYS;
         const bool sample = h->full || h->mega || h->uncached > kMaxUncachedReceivers;
         if (h->ways.front().form == "accessor") {
             if (sample) return std::nullopt;
@@ -401,6 +410,11 @@ std::optional<SitePlan> Evidence::planPropWrite(uint32_t /*fn*/, const il::Instr
             continue;
         }
         plan.shapes.push_back(ShapeSlot{name, *slot});
+    }
+    if (saturated && plan.shapes.size() >= 2 &&
+        std::all_of(plan.shapes.begin() + 1, plan.shapes.end(),
+                    [&](const ShapeSlot& s) { return s.slot == plan.shapes.front().slot; })) {
+        return planSlotKeyed(SiteKind::PropSlotWrite, names, key, block, index);
     }
     return plan;
 }

@@ -213,6 +213,11 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
         ++ctx_.stats.identitiesFolded;
         return;
     }
+    if (const ValueId answer = knownPatternCheckResult(inst, facts_, values_); answer != kNoValue) {
+        replace(b, i, answer);
+        ++ctx_.stats.identitiesFolded;
+        return;
+    }
     const FoldOutcome folded = foldInstruction(inst, values_);
     if (folded.kind == FoldOutcome::Kind::Identity) {
         replace(b, i, folded.value);

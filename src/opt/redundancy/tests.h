@@ -32,6 +32,10 @@ namespace bronze::opt::redundancy {
 // the constructor's value is an object; kNoValue when they do not.
 ValueId knownConstructResult(const il::Instruction& inst, const FactEnv& facts, const ValueView& values);
 
+// The operand `pattern.check` returns unchanged when the facts say it is
+// neither `null` nor `undefined`; kNoValue when they do not.
+ValueId knownPatternCheckResult(const il::Instruction& inst, const FactEnv& facts, const ValueView& values);
+
 std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& facts,
                                     const ExprTable& exprs, const ValueView& values);
 
