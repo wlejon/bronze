@@ -20,6 +20,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <string>
 
@@ -62,11 +63,27 @@ bool isDataView(Value v) {
 // machine does" and 25.3's default is big-endian regardless of the machine.
 
 uint64_t readRawBytes(const uint8_t* p, uint32_t count, bool littleEndian) noexcept {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && \
+    (defined(__GNUC__) || defined(__clang__))
+    if (count == 1) return p[0];
+    if (count == 2) {
+        uint16_t v;
+        std::memcpy(&v, p, 2);
+        return littleEndian ? v : __builtin_bswap16(v);
+    }
+    if (count == 4) {
+        uint32_t v;
+        std::memcpy(&v, p, 4);
+        return littleEndian ? v : __builtin_bswap32(v);
+    }
+    if (count == 8) {
+        uint64_t v;
+        std::memcpy(&v, p, 8);
+        return littleEndian ? v : __builtin_bswap64(v);
+    }
+#endif
     uint64_t bits = 0;
     for (uint32_t i = 0; i < count; ++i) {
-        // Most significant byte first. Big-endian takes it from the front of
-        // the window, little-endian from the back; the shift below is the same
-        // either way, which is what keeps the two orders one function.
         const uint32_t at = littleEndian ? count - 1 - i : i;
         bits = (bits << 8) | static_cast<uint64_t>(p[at]);
     }
@@ -74,9 +91,32 @@ uint64_t readRawBytes(const uint8_t* p, uint32_t count, bool littleEndian) noexc
 }
 
 void writeRawBytes(uint8_t* p, uint32_t count, bool littleEndian, uint64_t bits) noexcept {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && \
+    (defined(__GNUC__) || defined(__clang__))
+    if (count == 1) {
+        p[0] = static_cast<uint8_t>(bits);
+        return;
+    }
+    if (count == 2) {
+        uint16_t v = static_cast<uint16_t>(bits);
+        if (!littleEndian) v = __builtin_bswap16(v);
+        std::memcpy(p, &v, 2);
+        return;
+    }
+    if (count == 4) {
+        uint32_t v = static_cast<uint32_t>(bits);
+        if (!littleEndian) v = __builtin_bswap32(v);
+        std::memcpy(p, &v, 4);
+        return;
+    }
+    if (count == 8) {
+        uint64_t v = bits;
+        if (!littleEndian) v = __builtin_bswap64(v);
+        std::memcpy(p, &v, 8);
+        return;
+    }
+#endif
     for (uint32_t i = 0; i < count; ++i) {
-        // Least significant byte first, into the end of the window big-endian
-        // puts it at.
         const uint32_t at = littleEndian ? i : count - 1 - i;
         p[at] = static_cast<uint8_t>(bits & 0xFFu);
         bits >>= 8;

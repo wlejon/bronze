@@ -116,6 +116,41 @@ bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, Value& out) {
                 out = right;
                 return true;
             }
+#if defined(__SIZEOF_INT128__)
+            if (an == 4 && bn == 4) {
+                if (aneg == effBneg) {
+                    uint64_t buf[5];
+                    unsigned __int128 s = static_cast<unsigned __int128>(a[0]) + b[0];
+                    buf[0] = static_cast<uint64_t>(s);
+                    s = static_cast<unsigned __int128>(a[1]) + b[1] + (s >> 64);
+                    buf[1] = static_cast<uint64_t>(s);
+                    s = static_cast<unsigned __int128>(a[2]) + b[2] + (s >> 64);
+                    buf[2] = static_cast<uint64_t>(s);
+                    s = static_cast<unsigned __int128>(a[3]) + b[3] + (s >> 64);
+                    buf[3] = static_cast<uint64_t>(s);
+                    buf[4] = static_cast<uint64_t>(s >> 64);
+                    out = rtMakeBigIntFromLimbs(buf, buf[4] ? 5 : 4, aneg);
+                    return true;
+                }
+                const int c = cmpMag(a, 4, b, 4);
+                if (c == 0) {
+                    out = rtMakeBigIntFromLimbs(nullptr, 0, false);
+                    return true;
+                }
+                const uint64_t* hi = (c > 0) ? a : b;
+                const uint64_t* lo = (c > 0) ? b : a;
+                uint64_t buf[4];
+                unsigned __int128 d = static_cast<unsigned __int128>(hi[0]) - lo[0];
+                buf[0] = static_cast<uint64_t>(d);
+                d = static_cast<unsigned __int128>(hi[1]) - lo[1] - (d >> 127);
+                buf[1] = static_cast<uint64_t>(d);
+                d = static_cast<unsigned __int128>(hi[2]) - lo[2] - (d >> 127);
+                buf[2] = static_cast<uint64_t>(d);
+                buf[3] = hi[3] - lo[3] - static_cast<uint64_t>(d >> 127);
+                out = rtMakeBigIntFromLimbs(buf, 4, c > 0 ? aneg : effBneg);
+                return true;
+            }
+#endif
             if (an > kFastLimbs || bn > kFastLimbs) return false;
             uint64_t buf[kFastLimbs + 1];
             if (aneg == effBneg) {

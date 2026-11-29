@@ -124,6 +124,79 @@ bool isModularBitwiseOp(il::Op op) {
     }
 }
 
+bool isTrivialValueOrBoxDef(const il::Instruction& inst) {
+    switch (inst.op) {
+        case il::Op::ConstI32:
+        case il::Op::ConstF64:
+        case il::Op::I32ToF64:
+        case il::Op::ToInt32:
+        case il::Op::BitAnd:
+        case il::Op::BitOr:
+        case il::Op::BitXor:
+        case il::Op::Shl:
+        case il::Op::Shr:
+        case il::Op::UShr:
+        case il::Op::BitNot:
+            return true;
+        case il::Op::Box:
+            return inst.boxType == il::Type::I32 || inst.boxType == il::Type::F64;
+        default:
+            return false;
+    }
+}
+
+bool definedSafeNumericBefore(const il::Block& bb, size_t limitIdx, ValueId v) {
+    for (size_t k = 0; k < limitIdx; ++k) {
+        if (bb.instructions[k].result == v) return isTrivialValueOrBoxDef(bb.instructions[k]);
+    }
+    return false;
+}
+
+// True when `root` has a single use in `generic` (inside the same block `block`,
+// directly consumed by a modular bitwise / ToInt32 op with numeric operands and
+// only trivial constant/box ops between `siteIdx` and that use).
+bool isSingleDirectModularBitwiseUser(const il::Function& generic, BlockId block, uint32_t siteIdx, ValueId root) {
+    if (root == kNoValue || block >= generic.blocks.size()) return false;
+    size_t totalUses = 0;
+    size_t useIdx = 0;
+    for (BlockId b = 0; b < generic.blocks.size(); ++b) {
+        const auto& insts = generic.blocks[b].instructions;
+        for (size_t idx = 0; idx < insts.size(); ++idx) {
+            const il::Instruction& inst = insts[idx];
+            for (ValueId op : inst.operands) {
+                if (op == root) {
+                    if (++totalUses > 1 || b != block || il::isTerminator(inst.op) || idx <= siteIdx) {
+                        return false;
+                    }
+                    useIdx = idx;
+                }
+            }
+            for (ValueId arg : inst.target.args) {
+                if (arg == root) return false;
+            }
+            for (ValueId arg : inst.elseTarget.args) {
+                if (arg == root) return false;
+            }
+        }
+    }
+    if (totalUses != 1) return false;
+    const il::Block& bb = generic.blocks[block];
+    const il::Instruction& consumer = bb.instructions[useIdx];
+    if (!isModularBitwiseOp(consumer.op)) return false;
+    for (size_t k = static_cast<size_t>(siteIdx) + 1; k < useIdx; ++k) {
+        const il::Instruction& between = bb.instructions[k];
+        if (between.op != il::Op::ConstI32 && between.op != il::Op::ConstF64 &&
+            !(between.op == il::Op::Box &&
+              (between.boxType == il::Type::I32 || between.boxType == il::Type::F64))) {
+            return false;
+        }
+    }
+    for (ValueId op : consumer.operands) {
+        if (op != root && !definedSafeNumericBefore(bb, useIdx, op)) return false;
+    }
+    return true;
+}
+
 // True when an Add/Sub result in block `blk` of `generic` flows solely within
 // `blk` through an Add/Sub chain into bitwise/ToInt32 truncation.
 bool feedsModularBitwise(const il::Function& generic, BlockId block, uint32_t siteIdx, ValueId root) {
@@ -323,10 +396,15 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
     switch (site.op) {
         case il::Op::Add: case il::Op::Sub: case il::Op::Mul:
             if (asInts) {
-                const il::Op test = site.op == il::Op::Add   ? il::Op::AddWouldOvf
-                                  : site.op == il::Op::Sub   ? il::Op::SubWouldOvf
-                                                             : il::Op::MulWouldOvf;
-                b.guard(b.emit(test, il::Type::Bool, {xs[0], xs[1]}), false);
+                const bool modularSkipOvf =
+                    (site.op == il::Op::Add || site.op == il::Op::Sub) &&
+                    isSingleDirectModularBitwiseUser(ctx.generic, plan.block, plan.index, site.result);
+                if (!modularSkipOvf) {
+                    const il::Op test = site.op == il::Op::Add   ? il::Op::AddWouldOvf
+                                      : site.op == il::Op::Sub   ? il::Op::SubWouldOvf
+                                                                 : il::Op::MulWouldOvf;
+                    b.guard(b.emit(test, il::Type::Bool, {xs[0], xs[1]}), false);
+                }
             }
             boxResult(b, b.emit(site.op, num, {xs[0], xs[1]}));
             break;

@@ -182,7 +182,8 @@ public:
     // `already_plain`: caller already proved `is.plain_array`, so shape and
     // index-hazard checks are skipped.
     Value* lower_array_push_n(Builder& b, Value* ptr, const std::vector<Value*>& vals, BasicBlock* miss,
-                              bool known_number = false, bool already_plain = false);
+                              bool known_number = false, bool already_plain = false,
+                              BasicBlock* grow_miss = nullptr);
     Value* lower_array_push(Builder& b, Value* ptr, Value* val, BasicBlock* miss, bool known_number = false);
     Value* lower_array_pop(Builder& b, Value* ptr, BasicBlock* miss);
     // An array literal's element `k` (key constant `key_index`) defined on

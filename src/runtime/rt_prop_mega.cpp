@@ -60,10 +60,10 @@ void rtMegaPropFill(const InlineCacheSite* site, const Shape* shape, uint32_t ke
     }
 }
 
-void rtMegaPropFillOwnSlot(Shape* shape, uint32_t keyIndex, uint32_t slot) noexcept {
+void rtMegaPropFillSlot(Shape* shape, uint32_t keyIndex, uint32_t slot, uint32_t depth) noexcept {
     if (shape->uncacheable) return;
     InlineCache way;
-    way.fillLocal(shape, slot, /*depth=*/0);
+    way.fillLocal(shape, slot, depth);
     record(way, shape, keyIndex);
 }
 

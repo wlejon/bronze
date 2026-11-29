@@ -52,55 +52,17 @@ Value* way_word(Builder& b, Value* site, int way, int32_t field) {
     return b.build_load(Type::i64(), site, way * static_cast<int32_t>(BRONZE_ABI_IC_ENTRY_SIZE) + field);
 }
 
-// The thread's megamorphic entry for (`shape`, `key`) (bronze_abi_tls.h,
-// mega_prop; the runtime's formula, rt_prop_mega.cpp): to `hit` with its slot
-// word and epoch when it names that pair, else to `miss`. Only a FULL site
-// asks (its last way holds a shape), as the helper does, so a site with room
-// still warms to its own ways.
 void mega_probe(Builder& b, Value* site, int last_way, Value* shape, Value* key, BasicBlock* hit, BasicBlock* miss) {
     BasicBlock* cur = b.current_block();
     BasicBlock* probe = b.append_block(std::string(cur->name()) + "_mega");
     b.position_at_end(cur);
     b.build_br_if(b.build_ne(way_word(b, site, last_way, BRONZE_ABI_IC_SHAPE_OFFSET), imm(b, 0)), probe, miss);
     b.position_at_end(probe);
-    const auto mul = static_cast<int64_t>(BRONZE_ABI_MEGA_PROP_HASH_MUL);
-    Value* hash = b.build_zext_i64(b.build_load(Type::i32(), shape, BRONZE_ABI_SHAPE_MEGA_HASH_OFFSET));
-    Value* h = b.build_mul(b.build_xor(hash, b.build_mul(key, imm(b, mul))), imm(b, mul));
-    Value* index = b.build_lshr(h, imm(b, 64 - BRONZE_ABI_MEGA_PROP_BITS));
-    static_assert(BRONZE_ABI_MEGA_PROP_ENTRY_WORDS * 8 == 32, "an entry is 32 bytes");
-    Value* at = b.build_add(tls(b), b.build_add(b.build_shl(index, imm(b, 5)), imm(b, BRONZE_TLS_MEGA_PROP_OFF)));
-    Value* match = b.build_and(b.build_eq(b.build_load(Type::i64(), at, BRONZE_ABI_IC_SHAPE_OFFSET), shape),
-                               b.build_eq(b.build_load(Type::i64(), at, BRONZE_ABI_MEGA_PROP_KEY_WORD * 8), key));
-    b.build_br_if(match, hit,
-                  {b.build_load(Type::i64(), at, BRONZE_ABI_IC_SLOT_OFFSET),
-                   b.build_load(Type::i64(), at, BRONZE_ABI_IC_EPOCH_OFFSET)},
-                  miss, {});
+    emit_mega_prop_probe(b, shape, key, hit, miss);
 }
 
-// The holder `links` (1..kMaxWalk) prototype links above an object at
-// `shape`, walked along shape -> root -> prototype. Every caller verifies
-// `epoch == tls->proto_epoch` first, which guarantees each link has a valid
-// root, prototype object, and cacheable shape (object.cpp cachedProtoHolder,
-// dictionary.cpp, shape.h).
 void walk_to_holder(Builder& b, Value* shape, Value* links, BasicBlock* found) {
-    const std::string p = std::string(b.current_block()->name()) + "_walk";
-    Value* cur_shape = shape;
-    for (int64_t link = 1; link <= kMaxWalk; ++link) {
-        const std::string at = p + std::to_string(link);
-        BasicBlock* cur = b.current_block();
-        Value* root = b.build_load(Type::i64(), cur_shape, BRONZE_ABI_SHAPE_ROOT_OFFSET);
-        Value* proto = b.build_load(Type::i64(), root, BRONZE_ABI_SHAPE_PROTO_OFFSET);
-        Value* pptr = b.build_xor(proto, imm(b, static_cast<int64_t>(kObjectTagBits)));
-        if (link == kMaxWalk) {
-            b.build_br(found, {pptr});
-            return;
-        }
-        BasicBlock* deeper = b.append_block(at + "_deeper");
-        b.position_at_end(cur);
-        b.build_br_if(b.build_eq(links, imm(b, link)), found, {pptr}, deeper, {});
-        b.position_at_end(deeper);
-        cur_shape = b.build_load(Type::i64(), pptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
-    }
+    emit_walk_to_holder(b, shape, links, found);
 }
 
 }  // namespace

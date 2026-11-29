@@ -15,6 +15,7 @@
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
+#include "runtime/rt_prop_mega.h"
 #include "runtime/rt_property.h"
 #include "runtime/rt_state.h"
 #include "runtime/string.h"
@@ -99,8 +100,48 @@ uint64_t bronze_super_get(uint64_t protoBits, uint32_t keyIndex, uint64_t thisBi
         fatal("internal: super property read on a base whose prototype is not an object");
     }
     Rooted<Value> key(Value::fromString(keyHeader));
-    // No inline cache: an entry describes ONE shape, and this read has two
-    // objects — the holder it walks from and the receiver it runs against.
+    auto* protoObj = protoRoot.get().asObject<ObjectHeader>();
+    Shape* protoShape = protoObj->shape;
+    if (protoShape != nullptr && protoShape->receiverReadCacheable()) {
+        if (InlineCache* hit = rtMegaPropProbe(protoShape, keyIndex)) {
+            if (hit->describes(protoShape) && !hit->isAccessor()) {
+                const uint32_t depth = hit->realDepth();
+                if (depth == 0) return protoObj->getSlot(hit->cached_slot).rawBits();
+                bool crossedDict = false;
+                if (ObjectHeader* holder = protoObj->cachedProtoHolder(depth, crossedDict);
+                    holder && !crossedDict) {
+                    return holder->getSlot(hit->cached_slot).rawBits();
+                }
+            }
+        }
+        // Cacheable own or chain data lookup: populate TLS mega_prop so
+        // `__bronze_super_get_stub` hits subsequent reads inline.
+        const PropertyKey pkey = PropertyKey::forString(keyHeader);
+        ObjectHeader* holder = protoObj;
+        for (uint32_t depth = 0; depth <= ObjectHeader::kMaxPrototypeDepth; ++depth) {
+            PropertyInfo info;
+            if (holder->shape && holder->shape->lookupProperty(pkey, info)) {
+                if (info.accessor) break;
+                bool crossedDict = false;
+                if (depth == 0 || protoObj->cachedProtoHolder(depth, crossedDict) == holder) {
+                    if (protoShape->isDictionary() && protoShape->dict != nullptr) {
+                        protoShape->dict->was_read_cached = true;
+                    }
+                    rtMegaPropFillSlot(protoShape, keyIndex, info.slot, depth);
+                }
+                return holder->getSlot(info.slot).rawBits();
+            }
+            if (!holder->shape) break;
+            const Value nextProto = holder->shape->prototypeValue();
+            if (!nextProto.isObject()) break;
+            auto* nextHdr = nextProto.asObject<HeapObjectHeader>();
+            if (nextHdr->flags == HeapKind::Proxy || !HeapKind::shapeNamesPrototype(nextHdr->flags) ||
+                rtIsExoticLink(nextProto)) {
+                break;
+            }
+            holder = reinterpret_cast<ObjectHeader*>(nextHdr);
+        }
+    }
     return protoRoot.get()
         .asObject<ObjectHeader>()
         ->getProp(rtHeap(), key, /*ic=*/nullptr, receiver.slot_ptr())

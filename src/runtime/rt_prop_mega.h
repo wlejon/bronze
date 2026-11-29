@@ -37,7 +37,12 @@ void rtMegaPropFill(const InlineCacheSite* site, const Shape* shape, uint32_t ke
 // SLOT entry already proved (a shape is a key-to-slot map), put back in the
 // table after a later read evicted the pair, so the site's stub answers it
 // again without the helper.
-void rtMegaPropFillOwnSlot(Shape* shape, uint32_t keyIndex, uint32_t slot) noexcept;
+// Records an own or chain data property of `shape` for `keyIndex` directly
+// (no site IC row-table notification needed).
+void rtMegaPropFillSlot(Shape* shape, uint32_t keyIndex, uint32_t slot, uint32_t depth = 0) noexcept;
+inline void rtMegaPropFillOwnSlot(Shape* shape, uint32_t keyIndex, uint32_t slot) noexcept {
+    rtMegaPropFillSlot(shape, keyIndex, slot, /*depth=*/0);
+}
 
 // The WRITE half: a set site's entry (among its BRONZE_ABI_IC_SET_WAYS ways)
 // for `shape`, under a key space of its own — a read entry says nothing about

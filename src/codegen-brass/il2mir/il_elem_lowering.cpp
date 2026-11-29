@@ -545,20 +545,36 @@ void PropertyLoweringHelper::lower_elem_set(Builder& b, Value* obj, Value* index
 // cleared by any value that is no Number, and the barrier. The result is the
 // new length. Anything else goes to `miss`.
 Value* PropertyLoweringHelper::lower_array_push_n(Builder& b, Value* ptr, const std::vector<Value*>& vals,
-                                                  BasicBlock* miss, bool known_number, bool already_plain) {
+                                                  BasicBlock* miss, bool known_number, bool already_plain,
+                                                  BasicBlock* grow_miss) {
     BasicBlock* cur = b.current_block();
     const std::string prefix = "apush_" + std::to_string(cur->parent()->next_block_id());
     BasicBlock* store = b.append_block(prefix + "_store");
+    BasicBlock* room_miss = grow_miss ? grow_miss : miss;
     b.position_at_end(cur);
     if (!already_plain) {
         BasicBlock* room_test = b.append_block(prefix + "_room");
-        b.position_at_end(cur);
-        Value* bare = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
-                                 tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
-        Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
-        Value* has_elems = b.build_eq(b.build_and(elems, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF)),
-                                      iconst(b, kObjectTagBits));
-        b.build_br_if(b.build_and(bare, has_elems), room_test, miss);
+        if (grow_miss != nullptr) {
+            BasicBlock* elems_test = b.append_block(prefix + "_elems");
+            b.position_at_end(cur);
+            Value* bare = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
+                                     tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
+            Value* mask = tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF);
+            Value* no_hazard = b.build_ne(mask, iconst(b, 0));
+            b.build_br_if(b.build_and(bare, no_hazard), elems_test, miss);
+            b.position_at_end(elems_test);
+            Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
+            Value* has_elems = b.build_eq(b.build_and(elems, mask), iconst(b, kObjectTagBits));
+            b.build_br_if(has_elems, room_test, grow_miss);
+        } else {
+            b.position_at_end(cur);
+            Value* bare = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
+                                     tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
+            Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
+            Value* has_elems = b.build_eq(b.build_and(elems, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF)),
+                                          iconst(b, kObjectTagBits));
+            b.build_br_if(b.build_and(bare, has_elems), room_test, miss);
+        }
         b.position_at_end(room_test);
     }
     Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
@@ -568,7 +584,7 @@ Value* PropertyLoweringHelper::lower_array_push_n(Builder& b, Value* ptr, const 
     const uint32_t n = static_cast<uint32_t>(vals.size());
     Value* room = n == 1 ? b.build_ult(end, b.build_zext_i64(cap))
                          : b.build_ule(b.build_add(end, iconst(b, n)), b.build_zext_i64(cap));
-    b.build_br_if(room, store, miss);
+    b.build_br_if(room, store, room_miss);
     b.position_at_end(store);
     Value* at = b.build_add(b.build_add(e.block, b.build_shl(end, iconst(b, 3))), iconst(b, kBronzeHdrBytes));
     Value* new_len = b.build_add(len, b.build_iconst_i32(static_cast<int32_t>(n)));

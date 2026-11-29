@@ -47,10 +47,22 @@ void build_elem_cell_stub(Function* fn);
 // (elem_cells.h): the cell's answer or mega_instanceof hit, else walk_sym.
 constexpr const char* kInstanceofStub = "__bronze_instanceof_stub";
 void build_instanceof_stub(Function* fn, const std::string& walk_sym);
-// (i64 obj, i64 ctor, i64 cell, i64 ptr, i64 shape0, i64 target) -> i32:
+// (i64 obj, i64 ctor, i64 cell) -> i32:
 // cold prototype-chain walk and cache fill behind __bronze_instanceof_stub.
 constexpr const char* kInstanceofWalkStub = "__bronze_instanceof_walk_stub";
 void build_instanceof_walk_stub(Function* fn);
+
+// Probes TLS mega_prop for `(shape, key)` without checking an inline site.
+// Branches to `hit` with `{slot_word, epoch}`, else `miss`.
+void emit_mega_prop_probe(Builder& b, Value* shape, Value* key, BasicBlock* hit, BasicBlock* miss);
+// Walks `links` (1..8) prototype links above `shape` and branches to `found`
+// with the holder's object pointer (caller has verified proto epoch).
+void emit_walk_to_holder(Builder& b, Value* shape, Value* links, BasicBlock* found);
+
+// (i64 proto, i32 key, i64 thisVal) -> i64: fast `super.k` lookup via TLS
+// mega_prop, falling back to bronze_super_get.
+constexpr const char* kSuperGetStub = "__bronze_super_get_stub";
+void build_super_get_stub(Function* fn);
 
 // (i64 obj, i64 key) -> i64: a computed read no cell answers (no cell, or one
 // that has stopped taking fills): the thread's computed-read table

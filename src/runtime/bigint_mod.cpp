@@ -28,15 +28,17 @@ thread_local uint32_t t_barrettNext = 0;
 BRONZE_BIGINT_NOINLINE void knuthDivMod(const uint64_t* a, size_t an, const uint64_t* b, size_t bn,
                                         uint64_t* qOut, size_t& qLen, uint64_t* rOut, size_t& rLen) noexcept {
     const uint32_t shift = static_cast<uint32_t>(std::countl_zero(b[bn - 1]));
-    uint64_t vBuf[kFastLimbs]{};
+    uint64_t vBuf[kFastLimbs];
     const uint64_t* vp = b;
     if (shift != 0) {
         shiftLeftSmall(b, bn, shift, vBuf);
         vp = vBuf;
     }
-    uint64_t u[kFastLimbs + 2]{};
+    uint64_t u[kFastLimbs + 2];
     const size_t uLen = shift != 0 ? shiftLeftSmall(a, an, shift, u)
                                    : (std::memcpy(u, a, an * sizeof(uint64_t)), an);
+    u[uLen] = 0;
+    u[uLen + 1] = 0;
     const size_t n = bn;
     const size_t m = uLen >= n ? uLen - n : 0;
     const uint64_t vHigh = vp[n - 1];
@@ -416,8 +418,8 @@ bool fastBarrettMod(const uint64_t* a, size_t an, bool aneg,
 
 BRONZE_BIGINT_NOINLINE bool knuthDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
                                              const uint64_t* b, size_t bn, bool bneg, Value& out) {
-    uint64_t qBuf[kFastLimbs + 1]{};
-    uint64_t rBuf[kFastLimbs]{};
+    uint64_t qBuf[kFastLimbs + 1];
+    uint64_t rBuf[kFastLimbs];
     size_t qLen = 0, rLen = 0;
     knuthDivMod(a, an, b, bn, wantDiv ? qBuf : nullptr, qLen, wantDiv ? nullptr : rBuf, rLen);
     if (wantDiv) out = rtMakeBigIntFromLimbs(qBuf, qLen, aneg != bneg);

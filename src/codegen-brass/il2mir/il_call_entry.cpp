@@ -286,6 +286,8 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
         // (il_elem_lowering.cpp), the method stub otherwise.
         BasicBlock* not_plain = b.append_block(p + "_notplain");
         BasicBlock* array = b.append_block(p + "_array");
+        BasicBlock* push_grow = array_method == ArrayMethod::Push ? b.append_block(p + "_push_grow") : nullptr;
+        if (push_grow) push_grow->set_cold();
         b.position_at_end(object);
         b.build_br_if(b.build_eq(header, b.build_iconst_i32(kPlainHeaderLow)), way0, not_plain);
         b.position_at_end(not_plain);
@@ -296,11 +298,22 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
             std::vector<Value*> push_vals;
             push_vals.reserve(args.size());
             for (Value* a : args) push_vals.push_back(lowering->ensure_type(a, Type::i64(), b));
-            r = pl.lower_array_push_n(b, ptr, push_vals, helper);
+            r = pl.lower_array_push_n(b, ptr, push_vals, helper, /*known_number=*/false,
+                                      /*already_plain=*/false, push_grow);
+            b.build_br(merge, {r});
+            b.position_at_end(push_grow);
+            if (push_vals.size() == 1) {
+                b.build_br(merge, {b.build_call("bronze_array_push1", Type::i64(), {recv, push_vals[0]})});
+            } else {
+                Value* push_argv = lowering->stage_argv(b, args);
+                b.build_br(merge, {b.build_call("bronze_array_push", Type::i64(),
+                                                {imm(b, 0), recv, b.build_iconst_i32(static_cast<int32_t>(argc)),
+                                                 push_argv})});
+            }
         } else {
             r = pl.lower_array_pop(b, ptr, helper);
+            b.build_br(merge, {r});
         }
-        b.build_br(merge, {r});
     }
 
     b.position_at_end(way0);

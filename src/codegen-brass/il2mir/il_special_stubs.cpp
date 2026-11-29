@@ -4,6 +4,7 @@
 #include "il_prop_stubs.h"
 
 #include "il_abi.h"
+#include "il_property.h"
 
 #include <brass/mir/block.hpp>
 #include <brass/mir/function.hpp>
@@ -130,7 +131,7 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     b.build_ret(b.build_trunc_i32(b.build_load(Type::i64(), mega_at, 24)));
 
     b.position_at_end(walk_bb);
-    b.build_ret(b.build_call(walk_sym, Type::i32(), {obj, ctor, cell, ptr, shape0, target}));
+    b.build_ret(b.build_call(walk_sym, Type::i32(), {obj, ctor, cell}));
 
     b.position_at_end(primitive);
     b.build_ret(b.build_iconst_i32(0));
@@ -148,9 +149,6 @@ void build_instanceof_walk_stub(Function* fn) {
     Value* obj = b.add_block_param(entry, Type::i64());
     Value* ctor = b.add_block_param(entry, Type::i64());
     Value* cell = b.add_block_param(entry, Type::i64());
-    Value* ptr = b.add_block_param(entry, Type::i64());
-    Value* shape0 = b.add_block_param(entry, Type::i64());
-    Value* target = b.add_block_param(entry, Type::i64());
     BasicBlock* yes = b.append_block("iow_yes");
     BasicBlock* no = b.append_block("iow_no");
     BasicBlock* helper = b.append_block("iow_helper");
@@ -162,6 +160,10 @@ void build_instanceof_walk_stub(Function* fn) {
     };
 
     b.position_at_end(entry);
+    Value* ptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* shape0 = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    Value* cptr = b.build_xor(ctor, imm(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* target = b.build_load(Type::i64(), cptr, BRONZE_ABI_FN_PROTOTYPE_OFFSET);
     Value* tls_base = tls(b);
     Value* cur_epoch = b.build_load(Type::i64(), tls_base, BRONZE_TLS_PROTO_EPOCH_OFF);
     Value* h_raw = b.build_mul(
@@ -359,6 +361,100 @@ void emit_tlab_init_overflow_block(Builder& b, Value* ptr, Value* raw_overflow, 
     b.build_store(Type::i64(), ptr, kBronzeObjOverflowOffset, tagged_blk);
     b.build_write_barrier(b.build_add(ptr, imm(b, kBronzeObjOverflowOffset)), tagged_blk);
     b.build_br(ok);
+}
+
+void emit_mega_prop_probe(Builder& b, Value* shape, Value* key, BasicBlock* hit, BasicBlock* miss) {
+    const auto mul = static_cast<int64_t>(BRONZE_ABI_MEGA_PROP_HASH_MUL);
+    Value* hash = b.build_zext_i64(b.build_load(Type::i32(), shape, BRONZE_ABI_SHAPE_MEGA_HASH_OFFSET));
+    Value* h = b.build_mul(b.build_xor(hash, b.build_mul(key, imm(b, mul))), imm(b, mul));
+    Value* index = b.build_lshr(h, imm(b, 64 - BRONZE_ABI_MEGA_PROP_BITS));
+    static_assert(BRONZE_ABI_MEGA_PROP_ENTRY_WORDS * 8 == 32, "an entry is 32 bytes");
+    Value* at = b.build_add(tls(b), b.build_add(b.build_shl(index, imm(b, 5)), imm(b, BRONZE_TLS_MEGA_PROP_OFF)));
+    Value* match = b.build_and(b.build_eq(b.build_load(Type::i64(), at, BRONZE_ABI_IC_SHAPE_OFFSET), shape),
+                               b.build_eq(b.build_load(Type::i64(), at, BRONZE_ABI_MEGA_PROP_KEY_WORD * 8), key));
+    b.build_br_if(match, hit,
+                  {b.build_load(Type::i64(), at, BRONZE_ABI_IC_SLOT_OFFSET),
+                   b.build_load(Type::i64(), at, BRONZE_ABI_IC_EPOCH_OFFSET)},
+                  miss, {});
+}
+
+void emit_walk_to_holder(Builder& b, Value* shape, Value* links, BasicBlock* found) {
+    constexpr int64_t kMaxWalk = 8;
+    const std::string p = std::string(b.current_block()->name()) + "_walk";
+    Value* cur_shape = shape;
+    for (int64_t link = 1; link <= kMaxWalk; ++link) {
+        const std::string at = p + std::to_string(link);
+        BasicBlock* cur = b.current_block();
+        Value* root = b.build_load(Type::i64(), cur_shape, BRONZE_ABI_SHAPE_ROOT_OFFSET);
+        Value* proto = b.build_load(Type::i64(), root, BRONZE_ABI_SHAPE_PROTO_OFFSET);
+        Value* pptr = b.build_xor(proto, imm(b, static_cast<int64_t>(kObjectTagBits)));
+        if (link == kMaxWalk) {
+            b.build_br(found, {pptr});
+            return;
+        }
+        BasicBlock* deeper = b.append_block(at + "_deeper");
+        b.position_at_end(cur);
+        b.build_br_if(b.build_eq(links, imm(b, link)), found, {pptr}, deeper, {});
+        b.position_at_end(deeper);
+        cur_shape = b.build_load(Type::i64(), pptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    }
+}
+
+void build_super_get_stub(Function* fn) {
+    Builder b(*fn->parent());
+    b.set_function(fn);
+    BasicBlock* entry = b.append_block("entry");
+    Value* proto = b.add_block_param(entry, Type::i64());
+    Value* key = b.add_block_param(entry, Type::i32());
+    Value* this_val = b.add_block_param(entry, Type::i64());
+    BasicBlock* object = b.append_block("sg_object");
+    BasicBlock* probe = b.append_block("sg_probe");
+    BasicBlock* hit = b.append_block("sg_hit");
+    Value* word = b.add_block_param(hit, Type::i64());
+    Value* epoch = b.add_block_param(hit, Type::i64());
+    BasicBlock* own = b.append_block("sg_own");
+    BasicBlock* chain = b.append_block("sg_chain");
+    BasicBlock* walkable = b.append_block("sg_walk");
+    BasicBlock* holder_bb = b.append_block("sg_holder");
+    Value* holder = b.add_block_param(holder_bb, Type::i64());
+    BasicBlock* helper = b.append_block("sg_helper");
+    helper->set_cold();
+
+    b.position_at_end(entry);
+    Value* ptr = b.build_xor(proto, imm(b, static_cast<int64_t>(kObjectTagBits)));
+    b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), object, helper);
+    b.position_at_end(object);
+    b.build_br_if(b.build_eq(b.build_load(Type::i32(), ptr, 0), b.build_iconst_i32(kPlainHeaderLow)), probe, helper);
+
+    b.position_at_end(probe);
+    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    emit_mega_prop_probe(b, shape, b.build_zext_i64(key), hit, helper);
+
+    b.position_at_end(hit);
+    Value* depth = b.build_lshr(word, imm(b, 32));
+    Value* slot = b.build_and(word, imm(b, 0xFFFFFFFFLL));
+    Value* own_data = b.build_or(b.build_eq(depth, imm(b, 0)),
+                                 b.build_or(b.build_eq(depth, imm(b, BRONZE_ABI_IC_DEPTH_DOUBLE_FLAG)),
+                                            b.build_eq(depth, imm(b, BRONZE_ABI_IC_DEPTH_OBJECT_FLAG))));
+    b.build_br_if(own_data, own, chain);
+
+    b.position_at_end(own);
+    b.build_ret(PropertyLoweringHelper::load_slot_at(b, ptr, slot));
+
+    b.position_at_end(chain);
+    // Non-accessor chain entries have depth in 1..8 and hold while proto epoch matches.
+    Value* depth_ok = b.build_ult(b.build_sub(depth, imm(b, 1)), imm(b, 8));
+    Value* epoch_ok = b.build_eq(epoch, b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
+    b.build_br_if(b.build_and(depth_ok, epoch_ok), walkable, helper);
+
+    b.position_at_end(walkable);
+    emit_walk_to_holder(b, shape, depth, holder_bb);
+    b.position_at_end(holder_bb);
+    b.build_ret(PropertyLoweringHelper::load_slot_at(b, holder, slot));
+
+    b.position_at_end(helper);
+    b.build_ret(b.build_call("bronze_super_get", Type::i64(), {proto, key, this_val}));
+    fn->rebuild_cfg_predecessors();
 }
 
 void build_typeof_stub(Function* fn) {
