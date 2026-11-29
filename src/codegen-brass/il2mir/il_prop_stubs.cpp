@@ -623,47 +623,51 @@ void build_prop_set_stub(Function* fn, const std::string& setter_call_sym) {
                            b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF)));
         Value* new_slot = b.build_zext_i64(b.build_load(Type::i32(), cached, BRONZE_ABI_SHAPE_SLOTINDEX_OFFSET));
         require(b.build_eq(b.build_and(way_word(b, site, 0, BRONZE_ABI_IC_SLOT_OFFSET), imm(b, 0xFFFFFFFFLL)), new_slot));
-        // An inline slot, or an overflow slot the object's block already has
-        // room for (ObjectHeader::ensureOverflow sizes the block; growing it
-        // allocates, the helper's job).
-        {
-            BasicBlock* cur = b.current_block();
-            BasicBlock* out = b.append_block("ps_add_overflow");
-            BasicBlock* room = b.append_block("ps_add_room");
-            BasicBlock* ok = b.append_block("ps_add_slot_ok");
-            b.position_at_end(cur);
-            b.build_br_if(b.build_ult(new_slot, imm(b, kBronzeObjOverflowSlot)), ok, out);
-            b.position_at_end(out);
-            Value* block = b.build_xor(b.build_load(Type::i64(), ptr, kBronzeObjOverflowOffset),
-                                       imm(b, static_cast<int64_t>(kObjectTagBits)));
-            b.build_br_if(b.build_ult(block, imm(b, kPayloadLimit)), room, helper);
-            b.position_at_end(room);
-            // Slot 62 + i is Value i of the block, whose header (8 bytes)
-            // counts its own size: Value i fits when 8 * (i + 2) <= size.
-            Value* size = b.build_zext_i64(b.build_load(Type::i32(), block, BRONZE_ABI_HDR_SIZE_OFFSET));
-            Value* need = b.build_shl(b.build_sub(new_slot, imm(b, kBronzeObjOverflowSlot - 2)), imm(b, 3));
-            b.build_br_if(b.build_ule(need, size), ok, helper);
-            b.position_at_end(ok);
-        }
+        // Check the value representation before checking/allocating slot storage,
+        // so a representation mismatch punts cleanly to the helper without
+        // allocating an unused overflow block.
         BasicBlock* tested = b.current_block();
-        BasicBlock* commit = b.append_block("ps_add_commit");
+        BasicBlock* slot_check = b.append_block("ps_add_slot_check");
         BasicBlock* not_boxed = b.append_block("ps_add_repr");
         BasicBlock* not_double = b.append_block("ps_add_repr_obj");
+        BasicBlock* commit = b.append_block("ps_add_commit");
         b.position_at_end(tested);
         Value* repr = b.build_zext_i64(b.build_load(Type::i8(), cached, BRONZE_ABI_SHAPE_REPR_OFFSET));
-        b.build_br_if(b.build_eq(repr, imm(b, BRONZE_ABI_SLOT_REPR_BOXED)), commit, not_boxed);
+        b.build_br_if(b.build_eq(repr, imm(b, BRONZE_ABI_SLOT_REPR_BOXED)), slot_check, not_boxed);
         b.position_at_end(not_boxed);
         BasicBlock* dbl_ok = b.append_block("ps_add_double");
         b.position_at_end(not_boxed);
         b.build_br_if(b.build_eq(repr, imm(b, BRONZE_ABI_SLOT_REPR_DOUBLE)), dbl_ok, not_double);
         b.position_at_end(dbl_ok);
-        b.build_br_if(is_number(b), commit, helper);
+        b.build_br_if(is_number(b), slot_check, helper);
         b.position_at_end(not_double);
         BasicBlock* obj_ok = b.append_block("ps_add_object");
         b.position_at_end(not_double);
         b.build_br_if(b.build_eq(repr, imm(b, BRONZE_ABI_SLOT_REPR_OBJECT)), obj_ok, helper);
         b.position_at_end(obj_ok);
-        plain_object_test(commit, {}, helper);
+        plain_object_test(slot_check, {}, helper);
+
+        // An inline slot, an overflow slot with room, or an initial 8-slot
+        // overflow block allocated inline from TLAB.
+        {
+            BasicBlock* out = b.append_block("ps_add_overflow");
+            BasicBlock* room = b.append_block("ps_add_room");
+            BasicBlock* alloc_ovf = b.append_block("ps_add_alloc_ovf");
+            b.position_at_end(slot_check);
+            b.build_br_if(b.build_ult(new_slot, imm(b, kBronzeObjOverflowSlot)), commit, out);
+            b.position_at_end(out);
+            Value* raw_overflow = b.build_load(Type::i64(), ptr, kBronzeObjOverflowOffset);
+            Value* block = b.build_xor(raw_overflow, imm(b, static_cast<int64_t>(kObjectTagBits)));
+            b.build_br_if(b.build_ult(block, imm(b, kPayloadLimit)), room, alloc_ovf);
+            b.position_at_end(room);
+            // Slot 62 + i is Value i of the block, whose header (8 bytes)
+            // counts its own size: Value i fits when 8 * (i + 2) <= size.
+            Value* size = b.build_zext_i64(b.build_load(Type::i32(), block, BRONZE_ABI_HDR_SIZE_OFFSET));
+            Value* need = b.build_shl(b.build_sub(new_slot, imm(b, kBronzeObjOverflowSlot - 2)), imm(b, 3));
+            b.build_br_if(b.build_ule(need, size), commit, helper);
+            b.position_at_end(alloc_ovf);
+            emit_tlab_init_overflow_block(b, ptr, raw_overflow, new_slot, commit, helper);
+        }
 
         b.position_at_end(commit);
         b.build_store(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET, cached);

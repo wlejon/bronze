@@ -77,6 +77,12 @@ void view_element_store(Builder& b, Value* data, Value* idx, int kind, Value* v)
 constexpr const char* kViewSetStub = "__bronze_view_set_stub";
 void build_view_set_stub(Function* fn);
 
+// Emits an inline TLAB allocation of an initial 8-slot SlotBlock for `ptr`
+// when `raw_overflow == undefined` and `new_slot < kBronzeObjOverflowSlot + 8`.
+// Branches to `ok` with the block installed (and write-barriered), else `fallback`.
+void emit_tlab_init_overflow_block(Builder& b, Value* ptr, Value* raw_overflow, Value* new_slot,
+                                    BasicBlock* ok, BasicBlock* fallback);
+
 // (i64 val) -> i64: `typeof val` using TLS typeof_strings table; proxies call bronze_typeof.
 constexpr const char* kTypeOfStub = "__bronze_typeof_stub";
 void build_typeof_stub(Function* fn);

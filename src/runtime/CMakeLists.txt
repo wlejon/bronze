@@ -27,6 +27,7 @@ bronze_add_module(runtime
         number_format.cpp
         bignum.cpp
         bigint.cpp
+        bigint_mod.cpp
         value.cpp
         tls_block.cpp
         heap.cpp

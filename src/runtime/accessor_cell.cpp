@@ -309,12 +309,9 @@ void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* c
 // A `shape.lacks` test's miss (il_op.h ShapeLacks): whether [[Get]] of the
 // key on `obj` finds nothing now, recorded in the absent cache of the
 // object's shape (bronze_abi_layout.h BRONZE_ABI_SLOTKEY_LACKS_ENTRIES) under
-// the current epoch. Only a plain, non-dictionary receiver is answered and
-// recorded, for the reason a member cell names a shape only for one (above):
-// its shape is then all there is to know about its own keys and its
-// [[Prototype]], and the epoch stands for the rest of the chain. An entry is
-// read only beside the epoch word it was filled with, so a bump makes every
-// entry a miss without anything here having to forget it.
+// the current epoch. Admits non-dictionary shapes and `receiverReadCacheable()`
+// dictionaries (setting `was_read_cached = true` on open dictionaries so
+// `ObjectHeader::detachCachedDictShape()` detaches `obj->shape` on mutation).
 uint64_t bronze_shape_lacks(uint64_t objBits, uint32_t keyIndex) {
     recordPropCall("bronze_shape_lacks", keyIndex, nullptr);
     Value objVal(objBits);
@@ -323,7 +320,11 @@ uint64_t bronze_shape_lacks(uint64_t objBits, uint32_t keyIndex) {
         return 0;
     }
     auto* obj = objVal.asObject<ObjectHeader>();
-    if (obj->shape == nullptr || !obj->shape->readCacheable()) return 0;
+    if (obj->shape == nullptr || !obj->shape->receiverReadCacheable()) return 0;
+    if (obj->shape->isDictionary() && obj->shape->dict != nullptr &&
+        obj->shape->dict->level == IntegrityLevel::Open) {
+        obj->shape->dict->was_read_cached = true;
+    }
     // Either answer holds for every object of the shape until a prototype
     // changes (the epoch), so both are kept; a found key's entry sends the
     // next receiver of the shape straight to the generic read.

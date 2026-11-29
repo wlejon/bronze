@@ -10,8 +10,8 @@
 // what makes that exact rather than approximate).
 
 #include "runtime/bigint.h"
+#include "runtime/bigint_internal.h"
 
-#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -29,18 +29,7 @@ static_assert(offsetof(BigIntHeader, limbCount) == BRONZE_ABI_BIGINT_LIMB_COUNT_
 static_assert(offsetof(BigIntHeader, negative) == BRONZE_ABI_BIGINT_NEGATIVE_OFFSET);
 static_assert(sizeof(BigIntHeader) == BRONZE_ABI_BIGINT_LIMBS_OFFSET);
 
-namespace {
-
-// The message every mixing failure shares. One string, because a program that
-// catches one of these catches all of them and the text is what it reads.
-constexpr const char* kMixed = "Cannot mix BigInt and other types, use explicit conversions";
-constexpr size_t kFastLimbs = 16;
-
-#if defined(__GNUC__) || defined(__clang__)
-#define BRONZE_NOINLINE [[gnu::noinline]]
-#else
-#define BRONZE_NOINLINE
-#endif
+namespace bigint_detail {
 
 Value rtMakeBigIntFromLimbs(const uint64_t* limbs, size_t n, bool negative) {
     while (n > 0 && limbs[n - 1] == 0) --n;
@@ -56,13 +45,28 @@ Value rtMakeBigIntFromLimbs(const uint64_t* limbs, size_t n, bool negative) {
     return Value::fromBigInt(big);
 }
 
-inline int cmpMag(const uint64_t* a, size_t an, const uint64_t* b, size_t bn) noexcept {
-    if (an != bn) return an < bn ? -1 : 1;
-    for (size_t i = an; i-- > 0;) {
-        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
-    }
-    return 0;
-}
+}  // namespace bigint_detail
+
+namespace {
+
+using bigint_detail::cmpMag;
+using bigint_detail::fastDivModSmall;
+using bigint_detail::kFastLimbs;
+using bigint_detail::mul64;
+using bigint_detail::rtMakeBigIntFromLimbs;
+using bigint_detail::shiftLeftSmall;
+using bigint_detail::shiftRightSmall;
+using bigint_detail::subMag;
+
+// The message every mixing failure shares. One string, because a program that
+// catches one of these catches all of them and the text is what it reads.
+constexpr const char* kMixed = "Cannot mix BigInt and other types, use explicit conversions";
+
+#if defined(__GNUC__) || defined(__clang__)
+#define BRONZE_NOINLINE [[gnu::noinline]]
+#else
+#define BRONZE_NOINLINE
+#endif
 
 inline size_t addMag(const uint64_t* a, size_t an, const uint64_t* b, size_t bn, uint64_t* out) noexcept {
     const size_t maxLen = std::max(an, bn);
@@ -88,450 +92,6 @@ inline size_t addMag(const uint64_t* a, size_t an, const uint64_t* b, size_t bn,
         return maxLen + 1;
     }
     return maxLen;
-}
-
-// Requires |a| >= |b|.
-inline size_t subMag(const uint64_t* a, size_t an, const uint64_t* b, size_t bn, uint64_t* out) noexcept {
-    uint64_t borrow = 0;
-    for (size_t i = 0; i < an; ++i) {
-        const uint64_t av = a[i];
-        const uint64_t bv = i < bn ? b[i] : 0;
-        const uint64_t sub = bv + borrow;
-        const uint64_t c1 = sub < bv ? 1ULL : 0ULL;
-        const uint64_t diff = av - sub;
-        const uint64_t c2 = av < sub ? 1ULL : 0ULL;
-        out[i] = diff;
-        borrow = c1 | c2;
-    }
-    size_t n = an;
-    while (n > 0 && out[n - 1] == 0) --n;
-    return n;
-}
-
-inline void mul64(uint64_t a, uint64_t b, uint64_t& hi, uint64_t& lo) noexcept {
-#if defined(__SIZEOF_INT128__)
-    const unsigned __int128 p = static_cast<unsigned __int128>(a) * b;
-    lo = static_cast<uint64_t>(p);
-    hi = static_cast<uint64_t>(p >> 64);
-#else
-    const uint64_t aLo = a & 0xFFFFFFFFULL, aHi = a >> 32;
-    const uint64_t bLo = b & 0xFFFFFFFFULL, bHi = b >> 32;
-    const uint64_t p00 = aLo * bLo, p01 = aLo * bHi, p10 = aHi * bLo, p11 = aHi * bHi;
-    const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFULL) + (p10 & 0xFFFFFFFFULL);
-    lo = (p00 & 0xFFFFFFFFULL) | (mid << 32);
-    hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
-#endif
-}
-
-inline void divmod128(uint64_t hi, uint64_t lo, uint64_t d, uint64_t& q, uint64_t& r) noexcept {
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    __asm__("divq %4" : "=a"(q), "=d"(r) : "a"(lo), "d"(hi), "rm"(d));
-#elif defined(__SIZEOF_INT128__)
-    const unsigned __int128 n = (static_cast<unsigned __int128>(hi) << 64) | lo;
-    q = static_cast<uint64_t>(n / d);
-    r = static_cast<uint64_t>(n % d);
-#else
-    uint64_t rem = hi % d, quot = 0;
-    for (int bit = 63; bit >= 0; --bit) {
-        const uint64_t topBit = rem >> 63;
-        rem = (rem << 1) | ((lo >> bit) & 1ULL);
-        if (topBit || rem >= d) {
-            rem -= d;
-            quot |= (1ULL << bit);
-        }
-    }
-    q = quot;
-    r = rem;
-#endif
-}
-
-inline size_t shiftLeftSmall(const uint64_t* a, size_t an, uint32_t bits, uint64_t* out) noexcept {
-    if (an == 0) return 0;
-    const size_t limbShift = bits / 64;
-    const uint32_t bitShift = bits % 64;
-    for (size_t i = 0; i < limbShift; ++i) out[i] = 0;
-    size_t total = limbShift + an;
-    if (bitShift == 0) {
-        std::memcpy(out + limbShift, a, an * sizeof(uint64_t));
-        return total;
-    }
-    uint64_t carry = 0;
-    for (size_t i = 0; i < an; ++i) {
-        out[limbShift + i] = (a[i] << bitShift) | carry;
-        carry = a[i] >> (64 - bitShift);
-    }
-    if (carry) {
-        out[total++] = carry;
-    }
-    return total;
-}
-
-inline size_t shiftRightSmall(const uint64_t* a, size_t an, uint32_t bits, uint64_t* out) noexcept {
-    const size_t limbShift = bits / 64;
-    if (limbShift >= an) return 0;
-    const uint32_t bitShift = bits % 64;
-    const size_t remLen = an - limbShift;
-    if (bitShift == 0) {
-        std::memcpy(out, a + limbShift, remLen * sizeof(uint64_t));
-        return remLen;
-    }
-    const uint32_t invShift = 64 - bitShift;
-    for (size_t i = 0; i + 1 < remLen; ++i) {
-        out[i] = (a[limbShift + i] >> bitShift) | (a[limbShift + i + 1] << invShift);
-    }
-    out[remLen - 1] = a[an - 1] >> bitShift;
-    size_t n = remLen;
-    while (n > 0 && out[n - 1] == 0) --n;
-    return n;
-}
-
-constexpr size_t kBarrettMaxLimbs = 4;
-
-struct BarrettEntry {
-    uint32_t bn = 0;
-    uint64_t mod[kBarrettMaxLimbs]{};
-    uint64_t mu[kBarrettMaxLimbs + 1]{};
-};
-
-thread_local BarrettEntry t_barrett[4];
-thread_local uint32_t t_barrettNext = 0;
-
-BRONZE_NOINLINE void knuthDivMod(const uint64_t* a, size_t an, const uint64_t* b, size_t bn,
-                                 uint64_t* qOut, size_t& qLen, uint64_t* rOut, size_t& rLen) noexcept {
-    const uint32_t shift = static_cast<uint32_t>(std::countl_zero(b[bn - 1]));
-    uint64_t vBuf[kFastLimbs]{};
-    const uint64_t* vp = b;
-    if (shift != 0) {
-        shiftLeftSmall(b, bn, shift, vBuf);
-        vp = vBuf;
-    }
-    uint64_t u[kFastLimbs + 2]{};
-    const size_t uLen = shift != 0 ? shiftLeftSmall(a, an, shift, u)
-                                   : (std::memcpy(u, a, an * sizeof(uint64_t)), an);
-    const size_t n = bn;
-    const size_t m = uLen >= n ? uLen - n : 0;
-    const uint64_t vHigh = vp[n - 1];
-    const uint64_t vNext = vp[n - 2];
-
-    for (size_t j = m + 1; j-- > 0;) {
-        uint64_t qhat = 0;
-        uint64_t rhat = 0;
-        const uint64_t ujn = u[j + n];
-        const uint64_t ujn1 = u[j + n - 1];
-        if (ujn >= vHigh) {
-            qhat = UINT64_MAX;
-            uint64_t hi = 0, lo = 0;
-            mul64(qhat, vHigh, hi, lo);
-            const uint64_t rLo = ujn1 - lo;
-            const uint64_t borrow = ujn1 < lo ? 1ULL : 0ULL;
-            if (ujn - hi - borrow == 0) {
-                rhat = rLo;
-                goto check_qhat;
-            }
-            goto mul_sub;
-        }
-        divmod128(ujn, ujn1, vHigh, qhat, rhat);
-    check_qhat:
-        {
-            const uint64_t ujn2 = u[j + n - 2];
-            for (;;) {
-                uint64_t pHi = 0, pLo = 0;
-                mul64(qhat, vNext, pHi, pLo);
-                if (pHi < rhat || (pHi == rhat && pLo <= ujn2)) break;
-                --qhat;
-                const uint64_t nextR = rhat + vHigh;
-                const bool overflow = nextR < rhat;
-                rhat = nextR;
-                if (overflow) break;
-            }
-        }
-    mul_sub:
-        uint64_t borrow = 0;
-        for (size_t i = 0; i < n; ++i) {
-            uint64_t hi = 0, lo = 0;
-            mul64(qhat, vp[i], hi, lo);
-            const uint64_t sub = lo + borrow;
-            if (sub < lo) ++hi;
-            const uint64_t ui = u[i + j];
-            u[i + j] = ui - sub;
-            borrow = hi + (ui < sub ? 1ULL : 0ULL);
-        }
-        const uint64_t uTop = u[j + n];
-        if (uTop < borrow) {
-            --qhat;
-            uint64_t addCarry = 0;
-            for (size_t i = 0; i < n; ++i) {
-                const uint64_t s1 = u[i + j] + vp[i];
-                const uint64_t c1 = s1 < u[i + j] ? 1ULL : 0ULL;
-                const uint64_t s2 = s1 + addCarry;
-                const uint64_t c2 = s2 < s1 ? 1ULL : 0ULL;
-                u[i + j] = s2;
-                addCarry = c1 | c2;
-            }
-            u[j + n] = uTop - borrow + addCarry;
-        } else {
-            u[j + n] = uTop - borrow;
-        }
-        if (qOut) qOut[j] = qhat;
-    }
-
-    if (qOut) qLen = m + 1;
-    if (rOut) {
-        if (shift != 0) {
-            rLen = shiftRightSmall(u, n, shift, rOut);
-        } else {
-            std::memcpy(rOut, u, n * sizeof(uint64_t));
-            rLen = n;
-        }
-    }
-}
-
-bool isPowerOfWord(const uint64_t* b, size_t bn) noexcept {
-    if (b[bn - 1] != 1) return false;
-    for (size_t i = 0; i + 1 < bn; ++i) {
-        if (b[i] != 0) return false;
-    }
-    return true;
-}
-
-BRONZE_NOINLINE void computeBarrettMu(const uint64_t* b, size_t bn, uint64_t* muOut) noexcept {
-    uint64_t num[kBarrettMaxLimbs * 2 + 1]{};
-    num[2 * bn] = 1;
-    uint64_t qTmp[kBarrettMaxLimbs + 2]{};
-    size_t qLen = 0, rLen = 0;
-    knuthDivMod(num, 2 * bn + 1, b, bn, qTmp, qLen, nullptr, rLen);
-    std::memcpy(muOut, qTmp, (bn + 1) * sizeof(uint64_t));
-}
-
-BRONZE_NOINLINE const BarrettEntry& fillBarrettEntry(const uint64_t* b, size_t bn) noexcept {
-    const uint32_t slot = 1 + (t_barrettNext++ % 3);
-    BarrettEntry& e = t_barrett[slot];
-    e.bn = static_cast<uint32_t>(bn);
-    std::memcpy(e.mod, b, bn * sizeof(uint64_t));
-    computeBarrettMu(b, bn, e.mu);
-    std::swap(t_barrett[0], e);
-    return t_barrett[0];
-}
-
-inline const BarrettEntry& getBarrettEntry(const uint64_t* b, size_t bn) noexcept {
-    if (t_barrett[0].bn == bn && std::memcmp(t_barrett[0].mod, b, bn * sizeof(uint64_t)) == 0) {
-        return t_barrett[0];
-    }
-    for (size_t i = 1; i < 4; ++i) {
-        if (t_barrett[i].bn == bn && std::memcmp(t_barrett[i].mod, b, bn * sizeof(uint64_t)) == 0) {
-            std::swap(t_barrett[0], t_barrett[i]);
-            return t_barrett[0];
-        }
-    }
-    return fillBarrettEntry(b, bn);
-}
-
-#if defined(__SIZEOF_INT128__)
-bool fastBarrettMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b, Value& out) {
-    if (b[3] == 1 && (b[0] | b[1] | b[2]) == 0) {
-        out = rtMakeBigIntFromLimbs(a, 3, aneg);
-        return true;
-    }
-    const BarrettEntry& e = getBarrettEntry(b, 4);
-    const uint64_t* q1 = a + 3;
-    const size_t q1Len = an - 3;
-    uint64_t q2[10];
-    {
-        const unsigned __int128 q0 = q1[0];
-        unsigned __int128 c = q0 * e.mu[0];
-        q2[0] = static_cast<uint64_t>(c);
-        c = q0 * e.mu[1] + (c >> 64);
-        q2[1] = static_cast<uint64_t>(c);
-        c = q0 * e.mu[2] + (c >> 64);
-        q2[2] = static_cast<uint64_t>(c);
-        c = q0 * e.mu[3] + (c >> 64);
-        q2[3] = static_cast<uint64_t>(c);
-        c = q0 * e.mu[4] + (c >> 64);
-        q2[4] = static_cast<uint64_t>(c);
-        q2[5] = static_cast<uint64_t>(c >> 64);
-    }
-    for (size_t i = 1; i < q1Len; ++i) {
-        const unsigned __int128 qi = q1[i];
-        unsigned __int128 c = qi * e.mu[0] + q2[i];
-        q2[i] = static_cast<uint64_t>(c);
-        c = qi * e.mu[1] + q2[i + 1] + (c >> 64);
-        q2[i + 1] = static_cast<uint64_t>(c);
-        c = qi * e.mu[2] + q2[i + 2] + (c >> 64);
-        q2[i + 2] = static_cast<uint64_t>(c);
-        c = qi * e.mu[3] + q2[i + 3] + (c >> 64);
-        q2[i + 3] = static_cast<uint64_t>(c);
-        c = qi * e.mu[4] + q2[i + 4] + (c >> 64);
-        q2[i + 4] = static_cast<uint64_t>(c);
-        q2[i + 5] = static_cast<uint64_t>(c >> 64);
-    }
-    const uint64_t* q3 = q2 + 5;
-    uint64_t r2[5];
-    {
-        const unsigned __int128 qi = q3[0];
-        unsigned __int128 c = qi * b[0];
-        r2[0] = static_cast<uint64_t>(c);
-        c = qi * b[1] + (c >> 64);
-        r2[1] = static_cast<uint64_t>(c);
-        c = qi * b[2] + (c >> 64);
-        r2[2] = static_cast<uint64_t>(c);
-        c = qi * b[3] + (c >> 64);
-        r2[3] = static_cast<uint64_t>(c);
-        r2[4] = static_cast<uint64_t>(c >> 64);
-    }
-    if (q1Len > 1) {
-        const unsigned __int128 qi = q3[1];
-        unsigned __int128 c = qi * b[0] + r2[1];
-        r2[1] = static_cast<uint64_t>(c);
-        c = qi * b[1] + r2[2] + (c >> 64);
-        r2[2] = static_cast<uint64_t>(c);
-        c = qi * b[2] + r2[3] + (c >> 64);
-        r2[3] = static_cast<uint64_t>(c);
-        r2[4] += static_cast<uint64_t>(qi * b[3] + (c >> 64));
-    }
-    if (q1Len > 2) {
-        const unsigned __int128 qi = q3[2];
-        unsigned __int128 c = qi * b[0] + r2[2];
-        r2[2] = static_cast<uint64_t>(c);
-        c = qi * b[1] + r2[3] + (c >> 64);
-        r2[3] = static_cast<uint64_t>(c);
-        r2[4] += static_cast<uint64_t>(qi * b[2] + (c >> 64));
-    }
-    if (q1Len > 3) {
-        const unsigned __int128 qi = q3[3];
-        const unsigned __int128 c = qi * b[0] + r2[3];
-        r2[3] = static_cast<uint64_t>(c);
-        r2[4] += static_cast<uint64_t>(qi * b[1] + (c >> 64));
-    }
-    if (q1Len > 4) r2[4] += q3[4] * b[0];
-
-    uint64_t r[5];
-    uint64_t borrow = 0;
-    for (size_t i = 0; i < 5; ++i) {
-        const uint64_t av = i < an ? a[i] : 0ULL;
-        const uint64_t sub = r2[i] + borrow;
-        const uint64_t c1 = sub < r2[i] ? 1ULL : 0ULL;
-        r[i] = av - sub;
-        borrow = c1 | (av < sub ? 1ULL : 0ULL);
-    }
-    size_t rn = 5;
-    while (rn > 0 && r[rn - 1] == 0) --rn;
-    while (cmpMag(r, rn, b, 4) >= 0) rn = subMag(r, rn, b, 4, r);
-    out = rtMakeBigIntFromLimbs(r, rn, aneg);
-    return true;
-}
-#endif
-
-// Shiftless Barrett reduction for 2..4 limb moduli and an <= 2 * bn dividends.
-bool fastBarrettMod(const uint64_t* a, size_t an, bool aneg,
-                    const uint64_t* b, size_t bn, Value& out) {
-#if defined(__SIZEOF_INT128__)
-    if (bn == 4) return fastBarrettMod4(a, an, aneg, b, out);
-#endif
-    if (isPowerOfWord(b, bn)) {
-        out = rtMakeBigIntFromLimbs(a, bn - 1, aneg);
-        return true;
-    }
-    const BarrettEntry& e = getBarrettEntry(b, bn);
-    const size_t k = bn;
-    const uint64_t* q1 = a + (k - 1);
-    const size_t q1Len = an - (k - 1);
-
-    uint64_t q2[kBarrettMaxLimbs * 2 + 2]{};
-    for (size_t i = 0; i < q1Len; ++i) {
-        const uint64_t qi = q1[i];
-        if (qi == 0) continue;
-        uint64_t carry = 0;
-        for (size_t j = 0; j <= k; ++j) {
-#if defined(__SIZEOF_INT128__)
-            const unsigned __int128 prod = static_cast<unsigned __int128>(qi) * e.mu[j] + q2[i + j] + carry;
-            q2[i + j] = static_cast<uint64_t>(prod);
-            carry = static_cast<uint64_t>(prod >> 64);
-#else
-            uint64_t hi = 0, lo = 0;
-            mul64(qi, e.mu[j], hi, lo);
-            const uint64_t s1 = q2[i + j] + lo;
-            const uint64_t c1 = s1 < lo ? 1ULL : 0ULL;
-            const uint64_t s2 = s1 + carry;
-            const uint64_t c2 = s2 < s1 ? 1ULL : 0ULL;
-            q2[i + j] = s2;
-            carry = hi + c1 + c2;
-#endif
-        }
-        q2[i + k + 1] += carry;
-    }
-
-    const uint64_t* q3 = q2 + (k + 1);
-    uint64_t r2[kBarrettMaxLimbs + 1]{};
-    for (size_t i = 0; i < q1Len && i <= k; ++i) {
-        const uint64_t qi = q3[i];
-        if (qi == 0) continue;
-        uint64_t carry = 0;
-        const size_t endJ = std::min(k, k + 1 - i);
-        for (size_t j = 0; j < endJ; ++j) {
-#if defined(__SIZEOF_INT128__)
-            const unsigned __int128 prod = static_cast<unsigned __int128>(qi) * b[j] + r2[i + j] + carry;
-            r2[i + j] = static_cast<uint64_t>(prod);
-            carry = static_cast<uint64_t>(prod >> 64);
-#else
-            uint64_t hi = 0, lo = 0;
-            mul64(qi, b[j], hi, lo);
-            const uint64_t s1 = r2[i + j] + lo;
-            const uint64_t c1 = s1 < lo ? 1ULL : 0ULL;
-            const uint64_t s2 = s1 + carry;
-            const uint64_t c2 = s2 < s1 ? 1ULL : 0ULL;
-            r2[i + j] = s2;
-            carry = hi + c1 + c2;
-#endif
-        }
-        if (i + endJ <= k) r2[i + endJ] += carry;
-    }
-
-    uint64_t r[kBarrettMaxLimbs + 1];
-    uint64_t borrow = 0;
-    for (size_t i = 0; i <= k; ++i) {
-        const uint64_t av = i < an ? a[i] : 0ULL;
-        const uint64_t sub = r2[i] + borrow;
-        const uint64_t c1 = sub < r2[i] ? 1ULL : 0ULL;
-        r[i] = av - sub;
-        const uint64_t c2 = av < sub ? 1ULL : 0ULL;
-        borrow = c1 | c2;
-    }
-    size_t rn = k + 1;
-    while (rn > 0 && r[rn - 1] == 0) --rn;
-    while (cmpMag(r, rn, b, k) >= 0) {
-        rn = subMag(r, rn, b, k, r);
-    }
-    out = rtMakeBigIntFromLimbs(r, rn, aneg);
-    return true;
-}
-
-BRONZE_NOINLINE bool knuthDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
-                                      const uint64_t* b, size_t bn, bool bneg, Value& out) {
-    uint64_t qBuf[kFastLimbs + 1]{};
-    uint64_t rBuf[kFastLimbs]{};
-    size_t qLen = 0, rLen = 0;
-    knuthDivMod(a, an, b, bn, wantDiv ? qBuf : nullptr, qLen, wantDiv ? nullptr : rBuf, rLen);
-    if (wantDiv) out = rtMakeBigIntFromLimbs(qBuf, qLen, aneg != bneg);
-    else out = rtMakeBigIntFromLimbs(rBuf, rLen, aneg);
-    return true;
-}
-
-bool fastDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
-                     const uint64_t* b, size_t bn, bool bneg, Value& out) {
-    if (bn == 1) {
-        uint64_t qBuf[kFastLimbs];
-        uint64_t rem = 0;
-        for (size_t i = an; i-- > 0;) {
-            divmod128(rem, a[i], b[0], qBuf[i], rem);
-        }
-        if (wantDiv) out = rtMakeBigIntFromLimbs(qBuf, an, aneg != bneg);
-        else out = rtMakeBigIntFromLimbs(rem ? &rem : nullptr, rem ? 1 : 0, aneg);
-        return true;
-    }
-    if (!wantDiv && bn >= 2 && bn <= kBarrettMaxLimbs && an <= 2 * bn) {
-        return fastBarrettMod(a, an, aneg, b, bn, out);
-    }
-    return knuthDivModSmall(wantDiv, a, an, aneg, b, bn, bneg, out);
 }
 
 bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, Value& out) {

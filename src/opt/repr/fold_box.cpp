@@ -218,6 +218,23 @@ void BoxFolder::visit(BlockId b, size_t i) {
         case Op::CmpNe:
             if (narrowCompare(b, i)) ++ctx_.stats.comparesTyped;
             return;
+        case Op::NumTruthy:
+            if (inst.operands.size() == 1 && inst.type == Type::Bool &&
+                defs_.type(inst.operands[0]) == Type::F64) {
+                if (const std::optional<Int32Source> k = exactInt32(fn_, defs_, inst.operands[0])) {
+                    if (k->isConst) {
+                        redundancy::makeBoolConstant(inst, k->constant != 0);
+                    } else {
+                        il::Instruction zero = makeConstI32(fn_, 0, inst.span);
+                        const ValueId z = zero.result;
+                        edits_.insertBefore(b, i, std::move(zero));
+                        rewriteInPlace(inst, Op::CmpNe, {k->value, z});
+                    }
+                    ++ctx_.stats.conversionsFolded;
+                    changed_ = true;
+                }
+            }
+            return;
         case Op::StrictEq:
         case Op::LooseEq:
         case Op::RelLt:

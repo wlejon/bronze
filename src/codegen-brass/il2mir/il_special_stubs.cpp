@@ -52,13 +52,20 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     Value* cell = b.add_block_param(entry, Type::i64());
     BasicBlock* ctor_bb = b.append_block("io_ctor");
     BasicBlock* fn_bb = b.append_block("io_fn");
+    BasicBlock* fn_statics = b.append_block("io_fn_statics");
+    BasicBlock* fn_epoch = b.append_block("io_fn_epoch");
     BasicBlock* certified = b.append_block("io_certified");
     BasicBlock* object = b.append_block("io_object");
     BasicBlock* arr_bb = b.append_block("io_arr");
+    arr_bb->set_cold();
+    BasicBlock* arr_check = b.append_block("io_arr_check");
+    arr_check->set_cold();
     BasicBlock* primitive = b.append_block("io_primitive");
     BasicBlock* memo = b.append_block("io_memo");
     BasicBlock* memo_hit = b.append_block("io_memo_hit");
     BasicBlock* mega_probe = b.append_block("io_mega");
+    BasicBlock* mega_t = b.append_block("io_mega_t");
+    BasicBlock* mega_e = b.append_block("io_mega_e");
     BasicBlock* mega_hit = b.append_block("io_mega_hit");
     BasicBlock* walk_bb = b.append_block("io_walk_call");
     walk_bb->set_cold();
@@ -73,14 +80,16 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     b.build_br_if(b.build_eq(b.build_load(Type::i32(), cptr, 0), b.build_iconst_i32(kFunctionHeaderLow)), fn_bb,
                   helper);
     b.position_at_end(fn_bb);
-    Value* tls_base = tls(b);
-    Value* cur_epoch = b.build_load(Type::i64(), tls_base, BRONZE_TLS_PROTO_EPOCH_OFF);
     Value* inst_ok = b.build_eq(b.build_load(Type::i64(), cptr, BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET),
                                 word_at(BRONZE_ABI_INSTANCEOF_CELL_INSTANCE));
+    b.build_br_if(inst_ok, fn_statics, helper);
+    b.position_at_end(fn_statics);
     Value* statics_ok = b.build_eq(b.build_load(Type::i64(), cptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
                                    word_at(BRONZE_ABI_INSTANCEOF_CELL_STATICS));
-    Value* epoch_ok = b.build_eq(word_at(BRONZE_ABI_INSTANCEOF_CELL_EPOCH), cur_epoch);
-    b.build_br_if(b.build_and(inst_ok, b.build_and(statics_ok, epoch_ok)), certified, helper);
+    b.build_br_if(statics_ok, fn_epoch, helper);
+    b.position_at_end(fn_epoch);
+    Value* cur_epoch0 = b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF);
+    b.build_br_if(b.build_eq(word_at(BRONZE_ABI_INSTANCEOF_CELL_EPOCH), cur_epoch0), certified, helper);
 
     b.position_at_end(certified);
     Value* ptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kObjectTagBits)));
@@ -90,8 +99,6 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     Value* walkable_hdr = b.build_or(b.build_eq(hdr, b.build_iconst_i32(kPlainHeaderLow)),
                                      b.build_eq(hdr, b.build_iconst_i32(kTypedArrayHeaderLow)));
     b.build_br_if(walkable_hdr, memo, arr_bb);
-    b.position_at_end(arr_bb);
-    BasicBlock* arr_check = b.append_block("io_arr_check");
     b.position_at_end(arr_bb);
     b.build_br_if(b.build_eq(hdr, b.build_iconst_i32(kArrayHeaderLow)), arr_check, helper);
     b.position_at_end(arr_check);
@@ -110,13 +117,15 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
         b.build_xor(b.build_lshr(shape0, imm(b, 4)), b.build_lshr(target, imm(b, 4))),
         imm(b, static_cast<int64_t>(0x9e3779b97f4a7c15ULL)));
     Value* mega_idx = b.build_lshr(h_raw, imm(b, 64 - BRONZE_ABI_MEGA_INSTANCEOF_BITS));
+    Value* tls_base1 = tls(b);
     Value* mega_at = b.build_add(
-        tls_base, b.build_add(b.build_shl(mega_idx, imm(b, 5)), imm(b, BRONZE_TLS_MEGA_INSTANCEOF_OFF)));
-    Value* mega_match = b.build_and(
-        b.build_eq(b.build_load(Type::i64(), mega_at, 0), shape0),
-        b.build_and(b.build_eq(b.build_load(Type::i64(), mega_at, 8), target),
-                    b.build_eq(b.build_load(Type::i64(), mega_at, 16), cur_epoch)));
-    b.build_br_if(mega_match, mega_hit, walk_bb);
+        tls_base1, b.build_add(b.build_shl(mega_idx, imm(b, 5)), imm(b, BRONZE_TLS_MEGA_INSTANCEOF_OFF)));
+    b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 0), shape0), mega_t, walk_bb);
+    b.position_at_end(mega_t);
+    b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 8), target), mega_e, walk_bb);
+    b.position_at_end(mega_e);
+    Value* cur_epoch1 = b.build_load(Type::i64(), tls_base1, BRONZE_TLS_PROTO_EPOCH_OFF);
+    b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 16), cur_epoch1), mega_hit, walk_bb);
     b.position_at_end(mega_hit);
     b.build_ret(b.build_trunc_i32(b.build_load(Type::i64(), mega_at, 24)));
 
@@ -307,6 +316,49 @@ void build_prop_set_length_stub(Function* fn, const std::string& prop_set_sym) {
     b.build_call(prop_set_sym, Type::void_type(), {obj, key, val, site, mode});
     b.build_ret_void();
     fn->rebuild_cfg_predecessors();
+}
+
+void emit_tlab_init_overflow_block(Builder& b, Value* ptr, Value* raw_overflow, Value* new_slot,
+                                    BasicBlock* ok, BasicBlock* fallback) {
+    constexpr int64_t kInitCap = 8;
+    constexpr int64_t kBlockBytes = BRONZE_ABI_HDR_BYTES + kInitCap * 8;
+    constexpr int64_t kAllocBytes = 8 + kBlockBytes;
+    static_assert(kBlockBytes == 72 && kBlockBytes % 8 == 0);
+    constexpr uint64_t kBlockHeaderWord =
+        (uint64_t{kBlockBytes} << 32) |
+        (uint64_t{BRONZE_ABI_OBJ_FLAGS_SLOT_BLOCK} << 16) | uint64_t{BRONZE_ABI_TAG_OBJECT};
+
+    BasicBlock* entry = b.current_block();
+    BasicBlock* bb_tlab = b.append_block("ovf_tlab");
+    BasicBlock* bb_init = b.append_block("ovf_init");
+
+    b.position_at_end(entry);
+    Value* undef = imm(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS));
+    Value* fits_init = b.build_ult(new_slot, imm(b, kBronzeObjOverflowSlot + kInitCap));
+    Value* is_undef = b.build_eq(raw_overflow, undef);
+    b.build_br_if(b.build_and(fits_init, is_undef), bb_tlab, fallback);
+
+    b.position_at_end(bb_tlab);
+    Value* tls_ptr = tls(b);
+    Value* gc_hdr = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_GC_CELL_HEADER_OFF);
+    Value* cursor = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_ALLOC_CURSOR_OFF);
+    Value* limit = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_ALLOC_LIMIT_OFF);
+    Value* new_cursor = b.build_add(cursor, imm(b, kAllocBytes));
+    Value* can_bump = b.build_and(b.build_ne(gc_hdr, imm(b, 0)), b.build_ule(new_cursor, limit));
+    b.build_br_if(can_bump, bb_init, fallback);
+
+    b.position_at_end(bb_init);
+    b.build_store(Type::i64(), tls_ptr, BRONZE_TLS_ALLOC_CURSOR_OFF, new_cursor);
+    b.build_store(Type::i64(), cursor, 0, b.build_or(gc_hdr, imm(b, kBlockBytes)));
+    Value* blk = b.build_add(cursor, imm(b, 8));
+    b.build_store(Type::i64(), blk, 0, imm(b, static_cast<int64_t>(kBlockHeaderWord)));
+    for (int64_t i = 0; i < kInitCap; ++i) {
+        b.build_store(Type::i64(), blk, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES + i * 8), undef);
+    }
+    Value* tagged_blk = b.build_or(blk, imm(b, static_cast<int64_t>(kObjectTagBits)));
+    b.build_store(Type::i64(), ptr, kBronzeObjOverflowOffset, tagged_blk);
+    b.build_write_barrier(b.build_add(ptr, imm(b, kBronzeObjOverflowOffset)), tagged_blk);
+    b.build_br(ok);
 }
 
 void build_typeof_stub(Function* fn) {
