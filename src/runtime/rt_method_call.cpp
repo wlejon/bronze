@@ -213,6 +213,16 @@ bool latchExoticMethodIc(uint64_t* icEntry, const HeapObjectHeader* objHdr, Valu
         epochWord = probe.cached_epoch;
         auxOffset = offsetof(RegExpHeader, object.shape);
         guardBits = BRONZE_ABI_METHOD_IC_CODE_GUARD_BIT;
+    } else if (kind == DataViewHeader::kFlags) {
+        if (!probe.isRealShape() || probe.isAccessor() || probe.isAbsent()) return false;
+        if (probe.realDepth() == 0) return false;
+        if (!fn->isNativeCode()) return false;
+        const auto* dv = reinterpret_cast<const DataViewHeader*>(objHdr);
+        if (probe.cached_shape != dv->object.shape) return false;
+        icEntry[BRONZE_ABI_METHOD_IC_AUX_WORD] = reinterpret_cast<uint64_t>(dv->object.shape);
+        epochWord = probe.cached_epoch;
+        auxOffset = offsetof(DataViewHeader, object.shape);
+        guardBits = BRONZE_ABI_METHOD_IC_CODE_GUARD_BIT;
     } else if (kind == HeapKind::Function) {
         // A global constructor's static (`Array.isArray`, `String.raw`):
         // answered FIRST on the function-receiver ladder from a fixed C table

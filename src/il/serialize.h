@@ -68,7 +68,8 @@ namespace bronze::il {
 // 55: a function's loop count after its entry count (numberSlowSites).
 // 56: forin.guard, forin.same and forin.live (il_op.h).
 // 57: remove pin flags and census table (PinGuard, FeedbackRecord).
-inline constexpr uint32_t kFormatVersion = 57;
+// 58: Module::arrayPinned.
+inline constexpr uint32_t kFormatVersion = 58;
 
 std::string serializeModule(const Module& module);
 

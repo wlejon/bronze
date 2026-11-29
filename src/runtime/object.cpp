@@ -8,6 +8,7 @@
 #include "runtime/fn.h"
 #include "runtime/ic_harvest.h"
 #include "runtime/proxy.h"
+#include "runtime/lockdown.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
@@ -135,6 +136,7 @@ void noteForInKeyRemoved() noexcept {
 
 void tripArrayIndexHazard(const char* why) noexcept {
     bronze_tls_block* tls = runtime::rtTls();
+    if (!runtime::rtLockedDown()) tls->bare_array_elems_tag_mask = 0;
     if (tls->array_index_hazard != 0) return;
     tls->array_index_hazard = 0xFFFFFFFFu;  // bronze_abi_tls.h: an index OR'd with it passes no bound
     tls->array_elems_tag_mask = 0;  // bronze_abi_tls.h: every dense-array guard now fails
@@ -147,22 +149,33 @@ void tripArrayIndexHazard(const char* why) noexcept {
     if (trace) std::fprintf(stderr, "[bronze] array index hazard: %s\n", why);
 }
 
+void tripBareArrayIndexHazard(const char* why) noexcept {
+    runtime::rtTls()->bare_array_elems_tag_mask = 0;
+    tripArrayIndexHazard(why);
+}
+
 void noteObjectBecomingPrototype(const ObjectHeader* obj) noexcept {
     if (!obj) return;
+    const uint64_t objBits = Value::fromObject(const_cast<ObjectHeader*>(obj)).rawBits();
+    const bool isBareProto = (objBits == runtime::rtArrayPrototypeObjectIfBuilt().rawBits() ||
+                              objBits == runtime::rtObjectPrototypeIfBuilt().rawBits());
     if (obj->header.flags == HeapKind::TypedArray) {
-        tripArrayIndexHazard("a typed array made a prototype");
+        if (isBareProto) tripBareArrayIndexHazard("a typed array made a prototype");
+        else tripArrayIndexHazard("a typed array made a prototype");
         return;
     }
     // `String.prototype` is itself a wrapper, of "", which holds no index.
     if (Value data; runtime::rtStringWrapperData(Value::fromObject(const_cast<ObjectHeader*>(obj)), data) &&
                     data.isString() && data.asString<StringHeader>()->getLength() > 0) {
-        tripArrayIndexHazard("a String wrapper made a prototype");
+        if (isBareProto) tripBareArrayIndexHazard("a String wrapper made a prototype");
+        else tripArrayIndexHazard("a String wrapper made a prototype");
         return;
     }
     if (!obj->shape) return;
     for (StringHeader* key : runtime::rtOwnStringKeysOrdered(obj, /*enumerableOnly=*/false)) {
         if (keyCouldBeArrayIndex(PropertyKey::forString(key))) {
-            tripArrayIndexHazard("an object holding an index key made a prototype");
+            if (isBareProto) tripBareArrayIndexHazard("an object holding an index key made a prototype");
+            else tripArrayIndexHazard("an object holding an index key made a prototype");
             return;
         }
     }
@@ -366,6 +379,11 @@ void ObjectHeader::setPrototype(NonMovingArena& arena, Rooted<Value>& self, Shap
     // crossing this object miss; the bump says so in the mechanism that owns
     // the question rather than leaving it to a side effect.
     bumpProtoMutationEpoch();
+    const uint64_t selfBits = self.get().rawBits();
+    if (selfBits == runtime::rtArrayPrototypeObjectIfBuilt().rawBits() ||
+        selfBits == runtime::rtObjectPrototypeIfBuilt().rawBits()) {
+        tripBareArrayIndexHazard("intrinsic prototype mutated");
+    }
     {
         runtime::ShapeLeaveReason why(ShapeLeave::SetPrototype);
         toDictionary(arena, self);

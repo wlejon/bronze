@@ -62,6 +62,7 @@ void noteForInKeyRemoved() noexcept;
 // whole-program scan the epoch latch does lazily, and a program that put an
 // index on a prototype pays only on its holes and appends.
 void tripArrayIndexHazard(const char* why) noexcept;
+void tripBareArrayIndexHazard(const char* why) noexcept;
 // Whether `key` is a string a holder could answer an array index for: one
 // that reads as a non-negative integer (the test is broader than an array
 // index, which only makes the hazard trip more often, never less).

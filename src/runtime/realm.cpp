@@ -171,7 +171,9 @@ std::span<const char* const> rtBuiltinGlobalNames() { return kGlobalObjectNames;
 // builtin with no proof about the program, and every thread is locked down
 // (rtDefaultRealm), so the compiler lowers the call inline whatever else the
 // program mentions (types::inferModule).
-static bool isPinnedGlobalName(std::string_view name) { return name == "Math" || name == "Number"; }
+static bool isPinnedGlobalName(std::string_view name) {
+    return name == "Math" || name == "Number" || name == "Array";
+}
 
 void rtPinLockedGlobals() {
     ShadowStackFrame frame;

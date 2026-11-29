@@ -35,8 +35,8 @@ constexpr int32_t kPlainHeaderLow = (BRONZE_ABI_OBJ_FLAGS_PLAIN << 16) | BRONZE_
 constexpr int64_t kAccessorFlag = BRONZE_ABI_IC_DEPTH_ACCESSOR_FLAG;
 constexpr int64_t kAbsentFlag = BRONZE_ABI_IC_DEPTH_ABSENT_FLAG;
 // The deepest chain entry a stub walks; deeper ones are the helper's. Real
-// class hierarchies sit well inside it.
-constexpr int64_t kMaxWalk = 4;
+// class hierarchies (including deep mixins) sit inside it.
+constexpr int64_t kMaxWalk = 8;
 
 Value* imm(Builder& b, int64_t v) { return b.build_iconst_i64(v); }
 

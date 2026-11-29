@@ -43,7 +43,7 @@ bool rtIntrinsicAdditionSet(ObjectHeader* obj, PropertyKey key, Value value) {
     additions.push_back({table, key.toValue(), value});
     // An index on an intrinsic is an index on a prototype: an array's holes
     // must look up the chain from now on (rt_array_holes.cpp).
-    if (keyCouldBeArrayIndex(key)) tripArrayIndexHazard("index key added to an intrinsic");
+    if (keyCouldBeArrayIndex(key)) tripBareArrayIndexHazard("index key added to an intrinsic");
     // A read site may hold the key's miss; the epoch is what every cached
     // miss is checked against.
     bumpProtoMutationEpoch();

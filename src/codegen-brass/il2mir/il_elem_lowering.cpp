@@ -183,9 +183,12 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
     b.build_br_if(b.build_eq(header, b.build_iconst_i32(kArrayHeaderLow)), bb_arr, bb_not_arr);
 
     b.position_at_end(bb_arr);
+    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    Value* is_bare = b.build_eq(shape, tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
+    Value* mask = b.build_select(is_bare, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF),
+                                 tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF));
     Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
-    Value* has_elems = b.build_eq(b.build_and(elems, tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF)),
-                                  iconst(b, kObjectTagBits));
+    Value* has_elems = b.build_eq(b.build_and(elems, mask), iconst(b, kObjectTagBits));
     Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
     // An Array whose element is not there (past the length, a hole, no
     // elements block) marks kElemArmMiss on its way to the helper.
@@ -337,9 +340,12 @@ Value* PropertyLoweringHelper::lower_has_elem(Builder& b, Value* obj, Value* key
     b.build_br_if(b.build_eq(header, b.build_iconst_i32(kArrayHeaderLow)), bb_arr, bb_slow);
 
     b.position_at_end(bb_arr);
+    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    Value* is_bare = b.build_eq(shape, tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
+    Value* mask = b.build_select(is_bare, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF),
+                                 tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF));
     Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
-    Value* has_elems = b.build_eq(b.build_and(elems, tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF)),
-                                  iconst(b, kObjectTagBits));
+    Value* has_elems = b.build_eq(b.build_and(elems, mask), iconst(b, kObjectTagBits));
     Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
     b.build_br_if(b.build_and(has_elems, b.build_ult(ei.idx, len)), bb_load, bb_slow);
 
@@ -418,7 +424,7 @@ void PropertyLoweringHelper::lower_elem_set(Builder& b, Value* obj, Value* index
     Value* bare = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
                              tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
     Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
-    Value* mask = tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF);
+    Value* mask = tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF);
     Value* has_elems = b.build_eq(b.build_and(elems, mask), iconst(b, kObjectTagBits));
     Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
     b.build_br_if(b.build_and(bare, has_elems), bb_present, define ? bb_slow : bb_no_elems);
@@ -550,7 +556,7 @@ Value* PropertyLoweringHelper::lower_array_push_n(Builder& b, Value* ptr, const 
         Value* bare = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
                                  tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
         Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
-        Value* has_elems = b.build_eq(b.build_and(elems, tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF)),
+        Value* has_elems = b.build_eq(b.build_and(elems, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF)),
                                       iconst(b, kObjectTagBits));
         b.build_br_if(b.build_and(bare, has_elems), room_test, miss);
         b.position_at_end(room_test);
@@ -605,7 +611,7 @@ Value* PropertyLoweringHelper::lower_array_pop(Builder& b, Value* ptr, BasicBloc
     Value* bare = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
                              tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
     Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
-    Value* has_elems = b.build_eq(b.build_and(elems, tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF)),
+    Value* has_elems = b.build_eq(b.build_and(elems, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF)),
                                   iconst(b, kObjectTagBits));
     Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
     b.build_br_if(b.build_and(b.build_and(bare, has_elems), b.build_ne(len, b.build_iconst_i32(0))), nonempty, miss);
@@ -758,8 +764,11 @@ Value* PropertyLoweringHelper::lower_is_dense_array(Builder& b, Value* obj, uint
     BasicBlock* bb_len = b.append_block(prefix + "_len");
     BasicBlock* bb_yes = b.append_block(prefix + "_yes");
     b.position_at_end(bb_arr);
+    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    Value* is_bare = b.build_eq(shape, tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
+    Value* mask = b.build_select(is_bare, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF),
+                                 tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF));
     Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
-    Value* mask = tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF);
     Value* has_elems = b.build_eq(b.build_and(elems, mask), iconst(b, kObjectTagBits));
     b.build_br_if(has_elems, bb_len, {}, bb_merge, {b.build_iconst_i32(0)});
 
@@ -871,7 +880,7 @@ Value* PropertyLoweringHelper::lower_is_plain_array(Builder& b, Value* obj) {
     b.position_at_end(bb_arr);
     Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
     Value* bare = tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF);
-    Value* no_hazard = b.build_ne(tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF), iconst(b, 0));
+    Value* no_hazard = b.build_ne(tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF), iconst(b, 0));
     b.build_br(bb_merge, {b.build_and(b.build_eq(shape, bare), no_hazard)});
 
     b.position_at_end(bb_merge);

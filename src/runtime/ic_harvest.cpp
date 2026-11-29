@@ -371,6 +371,13 @@ void foldMethodWay(Site& site, uint64_t shapeWord, uint64_t codeWord, uint64_t a
             return;
         }
         const std::string word = typeFeedbackKindWord(static_cast<uint16_t>(kind));
+        if (kind == HeapKind::Function && codeWord != 0) {
+            std::string named = calleeOf(reinterpret_cast<const void*>(codeWord));
+            if (named.rfind("intrinsic:", 0) == 0) {
+                site.facts.insert(Fact{"native", word, std::move(named), {}});
+                return;
+            }
+        }
         site.facts.insert(Fact{"native", word, "native:" + word, {}});
         return;
     }

@@ -116,6 +116,7 @@ struct ModuleMirror {
     std::vector<uint32_t> pretenureSites;
     bool mathPinned;
     bool numberPinned;
+    bool arrayPinned;
     uint64_t icLayoutDigest;
     std::string harvestOutPath;
     std::vector<Module::NativeImport> nativeImports;
@@ -580,6 +581,7 @@ std::string serializeModule(const Module& module) {
     for (uint32_t s : module.pretenureSites) w.var(s);
     w.var(module.mathPinned ? 1u : 0u);
     w.var(module.numberPinned ? 1u : 0u);
+    w.var(module.arrayPinned ? 1u : 0u);
     w.var(module.icLayoutDigest);
     w.str(module.harvestOutPath);
     w.var(module.nativeImports.size());
@@ -642,6 +644,7 @@ bool deserializeModule(std::string_view bytes, Module& out, std::string& err) {
     for (auto& s : out.pretenureSites) s = r.u32();
     out.mathPinned = r.u32() != 0;
     out.numberPinned = r.u32() != 0;
+    out.arrayPinned = r.u32() != 0;
     out.icLayoutDigest = r.var();
     out.harvestOutPath = r.str();
     out.nativeImports.resize(r.count());

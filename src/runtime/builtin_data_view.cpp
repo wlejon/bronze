@@ -402,6 +402,11 @@ inline bool fastViewOffsetAndEndian(uint32_t argc, const uint64_t* argv, uint32_
         outLittleEndian = static_cast<uint32_t>(leVal.payload()) != 0;
         return true;
     }
+    if (leVal.isNumber()) {
+        const double d = leVal.asNumber();
+        outLittleEndian = (d != 0.0 && !std::isnan(d));
+        return true;
+    }
     return false;
 }
 

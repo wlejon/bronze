@@ -115,7 +115,7 @@ inline constexpr uint32_t kNoFunction = UINT32_MAX;
 inline constexpr uint32_t kMemberDataOwn = 0;
 // The deepest holder a MemberData read walks to: each link is a shape load
 // and two loads of the root's words.
-inline constexpr uint32_t kMaxMemberDataDepth = 4;
+inline constexpr uint32_t kMaxMemberDataDepth = 8;
 inline constexpr int32_t kDenseArray = -1;
 inline constexpr int32_t kNoConstIndex = -1;
 

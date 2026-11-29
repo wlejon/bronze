@@ -537,7 +537,16 @@ ObjectHeader* ObjectHeader::dictDefine(Heap& heap, NonMovingArena& arena, Rooted
         // put an object here; a MAP filled by the key lands here too now, and
         // an epoch bump per insert would retire every proto-hit cache in the
         // program once per `cache[id] = v`.
-        if (obj->shape->used_as_prototype) bumpProtoMutationEpoch();
+        if (obj->shape->used_as_prototype) {
+            bumpProtoMutationEpoch();
+            if (keyCouldBeArrayIndex(stored)) {
+                const uint64_t objBits = Value::fromObject(obj).rawBits();
+                if (objBits == runtime::rtArrayPrototypeObjectIfBuilt().rawBits() ||
+                    objBits == runtime::rtObjectPrototypeIfBuilt().rawBits()) {
+                    tripBareArrayIndexHazard("index key added to an intrinsic");
+                }
+            }
+        }
         noteKeyAddedToPrototype(obj->shape->used_as_prototype, stored);
     }
 
@@ -563,7 +572,16 @@ ObjectHeader* ObjectHeader::dictAddAbsent(Heap& heap, NonMovingArena& arena, Roo
     Dictionary& d = *obj->shape->dict;
     out_slot = d.allocateSlots(1u);
     d.add(stored, out_slot, enumerable, /*accessor=*/false, writable, configurable);
-    if (obj->shape->used_as_prototype) bumpProtoMutationEpoch();
+    if (obj->shape->used_as_prototype) {
+        bumpProtoMutationEpoch();
+        if (keyCouldBeArrayIndex(stored)) {
+            const uint64_t objBits = Value::fromObject(obj).rawBits();
+            if (objBits == runtime::rtArrayPrototypeObjectIfBuilt().rawBits() ||
+                objBits == runtime::rtObjectPrototypeIfBuilt().rawBits()) {
+                tripBareArrayIndexHazard("index key added to an intrinsic");
+            }
+        }
+    }
     noteKeyAddedToPrototype(obj->shape->used_as_prototype, stored);
     return ensureSlots(heap, self, d.nextSlot);
 }

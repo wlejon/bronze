@@ -455,15 +455,16 @@ struct Module {
     // "Pretenuring"). An object literal, a construct, and the `create.this`
     // a speculated construct makes (which carries the construct's site).
     std::vector<uint32_t> pretenureSites;
-    // Whether `global.get "Math"` / `global.get "Number"` name the builtins:
-    // lockdown freezes them and pins both bindings (docs/internals.md,
-    // "Realms and lockdown"), so only a host that claims the name
-    // (`--host-globals`) can make them anything else. A program's own
-    // `Math` is a lexical binding and never lowers to global.get. Set by
-    // lowering; the speculation step computes `Math.sin(x)` with no read of
-    // the property and no identity test when it holds.
+    // Whether `global.get "Math"` / `global.get "Number"` / `global.get "Array"`
+    // name the builtins: lockdown freezes them and pins their bindings
+    // (docs/internals.md, "Realms and lockdown"), so only a host that claims
+    // the name (`--host-globals`) can make them anything else. A program's own
+    // binding is lexical and never lowers to global.get. Set by lowering; the
+    // speculation step computes `Math.sin(x)`, `Number.isFinite(x)`, or
+    // `Array.isArray(x)` with no property read and no identity test when it holds.
     bool mathPinned = false;
     bool numberPinned = false;
+    bool arrayPinned = false;
     // THE INLINE-CACHE HARVEST. The image
     // carries an identity record its module init hands the runtime with the
     // IC table: `icLayoutDigest`, a hash of the source texts and of what every

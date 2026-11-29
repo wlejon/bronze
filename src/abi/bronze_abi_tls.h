@@ -194,10 +194,17 @@ typedef struct bronze_tls_block {
      * by key id, `global_read_cell_count` cells of
      * BRONZE_ABI_GLOBAL_READ_CELL_STRIDE bytes: generated code reads a name
      * through cell.read while cell.epoch is the thread's. */
+#define BRONZE_ABI_MEGA_INSTANCEOF_BITS        8
+#define BRONZE_ABI_MEGA_INSTANCEOF_ENTRIES     (1u << BRONZE_ABI_MEGA_INSTANCEOF_BITS)
+#define BRONZE_ABI_MEGA_INSTANCEOF_ENTRY_WORDS 4
+
     uint64_t global_read_epoch;
     uint64_t global_read_cells;
     uint64_t global_read_cell_count;
     uint64_t array_proto_bits;
+    uint64_t bare_array_elems_tag_mask;
+    uint64_t mega_instanceof[BRONZE_ABI_MEGA_INSTANCEOF_ENTRIES *
+                             BRONZE_ABI_MEGA_INSTANCEOF_ENTRY_WORDS];
 } bronze_tls_block;
 
 /* One cell of `global_read_cells` (the head of Realm::GlobalReadEntry):
@@ -257,6 +264,8 @@ typedef struct bronze_tls_block {
 #define BRONZE_TLS_GLOBAL_READ_CELLS_OFF         (BRONZE_TLS_GLOBAL_READ_EPOCH_OFF + 8)
 #define BRONZE_TLS_GLOBAL_READ_CELL_COUNT_OFF    (BRONZE_TLS_GLOBAL_READ_CELLS_OFF + 8)
 #define BRONZE_TLS_ARRAY_PROTO_BITS_OFF          (BRONZE_TLS_GLOBAL_READ_CELL_COUNT_OFF + 8)
+#define BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF (BRONZE_TLS_ARRAY_PROTO_BITS_OFF + 8)
+#define BRONZE_TLS_MEGA_INSTANCEOF_OFF           (BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF + 8)
 
 /*
  * ---- the constants below the block ---------------------------------------

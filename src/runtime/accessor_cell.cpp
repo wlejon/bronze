@@ -257,7 +257,7 @@ void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* c
     StringHeader* key = rtKeyHeader(keyIndex);
     if (key == nullptr || !objVal.isObject() || objVal.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return;
     auto* obj = objVal.asObject<ObjectHeader>();
-    if (obj->shape == nullptr || obj->shape->isDictionary()) return;
+    if (obj->shape == nullptr || !obj->shape->readCacheable()) return;
     const uint64_t shapeWord = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(obj->shape));
     for (uint32_t i = 0; group != nullptr && i < groupSize; ++i) {
         if (group[2 * i] == shapeWord && group[2 * i + 1] == epoch) return;
@@ -304,7 +304,7 @@ uint64_t bronze_shape_lacks(uint64_t objBits, uint32_t keyIndex) {
         return 0;
     }
     auto* obj = objVal.asObject<ObjectHeader>();
-    if (obj->shape == nullptr || obj->shape->isDictionary()) return 0;
+    if (obj->shape == nullptr || !obj->shape->readCacheable()) return 0;
     // Either answer holds for every object of the shape until a prototype
     // changes (the epoch), so both are kept; a found key's entry sends the
     // next receiver of the shape straight to the generic read.

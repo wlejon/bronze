@@ -57,13 +57,15 @@ SitePlan mathCallPlan(int32_t intrinsic, BlockId block, uint32_t index) {
 // is the frozen builtin, whose `<key>` is a non-writable, non-configurable
 // data property holding the intrinsic, so the read can only answer it.
 int32_t Evidence::pinnedMathIntrinsic(ValueId recv, uint32_t keyIndex, size_t argc, const SiteRefs& refs) const {
-    if (!module_.mathPinned || keyIndex >= module_.keyConstants.size()) return -1;
+    if (keyIndex >= module_.keyConstants.size()) return -1;
     const il::Instruction* d = refs.def(recv);
-    if (d == nullptr || d->op != il::Op::GlobalGet || d->keyIndex >= module_.keyConstants.size() ||
-        module_.keyConstants[d->keyIndex] != "Math") {
-        return -1;
-    }
-    return intrinsicNamed("intrinsic:Math." + module_.keyConstants[keyIndex], argc);
+    if (d == nullptr || d->op != il::Op::GlobalGet || d->keyIndex >= module_.keyConstants.size()) return -1;
+    const std::string& g = module_.keyConstants[d->keyIndex];
+    const std::string& key = module_.keyConstants[keyIndex];
+    if (g == "Math" && module_.mathPinned) return intrinsicNamed("intrinsic:Math." + key, argc);
+    if (g == "Number" && module_.numberPinned) return intrinsicNamed("intrinsic:Number." + key, argc);
+    if (g == "Array" && module_.arrayPinned) return intrinsicNamed("intrinsic:Array." + key, argc);
+    return -1;
 }
 
 // A method call with one callee. A harvest names it per way (`direct`: found
@@ -172,6 +174,7 @@ std::optional<SitePlan> Evidence::planIntrinsic(const spec::HarvestSite& h, size
                                                 uint32_t index) const {
     std::string name;
     for (const spec::HarvestWay& way : h.ways) {
+        if (way.receiver == "function") return std::nullopt;
         if (!name.empty() && way.callee != name) return std::nullopt;
         name = way.callee;
     }
