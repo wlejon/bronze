@@ -8,11 +8,54 @@ namespace bronze::runtime {
 
 namespace {
 
-constexpr uint64_t kBase = 1ULL << 32;
+#if defined(__SIZEOF_INT128__)
+using u128 = unsigned __int128;
+#endif
+
+inline void mul64x64(uint64_t a, uint64_t b, uint64_t& hi, uint64_t& lo) noexcept {
+#if defined(__SIZEOF_INT128__)
+    const u128 p = static_cast<u128>(a) * b;
+    lo = static_cast<uint64_t>(p);
+    hi = static_cast<uint64_t>(p >> 64);
+#else
+    const uint64_t aLo = a & 0xFFFFFFFFULL;
+    const uint64_t aHi = a >> 32;
+    const uint64_t bLo = b & 0xFFFFFFFFULL;
+    const uint64_t bHi = b >> 32;
+    const uint64_t p00 = aLo * bLo;
+    const uint64_t p01 = aLo * bHi;
+    const uint64_t p10 = aHi * bLo;
+    const uint64_t p11 = aHi * bHi;
+    const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFULL) + (p10 & 0xFFFFFFFFULL);
+    lo = (p00 & 0xFFFFFFFFULL) | (mid << 32);
+    hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+#endif
+}
+
+inline void divmod128by64(uint64_t hi, uint64_t lo, uint64_t d, uint64_t& q, uint64_t& r) noexcept {
+#if defined(__SIZEOF_INT128__)
+    const u128 n = (static_cast<u128>(hi) << 64) | lo;
+    q = static_cast<uint64_t>(n / d);
+    r = static_cast<uint64_t>(n % d);
+#else
+    uint64_t rem = hi % d;
+    uint64_t quot = 0;
+    for (int bit = 63; bit >= 0; --bit) {
+        const uint64_t topBit = rem >> 63;
+        rem = (rem << 1) | ((lo >> bit) & 1ULL);
+        if (topBit || rem >= d) {
+            rem -= d;
+            quot |= (1ULL << bit);
+        }
+    }
+    q = quot;
+    r = rem;
+#endif
+}
 
 // The bit index of the highest set bit of a nonzero limb, plus one.
-inline uint32_t limbBits(uint32_t v) noexcept {
-    return v ? static_cast<uint32_t>(32 - std::countl_zero(v)) : 0u;
+inline uint32_t limbBits(uint64_t v) noexcept {
+    return v ? static_cast<uint32_t>(64 - std::countl_zero(v)) : 0u;
 }
 
 int digitValue(char c) noexcept {
@@ -22,49 +65,46 @@ int digitValue(char c) noexcept {
     return -1;
 }
 
-// magnitude = magnitude * multiplier + addend, in place. The one primitive the
-// radix parser needs, and the same one `fromUint64` of a large value would use.
-void mulAddSmall(BigLimbs& mag, uint32_t multiplier, uint32_t addend) {
+// magnitude = magnitude * multiplier + addend, in place.
+void mulAddSmall(BigLimbs& mag, uint64_t multiplier, uint64_t addend) {
     uint64_t carry = addend;
-    for (uint32_t& limb : mag) {
-        const uint64_t product = static_cast<uint64_t>(limb) * multiplier + carry;
-        limb = static_cast<uint32_t>(product);
-        carry = product >> 32;
+    for (uint64_t& limb : mag) {
+        uint64_t hi = 0;
+        uint64_t lo = 0;
+        mul64x64(limb, multiplier, hi, lo);
+        const uint64_t sum = lo + carry;
+        if (sum < lo) ++hi;
+        limb = sum;
+        carry = hi;
     }
-    while (carry) {
-        mag.push_back(static_cast<uint32_t>(carry));
-        carry >>= 32;
-    }
+    if (carry) mag.push_back(carry);
 }
 
 // magnitude /= divisor, returning the remainder. Short division, most
 // significant limb first.
-uint32_t divModSmall(BigLimbs& mag, uint32_t divisor) {
+uint64_t divModSmall(BigLimbs& mag, uint64_t divisor) {
     uint64_t rem = 0;
     for (size_t i = mag.size(); i-- > 0;) {
-        const uint64_t cur = (rem << 32) | mag[i];
-        mag[i] = static_cast<uint32_t>(cur / divisor);
-        rem = cur % divisor;
+        uint64_t q = 0;
+        divmod128by64(rem, mag[i], divisor, q, rem);
+        mag[i] = q;
     }
     while (!mag.empty() && mag.back() == 0) mag.pop_back();
-    return static_cast<uint32_t>(rem);
+    return rem;
 }
 
-// The largest power of `radix` that fits in a uint32_t, and its exponent. Used
-// so that `toString` divides once per NINE decimal digits rather than once per
-// digit — the difference between O(n^2) with a small constant and one with a
-// large one, on a value the size of `factorial(30n)` or `2n ** 128n`.
+// The largest power of `radix` that fits in a uint64_t, and its exponent (e.g.
+// 10^19 for decimal), halving the chunk count over 32-bit limbs.
 struct RadixChunk {
-    uint32_t power;
+    uint64_t power;
     uint32_t digits;
 };
 
 RadixChunk radixChunk(int radix) noexcept {
-    RadixChunk chunk{static_cast<uint32_t>(radix), 1};
-    while (true) {
-        const uint64_t next = static_cast<uint64_t>(chunk.power) * static_cast<uint32_t>(radix);
-        if (next > 0xFFFFFFFFULL) break;
-        chunk.power = static_cast<uint32_t>(next);
+    RadixChunk chunk{static_cast<uint64_t>(radix), 1};
+    const uint64_t r = static_cast<uint64_t>(radix);
+    while (chunk.power <= UINT64_MAX / r) {
+        chunk.power *= r;
         ++chunk.digits;
     }
     return chunk;
@@ -82,10 +122,7 @@ void BigNum::trim() noexcept {
 
 BigNum BigNum::fromUint64(uint64_t v) {
     BigNum out;
-    if (v != 0) {
-        out.mag_.push_back(static_cast<uint32_t>(v));
-        if (v >> 32) out.mag_.push_back(static_cast<uint32_t>(v >> 32));
-    }
+    if (v != 0) out.mag_.push_back(v);
     return out;
 }
 
@@ -99,7 +136,7 @@ BigNum BigNum::fromInt64(int64_t v) {
     return out;
 }
 
-BigNum BigNum::fromLimbs(const uint32_t* data, size_t count, bool negative) {
+BigNum BigNum::fromLimbs(const uint64_t* data, size_t count, bool negative) {
     BigNum out;
     out.mag_.assign(data, data + count);
     out.negative_ = negative;
@@ -138,7 +175,7 @@ bool BigNum::fromDoubleExact(double d, BigNum& out) {
 
 uint64_t BigNum::bitLength() const noexcept {
     if (mag_.empty()) return 0;
-    return static_cast<uint64_t>(mag_.size() - 1) * 32 + limbBits(mag_.back());
+    return static_cast<uint64_t>(mag_.size() - 1) * 64 + limbBits(mag_.back());
 }
 
 int BigNum::compareMagnitude(const BigLimbs& a, const BigLimbs& b) noexcept {
@@ -161,27 +198,32 @@ BigLimbs BigNum::addMagnitude(const BigLimbs& a, const BigLimbs& b) {
     out.reserve(n + 1);
     uint64_t carry = 0;
     for (size_t i = 0; i < n; ++i) {
-        const uint64_t sum = (i < a.size() ? a[i] : 0ULL) + (i < b.size() ? b[i] : 0ULL) + carry;
-        out.push_back(static_cast<uint32_t>(sum));
-        carry = sum >> 32;
+        const uint64_t ai = i < a.size() ? a[i] : 0ULL;
+        const uint64_t bi = i < b.size() ? b[i] : 0ULL;
+        const uint64_t s1 = ai + bi;
+        const uint64_t c1 = s1 < ai ? 1ULL : 0ULL;
+        const uint64_t s2 = s1 + carry;
+        const uint64_t c2 = s2 < s1 ? 1ULL : 0ULL;
+        carry = c1 | c2;
+        out.push_back(s2);
     }
-    if (carry) out.push_back(static_cast<uint32_t>(carry));
+    if (carry) out.push_back(carry);
     return out;
 }
 
 BigLimbs BigNum::subMagnitude(const BigLimbs& a, const BigLimbs& b) {
     BigLimbs out;
     out.reserve(a.size());
-    int64_t borrow = 0;
+    uint64_t borrow = 0;
     for (size_t i = 0; i < a.size(); ++i) {
-        int64_t diff = static_cast<int64_t>(a[i]) - (i < b.size() ? b[i] : 0U) - borrow;
-        if (diff < 0) {
-            diff += static_cast<int64_t>(kBase);
-            borrow = 1;
-        } else {
-            borrow = 0;
-        }
-        out.push_back(static_cast<uint32_t>(diff));
+        const uint64_t ai = a[i];
+        const uint64_t bi = i < b.size() ? b[i] : 0ULL;
+        const uint64_t d1 = ai - bi;
+        const uint64_t b1 = ai < bi ? 1ULL : 0ULL;
+        const uint64_t d2 = d1 - borrow;
+        const uint64_t b2 = d1 < borrow ? 1ULL : 0ULL;
+        borrow = b1 | b2;
+        out.push_back(d2);
     }
     while (!out.empty() && out.back() == 0) out.pop_back();
     return out;
@@ -191,19 +233,31 @@ BigLimbs BigNum::mulMagnitude(const BigLimbs& a, const BigLimbs& b) {
     if (a.empty() || b.empty()) return {};
     BigLimbs out(a.size() + b.size(), 0);
     for (size_t i = 0; i < a.size(); ++i) {
-        uint64_t carry = 0;
         const uint64_t ai = a[i];
         if (ai == 0) continue;
+        uint64_t carry = 0;
         for (size_t j = 0; j < b.size(); ++j) {
-            const uint64_t cur = out[i + j] + ai * b[j] + carry;
-            out[i + j] = static_cast<uint32_t>(cur);
-            carry = cur >> 32;
+#if defined(__SIZEOF_INT128__)
+            const u128 cur = static_cast<u128>(out[i + j]) + static_cast<u128>(ai) * b[j] + carry;
+            out[i + j] = static_cast<uint64_t>(cur);
+            carry = static_cast<uint64_t>(cur >> 64);
+#else
+            uint64_t hi = 0;
+            uint64_t lo = 0;
+            mul64x64(ai, b[j], hi, lo);
+            const uint64_t s1 = lo + out[i + j];
+            if (s1 < lo) ++hi;
+            const uint64_t s2 = s1 + carry;
+            if (s2 < s1) ++hi;
+            out[i + j] = s2;
+            carry = hi;
+#endif
         }
         size_t k = i + b.size();
         while (carry) {
             const uint64_t cur = out[k] + carry;
-            out[k] = static_cast<uint32_t>(cur);
-            carry = cur >> 32;
+            carry = cur < out[k] ? 1ULL : 0ULL;
+            out[k] = cur;
             ++k;
         }
     }
@@ -262,16 +316,16 @@ void BigNum::divmodMagnitude(const BigLimbs& a, const BigLimbs& b,
     }
     if (b.size() == 1) {
         BigLimbs work = a;
-        const uint32_t rem = divModSmall(work, b[0]);
+        const uint64_t rem = divModSmall(work, b[0]);
         if (quotient) *quotient = std::move(work);
         if (remainder && rem != 0) remainder->push_back(rem);
         return;
     }
 
-    const uint32_t shift = 32 - limbBits(b.back());
+    const uint32_t shift = 64 - limbBits(b.back());
     BigLimbs u = shift != 0 ? shiftLeftBits(a, shift) : a;
     BigLimbs v_shifted;
-    const uint32_t* vp = b.data();
+    const uint64_t* vp = b.data();
     size_t n = b.size();
     if (shift != 0) {
         v_shifted = shiftLeftBits(b, shift);
@@ -287,44 +341,74 @@ void BigNum::divmodMagnitude(const BigLimbs& a, const BigLimbs& b,
     const uint64_t vNext = vp[n - 2];
 
     for (size_t j = m + 1; j-- > 0;) {
-        const uint64_t numerator = (static_cast<uint64_t>(u[j + n]) << 32) | u[j + n - 1];
-        uint64_t qhat = numerator / vHigh;
-        uint64_t rhat = numerator % vHigh;
-        if (qhat > 0xFFFFFFFFULL) {
-            qhat = 0xFFFFFFFFULL;
-            rhat = numerator - qhat * vHigh;
+        uint64_t qhat = 0;
+        uint64_t rhat = 0;
+        const uint64_t ujn = u[j + n];
+        const uint64_t ujn1 = u[j + n - 1];
+        if (ujn >= vHigh) {
+            qhat = UINT64_MAX;
+            // rhat = ujn:ujn1 - qhat * vHigh; since ujn == vHigh (< B) when
+            // normalized, we only need exact check via 128-bit or loop below.
+            uint64_t borrow = 0;
+            uint64_t hi = 0;
+            uint64_t lo = 0;
+            mul64x64(qhat, vHigh, hi, lo);
+            const uint64_t rLo = ujn1 - lo;
+            borrow = (ujn1 < lo) ? 1ULL : 0ULL;
+            const uint64_t rHi = ujn - hi - borrow;
+            if (rHi == 0) {
+                rhat = rLo;
+                goto check_qhat;
+            }
+            // rhat >= 2^64, so qhat * vNext < B * B <= rhat * B + u[j+n-2] holds.
+            goto mul_sub;
         }
-        while (rhat <= 0xFFFFFFFFULL && qhat * vNext > ((rhat << 32) | u[j + n - 2])) {
-            --qhat;
-            rhat += vHigh;
+        divmod128by64(ujn, ujn1, vHigh, qhat, rhat);
+    check_qhat:
+        {
+            const uint64_t ujn2 = u[j + n - 2];
+            for (;;) {
+                uint64_t pHi = 0;
+                uint64_t pLo = 0;
+                mul64x64(qhat, vNext, pHi, pLo);
+                if (pHi < rhat || (pHi == rhat && pLo <= ujn2)) break;
+                --qhat;
+                const uint64_t nextR = rhat + vHigh;
+                const bool overflow = nextR < rhat;
+                rhat = nextR;
+                if (overflow) break;  // rhat >= B, so next compare is guaranteed false.
+            }
         }
-
+    mul_sub:
         // u[j..j+n] -= qhat * v, branchless unsigned borrow across limbs.
         uint64_t borrow = 0;
-        uint64_t carry = 0;
         for (size_t i = 0; i < n; ++i) {
-            const uint64_t product = qhat * vp[i] + carry;
-            carry = product >> 32;
-            const uint64_t sub = (product & 0xFFFFFFFFULL) + borrow;
+            uint64_t hi = 0;
+            uint64_t lo = 0;
+            mul64x64(qhat, vp[i], hi, lo);
+            const uint64_t sub = lo + borrow;
+            if (sub < lo) ++hi;
             const uint64_t ui = u[i + j];
-            u[i + j] = static_cast<uint32_t>(ui - sub);
-            borrow = ui < sub ? 1ULL : 0ULL;
+            u[i + j] = ui - sub;
+            borrow = hi + (ui < sub ? 1ULL : 0ULL);
         }
-        int64_t topDiff =
-            static_cast<int64_t>(u[j + n]) - static_cast<int64_t>(carry) - static_cast<int64_t>(borrow);
-        if (topDiff < 0) {
-            topDiff += static_cast<int64_t>(kBase);
+        const uint64_t uTop = u[j + n];
+        if (uTop < borrow) {
             --qhat;
             uint64_t addCarry = 0;
             for (size_t i = 0; i < n; ++i) {
-                const uint64_t sum = static_cast<uint64_t>(u[i + j]) + vp[i] + addCarry;
-                u[i + j] = static_cast<uint32_t>(sum);
-                addCarry = sum >> 32;
+                const uint64_t s1 = u[i + j] + vp[i];
+                const uint64_t c1 = s1 < u[i + j] ? 1ULL : 0ULL;
+                const uint64_t s2 = s1 + addCarry;
+                const uint64_t c2 = s2 < s1 ? 1ULL : 0ULL;
+                u[i + j] = s2;
+                addCarry = c1 | c2;
             }
-            topDiff += static_cast<int64_t>(addCarry);
+            u[j + n] = uTop - borrow + addCarry;
+        } else {
+            u[j + n] = uTop - borrow;
         }
-        u[j + n] = static_cast<uint32_t>(topDiff);
-        if (quotient) (*quotient)[j] = static_cast<uint32_t>(qhat);
+        if (quotient) (*quotient)[j] = qhat;
     }
 
     if (quotient) {
@@ -409,13 +493,18 @@ BigNum BigNum::pow(const BigNum& base, const BigNum& exponent, BigNumError& err)
 
 BigLimbs BigNum::shiftLeftBits(const BigLimbs& a, uint64_t bits) {
     if (a.empty()) return {};
-    const size_t limbShift = static_cast<size_t>(bits / 32);
-    const uint32_t bitShift = static_cast<uint32_t>(bits % 32);
+    const size_t limbShift = static_cast<size_t>(bits / 64);
+    const uint32_t bitShift = static_cast<uint32_t>(bits % 64);
+    if (bitShift == 0) {
+        BigLimbs out(a.size() + limbShift, 0);
+        std::memcpy(out.data() + limbShift, a.data(), a.size() * sizeof(uint64_t));
+        return out;
+    }
     BigLimbs out(a.size() + limbShift + 1, 0);
+    const uint32_t invShift = 64 - bitShift;
     for (size_t i = 0; i < a.size(); ++i) {
-        const uint64_t shifted = static_cast<uint64_t>(a[i]) << bitShift;
-        out[i + limbShift] |= static_cast<uint32_t>(shifted);
-        out[i + limbShift + 1] |= static_cast<uint32_t>(shifted >> 32);
+        out[i + limbShift] |= a[i] << bitShift;
+        out[i + limbShift + 1] |= a[i] >> invShift;
     }
     while (!out.empty() && out.back() == 0) out.pop_back();
     return out;
@@ -423,27 +512,30 @@ BigLimbs BigNum::shiftLeftBits(const BigLimbs& a, uint64_t bits) {
 
 BigLimbs BigNum::shiftRightBits(const BigLimbs& a, uint64_t bits, bool& lostBits) {
     lostBits = false;
-    const uint64_t limbShift64 = bits / 32;
+    const uint64_t limbShift64 = bits / 64;
     if (limbShift64 >= a.size()) {
-        for (uint32_t limb : a) {
+        for (uint64_t limb : a) {
             if (limb != 0) lostBits = true;
         }
         return {};
     }
     const size_t limbShift = static_cast<size_t>(limbShift64);
-    const uint32_t bitShift = static_cast<uint32_t>(bits % 32);
+    const uint32_t bitShift = static_cast<uint32_t>(bits % 64);
     for (size_t i = 0; i < limbShift; ++i) {
         if (a[i] != 0) lostBits = true;
     }
-    if (bitShift != 0 && (a[limbShift] << (32 - bitShift)) != 0) lostBits = true;
+    if (bitShift != 0 && (a[limbShift] << (64 - bitShift)) != 0) lostBits = true;
 
     BigLimbs out(a.size() - limbShift, 0);
-    for (size_t i = 0; i < out.size(); ++i) {
-        uint64_t value = a[i + limbShift] >> bitShift;
-        if (bitShift != 0 && i + limbShift + 1 < a.size()) {
-            value |= static_cast<uint64_t>(a[i + limbShift + 1]) << (32 - bitShift);
+    if (bitShift == 0) {
+        std::memcpy(out.data(), a.data() + limbShift, out.size() * sizeof(uint64_t));
+    } else {
+        const uint32_t invShift = 64 - bitShift;
+        for (size_t i = 0; i < out.size(); ++i) {
+            uint64_t value = a[i + limbShift] >> bitShift;
+            if (i + limbShift + 1 < a.size()) value |= a[i + limbShift + 1] << invShift;
+            out[i] = value;
         }
-        out[i] = static_cast<uint32_t>(value);
     }
     while (!out.empty() && out.back() == 0) out.pop_back();
     return out;
@@ -494,9 +586,10 @@ BigLimbs BigNum::twosComplement(size_t count) const {
     if (!negative_) return out;
     uint64_t carry = 1;
     for (size_t i = 0; i < count; ++i) {
-        const uint64_t inverted = static_cast<uint64_t>(static_cast<uint32_t>(~out[i])) + carry;
-        out[i] = static_cast<uint32_t>(inverted);
-        carry = inverted >> 32;
+        const uint64_t inv = ~out[i];
+        const uint64_t sum = inv + carry;
+        carry = sum < inv ? 1ULL : 0ULL;
+        out[i] = sum;
     }
     return out;
 }
@@ -505,10 +598,11 @@ BigNum BigNum::fromTwosComplement(BigLimbs limbs, bool negative) {
     BigNum out;
     if (negative) {
         uint64_t carry = 1;
-        for (uint32_t& limb : limbs) {
-            const uint64_t inverted = static_cast<uint64_t>(static_cast<uint32_t>(~limb)) + carry;
-            limb = static_cast<uint32_t>(inverted);
-            carry = inverted >> 32;
+        for (uint64_t& limb : limbs) {
+            const uint64_t inv = ~limb;
+            const uint64_t sum = inv + carry;
+            carry = sum < inv ? 1ULL : 0ULL;
+            limb = sum;
         }
     }
     out.mag_ = std::move(limbs);
@@ -559,11 +653,11 @@ BigNum BigNum::asUintN(uint64_t bits, const BigNum& a, BigNumError& err) {
     }
     // The value modulo 2^bits, which for a NEGATIVE operand is the two's
     // -complement window read as unsigned — so `BigInt.asUintN(8, -1n)` is 255n.
-    const size_t count = static_cast<size_t>((bits + 31) / 32);
+    const size_t count = static_cast<size_t>((bits + 63) / 64);
     BigLimbs limbs = a.twosComplement(std::max(count, a.mag_.size() + 1));
     limbs.resize(count);
-    const uint32_t topBits = static_cast<uint32_t>(bits % 32);
-    if (topBits != 0) limbs.back() &= (1U << topBits) - 1U;
+    const uint32_t topBits = static_cast<uint32_t>(bits % 64);
+    if (topBits != 0) limbs.back() &= (uint64_t{1} << topBits) - 1ULL;
     BigNum out;
     out.mag_ = std::move(limbs);
     out.negative_ = false;
@@ -592,10 +686,8 @@ BigNum BigNum::asIntN(uint64_t bits, const BigNum& a, BigNumError& err) {
 }
 
 bool BigNum::magnitudeToUint64(uint64_t& out) const noexcept {
-    if (mag_.size() > 2) return false;
-    out = 0;
-    if (mag_.size() >= 1) out |= mag_[0];
-    if (mag_.size() == 2) out |= static_cast<uint64_t>(mag_[1]) << 32;
+    if (mag_.size() > 1) return false;
+    out = mag_.empty() ? 0ULL : mag_[0];
     return true;
 }
 
@@ -638,10 +730,7 @@ double BigNum::toDouble() const noexcept {
         const uint64_t drop = bits - 54;
         bool sticky = false;
         const BigLimbs top = shiftRightBits(mag_, drop, sticky);
-        uint64_t value = 0;
-        // `top` is exactly 54 bits, so it always fits.
-        if (top.size() >= 1) value |= top[0];
-        if (top.size() >= 2) value |= static_cast<uint64_t>(top[1]) << 32;
+        uint64_t value = top.empty() ? 0ULL : top[0];
         const bool roundBit = (value & 1ULL) != 0;
         value >>= 1;
         int exponent = static_cast<int>(bits) - 53;
@@ -669,14 +758,14 @@ bool BigNum::parse(std::string_view digits, int radix, bool allowSign, BigNum& o
     if (at >= digits.size()) return false;
     BigLimbs mag;
     const RadixChunk chunk = radixChunk(radix);
-    uint32_t pending = 0;
+    uint64_t pending = 0;
     uint32_t pendingDigits = 0;
-    uint32_t pendingScale = 1;
+    uint64_t pendingScale = 1;
     for (; at < digits.size(); ++at) {
         const int value = digitValue(digits[at]);
         if (value < 0 || value >= radix) return false;
-        pending = pending * static_cast<uint32_t>(radix) + static_cast<uint32_t>(value);
-        pendingScale *= static_cast<uint32_t>(radix);
+        pending = pending * static_cast<uint64_t>(radix) + static_cast<uint64_t>(value);
+        pendingScale *= static_cast<uint64_t>(radix);
         if (++pendingDigits == chunk.digits) {
             mulAddSmall(mag, chunk.power, pending);
             pending = 0;
@@ -699,11 +788,11 @@ std::string BigNum::toString(int radix) const {
     BigLimbs work = mag_;
     std::string reversed;
     while (!work.empty()) {
-        uint32_t remainder = divModSmall(work, chunk.power);
+        uint64_t remainder = divModSmall(work, chunk.power);
         const bool last = work.empty();
         for (uint32_t i = 0; i < chunk.digits; ++i) {
-            reversed.push_back(kDigits[remainder % static_cast<uint32_t>(radix)]);
-            remainder /= static_cast<uint32_t>(radix);
+            reversed.push_back(kDigits[remainder % static_cast<uint64_t>(radix)]);
+            remainder /= static_cast<uint64_t>(radix);
             // The final chunk stops as soon as it runs out of value, so the
             // number has no leading zeros; every earlier chunk emits all of its
             // digits, because an interior zero is significant.

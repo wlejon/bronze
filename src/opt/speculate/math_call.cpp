@@ -62,6 +62,7 @@ void rewriteMathValueCall(RewriteContext& ctx, GuardBuilder& b, const SitePlan& 
     const ValueId callee = operands[0];
     const std::vector<ValueId> args(operands.begin() + 2, operands.end());
     const bool imul = static_cast<il::Intrinsic>(plan.intrinsic) == il::Intrinsic::MathImul;
+    const bool dynArg = il::isDynamicArgIntrinsic(static_cast<il::Intrinsic>(plan.intrinsic));
     const bool hasResult = site.result != il::kNoValue;
 
     const BlockId generic = b.newBlock();
@@ -72,21 +73,23 @@ void rewriteMathValueCall(RewriteContext& ctx, GuardBuilder& b, const SitePlan& 
     std::vector<ValueId> xs;
     for (ValueId a : args) {
         ValueId x = a;
-        if (b.typeOf(a) == il::Type::Dynamic) {
-            const BlockId next = b.newBlock();
-            b.branch(b.emit(il::Op::IsNumber, il::Type::Bool, {a}), next, {}, generic, {});
-            b.moveTo(next);
-            x = b.emit(il::Op::UnboxF64, il::Type::F64, {a});
-        } else if (b.typeOf(a) == il::Type::I32 && !imul) {
-            x = b.emit(il::Op::I32ToF64, il::Type::F64, {a});
-        }
-        if (imul && b.typeOf(x) != il::Type::I32) {
-            il::Instruction conv;
-            conv.op = il::Op::ToInt32;
-            conv.type = il::Type::I32;
-            conv.boxType = b.typeOf(x);
-            conv.operands = {x};
-            x = b.emitInst(std::move(conv));
+        if (!dynArg) {
+            if (b.typeOf(a) == il::Type::Dynamic) {
+                const BlockId next = b.newBlock();
+                b.branch(b.emit(il::Op::IsNumber, il::Type::Bool, {a}), next, {}, generic, {});
+                b.moveTo(next);
+                x = b.emit(il::Op::UnboxF64, il::Type::F64, {a});
+            } else if (b.typeOf(a) == il::Type::I32 && !imul) {
+                x = b.emit(il::Op::I32ToF64, il::Type::F64, {a});
+            }
+            if (imul && b.typeOf(x) != il::Type::I32) {
+                il::Instruction conv;
+                conv.op = il::Op::ToInt32;
+                conv.type = il::Type::I32;
+                conv.boxType = b.typeOf(x);
+                conv.operands = {x};
+                x = b.emitInst(std::move(conv));
+            }
         }
         xs.push_back(x);
     }
@@ -161,23 +164,26 @@ void rewriteMathCall(RewriteContext& ctx, const SitePlan& plan) {
     const std::vector<ValueId> args(site.operands.begin() + (value ? 2 : 1), site.operands.end());
     assert(il::intrinsicInfo(plan.intrinsic) != nullptr && args.size() == il::intrinsicInfo(plan.intrinsic)->arity);
     const bool imul = static_cast<il::Intrinsic>(plan.intrinsic) == il::Intrinsic::MathImul;
+    const bool dynArg = il::isDynamicArgIntrinsic(static_cast<il::Intrinsic>(plan.intrinsic));
 
     std::vector<ValueId> xs;
     for (ValueId a : args) {
         ValueId x = a;
-        if (b.typeOf(a) == il::Type::Dynamic) {
-            b.guard(b.emit(il::Op::IsNumber, il::Type::Bool, {a}));
-            x = b.emit(il::Op::UnboxF64, il::Type::F64, {a});
-        } else if (b.typeOf(a) == il::Type::I32 && !imul) {
-            x = b.emit(il::Op::I32ToF64, il::Type::F64, {a});
-        }
-        if (imul && b.typeOf(x) != il::Type::I32) {
-            il::Instruction conv;
-            conv.op = il::Op::ToInt32;
-            conv.type = il::Type::I32;
-            conv.boxType = b.typeOf(x);
-            conv.operands = {x};
-            x = b.emitInst(std::move(conv));
+        if (!dynArg) {
+            if (b.typeOf(a) == il::Type::Dynamic) {
+                b.guard(b.emit(il::Op::IsNumber, il::Type::Bool, {a}));
+                x = b.emit(il::Op::UnboxF64, il::Type::F64, {a});
+            } else if (b.typeOf(a) == il::Type::I32 && !imul) {
+                x = b.emit(il::Op::I32ToF64, il::Type::F64, {a});
+            }
+            if (imul && b.typeOf(x) != il::Type::I32) {
+                il::Instruction conv;
+                conv.op = il::Op::ToInt32;
+                conv.type = il::Type::I32;
+                conv.boxType = b.typeOf(x);
+                conv.operands = {x};
+                x = b.emitInst(std::move(conv));
+            }
         }
         xs.push_back(x);
     }

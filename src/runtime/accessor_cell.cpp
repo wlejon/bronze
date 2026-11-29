@@ -114,7 +114,7 @@ const FunctionHeader* resolvedMember(ObjectHeader* obj, PropertyKey key, Member 
         // `chainIsCacheable` admits) is a holder whose slots no shape names.
         if (hdr->flags != HeapKind::Plain) return nullptr;
         cur = reinterpret_cast<ObjectHeader*>(hdr);
-        if (cur->shape == nullptr || cur->shape->isDictionary()) return nullptr;
+        if (cur->shape == nullptr || !cur->shape->readCacheable()) return nullptr;
         if (!cur->shape->lookupProperty(key, info)) continue;
         if (info.accessor != (want != Member::Method)) return nullptr;
         // The setter is the slot after the getter (accessor.cpp).
@@ -170,7 +170,7 @@ bool resolvesData(ObjectHeader* obj, PropertyKey key, uint32_t depth, uint32_t s
         auto* hdr = proto.asObject<HeapObjectHeader>();
         if (hdr->flags != HeapKind::Plain) return false;
         cur = reinterpret_cast<ObjectHeader*>(hdr);
-        if (cur->shape == nullptr || cur->shape->isDictionary()) return false;
+        if (cur->shape == nullptr || !cur->shape->readCacheable()) return false;
         if (!cur->shape->lookupProperty(key, info)) continue;
         return d == depth && !info.accessor && info.slot == slot;
     }

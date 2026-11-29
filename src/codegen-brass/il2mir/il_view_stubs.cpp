@@ -62,12 +62,9 @@ Value* sign_extend(Builder& b, Value* v, int bits) {
     return b.build_ashr(b.build_shl(v, imm(b, 64 - bits)), imm(b, 64 - bits));
 }
 
-// A 16-bit element zero-extended: MIR widens an i8 but not an i16, so it is
-// read as its two bytes (little-endian, as every target brass runs on is).
+// A 16-bit element zero-extended to i64.
 Value* load_u16(Builder& b, Value* data, Value* idx) {
-    Value* lo = b.build_zext_i64(typed(b, b.build_load_indexed(Type::i8(), data, idx, 2, 0)));
-    Value* hi = b.build_zext_i64(typed(b, b.build_load_indexed(Type::i8(), data, idx, 2, 1)));
-    return b.build_or(lo, b.build_shl(hi, imm(b, 8)));
+    return b.build_zext_i64(typed(b, b.build_load_indexed(Type::i16(), data, idx, 2)));
 }
 
 }  // namespace

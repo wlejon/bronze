@@ -879,11 +879,16 @@ enum class Intrinsic : int32_t {
     NumberIsNaN,
     GlobalIsFinite,
     GlobalIsNaN,
+    ArrayIsArray,
 };
-inline constexpr int32_t kIntrinsicCount = static_cast<int32_t>(Intrinsic::GlobalIsNaN) + 1;
+inline constexpr int32_t kIntrinsicCount = static_cast<int32_t>(Intrinsic::ArrayIsArray) + 1;
 
 inline bool isBoolIntrinsic(Intrinsic intr) noexcept {
     return static_cast<int32_t>(intr) >= static_cast<int32_t>(Intrinsic::NumberIsFinite);
+}
+
+inline bool isDynamicArgIntrinsic(Intrinsic intr) noexcept {
+    return intr == Intrinsic::ArrayIsArray;
 }
 
 struct IntrinsicInfo {

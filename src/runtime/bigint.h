@@ -33,11 +33,14 @@ struct BigIntHeader {
     // 8-aligned.
     uint32_t negative;
 
-    const uint32_t* limbs() const noexcept {
-        return reinterpret_cast<const uint32_t*>(this + 1);
+    const uint64_t* limbs() const noexcept {
+        return reinterpret_cast<const uint64_t*>(this + 1);
     }
-    uint32_t* limbs() noexcept { return reinterpret_cast<uint32_t*>(this + 1); }
+    uint64_t* limbs() noexcept { return reinterpret_cast<uint64_t*>(this + 1); }
 };
+
+static_assert(sizeof(BigIntHeader) % alignof(uint64_t) == 0,
+              "BigIntHeader trailing limbs must be 8-byte aligned");
 
 // A heap BigInt holding `value`. ALLOCATES.
 Value rtMakeBigInt(const BigNum& value);
@@ -56,8 +59,8 @@ inline int rtCompareBigInts(Value a, Value b) noexcept {
     if (na != nb) {
         magOrder = na < nb ? -1 : 1;
     } else {
-        const uint32_t* al = ab->limbs();
-        const uint32_t* bl = bb->limbs();
+        const uint64_t* al = ab->limbs();
+        const uint64_t* bl = bb->limbs();
         for (uint32_t i = na; i-- > 0;) {
             if (al[i] != bl[i]) {
                 magOrder = al[i] < bl[i] ? -1 : 1;

@@ -851,6 +851,11 @@ uint64_t bronze_dynamic_add(uint64_t aBits, uint64_t bBits) {
         double b = bVal.isNumber() ? bVal.asNumber() : static_cast<double>(static_cast<int32_t>(bVal.payload()));
         return Value::fromDouble(a + b).rawBits();
     }
+    if (aVal.isBigInt() && bVal.isBigInt()) {
+        Value bigResult;
+        rtBigIntBinary(BigIntOp::Add, aVal, bVal, bigResult);
+        return bigResult.rawBits();
+    }
     if ((aVal.isString() && (bVal.isString() || bVal.isNumber() || bVal.isInt32())) ||
         ((aVal.isNumber() || aVal.isInt32()) && bVal.isString())) {
         return bronze_string_concat(aBits, bBits);

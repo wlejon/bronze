@@ -20,12 +20,10 @@ namespace bronze::runtime {
 // becomes (TypeError, RangeError) is 6.1.6.2's business and belongs beside the
 // operators, not here.
 //
-// The magnitude is little-endian 32-bit limbs, normalized so that the top limb
-// is never zero and zero is the empty vector. 32 rather than 64 is deliberate:
-// every partial product and every division step then fits in a `uint64_t` with
-// no compiler-specific 128-bit type, so the same arithmetic runs identically on
-// MSVC and on the two Unix toolchains — and identical arithmetic is what the
-// deterministic-output rule needs from a numeric core.
+// The magnitude is little-endian 64-bit limbs, normalized so that the top limb
+// is never zero and zero is the empty vector. When `__SIZEOF_INT128__` is
+// available, wide multiply/divide intermediates use native 128-bit arithmetic;
+// otherwise a portable 64-bit split helper preserves identical output.
 
 enum class BigNumError {
     None,
@@ -42,14 +40,14 @@ enum class BigNumError {
     BadDigits,
 };
 
-// Small-buffer limb storage: up to 576 bits (18 × 32-bit limbs) inline with
+// Small-buffer limb storage: up to 576 bits (9 x 64-bit limbs) inline with
 // zero heap allocation, spilling to a heap array only for larger values.
 class BigLimbs {
 public:
-    static constexpr size_t kInline = 18;
+    static constexpr size_t kInline = 9;
 
     BigLimbs() noexcept = default;
-    explicit BigLimbs(size_t count, uint32_t value = 0) { assign(count, value); }
+    explicit BigLimbs(size_t count, uint64_t value = 0) { assign(count, value); }
     BigLimbs(const BigLimbs& o) { assign(o.data(), o.data() + o.size_); }
     BigLimbs(BigLimbs&& o) noexcept {
         if (o.heap_ != nullptr) {
@@ -60,7 +58,7 @@ public:
             o.size_ = 0;
             o.cap_ = kInline;
         } else {
-            if (o.size_ > 0) std::memcpy(inline_, o.inline_, o.size_ * sizeof(uint32_t));
+            if (o.size_ > 0) std::memcpy(inline_, o.inline_, o.size_ * sizeof(uint64_t));
             size_ = o.size_;
             o.size_ = 0;
         }
@@ -82,7 +80,7 @@ public:
             o.size_ = 0;
             o.cap_ = kInline;
         } else {
-            if (o.size_ > 0) std::memcpy(inline_, o.inline_, o.size_ * sizeof(uint32_t));
+            if (o.size_ > 0) std::memcpy(inline_, o.inline_, o.size_ * sizeof(uint64_t));
             size_ = o.size_;
             o.size_ = 0;
         }
@@ -92,45 +90,45 @@ public:
 
     size_t size() const noexcept { return size_; }
     bool empty() const noexcept { return size_ == 0; }
-    const uint32_t* data() const noexcept { return heap_ != nullptr ? heap_ : inline_; }
-    uint32_t* data() noexcept { return heap_ != nullptr ? heap_ : inline_; }
-    const uint32_t* begin() const noexcept { return data(); }
-    const uint32_t* end() const noexcept { return data() + size_; }
-    uint32_t* begin() noexcept { return data(); }
-    uint32_t* end() noexcept { return data() + size_; }
-    uint32_t operator[](size_t i) const noexcept { return data()[i]; }
-    uint32_t& operator[](size_t i) noexcept { return data()[i]; }
-    uint32_t back() const noexcept { return data()[size_ - 1]; }
-    uint32_t& back() noexcept { return data()[size_ - 1]; }
+    const uint64_t* data() const noexcept { return heap_ != nullptr ? heap_ : inline_; }
+    uint64_t* data() noexcept { return heap_ != nullptr ? heap_ : inline_; }
+    const uint64_t* begin() const noexcept { return data(); }
+    const uint64_t* end() const noexcept { return data() + size_; }
+    uint64_t* begin() noexcept { return data(); }
+    uint64_t* end() noexcept { return data() + size_; }
+    uint64_t operator[](size_t i) const noexcept { return data()[i]; }
+    uint64_t& operator[](size_t i) noexcept { return data()[i]; }
+    uint64_t back() const noexcept { return data()[size_ - 1]; }
+    uint64_t& back() noexcept { return data()[size_ - 1]; }
 
     void reserve(size_t newCap) {
         if (newCap <= cap_) return;
         const size_t allocCap = std::max(newCap, cap_ * 2);
-        auto* p = new uint32_t[allocCap];
-        if (size_ > 0) std::memcpy(p, data(), size_ * sizeof(uint32_t));
+        auto* p = new uint64_t[allocCap];
+        if (size_ > 0) std::memcpy(p, data(), size_ * sizeof(uint64_t));
         delete[] heap_;
         heap_ = p;
         cap_ = allocCap;
     }
-    void push_back(uint32_t v) {
+    void push_back(uint64_t v) {
         if (size_ == cap_) reserve(cap_ * 2);
         data()[size_++] = v;
     }
     void pop_back() noexcept { --size_; }
     void clear() noexcept { size_ = 0; }
-    void resize(size_t n, uint32_t v = 0) {
+    void resize(size_t n, uint64_t v = 0) {
         if (n > size_) {
             reserve(n);
             std::fill(data() + size_, data() + n, v);
         }
         size_ = n;
     }
-    void assign(size_t n, uint32_t v) {
+    void assign(size_t n, uint64_t v) {
         reserve(n);
         if (n > 0) std::fill(data(), data() + n, v);
         size_ = n;
     }
-    void assign(const uint32_t* first, const uint32_t* last) {
+    void assign(const uint64_t* first, const uint64_t* last) {
         const auto n = static_cast<size_t>(last - first);
         if (n == 0) {
             size_ = 0;
@@ -138,18 +136,18 @@ public:
         }
         const bool selfSlice = first >= data() && first < data() + size_;
         if (selfSlice) {
-            std::memmove(data(), first, n * sizeof(uint32_t));
+            std::memmove(data(), first, n * sizeof(uint64_t));
             size_ = n;
             return;
         }
         reserve(n);
-        std::memcpy(data(), first, n * sizeof(uint32_t));
+        std::memcpy(data(), first, n * sizeof(uint64_t));
         size_ = n;
     }
 
 private:
-    uint32_t inline_[kInline]{};
-    uint32_t* heap_ = nullptr;
+    uint64_t inline_[kInline]{};
+    uint64_t* heap_ = nullptr;
     size_t size_ = 0;
     size_t cap_ = kInline;
 };
@@ -241,7 +239,7 @@ public:
     std::string toString(int radix = 10) const;
 
     const BigLimbs& limbs() const noexcept { return mag_; }
-    static BigNum fromLimbs(const uint32_t* data, size_t count, bool negative);
+    static BigNum fromLimbs(const uint64_t* data, size_t count, bool negative);
 
 private:
     void trim() noexcept;

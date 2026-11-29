@@ -37,6 +37,8 @@
     X(bronze_instanceof_cell,     BRONZE_ABI_BOOL, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_MU64)) \
     /* IsCallable (7.2.3) of a proxy, the case typeof.is does not answer inline. */ \
     X(bronze_is_callable,         BRONZE_ABI_BOOL, (BRONZE_ABI_U64)) \
+    /* IsArray (7.2.2) of a proxy, the case Array.isArray does not answer inline. */ \
+    X(bronze_rt_is_array,         BRONZE_ABI_BOOL, (BRONZE_ABI_U64)) \
     X(bronze_has_property,        BRONZE_ABI_BOOL, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_to_int32,            BRONZE_ABI_I32,  (BRONZE_ABI_U64)) \
     X(bronze_to_int32_f64,        BRONZE_ABI_I32,  (BRONZE_ABI_F64)) \
@@ -715,6 +717,7 @@
     X(bronze_number_is_nan,       BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_PU64)) \
     X(bronze_global_is_finite,    BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_PU64)) \
     X(bronze_global_is_nan,       BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_PU64)) \
+    X(bronze_array_is_array,      BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_PU64)) \
     X(bronze_string_char_code_at, BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_PU64)) \
     X(bronze_string_char_at,      BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_PU64)) \
     X(bronze_string_index_of,     BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_PU64)) \

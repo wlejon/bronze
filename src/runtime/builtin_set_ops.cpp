@@ -250,25 +250,17 @@ uint64_t setIntersection(uint64_t, uint64_t thisBits, uint32_t argc, const uint6
         }
         return result.get().rawBits();
     }
-    // Step 7: the other side is walked. Its keys arrive in ITS order, so the
-    // matches are collected first and then re-emitted in this set's order —
-    // step 7.b.iv's "sort resultSetData into the same relative order as
-    // O.[[SetData]]", performed as a second pass rather than as a sort.
+    // Step 7: the other side has fewer elements, so its keys are walked and
+    // matched elements are appended in other's iteration order (ES2025 24.2.4.9
+    // step 7.b.iii: append value directly to resultSetData without re-sorting).
     Rooted<Value> iter;
     Rooted<Value> next;
     if (!openKeys(rec, iter, next)) return Value::fromUndefined().rawBits();
-    Rooted<Value> matched{newSet()};
     for (;;) {
         Rooted<Value> value;
         const Step step = stepIterator(iter, next, value);
         if (step == Step::Done) break;
-        if (setHas(self, value)) addTo(matched, value);
-    }
-    RootedBlock block(liveCount(self));
-    fillLiveElements(self, block);
-    for (uint32_t i = 0; i < block.count(); ++i) {
-        Rooted<Value> element{Value(block.data()[i])};
-        if (setHas(matched, element)) addTo(result, element);
+        if (setHas(self, value) && !setHas(result, value)) addTo(result, value);
     }
     return result.get().rawBits();
 }

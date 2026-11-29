@@ -218,6 +218,7 @@ const IntrinsicInfo* intrinsicInfo(int32_t i) {
         {"Number.isNaN", 1, "bronze_number_is_nan"},
         {"Global.isFinite", 1, "bronze_global_is_finite"},
         {"Global.isNaN", 1, "bronze_global_is_nan"},
+        {"Array.isArray", 1, "bronze_array_is_array"},
     };
     if (i < 0 || i >= kIntrinsicCount) return nullptr;
     return &kInfo[i];

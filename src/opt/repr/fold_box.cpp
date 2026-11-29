@@ -42,6 +42,7 @@
 // nothing.
 
 #include <cassert>
+#include <cmath>
 #include <optional>
 
 #include "il/effects.h"
@@ -60,6 +61,21 @@ using il::Op;
 using il::Type;
 
 bool isNumeric(Type t) { return t == Type::I32 || t == Type::F64; }
+
+// `lhs >>> k` with constant (k & 31) >= 1 produces an integer in [0, 2^31 - 1],
+// which is always an exact non-negative Int32.
+bool isUShrInt32(const il::Function& fn, const DefUse& defs, ValueId v) {
+    const il::Instruction* d = defs.defInstIs(fn, v, Op::UShr);
+    if (d == nullptr || d->operands.size() != 2 || d->type != Type::F64) return false;
+    const ValueId sh = d->operands[1];
+    if (const il::Instruction* c = defs.defInstIs(fn, sh, Op::ConstI32)) {
+        return (static_cast<uint32_t>(c->immI32) & 31u) >= 1u;
+    }
+    if (const std::optional<double> f = constF64(fn, defs, sh)) {
+        return std::isfinite(*f) && *f >= 1.0 && *f <= 31.0 && *f == std::trunc(*f);
+    }
+    return false;
+}
 
 class BoxFolder {
 public:
@@ -210,7 +226,7 @@ bool BoxFolder::foldTest(il::Instruction& inst, const BoxSource& s) {
             answer = form->isI32;
             // A double box passes exactly when its value is an int32 Number.
             if (!answer && s.type == Type::F64) {
-                if (exactInt32(fn_, defs_, s.value)) {
+                if (exactInt32(fn_, defs_, s.value) || isUShrInt32(fn_, defs_, s.value)) {
                     answer = true;
                 } else if (const std::optional<double> c = constF64(fn_, defs_, s.value)) {
                     answer = isInt32Double(*c);

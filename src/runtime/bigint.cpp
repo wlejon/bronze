@@ -32,12 +32,14 @@ constexpr const char* kMixed = "Cannot mix BigInt and other types, use explicit 
 
 Value rtMakeBigInt(const BigNum& value) {
     const BigLimbs& limbs = value.limbs();
-    const size_t payload = sizeof(uint32_t) * 2 + limbs.size() * sizeof(uint32_t);
+    const size_t payload = sizeof(uint32_t) * 2 + limbs.size() * sizeof(uint64_t);
     HeapObjectHeader* raw = rtHeap().allocate(payload, Tag::BigInt);
     auto* big = reinterpret_cast<BigIntHeader*>(raw);
     big->limbCount = static_cast<uint32_t>(limbs.size());
     big->negative = value.isNegative() ? 1u : 0u;
-    for (size_t i = 0; i < limbs.size(); ++i) big->limbs()[i] = limbs[i];
+    if (!limbs.empty()) {
+        std::memcpy(big->limbs(), limbs.data(), limbs.size() * sizeof(uint64_t));
+    }
     return Value::fromBigInt(big);
 }
 

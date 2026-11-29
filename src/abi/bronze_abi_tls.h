@@ -197,6 +197,7 @@ typedef struct bronze_tls_block {
     uint64_t global_read_epoch;
     uint64_t global_read_cells;
     uint64_t global_read_cell_count;
+    uint64_t array_proto_bits;
 } bronze_tls_block;
 
 /* One cell of `global_read_cells` (the head of Realm::GlobalReadEntry):
@@ -255,6 +256,7 @@ typedef struct bronze_tls_block {
 #define BRONZE_TLS_GLOBAL_READ_EPOCH_OFF         (BRONZE_TLS_FOR_IN_GUARD_OFF + 8)
 #define BRONZE_TLS_GLOBAL_READ_CELLS_OFF         (BRONZE_TLS_GLOBAL_READ_EPOCH_OFF + 8)
 #define BRONZE_TLS_GLOBAL_READ_CELL_COUNT_OFF    (BRONZE_TLS_GLOBAL_READ_CELLS_OFF + 8)
+#define BRONZE_TLS_ARRAY_PROTO_BITS_OFF          (BRONZE_TLS_GLOBAL_READ_CELL_COUNT_OFF + 8)
 
 /*
  * ---- the constants below the block ---------------------------------------

@@ -1,0 +1,13 @@
+total 2400
+Array.prototype true
+Proxy(arr) true
+Proxy(Proxy(arr)) true
+Proxy(obj) false
+Subclass true
+TypedArray false
+revoked 0 true
+revoked 49 true
+zeroArgs false
+twoArgs true 1
+derivedProto false
+protoTrapProxy false

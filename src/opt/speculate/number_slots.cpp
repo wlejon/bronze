@@ -52,16 +52,38 @@ std::unordered_set<uint32_t> keysStoredNonNumbers(const il::Module& module) {
                 defs[inst.result] = &inst;
             }
         }
+        auto isNonNumber = [&](il::ValueId v) {
+            const il::Instruction* def = v < defs.size() ? defs[v] : nullptr;
+            if (def == nullptr) return false;
+            return def->op == il::Op::ConstNull || def->op == il::Op::ConstUndefined ||
+                   def->op == il::Op::ConstBigInt || def->op == il::Op::ObjectLiteral ||
+                   def->op == il::Op::ArrayLiteral || def->op == il::Op::CreateObject ||
+                   def->op == il::Op::CreateArray || def->op == il::Op::CreateFunction ||
+                   def->op == il::Op::FunctionRef || def->op == il::Op::Construct ||
+                   def->op == il::Op::ConstructSpread || def->op == il::Op::ConcatEnd ||
+                   def->op == il::Op::ConcatN || def->op == il::Op::ToStr || def->op == il::Op::TypeOf ||
+                   (def->op == il::Op::Box &&
+                    (def->boxType == il::Type::Bool || def->boxType == il::Type::Str));
+        };
         for (const il::Block& block : fn.blocks) {
             for (const il::Instruction& inst : block.instructions) {
-                if (inst.op != il::Op::PropSet || inst.operands.size() < 2) continue;
-                const il::ValueId v = inst.operands[1];
-                const il::Instruction* def = v < defs.size() ? defs[v] : nullptr;
-                if (def == nullptr) continue;
-                const bool nonNumber = def->op == il::Op::ConstNull || def->op == il::Op::ConstUndefined ||
-                                       def->op == il::Op::ObjectLiteral || def->op == il::Op::ArrayLiteral ||
-                                       (def->op == il::Op::Box && def->boxType == il::Type::Bool);
-                if (nonNumber) out.insert(inst.keyIndex);
+                if (inst.op == il::Op::ObjectLiteral) {
+                    if (inst.immI32 >= 0 &&
+                        static_cast<size_t>(inst.immI32) < module.objectLiterals.size()) {
+                        const auto& lit = module.objectLiterals[inst.immI32];
+                        const size_t n = std::min(lit.keys.size(), inst.operands.size());
+                        for (size_t i = 0; i < n; ++i) {
+                            if (isNonNumber(inst.operands[i])) out.insert(lit.keys[i]);
+                        }
+                    }
+                    continue;
+                }
+                if ((inst.op != il::Op::PropSet && inst.op != il::Op::MethodDef &&
+                     inst.op != il::Op::DefineOwnAttr) ||
+                    inst.operands.size() < 2) {
+                    continue;
+                }
+                if (isNonNumber(inst.operands[1])) out.insert(inst.keyIndex);
             }
         }
     }

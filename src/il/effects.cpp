@@ -350,7 +350,11 @@ Effects rawEffects(const Instruction& inst) {
         case Op::IsUninit:
         case Op::IsArray:     // an object's kind never changes
         case Op::FnNativeIs:
+            return none();
         case Op::MathFn:
+            if (static_cast<Intrinsic>(inst.immI32) == Intrinsic::ArrayIsArray) {
+                return throwing(LocSet::none(), LocSet::none());
+            }
             return none();
         case Op::TypedLength:
             return guardedOp(Loc::Views, LocSet::none());

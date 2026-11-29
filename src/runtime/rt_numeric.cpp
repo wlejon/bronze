@@ -67,6 +67,11 @@ double asDouble(Value v) {
 // (rtBigIntBinary owns the mixing TypeError, so "either" and not "both" is the
 // right test), the Number algorithm otherwise.
 uint64_t arith(BigIntOp op, uint64_t lhsBits, uint64_t rhsBits) {
+    if (Value(lhsBits).isBigInt() && Value(rhsBits).isBigInt()) {
+        Value out = Value::fromUndefined();
+        rtBigIntBinary(op, Value(lhsBits), Value(rhsBits), out);
+        return out.rawBits();
+    }
     Rooted<Value> l{Value::fromUndefined()};
     Rooted<Value> r{Value::fromUndefined()};
     numericOperands(lhsBits, rhsBits, l, r);
@@ -97,6 +102,11 @@ uint64_t arith(BigIntOp op, uint64_t lhsBits, uint64_t rhsBits) {
 // the result is the JS number that int32 denotes — the same conversion ladder
 // `to.int32` plus a machine op gives for a proven-numeric chain.
 uint64_t bitwise(BigIntOp op, uint64_t lhsBits, uint64_t rhsBits) {
+    if (Value(lhsBits).isBigInt() && Value(rhsBits).isBigInt()) {
+        Value out = Value::fromUndefined();
+        rtBigIntBinary(op, Value(lhsBits), Value(rhsBits), out);
+        return out.rawBits();
+    }
     Rooted<Value> l{Value::fromUndefined()};
     Rooted<Value> r{Value::fromUndefined()};
     numericOperands(lhsBits, rhsBits, l, r);
@@ -147,6 +157,11 @@ uint64_t bronze_dynamic_ushr(uint64_t l, uint64_t r) { return bitwise(BigIntOp::
 // 13.5.5 unary `-`. NOT `0 - x`: IEEE-754 makes 0 - 0 positive zero, and the
 // sign of zero is observable.
 uint64_t bronze_dynamic_neg(uint64_t bits) {
+    if (Value(bits).isBigInt()) {
+        Value out = Value::fromUndefined();
+        rtBigIntNegate(Value(bits), out);
+        return out.rawBits();
+    }
     const Value n = toNumeric(Value(bits));
     if (n.isBigInt()) {
         Value out = Value::fromUndefined();
@@ -160,6 +175,11 @@ uint64_t bronze_dynamic_neg(uint64_t bits) {
 // is a MIXING error the moment `x` is a BigInt: -1 is a Number, and 13.15.3
 // would refuse the pair before the operator ever ran.
 uint64_t bronze_dynamic_bitnot(uint64_t bits) {
+    if (Value(bits).isBigInt()) {
+        Value out = Value::fromUndefined();
+        rtBigIntBitNot(Value(bits), out);
+        return out.rawBits();
+    }
     const Value n = toNumeric(Value(bits));
     if (n.isBigInt()) {
         Value out = Value::fromUndefined();

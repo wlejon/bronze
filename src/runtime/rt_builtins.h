@@ -160,6 +160,7 @@ Value rtMathObject();
 // callee names of docs/type-feedback.md).
 const char* rtMathNativeName(const void* code);
 const char* rtNumberNativeName(const void* code);
+const char* rtArrayNativeName(const void* code);
 
 // The `performance` namespace (W3C hr-time-3), built once on first use like
 // `Math`. Only `now()` is real; the User Timing surface around it is a named

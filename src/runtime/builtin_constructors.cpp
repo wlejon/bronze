@@ -115,17 +115,6 @@ uint64_t arrayConstructor(uint64_t, uint64_t thisBits, uint32_t argc, const uint
     return out.get().rawBits();
 }
 
-// 23.1.2.2. The question is about the KIND of the object, not about anything a
-// program can install, which is why it is a flags test and not a property read.
-uint64_t arrayIsArray(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
-    RootedArgs args(argc, argv);
-    // 7.2.2 IsArray, which sees through a proxy to its target and throws for a
-    // revoked one — and which answers by identity for `Array.prototype`, an
-    // Array exotic object (23.1.3) that bronze keeps as a plain one.
-    const bool isArray = rtIsArray(args[0]);
-    return Value::fromBool(isArray).rawBits();
-}
-
 uint64_t arrayOf(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> ctor{Value(thisBits)};
@@ -439,7 +428,7 @@ using StaticFn = NativeMethod;
 const StaticFn kArrayStatics[] = {
     {"from", arrayFrom, 0, 1},
     {"fromAsync", rtArrayFromAsyncBuiltin, 0, 1},
-    {"isArray", arrayIsArray, 1, 1},
+    {"isArray", bronze_array_is_array, 1, 1},
     {"of", arrayOf, 0, 0},
 };
 
@@ -831,6 +820,26 @@ bool rtInstallGlobalConstructorStatics(Rooted<Value>& ctor) {
         return true;
     }
     return false;
+}
+
+// 23.1.2.2. The question is about the KIND of the object, not about anything a
+// program can install, which is why it is a flags test and not a property read.
+extern "C" uint64_t bronze_array_is_array(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    // 7.2.2 IsArray, which sees through a proxy to its target and throws for a
+    // revoked one — and which answers by identity for `Array.prototype`, an
+    // Array exotic object (23.1.3) that bronze keeps as a plain one.
+    const bool isArray = rtIsArray(args[0]);
+    return Value::fromBool(isArray).rawBits();
+}
+
+extern "C" bool bronze_rt_is_array(uint64_t bits) {
+    return rtIsArray(Value(bits));
+}
+
+const char* rtArrayNativeName(const void* code) {
+    if (code == reinterpret_cast<const void*>(bronze_array_is_array)) return "Array.isArray";
+    return nullptr;
 }
 
 }  // namespace bronze::runtime

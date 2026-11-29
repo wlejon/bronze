@@ -196,6 +196,7 @@ Value rtArrayPrototypeObject() {
     Rooted<Value> obj{Value::fromObject(
         ObjectHeader::create(rtHeap(), rtArena(), rtNewRootShape(objectProto.get())))};
     g_arrayPrototype = obj.get();
+    bronze_tls_block_addr()->array_proto_bits = g_arrayPrototype.rawBits();
     rtHeap().add_permanent_root(&g_arrayPrototype);
 
     for (const ArrayMethod& m : kArrayMethods) {
@@ -243,6 +244,7 @@ Value rtArrayPrototypeObject() {
                                                     /*enumerable=*/false, /*defineOwn=*/true);
     }
     g_arrayPrototype = obj.get();
+    bronze_tls_block_addr()->array_proto_bits = g_arrayPrototype.rawBits();
     return g_arrayPrototype;
 }
 
