@@ -746,7 +746,7 @@ bool lower_ops_instruction(
             Value* op0 = get_opd(0);
             if (!op0) return false;
             Value* src = lowering->ensure_type(op0, Type::i64(), b);
-            res_val = b.build_call("bronze_typeof", Type::i64(), {src});
+            res_val = b.build_call(lowering->prop_lowering().stub_sym(kTypeOfStub), Type::i64(), {src});
             return true;
         }
 

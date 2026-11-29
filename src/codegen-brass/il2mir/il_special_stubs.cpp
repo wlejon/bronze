@@ -18,6 +18,14 @@ namespace {
 constexpr uint64_t kObjectTagBits = uint64_t{BRONZE_ABI_TAG_OBJECT} << 48;
 constexpr int64_t kPayloadLimit = int64_t{1} << 48;
 constexpr int32_t kPlainHeaderLow = (BRONZE_ABI_OBJ_FLAGS_PLAIN << 16) | BRONZE_ABI_TAG_OBJECT;
+constexpr int32_t kTypeOfUndefinedIdx = 0;
+constexpr int32_t kTypeOfObjectIdx = 1;
+constexpr int32_t kTypeOfBooleanIdx = 2;
+constexpr int32_t kTypeOfNumberIdx = 3;
+constexpr int32_t kTypeOfStringIdx = 4;
+constexpr int32_t kTypeOfFunctionIdx = 5;
+constexpr int32_t kTypeOfSymbolIdx = 6;
+constexpr int32_t kTypeOfBigIntIdx = 7;
 
 Value* imm(Builder& b, int64_t v) { return b.build_iconst_i64(v); }
 
@@ -266,6 +274,233 @@ void build_prop_set_length_stub(Function* fn, const std::string& prop_set_sym) {
     b.position_at_end(bb_fallback);
     b.build_call(prop_set_sym, Type::void_type(), {obj, key, val, site, mode});
     b.build_ret_void();
+    fn->rebuild_cfg_predecessors();
+}
+
+void build_typeof_stub(Function* fn) {
+    Builder b(*fn->parent());
+    b.set_function(fn);
+    BasicBlock* entry = b.append_block("entry");
+    Value* val = b.add_block_param(entry, Type::i64());
+    BasicBlock* bb_tagged = b.append_block("to_tagged");
+    BasicBlock* bb_obj = b.append_block("to_obj");
+    BasicBlock* bb_not_fn = b.append_block("to_not_fn");
+    BasicBlock* bb_kind = b.append_block("to_kind");
+    Value* kind_idx = b.add_block_param(bb_kind, Type::i32());
+    BasicBlock* bb_helper = b.append_block("to_helper");
+    bb_helper->set_cold();
+
+    BasicBlock* bb_check_num = b.append_block("to_check_num");
+    b.position_at_end(entry);
+    Value* tbl = b.build_load(Type::i64(), tls(b), BRONZE_TLS_TYPEOF_STRINGS_OFF);
+    b.build_br_if(b.build_ne(tbl, imm(b, 0)), bb_check_num, bb_helper);
+
+    b.position_at_end(bb_check_num);
+    b.build_br_if(b.build_ule(val, imm(b, static_cast<int64_t>(kBronzeNumberMaxBits))), bb_kind,
+                  {b.build_iconst_i32(kTypeOfNumberIdx)}, bb_tagged, {});
+
+    b.position_at_end(bb_tagged);
+    Value* tag32 = b.build_trunc_i32(b.build_lshr(val, imm(b, BRONZE_ABI_VALUE_TAG_SHIFT)));
+    BasicBlock* bb_str = b.append_block("to_str");
+    BasicBlock* bb_num = b.append_block("to_num");
+    BasicBlock* bb_bool = b.append_block("to_bool");
+    BasicBlock* bb_null = b.append_block("to_null");
+    BasicBlock* bb_undef = b.append_block("to_undef");
+    BasicBlock* bb_sym = b.append_block("to_sym");
+    BasicBlock* bb_big = b.append_block("to_big");
+    b.position_at_end(bb_tagged);
+    b.build_switch(tag32, bb_helper,
+                   {SwitchCase(BRONZE_ABI_TAG_OBJECT, bb_obj),
+                    SwitchCase(BRONZE_ABI_TAG_STRING, bb_str),
+                    SwitchCase(BRONZE_ABI_TAG_INT32, bb_num),
+                    SwitchCase(BRONZE_ABI_TAG_BOOL, bb_bool),
+                    SwitchCase(BRONZE_ABI_TAG_NULL, bb_null),
+                    SwitchCase(BRONZE_ABI_TAG_UNDEFINED, bb_undef),
+                    SwitchCase(BRONZE_ABI_TAG_HOLE, bb_undef),
+                    SwitchCase(BRONZE_ABI_TAG_SYMBOL, bb_sym),
+                    SwitchCase(BRONZE_ABI_TAG_BIGINT, bb_big)});
+
+    b.position_at_end(bb_obj);
+    Value* ptr = b.build_xor(val, imm(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* flags16 = b.build_lshr(b.build_load(Type::i32(), ptr, 0), b.build_iconst_i32(16));
+    b.build_br_if(b.build_eq(flags16, b.build_iconst_i32(BRONZE_ABI_OBJ_FLAGS_FUNCTION)), bb_kind,
+                  {b.build_iconst_i32(kTypeOfFunctionIdx)}, bb_not_fn, {});
+
+    b.position_at_end(bb_not_fn);
+    b.build_br_if(b.build_eq(flags16, b.build_iconst_i32(BRONZE_ABI_OBJ_FLAGS_PROXY)), bb_helper, {}, bb_kind,
+                  {b.build_iconst_i32(kTypeOfObjectIdx)});
+
+    b.position_at_end(bb_str);
+    b.build_br(bb_kind, {b.build_iconst_i32(kTypeOfStringIdx)});
+    b.position_at_end(bb_num);
+    b.build_br(bb_kind, {b.build_iconst_i32(kTypeOfNumberIdx)});
+    b.position_at_end(bb_bool);
+    b.build_br(bb_kind, {b.build_iconst_i32(kTypeOfBooleanIdx)});
+    b.position_at_end(bb_null);
+    b.build_br(bb_kind, {b.build_iconst_i32(kTypeOfObjectIdx)});
+    b.position_at_end(bb_undef);
+    b.build_br(bb_kind, {b.build_iconst_i32(kTypeOfUndefinedIdx)});
+    b.position_at_end(bb_sym);
+    b.build_br(bb_kind, {b.build_iconst_i32(kTypeOfSymbolIdx)});
+    b.position_at_end(bb_big);
+    b.build_br(bb_kind, {b.build_iconst_i32(kTypeOfBigIntIdx)});
+
+    b.position_at_end(bb_kind);
+    b.build_ret(b.build_load_indexed(Type::i64(), tbl, b.build_zext_i64(kind_idx), 8, 0));
+
+    b.position_at_end(bb_helper);
+    b.build_ret(b.build_call("bronze_typeof", Type::i64(), {val}));
+    fn->rebuild_cfg_predecessors();
+}
+
+void build_create_function_stub(Function* fn) {
+    Builder b(*fn->parent());
+    b.set_function(fn);
+    BasicBlock* entry = b.append_block("entry");
+    Value* code = b.add_block_param(entry, Type::ptr());
+    Value* arity = b.add_block_param(entry, Type::i32());
+    Value* length = b.add_block_param(entry, Type::i32());
+    Value* name_key = b.add_block_param(entry, Type::i32());
+    Value* fn_flags = b.add_block_param(entry, Type::i32());
+    Value* env_bits = b.add_block_param(entry, Type::i64());
+
+    BasicBlock* bb_name_lookup = b.append_block("cfn_name");
+    BasicBlock* bb_alloc = b.append_block("cfn_alloc");
+    Value* name_ptr_param = b.add_block_param(bb_alloc, Type::i64());
+    Value* len_param = b.add_block_param(bb_alloc, Type::i32());
+    BasicBlock* bb_init = b.append_block("cfn_init");
+    BasicBlock* bb_helper = b.append_block("cfn_helper");
+    bb_helper->set_cold();
+
+    b.position_at_end(entry);
+    // Exclude native/class constructors and inline-slot predictions cleanly.
+    constexpr uint32_t kFastRefuseMask =
+        0xFFFFFF00u | BRONZE_ABI_FN_FLAG_NATIVE | BRONZE_ABI_FN_FLAG_CLASS_CTOR;
+    Value* flags_ok = b.build_eq(b.build_and(fn_flags, b.build_iconst_i32(static_cast<int32_t>(kFastRefuseMask))),
+                                 b.build_iconst_i32(0));
+    Value* tls_ptr = tls(b);
+    Value* fshape = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_FUNCTION_SHAPE_OFF);
+    Value* gc_hdr = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_GC_CELL_HEADER_OFF);
+    Value* pre_ok = b.build_and(flags_ok, b.build_and(b.build_ne(fshape, imm(b, 0)), b.build_ne(gc_hdr, imm(b, 0))));
+    b.build_br_if(pre_ok, bb_name_lookup, bb_helper);
+
+    b.position_at_end(bb_name_lookup);
+    BasicBlock* bb_has_name = b.append_block("cfn_has_name");
+    BasicBlock* bb_key_in_tbl = b.append_block("cfn_key_tbl");
+    b.position_at_end(bb_name_lookup);
+    b.build_br_if(b.build_eq(name_key, b.build_iconst_i32(static_cast<int32_t>(BRONZE_ABI_FN_NAME_NONE))), bb_alloc,
+                  {imm(b, 0), b.build_iconst_i32(0)}, bb_has_name, {});
+
+    b.position_at_end(bb_has_name);
+    Value* key_u64 = b.build_zext_i64(name_key);
+    Value* key_count = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_KEY_HEADER_COUNT_OFF);
+    b.build_br_if(b.build_ult(key_u64, key_count), bb_key_in_tbl, bb_helper);
+
+    b.position_at_end(bb_key_in_tbl);
+    Value* key_tbl = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_KEY_HEADER_TBL_OFF);
+    Value* name_hdr = b.build_load_indexed(Type::i64(), key_tbl, key_u64, 8, 0);
+    b.build_br_if(b.build_ne(name_hdr, imm(b, 0)), bb_alloc, {name_hdr, length}, bb_helper, {});
+
+    b.position_at_end(bb_alloc);
+    Value* cursor = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_ALLOC_CURSOR_OFF);
+    Value* limit = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_ALLOC_LIMIT_OFF);
+    Value* new_cursor = b.build_add(cursor, imm(b, 8 + BRONZE_ABI_FN_HEADER_BYTES));
+    b.build_br_if(b.build_ule(new_cursor, limit), bb_init, bb_helper);
+
+    b.position_at_end(bb_init);
+    b.build_store(Type::i64(), tls_ptr, BRONZE_TLS_ALLOC_CURSOR_OFF, new_cursor);
+    b.build_store(Type::i64(), cursor, 0, b.build_or(gc_hdr, imm(b, BRONZE_ABI_FN_HEADER_BYTES)));
+    Value* fn_ptr = b.build_add(cursor, imm(b, 8));
+    Value* tagged_fn = b.build_or(fn_ptr, imm(b, static_cast<int64_t>(kObjectTagBits)));
+    constexpr uint64_t kFnHeaderWord =
+        (uint64_t{BRONZE_ABI_FN_HEADER_BYTES} << 32) |
+        (uint64_t{BRONZE_ABI_OBJ_FLAGS_FUNCTION} << 16) | uint64_t{BRONZE_ABI_TAG_OBJECT};
+    b.build_store(Type::i64(), fn_ptr, 0, imm(b, static_cast<int64_t>(kFnHeaderWord)));
+    b.build_store(Type::i64(), fn_ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET, fshape);
+    Value* undef = imm(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS));
+    b.build_store(Type::i64(), fn_ptr, BRONZE_ABI_OBJ_OVERFLOW_OFFSET, undef);
+    b.build_store(Type::ptr(), fn_ptr, BRONZE_ABI_FN_CODE_OFFSET, code);
+    Value* env_val = b.build_select(b.build_eq(env_bits, undef), tagged_fn, env_bits);
+    b.build_store(Type::i64(), fn_ptr, BRONZE_ABI_FN_ENV_OFFSET, env_val);
+    Value* realm = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_REALM_SLOT_OFF);
+    Value* flags_word =
+        b.build_or(b.build_zext_i64(fn_flags), b.build_shl(realm, imm(b, BRONZE_ABI_FN_REALM_SHIFT)));
+    b.build_store(Type::i64(), fn_ptr, BRONZE_ABI_FN_FLAGS_WORD_OFFSET, flags_word);
+    b.build_store(Type::i64(), fn_ptr, BRONZE_ABI_FN_PROTOTYPE_OFFSET, undef);
+    b.build_store(Type::i64(), fn_ptr, BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET, imm(b, 0));
+    b.build_store(Type::i64(), fn_ptr, BRONZE_ABI_FN_NAME_OFFSET, name_ptr_param);
+    b.build_store(Type::i32(), fn_ptr, BRONZE_ABI_FN_ARITY_OFFSET, arity);
+    b.build_store(Type::i32(), fn_ptr, BRONZE_ABI_FN_LENGTH_OFFSET, len_param);
+    b.build_store(Type::i64(), fn_ptr, BRONZE_ABI_FN_PARENT_OFFSET, undef);
+    b.build_ret(tagged_fn);
+
+    b.position_at_end(bb_helper);
+    b.build_ret(
+        b.build_call("bronze_create_function", Type::i64(), {code, arity, length, name_key, fn_flags, env_bits}));
+    fn->rebuild_cfg_predecessors();
+}
+
+void build_bigint_cmp_stub(Function* fn) {
+    Builder b(*fn->parent());
+    b.set_function(fn);
+    BasicBlock* entry = b.append_block("entry");
+    Value* a = b.add_block_param(entry, Type::i64());
+    Value* bp = b.add_block_param(entry, Type::i64());
+    BasicBlock* bb_sign = b.append_block("bc_sign");
+    BasicBlock* bb_len = b.append_block("bc_len");
+    BasicBlock* bb_loop = b.append_block("bc_loop");
+    Value* idx = b.add_block_param(bb_loop, Type::i64());
+    BasicBlock* bb_step = b.append_block("bc_step");
+    BasicBlock* bb_limbs_diff = b.append_block("bc_limbs_diff");
+    BasicBlock* bb_apply_sign = b.append_block("bc_apply_sign");
+    Value* mag_order = b.add_block_param(bb_apply_sign, Type::i32());
+    BasicBlock* bb_ret0 = b.append_block("bc_ret0");
+
+    b.position_at_end(entry);
+    b.build_br_if(b.build_eq(a, bp), bb_ret0, bb_sign);
+
+    b.position_at_end(bb_ret0);
+    b.build_ret(b.build_iconst_i32(0));
+
+    b.position_at_end(bb_sign);
+    Value* aneg = b.build_load(Type::i32(), a, BRONZE_ABI_BIGINT_NEGATIVE_OFFSET);
+    Value* bneg = b.build_load(Type::i32(), bp, BRONZE_ABI_BIGINT_NEGATIVE_OFFSET);
+    BasicBlock* bb_diff_sign = b.append_block("bc_diff_sign");
+    b.position_at_end(bb_sign);
+    b.build_br_if(b.build_eq(aneg, bneg), bb_len, bb_diff_sign);
+
+    b.position_at_end(bb_diff_sign);
+    b.build_ret(b.build_select(b.build_ne(aneg, b.build_iconst_i32(0)), b.build_iconst_i32(-1),
+                               b.build_iconst_i32(1)));
+
+    b.position_at_end(bb_len);
+    Value* na = b.build_load(Type::i32(), a, BRONZE_ABI_BIGINT_LIMB_COUNT_OFFSET);
+    Value* nb = b.build_load(Type::i32(), bp, BRONZE_ABI_BIGINT_LIMB_COUNT_OFFSET);
+    BasicBlock* bb_len_diff = b.append_block("bc_len_diff");
+    b.position_at_end(bb_len);
+    b.build_br_if(b.build_eq(na, nb), bb_loop, {b.build_zext_i64(na)}, bb_len_diff, {});
+
+    b.position_at_end(bb_len_diff);
+    Value* len_cmp = b.build_select(b.build_ult(na, nb), b.build_iconst_i32(-1), b.build_iconst_i32(1));
+    b.build_br(bb_apply_sign, {len_cmp});
+
+    b.position_at_end(bb_loop);
+    b.build_br_if(b.build_eq(idx, imm(b, 0)), bb_ret0, {}, bb_step, {});
+
+    b.position_at_end(bb_step);
+    Value* next_idx = b.build_sub(idx, imm(b, 1));
+    Value* al = b.build_load_indexed(Type::i64(), a, next_idx, 8, BRONZE_ABI_BIGINT_LIMBS_OFFSET);
+    Value* bl = b.build_load_indexed(Type::i64(), bp, next_idx, 8, BRONZE_ABI_BIGINT_LIMBS_OFFSET);
+    b.build_br_if(b.build_eq(al, bl), bb_loop, {next_idx}, bb_limbs_diff, {});
+
+    b.position_at_end(bb_limbs_diff);
+    Value* limb_cmp = b.build_select(b.build_ult(al, bl), b.build_iconst_i32(-1), b.build_iconst_i32(1));
+    b.build_br(bb_apply_sign, {limb_cmp});
+
+    b.position_at_end(bb_apply_sign);
+    Value* signed_res = b.build_select(b.build_ne(aneg, b.build_iconst_i32(0)),
+                                       b.build_sub(b.build_iconst_i32(0), mag_order), mag_order);
+    b.build_ret(signed_res);
     fn->rebuild_cfg_predecessors();
 }
 

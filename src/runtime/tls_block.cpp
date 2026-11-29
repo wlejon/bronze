@@ -76,6 +76,8 @@ static_assert(offsetof(bronze_tls_block, bare_array_elems_tag_mask) ==
 static_assert(offsetof(bronze_tls_block, mega_instanceof) == BRONZE_TLS_MEGA_INSTANCEOF_OFF);
 static_assert(offsetof(bronze_tls_block, latin1_char_table) == BRONZE_TLS_LATIN1_CHAR_TABLE_OFF);
 static_assert(offsetof(bronze_tls_block, string_ic_shape) == BRONZE_TLS_STRING_IC_SHAPE_OFF);
+static_assert(offsetof(bronze_tls_block, typeof_strings) == BRONZE_TLS_TYPEOF_STRINGS_OFF);
+static_assert(offsetof(bronze_tls_block, function_shape) == BRONZE_TLS_FUNCTION_SHAPE_OFF);
 // The inline-allocation window is the collector's young bump region in place
 // (heap.cpp, bind_thread): brass's {top, end} pair.
 static_assert(offsetof(bronze_tls_block, alloc_limit) ==
@@ -142,6 +144,8 @@ constinit thread_local bronze_tls_area g_tls_area = {
         /*mega_instanceof=*/{},
         /*latin1_char_table=*/nullptr,
         /*string_ic_shape=*/0,
+        /*typeof_strings=*/nullptr,
+        /*function_shape=*/0,
     },
 };
 

@@ -271,7 +271,9 @@ static_assert(offsetof(FunctionHeader, overflow) == BRONZE_ABI_OBJ_OVERFLOW_OFFS
 static_assert(offsetof(FunctionHeader, env_record) == BRONZE_ABI_FN_ENV_OFFSET);
 static_assert(offsetof(FunctionHeader, prototype) == BRONZE_ABI_FN_PROTOTYPE_OFFSET);
 static_assert(offsetof(FunctionHeader, instance_shape) == BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET);
+static_assert(offsetof(FunctionHeader, name) == BRONZE_ABI_FN_NAME_OFFSET);
 static_assert(offsetof(FunctionHeader, arity) == BRONZE_ABI_FN_ARITY_OFFSET);
+static_assert(offsetof(FunctionHeader, length) == BRONZE_ABI_FN_LENGTH_OFFSET);
 static_assert(offsetof(FunctionHeader, construct_vetted) == BRONZE_ABI_FN_CTOR_VETTED_OFFSET);
 static_assert(offsetof(FunctionHeader, parent) == BRONZE_ABI_FN_PARENT_OFFSET);
 // The word a direct entry tests whole (bronze_abi.h, BRONZE_ABI_FN_FLAG_DIRECT_CALL).

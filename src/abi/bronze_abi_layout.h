@@ -583,6 +583,9 @@
 #define BRONZE_ABI_STRING_HASH_MASK     0xFFFFFFFCu
 #define BRONZE_ABI_STRING_BUILDER_BIT   1 /* StringHeader::kBuilderFlag (in HeapObjectHeader::flags) */
 #define BRONZE_ABI_STRING_VIEW_BIT      4 /* StringHeader::kViewFlag (in HeapObjectHeader::flags) */
+#define BRONZE_ABI_BIGINT_LIMB_COUNT_OFFSET 8  /* BigIntHeader::limbCount (uint32) */
+#define BRONZE_ABI_BIGINT_NEGATIVE_OFFSET   12 /* BigIntHeader::negative (uint32) */
+#define BRONZE_ABI_BIGINT_LIMBS_OFFSET      16 /* BigIntHeader trailing uint64 limbs */
 #define BRONZE_ABI_ELEM_HASH_MUL_SHAPE   0x9E3779B97F4A7C15ull
 #define BRONZE_ABI_ELEM_HASH_MUL_WITNESS 0xBF58476D1CE4E5B9ull
 #define BRONZE_ABI_ELEM_BUCKET_SHIFT     52 /* 64 - log2(BRONZE_ABI_ELEM_ENTRIES) */
@@ -969,7 +972,9 @@
 #define BRONZE_ABI_FN_ENV_OFFSET            32
 #define BRONZE_ABI_FN_PROTOTYPE_OFFSET      48
 #define BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET 56
+#define BRONZE_ABI_FN_NAME_OFFSET           64
 #define BRONZE_ABI_FN_ARITY_OFFSET          72
+#define BRONZE_ABI_FN_LENGTH_OFFSET         76
 #define BRONZE_ABI_FN_CTOR_VETTED_OFFSET    41
 /* FunctionHeader::parent — the function's own [[Prototype]], or undefined
  * for its kind's default: a derived constructor's base, which `super()`'s

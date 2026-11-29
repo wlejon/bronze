@@ -367,6 +367,21 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
             }
             Value* cells = module_data_addr(b, std::string(kMemberCellsSymbol));
             Value* cell = b.build_add(cells, b.build_iconst_i64(inst.imm_i64 * 24));
+            BasicBlock* bb_cur = b.current_block();
+            Function* mir_fn = bb_cur->parent();
+            BasicBlock* bb_call = b.append_block("mpub_call_" + std::to_string(mir_fn->next_block_id()));
+            BasicBlock* bb_done = b.append_block("mpub_done_" + std::to_string(mir_fn->next_block_id()));
+            bb_call->set_cold();
+            b.position_at_end(bb_cur);
+            Value* cell_shape =
+                with_alias_class(b.build_load(Type::i64(), cell, 0), kRuntimeWordAliasClass);
+            Value* cell_epoch =
+                with_alias_class(b.build_load(Type::i64(), cell, 8), kRuntimeWordAliasClass);
+            Value* cur_epoch = b.build_load(Type::i64(), tls_block(b), BRONZE_TLS_PROTO_EPOCH_OFF);
+            Value* already_filled = b.build_and(b.build_ugt(cell_shape, b.build_iconst_i64(1)),
+                                                b.build_eq(cell_epoch, cur_epoch));
+            b.build_br_if(already_filled, bb_done, bb_call);
+            b.position_at_end(bb_call);
             Value* group = b.build_add(cells, b.build_iconst_i64(int64_t{c.group} * 24));
             Value* code = function                   ? b.build_func_addr("__wrapper_" + resolved_names_[inst.index])
                           : c.kind == kMemberKindData ? b.build_iconst_i64(c.place)
@@ -374,6 +389,8 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
             b.build_call("bronze_member_cell_publish", Type::void_type(),
                          {opd[0], get_key_id(b, c.key_index), cell, code, b.build_iconst_i32(static_cast<int32_t>(c.kind)),
                           group, b.build_iconst_i32(static_cast<int32_t>(c.group_size))});
+            b.build_br(bb_done);
+            b.position_at_end(bb_done);
             return true;
         }
         // dynamic = construct.result %r, %this.

@@ -20,6 +20,10 @@ struct PhaseContext {
 // over `box` of a typed value.
 bool foldBoxedUses(PhaseContext& ctx);
 
+// Modular narrowing (modular_int32.cpp): `to.int32` over bounded integer
+// `f64` Add/Sub trees computes directly in 32-bit integer arithmetic.
+bool narrowModularInt32Trees(PhaseContext& ctx);
+
 // Rule 2 (params_solve.cpp, params_apply.cpp): dynamic block parameters fed
 // boxes of one type become parameters of that type.
 bool unboxBlockParams(PhaseContext& ctx);

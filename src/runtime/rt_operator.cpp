@@ -43,6 +43,7 @@
 #include "runtime/typed_array.h"
 #include "runtime/rt_receivers.h"
 #include "runtime/rt_state.h"
+#include "runtime/tls_block.h"
 #include "runtime/string.h"
 #include "runtime/symbol.h"
 #include "runtime/typed_array.h"
@@ -83,6 +84,8 @@ thread_local bool g_typeofReady = false;
 
 enum TypeOfKind { kUndefined, kObject, kBoolean, kNumber, kString, kFunction, kSymbol, kBigInt };
 
+static_assert(sizeof(Value) == sizeof(uint64_t));
+
 Value typeofString(TypeOfKind kind) {
     if (!g_typeofReady) {
         static const char* const kNames[kTypeOfCount] = {
@@ -94,6 +97,7 @@ Value typeofString(TypeOfKind kind) {
         }
         g_typeofReady = true;
     }
+    bronze_tls_block_addr()->typeof_strings = reinterpret_cast<uint64_t*>(g_typeofStrings);
     return g_typeofStrings[kind];
 }
 

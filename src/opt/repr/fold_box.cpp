@@ -158,6 +158,23 @@ void BoxFolder::visit(BlockId b, size_t i) {
                 changed_ = true;
             }
             return;
+        case Op::UShr:
+            if (inst.type == Type::F64 && inst.operands.size() == 2 &&
+                defs_.type(inst.operands[0]) == Type::I32 && defs_.type(inst.operands[1]) == Type::I32 &&
+                isUShrInt32(fn_, defs_, inst.result)) {
+                const ValueId narrow = newValue(fn_);
+                il::Instruction ushrI32;
+                ushrI32.op = Op::UShr;
+                ushrI32.type = Type::I32;
+                ushrI32.result = narrow;
+                ushrI32.operands = inst.operands;
+                ushrI32.span = inst.span;
+                edits_.insertBefore(b, i, std::move(ushrI32));
+                rewriteInPlace(inst, Op::I32ToF64, {narrow});
+                ++ctx_.stats.conversionsFolded;
+                changed_ = true;
+            }
+            return;
         case Op::UnboxI32:
             if (s && foldUnboxI32(b, i, *s)) ++ctx_.stats.unboxesFolded;
             return;

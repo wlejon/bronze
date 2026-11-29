@@ -23,7 +23,7 @@ extern "C" {
  * mega_hash (BRONZE_ABI_SHAPE_MEGA_HASH_OFFSET), computed the same way by the
  * runtime and by generated code; a write entry's key carries SET_KEY_BIT,
  * since a read entry says nothing about writability. */
-#define BRONZE_ABI_MEGA_PROP_BITS        10
+#define BRONZE_ABI_MEGA_PROP_BITS        12
 #define BRONZE_ABI_MEGA_PROP_ENTRIES     (1u << BRONZE_ABI_MEGA_PROP_BITS)
 #define BRONZE_ABI_MEGA_PROP_ENTRY_WORDS 4
 #define BRONZE_ABI_MEGA_PROP_KEY_WORD    3
@@ -213,6 +213,12 @@ typedef struct bronze_tls_block {
      * String.prototype is built: lets `build_prop_get_stub` dispatch `Tag::String`
      * reads through the ordinary 4-way IC + mega_prop table at depth >= 1. */
     uint64_t string_ic_shape;
+    /* Array of 8 NaN-boxed typeof result strings (rt_operator.cpp g_typeofStrings),
+     * published lazily so `__bronze_typeof_stub` needs no helper call. */
+    uint64_t* typeof_strings;
+    /* Bare root Shape used for closure FunctionHeader instances (rt_state.cpp),
+     * published so `__bronze_create_function_stub` can bump-allocate inline. */
+    uint64_t function_shape;
 } bronze_tls_block;
 
 /* One cell of `global_read_cells` (the head of Realm::GlobalReadEntry):
@@ -277,6 +283,8 @@ typedef struct bronze_tls_block {
 #define BRONZE_TLS_LATIN1_CHAR_TABLE_OFF         (BRONZE_TLS_MEGA_INSTANCEOF_OFF + \
     8 * BRONZE_ABI_MEGA_INSTANCEOF_ENTRIES * BRONZE_ABI_MEGA_INSTANCEOF_ENTRY_WORDS)
 #define BRONZE_TLS_STRING_IC_SHAPE_OFF           (BRONZE_TLS_LATIN1_CHAR_TABLE_OFF + 8)
+#define BRONZE_TLS_TYPEOF_STRINGS_OFF            (BRONZE_TLS_STRING_IC_SHAPE_OFF + 8)
+#define BRONZE_TLS_FUNCTION_SHAPE_OFF            (BRONZE_TLS_TYPEOF_STRINGS_OFF + 8)
 
 /*
  * ---- the constants below the block ---------------------------------------

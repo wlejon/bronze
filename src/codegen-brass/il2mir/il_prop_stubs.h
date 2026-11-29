@@ -73,4 +73,17 @@ void view_element_store(Builder& b, Value* data, Value* idx, int kind, Value* v)
 constexpr const char* kViewSetStub = "__bronze_view_set_stub";
 void build_view_set_stub(Function* fn);
 
+// (i64 val) -> i64: `typeof val` using TLS typeof_strings table; proxies call bronze_typeof.
+constexpr const char* kTypeOfStub = "__bronze_typeof_stub";
+void build_typeof_stub(Function* fn);
+
+// (ptr code, i32 arity, i32 length, i32 nameKey, i32 fnFlags, i64 envBits) -> i64:
+// TLAB fast-path closure allocation, falling back to bronze_create_function.
+constexpr const char* kCreateFunctionStub = "__bronze_create_function_stub";
+void build_create_function_stub(Function* fn);
+
+// (i64 a_ptr, i64 b_ptr) -> i32: three-way comparison (-1, 0, 1) of untagged BigIntHeader*.
+constexpr const char* kBigIntCmpStub = "__bronze_bigint_cmp_stub";
+void build_bigint_cmp_stub(Function* fn);
+
 }  // namespace il2mir

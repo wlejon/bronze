@@ -2,6 +2,7 @@
 #include "il_lowering.h"
 #include "il_abi.h"
 #include "il_call_entry.h"
+#include "il_prop_stubs.h"
 #include <brass/mir/module.hpp>
 #include <algorithm>
 #include <cctype>
@@ -300,7 +301,10 @@ bool lower_call_instruction(
                 ? lowering->get_key_id(b, name_key_val)
                 : b.build_iconst_i32(static_cast<int32_t>(0xFFFFFFFFu));
             Value* fn_flags = b.build_iconst_i32(static_cast<int32_t>(fn_flags_val));
-            res_val = b.build_call("bronze_create_function", Type::i64(), {
+            const std::string cfn_sym = lowering
+                ? lowering->prop_lowering().stub_sym(kCreateFunctionStub)
+                : std::string("bronze_create_function");
+            res_val = b.build_call(cfn_sym, Type::i64(), {
                 code_addr,
                 arity_val,
                 length_val,

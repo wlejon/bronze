@@ -328,7 +328,11 @@ Shape* rtArrayShape() {
 }
 
 Shape* rtFunctionShape() {
-    if (!g_functionShape) g_functionShape = Shape::createBareRoot(rtArena(), Value::fromNull());
+    if (!g_functionShape) {
+        g_functionShape = Shape::createBareRoot(rtArena(), Value::fromNull());
+        bronze_tls_block_addr()->function_shape =
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_functionShape));
+    }
     return g_functionShape;
 }
 
@@ -1026,6 +1030,8 @@ void rtTeardownThreadState() {
     bronze_tls_block_addr()->array_proto_bits = 0;
     bronze_tls_block_addr()->latin1_char_table = nullptr;
     bronze_tls_block_addr()->string_ic_shape = 0;
+    bronze_tls_block_addr()->typeof_strings = nullptr;
+    bronze_tls_block_addr()->function_shape = 0;
     g_functionShape = nullptr;
     g_proxyShape = nullptr;
     g_namespaceShape = nullptr;

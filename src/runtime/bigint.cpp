@@ -25,6 +25,10 @@
 
 namespace bronze::runtime {
 
+static_assert(offsetof(BigIntHeader, limbCount) == BRONZE_ABI_BIGINT_LIMB_COUNT_OFFSET);
+static_assert(offsetof(BigIntHeader, negative) == BRONZE_ABI_BIGINT_NEGATIVE_OFFSET);
+static_assert(sizeof(BigIntHeader) == BRONZE_ABI_BIGINT_LIMBS_OFFSET);
+
 namespace {
 
 // The message every mixing failure shares. One string, because a program that

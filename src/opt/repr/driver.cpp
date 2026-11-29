@@ -58,6 +58,8 @@ bool selectRepresentations(il::Module& module, il::Function& fn, ReprStats* stat
         ++ctx.stats.rounds;
         bool changed = repr::foldBoxedUses(ctx);
         changed |= removeDead(ctx);
+        changed |= repr::narrowModularInt32Trees(ctx);
+        changed |= removeDead(ctx);
         changed |= repr::unboxBlockParams(ctx);
         changed |= repr::truthyBlockParams(ctx);
         lastRoundChanged = changed;

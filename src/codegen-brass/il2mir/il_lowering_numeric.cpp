@@ -16,6 +16,7 @@
 #include "il_lowering.h"
 #include "il_lowering_ops.h"
 #include "il_abi.h"
+#include "il_prop_stubs.h"
 #include <initializer_list>
 #include <string>
 
@@ -226,19 +227,61 @@ Value* lower_dynamic_neg(PropertyLoweringHelper& prop, Builder& b, Value* op0) {
 }
 
 // `< <= > >=`: two Numbers compare as doubles (the ordered compare, false at
-// NaN, as IsLessThan answers); the helper owns ToPrimitive and the string and
-// BigInt orders.
+// NaN, as IsLessThan answers); two BigInts go through the MIR comparison stub
+// in normal builds; everything else falls back to the runtime helper.
 Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, BronzeOp op, Value* op0, Value* op1,
                                 const char* helper) {
-    const Arms a = open_arms(prop, b, "rel", both_numbers(b, op0, op1), helper, {op0, op1}, Type::i32(), true);
-    mark_operand_kinds(prop, b, a.prefix, {op0, op1});
-    Value* l = b.build_bitcast_f64_i64(op0);
-    Value* r = b.build_bitcast_f64_i64(op1);
-    Value* v = op == BronzeOp::RelLt ? b.build_slt(l, r)
+    auto cmp_f64 = [&](Value* l, Value* r) {
+        return op == BronzeOp::RelLt ? b.build_slt(l, r)
              : op == BronzeOp::RelLe ? b.build_sle(l, r)
              : op == BronzeOp::RelGt ? b.build_sgt(l, r)
                                      : b.build_sge(l, r);
-    return close_arms(b, a, v);
+    };
+    if (prop.arms_marked()) {
+        const Arms a = open_arms(prop, b, "rel", both_numbers(b, op0, op1), helper, {op0, op1}, Type::i32(), true);
+        mark_operand_kinds(prop, b, a.prefix, {op0, op1});
+        Value* l = b.build_bitcast_f64_i64(op0);
+        Value* r = b.build_bitcast_f64_i64(op1);
+        return close_arms(b, a, cmp_f64(l, r));
+    }
+    BasicBlock* cur = b.current_block();
+    const std::string prefix = "rel_" + std::to_string(cur->parent()->next_block_id());
+    BasicBlock* num = b.append_block(prefix + "_num");
+    BasicBlock* non_num = b.append_block(prefix + "_nonnum");
+    BasicBlock* big = b.append_block(prefix + "_big");
+    BasicBlock* slow = b.append_block(prefix + "_slow");
+    slow->set_cold();
+    BasicBlock* merge = b.append_block(prefix + "_merge");
+    Value* result = b.add_block_param(merge, Type::i32());
+
+    b.position_at_end(cur);
+    b.build_br_if(both_numbers(b, op0, op1), num, non_num);
+
+    b.position_at_end(num);
+    Value* l = b.build_bitcast_f64_i64(op0);
+    Value* r = b.build_bitcast_f64_i64(op1);
+    b.build_br(merge, {cmp_f64(l, r)});
+
+    b.position_at_end(non_num);
+    constexpr uint64_t kBigIntTagBits = uint64_t{BRONZE_ABI_TAG_BIGINT} << 48;
+    constexpr int64_t kPayloadLimit = int64_t{1} << 48;
+    Value* ap = b.build_xor(op0, iconst64(b, kBigIntTagBits));
+    Value* bp = b.build_xor(op1, iconst64(b, kBigIntTagBits));
+    Value* both_big = b.build_ult(b.build_or(ap, bp), iconst64(b, static_cast<uint64_t>(kPayloadLimit)));
+    b.build_br_if(both_big, big, slow);
+
+    b.position_at_end(big);
+    Value* cmp = b.build_call(prop.stub_sym(kBigIntCmpStub), Type::i32(), {ap, bp});
+    Value* zero = b.build_iconst_i32(0);
+    Value* bv = cmp_f64(cmp, zero);
+    b.build_br(merge, {bv});
+
+    b.position_at_end(slow);
+    Value* slow_res = b.build_and(b.build_call(helper, Type::i32(), {op0, op1}), b.build_iconst_i32(1));
+    b.build_br(merge, {slow_res});
+
+    b.position_at_end(merge);
+    return result;
 }
 
 // `==`: two Numbers are equal as doubles (+0 == -0, NaN unequal); in normal

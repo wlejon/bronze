@@ -434,6 +434,15 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
             mod->create_function(module_sym(kElemGetStub), Type::i64(), Span<const Type>(cell_params, 2)));
         build_instanceof_stub(
             mod->create_function(module_sym(kInstanceofStub), Type::i32(), Span<const Type>(cell_params, 3)));
+        const Type typeof_params[] = {Type::i64()};
+        build_typeof_stub(
+            mod->create_function(module_sym(kTypeOfStub), Type::i64(), Span<const Type>(typeof_params, 1)));
+        const Type cfn_params[] = {Type::ptr(), Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i64()};
+        build_create_function_stub(
+            mod->create_function(module_sym(kCreateFunctionStub), Type::i64(), Span<const Type>(cfn_params, 6)));
+        const Type bigint_cmp_params[] = {Type::i64(), Type::i64()};
+        build_bigint_cmp_stub(
+            mod->create_function(module_sym(kBigIntCmpStub), Type::i32(), Span<const Type>(bigint_cmp_params, 2)));
         const Type method_params[] = {Type::i64(), Type::i32(), Type::i32(), Type::ptr(), Type::ptr()};
         build_method_call_stub(
             mod->create_function(module_sym(kMethodCallStub), Type::i64(), Span<const Type>(method_params, 5)));
