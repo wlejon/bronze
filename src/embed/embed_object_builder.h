@@ -11,6 +11,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "embed/embed.h"
 
@@ -107,6 +108,49 @@ struct ObjectBuilder {
              HandleDestructor dataDtor) {
         Persistent f(makeFunction(fn, data, dataDtor, arity, name));
         obj.set(setProperty(obj.get(), name, f.get()));
+    }
+
+    static NativeFn wrapDirectAsNative(DirectNativeFn code) {
+        return [code](Value self, std::span<const Value> args) -> Value {
+            uint64_t stack[kFastInlineArgs];
+            std::vector<uint64_t> heap;
+            const uint64_t* argv = nullptr;
+            if (args.size() <= kFastInlineArgs) {
+                for (size_t i = 0; i < args.size(); ++i) stack[i] = args[i].rawBits();
+                argv = stack;
+            } else {
+                heap.resize(args.size());
+                for (size_t i = 0; i < args.size(); ++i) heap[i] = args[i].rawBits();
+                argv = heap.data();
+            }
+            return Value::fromRawBits(
+                code(0, self.rawBits(), static_cast<uint32_t>(args.size()), argv));
+        };
+    }
+
+    void defDirect(std::string_view name, uint32_t jsLength, DirectNativeFn code) {
+        if (auto wrap = hostMethodWrapper()) {
+            Persistent f(makeFunction(wrap(name, wrapDirectAsNative(code)), jsLength, name));
+            obj.set(setProperty(obj.get(), name, f.get()));
+            return;
+        }
+        Persistent f(makeDirectFunction(code, jsLength, name));
+        obj.set(setProperty(obj.get(), name, f.get()));
+    }
+
+    void accessorDirect(std::string_view name, DirectNativeFn getter, DirectNativeFn setter = nullptr) {
+        const std::string getName = "get " + std::string(name);
+        auto wrap = hostMethodWrapper();
+        Persistent g(wrap ? makeFunction(wrap(name, wrapDirectAsNative(getter)), 0, getName)
+                          : makeDirectFunction(getter, 0, getName));
+        Value sVal = undefined();
+        if (setter) {
+            const std::string setName = "set " + std::string(name);
+            sVal = wrap ? makeFunction(wrap(name, wrapDirectAsNative(setter)), 1, setName)
+                        : makeDirectFunction(setter, 1, setName);
+        }
+        Persistent s(sVal);
+        obj.set(defineAccessor(obj.get(), name, g.get(), s.get(), /*enumerable=*/true));
     }
 
     template <typename G>

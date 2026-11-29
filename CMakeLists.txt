@@ -142,6 +142,7 @@ if(BRONZE_INSTALL)
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_access.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_bind.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_clone.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_gc.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_handle.h"

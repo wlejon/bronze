@@ -216,4 +216,29 @@ Value makeFunction(NativeFn fn, uint32_t arity, std::string_view name) {
         boxed, [](void* d) { delete static_cast<NativeFn*>(d); }, arity, name);
 }
 
+Value makeDirectFunction(DirectNativeFn code, uint32_t jsLength, std::string_view name) {
+    ShadowStackFrame frame;
+    // arity=0 keeps il_call_entry's `arity <= argc` check passing when optional
+    // trailing arguments are omitted; fnObj->length carries the JS `.length`.
+    // BRONZE_ABI_FN_FLAG_NEEDS_ENV is intentionally omitted so ICs and Tier-2
+    // member speculation can enter `code` directly without reading env_record.
+    FunctionHeader* fnObj = FunctionHeader::create(
+        runtime::rtHeap(), code, Value::fromUndefined(), /*arity=*/0,
+        BRONZE_ABI_FN_FLAGS_ORDINARY | BRONZE_ABI_FN_FLAG_NATIVE);
+    fnObj->header.flags = HeapKind::Function;
+    fnObj->length = jsLength;
+    Rooted<Value> fnRoot{Value::fromObject(fnObj)};
+    if (!name.empty()) {
+        StringHeader* interned = StringHeader::internToArena(
+            runtime::rtArena(), StringHeader::createFromUTF8(runtime::rtHeap(), name));
+        fnRoot.get().asObject<FunctionHeader>()->name = interned;
+    }
+    return fnRoot.get();
+}
+
+void throwOutOfMemory() {
+    ShadowStackFrame frame;
+    runtime::rtThrowOutOfMemory();
+}
+
 }  // namespace bronze::embed

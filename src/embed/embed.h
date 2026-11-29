@@ -670,6 +670,28 @@ BRONZE_EMBED_API Value makeFunction(FastNativeFn fn, void* data, HandleDestructo
 BRONZE_EMBED_API Value makeFunction(NativeFn fn, uint32_t arity = 0);
 BRONZE_EMBED_API Value makeFunction(NativeFn fn, uint32_t arity, std::string_view name);
 
+// Direct env-free native function matching bronze's internal calling ABI.
+// Allocates no FastHost/env handle and leaves BRONZE_ABI_FN_FLAG_NEEDS_ENV
+// clear so method-call ICs, prototype accessor stubs, and Tier-2 member
+// speculation invoke `code` directly from generated machine code.
+using DirectNativeFn = uint64_t (*)(uint64_t envBits, uint64_t thisBits,
+                                    uint32_t argc, const uint64_t* argv);
+
+BRONZE_EMBED_API Value makeDirectFunction(DirectNativeFn code,
+                                          uint32_t jsLength = 0,
+                                          std::string_view name = {});
+
+// Raise JS out-of-memory error. Safe to call OUTSIDE a catch block after
+// catching std::bad_alloc inside a direct host thunk.
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4646)
+#endif
+[[noreturn]] BRONZE_EMBED_API void throwOutOfMemory();
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
 // Callable `Value(Value thisValue, std::span<const Value> args)` overload
 // avoiding std::function heap boxing and double indirection (captureless
 // lambdas carry zero boxed state). ALLOCATES.
