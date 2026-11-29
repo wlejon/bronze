@@ -33,10 +33,43 @@
 // heap fail, only pause where it would have anyway.
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include "embed/embed.h"
 
 namespace bronze::embed {
+
+struct HeapSnapshotNode {
+    uint32_t id = 0;
+    uint64_t addr = 0;
+    uint8_t kind = 0;  // 0=Root, 1=Object/Host, 2=Function/Closure, 3=Array, 4=Buffer/TypedArray, 5=String, 6=Internal/Env
+    uint8_t gen = 0;   // 0=young, 1=old, 2=root
+    uint32_t selfBytes = 0;
+    uint64_t externalBytes = 0;
+    std::string kindName;
+    std::string label;
+};
+
+struct HeapSnapshotEdge {
+    uint32_t src = 0;
+    uint32_t dst = 0;
+    uint8_t kind = 0;  // 0=ref, 1=root/module, 2=closure/env
+};
+
+struct HeapSnapshot {
+    std::vector<HeapSnapshotNode> nodes;
+    std::vector<HeapSnapshotEdge> edges;
+    size_t youngUsedBytes = 0;
+    size_t oldUsedBytes = 0;
+    size_t committedBytes = 0;
+    uint64_t externalBytes = 0;
+    uint64_t collectionCount = 0;
+};
+
+/// Captures a read-only graph snapshot of the calling thread's live JS/Bronze GC heap.
+/// When `collectFirst` is true, runs a full GC first so only reachable objects remain.
+BRONZE_EMBED_API bool captureHeapSnapshot(HeapSnapshot& out, bool collectFirst = true);
 
 // Opens a cycle: the roots are visited and what they name in the old
 // generation marked grey, after the last cycle's sweep is completed if any
