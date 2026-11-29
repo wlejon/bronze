@@ -735,14 +735,18 @@ bool PropertyLoweringHelper::is_known_non_ref(Value* val) const {
 // With `numbers`, also its NUMBERS bit (runtime/array.h); a clear bit is
 // claimed on a cold path (bronze_array_claim_numbers scans at most
 // BRONZE_ABI_ARRAY_CLAIM_MAX_LENGTH elements), whose answer is the test's.
-Value* PropertyLoweringHelper::lower_is_dense_array(Builder& b, Value* obj, uint32_t max_index, bool numbers) {
+Value* PropertyLoweringHelper::lower_is_dense_array(Builder& b, Value* obj, uint32_t max_index, bool numbers,
+                                                    bool dynamic) {
     BasicBlock* cur = b.current_block();
     Function* fn = cur->parent();
     const std::string prefix = "is_dense_" + std::to_string(fn->next_block_id());
     BasicBlock* bb_obj = b.append_block(prefix + "_obj");
     BasicBlock* bb_arr = b.append_block(prefix + "_arr");
+    BasicBlock* bb_empty = dynamic ? b.append_block(prefix + "_empty") : nullptr;
+    BasicBlock* bb_len = !dynamic ? b.append_block(prefix + "_len") : nullptr;
     BasicBlock* bb_check = numbers ? b.append_block(prefix + "_check") : nullptr;
     BasicBlock* bb_claim = numbers ? b.append_block(prefix + "_claim") : nullptr;
+    BasicBlock* bb_yes = b.append_block(prefix + "_yes");
     BasicBlock* bb_merge = b.append_block(prefix + "_merge");
     Value* result = b.add_block_param(bb_merge, Type::i32());
     if (numbers) bb_claim->set_cold();
@@ -761,8 +765,6 @@ Value* PropertyLoweringHelper::lower_is_dense_array(Builder& b, Value* obj, uint
     // merged answer is threaded to the edges), where an `and` of them was
     // materialized as setcc / movzx / and once one of its values had a
     // second reader (the claim path's `dense`).
-    BasicBlock* bb_len = b.append_block(prefix + "_len");
-    BasicBlock* bb_yes = b.append_block(prefix + "_yes");
     b.position_at_end(bb_arr);
     Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
     Value* is_bare = b.build_eq(shape, tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
@@ -770,12 +772,23 @@ Value* PropertyLoweringHelper::lower_is_dense_array(Builder& b, Value* obj, uint
                                  tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF));
     Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
     Value* has_elems = b.build_eq(b.build_and(elems, mask), iconst(b, kObjectTagBits));
-    b.build_br_if(has_elems, bb_len, {}, bb_merge, {b.build_iconst_i32(0)});
+    BasicBlock* pass_bb = numbers ? bb_check : bb_yes;
+    if (dynamic) {
+        b.build_br_if(has_elems, pass_bb, {}, bb_empty, {});
 
-    b.position_at_end(bb_len);
-    Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
-    Value* in_bounds = b.build_ult(b.build_iconst_i32(static_cast<int32_t>(max_index)), len);
-    b.build_br_if(in_bounds, numbers ? bb_check : bb_yes, {}, bb_merge, {b.build_iconst_i32(0)});
+        b.position_at_end(bb_empty);
+        Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
+        Value* empty_and_safe =
+            b.build_and(b.build_eq(len, b.build_iconst_i32(0)), b.build_ne(mask, iconst(b, 0)));
+        b.build_br_if(empty_and_safe, pass_bb, {}, bb_merge, {b.build_iconst_i32(0)});
+    } else {
+        b.build_br_if(has_elems, bb_len, {}, bb_merge, {b.build_iconst_i32(0)});
+
+        b.position_at_end(bb_len);
+        Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
+        Value* in_bounds = b.build_ult(b.build_iconst_i32(static_cast<int32_t>(max_index)), len);
+        b.build_br_if(in_bounds, pass_bb, {}, bb_merge, {b.build_iconst_i32(0)});
+    }
 
     b.position_at_end(bb_yes);
     b.build_br(bb_merge, {b.build_iconst_i32(1)});

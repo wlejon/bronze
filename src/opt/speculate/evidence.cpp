@@ -552,7 +552,7 @@ std::optional<SitePlan> Evidence::planElem(const il::Instruction& inst, const Si
     const bool keyed = inst.op == il::Op::ElemGet || inst.op == il::Op::ElemSet;
     if (!keyed) {
         const std::optional<int32_t> k = indexKey(module_.keyConstants[inst.keyIndex]);
-        if (!k) return std::nullopt;
+        if (!k || (plan.viewKind == kDenseArray && *k > il::kDenseIndexMask)) return std::nullopt;
         plan.constIndex = *k;
     }
     // The receiver, then (keyed) the index, then (a write) the value.

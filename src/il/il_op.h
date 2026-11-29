@@ -127,17 +127,18 @@ enum class Op : uint8_t {
     // is ordinary IL that would have existed anyway.
     IsNumber,   // a: bool = is.number b     (b: dynamic)
     // The DENSE-ARRAY TEST: does this receiver answer every constant-index read
-    // up to `immI32` out of its own element block, with no user code and no
-    // allocation? It is to a constant-index read what `is.number` is to a
-    // coercion, so one test covers a run of reads. It is checked against the
-    // backend's receiver assumption so it claims nothing the reads it stands
+    // up to `immI32` (or, with kDenseDynamic, any dynamically bounds-checked
+    // read/write including length 0) out of its own element block, with no user
+    // code and no allocation? It is to a constant-index read what `is.number`
+    // is to a coercion, so one test covers a run of reads. It is checked against
+    // the backend's receiver assumption so it claims nothing the reads it stands
     // in front of were not already going to assume (lower_pattern.cpp).
     // With kDenseNumbers in immI32 it also asks the array's NUMBERS bit
     // (runtime/array.h): every element below the length is a Number in its
     // double form, so a read in bounds needs no hole or number test after it.
     // A clear bit is claimed on the spot (bronze_array_claim_numbers) before
     // the test answers no. Reads `Elements` too: a store may clear the bit.
-    IsDenseArray,  // a: bool = is.dense_array b, <immI32: max index | kDenseNumbers>
+    IsDenseArray,  // a: bool = is.dense_array b, <immI32: max index | kDenseDynamic | kDenseNumbers>
     Ret,        // ret [a]
     // `throw v`: goes to this block's handler with v, or raises v out of the
     // function when the block has none. A terminator, because it is a way OUT
@@ -902,10 +903,11 @@ const IntrinsicInfo* intrinsicInfo(int32_t i);
 
 // The bit of `is.typed_array`'s immI32 above its element kind (see there).
 inline constexpr int32_t kTypedArrayPristineLength = 1 << 8;
-// The bit of `is.dense_array`'s immI32 above its max index (see there), and
+// Bits of `is.dense_array`'s immI32 above its max index (see there), and
 // `elem.load`'s immI32 under such a test.
+inline constexpr int32_t kDenseDynamic = 1 << 29;
 inline constexpr int32_t kDenseNumbers = 1 << 30;
-inline constexpr int32_t kDenseIndexMask = kDenseNumbers - 1;
+inline constexpr int32_t kDenseIndexMask = kDenseDynamic - 1;
 inline constexpr int32_t kElemLoadNumber = 1;
 // `elem.store`'s and `array.push`'s immI32: the stored value is known to be a
 // Number (the redundancy pass sets it from the value's definition or facts),

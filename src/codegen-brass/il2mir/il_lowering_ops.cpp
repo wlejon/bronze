@@ -666,7 +666,8 @@ bool lower_ops_instruction(
             Value* src = lowering->ensure_type(get_opd(0), Type::i64(), b);
             const auto max_index = static_cast<uint32_t>(inst_ast.imm_i64 & kDenseIndexMask);
             const bool numbers = (inst_ast.imm_i64 & kDenseNumbers) != 0;
-            res_val = lowering->prop_lowering().lower_is_dense_array(b, src, max_index, numbers);
+            const bool dynamic = (inst_ast.imm_i64 & kDenseDynamic) != 0;
+            res_val = lowering->prop_lowering().lower_is_dense_array(b, src, max_index, numbers, dynamic);
             return true;
         }
 

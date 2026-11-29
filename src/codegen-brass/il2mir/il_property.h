@@ -189,9 +189,10 @@ public:
     // the fresh array, bronze_prop_define behind it (`site` or null).
     void lower_literal_element(Builder& b, Value* obj, int32_t k, uint32_t key_index, Value* val, Value* site);
 
-    // `is.dense_array`: whether `obj` is an Array with an elements block and
-    // `max_index < length`.
-    Value* lower_is_dense_array(Builder& b, Value* obj, uint32_t max_index, bool numbers);
+    // `is.dense_array`: whether `obj` is an Array safe to access directly with
+    // `max_index < length` (or, with `dynamic`, safe for bounds-checked access
+    // including `length == 0` when the array-index hazard is clear).
+    Value* lower_is_dense_array(Builder& b, Value* obj, uint32_t max_index, bool numbers, bool dynamic);
     // `is.typed_array`: whether `obj` is a TypedArray of `elem_kind`, as an i32
     // (and, with kTypedArrayPristineLength in `imm`, whether its chain is
     // pristine as typed_array_chain_pristine says).

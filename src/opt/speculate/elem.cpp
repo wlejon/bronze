@@ -95,7 +95,8 @@ ValueId indexValue(GuardBuilder& b, const SitePlan& plan, ValueId index) {
 ValueId guardDense(GuardBuilder& b, const SitePlan& plan, ValueId array, ValueId index) {
     const bool constant = plan.constIndex != kNoConstIndex;
     const int32_t numbers = plan.kind == SiteKind::ElemRead && plan.numbers ? il::kDenseNumbers : 0;
-    b.guard(b.emit(il::Op::IsDenseArray, il::Type::Bool, {array}, (constant ? plan.constBound : 0) | numbers));
+    b.guard(b.emit(il::Op::IsDenseArray, il::Type::Bool, {array},
+                   (constant ? plan.constBound : il::kDenseDynamic) | numbers));
     const ValueId x = indexValue(b, plan, index);
     if (!constant) {
         const ValueId length = b.emit(il::Op::ArrayLength, il::Type::I32, {array});

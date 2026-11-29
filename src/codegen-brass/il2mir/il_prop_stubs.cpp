@@ -77,49 +77,28 @@ void mega_probe(Builder& b, Value* site, int last_way, Value* shape, Value* key,
 }
 
 // The holder `links` (1..kMaxWalk) prototype links above an object at
-// `shape`, walked as ObjectHeader::cachedProtoHolder walks (shape -> root ->
-// prototype), each link a plain object whose shape is no dictionary or a
-// dictionary marked a prototype (Shape::protoLinkCacheable), else
-// `miss`. One straight copy per link: a loop's back edge would carry an
-// interrupt poll. Branches to `found` with the holder's payload.
-void walk_to_holder(Builder& b, Value* shape, Value* links, BasicBlock* found, BasicBlock* miss) {
+// `shape`, walked along shape -> root -> prototype. Every caller verifies
+// `epoch == tls->proto_epoch` first, which guarantees each link has a valid
+// root, prototype object, and cacheable shape (object.cpp cachedProtoHolder,
+// dictionary.cpp, shape.h).
+void walk_to_holder(Builder& b, Value* shape, Value* links, BasicBlock* found) {
     const std::string p = std::string(b.current_block()->name()) + "_walk";
     Value* cur_shape = shape;
     for (int64_t link = 1; link <= kMaxWalk; ++link) {
         const std::string at = p + std::to_string(link);
         BasicBlock* cur = b.current_block();
-        BasicBlock* has_root = b.append_block(at + "_root");
-        BasicBlock* is_obj = b.append_block(at + "_obj");
-        BasicBlock* is_plain = b.append_block(at + "_plain");
-        b.position_at_end(cur);
         Value* root = b.build_load(Type::i64(), cur_shape, BRONZE_ABI_SHAPE_ROOT_OFFSET);
-        b.build_br_if(b.build_ne(root, imm(b, 0)), has_root, miss);
-        b.position_at_end(has_root);
         Value* proto = b.build_load(Type::i64(), root, BRONZE_ABI_SHAPE_PROTO_OFFSET);
         Value* pptr = b.build_xor(proto, imm(b, static_cast<int64_t>(kObjectTagBits)));
-        b.build_br_if(b.build_ult(pptr, imm(b, kPayloadLimit)), is_obj, miss);
-        b.position_at_end(is_obj);
-        b.build_br_if(b.build_eq(b.build_load(Type::i32(), pptr, 0), b.build_iconst_i32(kPlainHeaderLow)), is_plain,
-                      miss);
-        b.position_at_end(is_plain);
-        Value* hshape = b.build_load(Type::i64(), pptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
-        // Shape::protoLinkCacheable: no dictionary, or one marked a prototype
-        // (every change to it that a read could see bumps the epoch).
-        Value* not_dict = b.build_or(
-            b.build_eq(b.build_load(Type::i64(), hshape, BRONZE_ABI_SHAPE_DICT_OFFSET), imm(b, 0)),
-            b.build_ne(b.build_zext_i64(b.build_load(Type::i8(), hshape, BRONZE_ABI_SHAPE_USEDPROTO_OFFSET)), imm(b, 0)));
         if (link == kMaxWalk) {
-            b.build_br_if(not_dict, found, {pptr}, miss, {});
+            b.build_br(found, {pptr});
             return;
         }
-        BasicBlock* sound = b.append_block(at + "_sound");
         BasicBlock* deeper = b.append_block(at + "_deeper");
-        b.position_at_end(is_plain);
-        b.build_br_if(not_dict, sound, miss);
-        b.position_at_end(sound);
+        b.position_at_end(cur);
         b.build_br_if(b.build_eq(links, imm(b, link)), found, {pptr}, deeper, {});
         b.position_at_end(deeper);
-        cur_shape = hshape;
+        cur_shape = b.build_load(Type::i64(), pptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
     }
 }
 
@@ -177,7 +156,7 @@ void answer_entry(Builder& b, Value* obj, Value* ptr, Value* shape, Value* word,
     b.position_at_end(not_absent);
     b.build_br_if(b.build_ult(b.build_sub(links, imm(b, 1)), imm(b, kMaxWalk)), walk, helper);
     b.position_at_end(walk);
-    walk_to_holder(b, shape, links, holder_bb, helper);
+    walk_to_holder(b, shape, links, holder_bb);
 
     b.position_at_end(holder_bb);
     Value* value = PropertyLoweringHelper::load_slot_at(b, holder, b.build_and(word, imm(b, 0xFFFFFFFFLL)));
@@ -534,7 +513,7 @@ void build_prop_set_stub(Function* fn, const std::string& setter_call_sym) {
         Value* current = b.build_eq(epoch, b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
         b.build_br_if(b.build_and(current, b.build_ult(b.build_sub(links, imm(b, 1)), imm(b, kMaxWalk))), walk, helper);
         b.position_at_end(walk);
-        walk_to_holder(b, shape, links, holder_bb, helper);
+        walk_to_holder(b, shape, links, holder_bb);
         b.position_at_end(holder_bb);
         Value* setter = PropertyLoweringHelper::load_slot_at(b, holder, b.build_add(lo, imm(b, 1)));
         Value* sfn = direct_callee(b, setter, b.build_iconst_i32(1), helper);
@@ -712,7 +691,7 @@ void build_elem_cell_stub(Function* fn) {
     Value* current = b.build_eq(word_at(4), b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
     b.build_br_if(b.build_and(linked, current), walk, helper);
     b.position_at_end(walk);
-    walk_to_holder(b, shape, where, holder_bb, helper);
+    walk_to_holder(b, shape, where, holder_bb);
     b.position_at_end(holder_bb);
     b.build_ret(PropertyLoweringHelper::load_slot_at(b, holder, slot));
 
@@ -899,7 +878,7 @@ void build_method_call_stub(Function* fn) {
         Value* current = b.build_eq(epoch, b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
         b.build_br_if(b.build_and(walkable, current), walk, helper);
         b.position_at_end(walk);
-        walk_to_holder(b, shape, depth, holder_bb, helper);
+        walk_to_holder(b, shape, depth, holder_bb);
     }
     b.position_at_end(holder_bb);
     b.build_br(counted, {PropertyLoweringHelper::load_slot_at(b, holder, b.build_and(word, imm(b, 0xFFFFFFFFLL)))});

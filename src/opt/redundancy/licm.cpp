@@ -521,40 +521,113 @@ void LoopPlanner::planParamGuards(std::vector<Step>& steps) {
         }
     }
 
+    std::vector<const std::vector<ValueId>*> backEdges;
+    for (const Edge& e : a_.cfg.inEdges(loop_.header)) {
+        if (!loop_.contains(e.from) || e.kind == EdgeKind::Throw) continue;
+        const std::vector<ValueId>& args = edgeArgs(fn_, e);
+        if (args.size() != header.params.size()) return;
+        backEdges.push_back(&args);
+    }
+    if (backEdges.empty()) return;
+
+    std::vector<Need> active = needs;
+    std::vector<bool> activeOpt = needOptimistic;
+
+    // Shift-register / copy-chain parameters (`H = G; G = F; ...`) inherit
+    // `Need::Number` backwards so intermediate stage variables unbox too.
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (uint32_t pIdx = 0; pIdx < header.params.size(); ++pIdx) {
+            if (active[pIdx] == Need::None) continue;
+            for (const std::vector<ValueId>* args : backEdges) {
+                const std::optional<uint32_t> qIdx = paramIndexOf((*args)[pIdx]);
+                if (!qIdx || *qIdx == pIdx || active[*qIdx] != Need::None) continue;
+                const ValueId initQ = phJump.target.args[*qIdx];
+                if (!invariant(initQ) || isProvablyNonNumber(initQ)) continue;
+                active[*qIdx] = Need::Number;
+                activeOpt[*qIdx] = activeOpt[pIdx];
+                changed = true;
+            }
+        }
+    }
+
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (uint32_t pIdx = 0; pIdx < header.params.size(); ++pIdx) {
+            if (active[pIdx] == Need::None) continue;
+            const ValueId paramId = header.params[pIdx].id;
+            const ValueId initVal = phJump.target.args[pIdx];
+            if (!invariant(initVal) || isProvablyNonNumber(initVal) || !resumeTarget(activeOpt[pIdx])) {
+                active[pIdx] = Need::None;
+                changed = true;
+                continue;
+            }
+            for (const std::vector<ValueId>* args : backEdges) {
+                const ValueId latchVal = (*args)[pIdx];
+                if (const std::optional<uint32_t> qIdx = paramIndexOf(latchVal); qIdx && *qIdx != pIdx) {
+                    if (active[*qIdx] == Need::None) {
+                        active[pIdx] = Need::None;
+                        changed = true;
+                        break;
+                    }
+                    if (static_cast<uint8_t>(active[*qIdx]) < static_cast<uint8_t>(active[pIdx])) {
+                        active[pIdx] = active[*qIdx];
+                        changed = true;
+                    }
+                    continue;
+                }
+                const bool wantI32 = active[pIdx] == Need::I32;
+                if (!latchMatches(latchVal, paramId, wantI32)) {
+                    if (wantI32 && latchMatches(latchVal, paramId, /*wantI32=*/false)) {
+                        active[pIdx] = Need::Number;
+                        changed = true;
+                    } else {
+                        active[pIdx] = Need::None;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<uint8_t> hasBox(header.params.size(), 0);
     for (uint32_t pIdx = 0; pIdx < header.params.size(); ++pIdx) {
-        if (needs[pIdx] == Need::None) continue;
-        const bool wantI32 = needs[pIdx] == Need::I32;
+        if (active[pIdx] == Need::None) continue;
         const ValueId paramId = header.params[pIdx].id;
+        for (const std::vector<ValueId>* args : backEdges) {
+            const ValueId latchVal = (*args)[pIdx];
+            if (latchVal != paramId && !paramIndexOf(latchVal)) {
+                hasBox[pIdx] = 1;
+                break;
+            }
+        }
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (uint32_t pIdx = 0; pIdx < header.params.size(); ++pIdx) {
+            if (active[pIdx] == Need::None || hasBox[pIdx]) continue;
+            for (const std::vector<ValueId>* args : backEdges) {
+                if (const std::optional<uint32_t> qIdx = paramIndexOf((*args)[pIdx]);
+                    qIdx && *qIdx != pIdx && active[*qIdx] != Need::None && hasBox[*qIdx]) {
+                    hasBox[pIdx] = 1;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (uint32_t pIdx = 0; pIdx < header.params.size(); ++pIdx) {
+        if (active[pIdx] == Need::None || !hasBox[pIdx]) continue;
+        const bool wantI32 = active[pIdx] == Need::I32;
         const ValueId initVal = phJump.target.args[pIdx];
-        if (!invariant(initVal)) continue;
         if (const il::Instruction* initDef = a_.defs.defInst(fn_, initVal);
             initDef != nullptr && initDef->op == Op::Box &&
             (initDef->boxType == il::Type::I32 || (!wantI32 && initDef->boxType == il::Type::F64))) {
             continue;
         }
-        if (isProvablyNonNumber(initVal)) continue;
-
-        bool allMatch = true;
-        bool anyReboxed = false;
-        size_t inLatchCount = 0;
-        for (const Edge& e : a_.cfg.inEdges(loop_.header)) {
-            if (!loop_.contains(e.from) || e.kind == EdgeKind::Throw) continue;
-            const std::vector<ValueId>& args = edgeArgs(fn_, e);
-            if (args.size() != header.params.size()) {
-                allMatch = false;
-                break;
-            }
-            const ValueId latchVal = args[pIdx];
-            if (!latchMatches(latchVal, paramId, wantI32)) {
-                allMatch = false;
-                break;
-            }
-            if (latchVal != paramId) anyReboxed = true;
-            ++inLatchCount;
-        }
-        if (!allMatch || !anyReboxed || inLatchCount == 0) continue;
-
-        const std::optional<LeaveTarget>& target = resumeTarget(needOptimistic[pIdx]);
+        const std::optional<LeaveTarget>& target = resumeTarget(activeOpt[pIdx]);
         if (!target) continue;
 
         Step step;

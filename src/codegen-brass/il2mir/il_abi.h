@@ -201,9 +201,10 @@ inline constexpr uint32_t kElemArmKindBit2 = 7;
 // (bronze_array_claim_numbers): opt/speculate/evidence.h. An Array read never
 // marks the kind bits, which only views mark.
 inline constexpr uint32_t kElemArmNoNumbers = 5;
-// `is.dense_array`'s NUMBERS bit above its max index (il/il_op.h kDenseNumbers).
+// `is.dense_array`'s flags above its max index (il/il_op.h).
+inline constexpr int64_t kDenseDynamic = int64_t{1} << 29;
 inline constexpr int64_t kDenseNumbers = int64_t{1} << 30;
-inline constexpr int64_t kDenseIndexMask = kDenseNumbers - 1;
+inline constexpr int64_t kDenseIndexMask = kDenseDynamic - 1;
 // `elem.load`'s immI32 under such a test (il/il_op.h kElemLoadNumber).
 inline constexpr int64_t kElemLoadNumber = 1;
 // `elem.store`'s / `array.push`'s immI32: the value is a Number (`kStoreNumber`)

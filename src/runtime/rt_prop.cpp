@@ -696,6 +696,18 @@ static uint64_t elemGetHelperBody(uint64_t objBits, uint64_t idxBits) {
         }
     }
 
+    if (objVal.isString() && idxBits <= kNumberMaxBits) {
+        const double d = std::bit_cast<double>(idxBits);
+        const uint32_t idx = static_cast<uint32_t>(d);
+        if (d >= 0.0 && static_cast<double>(idx) == d) {
+            const auto* s = objVal.asString<StringHeader>();
+            if (idx < s->length && s->isLatin1()) {
+                const uint8_t ch = static_cast<uint8_t>(s->latin1Data()[idx]);
+                return Value::fromString(StringHeader::latin1CharTableInArena(rtArena())[ch]).rawBits();
+            }
+        }
+    }
+
     // A map keyed by ids or computed strings (rtIdKeyedRead): its entry, or
     // its chain's answer for a key it lacks; an own data entry is kept in the
     // computed-read table for the module's stub (elemCacheFillDict).

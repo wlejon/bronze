@@ -157,11 +157,15 @@ std::optional<bool> FactEnv::known(FactKind kind, ValueId v, int64_t imm, ValueI
                 if (f.imm == imm) return f.holds;
                 if (f.holds) return false;
                 continue;
-            // `is.dense_array v, k` covers every index up to k; failing it at
-            // k fails it at every larger k. The NUMBERS form (il_op.h
+            // `is.dense_array v, k` covers every index up to k (or dynamic
+            // accesses when kDenseDynamic is set, including length 0); failing
+            // it at k fails it at every larger k. The NUMBERS form (il_op.h
             // kDenseNumbers) answers the plain one, never the reverse.
             case FactKind::DenseArray: {
-                const int64_t fi = f.imm & il::kDenseIndexMask, qi = imm & il::kDenseIndexMask;
+                const auto denseBound = [](int64_t m) -> int64_t {
+                    return (m & il::kDenseDynamic) != 0 ? -1 : (m & il::kDenseIndexMask);
+                };
+                const int64_t fi = denseBound(f.imm), qi = denseBound(imm);
                 const bool fn = (f.imm & il::kDenseNumbers) != 0, qn = (imm & il::kDenseNumbers) != 0;
                 if (f.holds && fi >= qi && (fn || !qn)) return true;
                 if (!f.holds && fi <= qi && (qn || !fn)) return false;
