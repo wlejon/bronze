@@ -139,6 +139,7 @@ static void rtInstallPrototypeConstructor(Rooted<Value>& fnVal) {
 void rtEnsureFunctionPrototype(Rooted<Value>& fnVal) {
     FunctionHeader* fn = fnVal.get().asObject<FunctionHeader>();
     if (fn->prototype.isObject() && fn->instance_shape) return;
+    if (fn->prototype_assigned && !fn->prototype.isObject()) return;
 
     // A function that already HAS a prototype object is missing only the
     // instance shape, and the missing half is the half to build. The two
@@ -156,7 +157,10 @@ void rtEnsureFunctionPrototype(Rooted<Value>& fnVal) {
             Shape::markObjectAsPrototype(rtArena(), reinterpret_cast<ObjectHeader*>(protoHdr));
         }
         FunctionHeader* live = fnVal.get().asObject<FunctionHeader>();
-        live->instance_shape = rtNewRootShape(proto.get(), rtInstanceInlineSlots(live));
+        const bool shareUserRoot = live->native_base == 0 && !live->prototype_readonly;
+        live->instance_shape = shareUserRoot
+                                   ? rtInstanceRootShapeForPrototype(proto.get(), rtInstanceInlineSlots(live))
+                                   : rtNewRootShape(proto.get(), rtInstanceInlineSlots(live));
         return;
     }
 
@@ -167,7 +171,7 @@ void rtEnsureFunctionPrototype(Rooted<Value>& fnVal) {
 
     fn = fnVal.get().asObject<FunctionHeader>();  // create() may have moved it
     fn->prototype = Value::fromObject(proto);
-    fn->instance_shape = rtNewRootShape(fn->prototype, rtInstanceInlineSlots(fn));
+    fn->instance_shape = rtInstanceRootShapeForPrototype(fn->prototype, rtInstanceInlineSlots(fn));
     rtInstallPrototypeConstructor(fnVal);
     rtShapeCellsNoteShape(fnVal.get().asObject<FunctionHeader>()->instance_shape);
 }
@@ -440,8 +444,9 @@ void bronze_class_extends(uint64_t derivedBits, uint64_t baseBits) {
         Rooted<Value> protoRoot{Value::fromObject(proto)};
         FunctionHeader* fn = derived.get().asObject<FunctionHeader>();
         fn->prototype = protoRoot.get();
-        fn->instance_shape = rtNewRootShape(protoRoot.get(), rtInstanceInlineSlots(fn));
+        fn->instance_shape = rtInstanceRootShapeForPrototype(protoRoot.get(), rtInstanceInlineSlots(fn));
         rtInstallPrototypeConstructor(derived);
+        rtShapeCellsNoteShape(derived.get().asObject<FunctionHeader>()->instance_shape);
         return;
     }
     // Step 8.e: anything else must be a constructor — an arrow, a method, an
@@ -478,9 +483,10 @@ void bronze_class_extends(uint64_t derivedBits, uint64_t baseBits) {
         FunctionHeader* fn = derived.get().asObject<FunctionHeader>();
         fn->prototype = protoRoot.get();
         fn->shape = staticsRoot;
-        fn->instance_shape = rtNewRootShape(protoRoot.get(), rtInstanceInlineSlots(fn));
+        fn->instance_shape = rtInstanceRootShapeForPrototype(protoRoot.get(), rtInstanceInlineSlots(fn));
         fn->parent = base.get();
         rtInstallPrototypeConstructor(derived);
+        rtShapeCellsNoteShape(derived.get().asObject<FunctionHeader>()->instance_shape);
         return;
     }
     // Step 8.g-8.h: Get(superclass, "prototype"), an object or null. A bound
@@ -544,7 +550,9 @@ void bronze_class_extends(uint64_t derivedBits, uint64_t baseBits) {
     fn->shape = staticsRoot;
     // After rtInheritNativeBase above: a class reaching a native base
     // allocates exotic objects, which keep the default inline slots.
-    fn->instance_shape = rtNewRootShape(protoRoot.get(), rtInstanceInlineSlots(fn));
+    fn->instance_shape = (fn->native_base == 0)
+                             ? rtInstanceRootShapeForPrototype(protoRoot.get(), rtInstanceInlineSlots(fn))
+                             : rtNewRootShape(protoRoot.get(), rtInstanceInlineSlots(fn));
     // 15.7.14 step 6: the derived constructor's own [[Prototype]] IS the base
     // constructor. The statics root above is what makes an inherited static
     // RESOLVE; this is what makes `Object.getPrototypeOf(D)` say so, and the
@@ -711,13 +719,21 @@ uint64_t bronze_construct(uint64_t fnBits, uint32_t argc, const uint64_t* argvBi
     rtEnsureFunctionPrototype(fnRoot);
 
     FunctionHeader* fn = fnRoot.get().asObject<FunctionHeader>();
-    // The vet byte for the inline `new` fast path (bronze_abi.h): reaching
-    // this line IS the fact the byte records — the bound and wrapper probes
-    // above both missed, and the prototype/instance_shape pair now exists.
-    // Both probes answer by the code pointer, which never changes, so the
-    // byte can never go stale; this is the only line that sets it.
-    fn->construct_vetted = true;
-    ObjectHeader* instance = ObjectHeader::create(rtHeap(), rtArena(), fn->instance_shape);
+    Shape* instanceShape = fn->instance_shape;
+    if (instanceShape != nullptr) {
+        // The vet byte for the inline `new` fast path (bronze_abi.h): reaching
+        // this line IS the fact the byte records — the bound and wrapper probes
+        // above both missed, and the prototype/instance_shape pair now exists.
+        // Both probes answer by the code pointer, which never changes, so the
+        // byte can never go stale; this is the only line that sets it.
+        fn->construct_vetted = true;
+    } else {
+        // ECMA-262 10.1.13 OrdinaryCreateFromConstructor: a non-object
+        // `.prototype` falls back to %Object.prototype% without vetting inline
+        // construction on null `instance_shape`.
+        instanceShape = rtNewRootShape(rtObjectPrototype(), rtInstanceInlineSlots(fn));
+    }
+    ObjectHeader* instance = ObjectHeader::create(rtHeap(), rtArena(), instanceShape);
     instance->header.flags = HeapKind::Plain;
 
     Rooted<Value> self{Value::fromObject(instance)};
@@ -760,6 +776,7 @@ uint64_t bronze_vet_construct(uint64_t fnBits) {
     if (Value t, bThis, bArgs; rtBoundFunctionState(fnVal, t, bThis, bArgs)) return 0;
     if (rtNativeBaseOf(fnVal) != NativeBase::None) return 0;
     if (!fn->prototype.isUndefined() && !fn->prototype.isObject()) return 0;
+    if (fn->prototype_assigned && !fn->prototype.isObject()) return 0;
     Rooted<Value> fnRoot{fnVal};
     rtEnsureFunctionPrototype(fnRoot);
     FunctionHeader* live = fnRoot.get().asObject<FunctionHeader>();

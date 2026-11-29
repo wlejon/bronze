@@ -495,9 +495,7 @@ LessThan isLessThan(Rooted<Value>& x, Rooted<Value>& y, bool leftFirst) {
                                                                  : LessThan::False;
     }
     if (px.get().isBigInt() && py.get().isBigInt()) {
-        return BigNum::compare(rtBigIntValue(px.get()), rtBigIntValue(py.get())) < 0
-                   ? LessThan::True
-                   : LessThan::False;
+        return rtCompareBigInts(px.get(), py.get()) < 0 ? LessThan::True : LessThan::False;
     }
     // Step 4's mixed BigInt/Number arm, which compares MATHEMATICAL values —
     // the one place the two numeric types meet without an error. It is exact by
@@ -566,7 +564,7 @@ bool looseEq(Rooted<Value>& aRoot, Rooted<Value>& bRoot) {
         // Step 1 for two BigInts, which is BigInt::equal — a value compare, not
         // the pointer compare `rawBits` would be.
         if (a.isBigInt() && b.isBigInt()) {
-            return BigNum::compare(rtBigIntValue(a), rtBigIntValue(b)) == 0;
+            return rtCompareBigInts(a, b) == 0;
         }
         // Steps 7 and 8: a BigInt against a String parses the string with
         // StringToBigInt, and a string that is not one makes the answer FALSE
@@ -804,6 +802,9 @@ bool bronze_rel_lt(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_rel_lt");
     double na, nb;
     if (plainRelNumber(Value(aBits), na) && plainRelNumber(Value(bBits), nb)) return na < nb;
+    if (Value(aBits).isBigInt() && Value(bBits).isBigInt()) {
+        return rtCompareBigInts(Value(aBits), Value(bBits)) < 0;
+    }
     Rooted<Value> a{Value(aBits)};
     Rooted<Value> b{Value(bBits)};
     return isLessThan(a, b, /*leftFirst=*/true) == LessThan::True;
@@ -813,6 +814,9 @@ bool bronze_rel_gt(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_rel_gt");
     double na, nb;
     if (plainRelNumber(Value(aBits), na) && plainRelNumber(Value(bBits), nb)) return na > nb;
+    if (Value(aBits).isBigInt() && Value(bBits).isBigInt()) {
+        return rtCompareBigInts(Value(aBits), Value(bBits)) > 0;
+    }
     Rooted<Value> a{Value(aBits)};
     Rooted<Value> b{Value(bBits)};
     return isLessThan(b, a, /*leftFirst=*/false) == LessThan::True;
@@ -822,6 +826,9 @@ bool bronze_rel_le(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_rel_le");
     double na, nb;
     if (plainRelNumber(Value(aBits), na) && plainRelNumber(Value(bBits), nb)) return na <= nb;
+    if (Value(aBits).isBigInt() && Value(bBits).isBigInt()) {
+        return rtCompareBigInts(Value(aBits), Value(bBits)) <= 0;
+    }
     Rooted<Value> a{Value(aBits)};
     Rooted<Value> b{Value(bBits)};
     return isLessThan(b, a, /*leftFirst=*/false) == LessThan::False;
@@ -831,6 +838,9 @@ bool bronze_rel_ge(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_rel_ge");
     double na, nb;
     if (plainRelNumber(Value(aBits), na) && plainRelNumber(Value(bBits), nb)) return na >= nb;
+    if (Value(aBits).isBigInt() && Value(bBits).isBigInt()) {
+        return rtCompareBigInts(Value(aBits), Value(bBits)) >= 0;
+    }
     Rooted<Value> a{Value(aBits)};
     Rooted<Value> b{Value(bBits)};
     return isLessThan(a, b, /*leftFirst=*/true) == LessThan::False;

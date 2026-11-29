@@ -651,6 +651,13 @@ Value rtStringFromUnits(const uint16_t* units, size_t count) {
 // program: both halves land on one object.
 void rtInstallStringMethods(Rooted<Value>& proto) {
     rtDefineMethods(proto, kStringMethods, std::size(kStringMethods));
+    // Annex B B.2.2.12/13: aliases share the canonical function objects whose
+    // `.name` was interned first above (`trimStart` / `trimEnd`).
+    static const NativeMethod kStringAliases[] = {
+        {"trimLeft", stringTrimImpl<true, false>, 0, 0},
+        {"trimRight", stringTrimImpl<false, true>, 0, 0},
+    };
+    rtDefineMethods(proto, kStringAliases, std::size(kStringAliases));
 }
 
 }  // namespace bronze::runtime

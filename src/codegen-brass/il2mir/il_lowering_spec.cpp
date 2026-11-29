@@ -633,7 +633,7 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
                                Value*& res_val) {
     // il::Intrinsic, in its order.
     enum : int64_t { kAbs, kFloor, kCeil, kRound, kSqrt, kMin, kMax, kImul, kSin, kCos, kTan, kAsin, kAcos, kAtan,
-                     kAtan2, kExp, kLog };
+                     kAtan2, kExp, kLog, kNumberIsFinite, kNumberIsNaN, kGlobalIsFinite, kGlobalIsNaN };
     const size_t arity = (inst.imm_i64 == kMin || inst.imm_i64 == kMax || inst.imm_i64 == kImul ||
                           inst.imm_i64 == kAtan2) ? 2 : 1;
     if (opd.size() != arity) return inst_error(inst, "math with the wrong number of operands");
@@ -701,6 +701,17 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
         case kAtan2: return kernel("bronze_math_atan2_f64");
         case kExp: return kernel("bronze_math_exp_f64");
         case kLog: return kernel("bronze_math_log_f64");
+        case kNumberIsFinite:
+        case kGlobalIsFinite: {
+            Value* bits = b.build_bitcast_i64_f64(x);
+            Value* exp_mask = iconst64(b, 0x7FF0000000000000ULL);
+            res_val = b.build_ne(b.build_and(bits, exp_mask), exp_mask);
+            return true;
+        }
+        case kNumberIsNaN:
+        case kGlobalIsNaN:
+            res_val = b.build_ne(x, x);
+            return true;
         default: return inst_error(inst, "math names no intrinsic");
     }
 }

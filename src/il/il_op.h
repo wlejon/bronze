@@ -875,8 +875,16 @@ enum class Intrinsic : int32_t {
     MathAtan2,
     MathExp,
     MathLog,
+    NumberIsFinite,
+    NumberIsNaN,
+    GlobalIsFinite,
+    GlobalIsNaN,
 };
-inline constexpr int32_t kIntrinsicCount = static_cast<int32_t>(Intrinsic::MathLog) + 1;
+inline constexpr int32_t kIntrinsicCount = static_cast<int32_t>(Intrinsic::GlobalIsNaN) + 1;
+
+inline bool isBoolIntrinsic(Intrinsic intr) noexcept {
+    return static_cast<int32_t>(intr) >= static_cast<int32_t>(Intrinsic::NumberIsFinite);
+}
 
 struct IntrinsicInfo {
     const char* name;    // the Math member: "floor"

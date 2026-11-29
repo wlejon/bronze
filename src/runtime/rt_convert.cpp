@@ -707,7 +707,7 @@ bool bronze_strict_eq(uint64_t aBits, uint64_t bBits) {
     // no comparison at all: step 1 makes different types unequal, which is the
     // whole of `10n === 10` being false where `10n == 10` is true.
     if (a.isBigInt() && b.isBigInt()) {
-        return BigNum::compare(rtBigIntValue(a), rtBigIntValue(b)) == 0;
+        return rtCompareBigInts(a, b) == 0;
     }
     // Same tag + same payload: bools, null, undefined, object identity.
     // Different tags can never be strictly equal.

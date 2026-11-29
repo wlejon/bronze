@@ -159,11 +159,13 @@ Value rtMathObject();
 // names a callee that is a Math function (ic_harvest.cpp, the `intrinsic:`
 // callee names of docs/type-feedback.md).
 const char* rtMathNativeName(const void* code);
+const char* rtNumberNativeName(const void* code);
 
 // The `performance` namespace (W3C hr-time-3), built once on first use like
 // `Math`. Only `now()` is real; the User Timing surface around it is a named
 // refusal, because a mark buffer needs a host bronze does not have.
 Value rtPerformanceNamespace();
+Value rtConsoleNamespace();
 
 // The `Atomics` namespace object (ECMA-262 25.4), built once on first use like
 // `Math`. Each of the receiver-gated `*CheckMissingMember` refusals below answers

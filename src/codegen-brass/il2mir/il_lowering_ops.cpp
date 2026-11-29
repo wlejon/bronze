@@ -74,14 +74,13 @@ int strict_eq_number_side(Value* op0, Value* op1) {
 // int32_convertible accepts, else inline bit-extraction for f64 (zero calls,
 // so live XMM values in enclosing loops are never spilled across a call) or
 // the helper for boxed values.
-Value* lower_to_int32(Builder& b, Value* v, bool is_f64) {
+Value* lower_to_int32(Builder& b, Value* v, bool is_f64, bool allow_cross_block = false) {
     BasicBlock* cur = b.current_block();
-    // Each look-through returns a value of this block's making only (a value
-    // from an earlier block may be from before a resume point;
-    // il_lowering_resume.cpp).
+    // Look-through returns a value of this block's making (or a dominating
+    // block's when the function has no resume points, il_lowering_resume.cpp).
     if (is_f64 && v && v->is_instruction()) {
         const brass::Instruction* def = v->defining_instruction();
-        if (def && def->parent() == cur) {
+        if (def && (allow_cross_block || def->parent() == cur)) {
             if (def->opcode() == brass::Opcode::sitofp_f64_i32 && def->operand_count() == 1) {
                 return def->operand(0);
             }
@@ -89,13 +88,14 @@ Value* lower_to_int32(Builder& b, Value* v, bool is_f64) {
                 Value* z = def->operand(0);
                 if (z && z->is_instruction()) {
                     const brass::Instruction* zdef = z->defining_instruction();
-                    if (zdef && zdef->parent() == cur && zdef->opcode() == brass::Opcode::zext_i64 &&
+                    if (zdef && (allow_cross_block ? zdef->parent() == def->parent() : zdef->parent() == cur) &&
+                        zdef->opcode() == brass::Opcode::zext_i64 &&
                         zdef->operand_count() == 1 && zdef->operand(0)->type() == Type::i32()) {
                         return zdef->operand(0);
                     }
                 }
             }
-            if (def->opcode() == brass::Opcode::fconst_f64 && std::isfinite(def->imm_f64()) &&
+            if (def->parent() == cur && def->opcode() == brass::Opcode::fconst_f64 && std::isfinite(def->imm_f64()) &&
                 std::fabs(def->imm_f64()) <= 2147483647.0) {
                 return b.build_iconst_i32(
                     static_cast<int32_t>(static_cast<int64_t>(def->imm_f64())));
@@ -450,13 +450,14 @@ bool lower_ops_instruction(
         case BronzeOp::ToInt32: {
             Value* op0 = get_opd(0);
             if (!op0) return false;
+            const bool allow_cross_block = !lowering->cur_fn_has_resume_points();
             if (op0->type() == Type::i32()) {
                 res_val = op0;
             } else if (op0->type() == Type::f64()) {
-                res_val = lower_to_int32(b, op0, /*is_f64=*/true);
+                res_val = lower_to_int32(b, op0, /*is_f64=*/true, allow_cross_block);
             } else {
                 Value* d = lowering->ensure_type(op0, Type::i64(), b);
-                res_val = lower_to_int32(b, d, /*is_f64=*/false);
+                res_val = lower_to_int32(b, d, /*is_f64=*/false, allow_cross_block);
             }
             return true;
         }
@@ -533,11 +534,22 @@ bool lower_ops_instruction(
                 res_val = b.build_eq(op0, op1);
             } else if (op0->type() == Type::i32() && op1->type() == Type::i32()) {
                 res_val = b.build_eq(op0, op1);
+            } else if (is_nullish_constant(op0) || is_nullish_constant(op1)) {
+                Value* other = is_nullish_constant(op0) ? op1 : op0;
+                if (other->type() == Type::f64() || other->type() == Type::i32()) {
+                    res_val = b.build_iconst_i32(0);
+                } else {
+                    other = lowering->ensure_type(other, Type::i64(), b);
+                    Value* k_null = b.build_iconst_i64(static_cast<int64_t>(kNullTag));
+                    Value* k_undef = b.build_iconst_i64(static_cast<int64_t>(kUndefinedTag));
+                    res_val = b.build_or(b.build_eq(other, k_null), b.build_eq(other, k_undef));
+                }
             } else {
                 op0 = lowering->ensure_type(op0, Type::i64(), b);
                 op1 = lowering->ensure_type(op1, Type::i64(), b);
                 res_val = lower_dynamic_loose_eq(lowering->prop_lowering(), b, op0, op1);
             }
+            if (lowering) lowering->note_boolean(res_val);
             return true;
         }
 

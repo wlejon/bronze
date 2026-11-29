@@ -223,21 +223,59 @@ bool lower_call_instruction(
                     }
                 }
             }
-            Value* arity_val = b.build_iconst_i32(static_cast<int32_t>(arity));
-            Value* length_val = b.build_iconst_i32(static_cast<int32_t>(length));
-            Value* name_key = (name_key_val != 0xFFFFFFFFu && lowering)
-                ? lowering->get_key_id(b, name_key_val)
-                : b.build_iconst_i32(static_cast<int32_t>(0xFFFFFFFFu));
-            Value* fn_flags = b.build_iconst_i32(static_cast<int32_t>(fn_flags_val));
-            Value* slot_cell = b.build_iconst_i64(0);
-            res_val = b.build_call("bronze_function_singleton", Type::i64(), {
-                code_addr,
-                arity_val,
-                length_val,
-                name_key,
-                fn_flags,
-                slot_cell
-            });
+            const auto it_slot = (lowering && !lowering->options().companion)
+                                     ? lowering->options().fn_slot_indices.find(callee)
+                                     : std::unordered_map<std::string, uint32_t>::const_iterator{};
+            const bool has_slot = lowering && !lowering->options().companion &&
+                                  it_slot != lowering->options().fn_slot_indices.end();
+            auto build_slow_singleton = [&](Value* slot_cell) {
+                Value* arity_val = b.build_iconst_i32(static_cast<int32_t>(arity));
+                Value* length_val = b.build_iconst_i32(static_cast<int32_t>(length));
+                Value* name_key = (name_key_val != 0xFFFFFFFFu && lowering)
+                    ? lowering->get_key_id(b, name_key_val)
+                    : b.build_iconst_i32(static_cast<int32_t>(0xFFFFFFFFu));
+                Value* fn_flags = b.build_iconst_i32(static_cast<int32_t>(fn_flags_val));
+                return b.build_call("bronze_function_singleton", Type::i64(), {
+                    code_addr,
+                    arity_val,
+                    length_val,
+                    name_key,
+                    fn_flags,
+                    slot_cell
+                });
+            };
+            if (!has_slot) {
+                res_val = build_slow_singleton(b.build_iconst_i64(0));
+            } else {
+                Value* slots_base = lowering->module_data_addr(b, std::string(kFnSlotsSymbol));
+                Value* slot_ptr = b.build_add(
+                    slots_base, b.build_iconst_i64(static_cast<int64_t>(it_slot->second) * BRONZE_ABI_FNSLOT_SIZE));
+                BasicBlock* cur = b.current_block();
+                Function* cur_fn = cur->parent();
+                const std::string p = "fnslot_" + std::to_string(cur_fn->next_block_id());
+                BasicBlock* hit = b.append_block(p + "_hit");
+                BasicBlock* miss = b.append_block(p + "_miss");
+                miss->set_cold();
+                BasicBlock* merge = b.append_block(p + "_merge");
+                Value* merged = b.add_block_param(merge, Type::i64());
+
+                b.position_at_end(cur);
+                Value* cached_code = with_alias_class(
+                    b.build_load(Type::ptr(), slot_ptr, BRONZE_ABI_FNSLOT_CODE_OFFSET), kRuntimeWordAliasClass);
+                b.build_br_if(b.build_eq(cached_code, code_addr), hit, miss);
+
+                b.position_at_end(hit);
+                Value* cached_val = with_alias_class(
+                    b.build_load(Type::i64(), slot_ptr, BRONZE_ABI_FNSLOT_VALUE_OFFSET), kRuntimeWordAliasClass);
+                b.build_br(merge, {cached_val});
+
+                b.position_at_end(miss);
+                Value* filled = build_slow_singleton(slot_ptr);
+                b.build_br(merge, {filled});
+
+                b.position_at_end(merge);
+                res_val = merged;
+            }
             break;
         }
 

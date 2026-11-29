@@ -1,6 +1,7 @@
 #include "runtime/bignum.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace bronze::runtime {
@@ -10,13 +11,8 @@ namespace {
 constexpr uint64_t kBase = 1ULL << 32;
 
 // The bit index of the highest set bit of a nonzero limb, plus one.
-uint32_t limbBits(uint32_t v) noexcept {
-    uint32_t n = 0;
-    while (v) {
-        ++n;
-        v >>= 1;
-    }
-    return n;
+inline uint32_t limbBits(uint32_t v) noexcept {
+    return v ? static_cast<uint32_t>(32 - std::countl_zero(v)) : 0u;
 }
 
 int digitValue(char c) noexcept {
@@ -28,7 +24,7 @@ int digitValue(char c) noexcept {
 
 // magnitude = magnitude * multiplier + addend, in place. The one primitive the
 // radix parser needs, and the same one `fromUint64` of a large value would use.
-void mulAddSmall(std::vector<uint32_t>& mag, uint32_t multiplier, uint32_t addend) {
+void mulAddSmall(BigLimbs& mag, uint32_t multiplier, uint32_t addend) {
     uint64_t carry = addend;
     for (uint32_t& limb : mag) {
         const uint64_t product = static_cast<uint64_t>(limb) * multiplier + carry;
@@ -43,7 +39,7 @@ void mulAddSmall(std::vector<uint32_t>& mag, uint32_t multiplier, uint32_t adden
 
 // magnitude /= divisor, returning the remainder. Short division, most
 // significant limb first.
-uint32_t divModSmall(std::vector<uint32_t>& mag, uint32_t divisor) {
+uint32_t divModSmall(BigLimbs& mag, uint32_t divisor) {
     uint64_t rem = 0;
     for (size_t i = mag.size(); i-- > 0;) {
         const uint64_t cur = (rem << 32) | mag[i];
@@ -145,8 +141,7 @@ uint64_t BigNum::bitLength() const noexcept {
     return static_cast<uint64_t>(mag_.size() - 1) * 32 + limbBits(mag_.back());
 }
 
-int BigNum::compareMagnitude(const std::vector<uint32_t>& a,
-                             const std::vector<uint32_t>& b) noexcept {
+int BigNum::compareMagnitude(const BigLimbs& a, const BigLimbs& b) noexcept {
     if (a.size() != b.size()) return a.size() < b.size() ? -1 : 1;
     for (size_t i = a.size(); i-- > 0;) {
         if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
@@ -160,9 +155,8 @@ int BigNum::compare(const BigNum& a, const BigNum& b) noexcept {
     return a.negative_ ? -magnitudeOrder : magnitudeOrder;
 }
 
-std::vector<uint32_t> BigNum::addMagnitude(const std::vector<uint32_t>& a,
-                                           const std::vector<uint32_t>& b) {
-    std::vector<uint32_t> out;
+BigLimbs BigNum::addMagnitude(const BigLimbs& a, const BigLimbs& b) {
+    BigLimbs out;
     const size_t n = std::max(a.size(), b.size());
     out.reserve(n + 1);
     uint64_t carry = 0;
@@ -175,9 +169,8 @@ std::vector<uint32_t> BigNum::addMagnitude(const std::vector<uint32_t>& a,
     return out;
 }
 
-std::vector<uint32_t> BigNum::subMagnitude(const std::vector<uint32_t>& a,
-                                           const std::vector<uint32_t>& b) {
-    std::vector<uint32_t> out;
+BigLimbs BigNum::subMagnitude(const BigLimbs& a, const BigLimbs& b) {
+    BigLimbs out;
     out.reserve(a.size());
     int64_t borrow = 0;
     for (size_t i = 0; i < a.size(); ++i) {
@@ -194,10 +187,9 @@ std::vector<uint32_t> BigNum::subMagnitude(const std::vector<uint32_t>& a,
     return out;
 }
 
-std::vector<uint32_t> BigNum::mulMagnitude(const std::vector<uint32_t>& a,
-                                           const std::vector<uint32_t>& b) {
+BigLimbs BigNum::mulMagnitude(const BigLimbs& a, const BigLimbs& b) {
     if (a.empty() || b.empty()) return {};
-    std::vector<uint32_t> out(a.size() + b.size(), 0);
+    BigLimbs out(a.size() + b.size(), 0);
     for (size_t i = 0; i < a.size(); ++i) {
         uint64_t carry = 0;
         const uint64_t ai = a[i];
@@ -260,33 +252,39 @@ BigNum BigNum::mul(const BigNum& a, const BigNum& b) {
 // quotient below correct: with the divisor's top limb at or above half the
 // base, `qhat` is at most two too large, and the two correction steps that
 // follow are then exact.
-void BigNum::divmodMagnitude(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b,
-                             std::vector<uint32_t>& quotient, std::vector<uint32_t>& remainder) {
-    quotient.clear();
-    remainder.clear();
+void BigNum::divmodMagnitude(const BigLimbs& a, const BigLimbs& b,
+                             BigLimbs* quotient, BigLimbs* remainder) {
+    if (quotient) quotient->clear();
+    if (remainder) remainder->clear();
     if (compareMagnitude(a, b) < 0) {
-        remainder = a;
+        if (remainder) *remainder = a;
         return;
     }
     if (b.size() == 1) {
-        std::vector<uint32_t> work = a;
+        BigLimbs work = a;
         const uint32_t rem = divModSmall(work, b[0]);
-        quotient = std::move(work);
-        if (rem != 0) remainder.push_back(rem);
+        if (quotient) *quotient = std::move(work);
+        if (remainder && rem != 0) remainder->push_back(rem);
         return;
     }
 
     const uint32_t shift = 32 - limbBits(b.back());
-    std::vector<uint32_t> u = shiftLeftBits(a, shift);
-    const std::vector<uint32_t> v = shiftLeftBits(b, shift);
-    const size_t n = v.size();
+    BigLimbs u = shift != 0 ? shiftLeftBits(a, shift) : a;
+    BigLimbs v_shifted;
+    const uint32_t* vp = b.data();
+    size_t n = b.size();
+    if (shift != 0) {
+        v_shifted = shiftLeftBits(b, shift);
+        vp = v_shifted.data();
+        n = v_shifted.size();
+    }
     const size_t m = u.size() >= n ? u.size() - n : 0;
     // One extra limb above the dividend, which algorithm D indexes as u[j+n].
     u.push_back(0);
 
-    quotient.assign(m + 1, 0);
-    const uint64_t vHigh = v[n - 1];
-    const uint64_t vNext = v[n - 2];
+    if (quotient) quotient->assign(m + 1, 0);
+    const uint64_t vHigh = vp[n - 1];
+    const uint64_t vNext = vp[n - 2];
 
     for (size_t j = m + 1; j-- > 0;) {
         const uint64_t numerator = (static_cast<uint64_t>(u[j + n]) << 32) | u[j + n - 1];
@@ -301,63 +299,74 @@ void BigNum::divmodMagnitude(const std::vector<uint32_t>& a, const std::vector<u
             rhat += vHigh;
         }
 
-        // u[j..j+n] -= qhat * v, as one pass with a running borrow.
-        int64_t borrow = 0;
+        // u[j..j+n] -= qhat * v, branchless unsigned borrow across limbs.
+        uint64_t borrow = 0;
         uint64_t carry = 0;
         for (size_t i = 0; i < n; ++i) {
-            const uint64_t product = qhat * v[i] + carry;
+            const uint64_t product = qhat * vp[i] + carry;
             carry = product >> 32;
-            int64_t diff = static_cast<int64_t>(u[i + j]) - static_cast<int64_t>(product & 0xFFFFFFFFULL) - borrow;
-            if (diff < 0) {
-                diff += static_cast<int64_t>(kBase);
-                borrow = 1;
-            } else {
-                borrow = 0;
-            }
-            u[i + j] = static_cast<uint32_t>(diff);
+            const uint64_t sub = (product & 0xFFFFFFFFULL) + borrow;
+            const uint64_t ui = u[i + j];
+            u[i + j] = static_cast<uint32_t>(ui - sub);
+            borrow = ui < sub ? 1ULL : 0ULL;
         }
-        int64_t topDiff = static_cast<int64_t>(u[j + n]) - static_cast<int64_t>(carry) - borrow;
+        int64_t topDiff =
+            static_cast<int64_t>(u[j + n]) - static_cast<int64_t>(carry) - static_cast<int64_t>(borrow);
         if (topDiff < 0) {
-            // qhat was one too large: add the divisor back and step down. The
-            // trial-quotient bound makes this rare, and it is the only place a
-            // wrong guess is repaired.
             topDiff += static_cast<int64_t>(kBase);
             --qhat;
             uint64_t addCarry = 0;
             for (size_t i = 0; i < n; ++i) {
-                const uint64_t sum = static_cast<uint64_t>(u[i + j]) + v[i] + addCarry;
+                const uint64_t sum = static_cast<uint64_t>(u[i + j]) + vp[i] + addCarry;
                 u[i + j] = static_cast<uint32_t>(sum);
                 addCarry = sum >> 32;
             }
             topDiff += static_cast<int64_t>(addCarry);
         }
         u[j + n] = static_cast<uint32_t>(topDiff);
-        quotient[j] = static_cast<uint32_t>(qhat);
+        if (quotient) (*quotient)[j] = static_cast<uint32_t>(qhat);
     }
 
-    while (!quotient.empty() && quotient.back() == 0) quotient.pop_back();
-    u.resize(n);
-    bool lost = false;
-    remainder = shiftRightBits(u, shift, lost);
+    if (quotient) {
+        while (!quotient->empty() && quotient->back() == 0) quotient->pop_back();
+    }
+    if (remainder) {
+        u.resize(n);
+        if (shift != 0) {
+            bool lost = false;
+            *remainder = shiftRightBits(u, shift, lost);
+        } else {
+            while (!u.empty() && u.back() == 0) u.pop_back();
+            *remainder = std::move(u);
+        }
+    }
+}
+
+bool BigNum::divmod(const BigNum& a, const BigNum& b, BigNum* quotient, BigNum* remainder) {
+    if (b.isZero()) return false;
+    BigLimbs q;
+    BigLimbs r;
+    divmodMagnitude(a.mag_, b.mag_, quotient ? &q : nullptr, remainder ? &r : nullptr);
+    if (quotient) {
+        *quotient = BigNum();
+        quotient->mag_ = std::move(q);
+        // Truncation toward zero: the quotient's sign is the operands' XOR and the
+        // remainder keeps the DIVIDEND's, which together satisfy
+        // a = (a / b) * b + a % b for every pair of signs.
+        quotient->negative_ = a.negative_ != b.negative_;
+        quotient->trim();
+    }
+    if (remainder) {
+        *remainder = BigNum();
+        remainder->mag_ = std::move(r);
+        remainder->negative_ = a.negative_;
+        remainder->trim();
+    }
+    return true;
 }
 
 bool BigNum::divmod(const BigNum& a, const BigNum& b, BigNum& quotient, BigNum& remainder) {
-    if (b.isZero()) return false;
-    std::vector<uint32_t> q;
-    std::vector<uint32_t> r;
-    divmodMagnitude(a.mag_, b.mag_, q, r);
-    quotient = BigNum();
-    quotient.mag_ = std::move(q);
-    // Truncation toward zero: the quotient's sign is the operands' XOR and the
-    // remainder keeps the DIVIDEND's, which together satisfy
-    // a = (a / b) * b + a % b for every pair of signs.
-    quotient.negative_ = a.negative_ != b.negative_;
-    quotient.trim();
-    remainder = BigNum();
-    remainder.mag_ = std::move(r);
-    remainder.negative_ = a.negative_;
-    remainder.trim();
-    return true;
+    return divmod(a, b, &quotient, &remainder);
 }
 
 BigNum BigNum::pow(const BigNum& base, const BigNum& exponent, BigNumError& err) {
@@ -398,11 +407,11 @@ BigNum BigNum::pow(const BigNum& base, const BigNum& exponent, BigNumError& err)
     return result;
 }
 
-std::vector<uint32_t> BigNum::shiftLeftBits(const std::vector<uint32_t>& a, uint64_t bits) {
+BigLimbs BigNum::shiftLeftBits(const BigLimbs& a, uint64_t bits) {
     if (a.empty()) return {};
     const size_t limbShift = static_cast<size_t>(bits / 32);
     const uint32_t bitShift = static_cast<uint32_t>(bits % 32);
-    std::vector<uint32_t> out(a.size() + limbShift + 1, 0);
+    BigLimbs out(a.size() + limbShift + 1, 0);
     for (size_t i = 0; i < a.size(); ++i) {
         const uint64_t shifted = static_cast<uint64_t>(a[i]) << bitShift;
         out[i + limbShift] |= static_cast<uint32_t>(shifted);
@@ -412,8 +421,7 @@ std::vector<uint32_t> BigNum::shiftLeftBits(const std::vector<uint32_t>& a, uint
     return out;
 }
 
-std::vector<uint32_t> BigNum::shiftRightBits(const std::vector<uint32_t>& a, uint64_t bits,
-                                             bool& lostBits) {
+BigLimbs BigNum::shiftRightBits(const BigLimbs& a, uint64_t bits, bool& lostBits) {
     lostBits = false;
     const uint64_t limbShift64 = bits / 32;
     if (limbShift64 >= a.size()) {
@@ -429,7 +437,7 @@ std::vector<uint32_t> BigNum::shiftRightBits(const std::vector<uint32_t>& a, uin
     }
     if (bitShift != 0 && (a[limbShift] << (32 - bitShift)) != 0) lostBits = true;
 
-    std::vector<uint32_t> out(a.size() - limbShift, 0);
+    BigLimbs out(a.size() - limbShift, 0);
     for (size_t i = 0; i < out.size(); ++i) {
         uint64_t value = a[i + limbShift] >> bitShift;
         if (bitShift != 0 && i + limbShift + 1 < a.size()) {
@@ -480,8 +488,8 @@ BigNum BigNum::shiftRight(const BigNum& a, const BigNum& count, BigNumError& err
     return out;
 }
 
-std::vector<uint32_t> BigNum::twosComplement(size_t count) const {
-    std::vector<uint32_t> out(count, 0);
+BigLimbs BigNum::twosComplement(size_t count) const {
+    BigLimbs out(count, 0);
     for (size_t i = 0; i < count && i < mag_.size(); ++i) out[i] = mag_[i];
     if (!negative_) return out;
     uint64_t carry = 1;
@@ -493,7 +501,7 @@ std::vector<uint32_t> BigNum::twosComplement(size_t count) const {
     return out;
 }
 
-BigNum BigNum::fromTwosComplement(std::vector<uint32_t> limbs, bool negative) {
+BigNum BigNum::fromTwosComplement(BigLimbs limbs, bool negative) {
     BigNum out;
     if (negative) {
         uint64_t carry = 1;
@@ -518,24 +526,24 @@ BigNum BigNum::fromTwosComplement(std::vector<uint32_t> limbs, bool negative) {
 // stated where it is decidable.
 BigNum BigNum::bitAnd(const BigNum& a, const BigNum& b) {
     const size_t count = std::max(a.mag_.size(), b.mag_.size()) + 1;
-    std::vector<uint32_t> lhs = a.twosComplement(count);
-    const std::vector<uint32_t> rhs = b.twosComplement(count);
+    BigLimbs lhs = a.twosComplement(count);
+    const BigLimbs rhs = b.twosComplement(count);
     for (size_t i = 0; i < count; ++i) lhs[i] &= rhs[i];
     return fromTwosComplement(std::move(lhs), a.negative_ && b.negative_);
 }
 
 BigNum BigNum::bitOr(const BigNum& a, const BigNum& b) {
     const size_t count = std::max(a.mag_.size(), b.mag_.size()) + 1;
-    std::vector<uint32_t> lhs = a.twosComplement(count);
-    const std::vector<uint32_t> rhs = b.twosComplement(count);
+    BigLimbs lhs = a.twosComplement(count);
+    const BigLimbs rhs = b.twosComplement(count);
     for (size_t i = 0; i < count; ++i) lhs[i] |= rhs[i];
     return fromTwosComplement(std::move(lhs), a.negative_ || b.negative_);
 }
 
 BigNum BigNum::bitXor(const BigNum& a, const BigNum& b) {
     const size_t count = std::max(a.mag_.size(), b.mag_.size()) + 1;
-    std::vector<uint32_t> lhs = a.twosComplement(count);
-    const std::vector<uint32_t> rhs = b.twosComplement(count);
+    BigLimbs lhs = a.twosComplement(count);
+    const BigLimbs rhs = b.twosComplement(count);
     for (size_t i = 0; i < count; ++i) lhs[i] ^= rhs[i];
     return fromTwosComplement(std::move(lhs), a.negative_ != b.negative_);
 }
@@ -552,7 +560,7 @@ BigNum BigNum::asUintN(uint64_t bits, const BigNum& a, BigNumError& err) {
     // The value modulo 2^bits, which for a NEGATIVE operand is the two's
     // -complement window read as unsigned — so `BigInt.asUintN(8, -1n)` is 255n.
     const size_t count = static_cast<size_t>((bits + 31) / 32);
-    std::vector<uint32_t> limbs = a.twosComplement(std::max(count, a.mag_.size() + 1));
+    BigLimbs limbs = a.twosComplement(std::max(count, a.mag_.size() + 1));
     limbs.resize(count);
     const uint32_t topBits = static_cast<uint32_t>(bits % 32);
     if (topBits != 0) limbs.back() &= (1U << topBits) - 1U;
@@ -629,7 +637,7 @@ double BigNum::toDouble() const noexcept {
         // let the 54th be the round bit, and let any bit below it be sticky.
         const uint64_t drop = bits - 54;
         bool sticky = false;
-        const std::vector<uint32_t> top = shiftRightBits(mag_, drop, sticky);
+        const BigLimbs top = shiftRightBits(mag_, drop, sticky);
         uint64_t value = 0;
         // `top` is exactly 54 bits, so it always fits.
         if (top.size() >= 1) value |= top[0];
@@ -659,7 +667,7 @@ bool BigNum::parse(std::string_view digits, int radix, bool allowSign, BigNum& o
         ++at;
     }
     if (at >= digits.size()) return false;
-    std::vector<uint32_t> mag;
+    BigLimbs mag;
     const RadixChunk chunk = radixChunk(radix);
     uint32_t pending = 0;
     uint32_t pendingDigits = 0;
@@ -688,7 +696,7 @@ std::string BigNum::toString(int radix) const {
     if (mag_.empty()) return "0";
     static const char kDigits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
     const RadixChunk chunk = radixChunk(radix);
-    std::vector<uint32_t> work = mag_;
+    BigLimbs work = mag_;
     std::string reversed;
     while (!work.empty()) {
         uint32_t remainder = divModSmall(work, chunk.power);

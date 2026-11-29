@@ -513,6 +513,7 @@ bool Lexer::regexAllowedAfter(const std::vector<Token>& tokens) {
         case TokenKind::KwFalse:
         case TokenKind::KwNull:
         case TokenKind::KwUndefined:
+        case TokenKind::PrivateName:
             return false;
         case TokenKind::RParen: {
             int depth = 0;

@@ -340,22 +340,85 @@ bool Lowerer::lowerPrivateWrite(const ast::MemberAccess& mem, Value objBoxed, Va
 std::optional<Lowerer::Value> Lowerer::lowerPrivateAssignment(const ast::Binary* bin,
                                                               il::Function& ilFn) {
     const auto* mem = static_cast<const ast::MemberAccess*>(bin->lhs.get());
+    auto objVal = lowerExpr(*mem->object, ilFn);
+    if (!objVal) return std::nullopt;
+    Value objBoxed = boxValueIfNeeded(*objVal, ilFn);
+
     const bool isLogical = bin->op == ast::BinaryOp::LogicalAndAssign ||
                            bin->op == ast::BinaryOp::LogicalOrAssign ||
                            bin->op == ast::BinaryOp::NullishAssign;
     if (isLogical) {
-        // Refused by name rather than compiled wrong: the short-circuit form
-        // must not write when it does not fire, which needs the branch-and-join
-        // the property path builds, and a private target has not been given one.
-        diags_.error(bin->span,
-                     "unsupported construct: logical assignment (&&=, ||=, ??=) to the private "
-                     "member '" + mem->property + "'");
-        return std::nullopt;
-    }
+        auto cur = lowerPrivateRead(*mem, objBoxed, ilFn);
+        if (!cur) return std::nullopt;
+        Value curBoxed = boxValueIfNeeded(*cur, ilFn);
 
-    auto objVal = lowerExpr(*mem->object, ilFn);
-    if (!objVal) return std::nullopt;
-    Value objBoxed = boxValueIfNeeded(*objVal, ilFn);
+        il::ValueId condId = il::kNoValue;
+        if (bin->op == ast::BinaryOp::NullishAssign) {
+            condId = ilFn.valueCount++;
+            il::Instruction nullishInst;
+            nullishInst.op = il::Op::IsNullish;
+            nullishInst.type = il::Type::Bool;
+            nullishInst.result = condId;
+            nullishInst.operands = {curBoxed.id};
+            emitInst(ilFn, nullishInst);
+        } else {
+            condId = lowerConditionFromVal(curBoxed, ilFn).id;
+        }
+
+        il::BlockId bRhs = createBlock(ilFn);
+        il::BlockId bJoin = createBlock(ilFn);
+        size_t entryBlockIdx = currentBlockIdx_;
+        auto stateEntry = snapshotVarStates();
+
+        setCurrentBlock(bRhs);
+        auto rhsVal = lowerExpr(*bin->rhs, ilFn);
+        if (!rhsVal) return std::nullopt;
+        Value storedBoxed = boxValueIfNeeded(*rhsVal, ilFn);
+        if (!lowerPrivateWrite(*mem, objBoxed, storedBoxed, ilFn)) return std::nullopt;
+        auto stateRhs = snapshotVarStates();
+        bool rhsReaches = !currentBlockIsTerminated(ilFn);
+        size_t rhsEndBlockIdx = currentBlockIdx_;
+
+        il::Type joinType = il::Type::Dynamic;
+        il::ValueId resParamId = ilFn.valueCount++;
+        ilFn.blocks[bJoin].params.push_back({resParamId, joinType});
+        ExprJoin join = makeExprJoin(stateEntry, stateRhs, bJoin, ilFn);
+
+        setCurrentBlock(entryBlockIdx);
+        std::vector<il::ValueId> skipArgs{curBoxed.id};
+        appendExprJoinArgs(skipArgs, join, stateEntry, ilFn);
+
+        il::Instruction brInst;
+        brInst.op = il::Op::Branch;
+        brInst.type = il::Type::Void;
+        brInst.result = il::kNoValue;
+        brInst.operands = {condId};
+        if (bin->op == ast::BinaryOp::LogicalOrAssign) {
+            brInst.target = il::BlockTarget{.block = bJoin, .args = std::move(skipArgs)};
+            brInst.elseTarget = il::BlockTarget{.block = bRhs, .args = {}};
+        } else {
+            brInst.target = il::BlockTarget{.block = bRhs, .args = {}};
+            brInst.elseTarget = il::BlockTarget{.block = bJoin, .args = std::move(skipArgs)};
+        }
+        ilFn.blocks[entryBlockIdx].instructions.push_back(brInst);
+
+        if (rhsReaches) {
+            setCurrentBlock(rhsEndBlockIdx);
+            std::vector<il::ValueId> args{storedBoxed.id};
+            appendExprJoinArgs(args, join, stateRhs, ilFn);
+            il::Instruction jmpInst;
+            jmpInst.op = il::Op::Jump;
+            jmpInst.type = il::Type::Void;
+            jmpInst.result = il::kNoValue;
+            jmpInst.target = il::BlockTarget{.block = bJoin, .args = std::move(args)};
+            emitInst(ilFn, jmpInst);
+        }
+
+        setCurrentBlock(bJoin);
+        restoreVarStates(stateEntry);
+        bindExprJoinParams(join);
+        return Value{resParamId, joinType};
+    }
 
     std::optional<Value> curVal;
     if (bin->op != ast::BinaryOp::Assign) {

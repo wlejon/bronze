@@ -241,13 +241,78 @@ Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, Bronze
     return close_arms(b, a, v);
 }
 
-// `==`: two Numbers are equal as doubles (+0 == -0, NaN unequal); everything
-// else is bronze_loose_eq.
+// `==`: two Numbers are equal as doubles (+0 == -0, NaN unequal); in normal
+// builds, non-Number bit identity, nullish checks, and distinct Object pairs
+// are also resolved inline before falling back to bronze_loose_eq.
 Value* lower_dynamic_loose_eq(PropertyLoweringHelper& prop, Builder& b, Value* op0, Value* op1) {
-    const Arms a = open_arms(prop, b, "leq", both_numbers(b, op0, op1), "bronze_loose_eq", {op0, op1}, Type::i32(),
-                             true);
-    mark_operand_kinds(prop, b, a.prefix, {op0, op1});
-    return close_arms(b, a, b.build_eq(b.build_bitcast_f64_i64(op0), b.build_bitcast_f64_i64(op1)));
+    if (prop.arms_marked()) {
+        const Arms a = open_arms(prop, b, "leq", both_numbers(b, op0, op1), "bronze_loose_eq", {op0, op1},
+                                 Type::i32(), true);
+        mark_operand_kinds(prop, b, a.prefix, {op0, op1});
+        return close_arms(b, a, b.build_eq(b.build_bitcast_f64_i64(op0), b.build_bitcast_f64_i64(op1)));
+    }
+    BasicBlock* cur = b.current_block();
+    const std::string prefix = "leq_" + std::to_string(cur->parent()->next_block_id());
+    BasicBlock* num = b.append_block(prefix + "_num");
+    BasicBlock* non_num = b.append_block(prefix + "_nonnum");
+    BasicBlock* diff = b.append_block(prefix + "_diff");
+    BasicBlock* non_null = b.append_block(prefix + "_nonnull");
+    BasicBlock* not_objs = b.append_block(prefix + "_notobjs");
+    BasicBlock* not_bools = b.append_block(prefix + "_notbools");
+    BasicBlock* strings = b.append_block(prefix + "_strings");
+    BasicBlock* slow = b.append_block(prefix + "_slow");
+    BasicBlock* merge = b.append_block(prefix + "_merge");
+    Value* result = b.add_block_param(merge, Type::i32());
+
+    b.position_at_end(cur);
+    b.build_br_if(both_numbers(b, op0, op1), num, non_num);
+
+    b.position_at_end(num);
+    b.build_br(merge, {b.build_eq(b.build_bitcast_f64_i64(op0), b.build_bitcast_f64_i64(op1))});
+
+    b.position_at_end(non_num);
+    b.build_br_if(b.build_eq(op0, op1), merge, {b.build_iconst_i32(1)}, diff, {});
+
+    b.position_at_end(diff);
+    Value* k_null = iconst64(b, kNullTag);
+    Value* k_undef = iconst64(b, kUndefinedTag);
+    Value* is_null0 = b.build_or(b.build_eq(op0, k_null), b.build_eq(op0, k_undef));
+    Value* is_null1 = b.build_or(b.build_eq(op1, k_null), b.build_eq(op1, k_undef));
+    b.build_br_if(b.build_or(is_null0, is_null1), merge, {b.build_and(is_null0, is_null1)}, non_null, {});
+
+    b.position_at_end(non_null);
+    Value* max = iconst64(b, kBronzeNumberMaxBits);
+    Value* text_bits = iconst64(b, uint64_t{BRONZE_ABI_TAG_STRING} << BRONZE_ABI_VALUE_TAG_SHIFT);
+    Value* obj0 = b.build_and(b.build_ugt(op0, max), b.build_ult(op0, text_bits));
+    Value* obj1 = b.build_and(b.build_ugt(op1, max), b.build_ult(op1, text_bits));
+    b.build_br_if(b.build_and(obj0, obj1), merge, {b.build_iconst_i32(0)}, not_objs, {});
+
+    b.position_at_end(not_objs);
+    Value* shift = b.build_iconst_i64(BRONZE_ABI_VALUE_TAG_SHIFT);
+    Value* tag0 = b.build_lshr(op0, shift);
+    Value* tag1 = b.build_lshr(op1, shift);
+    Value* k_bool_tag = b.build_iconst_i64(BRONZE_ABI_TAG_BOOL);
+    Value* both_bool = b.build_and(b.build_eq(tag0, k_bool_tag), b.build_eq(tag1, k_bool_tag));
+    b.build_br_if(both_bool, merge, {b.build_iconst_i32(0)}, not_bools, {});
+
+    b.position_at_end(not_bools);
+    Value* k_str_tag = b.build_iconst_i64(BRONZE_ABI_TAG_STRING);
+    Value* both_str = b.build_and(b.build_eq(tag0, k_str_tag), b.build_eq(tag1, k_str_tag));
+    b.build_br_if(both_str, strings, slow);
+
+    b.position_at_end(strings);
+    Value* mask = iconst64(b, BRONZE_ABI_VALUE_PAYLOAD_MASK);
+    Value* s0 = b.build_and(op0, mask);
+    Value* s1 = b.build_and(op1, mask);
+    Value* differ = build_strings_differ(b, s0, s1);
+    b.build_br_if(differ, merge, {b.build_iconst_i32(0)}, slow, {});
+
+    b.position_at_end(slow);
+    Value* called = b.build_and(b.build_call("bronze_loose_eq", Type::i32(), {op0, op1}), b.build_iconst_i32(1));
+    b.build_br(merge, {called});
+
+    b.position_at_end(merge);
+    return result;
 }
 
 // `++` / `--` (numeric.step, `delta` +1 or -1): a Number plus the delta; a

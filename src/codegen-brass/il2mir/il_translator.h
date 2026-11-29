@@ -183,6 +183,8 @@ struct TranslatorOptions {
     uint32_t ic_site_count = 0;
     std::vector<uint32_t> method_ic_sites;
     uint32_t template_site_count = 0;
+    uint32_t fn_slot_count = 0;
+    std::unordered_map<std::string, uint32_t> fn_slot_indices;
     // Address the module's WRITABLE tables — `__bronze_module_env`,
     // `__bronze_template_cells`, `__bronze_ic_table`, and the embedder's own
     // (global cache, native imports) — per THREAD rather than per image, so

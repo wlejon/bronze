@@ -31,7 +31,7 @@ constexpr const char* kMixed = "Cannot mix BigInt and other types, use explicit 
 }  // namespace
 
 Value rtMakeBigInt(const BigNum& value) {
-    const std::vector<uint32_t>& limbs = value.limbs();
+    const BigLimbs& limbs = value.limbs();
     const size_t payload = sizeof(uint32_t) * 2 + limbs.size() * sizeof(uint32_t);
     HeapObjectHeader* raw = rtHeap().allocate(payload, Tag::BigInt);
     auto* big = reinterpret_cast<BigIntHeader*>(raw);
@@ -170,16 +170,17 @@ bool rtBigIntBinary(BigIntOp op, Value left, Value right, Value& out) {
         case BigIntOp::Sub: result = BigNum::sub(a, b); break;
         case BigIntOp::Mul: result = BigNum::mul(a, b); break;
         case BigIntOp::Div:
-        case BigIntOp::Mod: {
-            BigNum quotient;
-            BigNum remainder;
-            if (!BigNum::divmod(a, b, quotient, remainder)) {
+            if (!BigNum::divmod(a, b, &result, nullptr)) {
                 rtThrowRangeError("Division by zero");
                 return true;
             }
-            result = op == BigIntOp::Div ? quotient : remainder;
             break;
-        }
+        case BigIntOp::Mod:
+            if (!BigNum::divmod(a, b, nullptr, &result)) {
+                rtThrowRangeError("Division by zero");
+                return true;
+            }
+            break;
         case BigIntOp::Pow: result = BigNum::pow(a, b, err); break;
         case BigIntOp::BitAnd: result = BigNum::bitAnd(a, b); break;
         case BigIntOp::BitOr: result = BigNum::bitOr(a, b); break;

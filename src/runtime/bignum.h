@@ -1,10 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace bronze::runtime {
 
@@ -39,6 +40,118 @@ enum class BigNumError {
     TooLarge,
     // A digit the radix does not have, or no digits at all.
     BadDigits,
+};
+
+// Small-buffer limb storage: up to 576 bits (18 × 32-bit limbs) inline with
+// zero heap allocation, spilling to a heap array only for larger values.
+class BigLimbs {
+public:
+    static constexpr size_t kInline = 18;
+
+    BigLimbs() noexcept = default;
+    explicit BigLimbs(size_t count, uint32_t value = 0) { assign(count, value); }
+    BigLimbs(const BigLimbs& o) { assign(o.data(), o.data() + o.size_); }
+    BigLimbs(BigLimbs&& o) noexcept {
+        if (o.heap_ != nullptr) {
+            heap_ = o.heap_;
+            size_ = o.size_;
+            cap_ = o.cap_;
+            o.heap_ = nullptr;
+            o.size_ = 0;
+            o.cap_ = kInline;
+        } else {
+            if (o.size_ > 0) std::memcpy(inline_, o.inline_, o.size_ * sizeof(uint32_t));
+            size_ = o.size_;
+            o.size_ = 0;
+        }
+    }
+    BigLimbs& operator=(const BigLimbs& o) {
+        if (this != &o) assign(o.data(), o.data() + o.size_);
+        return *this;
+    }
+    BigLimbs& operator=(BigLimbs&& o) noexcept {
+        if (this == &o) return *this;
+        delete[] heap_;
+        heap_ = nullptr;
+        cap_ = kInline;
+        if (o.heap_ != nullptr) {
+            heap_ = o.heap_;
+            size_ = o.size_;
+            cap_ = o.cap_;
+            o.heap_ = nullptr;
+            o.size_ = 0;
+            o.cap_ = kInline;
+        } else {
+            if (o.size_ > 0) std::memcpy(inline_, o.inline_, o.size_ * sizeof(uint32_t));
+            size_ = o.size_;
+            o.size_ = 0;
+        }
+        return *this;
+    }
+    ~BigLimbs() { delete[] heap_; }
+
+    size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return size_ == 0; }
+    const uint32_t* data() const noexcept { return heap_ != nullptr ? heap_ : inline_; }
+    uint32_t* data() noexcept { return heap_ != nullptr ? heap_ : inline_; }
+    const uint32_t* begin() const noexcept { return data(); }
+    const uint32_t* end() const noexcept { return data() + size_; }
+    uint32_t* begin() noexcept { return data(); }
+    uint32_t* end() noexcept { return data() + size_; }
+    uint32_t operator[](size_t i) const noexcept { return data()[i]; }
+    uint32_t& operator[](size_t i) noexcept { return data()[i]; }
+    uint32_t back() const noexcept { return data()[size_ - 1]; }
+    uint32_t& back() noexcept { return data()[size_ - 1]; }
+
+    void reserve(size_t newCap) {
+        if (newCap <= cap_) return;
+        const size_t allocCap = std::max(newCap, cap_ * 2);
+        auto* p = new uint32_t[allocCap];
+        if (size_ > 0) std::memcpy(p, data(), size_ * sizeof(uint32_t));
+        delete[] heap_;
+        heap_ = p;
+        cap_ = allocCap;
+    }
+    void push_back(uint32_t v) {
+        if (size_ == cap_) reserve(cap_ * 2);
+        data()[size_++] = v;
+    }
+    void pop_back() noexcept { --size_; }
+    void clear() noexcept { size_ = 0; }
+    void resize(size_t n, uint32_t v = 0) {
+        if (n > size_) {
+            reserve(n);
+            std::fill(data() + size_, data() + n, v);
+        }
+        size_ = n;
+    }
+    void assign(size_t n, uint32_t v) {
+        reserve(n);
+        if (n > 0) std::fill(data(), data() + n, v);
+        size_ = n;
+    }
+    void assign(const uint32_t* first, const uint32_t* last) {
+        const auto n = static_cast<size_t>(last - first);
+        if (n == 0) {
+            size_ = 0;
+            return;
+        }
+        const bool selfSlice = first >= data() && first < data() + size_;
+        if (selfSlice) {
+            std::memmove(data(), first, n * sizeof(uint32_t));
+            size_ = n;
+            return;
+        }
+        reserve(n);
+        std::memcpy(data(), first, n * sizeof(uint32_t));
+        size_ = n;
+    }
+
+private:
+    uint32_t inline_[kInline]{};
+    uint32_t* heap_ = nullptr;
+    size_t size_ = 0;
+    size_t cap_ = kInline;
 };
 
 class BigNum {
@@ -92,6 +205,7 @@ public:
     // `(-7n) % 2n` be -1n where a flooring division would answer -4n and 1n.
     // False means `b` is zero and neither output was written.
     static bool divmod(const BigNum& a, const BigNum& b, BigNum& quotient, BigNum& remainder);
+    static bool divmod(const BigNum& a, const BigNum& b, BigNum* quotient, BigNum* remainder);
 
     static BigNum pow(const BigNum& base, const BigNum& exponent, BigNumError& err);
 
@@ -126,36 +240,32 @@ public:
     // which is what 21.2.3.3 and 6.1.6.2.20 BigInt::toString produce.
     std::string toString(int radix = 10) const;
 
-    const std::vector<uint32_t>& limbs() const noexcept { return mag_; }
+    const BigLimbs& limbs() const noexcept { return mag_; }
     static BigNum fromLimbs(const uint32_t* data, size_t count, bool negative);
 
 private:
     void trim() noexcept;
     // |a| ? |b| as -1/0/1.
-    static int compareMagnitude(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) noexcept;
-    static std::vector<uint32_t> addMagnitude(const std::vector<uint32_t>& a,
-                                              const std::vector<uint32_t>& b);
+    static int compareMagnitude(const BigLimbs& a, const BigLimbs& b) noexcept;
+    static BigLimbs addMagnitude(const BigLimbs& a, const BigLimbs& b);
     // |a| - |b|, which the caller must already know is non-negative.
-    static std::vector<uint32_t> subMagnitude(const std::vector<uint32_t>& a,
-                                              const std::vector<uint32_t>& b);
-    static std::vector<uint32_t> mulMagnitude(const std::vector<uint32_t>& a,
-                                              const std::vector<uint32_t>& b);
+    static BigLimbs subMagnitude(const BigLimbs& a, const BigLimbs& b);
+    static BigLimbs mulMagnitude(const BigLimbs& a, const BigLimbs& b);
     // Knuth 4.3.1 algorithm D, and the single-limb short division beside it.
-    static void divmodMagnitude(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b,
-                                std::vector<uint32_t>& quotient, std::vector<uint32_t>& remainder);
-    static std::vector<uint32_t> shiftLeftBits(const std::vector<uint32_t>& a, uint64_t bits);
+    static void divmodMagnitude(const BigLimbs& a, const BigLimbs& b,
+                                BigLimbs* quotient, BigLimbs* remainder);
+    static BigLimbs shiftLeftBits(const BigLimbs& a, uint64_t bits);
     // The magnitude shifted right, with `lostBits` set when anything nonzero
     // fell off the bottom — which is what an arithmetic shift of a NEGATIVE
     // value needs in order to round toward negative infinity.
-    static std::vector<uint32_t> shiftRightBits(const std::vector<uint32_t>& a, uint64_t bits,
-                                                bool& lostBits);
+    static BigLimbs shiftRightBits(const BigLimbs& a, uint64_t bits, bool& lostBits);
     // The two's-complement limbs of this value in exactly `count` limbs.
-    std::vector<uint32_t> twosComplement(size_t count) const;
+    BigLimbs twosComplement(size_t count) const;
     // The inverse, given the sign the caller derived from the operator.
-    static BigNum fromTwosComplement(std::vector<uint32_t> limbs, bool negative);
+    static BigNum fromTwosComplement(BigLimbs limbs, bool negative);
 
     bool negative_ = false;
-    std::vector<uint32_t> mag_;
+    BigLimbs mag_;
 };
 
 }  // namespace bronze::runtime

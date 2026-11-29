@@ -53,6 +53,14 @@ Shape* rtNewRootShape(Value proto, uint32_t inlineSlots = BRONZE_ABI_OBJ_INLINE_
 // class per object — every one of them would be a shape no inline cache had
 // ever seen, and each would leak an immortal arena shape.
 Shape* rtRootShapeForPrototype(Value proto);
+// Like rtRootShapeForPrototype, strictly using kDefaultInlineSlots (for exotic
+// objects whose internal slots sit at fixed offsets past the default inline
+// capacity).
+Shape* rtDefaultRootShapeForPrototype(Value proto);
+// Like rtRootShapeForPrototype, using `inlineSlots` if no non-bare root
+// exists for `proto` yet — so `new F()` and `Object.create(F.prototype)`
+// share one root shape.
+Shape* rtInstanceRootShapeForPrototype(Value proto, uint32_t inlineSlots);
 // The same memo for a BARE root (Shape::createBareRoot): the shape an array or
 // a function takes when its named properties inherit through `proto` — an
 // array subclass instance's, a derived class constructor's.
@@ -225,6 +233,8 @@ struct ActiveDynamicTokenScope {
 
 // Invalidate cached global cells across all modules on host global registration and realm switches.
 void rtInvalidateGlobalCaches();
+// Invalidate cached per-module function singleton slots when the active realm changes.
+void rtInvalidateModuleFnSlots();
 
 // A destroyed realm's module instances (module_instance.cpp): forget every
 // GC registration (value cells, fn slots, global caches) whose cells lie in

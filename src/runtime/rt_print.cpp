@@ -16,8 +16,14 @@
 #include "runtime/array.h"
 #include "runtime/bigint.h"
 #include "runtime/fatal.h"
+#include "runtime/gc.h"
 #include "runtime/number_format.h"
+#include "runtime/object.h"
+#include "runtime/profile.h"
+#include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
+#include "runtime/rt_roots.h"
+#include "runtime/rt_state.h"
 #include "runtime/string.h"
 #include "runtime/symbol.h"
 #include "runtime/value.h"
@@ -247,5 +253,59 @@ void bronze_print_newline_err() {
 }
 
 }  // extern "C"
+
+namespace {
+
+uint64_t consoleLogFn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    bronze_print_values(argc, argv);
+    return Value::fromUndefined().rawBits();
+}
+uint64_t consoleInfoFn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    bronze_print_values(argc, argv);
+    return Value::fromUndefined().rawBits();
+}
+uint64_t consoleDebugFn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    bronze_print_values(argc, argv);
+    return Value::fromUndefined().rawBits();
+}
+uint64_t consoleWarnFn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    bronze_print_values_err(argc, argv);
+    return Value::fromUndefined().rawBits();
+}
+uint64_t consoleErrorFn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    bronze_print_values_err(argc, argv);
+    return Value::fromUndefined().rawBits();
+}
+
+const NativeMethod kConsoleMethods[] = {
+    {"log", consoleLogFn, 0, 0},
+    {"info", consoleInfoFn, 0, 0},
+    {"debug", consoleDebugFn, 0, 0},
+    {"warn", consoleWarnFn, 0, 0},
+    {"error", consoleErrorFn, 0, 0},
+};
+
+thread_local Value g_consoleObject = Value::fromUndefined();
+
+}  // namespace
+
+Value rtConsoleNamespace() {
+    if (g_consoleObject.isObject()) return g_consoleObject;
+
+    Rooted<Value> obj{Value::fromObject(
+        ObjectHeader::create(rtHeap(), rtArena(), rtNewRootShape(rtObjectPrototype())))};
+    obj.get().asObject<ObjectHeader>()->header.flags = HeapKind::Plain;
+
+    for (const NativeMethod& fn : kConsoleMethods) {
+        profileNameNative(reinterpret_cast<const void*>(fn.code), "console", fn.name);
+        Rooted<Value> key{rtMakeString(fn.name)};
+        Rooted<Value> val{rtNativeFunction(fn.code, fn.arity, fn.name, fn.length)};
+        obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, val);
+    }
+
+    g_consoleObject = obj.get();
+    rtHeap().add_permanent_root(&g_consoleObject);
+    return g_consoleObject;
+}
 
 }  // namespace bronze::runtime

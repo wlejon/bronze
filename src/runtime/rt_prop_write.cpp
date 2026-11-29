@@ -366,15 +366,19 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
             rtReportSetRefusal(SetRefusal::NotWritable, strict, keyStr);
             return;
         }
-        if (!valVal.isObject()) {
-            rtThrowTypeError("Assigning a non-object to a function's prototype is not supported");
-            return;
-        }
         auto* fn = reinterpret_cast<FunctionHeader*>(hdr);
         fn->prototype = valVal;
+        fn->prototype_assigned = true;
         // Instances made from here on get the new prototype; ones already made
-        // keep their shape, and so keep the old one.
-        fn->instance_shape = rtNewRootShape(valVal, rtInstanceInlineSlots(fn));
+        // keep their shape, and so keep the old one. Non-object prototypes get
+        // no instance shape (`new fn()` falls back to %Object.prototype% per
+        // ECMA-262 10.1.13).
+        if (valVal.isObject()) {
+            fn->instance_shape = rtNewRootShape(valVal, rtInstanceInlineSlots(fn));
+        } else {
+            fn->instance_shape = nullptr;
+            fn->construct_vetted = false;
+        }
         return;
     }
 

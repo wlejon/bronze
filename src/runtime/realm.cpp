@@ -102,8 +102,10 @@ static const int g_realmStackLocal = [] {  // NOLINT: registered for its effect
         // stacks running the same realm (or none) keeps its caches.
         const Realm* top = g_realmStack.empty() ? g_defaultRealm : g_realmStack.back();
         if (top != g_activeRealm) {
+            const uint32_t prevSlot = currentRealmSlotOf();
             activateTopRealm();
             runtime::rtInvalidateGlobalCaches();
+            if (currentRealmSlotOf() != prevSlot) runtime::rtInvalidateModuleFnSlots();
         }
         syncTlsRealmSlot();
     };
@@ -155,7 +157,7 @@ static const char* const kGlobalObjectNames[] = {
     "Float16Array", "BigInt64Array", "BigUint64Array", "SharedArrayBuffer", "Atomics",
     "Function", "Proxy", "Reflect", "Date", "Intl", "encodeURI", "encodeURIComponent", "decodeURI",
     "decodeURIComponent", "escape", "unescape", "Iterator", "WeakRef", "FinalizationRegistry",
-    "eval", "performance",
+    "eval", "performance", "console",
 };
 
 std::span<const char* const> rtBuiltinGlobalNames() { return kGlobalObjectNames; }
@@ -413,21 +415,26 @@ void rtDestroyRealm(Realm* realm) {
     delete realm;
     if (wasActive) {
         runtime::rtInvalidateGlobalCaches();
+        runtime::rtInvalidateModuleFnSlots();
     }
 }
 
 void rtEnterRealm(Realm* realm) {
     if (!realm) return;
+    const uint32_t prevSlot = currentRealmSlotOf();
     g_realmStack.push_back(realm);
     activateTopRealm();
     runtime::rtInvalidateGlobalCaches();
+    if (currentRealmSlotOf() != prevSlot) runtime::rtInvalidateModuleFnSlots();
 }
 
 void rtExitRealm() {
     if (!g_realmStack.empty()) {
+        const uint32_t prevSlot = currentRealmSlotOf();
         g_realmStack.pop_back();
         activateTopRealm();
         runtime::rtInvalidateGlobalCaches();
+        if (currentRealmSlotOf() != prevSlot) runtime::rtInvalidateModuleFnSlots();
     }
 }
 

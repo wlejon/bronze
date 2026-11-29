@@ -253,6 +253,7 @@ inline constexpr uint32_t kLastCalleeBit = 62;
 // `__bronze_shape_cell_keys`, read-only, each cell's key as a u32 byte length
 // and its bytes, one after another (brass_backend_sections.cpp).
 inline constexpr std::string_view kShapeCellsSymbol = "__bronze_shape_cells";
+inline constexpr std::string_view kFnSlotsSymbol = "__bronze_fn_slots";
 // THE COLD ENTRIES (TranslatorOptions::cold_entry_count): `__bronze_cold_entries`,
 // one u64 per function of the module by its IL index, in the module's data:
 // a cold function (one its build's harvest saw seldom or never) adds one on

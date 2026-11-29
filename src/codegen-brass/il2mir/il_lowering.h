@@ -77,6 +77,7 @@ public:
     // Whether the instruction being lowered is in a block with a handler,
     // where a call must be one route_exception_edges can make an invoke of.
     bool in_protected_block() const { return in_protected_block_; }
+    bool cur_fn_has_resume_points() const { return cur_fn_has_resume_points_; }
     AllocLoweringHelper& alloc_lowering() { return alloc_lowering_; }
     // Makes `inst`'s slow site the one the slow arms lowered next belong to.
     void set_slow_site_of(const BronzeInstruction& inst) {
@@ -277,6 +278,7 @@ private:
     std::unordered_map<uint32_t, Value*> handler_exc_;
     std::vector<std::pair<BasicBlock*, uint32_t>> protected_blocks_;
     bool in_protected_block_ = false;
+    bool cur_fn_has_resume_points_ = false;
 
     TranslatorOptions options_;
     DiagnosticReporter* diag_ = nullptr;

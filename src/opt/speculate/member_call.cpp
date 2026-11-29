@@ -122,8 +122,10 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
     const ValueId shape = emitShapeOf(b, receiver);
     const bool hasResult = site.result != il::kNoValue;
     const BlockId join = b.newBlock();
-    const BlockId exit = count <= kMaxChainShapes ? b.exitBeforeWith(std::move(publish))
-                                                  : b.genericArm(join, std::move(publish));
+    const bool selfWarm = count <= kMaxChainShapes;
+    const BlockId warm = selfWarm ? b.newBlock() : il::kNoBlock;
+    if (selfWarm) b.context().speculated.blocks[warm].cold = true;
+    const BlockId exit = selfWarm ? warm : b.genericArm(join, std::move(publish));
     if (hasResult) b.resultParam(join);
 
     // The test chain; an arm per distinct function, made on first use.
@@ -143,6 +145,21 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
         b.branch(hit, it->second, {}, next, {});
         ++ctx.stats.guards;
         if (!last) b.moveTo(next);
+    }
+    if (selfWarm) {
+        b.moveTo(warm);
+        for (il::Instruction& ask : publish) b.emitInst(std::move(ask));
+        const ValueId shape2 = b.emit(il::Op::LoadShape, il::Type::Ptr, {receiver});
+        const BlockId realExit = b.exitBefore();
+        for (uint32_t k = 0; k < count; ++k) {
+            const ValueId cellShape = b.emit(il::Op::MemberCell, il::Type::Ptr, {}, static_cast<int32_t>(cells[k]));
+            const ValueId hit = b.emit(il::Op::PtrEq, il::Type::Bool, {shape2, cellShape});
+            const bool last = k + 1 == count;
+            const BlockId next = last ? realExit : b.newBlock();
+            if (!last) b.context().speculated.blocks[next].cold = true;
+            b.branch(hit, arms.at(plan.callees[k]), {}, next, {});
+            if (!last) b.moveTo(next);
+        }
     }
     for (uint32_t f : armOrder) {
         b.moveTo(arms.at(f));

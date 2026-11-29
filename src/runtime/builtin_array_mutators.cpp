@@ -2,6 +2,7 @@
 #include "runtime/rt_convert.h"
 #include "runtime/rt_roots.h"
 
+#include <cmath>
 #include <cstdlib>
 
 namespace bronze::runtime {
@@ -67,16 +68,37 @@ uint64_t arrayPush(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
         }
         return Value::fromDouble(lengthOf(self.get())).rawBits();
     }
-    const uint32_t len = rtArrayLikeLength(self);
-    if (static_cast<double>(len) + static_cast<double>(args.count()) > 9007199254740991.0) {
+    Rooted<Value> lenKey{rtMakeString("length")};
+    const double rawLen =
+        rtToNumber(Value(bronze_elem_get(self.get().rawBits(), lenKey.get().rawBits())));
+    uint64_t len = 0;
+    if (rawLen >= 1.0) {
+        len = rawLen >= 9007199254740991.0 ? 9007199254740991ULL
+                                           : static_cast<uint64_t>(std::floor(rawLen));
+    }
+    if (len + static_cast<uint64_t>(args.count()) > 9007199254740991ULL) {
         return rtThrowTypeError("Array.prototype.push: length exceeds maximum").rawBits();
     }
     for (uint32_t i = 0; i < args.count(); ++i) {
         Rooted<Value> val{args[i]};
-        rtArrayLikeSetElement(self, len + i, val);
+        const uint64_t idx = len + i;
+        if (idx <= 0xFFFFFFFFULL && isArray(self.get())) {
+            rtArrayLikeSetElement(self, static_cast<uint32_t>(idx), val);
+        } else {
+            Rooted<Value> key{Value::fromDouble(static_cast<double>(idx))};
+            bronze_elem_set(self.get().rawBits(), key.get().rawBits(), val.get().rawBits(),
+                            /*strict=*/true);
+        }
     }
-    const uint32_t newLen = len + args.count();
-    rtArrayLikeSetLength(self, newLen);
+    const uint64_t newLenU64 = len + args.count();
+    const double newLen = static_cast<double>(newLenU64);
+    if (isArray(self.get()) && newLenU64 <= 0xFFFFFFFFULL) {
+        rtArrayLikeSetLength(self, static_cast<uint32_t>(newLenU64));
+    } else {
+        Rooted<Value> lenVal{Value::fromDouble(newLen)};
+        bronze_elem_set(self.get().rawBits(), lenKey.get().rawBits(), lenVal.get().rawBits(),
+                        /*strict=*/true);
+    }
     return Value::fromDouble(newLen).rawBits();
 }
 

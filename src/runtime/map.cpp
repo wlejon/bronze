@@ -207,7 +207,7 @@ bool sameValueZero(Value a, Value b) noexcept {
     // value compare. A BigInt against a NUMBER stays unequal (they are
     // different types), which is what makes `new Set([1n, 1]).size` be 2.
     if (a.isBigInt() && b.isBigInt()) {
-        return runtime::BigNum::compare(runtime::rtBigIntValue(a), runtime::rtBigIntValue(b)) == 0;
+        return runtime::rtCompareBigInts(a, b) == 0;
     }
     return a.rawBits() == b.rawBits();
 }

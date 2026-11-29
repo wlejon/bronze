@@ -30,7 +30,8 @@ void register_all_module_external_symbols(Module* mod, const std::string& entry_
         "bronze_get_new_target", "bronze_bigint_literal", "bronze_coro_start", "bronze_to_string", "bronze_prop_delete", "bronze_elem_delete",
         "bronze_iter_open", "bronze_iter_step",
         "bronze_tls_block_addr", "__bronze_key_map", "__bronze_template_cells", "bronze_template_object",
-        "bronze_register_value_cells", "bronze_register_template_cells", "bronze_register_fn_sources",
+        "bronze_register_value_cells", "bronze_register_template_cells", "bronze_register_fn_slots",
+        "__bronze_fn_slots", "bronze_register_fn_sources",
         "bronze_register_code_ranges",
         "bronze_concat_begin", "bronze_concat_append", "bronze_concat_template",
         "bronze_concat_end", "bronze_global_get_name", "bronze_global_get", "bronze_typeof", "bronze_is_callable", "bronze_array_push", "bronze_array_push1", "bronze_collection_op", "bronze_construct", "bronze_class_extends", "bronze_super_call", "bronze_super_call_n",
@@ -114,6 +115,7 @@ void register_all_module_external_symbols(Module* mod, const std::string& entry_
         mod->add_external_symbol("__bronze_module_env_" + entry_symbol);
         mod->add_external_symbol("__bronze_key_map_" + entry_symbol);
         mod->add_external_symbol("__bronze_template_cells_" + entry_symbol);
+        mod->add_external_symbol("__bronze_fn_slots_" + entry_symbol);
         mod->add_external_symbol("__bronze_ic_table_" + entry_symbol);
         mod->add_external_symbol("__bronze_method_ic_sites_" + entry_symbol);
         mod->add_external_symbol("__bronze_ic_identity_" + entry_symbol);

@@ -43,15 +43,22 @@ namespace {
 // string argument answers false, which is the whole difference between
 // `Number.isNaN("x")` (false) and the global `isNaN("x")` (true).
 uint64_t numberIsNaN(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
-    RootedArgs args(argc, argv);
-    const Value v = args[0];
-    return Value::fromBool(v.isNumber() && std::isnan(v.asNumber())).rawBits();
+    if (argc >= 1) {
+        const Value v(argv[0]);
+        if (v.isNumber()) return Value::fromBool(std::isnan(v.asNumber())).rawBits();
+        return Value::fromBool(false).rawBits();
+    }
+    return Value::fromBool(false).rawBits();
 }
 
 uint64_t numberIsFinite(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
-    RootedArgs args(argc, argv);
-    const Value v = args[0];
-    return Value::fromBool(v.isNumber() && std::isfinite(v.asNumber())).rawBits();
+    if (argc >= 1) {
+        const Value v(argv[0]);
+        if (v.isNumber()) return Value::fromBool(std::isfinite(v.asNumber())).rawBits();
+        if (v.isInt32()) return Value::fromBool(true).rawBits();
+        return Value::fromBool(false).rawBits();
+    }
+    return Value::fromBool(false).rawBits();
 }
 
 uint64_t numberIsInteger(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
@@ -171,11 +178,21 @@ uint64_t numberParseInt(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv)
 // ToNumber("x") is NaN, and `Number.isNaN("x")` is false because a string is
 // not a Number.
 uint64_t globalIsNaN(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    if (argc >= 1) {
+        const Value v(argv[0]);
+        if (v.isNumber()) return Value::fromBool(std::isnan(v.asNumber())).rawBits();
+        if (v.isInt32()) return Value::fromBool(false).rawBits();
+    }
     RootedArgs args(argc, argv);
     return Value::fromBool(std::isnan(rtToNumber(args[0]))).rawBits();
 }
 
 uint64_t globalIsFinite(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    if (argc >= 1) {
+        const Value v(argv[0]);
+        if (v.isNumber()) return Value::fromBool(std::isfinite(v.asNumber())).rawBits();
+        if (v.isInt32()) return Value::fromBool(true).rawBits();
+    }
     RootedArgs args(argc, argv);
     return Value::fromBool(std::isfinite(rtToNumber(args[0]))).rawBits();
 }
@@ -187,9 +204,9 @@ using NamespaceFn = NativeMethod;
 // unimplemented-member list at all. `Boolean` has none for the same reason, and
 // its row in `kCtors` carries a null one.
 const NamespaceFn kNumberFunctions[] = {
-    {"isNaN", numberIsNaN, 1, 1},           {"isFinite", numberIsFinite, 1, 1},
-    {"isInteger", numberIsInteger, 1, 1},   {"isSafeInteger", numberIsSafeInteger, 1, 1},
-    {"parseFloat", numberParseFloat, 1, 1}, {"parseInt", numberParseInt, 2, 2},
+    {"isNaN", bronze_number_is_nan, 1, 1},       {"isFinite", bronze_number_is_finite, 1, 1},
+    {"isInteger", numberIsInteger, 1, 1},        {"isSafeInteger", numberIsSafeInteger, 1, 1},
+    {"parseFloat", numberParseFloat, 1, 1},      {"parseInt", numberParseInt, 2, 2},
 };
 
 struct NamespaceConst {
@@ -508,8 +525,8 @@ const NamespaceFn kGlobalFunctions[] = {
     // here because this table IS "19.2's function properties of the global
     // object", and joining it is what makes the name a provided global.
     {"eval", rtGlobalEvalBody, 1, 1},
-    {"isNaN", globalIsNaN, 1, 1},
-    {"isFinite", globalIsFinite, 1, 1},
+    {"isNaN", bronze_global_is_nan, 1, 1},
+    {"isFinite", bronze_global_is_finite, 1, 1},
     {"parseInt", numberParseInt, 2, 2},
     {"parseFloat", numberParseFloat, 1, 1},
     {"encodeURI", globalEncodeURI, 1, 1},
@@ -528,6 +545,30 @@ const NamespaceFn kGlobalFunctions[] = {
 thread_local bool g_numberStaticsInstalled = false;
 
 }  // namespace
+
+extern "C" uint64_t bronze_number_is_nan(uint64_t e, uint64_t t, uint32_t argc, const uint64_t* argv) {
+    return numberIsNaN(e, t, argc, argv);
+}
+
+extern "C" uint64_t bronze_number_is_finite(uint64_t e, uint64_t t, uint32_t argc, const uint64_t* argv) {
+    return numberIsFinite(e, t, argc, argv);
+}
+
+extern "C" uint64_t bronze_global_is_nan(uint64_t e, uint64_t t, uint32_t argc, const uint64_t* argv) {
+    return globalIsNaN(e, t, argc, argv);
+}
+
+extern "C" uint64_t bronze_global_is_finite(uint64_t e, uint64_t t, uint32_t argc, const uint64_t* argv) {
+    return globalIsFinite(e, t, argc, argv);
+}
+
+const char* rtNumberNativeName(const void* code) {
+    if (code == reinterpret_cast<const void*>(bronze_number_is_finite)) return "Number.isFinite";
+    if (code == reinterpret_cast<const void*>(bronze_number_is_nan)) return "Number.isNaN";
+    if (code == reinterpret_cast<const void*>(bronze_global_is_finite)) return "Global.isFinite";
+    if (code == reinterpret_cast<const void*>(bronze_global_is_nan)) return "Global.isNaN";
+    return nullptr;
+}
 
 Value rtGlobalNumericFunction(const std::string& name) {
     for (const NamespaceFn& fn : kGlobalFunctions) {

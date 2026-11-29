@@ -120,7 +120,7 @@ Value rtAllocateNativeBaseInstance(uint8_t kind, Rooted<Value>& ctor) {
     // instances; the exotic one takes the memoized root over the same
     // prototype instead.
     if (shape != nullptr && shape->inline_slots != Shape::kDefaultInlineSlots) {
-        shape = rtRootShapeForPrototype(shape->prototypeValue());
+        shape = rtDefaultRootShapeForPrototype(shape->prototypeValue());
     }
     switch (kind) {
         case NativeBase::Array: {

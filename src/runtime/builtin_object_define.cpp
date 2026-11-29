@@ -576,13 +576,15 @@ static bool applyFunctionDescriptor(Rooted<Value>& self, PropertyKey name,
         return true;
     }
     if (d.hasValue) {
-        if (!value.get().isObject()) {
-            rtThrowTypeError("Assigning a non-object to a function's prototype is not supported");
-            return false;
-        }
         auto* fn = self.get().asObject<FunctionHeader>();
         fn->prototype = value.get();
-        fn->instance_shape = rtNewRootShape(value.get(), rtInstanceInlineSlots(fn));
+        fn->prototype_assigned = true;
+        if (value.get().isObject()) {
+            fn->instance_shape = rtNewRootShape(value.get(), rtInstanceInlineSlots(fn));
+        } else {
+            fn->instance_shape = nullptr;
+            fn->construct_vetted = false;
+        }
     }
     if (d.hasWritable && !d.wantWritable) {
         self.get().asObject<FunctionHeader>()->prototype_readonly = true;

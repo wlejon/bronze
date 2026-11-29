@@ -24,14 +24,19 @@ std::string hex8(uint32_t v) {
     return buf;
 }
 
-// The il::Intrinsic a harvest's callee name `intrinsic:Math.<name>` names,
-// when its computed form takes `argc` arguments; -1 otherwise.
+// The il::Intrinsic a harvest's callee name names (e.g. `intrinsic:Math.<name>`,
+// `intrinsic:Number.isFinite`, `intrinsic:Global.isFinite`), when its computed form
+// takes `argc` arguments; -1 otherwise.
 int32_t intrinsicNamed(const std::string& callee, size_t argc) {
-    static const std::string kPrefix = "intrinsic:Math.";
+    static const std::string kPrefix = "intrinsic:";
     if (callee.compare(0, kPrefix.size(), kPrefix) != 0) return -1;
+    const std::string rest = callee.substr(kPrefix.size());
     for (int32_t i = 0; i < il::kIntrinsicCount; ++i) {
         const il::IntrinsicInfo* info = il::intrinsicInfo(i);
-        if (kPrefix + info->name != callee) continue;
+        const bool isMath = !il::isBoolIntrinsic(static_cast<il::Intrinsic>(i));
+        const bool match = isMath ? (rest.compare(0, 5, "Math.") == 0 && rest.compare(5, std::string::npos, info->name) == 0)
+                                  : (rest == info->name);
+        if (!match) continue;
         return argc == info->arity ? i : -1;
     }
     return -1;

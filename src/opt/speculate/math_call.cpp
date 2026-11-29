@@ -94,7 +94,8 @@ void rewriteMathValueCall(RewriteContext& ctx, GuardBuilder& b, const SitePlan& 
     b.branch(b.emit(il::Op::FnNativeIs, il::Type::Bool, {callee}, plan.intrinsic), fast, {}, generic, {});
 
     b.moveTo(fast);
-    const il::Type type = imul ? il::Type::I32 : il::Type::F64;
+    const bool boolResult = il::isBoolIntrinsic(static_cast<il::Intrinsic>(plan.intrinsic));
+    const il::Type type = imul ? il::Type::I32 : (boolResult ? il::Type::Bool : il::Type::F64);
     const ValueId r = b.emit(il::Op::MathFn, type, xs, plan.intrinsic);
     il::Instruction boxed;
     boxed.op = il::Op::Box;
@@ -183,7 +184,8 @@ void rewriteMathCall(RewriteContext& ctx, const SitePlan& plan) {
 
     if (!plan.pinned) testMethod(ctx, b, plan, receiver, args);
 
-    const il::Type type = imul ? il::Type::I32 : il::Type::F64;
+    const bool boolResult = il::isBoolIntrinsic(static_cast<il::Intrinsic>(plan.intrinsic));
+    const il::Type type = imul ? il::Type::I32 : (boolResult ? il::Type::Bool : il::Type::F64);
     const ValueId r = b.emit(il::Op::MathFn, type, xs, plan.intrinsic);
     il::Instruction boxed;
     boxed.op = il::Op::Box;

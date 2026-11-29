@@ -214,6 +214,10 @@ const IntrinsicInfo* intrinsicInfo(int32_t i) {
         {"cos", 1, "bronze_math_cos"},     {"tan", 1, "bronze_math_tan"},     {"asin", 1, "bronze_math_asin"},
         {"acos", 1, "bronze_math_acos"},   {"atan", 1, "bronze_math_atan"},   {"atan2", 2, "bronze_math_atan2"},
         {"exp", 1, "bronze_math_exp"},     {"log", 1, "bronze_math_log"},
+        {"Number.isFinite", 1, "bronze_number_is_finite"},
+        {"Number.isNaN", 1, "bronze_number_is_nan"},
+        {"Global.isFinite", 1, "bronze_global_is_finite"},
+        {"Global.isNaN", 1, "bronze_global_is_nan"},
     };
     if (i < 0 || i >= kIntrinsicCount) return nullptr;
     return &kInfo[i];

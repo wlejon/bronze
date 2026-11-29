@@ -1,0 +1,10 @@
+pt: 40100
+sub: 100
+bigcmp: true true true false true true true true
+bigmod0: ffffffffffffffffffffffffffffffffffffffffd81be4ceb9413def91d50bbb 100000000000000000000000000000000000000000000000000000001000003d0
+bigmodneg: -ffffffffffffffffffffffffffffffffffffffffd81be4ceb9413def91d50bbb -1ffffffffffffffffffffffffffffffffffffffffffffffffffffffff14865d3b
+bigheap: fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffcfc70000000000000000000000000 9156cb0ffffffffffffffffffffffcf7
+finite: 1010|1010|1010|0101|0000|0000|0010|0001|0010|0001|0010|
+dv: 305419896 2018915346 2596069104 -123.625
+dvErr: true
+u32: 536870911

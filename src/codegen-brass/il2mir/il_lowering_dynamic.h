@@ -55,6 +55,8 @@ Value* inline_to_int32(Builder& b, Value* f);
 // Whether `v` is an undefined, null or Boolean constant (or a boxed Boolean):
 // bits no Number, String or BigInt has, so `===` against it is a compare.
 bool is_bits_identity_constant(const Value* v);
+// Whether `v` is an undefined or null constant (`===` / `==` against nullish).
+bool is_nullish_constant(const Value* v);
 // Whether two String headers (payload pointers) with different bits are proven
 // to hold different text, as an i32.
 Value* build_strings_differ(Builder& b, Value* s0, Value* s1);

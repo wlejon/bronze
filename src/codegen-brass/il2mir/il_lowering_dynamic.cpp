@@ -42,6 +42,14 @@ bool is_bits_identity_constant(const Value* v) {
     return one_def && one_def->opcode() == brass::Opcode::iconst_i32 && one_def->imm_i64() == 1;
 }
 
+bool is_nullish_constant(const Value* v) {
+    if (!v || !v->is_instruction()) return false;
+    const brass::Instruction* def = v->defining_instruction();
+    if (!def || def->opcode() != brass::Opcode::iconst_i64) return false;
+    const uint64_t tag = static_cast<uint64_t>(def->imm_i64()) >> BRONZE_ABI_VALUE_TAG_SHIFT;
+    return tag == BRONZE_ABI_TAG_UNDEFINED || tag == BRONZE_ABI_TAG_NULL;
+}
+
 // Whether two String headers with different bits are proven to hold different
 // text (lengths, or both memoized hashes and neither a builder), as an i32; 0
 // means the contents compare must decide. See the strings arm below.

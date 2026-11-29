@@ -364,8 +364,62 @@ const char* accessorName(ElementKind kind, bool isGet) noexcept;
 // the code pointer, so a single function taking the element type as data would
 // make `view.getUint8 === view.getFloat64` true.
 
+inline bool fastViewOffsetAndEndian(uint32_t argc, const uint64_t* argv, uint32_t endianIdx,
+                                    uint32_t& outIndex, bool& outLittleEndian) noexcept {
+    if (argc == 0) {
+        outIndex = 0;
+        outLittleEndian = false;
+        return true;
+    }
+    const Value idxVal(argv[0]);
+    if (idxVal.isInt32()) {
+        const int32_t v = static_cast<int32_t>(static_cast<uint32_t>(idxVal.payload()));
+        if (v < 0) return false;
+        outIndex = static_cast<uint32_t>(v);
+    } else if (idxVal.isNumber()) {
+        const double d = idxVal.asNumber();
+        if (!(d >= 0.0 && d <= static_cast<double>(kMaxByteLength))) return false;
+        outIndex = static_cast<uint32_t>(d);
+    } else if (idxVal.isUndefined()) {
+        outIndex = 0;
+    } else {
+        return false;
+    }
+    if (argc <= endianIdx) {
+        outLittleEndian = false;
+        return true;
+    }
+    const Value leVal(argv[endianIdx]);
+    if (leVal.isUndefined() || leVal.isNull()) {
+        outLittleEndian = false;
+        return true;
+    }
+    if (leVal.isBool()) {
+        outLittleEndian = leVal.asBool();
+        return true;
+    }
+    if (leVal.isInt32()) {
+        outLittleEndian = static_cast<uint32_t>(leVal.payload()) != 0;
+        return true;
+    }
+    return false;
+}
+
 template <ElementKind K>
 uint64_t dvGet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    if (isDataView(Value(thisBits))) {
+        auto* view = Value(thisBits).asObject<DataViewHeader>();
+        uint32_t getIndex = 0;
+        bool littleEndian = false;
+        if (view->buffer.isObject() && !view->isOutOfBounds() &&
+            fastViewOffsetAndEndian(argc, argv, 1, getIndex, littleEndian)) {
+            const uint32_t elementSize = elementKindInfo(K).bytesPerElement;
+            if (static_cast<uint64_t>(getIndex) + elementSize <= view->trackedByteLength()) {
+                const uint64_t bits = readRawBytes(view->bytes() + getIndex, elementSize, littleEndian);
+                return Value::fromDouble(rawBitsToNumeric(K, bits)).rawBits();
+            }
+        }
+    }
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
     if (!requireDataView(self.get(), accessorName(K, /*isGet=*/true))) {
@@ -376,6 +430,26 @@ uint64_t dvGet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv)
 
 template <ElementKind K>
 uint64_t dvSet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    if (argc >= 2 && isDataView(Value(thisBits))) {
+        const Value val(argv[1]);
+        if (val.isNumber() || val.isInt32()) {
+            auto* view = Value(thisBits).asObject<DataViewHeader>();
+            uint32_t setIndex = 0;
+            bool littleEndian = false;
+            if (view->buffer.isObject() && !view->isOutOfBounds() &&
+                fastViewOffsetAndEndian(argc, argv, 2, setIndex, littleEndian)) {
+                const uint32_t elementSize = elementKindInfo(K).bytesPerElement;
+                if (static_cast<uint64_t>(setIndex) + elementSize <= view->trackedByteLength()) {
+                    const double num = val.isInt32()
+                                           ? static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(val.payload())))
+                                           : val.asNumber();
+                    writeRawBytes(view->bytes() + setIndex, elementSize, littleEndian,
+                                  numericToRawBits(K, num));
+                    return Value::fromUndefined().rawBits();
+                }
+            }
+        }
+    }
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
     if (!requireDataView(self.get(), accessorName(K, /*isGet=*/false))) {

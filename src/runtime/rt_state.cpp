@@ -183,13 +183,25 @@ static void visitRootShapes(brass::gc::Tracer& t) {
     for (Shape* root : g_rootShapes) t.visit(prototypeSlot(root));
 }
 
-static Shape* rootShapeForPrototype(Value proto, bool bare);
+static Shape* rootShapeForPrototype(Value proto, bool bare,
+                                    uint32_t inlineSlots = Shape::kDefaultInlineSlots,
+                                    bool exactInlineSlots = false);
 
-Shape* rtRootShapeForPrototype(Value proto) { return rootShapeForPrototype(proto, false); }
+Shape* rtRootShapeForPrototype(Value proto) {
+    return rootShapeForPrototype(proto, false, Shape::kDefaultInlineSlots, false);
+}
 
-Shape* rtBareRootShapeForPrototype(Value proto) { return rootShapeForPrototype(proto, true); }
+Shape* rtDefaultRootShapeForPrototype(Value proto) {
+    return rootShapeForPrototype(proto, false, Shape::kDefaultInlineSlots, true);
+}
 
-static Shape* rootShapeForPrototype(Value proto, bool bare) {
+Shape* rtInstanceRootShapeForPrototype(Value proto, uint32_t inlineSlots) {
+    return rootShapeForPrototype(proto, false, inlineSlots, false);
+}
+
+Shape* rtBareRootShapeForPrototype(Value proto) { return rootShapeForPrototype(proto, true, 0, true); }
+
+static Shape* rootShapeForPrototype(Value proto, bool bare, uint32_t inlineSlots, bool exactInlineSlots) {
     // Memoized, without permanently rooting user prototypes. User prototype
     // root shapes live in `g_userPrototypeShapes`, whose prototype slots a full
     // collection visits WEAKLY: a prototype stays alive while an object built
@@ -203,12 +215,18 @@ static Shape* rootShapeForPrototype(Value proto, bool bare) {
     gcShadeEdge(proto);
     // A bare root (an array's, a function's: no inline Values) and an
     // ordinary one over the same prototype are different storage, so they
-    // are memoized apart.
-    const uint8_t inlineSlots = bare ? 0 : static_cast<uint8_t>(Shape::kDefaultInlineSlots);
+    // are memoized apart. Non-bare roots over the same prototype (whether
+    // created by `Object.create(p)` or `new F()`) share ONE root shape unless
+    // the caller requires exact `kDefaultInlineSlots` for internal slots.
     for (Shape* root : g_userPrototypeShapes) {
-        if (root->prototype.rawBits() == proto.rawBits() && root->inline_slots == inlineSlots) return root;
+        if (root->prototype.rawBits() == proto.rawBits() &&
+            (bare ? root->inline_slots == 0
+                  : (exactInlineSlots ? root->inline_slots == inlineSlots : root->inline_slots > 0))) {
+            return root;
+        }
     }
-    Shape* root = bare ? Shape::createBareRoot(rtArena(), proto) : Shape::createRoot(rtArena(), proto);
+    Shape* root = bare ? Shape::createBareRoot(rtArena(), proto)
+                       : Shape::createRoot(rtArena(), proto, inlineSlots);
     g_userPrototypeShapes.push_back(root);
     if (gcHoldsYoung(root->prototype)) {
         g_youngUserPrototypeShapes.add(static_cast<uint32_t>(g_userPrototypeShapes.size() - 1));
@@ -452,6 +470,26 @@ void rtInvalidateGlobalCaches() {
     for (const auto& span : g_threadModules->globalCacheSpans) {
         for (uint64_t i = 0; i < span.count; ++i) span.cells[i] = Value::fromHole();
     }
+}
+
+void rtInvalidateModuleFnSlots() {
+    if (!g_threadModules) return;
+    ThreadModuleState& s = *g_threadModules;
+    for (const auto& span : s.moduleFnSlots) {
+        for (uint64_t i = 0; i < span.count; ++i) {
+            span.cells[i].code = nullptr;
+            span.cells[i].value = Value::fromUndefined();
+        }
+    }
+    s.youngCells.retainIf([&s](uint64_t* cell) {
+        for (const auto& span : s.moduleFnSlots) {
+            const auto lo = reinterpret_cast<uintptr_t>(span.cells);
+            const uintptr_t hi = lo + static_cast<size_t>(span.count) * sizeof(FnSingletonSlot);
+            const auto a = reinterpret_cast<uintptr_t>(cell);
+            if (a >= lo && a < hi) return false;
+        }
+        return true;
+    });
 }
 
 void rtDropModuleCellsWithin(const void* begin, size_t size) {

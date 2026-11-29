@@ -575,6 +575,21 @@ void emitDataSection(ObjectFile& obj, const std::string& entrySymbol, const il::
     defineSymbol(obj, moduleSymbolName(entrySymbol, "__bronze_template_cells"), dataIdx, tplOffset,
                  tplBytes, SymbolBinding::Local);
 
+    if (!module.functions.empty()) {
+        dataSec.align_to(8);
+        const size_t fnSlotsOffset = dataSec.data.size();
+        const size_t fnSlotCount = module.functions.size();
+        const size_t fnSlotBytes = fnSlotCount * BRONZE_ABI_FNSLOT_SIZE;
+        dataSec.data.resize(fnSlotsOffset + fnSlotBytes, 0);
+        for (size_t i = 0; i < fnSlotCount; ++i) {
+            *reinterpret_cast<uint64_t*>(
+                &dataSec.data[fnSlotsOffset + i * BRONZE_ABI_FNSLOT_SIZE + BRONZE_ABI_FNSLOT_VALUE_OFFSET]) =
+                BRONZE_ABI_UNDEFINED_BITS;
+        }
+        defineSymbol(obj, moduleSymbolName(entrySymbol, std::string(il2mir::kFnSlotsSymbol)), dataIdx, fnSlotsOffset,
+                     fnSlotBytes, SymbolBinding::Local);
+    }
+
     dataSec.align_to(8);
     const size_t cacheOffset = dataSec.data.size();
     const size_t cacheCells = std::max<size_t>(globalCacheCount, 1);

@@ -450,8 +450,13 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
             }
             auto* fn = fnRoot.get().asObject<FunctionHeader>();
             fn->prototype = val.get();
-            fn->instance_shape =
-                val.get().isObject() ? rtNewRootShape(val.get(), rtInstanceInlineSlots(fn)) : nullptr;
+            fn->prototype_assigned = true;
+            if (val.get().isObject()) {
+                fn->instance_shape = rtNewRootShape(val.get(), rtInstanceInlineSlots(fn));
+            } else {
+                fn->instance_shape = nullptr;
+                fn->construct_vetted = false;
+            }
             return;
         }
         // 10.2.9 SetFunctionName and 10.2.10 SetFunctionLength make `name` and

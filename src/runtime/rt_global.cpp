@@ -90,6 +90,8 @@ bool rtResolveBuiltinGlobal(const std::string& keyStr, Value& out) {
         out = rtGlobalThisObject();
     } else if (keyStr == "performance") {
         out = rtPerformanceNamespace();
+    } else if (keyStr == "console") {
+        out = rtConsoleNamespace();
     } else if (keyStr == "Reflect") {
         out = rtReflectNamespace();
     } else if (keyStr == "Date") {

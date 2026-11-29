@@ -145,7 +145,7 @@ bool Lowerer::isProvidedGlobal(const std::string& name) const {
            // therefore for browser code: three.js picks its clock with
            // `typeof performance === 'undefined' ? Date : performance`, and
            // pixi calls `performance.now()` with no fallback at all.
-           name == "performance" ||
+           name == "performance" || name == "console" ||
            // The linker's two module-registry intrinsics
            // (runtime/module_registry.h). No program writes either name — the
            // `__bronze_` prefix is the compiler's, like the synthetic entry

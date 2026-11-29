@@ -44,6 +44,29 @@ Value rtMakeBigInt(const BigNum& value);
 Value rtMakeBigIntFromInt64(int64_t value);
 
 bool rtIsBigInt(Value v) noexcept;
+// Fast, zero-allocation three-way comparison of two BigInt-tagged Values (-1, 0, 1).
+inline int rtCompareBigInts(Value a, Value b) noexcept {
+    if (a.rawBits() == b.rawBits()) return 0;
+    const auto* ab = a.asBigInt<BigIntHeader>();
+    const auto* bb = b.asBigInt<BigIntHeader>();
+    if (ab->negative != bb->negative) return ab->negative ? -1 : 1;
+    const uint32_t na = ab->limbCount;
+    const uint32_t nb = bb->limbCount;
+    int magOrder = 0;
+    if (na != nb) {
+        magOrder = na < nb ? -1 : 1;
+    } else {
+        const uint32_t* al = ab->limbs();
+        const uint32_t* bl = bb->limbs();
+        for (uint32_t i = na; i-- > 0;) {
+            if (al[i] != bl[i]) {
+                magOrder = al[i] < bl[i] ? -1 : 1;
+                break;
+            }
+        }
+    }
+    return ab->negative ? -magOrder : magOrder;
+}
 // The arithmetic value of a BigInt-tagged Value. A caller error for anything
 // else; every caller has already asked `rtIsBigInt`.
 BigNum rtBigIntValue(Value v);

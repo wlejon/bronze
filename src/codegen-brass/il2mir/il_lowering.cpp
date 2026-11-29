@@ -313,6 +313,17 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
     leave_state_words_ = 0;
     il_types_built_ = false;
     current_module_delta_ = nullptr;
+    cur_fn_has_resume_points_ = false;
+    for (const auto& blk : fn_ast.blocks) {
+        for (const auto& inst : blk.instructions) {
+            if (inst.op == BronzeOp::ResumePoint) {
+                cur_fn_has_resume_points_ = true;
+                break;
+            }
+        }
+        if (cur_fn_has_resume_points_) break;
+    }
+    prop_lowering_.set_slow_sites({});
     analyze_function(fn_ast);
     record_inline_scopes(fn_ast, *fn->parent());
 
@@ -464,6 +475,11 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
             // Not value cells: only bronze_template_object stores into
             // these, so a minor visits just the ones it filled young.
             b.build_call("bronze_register_template_cells", Type::void_type(), {tpl_addr, tpl_cells_count});
+            if (options_.fn_slot_count > 0) {
+                Value* fn_slots_addr = module_data_addr(b, std::string(kFnSlotsSymbol));
+                Value* fn_slots_n = b.build_iconst_i64(static_cast<int64_t>(options_.fn_slot_count));
+                b.build_call("bronze_register_fn_slots", Type::void_type(), {fn_slots_addr, fn_slots_n});
+            }
             const std::string key_sym = (options_.entry_symbol.empty() || options_.entry_symbol == "main" || options_.entry_symbol == "bronze_main")
                                             ? "bronze_main_key_constants"
                                             : (options_.entry_symbol + "_key_constants");
@@ -577,12 +593,14 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
 
     // 4. Lower instructions block by block, in an order where a definition
     // is lowered before its uses (see lowering_order).
-    // When arms are not marked for harvesting, precompute value use counts and
-    // false constants so a trailing `unbox.bool` -> `[!]` -> `branch` fuses
-    // directly into branches without materializing an intermediate 0/1 value.
+    // When slow-site arms are not being marked for harvesting, precompute value
+    // use counts and false constants so a trailing `unbox.bool` -> `[!]` ->
+    // `branch` fuses directly into branches without materializing an
+    // intermediate 0/1 value. Never fuse in a counted/harvest build, where
+    // truthy arm marking is required for `Evidence::neverRan()`.
     std::unordered_map<uint32_t, uint32_t> use_count;
     std::unordered_set<uint32_t> false_const_ids;
-    const bool fuse_truthy_branches = !prop_lowering_.arms_marked();
+    const bool fuse_truthy_branches = !options_.count_slow_sites;
     if (fuse_truthy_branches) {
         auto count_uses = [&](const BronzeBlockTarget& tgt) {
             for (uint32_t id : tgt.args) ++use_count[id];

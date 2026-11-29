@@ -116,6 +116,10 @@ struct FunctionHeader {
     // prepares it for an own write (rtEnsureFunctionProperties), so the write
     // meets a frozen object. Shares prototype_readonly's byte.
     bool harden_on_write : 1 {false};
+    // Set when `.prototype` has been explicitly written or defined (including to
+    // null or another non-object), so rtEnsureFunctionPrototype does not replace
+    // an intentional non-object prototype with a freshly minted `{}`.
+    bool prototype_assigned : 1 {false};
     // Set once a GLOBAL CONSTRUCTOR's table statics (`Array.isArray`,
     // `String.fromCharCode`) have been written into its own statics, and from
     // then on that is where they live: `rtGlobalConstructorMember` stops

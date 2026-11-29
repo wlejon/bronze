@@ -500,6 +500,12 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
         meta.required_args = fn.requiredArgs;
         meta.adapt_arity = fn.adaptArity();
         options.function_meta[uniqueNames[i]] = std::move(meta);
+        if (!companion_) {
+            options.fn_slot_indices[uniqueNames[i]] = static_cast<uint32_t>(i);
+        }
+    }
+    if (!companion_) {
+        options.fn_slot_count = static_cast<uint32_t>(uniqueNames.size());
     }
 
     const size_t sourceFileCount = registerFnSources_ && !companion_ ? module.sourceTexts.size() : 0;

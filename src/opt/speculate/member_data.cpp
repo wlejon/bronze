@@ -101,8 +101,13 @@ void rewriteMemberData(RewriteContext& ctx, const SitePlan& plan) {
 
     const ValueId shape = emitShapeOf(b, receiver);
     const BlockId join = b.newBlock();
-    const BlockId exit = count <= kMaxChainShapes && !plan.calleesOpen ? b.exitBeforeWith(std::move(publish))
-                                                                       : b.genericArm(join, std::move(publish));
+    const bool exitOnMiss = count <= kMaxChainShapes && !plan.calleesOpen;
+    const bool selfWarm = exitOnMiss && !members.empty();
+    const BlockId warm = selfWarm ? b.newBlock() : il::kNoBlock;
+    if (selfWarm) b.context().speculated.blocks[warm].cold = true;
+    const BlockId exit = selfWarm ? warm
+                         : exitOnMiss ? b.exitBefore()
+                                      : b.genericArm(join, std::move(publish));
     b.resultParam(join);
 
     // The test chain; an arm per place, made on first use. An own way's arm
@@ -134,6 +139,23 @@ void rewriteMemberData(RewriteContext& ctx, const SitePlan& plan) {
         b.branch(hit, it->second.block, {}, next, {});
         ++ctx.stats.guards;
         if (!last) b.moveTo(next);
+    }
+    if (selfWarm) {
+        b.moveTo(warm);
+        for (il::Instruction& ask : publish) b.emitInst(std::move(ask));
+        const ValueId shape2 = b.emit(il::Op::LoadShape, il::Type::Ptr, {receiver});
+        const BlockId realExit = b.exitBefore();
+        for (size_t m = 0; m < members.size(); ++m) {
+            const uint32_t k = members[m];
+            const uint64_t armKey = (uint64_t{1} << 40) | plan.callees[k];
+            const ValueId cellShape = b.emit(il::Op::MemberCell, il::Type::Ptr, {}, static_cast<int32_t>(cellOf[k]));
+            const ValueId hit = b.emit(il::Op::PtrEq, il::Type::Bool, {shape2, cellShape});
+            const bool last = m + 1 == members.size();
+            const BlockId next = last ? realExit : b.newBlock();
+            if (!last) b.context().speculated.blocks[next].cold = true;
+            b.branch(hit, arms.at(armKey).block, {}, next, {});
+            if (!last) b.moveTo(next);
+        }
     }
     auto slotLoad = [&](ValueId object, int32_t slot, bool number) {
         il::Instruction load;

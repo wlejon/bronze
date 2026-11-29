@@ -162,7 +162,10 @@ bool rtOrdinaryHasInstance(Value ctor, Value obj) {
         } else {
             rtEnsureFunctionPrototype(ctorRoot);
             protoRoot.set(ctorRoot.get().asObject<FunctionHeader>()->prototype);
-            if (!protoRoot.get().isObject()) return false;
+            if (!protoRoot.get().isObject()) {
+                rtThrowTypeError("Function has non-object prototype in instanceof check");
+                return false;
+            }
         }
     }
 

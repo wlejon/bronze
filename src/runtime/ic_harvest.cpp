@@ -275,6 +275,7 @@ std::string calleeOf(const void* code) {
     std::string name = typeFeedbackCodeName(code);
     if (!name.empty()) return name;
     if (const char* math = rtMathNativeName(code)) return std::string("intrinsic:Math.") + math;
+    if (const char* num = rtNumberNativeName(code)) return std::string("intrinsic:") + num;
     if (const char* coll = rtCollectionNativeName(code)) return std::string("intrinsic:") + coll;
     return "*other*";
 }
