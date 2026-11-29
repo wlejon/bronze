@@ -49,11 +49,13 @@ public:
     }
 
     template <typename T>
-    Value createInstance(std::unique_ptr<T> ptr) const {
-        return make(ptr.release(), [](void* p) { delete static_cast<T*>(p); });
+    Value createInstance(std::unique_ptr<T> ptr, Finalize when = Finalize::InSweep) const {
+        if (!ptr) return undefined();
+        return make(ptr.release(), [](void* p) { delete static_cast<T*>(p); }, when);
     }
 
     void alias(const char* name) const;
+    void bind(const char* name);
     void inherit(const HostClass& base) const;
     void setInstancePrototype(Value p);
 
@@ -95,6 +97,7 @@ private:
     const Slots* slotsIfAny() const;
 };
 
+BRONZE_EMBED_API Value setPrototype(Value obj, Value proto);
 BRONZE_EMBED_API Value hostArrayOf(size_t count, const std::function<Value(size_t)>& make);
 
 }  // namespace bronze::embed

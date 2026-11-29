@@ -1,5 +1,6 @@
 #include "embed/embed_host_class.h"
 
+#include <atomic>
 #include <span>
 #include <unordered_map>
 
@@ -10,6 +11,8 @@
 namespace bronze::embed {
 
 namespace {
+
+std::atomic<HostMethodWrapper> g_hostMethodWrapper{nullptr};
 
 // (class, realm) -> that realm's constructor and prototype. Thread-local
 // because a realm belongs to one thread, and never destroyed: its Persistents
@@ -128,18 +131,62 @@ void HostClass::alias(const char* name) const {
     publishGlobal(name, s.ctor->get());
 }
 
+void HostClass::bind(const char* name) {
+    if (!name || !*name) return;
+    GlobalValue g = globalValue(name);
+    if (!g.found || !isFunction(g.value)) {
+        GlobalValue gt = globalValue("globalThis");
+        if (gt.found && !gt.value.isUndefined() && isObject(gt.value)) {
+            Persistent gtP(gt.value);
+            Value c = getProperty(gtP.get(), name);
+            if (isFunction(c)) {
+                g.found = true;
+                g.value = c;
+            }
+        }
+    }
+    if (!g.found || !isFunction(g.value)) return;
+    bronze::rtAddRealmDestroyHook(&dropRealmSlots);
+    Persistent ctor(g.value);
+    Slots& s = slots();
+    releaseSlots(s);
+    s.name = name;
+    s.aliases.clear();
+    s.isGlobal = true;
+    s.ctor = new Persistent(ctor.get());
+    Value proto = getProperty(ctor.get(), "prototype");
+    if (isObject(proto)) {
+        s.proto = new Persistent(proto);
+    }
+}
+
+void setHostMethodWrapper(HostMethodWrapper wrapper) {
+    g_hostMethodWrapper.store(wrapper, std::memory_order_release);
+}
+
+HostMethodWrapper hostMethodWrapper() {
+    return g_hostMethodWrapper.load(std::memory_order_acquire);
+}
+
+Value setPrototype(Value obj, Value proto) {
+    Persistent objP(obj);
+    Persistent protoP(proto);
+    GlobalValue objectCtor = globalValue("Object");
+    if (!objectCtor.found || !isObject(objectCtor.value)) return objP.get();
+    Persistent objectNs(objectCtor.value);
+    Persistent setProto(getProperty(objectNs.get(), "setPrototypeOf"));
+    if (!isFunction(setProto.get())) return objP.get();
+    const Value args[2] = {objP.get(), protoP.get()};
+    call(setProto.get(), undefined(), std::span<const Value>(args, 2));
+    return objP.get();
+}
+
 void HostClass::inherit(const HostClass& base) const {
     base_.store(&base, std::memory_order_release);
     const Slots* s = slotsIfAny();
     const Slots* b = base.slotsIfAny();
     if (!s || !s->proto || !b || !b->proto) return;
-    GlobalValue objectCtor = globalValue("Object");
-    if (!objectCtor.found || !isObject(objectCtor.value)) return;
-    Persistent objectNs(objectCtor.value);
-    Persistent setProto(getProperty(objectNs.get(), "setPrototypeOf"));
-    if (!isFunction(setProto.get())) return;
-    const Value args[2] = {s->proto->get(), b->proto->get()};
-    call(setProto.get(), undefined(), std::span<const Value>(args, 2));
+    s->proto->set(setPrototype(s->proto->get(), b->proto->get()));
 }
 
 void HostClass::setInstancePrototype(Value p) {

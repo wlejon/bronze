@@ -16,6 +16,10 @@
 
 namespace bronze::embed {
 
+using HostMethodWrapper = NativeFn (*)(std::string_view name, NativeFn fn);
+BRONZE_EMBED_API void setHostMethodWrapper(HostMethodWrapper wrapper);
+BRONZE_EMBED_API HostMethodWrapper hostMethodWrapper();
+
 struct ObjectBuilder {
     Persistent obj;
 
@@ -93,7 +97,9 @@ struct ObjectBuilder {
     template <typename F>
         requires std::is_invocable_r_v<Value, std::decay_t<F>&, Value, std::span<const Value>>
     void def(std::string_view name, uint32_t arity, F&& fn) {
-        Persistent f(makeFunction(std::forward<F>(fn), arity, name));
+        NativeFn wrapped(std::forward<F>(fn));
+        if (auto wrap = hostMethodWrapper()) wrapped = wrap(name, std::move(wrapped));
+        Persistent f(makeFunction(std::move(wrapped), arity, name));
         obj.set(setProperty(obj.get(), name, f.get()));
     }
 
@@ -106,14 +112,19 @@ struct ObjectBuilder {
     template <typename G>
     void accessor(std::string_view name, G&& getter) {
         const std::string getName = "get " + std::string(name);
-        Persistent g(makeFunction(std::forward<G>(getter), 0, getName));
+        NativeFn gFn(std::forward<G>(getter));
+        if (auto wrap = hostMethodWrapper()) gFn = wrap(name, std::move(gFn));
+        Persistent g(makeFunction(std::move(gFn), 0, getName));
         obj.set(defineAccessor(obj.get(), name, g.get(), undefined(), /*enumerable=*/true));
     }
 
     template <typename G, typename S>
     void accessor(std::string_view name, G&& getter, S&& setter) {
         const std::string getName = "get " + std::string(name);
-        Persistent g(makeFunction(std::forward<G>(getter), 0, getName));
+        auto wrap = hostMethodWrapper();
+        NativeFn gFn(std::forward<G>(getter));
+        if (wrap) gFn = wrap(name, std::move(gFn));
+        Persistent g(makeFunction(std::move(gFn), 0, getName));
         Value sVal = undefined();
         if constexpr (std::is_same_v<std::decay_t<S>, std::nullptr_t>) {
             (void)setter;
@@ -121,11 +132,15 @@ struct ObjectBuilder {
                              std::is_pointer_v<std::decay_t<S>>) {
             if (setter) {
                 const std::string setName = "set " + std::string(name);
-                sVal = makeFunction(std::forward<S>(setter), 1, setName);
+                NativeFn sFn(std::forward<S>(setter));
+                if (wrap) sFn = wrap(name, std::move(sFn));
+                sVal = makeFunction(std::move(sFn), 1, setName);
             }
         } else {
             const std::string setName = "set " + std::string(name);
-            sVal = makeFunction(std::forward<S>(setter), 1, setName);
+            NativeFn sFn(std::forward<S>(setter));
+            if (wrap) sFn = wrap(name, std::move(sFn));
+            sVal = makeFunction(std::move(sFn), 1, setName);
         }
         Persistent s(sVal);
         obj.set(defineAccessor(obj.get(), name, g.get(), s.get(), /*enumerable=*/true));
