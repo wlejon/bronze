@@ -188,9 +188,10 @@ jobs:
           # `bronze build` writes imports the runtime and is a copy of the
           # host, and an `--emit-shared` module is what a loadable-module host
           # ships beside its own binary. Windows keeps the import .lib next to
-          # the .dll for a C++ host that links the runtime. The embed API
-          # rides along under include/ (embed.h pulls exactly one header,
-          # runtime/value.h, so the pair is the whole surface).
+          # the .dll for a C++ host that links the runtime. Both the pure-C11
+          # API (`bronze/bronze_c_api.h`) and the C++ embed headers
+          # (`embed/embed.h` plus their runtime/abi headers) ride along under
+          # `include/`.
           cp "build/dev/shared/bronze_host$EXE" "dist/$PKG/"
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp build/dev/shared/bronze_runtime_shared.dll \
@@ -200,9 +201,20 @@ jobs:
           else
             cp build/dev/shared/libbronze_runtime_shared.so "dist/$PKG/"
           fi
-          mkdir -p "dist/$PKG/include/embed" "dist/$PKG/include/runtime"
-          cp src/embed/embed.h "dist/$PKG/include/embed/"
-          cp src/runtime/value.h "dist/$PKG/include/runtime/"
+          mkdir -p "dist/$PKG/include/bronze" "dist/$PKG/include/embed" \
+                   "dist/$PKG/include/runtime" "dist/$PKG/include/abi"
+          cp include/bronze/bronze_c_api.h "dist/$PKG/include/bronze/"
+          for hdr in src/embed/*.h; do
+            [ "$(basename "$hdr")" = "embed_internal.h" ] && continue
+            cp "$hdr" "dist/$PKG/include/embed/"
+          done
+          cp src/runtime/compartment.h src/runtime/host_globals.h \
+             src/runtime/host_interrupt.h src/runtime/interpreted_frames.h \
+             src/runtime/native_handle.h src/runtime/profiler.h \
+             src/runtime/value.h "dist/$PKG/include/runtime/"
+          cp src/abi/bronze_abi.h src/abi/bronze_abi_functions.h \
+             src/abi/bronze_abi_layout.h src/abi/bronze_abi_tls.h \
+             src/abi/bronze_native_type.h "dist/$PKG/include/abi/"
           cp LICENSE README.md "dist/$PKG/"
 
       # Prove the packaged directory works from a neutral cwd: compile and run

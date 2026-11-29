@@ -1,0 +1,11 @@
+prefix=@BRONZE_PC_PREFIX@
+exec_prefix=${prefix}
+libdir=@BRONZE_PC_LIBDIR@
+includedir=@BRONZE_PC_INCLUDEDIR@
+
+Name: bronze
+Description: Embeddable ahead-of-time and multi-tier JIT JavaScript engine
+Version: @PROJECT_VERSION@
+Cflags: -I${includedir}@BRONZE_PC_CFLAGS@
+Libs: -L${libdir} -lbronze_runtime_shared
+Libs.private: @BRONZE_PC_LIBS_PRIVATE@

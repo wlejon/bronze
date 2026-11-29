@@ -44,34 +44,36 @@ bool isBroNamespaceNumericProperty(std::string_view subNamespace, std::string_vi
 
 // True when `call` is an unshadowed host/DOM/builtin call that always returns
 // a JS Number (`performance.now()`, `Date.now()`, `Number(x)`, `parseFloat(x)`,
-// `parseInt(x)`, `requestAnimationFrame(cb)`, `bro.sys.now()`, etc.).
+// `parseInt(x)`, `requestAnimationFrame(cb)`, and `bro.*` when `enableBroContracts`).
 bool isHostCallReturningNumber(const ast::Call& call, const UserBindingPredicate& isUserBound,
-                               bool mathPristine = true);
+                               bool mathPristine = true, bool enableBroContracts = false);
 
 // Classifies the structured host object kind returned by `call`
 // (`el.getBoundingClientRect()` -> `DOMRect`, `document.createElement(...)` ->
-// `DOMElement`, `bro.sys.info()` -> `BroSysInfo`, etc.).
+// `DOMElement`, and `bro.sys.info()` -> `BroSysInfo` when `enableBroContracts`).
 HostObjectKind classifyHostCallReturnedObject(const ast::Call& call,
-                                              const UserBindingPredicate& isUserBound);
+                                              const UserBindingPredicate& isUserBound,
+                                              bool enableBroContracts = false);
 
 // Returns the guaranteed property type on a known `HostObjectKind`, or
 // `Type::dynamic()` if the property is not covered by a host contract.
 Type hostObjectPropertyType(HostObjectKind kind, std::string_view prop);
 
 // Returns the guaranteed type of member read `m` when it matches a host/DOM
-// global property, `bro.*` namespace property, chained host object call
-// (`el.getBoundingClientRect().width`), or tracked local `HostObjectKind`
-// binding (`const rect = el.getBoundingClientRect(); rect.width`).
+// global property, `bro.*` namespace property (when `enableBroContracts`),
+// chained host object call (`el.getBoundingClientRect().width`), or tracked
+// local `HostObjectKind` binding (`const rect = el.getBoundingClientRect(); rect.width`).
 Type classifyHostMemberReadType(const ast::MemberAccess& m,
                                 const UserBindingPredicate& isUserBound,
                                 const HostObjectLookup& lookupHostObj,
-                                bool mathPristine = true);
+                                bool mathPristine = true,
+                                bool enableBroContracts = false);
 
 // Classifies the nullability of a host/DOM API call (`document.getElementById`,
-// `document.querySelector`, `el.closest`, `localStorage.getItem`,
-// `bro.displays.byId`, etc.).
+// `document.querySelector`, `el.closest`, `localStorage.getItem`, etc.).
 HostNullability classifyHostCallNullability(const ast::Call& call,
-                                            const UserBindingPredicate& isUserBound);
+                                            const UserBindingPredicate& isUserBound,
+                                            bool enableBroContracts = false);
 
 // Classifies the nullability of a host/DOM property read
 // (`document.activeElement`, `el.parentElement`, `el.firstElementChild`,

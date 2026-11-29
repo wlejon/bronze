@@ -531,6 +531,7 @@ std::optional<InferenceResult> inferModule(const ast::Module& module, Diagnostic
 
     bool hostOverridesMath = false;
     bool hostOverridesNumber = false;
+    bool hostHasBro = false;
     std::vector<std::string> hostClaimNames;
     if (hostGlobals != nullptr) {
         for (const auto& g : *hostGlobals) {
@@ -538,6 +539,7 @@ std::optional<InferenceResult> inferModule(const ast::Module& module, Diagnostic
             // two are pinned on (realm.cpp, rtPinLockedGlobals).
             if (g == "Math") hostOverridesMath = true;
             if (g == "Number") hostOverridesNumber = true;
+            if (g == "bro") hostHasBro = true;
             // A host-provided constructor is not the builtin the typed-array
             // proof names; feeding it to the module-scope set makes every
             // claim site see a user binding and stand down.
@@ -553,6 +555,7 @@ std::optional<InferenceResult> inferModule(const ast::Module& module, Diagnostic
     ModuleContext mod;
     mod.result = &result;
     mod.diags = &diags;
+    mod.hostHasBro = hostHasBro;
     for (const auto& name : ast::getScopeDeclarations(module.body)) {
         mod.moduleScopeNames.insert(name);
     }

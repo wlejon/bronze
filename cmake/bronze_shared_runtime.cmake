@@ -28,10 +28,15 @@
 option(BRONZE_BUILD_SHARED_RUNTIME
        "Build bronze's runtime as a shared library (the loadable-module host path)"
        ${BRONZE_IS_TOP_LEVEL})
+option(BRONZE_SHARED_INITIAL_EXEC_TLS
+       "Use initial-exec TLS model for bronze_runtime_shared on Linux (faster, but disables dlopen)"
+       ON)
 
 if(NOT BRONZE_BUILD_SHARED_RUNTIME)
     return()
 endif()
+
+find_package(Threads REQUIRED)
 
 include(${CMAKE_CURRENT_LIST_DIR}/bronze_abi_exports.cmake)
 
@@ -77,12 +82,17 @@ set_source_files_properties("${BRONZE_SELFHOST_OBJECT}" PROPERTIES EXTERNAL_OBJE
 target_sources(bronze_runtime_shared PRIVATE "${BRONZE_SELFHOST_OBJECT}")
 add_dependencies(bronze_runtime_shared bronze_selfhost)
 
-target_include_directories(bronze_runtime_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(bronze_runtime_shared
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
 if(DEFINED BRASS_ROOT AND EXISTS "${BRASS_ROOT}/include")
-    target_include_directories(bronze_runtime_shared PUBLIC "${BRASS_ROOT}/include")
+    target_include_directories(bronze_runtime_shared PUBLIC $<BUILD_INTERFACE:${BRASS_ROOT}/include>)
 elseif(TARGET brass)
     target_include_directories(bronze_runtime_shared PUBLIC
-        $<TARGET_PROPERTY:brass,INTERFACE_INCLUDE_DIRECTORIES>)
+        $<BUILD_INTERFACE:$<TARGET_PROPERTY:brass,INTERFACE_INCLUDE_DIRECTORIES>>)
 endif()
 
 target_link_libraries(bronze_runtime_shared PRIVATE
@@ -97,7 +107,11 @@ target_link_libraries(bronze_runtime_shared PRIVATE
     bronze::support
     bronze::modules
     bronze::selfhost_il
+    Threads::Threads
 )
+if(UNIX)
+    target_link_libraries(bronze_runtime_shared PRIVATE ${CMAKE_DL_LIBS})
+endif()
 
 # BRONZE_ABI_FINGERPRINT, copied off the target that computes it rather than
 # recomputed: two hashes of one header are two chances to disagree.
@@ -117,7 +131,7 @@ target_compile_definitions(bronze_runtime_shared PRIVATE BRONZE_EMBED_SHARED_BUI
 # read called __tls_get_addr, 8-10% of an AOT program's time in object_graph
 # and mesh_churn_2k. Compiled modules are dlopen'd but reach thread state
 # through the pinned TLS register, not C++ thread_local.
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE AND NOT WIN32)
+if(BRONZE_SHARED_INITIAL_EXEC_TLS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE AND NOT WIN32)
     target_compile_options(bronze_runtime_shared PRIVATE -ftls-model=initial-exec)
     # brass's own thread-locals (the generated-code entry scopes, the GC's
     # thread state, exception state) are linked into this library from the
@@ -133,6 +147,8 @@ target_compile_definitions(bronze_runtime_shared INTERFACE BRONZE_EMBED_SHARED)
 
 set_target_properties(bronze_runtime_shared PROPERTIES
     POSITION_INDEPENDENT_CODE ON
+    EXPORT_NAME runtime_shared
+    MACOSX_RPATH ON
     # CMake's "export everything" convenience is exactly what this target must
     # not do: the surface is the generated list plus the annotated C++ API.
     WINDOWS_EXPORT_ALL_SYMBOLS OFF

@@ -181,6 +181,7 @@ struct ModuleContext {
     // this bit an unshadowed `Number.EPSILON` is 21.1.2's constant, since the
     // value properties themselves are non-writable and non-configurable.
     bool numberPristine = false;
+    bool hostHasBro = false;
     bool failed = false;
 
     // ---- interprocedural identity (method_ident.h) --------------------------

@@ -167,7 +167,8 @@ Type FlowAnalyzer::exprKind(const ast::Expr& e) {
                     return it != scope_.hostObjectBindings.end() ? it->second
                                                                  : HostObjectKind::None;
                 },
-                mod_.mathPristine);
+                mod_.mathPristine,
+                mod_.hostHasBro);
             if (!hostPropT.is(TypeKind::Dynamic)) return hostPropT;
         }
         // A field of a class the layout analysis modelled: the type joined over
@@ -526,7 +527,7 @@ Type FlowAnalyzer::call(const ast::Call& c) {
         }
         if (isHostCallReturningNumber(
                 c, [this](const std::string& id) { return resolvesToUserBinding(id); },
-                mod_.mathPristine)) {
+                mod_.mathPristine, mod_.hostHasBro)) {
             return Type::number();
         }
     }

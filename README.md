@@ -151,6 +151,28 @@ working tree at `../brass` is used when there is one, otherwise configure fetche
 the head of brass's main (`cmake/bro_deps.cmake`; a release tag's
 `cmake/bro_lock.cmake` fixes the commit).
 
+## Embedding Bronze
+
+Bronze can be embedded from C11, C++20, or any FFI-capable language (Rust, Zig, Go, Python) via `<bronze/bronze_c_api.h>` and `bronze_runtime_shared`.
+
+```bash
+cmake --preset dev
+cmake --build --preset dev
+cmake --install build/dev --prefix /usr/local
+```
+
+```cmake
+find_package(bronze CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE bronze::runtime_shared)
+```
+
+Or with `pkg-config`:
+```bash
+cc main.c $(PKG_CONFIG_PATH=/usr/local/lib/pkgconfig pkg-config --cflags --libs bronze) -o app
+```
+
+See [docs/embedding.md](docs/embedding.md) and [`examples/`](examples) (`c_eval`, `c_host_functions`, `cpp_embed`).
+
 ## Testing
 
 Correctness rests on a differential suite

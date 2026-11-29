@@ -129,6 +129,8 @@ std::optional<fs::path> findSharedRuntimeDir() {
         std::vector<fs::path> candidates;
         const fs::path exeDir = getExecutableDir();
         candidates.push_back(exeDir);
+        candidates.push_back(exeDir / ".." / "lib");
+        candidates.push_back(exeDir / ".." / "lib64");
         candidates.push_back(exeDir / "shared");
         candidates.push_back(exeDir / ".." / "shared");
         candidates.push_back(exeDir / ".." / ".." / "shared");

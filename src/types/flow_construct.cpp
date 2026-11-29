@@ -579,7 +579,8 @@ void FlowAnalyzer::noteVarInit(const std::string& name, const ast::Expr& init, b
     }
     if (const auto* callInit = ast::exactAs<const ast::Call*>(&init)) {
         const HostObjectKind kind = classifyHostCallReturnedObject(
-            *callInit, [this](const std::string& id) { return resolvesToUserBinding(id); });
+            *callInit, [this](const std::string& id) { return resolvesToUserBinding(id); },
+            mod_.hostHasBro);
         if (kind != HostObjectKind::None) {
             scope_.hostObjectBindings[name] = kind;
         }

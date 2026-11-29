@@ -26,3 +26,6 @@ bronze_add_module(embed
         abi
         support
 )
+target_include_directories(bronze_embed PUBLIC
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+)

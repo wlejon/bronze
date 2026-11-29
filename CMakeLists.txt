@@ -58,6 +58,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+find_package(Threads REQUIRED)
+
 # The runtime's C++ -> compiled-code trampoline is assembly
 # (src/runtime/enter_js*.{asm,S}). Enabled here rather than in src/runtime
 # because the shared runtime (cmake/bronze_shared_runtime.cmake) compiles the
@@ -81,6 +85,8 @@ include(cmake/bronze_module.cmake)
 # libraries and neither the test executables nor doctest as a dependency, and
 # a bronze developer must never have to remember to turn its own ratchets on.
 option(BRONZE_BUILD_TESTS "Build bronze's test binaries and register its ctest tests" OFF)
+option(BRONZE_BUILD_CLI "Build bronze CLI executable and driver" ${BRONZE_IS_TOP_LEVEL})
+option(BRONZE_INSTALL "Generate CMake install rules for bronze" ${BRONZE_IS_TOP_LEVEL})
 
 if(BRONZE_BUILD_TESTS)
     enable_testing()
@@ -119,7 +125,9 @@ add_subdirectory(src/rt)
 add_subdirectory(src/runtime)
 add_subdirectory(src/embed)
 add_subdirectory(src/eval)
-add_subdirectory(src/cli)
+if(BRONZE_BUILD_CLI OR BRONZE_BUILD_TESTS OR BRONZE_IS_TOP_LEVEL)
+    add_subdirectory(src/cli)
+endif()
 add_subdirectory(src/selfhost)
 # The runtime again, as a DLL/.so/.dylib. After every module it is built from,
 # because it reads their source lists off the targets rather than relisting
@@ -127,6 +135,111 @@ add_subdirectory(src/selfhost)
 # runtime is only what one links against.
 include(cmake/bronze_shared_runtime.cmake)
 add_subdirectory(src/host)
+
+if(BRONZE_INSTALL)
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/bronze"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_access.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_clone.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_gc.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_handle.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_host_class.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_native.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_object_builder.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_profiler.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_typed_array.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/embed")
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/compartment.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/host_globals.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/host_interrupt.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/interpreted_frames.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/native_handle.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/profiler.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/value.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/runtime")
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_abi.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_abi_functions.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_abi_layout.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_abi_tls.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_native_type.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/abi")
+
+    if(TARGET bronze)
+        install(TARGETS bronze
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+    if(TARGET bronze_host)
+        if(WIN32)
+            install(TARGETS bronze_host
+                RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+        else()
+            install(TARGETS bronze_host
+                RUNTIME DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+        endif()
+    endif()
+    if(TARGET bronze_runtime_shared)
+        install(TARGETS bronze_runtime_shared
+            EXPORT bronzeTargets
+            ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+            LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
+        install(EXPORT bronzeTargets
+            FILE bronzeTargets.cmake
+            NAMESPACE bronze::
+            DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/bronze")
+
+        configure_package_config_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bronzeConfig.cmake.in"
+            "${CMAKE_CURRENT_BINARY_DIR}/bronzeConfig.cmake"
+            INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/bronze")
+
+        write_basic_package_version_file(
+            "${CMAKE_CURRENT_BINARY_DIR}/bronzeConfigVersion.cmake"
+            VERSION ${PROJECT_VERSION}
+            COMPATIBILITY SameMajorVersion)
+
+        install(FILES
+            "${CMAKE_CURRENT_BINARY_DIR}/bronzeConfig.cmake"
+            "${CMAKE_CURRENT_BINARY_DIR}/bronzeConfigVersion.cmake"
+            DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/bronze")
+
+        if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+            set(BRONZE_PC_PREFIX "${CMAKE_INSTALL_PREFIX}")
+            set(BRONZE_PC_LIBDIR "${CMAKE_INSTALL_LIBDIR}")
+        else()
+            file(RELATIVE_PATH _bronze_pc_rel "/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/")
+            string(REGEX REPLACE "/$" "" _bronze_pc_rel "${_bronze_pc_rel}")
+            set(BRONZE_PC_PREFIX "\${pcfiledir}/${_bronze_pc_rel}")
+            set(BRONZE_PC_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+        endif()
+        if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+            set(BRONZE_PC_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}")
+        else()
+            set(BRONZE_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+        endif()
+        set(BRONZE_PC_CFLAGS "")
+        if(WIN32)
+            set(BRONZE_PC_CFLAGS " -DBRONZE_EMBED_SHARED")
+        endif()
+        set(BRONZE_PC_LIBS_PRIVATE "")
+        if(APPLE)
+            set(BRONZE_PC_LIBS_PRIVATE "-lpthread -lc++")
+        elseif(UNIX)
+            set(BRONZE_PC_LIBS_PRIVATE "-lpthread -ldl -lm -lstdc++")
+        endif()
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bronze.pc.in"
+            "${CMAKE_CURRENT_BINARY_DIR}/bronze.pc"
+            @ONLY)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bronze.pc"
+            DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
+    endif()
+endif()
 
 if(BRONZE_IS_TOP_LEVEL)
     add_subdirectory(tools)

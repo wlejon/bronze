@@ -45,7 +45,7 @@ bool isBroNamespaceNumericProperty(std::string_view subNamespace, std::string_vi
 }
 
 bool isHostCallReturningNumber(const ast::Call& call, const UserBindingPredicate& isUserBound,
-                               bool mathPristine) {
+                               bool mathPristine, bool enableBroContracts) {
     if (call.optional) return false;
     for (const auto& arg : call.args) {
         if (ast::exactAs<const ast::SpreadElement*>(arg.get()) != nullptr) return false;
@@ -92,7 +92,7 @@ bool isHostCallReturningNumber(const ast::Call& call, const UserBindingPredicate
         const auto* rootId = ast::exactAs<const ast::Ident*>(outerMem->object.get());
         if (rootId == nullptr) return false;
         if (isUserBound && isUserBound(rootId->name)) return false;
-        if (rootId->name == "bro") {
+        if (enableBroContracts && rootId->name == "bro") {
             if (outerMem->property == "sys" &&
                 (member->property == "now" || member->property == "uptimeMs") &&
                 call.args.empty()) {
@@ -118,7 +118,8 @@ bool isHostCallReturningNumber(const ast::Call& call, const UserBindingPredicate
 }
 
 HostObjectKind classifyHostCallReturnedObject(const ast::Call& call,
-                                              const UserBindingPredicate& isUserBound) {
+                                              const UserBindingPredicate& isUserBound,
+                                              bool enableBroContracts) {
     if (call.optional) return HostObjectKind::None;
     const auto* member = ast::exactAs<const ast::MemberAccess*>(call.callee.get());
     if (member == nullptr || member->optional || member->isPrivate) return HostObjectKind::None;
@@ -143,7 +144,7 @@ HostObjectKind classifyHostCallReturnedObject(const ast::Call& call,
         if (rootId == nullptr || (isUserBound && isUserBound(rootId->name))) {
             return HostObjectKind::None;
         }
-        if (rootId->name == "bro") {
+        if (enableBroContracts && rootId->name == "bro") {
             if (outerMem->property == "sys" &&
                 (member->property == "info" || member->property == "memoryInfo" ||
                  member->property == "cpuInfo") &&
@@ -224,7 +225,8 @@ Type hostObjectPropertyType(HostObjectKind kind, std::string_view prop) {
 Type classifyHostMemberReadType(const ast::MemberAccess& m,
                                 const UserBindingPredicate& isUserBound,
                                 const HostObjectLookup& lookupHostObj,
-                                bool mathPristine) {
+                                bool mathPristine,
+                                bool enableBroContracts) {
     if (m.optional || m.isPrivate || m.property.empty()) return Type::dynamic();
 
     if (const auto* baseId = ast::exactAs<const ast::Ident*>(m.object.get())) {
@@ -247,7 +249,7 @@ Type classifyHostMemberReadType(const ast::MemberAccess& m,
     }
 
     if (const auto* baseCall = ast::exactAs<const ast::Call*>(m.object.get())) {
-        const HostObjectKind kind = classifyHostCallReturnedObject(*baseCall, isUserBound);
+        const HostObjectKind kind = classifyHostCallReturnedObject(*baseCall, isUserBound, enableBroContracts);
         if (kind != HostObjectKind::None) {
             return hostObjectPropertyType(kind, m.property);
         }
@@ -259,7 +261,7 @@ Type classifyHostMemberReadType(const ast::MemberAccess& m,
         const auto* rootId = ast::exactAs<const ast::Ident*>(outerMem->object.get());
         if (rootId == nullptr) return Type::dynamic();
         if (isUserBound && isUserBound(rootId->name)) return Type::dynamic();
-        if (rootId->name == "bro" &&
+        if (enableBroContracts && rootId->name == "bro" &&
             isBroNamespaceNumericProperty(outerMem->property, m.property)) {
             return Type::number();
         }
@@ -273,7 +275,8 @@ Type classifyHostMemberReadType(const ast::MemberAccess& m,
 }
 
 HostNullability classifyHostCallNullability(const ast::Call& call,
-                                            const UserBindingPredicate& isUserBound) {
+                                            const UserBindingPredicate& isUserBound,
+                                            bool enableBroContracts) {
     if (call.optional) return HostNullability::MaybeNullish;
     const auto* member = ast::exactAs<const ast::MemberAccess*>(call.callee.get());
     if (member == nullptr || member->optional || member->isPrivate) {
@@ -348,7 +351,7 @@ HostNullability classifyHostCallNullability(const ast::Call& call,
         if (rootId == nullptr || (isUserBound && isUserBound(rootId->name))) {
             return HostNullability::Unknown;
         }
-        if (rootId->name == "bro") {
+        if (enableBroContracts && rootId->name == "bro") {
             if (outerMem->property == "displays" &&
                 (member->property == "primary" || member->property == "byId")) {
                 return HostNullability::MaybeNullish;

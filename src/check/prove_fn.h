@@ -18,6 +18,7 @@ struct ProveOptions {
     bool synthesizeTests = true;
     bool strictDomNullability = true;
     std::string fnName;
+    std::vector<std::string> hostGlobals;
 };
 
 struct ProofCertificateReport {

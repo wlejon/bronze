@@ -34,14 +34,25 @@ if(MSVC)
     target_link_options(bronze_stage0 PRIVATE /FORCE:MULTIPLE)
 endif()
 
+set(BRONZE_STAGE0_EXECUTABLE "" CACHE FILEPATH
+    "Prebuilt host bronze_stage0 executable for cross-compilation")
 set(BRONZE_SELFHOST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/bronze_selfhost${CMAKE_CXX_OUTPUT_EXTENSION}"
     CACHE INTERNAL "The compiled self-hosted builtins")
-add_custom_command(
-    OUTPUT "${BRONZE_SELFHOST_OBJECT}"
-    COMMAND bronze_stage0 "${BRONZE_SELFHOST_OBJECT}"
-    DEPENDS bronze_stage0 "${CMAKE_CURRENT_SOURCE_DIR}/builtins.js"
-    COMMENT "Compiling the self-hosted builtins"
-    VERBATIM)
+if(BRONZE_STAGE0_EXECUTABLE AND EXISTS "${BRONZE_STAGE0_EXECUTABLE}")
+    add_custom_command(
+        OUTPUT "${BRONZE_SELFHOST_OBJECT}"
+        COMMAND "${BRONZE_STAGE0_EXECUTABLE}" "${BRONZE_SELFHOST_OBJECT}"
+        DEPENDS "${BRONZE_STAGE0_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/builtins.js"
+        COMMENT "Compiling the self-hosted builtins (using BRONZE_STAGE0_EXECUTABLE)"
+        VERBATIM)
+else()
+    add_custom_command(
+        OUTPUT "${BRONZE_SELFHOST_OBJECT}"
+        COMMAND bronze_stage0 "${BRONZE_SELFHOST_OBJECT}"
+        DEPENDS bronze_stage0 "${CMAKE_CURRENT_SOURCE_DIR}/builtins.js"
+        COMMENT "Compiling the self-hosted builtins"
+        VERBATIM)
+endif()
 set_source_files_properties("${BRONZE_SELFHOST_OBJECT}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
 add_library(bronze_selfhost STATIC "${BRONZE_SELFHOST_OBJECT}")

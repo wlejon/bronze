@@ -61,13 +61,14 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
         rep.error = diags.render(buf);
         return rep;
     }
-    std::vector<std::string> hostGlobals = {"bro"};
-    auto inferred = types::inferModule(*astMod, diags, &hostGlobals);
+    const std::vector<std::string>* hostGlobalsPtr =
+        opts.hostGlobals.empty() ? nullptr : &opts.hostGlobals;
+    auto inferred = types::inferModule(*astMod, diags, hostGlobalsPtr);
     if (diags.hasErrors() || !inferred) {
         rep.error = diags.render(buf);
         return rep;
     }
-    auto ilMod = lower::lowerModule(*astMod, diags, &*inferred, &hostGlobals, &sources);
+    auto ilMod = lower::lowerModule(*astMod, diags, &*inferred, hostGlobalsPtr, &sources);
     if (diags.hasErrors() || !ilMod) {
         rep.error = diags.render(buf);
         return rep;
