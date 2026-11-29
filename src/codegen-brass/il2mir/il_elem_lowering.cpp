@@ -286,9 +286,9 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
         b.position_at_end(bb_slow);
         Value* is_object = nullptr;
         Value* cptr = nullptr;
-        Value* shape = nullptr;
-        receiver_shape(b, obj, is_object, cptr, shape);
-        Value* same_shape = b.build_eq(shape, b.build_load(Type::i64(), cell, 0));
+        Value* rshape = nullptr;
+        receiver_shape(b, obj, is_object, cptr, rshape);
+        Value* same_shape = b.build_eq(rshape, b.build_load(Type::i64(), cell, 0));
         Value* same_key = b.build_eq(key, b.build_load(Type::i64(), cell, 8));
         b.build_br_if(b.build_and(is_object, b.build_and(same_shape, same_key)), bb_cell_hit, bb_other);
         // Another pair: the stub while the site still takes fills, else the
