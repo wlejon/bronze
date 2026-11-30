@@ -130,6 +130,34 @@ inline void visitFunctionValues(uint64_t* w, size_t words, Tracer& t) {
 BRONZE_NOINLINE void traceCellFull(uintptr_t payload, size_t payload_bytes, Tracer& t) {
     auto* w = reinterpret_cast<uint64_t*>(payload);
     const auto* h = reinterpret_cast<const HeapObjectHeader*>(w);
+    if (!runtime::rtHasDynamicModules()) [[likely]] {
+        if (h->tag == static_cast<uint16_t>(Tag::Object)) [[likely]] {
+            const uint16_t flags = h->flags;
+            if (flags == HeapKind::Plain) [[likely]] {
+                const size_t words = std::min<size_t>(h->size, payload_bytes) / sizeof(Value);
+                if (words > 2) t.visit_run(w + 2, words - 2);
+                traceShapePrototype(w, t);
+                return;
+            }
+            if (flags == HeapKind::NumberBlock) return;
+            const size_t words = std::min<size_t>(h->size, payload_bytes) / sizeof(Value);
+            if (flags == HeapKind::ValueBlock || flags == HeapKind::SlotBlock) {
+                if (words > 1) t.visit_run(w + 1, words - 1);
+                return;
+            }
+            if (flags == HeapKind::Array) {
+                if (words > 2 && w[2] != Value::fromUndefined().rawBits()) t.visit(w + 2);
+                if (words > 5) t.visit(w + 5);
+                traceShapePrototype(w, t);
+                return;
+            }
+            if (flags == HeapKind::Function) {
+                visitFunctionValues(w, words, t);
+                traceShapePrototype(w, t);
+                return;
+            }
+        }
+    }
     const ValueWords v = valueWordsOf(payload, payload_bytes);
     if (runtime::rtHasDynamicModules()) {
         if (h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::Function) {
