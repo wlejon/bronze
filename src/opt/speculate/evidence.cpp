@@ -362,7 +362,8 @@ std::optional<SitePlan> Evidence::planSlotKeyed(SiteKind kind, const std::vector
 std::optional<SitePlan> Evidence::planPropWrite(uint32_t /*fn*/, const il::Instruction& inst, const SiteRefs& refs,
                                                 BlockId block, uint32_t index) const {
     const int32_t mode = il::writeMode(inst);
-    if (mode != il::kWriteSloppy && mode != il::kWriteStrict) return std::nullopt;
+    const bool isDefine = mode == il::kWriteDefine;
+    if (mode != il::kWriteSloppy && mode != il::kWriteStrict && !isDefine) return std::nullopt;
     if (inst.operands.size() != 2 || refs.type(inst.operands[0]) != il::Type::Dynamic ||
         refs.type(inst.operands[1]) != il::Type::Dynamic) {
         return std::nullopt;
@@ -370,6 +371,7 @@ std::optional<SitePlan> Evidence::planPropWrite(uint32_t /*fn*/, const il::Instr
     if (inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
     const std::string& key = module_.keyConstants[inst.keyIndex];
     if (!isNamedKey(key)) return std::nullopt;
+    if (isDefine && key == "length") return std::nullopt;
 
     std::vector<std::string> names;
     bool saturated = false;
@@ -377,13 +379,16 @@ std::optional<SitePlan> Evidence::planPropWrite(uint32_t /*fn*/, const il::Instr
         if (h->method || h->ways.empty()) return std::nullopt;
         saturated = h->ways.size() >= BRONZE_ABI_IC_WAYS;
         const bool sample = h->full || h->mega || h->uncached > kMaxUncachedReceivers;
-        if (h->ways.front().form == "accessor") {
+        if (!isDefine && h->ways.front().form == "accessor") {
             if (sample) return std::nullopt;
             return planMember(*h, SiteKind::MemberSet, 1, block, index);
         }
         if (!sample && h->ways.size() == 1 && h->ways.front().form == "own") {
-            return planPropAdd(h->ways.front().receiver, key, block, index);
+            std::optional<SitePlan> plan = planPropAdd(h->ways.front().receiver, key, block, index);
+            if (plan && isDefine) plan->defineWrite = true;
+            return plan;
         }
+        if (isDefine) return std::nullopt;
         for (const spec::HarvestWay& way : h->ways) {
             if (way.form == "store") {
                 names.push_back(way.receiver);

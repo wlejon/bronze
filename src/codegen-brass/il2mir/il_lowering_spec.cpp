@@ -173,8 +173,8 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
         // entry for the slot against the key's index and the attribute bits
         // the access needs; the write form also wants the shape no prototype's.
         //   t = [shape+96] ; t == 0 ? t = bronze_shape_slot_keys(shape) (cold)
-        //   in = slot < [t] ; e = in ? [t + 8 + 8*slot] : 0
-        //   r = (e & mask) == ((key_map[k] + 1) << 2 | bits)
+        //   e = [t + 8 + 8*slot] (for slot < MIN_SLOTS; else bounds-checked)
+        //   r = (e & mask) == ((key_map[k] << SHIFT) | bits)
         case BronzeOp::ShapeHasOwn: {
             if (!need(1)) return false;
             const int64_t slot = inst.imm_i64 >> kHasOwnSlotShift;
@@ -194,13 +194,22 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             b.position_at_end(build);
             b.build_br(have, {b.build_call("bronze_shape_slot_keys", Type::i64(), {shape})});
             b.position_at_end(have);
-            Value* count = with_alias_class(b.build_load(Type::i64(), table, 0), kRuntimeWordAliasClass);
-            Value* in = b.build_ult(iconst64(b, static_cast<uint64_t>(slot)), count);
-            // Past the count the entry is read as 0 through the table's own
-            // first word, which is in bounds: no branch.
-            Value* at = b.build_select(in, b.build_add(table, iconst64(b, 8 + 8 * static_cast<uint64_t>(slot))), table);
-            Value* entry = b.build_select(
-                in, with_alias_class(b.build_load(Type::i64(), at, 0), kRuntimeWordAliasClass), iconst64(b, 0));
+            Value* entry = nullptr;
+            if (slot >= 0 && static_cast<uint64_t>(slot) < BRONZE_ABI_SLOTKEY_MIN_SLOTS) {
+                entry = with_alias_class(
+                    b.build_load(Type::i64(), table, static_cast<int32_t>(8 + 8 * static_cast<uint64_t>(slot))),
+                    kRuntimeWordAliasClass);
+                if (auto* li = entry->defining_instruction()) li->set_non_trapping_load(true);
+            } else {
+                Value* count = with_alias_class(b.build_load(Type::i64(), table, 0), kRuntimeWordAliasClass);
+                Value* in = b.build_ult(iconst64(b, static_cast<uint64_t>(slot)), count);
+                // Past the count the entry is read as 0 through the table's own
+                // first word, which is in bounds: no branch.
+                Value* at =
+                    b.build_select(in, b.build_add(table, iconst64(b, 8 + 8 * static_cast<uint64_t>(slot))), table);
+                entry = b.build_select(
+                    in, with_alias_class(b.build_load(Type::i64(), at, 0), kRuntimeWordAliasClass), iconst64(b, 0));
+            }
             // The bits the mode asks for, and the ones it does not care about:
             // a read takes either representation (a double slot's word is the
             // Number's Value), a Number read only a double slot, a store only
@@ -211,9 +220,8 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
                                      (number == write ? BRONZE_ABI_SLOTKEY_NUMBER : 0u);
             const uint64_t mask = ~uint64_t{ignored};
             Value* key = b.build_zext_i64(get_key_id(b, inst.index));
-            Value* want = b.build_or(b.build_shl(b.build_add(key, iconst64(b, 1)),
-                                                 iconst64(b, BRONZE_ABI_SLOTKEY_KEY_SHIFT)),
-                                     iconst64(b, need_bits));
+            Value* want = b.build_add(b.build_shl(key, iconst64(b, BRONZE_ABI_SLOTKEY_KEY_SHIFT)),
+                                      iconst64(b, need_bits));
             Value* match = b.build_eq(ignored == 0 ? entry : b.build_and(entry, iconst64(b, mask)), want);
             if (write) {
                 Value* proto = with_alias_class(

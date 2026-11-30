@@ -428,6 +428,13 @@ typedef struct bronze_code_range {
 #define BRONZE_ABI_PROTO_EPOCH_FIRST    2
 #define BRONZE_ABI_PROTO_EPOCH_STEP     2
 
+/* Shape::slot_keys always allocates at least BRONZE_ABI_SLOTKEY_MIN_SLOTS zeroed
+ * entries past word 0, so slots < BRONZE_ABI_SLOTKEY_MIN_SLOTS can be read
+ * without a bounds check. Valid data entries carry bit 0 (BRONZE_ABI_SLOTKEY_DATA)
+ * set and store the raw key index shifted left by BRONZE_ABI_SLOTKEY_KEY_SHIFT
+ * (no +1 bias needed since zeroed empty/non-data entries have bit 0 clear). */
+#define BRONZE_ABI_SLOTKEY_MIN_SLOTS    16u
+
 /* C-type expansion of the tokens, scoped to the prototype block below and
  * #undef'd after, so consumers can rebind the tokens. */
 #define BRONZE_ABI_U64    uint64_t

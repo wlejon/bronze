@@ -86,7 +86,7 @@ void rewritePropAdd(RewriteContext& ctx, const SitePlan& plan) {
     assert(plan.kind == SiteKind::PropAdd && plan.shapes.size() == 2);
     GuardBuilder b(ctx, plan.block, plan.index);
     const il::Instruction& site = b.site();
-    assert(site.op == il::Op::PropSet && !il::isDefineWrite(site) && site.result == il::kNoValue);
+    assert(site.op == il::Op::PropSet && (plan.defineWrite == il::isDefineWrite(site)) && site.result == il::kNoValue);
     const ValueId object = site.operands[0];
     const ValueId value = site.operands[1];
     const ShapeSlot& from = plan.shapes[0];
@@ -98,13 +98,48 @@ void rewritePropAdd(RewriteContext& ctx, const SitePlan& plan) {
     cell.toCell = ctx.cells.cellFor(to.key);
     cell.slot = to.slot;
     const auto c = static_cast<int32_t>(protoCellFor(ctx.module, cell));
+    const bool number = holdsNumber(b, to);
+
+    if (plan.defineWrite) {
+        guardShape(b, object, from.key);
+        BlockId join = il::kNoBlock;
+        if (number) {
+            join = b.newBlock();
+            const BlockId add = b.newBlock();
+            b.branch(b.emit(il::Op::IsNumber, il::Type::Bool, {value}), add, {}, b.genericArm(join, {}, true), {});
+            b.moveTo(add);
+            ++ctx.stats.numberSlotStores;
+        }
+        il::Instruction publish;
+        publish.op = il::Op::ProtoPublish;
+        publish.type = il::Type::Void;
+        publish.immI32 = c;
+        std::vector<il::Instruction> work;
+        work.push_back(std::move(publish));
+        b.guardTo(b.emit(il::Op::ProtoCell, il::Type::Bool, {}, c), true, b.exitBeforeWith(std::move(work)));
+
+        il::Instruction store;
+        store.op = il::Op::SlotStore;
+        store.type = il::Type::Void;
+        store.operands = {object, value};
+        store.immI32 = to.slot;
+        b.emitInst(std::move(store));
+        const ValueId toShape = b.emit(il::Op::ShapeCell, il::Type::Ptr, {}, static_cast<int32_t>(cell.toCell));
+        b.emit(il::Op::ShapeStore, il::Type::Void, {object, toShape});
+        if (join != il::kNoBlock) {
+            b.jump(join);
+            b.moveTo(join);
+        }
+        b.finish();
+        ++ctx.stats.propAdds;
+        return;
+    }
 
     // A receiver already at `to` stores into the slot, as a PROPERTY WRITE
     // does: the way an add fills is the one later stores to the key hit, so
     // the harvest's `own` way names both. That arm is off the add's failing
     // edge, cold, so an add the redundancy pass proves (a constructor's run of
     // adds) keeps one test.
-    const bool number = holdsNumber(b, to);
     const ValueId shape = emitShapeOf(b, object);
     const BlockId adds = b.newBlock();
     const BlockId stored = b.newBlock();

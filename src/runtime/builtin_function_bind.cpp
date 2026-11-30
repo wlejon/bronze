@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -132,6 +133,21 @@ uint64_t boundCallTrampoline(uint64_t envBits, uint64_t thisBits, uint32_t argc,
                                bound + args.count(), block.data());
 }
 
+static thread_local const StringHeader* t_lastBoundTarget = nullptr;
+static thread_local StringHeader* t_lastBoundName = nullptr;
+static thread_local std::unordered_map<const StringHeader*, StringHeader*>* t_boundNames = nullptr;
+
+// Zero-allocation O(1) lookup of an already-interned `"bound <name>"` header.
+StringHeader* boundNameCached(const StringHeader* targetName) noexcept {
+    if (targetName == t_lastBoundTarget) return t_lastBoundName;
+    if (!t_boundNames) return nullptr;
+    const auto it = t_boundNames->find(targetName);
+    if (it == t_boundNames->end()) return nullptr;
+    t_lastBoundTarget = targetName;
+    t_lastBoundName = it->second;
+    return it->second;
+}
+
 // "bound " + the target's name (20.2.3.2 step 4 via SetFunctionName's prefix),
 // as the arena-interned header a FunctionHeader's `name` field must be.
 // Memoized on the TARGET's name pointer — itself arena-interned and immortal —
@@ -139,14 +155,14 @@ uint64_t boundCallTrampoline(uint64_t envBits, uint64_t thisBits, uint32_t argc,
 // A bind chain still pays one per level ("bound f", "bound bound f", ...),
 // which is as many distinct names as the program can observe.
 StringHeader* boundName(const StringHeader* targetName) {
-    static thread_local std::vector<std::pair<const StringHeader*, StringHeader*>> memo;
-    for (const auto& entry : memo) {
-        if (entry.first == targetName) return entry.second;
-    }
+    if (StringHeader* hit = boundNameCached(targetName)) return hit;
     const std::string text = "bound " + rtUtf8Chars(targetName);
     StringHeader* tmp = StringHeader::createFromUTF8(rtHeap(), std::string_view(text));
     StringHeader* interned = StringHeader::internToArena(rtArena(), tmp);
-    memo.emplace_back(targetName, interned);
+    if (!t_boundNames) t_boundNames = new std::unordered_map<const StringHeader*, StringHeader*>();
+    t_boundNames->emplace(targetName, interned);
+    t_lastBoundTarget = targetName;
+    t_lastBoundName = interned;
     return interned;
 }
 
@@ -204,9 +220,8 @@ uint64_t rtFunctionBindBuiltin(uint64_t, uint64_t thisBits, uint32_t argc, const
         target.get().asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
         fn->setRealmSlot(target.get().asObject<FunctionHeader>()->realmSlot());
     }
-    Rooted<Value> fnRoot{Value::fromObject(fn)};
-
     if (targetIsProxy) {
+        Rooted<Value> fnRoot{Value::fromObject(fn)};
         // 10.4.1.3 step 1 and 20.2.3.2 steps 3-6 spelled as the internal
         // methods they are, in their order: [[GetPrototypeOf]], then
         // HasOwnProperty(Target, "length"), Get(Target, "length") if it has
@@ -249,12 +264,20 @@ uint64_t rtFunctionBindBuiltin(uint64_t, uint64_t thisBits, uint32_t argc, const
     const FunctionHeader* targetFn = target.get().asObject<FunctionHeader>();
     if (targetFn->name != nullptr) {
         const uint32_t targetLength = targetFn->length;
-        StringHeader* named = boundName(targetFn->name);  // allocates
-        FunctionHeader* live = fnRoot.get().asObject<FunctionHeader>();
-        live->name = named;
-        live->length = targetLength > boundCount ? targetLength - boundCount : 0;
+        const uint32_t boundLength = targetLength > boundCount ? targetLength - boundCount : 0;
+        if (StringHeader* cached = boundNameCached(targetFn->name)) {
+            fn->name = cached;
+            fn->length = boundLength;
+        } else {
+            Rooted<Value> fnRoot{Value::fromObject(fn)};
+            StringHeader* named = boundName(targetFn->name);  // allocates
+            FunctionHeader* live = fnRoot.get().asObject<FunctionHeader>();
+            live->name = named;
+            live->length = boundLength;
+            return fnRoot.get().rawBits();
+        }
     }
-    return fnRoot.get().rawBits();
+    return Value::fromObject(fn).rawBits();
 }
 
 // The brand and the cell, for `bronze_construct`'s unwrapping. True only for a

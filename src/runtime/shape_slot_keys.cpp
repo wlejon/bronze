@@ -43,23 +43,24 @@ const uint64_t* buildSlotKeys(const Shape* shape) {
     }
     // The absent cache (bronze_abi_layout.h BRONZE_ABI_SLOTKEY_LACKS_ENTRIES)
     // sits before word 0, empty until a `shape.lacks` miss fills an entry.
+    // Pad to at least BRONZE_ABI_SLOTKEY_MIN_SLOTS so `shape.has_own` on low
+    // slots avoids the table length check cleanly.
+    const uint32_t allocCount = std::max(count, uint32_t{BRONZE_ABI_SLOTKEY_MIN_SLOTS});
     constexpr size_t kLacksWords = BRONZE_ABI_SLOTKEY_LACKS_BYTES / sizeof(uint64_t);
-    auto* block = static_cast<uint64_t*>(rtArena().allocate(sizeof(uint64_t) * (kLacksWords + 1 + count)));
+    auto* block = static_cast<uint64_t*>(rtArena().allocate(sizeof(uint64_t) * (kLacksWords + 1 + allocCount)));
     std::fill(block, block + kLacksWords, uint64_t{0});
     uint64_t* table = block + kLacksWords;
-    table[0] = count;
-    std::fill(table + 1, table + 1 + count, uint64_t{0});
+    table[0] = allocCount;
+    std::fill(table + 1, table + 1 + allocCount, uint64_t{0});
     for (const Shape* node : nodes) {
+        if (node->accessor || node->repr == SlotRepr::Object) continue;
         const StringHeader* name = node->key.string();
         if (name == nullptr) continue;  // a symbol: no key index names it
         uint32_t index = 0;
         if (!rtKeyIndexOf(rtUtf8Chars(name), index)) continue;  // no module names it
-        uint64_t entry = (uint64_t{index} + 1) << BRONZE_ABI_SLOTKEY_KEY_SHIFT;
-        if (!node->accessor && node->repr != SlotRepr::Object) {
-            entry |= BRONZE_ABI_SLOTKEY_DATA;
-            if (node->writable) entry |= BRONZE_ABI_SLOTKEY_WRITABLE;
-            if (node->repr == SlotRepr::Double) entry |= BRONZE_ABI_SLOTKEY_NUMBER;
-        }
+        uint64_t entry = (uint64_t{index} << BRONZE_ABI_SLOTKEY_KEY_SHIFT) | BRONZE_ABI_SLOTKEY_DATA;
+        if (node->writable) entry |= BRONZE_ABI_SLOTKEY_WRITABLE;
+        if (node->repr == SlotRepr::Double) entry |= BRONZE_ABI_SLOTKEY_NUMBER;
         table[1 + node->slot_index] = entry;
     }
     return table;

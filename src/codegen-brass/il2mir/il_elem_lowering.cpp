@@ -869,8 +869,7 @@ Value* PropertyLoweringHelper::lower_is_typed_array(Builder& b, Value* obj, int6
     b.build_br_if(is_view, bb_view, {}, bb_merge, {b.build_iconst_i32(0)});
 
     b.position_at_end(bb_view);
-    Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET),
-                                   kTypedArrayHeaderAliasClass);
+    Value* kind = non_trapping_header(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET));
     Value* kind_ok = any_kind
                          ? b.build_iconst_i32(1)
                          : b.build_eq(kind, b.build_iconst_i32(static_cast<int32_t>(elem_kind)));

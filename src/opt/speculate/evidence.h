@@ -238,6 +238,8 @@ struct SitePlan {
     // absent ones.
     bool absent = false;
     bool absentFirst = false;
+    // PropAdd of a kWriteDefine prop.set (class fields, object literals).
+    bool defineWrite = false;
 };
 
 struct FunctionPlan {
