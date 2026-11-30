@@ -395,7 +395,8 @@ AotRoundtripResult aotRoundtripOptimize(std::string_view fnSource,
         for (const auto& c : candidates) {
             if (c.source == src) return;
         }
-        candidates.push_back({std::move(rule), std::move(src), estimateJsOps(src)});
+        const uint32_t ops = estimateJsOps(src);
+        candidates.push_back({std::move(rule), std::move(src), ops});
     };
 
     // 1. Bronze High-Level AOT Optimization + Structured IL -> JS Decompiler
