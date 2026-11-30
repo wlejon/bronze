@@ -155,6 +155,7 @@ const char* opName(Op op) {
         case Op::KeepAlive: return "keep.alive";
         case Op::IsTypedArray: return "is.typed_array";
         case Op::IsPlainArray: return "is.plain_array";
+        case Op::IsPlainFunction: return "is.plain_function";
         case Op::ObjectLitProto: return "object.proto";
         case Op::ResumePoint: return "resume.point";
         case Op::Leave: return "leave";

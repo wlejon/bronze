@@ -162,6 +162,7 @@ enum class BronzeOp {
     KeepAlive,
     IsTypedArray,
     IsPlainArray,
+    IsPlainFunction,
     IsCollection,   // is.collection (il_op.h): imm_i64 the class
     CollectionOp,   // collection.op (il_op.h): imm_i64 the op
     // `prop.set` / `elem.set` in kWriteDefine mode (il.h): CreateDataPropertyOrThrow.

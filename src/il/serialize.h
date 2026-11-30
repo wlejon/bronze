@@ -72,7 +72,8 @@ namespace bronze::il {
 // 59: Op::MemberClosure (il_op.h) for closure-carrying member cells.
 // 60: Op::StringLength and kTypedArrayAnyKind (il_op.h).
 // 61: Op::StringCharCodeAt (il_op.h).
-inline constexpr uint32_t kFormatVersion = 61;
+// 62: Op::IsPlainFunction (il_op.h).
+inline constexpr uint32_t kFormatVersion = 62;
 
 std::string serializeModule(const Module& module);
 

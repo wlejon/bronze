@@ -682,6 +682,12 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                 diags.error(Span{}, "Function " + fn.name + ": " + opName(inst.op) + " takes one operand and is a bool");
                 return false;
             }
+            if (inst.op == Op::IsPlainFunction &&
+                (inst.operands.size() != 1 || inst.type != Type::Bool || inst.result == kNoValue ||
+                 definedTypes[inst.operands[0]] != Type::Dynamic)) {
+                diags.error(Span{}, "Function " + fn.name + ": is.plain_function takes one dynamic operand and is a bool");
+                return false;
+            }
             // The kind is compared against the view header's kind word, so it
             // must be one of the Number kinds (or the wildcard kTypedArrayAnyKind).
             const int32_t taKind = inst.immI32 & ~kTypedArrayPristineLength;

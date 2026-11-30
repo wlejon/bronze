@@ -844,6 +844,12 @@ enum class Op : uint8_t {
     // canonical NaN when out of bounds, of a string primitive (%s guarded by
     // `typeof.is %s, string`). Pure (strings are immutable), guarded.
     StringCharCodeAt,
+    // a: bool = is.plain_function %v. Whether `v` is a Function object at the
+    // thread's bare function shape (`tls.function_shape`, no own statics or
+    // statics chain) with default [[Prototype]] (`parent == undefined`), so
+    // its [[Get]] of `"call"` reaches frozen `%Function.prototype%.call`.
+    // Reads `Loc::Shapes` (writes may add own properties or change [[Prototype]]).
+    IsPlainFunction,
 };
 
 // typeof.is's immI32: which answer of `typeof` it tests for. kTypeOfNone
@@ -866,7 +872,7 @@ enum TypeOfKind : int32_t {
 inline constexpr int32_t kToStrKeepNumber = 1;
 
 // The last op, for the serializer's range check.
-inline constexpr Op kLastOp = Op::StringCharCodeAt;
+inline constexpr Op kLastOp = Op::IsPlainFunction;
 
 // The intrinsics `fn.native_is` and `math.*` name (immI32): Math functions
 // whose native's code pointer the runtime exports, so a test can compare a

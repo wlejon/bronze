@@ -17,6 +17,7 @@ const char* factKindName(FactKind kind) {
         case FactKind::ShapeSet: return "shape-set";
         case FactKind::DenseArray: return "dense-array";
         case FactKind::PlainArray: return "plain-array";
+        case FactKind::PlainFunction: return "plain-function";
         case FactKind::TypedArray: return "typed-array";
         case FactKind::Array: return "array";
         case FactKind::Callee: return "callee";
@@ -94,6 +95,9 @@ public:
             }
             case il::Op::IsPlainArray:
                 memoryFact(cond, FactKind::PlainArray, truth, d->operands[0], 0, Loc::Shapes, out);
+                return;
+            case il::Op::IsPlainFunction:
+                memoryFact(cond, FactKind::PlainFunction, truth, d->operands[0], 0, Loc::Shapes, out);
                 return;
             case il::Op::IsTypedArray: {
                 // The bare kind test reads nothing that changes, so its fact

@@ -44,7 +44,8 @@ enum class FactKind : uint8_t {
     // object or a shape word as Shape is.
     ShapeSet,
     DenseArray,  // value passes `is.dense_array value, imm`; depends on Shapes, ArrayLen, Elements
-    PlainArray,  // value passes `is.plain_array`; depends on Shapes
+    PlainArray,    // value passes `is.plain_array`; depends on Shapes
+    PlainFunction, // value passes `is.plain_function`; depends on Shapes
     TypedArray,  // value passes `is.typed_array value, imm`; with the pristine bit depends on Shapes, Heap
     Array,       // value is an Array (`is.array`): about the value, it never ends
     Callee,      // value is a function whose code is module function `imm` (`fn.code_is`)

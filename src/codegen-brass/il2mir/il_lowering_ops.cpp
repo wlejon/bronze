@@ -364,6 +364,7 @@ bool is_ops_il_op(BronzeOp op) {
         case BronzeOp::IsDenseArray:
         case BronzeOp::IsTypedArray:
         case BronzeOp::IsPlainArray:
+        case BronzeOp::IsPlainFunction:
         case BronzeOp::IsCollection:
         case BronzeOp::CollectionOp:
         case BronzeOp::IsNullish:
@@ -814,6 +815,12 @@ bool lower_ops_instruction(
 
         case BronzeOp::IsPlainArray: {
             res_val = lowering->prop_lowering().lower_is_plain_array(
+                b, lowering->ensure_type(get_opd(0), Type::i64(), b));
+            return true;
+        }
+
+        case BronzeOp::IsPlainFunction: {
+            res_val = lowering->prop_lowering().lower_is_plain_function(
                 b, lowering->ensure_type(get_opd(0), Type::i64(), b));
             return true;
         }

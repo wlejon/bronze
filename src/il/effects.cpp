@@ -165,6 +165,7 @@ Effects rawEffects(const Instruction& inst) {
         // The array's shape word (bare or not) is what the
         // test reads; a write that changes it is a transition.
         case Op::IsPlainArray:
+        case Op::IsPlainFunction:
         case Op::IsCollection:
             return reading(Loc::Shapes);
         // A TLS word that any delete, prototype change or `forin.keys` may

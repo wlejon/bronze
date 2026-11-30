@@ -129,8 +129,9 @@ std::optional<bool> fnCodeTest(const FactEnv& facts, const ValueView& values, De
                                const il::Instruction& inst) {
     const ValueId x = inst.operands[0];
     if (const auto k = facts.known(FactKind::Callee, x, inst.calleeIndex)) return k;
-    // A closure made here runs the code it was made from.
+    // A closure or resolved function ref runs the code it points at.
     if (const il::Instruction* d = values.defIs(x, Op::CreateFunction)) return d->calleeIndex == inst.calleeIndex;
+    if (const il::Instruction* d = values.defIs(x, Op::FunctionRef)) return d->calleeIndex == inst.calleeIndex;
     if (knownNotObject(facts, def, x)) return false;
     return std::nullopt;
 }
@@ -313,6 +314,9 @@ std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& 
                           knownNotObject(facts, def, x) ? std::optional<bool>(false) : std::nullopt);
         case Op::IsPlainArray:
             return either(facts.known(FactKind::PlainArray, x),
+                          knownNotObject(facts, def, x) ? std::optional<bool>(false) : std::nullopt);
+        case Op::IsPlainFunction:
+            return either(facts.known(FactKind::PlainFunction, x),
                           knownNotObject(facts, def, x) ? std::optional<bool>(false) : std::nullopt);
         case Op::IsTypedArray:
             return either(facts.known(FactKind::TypedArray, x, inst.immI32),

@@ -112,6 +112,7 @@ struct Site {
     const SelfHostLibrary::Builtin* builtin = nullptr;
     // Else the fast entries' rows for the site's method, in split order.
     std::vector<const FastEntry*> fast;
+    bool isFunctionCall = false;
 };
 
 // The receiver test of a kind: its op and immediate.
@@ -248,6 +249,77 @@ il::BlockId splitCharCodeAt(il::Function& fn, il::BlockId b, size_t index, uint3
     return slow;
 }
 
+// Inline lowering of `fn.call(thisArg, ...args)`: behind `is.plain_function fn`,
+// the receiver's [[Get]] of `"call"` reaches frozen `%Function.prototype%.call`,
+// so the fast arm emits a direct `Op::DynamicCall` (also enabling PGO target
+// harvesting and devirtualization) while the slow arm preserves `method.call`.
+void splitFunctionCall(il::Function& fn, il::BlockId b, size_t index) {
+    const il::Instruction call = fn.blocks[b].instructions[index];
+    const auto newBlock = [&]() -> il::BlockId {
+        il::Block blk;
+        blk.id = static_cast<il::BlockId>(fn.blocks.size());
+        blk.handler = fn.blocks[b].handler;
+        fn.blocks.push_back(std::move(blk));
+        return fn.blocks.back().id;
+    };
+    const auto at = [&](il::Op op, il::Type type) {
+        il::Instruction inst;
+        inst.op = op;
+        inst.type = type;
+        inst.span = call.span;
+        return inst;
+    };
+    const il::BlockId direct = newBlock();
+    const il::BlockId slow = newBlock();
+    const il::BlockId tail = newBlock();
+    {
+        auto& insts = fn.blocks[b].instructions;
+        std::vector<il::Instruction> rest(insts.begin() + static_cast<std::ptrdiff_t>(index) + 1, insts.end());
+        insts.resize(index);
+        fn.blocks[tail].instructions = std::move(rest);
+        if (call.result != il::kNoValue) fn.blocks[tail].params.push_back({call.result, il::Type::Dynamic});
+    }
+    il::Instruction guard = at(il::Op::IsPlainFunction, il::Type::Bool);
+    guard.result = fn.valueCount++;
+    guard.operands = {call.operands[0]};
+    il::Instruction br = at(il::Op::Branch, il::Type::Void);
+    br.operands = {guard.result};
+    br.target.block = direct;
+    br.elseTarget.block = slow;
+    fn.blocks[b].instructions.push_back(std::move(guard));
+    fn.blocks[b].instructions.push_back(std::move(br));
+
+    std::vector<il::ValueId> dynOperands;
+    if (call.operands.size() == 1) {
+        il::Instruction u = at(il::Op::ConstUndefined, il::Type::Dynamic);
+        u.result = fn.valueCount++;
+        dynOperands = {call.operands[0], u.result};
+        fn.blocks[direct].instructions.push_back(std::move(u));
+    } else {
+        dynOperands = call.operands;
+    }
+    il::Instruction enter = at(il::Op::DynamicCall, il::Type::Dynamic);
+    enter.operands = std::move(dynOperands);
+    il::Instruction toTail = at(il::Op::Jump, il::Type::Void);
+    toTail.target.block = tail;
+    if (call.result != il::kNoValue) {
+        enter.result = fn.valueCount++;
+        toTail.target.args.push_back(enter.result);
+    }
+    fn.blocks[direct].instructions.push_back(std::move(enter));
+    fn.blocks[direct].instructions.push_back(std::move(toTail));
+
+    il::Instruction again = call;
+    il::Instruction join = at(il::Op::Jump, il::Type::Void);
+    join.target.block = tail;
+    if (call.result != il::kNoValue) {
+        again.result = fn.valueCount++;
+        join.target.args.push_back(again.result);
+    }
+    fn.blocks[slow].instructions.push_back(std::move(again));
+    fn.blocks[slow].instructions.push_back(std::move(join));
+}
+
 }  // namespace
 
 bool Lowerer::mergeSelfHostLibrary() {
@@ -344,11 +416,16 @@ bool Lowerer::mergeSelfHostLibrary() {
                 for (const FastEntry& e : kFastEntries) {
                     if (method == e.method && inst.operands.size() <= 1 + e.argc) fast.push_back(&e);
                 }
-                if (it == byMethod.end() && fast.empty()) continue;
                 if (inst.result != il::kNoValue && inst.type != il::Type::Dynamic) continue;
                 bool boxed = true;
                 for (il::ValueId v : inst.operands) boxed = boxed && v < types.size() && types[v] == il::Type::Dynamic;
                 if (!boxed) continue;
+                if (it == byMethod.end() && fast.empty()) {
+                    if (method == "call" && inst.operands.size() <= 18) {
+                        sites.push_back({static_cast<uint32_t>(f), static_cast<il::BlockId>(b), i, nullptr, {}, true});
+                    }
+                    continue;
+                }
                 if (it == byMethod.end()) {
                     sites.push_back({static_cast<uint32_t>(f), static_cast<il::BlockId>(b), i, nullptr, std::move(fast)});
                     continue;
@@ -434,6 +511,10 @@ bool Lowerer::mergeSelfHostLibrary() {
         return a.index > b.index;
     });
     for (const Site& site : sites) {
+        if (site.isFunctionCall) {
+            splitFunctionCall(mod.functions[site.function], site.block, site.index);
+            continue;
+        }
         if (!site.fast.empty()) {
             // Each further kind's test sits on the previous one's other edge,
             // where the original call now is, alone at the head of its block.

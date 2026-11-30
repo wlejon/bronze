@@ -251,6 +251,7 @@ bool FactEnv::isObject(ValueId v) const {
             case FactKind::ShapeSet:
             case FactKind::DenseArray:
             case FactKind::PlainArray:
+            case FactKind::PlainFunction:
             case FactKind::TypedArray:
             case FactKind::Array:
             case FactKind::Callee:

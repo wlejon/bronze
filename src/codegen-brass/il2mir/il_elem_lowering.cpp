@@ -23,6 +23,8 @@ constexpr uint64_t kTagMask = 0xFFFF000000000000ULL;
 constexpr uint64_t kObjectTagBits = uint64_t{BRONZE_ABI_TAG_OBJECT} << 48;
 // The header word's low half: the object tag, then HeapObjectHeader::flags.
 constexpr int32_t kArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
+constexpr int32_t kFunctionHeaderLow =
+    static_cast<int32_t>((uint32_t{BRONZE_ABI_OBJ_FLAGS_FUNCTION} << 16) | uint32_t{BRONZE_ABI_TAG_OBJECT});
 constexpr int32_t kTypedArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_TYPED_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
 constexpr int32_t kValueBlockHeaderLow = (BRONZE_ABI_OBJ_FLAGS_VALUE_BLOCK << 16) | BRONZE_ABI_TAG_OBJECT;
 
@@ -916,6 +918,36 @@ Value* PropertyLoweringHelper::lower_is_plain_array(Builder& b, Value* obj) {
     Value* bare = tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF);
     Value* no_hazard = b.build_ne(tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF), iconst(b, 0));
     b.build_br(bb_merge, {b.build_and(b.build_eq(shape, bare), no_hazard)});
+
+    b.position_at_end(bb_merge);
+    return result;
+}
+
+Value* PropertyLoweringHelper::lower_is_plain_function(Builder& b, Value* obj) {
+    BasicBlock* cur = b.current_block();
+    Function* fn = cur->parent();
+    const std::string prefix = "is_pfn_" + std::to_string(fn->next_block_id());
+    BasicBlock* bb_obj = b.append_block(prefix + "_obj");
+    BasicBlock* bb_fn = b.append_block(prefix + "_fn");
+    BasicBlock* bb_merge = b.append_block(prefix + "_merge");
+    Value* result = b.add_block_param(bb_merge, Type::i32());
+
+    b.position_at_end(cur);
+    Value* ptr = object_address(b, obj);
+    Value* is_obj = is_object_address(b, ptr);
+    b.build_br_if(is_obj, bb_obj, {}, bb_merge, {b.build_iconst_i32(0)});
+
+    b.position_at_end(bb_obj);
+    Value* is_fn = b.build_eq(b.build_load(Type::i32(), ptr, 0), b.build_iconst_i32(kFunctionHeaderLow));
+    b.build_br_if(is_fn, bb_fn, {}, bb_merge, {b.build_iconst_i32(0)});
+
+    b.position_at_end(bb_fn);
+    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    Value* bare = tls_block_word(b, BRONZE_TLS_FUNCTION_SHAPE_OFF);
+    Value* parent = b.build_load(Type::i64(), ptr, BRONZE_ABI_FN_PARENT_OFFSET);
+    Value* shape_ok = b.build_and(b.build_ne(bare, iconst(b, 0)), b.build_eq(shape, bare));
+    Value* parent_ok = b.build_eq(parent, iconst(b, BRONZE_ABI_UNDEFINED_BITS));
+    b.build_br(bb_merge, {b.build_and(shape_ok, parent_ok)});
 
     b.position_at_end(bb_merge);
     return result;
