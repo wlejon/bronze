@@ -544,8 +544,8 @@ inline StringLookupMemo& stringLookupMemoFor(const Shape* shape, uint32_t keyHas
 // are immortal and their parents fixed, so an index never goes stale either;
 // it is dropped with the memos (`forgetLookupMemo`) because a later runtime
 // on this thread may put another shape at a checkpoint's address.
-constexpr uint32_t kIndexAfter = 16;
-constexpr uint32_t kIndexEvery = 32;
+constexpr uint32_t kIndexAfter = 8;
+constexpr uint32_t kIndexEvery = 16;
 
 uint32_t chainKeyHash(PropertyKey key) noexcept {
     if (const StringHeader* s = key.string()) return s->hash();
