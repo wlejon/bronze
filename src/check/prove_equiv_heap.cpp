@@ -351,6 +351,15 @@ void SymbolicHeapState::unifyBranchAlias(SymbolicHeapTable& table,
             self(self, cn.b, false);
             return;
         }
+        if (cn.op == BVOp::Ite && cn.b < ctx.nodes().size() && cn.c < ctx.nodes().size()) {
+            auto isC = [&](BVNodeId id, uint64_t v) { const auto& x = ctx.nodes()[id]; return x.op == BVOp::Const && x.imm == v; };
+            auto strip = [&](BVNodeId id) { while (id < ctx.nodes().size() && (ctx.nodes()[id].op == BVOp::ZExt || ctx.nodes()[id].op == BVOp::SExt)) id = ctx.nodes()[id].a; return id; };
+            BVNodeId ca = strip(cn.a);
+            if (!truth && (isC(cn.b, 1) || strip(cn.b) == ca)) { self(self, cn.a, false); self(self, cn.c, false); return; }
+            if (truth && (isC(cn.c, 0) || strip(cn.c) == ca)) { self(self, cn.a, true); self(self, cn.b, true); return; }
+            if (truth && isC(cn.b, 0)) { self(self, cn.a, false); self(self, cn.c, true); return; }
+            if (!truth && isC(cn.c, 1)) { self(self, cn.a, true); self(self, cn.b, false); return; }
+        }
         if (cn.op != BVOp::Slt && cn.op != BVOp::Sle) return;
         BVNodeId L = cn.a;
         BVNodeId R = cn.b;

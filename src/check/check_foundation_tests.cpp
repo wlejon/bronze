@@ -234,4 +234,20 @@ TEST_CASE("Solver Improvements: Sound Loop Unroll, u32, ArrayLiteral, Diamond, S
             cbOpts);
         CHECK(cbRes.status == check::SolveStatus::Unsat);
     }
+
+    // 8. Negated || diamond guard tightens divisor domain before modulo
+    {
+        check::SolveOptions opts;
+        opts.domainMin = -1000;
+        opts.domainMax = 1000;
+        auto modRes = check::solveJsFunction(
+            "(g, layer) => {\n"
+            "  if (g < 2 || g > 64) return false;\n"
+            "  if (layer < 0 || layer >= g * g) return false;\n"
+            "  return (layer % g) < 0;\n"
+            "}",
+            opts);
+        INFO("error=" << modRes.error);
+        CHECK(modRes.status == check::SolveStatus::Unsat);
+    }
 }
