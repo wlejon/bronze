@@ -108,11 +108,20 @@ uint64_t fastHostTrampolineWide(FastHost* host, uint64_t this_bits, uint32_t arg
 // object a word names — so the copy needs no root registration to stay
 // current. The array outlives the callback because its address escapes into
 // the call (no sibling call can reuse the frame).
+//
+// The env cell stays named by this frame until the call returns. Nothing else
+// need hold it: a one-shot callback (a fired setTimeout) is unreachable from
+// the moment its caller let go of it, and a collection inside the call would
+// otherwise finalize the env, and with it the host state the call is still
+// running in. `keepEnv` is a volatile word of this frame, read after the call.
 uint64_t fastHostTrampoline(uint64_t env_bits, uint64_t this_bits, uint32_t argc,
                             const uint64_t* argv) {
+    volatile uint64_t keepEnv = env_bits;
     FastHost* host = fastHostOf(env_bits);
     if (argc > kFastInlineArgs) [[unlikely]] {
-        return fastHostTrampolineWide(host, this_bits, argc, argv);
+        const uint64_t result = fastHostTrampolineWide(host, this_bits, argc, argv);
+        [[maybe_unused]] const uint64_t envAfter = keepEnv;
+        return result;
     }
     // Uninitialized storage: only the first argc words are ever read, and a
     // stale word in the rest is at worst one more conservative root.
@@ -143,7 +152,9 @@ uint64_t fastHostTrampoline(uint64_t env_bits, uint64_t this_bits, uint32_t argc
         case 1: slots.v[0] = Value(argv[0]); [[fallthrough]];
         default: break;
     }
-    return callFastHost(host, Value(this_bits), slots.v, argc).rawBits();
+    const uint64_t result = callFastHost(host, Value(this_bits), slots.v, argc).rawBits();
+    [[maybe_unused]] const uint64_t envAfter = keepEnv;
+    return result;
 }
 
 }  // namespace
