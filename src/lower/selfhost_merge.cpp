@@ -131,6 +131,123 @@ std::pair<il::Op, int32_t> receiverGuard(FastReceiver r) {
     return {il::Op::IsPlainArray, 0};
 }
 
+// Inline lowering of `recv.charCodeAt()` and `recv.charCodeAt(pos)`:
+// `typeof.is recv, string` routes to direct; 0-arg or `is.number pos`
+// computes `string.char_code_at` inline without calling out, while
+// non-number `pos` falls back to `bronze_fast_string_char_code_at`.
+il::BlockId splitCharCodeAt(il::Function& fn, il::BlockId b, size_t index, uint32_t target) {
+    const il::Instruction call = fn.blocks[b].instructions[index];
+    const auto newBlock = [&]() -> il::BlockId {
+        il::Block blk;
+        blk.id = static_cast<il::BlockId>(fn.blocks.size());
+        blk.handler = fn.blocks[b].handler;
+        fn.blocks.push_back(std::move(blk));
+        return fn.blocks.back().id;
+    };
+    const auto at = [&](il::Op op, il::Type type) {
+        il::Instruction inst;
+        inst.op = op;
+        inst.type = type;
+        inst.span = call.span;
+        return inst;
+    };
+    const bool hasPos = call.operands.size() >= 2;
+    const il::BlockId direct = newBlock();
+    const il::BlockId directFast = hasPos ? newBlock() : il::kNoBlock;
+    const il::BlockId directSlow = hasPos ? newBlock() : il::kNoBlock;
+    const il::BlockId slow = newBlock();
+    const il::BlockId tail = newBlock();
+    {
+        auto& insts = fn.blocks[b].instructions;
+        std::vector<il::Instruction> rest(insts.begin() + static_cast<std::ptrdiff_t>(index) + 1, insts.end());
+        insts.resize(index);
+        fn.blocks[tail].instructions = std::move(rest);
+        if (call.result != il::kNoValue) fn.blocks[tail].params.push_back({call.result, il::Type::Dynamic});
+    }
+    il::Instruction guard = at(il::Op::TypeOfIs, il::Type::Bool);
+    guard.immI32 = il::kTypeOfString;
+    guard.result = fn.valueCount++;
+    guard.operands = {call.operands[0]};
+    il::Instruction br = at(il::Op::Branch, il::Type::Void);
+    br.operands = {guard.result};
+    br.target.block = direct;
+    br.elseTarget.block = slow;
+    fn.blocks[b].instructions.push_back(std::move(guard));
+    fn.blocks[b].instructions.push_back(std::move(br));
+
+    auto emitInlineCharCode = [&](il::BlockId blk, il::ValueId idxVal) {
+        il::Instruction joinTail = at(il::Op::Jump, il::Type::Void);
+        joinTail.target.block = tail;
+        if (call.result != il::kNoValue) {
+            il::Instruction cc = at(il::Op::StringCharCodeAt, il::Type::F64);
+            cc.operands = {call.operands[0], idxVal};
+            cc.result = fn.valueCount++;
+            il::Instruction box = at(il::Op::Box, il::Type::Dynamic);
+            box.boxType = il::Type::F64;
+            box.operands = {cc.result};
+            box.result = fn.valueCount++;
+            joinTail.target.args.push_back(box.result);
+            fn.blocks[blk].instructions.push_back(std::move(cc));
+            fn.blocks[blk].instructions.push_back(std::move(box));
+        }
+        fn.blocks[blk].instructions.push_back(std::move(joinTail));
+    };
+
+    if (!hasPos) {
+        il::ValueId idx = il::kNoValue;
+        if (call.result != il::kNoValue) {
+            il::Instruction z = at(il::Op::ConstI32, il::Type::I32);
+            z.immI32 = 0;
+            idx = z.result = fn.valueCount++;
+            fn.blocks[direct].instructions.push_back(std::move(z));
+        }
+        emitInlineCharCode(direct, idx);
+    } else {
+        const il::ValueId pos = call.operands[1];
+        il::Instruction isNum = at(il::Op::IsNumber, il::Type::Bool);
+        isNum.operands = {pos};
+        isNum.result = fn.valueCount++;
+        il::Instruction brNum = at(il::Op::Branch, il::Type::Void);
+        brNum.operands = {isNum.result};
+        brNum.target.block = directFast;
+        brNum.elseTarget.block = directSlow;
+        fn.blocks[direct].instructions.push_back(std::move(isNum));
+        fn.blocks[direct].instructions.push_back(std::move(brNum));
+
+        il::ValueId pf = il::kNoValue;
+        if (call.result != il::kNoValue) {
+            il::Instruction unbox = at(il::Op::UnboxF64, il::Type::F64);
+            unbox.operands = {pos};
+            pf = unbox.result = fn.valueCount++;
+            fn.blocks[directFast].instructions.push_back(std::move(unbox));
+        }
+        emitInlineCharCode(directFast, pf);
+
+        il::Instruction enter = at(il::Op::Call, il::Type::Dynamic);
+        enter.calleeIndex = target;
+        enter.operands = {call.operands[0], pos};
+        il::Instruction slowJoin = at(il::Op::Jump, il::Type::Void);
+        slowJoin.target.block = tail;
+        if (call.result != il::kNoValue) {
+            enter.result = fn.valueCount++;
+            slowJoin.target.args.push_back(enter.result);
+        }
+        fn.blocks[directSlow].instructions.push_back(std::move(enter));
+        fn.blocks[directSlow].instructions.push_back(std::move(slowJoin));
+    }
+
+    il::Instruction again = call;
+    il::Instruction join = at(il::Op::Jump, il::Type::Void);
+    join.target.block = tail;
+    if (call.result != il::kNoValue) {
+        again.result = fn.valueCount++;
+        join.target.args.push_back(again.result);
+    }
+    fn.blocks[slow].instructions.push_back(std::move(again));
+    fn.blocks[slow].instructions.push_back(std::move(join));
+    return slow;
+}
+
 }  // namespace
 
 bool Lowerer::mergeSelfHostLibrary() {
@@ -325,9 +442,13 @@ bool Lowerer::mergeSelfHostLibrary() {
             for (const FastEntry* fast : site.fast) {
                 const std::vector<il::Type> params(1 + fast->argc, il::Type::Dynamic);
                 const uint32_t target = registerExternalFunction(fast->symbol, il::Type::Dynamic, params);
-                const auto [op, imm] = receiverGuard(fast->receiver);
-                block = splitOnReceiver(mod.functions[site.function], block, index, op, imm, target, fast->argc,
-                                        false, false);
+                if (std::string_view(fast->symbol) == "bronze_fast_string_char_code_at") {
+                    block = splitCharCodeAt(mod.functions[site.function], block, index, target);
+                } else {
+                    const auto [op, imm] = receiverGuard(fast->receiver);
+                    block = splitOnReceiver(mod.functions[site.function], block, index, op, imm, target,
+                                            fast->argc, false, false);
+                }
                 index = 0;
             }
             continue;

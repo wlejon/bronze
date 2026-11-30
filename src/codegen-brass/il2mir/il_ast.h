@@ -237,6 +237,7 @@ enum class BronzeOp {
     TypeOfIs,
     ArrayPush,
     StringLength,
+    StringCharCodeAt,
     Unknown
 };
 

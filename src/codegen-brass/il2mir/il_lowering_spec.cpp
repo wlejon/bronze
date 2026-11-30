@@ -100,6 +100,7 @@ bool is_spec_il_op(BronzeOp op) {
         case BronzeOp::FnEnv:
         case BronzeOp::ArrayLength:
         case BronzeOp::StringLength:
+        case BronzeOp::StringCharCodeAt:
         case BronzeOp::ElemLoad:
         case BronzeOp::ElemStore:
         case BronzeOp::InBounds:
@@ -588,6 +589,86 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             if (!need(1)) return false;
             Value* text = b.build_and(bits(0), b.build_iconst_i64(static_cast<int64_t>(kPayloadMask)));
             res_val = non_trapping_header(b.build_load(Type::i32(), text, BRONZE_ABI_STRING_LENGTH_OFFSET));
+            return true;
+        }
+        // f64 = string.char_code_at %s, %i: bounds-checked UTF-16 code unit
+        // with inline flat-Latin-1 fast path and cold View/UTF-16/OOB blocks.
+        case BronzeOp::StringCharCodeAt: {
+            if (!need(2)) return false;
+            BasicBlock* cur = b.current_block();
+            Value* text = b.build_and(bits(0), iconst64(b, kPayloadMask));
+            Value* idx64 = nullptr;
+            if (opd[1]->type() == Type::f64()) {
+                Value* d = opd[1];
+                Value* raw_i64 = b.build_fptosi_i64(d);
+                Value* is_ord = b.build_eq(d, d);
+                idx64 = b.build_select(is_ord, raw_i64, iconst64(b, 0));
+            } else {
+                idx64 = b.build_zext_i64(i32(1));
+            }
+            Value* len = non_trapping_header(b.build_load(Type::i32(), text, BRONZE_ABI_STRING_LENGTH_OFFSET));
+
+            const std::string p = "strcca_" + std::to_string(cur->parent()->next_block_id());
+            BasicBlock* bb_in = b.append_block(p + "_in");
+            BasicBlock* bb_latin1 = b.append_block(p + "_latin1");
+            BasicBlock* bb_oob = b.append_block(p + "_oob");
+            BasicBlock* bb_special = b.append_block(p + "_special");
+            BasicBlock* bb_view = b.append_block(p + "_view");
+            BasicBlock* bb_have_base = b.append_block(p + "_base");
+            BasicBlock* bb_special_utf16 = b.append_block(p + "_utf16");
+            BasicBlock* bb_special_latin1 = b.append_block(p + "_sp_lat1");
+            BasicBlock* bb_merge = b.append_block(p + "_merge");
+            bb_oob->set_cold();
+            bb_special->set_cold();
+            bb_view->set_cold();
+            bb_have_base->set_cold();
+            bb_special_utf16->set_cold();
+            bb_special_latin1->set_cold();
+            Value* base_param = b.add_block_param(bb_have_base, Type::i64());
+            Value* merged_res = b.add_block_param(bb_merge, Type::f64());
+
+            b.position_at_end(cur);
+            b.build_br_if(b.build_ult(idx64, b.build_zext_i64(len)), bb_in, {}, bb_oob, {});
+
+            b.position_at_end(bb_in);
+            Value* hdr0 = b.build_load(Type::i32(), text, 0);
+            Value* str_flags = b.build_load(Type::i32(), text, BRONZE_ABI_STRING_FLAGS_OFFSET);
+            Value* view_bit =
+                b.build_and(hdr0, b.build_iconst_i32(static_cast<int32_t>(BRONZE_ABI_STRING_VIEW_BIT << 16)));
+            Value* utf16_bit = b.build_and(str_flags, b.build_iconst_i32(BRONZE_ABI_STRING_UTF16_BIT));
+            Value* special = b.build_or(view_bit, utf16_bit);
+            b.build_br_if(b.build_eq(special, b.build_iconst_i32(0)), bb_latin1, {}, bb_special, {});
+
+            b.position_at_end(bb_latin1);
+            Value* ch = b.build_load(Type::i8(), b.build_add(text, idx64), BRONZE_ABI_STRING_DATA_OFFSET);
+            b.build_br(bb_merge, {b.build_sitofp_f64_i64(b.build_zext_i64(ch))});
+
+            b.position_at_end(bb_oob);
+            b.build_br(bb_merge, {b.build_bitcast_f64_i64(iconst64(b, BRONZE_ABI_CANONICAL_NAN_BITS))});
+
+            b.position_at_end(bb_special);
+            b.build_br_if(b.build_ne(view_bit, b.build_iconst_i32(0)), bb_view, {}, bb_have_base, {text});
+
+            b.position_at_end(bb_view);
+            Value* buf = b.build_and(b.build_load(Type::i64(), text, BRONZE_ABI_STRING_DATA_OFFSET),
+                                     iconst64(b, kPayloadMask));
+            b.build_br(bb_have_base, {buf});
+
+            b.position_at_end(bb_have_base);
+            b.build_br_if(b.build_ne(utf16_bit, b.build_iconst_i32(0)), bb_special_utf16, {},
+                          bb_special_latin1, {});
+
+            b.position_at_end(bb_special_utf16);
+            Value* u16 = b.build_load(Type::i16(), b.build_add(base_param, b.build_shl(idx64, iconst64(b, 1))),
+                                      BRONZE_ABI_STRING_DATA_OFFSET);
+            b.build_br(bb_merge, {b.build_sitofp_f64_i64(b.build_zext_i64(u16))});
+
+            b.position_at_end(bb_special_latin1);
+            Value* u8 = b.build_load(Type::i8(), b.build_add(base_param, idx64), BRONZE_ABI_STRING_DATA_OFFSET);
+            b.build_br(bb_merge, {b.build_sitofp_f64_i64(b.build_zext_i64(u8))});
+
+            b.position_at_end(bb_merge);
+            res_val = merged_res;
             return true;
         }
         // f64|i32 = typed.load %ta, %i, <kind>: the element at the view's data

@@ -27,6 +27,7 @@ bool nonCapturingUse(const il::Instruction& inst, size_t slot) {
         case Op::ArrayLength:
         case Op::TypedLength:
         case Op::StringLength:
+        case Op::StringCharCodeAt:
         case Op::TypedLoad:
         case Op::TypedStore:
         case Op::ArrayPush:     // operand 1 is the pushed value: that captures

@@ -92,11 +92,11 @@ std::optional<bool> isI32Test(const FactEnv& facts, DefTag def, ValueId x) {
     return std::nullopt;
 }
 
-// `is.number` is the DOUBLE box only (il_op.h), so neither an I32 fact nor
-// the box of an i32 decides it.
+// `is.number` matches any JS Number value: Bronze encodes both f64 and i32
+// boxes as IEEE-754 doubles (encoding.cpp), so Int32 is also a Number.
 std::optional<bool> isNumberTest(const FactEnv& facts, DefTag def, ValueId x) {
     if (const auto k = facts.known(FactKind::Number, x)) return k;
-    if (def == DefTag::Number) return true;
+    if (def == DefTag::Number || def == DefTag::Int32 || facts.isI32(x)) return true;
     if (def == DefTag::Primitive || def == DefTag::Nullish) return false;
     if (knownObject(facts, def, x) || facts.known(FactKind::Nullish, x) == true ||
         facts.known(FactKind::Hole, x) == true) {

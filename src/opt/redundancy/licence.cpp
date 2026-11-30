@@ -42,7 +42,10 @@ std::optional<ProtoChain> protoChainAtShape(const il::Module& module, const il::
 
 std::optional<Licence> licenceAt(const il::Module& module, const il::Function& fn, const DefUse& defs,
                                  const il::Instruction& inst, const FactEnv& facts) {
-    if (inst.result == kNoValue || inst.operands.size() != 1) return std::nullopt;
+    if (inst.result == kNoValue ||
+        inst.operands.size() != (inst.op == il::Op::StringCharCodeAt ? 2u : 1u)) {
+        return std::nullopt;
+    }
     const ValueId x = inst.operands[0];
     switch (inst.op) {
         case il::Op::ShapeProto:
@@ -104,6 +107,7 @@ std::optional<Licence> licenceAt(const il::Module& module, const il::Function& f
             return Licence{LicenceKind::TypedArray, x, 0, {}};
         // A string primitive stays a string; `typeof.is string` is a value fact.
         case il::Op::StringLength:
+        case il::Op::StringCharCodeAt:
             if (!facts.isString(x)) return std::nullopt;
             return Licence{LicenceKind::String, x, 0, {}};
         default:

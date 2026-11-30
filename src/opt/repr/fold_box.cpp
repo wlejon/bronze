@@ -269,6 +269,22 @@ void BoxFolder::visit(BlockId b, size_t i) {
             if (done) ++ctx_.stats.comparesTyped;
             return;
         }
+        case Op::StringCharCodeAt:
+            if (inst.operands.size() == 2 && defs_.type(inst.operands[1]) == Type::F64) {
+                if (const std::optional<Int32Source> k = exactInt32(fn_, defs_, inst.operands[1])) {
+                    if (!k->isConst) {
+                        inst.operands[1] = resolve(k->value);
+                    } else {
+                        il::Instruction c = makeConstI32(fn_, k->constant, inst.span);
+                        const ValueId cid = c.result;
+                        edits_.insertBefore(b, i, std::move(c));
+                        inst.operands[1] = cid;
+                    }
+                    ++ctx_.stats.conversionsFolded;
+                    changed_ = true;
+                }
+            }
+            return;
         default:
             return;
     }

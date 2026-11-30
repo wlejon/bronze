@@ -635,6 +635,9 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
         case il::Op::StringLength:
             out.op = il2mir::BronzeOp::StringLength;
             break;
+        case il::Op::StringCharCodeAt:
+            out.op = il2mir::BronzeOp::StringCharCodeAt;
+            break;
     }
 
     return out;

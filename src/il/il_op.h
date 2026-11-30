@@ -839,6 +839,11 @@ enum class Op : uint8_t {
     // primitive (%s guarded by `typeof.is %s, string`). Pure (strings are
     // immutable), guarded so it never hoists above its string check.
     StringLength,
+    // a: f64 = string.char_code_at %s, %i. UTF-16 code unit (0..65535) at
+    // numeric index %i (i32 or f64, truncated toward zero with NaN -> 0), or
+    // canonical NaN when out of bounds, of a string primitive (%s guarded by
+    // `typeof.is %s, string`). Pure (strings are immutable), guarded.
+    StringCharCodeAt,
 };
 
 // typeof.is's immI32: which answer of `typeof` it tests for. kTypeOfNone
@@ -861,7 +866,7 @@ enum TypeOfKind : int32_t {
 inline constexpr int32_t kToStrKeepNumber = 1;
 
 // The last op, for the serializer's range check.
-inline constexpr Op kLastOp = Op::StringLength;
+inline constexpr Op kLastOp = Op::StringCharCodeAt;
 
 // The intrinsics `fn.native_is` and `math.*` name (immI32): Math functions
 // whose native's code pointer the runtime exports, so a test can compare a

@@ -617,6 +617,18 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                     return false;
                 }
             }
+            if (inst.op == Op::StringCharCodeAt) {
+                const bool ok = inst.operands.size() == 2 && inst.type == Type::F64 && inst.result != kNoValue &&
+                                definedTypes[inst.operands[0]] == Type::Dynamic &&
+                                (definedTypes[inst.operands[1]] == Type::I32 ||
+                                 definedTypes[inst.operands[1]] == Type::F64);
+                if (!ok) {
+                    diags.error(Span{}, "Function " + fn.name + ": string.char_code_at in b" +
+                                            std::to_string(bIdx) +
+                                            " does not have the form (dynamic, i32|f64) -> f64");
+                    return false;
+                }
+            }
             if (inst.op == Op::ResumePoint) {
                 if (fn.isSpeculated()) {
                     diags.error(Span{}, "Function " + fn.name +

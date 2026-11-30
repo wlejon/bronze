@@ -137,6 +137,7 @@ const char* opName(Op op) {
         case Op::IsCollection: return "is.collection";
         case Op::CollectionOp: return "collection.op";
         case Op::StringLength: return "string.length";
+        case Op::StringCharCodeAt: return "string.char_code_at";
         case Op::ConstructSpread: return "new.spread";
         case Op::CreateArray: return "create.array";
         case Op::CreateFunction: return "create.func";
