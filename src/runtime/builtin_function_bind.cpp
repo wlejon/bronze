@@ -48,9 +48,11 @@ namespace bronze::runtime {
 namespace {
 
 // The env cell's slots. An EnvHeader and not a plain object: no shape, no
-// keys, three Values the payload scan forwards — and a program can never
-// reach it, since nothing hands the env_record of a function out.
-enum BoundSlot : uint32_t { Target, BoundThis, BoundArgs, kBoundSlots };
+// keys, Values the payload scan forwards — and a program can never reach it,
+// since nothing hands the env_record of a function out. `FirstBoundArg..` hold
+// `[[BoundArguments]]` inline so bind allocates a single EnvHeader without a
+// separate backing ArrayHeader.
+enum BoundSlot : uint32_t { Target, BoundThis, FirstBoundArg, kMinBoundSlots = FirstBoundArg };
 
 Value readBoundSlot(Rooted<Value>& env, uint32_t slot) {
     return env.get().asObject<EnvHeader>()->slotsData()[slot];
@@ -62,25 +64,41 @@ Value readBoundSlot(Rooted<Value>& env, uint32_t slot) {
 // in the program into the first one, exactly as it would collapse closures.
 uint64_t boundCallTrampoline(uint64_t envBits, uint64_t thisBits, uint32_t argc,
                              const uint64_t* argv) {
-    // Fast path for 0 bound args: skip RootedArgs + RootedBlock allocation
-    // when calling directly into the same realm without missing arguments.
+    // Fast path when total arguments fit on the stack (<= 8): skip RootedArgs
+    // + RootedBlock allocation when calling directly into the same realm
+    // without missing arguments.
+    constexpr uint32_t kInlineMaxArgs = 8;
     const Value envVal(envBits);
     if (envVal.isObject() && envVal.asObject<HeapObjectHeader>()->flags == EnvHeader::kFlags) {
-        const HeapValue* slots = envVal.asObject<EnvHeader>()->slotsData();
-        const Value targetVal = slots[BoundSlot::Target];
-        const Value boundThisVal = slots[BoundSlot::BoundThis];
-        const Value boundArgsVal = slots[BoundSlot::BoundArgs];
-        if (boundArgsVal.isObject() && boundArgsVal.asObject<ArrayHeader>()->length == 0 &&
-            targetVal.isObject() && targetVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-            const FunctionHeader* targetFn = targetVal.asObject<FunctionHeader>();
-            if (rtEntersWithoutScope(targetFn) && argc >= targetFn->arity) {
-                const uint32_t realm = targetFn->realmSlot();
-                if (realm == 0 || realm == rtCurrentRealmSlot()) {
-                    if (targetFn->isNativeCode()) {
-                        return targetFn->code(targetFn->env_record.rawBits(), boundThisVal.rawBits(), argc, argv);
+        const EnvHeader* envHdr = envVal.asObject<EnvHeader>();
+        if (envHdr->slotCount() >= BoundSlot::kMinBoundSlots) {
+            const Value* slots = envHdr->slotsData();
+            const Value targetVal = slots[BoundSlot::Target];
+            const Value boundThisVal = slots[BoundSlot::BoundThis];
+            const uint32_t bound = envHdr->slotCount() - BoundSlot::kMinBoundSlots;
+            const uint64_t total64 = uint64_t{bound} + argc;
+            if (total64 <= kInlineMaxArgs && targetVal.isObject() &&
+                targetVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+                const FunctionHeader* targetFn = targetVal.asObject<FunctionHeader>();
+                const uint32_t total = static_cast<uint32_t>(total64);
+                if (rtEntersWithoutScope(targetFn) && total >= targetFn->arity) {
+                    const uint32_t realm = targetFn->realmSlot();
+                    if (realm == 0 || realm == rtCurrentRealmSlot()) {
+                        uint64_t stackArgs[kInlineMaxArgs];
+                        for (uint32_t i = 0; i < bound; ++i) {
+                            stackArgs[i] = slots[BoundSlot::FirstBoundArg + i].rawBits();
+                        }
+                        for (uint32_t i = 0; i < argc; ++i) {
+                            stackArgs[bound + i] = argv[i];
+                        }
+                        const uint64_t* callArgv = (bound == 0) ? argv : stackArgs;
+                        if (targetFn->isNativeCode()) {
+                            return targetFn->code(targetFn->env_record.rawBits(), boundThisVal.rawBits(), total,
+                                                  callArgv);
+                        }
+                        return rtEnterJs(targetFn->code, targetFn->env_record.rawBits(), boundThisVal.rawBits(),
+                                         total, callArgv);
                     }
-                    return rtEnterJs(targetFn->code, targetFn->env_record.rawBits(), boundThisVal.rawBits(),
-                                     argc, argv);
                 }
             }
         }
@@ -98,16 +116,16 @@ uint64_t boundCallTrampoline(uint64_t envBits, uint64_t thisBits, uint32_t argc,
     (void)thisBits;
     Rooted<Value> target{readBoundSlot(env, BoundSlot::Target)};
     Rooted<Value> boundThis{readBoundSlot(env, BoundSlot::BoundThis)};
-    Rooted<Value> boundArgs{readBoundSlot(env, BoundSlot::BoundArgs)};
 
-    const uint32_t bound = boundArgs.get().asObject<ArrayHeader>()->length;
+    const uint32_t bound = env.get().asObject<EnvHeader>()->slotCount() - BoundSlot::kMinBoundSlots;
     // A RootedBlock, not a stack array: the callee may allocate before its
     // prologue copies, and this block was built by the runtime rather than by
     // generated code's rooted frame (rt_roots.h's RootedBlock header says
     // why that combination is the one that needs it).
     RootedBlock block(bound + args.count());
+    const HeapValue* boundSlots = env.get().asObject<EnvHeader>()->slotsData();
     for (uint32_t i = 0; i < bound; ++i) {
-        block.set(i, boundArgs.get().asObject<ArrayHeader>()->getElem(i));
+        block.set(i, boundSlots[BoundSlot::FirstBoundArg + i]);
     }
     for (uint32_t i = 0; i < args.count(); ++i) block.set(bound + i, args[i]);
     return bronze_dynamic_call(target.get().rawBits(), boundThis.get().rawBits(),
@@ -151,24 +169,21 @@ uint64_t rtFunctionBindBuiltin(uint64_t, uint64_t thisBits, uint32_t argc, const
         target.get().asObject<HeapObjectHeader>()->flags == ProxyHeader::kFlags;
     Rooted<Value> boundThis{args[0]};
 
-    // [[BoundArguments]] as an ordinary array in the cell, so the payload scan
-    // covers it and the trampoline reads it like any other array.
+    // [[BoundArguments]] directly in the trailing EnvHeader slots, so bind
+    // makes a single allocation without an intermediate JS array.
     const uint32_t boundCount = args.count() > 1 ? args.count() - 1 : 0;
-    Rooted<Value> boundArgs{Value(bronze_create_array(boundCount))};
-    for (uint32_t i = 0; i < boundCount; ++i) {
-        Rooted<Value> v{args[i + 1]};
-        boundArgs.get().asObject<ArrayHeader>()->setElem(rtHeap(), i, v);
-    }
-
     Rooted<Value> parent{Value::fromUndefined()};
-    Rooted<Value> env{
-        Value::fromObject(EnvHeader::create(rtHeap(), parent, BoundSlot::kBoundSlots))};
-    // Slot writes allocate nothing, so one derivation of the cell serves all
-    // three — each VALUE still read through its own root.
+    Rooted<Value> env{Value::fromObject(
+        EnvHeader::create(rtHeap(), parent, BoundSlot::kMinBoundSlots + boundCount))};
+    // Slot writes allocate nothing, so one derivation of the cell serves
+    // everything — each VALUE still read through its own root.
     EnvHeader* cell = env.get().asObject<EnvHeader>();
-    cell->slotsData()[BoundSlot::Target] = target.get();
-    cell->slotsData()[BoundSlot::BoundThis] = boundThis.get();
-    cell->slotsData()[BoundSlot::BoundArgs] = boundArgs.get();
+    HeapValue* slots = cell->slotsData();
+    slots[BoundSlot::Target] = target.get();
+    slots[BoundSlot::BoundThis] = boundThis.get();
+    for (uint32_t i = 0; i < boundCount; ++i) {
+        slots[BoundSlot::FirstBoundArg + i] = args[i + 1];
+    }
 
     // The same shape as bronze_create_function: allocate first, then read the
     // environment through its root — the allocation can collect.
@@ -259,7 +274,7 @@ bool rtBoundFunctionState(Value fn, Value& target, Value& boundThis, Value& boun
     const HeapValue* slots = env.asObject<EnvHeader>()->slotsData();
     target = slots[BoundSlot::Target];
     boundThis = slots[BoundSlot::BoundThis];
-    boundArgs = slots[BoundSlot::BoundArgs];
+    boundArgs = env;
     return true;
 }
 

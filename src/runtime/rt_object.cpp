@@ -344,9 +344,10 @@ uint64_t superConstruct(Rooted<Value>& base, Rooted<Value>& self, uint32_t argc,
         (void)boundThis;
         Rooted<Value> targetRoot{target};
         Rooted<Value> argsRoot{boundArgs};
-        const uint32_t bound = argsRoot.get().asObject<ArrayHeader>()->length;
+        const uint32_t bound = argsRoot.get().asObject<EnvHeader>()->slotCount() - 2;
         RootedBlock block(bound + argc);
-        for (uint32_t i = 0; i < bound; ++i) block.set(i, argsRoot.get().asObject<ArrayHeader>()->getElem(i));
+        const HeapValue* boundSlots = argsRoot.get().asObject<EnvHeader>()->slotsData();
+        for (uint32_t i = 0; i < bound; ++i) block.set(i, boundSlots[2 + i]);
         for (uint32_t i = 0; i < argc; ++i) block.set(bound + i, Value(argv[i]));
         return superConstruct(targetRoot, self, bound + argc, block.data());
     }
@@ -631,14 +632,13 @@ uint64_t bronze_construct(uint64_t fnBits, uint32_t argc, const uint64_t* argvBi
         (void)boundThis;
         Rooted<Value> targetRoot{target};
         Rooted<Value> argsRoot{boundArgs};
-        const uint32_t bound = argsRoot.get().asObject<ArrayHeader>()->length;
+        const uint32_t bound = argsRoot.get().asObject<EnvHeader>()->slotCount() - 2;
         // The combined block is a RootedBlock because the recursion allocates
         // before it reads its block — the exact contract the comment further
         // down names, satisfied the way bronze_construct_spread satisfies it.
         RootedBlock block(bound + argc);
-        for (uint32_t i = 0; i < bound; ++i) {
-            block.set(i, argsRoot.get().asObject<ArrayHeader>()->getElem(i));
-        }
+        const HeapValue* boundSlots = argsRoot.get().asObject<EnvHeader>()->slotsData();
+        for (uint32_t i = 0; i < bound; ++i) block.set(i, boundSlots[2 + i]);
         for (uint32_t i = 0; i < argc; ++i) block.set(bound + i, Value(argvBits[i]));
         return bronze_construct(targetRoot.get().rawBits(), bound + argc, block.data());
     }

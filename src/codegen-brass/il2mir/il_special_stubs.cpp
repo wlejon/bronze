@@ -43,8 +43,6 @@ Value* tls(Builder& b) {
 // delegating the 8-link prototype walk and cache fill to walk_sym.
 void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     constexpr int32_t kFunctionHeaderLow = (BRONZE_ABI_OBJ_FLAGS_FUNCTION << 16) | BRONZE_ABI_TAG_OBJECT;
-    constexpr int32_t kArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
-    constexpr int32_t kTypedArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_TYPED_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
     Builder b(*fn->parent());
     b.set_function(fn);
     BasicBlock* entry = b.append_block("entry");
@@ -57,12 +55,7 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     BasicBlock* fn_epoch = b.append_block("io_fn_epoch");
     BasicBlock* certified = b.append_block("io_certified");
     BasicBlock* object = b.append_block("io_object");
-    BasicBlock* arr_bb = b.append_block("io_arr");
-    arr_bb->set_cold();
-    BasicBlock* arr_check = b.append_block("io_arr_check");
-    arr_check->set_cold();
     BasicBlock* primitive = b.append_block("io_primitive");
-    BasicBlock* memo = b.append_block("io_memo");
     BasicBlock* memo_hit = b.append_block("io_memo_hit");
     BasicBlock* mega_probe = b.append_block("io_mega");
     BasicBlock* mega_t = b.append_block("io_mega_t");
@@ -92,21 +85,13 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     Value* cur_epoch0 = b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF);
     b.build_br_if(b.build_eq(word_at(BRONZE_ABI_INSTANCEOF_CELL_EPOCH), cur_epoch0), certified, helper);
 
+    // Every object value carries its Shape* at BRONZE_ABI_OBJ_SHAPE_OFFSET, and
+    // the cell / mega_instanceof table only ever record Plain, TypedArray, or
+    // bare-Array shapes, so shape0 matching is sufficient without a kind load.
     b.position_at_end(certified);
     Value* ptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kObjectTagBits)));
     b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), object, primitive);
     b.position_at_end(object);
-    Value* hdr = b.build_load(Type::i32(), ptr, 0);
-    Value* walkable_hdr = b.build_or(b.build_eq(hdr, b.build_iconst_i32(kPlainHeaderLow)),
-                                     b.build_eq(hdr, b.build_iconst_i32(kTypedArrayHeaderLow)));
-    b.build_br_if(walkable_hdr, memo, arr_bb);
-    b.position_at_end(arr_bb);
-    b.build_br_if(b.build_eq(hdr, b.build_iconst_i32(kArrayHeaderLow)), arr_check, helper);
-    b.position_at_end(arr_check);
-    b.build_br_if(b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
-                             word_at(BRONZE_ABI_INSTANCEOF_CELL_SHAPE)),
-                  memo_hit, helper);
-    b.position_at_end(memo);
     Value* shape0 = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
     b.build_br_if(b.build_eq(shape0, word_at(BRONZE_ABI_INSTANCEOF_CELL_SHAPE)), memo_hit, mega_probe);
     b.position_at_end(memo_hit);
