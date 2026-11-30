@@ -467,7 +467,7 @@ bool runValueWalk(JobContext& ctx) {
     }
     const DomTree dom(cfg, resumed);
     const DefUse defs(fn);
-    const AliasInfo alias(fn, &dom);
+    const AliasInfo alias(fn, &dom, ctx.moduleAlias);
     const IndexFacts index(fn, cfg, dom, defs);
     FactEnv facts;
     ExprTable exprs;

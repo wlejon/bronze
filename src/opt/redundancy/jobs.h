@@ -12,11 +12,14 @@
 
 namespace bronze::opt::redundancy {
 
+class ModuleAliasInfo;
+
 struct JobContext {
     il::Module& module;
     il::Function& fn;
     const RedundancyOptions& options;
     RedundancyStats& stats;
+    const ModuleAliasInfo* moduleAlias = nullptr;
     // Every value a job replaced by an equal one (a trivial block parameter,
     // a numbered duplicate), by id: kNoValue where none. Kept for the whole
     // run so a speculated function's state can still be named by the ids G

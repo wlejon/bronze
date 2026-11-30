@@ -134,7 +134,7 @@ bool runDeadStores(JobContext& ctx) {
     const Cfg cfg(fn);
     const DomTree dom(cfg);
     const DefUse defs(fn);
-    const AliasInfo alias(fn, &dom);
+    const AliasInfo alias(fn, &dom, ctx.moduleAlias);
     FactEnv facts;
     std::vector<std::vector<uint8_t>> dead(fn.blocks.size());
     bool anyBlocks = false;

@@ -95,13 +95,31 @@ struct Access {
     bool empty() const { return locs.empty(); }
 };
 
+// Module-wide alias facts computed once before runRedundancyModule:
+// which functions always return a fresh allocation, and which module-scope
+// env slots (envDepth == 0 of the single ModuleEnvSet record) are initialized
+// once from a single-use fresh allocation and never written elsewhere.
+class ModuleAliasInfo {
+public:
+    explicit ModuleAliasInfo(const il::Module& module);
+
+    bool isDistinctSlot(uint32_t envIndex) const;
+    bool returnsFreshAlloc(uint32_t calleeIndex) const;
+
+private:
+    std::vector<uint8_t> distinctSlots_;
+    std::vector<uint8_t> freshReturns_;
+    std::vector<uint32_t> canonical_;
+};
+
 // Which values are fresh non-escaping allocations, and which hold an i32
 // constant. Built from the function as it stands; a snapshot like a Cfg.
 class AliasInfo {
 public:
     // `dom` (of `fn` as it stands) enables the ordering rule; without it only
     // fresh allocations are told apart.
-    explicit AliasInfo(const il::Function& fn, const DomTree* dom = nullptr);
+    explicit AliasInfo(const il::Function& fn, const DomTree* dom = nullptr,
+                       const ModuleAliasInfo* moduleAlias = nullptr);
 
     // Whether `a` and `b` may name the same object. A value always may alias
     // itself. When `facts` is given, objects with disjoint proven shapes (or
@@ -118,6 +136,7 @@ private:
     const DomTree* dom_ = nullptr;
     std::vector<uint8_t> fresh_;
     std::vector<uint8_t> alloc_;
+    std::vector<uint32_t> moduleSlot_;
     // Each value's defining block and position in it (-1 for a block
     // parameter; function parameters have block kNoBlock: before everything).
     std::vector<BlockId> defBlock_;

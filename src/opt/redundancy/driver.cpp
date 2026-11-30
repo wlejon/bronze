@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "opt/redundancy/jobs.h"
+#include "opt/redundancy/location.h"
 #include "opt/redundancy/redundancy.h"
 #include "support/parallel.h"
 
@@ -74,13 +75,11 @@ std::map<uint32_t, std::vector<uint32_t>> namedResumeIds(const il::Module& modul
     return named;
 }
 
-}  // namespace
-
-bool runRedundancy(il::Module& module, il::Function& fn, const RedundancyOptions& options,
-                   RedundancyStats* stats) {
+bool runRedundancyWithAlias(il::Module& module, il::Function& fn, const RedundancyOptions& options,
+                            const redundancy::ModuleAliasInfo* moduleAlias, RedundancyStats* stats) {
     if (fn.isExternal || fn.blocks.empty()) return false;
     RedundancyStats local;
-    JobContext ctx{module, fn, options, stats != nullptr ? *stats : local};
+    JobContext ctx{module, fn, options, stats != nullptr ? *stats : local, moduleAlias};
 
     // Unnamed resume points first: each is a barrier the other jobs stop at.
     bool any = redundancy::removeUnnamedResumePoints(ctx);
@@ -103,7 +102,15 @@ bool runRedundancy(il::Module& module, il::Function& fn, const RedundancyOptions
     return any;
 }
 
+}  // namespace
+
+bool runRedundancy(il::Module& module, il::Function& fn, const RedundancyOptions& options,
+                   RedundancyStats* stats) {
+    return runRedundancyWithAlias(module, fn, options, nullptr, stats);
+}
+
 RedundancyStats runRedundancyModule(il::Module& module, const RedundancyOptions& options) {
+    const redundancy::ModuleAliasInfo moduleAlias(module);
     // Runs `run(i)` on each function index of `which`, functions in
     // parallel, and adds their stats in index order.
     RedundancyStats stats;
@@ -126,13 +133,15 @@ RedundancyStats runRedundancyModule(il::Module& module, const RedundancyOptions&
     // Speculated functions first: the leaves they keep decide which resume
     // points of G stay. Indices, not iterators: the deque does not grow here,
     // but nothing below should have to know that.
-    runAll(speculated, [&](uint32_t i, RedundancyStats& s) { runRedundancy(module, module.functions[i], options, &s); });
+    runAll(speculated, [&](uint32_t i, RedundancyStats& s) {
+        runRedundancyWithAlias(module, module.functions[i], options, &moduleAlias, &s);
+    });
     const std::map<uint32_t, std::vector<uint32_t>> named = namedResumeIds(module);
     runAll(generic, [&](uint32_t i, RedundancyStats& s) {
         RedundancyOptions forG = options;
         const auto it = named.find(i);
         forG.namedResumeIds = it != named.end() ? it->second : std::vector<uint32_t>{};
-        runRedundancy(module, module.functions[i], forG, &s);
+        runRedundancyWithAlias(module, module.functions[i], forG, &moduleAlias, &s);
     });
     return stats;
 }

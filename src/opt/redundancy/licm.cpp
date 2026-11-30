@@ -71,7 +71,7 @@ using il::Op;
 // The snapshots one loop's planning reads. Rebuilt for every loop: applying a
 // plan moves instructions and adds blocks.
 struct Analyses {
-    explicit Analyses(const il::Function& fn) : cfg(fn), dom(cfg), loops(cfg, dom), defs(fn), alias(fn, &dom) {}
+    explicit Analyses(const il::Function& fn, const ModuleAliasInfo* ma = nullptr) : cfg(fn), dom(cfg), loops(cfg, dom), defs(fn), alias(fn, &dom, ma) {}
 
     Cfg cfg;
     DomTree dom;
@@ -985,7 +985,7 @@ bool runLoopHoisting(JobContext& ctx) {
     bool changed = false;
     const size_t bound = fn.blocks.size() + 1;
     for (size_t round = 0; round < bound; ++round) {
-        const Analyses a(fn);
+        const Analyses a(fn, ctx.moduleAlias);
         const uint32_t next = nextLoop(a.loops, done);
         if (next == kNoLoop) break;
         done.push_back(a.loops.loop(next).header);

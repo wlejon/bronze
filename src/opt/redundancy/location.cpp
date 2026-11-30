@@ -1,6 +1,7 @@
 #include "opt/redundancy/location.h"
 
 #include <cassert>
+#include <limits>
 
 #include "opt/core/fact_env.h"
 
@@ -186,16 +187,211 @@ bool placesMayMeet(const Location& x, const Location& y, const AliasInfo& alias,
     return true;
 }
 
+constexpr uint32_t kNoModuleSlot = std::numeric_limits<uint32_t>::max();
+
+bool isFreshAllocationSource(const il::Instruction* def, const std::vector<uint8_t>& freshReturns,
+                             const std::vector<uint32_t>& canonical) {
+    if (def == nullptr) return false;
+    if (isAllocation(def->op)) return true;
+    return def->op == Op::Call && def->calleeIndex < canonical.size() &&
+           freshReturns[canonical[def->calleeIndex]] != 0;
+}
+
+bool valueEscapesInFunction(const il::Function& fn, ValueId v) {
+    for (const il::Block& block : fn.blocks) {
+        for (const il::Instruction& inst : block.instructions) {
+            if (inst.op != Op::Ret && inst.op != Op::ResumePoint) {
+                for (size_t i = 0; i < inst.operands.size(); ++i) {
+                    if (inst.operands[i] == v && !nonCapturingUse(inst, i)) return true;
+                }
+            }
+            for (ValueId a : inst.target.args) {
+                if (a == v) return true;
+            }
+            for (ValueId a : inst.elseTarget.args) {
+                if (a == v) return true;
+            }
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
-AliasInfo::AliasInfo(const il::Function& fn, const DomTree* dom) : dom_(dom) {
+ModuleAliasInfo::ModuleAliasInfo(const il::Module& module) {
+    const size_t numFns = module.functions.size();
+    canonical_.resize(numFns);
+    for (size_t f = 0; f < numFns; ++f) {
+        const il::Function& fn = module.functions[f];
+        canonical_[f] = (fn.isSpeculated() && fn.speculatedFrom < numFns)
+                            ? fn.speculatedFrom
+                            : static_cast<uint32_t>(f);
+    }
+
+    // Pass 1: functions that always return a non-escaping fresh allocation.
+    freshReturns_.assign(numFns, 0);
+    for (int round = 0; round < 3; ++round) {
+        bool changed = false;
+        for (size_t f = 0; f < numFns; ++f) {
+            if (freshReturns_[f]) continue;
+            const il::Function& fn = module.functions[f];
+            if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty() || fn.isGenerator ||
+                fn.isCoroutineBody()) {
+                continue;
+            }
+            std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
+            std::vector<ValueId> returns;
+            bool ok = true;
+            for (const il::Block& block : fn.blocks) {
+                for (const il::Instruction& inst : block.instructions) {
+                    if (inst.result != kNoValue && inst.result < defs.size()) {
+                        defs[inst.result] = &inst;
+                    }
+                    if (inst.op == Op::Ret) {
+                        if (inst.operands.size() != 1) {
+                            ok = false;
+                            break;
+                        }
+                        returns.push_back(inst.operands[0]);
+                    }
+                }
+                if (!ok) break;
+            }
+            if (!ok || returns.empty()) continue;
+            for (ValueId v : returns) {
+                if (v >= defs.size() || !isFreshAllocationSource(defs[v], freshReturns_, canonical_) ||
+                    valueEscapesInFunction(fn, v)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                freshReturns_[f] = 1;
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
+
+    // Pass 2: module-scope env slots written once with a single-use fresh alloc.
+    size_t moduleEnvSetCount = 0;
+    for (size_t f = 0; f < numFns; ++f) {
+        const il::Function& fn = module.functions[f];
+        if (fn.isExternal || fn.isSpeculated()) continue;
+        for (const il::Block& block : fn.blocks) {
+            for (const il::Instruction& inst : block.instructions) {
+                if (inst.op == Op::ModuleEnvSet) ++moduleEnvSetCount;
+            }
+        }
+    }
+    if (moduleEnvSetCount != 1) return;
+
+    std::vector<uint32_t> writeCount;
+    std::vector<uint8_t> disqualified;
+    std::vector<uint8_t> singleFresh;
+    auto ensureSlot = [&](uint32_t slot) {
+        if (slot >= writeCount.size()) {
+            const size_t next = static_cast<size_t>(slot) + 1;
+            writeCount.resize(next, 0);
+            disqualified.resize(next, 0);
+            singleFresh.resize(next, 0);
+        }
+    };
+
+    for (size_t f = 0; f < numFns; ++f) {
+        const il::Function& fn = module.functions[f];
+        if (fn.isExternal || fn.isSpeculated()) continue;
+        const size_t n = fn.valueCount;
+        std::vector<uint8_t> isModEnv(n, 0);
+        std::vector<const il::Instruction*> defs(n, nullptr);
+        std::vector<uint32_t> useCount(n, 0);
+        auto countUse = [&](ValueId v) {
+            if (v < n) ++useCount[v];
+        };
+        for (const il::Block& block : fn.blocks) {
+            for (const il::Instruction& inst : block.instructions) {
+                if (inst.result != kNoValue && inst.result < n) {
+                    defs[inst.result] = &inst;
+                    if (inst.op == Op::ModuleEnvGet) isModEnv[inst.result] = 1;
+                }
+                if (inst.op == Op::ModuleEnvSet && !inst.operands.empty() && inst.operands[0] < n) {
+                    isModEnv[inst.operands[0]] = 1;
+                }
+                if (inst.op != Op::ResumePoint) {
+                    for (ValueId v : inst.operands) countUse(v);
+                }
+                for (ValueId v : inst.target.args) countUse(v);
+                for (ValueId v : inst.elseTarget.args) countUse(v);
+            }
+        }
+
+        for (const il::Block& block : fn.blocks) {
+            for (const il::Instruction& inst : block.instructions) {
+                if (inst.op != Op::EnvSet && inst.op != Op::EnvInitTdz) continue;
+                ensureSlot(inst.envIndex);
+                if (inst.envDepth > 0) {
+                    disqualified[inst.envIndex] = 1;
+                    continue;
+                }
+                if (inst.operands.size() < 2 || inst.operands[0] >= n || !isModEnv[inst.operands[0]]) {
+                    continue;
+                }
+                const ValueId val = inst.operands[1];
+                if (val < n && defs[val] != nullptr && defs[val]->op == Op::ConstUndefined) {
+                    continue;
+                }
+                ++writeCount[inst.envIndex];
+                if (writeCount[inst.envIndex] > 1) {
+                    disqualified[inst.envIndex] = 1;
+                    continue;
+                }
+                if (val < n && useCount[val] == 1 &&
+                    isFreshAllocationSource(defs[val], freshReturns_, canonical_)) {
+                    singleFresh[inst.envIndex] = 1;
+                } else {
+                    disqualified[inst.envIndex] = 1;
+                }
+            }
+        }
+    }
+
+    distinctSlots_.assign(writeCount.size(), 0);
+    for (size_t idx = 0; idx < writeCount.size(); ++idx) {
+        if (writeCount[idx] == 1 && singleFresh[idx] && !disqualified[idx]) {
+            distinctSlots_[idx] = 1;
+        }
+    }
+}
+
+bool ModuleAliasInfo::isDistinctSlot(uint32_t envIndex) const {
+    return envIndex < distinctSlots_.size() && distinctSlots_[envIndex] != 0;
+}
+
+bool ModuleAliasInfo::returnsFreshAlloc(uint32_t calleeIndex) const {
+    if (calleeIndex >= canonical_.size()) return false;
+    return freshReturns_[canonical_[calleeIndex]] != 0;
+}
+
+AliasInfo::AliasInfo(const il::Function& fn, const DomTree* dom, const ModuleAliasInfo* moduleAlias)
+    : dom_(dom) {
     const size_t n = fn.valueCount;
     fresh_.assign(n, 0);
     alloc_.assign(n, 0);
+    moduleSlot_.assign(n, kNoModuleSlot);
     defBlock_.assign(n, kNoBlock);
     defPos_.assign(n, -1);
     isConst_.assign(n, 0);
     constValue_.assign(n, 0);
+    std::vector<uint8_t> isModEnv(n, 0);
+    for (const il::Block& block : fn.blocks) {
+        for (const il::Instruction& inst : block.instructions) {
+            if (inst.op == Op::ModuleEnvGet && inst.result != kNoValue && inst.result < n) {
+                isModEnv[inst.result] = 1;
+            } else if (inst.op == Op::ModuleEnvSet && !inst.operands.empty() && inst.operands[0] < n) {
+                isModEnv[inst.operands[0]] = 1;
+            }
+        }
+    }
     for (size_t b = 0; b < fn.blocks.size(); ++b) {
         const il::Block& block = fn.blocks[b];
         for (const il::BlockParam& p : block.params) {
@@ -206,9 +402,16 @@ AliasInfo::AliasInfo(const il::Function& fn, const DomTree* dom) : dom_(dom) {
             if (inst.result == kNoValue || inst.result >= n) continue;
             defBlock_[inst.result] = static_cast<BlockId>(b);
             defPos_[inst.result] = static_cast<int32_t>(i);
-            if (isAllocation(inst.op)) {
+            if (isAllocation(inst.op) ||
+                (inst.op == Op::Call && moduleAlias != nullptr &&
+                 moduleAlias->returnsFreshAlloc(inst.calleeIndex))) {
                 fresh_[inst.result] = 1;
                 alloc_[inst.result] = 1;
+            }
+            if ((inst.op == Op::EnvGet || inst.op == Op::EnvGetTdz) && inst.envDepth == 0 &&
+                !inst.operands.empty() && inst.operands[0] < n && isModEnv[inst.operands[0]] &&
+                moduleAlias != nullptr && moduleAlias->isDistinctSlot(inst.envIndex)) {
+                moduleSlot_[inst.result] = inst.envIndex;
             }
             if (inst.op == Op::ConstI32 && inst.type == il::Type::I32) {
                 isConst_[inst.result] = 1;
@@ -245,6 +448,11 @@ bool AliasInfo::mayAlias(ValueId a, ValueId b, const FactEnv* facts) const {
     if (a == b) return true;
     if (isFreshUnescaped(a) || isFreshUnescaped(b)) return false;
     if (definedBefore(a, b) || definedBefore(b, a)) return false;
+    if (a < moduleSlot_.size() && b < moduleSlot_.size() &&
+        moduleSlot_[a] != kNoModuleSlot && moduleSlot_[b] != kNoModuleSlot &&
+        moduleSlot_[a] != moduleSlot_[b]) {
+        return false;
+    }
     if (facts != nullptr) {
         if (const auto sa = facts->shapeOf(a), sb = facts->shapeOf(b); sa && sb && *sa != *sb) {
             return false;
