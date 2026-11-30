@@ -36,6 +36,8 @@ Value* lower_dynamic_to_numeric(PropertyLoweringHelper& prop, Builder& b, Value*
 // `arms`: the instruction's slow arm (il_property.h slow_branch), the
 // helper's call here and in lower_dynamic_truthy.
 Value* lower_dynamic_strict_eq(Builder& b, Value* op0, Value* op1, PropertyLoweringHelper* arms = nullptr);
+// Fast strict equality when one operand is a known arena-interned literal.
+Value* lower_interned_string_strict_eq(Builder& b, Value* other, Value* lit);
 // ToBoolean of a dynamic (i64) value as an i32 0/1, inline for every operand
 // whose answer is its bits.
 Value* lower_dynamic_truthy(Builder& b, Value* v, PropertyLoweringHelper* arms = nullptr);

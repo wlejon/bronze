@@ -147,6 +147,7 @@ bool IlLowering::lower_resume_point(const BronzeInstruction& inst, Builder& b, F
     b.position_at_end(cont);
     // A 0/1 value noted before the point is not in its state.
     boolean_values_.clear();
+    interned_string_values_.clear();
     return true;
 }
 

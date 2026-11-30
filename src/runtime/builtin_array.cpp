@@ -94,7 +94,21 @@ Value rtArraySpeciesCreate(Rooted<Value>& originalArray, uint32_t length) {
 }
 
 bool rtIsConcatSpreadable(Rooted<Value>& item) {
-    if (!item.get().isObject()) return false;
+    const Value v = item.get();
+    if (!v.isObject()) return false;
+    const auto* hdr = v.asObject<HeapObjectHeader>();
+    if (hdr->flags == HeapKind::Array) {
+        const auto* arr = v.asObject<ArrayHeader>();
+        if (arr->isBare() && (arr->reserved & ArrayHeader::kHasCustomPrototype) == 0) {
+            return true;
+        }
+    } else if (hdr->flags == HeapKind::Plain) {
+        const auto* obj = v.asObject<ObjectHeader>();
+        const Shape* sh = obj->shape;
+        if (sh && !sh->isDictionary() && !sh->has_symbol_keys && sh->root == rtPlainObjectShape()) {
+            return false;
+        }
+    }
     Rooted<Value> spreadKey{Value::fromSymbol(rtSymbolIsConcatSpreadable())};
     Value spreadVal(bronze_elem_get(item.get().rawBits(), spreadKey.get().rawBits()));
     if (!spreadVal.isUndefined()) {

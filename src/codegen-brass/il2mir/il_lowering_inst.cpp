@@ -596,6 +596,7 @@ bool IlLowering::lower_instruction(
                 b.position_at_end(slow);
                 b.build_br(merge, {b.build_call("bronze_box_str_key", Type::i64(), {b.build_trunc_i32(key_id)})});
                 b.position_at_end(merge);
+                note_interned_string(res_val);
                 break;
             }
             Value* op0 = get_opd(0);

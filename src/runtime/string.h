@@ -47,6 +47,12 @@ struct StringHeader {
     // reference. There is no terminator at a view's `length`.
     static constexpr uint16_t kViewFlag = 1U << 2;
     bool isView() const noexcept { return (header.flags & kViewFlag) != 0; }
+    // Set exclusively on strings canonicalized into NonMovingArena's
+    // string_table (internToArena / adoptIntoArena). Two strings on the same
+    // thread both carrying kInternedFlag are content-equal iff their pointers
+    // are equal.
+    static constexpr uint16_t kInternedFlag = 1U << 3;
+    bool isInterned() const noexcept { return (header.flags & kInternedFlag) != 0; }
     // The string that holds the units: the buffer of a view, else this one.
     const StringHeader* storage() const noexcept {
         if (!isView()) return this;

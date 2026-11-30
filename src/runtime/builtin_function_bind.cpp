@@ -35,6 +35,7 @@
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
 #include "runtime/proxy.h"
+#include "runtime/realm.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_roots.h"
@@ -61,6 +62,30 @@ Value readBoundSlot(Rooted<Value>& env, uint32_t slot) {
 // in the program into the first one, exactly as it would collapse closures.
 uint64_t boundCallTrampoline(uint64_t envBits, uint64_t thisBits, uint32_t argc,
                              const uint64_t* argv) {
+    // Fast path for 0 bound args: skip RootedArgs + RootedBlock allocation
+    // when calling directly into the same realm without missing arguments.
+    const Value envVal(envBits);
+    if (envVal.isObject() && envVal.asObject<HeapObjectHeader>()->flags == EnvHeader::kFlags) {
+        const HeapValue* slots = envVal.asObject<EnvHeader>()->slotsData();
+        const Value targetVal = slots[BoundSlot::Target];
+        const Value boundThisVal = slots[BoundSlot::BoundThis];
+        const Value boundArgsVal = slots[BoundSlot::BoundArgs];
+        if (boundArgsVal.isObject() && boundArgsVal.asObject<ArrayHeader>()->length == 0 &&
+            targetVal.isObject() && targetVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+            const FunctionHeader* targetFn = targetVal.asObject<FunctionHeader>();
+            if (rtEntersWithoutScope(targetFn) && argc >= targetFn->arity) {
+                const uint32_t realm = targetFn->realmSlot();
+                if (realm == 0 || realm == rtCurrentRealmSlot()) {
+                    if (targetFn->isNativeCode()) {
+                        return targetFn->code(targetFn->env_record.rawBits(), boundThisVal.rawBits(), argc, argv);
+                    }
+                    return rtEnterJs(targetFn->code, targetFn->env_record.rawBits(), boundThisVal.rawBits(),
+                                     argc, argv);
+                }
+            }
+        }
+    }
+
     // The builtin prologue: arguments into roots before anything can allocate.
     // `thisBits` is DISCARDED after this line, which is 10.4.1.1 step 5:
     // whatever receiver the call arrived with, the target sees [[BoundThis]].

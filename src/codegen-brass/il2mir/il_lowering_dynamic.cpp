@@ -66,9 +66,52 @@ Value* build_strings_differ(Builder& b, Value* s0, Value* s1) {
     Value* h1 = b.build_load(Type::i32(), s1, 0);
     Value* builder = b.build_iconst_i32(static_cast<int32_t>(BRONZE_ABI_STRING_BUILDER_BIT << 16));
     Value* no_builder = b.build_eq(b.build_and(b.build_or(h0, h1), builder), b.build_iconst_i32(0));
+    Value* interned = b.build_iconst_i32(static_cast<int32_t>(BRONZE_ABI_STRING_INTERNED_BIT << 16));
+    Value* both_interned = b.build_ne(b.build_and(b.build_and(h0, h1), interned), b.build_iconst_i32(0));
     Value* hash_mask = b.build_iconst_i32(static_cast<int32_t>(BRONZE_ABI_STRING_HASH_MASK));
     Value* hash_differ = b.build_ne(b.build_and(f0, hash_mask), b.build_and(f1, hash_mask));
-    return b.build_or(len_differ, b.build_and(b.build_and(both_hashed, no_builder), hash_differ));
+    return b.build_or(b.build_or(len_differ, both_interned),
+                      b.build_and(b.build_and(both_hashed, no_builder), hash_differ));
+}
+
+Value* lower_interned_string_strict_eq(Builder& b, Value* other, Value* lit) {
+    constexpr uint64_t kStringTagBits = uint64_t{BRONZE_ABI_TAG_STRING} << BRONZE_ABI_VALUE_TAG_SHIFT;
+    constexpr int64_t kPayloadLimit = int64_t{1} << BRONZE_ABI_VALUE_TAG_SHIFT;
+    BasicBlock* cur = b.current_block();
+    const std::string prefix = "iseq_" + std::to_string(cur->parent()->next_block_id());
+    BasicBlock* differ = b.append_block(prefix + "_differ");
+    BasicBlock* str_chk = b.append_block(prefix + "_strchk");
+    BasicBlock* str_slow = b.append_block(prefix + "_slow");
+    BasicBlock* call_helper = b.append_block(prefix + "_helper");
+    BasicBlock* merge = b.append_block(prefix + "_merge");
+    str_slow->set_cold();
+    call_helper->set_cold();
+    Value* result = b.add_block_param(merge, Type::i32());
+
+    b.position_at_end(cur);
+    b.build_br_if(b.build_eq(other, lit), merge, {b.build_iconst_i32(1)}, differ, {});
+
+    b.position_at_end(differ);
+    Value* s_other = b.build_xor(other, b.build_iconst_i64(static_cast<int64_t>(kStringTagBits)));
+    b.build_br_if(b.build_ult(s_other, b.build_iconst_i64(kPayloadLimit)), str_chk, {}, merge, {b.build_iconst_i32(0)});
+
+    b.position_at_end(str_chk);
+    Value* h0 = b.build_load(Type::i32(), s_other, 0);
+    Value* is_interned =
+        b.build_ne(b.build_and(h0, b.build_iconst_i32(static_cast<int32_t>(BRONZE_ABI_STRING_INTERNED_BIT << 16))),
+                   b.build_iconst_i32(0));
+    b.build_br_if(is_interned, merge, {b.build_iconst_i32(0)}, str_slow, {});
+
+    b.position_at_end(str_slow);
+    Value* s_lit = b.build_xor(lit, b.build_iconst_i64(static_cast<int64_t>(kStringTagBits)));
+    b.build_br_if(build_strings_differ(b, s_other, s_lit), merge, {b.build_iconst_i32(0)}, call_helper, {});
+
+    b.position_at_end(call_helper);
+    b.build_br(merge, {b.build_and(b.build_call("bronze_strict_eq", Type::i32(), {other, lit}),
+                                   b.build_iconst_i32(1))});
+
+    b.position_at_end(merge);
+    return result;
 }
 
 // A dynamic `===`, bronze_strict_eq without the call wherever its answer is

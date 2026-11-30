@@ -583,6 +583,7 @@
 #define BRONZE_ABI_STRING_HASH_MASK     0xFFFFFFFCu
 #define BRONZE_ABI_STRING_BUILDER_BIT   1 /* StringHeader::kBuilderFlag (in HeapObjectHeader::flags) */
 #define BRONZE_ABI_STRING_VIEW_BIT      4 /* StringHeader::kViewFlag (in HeapObjectHeader::flags) */
+#define BRONZE_ABI_STRING_INTERNED_BIT  8 /* StringHeader::kInternedFlag (in HeapObjectHeader::flags) */
 #define BRONZE_ABI_BIGINT_LIMB_COUNT_OFFSET 8  /* BigIntHeader::limbCount (uint32) */
 #define BRONZE_ABI_BIGINT_NEGATIVE_OFFSET   12 /* BigIntHeader::negative (uint32) */
 #define BRONZE_ABI_BIGINT_LIMBS_OFFSET      16 /* BigIntHeader trailing uint64 limbs */

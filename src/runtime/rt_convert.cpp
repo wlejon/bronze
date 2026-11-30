@@ -698,7 +698,11 @@ bool bronze_strict_eq(uint64_t aBits, uint64_t bBits) {
         return a.asNumber() == b.asNumber();  // NaN !== NaN, +0 === -0
     }
     if (a.isString() && b.isString()) {
-        return a.asString<StringHeader>()->equals(*b.asString<StringHeader>());
+        if (aBits == bBits) return true;
+        const auto* sa = a.asString<StringHeader>();
+        const auto* sb = b.asString<StringHeader>();
+        if ((sa->header.flags & sb->header.flags & StringHeader::kInternedFlag) != 0) return false;
+        return sa->equals(*sb);
     }
     // 7.2.15 step 2's BigInt row is BigInt::equal, which compares MATHEMATICAL
     // values — so `===` on two BigInts is value equality and not the pointer

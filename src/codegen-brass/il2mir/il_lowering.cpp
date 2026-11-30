@@ -622,6 +622,7 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
     }
 
     boolean_values_.clear();
+    interned_string_values_.clear();
     std::vector<uint8_t> loop_headers;
     for (const BronzeBlock* blk_ptr : lowering_order(fn_ast, loop_headers)) {
         const BronzeBlock& blk_ast = *blk_ptr;

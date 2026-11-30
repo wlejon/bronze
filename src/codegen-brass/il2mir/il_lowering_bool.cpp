@@ -35,6 +35,17 @@ bool is_iconst(const Value* v, int64_t want) {
 
 }  // namespace
 
+bool IlLowering::is_interned_string(const Value* v) const {
+    if (!v) return false;
+    if (interned_string_values_.count(v) != 0) return true;
+    const Instruction* d = v->is_instruction() ? v->defining_instruction() : nullptr;
+    if (d && (d->opcode() == Opcode::bitcast_i64_tagged || d->opcode() == Opcode::bitcast_tagged_i64) &&
+        d->operand_count() == 1) {
+        return interned_string_values_.count(d->operand(0)) != 0;
+    }
+    return false;
+}
+
 bool IlLowering::is_zero_one(const Value* v) const {
     if (!v || v->type() != Type::i32()) return false;
     if (boolean_values_.count(v) || zero_one_params_.count(v) || is_iconst(v, 0) || is_iconst(v, 1)) return true;

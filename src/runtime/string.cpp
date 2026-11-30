@@ -573,7 +573,7 @@ StringHeader* StringHeader::internToArena(NonMovingArena& arena, const StringHea
     // gone and the builder mark must not survive into it: an arena string that
     // still claimed to be an appendable builder would offer room that this
     // allocation does not have.
-    out->header.flags = kArenaFlag;
+    out->header.flags = kArenaFlag | kInternedFlag;
     out->header.size = static_cast<uint32_t>(total);
     out->hash();
     table->strings.insert(out);
@@ -611,8 +611,10 @@ StringHeader* StringHeader::createLatin1Old(Heap& heap, const char* bytes, uint3
 StringHeader* StringHeader::adoptIntoArena(NonMovingArena& arena, StringHeader* owned) {
     ArenaStringTable* table = ensureArenaStringTable(arena);
     owned->sealBuilder();
+    static_assert(StringHeader::kInternedFlag == BRONZE_ABI_STRING_INTERNED_BIT);
     auto [it, inserted] = table->strings.insert(owned);
     StringHeader* canon = inserted ? owned : const_cast<StringHeader*>(*it);
+    canon->header.flags |= kInternedFlag;
     canon->hash();
     if (canon->isLatin1()) {
         if (canon->length == 0 && table->empty == nullptr) {
