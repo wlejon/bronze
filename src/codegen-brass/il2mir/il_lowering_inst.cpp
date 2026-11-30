@@ -3,6 +3,7 @@
 #include "il_lowering_calls.h"
 #include "il_lowering_coro.h"
 #include "il_lowering_ops.h"
+#include "il_prop_stubs.h"
 #include "il_property_lowering.h"
 #include "il_abi.h"
 #include <brass/mir/verifier.hpp>
@@ -660,6 +661,33 @@ bool IlLowering::lower_instruction(
             std::string callee_name = resolve_callee(inst_ast.callee_name);
             if (inst_ast.callee_name.rfind("__bronze_global_read_k", 0) == 0) {
                 if ((res_val = lower_global_read(this, b, inst_ast, callee_name))) break;
+            }
+            if (!prop_lowering_.cold_code() &&
+                (callee_name == "bronze_fast_dv_get_u32" || callee_name == "bronze_fast_dv_get_i32" ||
+                 callee_name == "bronze_fast_dv_set_u32")) {
+                const bool is_set = (callee_name == "bronze_fast_dv_set_u32");
+                const size_t need = is_set ? 4 : 3;
+                if (inst_ast.operands.size() >= need) {
+                    Value* raw_self = get_opd(0);
+                    Value* raw_pos = get_opd(1);
+                    Value* raw_set = is_set ? get_opd(2) : nullptr;
+                    Value* raw_le = get_opd(is_set ? 3 : 2);
+                    Value* self_bits = ensure_type(raw_self, Type::i64(), b);
+                    auto emit_slow_call = [&](Builder& sb) -> Value* {
+                        Value* pos_bits = ensure_type(raw_pos, Type::i64(), sb);
+                        Value* le_bits = ensure_type(raw_le, Type::i64(), sb);
+                        if (is_set) {
+                            Value* set_bits = ensure_type(raw_set, Type::i64(), sb);
+                            return sb.build_call(callee_name, Type::i64(), {self_bits, pos_bits, set_bits, le_bits});
+                        }
+                        return sb.build_call(callee_name, Type::i64(), {self_bits, pos_bits, le_bits});
+                    };
+                    if (Value* inline_dv = lower_inline_dataview_fast(b, callee_name, self_bits, raw_pos, raw_le,
+                                                                      raw_set, emit_slow_call)) {
+                        res_val = inline_dv;
+                        break;
+                    }
+                }
             }
             Function* callee = fn->parent()->get_function(callee_name);
             Type callee_ret = callee ? callee->return_type() : lower_type(inst_ast.result_type);

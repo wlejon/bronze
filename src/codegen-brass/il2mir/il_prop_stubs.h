@@ -9,6 +9,7 @@
 #include <brass/mir/builder.hpp>
 #include <brass/mir/function.hpp>
 
+#include <functional>
 #include <string>
 
 namespace il2mir {
@@ -75,6 +76,9 @@ void build_elem_get_stub(Function* fn);
 // (i64 obj, i32 index, i64 key, i64 val, i32 strict) -> void.
 constexpr const char* kViewGetStub = "__bronze_view_get_stub";
 void build_view_get_stub(Function* fn);
+// Tags `v`'s defining header load with kTypedArrayHeaderAliasClass and
+// marks it non_trapping_load so LICM can prove view/buffer bases above loops.
+Value* non_trapping_header(Value* v);
 // The first byte of typed-array view `ptr`'s window (its buffer's store plus
 // its byteOffset): what an element access indexes.
 Value* view_data(Builder& b, Value* ptr);
@@ -94,6 +98,14 @@ void build_view_set_stub(Function* fn);
 // Branches to `ok` with the block installed (and write-barriered), else `fallback`.
 void emit_tlab_init_overflow_block(Builder& b, Value* ptr, Value* raw_overflow, Value* new_slot,
                                     BasicBlock* ok, BasicBlock* fallback);
+
+// Emits an inline MIR fast path for DataView 32-bit accessors
+// (`bronze_fast_dv_get_u32`, `bronze_fast_dv_get_i32`, `bronze_fast_dv_set_u32`)
+// on little-endian hosts, falling back to `slow_call` (emitted inside a cold
+// slow block). Returns nullptr if the callee/target isn't handled inline.
+Value* lower_inline_dataview_fast(Builder& b, const std::string& callee_name, Value* self_bits, Value* pos_val,
+                                  Value* le_val, Value* set_val_opt,
+                                  const std::function<Value*(Builder&)>& emit_slow_call);
 
 // (i64 val) -> i64: `typeof val` using TLS typeof_strings table; proxies call bronze_typeof.
 constexpr const char* kTypeOfStub = "__bronze_typeof_stub";

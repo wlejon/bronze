@@ -313,6 +313,14 @@ inline constexpr int32_t kElemCellBytes = BRONZE_ABI_ELEM_CELL_WORDS * 8;
 constexpr int32_t kBronzeFnCodeOffset = BRONZE_ABI_FN_CODE_OFFSET;
 constexpr int32_t kBronzeFnEnvOffset = BRONZE_ABI_FN_ENV_OFFSET;
 
+// DataViewHeader and ArrayBufferHeader offsets used by inline DataView
+// fast paths (verified against offsetof in runtime/typed_array.h).
+constexpr int32_t kBronzeBufFlagsOffset = 64;
+constexpr int32_t kBronzeBufResizableOrDetachedMask = 3;
+constexpr int32_t kBronzeDvBufferOffset = BRONZE_ABI_TA_BUFFER_OFFSET;
+constexpr int32_t kBronzeDvByteOffsetOffset = BRONZE_ABI_TA_BYTEOFFSET_OFFSET;
+constexpr int32_t kBronzeDvByteLengthOffset = BRONZE_ABI_TA_LENGTH_OFFSET;
+
 // A retirable speculated function's ENTRY CELL (codegen-brass/deopt_sites.h
 // DeoptSites::retirable) and its RETIRED ENTRY, the function the cell holds
 // once S retires (S's signature, calls G): base names, which the module's

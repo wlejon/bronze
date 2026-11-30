@@ -34,6 +34,18 @@ constexpr int32_t kValueBlockHeaderLow =
 
 Value* iconst64(Builder& b, uint64_t v) { return b.build_iconst_i64(static_cast<int64_t>(v)); }
 
+Value* non_trapping_array_header(Builder& b, Type type, Value* ptr, int32_t offset) {
+    Value* v = array_header_load(b, type, ptr, offset);
+    if (auto* inst = v->defining_instruction()) inst->set_non_trapping_load(true);
+    return v;
+}
+
+ArrayElements spec_array_elements(Builder& b, Value* ptr) {
+    Value* block = b.build_and(non_trapping_array_header(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET),
+                               iconst64(b, 0x0000FFFFFFFFFFFFLL));
+    return {block, b.build_zext_i64(non_trapping_array_header(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_HEAD_OFFSET))};
+}
+
 // Whether the double `f` is an int32 other than -0: its truncation, cut to
 // 32 bits and converted back, is `f` again. fptosi.i64 is INT64_MIN for a NaN
 // or a value outside the i64 range (mir_reference.md), a fraction does not
@@ -446,7 +458,7 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
         // i32 = array.length %arr: the length word.  xor ; mov eax, [rax+24]
         case BronzeOp::ArrayLength: {
             if (!need(1)) return false;
-            res_val = array_header_load(b, Type::i32(), object_address(b, bits(0)), BRONZE_ABI_ARRAY_LENGTH_OFFSET);
+            res_val = non_trapping_array_header(b, Type::i32(), object_address(b, bits(0)), BRONZE_ABI_ARRAY_LENGTH_OFFSET);
             return true;
         }
         // dynamic = elem.load %arr, %i: the element word as stored (a hole
@@ -455,7 +467,7 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
         case BronzeOp::ElemLoad: {
             if (!need(2)) return false;
             Value* ptr = object_address(b, bits(0));
-            const ArrayElements e = array_elements(b, ptr);
+            const ArrayElements e = spec_array_elements(b, ptr);
             if ((inst.imm_i64 & kElemLoadNumber) != 0) {
                 // A NUMBERS array's element: a double, boxed as its bits.
                 res_val = b.build_bitcast_i64_f64(array_element_load(b, e, b.build_zext_i64(i32(1)), Type::f64()));
@@ -493,7 +505,7 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
                                                    !primitive, forget_numbers);
             };
             if ((inst.imm_i64 & kStoreGrow) == 0) {
-                const ArrayElements e = array_elements(b, ptr);
+                const ArrayElements e = spec_array_elements(b, ptr);
                 emit_store(e.block, b.build_add(b.build_zext_i64(idx), e.head));
                 return true;
             }
@@ -507,7 +519,7 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             bb_slow->set_cold();
 
             b.position_at_end(cur);
-            Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
+            Value* len = non_trapping_array_header(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
             b.build_br_if(b.build_ult(idx, len), bb_store, bb_append_test);
 
             b.position_at_end(bb_append_test);
@@ -523,7 +535,7 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
 
             b.position_at_end(bb_store);
             {
-                const ArrayElements e = array_elements(b, ptr);
+                const ArrayElements e = spec_array_elements(b, ptr);
                 emit_store(e.block, b.build_add(b.build_zext_i64(idx), e.head));
             }
             b.build_br(bb_done);
@@ -575,9 +587,8 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
         // i32 = typed.length %ta: the view header's length.  xor ; mov eax, [rax+68]
         case BronzeOp::TypedLength: {
             if (!need(1)) return false;
-            res_val = with_alias_class(
-                b.build_load(Type::i32(), object_address(b, bits(0)), BRONZE_ABI_TA_LENGTH_OFFSET),
-                kTypedArrayHeaderAliasClass);
+            res_val = non_trapping_header(
+                b.build_load(Type::i32(), object_address(b, bits(0)), BRONZE_ABI_TA_LENGTH_OFFSET));
             return true;
         }
         // f64|i32 = typed.load %ta, %i, <kind>: the element at the view's data

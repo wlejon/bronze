@@ -216,11 +216,7 @@ uint64_t functionCall(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
 // library code that refusing it stopped real programs. The refusal it replaces
 // said bronze had no array-like protocol; it has one now (rt_builtins.h), and
 // `Array.from` and the typed-array constructors read the same one.
-uint64_t functionApply(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
-    // The forwarding call first, `f.apply(t, arguments)` or `f.apply(t, list)`
-    // with an array whose chain holds no index: its elements are the
-    // arguments (a hole as undefined), and nothing before the call allocates
-    // or runs script, so the list's copy is the only block rooted.
+[[gnu::noinline]] uint64_t functionApplySlow(uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     if (argc >= 2 && Value(argv[1]).isObject() &&
         Value(argv[1]).asObject<HeapObjectHeader>()->flags == HeapKind::Array &&
         !rtArrayChainHoldsIndex(Value(argv[1]))) {
@@ -234,31 +230,18 @@ uint64_t functionApply(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
                 if (count == 0) {
                     return dispatchForwardedCall(thisBits, thisArg, 0, nullptr);
                 }
-                const bool dense = arr->elements.isPointer() && arr->head_offset == 0 && count <= arr->capacity;
-                if (dense && count <= 8) {
-                    const auto* fnHdr = isFn ? Value(thisBits).asObject<FunctionHeader>() : nullptr;
-                    const bool directFn =
-                        fnHdr && (fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
-                        rtEntersWithoutScope(fnHdr) && (fnHdr->arity == 0 || count >= fnHdr->arity);
-                    if (directFn || arr->elementsAreNumbers()) {
-                        uint64_t stackArgs[8];
-                        const Value* src = std::as_const(*arr).elementsData();
-                        const uint64_t holeBits = Value::fromHole().rawBits();
-                        const uint64_t undefBits = Value::fromUndefined().rawBits();
-                        for (uint32_t i = 0; i < count; ++i) {
-                            const uint64_t bits = src[i].rawBits();
-                            stackArgs[i] = bits == holeBits ? undefBits : bits;
-                        }
-                        if (directFn) {
-                            if (!fnHdr->isNativeCode() ||
-                                rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code))) {
-                                return rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg, count,
-                                                 stackArgs);
-                            }
-                            return fnHdr->code(fnHdr->env_record.rawBits(), thisArg, count, stackArgs);
-                        }
-                        return dispatchForwardedCall(thisBits, thisArg, count, stackArgs);
+                const bool dense = arr->elements.isPointer() && arr->head_offset <= arr->capacity &&
+                                   count <= arr->capacity - arr->head_offset;
+                if (dense && count <= 16 && arr->elementsAreNumbers()) {
+                    uint64_t stackArgs[16];
+                    const Value* src = std::as_const(*arr).elementsData();
+                    const uint64_t holeBits = Value::fromHole().rawBits();
+                    const uint64_t undefBits = Value::fromUndefined().rawBits();
+                    for (uint32_t i = 0; i < count; ++i) {
+                        const uint64_t bits = src[i].rawBits();
+                        stackArgs[i] = bits == holeBits ? undefBits : bits;
                     }
+                    return dispatchForwardedCall(thisBits, thisArg, count, stackArgs);
                 }
                 RootedBlock block(count);
                 if (dense) {
@@ -312,6 +295,64 @@ uint64_t functionApply(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
         }
     }
     return bronze_dynamic_call(fn.get().rawBits(), thisArg.get().rawBits(), count, block.data());
+}
+
+[[gnu::noinline]] uint64_t functionApplySmallDirect(const FunctionHeader* fnHdr, uint64_t thisArg,
+                                                    const ArrayHeader* arr, uint32_t count) {
+    uint64_t stackArgs[16];
+    const Value* src = std::as_const(*arr).elementsData();
+    const uint64_t holeBits = Value::fromHole().rawBits();
+    const uint64_t undefBits = Value::fromUndefined().rawBits();
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint64_t bits = src[i].rawBits();
+        stackArgs[i] = bits == holeBits ? undefBits : bits;
+    }
+    const bool isJs =
+        !fnHdr->isNativeCode() || rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code));
+    if (isJs) {
+        uint32_t callArgc = count;
+        if (count < fnHdr->arity) {
+            for (uint32_t i = count; i < fnHdr->arity; ++i) stackArgs[i] = undefBits;
+            callArgc = fnHdr->arity;
+        }
+        return rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg, callArgc, stackArgs);
+    }
+    return fnHdr->code(fnHdr->env_record.rawBits(), thisArg, count, stackArgs);
+}
+
+uint64_t functionApply(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    // Leaf fast path: no RootedBlock / stackArgs in this frame so the compiler
+    // omits stack-canary setup for common dense <= 16-arg direct JS/native calls.
+    if (argc >= 2 && Value(argv[1]).isObject() &&
+        Value(argv[1]).asObject<HeapObjectHeader>()->flags == HeapKind::Array &&
+        !rtArrayChainHoldsIndex(Value(argv[1]))) {
+        const Value fnVal(thisBits);
+        if (fnVal.isObject() && fnVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+            const auto* fnHdr = fnVal.asObject<FunctionHeader>();
+            const auto* arr = Value(argv[1]).asObject<ArrayHeader>();
+            const uint32_t count = arr->length;
+            const bool isJs =
+                !fnHdr->isNativeCode() || rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code));
+            if ((fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
+                rtEntersWithoutScope(fnHdr)) {
+                if (count == 0) {
+                    if (fnHdr->arity == 0) {
+                        return isJs ? rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), argv[0], 0, nullptr)
+                                    : fnHdr->code(fnHdr->env_record.rawBits(), argv[0], 0, nullptr);
+                    }
+                    if (isJs && fnHdr->arity <= 16) {
+                        return functionApplySmallDirect(fnHdr, argv[0], arr, 0);
+                    }
+                } else if (count <= 16 && arr->elements.isPointer() && arr->head_offset <= arr->capacity &&
+                           count <= arr->capacity - arr->head_offset) {
+                    if (isJs ? (fnHdr->arity <= 16) : (fnHdr->arity == 0 || count >= fnHdr->arity)) {
+                        return functionApplySmallDirect(fnHdr, argv[0], arr, count);
+                    }
+                }
+            }
+        }
+    }
+    return functionApplySlow(thisBits, argc, argv);
 }
 
 // 20.2.3.5 Function.prototype.toString().

@@ -479,6 +479,15 @@ static_assert(sizeof(DataViewHeader) == sizeof(ObjectHeader) +
                                             ObjectHeader::kInlineSlots * sizeof(Value) + 16,
               "a DataView is the ordinary prefix, a buffer Value and ONE scanned {byteOffset, "
               "byteLength} word; a further payload word would be scanned as a Value too");
+static_assert(offsetof(DataViewHeader, buffer) == BRONZE_ABI_TA_BUFFER_OFFSET,
+              "DataViewHeader::buffer must share TypedArrayHeader::buffer offset");
+static_assert(offsetof(DataViewHeader, byteOffset) == BRONZE_ABI_TA_BYTEOFFSET_OFFSET,
+              "DataViewHeader::byteOffset must share TypedArrayHeader::byteOffset offset");
+static_assert(offsetof(DataViewHeader, byteLength) == BRONZE_ABI_TA_LENGTH_OFFSET,
+              "DataViewHeader::byteLength must share TypedArrayHeader::length offset");
+static_assert(offsetof(ArrayBufferHeader, bufferFlags) == 64 &&
+                  ArrayBufferHeader::kFlagResizable == 1U && ArrayBufferHeader::kFlagDetached == 2U,
+              "ArrayBufferHeader::bufferFlags layout must match il_abi.h kBronzeBufFlagsOffset");
 
 // The narrowing conversions of 7.1.6..7.1.11, exposed because construction
 // from another typed array converts element by element without materialising

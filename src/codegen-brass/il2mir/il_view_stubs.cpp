@@ -242,4 +242,168 @@ void build_view_set_stub(Function* fn) {
     fn->rebuild_cfg_predecessors();
 }
 
+namespace {
+
+Value* bswap32(Builder& b, Value* x) {
+    Value* mask = b.build_iconst_i32(0x00FF00FF);
+    Value* t1 = b.build_and(b.build_lshr(x, b.build_iconst_i32(8)), mask);
+    Value* t2 = b.build_shl(b.build_and(x, mask), b.build_iconst_i32(8));
+    Value* t3 = b.build_or(t1, t2);
+    return b.build_or(b.build_lshr(t3, b.build_iconst_i32(16)), b.build_shl(t3, b.build_iconst_i32(16)));
+}
+
+int const_little_endian(Value* le_val) {
+    if (!le_val) return 0;
+    const Instruction* def = le_val->defining_instruction();
+    if (!def) return -1;
+    if (le_val->type() == Type::i32() && def->opcode() == Opcode::iconst_i32) {
+        return def->imm_i32() != 0 ? 1 : 0;
+    }
+    if (le_val->type() == Type::i64() && def->opcode() == Opcode::iconst_i64) {
+        const uint64_t bits = static_cast<uint64_t>(def->imm_i64());
+        if (bits == BRONZE_ABI_FALSE_BITS || bits == BRONZE_ABI_UNDEFINED_BITS) return 0;
+        if (bits == BRONZE_ABI_TRUE_BITS) return 1;
+    }
+    return -1;
+}
+
+bool supported_pos_type(Type t) { return t == Type::i32() || t == Type::f64() || t == Type::i64(); }
+
+}  // namespace
+
+Value* lower_inline_dataview_fast(Builder& b, const std::string& callee_name, Value* self_bits, Value* pos_val,
+                                  Value* le_val, Value* set_val_opt,
+                                  const std::function<Value*(Builder&)>& emit_slow_call) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    const bool is_get_u32 = (callee_name == "bronze_fast_dv_get_u32");
+    const bool is_get_i32 = (callee_name == "bronze_fast_dv_get_i32");
+    const bool is_set_u32 = (callee_name == "bronze_fast_dv_set_u32");
+    if (!is_get_u32 && !is_get_i32 && !is_set_u32) return nullptr;
+    if (!self_bits || !pos_val || !supported_pos_type(pos_val->type())) return nullptr;
+    if (is_set_u32 && (!set_val_opt || !supported_pos_type(set_val_opt->type()))) return nullptr;
+
+    const int le_const = const_little_endian(le_val);
+    if (le_const < 0 && le_val->type() != Type::i32() && le_val->type() != Type::i64()) return nullptr;
+
+    BasicBlock* cur = b.current_block();
+    const std::string prefix = "dvfast_" + std::to_string(cur->parent()->next_block_id());
+    BasicBlock* bb_slow = b.append_block(prefix + "_slow");
+    bb_slow->set_cold();
+    BasicBlock* bb_merge = b.append_block(prefix + "_merge");
+    Value* result = b.add_block_param(bb_merge, Type::i64());
+
+    auto guard_or_slow = [&](Value* cond, const char* tag) {
+        BasicBlock* prev = b.current_block();
+        BasicBlock* ok = b.append_block(prefix + "_" + tag);
+        b.position_at_end(prev);
+        b.build_br_if(cond, ok, bb_slow);
+        b.position_at_end(ok);
+    };
+
+    b.position_at_end(cur);
+    constexpr uint64_t kDvObjectTagBits = uint64_t{BRONZE_ABI_TAG_OBJECT} << BRONZE_ABI_VALUE_TAG_SHIFT;
+    Value* dv_ptr = b.build_xor(self_bits, imm(b, static_cast<int64_t>(kDvObjectTagBits)));
+    Value* buf_word = with_alias_class(b.build_load(Type::i64(), dv_ptr, kBronzeDvBufferOffset),
+                                       kTypedArrayHeaderAliasClass);
+    Value* buf = b.build_xor(buf_word, imm(b, static_cast<int64_t>(kDvObjectTagBits)));
+    guard_or_slow(b.build_ult(buf, imm(b, int64_t{1} << 48)), "bufobj");
+
+    Value* buf_flags = with_alias_class(b.build_load(Type::i32(), buf, kBronzeBufFlagsOffset),
+                                        kTypedArrayHeaderAliasClass);
+    guard_or_slow(b.build_eq(b.build_and(buf_flags, b.build_iconst_i32(kBronzeBufResizableOrDetachedMask)),
+                             b.build_iconst_i32(0)),
+                  "fixed");
+
+    Value* pos_i32 = nullptr;
+    if (pos_val->type() == Type::i32()) {
+        pos_i32 = pos_val;
+    } else if (pos_val->type() == Type::f64()) {
+        pos_i32 = b.build_fptosi_i32(pos_val);
+        guard_or_slow(b.build_eq(b.build_sitofp_f64_i32(pos_i32), pos_val), "posf64");
+    } else {
+        guard_or_slow(b.build_ule(pos_val, imm(b, static_cast<int64_t>(kBronzeNumberMaxBits))), "posnum");
+        Value* f = b.build_bitcast_f64_i64(pos_val);
+        pos_i32 = b.build_fptosi_i32(f);
+        guard_or_slow(b.build_eq(b.build_sitofp_f64_i32(pos_i32), f), "posint");
+    }
+
+    Value* le_bool = nullptr;
+    if (le_const < 0) {
+        if (le_val->type() == Type::i32()) {
+            le_bool = b.build_ne(le_val, b.build_iconst_i32(0));
+        } else {
+            Value* is_le = b.build_eq(le_val, imm(b, static_cast<int64_t>(BRONZE_ABI_TRUE_BITS)));
+            Value* is_be = b.build_or(b.build_eq(le_val, imm(b, static_cast<int64_t>(BRONZE_ABI_FALSE_BITS))),
+                                      b.build_eq(le_val, imm(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS))));
+            guard_or_slow(b.build_or(is_le, is_be), "le");
+            le_bool = is_le;
+        }
+    }
+
+    Value* set_i32 = nullptr;
+    if (is_set_u32) {
+        if (set_val_opt->type() == Type::i32()) {
+            set_i32 = set_val_opt;
+        } else if (set_val_opt->type() == Type::f64()) {
+            Value* bits = b.build_bitcast_i64_f64(set_val_opt);
+            guard_or_slow(b.build_ult(b.build_and(bits, imm(b, 0x7FFFFFFFFFFFFFFFLL)), imm(b, 0x43E0000000000000LL)),
+                          "setrng");
+            set_i32 = b.build_trunc_i32(b.build_fptosi_i64(set_val_opt));
+        } else {
+            guard_or_slow(b.build_ule(set_val_opt, imm(b, static_cast<int64_t>(kBronzeNumberMaxBits))), "setnum");
+            guard_or_slow(
+                b.build_ult(b.build_and(set_val_opt, imm(b, 0x7FFFFFFFFFFFFFFFLL)), imm(b, 0x43E0000000000000LL)),
+                "setrng");
+            set_i32 = b.build_trunc_i32(b.build_fptosi_i64(b.build_bitcast_f64_i64(set_val_opt)));
+        }
+    }
+
+    Value* dv_len = with_alias_class(b.build_load(Type::i32(), dv_ptr, kBronzeDvByteLengthOffset),
+                                     kTypedArrayHeaderAliasClass);
+    Value* pos_u64 = b.build_zext_i64(pos_i32);
+    guard_or_slow(b.build_ule(b.build_add(pos_u64, imm(b, 4)), b.build_zext_i64(dv_len)), "oob");
+
+    Value* ext = with_alias_class(b.build_load(Type::i64(), buf, BRONZE_ABI_BUF_EXTPTR_OFFSET),
+                                  kTypedArrayHeaderAliasClass);
+    Value* data_base = b.build_select(b.build_ne(ext, imm(b, 0)), ext, b.build_add(buf, imm(b, BRONZE_ABI_BUF_DATA_OFFSET)));
+    Value* byte_offset = b.build_zext_i64(
+        with_alias_class(b.build_load(Type::i32(), dv_ptr, kBronzeDvByteOffsetOffset), kTypedArrayHeaderAliasClass));
+    Value* data = b.build_add(data_base, byte_offset);
+
+    auto apply_endian = [&](Value* w) -> Value* {
+        if (le_const == 1) return w;
+        if (le_const == 0) return bswap32(b, w);
+        return b.build_select(le_bool, w, bswap32(b, w));
+    };
+
+    Value* fast_res = nullptr;
+    if (is_set_u32) {
+        with_alias_class(b.build_store_indexed(Type::i32(), data, pos_u64, 1, apply_endian(set_i32)),
+                         kTypedElementAliasClass);
+        fast_res = imm(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS));
+    } else {
+        Value* raw = with_alias_class(b.build_load_indexed(Type::i32(), data, pos_u64, 1), kTypedElementAliasClass);
+        Value* word = apply_endian(raw);
+        Value* dbl = is_get_u32 ? b.build_sitofp_f64_i64(b.build_zext_i64(word)) : b.build_sitofp_f64_i32(word);
+        fast_res = b.build_bitcast_i64_f64(dbl);
+    }
+    b.build_br(bb_merge, {fast_res});
+
+    b.position_at_end(bb_slow);
+    b.build_br(bb_merge, {emit_slow_call(b)});
+
+    b.position_at_end(bb_merge);
+    return result;
+#else
+    (void)b;
+    (void)callee_name;
+    (void)self_bits;
+    (void)pos_val;
+    (void)le_val;
+    (void)set_val_opt;
+    (void)emit_slow_call;
+    return nullptr;
+#endif
+}
+
 }  // namespace il2mir
