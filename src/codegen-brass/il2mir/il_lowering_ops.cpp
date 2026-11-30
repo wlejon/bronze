@@ -24,7 +24,7 @@ Value* lower_typeof_is(Builder& b, Value* v, int64_t kind) {
         case 0:  // undefined, and the hole a read of one becomes
             return b.build_eq(b.build_and(v, bits(~uint64_t{4})), bits(kUndefinedTag));
         case 2: return b.build_eq(b.build_and(v, bits(~uint64_t{1})), bits(kBoolTag));
-        case 3: return b.build_or(b.build_ule(v, bits(kBronzeNumberMaxBits)), tag_is(BRONZE_ABI_TAG_INT32));
+        case 3: return b.build_ule(v, bits(kBronzeNumberMaxBits));
         case 4: return tag_is(BRONZE_ABI_TAG_STRING);
         case 5: return tag_is(BRONZE_ABI_TAG_SYMBOL);
         case 6: return tag_is(BRONZE_ABI_TAG_BIGINT);

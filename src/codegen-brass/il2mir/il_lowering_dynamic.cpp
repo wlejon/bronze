@@ -289,20 +289,15 @@ Value* lower_dynamic_truthy(Builder& b, Value* v, PropertyLoweringHelper* arms) 
     b.position_at_end(not_obj);
     Value* is_object = b.build_eq(b.build_lshr(v, bits(BRONZE_ABI_VALUE_TAG_SHIFT)), bits(BRONZE_ABI_TAG_OBJECT));
     answer_edge(kArmObject, "_object", is_object, b.build_iconst_i32(1), classify);
-    // What is left of the inline answers: a Number or an Int32 (no Boolean,
-    // Object or nullish value comes this far). |x| in [1, +Inf] bits is
-    // neither a zero nor a NaN.
+    // What is left of the inline answers: a Number (all numbers are stored as
+    // doubles <= kBronzeNumberMaxBits; no Boolean, Object or nullish value
+    // comes this far). |x| in [1, +Inf] bits is neither a zero nor a NaN.
     b.position_at_end(classify);
     {
         Value* is_num = b.build_ule(v, bits(kBronzeNumberMaxBits));
         Value* abs = b.build_and(v, bits(0x7FFFFFFFFFFFFFFFULL));
         Value* num_true = b.build_ult(b.build_sub(abs, bits(1)), bits(0x7FF0000000000000ULL));
-        Value* is_int =
-            b.build_ult(b.build_sub(v, bits(uint64_t{BRONZE_ABI_TAG_INT32} << BRONZE_ABI_VALUE_TAG_SHIFT)),
-                        bits(uint64_t{1} << BRONZE_ABI_VALUE_TAG_SHIFT));
-        Value* int_true = b.build_ne(b.build_and(v, bits(0xFFFFFFFFULL)), bits(0));
-        answer_edge(kArmNumber, "_number", b.build_or(is_num, is_int), b.build_select(is_num, num_true, int_true),
-                    not_num);
+        answer_edge(kArmNumber, "_number", is_num, num_true, not_num);
     }
     // Then a String (`if (renderable.renderPipeId)`, `if (name)`): true
     // unless it is empty, and every string's header holds its length, a
@@ -350,8 +345,6 @@ void lower_dynamic_truthy_branch(Builder& b, Value* v,
     BasicBlock* not_obj = b.append_block(prefix + "_notobj");
     BasicBlock* classify = b.append_block(prefix + "_classify");
     BasicBlock* num_bb = b.append_block(prefix + "_num");
-    BasicBlock* not_f64 = b.append_block(prefix + "_notf64");
-    BasicBlock* int_bb = b.append_block(prefix + "_int");
     BasicBlock* not_num = b.append_block(prefix + "_notnum");
     BasicBlock* str_bb = b.append_block(prefix + "_str");
     BasicBlock* slow_bb = b.append_block(prefix + "_slow");
@@ -371,22 +364,12 @@ void lower_dynamic_truthy_branch(Builder& b, Value* v,
 
     b.position_at_end(classify);
     Value* is_num = b.build_ule(v, bits(kBronzeNumberMaxBits));
-    b.build_br_if(is_num, num_bb, not_f64);
+    b.build_br_if(is_num, num_bb, not_num);
 
     b.position_at_end(num_bb);
     Value* abs = b.build_and(v, bits(0x7FFFFFFFFFFFFFFFULL));
     Value* num_true = b.build_ult(b.build_sub(abs, bits(1)), bits(0x7FF0000000000000ULL));
     b.build_br_if(num_true, true_tgt, false_tgt);
-
-    b.position_at_end(not_f64);
-    Value* is_int =
-        b.build_ult(b.build_sub(v, bits(uint64_t{BRONZE_ABI_TAG_INT32} << BRONZE_ABI_VALUE_TAG_SHIFT)),
-                    bits(uint64_t{1} << BRONZE_ABI_VALUE_TAG_SHIFT));
-    b.build_br_if(is_int, int_bb, not_num);
-
-    b.position_at_end(int_bb);
-    Value* int_true = b.build_ne(b.build_and(v, bits(0xFFFFFFFFULL)), bits(0));
-    b.build_br_if(int_true, true_tgt, false_tgt);
 
     b.position_at_end(not_num);
     Value* is_str = b.build_eq(b.build_lshr(v, bits(BRONZE_ABI_VALUE_TAG_SHIFT)), bits(BRONZE_ABI_TAG_STRING));

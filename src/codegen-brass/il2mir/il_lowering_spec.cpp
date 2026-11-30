@@ -52,9 +52,13 @@ ArrayElements spec_array_elements(Builder& b, Value* ptr) {
 // survive the truncation, and an integral value outside int32 does not
 // survive the cut, so each compares unequal; -0 compares equal to 0 and is
 // refused by its bits.
-Value* double_is_int32(Builder& b, Value* f) {
+Value* double_is_int32_bits(Builder& b, Value* f, Value* f_bits) {
     Value* back = b.build_sitofp_f64_i32(b.build_trunc_i32(b.build_fptosi_i64(f)));
-    return b.build_and(b.build_eq(back, f), b.build_ne(b.build_bitcast_i64_f64(f), iconst64(b, kNegativeZeroBits)));
+    return b.build_and(b.build_eq(back, f), b.build_ne(f_bits, iconst64(b, kNegativeZeroBits)));
+}
+
+Value* double_is_int32(Builder& b, Value* f) {
+    return double_is_int32_bits(b, f, b.build_bitcast_i64_f64(f));
 }
 
 // The address `slot` of the plain object at `ptr` is at: inline below
@@ -329,13 +333,9 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             prop_lowering_.store_value(b, addr, v, kObjectSlotAliasClass, !primitive);
             return true;
         }
-        // bool = is.i32 %v: the Int32 box, or a double that is integral, in
-        // int32 range and not -0. Read as a double, every other value's bits
-        // are a NaN, which the double's test refuses, so the test needs no
-        // range check in front of it; and a box made of a double here (a
-        // box.f64, a double slot's or a NUMBERS element's load) is that
-        // double, whose bits are never the Int32 tag's.
-        //   tag = v >> 48 == INT32 ; ok = tag | double_is_int32(v as f64)
+        // bool = is.i32 %v: an IEEE-754 double that is integral, in int32
+        // range, and not -0 (Bronze stores every JS number as a double
+        // <= kBronzeNumberMaxBits; non-Number tags are NaNs that fail back == f).
         case BronzeOp::IsI32: {
             if (!need(1)) return false;
             if (Value* f = boxed_f64_source(opd[0])) {
@@ -343,27 +343,18 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
                 return true;
             }
             Value* v = bits(0);
-            Value* tagged_i32 = b.build_eq(b.build_lshr(v, b.build_iconst_i64(BRONZE_ABI_VALUE_TAG_SHIFT)),
-                                           b.build_iconst_i64(BRONZE_ABI_TAG_INT32));
-            res_val = b.build_or(tagged_i32, double_is_int32(b, b.build_bitcast_f64_i64(v)));
+            res_val = double_is_int32_bits(b, b.build_bitcast_f64_i64(v), v);
             return true;
         }
-        // i32 = unbox.i32.unchecked %v: the Int32 box's low half, or the
-        // double's truncation (exact on is.i32's true edge). The double is
-        // read as 0 for an Int32 box, so the conversion never sees a NaN.
-        //   tag = v >> 48 == INT32 ; f = tag ? 0 : v ; r = tag ? (i32)v : (i32)cvttsd2si64 f
-        // A box made of a double here is that double's truncation.
+        // i32 = unbox.i32.unchecked %v: trunc_i32(fptosi_i64(bitcast v)),
+        // matching IsI32's prefix opcode-for-opcode so GVN eliminates it.
         case BronzeOp::UnboxI32: {
             if (!need(1)) return false;
             if (Value* f = boxed_f64_source(opd[0])) {
                 res_val = b.build_trunc_i32(b.build_fptosi_i64(f));
                 return true;
             }
-            Value* v = bits(0);
-            Value* tagged_i32 = b.build_eq(b.build_lshr(v, b.build_iconst_i64(BRONZE_ABI_VALUE_TAG_SHIFT)),
-                                           b.build_iconst_i64(BRONZE_ABI_TAG_INT32));
-            Value* f = b.build_bitcast_f64_i64(b.build_select(tagged_i32, b.build_iconst_i64(0), v));
-            res_val = b.build_select(tagged_i32, b.build_trunc_i32(v), b.build_trunc_i32(b.build_fptosi_i64(f)));
+            res_val = b.build_trunc_i32(b.build_fptosi_i64(b.build_bitcast_f64_i64(bits(0))));
             return true;
         }
         // f64 = unbox.f64.unchecked %v: the bits as a double (movq).
@@ -697,15 +688,12 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
             return true;
         }
         Value* v = ensure_type(raw, Type::i64(), b);
-        Value* is_f64 = b.build_ule(v, iconst64(b, kBronzeNumberMaxBits));
         if (inst.imm_i64 == kNumberIsFinite) {
-            Value* is_i32 = b.build_eq(b.build_lshr(v, iconst64(b, BRONZE_ABI_VALUE_TAG_SHIFT)),
-                                       iconst64(b, BRONZE_ABI_TAG_INT32));
             Value* exp_mask = iconst64(b, 0x7FF0000000000000ULL);
-            Value* f64_finite = b.build_ne(b.build_and(v, exp_mask), exp_mask);
-            res_val = b.build_or(is_i32, b.build_and(is_f64, f64_finite));
+            res_val = b.build_ne(b.build_and(v, exp_mask), exp_mask);
             return true;
         }
+        Value* is_f64 = b.build_ule(v, iconst64(b, kBronzeNumberMaxBits));
         Value* safe_bits = b.build_select(is_f64, v, iconst64(b, 0));
         Value* f = b.build_bitcast_f64_i64(safe_bits);
         res_val = b.build_and(is_f64, b.build_ne(f, f));

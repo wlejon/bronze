@@ -449,7 +449,6 @@ void build_typeof_stub(Function* fn) {
     b.position_at_end(bb_tagged);
     Value* tag32 = b.build_trunc_i32(b.build_lshr(val, imm(b, BRONZE_ABI_VALUE_TAG_SHIFT)));
     BasicBlock* bb_str = b.append_block("to_str");
-    BasicBlock* bb_num = b.append_block("to_num");
     BasicBlock* bb_imm = b.append_block("to_imm");
     BasicBlock* bb_imm_nonbool = b.append_block("to_imm_nonbool");
     BasicBlock* bb_bool = b.append_block("to_bool");
@@ -461,7 +460,6 @@ void build_typeof_stub(Function* fn) {
     b.build_switch(tag32, bb_helper,
                    {SwitchCase(BRONZE_ABI_TAG_OBJECT, bb_obj),
                     SwitchCase(BRONZE_ABI_TAG_STRING, bb_str),
-                    SwitchCase(BRONZE_ABI_TAG_INT32, bb_num),
                     SwitchCase(BRONZE_ABI_TAG_IMMEDIATE, bb_imm),
                     SwitchCase(BRONZE_ABI_TAG_SYMBOL, bb_sym),
                     SwitchCase(BRONZE_ABI_TAG_BIGINT, bb_big)});
@@ -484,8 +482,6 @@ void build_typeof_stub(Function* fn) {
 
     b.position_at_end(bb_str);
     b.build_br(bb_kind, {b.build_iconst_i32(kTypeOfStringIdx)});
-    b.position_at_end(bb_num);
-    b.build_br(bb_kind, {b.build_iconst_i32(kTypeOfNumberIdx)});
     b.position_at_end(bb_bool);
     b.build_br(bb_kind, {b.build_iconst_i32(kTypeOfBooleanIdx)});
     b.position_at_end(bb_null);

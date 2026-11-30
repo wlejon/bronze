@@ -161,9 +161,8 @@ public:
         return reinterpret_cast<T*>(static_cast<uintptr_t>(payload()));
     }
 
-    constexpr bool isInt32() const noexcept {
-        return tag() == static_cast<uint16_t>(Tag::Int32);
-    }
+    // All JS numbers in Bronze are stored as IEEE-754 doubles <= kNumberMaxBits.
+    constexpr bool isInt32() const noexcept { return false; }
 
     constexpr bool isBigInt() const noexcept {
         return tag() == static_cast<uint16_t>(Tag::BigInt);

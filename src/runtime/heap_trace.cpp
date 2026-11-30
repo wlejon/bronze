@@ -113,37 +113,6 @@ ValueWords valueWordsOf(uintptr_t payload, size_t payload_bytes) {
     return {1, words, false};
 }
 
-bool isPlainObjectWords(const uint64_t* w, const ValueWords& v) {
-    const auto* h = reinterpret_cast<const HeapObjectHeader*>(w);
-    return v.end > 3 && h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::Plain;
-}
-
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((always_inline))
-#endif
-inline void visitPlainValues(uint64_t* w, size_t end, Tracer& t) {
-    const uint64_t undef = Value::fromUndefined().rawBits();
-    const Shape* shape = reinterpret_cast<const ObjectHeader*>(w)->shape;
-    if (w[2] != undef) t.visit(w + 2);
-    if (!shape || shape->isDictionary()) {
-        t.visit_run(w + 3, end - 3);
-        return;
-    }
-    const size_t inlineSlots =
-        std::min<size_t>(end - 3, std::min<size_t>(static_cast<size_t>(shape->inline_slots), size_t{64}));
-    const size_t filled = std::min<size_t>(static_cast<size_t>(shape->slotEnd()), inlineSlots);
-    if (filled != 0) {
-        if (shape->double_slots == 0) {
-            t.visit_run(w + 3, filled);
-        } else {
-            const uint64_t mask = filled == 64 ? ~uint64_t{0} : ((uint64_t{1} << filled) - 1);
-            const uint64_t keep = (~shape->double_slots) & mask;
-            if (keep != 0) t.visit_mask(w + 3, keep);
-        }
-    }
-    if (3 + inlineSlots < end) t.visit_run(w + 3 + inlineSlots, end - (3 + inlineSlots));
-}
-
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((always_inline))
 #endif
@@ -172,8 +141,7 @@ BRONZE_NOINLINE void traceCellFull(uintptr_t payload, size_t payload_bytes, Trac
         for (size_t i = v.first; i < v.end; ++i) traceDynamicModuleFromWord(w[i], t);
     }
     if (v.first < v.end) {
-        if (isPlainObjectWords(w, v)) visitPlainValues(w, v.end, t);
-        else if (h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::Function) {
+        if (h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::Function) {
             visitFunctionValues(w, v.end, t);
         } else {
             t.visit_run(w + v.first, v.end - v.first);
@@ -197,8 +165,7 @@ void traceCell(uintptr_t payload, size_t payload_bytes, Tracer& t) {
         const uint16_t flags = h->flags;
         if (flags == HeapKind::Plain) [[likely]] {
             const size_t words = std::min<size_t>(h->size, payload_bytes) / sizeof(Value);
-            if (words > 3) visitPlainValues(w, words, t);
-            else if (words > 2 && w[2] != Value::fromUndefined().rawBits()) t.visit(w + 2);
+            if (words > 2) t.visit_run(w + 2, words - 2);
             return;
         }
         if (flags == HeapKind::NumberBlock) return;
