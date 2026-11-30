@@ -1,5 +1,9 @@
 #include "ast/assigned.h"
 
+#include <unordered_map>
+
+#include "ast/queries.h"
+
 namespace bronze::ast {
 namespace {
 
@@ -18,14 +22,22 @@ public:
     std::unordered_set<std::string> assigned;
 
     void record(const std::string& name) {
+        if (name.empty() || isShadowed(name)) return;
         if (!onlyInsideTry_ || tryDepth_ > 0) assigned.insert(name);
     }
     // A `var`/`let`/`const` declaration's own initializer, which the rebind
-    // question (`getDeeplyReboundNames`) leaves out: it can never run in the
-    // middle of a nested function's call — a declaration is the owning
-    // scope's own straight-line code — while every other write can.
+    // question (`getDeeplyReboundNames`) leaves out when it runs once in
+    // straight-line code of the owning scope: every later assignment,
+    // repeated loop declaration, or duplicate declaration still records.
     void recordDeclaration(const std::string& name) {
-        if (!skipDeclarations_) record(name);
+        if (name.empty() || isShadowed(name)) return;
+        if (!skipDeclarations_) {
+            record(name);
+            return;
+        }
+        if (loopDepth_ > 0 || !seenTopDecl_.insert(name).second) {
+            record(name);
+        }
     }
 
     void visit(const NumberLit&) override {}
@@ -137,19 +149,20 @@ public:
 
     void visit(const ClassDecl& c) override {
         // A class body is nothing but methods, and a method's assignments
-        // are its own scope's, exactly like a nested function's above. The
-        // binding the class introduces is handled where declarations are.
+        // are its own scope's, exactly like a nested function's above.
         if (!deep_) return;
-        record(c.name);
-        descendIntoClass(c.superClass, c.methods);
+        recordDeclaration(c.name);
+        descendIntoClass(c.name, c.superClass, c.methods);
     }
 
     void visit(const ClassExpr& c) override {
         if (!deep_) return;
-        descendIntoClass(c.superClass, c.methods);
+        descendIntoClass(c.name, c.superClass, c.methods);
     }
 
     void visit(const BlockStmt& b) override {
+        ShadowGuard lexical(*this);
+        if (deep_) lexical.add(getLexicalDeclarations(b.stmts));
         for (const auto& s : b.stmts) s->accept(*this);
     }
 
@@ -173,25 +186,53 @@ public:
 
     void visit(const IfStmt& i) override {
         i.condition->accept(*this);
-        for (const auto& s : i.thenBody) s->accept(*this);
-        for (const auto& s : i.elseBody) s->accept(*this);
+        {
+            ShadowGuard lexical(*this);
+            if (deep_) lexical.add(getLexicalDeclarations(i.thenBody));
+            for (const auto& s : i.thenBody) s->accept(*this);
+        }
+        {
+            ShadowGuard lexical(*this);
+            if (deep_) lexical.add(getLexicalDeclarations(i.elseBody));
+            for (const auto& s : i.elseBody) s->accept(*this);
+        }
     }
 
     void visit(const WhileStmt& w) override {
+        ++loopDepth_;
         w.condition->accept(*this);
-        for (const auto& s : w.body) s->accept(*this);
+        {
+            ShadowGuard lexical(*this);
+            if (deep_) lexical.add(getLexicalDeclarations(w.body));
+            for (const auto& s : w.body) s->accept(*this);
+        }
+        --loopDepth_;
     }
 
     void visit(const DoWhileStmt& d) override {
-        for (const auto& s : d.body) s->accept(*this);
+        ++loopDepth_;
+        {
+            ShadowGuard lexical(*this);
+            if (deep_) lexical.add(getLexicalDeclarations(d.body));
+            for (const auto& s : d.body) s->accept(*this);
+        }
         d.condition->accept(*this);
+        --loopDepth_;
     }
 
     void visit(const ForStmt& f) override {
+        ShadowGuard initLex(*this);
+        if (deep_) initLex.add(getLexicalDeclarations(f.init));
         for (const auto& s : f.init) s->accept(*this);
+        ++loopDepth_;
         if (f.condition) f.condition->accept(*this);
         if (f.update) f.update->accept(*this);
-        for (const auto& s : f.body) s->accept(*this);
+        {
+            ShadowGuard bodyLex(*this);
+            if (deep_) bodyLex.add(getLexicalDeclarations(f.body));
+            for (const auto& s : f.body) s->accept(*this);
+        }
+        --loopDepth_;
     }
 
     void visit(const BreakStmt&) override {}
@@ -204,6 +245,10 @@ public:
     // pre-switch value on the fall-through edges.
     void visit(const SwitchStmt& s) override {
         if (s.discriminant) s.discriminant->accept(*this);
+        ShadowGuard switchLex(*this);
+        if (deep_) {
+            for (const auto& c : s.cases) switchLex.add(getLexicalDeclarations(c.body));
+        }
         for (const auto& c : s.cases) {
             if (c.test) c.test->accept(*this);
             for (const auto& stmt : c.body) stmt->accept(*this);
@@ -226,33 +271,76 @@ public:
         }
     }
     void visit(const ForInStmt& f) override {
-        recordLoopHead(f.name, f.pattern.get(), f.isConst, f.isLet, f.isVar);
-        if (f.pattern) visitPatternExprs(*f.pattern);
         if (f.object) f.object->accept(*this);
-        for (const auto& s : f.body) s->accept(*this);
+        ++loopDepth_;
+        recordLoopHead(f.name, f.pattern.get(), f.isConst, f.isLet, f.isVar);
+        ShadowGuard headLex(*this);
+        if (deep_ && (f.isLet || f.isConst)) {
+            headLex.add(f.name);
+            if (f.pattern) headLex.add(patternBoundNames(*f.pattern));
+        }
+        if (f.pattern) visitPatternExprs(*f.pattern);
+        {
+            ShadowGuard bodyLex(*this);
+            if (deep_) bodyLex.add(getLexicalDeclarations(f.body));
+            for (const auto& s : f.body) s->accept(*this);
+        }
+        --loopDepth_;
     }
     void visit(const ForOfStmt& f) override {
-        recordLoopHead(f.name, f.pattern.get(), f.isConst, f.isLet, f.isVar);
-        if (f.pattern) visitPatternExprs(*f.pattern);
         if (f.iterable) f.iterable->accept(*this);
-        for (const auto& s : f.body) s->accept(*this);
+        ++loopDepth_;
+        recordLoopHead(f.name, f.pattern.get(), f.isConst, f.isLet, f.isVar);
+        ShadowGuard headLex(*this);
+        if (deep_ && (f.isLet || f.isConst)) {
+            headLex.add(f.name);
+            if (f.pattern) headLex.add(patternBoundNames(*f.pattern));
+        }
+        if (f.pattern) visitPatternExprs(*f.pattern);
+        {
+            ShadowGuard bodyLex(*this);
+            if (deep_) bodyLex.add(getLexicalDeclarations(f.body));
+            for (const auto& s : f.body) s->accept(*this);
+        }
+        --loopDepth_;
     }
     // All three parts run where the statement is written, and the catch
     // parameter is a binding this statement introduces — so every name it
     // binds is written here, exactly as a for-of head's names are.
     void visit(const TryStmt& t) override {
         ++tryDepth_;
-        for (const auto& s : t.body) s->accept(*this);
-        if (t.hasCatchParam) {
-            if (t.catchPattern) {
-                for (const auto& name : patternBoundNames(*t.catchPattern)) record(name);
-                visitPatternExprs(*t.catchPattern);
-            } else {
-                record(t.catchName);
-            }
+        {
+            ShadowGuard bodyLex(*this);
+            if (deep_) bodyLex.add(getLexicalDeclarations(t.body));
+            for (const auto& s : t.body) s->accept(*this);
         }
-        for (const auto& s : t.catchBody) s->accept(*this);
-        for (const auto& s : t.finallyBody) s->accept(*this);
+        {
+            ShadowGuard catchLex(*this);
+            if (t.hasCatchParam) {
+                if (deep_) {
+                    if (t.catchPattern) {
+                        catchLex.add(patternBoundNames(*t.catchPattern));
+                    } else {
+                        catchLex.add(t.catchName);
+                    }
+                    if (t.catchPattern) visitPatternExprs(*t.catchPattern);
+                } else {
+                    if (t.catchPattern) {
+                        for (const auto& name : patternBoundNames(*t.catchPattern)) record(name);
+                        visitPatternExprs(*t.catchPattern);
+                    } else {
+                        record(t.catchName);
+                    }
+                }
+            }
+            if (deep_) catchLex.add(getLexicalDeclarations(t.catchBody));
+            for (const auto& s : t.catchBody) s->accept(*this);
+        }
+        {
+            ShadowGuard finallyLex(*this);
+            if (deep_) finallyLex.add(getLexicalDeclarations(t.finallyBody));
+            for (const auto& s : t.finallyBody) s->accept(*this);
+        }
         --tryDepth_;
     }
     void visit(const ThrowStmt& t) override {
@@ -267,37 +355,74 @@ public:
     void visit(const Module&) override {}
 
 private:
+    class ShadowGuard {
+    public:
+        explicit ShadowGuard(AssignedVisitor& v) : v_(v) {}
+        ~ShadowGuard() {
+            for (const std::string& n : added_) {
+                auto it = v_.shadowCount_.find(n);
+                if (it != v_.shadowCount_.end() && --it->second == 0) {
+                    v_.shadowCount_.erase(it);
+                }
+            }
+        }
+        void add(const std::string& name) {
+            if (name.empty()) return;
+            ++v_.shadowCount_[name];
+            added_.push_back(name);
+        }
+        void add(const std::vector<std::string>& names) {
+            for (const std::string& n : names) add(n);
+        }
+
+    private:
+        AssignedVisitor& v_;
+        std::vector<std::string> added_;
+    };
+
+    bool isShadowed(const std::string& name) const {
+        return deep_ && !name.empty() && shadowCount_.find(name) != shadowCount_.end();
+    }
+
     const bool onlyInsideTry_;
     const bool deep_ = false;
     const bool skipDeclarations_ = false;
     int tryDepth_ = 0;
+    int loopDepth_ = 0;
+    std::unordered_map<std::string, uint32_t> shadowCount_;
+    std::unordered_set<std::string> seenTopDecl_;
 
-    // A nested function's parameters and body, walked in the same set. The
-    // parameter names are recorded because a parameter is a binding written on
-    // entry — a nested `function g(setBlending)` cannot rebind the outer slot,
-    // but counting it costs one refused claim and keeps this walk from having
-    // to model shadowing at all. A named function expression's own name is
-    // recorded for the same reason.
+    // A nested function's own bindings (its function-expression name,
+    // parameter names, and body var/lexical declarations) shadow any outer
+    // binding of the same name for the scope they cover.
     void descendIntoFunction(const std::string& ownName, const std::vector<Param>& params,
                              const std::vector<StmtPtr>& body) {
-        if (!ownName.empty()) record(ownName);
+        ShadowGuard paramGuard(*this);
+        paramGuard.add(ownName);
         for (const auto& p : params) {
-            if (!p.name.empty()) record(p.name);
-            if (p.pattern) {
-                for (const auto& name : patternBoundNames(*p.pattern)) record(name);
-                visitPatternExprs(*p.pattern);
-            }
+            paramGuard.add(p.name);
+            if (p.pattern) paramGuard.add(patternBoundNames(*p.pattern));
+        }
+        for (const auto& p : params) {
+            if (p.pattern) visitPatternExprs(*p.pattern);
             if (p.defaultValue) p.defaultValue->accept(*this);
         }
-        // A nested body's `try` depth is its own; `onlyInsideTry` and `deep`
-        // are never both set, so nothing here reads tryDepth_.
+        ShadowGuard bodyGuard(*this);
+        bodyGuard.add(getHoistedVarDeclarations(body));
+        bodyGuard.add(getScopeDeclarations(body));
+        const int savedLoopDepth = loopDepth_;
+        loopDepth_ = 0;
         for (const auto& s : body) {
             if (s) s->accept(*this);
         }
+        loopDepth_ = savedLoopDepth;
     }
 
-    void descendIntoClass(const ExprPtr& superClass, const std::vector<ClassMethod>& methods) {
+    void descendIntoClass(const std::string& className, const ExprPtr& superClass,
+                          const std::vector<ClassMethod>& methods) {
         if (superClass) superClass->accept(*this);
+        ShadowGuard classGuard(*this);
+        if (deep_) classGuard.add(className);
         for (const auto& m : methods) {
             if (m.keyExpr) m.keyExpr->accept(*this);
             if (m.init) m.init->accept(*this);

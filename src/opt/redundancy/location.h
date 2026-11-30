@@ -169,6 +169,7 @@ public:
 private:
     il::LocSet coarse_;
     std::vector<Access> precise_;
+    bool directEnvOverflow_ = false;
 };
 
 // The writes of each block's instructions.

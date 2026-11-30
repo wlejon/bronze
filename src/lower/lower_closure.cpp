@@ -248,7 +248,6 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     currentHandler_ = il::kNoBlock;
     auto outerEntryEnvValue = entryEnvValue_;
     auto outerImmutableEnvCache = std::move(immutableEnvCache_);
-    assignedNamesUndo_.emplace_back();
     auto outerThisValue = currentThisValue_;
     auto outerIsArrow = currentFunctionIsArrow_;
     currentFunctionIsArrow_ = isArrow;
@@ -306,8 +305,6 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     currentEnvValue_ = outerEnvValue;
     entryEnvValue_ = outerEntryEnvValue;
     immutableEnvCache_ = std::move(outerImmutableEnvCache);
-    for (const std::string& name : assignedNamesUndo_.back()) assignedNames_.erase(name);
-    assignedNamesUndo_.pop_back();
     currentThisValue_ = outerThisValue;
     currentFunctionIsArrow_ = outerIsArrow;
     derivedCtorThis_ = outerDerivedCtorThis;

@@ -136,12 +136,6 @@ private:
     il::ValueId currentEnvValue_ = il::kNoValue;
     il::ValueId entryEnvValue_ = il::kNoValue;
     std::unordered_map<uint64_t, Value> immutableEnvCache_;
-    std::unordered_set<std::string> assignedNames_;
-    // Per closure being lowered, the names its body added to
-    // `assignedNames_`, which lowerClosure takes back out when it is done:
-    // the enclosing function's set comes back without a copy of it (at the
-    // top level of a large module, thousands of names per closure).
-    std::vector<std::vector<std::string>> assignedNamesUndo_;
     bool inUserFunction_ = false;
     il::ValueId currentEnv(il::Function& ilFn);
     il::ValueId currentThisValue_ = il::kNoValue;

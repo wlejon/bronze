@@ -175,7 +175,6 @@ std::optional<il::Module> Lowerer::lower() {
             // so its mode is set here — from the node, for the same reason.
             const bool outerStrict = strictCode_;
             strictCode_ = fnDecl->strict;
-            assignedNames_.clear();
             const bool ok = lowerFunctionBody(*fnDecl, ilModule_.functions[fnIndex]);
             strictCode_ = outerStrict;
             if (!ok) return std::nullopt;
@@ -234,10 +233,6 @@ std::optional<il::Module> Lowerer::lower() {
         currentEnvValue_ = il::kNoValue;
         entryEnvValue_ = il::kNoValue;
         immutableEnvCache_.clear();
-        assignedNames_.clear();
-        for (const auto* s : topLevelStmts) {
-            if (s) for (auto& n : ast::getAssignedNames(*s)) assignedNames_.insert(std::move(n));
-        }
         currentThisValue_ = il::kNoValue;
         currentFunctionIsArrow_ = false;
         // `main` is the Script's own code, so it takes the Script's mode.

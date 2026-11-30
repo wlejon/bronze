@@ -286,7 +286,7 @@ Access writeOf(const il::Instruction& inst, const il::Effects& effects) {
 }
 
 bool writeKillsRead(const Access& write, const Access& read, const AliasInfo& alias, const FactEnv* facts) {
-    if (read.immutable) return false;
+    if (read.immutable && write.where.place != Place::Env) return false;
     return mayOverlap(write, read, alias, facts);
 }
 
@@ -340,6 +340,7 @@ ValueId storedValue(const il::Instruction& inst) {
 void WriteSet::add(const Access& write) {
     if (write.locs.empty()) return;
     if (write.where.place == Place::None || precise_.size() >= kMaxPrecise) {
+        if (write.where.place == Place::Env) directEnvOverflow_ = true;
         coarse_ |= write.locs;
         return;
     }
@@ -351,11 +352,18 @@ void WriteSet::add(const Access& write) {
 
 void WriteSet::addAll(const WriteSet& other) {
     coarse_ |= other.coarse_;
+    directEnvOverflow_ |= other.directEnvOverflow_;
     for (const Access& w : other.precise_) add(w);
 }
 
 bool WriteSet::kills(const Access& read, const AliasInfo& alias, const FactEnv* facts) const {
-    if (read.immutable) return false;
+    if (read.immutable) {
+        if (directEnvOverflow_) return true;
+        for (const Access& w : precise_) {
+            if (w.where.place == Place::Env && mayOverlap(w, read, alias, facts)) return true;
+        }
+        return false;
+    }
     if (coarse_.intersects(read.locs)) return true;
     for (const Access& w : precise_) {
         if (writeKillsRead(w, read, alias, facts)) return true;

@@ -169,15 +169,14 @@ Lowerer::Value Lowerer::emitEnvGet(uint32_t depth, uint32_t index, il::Function&
             ? envScopes_[scopeIndex].slotNames[index]
             : "";
     // "Effectively immutable": a slot of an OUTER scope that nothing in that
-    // scope's whole reach writes (EnvScopeInfo::deeplyAssigned). The owning
-    // scope's set and not this function's `assignedNames_`, which stops at
-    // this function's boundary and so cannot see the sibling closure a call
-    // below runs — the `let b = null; ens(); b.x` shape in lowerer_state.h.
+    // scope's whole reach writes (EnvScopeInfo::deeplyAssigned). Because
+    // `deeplyAssigned` covers the owning scope's entire subtree (including this
+    // function and every sibling closure), no local write can exist without
+    // already appearing there.
     const bool isEffectivelyImmutable =
         isOuterScope && !lexical && !slotName.empty() && scopeIndex < envScopes_.size() &&
         envScopes_[scopeIndex].rebindsKnown &&
-        !envScopes_[scopeIndex].deeplyAssigned.contains(slotName) &&
-        !assignedNames_.contains(slotName);
+        !envScopes_[scopeIndex].deeplyAssigned.contains(slotName);
     const bool isImmutable =
         (!lexical && (imm == SlotImmutability::Throws || imm == SlotImmutability::Silent)) ||
         isEffectivelyImmutable;
@@ -211,8 +210,7 @@ Lowerer::Value Lowerer::emitEnvGet(uint32_t depth, uint32_t index, il::Function&
     const bool tdzImmutable =
         lexical && isOuterScope && !slotName.empty() && scopeIndex < envScopes_.size() &&
         (imm == SlotImmutability::Throws ||
-         (envScopes_[scopeIndex].rebindsKnown && !envScopes_[scopeIndex].deeplyAssigned.contains(slotName) &&
-          !assignedNames_.contains(slotName)));
+         (envScopes_[scopeIndex].rebindsKnown && !envScopes_[scopeIndex].deeplyAssigned.contains(slotName)));
     inst.envImmutable = lexical ? tdzImmutable : isImmutable;
     if (lexical) {
         inst.keyIndex =
