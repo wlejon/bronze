@@ -216,7 +216,7 @@ uint64_t functionCall(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
 // library code that refusing it stopped real programs. The refusal it replaces
 // said bronze had no array-like protocol; it has one now (rt_builtins.h), and
 // `Array.from` and the typed-array constructors read the same one.
-[[gnu::noinline]] uint64_t functionApplySlow(uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+BRONZE_NOINLINE uint64_t functionApplySlow(uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     if (argc >= 2 && Value(argv[1]).isObject() &&
         Value(argv[1]).asObject<HeapObjectHeader>()->flags == HeapKind::Array &&
         !rtArrayChainHoldsIndex(Value(argv[1]))) {
@@ -297,7 +297,7 @@ uint64_t functionCall(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     return bronze_dynamic_call(fn.get().rawBits(), thisArg.get().rawBits(), count, block.data());
 }
 
-[[gnu::noinline]] uint64_t functionApplySmallDirect(const FunctionHeader* fnHdr, uint64_t thisArg,
+BRONZE_NOINLINE uint64_t functionApplySmallDirect(const FunctionHeader* fnHdr, uint64_t thisArg,
                                                     const ArrayHeader* arr, uint32_t count) {
     uint64_t stackArgs[16];
     const Value* src = std::as_const(*arr).elementsData();
