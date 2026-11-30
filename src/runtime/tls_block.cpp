@@ -205,6 +205,16 @@ void threadStackBounds(uintptr_t& low, uintptr_t& high) {
         pthread_attr_destroy(&attr);
     }
 #endif
+    // Code runs on at most kMaxStackBytes of it: the stack every platform's
+    // main thread gets by default (bronze links its Windows executables with
+    // /STACK:8388608). A larger RLIMIT_STACK (CI's macOS runners have 64 MB)
+    // otherwise sets how deep a recursion goes before its RangeError, and a
+    // young collection scans every frame of the stack, so a recursion that
+    // allocates each frame ran 8x deeper and collected over an 8x longer stack
+    // each time: oracle case direct_call_throws's harvest build went from
+    // 1.5 s to past two minutes.
+    constexpr uintptr_t kMaxStackBytes = 8 * 1024 * 1024;
+    if (high > low && high - low > kMaxStackBytes) low = high - kMaxStackBytes;
 }
 
 // What the check leaves below the limit: room for the runtime to build the
