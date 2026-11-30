@@ -72,8 +72,13 @@ bool keyCouldBeArrayIndex(PropertyKey key) noexcept;
 // The trip for an object about to be marked as a prototype: a typed array or
 // a String wrapper (which answer indices from their data), or one already
 // holding an index-like own key. Allocates nothing on the GC heap.
+namespace runtime {
+void rtNoteSymbolKeyAdded(PropertyKey key) noexcept;
+}  // namespace runtime
+
 void noteObjectBecomingPrototype(const struct ObjectHeader* obj) noexcept;
 inline void noteKeyAddedToPrototype(bool usedAsPrototype, PropertyKey key) noexcept {
+    if (key.isSymbol()) runtime::rtNoteSymbolKeyAdded(key);
     if (usedAsPrototype && keyCouldBeArrayIndex(key)) tripArrayIndexHazard("index key added to a prototype");
 }
 

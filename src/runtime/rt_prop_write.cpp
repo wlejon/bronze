@@ -395,6 +395,7 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
             fn->instance_shape = nullptr;
             fn->construct_vetted = false;
         }
+        runtime::rtForgetInstanceofCells();
         return;
     }
 

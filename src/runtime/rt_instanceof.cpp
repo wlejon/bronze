@@ -230,14 +230,11 @@ bool rtOrdinaryHasInstance(Value ctor, Value obj) {
 namespace {
 
 // An `instanceof` site's cell (bronze_instanceof_cell below): the constructor it
-// certifies, plus an optional memoized receiver shape and boolean answer.
-void fillCell(uint64_t* cell, const Shape* inst, const Shape* statics, uint64_t epoch,
+// certifies (GC-rooted via rtPublishInstanceofCell), plus an optional memoized
+// receiver shape and boolean answer.
+void fillCell(uint64_t* cell, uint64_t ctorBits, const Shape* inst,
               const Shape* memoShape = nullptr, bool memoAnswer = false) {
-    cell[BRONZE_ABI_INSTANCEOF_CELL_INSTANCE] = reinterpret_cast<uint64_t>(inst);
-    cell[BRONZE_ABI_INSTANCEOF_CELL_STATICS] = reinterpret_cast<uint64_t>(statics);
-    cell[BRONZE_ABI_INSTANCEOF_CELL_EPOCH] = epoch;
-    cell[BRONZE_ABI_INSTANCEOF_CELL_SHAPE] = reinterpret_cast<uint64_t>(memoShape);
-    cell[BRONZE_ABI_INSTANCEOF_CELL_ANSWER] = memoAnswer ? 1u : 0u;
+    rtPublishInstanceofCell(cell, ctorBits, inst, memoShape, memoAnswer);
 }
 
 bool ctorAllowsStubCell(const FunctionHeader* fn) noexcept {
@@ -306,7 +303,7 @@ bool instanceofImpl(uint64_t objBits, uint64_t ctorBits, uint64_t* cell) {
                                     memoShape = objShape;
                                 }
                             }
-                            fillCell(cell, ctorInst, ctorProps, epoch, memoShape, e.result);
+                            fillCell(cell, ctorBits, ctorInst, memoShape, e.result);
                         }
                         return e.result;
                     }
@@ -360,7 +357,7 @@ bool instanceofImpl(uint64_t objBits, uint64_t ctorBits, uint64_t* cell) {
                             memoShape = objRoot.get().asObject<ObjectHeader>()->shape;
                         }
                     }
-                    fillCell(cell, fillInst, fillProps, epochBefore, memoShape, answer);
+                    fillCell(cell, ctorRoot.get().rawBits(), fillInst, memoShape, answer);
                 }
                 if (objChainOk) {
                     {

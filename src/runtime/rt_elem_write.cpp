@@ -457,6 +457,7 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
                 fn->instance_shape = nullptr;
                 fn->construct_vetted = false;
             }
+            runtime::rtForgetInstanceofCells();
             return;
         }
         // 10.2.9 SetFunctionName and 10.2.10 SetFunctionLength make `name` and

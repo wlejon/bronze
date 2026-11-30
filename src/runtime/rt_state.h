@@ -191,6 +191,10 @@ void rtEndModuleEpoch(uint64_t epoch);
 // cell lives in or the shapes it names can go.
 void rtForgetPublishedCells() noexcept;
 void rtVisitPublishedCells(const Heap::RootVisitor& visit);
+void rtPublishInstanceofCell(uint64_t* cell, uint64_t ctorBits, const Shape* inst,
+                             const Shape* memoShape, bool memoAnswer) noexcept;
+void rtForgetInstanceofCells() noexcept;
+void rtNoteSymbolKeyAdded(PropertyKey key) noexcept;
 void rtDropModuleEpoch(uint64_t epoch);
 uint64_t rtCurrentModuleEpoch() noexcept;
 // Spans registered between these two are permanent (epoch 0) whatever bracket

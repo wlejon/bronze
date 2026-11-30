@@ -585,6 +585,7 @@ static bool applyFunctionDescriptor(Rooted<Value>& self, PropertyKey name,
             fn->instance_shape = nullptr;
             fn->construct_vetted = false;
         }
+        runtime::rtForgetInstanceofCells();
     }
     if (d.hasWritable && !d.wantWritable) {
         self.get().asObject<FunctionHeader>()->prototype_readonly = true;

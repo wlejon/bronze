@@ -139,6 +139,7 @@ void ObjectHeader::defineAccessor(Heap& heap, NonMovingArena& arena, Rooted<Valu
 
     if (!getter.get().isUndefined()) obj->setSlot(slot, getter.get());
     if (!setter.get().isUndefined()) obj->setSlot(slot + 1, setter.get());
+    if (name.isSymbol()) runtime::rtNoteSymbolKeyAdded(name);
 }
 
 }  // namespace bronze

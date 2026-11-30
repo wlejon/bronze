@@ -39,20 +39,15 @@ Value* tls(Builder& b) {
 }  // namespace
 
 // An `instanceof` site's fast stub (BRONZE_ABI_INSTANCEOF_CELL_*): checks
-// ctor shapes & epoch, primitive tag, cell memo, and TLS mega_instanceof,
-// delegating the 8-link prototype walk and cache fill to walk_sym.
+// published GC-rooted ctor identity, primitive tag, cell memo, and TLS
+// mega_instanceof, delegating the 8-link prototype walk and cache fill to walk_sym.
 void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
-    constexpr int32_t kFunctionHeaderLow = (BRONZE_ABI_OBJ_FLAGS_FUNCTION << 16) | BRONZE_ABI_TAG_OBJECT;
     Builder b(*fn->parent());
     b.set_function(fn);
     BasicBlock* entry = b.append_block("entry");
     Value* obj = b.add_block_param(entry, Type::i64());
     Value* ctor = b.add_block_param(entry, Type::i64());
     Value* cell = b.add_block_param(entry, Type::i64());
-    BasicBlock* ctor_bb = b.append_block("io_ctor");
-    BasicBlock* fn_statics = b.append_block("io_fn_statics");
-    BasicBlock* fn_bb = b.append_block("io_fn");
-    BasicBlock* fn_epoch = b.append_block("io_fn_epoch");
     BasicBlock* certified = b.append_block("io_certified");
     BasicBlock* object = b.append_block("io_object");
     BasicBlock* primitive = b.append_block("io_primitive");
@@ -67,22 +62,7 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     auto word_at = [&](int32_t w) { return b.build_load(Type::i64(), cell, w * 8); };
 
     b.position_at_end(entry);
-    Value* cptr = b.build_xor(ctor, imm(b, static_cast<int64_t>(kObjectTagBits)));
-    b.build_br_if(b.build_ult(cptr, imm(b, kPayloadLimit)), ctor_bb, helper);
-    b.position_at_end(ctor_bb);
-    b.build_br_if(b.build_eq(b.build_load(Type::i32(), cptr, 0), b.build_iconst_i32(kFunctionHeaderLow)), fn_statics,
-                  helper);
-    b.position_at_end(fn_statics);
-    Value* statics_ok = b.build_eq(b.build_load(Type::i64(), cptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
-                                   word_at(BRONZE_ABI_INSTANCEOF_CELL_STATICS));
-    b.build_br_if(statics_ok, fn_bb, helper);
-    b.position_at_end(fn_bb);
-    Value* inst_shape = word_at(BRONZE_ABI_INSTANCEOF_CELL_INSTANCE);
-    Value* inst_ok = b.build_eq(b.build_load(Type::i64(), cptr, BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET), inst_shape);
-    b.build_br_if(inst_ok, fn_epoch, helper);
-    b.position_at_end(fn_epoch);
-    Value* cur_epoch0 = b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF);
-    b.build_br_if(b.build_eq(word_at(BRONZE_ABI_INSTANCEOF_CELL_EPOCH), cur_epoch0), certified, helper);
+    b.build_br_if(b.build_eq(ctor, word_at(BRONZE_ABI_INSTANCEOF_CELL_CTOR)), certified, helper);
 
     // Every object value carries its Shape* at BRONZE_ABI_OBJ_SHAPE_OFFSET, and
     // the cell / mega_instanceof table only ever record Plain, TypedArray, or
@@ -97,8 +77,8 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     b.build_ret(b.build_trunc_i32(word_at(BRONZE_ABI_INSTANCEOF_CELL_ANSWER)));
 
     b.position_at_end(mega_probe);
-    Value* h32 = b.build_xor(b.build_trunc_i32(b.build_lshr(shape0, imm(b, 4))),
-                             b.build_trunc_i32(b.build_lshr(inst_shape, imm(b, 4))));
+    Value* inst_shape = word_at(BRONZE_ABI_INSTANCEOF_CELL_INSTANCE);
+    Value* h32 = b.build_trunc_i32(b.build_lshr(b.build_xor(shape0, inst_shape), imm(b, 4)));
     Value* h_raw = b.build_mul(h32, b.build_iconst_i32(static_cast<int32_t>(0x9e3779b1u)));
     Value* mega_idx =
         b.build_zext_i64(b.build_lshr(h_raw, b.build_iconst_i32(32 - BRONZE_ABI_MEGA_INSTANCEOF_BITS)));
@@ -150,8 +130,7 @@ void build_instanceof_walk_stub(Function* fn) {
     Value* target = b.build_load(Type::i64(), cptr, BRONZE_ABI_FN_PROTOTYPE_OFFSET);
     Value* inst_shape = b.build_load(Type::i64(), cptr, BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET);
     Value* tls_base = tls(b);
-    Value* h32 = b.build_xor(b.build_trunc_i32(b.build_lshr(shape0, imm(b, 4))),
-                             b.build_trunc_i32(b.build_lshr(inst_shape, imm(b, 4))));
+    Value* h32 = b.build_trunc_i32(b.build_lshr(b.build_xor(shape0, inst_shape), imm(b, 4)));
     Value* h_raw = b.build_mul(h32, b.build_iconst_i32(static_cast<int32_t>(0x9e3779b1u)));
     Value* mega_idx =
         b.build_zext_i64(b.build_lshr(h_raw, b.build_iconst_i32(32 - BRONZE_ABI_MEGA_INSTANCEOF_BITS)));

@@ -70,6 +70,7 @@
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
 #include "runtime/string.h"
+#include "runtime/symbol.h"
 #include "runtime/tls_block.h"
 #include "runtime/value.h"
 
@@ -91,6 +92,7 @@ constexpr uint64_t kRefused = 1;
 // forgotten: the thread's teardown forgets them from another thread_local's
 // destructor, after a vector with its own destructor may be gone.
 thread_local std::vector<uint64_t*>* t_published = nullptr;
+thread_local std::vector<uint64_t*>* t_publishedInstanceof = nullptr;
 
 void publish(uint64_t* cell, uint64_t word, uint64_t epoch, uint64_t closureBits = 0) {
     cell[0] = word;
@@ -224,10 +226,40 @@ uint64_t* lacksEntryFor(uint64_t* lacks, uint32_t keyIndex) {
 
 }  // namespace
 
-void rtForgetPublishedCells() noexcept {
+void rtPublishInstanceofCell(uint64_t* cell, uint64_t ctorBits, const Shape* inst,
+                             const Shape* memoShape, bool memoAnswer) noexcept {
+    if (cell[BRONZE_ABI_INSTANCEOF_CELL_CTOR] == 0) {
+        if (t_publishedInstanceof == nullptr) t_publishedInstanceof = new std::vector<uint64_t*>();
+        t_publishedInstanceof->push_back(cell);
+    }
+    cell[BRONZE_ABI_INSTANCEOF_CELL_CTOR] = ctorBits;
+    cell[BRONZE_ABI_INSTANCEOF_CELL_INSTANCE] = reinterpret_cast<uint64_t>(inst);
+    cell[BRONZE_ABI_INSTANCEOF_CELL_SHAPE] = reinterpret_cast<uint64_t>(memoShape);
+    cell[BRONZE_ABI_INSTANCEOF_CELL_ANSWER] = memoAnswer ? 1u : 0u;
+}
+
+void rtForgetInstanceofCells() noexcept {
     if (bronze_tls_block* tls = rtTls()) {
         std::memset(tls->mega_instanceof, 0, sizeof(tls->mega_instanceof));
     }
+    if (t_publishedInstanceof == nullptr) return;
+    for (uint64_t* cell : *t_publishedInstanceof) {
+        cell[0] = 0;
+        cell[1] = 0;
+        cell[2] = 0;
+        cell[3] = 0;
+    }
+    delete t_publishedInstanceof;
+    t_publishedInstanceof = nullptr;
+}
+
+void rtNoteSymbolKeyAdded(PropertyKey key) noexcept {
+    if (t_publishedInstanceof == nullptr || !key.isSymbol()) return;
+    if (key.symbol() == rtSymbolHasInstance()) rtForgetInstanceofCells();
+}
+
+void rtForgetPublishedCells() noexcept {
+    rtForgetInstanceofCells();
     if (t_published == nullptr) return;
     for (uint64_t* cell : *t_published) {
         cell[0] = 0;
@@ -239,12 +271,22 @@ void rtForgetPublishedCells() noexcept {
 }
 
 void rtVisitPublishedCells(const Heap::RootVisitor& visit) {
-    if (t_published == nullptr) return;
-    for (uint64_t* cell : *t_published) {
-        if (cell[2] != 0) {
-            Value v(cell[2]);
-            visit(v);
-            cell[2] = v.rawBits();
+    if (t_published != nullptr) {
+        for (uint64_t* cell : *t_published) {
+            if (cell[2] != 0) {
+                Value v(cell[2]);
+                visit(v);
+                cell[2] = v.rawBits();
+            }
+        }
+    }
+    if (t_publishedInstanceof != nullptr) {
+        for (uint64_t* cell : *t_publishedInstanceof) {
+            if (cell[BRONZE_ABI_INSTANCEOF_CELL_CTOR] != 0) {
+                Value v(cell[BRONZE_ABI_INSTANCEOF_CELL_CTOR]);
+                visit(v);
+                cell[BRONZE_ABI_INSTANCEOF_CELL_CTOR] = v.rawBits();
+            }
         }
     }
 }
