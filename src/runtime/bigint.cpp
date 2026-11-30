@@ -717,15 +717,17 @@ Value rtBigIntMul(Value left, Value right) {
     return rtBigIntBinaryFallback(BigIntOp::Mul, left, right);
 }
 
+BRONZE_NOINLINE Value throwBigIntDivByZero() {
+    rtThrowRangeError("Division by zero");
+    return Value::fromUndefined();
+}
+
 Value rtBigIntMod(Value left, Value right) {
     const auto* ab = left.asBigInt<BigIntHeader>();
     const auto* bb = right.asBigInt<BigIntHeader>();
     const size_t an = ab->limbCount;
     const size_t bn = bb->limbCount;
-    if (bn == 0) {
-        rtThrowRangeError("Division by zero");
-        return Value::fromUndefined();
-    }
+    if (bn == 0) return throwBigIntDivByZero();
     if (an <= kFastLimbs && bn <= kFastLimbs) {
         const uint64_t* a = ab->limbs();
         const uint64_t* b = bb->limbs();

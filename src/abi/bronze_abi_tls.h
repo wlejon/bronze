@@ -164,15 +164,15 @@ typedef struct bronze_tls_block {
      * object. Set when the thread binds to a heap, like gc_cell_header. */
     uint64_t gc_memento_header;
     /* The instance shape of each collection kind, by BRONZE_ABI_COLLECTION_
-     * class (Map, Set, WeakMap, WeakSet, and RegExp beside them): the root
-     * over the kind's prototype that `new Map()` and the others make their
+     * class (Map, Set, WeakMap, WeakSet, RegExp, and DataView beside them): the
+     * root over the kind's prototype that `new Map()` and the others make their
      * instances at (runtime/builtin_map.cpp, builtin_weak_map.cpp,
-     * builtin_regexp.cpp), or 0 until the runtime has built the kind. What
-     * `is.collection` compares a receiver's shape word with (il_op.h): the
-     * prototypes are frozen by lockdown, so at that shape `get`, `has`,
-     * `set`, a RegExp's `exec` and `test`, can only be the kind's own
-     * natives. */
-    uint64_t collection_shapes[5];
+     * builtin_regexp.cpp, builtin_data_view.cpp), or 0 until the runtime has
+     * built the kind. What `is.collection` compares a receiver's shape word
+     * with (il_op.h): the prototypes are frozen by lockdown, so at that shape
+     * `get`, `has`, `set`, a RegExp's `exec`/`test`, and a DataView's accessors
+     * can only be the kind's own natives. */
+    uint64_t collection_shapes[6];
     /* `for-in`'s deletion check (runtime/rt_enumerate.cpp). for_in_epoch is
      * a count of the ways a key can leave an object — a dictionary entry
      * removed (runtime/dictionary.cpp, which every named delete reaches) and
@@ -244,6 +244,7 @@ typedef struct bronze_tls_block {
 #define BRONZE_ABI_COLLECTION_WEAKMAP  2
 #define BRONZE_ABI_COLLECTION_WEAKSET  3
 #define BRONZE_ABI_COLLECTION_REGEXP   4
+#define BRONZE_ABI_COLLECTION_DATAVIEW 5
 #define BRONZE_ABI_COLLECTION_MAP_GET      0
 #define BRONZE_ABI_COLLECTION_MAP_HAS      1
 #define BRONZE_ABI_COLLECTION_SET_HAS      2
@@ -277,7 +278,7 @@ typedef struct bronze_tls_block {
     8 * (BRONZE_ABI_OBJ_OVERFLOW_SLOT + 1))
 #define BRONZE_TLS_GC_MEMENTO_HEADER_OFF         (BRONZE_TLS_ARRAY_SHAPE_OFF + 8)
 #define BRONZE_TLS_COLLECTION_SHAPES_OFF         (BRONZE_TLS_GC_MEMENTO_HEADER_OFF + 8)
-#define BRONZE_TLS_FOR_IN_EPOCH_OFF              (BRONZE_TLS_COLLECTION_SHAPES_OFF + 8 * 5)
+#define BRONZE_TLS_FOR_IN_EPOCH_OFF              (BRONZE_TLS_COLLECTION_SHAPES_OFF + 8 * 6)
 #define BRONZE_TLS_FOR_IN_GUARD_OFF              (BRONZE_TLS_FOR_IN_EPOCH_OFF + 8)
 #define BRONZE_TLS_GLOBAL_READ_EPOCH_OFF         (BRONZE_TLS_FOR_IN_GUARD_OFF + 8)
 #define BRONZE_TLS_GLOBAL_READ_CELLS_OFF         (BRONZE_TLS_GLOBAL_READ_EPOCH_OFF + 8)

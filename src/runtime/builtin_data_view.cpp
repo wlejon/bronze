@@ -25,11 +25,13 @@
 #include <string>
 
 #include "abi/bronze_abi.h"
+#include "abi/bronze_abi_tls.h"
 #include "runtime/bigint.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
 #include "runtime/native_base.h"
+#include "runtime/native_fast.h"
 #include "runtime/object.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
@@ -38,6 +40,7 @@
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
 #include "runtime/string.h"
+#include "runtime/tls_block.h"
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
 
@@ -503,6 +506,112 @@ uint64_t dvSet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv)
     return setViewValue(self, args[0], args[2], K, args[1]).rawBits();
 }
 
+inline bool fastSingleOffset(uint64_t offsetBits, uint32_t& outIndex) noexcept {
+    const Value idxVal(offsetBits);
+    if (idxVal.isNumber()) {
+        const double d = idxVal.asNumber();
+        if (!(d >= 0.0 && d <= static_cast<double>(kMaxByteLength))) return false;
+        outIndex = static_cast<uint32_t>(d);
+        return true;
+    }
+    if (idxVal.isInt32()) {
+        const int32_t v = static_cast<int32_t>(static_cast<uint32_t>(idxVal.payload()));
+        if (v < 0) return false;
+        outIndex = static_cast<uint32_t>(v);
+        return true;
+    }
+    if (idxVal.isUndefined()) {
+        outIndex = 0;
+        return true;
+    }
+    return false;
+}
+
+inline bool fastSingleEndian(uint64_t endianBits, bool& outLittleEndian) noexcept {
+    if (endianBits == BRONZE_ABI_UNDEFINED_BITS || endianBits == BRONZE_ABI_FALSE_BITS ||
+        endianBits == BRONZE_ABI_NULL_BITS) {
+        outLittleEndian = false;
+        return true;
+    }
+    if (endianBits == BRONZE_ABI_TRUE_BITS) {
+        outLittleEndian = true;
+        return true;
+    }
+    const Value leVal(endianBits);
+    if (leVal.isInt32()) {
+        outLittleEndian = static_cast<uint32_t>(leVal.payload()) != 0;
+        return true;
+    }
+    if (leVal.isNumber()) {
+        const double d = leVal.asNumber();
+        outLittleEndian = (d != 0.0 && !std::isnan(d));
+        return true;
+    }
+    return false;
+}
+
+template <ElementKind K>
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+uint64_t dvGetFastSlow(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits) {
+    const uint64_t argv[2] = {offsetBits, endianBits};
+    return dvGet<K>(0, thisBits, 2, argv);
+}
+
+template <ElementKind K>
+inline uint64_t dvGetFast(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits) {
+    uint32_t idx = 0;
+    bool littleEndian = false;
+    auto* view = Value(thisBits).asObject<DataViewHeader>();
+    if (view->buffer.isObject() && !view->isAutoLength() && fastSingleOffset(offsetBits, idx) &&
+        fastSingleEndian(endianBits, littleEndian)) {
+        const auto* buf = view->buffer.asObject<const ArrayBufferHeader>();
+        const uint32_t elementSize = elementKindInfo(K).bytesPerElement;
+        if (!buf->isDetached() &&
+            static_cast<uint64_t>(view->byteOffset) + view->byteLength <= buf->byteLength &&
+            static_cast<uint64_t>(idx) + elementSize <= view->byteLength) {
+            const uint64_t bits =
+                readRawBytes(buf->data() + view->byteOffset + idx, elementSize, littleEndian);
+            return Value::fromDouble(rawBitsToNumeric(K, bits)).rawBits();
+        }
+    }
+    return dvGetFastSlow<K>(thisBits, offsetBits, endianBits);
+}
+
+template <ElementKind K>
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+uint64_t dvSetFastSlow(uint64_t thisBits, uint64_t offsetBits, uint64_t valBits, uint64_t endianBits) {
+    const uint64_t argv[3] = {offsetBits, valBits, endianBits};
+    return dvSet<K>(0, thisBits, 3, argv);
+}
+
+template <ElementKind K>
+inline uint64_t dvSetFast(uint64_t thisBits, uint64_t offsetBits, uint64_t valBits, uint64_t endianBits) {
+    const Value val(valBits);
+    uint32_t idx = 0;
+    bool littleEndian = false;
+    auto* view = Value(thisBits).asObject<DataViewHeader>();
+    if ((val.isNumber() || val.isInt32()) && view->buffer.isObject() && !view->isAutoLength() &&
+        fastSingleOffset(offsetBits, idx) && fastSingleEndian(endianBits, littleEndian)) {
+        auto* buf = view->buffer.asObject<ArrayBufferHeader>();
+        const uint32_t elementSize = elementKindInfo(K).bytesPerElement;
+        if (!buf->isDetached() &&
+            static_cast<uint64_t>(view->byteOffset) + view->byteLength <= buf->byteLength &&
+            static_cast<uint64_t>(idx) + elementSize <= view->byteLength) {
+            const double num = val.isInt32()
+                                   ? static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(val.payload())))
+                                   : val.asNumber();
+            writeRawBytes(buf->data() + view->byteOffset + idx, elementSize, littleEndian,
+                          numericToRawBits(K, num));
+            return Value::fromUndefined().rawBits();
+        }
+    }
+    return dvSetFastSlow<K>(thisBits, offsetBits, valBits, endianBits);
+}
+
 // ---- the constructor (25.3.2.1) ---------------------------------------------
 
 // Step 1 is OrdinaryCreateFromConstructor over NewTarget, and bronze performs
@@ -732,6 +841,9 @@ void ensureDataViewIntrinsics() {
     fn->native_base = NativeBase::DataView;
     fn->instance_shape = rtNewRootShape(proto.get());
     g_dataView.instanceShape = fn->instance_shape;
+    // What `is.collection` compares with (bronze_abi_tls.h collection_shapes).
+    bronze_tls_block_addr()->collection_shapes[BRONZE_ABI_COLLECTION_DATAVIEW] =
+        reinterpret_cast<uint64_t>(fn->instance_shape);
 }
 
 }  // namespace
@@ -758,6 +870,31 @@ Shape* rtDataViewInstanceShape() {
 Value rtNewDataView(Rooted<Value>& buffer, uint32_t byteOffset, uint32_t byteLength) {
     return Value::fromObject(DataViewHeader::create(rtHeap(), rtDataViewInstanceShape(), buffer,
                                                     byteOffset, byteLength));
+}
+
+extern "C" uint64_t bronze_fast_dv_get_u32(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits) {
+    return dvGetFast<ElementKind::Uint32>(thisBits, offsetBits, endianBits);
+}
+
+extern "C" uint64_t bronze_fast_dv_get_i32(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits) {
+    return dvGetFast<ElementKind::Int32>(thisBits, offsetBits, endianBits);
+}
+
+extern "C" uint64_t bronze_fast_dv_get_u16(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits) {
+    return dvGetFast<ElementKind::Uint16>(thisBits, offsetBits, endianBits);
+}
+
+extern "C" uint64_t bronze_fast_dv_get_f64(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits) {
+    return dvGetFast<ElementKind::Float64>(thisBits, offsetBits, endianBits);
+}
+
+extern "C" uint64_t bronze_fast_dv_get_f32(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits) {
+    return dvGetFast<ElementKind::Float32>(thisBits, offsetBits, endianBits);
+}
+
+extern "C" uint64_t bronze_fast_dv_set_u32(uint64_t thisBits, uint64_t offsetBits, uint64_t valBits,
+                                           uint64_t endianBits) {
+    return dvSetFast<ElementKind::Uint32>(thisBits, offsetBits, valBits, endianBits);
 }
 
 }  // namespace bronze::runtime

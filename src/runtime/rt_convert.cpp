@@ -849,6 +849,20 @@ uint64_t bronze_string_concat(uint64_t aBits, uint64_t bBits) {
 // => 7 }` is 7 here and "T" under `String(...)`, because default order asks
 // `valueOf` first — so `'' + o` and `String(o)` really do disagree, and they
 // are meant to.
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+static uint64_t dynamicAddSlow(uint64_t aBits, uint64_t bBits) {
+    Rooted<Value> aRoot{Value(aBits)};
+    Rooted<Value> bRoot{Value(bBits)};
+    if (!rtAddToPrimitives(aRoot, bRoot)) return Value::fromUndefined().rawBits();
+
+    if (aRoot.get().isString() || bRoot.get().isString()) {
+        return stringConcatImpl(aRoot.get().rawBits(), bRoot.get().rawBits());
+    }
+    return rtAddNonStringTail(aRoot, bRoot);
+}
+
 uint64_t bronze_dynamic_add(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_dynamic_add");
     Value aVal(aBits);
@@ -865,14 +879,7 @@ uint64_t bronze_dynamic_add(uint64_t aBits, uint64_t bBits) {
         ((aVal.isNumber() || aVal.isInt32()) && bVal.isString())) {
         return stringConcatImpl(aBits, bBits);
     }
-    Rooted<Value> aRoot{aVal};
-    Rooted<Value> bRoot{bVal};
-    if (!rtAddToPrimitives(aRoot, bRoot)) return Value::fromUndefined().rawBits();
-
-    if (aRoot.get().isString() || bRoot.get().isString()) {
-        return stringConcatImpl(aRoot.get().rawBits(), bRoot.get().rawBits());
-    }
-    return rtAddNonStringTail(aRoot, bRoot);
+    return dynamicAddSlow(aBits, bBits);
 }
 
 }  // extern "C"

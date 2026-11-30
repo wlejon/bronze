@@ -66,6 +66,9 @@ double asDouble(Value v) {
 // One arithmetic operator: the BigInt algorithm when either operand is one
 // (rtBigIntBinary owns the mixing TypeError, so "either" and not "both" is the
 // right test), the Number algorithm otherwise.
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
 uint64_t arith(BigIntOp op, uint64_t lhsBits, uint64_t rhsBits) {
     if (Value(lhsBits).isBigInt() && Value(rhsBits).isBigInt()) {
         Value out = Value::fromUndefined();

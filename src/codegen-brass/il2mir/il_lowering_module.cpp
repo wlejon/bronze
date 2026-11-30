@@ -448,8 +448,12 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         build_create_function_stub(
             mod->create_function(module_sym(kCreateFunctionStub), Type::i64(), Span<const Type>(cfn_params, 6)));
         const Type bigint_cmp_params[] = {Type::i64(), Type::i64()};
+        const std::string bigint_cmp_sym = module_sym(kBigIntCmpStub);
         build_bigint_cmp_stub(
-            mod->create_function(module_sym(kBigIntCmpStub), Type::i32(), Span<const Type>(bigint_cmp_params, 2)));
+            mod->create_function(bigint_cmp_sym, Type::i32(), Span<const Type>(bigint_cmp_params, 2)));
+        // Safe from GC collection, but dereferences BigIntHeader* pointers so not Pure
+        // (Pure allows LICM/CSE to hoist calls above the both_big type guard).
+        mod->add_symbol_role(bigint_cmp_sym, SymbolRole::NoCollect);
         const Type method_params[] = {Type::i64(), Type::i32(), Type::i32(), Type::ptr(), Type::ptr()};
         build_method_call_stub(
             mod->create_function(module_sym(kMethodCallStub), Type::i64(), Span<const Type>(method_params, 5)));

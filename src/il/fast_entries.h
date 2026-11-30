@@ -14,10 +14,10 @@ namespace bronze::il {
 // (`is.plain_array`), a string or a number primitive (`typeof.is`). On each
 // the method's [[Get]] reaches a frozen intrinsic prototype (runtime/lockdown.h)
 // with nothing in between, so it answers the builtin.
-// A RegExp at the intrinsic instance shape (`is.collection` of
-// BRONZE_ABI_COLLECTION_REGEXP): no own key, so its members are the frozen
-// RegExp.prototype's.
-enum class FastReceiver { PlainArray, String, Number, RegExp };
+// A RegExp or DataView at the intrinsic instance shape (`is.collection` of
+// BRONZE_ABI_COLLECTION_REGEXP / BRONZE_ABI_COLLECTION_DATAVIEW): no own key,
+// so its members are the frozen prototype's.
+enum class FastReceiver { PlainArray, String, Number, RegExp, DataView };
 
 struct FastEntry {
     const char* method;
@@ -49,6 +49,12 @@ inline constexpr FastEntry kFastEntries[] = {
     {"toString", "bronze_fast_number_to_string", FastReceiver::Number, 1, "Number.prototype.toString"},
     {"exec", "bronze_fast_regexp_exec", FastReceiver::RegExp, 1, "RegExp.prototype.exec"},
     {"test", "bronze_fast_regexp_test", FastReceiver::RegExp, 1, "RegExp.prototype.test"},
+    {"getUint32", "bronze_fast_dv_get_u32", FastReceiver::DataView, 2, "DataView.prototype.getUint32"},
+    {"getInt32", "bronze_fast_dv_get_i32", FastReceiver::DataView, 2, "DataView.prototype.getInt32"},
+    {"getUint16", "bronze_fast_dv_get_u16", FastReceiver::DataView, 2, "DataView.prototype.getUint16"},
+    {"getFloat64", "bronze_fast_dv_get_f64", FastReceiver::DataView, 2, "DataView.prototype.getFloat64"},
+    {"getFloat32", "bronze_fast_dv_get_f32", FastReceiver::DataView, 2, "DataView.prototype.getFloat32"},
+    {"setUint32", "bronze_fast_dv_set_u32", FastReceiver::DataView, 3, "DataView.prototype.setUint32"},
 };
 
 // The row of the entry named `symbol`, or null.

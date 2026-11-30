@@ -735,6 +735,12 @@
     X(bronze_fast_number_to_string,    BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_fast_regexp_exec,         BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_fast_regexp_test,         BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_fast_dv_get_u32,          BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_fast_dv_get_i32,          BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_fast_dv_get_u16,          BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_fast_dv_get_f64,          BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_fast_dv_get_f32,          BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_fast_dv_set_u32,          BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_regexp_literal,           BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_math_round_f64,      BRONZE_ABI_F64,  (BRONZE_ABI_F64)) \
     X(bronze_math_exp_f64,        BRONZE_ABI_F64,  (BRONZE_ABI_F64)) \

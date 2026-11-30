@@ -56,6 +56,15 @@ uint64_t bronze_fast_number_to_string(uint64_t thisBits, uint64_t radixBits);
 uint64_t bronze_fast_regexp_exec(uint64_t thisBits, uint64_t strBits);
 uint64_t bronze_fast_regexp_test(uint64_t thisBits, uint64_t strBits);
 
+// DataView.prototype accessors (builtin_data_view.cpp), for a receiver at the
+// intrinsic instance shape (`is.collection` BRONZE_ABI_COLLECTION_DATAVIEW).
+uint64_t bronze_fast_dv_get_u32(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits);
+uint64_t bronze_fast_dv_get_i32(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits);
+uint64_t bronze_fast_dv_get_u16(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits);
+uint64_t bronze_fast_dv_get_f64(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits);
+uint64_t bronze_fast_dv_get_f32(uint64_t thisBits, uint64_t offsetBits, uint64_t endianBits);
+uint64_t bronze_fast_dv_set_u32(uint64_t thisBits, uint64_t offsetBits, uint64_t valBits, uint64_t endianBits);
+
 // A regular expression literal's evaluation (lower_expr.cpp): a fresh RegExp
 // of the two constant strings. Not a fast entry; declared beside them.
 uint64_t bronze_regexp_literal(uint64_t sourceBits, uint64_t flagsBits);
