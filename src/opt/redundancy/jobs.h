@@ -55,6 +55,10 @@ bool runMaskedBoundsHoisting(JobContext& ctx);
 // Job 5 (dead_stores.cpp): stores overwritten before anything could read them.
 bool runDeadStores(JobContext& ctx);
 
+// Job 5b / 6 helper (thread_jumps.cpp): bypass join branches whose condition
+// is already determined along an incoming edge.
+bool runJumpThreading(JobContext& ctx);
+
 // Job 6 (dead_code.cpp): unused instructions and block parameters, trivial
 // block parameters, empty forwarding blocks, unreachable blocks.
 bool runDeadCode(JobContext& ctx);

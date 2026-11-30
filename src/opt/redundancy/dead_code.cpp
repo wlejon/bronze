@@ -394,6 +394,7 @@ bool runDeadCode(JobContext& ctx) {
     // from a reachable block.
     bool changed = dropDeadHandlers(fn) != 0;
     size_t removed = removeUnreachableBlocks(fn);
+    changed |= runJumpThreading(ctx);
     changed |= removeTrivialParams(ctx);
     changed |= sweepDeadValues(ctx);
     changed |= removeForwarders(ctx);
