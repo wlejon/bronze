@@ -78,16 +78,10 @@ Value* non_trapping_header(Value* v) {
     return tagged;
 }
 
-// The buffer's external store, or the bytes inline after its header, plus
-// byteOffset.
+// Direct cached byte pointer (`TypedArrayHeader::dataPtr`, updated by GC on
+// inline buffer evacuation and by refreshLength on resize/transfer/externalize).
 Value* view_data(Builder& b, Value* ptr) {
-    Value* buf = b.build_and(non_trapping_header(b.build_load(Type::i64(), ptr, BRONZE_ABI_TA_BUFFER_OFFSET)),
-                             imm(b, kPayloadMask));
-    Value* ext = non_trapping_header(b.build_load(Type::i64(), buf, BRONZE_ABI_BUF_EXTPTR_OFFSET));
-    Value* data = b.build_select(b.build_ne(ext, imm(b, 0)), ext, b.build_add(buf, imm(b, BRONZE_ABI_BUF_DATA_OFFSET)));
-    Value* byte_offset =
-        b.build_zext_i64(non_trapping_header(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_BYTEOFFSET_OFFSET)));
-    return b.build_add(data, byte_offset);
+    return non_trapping_header(b.build_load(Type::i64(), ptr, kBronzeTaDataOffset));
 }
 
 Value* view_element_load(Builder& b, Value* data, Value* idx, int kind) {

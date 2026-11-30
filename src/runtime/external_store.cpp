@@ -169,6 +169,11 @@ ExternalWindow rtExternalizeArrayBuffer(Value bufferOrView) {
         // No bronze allocation between reading the header's address and the
         // registration — malloc is the host's heap, not this one.
         rtRegisterHeapFinalizer(&buf->object.header, store, dropBufferRef, Finalize::Deferred);
+        {
+            ShadowStackFrame frame;
+            Rooted<Value> bufRoot(Value::fromObject(buf));
+            closeOrReopenViews(rtHeap(), bufRoot);
+        }
         noteNewStore(rtHeap(), store);
     }
     rtRetainExternalStore(store);

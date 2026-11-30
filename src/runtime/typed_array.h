@@ -217,6 +217,11 @@ struct TypedArrayHeader {
     // scanned {kind, this} word's top 16 bits stay far below a pointer tag —
     // the same arithmetic that makes the {byteOffset, length} word safe.
     uint32_t constructedLength;
+    // Direct pointer to element 0 (`buffer->data() + byteOffset`, or 0 when
+    // uninitialized/detached). Maintained by initialize(), refreshLength()
+    // (resize/transfer/externalize), and heap_trace.cpp when GC moves an
+    // inline ArrayBuffer. Raw address (top 16 bits 0), not a tagged Value.
+    uint64_t dataPtr;
 
     static constexpr uint16_t kFlags = HeapKind::TypedArray;
 
@@ -239,10 +244,10 @@ struct TypedArrayHeader {
 
     // The first byte of this view. Valid only until the next allocation.
     uint8_t* bytes() noexcept {
-        return buffer.asObject<ArrayBufferHeader>()->data() + byteOffset;
+        return reinterpret_cast<uint8_t*>(dataPtr);
     }
     const uint8_t* bytes() const noexcept {
-        return buffer.asObject<const ArrayBufferHeader>()->data() + byteOffset;
+        return reinterpret_cast<const uint8_t*>(dataPtr);
     }
 
     // 10.4.5.9 IsTypedArrayOutOfBounds: does the view's window no longer lie
@@ -274,14 +279,15 @@ struct TypedArrayHeader {
     // table it consults (buffer_views.cpp) call this, for every view over a
     // buffer `transfer`, `resize` or `grow` just mutated.
     void refreshLength() noexcept {
+        auto* buf = buffer.asObject<ArrayBufferHeader>();
         if (isOutOfBounds()) {
             length = 0;
         } else if (isTracking()) {
-            length = (buffer.asObject<ArrayBufferHeader>()->byteLength - byteOffset) /
-                     bytesPerElement();
+            length = (buf->byteLength - byteOffset) / bytesPerElement();
         } else {
             length = constructedLength;
         }
+        dataPtr = buf->isDetached() ? 0 : reinterpret_cast<uint64_t>(buf->data() + byteOffset);
     }
 
     // Element access with the element kind's conversions. `set` performs the
@@ -341,6 +347,8 @@ static_assert(offsetof(TypedArrayHeader, buffer) == BRONZE_ABI_TA_BUFFER_OFFSET)
 static_assert(offsetof(TypedArrayHeader, byteOffset) == BRONZE_ABI_TA_BYTEOFFSET_OFFSET);
 static_assert(offsetof(TypedArrayHeader, length) == BRONZE_ABI_TA_LENGTH_OFFSET);
 static_assert(offsetof(TypedArrayHeader, kind) == BRONZE_ABI_TA_KIND_OFFSET);
+static_assert(offsetof(TypedArrayHeader, dataPtr) == 80);
+static_assert(sizeof(ArrayBufferHeader) == BRONZE_ABI_BUF_DATA_OFFSET);
 static_assert(static_cast<uint32_t>(ElementKind::Int8) == BRONZE_ABI_TA_KIND_INT8);
 static_assert(static_cast<uint32_t>(ElementKind::Uint8) == BRONZE_ABI_TA_KIND_UINT8);
 static_assert(static_cast<uint32_t>(ElementKind::Uint8Clamped) == BRONZE_ABI_TA_KIND_UINT8CLAMPED);

@@ -638,6 +638,7 @@ TypedArrayHeader* TypedArrayHeader::createUninitialized(Heap& heap, Shape* shape
     view->length = 0;
     view->kind = static_cast<uint32_t>(kind);
     view->constructedLength = 0;
+    view->dataPtr = 0;
     return view;
 }
 
@@ -647,6 +648,8 @@ void TypedArrayHeader::initialize(Rooted<Value>& buffer_val, uint32_t byteOffset
     byteOffset = byteOffset_;
     length = length_;
     constructedLength = tracking ? kAutoLength : length_;
+    auto* buf = buffer.asObject<ArrayBufferHeader>();
+    dataPtr = buf->isDetached() ? 0 : reinterpret_cast<uint64_t>(buf->data() + byteOffset_);
     registerBufferView(this);
 }
 

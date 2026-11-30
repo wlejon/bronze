@@ -21,6 +21,7 @@
 #include "runtime/profile.h"
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
+#include "runtime/typed_array.h"
 
 namespace bronze::gc_detail {
 
@@ -40,6 +41,7 @@ static_assert(offsetof(FunctionHeader, env_record) == 32);
 static_assert(offsetof(FunctionHeader, prototype) == 48);
 static_assert(offsetof(FunctionHeader, parent) == 80);
 static_assert(sizeof(FunctionHeader) == 88);
+static_assert(offsetof(TypedArrayHeader, buffer) == 7 * sizeof(Value));
 
 // An object's shape decides its [[Prototype]], which lives on the ROOT shape
 // in the non-moving arena. A full collection keeps a prototype alive for as
@@ -102,6 +104,7 @@ ValueWords valueWordsOf(uintptr_t payload, size_t payload_bytes) {
     if (h->tag == static_cast<uint16_t>(Tag::String)) return {2, words, false};
     if (h->tag != static_cast<uint16_t>(Tag::Object)) return {0, 0, false};
     if (h->flags == HeapKind::NumberBlock) return {0, 0, false};
+    if (h->flags == HeapKind::TypedArray) return {kFirstValueWord, std::min<size_t>(words, 8), true};
     // Every object value begins with the shape word and the overflow block
     // (heap.h carriesShape); every word after the shape pointer is a Value or
     // a word no pointer tag can spell — a typed array's or an array's packed
@@ -123,6 +126,33 @@ inline void visitFunctionValues(uint64_t* w, size_t words, Tracer& t) {
     if (words > 6 && w[6] != undef) t.visit(w + 6);
     if (words > 10 && w[10] != undef) t.visit(w + 10);
     if (words > 11) t.visit_run(w + 11, words - 11);
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+inline void visitTypedArrayBufferSlot(uint64_t* w, Tracer& t) {
+    auto* ta = reinterpret_cast<TypedArrayHeader*>(w);
+    const uint64_t oldBits = w[7];
+    t.visit(w + 7);
+    const uint64_t newBits = w[7];
+    if (newBits != oldBits && Value(oldBits).isObject() && Value(newBits).isObject()) {
+        const uintptr_t oldBuf = reinterpret_cast<uintptr_t>(Value(oldBits).asObject<void>());
+        const uintptr_t newBuf = reinterpret_cast<uintptr_t>(Value(newBits).asObject<void>());
+        if (ta->dataPtr == oldBuf + BRONZE_ABI_BUF_DATA_OFFSET + ta->byteOffset) {
+            ta->dataPtr = newBuf + BRONZE_ABI_BUF_DATA_OFFSET + ta->byteOffset;
+        }
+    }
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+inline void visitTypedArrayValues(uint64_t* w, Tracer& t) {
+    // Words 2..6: overflow + 4 inline slots. Word 7: buffer Value.
+    // Words 8..10 ({byteOffset, length}, {kind, constructedLength}, dataPtr) are raw non-Values.
+    t.visit_run(w + 2, 5);
+    visitTypedArrayBufferSlot(w, t);
 }
 
 // A full collection's trace of a Cell: its Values, and what only a full
@@ -156,6 +186,11 @@ BRONZE_NOINLINE void traceCellFull(uintptr_t payload, size_t payload_bytes, Trac
                 traceShapePrototype(w, t);
                 return;
             }
+            if (flags == HeapKind::TypedArray) {
+                visitTypedArrayValues(w, t);
+                traceShapePrototype(w, t);
+                return;
+            }
         }
     }
     const ValueWords v = valueWordsOf(payload, payload_bytes);
@@ -171,6 +206,8 @@ BRONZE_NOINLINE void traceCellFull(uintptr_t payload, size_t payload_bytes, Trac
     if (v.first < v.end) {
         if (h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::Function) {
             visitFunctionValues(w, v.end, t);
+        } else if (h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::TypedArray) {
+            visitTypedArrayValues(w, t);
         } else {
             t.visit_run(w + v.first, v.end - v.first);
         }
@@ -179,6 +216,11 @@ BRONZE_NOINLINE void traceCellFull(uintptr_t payload, size_t payload_bytes, Trac
 }
 
 BRONZE_NOINLINE void traceCellSlow(uintptr_t payload, size_t payload_bytes, Tracer& t) {
+    const auto* h = reinterpret_cast<const HeapObjectHeader*>(payload);
+    if (h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::TypedArray) {
+        visitTypedArrayValues(reinterpret_cast<uint64_t*>(payload), t);
+        return;
+    }
     const ValueWords v = valueWordsOf(payload, payload_bytes);
     if (v.first < v.end) t.visit_run(reinterpret_cast<uint64_t*>(payload) + v.first, v.end - v.first);
 }
@@ -211,6 +253,10 @@ void traceCell(uintptr_t payload, size_t payload_bytes, Tracer& t) {
             visitFunctionValues(w, words, t);
             return;
         }
+        if (flags == HeapKind::TypedArray) {
+            visitTypedArrayValues(w, t);
+            return;
+        }
     }
     return traceCellSlow(payload, payload_bytes, t);
 }
@@ -228,8 +274,8 @@ void traceCellRange(uintptr_t payload, size_t payload_bytes, size_t begin, size_
     const size_t last = std::min(v.end, (end + sizeof(Value) - 1) / sizeof(Value));
     const bool traceDyn =
         (t.purpose() == Tracer::Purpose::Full) && runtime::rtHasDynamicModules();
+    const auto* h = reinterpret_cast<const HeapObjectHeader*>(payload);
     if (traceDyn && begin == 0) {
-        const auto* h = reinterpret_cast<const HeapObjectHeader*>(payload);
         if (h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::Function) {
             const auto* fn = reinterpret_cast<const FunctionHeader*>(payload);
             if (fn->code) {
@@ -240,7 +286,15 @@ void traceCellRange(uintptr_t payload, size_t payload_bytes, size_t begin, size_
     if (traceDyn) {
         for (size_t i = first; i < last; ++i) traceDynamicModuleFromWord(w[i], t);
     }
-    if (first < last) t.visit_run(w + first, last - first);
+    if (first < last) {
+        if (h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::TypedArray) {
+            const size_t prefixEnd = std::min<size_t>(last, 7);
+            if (first < prefixEnd) t.visit_run(w + first, prefixEnd - first);
+            if (first <= 7 && 7 < last) visitTypedArrayBufferSlot(w, t);
+        } else {
+            t.visit_run(w + first, last - first);
+        }
+    }
     if (v.shaped && begin == 0) traceShapePrototype(w, t);
 }
 

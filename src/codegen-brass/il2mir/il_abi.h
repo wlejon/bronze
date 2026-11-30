@@ -326,6 +326,7 @@ constexpr int32_t kBronzeBufResizableOrDetachedMask = 3;
 constexpr int32_t kBronzeDvBufferOffset = BRONZE_ABI_TA_BUFFER_OFFSET;
 constexpr int32_t kBronzeDvByteOffsetOffset = BRONZE_ABI_TA_BYTEOFFSET_OFFSET;
 constexpr int32_t kBronzeDvByteLengthOffset = BRONZE_ABI_TA_LENGTH_OFFSET;
+constexpr int32_t kBronzeTaDataOffset = 80;
 
 // A retirable speculated function's ENTRY CELL (codegen-brass/deopt_sites.h
 // DeoptSites::retirable) and its RETIRED ENTRY, the function the cell holds
