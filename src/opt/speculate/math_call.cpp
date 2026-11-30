@@ -40,14 +40,17 @@
 // A plain call `r = call.dynamic %f, %this, a0[, a1]` of a Math function held
 // in a variable (`const cos = Math.cos; cos(x)`), whose harvest names the one
 // callee the site ever held `intrinsic:Math.<name>`, has nothing to undo:
-// the callee is a value the site was handed. Every test that fails makes the
-// call it is, in a cold arm, and S goes on:
+// the callee is a value the site was handed. In S, every test that fails
+// makes the call in a cold arm and rejoins; in the optimistic copy (S+),
+// `genericArm(..., /*mayLeave=*/true)` leaves optimistically in front of the
+// site instead so no `call.dynamic` rejoins hot code:
 //
 //     br (is.number %a), next, generic      ; per Dynamic argument
 //   next: x = unbox.f64.unchecked %a ...
 //     br (fn.native_is %f, <intrinsic>), fast, generic
 //   fast:    s = math.<intrinsic> x[, y] ; jump join(box s)
-//   generic: t = call.dynamic %f, %this, a0, ... ; jump join(t)   (cold)
+//   generic: t = call.dynamic %f, %this, a0, ... ; jump join(t)   (cold in S)
+//            (leave @G[optimistic] in S+)
 
 #include "opt/speculate/sites.h"
 
@@ -55,7 +58,7 @@ namespace bronze::opt::speculate {
 
 namespace {
 
-// The plain call's form (above): no exit, a cold generic arm.
+// The plain call's form (above): cold generic arm in S, optimistic exit in S+.
 void rewriteMathValueCall(RewriteContext& ctx, GuardBuilder& b, const SitePlan& plan) {
     const il::Instruction& site = b.site();
     const std::vector<ValueId> operands = site.operands;
@@ -65,10 +68,9 @@ void rewriteMathValueCall(RewriteContext& ctx, GuardBuilder& b, const SitePlan& 
     const bool dynArg = il::isDynamicArgIntrinsic(static_cast<il::Intrinsic>(plan.intrinsic));
     const bool hasResult = site.result != il::kNoValue;
 
-    const BlockId generic = b.newBlock();
     const BlockId join = b.newBlock();
-    ctx.speculated.blocks[generic].cold = true;
     if (hasResult) b.resultParam(join);
+    const BlockId generic = b.genericArm(join, {}, /*mayLeave=*/true);
 
     std::vector<ValueId> xs;
     for (ValueId a : args) {
@@ -107,14 +109,6 @@ void rewriteMathValueCall(RewriteContext& ctx, GuardBuilder& b, const SitePlan& 
     boxed.operands = {r};
     const ValueId rb = b.emitInst(std::move(boxed));
     b.jump(join, hasResult ? std::vector<ValueId>{rb} : std::vector<ValueId>{});
-
-    b.moveTo(generic);
-    il::Instruction call;
-    call.op = il::Op::DynamicCall;
-    call.type = il::Type::Dynamic;
-    call.operands = operands;
-    const ValueId t = b.emitInst(std::move(call));
-    b.jump(join, hasResult ? std::vector<ValueId>{t} : std::vector<ValueId>{});
 
     b.moveTo(join);
     b.finish();

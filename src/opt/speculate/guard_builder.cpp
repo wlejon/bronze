@@ -225,7 +225,7 @@ BlockId GuardBuilder::genericArm(BlockId join, std::vector<il::Instruction> work
     }
     inst.result = il::kNoValue;
     const ValueId r = emitInst(std::move(inst));
-    jump(join, r != il::kNoValue ? std::vector<ValueId>{r} : std::vector<ValueId>{});
+    jump(join, site_.result != il::kNoValue ? std::vector<ValueId>{r} : std::vector<ValueId>{});
     cursor_ = resumeCursor;
     return arm;
 }
@@ -233,6 +233,14 @@ BlockId GuardBuilder::genericArm(BlockId join, std::vector<il::Instruction> work
 BlockId GuardBuilder::exitAfter(std::vector<il::Instruction> work, ValueId replacement) {
     assert(site_.result == il::kNoValue || typeOf(replacement) == site_.type);
     return makeExit(resumeAfterSite(), std::move(work), site_.result, replacement);
+}
+
+BlockId GuardBuilder::exitAfterOptimistic(std::vector<il::Instruction> work, ValueId replacement) {
+    assert(ctx_.optimistic);
+    assert(site_.result == il::kNoValue || typeOf(replacement) == site_.type);
+    ++ctx_.optimisticExits;
+    return makeExit(ctx_.resume.at(siteBlock_, siteIndex_ + 1, true), std::move(work), site_.result,
+                    replacement, true);
 }
 
 void GuardBuilder::finish() {

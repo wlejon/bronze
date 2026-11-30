@@ -101,6 +101,9 @@ public:
     // The exit leaving for the OPTIMISTIC point in front of the site (an
     // optimistic copy's: il_op.h kResumeOptimistic), doing `work` first.
     BlockId exitBeforeOptimistic(std::vector<il::Instruction> work = {});
+    // The exit that does `work` and leaves for the OPTIMISTIC point after the
+    // site, with `replacement` standing for the site's result in the state.
+    BlockId exitAfterOptimistic(std::vector<il::Instruction> work, ValueId replacement);
 
     // ---- blocks ---------------------------------------------------------------
     // A new block with the site's handler, cold when the site's block is.

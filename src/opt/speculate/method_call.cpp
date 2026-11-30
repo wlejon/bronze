@@ -27,7 +27,9 @@
 // harvest's `slot` way names the callee the cache latched first, and the
 // cache's hits load the slot without comparing it, so objects of one shape
 // holding different functions there (one setter per uniform type) are no
-// evidence against it; they take the cold arm and stay in S.
+// evidence against it; they take the cold arm and stay in S (and in S+ too,
+// since polymorphic per-instance callback fields share one shape and would
+// otherwise retire S+ back to S).
 //
 // MethodProto — anything else with one callee, typically a method found on
 // the prototype chain:
@@ -61,10 +63,11 @@
 //   ...
 // The same reasoning holds per arm; only the last test's failure exits.
 //
-// When a way of the harvest was a `slot` way (SitePlan::calleesOpen: the
-// cache never compared that callee after latching it), the last failure is
-// not evidence against S: it makes the same generic call in a cold arm into
-// the join and stays in S.
+// When a way of a MethodProto harvest was a `slot` way (SitePlan::calleesOpen:
+// the cache never compared that callee after latching it), the last failure is
+// not evidence against S: in S it makes the same generic call in a cold arm
+// into the join and stays in S; in S+ it leaves after the site through an
+// optimistic exit.
 
 #include "opt/speculate/sites.h"
 
@@ -115,8 +118,8 @@ void rewriteMethodCall(RewriteContext& ctx, const SitePlan& plan) {
     const ValueId method = b.emitInst(std::move(read));
 
     // The rest of the generic operation, for a method none of the tests
-    // named: in the exit, which then leaves after the site, or (calleesOpen)
-    // in a cold arm into the join.
+    // named: in the exit, which then leaves after the site, or (calleesOpen
+    // in S) in a cold arm into the join.
     auto rest = [&]() {
         il::Instruction call;
         call.op = il::Op::DynamicCall;
@@ -129,7 +132,7 @@ void rewriteMethodCall(RewriteContext& ctx, const SitePlan& plan) {
     const BlockId join = b.newBlock();
     if (site.result != il::kNoValue) b.resultParam(join);
     BlockId exit = il::kNoBlock;
-    if (plan.calleesOpen) {
+    if (plan.calleesOpen && !ctx.optimistic) {
         exit = b.newBlock();
         ctx.speculated.blocks[exit].cold = true;
         const BlockId arms = b.cursor();
@@ -142,7 +145,9 @@ void rewriteMethodCall(RewriteContext& ctx, const SitePlan& plan) {
         const ValueId restResult = call.result;
         std::vector<il::Instruction> work;
         work.push_back(std::move(call));
-        exit = b.exitAfter(std::move(work), restResult);
+        exit = (plan.calleesOpen && ctx.optimistic)
+                   ? b.exitAfterOptimistic(std::move(work), restResult)
+                   : b.exitAfter(std::move(work), restResult);
     }
 
     // One identity test per arm, in the harvest's order, the last one's
@@ -154,7 +159,7 @@ void rewriteMethodCall(RewriteContext& ctx, const SitePlan& plan) {
         const bool last = k + 1 == callees.size();
         const BlockId next = last ? exit : b.newBlock();
         b.branch(emitCodeIs(b, method, callees[k]), arm, {}, next, {});
-        if (!plan.calleesOpen) ++ctx.stats.guards;
+        if (!plan.calleesOpen || ctx.optimistic) ++ctx.stats.guards;
         b.moveTo(arm);
         const ValueId r = emitDirectCallValue(b, callees[k], method, receiver, args);
         b.jump(join, site.result != il::kNoValue ? std::vector<ValueId>{r} : std::vector<ValueId>{});

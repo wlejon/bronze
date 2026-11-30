@@ -20,9 +20,11 @@
 //       * a block of G the harvested run never entered (never_entered.cpp)
 //         leaves at its top;
 //       * the generic arm of a polymorphic own-slot read or write (a chain or
-//         a shape-set follower: the cache's ways were every receiver), and of
-//         a store into a double slot (every store the run made was a Number),
-//         leaves in front of the site (GuardBuilder::genericArm `mayLeave`).
+//         a shape-set follower: the cache's ways were every receiver), of a
+//         store into a double slot (every store the run made was a Number), of
+//         an aliased Math intrinsic call (rewriteMathValueCall), and of a
+//         slot-latched MethodProto call (calleesOpen, leaving after the site)
+//         leaves through an optimistic exit.
 //     Each such exit leaves for an OPTIMISTIC resume point of G (il_op.h
 //     kResumeOptimistic): G's own point at the same place, under another id.
 // S+ is entered first: every reference to G or S names S+ (driver.cpp).
