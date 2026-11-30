@@ -278,7 +278,8 @@ async function runCase(name) {
       if (!b.ok) {
         fails.push([name, mode, 'harvest build: ' + b.why]);
       } else if (!Bronze.fs.exists(tfb)) {
-        fails.push([name, mode, 'no harvest written']);
+        const why = harvestRun.timedOut ? 'timeout' : lastNonEmptyLine(harvestRun.stderr, 160);
+        fails.push([name, mode, `no harvest written (rc=${harvestRun.status} ${why})`]);
       } else if (mode === 'adversarial') {
         const adv = await runAdversarial(name, srcPath, casesDir, switchingCase, d, tfb, want, harvestRun.status);
         for (const f of adv.fails) fails.push(f);
