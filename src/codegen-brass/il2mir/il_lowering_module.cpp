@@ -399,6 +399,7 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
                 Type::i64(),
                 Span<const Type>(wrapper_param_types.data(), wrapper_param_types.size()));
             wfn->set_allow_fp_reassociation(options_.allow_fp_reassociation);
+            wfn->set_allow_tail_calls(true);
         }
     }
 
@@ -406,63 +407,68 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
     // (il_call_entry.h) and the property stubs (il_prop_stubs.h). A
     // companion calls its image's.
     if (!options_.companion) {
+        auto make_stub = [&](const std::string& name, Type ret, Span<const Type> params) {
+            Function* s = mod->create_function(name, ret, params);
+            s->set_allow_tail_calls(true);
+            return s;
+        };
         const Type tramp_params[] = {Type::ptr(), Type::i64(), Type::i64(), Type::i32(), Type::ptr()};
         build_enter_code_trampoline(
-            mod->create_function(module_sym(kEnterCodeTrampoline), Type::i64(), Span<const Type>(tramp_params, 5)));
+            make_stub(module_sym(kEnterCodeTrampoline), Type::i64(), Span<const Type>(tramp_params, 5)));
         const Type get_params[] = {Type::i64(), Type::i32(), Type::ptr()};
-        build_prop_get_stub(mod->create_function(module_sym(kPropGetStub), Type::i64(), Span<const Type>(get_params, 3)));
+        build_prop_get_stub(make_stub(module_sym(kPropGetStub), Type::i64(), Span<const Type>(get_params, 3)));
         const Type set_params[] = {Type::i64(), Type::i32(), Type::i64(), Type::ptr(), Type::i32()};
         build_prop_set_stub(
-            mod->create_function(module_sym(kPropSetStub), Type::void_type(), Span<const Type>(set_params, 5)),
+            make_stub(module_sym(kPropSetStub), Type::void_type(), Span<const Type>(set_params, 5)),
             module_sym(kSetterCallStub));
         build_prop_set_length_stub(
-            mod->create_function(module_sym(kPropSetLengthStub), Type::void_type(), Span<const Type>(set_params, 5)),
+            make_stub(module_sym(kPropSetLengthStub), Type::void_type(), Span<const Type>(set_params, 5)),
             module_sym(kPropSetStub));
         const Type setter_params[] = {Type::i64(), Type::i64(), Type::i64()};
         build_setter_call_stub(
-            mod->create_function(module_sym(kSetterCallStub), Type::void_type(), Span<const Type>(setter_params, 3)));
+            make_stub(module_sym(kSetterCallStub), Type::void_type(), Span<const Type>(setter_params, 3)));
         const Type view_get_params[] = {Type::i64(), Type::i32(), Type::i64()};
         build_view_get_stub(
-            mod->create_function(module_sym(kViewGetStub), Type::i64(), Span<const Type>(view_get_params, 3)));
+            make_stub(module_sym(kViewGetStub), Type::i64(), Span<const Type>(view_get_params, 3)));
         const Type view_set_params[] = {Type::i64(), Type::i32(), Type::i64(), Type::i64(), Type::i32()};
         build_view_set_stub(
-            mod->create_function(module_sym(kViewSetStub), Type::void_type(), Span<const Type>(view_set_params, 5)));
+            make_stub(module_sym(kViewSetStub), Type::void_type(), Span<const Type>(view_set_params, 5)));
         const Type cell_params[] = {Type::i64(), Type::i64(), Type::i64()};
         build_elem_cell_stub(
-            mod->create_function(module_sym(kElemCellStub), Type::i64(), Span<const Type>(cell_params, 3)));
+            make_stub(module_sym(kElemCellStub), Type::i64(), Span<const Type>(cell_params, 3)));
         build_elem_get_stub(
-            mod->create_function(module_sym(kElemGetStub), Type::i64(), Span<const Type>(cell_params, 2)));
+            make_stub(module_sym(kElemGetStub), Type::i64(), Span<const Type>(cell_params, 2)));
         const Type io_walk_params[] = {Type::i64(), Type::i64(), Type::i64()};
         build_instanceof_walk_stub(
-            mod->create_function(module_sym(kInstanceofWalkStub), Type::i32(), Span<const Type>(io_walk_params, 3)));
+            make_stub(module_sym(kInstanceofWalkStub), Type::i32(), Span<const Type>(io_walk_params, 3)));
         build_instanceof_stub(
-            mod->create_function(module_sym(kInstanceofStub), Type::i32(), Span<const Type>(cell_params, 3)),
+            make_stub(module_sym(kInstanceofStub), Type::i32(), Span<const Type>(cell_params, 3)),
             module_sym(kInstanceofWalkStub));
         const Type super_get_params[] = {Type::i64(), Type::i32(), Type::i64()};
         build_super_get_stub(
-            mod->create_function(module_sym(kSuperGetStub), Type::i64(), Span<const Type>(super_get_params, 3)));
+            make_stub(module_sym(kSuperGetStub), Type::i64(), Span<const Type>(super_get_params, 3)));
         const Type typeof_params[] = {Type::i64()};
         build_typeof_stub(
-            mod->create_function(module_sym(kTypeOfStub), Type::i64(), Span<const Type>(typeof_params, 1)));
+            make_stub(module_sym(kTypeOfStub), Type::i64(), Span<const Type>(typeof_params, 1)));
         const Type cfn_params[] = {Type::ptr(), Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i64()};
         build_create_function_stub(
-            mod->create_function(module_sym(kCreateFunctionStub), Type::i64(), Span<const Type>(cfn_params, 6)));
+            make_stub(module_sym(kCreateFunctionStub), Type::i64(), Span<const Type>(cfn_params, 6)));
         const Type bigint_cmp_params[] = {Type::i64(), Type::i64()};
         const std::string bigint_cmp_sym = module_sym(kBigIntCmpStub);
         build_bigint_cmp_stub(
-            mod->create_function(bigint_cmp_sym, Type::i32(), Span<const Type>(bigint_cmp_params, 2)));
+            make_stub(bigint_cmp_sym, Type::i32(), Span<const Type>(bigint_cmp_params, 2)));
         // Safe from GC collection, but dereferences BigIntHeader* pointers so not Pure
         // (Pure allows LICM/CSE to hoist calls above the both_big type guard).
         mod->add_symbol_role(bigint_cmp_sym, SymbolRole::NoCollect);
         const Type method_params[] = {Type::i64(), Type::i32(), Type::i32(), Type::ptr(), Type::ptr()};
         build_method_call_stub(
-            mod->create_function(module_sym(kMethodCallStub), Type::i64(), Span<const Type>(method_params, 5)));
+            make_stub(module_sym(kMethodCallStub), Type::i64(), Span<const Type>(method_params, 5)));
         const Type apply_params[] = {Type::i64(), Type::i64(), Type::i64()};
         build_fn_apply_stub(
-            mod->create_function(module_sym(kFnApplyStub), Type::i64(), Span<const Type>(apply_params, 3)));
+            make_stub(module_sym(kFnApplyStub), Type::i64(), Span<const Type>(apply_params, 3)));
         const Type coll_params[] = {Type::i64(), Type::i64(), Type::i32()};
         build_collection_op_stub(
-            mod->create_function(module_sym(kCollectionOpStub), Type::i64(), Span<const Type>(coll_params, 3)));
+            make_stub(module_sym(kCollectionOpStub), Type::i64(), Span<const Type>(coll_params, 3)));
     }
     ltimer.mark("declare");
     // 2. Lower each function body, or leave it lazy (il_lowering_lazy.cpp).

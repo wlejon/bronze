@@ -27,7 +27,7 @@ constexpr int32_t kPlainHeaderLow = (BRONZE_ABI_OBJ_FLAGS_PLAIN << 16) | BRONZE_
 constexpr int32_t kArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
 constexpr uint64_t kStableIndexBits = 0xC000000000000000ULL;
 constexpr int64_t kCollectionSlotsBytes = 56;
-constexpr int32_t kMaxApplyArgs = 16;
+constexpr int32_t kMaxApplyArgs = 4;
 constexpr int32_t kMaxCollectionProbeSteps = 16;
 
 Value* imm64(Builder& b, int64_t v) { return b.build_iconst_i64(v); }
@@ -61,37 +61,40 @@ void build_fn_apply_stub(Function* fn) {
     Value* this_arg = b.add_block_param(entry, Type::i64());
     Value* arg_arr = b.add_block_param(entry, Type::i64());
 
+    BasicBlock* bb_not_obj = b.append_block("ap_not_obj");
+    bb_not_obj->set_cold();
     BasicBlock* bb_zero = b.append_block("ap_zero");
-    BasicBlock* bb_arr_chk = b.append_block("ap_arr_chk");
     BasicBlock* bb_arr_hdr = b.append_block("ap_arr_hdr");
     BasicBlock* bb_arr_len = b.append_block("ap_arr_len");
     BasicBlock* bb_arr_elems = b.append_block("ap_arr_elems");
     BasicBlock* bb_arr_cap = b.append_block("ap_arr_cap");
-    BasicBlock* bb_loop = b.append_block("ap_loop");
-    Value* idx = b.add_block_param(bb_loop, Type::i32());
-    BasicBlock* bb_copy = b.append_block("ap_copy");
-    BasicBlock* bb_hole = b.append_block("ap_hole");
-    bb_hole->set_cold();
-    BasicBlock* bb_store = b.append_block("ap_store");
-    Value* store_val = b.add_block_param(bb_store, Type::i64());
     BasicBlock* bb_call = b.append_block("ap_call");
+    BasicBlock* bb_copy2 = b.append_block("ap_copy2");
+    Value* h1_in = b.add_block_param(bb_copy2, Type::i32());
+    BasicBlock* bb_copy3 = b.append_block("ap_copy3");
+    Value* h2_in = b.add_block_param(bb_copy3, Type::i32());
+    BasicBlock* bb_copy4 = b.append_block("ap_copy4");
+    Value* h3_in = b.add_block_param(bb_copy4, Type::i32());
+    BasicBlock* bb_hole_chk = b.append_block("ap_hole_chk");
+    Value* any_hole = b.add_block_param(bb_hole_chk, Type::i32());
+    BasicBlock* bb_dispatch = b.append_block("ap_dispatch");
     BasicBlock* bb_slow = b.append_block("ap_slow");
     bb_slow->set_cold();
 
     b.position_at_end(entry);
     // Keep stack_argv at function entry (zeroed by prologue for GC safety).
     Value* stack_argv = b.build_alloca_tagged(kMaxApplyArgs);
+    Value* aptr = b.build_xor(arg_arr, imm64(b, static_cast<int64_t>(kObjectTagBits)));
+    b.build_br_if(b.build_ult(aptr, imm64(b, kPayloadLimit)), bb_arr_hdr, bb_not_obj);
+
+    b.position_at_end(bb_not_obj);
     Value* is_undef = b.build_eq(arg_arr, imm64(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS)));
     Value* is_null = b.build_eq(arg_arr, imm64(b, static_cast<int64_t>(BRONZE_ABI_NULL_BITS)));
-    b.build_br_if(b.build_or(is_undef, is_null), bb_zero, bb_arr_chk);
+    b.build_br_if(b.build_or(is_undef, is_null), bb_zero, bb_slow);
 
     b.position_at_end(bb_zero);
     Value* fn0 = direct_callee(b, recv, imm32(b, 0), bb_slow);
     b.build_ret(call_function_code(b, fn0, this_arg, imm32(b, 0), stack_argv));
-
-    b.position_at_end(bb_arr_chk);
-    Value* aptr = b.build_xor(arg_arr, imm64(b, static_cast<int64_t>(kObjectTagBits)));
-    b.build_br_if(b.build_ult(aptr, imm64(b, kPayloadLimit)), bb_arr_hdr, bb_slow);
 
     b.position_at_end(bb_arr_hdr);
     Value* hdr_ok = b.build_eq(b.build_load(Type::i32(), aptr, 0), imm32(b, kArrayHeaderLow));
@@ -118,28 +121,35 @@ void build_fn_apply_stub(Function* fn) {
     Value* cap_ok = b.build_and(b.build_ule(head, cap), b.build_ule(len, b.build_sub(cap, head)));
     b.build_br_if(cap_ok, bb_call, bb_slow);
 
-    BasicBlock* bb_dispatch = b.append_block("ap_dispatch");
     b.position_at_end(bb_call);
     Value* fn_ptr = direct_callee(b, recv, len, bb_slow);
-    Value* head64 = b.build_zext_i64(head);
-    b.build_br(bb_loop, {imm32(b, 0)});
+    Value* base = b.build_add(elems_ptr, b.build_shl(b.build_zext_i64(head), imm64(b, 3)));
+    Value* hole_bits = imm64(b, static_cast<int64_t>(BRONZE_ABI_HOLE_BITS));
+    Value* e0 = b.build_load(Type::i64(), base, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES));
+    b.build_store(Type::i64(), stack_argv, 0, e0);
+    Value* h0 = b.build_eq(e0, hole_bits);
+    b.build_br_if(b.build_eq(len, imm32(b, 1)), bb_hole_chk, {h0}, bb_copy2, {h0});
 
-    b.position_at_end(bb_loop);
-    b.build_br_if(b.build_ult(idx, len), bb_copy, bb_dispatch);
+    b.position_at_end(bb_copy2);
+    Value* e1 = b.build_load(Type::i64(), base, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES) + 8);
+    b.build_store(Type::i64(), stack_argv, 8, e1);
+    Value* h1 = b.build_or(h1_in, b.build_eq(e1, hole_bits));
+    b.build_br_if(b.build_eq(len, imm32(b, 2)), bb_hole_chk, {h1}, bb_copy3, {h1});
 
-    b.position_at_end(bb_copy);
-    Value* el = b.build_load_indexed(Type::i64(), elems_ptr, b.build_add(b.build_zext_i64(idx), head64), 8,
-                                     static_cast<int32_t>(BRONZE_ABI_HDR_BYTES));
-    b.build_br_if(b.build_eq(el, imm64(b, static_cast<int64_t>(BRONZE_ABI_HOLE_BITS))), bb_hole, {}, bb_store, {el});
+    b.position_at_end(bb_copy3);
+    Value* e2 = b.build_load(Type::i64(), base, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES) + 16);
+    b.build_store(Type::i64(), stack_argv, 16, e2);
+    Value* h2 = b.build_or(h2_in, b.build_eq(e2, hole_bits));
+    b.build_br_if(b.build_eq(len, imm32(b, 3)), bb_hole_chk, {h2}, bb_copy4, {h2});
 
-    b.position_at_end(bb_hole);
-    Value* no_hazard =
-        b.build_eq(b.build_load(Type::i64(), tls_base, BRONZE_TLS_ARRAY_INDEX_HAZARD_OFF), imm64(b, 0));
-    b.build_br_if(no_hazard, bb_store, {imm64(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS))}, bb_slow, {});
+    b.position_at_end(bb_copy4);
+    Value* e3 = b.build_load(Type::i64(), base, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES) + 24);
+    b.build_store(Type::i64(), stack_argv, 24, e3);
+    Value* h3 = b.build_or(h3_in, b.build_eq(e3, hole_bits));
+    b.build_br(bb_hole_chk, {h3});
 
-    b.position_at_end(bb_store);
-    b.build_store_indexed(Type::i64(), stack_argv, b.build_zext_i64(idx), 8, store_val);
-    b.build_br(bb_loop, {b.build_add(idx, imm32(b, 1))});
+    b.position_at_end(bb_hole_chk);
+    b.build_br_if(any_hole, bb_slow, {}, bb_dispatch, {});
 
     b.position_at_end(bb_dispatch);
     b.build_ret(call_function_code(b, fn_ptr, this_arg, len, stack_argv));
