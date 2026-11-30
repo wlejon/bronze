@@ -12,11 +12,15 @@
 // (block, index) for determinism, and taken greedily:
 //   - a SMALL callee (at most kSmallCallee) whenever the caller stays within
 //     kMaxCallerSize: a body that small costs about what the call costs;
-//   - a LARGER callee (at most kLargeCallee) only within the caller's growth
-//     budget: kGrowthFactor times its size before the pass, at least
-//     kMinGrowth more, never past kMaxCallerSize; deeper loops take it first;
-//   - a HOT call (below) takes a callee of up to kHotCallee within a budget
-//     of at least kHotGrowth more;
+//   - a LARGER callee within the caller's growth budget (kGrowthFactor times
+//     its size before the pass, at least kMinGrowth more, never past
+//     kMaxCallerSize; deeper loops take it first) up to a cap shaped by loop
+//     depth and call-site fanout: self-recursive calls are capped at kSelfCallee,
+//     calls inside loops/`new` up to kLoopLargeCallee/kLoopHotCallee, single-
+//     site depth-0 calls up to kSingleSiteCallee/kSingleSiteHotCallee, high-
+//     fanout depth-0 calls (>= kHighFanoutSites) at kHighFanoutCallee, and
+//     other depth-0 calls at kLargeCallee/kHotCallee;
+//   - a HOT call (below) uses a budget of at least kHotGrowth more;
 //   - a call the harvested run never made takes a small callee only: a body
 //     no one ran is code size and live ranges for nothing;
 //   - so does a RARE call, one the run made on fewer than one in kRareShare
@@ -95,14 +99,30 @@ namespace {
 
 // Instructions outside exit blocks (parts.h bodySize).
 constexpr uint32_t kSmallCallee = 24;
-constexpr uint32_t kLargeCallee = 400;
-constexpr uint32_t kHotCallee = 1000;
+constexpr uint32_t kSelfCallee = 64;           // direct self-recursion cap
+constexpr uint32_t kSelfHotCallee = 96;        // direct self-recursion cap when hot
+constexpr uint32_t kLargeCallee = 120;         // depth == 0, multi-site, non-hot
+constexpr uint32_t kHotCallee = 240;           // depth == 0, multi-site, hot
+constexpr uint32_t kHighFanoutSites = 8;       // callee called from >= 8 sites
+constexpr uint32_t kHighFanoutCallee = 110;    // depth == 0 cap for high-fanout callees
+constexpr uint32_t kSingleSiteCallee = 300;    // depth == 0, single call site, non-hot
+constexpr uint32_t kSingleSiteHotCallee = 600; // depth == 0, single call site, hot
+constexpr uint32_t kLoopLargeCallee = 350;     // depth >= 1 (loop or `new`), non-hot
+constexpr uint32_t kLoopHotCallee = 800;       // depth >= 1 (loop or `new`), hot
 constexpr uint64_t kHotShare = 1000;
 constexpr uint64_t kRareShare = 16;
-constexpr uint32_t kGrowthFactor = 4;
-constexpr uint32_t kMinGrowth = 800;
-constexpr uint32_t kHotGrowth = 3000;
-constexpr uint32_t kMaxCallerSize = 8000;
+constexpr uint32_t kGrowthFactor = 3;
+constexpr uint32_t kMinGrowth = 400;
+constexpr uint32_t kHotGrowth = 1800;
+constexpr uint32_t kMaxCallerSize = 5000;
+
+uint32_t canonicalFn(const il::Module& module, uint32_t f) {
+    if (f < module.functions.size() && module.functions[f].isSpeculated() &&
+        module.functions[f].speculatedFrom < module.functions.size()) {
+        return module.functions[f].speculatedFrom;
+    }
+    return f;
+}
 
 // The body a direct call of function `callee` made by `caller` takes: a
 // conservative caller's is the callee's conservative copy, an optimistic
@@ -298,7 +318,8 @@ void trace(const il::Module& module, uint32_t c, uint32_t callerSize, const Cand
 // splice order (block ascending, index descending). `total` is the weight of
 // every direct call of the speculated functions (callWeight).
 std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<Candidate> candidates,
-                              uint32_t callerSize, uint64_t total, InlineStats& stats) {
+                              uint32_t callerSize, uint64_t total, const std::vector<uint32_t>& callSites,
+                              InlineStats& stats) {
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
         if (a.loopDepth != b.loopDepth) return a.loopDepth > b.loopDepth;
         if (a.size != b.size) return a.size < b.size;
@@ -310,6 +331,7 @@ std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<
     };
     const uint32_t budget = budgetOf(kMinGrowth);
     const uint32_t hotBudget = budgetOf(kHotGrowth);
+    const uint32_t callerCanon = canonicalFn(module, c);
     uint32_t size = callerSize;
     std::vector<Candidate> chosen;
     for (const Candidate& cand : candidates) {
@@ -321,7 +343,24 @@ std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<
             trace(module, c, size, cand, "rare");
             continue;
         }
-        if (!small && (neverRan || cand.size > (hot ? kHotCallee : kLargeCallee))) {
+        const uint32_t calleeCanon = canonicalFn(module, cand.callee);
+        const bool isSelf = (calleeCanon == callerCanon);
+        const uint32_t sites = calleeCanon < callSites.size() ? callSites[calleeCanon] : 2;
+        uint32_t maxCallee = 0;
+        if (isSelf) {
+            maxCallee = hot ? kSelfHotCallee : kSelfCallee;
+        } else if (cand.loopDepth > 0) {
+            maxCallee = hot ? kLoopHotCallee : kLoopLargeCallee;
+        } else if (sites <= 1) {
+            maxCallee = hot ? kSingleSiteHotCallee : kSingleSiteCallee;
+        } else if (hot) {
+            maxCallee = kHotCallee;
+        } else if (sites >= kHighFanoutSites) {
+            maxCallee = kHighFanoutCallee;
+        } else {
+            maxCallee = kLargeCallee;
+        }
+        if (!small && (neverRan || cand.size > maxCallee)) {
             ++stats.refusedSize;
             trace(module, c, size, cand, neverRan ? "never-ran" : "size");
             continue;
@@ -451,6 +490,7 @@ struct Run {
     InlineStats& stats;
     std::unordered_map<uint32_t, uint32_t> plus;
     std::vector<uint8_t> hasCopy;  // by index: a speculated function S+ falls back to
+    std::vector<uint32_t> callSites;
 };
 
 // The calls of `caller` (module function `c`, or a copy of it about to be:
@@ -459,7 +499,7 @@ std::vector<Candidate> chosenFor(Run& run, const il::Function& caller, uint32_t 
                                  InlineStats& stats) {
     std::vector<Candidate> candidates = candidatesOf(run.module, caller, points, run.options, run.plus, stats);
     for (Candidate& cand : candidates) cand.size = run.sizes.of(cand.callee);
-    return choose(run.module, c, std::move(candidates), bodySize(caller), run.total, stats);
+    return choose(run.module, c, std::move(candidates), bodySize(caller), run.total, run.callSites, stats);
 }
 
 void spliceChosen(Run& run, uint32_t c, const std::vector<Candidate>& chosen) {
@@ -544,7 +584,14 @@ InlineStats inlineModule(il::Module& module, const InlineOptions& options) {
     InlineStats stats;
     if (options.enabled) {
         CalleeSizes sizes(module, options);
-        Run run{module, sizes, options, 0, stats, {}, std::vector<uint8_t>(module.functions.size(), 0)};
+        Run run{module,
+                sizes,
+                options,
+                0,
+                stats,
+                {},
+                std::vector<uint8_t>(module.functions.size(), 0),
+                std::vector<uint32_t>(module.functions.size(), 0)};
         uint64_t& total = run.total;
         for (const il::Function& fn : module.functions) {
             if (fn.isOptimistic()) run.hasCopy[fn.fallback] = 1;
@@ -553,6 +600,9 @@ InlineStats inlineModule(il::Module& module, const InlineOptions& options) {
             for (const il::Block& block : fn.blocks) {
                 for (const il::Instruction& inst : block.instructions) {
                     if (inst.op != il::Op::Call) continue;
+                    if (!block.cold && inst.calleeIndex < module.functions.size()) {
+                        ++run.callSites[canonicalFn(module, inst.calleeIndex)];
+                    }
                     if (const std::optional<uint64_t> n = callWeight(module, fn, options, inst)) total += *n;
                 }
             }
