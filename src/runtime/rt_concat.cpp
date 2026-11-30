@@ -186,8 +186,8 @@ uint64_t bronze_concat_begin(uint64_t aBits, uint64_t bBits, uint32_t remaining)
         const uint64_t seed = static_cast<uint64_t>(a->length) + b->length;
         if (a->isLatin1() && b->isLatin1() && !a->isBuilder() && seed < StringHeader::kViewMinLength) {
             const uint32_t cap = builderCapacityFor(static_cast<uint32_t>(seed), remaining);
-            if (HeapObjectHeader* h = rtHeap().tryAllocate(2 * sizeof(uint32_t) + static_cast<size_t>(cap) + 1,
-                                                           Tag::String)) {
+            if (HeapObjectHeader* h = rtHeap().tryAllocateLeafUninitialized(
+                    2 * sizeof(uint32_t) + static_cast<size_t>(cap) + 1, Tag::String)) {
                 auto* s = reinterpret_cast<StringHeader*>(h);
                 s->header.flags = StringHeader::kBuilderFlag;
                 s->length = static_cast<uint32_t>(seed);

@@ -137,7 +137,8 @@ StringHeader* decodeUTF8(const char* str, uint32_t n, bool surrogates, MakeLatin
 
 StringHeader* StringHeader::createLatin1(Heap& heap, const char* str, uint32_t len) {
     size_t payload_size = sizeof(uint32_t) + sizeof(uint32_t) + len + 1;
-    HeapObjectHeader* h = heap.allocate(payload_size, Tag::String);
+    HeapObjectHeader* h = str ? heap.allocateLeafUninitialized(payload_size, Tag::String)
+                              : heap.allocate(payload_size, Tag::String);
     auto* s = reinterpret_cast<StringHeader*>(h);
     s->length = len;
     s->flags = 0;
@@ -150,7 +151,8 @@ StringHeader* StringHeader::createLatin1(Heap& heap, const char* str, uint32_t l
 
 StringHeader* StringHeader::createUTF16(Heap& heap, const uint16_t* str, uint32_t len) {
     size_t payload_size = sizeof(uint32_t) + sizeof(uint32_t) + (static_cast<size_t>(len) * sizeof(uint16_t)) + sizeof(uint16_t);
-    HeapObjectHeader* h = heap.allocate(payload_size, Tag::String);
+    HeapObjectHeader* h = str ? heap.allocateLeafUninitialized(payload_size, Tag::String)
+                              : heap.allocate(payload_size, Tag::String);
     auto* s = reinterpret_cast<StringHeader*>(h);
     s->length = len;
     s->flags = kUTF16Flag;

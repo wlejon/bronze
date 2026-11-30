@@ -223,51 +223,55 @@ uint64_t functionApply(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
     // or runs script, so the list's copy is the only block rooted.
     if (argc >= 2 && Value(argv[1]).isObject() &&
         Value(argv[1]).asObject<HeapObjectHeader>()->flags == HeapKind::Array &&
-        !rtArrayChainHoldsIndex(Value(argv[1])) && rtIsCallableValue(Value(thisBits))) {
-        const ArrayHeader* arr = Value(argv[1]).asObject<ArrayHeader>();
-        const uint32_t count = arr->length;
-        if (count <= kMaxAppliedArguments) {
-            const uint64_t thisArg = argv[0];
-            if (count == 0) {
-                return dispatchForwardedCall(thisBits, thisArg, 0, nullptr);
-            }
-            const bool dense = arr->elements.isPointer() && arr->head_offset == 0 && count <= arr->capacity;
-            if (dense && count <= 8) {
-                const auto* fnHdr = Value(thisBits).asObject<FunctionHeader>();
-                const bool directFn =
-                    (fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
-                    rtEntersWithoutScope(fnHdr) && (fnHdr->arity == 0 || count >= fnHdr->arity);
-                if (directFn || arr->elementsAreNumbers()) {
-                    uint64_t stackArgs[8];
-                    const Value* src = std::as_const(*arr).elementsData();
-                    const uint64_t holeBits = Value::fromHole().rawBits();
-                    const uint64_t undefBits = Value::fromUndefined().rawBits();
-                    for (uint32_t i = 0; i < count; ++i) {
-                        const uint64_t bits = src[i].rawBits();
-                        stackArgs[i] = bits == holeBits ? undefBits : bits;
-                    }
-                    if (directFn) {
-                        if (!fnHdr->isNativeCode() ||
-                            rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code))) {
-                            return rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg, count,
-                                             stackArgs);
+        !rtArrayChainHoldsIndex(Value(argv[1]))) {
+        const bool isFn = Value(thisBits).isObject() &&
+                          Value(thisBits).asObject<HeapObjectHeader>()->flags == HeapKind::Function;
+        if (isFn || rtIsCallableValue(Value(thisBits))) {
+            const ArrayHeader* arr = Value(argv[1]).asObject<ArrayHeader>();
+            const uint32_t count = arr->length;
+            if (count <= kMaxAppliedArguments) {
+                const uint64_t thisArg = argv[0];
+                if (count == 0) {
+                    return dispatchForwardedCall(thisBits, thisArg, 0, nullptr);
+                }
+                const bool dense = arr->elements.isPointer() && arr->head_offset == 0 && count <= arr->capacity;
+                if (dense && count <= 8) {
+                    const auto* fnHdr = isFn ? Value(thisBits).asObject<FunctionHeader>() : nullptr;
+                    const bool directFn =
+                        fnHdr && (fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
+                        rtEntersWithoutScope(fnHdr) && (fnHdr->arity == 0 || count >= fnHdr->arity);
+                    if (directFn || arr->elementsAreNumbers()) {
+                        uint64_t stackArgs[8];
+                        const Value* src = std::as_const(*arr).elementsData();
+                        const uint64_t holeBits = Value::fromHole().rawBits();
+                        const uint64_t undefBits = Value::fromUndefined().rawBits();
+                        for (uint32_t i = 0; i < count; ++i) {
+                            const uint64_t bits = src[i].rawBits();
+                            stackArgs[i] = bits == holeBits ? undefBits : bits;
                         }
-                        return fnHdr->code(fnHdr->env_record.rawBits(), thisArg, count, stackArgs);
+                        if (directFn) {
+                            if (!fnHdr->isNativeCode() ||
+                                rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code))) {
+                                return rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg, count,
+                                                 stackArgs);
+                            }
+                            return fnHdr->code(fnHdr->env_record.rawBits(), thisArg, count, stackArgs);
+                        }
+                        return dispatchForwardedCall(thisBits, thisArg, count, stackArgs);
                     }
-                    return dispatchForwardedCall(thisBits, thisArg, count, stackArgs);
                 }
-            }
-            RootedBlock block(count);
-            if (dense) {
-                const Value* src = std::as_const(*arr).elementsData();
-                for (uint32_t i = 0; i < count; ++i) {
-                    const Value v = src[i];
-                    block.set(i, v.isHole() ? Value::fromUndefined() : v);
+                RootedBlock block(count);
+                if (dense) {
+                    const Value* src = std::as_const(*arr).elementsData();
+                    for (uint32_t i = 0; i < count; ++i) {
+                        const Value v = src[i];
+                        block.set(i, v.isHole() ? Value::fromUndefined() : v);
+                    }
+                } else {
+                    for (uint32_t i = 0; i < count; ++i) block.set(i, arr->getElem(i));
                 }
-            } else {
-                for (uint32_t i = 0; i < count; ++i) block.set(i, arr->getElem(i));
+                return dispatchForwardedCall(thisBits, thisArg, count, block.data());
             }
-            return dispatchForwardedCall(thisBits, thisArg, count, block.data());
         }
     }
     RootedArgs args(argc, argv);

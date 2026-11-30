@@ -728,32 +728,31 @@ static uint64_t concatStringAndNumber(Value strVal, double num, bool strFirst) {
     }
     if (s->isLatin1() && sLen + numLen < StringHeader::kViewMinLength) {
         const uint32_t totalLen = sLen + static_cast<uint32_t>(numLen);
-        if (s->isArena()) {
-            StringHeader* res = StringHeader::createLatin1(rtHeap(), nullptr, totalLen);
+        const size_t payloadBytes = sizeof(uint32_t) + sizeof(uint32_t) + totalLen + 1;
+        auto finish = [&](StringHeader* res, const StringHeader* liveS) {
+            res->length = totalLen;
+            res->flags = 0;
             char* dst = res->latin1Data();
             if (strFirst) {
-                std::memcpy(dst, s->latin1Data(), sLen);
+                std::memcpy(dst, liveS->latin1Data(), sLen);
                 std::memcpy(dst + sLen, buf, numLen);
             } else {
                 std::memcpy(dst, buf, numLen);
-                std::memcpy(dst + numLen, s->latin1Data(), sLen);
+                std::memcpy(dst + numLen, liveS->latin1Data(), sLen);
             }
             dst[totalLen] = '\0';
             return Value::fromString(res).rawBits();
+        };
+        if (HeapObjectHeader* h = rtHeap().tryAllocateLeafUninitialized(payloadBytes, Tag::String)) {
+            return finish(reinterpret_cast<StringHeader*>(h), s);
+        }
+        if (s->isArena()) {
+            HeapObjectHeader* h = rtHeap().allocateLeafUninitialized(payloadBytes, Tag::String);
+            return finish(reinterpret_cast<StringHeader*>(h), s);
         }
         Rooted<Value> sRoot{strVal};
-        StringHeader* res = StringHeader::createLatin1(rtHeap(), nullptr, totalLen);
-        s = sRoot.get().asString<StringHeader>();
-        char* dst = res->latin1Data();
-        if (strFirst) {
-            std::memcpy(dst, s->latin1Data(), sLen);
-            std::memcpy(dst + sLen, buf, numLen);
-        } else {
-            std::memcpy(dst, buf, numLen);
-            std::memcpy(dst + numLen, s->latin1Data(), sLen);
-        }
-        dst[totalLen] = '\0';
-        return Value::fromString(res).rawBits();
+        HeapObjectHeader* h = rtHeap().allocateLeafUninitialized(payloadBytes, Tag::String);
+        return finish(reinterpret_cast<StringHeader*>(h), sRoot.get().asString<StringHeader>());
     }
     Rooted<Value> aRoot{strFirst ? strVal : Value::fromDouble(num)};
     Rooted<Value> bRoot{strFirst ? Value::fromDouble(num) : strVal};
@@ -762,8 +761,7 @@ static uint64_t concatStringAndNumber(Value strVal, double num, bool strFirst) {
     return StringHeader::concat(rtHeap(), aRoot, bRoot).rawBits();
 }
 
-uint64_t bronze_string_concat(uint64_t aBits, uint64_t bBits) {
-    recordHelperCall("bronze_string_concat");
+static uint64_t stringConcatImpl(uint64_t aBits, uint64_t bBits) {
     const Value aVal(aBits);
     const Value bVal(bBits);
     if (aVal.isString() && bVal.isString()) {
@@ -791,8 +789,8 @@ uint64_t bronze_string_concat(uint64_t aBits, uint64_t bBits) {
         const uint64_t total = static_cast<uint64_t>(sA->length) + sB->length;
         if (sA->isLatin1() && sB->isLatin1() && !sA->isBuilder() && !sB->isBuilder() &&
             total < StringHeader::kViewMinLength) {
-            if (HeapObjectHeader* h =
-                    rtHeap().tryAllocate(2 * sizeof(uint32_t) + static_cast<size_t>(total) + 1, Tag::String)) {
+            if (HeapObjectHeader* h = rtHeap().tryAllocateLeafUninitialized(
+                    2 * sizeof(uint32_t) + static_cast<size_t>(total) + 1, Tag::String)) {
                 auto* out = reinterpret_cast<StringHeader*>(h);
                 out->header.flags = 0;
                 out->length = static_cast<uint32_t>(total);
@@ -833,6 +831,11 @@ uint64_t bronze_string_concat(uint64_t aBits, uint64_t bBits) {
     return StringHeader::concat(rtHeap(), aRoot, bRoot).rawBits();
 }
 
+uint64_t bronze_string_concat(uint64_t aBits, uint64_t bBits) {
+    recordHelperCall("bronze_string_concat");
+    return stringConcatImpl(aBits, bBits);
+}
+
 // 13.15.3 ApplyStringOrNumericBinaryOperator for `+`, in the order that clause
 // states it — which is the whole subject of the function.
 //
@@ -862,14 +865,14 @@ uint64_t bronze_dynamic_add(uint64_t aBits, uint64_t bBits) {
     }
     if ((aVal.isString() && (bVal.isString() || bVal.isNumber() || bVal.isInt32())) ||
         ((aVal.isNumber() || aVal.isInt32()) && bVal.isString())) {
-        return bronze_string_concat(aBits, bBits);
+        return stringConcatImpl(aBits, bBits);
     }
     Rooted<Value> aRoot{aVal};
     Rooted<Value> bRoot{bVal};
     if (!rtAddToPrimitives(aRoot, bRoot)) return Value::fromUndefined().rawBits();
 
     if (aRoot.get().isString() || bRoot.get().isString()) {
-        return bronze_string_concat(aRoot.get().rawBits(), bRoot.get().rawBits());
+        return stringConcatImpl(aRoot.get().rawBits(), bRoot.get().rawBits());
     }
     return rtAddNonStringTail(aRoot, bRoot);
 }
