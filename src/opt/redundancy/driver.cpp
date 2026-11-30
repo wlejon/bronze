@@ -92,6 +92,7 @@ bool runRedundancy(il::Module& module, il::Function& fn, const RedundancyOptions
         // it fewer instructions and folded guards. What it moves is cleaned up
         // by the next round.
         changed |= redundancy::runLoopHoisting(ctx);
+        changed |= redundancy::runMaskedBoundsHoisting(ctx);
         lastRoundChanged = changed;
         any |= changed;
         if (!changed) break;

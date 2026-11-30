@@ -94,6 +94,8 @@ public:
     // length, an int32) has lo <= k <= hi + 1: then base + k is an int32 at
     // least zero, since base + k <= base + hi + 1 <= length <= INT32_MAX.
     bool sumFits(ValueId base, int32_t k) const;
+    // Whether non-negative constant index `maxIndex` is known < length.
+    bool constInBounds(ValueId length, int32_t maxIndex) const;
 
     // Every live fact, oldest first (for dumps and tests).
     std::vector<Fact> live() const;

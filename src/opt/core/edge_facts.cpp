@@ -24,6 +24,7 @@ const char* factKindName(FactKind kind) {
         case FactKind::MemberCell: return "member-cell";
         case FactKind::InBounds: return "in-bounds";
         case FactKind::InRange: return "in-range";
+        case FactKind::ConstBound: return "const-bound";
         case FactKind::PtrEq: return "ptr-eq";
     }
     return "?";
@@ -63,9 +64,16 @@ public:
             case il::Op::InBounds: {
                 if (d->operands.size() != 2) return;
                 out.push_back(Fact{FactKind::InBounds, truth, d->operands[0], d->operands[1], 0, {}});
+                if (!truth) return;
+                if (const il::Instruction* k = defs_.defInstIs(fn_, d->operands[0], il::Op::ConstI32);
+                    k != nullptr && k->immI32 >= 0 &&
+                    static_cast<int64_t>(k->immI32) + d->immI32 <= INT32_MAX) {
+                    out.push_back(Fact{FactKind::ConstBound, true, d->operands[1], kNoValue,
+                                       static_cast<int64_t>(k->immI32) + d->immI32, {}});
+                }
                 // A widened test (il_op.h) also bounds its neighbours: with x
                 // = base + c0, every base + c for c in c0..c0+span.
-                if (!truth || d->immI32 <= 0) return;
+                if (d->immI32 <= 0) return;
                 const auto [base, c0] =
                     offsetForm(d->operands[0], [&](ValueId v) { return defs_.defInst(fn_, v); });
                 if (static_cast<int64_t>(c0) + d->immI32 > INT32_MAX) return;

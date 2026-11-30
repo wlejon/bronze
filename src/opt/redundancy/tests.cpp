@@ -210,7 +210,8 @@ std::pair<ValueId, int32_t> offsetOf(const ValueView& values, ValueId v) {
 }
 
 // `in.bounds x, n, +span`: a test of the same x and n answers a plain one; an
-// InRange fact about x's base answers any whose offsets it covers.
+// InRange fact about x's base answers any whose offsets it covers; a non-negative
+// bounded index is answered by a dominating ConstBound fact on n.
 std::optional<bool> inBoundsTest(const il::Instruction& inst, const FactEnv& facts, const ValueView& values) {
     const ValueId x = inst.operands[0];
     const ValueId n = inst.operands[1];
@@ -218,8 +219,15 @@ std::optional<bool> inBoundsTest(const il::Instruction& inst, const FactEnv& fac
         if (const auto k = facts.known(FactKind::InBounds, x, 0, n)) return k;
     }
     const auto [base, c] = offsetOf(values, x);
-    if (static_cast<int64_t>(c) + inst.immI32 > INT32_MAX) return std::nullopt;
-    if (facts.inRange(base, n, c, c + inst.immI32)) return true;
+    if (static_cast<int64_t>(c) + inst.immI32 <= INT32_MAX && facts.inRange(base, n, c, c + inst.immI32)) {
+        return true;
+    }
+    if (const std::optional<int32_t> upper = constNonNegUpperBound(values, x)) {
+        const int64_t need = static_cast<int64_t>(*upper) + inst.immI32;
+        if (need >= 0 && need <= INT32_MAX && facts.constInBounds(n, static_cast<int32_t>(need))) {
+            return true;
+        }
+    }
     return std::nullopt;
 }
 
@@ -339,6 +347,28 @@ bool knownNumber(const FactEnv& facts, const ValueView& values, ValueId x) {
     if (def == DefTag::Number || def == DefTag::Int32) return true;
     const ValueTag tag = facts.tagOf(x);
     return tag == ValueTag::Number || tag == ValueTag::I32;
+}
+
+std::optional<int32_t> constNonNegUpperBound(const ValueView& values, ValueId v) {
+    const il::Instruction* d = values.def(v);
+    if (d == nullptr || d->type != il::Type::I32) return std::nullopt;
+    if (d->op == il::Op::ConstI32 && d->immI32 >= 0) return d->immI32;
+    if (d->op == il::Op::BitAnd && d->operands.size() == 2) {
+        const il::Instruction* c0 = values.defIs(d->operands[0], il::Op::ConstI32);
+        const il::Instruction* c1 = values.defIs(d->operands[1], il::Op::ConstI32);
+        if (c0 != nullptr && c0->immI32 >= 0 && c1 != nullptr && c1->immI32 >= 0) {
+            return c0->immI32 & c1->immI32;
+        }
+        if (c1 != nullptr && c1->immI32 >= 0) return c1->immI32;
+        if (c0 != nullptr && c0->immI32 >= 0) return c0->immI32;
+    } else if (d->op == il::Op::UShr && d->operands.size() == 2) {
+        const il::Instruction* s = values.defIs(d->operands[1], il::Op::ConstI32);
+        if (s != nullptr) {
+            const uint32_t sh = static_cast<uint32_t>(s->immI32) & 31u;
+            if (sh >= 1u) return static_cast<int32_t>(0xFFFFFFFFu >> sh);
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace bronze::opt::redundancy

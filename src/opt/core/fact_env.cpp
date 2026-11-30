@@ -207,6 +207,18 @@ bool FactEnv::sumFits(ValueId base, int32_t k) const {
     return false;
 }
 
+bool FactEnv::constInBounds(ValueId length, int32_t maxIndex) const {
+    if (maxIndex < 0) return false;
+    const auto it = byValue_.find(length);
+    if (it == byValue_.end()) return false;
+    for (const uint32_t i : it->second) {
+        const Fact& f = facts_[i];
+        if (!alive_[i] || f.kind != FactKind::ConstBound || !f.holds || f.value != length) continue;
+        if (f.imm >= maxIndex) return true;
+    }
+    return false;
+}
+
 std::optional<bool> FactEnv::boolValue(ValueId v) const {
     if (known(FactKind::BoolValue, v, 1) == true) return true;
     if (known(FactKind::BoolValue, v, 0) == true) return false;

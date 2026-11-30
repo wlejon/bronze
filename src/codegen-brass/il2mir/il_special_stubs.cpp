@@ -81,8 +81,8 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     b.build_br_if(b.build_eq(b.build_load(Type::i32(), cptr, 0), b.build_iconst_i32(kFunctionHeaderLow)), fn_bb,
                   helper);
     b.position_at_end(fn_bb);
-    Value* inst_ok = b.build_eq(b.build_load(Type::i64(), cptr, BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET),
-                                word_at(BRONZE_ABI_INSTANCEOF_CELL_INSTANCE));
+    Value* inst_shape = word_at(BRONZE_ABI_INSTANCEOF_CELL_INSTANCE);
+    Value* inst_ok = b.build_eq(b.build_load(Type::i64(), cptr, BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET), inst_shape);
     b.build_br_if(inst_ok, fn_statics, helper);
     b.position_at_end(fn_statics);
     Value* statics_ok = b.build_eq(b.build_load(Type::i64(), cptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
@@ -113,20 +113,19 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     b.build_ret(b.build_trunc_i32(word_at(BRONZE_ABI_INSTANCEOF_CELL_ANSWER)));
 
     b.position_at_end(mega_probe);
-    Value* target = b.build_load(Type::i64(), cptr, BRONZE_ABI_FN_PROTOTYPE_OFFSET);
-    Value* h_raw = b.build_mul(
-        b.build_xor(b.build_lshr(shape0, imm(b, 4)), b.build_lshr(target, imm(b, 4))),
-        imm(b, static_cast<int64_t>(0x9e3779b97f4a7c15ULL)));
-    Value* mega_idx = b.build_lshr(h_raw, imm(b, 64 - BRONZE_ABI_MEGA_INSTANCEOF_BITS));
+    Value* h32 = b.build_xor(b.build_trunc_i32(b.build_lshr(shape0, imm(b, 4))),
+                             b.build_trunc_i32(b.build_lshr(inst_shape, imm(b, 4))));
+    Value* h_raw = b.build_mul(h32, b.build_iconst_i32(static_cast<int32_t>(0x9e3779b1u)));
+    Value* mega_idx =
+        b.build_zext_i64(b.build_lshr(h_raw, b.build_iconst_i32(32 - BRONZE_ABI_MEGA_INSTANCEOF_BITS)));
     Value* tls_base1 = tls(b);
     Value* mega_at = b.build_add(
         tls_base1, b.build_add(b.build_shl(mega_idx, imm(b, 5)), imm(b, BRONZE_TLS_MEGA_INSTANCEOF_OFF)));
     b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 0), shape0), mega_t, walk_bb);
     b.position_at_end(mega_t);
-    b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 8), target), mega_e, walk_bb);
+    b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 8), inst_shape), mega_e, walk_bb);
     b.position_at_end(mega_e);
-    Value* cur_epoch1 = b.build_load(Type::i64(), tls_base1, BRONZE_TLS_PROTO_EPOCH_OFF);
-    b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 16), cur_epoch1), mega_hit, walk_bb);
+    b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 16), cur_epoch0), mega_hit, walk_bb);
     b.position_at_end(mega_hit);
     b.build_ret(b.build_trunc_i32(b.build_load(Type::i64(), mega_at, 24)));
 
@@ -164,12 +163,14 @@ void build_instanceof_walk_stub(Function* fn) {
     Value* shape0 = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
     Value* cptr = b.build_xor(ctor, imm(b, static_cast<int64_t>(kObjectTagBits)));
     Value* target = b.build_load(Type::i64(), cptr, BRONZE_ABI_FN_PROTOTYPE_OFFSET);
+    Value* inst_shape = b.build_load(Type::i64(), cptr, BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET);
     Value* tls_base = tls(b);
     Value* cur_epoch = b.build_load(Type::i64(), tls_base, BRONZE_TLS_PROTO_EPOCH_OFF);
-    Value* h_raw = b.build_mul(
-        b.build_xor(b.build_lshr(shape0, imm(b, 4)), b.build_lshr(target, imm(b, 4))),
-        imm(b, static_cast<int64_t>(0x9e3779b97f4a7c15ULL)));
-    Value* mega_idx = b.build_lshr(h_raw, imm(b, 64 - BRONZE_ABI_MEGA_INSTANCEOF_BITS));
+    Value* h32 = b.build_xor(b.build_trunc_i32(b.build_lshr(shape0, imm(b, 4))),
+                             b.build_trunc_i32(b.build_lshr(inst_shape, imm(b, 4))));
+    Value* h_raw = b.build_mul(h32, b.build_iconst_i32(static_cast<int32_t>(0x9e3779b1u)));
+    Value* mega_idx =
+        b.build_zext_i64(b.build_lshr(h_raw, b.build_iconst_i32(32 - BRONZE_ABI_MEGA_INSTANCEOF_BITS)));
     Value* mega_at = b.build_add(
         tls_base, b.build_add(b.build_shl(mega_idx, imm(b, 5)), imm(b, BRONZE_TLS_MEGA_INSTANCEOF_OFF)));
     Value* cur = ptr;
@@ -221,7 +222,7 @@ void build_instanceof_walk_stub(Function* fn) {
         b.build_br_if(cacheable, bb_store_mega, bb_done);
         b.position_at_end(bb_store_mega);
         b.build_store(Type::i64(), mega_at, 0, shape0);
-        b.build_store(Type::i64(), mega_at, 8, target);
+        b.build_store(Type::i64(), mega_at, 8, inst_shape);
         b.build_store(Type::i64(), mega_at, 16, cur_epoch);
         b.build_store(Type::i64(), mega_at, 24, imm(b, answer));
         b.build_br(bb_done);

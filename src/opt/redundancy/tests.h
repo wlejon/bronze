@@ -52,4 +52,7 @@ std::optional<bool> knownHasOwnResult(const il::Instruction& inst, const FactEnv
 // a Number form), or a dominating test proved it.
 bool knownNumber(const FactEnv& facts, const ValueView& values, ValueId x);
 
+// If `v` is an i32 proven to lie in [0, M] with 0 <= M <= INT32_MAX, return M.
+std::optional<int32_t> constNonNegUpperBound(const ValueView& values, ValueId v);
+
 }  // namespace bronze::opt::redundancy

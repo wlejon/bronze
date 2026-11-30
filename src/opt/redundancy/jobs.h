@@ -49,6 +49,8 @@ bool runValueWalk(JobContext& ctx);
 
 // Job 4 (licm.cpp): loop-invariant code motion, guards included.
 bool runLoopHoisting(JobContext& ctx);
+// Job 4b (masked_bounds.cpp): hoist small masked `in.bounds` checks to preheaders.
+bool runMaskedBoundsHoisting(JobContext& ctx);
 
 // Job 5 (dead_stores.cpp): stores overwritten before anything could read them.
 bool runDeadStores(JobContext& ctx);

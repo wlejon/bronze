@@ -55,6 +55,8 @@ enum class FactKind : uint8_t {
     // half (packRange), exactly: a widened `in.bounds x, n, +span` with x the
     // i32 `add` of value and a non-negative constant (offsetForm).
     InRange,
+    // (uint32)imm < (uint32)value: non-negative constant index proven < length `value`.
+    ConstBound,
     PtrEq,       // ptr value == ptr other (a `ptr.eq` that is not a shape test)
 };
 

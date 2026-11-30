@@ -168,7 +168,10 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
     // set stub counts comes here and skips the table, so MRU insertion shifts
     // the active shape into way 0 (bronze_abi_layout.h).
     const Shape* missShape = nullptr;
-    if (site && HeapKind::shapeNamesPrototype(hdr->flags) && hdr->flags != TypedArrayHeader::kFlags) {
+    const bool plainOrProtoObj =
+        HeapKind::shapeNamesPrototype(hdr->flags) && hdr->flags != TypedArrayHeader::kFlags;
+    const bool cacheableSetObj = plainOrProtoObj || hdr->flags == HeapKind::Function;
+    if (site && cacheableSetObj) {
         const Shape* shape = reinterpret_cast<ObjectHeader*>(hdr)->shape;
         ic = site->findForSet(shape);
         if (ic && ic != &site->ways[0] &&
@@ -191,15 +194,14 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
                     ic = mega;
                 } else {
                     tableAnswers = 0;
-                    missShape = shape;
+                    if (plainOrProtoObj) missShape = shape;
                 }
-            } else {
+            } else if (plainOrProtoObj) {
                 missShape = shape;
             }
         }
     }
-    if (ic && ic->cached_shape && HeapKind::shapeNamesPrototype(hdr->flags) &&
-        hdr->flags != TypedArrayHeader::kFlags) {
+    if (ic && ic->cached_shape && cacheableSetObj) {
         auto* fastObj = reinterpret_cast<ObjectHeader*>(hdr);
         if (ic->describesOwn(fastObj->shape)) {
             // `setSlot` for both halves now, where the inline arm used to write
@@ -210,7 +212,7 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
             fastObj->setSlot(ic->cached_slot, valVal);
             return;
         }
-        if (ic->isRealShape() && ic->describes(fastObj->shape) && ic->isAccessor()) {
+        if (plainOrProtoObj && ic->isRealShape() && ic->describes(fastObj->shape) && ic->isAccessor()) {
             uint32_t depth = ic->realDepth();
             ObjectHeader* holder = fastObj;
             if (depth > 0) {
@@ -355,6 +357,20 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
             fnRoot.get().asObject<ObjectHeader>()->setProp(
                 rtHeap(), rtArena(), key, val, /*ic=*/nullptr, /*enumerable=*/true,
                 /*defineOwn=*/false, fnRoot.slot_ptr(), &refusal);
+            if (refusal == SetRefusal::None && site != nullptr) {
+                auto* fnObj = fnRoot.get().asObject<ObjectHeader>();
+                if (Shape* sh = fnObj->shape;
+                    sh && !sh->isDictionary() && !sh->used_as_prototype && !sh->uncacheable) {
+                    PropertyInfo info;
+                    const PropertyKey propKey = PropertyKey::fromValue(key.get());
+                    if (propKey.valid() && sh->lookupProperty(propKey, info) && !info.accessor && info.writable) {
+                        if (InlineCache* into = site->slotForSetInstall(sh)) {
+                            into->fillForSet(sh, info.slot);
+                        }
+                        rtMegaPropSetFill(site, sh, keyIndex);
+                    }
+                }
+            }
             rtReportSetRefusal(refusal, strict, keyStr);
             return;
         }
