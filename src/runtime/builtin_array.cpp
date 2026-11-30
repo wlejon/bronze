@@ -151,6 +151,8 @@ const ArrayMethod kArrayMethods[] = {
 };
 
 thread_local Value g_arrayPrototype = Value::fromUndefined();
+thread_local Value g_arrayValuesFn = Value::fromUndefined();
+thread_local bool g_arrayValuesFnRooted = false;
 
 // Sized once and never resized, so the backing store never moves and the
 // pointer published into the TLS block's `array_method_tbl` stays valid —
@@ -240,6 +242,7 @@ Value rtArrayPrototypeObject() {
     {
         Rooted<Value> key{rtIteratorKey()};
         Rooted<Value> fn{rtNativeFunction(rtArrayValuesBuiltin, 0, "values", 0)};
+        rtPublishArrayValuesFn(fn.get());
         obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, fn, /*ic=*/nullptr,
                                                     /*enumerable=*/false, /*defineOwn=*/true);
     }
@@ -249,6 +252,25 @@ Value rtArrayPrototypeObject() {
 }
 
 Value rtArrayPrototypeObjectIfBuilt() { return g_arrayPrototype; }
+
+Value rtArrayValuesFnIfBuilt() { return g_arrayValuesFn; }
+
+void rtPublishArrayValuesFn(Value fn) {
+    if (!fn.isObject()) return;
+    g_arrayValuesFn = fn;
+    if (!g_arrayValuesFnRooted) {
+        rtHeap().add_permanent_root(&g_arrayValuesFn);
+        g_arrayValuesFnRooted = true;
+    }
+    bronze_tls_block* tls = bronze_tls_block_addr();
+    tls->array_values_fn_bits = g_arrayValuesFn.rawBits();
+    tls->symbol_iterator_bits = Value::fromSymbol(rtSymbolIterator()).rawBits();
+}
+
+void rtResetArrayValuesFnCache() {
+    g_arrayValuesFn = Value::fromUndefined();
+    g_arrayValuesFnRooted = false;
+}
 
 bool rtIsArrayPrototypeObject(Value v) {
     return g_arrayPrototype.isObject() && v.rawBits() == g_arrayPrototype.rawBits();

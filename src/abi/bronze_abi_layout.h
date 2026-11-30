@@ -643,6 +643,7 @@
  * on an array at the thread's array shape. Bit 1 is the runtime's
  * custom-prototype mark. */
 #define BRONZE_ABI_ARRAY_BITS_OFFSET     36
+#define BRONZE_ABI_ARRAY_BIT_CUSTOM_PROTO 1
 #define BRONZE_ABI_ARRAY_BIT_NUMBERS     2
 /* NO_CLAIM: a claim scanned this array and refused it (an element that is no
  * Number, a hole, a named property, too long). It stays: an array refused

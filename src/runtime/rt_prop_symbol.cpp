@@ -219,7 +219,9 @@ Value rtWellKnownSymbolMember(Rooted<Value>& obj, Rooted<Value>& key, bool& hand
             // 23.1.3.41 makes it the same function object as
             // `Array.prototype.values` — an IDENTITY, not a twin, and it holds
             // because both routes intern on the one code pointer.
-            return rtNativeFunction(rtArrayValuesBuiltin, 0, "values", 0);
+            Value fn = rtNativeFunction(rtArrayValuesBuiltin, 0, "values", 0);
+            rtPublishArrayValuesFn(fn);
+            return fn;
         }
         default:
             return Value::fromUndefined();

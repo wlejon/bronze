@@ -125,7 +125,8 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     b.position_at_end(mega_t);
     b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 8), inst_shape), mega_e, walk_bb);
     b.position_at_end(mega_e);
-    b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 16), cur_epoch0), mega_hit, walk_bb);
+    Value* mega_epoch = b.build_load(Type::i64(), tls_base1, BRONZE_TLS_PROTO_EPOCH_OFF);
+    b.build_br_if(b.build_eq(b.build_load(Type::i64(), mega_at, 16), mega_epoch), mega_hit, walk_bb);
     b.position_at_end(mega_hit);
     b.build_ret(b.build_trunc_i32(b.build_load(Type::i64(), mega_at, 24)));
 

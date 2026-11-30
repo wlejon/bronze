@@ -208,6 +208,11 @@ void build_elem_get_stub(Function* fn) {
     Value* obj = b.add_block_param(entry, Type::i64());
     Value* key = b.add_block_param(entry, Type::i64());
     BasicBlock* object = b.append_block("eg_object");
+    BasicBlock* not_plain = b.append_block("eg_not_plain");
+    BasicBlock* arr_sym = b.append_block("eg_arr_sym");
+    BasicBlock* arr_sym_shape = b.append_block("eg_arr_sym_shape");
+    BasicBlock* arr_sym_bits = b.append_block("eg_arr_sym_bits");
+    BasicBlock* arr_sym_ret = b.append_block("eg_arr_sym_ret");
     BasicBlock* not_obj = b.append_block("eg_not_obj");
     BasicBlock* str_recv = b.append_block("eg_str_recv");
     BasicBlock* str_num = b.append_block("eg_str_num");
@@ -278,8 +283,29 @@ void build_elem_get_stub(Function* fn) {
     Value* ch_ptr = b.build_load(Type::i64(), b.build_add(tbl, b.build_shl(ch, imm(b, 3))), 0);
     b.build_ret(b.build_or(ch_ptr, imm(b, static_cast<int64_t>(kStringTagBits))));
 
+    constexpr int32_t kArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
     b.position_at_end(object);
-    b.build_br_if(b.build_eq(b.build_load(Type::i32(), ptr, 0), b.build_iconst_i32(kPlainHeaderLow)), plain, helper);
+    Value* obj_hdr = b.build_load(Type::i32(), ptr, 0);
+    b.build_br_if(b.build_eq(obj_hdr, b.build_iconst_i32(kPlainHeaderLow)), plain, not_plain);
+    b.position_at_end(not_plain);
+    b.build_br_if(b.build_eq(obj_hdr, b.build_iconst_i32(kArrayHeaderLow)), arr_sym, helper);
+    b.position_at_end(arr_sym);
+    Value* tls_arr = tls(b);
+    Value* sym_iter = b.build_load(Type::i64(), tls_arr, BRONZE_TLS_SYMBOL_ITERATOR_BITS_OFF);
+    b.build_br_if(b.build_eq(key, sym_iter), arr_sym_shape, helper);
+    b.position_at_end(arr_sym_shape);
+    Value* arr_shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    Value* tls_arr_shape = b.build_load(Type::i64(), tls_arr, BRONZE_TLS_ARRAY_SHAPE_OFF);
+    b.build_br_if(b.build_eq(arr_shape, tls_arr_shape), arr_sym_bits, helper);
+    b.position_at_end(arr_sym_bits);
+    Value* abits = b.build_load(Type::i32(), ptr, BRONZE_ABI_ARRAY_BITS_OFFSET);
+    Value* arr_vals = b.build_load(Type::i64(), tls_arr, BRONZE_TLS_ARRAY_VALUES_FN_BITS_OFF);
+    Value* custom_clear = b.build_eq(b.build_and(abits, b.build_iconst_i32(BRONZE_ABI_ARRAY_BIT_CUSTOM_PROTO)),
+                                     b.build_iconst_i32(0));
+    Value* ok_vals = b.build_and(custom_clear, b.build_ne(arr_vals, imm(b, 0)));
+    b.build_br_if(ok_vals, arr_sym_ret, helper);
+    b.position_at_end(arr_sym_ret);
+    b.build_ret(arr_vals);
     b.position_at_end(plain);
     Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
 

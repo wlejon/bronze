@@ -602,6 +602,9 @@ bool rtCheckAppliedArgumentCount(uint32_t count, const char* member);
 // table rather than read as `undefined` (rt_prop.cpp).
 Value rtArrayPrototypeObject();
 Value rtArrayPrototypeObjectIfBuilt();  // rtObjectPrototypeIfBuilt's terms
+Value rtArrayValuesFnIfBuilt();
+void rtPublishArrayValuesFn(Value fn);
+void rtResetArrayValuesFnCache();
 bool rtIsArrayPrototypeObject(Value v);
 bool rtArrayPrototypeCheckMissingMember(Value obj, const std::string& key);
 

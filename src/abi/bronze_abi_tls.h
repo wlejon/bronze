@@ -219,6 +219,11 @@ typedef struct bronze_tls_block {
     /* Bare root Shape used for closure FunctionHeader instances (rt_state.cpp),
      * published so `__bronze_create_function_stub` can bump-allocate inline. */
     uint64_t function_shape;
+    /* Arena-immortal NaN-boxed Symbol.iterator bits and GC-refreshed
+     * Array.prototype.values function bits, published on first use so
+     * `__bronze_elem_get_stub` answers `arr[Symbol.iterator]` inline. */
+    uint64_t symbol_iterator_bits;
+    uint64_t array_values_fn_bits;
 } bronze_tls_block;
 
 /* One cell of `global_read_cells` (the head of Realm::GlobalReadEntry):
@@ -285,6 +290,8 @@ typedef struct bronze_tls_block {
 #define BRONZE_TLS_STRING_IC_SHAPE_OFF           (BRONZE_TLS_LATIN1_CHAR_TABLE_OFF + 8)
 #define BRONZE_TLS_TYPEOF_STRINGS_OFF            (BRONZE_TLS_STRING_IC_SHAPE_OFF + 8)
 #define BRONZE_TLS_FUNCTION_SHAPE_OFF            (BRONZE_TLS_TYPEOF_STRINGS_OFF + 8)
+#define BRONZE_TLS_SYMBOL_ITERATOR_BITS_OFF      (BRONZE_TLS_FUNCTION_SHAPE_OFF + 8)
+#define BRONZE_TLS_ARRAY_VALUES_FN_BITS_OFF      (BRONZE_TLS_SYMBOL_ITERATOR_BITS_OFF + 8)
 
 /*
  * ---- the constants below the block ---------------------------------------

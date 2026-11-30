@@ -67,6 +67,7 @@ struct ArrayHeader {
     bool isBare() const { return shape == runtime::rtArrayShape(); }
 
     static constexpr uint32_t kHasCustomPrototype = 1;
+    static_assert(kHasCustomPrototype == BRONZE_ABI_ARRAY_BIT_CUSTOM_PROTO);
     // NUMBERS: every element below `length` is a Number in its double form
     // (`Value::isNumber()`: no hole, no Int32 box, nothing tagged), so a
     // read in bounds is a load of a Number. Speculated code spends it to skip

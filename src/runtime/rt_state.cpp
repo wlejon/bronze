@@ -837,7 +837,10 @@ static void registerThreadRootSources(Heap& heap) {
         sweepUserPrototypeShapes();
         sweepDynamicModules();
         Value ap = rtArrayPrototypeObjectIfBuilt();
-        bronze_tls_block_addr()->array_proto_bits = ap.isObject() ? ap.rawBits() : 0;
+        bronze_tls_block* tls = bronze_tls_block_addr();
+        tls->array_proto_bits = ap.isObject() ? ap.rawBits() : 0;
+        Value av = rtArrayValuesFnIfBuilt();
+        tls->array_values_fn_bits = av.isObject() ? av.rawBits() : 0;
     });
     // Not remembered: the realms' globals, module registries and host globals
     // are written through accessors that hand out the tables themselves
@@ -1028,6 +1031,9 @@ void rtTeardownThreadState() {
     g_arrayShape = nullptr;
     bronze_tls_block_addr()->array_shape = 0;
     bronze_tls_block_addr()->array_proto_bits = 0;
+    bronze_tls_block_addr()->symbol_iterator_bits = 0;
+    bronze_tls_block_addr()->array_values_fn_bits = 0;
+    rtResetArrayValuesFnCache();
     bronze_tls_block_addr()->latin1_char_table = nullptr;
     bronze_tls_block_addr()->string_ic_shape = 0;
     bronze_tls_block_addr()->typeof_strings = nullptr;

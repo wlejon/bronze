@@ -35,6 +35,11 @@ constexpr size_t kPrefixWords = sizeof(ObjectHeader) / sizeof(Value) + ObjectHea
 constexpr size_t kFirstValueWord = 2;
 static_assert(offsetof(ObjectHeader, shape) == 8 && offsetof(ObjectHeader, overflow) == 16);
 static_assert(offsetof(ArrayHeader, overflow) == 16 && offsetof(ArrayHeader, elements) == 40);
+static_assert(offsetof(FunctionHeader, overflow) == 16);
+static_assert(offsetof(FunctionHeader, env_record) == 32);
+static_assert(offsetof(FunctionHeader, prototype) == 48);
+static_assert(offsetof(FunctionHeader, parent) == 80);
+static_assert(sizeof(FunctionHeader) == 88);
 
 // An object's shape decides its [[Prototype]], which lives on the ROOT shape
 // in the non-moving arena. A full collection keeps a prototype alive for as
@@ -117,31 +122,47 @@ bool isPlainObjectWords(const uint64_t* w, const ValueWords& v) {
 __attribute__((always_inline))
 #endif
 inline void visitPlainValues(uint64_t* w, size_t end, Tracer& t) {
+    const uint64_t undef = Value::fromUndefined().rawBits();
     const Shape* shape = reinterpret_cast<const ObjectHeader*>(w)->shape;
-    if (!shape || shape->double_slots == 0) {
-        t.visit_run(w + 2, end - 2);
+    if (w[2] != undef) t.visit(w + 2);
+    if (!shape || shape->isDictionary()) {
+        t.visit_run(w + 3, end - 3);
         return;
     }
-    const size_t inlineSlots = std::min<size_t>(end - 3, std::min<size_t>(shape->inline_slots, size_t{64}));
-    const uint64_t mask = inlineSlots == 64 ? ~uint64_t{0} : ((uint64_t{1} << inlineSlots) - 1);
-    const uint64_t skip = shape->double_slots & mask;
-    if (skip == 0) {
-        t.visit_run(w + 2, end - 2);
-        return;
+    const size_t inlineSlots =
+        std::min<size_t>(end - 3, std::min<size_t>(static_cast<size_t>(shape->inline_slots), size_t{64}));
+    const size_t filled = std::min<size_t>(static_cast<size_t>(shape->slotEnd()), inlineSlots);
+    if (filled != 0) {
+        if (shape->double_slots == 0) {
+            t.visit_run(w + 3, filled);
+        } else {
+            const uint64_t mask = filled == 64 ? ~uint64_t{0} : ((uint64_t{1} << filled) - 1);
+            const uint64_t keep = (~shape->double_slots) & mask;
+            if (keep != 0) t.visit_mask(w + 3, keep);
+        }
     }
-    if (w[2] != Value::fromUndefined().rawBits()) t.visit(w + 2);
-    const uint64_t keep = (~skip) & mask;
-    if (keep != 0) t.visit_mask(w + 3, keep);
     if (3 + inlineSlots < end) t.visit_run(w + 3 + inlineSlots, end - (3 + inlineSlots));
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+inline void visitFunctionValues(uint64_t* w, size_t words, Tracer& t) {
+    const uint64_t undef = Value::fromUndefined().rawBits();
+    if (words > 2 && w[2] != undef) t.visit(w + 2);
+    if (words > 4 && w[4] != undef) t.visit(w + 4);
+    if (words > 6 && w[6] != undef) t.visit(w + 6);
+    if (words > 10 && w[10] != undef) t.visit(w + 10);
+    if (words > 11) t.visit_run(w + 11, words - 11);
 }
 
 // A full collection's trace of a Cell: its Values, and what only a full
 // collection follows (a dynamic module's token, the shape's prototype).
 BRONZE_NOINLINE void traceCellFull(uintptr_t payload, size_t payload_bytes, Tracer& t) {
     auto* w = reinterpret_cast<uint64_t*>(payload);
+    const auto* h = reinterpret_cast<const HeapObjectHeader*>(w);
     const ValueWords v = valueWordsOf(payload, payload_bytes);
     if (runtime::rtHasDynamicModules()) {
-        const auto* h = reinterpret_cast<const HeapObjectHeader*>(w);
         if (h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::Function) {
             const auto* fn = reinterpret_cast<const FunctionHeader*>(w);
             if (fn->code) {
@@ -152,7 +173,11 @@ BRONZE_NOINLINE void traceCellFull(uintptr_t payload, size_t payload_bytes, Trac
     }
     if (v.first < v.end) {
         if (isPlainObjectWords(w, v)) visitPlainValues(w, v.end, t);
-        else t.visit_run(w + v.first, v.end - v.first);
+        else if (h->tag == static_cast<uint16_t>(Tag::Object) && h->flags == HeapKind::Function) {
+            visitFunctionValues(w, v.end, t);
+        } else {
+            t.visit_run(w + v.first, v.end - v.first);
+        }
     }
     if (v.shaped) traceShapePrototype(w, t);
 }
@@ -185,6 +210,10 @@ void traceCell(uintptr_t payload, size_t payload_bytes, Tracer& t) {
         if (flags == HeapKind::Array) {
             if (words > 2 && w[2] != Value::fromUndefined().rawBits()) t.visit(w + 2);
             if (words > 5) t.visit(w + 5);
+            return;
+        }
+        if (flags == HeapKind::Function) {
+            visitFunctionValues(w, words, t);
             return;
         }
     }

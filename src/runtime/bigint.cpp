@@ -35,13 +35,23 @@ Value rtMakeBigIntFromLimbs(const uint64_t* limbs, size_t n, bool negative) {
     while (n > 0 && limbs[n - 1] == 0) --n;
     if (n == 0) negative = false;
     const size_t payload = sizeof(uint32_t) * 2 + n * sizeof(uint64_t);
-    HeapObjectHeader* raw = rtHeap().tryAllocate(payload, Tag::BigInt);
-    if (!raw) raw = rtHeap().allocate(payload, Tag::BigInt);
+    HeapObjectHeader* raw = rtHeap().allocateLeafUninitialized(payload, Tag::BigInt);
     auto* big = reinterpret_cast<BigIntHeader*>(raw);
     big->limbCount = static_cast<uint32_t>(n);
     big->negative = negative ? 1u : 0u;
     uint64_t* dst = big->limbs();
-    for (size_t i = 0; i < n; ++i) dst[i] = limbs[i];
+    switch (n) {
+        case 8: dst[7] = limbs[7]; [[fallthrough]];
+        case 7: dst[6] = limbs[6]; [[fallthrough]];
+        case 6: dst[5] = limbs[5]; [[fallthrough]];
+        case 5: dst[4] = limbs[4]; [[fallthrough]];
+        case 4: dst[3] = limbs[3]; [[fallthrough]];
+        case 3: dst[2] = limbs[2]; [[fallthrough]];
+        case 2: dst[1] = limbs[1]; [[fallthrough]];
+        case 1: dst[0] = limbs[0]; break;
+        case 0: break;
+        default: std::memcpy(dst, limbs, n * sizeof(uint64_t)); break;
+    }
     return Value::fromBigInt(big);
 }
 
@@ -346,7 +356,7 @@ bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, Value& out) {
 Value rtMakeBigInt(const BigNum& value) {
     const BigLimbs& limbs = value.limbs();
     const size_t payload = sizeof(uint32_t) * 2 + limbs.size() * sizeof(uint64_t);
-    HeapObjectHeader* raw = rtHeap().allocate(payload, Tag::BigInt);
+    HeapObjectHeader* raw = rtHeap().allocateLeafUninitialized(payload, Tag::BigInt);
     auto* big = reinterpret_cast<BigIntHeader*>(raw);
     big->limbCount = static_cast<uint32_t>(limbs.size());
     big->negative = value.isNegative() ? 1u : 0u;
@@ -356,7 +366,12 @@ Value rtMakeBigInt(const BigNum& value) {
     return Value::fromBigInt(big);
 }
 
-Value rtMakeBigIntFromInt64(int64_t value) { return rtMakeBigInt(BigNum::fromInt64(value)); }
+Value rtMakeBigIntFromInt64(int64_t value) {
+    if (value == 0) return bigint_detail::rtMakeBigIntFromLimbs(nullptr, 0, false);
+    const bool neg = value < 0;
+    const uint64_t mag = neg ? (uint64_t{0} - static_cast<uint64_t>(value)) : static_cast<uint64_t>(value);
+    return bigint_detail::rtMakeBigIntFromLimbs(&mag, 1, neg);
+}
 
 bool rtIsBigInt(Value v) noexcept { return v.isBigInt(); }
 
