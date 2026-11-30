@@ -116,6 +116,90 @@ Value* emit_to_int32_exact(Builder& b, Value* v) {
     return def->opcode() == brass::Opcode::add ? b.build_add(lhs, rhs) : b.build_sub(lhs, rhs);
 }
 
+bool match_pow2_div_shift(const brass::Instruction* def, bool allow_cross_block, BasicBlock* cur,
+                          Value*& out_sum, uint32_t& out_shift) {
+    if (!def || def->type() != Type::f64() || def->operand_count() != 2) return false;
+    if (!allow_cross_block && def->parent() != cur) return false;
+    auto pow2_k = [](double c, bool reciprocal, uint32_t& k_out) -> bool {
+        if (!std::isfinite(c) || c <= 0.0) return false;
+        int e = 0;
+        if (std::frexp(c, &e) != 0.5) return false;
+        const int k = reciprocal ? (1 - e) : (e - 1);
+        if (k < 1 || k > 32) return false;
+        const double check = std::ldexp(1.0, reciprocal ? -k : k);
+        if (check != c) return false;
+        k_out = static_cast<uint32_t>(k);
+        return true;
+    };
+    auto as_fconst = [&](Value* v, double& out) -> bool {
+        if (!v || !v->is_instruction()) return false;
+        const brass::Instruction* cd = v->defining_instruction();
+        if (!cd || (!allow_cross_block && cd->parent() != cur) ||
+            cd->opcode() != brass::Opcode::fconst_f64 || cd->type() != Type::f64()) {
+            return false;
+        }
+        out = cd->imm_f64();
+        return true;
+    };
+    double c = 0.0;
+    if (def->opcode() == brass::Opcode::sdiv && as_fconst(def->operand(1), c) && pow2_k(c, false, out_shift)) {
+        out_sum = def->operand(0);
+        return true;
+    }
+    if (def->opcode() == brass::Opcode::mul) {
+        if (as_fconst(def->operand(1), c) && pow2_k(c, true, out_shift)) {
+            out_sum = def->operand(0);
+            return true;
+        }
+        if (as_fconst(def->operand(0), c) && pow2_k(c, true, out_shift)) {
+            out_sum = def->operand(1);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Pure non-negative uint32 addition tree (<= 16 terms -> max < 2^36, exact in
+// both f64 and unsigned/signed i64). Used for `((a >>> 0) + (b >>> 0)) / 2**k | 0`.
+bool can_lower_u32_sum_to_i64(Value* v, BasicBlock* cur, bool allow_cross_block, int& terms_left) {
+    if (!v || !v->is_instruction()) return false;
+    const brass::Instruction* def = v->defining_instruction();
+    if (!def || (!allow_cross_block && def->parent() != cur)) return false;
+    if (def->opcode() == brass::Opcode::sitofp_f64_i64 && def->operand_count() == 1) {
+        Value* z = def->operand(0);
+        if (z && z->is_instruction()) {
+            const brass::Instruction* zdef = z->defining_instruction();
+            if (zdef && (allow_cross_block || zdef->parent() == def->parent()) &&
+                zdef->opcode() == brass::Opcode::zext_i64 && zdef->operand_count() == 1 &&
+                zdef->operand(0)->type() == Type::i32()) {
+                return terms_left-- > 0;
+            }
+        }
+    }
+    if (def->opcode() == brass::Opcode::fconst_f64) {
+        const double c = def->imm_f64();
+        if (std::isfinite(c) && std::trunc(c) == c && c >= 0.0 && c <= 4294967295.0) {
+            return terms_left-- > 0;
+        }
+    }
+    if (def->opcode() == brass::Opcode::add && def->type() == Type::f64() && def->operand_count() == 2) {
+        return can_lower_u32_sum_to_i64(def->operand(0), cur, allow_cross_block, terms_left) &&
+               can_lower_u32_sum_to_i64(def->operand(1), cur, allow_cross_block, terms_left);
+    }
+    return false;
+}
+
+Value* emit_u32_sum_to_i64(Builder& b, Value* v) {
+    const brass::Instruction* def = v->defining_instruction();
+    if (def->opcode() == brass::Opcode::sitofp_f64_i64) return def->operand(0);
+    if (def->opcode() == brass::Opcode::fconst_f64) {
+        return b.build_iconst_i64(static_cast<int64_t>(def->imm_f64()));
+    }
+    Value* lhs = emit_u32_sum_to_i64(b, def->operand(0));
+    Value* rhs = emit_u32_sum_to_i64(b, def->operand(1));
+    return b.build_add(lhs, rhs);
+}
+
 // ToInt32 of the Value or double `v` (`is_f64`): inline for a Number
 // int32_convertible accepts, else inline bit-extraction for f64 (zero calls,
 // so live XMM values in enclosing loops are never spilled across a call) or
@@ -501,8 +585,17 @@ bool lower_ops_instruction(
                 res_val = op0;
             } else if (op0->type() == Type::f64()) {
                 int budget = 16;
+                Value* sum_val = nullptr;
+                uint32_t shift = 0;
                 if (can_lower_to_int32_exact(op0, b.current_block(), allow_cross_block, budget)) {
                     res_val = emit_to_int32_exact(b, op0);
+                } else if (op0->is_instruction() &&
+                           match_pow2_div_shift(op0->defining_instruction(), allow_cross_block, b.current_block(),
+                                                sum_val, shift) &&
+                           can_lower_u32_sum_to_i64(sum_val, b.current_block(), allow_cross_block, (budget = 16))) {
+                    Value* sum64 = emit_u32_sum_to_i64(b, sum_val);
+                    res_val = b.build_trunc_i32(
+                        b.build_lshr(sum64, b.build_iconst_i64(static_cast<int64_t>(shift))));
                 } else {
                     res_val = lower_to_int32(b, op0, /*is_f64=*/true, allow_cross_block);
                 }

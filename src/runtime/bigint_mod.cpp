@@ -190,13 +190,12 @@ inline uint64_t addMulCarry4(uint64_t top, uint64_t c,
 // Fast pseudo-Mersenne reduction for 4 <= an <= 8 and |a| >= b on:
 //   - b = 2^256 - c (1 <= c < 2^64, e.g., secp256k1 p)
 //   - b = 2^255 - c (1 <= c < 2^62, e.g., Curve25519 / Ed25519 p)
-inline bool fastPseudoMersenneMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b, Value& out) {
+inline Value fastPseudoMersenneMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b) {
     assert(an >= 4 && an <= 8);
-    if (b[2] != UINT64_MAX || b[1] != UINT64_MAX) return false;
+    if (b[2] != UINT64_MAX || b[1] != UINT64_MAX) return Value::fromUndefined();
     if (b[3] == UINT64_MAX && b[0] != 0) {
         if (an == 4) {
-            out = makeBigInt1(a[0] - b[0], aneg);
-            return true;
+            return makeBigInt1(a[0] - b[0], aneg);
         }
         const uint64_t c = ~b[0] + 1ULL;
         uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0;
@@ -204,11 +203,9 @@ inline bool fastPseudoMersenneMod4(const uint64_t* a, size_t an, bool aneg, cons
         const uint64_t hi2 = addMulCarry4(hi, c, r0, r1, r2, r3);
         if (hi2 != 0) addMulCarry4(hi2, c, r0, r1, r2, r3);
         if (r3 == UINT64_MAX && r2 == UINT64_MAX && r1 == UINT64_MAX && r0 >= b[0]) {
-            out = makeBigInt1(r0 - b[0], aneg);
-            return true;
+            return makeBigInt1(r0 - b[0], aneg);
         }
-        out = makeBigInt4(r0, r1, r2, r3, aneg);
-        return true;
+        return makeBigInt4(r0, r1, r2, r3, aneg);
     }
     if (b[3] == 0x7FFFFFFFFFFFFFFFULL && b[0] > 0xC000000000000000ULL) {
         const uint64_t c = ~b[0] + 1ULL;
@@ -230,19 +227,16 @@ inline bool fastPseudoMersenneMod4(const uint64_t* a, size_t an, bool aneg, cons
             addMulCarry4(1, c, r0, r1, r2, r3);
         }
         if (r3 == 0x7FFFFFFFFFFFFFFFULL && r2 == UINT64_MAX && r1 == UINT64_MAX && r0 >= b[0]) {
-            out = makeBigInt1(r0 - b[0], aneg);
-            return true;
+            return makeBigInt1(r0 - b[0], aneg);
         }
-        out = makeBigInt4(r0, r1, r2, r3, aneg);
-        return true;
+        return makeBigInt4(r0, r1, r2, r3, aneg);
     }
-    return false;
+    return Value::fromUndefined();
 }
 
-bool fastBarrettMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b, Value& out) {
+Value fastBarrettMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b) {
     if (b[3] == 1 && (b[0] | b[1] | b[2]) == 0) {
-        out = rtMakeBigIntFromLimbs(a, 3, aneg);
-        return true;
+        return rtMakeBigIntFromLimbs(a, 3, aneg);
     }
     const BarrettEntry& e = getBarrettEntry(b, 4);
     const uint64_t* q1 = a + 3;
@@ -328,19 +322,17 @@ bool fastBarrettMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b,
     size_t rn = 5;
     while (rn > 0 && r[rn - 1] == 0) --rn;
     while (cmpMag(r, rn, b, 4) >= 0) rn = subMag(r, rn, b, 4, r);
-    out = rtMakeBigIntFromLimbs(r, rn, aneg);
-    return true;
+    return rtMakeBigIntFromLimbs(r, rn, aneg);
 }
 #endif
 
-BRONZE_BIGINT_NOINLINE bool fastBarrettMod(const uint64_t* a, size_t an, bool aneg,
-                                           const uint64_t* b, size_t bn, Value& out) {
+BRONZE_BIGINT_NOINLINE Value fastBarrettMod(const uint64_t* a, size_t an, bool aneg,
+                                            const uint64_t* b, size_t bn) {
 #if defined(__SIZEOF_INT128__)
-    if (bn == 4) return fastBarrettMod4(a, an, aneg, b, out);
+    if (bn == 4) return fastBarrettMod4(a, an, aneg, b);
 #endif
     if (isPowerOfWord(b, bn)) {
-        out = rtMakeBigIntFromLimbs(a, bn - 1, aneg);
-        return true;
+        return rtMakeBigIntFromLimbs(a, bn - 1, aneg);
     }
     const BarrettEntry& e = getBarrettEntry(b, bn);
     const size_t k = bn;
@@ -410,55 +402,51 @@ BRONZE_BIGINT_NOINLINE bool fastBarrettMod(const uint64_t* a, size_t an, bool an
     size_t rn = k + 1;
     while (rn > 0 && r[rn - 1] == 0) --rn;
     while (cmpMag(r, rn, b, k) >= 0) rn = subMag(r, rn, b, k, r);
-    out = rtMakeBigIntFromLimbs(r, rn, aneg);
-    return true;
+    return rtMakeBigIntFromLimbs(r, rn, aneg);
 }
 
-BRONZE_BIGINT_NOINLINE bool fastDivMod1(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
-                                        uint64_t d, bool bneg, Value& out) {
+BRONZE_BIGINT_NOINLINE Value fastDivMod1(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
+                                         uint64_t d, bool bneg) {
     if (!wantDiv) {
         uint64_t rem = 0;
         for (size_t i = an; i-- > 0;) {
             uint64_t q = 0;
             divmod128(rem, a[i], d, q, rem);
         }
-        out = makeBigInt1(rem, aneg);
-        return true;
+        return makeBigInt1(rem, aneg);
     }
     uint64_t qBuf[kFastLimbs];
     uint64_t rem = 0;
     for (size_t i = an; i-- > 0;) {
         divmod128(rem, a[i], d, qBuf[i], rem);
     }
-    out = rtMakeBigIntFromLimbs(qBuf, an, aneg != bneg);
-    return true;
+    return rtMakeBigIntFromLimbs(qBuf, an, aneg != bneg);
 }
 
-BRONZE_BIGINT_NOINLINE bool knuthDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
-                                             const uint64_t* b, size_t bn, bool bneg, Value& out) {
+BRONZE_BIGINT_NOINLINE Value knuthDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
+                                              const uint64_t* b, size_t bn, bool bneg) {
     uint64_t qBuf[kFastLimbs + 1];
     uint64_t rBuf[kFastLimbs];
     size_t qLen = 0, rLen = 0;
     knuthDivMod(a, an, b, bn, wantDiv ? qBuf : nullptr, qLen, wantDiv ? nullptr : rBuf, rLen);
-    if (wantDiv) out = rtMakeBigIntFromLimbs(qBuf, qLen, aneg != bneg);
-    else out = rtMakeBigIntFromLimbs(rBuf, rLen, aneg);
-    return true;
+    if (wantDiv) return rtMakeBigIntFromLimbs(qBuf, qLen, aneg != bneg);
+    return rtMakeBigIntFromLimbs(rBuf, rLen, aneg);
 }
 
 }  // namespace
 
-bool fastDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
-                     const uint64_t* b, size_t bn, bool bneg, Value& out) {
+Value fastDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
+                      const uint64_t* b, size_t bn, bool bneg) {
 #if defined(__SIZEOF_INT128__)
     if (!wantDiv && bn == 4 && an >= 4 && an <= 8) {
-        if (fastPseudoMersenneMod4(a, an, aneg, b, out)) return true;
+        if (const Value res = fastPseudoMersenneMod4(a, an, aneg, b); !res.isUndefined()) return res;
     }
 #endif
-    if (bn == 1) return fastDivMod1(wantDiv, a, an, aneg, b[0], bneg, out);
+    if (bn == 1) return fastDivMod1(wantDiv, a, an, aneg, b[0], bneg);
     if (!wantDiv && bn >= 2 && bn <= kBarrettMaxLimbs && an <= 2 * bn) {
-        return fastBarrettMod(a, an, aneg, b, bn, out);
+        return fastBarrettMod(a, an, aneg, b, bn);
     }
-    return knuthDivModSmall(wantDiv, a, an, aneg, b, bn, bneg, out);
+    return knuthDivModSmall(wantDiv, a, an, aneg, b, bn, bneg);
 }
 
 }  // namespace bronze::runtime::bigint_detail

@@ -117,8 +117,8 @@ inline Value makeBigInt8(uint64_t l0, uint64_t l1, uint64_t l2, uint64_t l3,
     return rtMakeBigIntFromLimbs8(l0, l1, l2, l3, l4, l5, l6, l7, negative);
 }
 
-bool fastDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
-                     const uint64_t* b, size_t bn, bool bneg, Value& out);
+Value fastDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
+                      const uint64_t* b, size_t bn, bool bneg);
 
 inline int cmpMag(const uint64_t* a, size_t an, const uint64_t* b, size_t bn) noexcept {
     if (an != bn) return an < bn ? -1 : 1;
