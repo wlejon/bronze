@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "check/aot_roundtrip.h"
 #include "check/js_rewrite_ast.h"
 #include "check/js_subexpr_superopt.h"
 #include "check/prove_equiv.h"
@@ -263,6 +264,29 @@ JsRewriteReport rewriteJsSource(std::string_view source, const JsRewriteOptions&
                                      true,
                                      sres.certificateHash});
             current = sres.optimizedSource;
+        }
+    }
+
+    // Pass 6: High-level AOT IL -> JS round-trip & Equality Saturation (E-Graph)
+    if ((opts.enableAotRoundtrip || opts.enableEGraph) && !hasDeforestation && candidateHits.empty()) {
+        AotRoundtripOptions ao;
+        ao.domainMin = opts.domainMin;
+        ao.domainMax = opts.domainMax;
+        ao.enableAotIlPass = opts.enableAotRoundtrip;
+        ao.enableEGraph = opts.enableEGraph;
+        ao.enableCegis = false;
+        ao.enableGuardAbduction = opts.enableGuardAbduction;
+        ao.requireFormalProof = opts.requireFormalProof;
+        AotRoundtripResult aot = aotRoundtripOptimize(current, ao);
+        if (aot.verified && aot.optimized && !aot.optimizedSource.empty()) {
+            candidateHits.push_back({aot.functionName,
+                                     aot.ruleName,
+                                     aot.summary,
+                                     current,
+                                     aot.optimizedSource,
+                                     true,
+                                     aot.certificateHash});
+            current = aot.optimizedSource;
         }
     }
 

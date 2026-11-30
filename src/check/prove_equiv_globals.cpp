@@ -219,6 +219,21 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
             outVal = ctx.make_unary(BVOp::FSqrt, opVals[1], 64);
             return true;
         }
+        if (heapTable.allowUfCalls() && opVals.size() >= 2) {
+            if (method == "sin" || method == "cos" || method == "tan" ||
+                method == "asin" || method == "acos" || method == "atan" ||
+                method == "atan2" || method == "sinh" || method == "cosh" ||
+                method == "tanh" || method == "asinh" || method == "acosh" ||
+                method == "atanh" || method == "exp" || method == "expm1" ||
+                method == "log" || method == "log1p" || method == "log10" ||
+                method == "cbrt" || method == "hypot") {
+                std::vector<BVNodeId> ufArgs;
+                ufArgs.reserve(opVals.size() - 1);
+                for (size_t i = 1; i < opVals.size(); ++i) ufArgs.push_back(opVals[i]);
+                outVal = ctx.make_uf("Math." + method, ufArgs, 64);
+                return true;
+            }
+        }
     }
     if (globalName == "Number" && opVals.size() >= 2) {
         if (floatMode) {

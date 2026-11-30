@@ -53,6 +53,20 @@ public:
     bool numericParams() const { return numericParams_; }
     void setNumericParams(bool v) { numericParams_ = v; }
 
+    bool allowUfCalls() const { return allowUfCalls_; }
+    void setAllowUfCalls(bool v) { allowUfCalls_ = v; }
+
+    void seedSymbolicArray(const std::string& basePath,
+                           uint32_t idxWidth = 64,
+                           uint32_t elemWidth = 64);
+    bool hasSymbolicArray(const std::string& basePath) const {
+        return symArrayVars_.count(basePath) > 0;
+    }
+    brass::verify::BVNodeId getSymbolicArrayVar(const std::string& basePath) const {
+        auto it = symArrayVars_.find(basePath);
+        return (it != symArrayVars_.end()) ? it->second : 0u;
+    }
+
     // Returns the canonical 64-bit sign-extended symbolic variable for `path`.
     brass::verify::BVNodeId getInitialVal(const std::string& path);
 
@@ -112,8 +126,10 @@ private:
     int32_t domainMax_ = INT32_MAX;
     bool preferStringSeq_ = false;
     bool numericParams_ = false;
+    bool allowUfCalls_ = false;
     bool usedBoundedStringLen_ = false;
     bool usedBoundedArrayLen_ = false;
+    std::unordered_map<std::string, brass::verify::BVNodeId> symArrayVars_;
     std::unordered_map<std::string, brass::verify::BVNodeId> initialVals_;
     std::unordered_map<std::string, brass::verify::BVNodeId> objectTokens_;
     std::vector<std::string> varPaths_;
@@ -153,6 +169,7 @@ struct SymbolicHeapState {
     std::map<std::string, uint32_t> propFuncRefs;
     std::map<std::string, uint32_t> propFuncEnvs;
     std::map<std::string, std::string> propGlobalRefs;
+    std::unordered_map<std::string, brass::verify::BVNodeId> symArrays;
     uint32_t localObjCounter = 0;
 
     std::string resolveObjPath(const std::string& p) const;

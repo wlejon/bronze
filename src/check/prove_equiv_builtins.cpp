@@ -928,7 +928,12 @@ bool functionRequiresFloatMode(const il::Module& mod, const il::Function& fn) {
             } else if (inst.op == Op::MethodCall && inst.keyIndex < mod.keyConstants.size()) {
                 const std::string& m = mod.keyConstants[inst.keyIndex];
                 if (m == "isNaN" || m == "isFinite" || m == "is" || m == "sqrt" ||
-                    m == "fround" || m == "round") {
+                    m == "fround" || m == "round" || m == "sin" || m == "cos" ||
+                    m == "tan" || m == "asin" || m == "acos" || m == "atan" ||
+                    m == "atan2" || m == "sinh" || m == "cosh" || m == "tanh" ||
+                    m == "asinh" || m == "acosh" || m == "atanh" || m == "exp" ||
+                    m == "expm1" || m == "log" || m == "log1p" || m == "log10" ||
+                    m == "cbrt" || m == "hypot") {
                     return true;
                 }
                 if (m == "min" || m == "max") {

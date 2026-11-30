@@ -18,6 +18,9 @@ struct JsRewriteOptions {
     bool enableLoopDeforestation = true;
     bool enableCegisSuperopt = true;
     bool enableSubexprSuperopt = true;
+    bool enableEGraph = true;
+    bool enableAotRoundtrip = false;
+    bool enableGuardAbduction = false;
     uint32_t maxPassIterations = 4;
     bool requireFormalProof = true;
 };

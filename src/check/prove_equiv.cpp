@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <verify/bv_solver.hpp>
+#include <brass/verify/bv_theories.hpp>
 
 #include "lex/lexer.h"
 #include "lower/lower.h"
@@ -341,6 +342,7 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
 
     SymbolicHeapTable heapTable(ctx, floatMode);
     heapTable.setDomainBounds(domainMin, domainMax);
+    heapTable.setAllowUfCalls(true);
     heapTable.setPreferStringSeq(functionUsesStringOps(oldMod, oldFn) || functionUsesStringOps(newMod, newFn));
     BVNodeId oldRetNode = 0;
     BVNodeId newRetNode = 0;
@@ -548,6 +550,11 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
     }
 
     if (satRes.status == SolveOutcome::Sat) {
+        if (brass::verify::cone_has_arrays_or_uf(ctx, badCond)) {
+            res.status = EquivStatus::Unknown;
+            res.detail = "unproven under abstract array/UF theory";
+            return res;
+        }
         res.status = EquivStatus::Counterexample;
         const size_t totalVars = numParams + heapTable.varNodes().size();
         std::vector<uint64_t> bestModel = satRes.model;

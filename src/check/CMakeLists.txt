@@ -19,6 +19,8 @@ bronze_add_module(check
         synth_tests.cpp
         solve_fn.cpp
         solve_fn_ext.cpp
+        il_to_js.cpp
+        aot_roundtrip.cpp
         cegis_optimize.cpp
         cegis_dag_enum.cpp
         cegis_superopt.cpp
@@ -31,7 +33,9 @@ bronze_add_module(check
         layout_solver.cpp
         package_audit.cpp
         package_audit_meta.cpp
-    DEPS ast il lower modules support types
+    DEPS ast il lower modules opt_core opt_inline opt_pipeline opt_redundancy support types
+    TEST_SOURCES
+        check_foundation_tests.cpp
 )
 
 if(DEFINED BRASS_ROOT AND EXISTS "${BRASS_ROOT}/include")

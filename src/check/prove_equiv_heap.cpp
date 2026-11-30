@@ -103,6 +103,14 @@ void SymbolicHeapTable::seedFixedArray(const std::string& basePath,
     }
 }
 
+void SymbolicHeapTable::seedSymbolicArray(const std::string& basePath,
+                                          uint32_t idxWidth,
+                                          uint32_t elemWidth) {
+    if (basePath.empty() || symArrayVars_.count(basePath)) return;
+    arrayRoots_.insert(basePath);
+    symArrayVars_[basePath] = ctx_.make_array_var("symarr_" + basePath, idxWidth, elemWidth);
+}
+
 BVNodeId SymbolicHeapTable::buildBoundedSeqConstraintCond() {
     if (boundedLenPaths_.empty() && charCodePaths_.empty()) return 0;
     BVNodeId conj = 0;
@@ -541,6 +549,18 @@ bool SymbolicHeapState::evalElemGet(SymbolicHeapTable& table,
                                     bool* outIsUndefined) {
     if (outIsUndefined) *outIsUndefined = false;
     BVContext& ctx = table.ctx();
+    {
+        auto it = objPaths.find(recvId);
+        if (it != objPaths.end()) {
+            std::string base = resolveObjPath(it->second);
+            if (table.hasSymbolicArray(base)) {
+                auto saIt = symArrays.find(base);
+                BVNodeId curArr = (saIt != symArrays.end()) ? saIt->second : table.getSymbolicArrayVar(base);
+                outVal = ctx.make_select(curArr, idxNode);
+                return true;
+            }
+        }
+    }
     if (idxNode < ctx.nodes().size() && ctx.nodes()[idxNode].op == BVOp::Const) {
         uint64_t uImm = ctx.nodes()[idxNode].imm;
         if ((uImm >> 60) == 0x5ULL) {
@@ -626,6 +646,18 @@ bool SymbolicHeapState::evalElemSet(SymbolicHeapTable& table,
                                     BVNodeId valNode,
                                     il::ValueId valId) {
     BVContext& ctx = table.ctx();
+    {
+        auto it = objPaths.find(recvId);
+        if (it != objPaths.end()) {
+            std::string base = resolveObjPath(it->second);
+            if (table.hasSymbolicArray(base)) {
+                auto saIt = symArrays.find(base);
+                BVNodeId curArr = (saIt != symArrays.end()) ? saIt->second : table.getSymbolicArrayVar(base);
+                symArrays[base] = ctx.make_store(curArr, idxNode, valNode);
+                return true;
+            }
+        }
+    }
     if (idxNode < ctx.nodes().size() && ctx.nodes()[idxNode].op == BVOp::Const) {
         int64_t imm = static_cast<int64_t>(ctx.nodes()[idxNode].imm);
         return evalPropSet(table, recvId, std::to_string(imm), valNode, valId);
@@ -764,6 +796,16 @@ SymbolicHeapState SymbolicHeapState::mergeBranches(SymbolicHeapTable& table,
         BVNodeId tv = tHeap.getFinalValue(table, p);
         BVNodeId fv = fHeap.getFinalValue(table, p);
         merged.writes[p] = (tv == fv) ? tv : ctx.make_ite(condNode, tv, fv);
+    }
+    for (const auto& [base, ta] : tHeap.symArrays) {
+        auto fit = fHeap.symArrays.find(base);
+        BVNodeId fa = (fit != fHeap.symArrays.end()) ? fit->second : table.getSymbolicArrayVar(base);
+        merged.symArrays[base] = (ta == fa) ? ta : ctx.make_ite(condNode, ta, fa);
+    }
+    for (const auto& [base, fa] : fHeap.symArrays) {
+        if (merged.symArrays.count(base)) continue;
+        BVNodeId ta = table.getSymbolicArrayVar(base);
+        merged.symArrays[base] = (ta == fa) ? ta : ctx.make_ite(condNode, ta, fa);
     }
     return merged;
 }
