@@ -296,9 +296,10 @@ void buildKind(WeakIntrinsics& out, bool isWeakSet) {
     fn->instance_shape = rtNewRootShape(proto.get());
     out.instanceShape = fn->instance_shape;
     // What `is.collection` compares with (bronze_abi_tls.h collection_shapes).
-    bronze_tls_block_addr()->collection_shapes[isWeakSet ? BRONZE_ABI_COLLECTION_WEAKSET
-                                                         : BRONZE_ABI_COLLECTION_WEAKMAP] =
-        reinterpret_cast<uint64_t>(out.instanceShape);
+    bronze_tls_block* tls = bronze_tls_block_addr();
+    const uint32_t cls = isWeakSet ? BRONZE_ABI_COLLECTION_WEAKSET : BRONZE_ABI_COLLECTION_WEAKMAP;
+    tls->collection_shapes[cls] = reinterpret_cast<uint64_t>(out.instanceShape);
+    tls->collection_brands[cls] = out.brand.rawBits();
 }
 
 void ensureWeakIntrinsics() {

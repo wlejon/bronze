@@ -45,8 +45,12 @@
 
 namespace bronze::runtime {
 
+static_assert(offsetof(MapHeader, brand) == BRONZE_ABI_MAP_HEADER_BRAND_OFFSET);
 static_assert(offsetof(MapHeader, entries) == BRONZE_ABI_MAP_HEADER_ENTRIES_OFFSET);
+static_assert(offsetof(MapHeader, index) == BRONZE_ABI_MAP_HEADER_INDEX_OFFSET);
 static_assert(offsetof(MapHeader, usedCount) == BRONZE_ABI_MAP_HEADER_USED_OFFSET);
+static_assert(offsetof(MapHeader, indexEpoch) == BRONZE_ABI_MAP_HEADER_INDEX_EPOCH_OFFSET);
+static_assert(offsetof(MapHeader, indexAnchor) == BRONZE_ABI_MAP_HEADER_INDEX_ANCHOR_OFFSET);
 
 namespace {
 
@@ -312,8 +316,10 @@ void buildKind(CollectionIntrinsics& out, bool isSet) {
     fn->instance_shape = rtNewRootShape(proto.get());
     out.instanceShape = fn->instance_shape;
     // What `is.collection` compares with (bronze_abi_tls.h collection_shapes).
-    bronze_tls_block_addr()->collection_shapes[isSet ? BRONZE_ABI_COLLECTION_SET : BRONZE_ABI_COLLECTION_MAP] =
-        reinterpret_cast<uint64_t>(out.instanceShape);
+    bronze_tls_block* tls = bronze_tls_block_addr();
+    const uint32_t cls = isSet ? BRONZE_ABI_COLLECTION_SET : BRONZE_ABI_COLLECTION_MAP;
+    tls->collection_shapes[cls] = reinterpret_cast<uint64_t>(out.instanceShape);
+    tls->collection_brands[cls] = out.brand.rawBits();
 }
 
 void ensureCollectionIntrinsics() {

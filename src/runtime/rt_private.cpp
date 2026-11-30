@@ -34,6 +34,7 @@
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/map.h"
+#include "runtime/map_probe.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
 #include "runtime/symbol.h"
@@ -110,9 +111,17 @@ uint64_t bronze_private_new(void) {
 // object to have been branded, and answering false would say that a string
 // merely lacks the element.
 bool bronze_private_has(uint64_t tableBits, uint64_t objBits, uint32_t nameKeyIndex) {
-    Rooted<Value> table{Value(tableBits)};
+    const Value rawTable(tableBits);
+    const Value rawObj(objBits);
+    if (isPrivateTable(rawTable) && rawObj.isObject()) {
+        uint32_t slot = UINT32_MAX;
+        if (map_probe::probe<true>(rtHeap(), rawTable.asObject<MapHeader>(), rawObj, slot)) {
+            return slot != UINT32_MAX;
+        }
+    }
+    Rooted<Value> table{rawTable};
     requireTable(table.get(), "private.has");
-    Rooted<Value> obj{Value(objBits)};
+    Rooted<Value> obj{rawObj};
     if (!obj.get().isObject()) {
         rtThrowTypeError("Cannot use 'in' operator to search for " +
                          rtKeyString(nameKeyIndex) + " in a value that is not an object");
@@ -125,9 +134,18 @@ bool bronze_private_has(uint64_t tableBits, uint64_t objBits, uint32_t nameKeyIn
 // field, a method or an accessor pair is a compile-time fact, so lowering
 // resolves it and this helper answers only the storage question.
 uint64_t bronze_private_get(uint64_t tableBits, uint64_t objBits, uint32_t nameKeyIndex) {
-    Rooted<Value> table{Value(tableBits)};
+    const Value rawTable(tableBits);
+    const Value rawObj(objBits);
+    if (isPrivateTable(rawTable) && rawObj.isObject()) {
+        bool found = false;
+        Value out;
+        if (map_probe::probeValue<true>(rtHeap(), rawTable.asObject<MapHeader>(), rawObj, found, out)) {
+            return found ? out.rawBits() : brandError(nameKeyIndex);
+        }
+    }
+    Rooted<Value> table{rawTable};
     requireTable(table.get(), "private.get");
-    Rooted<Value> obj{Value(objBits)};
+    Rooted<Value> obj{rawObj};
     if (!obj.get().isObject()) return brandError(nameKeyIndex);
     const uint32_t slot = MapHeader::find(rtHeap(), table, obj);
     if (slot == UINT32_MAX) return brandError(nameKeyIndex);
@@ -158,9 +176,23 @@ void bronze_private_add(uint64_t tableBits, uint64_t objBits, uint64_t valueBits
 // deliberately the same words — the condition is one condition.
 void bronze_private_set(uint64_t tableBits, uint64_t objBits, uint64_t valueBits,
                         uint32_t nameKeyIndex) {
-    Rooted<Value> table{Value(tableBits)};
+    const Value rawTable(tableBits);
+    const Value rawObj(objBits);
+    if (isPrivateTable(rawTable) && rawObj.isObject()) {
+        uint32_t slot = UINT32_MAX;
+        const Value* entries = nullptr;
+        if (map_probe::probeEntry<true>(rtHeap(), rawTable.asObject<MapHeader>(), rawObj, slot, entries)) {
+            if (slot == UINT32_MAX) {
+                brandError(nameKeyIndex);
+                return;
+            }
+            reinterpret_cast<HeapValue*>(const_cast<Value*>(entries))[slot * 2 + 1] = Value(valueBits);
+            return;
+        }
+    }
+    Rooted<Value> table{rawTable};
     requireTable(table.get(), "private.set");
-    Rooted<Value> obj{Value(objBits)};
+    Rooted<Value> obj{rawObj};
     if (!tableHas(table, obj)) {
         brandError(nameKeyIndex);
         return;

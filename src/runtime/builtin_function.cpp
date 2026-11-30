@@ -453,3 +453,8 @@ uint64_t rtGlobalEvalBody(uint64_t, uint64_t, uint32_t argc, const uint64_t* arg
 }
 
 }  // namespace bronze::runtime
+
+extern "C" uint64_t bronze_function_apply(uint64_t fnBits, uint64_t thisArg, uint64_t argArr) {
+    const uint64_t args[2] = {thisArg, argArr};
+    return bronze::runtime::functionApply(0, fnBits, 2, args);
+}

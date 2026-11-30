@@ -229,6 +229,12 @@ typedef struct bronze_tls_block {
      * `__bronze_elem_get_stub` answers `arr[Symbol.iterator]` inline. */
     uint64_t symbol_iterator_bits;
     uint64_t array_values_fn_bits;
+    /* Address of Brass's relocation_epoch word (Heap::relocation_epoch_ptr) so
+     * compiled collection probes check MapHeader::indexEpoch without a C++ call. */
+    const uint64_t* relocation_epoch_ptr;
+    /* Arena-immortal brand Symbol bits for Map, Set, WeakMap, WeakSet
+     * (indexed by BRONZE_ABI_COLLECTION_MAP..WEAKSET), published at buildKind. */
+    uint64_t collection_brands[4];
 } bronze_tls_block;
 
 /* One cell of `global_read_cells` (the head of Realm::GlobalReadEntry):
@@ -298,6 +304,8 @@ typedef struct bronze_tls_block {
 #define BRONZE_TLS_FUNCTION_SHAPE_OFF            (BRONZE_TLS_TYPEOF_STRINGS_OFF + 8)
 #define BRONZE_TLS_SYMBOL_ITERATOR_BITS_OFF      (BRONZE_TLS_FUNCTION_SHAPE_OFF + 8)
 #define BRONZE_TLS_ARRAY_VALUES_FN_BITS_OFF      (BRONZE_TLS_SYMBOL_ITERATOR_BITS_OFF + 8)
+#define BRONZE_TLS_RELOCATION_EPOCH_PTR_OFF      (BRONZE_TLS_ARRAY_VALUES_FN_BITS_OFF + 8)
+#define BRONZE_TLS_COLLECTION_BRANDS_OFF         (BRONZE_TLS_RELOCATION_EPOCH_PTR_OFF + 8)
 
 /*
  * ---- the constants below the block ---------------------------------------
@@ -392,8 +400,12 @@ typedef struct bronze_tls_area {
  * ordinary object header and its four inline property slots (a Map is a plain
  * object with a real prototype chain): slot 1 and slot 4 of runtime/map.h's
  * CollectionSlot. Pinned against MapHeader in runtime/builtin_map.cpp. */
-#define BRONZE_ABI_MAP_HEADER_ENTRIES_OFFSET   64
-#define BRONZE_ABI_MAP_HEADER_USED_OFFSET      88
+#define BRONZE_ABI_MAP_HEADER_BRAND_OFFSET        56
+#define BRONZE_ABI_MAP_HEADER_ENTRIES_OFFSET      64
+#define BRONZE_ABI_MAP_HEADER_INDEX_OFFSET        72
+#define BRONZE_ABI_MAP_HEADER_USED_OFFSET         88
+#define BRONZE_ABI_MAP_HEADER_INDEX_EPOCH_OFFSET  96
+#define BRONZE_ABI_MAP_HEADER_INDEX_ANCHOR_OFFSET 104
 
 #define BRONZE_ABI_MAP_ITER_KIND_KEYS_BITS     0x0000000000000000ull
 #define BRONZE_ABI_MAP_ITER_KIND_VALUES_BITS   0x3FF0000000000000ull

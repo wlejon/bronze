@@ -120,4 +120,14 @@ void build_create_function_stub(Function* fn);
 constexpr const char* kBigIntCmpStub = "__bronze_bigint_cmp_stub";
 void build_bigint_cmp_stub(Function* fn);
 
+// (i64 recv, i64 thisArg, i64 argArr) -> i64: fast Function.prototype.apply
+// dispatch for bare dense array argument lists (<= 16 elems) and null/undefined.
+constexpr const char* kFnApplyStub = "__bronze_fn_apply_stub";
+void build_fn_apply_stub(Function* fn);
+
+// (i64 recv, i64 key, i32 op) -> i64: fast inline open-addressed collection
+// probe (Map/Set/WeakMap/WeakSet get/has), falling back to bronze_collection_op.
+constexpr const char* kCollectionOpStub = "__bronze_collection_op_stub";
+void build_collection_op_stub(Function* fn);
+
 }  // namespace il2mir

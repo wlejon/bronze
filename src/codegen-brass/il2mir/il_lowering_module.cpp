@@ -457,6 +457,12 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         const Type method_params[] = {Type::i64(), Type::i32(), Type::i32(), Type::ptr(), Type::ptr()};
         build_method_call_stub(
             mod->create_function(module_sym(kMethodCallStub), Type::i64(), Span<const Type>(method_params, 5)));
+        const Type apply_params[] = {Type::i64(), Type::i64(), Type::i64()};
+        build_fn_apply_stub(
+            mod->create_function(module_sym(kFnApplyStub), Type::i64(), Span<const Type>(apply_params, 3)));
+        const Type coll_params[] = {Type::i64(), Type::i64(), Type::i32()};
+        build_collection_op_stub(
+            mod->create_function(module_sym(kCollectionOpStub), Type::i64(), Span<const Type>(coll_params, 3)));
     }
     ltimer.mark("declare");
     // 2. Lower each function body, or leave it lazy (il_lowering_lazy.cpp).

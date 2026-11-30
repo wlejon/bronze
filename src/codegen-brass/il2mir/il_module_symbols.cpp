@@ -34,7 +34,7 @@ void register_all_module_external_symbols(Module* mod, const std::string& entry_
         "__bronze_fn_slots", "bronze_register_fn_sources",
         "bronze_register_code_ranges",
         "bronze_concat_begin", "bronze_concat_append", "bronze_concat_template",
-        "bronze_concat_end", "bronze_global_get_name", "bronze_global_get", "bronze_typeof", "bronze_is_callable", "bronze_rt_is_array", "bronze_array_is_array", "bronze_array_push", "bronze_array_push1", "bronze_collection_op", "bronze_construct", "bronze_class_extends", "bronze_super_call", "bronze_super_call_n",
+        "bronze_concat_end", "bronze_global_get_name", "bronze_global_get", "bronze_typeof", "bronze_is_callable", "bronze_rt_is_array", "bronze_array_is_array", "bronze_array_push", "bronze_array_push1", "bronze_collection_op", "bronze_function_apply", "bronze_construct", "bronze_class_extends", "bronze_super_call", "bronze_super_call_n",
         "bronze_dynamic_import", "bronze_iter_value", "bronze_iter_close", "bronze_iter_rest",
         "bronze_iter_delegate", "bronze_async_iter_open", "bronze_async_iter_next", "bronze_async_iter_close",
         "bronze_pattern_check", "bronze_array_append", "bronze_array_spread",

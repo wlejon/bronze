@@ -197,14 +197,14 @@ Value* lower_call_dynamic_inline(IlLowering* lowering, Builder& b, Value* callee
 // method stub (il_prop_stubs.cpp), with bronze_call_method behind it.
 namespace {
 
-enum class ArrayMethod { None, Push, Pop, Call };
+enum class ArrayMethod { None, Push, Pop, Call, Apply };
 
 // A method call the inline path answers for a receiver that is no plain
 // object, by the key's name: `push` with one argument and `pop` with none on
 // an Array (at the bare array shape the name can only be %Array.prototype%'s
-// builtin), and `call` with a `this` argument on a function (at the bare
-// function shape it can only be %Function.prototype.call%). Both prototypes
-// are frozen by lockdown.
+// builtin), and `call` / `apply` with a `this` argument on a function (at
+// the latched bare function shape it can only be %Function.prototype%'s). Both
+// prototypes are frozen by lockdown.
 ArrayMethod array_method_of(IlLowering* lowering, uint32_t key_index, uint32_t argc) {
     const std::vector<std::string>& keys = lowering->options().key_constants;
     if (key_index >= keys.size()) return ArrayMethod::None;
@@ -215,6 +215,7 @@ ArrayMethod array_method_of(IlLowering* lowering, uint32_t key_index, uint32_t a
     }
     if (argc == 0 && keys[key_index] == "pop") return ArrayMethod::Pop;
     if (argc >= 1 && keys[key_index] == "call") return ArrayMethod::Call;
+    if (argc <= 16 && keys[key_index] == "apply" && !lowering->options().cache_evidence) return ArrayMethod::Apply;
     return ArrayMethod::None;
 }
 
@@ -281,6 +282,40 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
         Value* call_argv = lowering->stage_argv(b, call_args);
         Value* this_arg = lowering->ensure_type(args[0], Type::i64(), b);
         b.build_br(merge, {enter_function(lowering, b, fn, this_arg, argc - 1, call_argv)});
+    } else if (array_method == ArrayMethod::Apply) {
+        // `f.apply(thisArg, argArr)`: a function at the shape the site
+        // latched for %Function.prototype.apply% (while proto_epoch and default
+        // [[Prototype]] hold) dispatches directly for 0/1 args or via
+        // __bronze_fn_apply_stub for dense arrays.
+        BasicBlock* not_plain = b.append_block(p + "_notplain");
+        BasicBlock* fn_test = b.append_block(p + "_fnapply");
+        b.position_at_end(object);
+        b.build_br_if(b.build_eq(header, b.build_iconst_i32(kPlainHeaderLow)), way0, not_plain);
+        b.position_at_end(not_plain);
+        Value* latched = b.build_and(
+            b.build_eq(word(0), imm(b, static_cast<int64_t>(kFunctionShapeLatch))),
+            b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
+                       word(BRONZE_ABI_METHOD_IC_AUX_WORD)));
+        Value* epoch_ok = b.build_eq(word(BRONZE_ABI_METHOD_IC_EPOCH_WORD),
+                                     b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
+        Value* parent_ok = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_FN_PARENT_OFFSET),
+                                      imm(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS)));
+        Value* fn_ok = b.build_and(b.build_eq(header, b.build_iconst_i32(kFunctionHeaderLow)),
+                                   b.build_and(latched, b.build_and(epoch_ok, parent_ok)));
+        b.build_br_if(fn_ok, fn_test, helper);
+        b.position_at_end(fn_test);
+        if (argc <= 1) {
+            Value* fn = function_entry_test(b, recv, kCallMask, kCallBits, helper, b.build_iconst_i32(0));
+            Value* this_arg = argc == 0 ? imm(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS))
+                                        : lowering->ensure_type(args[0], Type::i64(), b);
+            Value* empty_argv = lowering->stage_argv(b, {});
+            b.build_br(merge, {enter_function(lowering, b, fn, this_arg, uint32_t{0}, empty_argv)});
+        } else {
+            Value* this_arg = lowering->ensure_type(args[0], Type::i64(), b);
+            Value* arg_arr = lowering->ensure_type(args[1], Type::i64(), b);
+            b.build_br(merge, {b.build_call(lowering->module_sym(kFnApplyStub), Type::i64(),
+                                            {recv, this_arg, arg_arr})});
+        }
     } else {
         // `push(v)` / `pop()` on an Array: inline at the bare array shape
         // (il_elem_lowering.cpp), the method stub otherwise.

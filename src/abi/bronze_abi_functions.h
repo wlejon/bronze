@@ -307,6 +307,8 @@
     X(bronze_array_push1,         BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     /* collection.op (il_op.h): `recv.get(key)` / `recv.has(key)` behind is.collection. */ \
     X(bronze_collection_op,       BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U32)) \
+    /* Function.prototype.apply slow path behind __bronze_fn_apply_stub. */ \
+    X(bronze_function_apply,      BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_fast_array_index_of, BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_fast_array_includes, BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_fast_array_join,     BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64)) \

@@ -837,11 +837,11 @@ bool lower_ops_instruction(
             return true;
         }
 
-        // collection.op (il_op.h): the native, called with its key alone.
+        // collection.op (il_op.h): fast inline probe stub with bronze_collection_op fallback.
         case BronzeOp::CollectionOp: {
             Value* recv = lowering->ensure_type(get_opd(0), Type::i64(), b);
             Value* key = lowering->ensure_type(get_opd(1), Type::i64(), b);
-            res_val = b.build_call("bronze_collection_op", Type::i64(),
+            res_val = b.build_call(lowering->prop_lowering().stub_sym(kCollectionOpStub), Type::i64(),
                                    {recv, key, b.build_iconst_i32(static_cast<int32_t>(inst_ast.imm_i64))});
             return true;
         }

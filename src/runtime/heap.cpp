@@ -281,6 +281,8 @@ Heap::~Heap() {
         tls->alloc_limit = 0;
         tls->young_base = 0;
         tls->young_span = 0;
+        tls->relocation_epoch_ptr = nullptr;
+        for (uint32_t i = 0; i < 4; ++i) tls->collection_brands[i] = 0;
         if (brass::gc::Heap::current() == gc_.get()) brass::gc::Heap::set_current(nullptr);
     }
     if (g_gcLog.heap == gc_.get()) g_gcLog.enabled = false;
@@ -426,6 +428,7 @@ void Heap::bind_thread() {
     // it when the heap reserves its space, so it is read once, here.
     tls->young_base = gc_->young_base();
     tls->young_span = gc_->young_span();
+    tls->relocation_epoch_ptr = gc_->relocation_epoch_ptr();
     bound_ = true;
 }
 
