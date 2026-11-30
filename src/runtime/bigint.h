@@ -112,6 +112,13 @@ enum class BigIntOp {
 // negative-exponent RangeError and `>>>`. ALLOCATES.
 bool rtBigIntBinary(BigIntOp op, Value left, Value right, Value& out);
 
+// Fast direct entrypoints when callers have already established that both
+// operands are BigInts. ALLOCATES.
+Value rtBigIntAdd(Value left, Value right);
+Value rtBigIntSub(Value left, Value right);
+Value rtBigIntMul(Value left, Value right);
+Value rtBigIntMod(Value left, Value right);
+
 // Unary `-` and `~` for a BigInt operand; false when the operand is not one.
 bool rtBigIntNegate(Value operand, Value& out);
 bool rtBigIntBitNot(Value operand, Value& out);

@@ -137,14 +137,24 @@ uint64_t bitwise(BigIntOp op, uint64_t lhsBits, uint64_t rhsBits) {
     return Value::fromDouble(result).rawBits();
 }
 
+template <BigIntOp Op>
+inline uint64_t arithOp(uint64_t lhsBits, uint64_t rhsBits) {
+    if (Value(lhsBits).isBigInt() && Value(rhsBits).isBigInt()) {
+        if constexpr (Op == BigIntOp::Sub) return rtBigIntSub(Value(lhsBits), Value(rhsBits)).rawBits();
+        else if constexpr (Op == BigIntOp::Mul) return rtBigIntMul(Value(lhsBits), Value(rhsBits)).rawBits();
+        else if constexpr (Op == BigIntOp::Mod) return rtBigIntMod(Value(lhsBits), Value(rhsBits)).rawBits();
+    }
+    return arith(Op, lhsBits, rhsBits);
+}
+
 }  // namespace
 
 extern "C" {
 
-uint64_t bronze_dynamic_sub(uint64_t l, uint64_t r) { return arith(BigIntOp::Sub, l, r); }
-uint64_t bronze_dynamic_mul(uint64_t l, uint64_t r) { return arith(BigIntOp::Mul, l, r); }
+uint64_t bronze_dynamic_sub(uint64_t l, uint64_t r) { return arithOp<BigIntOp::Sub>(l, r); }
+uint64_t bronze_dynamic_mul(uint64_t l, uint64_t r) { return arithOp<BigIntOp::Mul>(l, r); }
 uint64_t bronze_dynamic_div(uint64_t l, uint64_t r) { return arith(BigIntOp::Div, l, r); }
-uint64_t bronze_dynamic_mod(uint64_t l, uint64_t r) { return arith(BigIntOp::Mod, l, r); }
+uint64_t bronze_dynamic_mod(uint64_t l, uint64_t r) { return arithOp<BigIntOp::Mod>(l, r); }
 uint64_t bronze_dynamic_pow(uint64_t l, uint64_t r) { return arith(BigIntOp::Pow, l, r); }
 
 uint64_t bronze_dynamic_bitand(uint64_t l, uint64_t r) { return bitwise(BigIntOp::BitAnd, l, r); }

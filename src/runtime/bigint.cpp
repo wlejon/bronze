@@ -55,6 +55,29 @@ Value rtMakeBigIntFromLimbs(const uint64_t* limbs, size_t n, bool negative) {
     return Value::fromBigInt(big);
 }
 
+BRONZE_BIGINT_NOINLINE Value rtMakeBigIntFromLimbs1(uint64_t l0, bool negative) {
+    return rtMakeBigIntFromLimbs(&l0, 1, negative);
+}
+
+BRONZE_BIGINT_NOINLINE Value rtMakeBigIntFromLimbs4(uint64_t l0, uint64_t l1, uint64_t l2, uint64_t l3,
+                                                    bool negative) {
+    const uint64_t limbs[4] = {l0, l1, l2, l3};
+    return rtMakeBigIntFromLimbs(limbs, 4, negative);
+}
+
+BRONZE_BIGINT_NOINLINE Value rtMakeBigIntFromLimbs5(uint64_t l0, uint64_t l1, uint64_t l2, uint64_t l3,
+                                                    uint64_t l4, bool negative) {
+    const uint64_t limbs[5] = {l0, l1, l2, l3, l4};
+    return rtMakeBigIntFromLimbs(limbs, 5, negative);
+}
+
+BRONZE_BIGINT_NOINLINE Value rtMakeBigIntFromLimbs8(uint64_t l0, uint64_t l1, uint64_t l2, uint64_t l3,
+                                                    uint64_t l4, uint64_t l5, uint64_t l6, uint64_t l7,
+                                                    bool negative) {
+    const uint64_t limbs[8] = {l0, l1, l2, l3, l4, l5, l6, l7};
+    return rtMakeBigIntFromLimbs(limbs, 8, negative);
+}
+
 }  // namespace bigint_detail
 
 namespace {
@@ -62,6 +85,10 @@ namespace {
 using bigint_detail::cmpMag;
 using bigint_detail::fastDivModSmall;
 using bigint_detail::kFastLimbs;
+using bigint_detail::makeBigInt4;
+using bigint_detail::makeBigInt5;
+using bigint_detail::makeBigInt8;
+using bigint_detail::makeBigIntZero;
 using bigint_detail::mul64;
 using bigint_detail::rtMakeBigIntFromLimbs;
 using bigint_detail::shiftLeftSmall;
@@ -104,7 +131,7 @@ inline size_t addMag(const uint64_t* a, size_t an, const uint64_t* b, size_t bn,
     return maxLen;
 }
 
-bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, Value& out) {
+BRONZE_NOINLINE bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, Value& out) {
     const auto* ab = left.asBigInt<BigIntHeader>();
     const auto* bb = right.asBigInt<BigIntHeader>();
     const uint64_t* a = ab->limbs();
@@ -529,7 +556,140 @@ BRONZE_NOINLINE bool rtBigIntBinarySlow(BigIntOp op, Value left, Value right, Va
     return true;
 }
 
+BRONZE_NOINLINE Value rtBigIntBinaryFallback(BigIntOp op, Value left, Value right) {
+    Value out = Value::fromUndefined();
+    if (tryFastBigIntBinary(op, left, right, out)) return out;
+    rtBigIntBinarySlow(op, left, right, out);
+    return out;
+}
+
+inline Value bigIntAddSubFast(Value left, Value right, bool negateRight) {
+    const auto* ab = left.asBigInt<BigIntHeader>();
+    const auto* bb = right.asBigInt<BigIntHeader>();
+    const size_t an = ab->limbCount;
+    const size_t bn = bb->limbCount;
+    if (bn == 0) return left;
+    if (an == 0 && !negateRight) return right;
+#if defined(__SIZEOF_INT128__)
+    if (an == 4 && bn == 4) {
+        const uint64_t* a = ab->limbs();
+        const uint64_t* b = bb->limbs();
+        const bool aneg = ab->negative != 0;
+        const bool bneg = bb->negative != 0;
+        const bool effBneg = negateRight ? !bneg : bneg;
+        if (aneg == effBneg) {
+            unsigned __int128 s = static_cast<unsigned __int128>(a[0]) + b[0];
+            const uint64_t r0 = static_cast<uint64_t>(s);
+            s = static_cast<unsigned __int128>(a[1]) + b[1] + (s >> 64);
+            const uint64_t r1 = static_cast<uint64_t>(s);
+            s = static_cast<unsigned __int128>(a[2]) + b[2] + (s >> 64);
+            const uint64_t r2 = static_cast<uint64_t>(s);
+            s = static_cast<unsigned __int128>(a[3]) + b[3] + (s >> 64);
+            const uint64_t r3 = static_cast<uint64_t>(s);
+            const uint64_t r4 = static_cast<uint64_t>(s >> 64);
+            return makeBigInt5(r0, r1, r2, r3, r4, aneg);
+        }
+        const int c = cmpMag(a, 4, b, 4);
+        if (c == 0) return makeBigIntZero();
+        const uint64_t* hi = (c > 0) ? a : b;
+        const uint64_t* lo = (c > 0) ? b : a;
+        unsigned __int128 d = static_cast<unsigned __int128>(hi[0]) - lo[0];
+        const uint64_t r0 = static_cast<uint64_t>(d);
+        d = static_cast<unsigned __int128>(hi[1]) - lo[1] - (d >> 127);
+        const uint64_t r1 = static_cast<uint64_t>(d);
+        d = static_cast<unsigned __int128>(hi[2]) - lo[2] - (d >> 127);
+        const uint64_t r2 = static_cast<uint64_t>(d);
+        const uint64_t r3 = hi[3] - lo[3] - static_cast<uint64_t>(d >> 127);
+        return makeBigInt4(r0, r1, r2, r3, c > 0 ? aneg : effBneg);
+    }
+#endif
+    return rtBigIntBinaryFallback(negateRight ? BigIntOp::Sub : BigIntOp::Add, left, right);
+}
+
 }  // namespace
+
+Value rtBigIntAdd(Value left, Value right) { return bigIntAddSubFast(left, right, false); }
+
+Value rtBigIntSub(Value left, Value right) { return bigIntAddSubFast(left, right, true); }
+
+Value rtBigIntMul(Value left, Value right) {
+    const auto* ab = left.asBigInt<BigIntHeader>();
+    const auto* bb = right.asBigInt<BigIntHeader>();
+    const size_t an = ab->limbCount;
+    const size_t bn = bb->limbCount;
+    if (an == 0 || bn == 0) return makeBigIntZero();
+#if defined(__SIZEOF_INT128__)
+    if (an == 4 && bn == 4) {
+        const uint64_t* a = ab->limbs();
+        const uint64_t* b = bb->limbs();
+        const unsigned __int128 a0 = a[0];
+        unsigned __int128 c = a0 * b[0];
+        const uint64_t p0 = static_cast<uint64_t>(c);
+        c = a0 * b[1] + (c >> 64);
+        uint64_t p1 = static_cast<uint64_t>(c);
+        c = a0 * b[2] + (c >> 64);
+        uint64_t p2 = static_cast<uint64_t>(c);
+        c = a0 * b[3] + (c >> 64);
+        uint64_t p3 = static_cast<uint64_t>(c);
+        uint64_t p4 = static_cast<uint64_t>(c >> 64);
+
+        const unsigned __int128 a1 = a[1];
+        c = a1 * b[0] + p1;
+        p1 = static_cast<uint64_t>(c);
+        c = a1 * b[1] + p2 + (c >> 64);
+        p2 = static_cast<uint64_t>(c);
+        c = a1 * b[2] + p3 + (c >> 64);
+        p3 = static_cast<uint64_t>(c);
+        c = a1 * b[3] + p4 + (c >> 64);
+        p4 = static_cast<uint64_t>(c);
+        uint64_t p5 = static_cast<uint64_t>(c >> 64);
+
+        const unsigned __int128 a2 = a[2];
+        c = a2 * b[0] + p2;
+        p2 = static_cast<uint64_t>(c);
+        c = a2 * b[1] + p3 + (c >> 64);
+        p3 = static_cast<uint64_t>(c);
+        c = a2 * b[2] + p4 + (c >> 64);
+        p4 = static_cast<uint64_t>(c);
+        c = a2 * b[3] + p5 + (c >> 64);
+        p5 = static_cast<uint64_t>(c);
+        uint64_t p6 = static_cast<uint64_t>(c >> 64);
+
+        const unsigned __int128 a3 = a[3];
+        c = a3 * b[0] + p3;
+        p3 = static_cast<uint64_t>(c);
+        c = a3 * b[1] + p4 + (c >> 64);
+        p4 = static_cast<uint64_t>(c);
+        c = a3 * b[2] + p5 + (c >> 64);
+        p5 = static_cast<uint64_t>(c);
+        c = a3 * b[3] + p6 + (c >> 64);
+        p6 = static_cast<uint64_t>(c);
+        const uint64_t p7 = static_cast<uint64_t>(c >> 64);
+
+        return makeBigInt8(p0, p1, p2, p3, p4, p5, p6, p7, ab->negative != bb->negative);
+    }
+#endif
+    return rtBigIntBinaryFallback(BigIntOp::Mul, left, right);
+}
+
+Value rtBigIntMod(Value left, Value right) {
+    const auto* ab = left.asBigInt<BigIntHeader>();
+    const auto* bb = right.asBigInt<BigIntHeader>();
+    const size_t an = ab->limbCount;
+    const size_t bn = bb->limbCount;
+    if (bn == 0) {
+        rtThrowRangeError("Division by zero");
+        return Value::fromUndefined();
+    }
+    if (an <= kFastLimbs && bn <= kFastLimbs) {
+        const uint64_t* a = ab->limbs();
+        const uint64_t* b = bb->limbs();
+        if (cmpMag(a, an, b, bn) < 0) return left;
+        Value out = Value::fromUndefined();
+        if (fastDivModSmall(false, a, an, ab->negative != 0, b, bn, bb->negative != 0, out)) return out;
+    }
+    return rtBigIntBinaryFallback(BigIntOp::Mod, left, right);
+}
 
 bool rtBigIntBinary(BigIntOp op, Value left, Value right, Value& out) {
     const bool leftBig = left.isBigInt();
@@ -544,6 +704,13 @@ bool rtBigIntBinary(BigIntOp op, Value left, Value right, Value& out) {
     if (op == BigIntOp::UShr) {
         rtThrowTypeError("BigInts have no unsigned right shift, use >> instead");
         return true;
+    }
+    switch (op) {
+        case BigIntOp::Add: out = rtBigIntAdd(left, right); return true;
+        case BigIntOp::Sub: out = rtBigIntSub(left, right); return true;
+        case BigIntOp::Mul: out = rtBigIntMul(left, right); return true;
+        case BigIntOp::Mod: out = rtBigIntMod(left, right); return true;
+        default: break;
     }
     if (tryFastBigIntBinary(op, left, right, out)) return true;
     return rtBigIntBinarySlow(op, left, right, out);

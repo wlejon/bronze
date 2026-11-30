@@ -85,8 +85,9 @@ FoldOutcome foldI32Arith(il::Instruction& inst, const ValueView& values) {
     }
 }
 
-// add / sub / mul / div / mod at type f64: IEEE-754, `%` being fmod (whose
-// sign follows the dividend, as 6.1.6.1.6 Number::remainder's does).
+// add / sub / mul / div / mod / pow at type f64: IEEE-754, `%` being fmod (whose
+// sign follows the dividend, as 6.1.6.1.6 Number::remainder's does), and `**`
+// restricted to exact, platform-independent ECMA-262 6.1.6.1.3 cases.
 FoldOutcome foldF64Arith(il::Instruction& inst, const ValueView& values) {
     const ValueId a = inst.operands[0];
     const ValueId b = inst.operands[1];
@@ -100,6 +101,28 @@ FoldOutcome foldF64Arith(il::Instruction& inst, const ValueView& values) {
             case Op::Mul: r = *ca * *cb; break;
             case Op::Div: r = *ca / *cb; break;
             case Op::Mod: r = std::fmod(*ca, *cb); break;
+            case Op::Pow:
+                if (std::isnan(*cb)) {
+                    r = std::numeric_limits<double>::quiet_NaN();
+                } else if (*cb == 0.0) {
+                    r = 1.0;
+                } else if (*cb == 1.0) {
+                    r = *ca;
+                } else if (std::abs(*ca) == 1.0 && std::isinf(*cb)) {
+                    r = std::numeric_limits<double>::quiet_NaN();
+                } else if (*cb == 2.0) {
+                    r = (*ca) * (*ca);
+                } else if (*cb == -1.0) {
+                    r = 1.0 / (*ca);
+                } else if (std::abs(*ca) == 2.0 && std::isfinite(*cb) && std::trunc(*cb) == *cb &&
+                           *cb >= -1022.0 && *cb <= 1023.0) {
+                    const int exp = static_cast<int>(*cb);
+                    r = std::ldexp(1.0, exp);
+                    if (*ca < 0.0 && (exp & 1) != 0) r = -r;
+                } else {
+                    return none();
+                }
+                break;
             default: return none();
         }
         makeF64Constant(inst, r);
@@ -119,6 +142,13 @@ FoldOutcome foldF64Arith(il::Instruction& inst, const ValueView& values) {
             return none();
         case Op::Div:
             return isOne(cb) ? identity(a) : none();
+        case Op::Pow:
+            if (isOne(cb)) return identity(a);
+            if (cb && *cb == 0.0) {
+                makeF64Constant(inst, 1.0);
+                return constant();
+            }
+            return none();
         default:
             return none();
     }
@@ -322,6 +352,7 @@ FoldOutcome foldBinary(il::Instruction& inst, const ValueView& values) {
             return none();
         case Op::Div:
         case Op::Mod:
+        case Op::Pow:
             return inst.type == Type::F64 ? foldF64Arith(inst, values) : none();
         case Op::BitAnd:
         case Op::BitOr:

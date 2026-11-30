@@ -158,90 +158,88 @@ inline const BarrettEntry& getBarrettEntry(const uint64_t* b, size_t bn) noexcep
 }
 
 #if defined(__SIZEOF_INT128__)
-// Folds a[0..3] + a[4..an-1] * factor (4 < an <= 8) into r[0..3] + high carry.
-inline uint64_t foldHigh4Limbs(const uint64_t* a, size_t an, uint64_t factor, uint64_t r[4]) noexcept {
+// Folds a[0..3] + a[4..an-1] * factor (4 < an <= 8) into scalar r0..r3 + high carry.
+inline uint64_t foldHigh4Limbs(const uint64_t* a, size_t an, uint64_t factor,
+                               uint64_t& r0, uint64_t& r1, uint64_t& r2, uint64_t& r3) noexcept {
     const unsigned __int128 f = factor;
     unsigned __int128 acc = static_cast<unsigned __int128>(a[4]) * f + a[0];
-    r[0] = static_cast<uint64_t>(acc);
+    r0 = static_cast<uint64_t>(acc);
     acc = (an > 5 ? static_cast<unsigned __int128>(a[5]) * f : 0) + a[1] + (acc >> 64);
-    r[1] = static_cast<uint64_t>(acc);
+    r1 = static_cast<uint64_t>(acc);
     acc = (an > 6 ? static_cast<unsigned __int128>(a[6]) * f : 0) + a[2] + (acc >> 64);
-    r[2] = static_cast<uint64_t>(acc);
+    r2 = static_cast<uint64_t>(acc);
     acc = (an > 7 ? static_cast<unsigned __int128>(a[7]) * f : 0) + a[3] + (acc >> 64);
-    r[3] = static_cast<uint64_t>(acc);
+    r3 = static_cast<uint64_t>(acc);
     return static_cast<uint64_t>(acc >> 64);
 }
 
-// Adds top * c to r[0..3] and returns any carry out of limb 3.
-inline uint64_t addMulCarry4(uint64_t top, uint64_t c, uint64_t r[4]) noexcept {
-    unsigned __int128 acc = static_cast<unsigned __int128>(top) * c + r[0];
-    r[0] = static_cast<uint64_t>(acc);
-    acc = static_cast<unsigned __int128>(r[1]) + (acc >> 64);
-    r[1] = static_cast<uint64_t>(acc);
-    acc = static_cast<unsigned __int128>(r[2]) + (acc >> 64);
-    r[2] = static_cast<uint64_t>(acc);
-    acc = static_cast<unsigned __int128>(r[3]) + (acc >> 64);
-    r[3] = static_cast<uint64_t>(acc);
+// Adds top * c to scalar r0..r3 and returns any carry out of limb 3.
+inline uint64_t addMulCarry4(uint64_t top, uint64_t c,
+                             uint64_t& r0, uint64_t& r1, uint64_t& r2, uint64_t& r3) noexcept {
+    unsigned __int128 acc = static_cast<unsigned __int128>(top) * c + r0;
+    r0 = static_cast<uint64_t>(acc);
+    acc = static_cast<unsigned __int128>(r1) + (acc >> 64);
+    r1 = static_cast<uint64_t>(acc);
+    acc = static_cast<unsigned __int128>(r2) + (acc >> 64);
+    r2 = static_cast<uint64_t>(acc);
+    acc = static_cast<unsigned __int128>(r3) + (acc >> 64);
+    r3 = static_cast<uint64_t>(acc);
     return static_cast<uint64_t>(acc >> 64);
 }
 
 // Fast pseudo-Mersenne reduction for 4 <= an <= 8 and |a| >= b on:
 //   - b = 2^256 - c (1 <= c < 2^64, e.g., secp256k1 p)
 //   - b = 2^255 - c (1 <= c < 2^62, e.g., Curve25519 / Ed25519 p)
-bool fastPseudoMersenneMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b, Value& out) {
+inline bool fastPseudoMersenneMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b, Value& out) {
     assert(an >= 4 && an <= 8);
     if (b[2] != UINT64_MAX || b[1] != UINT64_MAX) return false;
     if (b[3] == UINT64_MAX && b[0] != 0) {
         if (an == 4) {
-            const uint64_t r0 = a[0] - b[0];
-            out = rtMakeBigIntFromLimbs(r0 ? &r0 : nullptr, r0 ? 1 : 0, aneg);
+            out = makeBigInt1(a[0] - b[0], aneg);
             return true;
         }
         const uint64_t c = ~b[0] + 1ULL;
-        uint64_t r[4];
-        const uint64_t hi = foldHigh4Limbs(a, an, c, r);
-        const uint64_t hi2 = addMulCarry4(hi, c, r);
-        if (hi2 != 0) addMulCarry4(hi2, c, r);
-        if (r[3] == UINT64_MAX && r[2] == UINT64_MAX && r[1] == UINT64_MAX && r[0] >= b[0]) {
-            const uint64_t r0 = r[0] - b[0];
-            out = rtMakeBigIntFromLimbs(r0 ? &r0 : nullptr, r0 ? 1 : 0, aneg);
+        uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+        const uint64_t hi = foldHigh4Limbs(a, an, c, r0, r1, r2, r3);
+        const uint64_t hi2 = addMulCarry4(hi, c, r0, r1, r2, r3);
+        if (hi2 != 0) addMulCarry4(hi2, c, r0, r1, r2, r3);
+        if (r3 == UINT64_MAX && r2 == UINT64_MAX && r1 == UINT64_MAX && r0 >= b[0]) {
+            out = makeBigInt1(r0 - b[0], aneg);
             return true;
         }
-        out = rtMakeBigIntFromLimbs(r, 4, aneg);
+        out = makeBigInt4(r0, r1, r2, r3, aneg);
         return true;
     }
     if (b[3] == 0x7FFFFFFFFFFFFFFFULL && b[0] > 0xC000000000000000ULL) {
         const uint64_t c = ~b[0] + 1ULL;
-        uint64_t r[4];
+        uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0;
         uint64_t hi = 0;
         if (an == 4) {
-            r[0] = a[0];
-            r[1] = a[1];
-            r[2] = a[2];
-            r[3] = a[3];
+            r0 = a[0];
+            r1 = a[1];
+            r2 = a[2];
+            r3 = a[3];
         } else {
-            hi = foldHigh4Limbs(a, an, c << 1, r);
+            hi = foldHigh4Limbs(a, an, c << 1, r0, r1, r2, r3);
         }
-        const uint64_t top = (hi << 1) | (r[3] >> 63);
-        r[3] &= 0x7FFFFFFFFFFFFFFFULL;
-        if (top != 0) addMulCarry4(top, c, r);
-        if (r[3] >> 63) {
-            r[3] &= 0x7FFFFFFFFFFFFFFFULL;
-            addMulCarry4(1, c, r);
+        const uint64_t top = (hi << 1) | (r3 >> 63);
+        r3 &= 0x7FFFFFFFFFFFFFFFULL;
+        if (top != 0) addMulCarry4(top, c, r0, r1, r2, r3);
+        if (r3 >> 63) {
+            r3 &= 0x7FFFFFFFFFFFFFFFULL;
+            addMulCarry4(1, c, r0, r1, r2, r3);
         }
-        if (r[3] == 0x7FFFFFFFFFFFFFFFULL && r[2] == UINT64_MAX && r[1] == UINT64_MAX && r[0] >= b[0]) {
-            const uint64_t r0 = r[0] - b[0];
-            out = rtMakeBigIntFromLimbs(r0 ? &r0 : nullptr, r0 ? 1 : 0, aneg);
+        if (r3 == 0x7FFFFFFFFFFFFFFFULL && r2 == UINT64_MAX && r1 == UINT64_MAX && r0 >= b[0]) {
+            out = makeBigInt1(r0 - b[0], aneg);
             return true;
         }
-        out = rtMakeBigIntFromLimbs(r, 4, aneg);
+        out = makeBigInt4(r0, r1, r2, r3, aneg);
         return true;
     }
     return false;
 }
 
 bool fastBarrettMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b, Value& out) {
-    if (fastPseudoMersenneMod4(a, an, aneg, b, out)) return true;
     if (b[3] == 1 && (b[0] | b[1] | b[2]) == 0) {
         out = rtMakeBigIntFromLimbs(a, 3, aneg);
         return true;
@@ -335,8 +333,8 @@ bool fastBarrettMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b,
 }
 #endif
 
-bool fastBarrettMod(const uint64_t* a, size_t an, bool aneg,
-                    const uint64_t* b, size_t bn, Value& out) {
+BRONZE_BIGINT_NOINLINE bool fastBarrettMod(const uint64_t* a, size_t an, bool aneg,
+                                           const uint64_t* b, size_t bn, Value& out) {
 #if defined(__SIZEOF_INT128__)
     if (bn == 4) return fastBarrettMod4(a, an, aneg, b, out);
 #endif
@@ -416,6 +414,26 @@ bool fastBarrettMod(const uint64_t* a, size_t an, bool aneg,
     return true;
 }
 
+BRONZE_BIGINT_NOINLINE bool fastDivMod1(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
+                                        uint64_t d, bool bneg, Value& out) {
+    if (!wantDiv) {
+        uint64_t rem = 0;
+        for (size_t i = an; i-- > 0;) {
+            uint64_t q = 0;
+            divmod128(rem, a[i], d, q, rem);
+        }
+        out = makeBigInt1(rem, aneg);
+        return true;
+    }
+    uint64_t qBuf[kFastLimbs];
+    uint64_t rem = 0;
+    for (size_t i = an; i-- > 0;) {
+        divmod128(rem, a[i], d, qBuf[i], rem);
+    }
+    out = rtMakeBigIntFromLimbs(qBuf, an, aneg != bneg);
+    return true;
+}
+
 BRONZE_BIGINT_NOINLINE bool knuthDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
                                              const uint64_t* b, size_t bn, bool bneg, Value& out) {
     uint64_t qBuf[kFastLimbs + 1];
@@ -431,16 +449,12 @@ BRONZE_BIGINT_NOINLINE bool knuthDivModSmall(bool wantDiv, const uint64_t* a, si
 
 bool fastDivModSmall(bool wantDiv, const uint64_t* a, size_t an, bool aneg,
                      const uint64_t* b, size_t bn, bool bneg, Value& out) {
-    if (bn == 1) {
-        uint64_t qBuf[kFastLimbs];
-        uint64_t rem = 0;
-        for (size_t i = an; i-- > 0;) {
-            divmod128(rem, a[i], b[0], qBuf[i], rem);
-        }
-        if (wantDiv) out = rtMakeBigIntFromLimbs(qBuf, an, aneg != bneg);
-        else out = rtMakeBigIntFromLimbs(rem ? &rem : nullptr, rem ? 1 : 0, aneg);
-        return true;
+#if defined(__SIZEOF_INT128__)
+    if (!wantDiv && bn == 4 && an >= 4 && an <= 8) {
+        if (fastPseudoMersenneMod4(a, an, aneg, b, out)) return true;
     }
+#endif
+    if (bn == 1) return fastDivMod1(wantDiv, a, an, aneg, b[0], bneg, out);
     if (!wantDiv && bn >= 2 && bn <= kBarrettMaxLimbs && an <= 2 * bn) {
         return fastBarrettMod(a, an, aneg, b, bn, out);
     }
