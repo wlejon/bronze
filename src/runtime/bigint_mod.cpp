@@ -238,6 +238,24 @@ Value fastBarrettMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b
     if (b[3] == 1 && (b[0] | b[1] | b[2]) == 0) {
         return rtMakeBigIntFromLimbs(a, 3, aneg);
     }
+    // Since fastDivModSmall is only entered for |a| >= b, when b >= 2^255 and
+    // |a| < 2^256 (an == 4), |a| < 2*b so |a| % b is a single 4-limb subtract.
+    if (an == 4 && (b[3] >> 63) != 0) {
+        uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+        uint64_t borrow = 0;
+        for (size_t i = 0; i < 4; ++i) {
+            const uint64_t av = a[i];
+            const uint64_t sub = b[i] + borrow;
+            const uint64_t c1 = sub < b[i] ? 1ULL : 0ULL;
+            const uint64_t diff = av - sub;
+            borrow = c1 | (av < sub ? 1ULL : 0ULL);
+            if (i == 0) r0 = diff;
+            else if (i == 1) r1 = diff;
+            else if (i == 2) r2 = diff;
+            else r3 = diff;
+        }
+        if (borrow == 0) return makeBigInt4(r0, r1, r2, r3, aneg);
+    }
     const BarrettEntry& e = getBarrettEntry(b, 4);
     const uint64_t* q1 = a + 3;
     const size_t q1Len = an - 3;
@@ -322,7 +340,7 @@ Value fastBarrettMod4(const uint64_t* a, size_t an, bool aneg, const uint64_t* b
     size_t rn = 5;
     while (rn > 0 && r[rn - 1] == 0) --rn;
     while (cmpMag(r, rn, b, 4) >= 0) rn = subMag(r, rn, b, 4, r);
-    return rtMakeBigIntFromLimbs(r, rn, aneg);
+    return makeBigInt4(rn > 0 ? r[0] : 0ULL, rn > 1 ? r[1] : 0ULL, rn > 2 ? r[2] : 0ULL, rn > 3 ? r[3] : 0ULL, aneg);
 }
 #endif
 

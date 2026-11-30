@@ -126,15 +126,9 @@ void view_element_store(Builder& b, Value* data, Value* idx, int kind, Value* v)
             with_alias_class(b.build_store_indexed(Type::i32(), data, idx, 4, v), kTypedElementAliasClass);
             return;
         case BRONZE_ABI_TA_KIND_INT16:
-        case BRONZE_ABI_TA_KIND_UINT16: {
-            Value* n = b.build_zext_i64(v);
-            with_alias_class(b.build_store_indexed(Type::i8(), data, idx, 2, 0, b.build_trunc_i8(n)),
-                             kTypedElementAliasClass);
-            with_alias_class(
-                b.build_store_indexed(Type::i8(), data, idx, 2, 1, b.build_trunc_i8(b.build_lshr(n, imm(b, 8)))),
-                kTypedElementAliasClass);
+        case BRONZE_ABI_TA_KIND_UINT16:
+            with_alias_class(b.build_store_indexed(Type::i16(), data, idx, 2, v), kTypedElementAliasClass);
             return;
-        }
         case BRONZE_ABI_TA_KIND_UINT8CLAMPED: {
             // ToUint8Clamp (7.1.12): NaN and anything not above 0 is 0, from
             // 255 up 255, else the nearest integer, a tie to the even one.
@@ -148,13 +142,11 @@ void view_element_store(Builder& b, Value* data, Value* idx, int kind, Value* v)
             Value* up = b.build_or(b.build_slt(half, d), b.build_and(b.build_eq(d, half), odd));
             Value* r = b.build_add(fi, b.build_select(up, b.build_iconst_i32(1), b.build_iconst_i32(0)));
             r = b.build_select(above0, r, b.build_iconst_i32(0));
-            with_alias_class(b.build_store_indexed(Type::i8(), data, idx, 1, b.build_trunc_i8(b.build_zext_i64(r))),
-                             kTypedElementAliasClass);
+            with_alias_class(b.build_store_indexed(Type::i8(), data, idx, 1, r), kTypedElementAliasClass);
             return;
         }
         default:  // INT8, UINT8
-            with_alias_class(b.build_store_indexed(Type::i8(), data, idx, 1, b.build_trunc_i8(b.build_zext_i64(v))),
-                             kTypedElementAliasClass);
+            with_alias_class(b.build_store_indexed(Type::i8(), data, idx, 1, v), kTypedElementAliasClass);
             return;
     }
 }

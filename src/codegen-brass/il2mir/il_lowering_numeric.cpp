@@ -255,6 +255,8 @@ Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, Bronze
     BasicBlock* num = b.append_block(prefix + "_num");
     BasicBlock* non_num = b.append_block(prefix + "_nonnum");
     BasicBlock* big = b.append_block(prefix + "_big");
+    BasicBlock* big_zero = b.append_block(prefix + "_big0");
+    BasicBlock* big_call = b.append_block(prefix + "_bigcall");
     BasicBlock* str_test = b.append_block(prefix + "_strtest");
     BasicBlock* str_chk = b.append_block(prefix + "_strchk");
     BasicBlock* str_cmp = b.append_block(prefix + "_strcmp");
@@ -281,10 +283,20 @@ Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, Bronze
     b.build_br_if(both_big, big, str_test);
 
     b.position_at_end(big);
+    Value* zero32_big = b.build_iconst_i32(0);
+    Value* nb = b.build_load(Type::i32(), bp, BRONZE_ABI_BIGINT_LIMB_COUNT_OFFSET);
+    b.build_br_if(b.build_eq(nb, zero32_big), big_zero, big_call);
+
+    b.position_at_end(big_zero);
+    Value* na = b.build_load(Type::i32(), ap, BRONZE_ABI_BIGINT_LIMB_COUNT_OFFSET);
+    Value* aneg = b.build_load(Type::i32(), ap, BRONZE_ABI_BIGINT_NEGATIVE_OFFSET);
+    Value* nz_cmp = b.build_select(b.build_ne(aneg, zero32_big), b.build_iconst_i32(-1), b.build_iconst_i32(1));
+    Value* cmp0 = b.build_select(b.build_eq(na, zero32_big), zero32_big, nz_cmp);
+    b.build_br(merge, {cmp_f64(cmp0, zero32_big)});
+
+    b.position_at_end(big_call);
     Value* cmp = b.build_call(prop.stub_sym(kBigIntCmpStub), Type::i32(), {ap, bp});
-    Value* zero = b.build_iconst_i32(0);
-    Value* bv = cmp_f64(cmp, zero);
-    b.build_br(merge, {bv});
+    b.build_br(merge, {cmp_f64(cmp, zero32_big)});
 
     // Inline flat non-empty Latin-1 string comparison (covers single-char
     // classifier checks and lexicographically distinct first bytes without
