@@ -1,4 +1,5 @@
 #include "check/solve_fn.h"
+#include "check/solve_fn_internal.h"
 
 #include <algorithm>
 #include <cctype>
@@ -7,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include <brass/verify/bv_incremental.hpp>
 #include <verify/bv_solver.hpp>
 
 #include "check/prove_equiv.h"
@@ -16,6 +18,7 @@ namespace bronze::check {
 namespace {
 
 using brass::verify::BVContext;
+using brass::verify::BVIncrementalSolver;
 using brass::verify::BVNodeId;
 using brass::verify::BVOp;
 using brass::verify::SolveOutcome;
@@ -55,7 +58,6 @@ const il::Function* findTargetFunction(const il::Module& mod, std::string_view f
     return nullptr;
 }
 
-// Find top-level `=>` outside parentheses/brackets/braces/strings.
 size_t findTopLevelFatArrow(std::string_view sv) {
     int parenDepth = 0;
     int braceDepth = 0;
@@ -89,17 +91,77 @@ size_t findTopLevelFatArrow(std::string_view sv) {
     return std::string_view::npos;
 }
 
-struct PreparedSolverContext {
-    il::Module mod;
-    const il::Function* fn = nullptr;
-    uint32_t numParams = 0;
-    std::vector<std::string> paramNames;
-    BVContext ctx;
-    std::vector<BVNodeId> argNodes;
-    BVNodeId retNode = 0;
-    BVNodeId retKind = 0;
-    BVNodeId goalCond = 0;
-};
+void refineModelIncremental(PreparedSolverContext& prep,
+                            BVIncrementalSolver& inc,
+                            BVNodeId activeCond,
+                            const SolveOptions& opts,
+                            std::vector<uint64_t>& model) {
+    if (!opts.minimizeResult || prep.numParams == 0) return;
+    for (uint32_t vi : prep.scalarVarIdx) {
+        if (vi == UINT32_MAX) return; // array params not refined lexicographically
+    }
+    static constexpr int32_t kSmallCandidates[] = {
+        0, 1, -1, 2, -2, 3, -3, 4, -4, 5, 6, 7, 8, 9, 10, 12, 16, 20, 24, 32, 42, 50, 64, 100
+    };
+    auto s32Of = [](uint64_t v) { return static_cast<int32_t>(static_cast<uint32_t>(v)); };
+    auto const64 = [&](int64_t v) { return prep.ctx.make_const(static_cast<uint64_t>(v), 64); };
+    BVNodeId held = activeCond;
+    inc.push();
+    for (uint32_t p = 0; p < prep.numParams; ++p) {
+        uint32_t vi = prep.scalarVarIdx[p];
+        uint64_t orig = model[vi];
+        int64_t origAbs = prep.use64Bit
+            ? std::llabs(static_cast<int64_t>(orig))
+            : std::abs(static_cast<int64_t>(s32Of(orig)));
+        if (origAbs < 0) origAbs = INT64_MAX; // guard LLONG_MIN
+        for (int32_t c : kSmallCandidates) {
+            if (std::abs(static_cast<int64_t>(c)) >= origAbs) continue;
+            model[vi] = prep.use64Bit
+                ? static_cast<uint64_t>(static_cast<int64_t>(c))
+                : static_cast<uint64_t>(static_cast<uint32_t>(c));
+            if (prep.ctx.eval_concrete(held, model) != 0) {
+                orig = model[vi];
+                origAbs = std::abs(static_cast<int64_t>(c));
+                break;
+            }
+            model[vi] = orig;
+        }
+        int64_t lo = 0;
+        int64_t hi = origAbs;
+        while (lo < hi) {
+            int64_t mid = lo + (hi - lo) / 2;
+            BVNodeId x = prep.argNodes[p];
+            BVNodeId within = prep.ctx.make_binary(
+                BVOp::And,
+                prep.ctx.make_binary(BVOp::Sge, x, const64(-mid)),
+                prep.ctx.make_binary(BVOp::Sle, x, const64(mid)));
+            auto r = inc.solve({within}, opts.maxConflicts, opts.timeoutMs);
+            if (r.status == SolveOutcome::Sat) {
+                std::vector<uint64_t> m = std::move(r.model);
+                if (m.size() < prep.ctx.vars().size()) m.resize(prep.ctx.vars().size(), 0);
+                if (prep.ctx.eval_concrete(held, m) == 0) break;
+                model = std::move(m);
+                hi = prep.use64Bit
+                    ? std::llabs(static_cast<int64_t>(model[vi]))
+                    : std::abs(static_cast<int64_t>(s32Of(model[vi])));
+                if (hi < 0) hi = INT64_MAX;
+            } else if (r.status == SolveOutcome::Unsat) {
+                lo = mid + 1;
+            } else {
+                break;
+            }
+        }
+        int64_t fixedVal = prep.use64Bit
+            ? static_cast<int64_t>(model[vi])
+            : static_cast<int64_t>(s32Of(model[vi]));
+        BVNodeId eqFixed = prep.ctx.make_binary(BVOp::Eq, prep.argNodes[p], const64(fixedVal));
+        held = prep.ctx.make_binary(BVOp::And, held, eqFixed);
+        inc.assert_true(eqFixed);
+    }
+    inc.pop();
+}
+
+}  // namespace
 
 bool prepareSolverContext(std::string_view fnSource,
                           const SolveOptions& opts,
@@ -126,7 +188,29 @@ bool prepareSolverContext(std::string_view fnSource,
     uint32_t firstSrc = static_cast<uint32_t>(prep.fn->firstSourceParam());
     prep.paramNames.reserve(prep.numParams);
     prep.argNodes.reserve(prep.numParams);
+    prep.scalarVarIdx.reserve(prep.numParams);
 
+    prep.use64Bit = (opts.bitWidth > 32) || opts.hasDomainMin64 ||
+                    opts.hasDomainMax64 || !opts.varBounds64.empty();
+    prep.heapTable = std::make_unique<SymbolicHeapTable>(prep.ctx, opts.floatParams);
+
+    auto makeScalarNode = [&](const std::string& vname, uint32_t& outVarIdx) -> BVNodeId {
+        if (opts.floatParams) {
+            BVNodeId fv = prep.ctx.make_var(vname, 64, true);
+            outVarIdx = static_cast<uint32_t>(prep.ctx.vars().size() - 1);
+            return fv;
+        }
+        if (prep.use64Bit) {
+            BVNodeId v64 = prep.ctx.make_var(vname, 64);
+            outVarIdx = static_cast<uint32_t>(prep.ctx.vars().size() - 1);
+            return v64;
+        }
+        BVNodeId raw32 = prep.ctx.make_var(vname, 32);
+        outVarIdx = static_cast<uint32_t>(prep.ctx.vars().size() - 1);
+        return prep.ctx.make_sext(raw32, 32);
+    };
+
+    std::vector<std::pair<BVNodeId, std::string>> boundedNodes;
     for (uint32_t i = 0; i < prep.numParams; ++i) {
         std::string pname;
         if ((firstSrc + i) < prep.fn->params.size()) {
@@ -135,11 +219,33 @@ bool prepareSolverContext(std::string_view fnSource,
         if (pname.empty()) pname = "arg_" + std::to_string(i);
         prep.paramNames.push_back(pname);
 
-        BVNodeId raw32 = prep.ctx.make_var("arg_" + std::to_string(i), 32);
-        prep.argNodes.push_back(prep.ctx.make_sext(raw32, 32));
+        auto arrIt = opts.arrayParamLengths.find(pname);
+        if (arrIt != opts.arrayParamLengths.end() && !opts.floatParams) {
+            uint32_t len = std::min<uint32_t>(arrIt->second, 64u);
+            std::vector<BVNodeId> elemNodes;
+            std::vector<uint32_t> elemIdx;
+            elemNodes.reserve(len);
+            elemIdx.reserve(len);
+            for (uint32_t k = 0; k < len; ++k) {
+                uint32_t vIdx = 0;
+                BVNodeId en = makeScalarNode("arr_" + std::to_string(i) + "_" + std::to_string(k), vIdx);
+                elemNodes.push_back(en);
+                elemIdx.push_back(vIdx);
+                boundedNodes.push_back({en, pname});
+            }
+            prep.heapTable->seedFixedArray("arg_" + std::to_string(i), len, elemNodes);
+            prep.arrayVarIndices[pname] = std::move(elemIdx);
+            prep.argNodes.push_back(prep.heapTable->getObjectToken("arg_" + std::to_string(i)));
+            prep.scalarVarIdx.push_back(UINT32_MAX);
+        } else {
+            uint32_t vIdx = 0;
+            BVNodeId sn = makeScalarNode("arg_" + std::to_string(i), vIdx);
+            prep.argNodes.push_back(sn);
+            prep.scalarVarIdx.push_back(vIdx);
+            boundedNodes.push_back({sn, pname});
+        }
     }
 
-    SymbolicHeapTable heapTable(prep.ctx);
     int32_t effMin = opts.domainMin;
     int32_t effMax = opts.domainMax;
     if (!opts.varBounds.empty()) {
@@ -160,119 +266,215 @@ bool prepareSolverContext(std::string_view fnSource,
             effMax = bMax;
         }
     }
-    heapTable.setDomainBounds(effMin, effMax);
-    heapTable.setNumericParams(true);
+    prep.heapTable->setDomainBounds(effMin, effMax);
+    prep.heapTable->setNumericParams(true);
 
     std::string reason;
     if (!evalIlFunctionSymbolic(prep.ctx, prep.mod, *prep.fn, prep.argNodes,
                                 /*strictJs32Bitwise=*/true, &prep.retNode, &reason,
-                                &heapTable, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                prep.heapTable.get(), nullptr, nullptr, nullptr, nullptr, nullptr,
                                 &prep.retKind)) {
         errOut = "function not symbolically decidable: " + reason;
         return false;
     }
-    if (std::string heapRead = parameterHeapReadReason(heapTable, prep.paramNames); !heapRead.empty()) {
+    if (std::string heapRead = parameterHeapReadReason(*prep.heapTable, prep.paramNames); !heapRead.empty()) {
         errOut = "function not symbolically decidable: " + heapRead;
         return false;
     }
 
     BVNodeId zero64 = prep.ctx.make_const(0, 64);
-    if (opts.matchReturnValue) {
-        BVNodeId targetNode = prep.ctx.make_const(static_cast<uint64_t>(opts.targetReturn), 64);
-        prep.goalCond = prep.ctx.make_binary(BVOp::Eq, prep.retNode, targetNode);
-    } else {
-        prep.goalCond = prep.ctx.make_binary(BVOp::Ne, prep.retNode, zero64);
+    prep.domainCond = prep.ctx.make_const(1, 1);
+
+    if (opts.floatParams) {
+        if (opts.matchFloatReturn || opts.matchReturnValue) {
+            double tf = opts.matchFloatReturn ? opts.targetFloat : static_cast<double>(opts.targetReturn);
+            uint64_t tbits = 0;
+            std::memcpy(&tbits, &tf, sizeof(tbits));
+            BVNodeId targetNode = prep.ctx.make_const(tbits, 64);
+            if (prep.ctx.width(prep.retNode) == 1) {
+                BVNodeId retF = prep.ctx.make_ite(prep.retNode,
+                    prep.ctx.make_const(0x3FF0000000000000ULL, 64), zero64);
+                prep.goalCond = prep.ctx.make_binary(BVOp::FEq, retF, targetNode, 1);
+            } else {
+                prep.goalCond = prep.ctx.make_binary(BVOp::FEq, prep.retNode, targetNode, 1);
+            }
+        } else {
+            if (prep.ctx.width(prep.retNode) == 1) {
+                prep.goalCond = prep.retNode;
+            } else {
+                auto boolOfFloatRet = [&](auto&& self, BVNodeId nid) -> BVNodeId {
+                    const auto& nd = prep.ctx.nodes()[nid];
+                    if (nd.width == 1) return nid;
+                    if (nd.op == BVOp::Const) {
+                        bool isZero = (nd.imm == 0ULL || nd.imm == 0x8000000000000000ULL);
+                        return prep.ctx.make_const(isZero ? 0ULL : 1ULL, 1);
+                    }
+                    if (nd.op == BVOp::Ite) {
+                        BVNodeId bt = self(self, nd.b);
+                        BVNodeId bf = self(self, nd.c);
+                        const auto& nbt = prep.ctx.nodes()[bt];
+                        const auto& nbf = prep.ctx.nodes()[bf];
+                        if (nbf.op == BVOp::Const && nbf.imm == 0ULL) {
+                            return prep.ctx.make_binary(BVOp::And, nd.a, bt, 1);
+                        }
+                        if (nbt.op == BVOp::Const && nbt.imm == 0ULL) {
+                            return prep.ctx.make_binary(BVOp::And, prep.ctx.make_unary(BVOp::Not, nd.a, 1), bf, 1);
+                        }
+                        return prep.ctx.make_ite(nd.a, bt, bf);
+                    }
+                    return prep.ctx.make_binary(BVOp::FNe, nid, zero64, 1);
+                };
+                prep.goalCond = boolOfFloatRet(boolOfFloatRet, prep.retNode);
+            }
+        }
+
+        for (const auto& [bnode, pname] : boundedNodes) {
+            double lo = opts.floatMin;
+            double hi = opts.floatMax;
+            auto fit = opts.floatVarBounds.find(pname);
+            if (fit != opts.floatVarBounds.end()) {
+                lo = std::max(lo, fit->second.first);
+                hi = std::min(hi, fit->second.second);
+            }
+            uint64_t loBits = 0, hiBits = 0;
+            std::memcpy(&loBits, &lo, sizeof(loBits));
+            std::memcpy(&hiBits, &hi, sizeof(hiBits));
+            BVNodeId fge = prep.ctx.make_binary(BVOp::FGe, bnode, prep.ctx.make_const(loBits, 64), 1);
+            BVNodeId fle = prep.ctx.make_binary(BVOp::FLe, bnode, prep.ctx.make_const(hiBits, 64), 1);
+            prep.domainCond = prep.ctx.make_binary(BVOp::And, prep.domainCond,
+                prep.ctx.make_binary(BVOp::And, fge, fle, 1), 1);
+        }
+        prep.goalCond = prep.ctx.make_binary(BVOp::And, prep.goalCond, prep.domainCond, 1);
+        return true;
     }
 
-    for (uint32_t i = 0; i < prep.numParams; ++i) {
-        int32_t lo = opts.domainMin;
-        int32_t hi = opts.domainMax;
-        auto it = opts.varBounds.find(prep.paramNames[i]);
-        if (it != opts.varBounds.end()) {
-            lo = std::max(lo, it->second.first);
-            hi = std::min(hi, it->second.second);
+    if (opts.matchReturnValue) {
+        BVNodeId targetNode = prep.ctx.make_const(static_cast<uint64_t>(opts.targetReturn), 64);
+        prep.goalCond = prep.ctx.make_binary(BVOp::Eq, prep.retNode, targetNode, 1);
+    } else {
+        prep.goalCond = prep.ctx.make_binary(BVOp::Ne, prep.retNode, zero64, 1);
+    }
+
+    for (const auto& [bnode, pname] : boundedNodes) {
+        if (prep.use64Bit) {
+            if (opts.isUnsigned && opts.bitWidth == 64 &&
+                !opts.hasDomainMin64 && !opts.hasDomainMax64 &&
+                opts.varBounds64.find(pname) == opts.varBounds64.end()) {
+                continue;
+            }
+            if (opts.isUnsigned) {
+                uint64_t lo = opts.hasDomainMin64 ? static_cast<uint64_t>(opts.domainMin64) : 0ULL;
+                uint64_t hi = opts.hasDomainMax64
+                    ? static_cast<uint64_t>(opts.domainMax64)
+                    : ((opts.bitWidth >= 64) ? ~0ULL : ((1ULL << opts.bitWidth) - 1ULL));
+                auto it64 = opts.varBounds64.find(pname);
+                if (it64 != opts.varBounds64.end()) {
+                    lo = std::max(lo, static_cast<uint64_t>(it64->second.first));
+                    hi = std::min(hi, static_cast<uint64_t>(it64->second.second));
+                }
+                if (lo > 0ULL) {
+                    BVNodeId loNode = prep.ctx.make_const(lo, 64);
+                    prep.domainCond = prep.ctx.make_binary(
+                        BVOp::And, prep.domainCond, prep.ctx.make_binary(BVOp::Uge, bnode, loNode, 1), 1);
+                }
+                if (hi < ~0ULL) {
+                    BVNodeId hiNode = prep.ctx.make_const(hi, 64);
+                    prep.domainCond = prep.ctx.make_binary(
+                        BVOp::And, prep.domainCond, prep.ctx.make_binary(BVOp::Ule, bnode, hiNode, 1), 1);
+                }
+            } else {
+                int64_t lo = opts.hasDomainMin64
+                    ? opts.domainMin64
+                    : ((opts.bitWidth >= 64) ? INT64_MIN : -(1LL << (opts.bitWidth - 1)));
+                int64_t hi = opts.hasDomainMax64
+                    ? opts.domainMax64
+                    : ((opts.bitWidth >= 64) ? INT64_MAX : ((1LL << (opts.bitWidth - 1)) - 1LL));
+                if (!opts.hasDomainMin64 && opts.domainMin > INT32_MIN) {
+                    lo = std::max<int64_t>(lo, opts.domainMin);
+                }
+                if (!opts.hasDomainMax64 && opts.domainMax < INT32_MAX) {
+                    hi = std::min<int64_t>(hi, opts.domainMax);
+                }
+                auto it64 = opts.varBounds64.find(pname);
+                if (it64 != opts.varBounds64.end()) {
+                    lo = std::max(lo, it64->second.first);
+                    hi = std::min(hi, it64->second.second);
+                }
+                if (lo > INT64_MIN) {
+                    BVNodeId loNode = prep.ctx.make_const(static_cast<uint64_t>(lo), 64);
+                    prep.domainCond = prep.ctx.make_binary(
+                        BVOp::And, prep.domainCond, prep.ctx.make_binary(BVOp::Sge, bnode, loNode, 1), 1);
+                }
+                if (hi < INT64_MAX) {
+                    BVNodeId hiNode = prep.ctx.make_const(static_cast<uint64_t>(hi), 64);
+                    prep.domainCond = prep.ctx.make_binary(
+                        BVOp::And, prep.domainCond, prep.ctx.make_binary(BVOp::Sle, bnode, hiNode, 1), 1);
+                }
+            }
+        } else {
+            int32_t lo = opts.domainMin;
+            int32_t hi = opts.domainMax;
+            auto it = opts.varBounds.find(pname);
+            if (it != opts.varBounds.end()) {
+                lo = std::max(lo, it->second.first);
+                hi = std::min(hi, it->second.second);
+            }
+            if (lo > INT32_MIN) {
+                BVNodeId loNode = prep.ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(lo)), 64);
+                prep.domainCond = prep.ctx.make_binary(
+                    BVOp::And, prep.domainCond, prep.ctx.make_binary(BVOp::Sge, bnode, loNode, 1), 1);
+            }
+            if (hi < INT32_MAX) {
+                BVNodeId hiNode = prep.ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(hi)), 64);
+                prep.domainCond = prep.ctx.make_binary(
+                    BVOp::And, prep.domainCond, prep.ctx.make_binary(BVOp::Sle, bnode, hiNode, 1), 1);
+            }
         }
-        if (lo > INT32_MIN) {
-            BVNodeId loNode = prep.ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(lo)), 64);
-            prep.goalCond = prep.ctx.make_binary(
-                BVOp::And, prep.goalCond, prep.ctx.make_binary(BVOp::Sge, prep.argNodes[i], loNode));
-        }
-        if (hi < INT32_MAX) {
-            BVNodeId hiNode = prep.ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(hi)), 64);
-            prep.goalCond = prep.ctx.make_binary(
-                BVOp::And, prep.goalCond, prep.ctx.make_binary(BVOp::Sle, prep.argNodes[i], hiNode));
-        }
+    }
+
+    if (prep.ctx.nodes()[prep.domainCond].op != BVOp::Const ||
+        prep.ctx.nodes()[prep.domainCond].imm != 1ULL) {
+        prep.goalCond = prep.ctx.make_binary(BVOp::And, prep.goalCond, prep.domainCond, 1);
     }
 
     return true;
 }
 
-// opts.minimize: the smallest |value| of each parameter in turn, the earlier
-// ones held at theirs. The usual small answers are tried first, one concrete
-// evaluation each; then a binary search on |x| <= B asks the solver whether a
-// smaller value exists, so the answer is the least one and not only the least
-// in a list. A query that comes back unknown ends that parameter's search
-// with the value it has, which still satisfies the goal.
-void refineModelIfRequested(PreparedSolverContext& prep,
-                            BVNodeId activeCond,
-                            const SolveOptions& opts,
-                            std::vector<uint64_t>& model) {
-    if (!opts.minimizeResult || prep.numParams == 0) return;
-    static constexpr int32_t kSmallCandidates[] = {
-        0, 1, -1, 2, -2, 3, -3, 4, -4, 5, 6, 7, 8, 9, 10, 12, 16, 20, 24, 32, 42, 50, 64, 100
-    };
-    auto s32Of = [](uint64_t v) { return static_cast<int32_t>(static_cast<uint32_t>(v)); };
-    auto const64 = [&](int64_t v) { return prep.ctx.make_const(static_cast<uint64_t>(v), 64); };
-    BVNodeId held = activeCond;
-    for (uint32_t p = 0; p < prep.numParams; ++p) {
-        uint64_t orig = model[p];
-        int64_t origAbs = std::abs(static_cast<int64_t>(s32Of(orig)));
-        for (int32_t c : kSmallCandidates) {
-            if (std::abs(static_cast<int64_t>(c)) >= origAbs) continue;
-            model[p] = static_cast<uint64_t>(static_cast<uint32_t>(c));
-            if (prep.ctx.eval_concrete(held, model) != 0) {
-                orig = model[p];
-                origAbs = std::abs(static_cast<int64_t>(c));
-                break;
-            }
-            model[p] = orig;
-        }
-        // The model satisfies `held` with |x_p| == origAbs; find the least bound
-        // that still has a solution.
-        int64_t lo = 0;
-        int64_t hi = origAbs;
-        while (lo < hi) {
-            int64_t mid = lo + (hi - lo) / 2;
-            BVNodeId x = prep.argNodes[p];
-            BVNodeId within = prep.ctx.make_binary(
-                BVOp::And, prep.ctx.make_binary(BVOp::Sge, x, const64(-mid)),
-                prep.ctx.make_binary(BVOp::Sle, x, const64(mid)));
-            SolveOutcome r = brass::verify::solve_nonzero(
-                prep.ctx, prep.ctx.make_binary(BVOp::And, held, within), opts.maxConflicts);
-            if (r.status == SolveOutcome::Sat) {
-                std::vector<uint64_t> m = r.model;
-                if (m.size() < prep.numParams) m.resize(prep.numParams, 0);
-                if (prep.ctx.eval_concrete(held, m) == 0) break;  // never trust a model that fails
-                model = std::move(m);
-                hi = std::abs(static_cast<int64_t>(s32Of(model[p])));
-            } else if (r.status == SolveOutcome::Unsat) {
-                lo = mid + 1;
-            } else {
-                break;
-            }
-        }
-        held = prep.ctx.make_binary(
-            BVOp::And, held,
-            prep.ctx.make_binary(BVOp::Eq, prep.argNodes[p], const64(s32Of(model[p]))));
+bool lowerExtraPredicate(PreparedSolverContext& prep,
+                         std::string_view fnSource,
+                         std::string_view virtualName,
+                         BVNodeId& outRetNode,
+                         std::string& errOut) {
+    std::string detectedName;
+    std::string norm = normalizeJsFunctionSource(fnSource, &detectedName, "__solve_extra");
+    il::Module mod;
+    if (!lowerSingleSourceForEquiv(norm, virtualName, mod, &errOut)) {
+        return false;
     }
+    const il::Function* fn = findTargetFunction(mod, detectedName);
+    if (!fn) {
+        errOut = "no target function found in source";
+        return false;
+    }
+    if (std::string freeVar = freeVariableReason(mod); !freeVar.empty()) {
+        errOut = "function not symbolically decidable: " + freeVar;
+        return false;
+    }
+    std::vector<BVNodeId> callArgs;
+    uint32_t argc = static_cast<uint32_t>(fn->callerParamCount());
+    callArgs.reserve(argc);
+    for (uint32_t i = 0; i < argc; ++i) {
+        if (i < prep.argNodes.size()) callArgs.push_back(prep.argNodes[i]);
+        else callArgs.push_back(prep.ctx.make_const(0, 64));
+    }
+    std::string reason;
+    if (!evalIlFunctionSymbolic(prep.ctx, mod, *fn, callArgs, true, &outRetNode, &reason, prep.heapTable.get())) {
+        errOut = "function not symbolically decidable: " + reason;
+        return false;
+    }
+    return true;
 }
 
-}  // namespace
-
-// The heap model gives a parameter read as an object (`x.length`, `x[0]`,
-// `String(x).length`) fresh unknowns of its own. They are not parameters, so
-// the model solve reports would leave out values the answer depends on, and
-// for an int32 parameter such a read does not exist at all.
 std::string parameterHeapReadReason(const SymbolicHeapTable& heapTable,
                                     const std::vector<std::string>& paramNames) {
     for (const std::string& path : heapTable.varPaths()) {
@@ -310,9 +512,7 @@ std::string normalizeJsFunctionSource(std::string_view raw,
     if (!trimmed.empty() && trimmed.back() == ';') {
         trimmed = trimView(trimmed.substr(0, trimmed.size() - 1));
     }
-    // Strip enclosing parentheses if the entire function was wrapped like `(function(x){...})`
     if (trimmed.size() >= 2 && trimmed.front() == '(' && trimmed.back() == ')') {
-        // Check if matching closing paren is at the very end
         int depth = 0;
         bool wrapsAll = true;
         char quote = 0;
@@ -338,7 +538,6 @@ std::string normalizeJsFunctionSource(std::string_view raw,
         }
     }
 
-    // Check if it starts with `export function` or `function`
     std::string_view rest = trimmed;
     bool hasExport = false;
     if (rest.rfind("export ", 0) == 0 || rest.rfind("export\t", 0) == 0 || rest.rfind("export\n", 0) == 0) {
@@ -348,11 +547,9 @@ std::string normalizeJsFunctionSource(std::string_view raw,
     if (rest.rfind("function", 0) == 0 && (rest.size() == 8 || !isIdentChar(rest[8]))) {
         std::string_view afterFn = trimView(rest.substr(8));
         if (!afterFn.empty() && afterFn.front() == '(') {
-            // Anonymous `function(a, b) { ... }`
             if (outFnName) *outFnName = std::string(defaultName);
             return "export function " + std::string(defaultName) + std::string(afterFn);
         }
-        // Named function: extract identifier if outFnName requested
         if (outFnName) {
             size_t len = 0;
             while (len < afterFn.size() && isIdentChar(afterFn[len])) ++len;
@@ -364,7 +561,6 @@ std::string normalizeJsFunctionSource(std::string_view raw,
         return "export " + std::string(trimmed);
     }
 
-    // Check for top-level arrow function `(a, b) => ...` or `x => ...`
     size_t arrowPos = findTopLevelFatArrow(trimmed);
     if (arrowPos != std::string_view::npos) {
         std::string_view paramsPart = trimView(trimmed.substr(0, arrowPos));
@@ -387,6 +583,11 @@ std::string normalizeJsFunctionSource(std::string_view raw,
 }
 
 SolveResult solveJsFunction(std::string_view fnSource, const SolveOptions& opts) {
+    if (opts.floatParams || !opts.minimizeExprSource.empty() || !opts.maximizeExprSource.empty() ||
+        !opts.softConstraints.empty() || !opts.namedConstraints.empty()) {
+        return solveJsFunctionExtended(fnSource, opts);
+    }
+
     auto t0 = std::chrono::steady_clock::now();
     SolveResult result;
 
@@ -399,31 +600,64 @@ SolveResult solveJsFunction(std::string_view fnSource, const SolveOptions& opts)
     }
 
     result.paramNames = prep.paramNames;
-    SolveOutcome satRes = brass::verify::solve_nonzero(prep.ctx, prep.goalCond, opts.maxConflicts);
+    std::vector<uint64_t> model;
+    SolveOutcome::Status st = SolveOutcome::Unknown;
+
+    if (opts.timeoutMs == 0 && !opts.minimizeResult) {
+        SolveOutcome satRes = brass::verify::solve_nonzero(prep.ctx, prep.goalCond, opts.maxConflicts);
+        st = satRes.status;
+        model = std::move(satRes.model);
+    } else {
+        BVIncrementalSolver inc(prep.ctx);
+        if (!inc.assert_true(prep.goalCond)) {
+            st = SolveOutcome::Unsat;
+        } else {
+            auto satRes = inc.solve({}, opts.maxConflicts, opts.timeoutMs);
+            st = satRes.status;
+            if (st == SolveOutcome::Sat) {
+                model = std::move(satRes.model);
+                if (model.size() < prep.ctx.vars().size()) model.resize(prep.ctx.vars().size(), 0);
+                refineModelIncremental(prep, inc, prep.goalCond, opts, model);
+            }
+        }
+    }
+
     auto t1 = std::chrono::steady_clock::now();
     result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-    if (satRes.status == SolveOutcome::Unsat) {
+    if (st == SolveOutcome::Unsat) {
         result.status = SolveStatus::Unsat;
         return result;
     }
-    if (satRes.status != SolveOutcome::Sat) {
+    if (st != SolveOutcome::Sat) {
         result.status = SolveStatus::Unknown;
         result.error = "SMT solver returned UNKNOWN";
         return result;
     }
 
     result.status = SolveStatus::Sat;
-    std::vector<uint64_t> model = satRes.model;
-    if (model.size() < prep.numParams) model.resize(prep.numParams, 0);
-    refineModelIfRequested(prep, prep.goalCond, opts, model);
+    if (model.size() < prep.ctx.vars().size()) model.resize(prep.ctx.vars().size(), 0);
+
+    auto readScalar = [&](uint32_t vi) -> int64_t {
+        if (prep.use64Bit) return static_cast<int64_t>(model[vi]);
+        int32_t s32 = static_cast<int32_t>(static_cast<uint32_t>(model[vi]));
+        model[vi] = static_cast<uint64_t>(static_cast<uint32_t>(s32));
+        return static_cast<int64_t>(s32);
+    };
 
     result.args.resize(prep.numParams, 0);
     for (uint32_t i = 0; i < prep.numParams; ++i) {
-        int32_t s32 = static_cast<int32_t>(static_cast<uint32_t>(model[i]));
-        result.args[i] = static_cast<int64_t>(s32);
-        result.modelMap[prep.paramNames[i]] = result.args[i];
-        model[i] = static_cast<uint64_t>(static_cast<uint32_t>(s32));
+        uint32_t vi = prep.scalarVarIdx[i];
+        if (vi != UINT32_MAX) {
+            result.args[i] = readScalar(vi);
+            result.modelMap[prep.paramNames[i]] = result.args[i];
+        } else {
+            const auto& elemIdx = prep.arrayVarIndices[prep.paramNames[i]];
+            std::vector<int64_t> arrVals;
+            arrVals.reserve(elemIdx.size());
+            for (uint32_t evi : elemIdx) arrVals.push_back(readScalar(evi));
+            result.arrayModels[prep.paramNames[i]] = std::move(arrVals);
+        }
     }
     result.returnValue = static_cast<int64_t>(prep.ctx.eval_concrete(prep.retNode, model));
     return result;
@@ -441,12 +675,27 @@ SolveAllResult solveAllJsFunction(std::string_view fnSource,
         return result;
     }
     result.paramNames = prep.paramNames;
-    result.stop = SolveStatus::Sat;  // the limit, unless a query says otherwise
+    result.stop = SolveStatus::Sat;
     if (maxSolutions == 0) return result;
 
-    BVNodeId activeCond = prep.goalCond;
+    std::vector<uint32_t> blockVarIndices;
+    for (uint32_t i = 0; i < prep.numParams; ++i) {
+        if (prep.scalarVarIdx[i] != UINT32_MAX) {
+            blockVarIndices.push_back(prep.scalarVarIdx[i]);
+        } else {
+            const auto& elemIdx = prep.arrayVarIndices[prep.paramNames[i]];
+            blockVarIndices.insert(blockVarIndices.end(), elemIdx.begin(), elemIdx.end());
+        }
+    }
+
+    BVIncrementalSolver inc(prep.ctx);
+    if (!inc.assert_true(prep.goalCond)) {
+        result.stop = SolveStatus::Unsat;
+        return result;
+    }
+
     for (size_t k = 0; k < maxSolutions; ++k) {
-        SolveOutcome satRes = brass::verify::solve_nonzero(prep.ctx, activeCond, opts.maxConflicts);
+        auto satRes = inc.solve({}, opts.maxConflicts, opts.timeoutMs);
         if (satRes.status == SolveOutcome::Unsat) {
             result.stop = SolveStatus::Unsat;
             break;
@@ -456,25 +705,32 @@ SolveAllResult solveAllJsFunction(std::string_view fnSource,
             break;
         }
 
-        std::vector<uint64_t> model = satRes.model;
-        if (model.size() < prep.numParams) model.resize(prep.numParams, 0);
-        refineModelIfRequested(prep, activeCond, opts, model);
+        std::vector<uint64_t> model = std::move(satRes.model);
+        if (model.size() < prep.ctx.vars().size()) model.resize(prep.ctx.vars().size(), 0);
+        refineModelIncremental(prep, inc, prep.goalCond, opts, model);
 
         std::vector<int64_t> tuple(prep.numParams, 0);
-        BVNodeId diffClause = 0;
         for (uint32_t i = 0; i < prep.numParams; ++i) {
-            int32_t s32 = static_cast<int32_t>(static_cast<uint32_t>(model[i]));
-            tuple[i] = static_cast<int64_t>(s32);
-            BVNodeId valNode = prep.ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(s32)), 64);
-            BVNodeId neNode = prep.ctx.make_binary(BVOp::Ne, prep.argNodes[i], valNode);
-            diffClause = (i == 0) ? neNode : prep.ctx.make_binary(BVOp::Or, diffClause, neNode);
+            uint32_t vi = prep.scalarVarIdx[i];
+            if (vi != UINT32_MAX) {
+                if (prep.use64Bit) {
+                    tuple[i] = static_cast<int64_t>(model[vi]);
+                } else {
+                    int32_t s32 = static_cast<int32_t>(static_cast<uint32_t>(model[vi]));
+                    tuple[i] = static_cast<int64_t>(s32);
+                    model[vi] = static_cast<uint64_t>(static_cast<uint32_t>(s32));
+                }
+            }
         }
         result.solutions.push_back(std::move(tuple));
-        if (prep.numParams == 0) {
-            result.stop = SolveStatus::Unsat;  // the one empty tuple is every solution
+        if (blockVarIndices.empty()) {
+            result.stop = SolveStatus::Unsat;
             break;
         }
-        activeCond = prep.ctx.make_binary(BVOp::And, activeCond, diffClause);
+        if (!inc.block_model(blockVarIndices, model)) {
+            result.stop = SolveStatus::Unsat;
+            break;
+        }
     }
     return result;
 }
@@ -494,10 +750,12 @@ bool evalConcreteJsFunction(std::string_view fnSource,
         if (errorOut) *errorOut = errMsg;
         return false;
     }
-    std::vector<uint64_t> model(prep.numParams, 0);
+    std::vector<uint64_t> model(prep.ctx.vars().size(), 0);
     for (uint32_t i = 0; i < prep.numParams && i < args.size(); ++i) {
-        int32_t s32 = static_cast<int32_t>(args[i]);
-        model[i] = static_cast<uint64_t>(static_cast<uint32_t>(s32));
+        if (prep.scalarVarIdx[i] != UINT32_MAX) {
+            int32_t s32 = static_cast<int32_t>(args[i]);
+            model[prep.scalarVarIdx[i]] = static_cast<uint64_t>(static_cast<uint32_t>(s32));
+        }
     }
     int64_t retVal = static_cast<int64_t>(prep.ctx.eval_concrete(prep.retNode, model));
     if (outReturn) *outReturn = retVal;

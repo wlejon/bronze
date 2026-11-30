@@ -91,6 +91,18 @@ void SymbolicHeapTable::markArrayRoot(const std::string& basePath) {
     usedBoundedArrayLen_ = true;
 }
 
+void SymbolicHeapTable::seedFixedArray(const std::string& basePath,
+                                       uint32_t len,
+                                       const std::vector<BVNodeId>& elemNodes) {
+    if (basePath.empty()) return;
+    arrayRoots_.insert(basePath);
+    fixedArrayLens_[basePath] = len;
+    initialVals_[basePath + ".length"] = ctx_.make_const(len, 64);
+    for (uint32_t i = 0; i < len && i < elemNodes.size(); ++i) {
+        initialVals_[basePath + "." + std::to_string(i)] = elemNodes[i];
+    }
+}
+
 BVNodeId SymbolicHeapTable::buildBoundedSeqConstraintCond() {
     if (boundedLenPaths_.empty() && charCodePaths_.empty()) return 0;
     BVNodeId conj = 0;
@@ -428,7 +440,8 @@ bool SymbolicHeapState::evalPropGet(SymbolicHeapTable& table,
     int64_t constIdx = 0;
     std::string base;
     if (parseConstElemPath(path, base, constIdx)) {
-        if (constIdx < 0) {
+        uint32_t faLen = table.fixedArrayLen(base);
+        if (constIdx < 0 || (faLen > 0 && static_cast<uint64_t>(constIdx) >= faLen)) {
             if (outIsUndefined) *outIsUndefined = true;
             outVal = ctx.make_const(0, 64);
             return true;
@@ -460,6 +473,11 @@ bool SymbolicHeapState::evalPropGet(SymbolicHeapTable& table,
         return true;
     }
     if (key == "length") {
+        uint32_t faLen = table.fixedArrayLen(recvBase);
+        if (faLen > 0) {
+            outVal = ctx.make_const(faLen, 64);
+            return true;
+        }
         bool asStr = isStringPath(recvBase) || table.isStringRoot(recvBase) || table.preferStringSeq();
         outVal = table.getBoundedLenVal(path, asStr);
         return true;
@@ -539,11 +557,15 @@ bool SymbolicHeapState::evalElemGet(SymbolicHeapTable& table,
     auto it = objPaths.find(recvId);
     if (it == objPaths.end()) return false;
     std::string base = resolveObjPath(it->second);
-    if (table.hasBoundedLen(base) || stringPaths.count(base) || arrayPaths.count(base)) {
+    if (table.hasBoundedLen(base) || table.fixedArrayLen(base) > 0 ||
+        stringPaths.count(base) || arrayPaths.count(base)) {
         BVNodeId lenNode = 0;
         evalPropGet(table, recvId, "length", il::kNoValue, lenNode);
+        size_t seqLim = (table.fixedArrayLen(base) > 0)
+                            ? static_cast<size_t>(table.fixedArrayLen(base))
+                            : kMaxBoundedSeqLen;
         BVNodeId res = ctx.make_const(0, 64);
-        for (size_t k = 0; k < kMaxBoundedSeqLen; ++k) {
+        for (size_t k = 0; k < seqLim; ++k) {
             BVNodeId elemK = 0;
             evalPropGet(table, recvId, std::to_string(k), il::kNoValue, elemK);
             BVNodeId kConst = ctx.make_const(k, 64);
@@ -622,6 +644,9 @@ BVNodeId SymbolicHeapState::getFinalValue(SymbolicHeapTable& table,
     if (isSyntheticNoInitialVarPath(path)) return table.ctx().make_const(0, 64);
     if (path.size() > 7 && path.compare(path.size() - 7, 7, ".length") == 0) {
         std::string base = path.substr(0, path.size() - 7);
+        if (uint32_t faLen = table.fixedArrayLen(base); faLen > 0) {
+            return table.ctx().make_const(faLen, 64);
+        }
         if (table.hasBoundedLen(base)) {
             return table.getBoundedLenVal(path, table.isStringRoot(base));
         }

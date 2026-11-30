@@ -30,6 +30,12 @@ struct LayoutBoxSpec {
     int32_t aspectDen = 0;
 };
 
+struct LayoutSoftConstraint {
+    std::string expr;
+    uint64_t weight = 1;
+    std::string label;
+};
+
 struct LayoutSpec {
     bool hasContainer = true;
     int32_t containerW = 1920;
@@ -40,7 +46,12 @@ struct LayoutSpec {
     int32_t globalSnapGrid = 0;
     std::vector<LayoutBoxSpec> boxes;
     std::vector<std::string> constraints;
+    std::vector<LayoutSoftConstraint> softConstraints;
+    std::string minimizeExpr;
+    std::string maximizeExpr;
     std::string predicateFnSource;
+    uint32_t maxConflicts = 10000;
+    uint64_t timeoutMs = 0;
 };
 
 struct SolvedBox {
@@ -59,6 +70,13 @@ struct LayoutSolution {
     std::vector<SolvedBox> boxList;
     std::unordered_map<std::string, SolvedBox> boxes;
     std::unordered_map<std::string, int64_t> vars;
+    std::vector<std::string> unsatCore;
+    uint64_t softCost = 0;
+    bool optimal = true;
+    std::vector<std::string> satisfiedSoft;
+    std::vector<std::string> violatedSoft;
+    bool hasObjectiveValue = false;
+    int64_t objectiveValue = 0;
     double solveTimeMs = 0.0;
     std::string error;
 

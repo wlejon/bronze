@@ -18,6 +18,7 @@ bronze_add_module(check
         deterministic_check.cpp
         synth_tests.cpp
         solve_fn.cpp
+        solve_fn_ext.cpp
         cegis_optimize.cpp
         cegis_dag_enum.cpp
         cegis_superopt.cpp

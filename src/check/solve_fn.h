@@ -22,25 +22,69 @@ enum class SolveStatus : uint8_t {
 
 const char* solveStatusTag(SolveStatus status);
 
+struct SoftConstraintSpec {
+    std::string fnSource;
+    uint64_t weight = 1;
+    std::string label;
+};
+
 struct SolveOptions {
     int64_t targetReturn = 1;
     bool matchReturnValue = false;
+    double targetFloat = 0.0;
+    bool matchFloatReturn = false;
+
     int32_t domainMin = INT32_MIN;
     int32_t domainMax = INT32_MAX;
     std::unordered_map<std::string, std::pair<int32_t, int32_t>> varBounds;
+
+    // Extended 1..64-bit integer options
+    uint32_t bitWidth = 32;
+    bool isUnsigned = false;
+    bool hasDomainMin64 = false;
+    int64_t domainMin64 = INT64_MIN;
+    bool hasDomainMax64 = false;
+    int64_t domainMax64 = INT64_MAX;
+    std::unordered_map<std::string, std::pair<int64_t, int64_t>> varBounds64;
+
+    // Continuous IEEE-754 float domain options (when floatParams == true)
+    bool floatParams = false;
+    double floatMin = -1e6;
+    double floatMax = 1e6;
+    std::unordered_map<std::string, std::pair<double, double>> floatVarBounds;
+
+    // Fixed-length symbolic array parameters: paramName -> length
+    std::unordered_map<std::string, uint32_t> arrayParamLengths;
+
     bool minimizeResult = false;
+    std::string minimizeExprSource;
+    std::string maximizeExprSource;
+
+    std::vector<SoftConstraintSpec> softConstraints;
+    std::vector<std::pair<std::string, std::string>> namedConstraints; // (label, fnSource)
+
     std::string fnName;
-    // The CDCL conflict budget of each solver query; a query that exhausts it
-    // answers Unknown.
     uint32_t maxConflicts = 10000;
+    uint64_t timeoutMs = 0;
 };
 
 struct SolveResult {
     SolveStatus status = SolveStatus::Unknown;
     std::vector<int64_t> args;
+    std::vector<double> floatArgs;
+    bool hasFloatArgs = false;
     std::vector<std::string> paramNames;
     std::unordered_map<std::string, int64_t> modelMap;
+    std::unordered_map<std::string, std::vector<int64_t>> arrayModels;
     int64_t returnValue = 0;
+    double floatReturnValue = 0.0;
+    bool hasObjectiveValue = false;
+    int64_t objectiveValue = 0;
+    uint64_t softCost = 0;
+    bool optimal = true;
+    std::vector<std::string> satisfiedSoft;
+    std::vector<std::string> violatedSoft;
+    std::vector<std::string> unsatCore;
     double solveTimeMs = 0.0;
     std::string error;
 
@@ -48,24 +92,13 @@ struct SolveResult {
     bool unsat() const { return status == SolveStatus::Unsat; }
 };
 
-// Normalizes arrow functions `(a, b) => expr`, `(a, b) => { ... }`, `x => expr`,
-// or anonymous `function(a, b) { ... }` into a valid named module function
-// declaration `export function __solve_target(a, b) { ... }`.
 std::string normalizeJsFunctionSource(std::string_view raw,
                                       std::string* outFnName = nullptr,
                                       std::string_view defaultName = "__solve_target");
 
-// Symbolically lowers a JS function (or arrow function) to Brass bitvector SMT
-// and solves for concrete 32-bit signed integer arguments that satisfy the
-// predicate (`ret != 0` when `matchReturnValue == false`, or `ret == targetReturn`
-// when `matchReturnValue == true`).
 SolveResult solveJsFunction(std::string_view fnSource,
                             const SolveOptions& opts = {});
 
-// Why solveAllJsFunction stopped: `stop` is Unsat when the solutions are all
-// there are, Sat when it reached maxSolutions (more may exist), Unknown when a
-// query exhausted its budget (more may exist), Error when the function could
-// not be modelled (`error` says why, `solutions` is empty).
 struct SolveAllResult {
     std::vector<std::vector<int64_t>> solutions;
     std::vector<std::string> paramNames;
@@ -73,26 +106,19 @@ struct SolveAllResult {
     std::string error;
 };
 
-// Iteratively solves for up to `maxSolutions` distinct concrete argument tuples
-// satisfying `fnSource` by adding blocking clauses `!(arg_0 == m_0 && ...)`
-// after each satisfying assignment.
 SolveAllResult solveAllJsFunction(std::string_view fnSource,
                                   size_t maxSolutions = 10,
                                   const SolveOptions& opts = {});
 
-// Where every parameter is a 32-bit integer (solve, layout predicates): ""
-// when the evaluation read no parameter as a string, array or object, else
-// the reason naming the parameter and the read.
+std::string exportJsFunctionSmt2(std::string_view fnSource,
+                                 const SolveOptions& opts = {},
+                                 std::string* errOut = nullptr);
+
 std::string parameterHeapReadReason(const SymbolicHeapTable& heapTable,
                                     const std::vector<std::string>& paramNames);
 
-// The JS kind of a concrete result: `*outReturn` is the number, 1/0 for a
-// boolean, 0 for undefined / null.
 enum class ConcreteResultKind : uint8_t { Number = 0, Boolean = 1, Nullish = 2 };
 
-// Evaluates a symbolically decidable JS function on concrete 32-bit integer
-// arguments via Brass's bitvector DAG concrete evaluator. `outParamCount`
-// gets the number of parameters the function declares.
 bool evalConcreteJsFunction(std::string_view fnSource,
                             const std::vector<int64_t>& args,
                             int64_t* outReturn,

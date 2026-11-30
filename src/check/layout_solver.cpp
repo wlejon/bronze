@@ -7,6 +7,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <brass/verify/bv_incremental.hpp>
+#include <brass/verify/bv_maxsmt.hpp>
 #include <verify/bv_solver.hpp>
 
 #include "check/prove_equiv.h"
@@ -68,6 +70,14 @@ public:
         skipWs();
         if (!ok_ || pos_ < src_.size()) return false;
         outBool = toBool1(expr);
+        return true;
+    }
+
+    bool parseValueExpr(BVNodeId& outVal64) {
+        BVNodeId expr = parseOr();
+        skipWs();
+        if (!ok_ || pos_ < src_.size()) return false;
+        outVal64 = toBV64(expr);
         return true;
     }
 
@@ -368,8 +378,16 @@ LayoutSolution solveLayoutSpec(const LayoutSpec& spec) {
     LayoutSolution sol;
 
     BVContext ctx;
-    BVNodeId cond = ctx.make_const(1, 1);
+    BVNodeId boundsCond = ctx.make_const(1, 1);
     BVNodeId zero64 = ctx.make_const(0, 64);
+
+    std::vector<std::pair<BVNodeId, uint32_t>> hardTracked;
+    std::vector<std::string> hardLabels;
+    auto addHard = [&](BVNodeId c, std::string label) {
+        uint32_t tag = static_cast<uint32_t>(hardTracked.size());
+        hardTracked.push_back({c, tag});
+        hardLabels.push_back(std::move(label));
+    };
 
     std::vector<BoxNodes> boxNodes;
     std::unordered_map<std::string, BoxNodes> boxMap;
@@ -384,13 +402,19 @@ LayoutSolution solveLayoutSpec(const LayoutSpec& spec) {
 
     int32_t minCoord = INT32_MAX;
     int32_t maxCoord = INT32_MIN;
-    auto addBound = [&](BVNodeId node, int32_t lo, int32_t hi) {
+    auto addBound = [&](BVNodeId node, int32_t lo, int32_t hi, const std::string& label) -> bool {
+        if (lo > hi) {
+            sol.status = SolveStatus::Unsat;
+            sol.unsatCore.push_back(label);
+            return false;
+        }
         minCoord = std::min<int32_t>(minCoord, lo);
         maxCoord = std::max<int32_t>(maxCoord, hi);
         BVNodeId loNode = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(lo)), 64);
         BVNodeId hiNode = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(hi)), 64);
-        cond = ctx.make_binary(BVOp::And, cond, ctx.make_binary(BVOp::Sge, node, loNode));
-        cond = ctx.make_binary(BVOp::And, cond, ctx.make_binary(BVOp::Sle, node, hiNode));
+        boundsCond = ctx.make_binary(BVOp::And, boundsCond, ctx.make_binary(BVOp::Sge, node, loNode));
+        boundsCond = ctx.make_binary(BVOp::And, boundsCond, ctx.make_binary(BVOp::Sle, node, hiNode));
+        return true;
     };
 
     for (const auto& bspec : spec.boxes) {
@@ -414,45 +438,49 @@ LayoutSolution solveLayoutSpec(const LayoutSpec& spec) {
         int32_t maxW = spec.hasContainer ? std::min(bspec.maxW, spec.containerW) : bspec.maxW;
         int32_t maxH = spec.hasContainer ? std::min(bspec.maxH, spec.containerH) : bspec.maxH;
 
-        addBound(bn.x, bspec.minX, maxX);
-        addBound(bn.y, bspec.minY, maxY);
-        addBound(bn.w, bspec.minW, maxW);
-        addBound(bn.h, bspec.minH, maxH);
+        if (!addBound(bn.x, bspec.minX, maxX, "bounds:" + bspec.id + ".x") ||
+            !addBound(bn.y, bspec.minY, maxY, "bounds:" + bspec.id + ".y") ||
+            !addBound(bn.w, bspec.minW, maxW, "bounds:" + bspec.id + ".w") ||
+            !addBound(bn.h, bspec.minH, maxH, "bounds:" + bspec.id + ".h")) {
+            auto t1 = std::chrono::steady_clock::now();
+            sol.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            return sol;
+        }
 
         if (spec.hasContainer) {
             BVNodeId cw = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(spec.containerW)), 64);
             BVNodeId ch = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(spec.containerH)), 64);
-            cond = ctx.make_binary(
-                BVOp::And, cond,
-                ctx.make_binary(BVOp::Sle, ctx.make_binary(BVOp::Add, bn.x, bn.w), cw));
-            cond = ctx.make_binary(
-                BVOp::And, cond,
-                ctx.make_binary(BVOp::Sle, ctx.make_binary(BVOp::Add, bn.y, bn.h), ch));
+            BVNodeId fitX = ctx.make_binary(BVOp::Sle, ctx.make_binary(BVOp::Add, bn.x, bn.w), cw);
+            BVNodeId fitY = ctx.make_binary(BVOp::Sle, ctx.make_binary(BVOp::Add, bn.y, bn.h), ch);
+            addHard(ctx.make_binary(BVOp::And, fitX, fitY), "container:" + bspec.id);
         }
 
         if (bspec.is3D) {
             int32_t maxZ = spec.hasContainer ? std::min(bspec.maxZ, spec.containerD) : bspec.maxZ;
             int32_t maxD = spec.hasContainer ? std::min(bspec.maxD, spec.containerD) : bspec.maxD;
-            addBound(bn.z, bspec.minZ, maxZ);
-            addBound(bn.d, bspec.minD, maxD);
+            if (!addBound(bn.z, bspec.minZ, maxZ, "bounds:" + bspec.id + ".z") ||
+                !addBound(bn.d, bspec.minD, maxD, "bounds:" + bspec.id + ".d")) {
+                auto t1 = std::chrono::steady_clock::now();
+                sol.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                return sol;
+            }
             if (spec.hasContainer) {
                 BVNodeId cd = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(spec.containerD)), 64);
-                cond = ctx.make_binary(
-                    BVOp::And, cond,
-                    ctx.make_binary(BVOp::Sle, ctx.make_binary(BVOp::Add, bn.z, bn.d), cd));
+                addHard(ctx.make_binary(BVOp::Sle, ctx.make_binary(BVOp::Add, bn.z, bn.d), cd),
+                        "container3d:" + bspec.id);
             }
         }
 
         int32_t snap = (bspec.snapGrid > 0) ? bspec.snapGrid : spec.globalSnapGrid;
         if (snap > 1) {
-            cond = ctx.make_binary(BVOp::And, cond, makeSnapConstraint(ctx, bn.x, snap));
-            cond = ctx.make_binary(BVOp::And, cond, makeSnapConstraint(ctx, bn.y, snap));
-            cond = ctx.make_binary(BVOp::And, cond, makeSnapConstraint(ctx, bn.w, snap));
-            cond = ctx.make_binary(BVOp::And, cond, makeSnapConstraint(ctx, bn.h, snap));
+            BVNodeId sc = ctx.make_binary(BVOp::And, makeSnapConstraint(ctx, bn.x, snap), makeSnapConstraint(ctx, bn.y, snap));
+            sc = ctx.make_binary(BVOp::And, sc, makeSnapConstraint(ctx, bn.w, snap));
+            sc = ctx.make_binary(BVOp::And, sc, makeSnapConstraint(ctx, bn.h, snap));
             if (bspec.is3D) {
-                cond = ctx.make_binary(BVOp::And, cond, makeSnapConstraint(ctx, bn.z, snap));
-                cond = ctx.make_binary(BVOp::And, cond, makeSnapConstraint(ctx, bn.d, snap));
+                sc = ctx.make_binary(BVOp::And, sc, makeSnapConstraint(ctx, bn.z, snap));
+                sc = ctx.make_binary(BVOp::And, sc, makeSnapConstraint(ctx, bn.d, snap));
             }
+            addHard(sc, "snap:" + bspec.id);
         }
 
         if (bspec.aspectNum > 0 && bspec.aspectDen > 0) {
@@ -460,7 +488,7 @@ LayoutSolution solveLayoutSpec(const LayoutSpec& spec) {
             BVNodeId denNode = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(bspec.aspectDen)), 64);
             BVNodeId lhs = ctx.make_binary(BVOp::Mul, bn.w, denNode);
             BVNodeId rhs = ctx.make_binary(BVOp::Mul, bn.h, numNode);
-            cond = ctx.make_binary(BVOp::And, cond, ctx.make_binary(BVOp::Eq, lhs, rhs));
+            addHard(ctx.make_binary(BVOp::Eq, lhs, rhs), "aspect:" + bspec.id);
         }
 
         boxMap[bspec.id] = bn;
@@ -507,7 +535,7 @@ LayoutSolution solveLayoutSpec(const LayoutSpec& spec) {
                         a.z);
                     disj = ctx.make_binary(BVOp::Or, disj, ctx.make_binary(BVOp::Or, aFront, bFront));
                 }
-                cond = ctx.make_binary(BVOp::And, cond, disj);
+                addHard(disj, "nonOverlap:" + a.id + "," + b.id);
             }
         }
     }
@@ -522,7 +550,7 @@ LayoutSolution solveLayoutSpec(const LayoutSpec& spec) {
             sol.error = "invalid layout constraint expression: '" + cstr + "'";
             return sol;
         }
-        cond = ctx.make_binary(BVOp::And, cond, cNode);
+        addHard(cNode, cstr);
     }
 
     // Optional JS predicate function over the box variables
@@ -552,10 +580,6 @@ LayoutSolution solveLayoutSpec(const LayoutSpec& spec) {
             sol.error = "predicate function not symbolically decidable: " + freeVar;
             return sol;
         }
-        // Bound by NAME: a parameter `<box>_<x|y|z|w|h|d>` is that box's
-        // variable, wherever it stands in the list, and a name that is no
-        // box variable is refused rather than handed whichever variable sits
-        // at its position.
         std::vector<BVNodeId> predArgs;
         std::vector<std::string> predParamNames;
         uint32_t firstSrc = static_cast<uint32_t>(predFn->firstSourceParam());
@@ -607,25 +631,123 @@ LayoutSolution solveLayoutSpec(const LayoutSpec& spec) {
             sol.error = "predicate function not symbolically decidable: " + heapRead;
             return sol;
         }
-        cond = ctx.make_binary(BVOp::And, cond, ctx.make_binary(BVOp::Ne, predRet, zero64));
+        addHard(ctx.make_binary(BVOp::Ne, predRet, zero64), "predicate");
     }
 
-    SolveOutcome satRes = brass::verify::solve_nonzero(ctx, cond);
+    // Parse optional objective expression (minimizeExpr / maximizeExpr)
+    bool hasObjective = !spec.minimizeExpr.empty() || !spec.maximizeExpr.empty();
+    bool minimizeObj = !spec.minimizeExpr.empty();
+    BVNodeId objNode = 0;
+    if (hasObjective) {
+        const std::string& objText = minimizeObj ? spec.minimizeExpr : spec.maximizeExpr;
+        ConstraintParser parser(objText, ctx, boxMap, spec);
+        if (!parser.parseValueExpr(objNode)) {
+            sol.status = SolveStatus::Error;
+            sol.error = "invalid layout objective expression: '" + objText + "'";
+            return sol;
+        }
+    }
+
+    std::vector<uint64_t> model;
+    SolveOutcome::Status st = SolveOutcome::Unknown;
+
+    if (!spec.softConstraints.empty()) {
+        std::vector<brass::verify::SoftConstraint> softSpecs;
+        std::vector<std::string> softLabels;
+        softSpecs.reserve(spec.softConstraints.size());
+        softLabels.reserve(spec.softConstraints.size());
+        for (size_t i = 0; i < spec.softConstraints.size(); ++i) {
+            const auto& sc = spec.softConstraints[i];
+            ConstraintParser parser(sc.expr, ctx, boxMap, spec);
+            BVNodeId sNode = 0;
+            if (!parser.parse(sNode)) {
+                sol.status = SolveStatus::Error;
+                sol.error = "invalid layout soft constraint expression: '" + sc.expr + "'";
+                return sol;
+            }
+            softSpecs.push_back({sNode, sc.weight == 0 ? 1ULL : sc.weight, static_cast<uint32_t>(i)});
+            softLabels.push_back(sc.label.empty() ? sc.expr : sc.label);
+        }
+
+        std::vector<std::pair<BVNodeId, uint32_t>> allHard;
+        allHard.push_back({boundsCond, UINT32_MAX});
+        allHard.insert(allHard.end(), hardTracked.begin(), hardTracked.end());
+
+        auto mres = brass::verify::solve_maxsmt(ctx, allHard, softSpecs, spec.maxConflicts, spec.timeoutMs);
+        st = mres.status;
+        if (st == SolveOutcome::Unsat) {
+            for (uint32_t tag : mres.hard_unsat_core) {
+                if (tag < hardLabels.size()) sol.unsatCore.push_back(hardLabels[tag]);
+            }
+        } else if (st == SolveOutcome::Sat) {
+            model = std::move(mres.model);
+            sol.softCost = mres.total_cost;
+            sol.optimal = mres.optimal;
+            for (uint32_t t : mres.satisfied_tags) {
+                if (t < softLabels.size()) sol.satisfiedSoft.push_back(softLabels[t]);
+            }
+            for (uint32_t t : mres.violated_tags) {
+                if (t < softLabels.size()) sol.violatedSoft.push_back(softLabels[t]);
+            }
+            if (hasObjective) {
+                if (model.size() < nextVarIdx) model.resize(nextVarIdx, 0);
+                sol.hasObjectiveValue = true;
+                sol.objectiveValue = static_cast<int64_t>(ctx.eval_concrete(objNode, model));
+            }
+        }
+    } else {
+        brass::verify::BVIncrementalSolver inc(ctx);
+        if (!inc.assert_true(boundsCond)) {
+            st = SolveOutcome::Unsat;
+            sol.unsatCore.push_back("bounds");
+        } else {
+            std::vector<uint32_t> activeTags;
+            activeTags.reserve(hardTracked.size());
+            for (const auto& [hc, tag] : hardTracked) {
+                inc.add_tracked_assertion(hc, tag);
+                activeTags.push_back(tag);
+            }
+            auto trRes = inc.solve_tracked(activeTags, spec.maxConflicts, spec.timeoutMs);
+            st = trRes.status;
+            if (st == SolveOutcome::Unsat) {
+                for (uint32_t tag : trRes.unsat_core_tags) {
+                    if (tag < hardLabels.size()) sol.unsatCore.push_back(hardLabels[tag]);
+                }
+            } else if (st == SolveOutcome::Sat) {
+                model = std::move(trRes.model);
+                if (hasObjective) {
+                    for (const auto& [hc, tag] : hardTracked) {
+                        (void)tag;
+                        inc.assert_true(hc);
+                    }
+                    int64_t optVal = 0;
+                    auto optRes = inc.optimize(
+                        objNode, minimizeObj, true, spec.maxConflicts, spec.timeoutMs, &optVal);
+                    if (optRes.status == SolveOutcome::Sat) {
+                        model = std::move(optRes.model);
+                        sol.hasObjectiveValue = true;
+                        sol.objectiveValue = optVal;
+                        sol.optimal = optRes.optimal;
+                    }
+                }
+            }
+        }
+    }
+
     auto t1 = std::chrono::steady_clock::now();
     sol.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-    if (satRes.status == SolveOutcome::Unsat) {
+    if (st == SolveOutcome::Unsat) {
         sol.status = SolveStatus::Unsat;
         return sol;
     }
-    if (satRes.status != SolveOutcome::Sat) {
+    if (st != SolveOutcome::Sat) {
         sol.status = SolveStatus::Unknown;
         sol.error = "SMT solver returned UNKNOWN";
         return sol;
     }
 
     sol.status = SolveStatus::Sat;
-    std::vector<uint64_t> model = satRes.model;
     if (model.size() < nextVarIdx) model.resize(nextVarIdx, 0);
 
     auto readS32 = [&](uint32_t idx) -> int64_t {
@@ -673,6 +795,13 @@ LayoutSolution solveLayoutPredicate(const std::vector<std::string>& varNames,
     sol.status = sres.status;
     sol.solveTimeMs = sres.solveTimeMs;
     sol.error = sres.error;
+    sol.unsatCore = std::move(sres.unsatCore);
+    sol.softCost = sres.softCost;
+    sol.optimal = sres.optimal;
+    sol.satisfiedSoft = std::move(sres.satisfiedSoft);
+    sol.violatedSoft = std::move(sres.violatedSoft);
+    sol.hasObjectiveValue = sres.hasObjectiveValue;
+    sol.objectiveValue = sres.objectiveValue;
     if (!sres.sat()) return sol;
 
     std::vector<std::string> boxOrder;

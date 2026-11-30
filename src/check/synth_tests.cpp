@@ -10,6 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include <brass/verify/bv_incremental.hpp>
 #include <verify/bv_solver.hpp>
 
 #include "check/static_checker.h"
@@ -76,7 +77,7 @@ public:
     FunctionTestSynthesizer(const il::Module& mod,
                             const il::Function& fn,
                             SynthTestsReport& report)
-        : mod_(mod), fn_(fn), report_(report) {
+        : mod_(mod), fn_(fn), report_(report), incSolver_(ctx_) {
         zero64_ = ctx_.make_const(0, 64);
         one64_ = ctx_.make_const(1, 64);
         allOnes64_ = ctx_.make_const(~uint64_t{0}, 64);
@@ -139,6 +140,7 @@ private:
     SynthTestsReport& report_;
 
     BVContext ctx_;
+    brass::verify::BVIncrementalSolver incSolver_;
     BVNodeId zero64_ = 0;
     BVNodeId one64_ = 0;
     BVNodeId allOnes64_ = 0;
@@ -181,7 +183,7 @@ private:
     bool solveCondition(BVNodeId cond1,
                         std::vector<int64_t>& outArgs,
                         std::vector<uint64_t>& outModel) {
-        SolveOutcome res = brass::verify::solve_nonzero(ctx_, cond1);
+        auto res = incSolver_.solve({cond1});
         if (res.status != SolveOutcome::Sat) return false;
 
         outModel = res.model;

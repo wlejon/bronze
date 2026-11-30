@@ -64,6 +64,13 @@ public:
 
     void markStringRoot(const std::string& basePath);
     void markArrayRoot(const std::string& basePath);
+    void seedFixedArray(const std::string& basePath,
+                        uint32_t len,
+                        const std::vector<brass::verify::BVNodeId>& elemNodes);
+    uint32_t fixedArrayLen(const std::string& basePath) const {
+        auto it = fixedArrayLens_.find(basePath);
+        return (it != fixedArrayLens_.end()) ? it->second : 0u;
+    }
     bool isStringRoot(const std::string& basePath) const { return stringRoots_.count(basePath) > 0; }
     bool isArrayRoot(const std::string& basePath) const { return arrayRoots_.count(basePath) > 0; }
     bool hasBoundedLen(const std::string& basePath) const {
@@ -114,6 +121,7 @@ private:
     std::vector<AliasedRootPair> aliasedPairs_;
     std::unordered_set<std::string> stringRoots_;
     std::unordered_set<std::string> arrayRoots_;
+    std::unordered_map<std::string, uint32_t> fixedArrayLens_;
     std::unordered_set<std::string> boundedLenPaths_;
     std::unordered_set<std::string> charCodePaths_;
 };
