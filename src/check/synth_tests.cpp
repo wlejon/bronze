@@ -310,6 +310,15 @@ private:
                     state.arrayValues[inst.result].assign(
                         static_cast<size_t>(std::max<int32_t>(0, inst.immI32)), zero64_);
                     break;
+                case Op::ArrayLiteral: {
+                    // The elements are the operands, in order.
+                    state.values[inst.result] = zero64_;
+                    state.arrayLengths[inst.result] = static_cast<int32_t>(inst.operands.size());
+                    std::vector<BVNodeId>& elems = state.arrayValues[inst.result];
+                    elems.clear();
+                    for (il::ValueId v : inst.operands) elems.push_back(toBV64(getVal(state, v)));
+                    break;
+                }
                 case Op::PropSet: {
                     if (inst.operands.size() < 2) break;
                     auto valsIt = state.arrayValues.find(inst.operands[0]);
