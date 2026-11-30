@@ -194,9 +194,14 @@ typedef struct bronze_tls_block {
      * by key id, `global_read_cell_count` cells of
      * BRONZE_ABI_GLOBAL_READ_CELL_STRIDE bytes: generated code reads a name
      * through cell.read while cell.epoch is the thread's. */
+    /* Direct-mapped 2-word (16-byte) polymorphic `instanceof` cache: word 0 is
+     * `obj_shape` (0 = empty), word 1 is `inst_shape | answer` (answer in bit 0,
+     * valid because `Shape` is >= 8-byte aligned). Cleared wholesale by
+     * `rtForgetPublishedCells()` on every `bumpProtoMutationEpoch()` / reset, so
+     * entries need no per-slot epoch word and the probe checks `(w1 ^ inst_shape) <= 1`. */
 #define BRONZE_ABI_MEGA_INSTANCEOF_BITS        11
 #define BRONZE_ABI_MEGA_INSTANCEOF_ENTRIES     (1u << BRONZE_ABI_MEGA_INSTANCEOF_BITS)
-#define BRONZE_ABI_MEGA_INSTANCEOF_ENTRY_WORDS 4
+#define BRONZE_ABI_MEGA_INSTANCEOF_ENTRY_WORDS 2
 
     uint64_t global_read_epoch;
     uint64_t global_read_cells;

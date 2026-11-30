@@ -872,8 +872,9 @@ bool lower_ops_instruction(
                 res_val = b.build_call(lowering->prop_lowering().stub_sym(kInstanceofStub), Type::i32(), {op0, op1, cell});
             } else {
                 res_val = b.build_call("bronze_instanceof", Type::i32(), {op0, op1});
+                res_val = b.build_and(res_val, b.build_iconst_i32(1));
             }
-            res_val = b.build_and(res_val, b.build_iconst_i32(1));
+            if (lowering) lowering->note_boolean(res_val);
             return true;
         }
 

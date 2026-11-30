@@ -70,9 +70,14 @@
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
 #include "runtime/string.h"
+#include "runtime/tls_block.h"
 #include "runtime/value.h"
 
+#include <cstring>
 #include <vector>
+
+static_assert(alignof(bronze::Shape) >= 8,
+              "mega_instanceof encodes answer in bit 0 of Shape*");
 
 namespace bronze::runtime {
 
@@ -220,6 +225,9 @@ uint64_t* lacksEntryFor(uint64_t* lacks, uint32_t keyIndex) {
 }  // namespace
 
 void rtForgetPublishedCells() noexcept {
+    if (bronze_tls_block* tls = rtTls()) {
+        std::memset(tls->mega_instanceof, 0, sizeof(tls->mega_instanceof));
+    }
     if (t_published == nullptr) return;
     for (uint64_t* cell : *t_published) {
         cell[0] = 0;
