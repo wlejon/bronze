@@ -60,6 +60,10 @@
 #include "il/il.h"
 #include "opt/core/cfg.h"
 
+namespace bronze::opt {
+class FactEnv;
+}
+
 namespace bronze::opt::redundancy {
 
 enum class Place : uint8_t {
@@ -100,7 +104,9 @@ public:
     explicit AliasInfo(const il::Function& fn, const DomTree* dom = nullptr);
 
     // Whether `a` and `b` may name the same object. A value always may alias
-    // itself.
+    // itself. When `facts` is given, objects with disjoint proven shapes (or
+    // array vs typed-array tags) cannot alias.
+    bool mayAlias(ValueId a, ValueId b, const FactEnv* facts = nullptr) const;
     bool mayAlias(ValueId a, ValueId b) const;
     bool isFreshUnescaped(ValueId v) const { return v < fresh_.size() && fresh_[v] != 0; }
     std::optional<int32_t> constI32(ValueId v) const;
@@ -127,11 +133,13 @@ Access readOf(const il::Instruction& inst, const il::Effects& effects);
 Access writeOf(const il::Instruction& inst, const il::Effects& effects);
 
 // The rule above: whether `write` may change what `read` reads.
-bool writeKillsRead(const Access& write, const Access& read, const AliasInfo& alias);
+bool writeKillsRead(const Access& write, const Access& read, const AliasInfo& alias,
+                    const FactEnv* facts = nullptr);
 // Whether two accesses may touch the same memory at all, immutability ignored
 // (a read of an immutable binding still OBSERVES the store that initialized
 // it). Used by dead store elimination.
-bool mayOverlap(const Access& x, const Access& y, const AliasInfo& alias);
+bool mayOverlap(const Access& x, const Access& y, const AliasInfo& alias,
+                const FactEnv* facts = nullptr);
 // Whether two places are certainly the same memory: same kind, same base
 // value, same slot / depth / index.
 bool sameLocation(const Location& x, const Location& y, const AliasInfo& alias);
@@ -153,7 +161,7 @@ public:
     void add(const Access& write);
     void addAll(const WriteSet& other);
     // Whether some write in the set kills `read` (writeKillsRead).
-    bool kills(const Access& read, const AliasInfo& alias) const;
+    bool kills(const Access& read, const AliasInfo& alias, const FactEnv* facts = nullptr) const;
     // Every location class written, places dropped: what FactEnv kills by.
     il::LocSet allLocs() const;
     bool empty() const { return coarse_.empty() && precise_.empty(); }

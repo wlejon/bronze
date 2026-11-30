@@ -300,7 +300,7 @@ bool ValueWalk::lookupAndRecord(BlockId b, size_t i, const il::Effects& e) {
 void ValueWalk::recordWrite(const il::Instruction& inst, const il::Effects& e) {
     const Access write = writeOf(inst, e);
     if (write.empty()) return;
-    exprs_.kill(write, alias_);
+    exprs_.kill(write, alias_, &facts_);
     forwardStore(inst, write);
 }
 

@@ -83,8 +83,8 @@ public:
     void add(const ExprKey& key, ValueId value, const Access& read, bool forwarded = false);
 
     // Kills every live entry whose read `write` kills.
-    void kill(const Access& write, const AliasInfo& alias);
-    void killAll(const WriteSet& writes, const AliasInfo& alias);
+    void kill(const Access& write, const AliasInfo& alias, const FactEnv* facts = nullptr);
+    void killAll(const WriteSet& writes, const AliasInfo& alias, const FactEnv* facts = nullptr);
     // See the header comment.
     void hideAll();
 

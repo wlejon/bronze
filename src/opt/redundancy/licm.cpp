@@ -272,13 +272,14 @@ bool LoopPlanner::canHoistMonotonicDenseGuard(BlockId b, size_t instIdx, const i
     if (!resumeTarget(optimistic)) return false;
 
     const ValueId arr = inst.operands[0];
+    const FactEnv* shapeFacts = loopWrites_.allLocs().has(il::Loc::Shapes) ? nullptr : &preheaderFacts_;
     for (BlockId lb : loop_.blocks) {
         const auto& lInsts = fn_.blocks[lb].instructions;
         for (size_t j = 0; j < lInsts.size(); ++j) {
             const il::Effects we = il::effectsOf(lInsts[j]);
             if (!we.writes.has(il::Loc::ArrayLen)) continue;
             const Access w = writeOf(lInsts[j], we);
-            if (w.where.place == Place::Array && !a_.alias.mayAlias(arr, w.where.base)) continue;
+            if (w.where.place == Place::Array && !a_.alias.mayAlias(arr, w.where.base, shapeFacts)) continue;
             if (lb == b ? j <= instIdx : !a_.dom.dominates(b, lb)) return false;
         }
     }
@@ -299,7 +300,8 @@ bool LoopPlanner::canHoist(BlockId b, size_t instIdx, const il::Instruction& ins
         if (!licence || !licenceHolds(*licence, preheaderFacts_)) return false;
         if (licence->dependsOn.intersects(loopWrites_.allLocs())) return false;
     }
-    if (!e.reads.empty() && loopWrites_.kills(readOf(inst, e), a_.alias)) {
+    const FactEnv* shapeFacts = loopWrites_.allLocs().has(il::Loc::Shapes) ? nullptr : &preheaderFacts_;
+    if (!e.reads.empty() && loopWrites_.kills(readOf(inst, e), a_.alias, shapeFacts)) {
         return canHoistMonotonicDenseGuard(b, instIdx, inst);
     }
     return true;

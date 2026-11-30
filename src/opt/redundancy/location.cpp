@@ -2,6 +2,8 @@
 
 #include <cassert>
 
+#include "opt/core/fact_env.h"
+
 namespace bronze::opt::redundancy {
 
 namespace {
@@ -151,14 +153,16 @@ Access accessOf(const il::Instruction& inst, il::LocSet locs, bool callsUnknown)
 
 // Rules 3-5 of the invalidation rule (location.h): whether two places can be
 // the same memory.
-bool placesMayMeet(const Location& x, const Location& y, const AliasInfo& alias) {
+bool placesMayMeet(const Location& x, const Location& y, const AliasInfo& alias, const FactEnv* facts) {
     if (x.place == Place::None || y.place == Place::None) return true;
-    if (x.place != y.place) return !(objectPlace(x.place) && objectPlace(y.place)) || alias.mayAlias(x.base, y.base);
+    if (x.place != y.place) {
+        return !(objectPlace(x.place) && objectPlace(y.place)) || alias.mayAlias(x.base, y.base, facts);
+    }
     switch (x.place) {
         case Place::Slot:
-            return x.a == y.a && alias.mayAlias(x.base, y.base);
+            return x.a == y.a && alias.mayAlias(x.base, y.base, facts);
         case Place::Elem: {
-            if (!alias.mayAlias(x.base, y.base)) return false;
+            if (!alias.mayAlias(x.base, y.base, facts)) return false;
             if (x.index == y.index) return true;
             const std::optional<int32_t> cx = alias.constI32(x.index);
             const std::optional<int32_t> cy = alias.constI32(y.index);
@@ -173,7 +177,7 @@ bool placesMayMeet(const Location& x, const Location& y, const AliasInfo& alias)
             return true;
         case Place::Shape:
         case Place::Array:
-            return alias.mayAlias(x.base, y.base);
+            return alias.mayAlias(x.base, y.base, facts);
         case Place::None:
             break;
     }
@@ -235,10 +239,33 @@ bool AliasInfo::definedBefore(ValueId v, ValueId a) const {
     return dom_->strictlyDominates(vb, ab);
 }
 
-bool AliasInfo::mayAlias(ValueId a, ValueId b) const {
+bool AliasInfo::mayAlias(ValueId a, ValueId b, const FactEnv* facts) const {
     if (a == b) return true;
     if (isFreshUnescaped(a) || isFreshUnescaped(b)) return false;
-    return !definedBefore(a, b) && !definedBefore(b, a);
+    if (definedBefore(a, b) || definedBefore(b, a)) return false;
+    if (facts != nullptr) {
+        if (const auto sa = facts->shapeOf(a), sb = facts->shapeOf(b); sa && sb && *sa != *sb) {
+            return false;
+        }
+        if (const auto ssa = facts->shapeSet(a), ssb = facts->shapeSet(b); ssa && ssb) {
+            size_t ia = 0;
+            size_t ib = 0;
+            bool overlap = false;
+            while (ia < ssa->size() && ib < ssb->size()) {
+                if ((*ssa)[ia] == (*ssb)[ib]) {
+                    overlap = true;
+                    break;
+                }
+                if ((*ssa)[ia] < (*ssb)[ib]) ++ia;
+                else ++ib;
+            }
+            if (!overlap) return false;
+        }
+        if ((facts->isArray(a) && facts->isTypedArray(b)) || (facts->isTypedArray(a) && facts->isArray(b))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::optional<int32_t> AliasInfo::constI32(ValueId v) const {
@@ -258,14 +285,14 @@ Access writeOf(const il::Instruction& inst, const il::Effects& effects) {
     return accessOf(inst, effects.writes, effects.callsUnknown);
 }
 
-bool writeKillsRead(const Access& write, const Access& read, const AliasInfo& alias) {
+bool writeKillsRead(const Access& write, const Access& read, const AliasInfo& alias, const FactEnv* facts) {
     if (read.immutable) return false;
-    return mayOverlap(write, read, alias);
+    return mayOverlap(write, read, alias, facts);
 }
 
-bool mayOverlap(const Access& x, const Access& y, const AliasInfo& alias) {
+bool mayOverlap(const Access& x, const Access& y, const AliasInfo& alias, const FactEnv* facts) {
     if (!x.locs.intersects(y.locs)) return false;
-    return placesMayMeet(x.where, y.where, alias);
+    return placesMayMeet(x.where, y.where, alias, facts);
 }
 
 bool sameLocation(const Location& x, const Location& y, const AliasInfo& alias) {
@@ -327,11 +354,11 @@ void WriteSet::addAll(const WriteSet& other) {
     for (const Access& w : other.precise_) add(w);
 }
 
-bool WriteSet::kills(const Access& read, const AliasInfo& alias) const {
+bool WriteSet::kills(const Access& read, const AliasInfo& alias, const FactEnv* facts) const {
     if (read.immutable) return false;
     if (coarse_.intersects(read.locs)) return true;
     for (const Access& w : precise_) {
-        if (writeKillsRead(w, read, alias)) return true;
+        if (writeKillsRead(w, read, alias, facts)) return true;
     }
     return false;
 }

@@ -159,17 +159,17 @@ void ExprTable::killEntry(uint32_t i) {
     log_.push_back(LogEntry{LogKind::Killed, i});
 }
 
-void ExprTable::kill(const Access& write, const AliasInfo& alias) {
+void ExprTable::kill(const Access& write, const AliasInfo& alias, const FactEnv* facts) {
     if (write.empty()) return;
     for (uint32_t i : memEntries_) {
-        if (entries_[i].alive && writeKillsRead(write, entries_[i].read, alias)) killEntry(i);
+        if (entries_[i].alive && writeKillsRead(write, entries_[i].read, alias, facts)) killEntry(i);
     }
 }
 
-void ExprTable::killAll(const WriteSet& writes, const AliasInfo& alias) {
+void ExprTable::killAll(const WriteSet& writes, const AliasInfo& alias, const FactEnv* facts) {
     if (writes.empty()) return;
     for (uint32_t i : memEntries_) {
-        if (entries_[i].alive && writes.kills(entries_[i].read, alias)) killEntry(i);
+        if (entries_[i].alive && writes.kills(entries_[i].read, alias, facts)) killEntry(i);
     }
 }
 

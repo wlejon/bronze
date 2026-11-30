@@ -23,6 +23,9 @@
 #include <vector>
 
 #include "il/effects.h"
+#include "opt/core/cfg.h"
+#include "opt/core/fact_env.h"
+#include "opt/core/uses.h"
 #include "opt/redundancy/jobs.h"
 #include "opt/redundancy/location.h"
 
@@ -30,9 +33,16 @@ namespace bronze::opt::redundancy {
 
 namespace {
 
+struct FactScope {
+    FactEnv& facts;
+    explicit FactScope(FactEnv& f) : facts(f) { facts.push(); }
+    ~FactScope() { facts.pop(); }
+};
+
 // Whether store `i` of `insts` is overwritten, unobserved, later in the block.
 bool overwrittenBeforeRead(const std::vector<il::Instruction>& insts, size_t i, const Access& store,
-                           const AliasInfo& alias) {
+                           const AliasInfo& alias, FactEnv& facts) {
+    FactScope scope(facts);
     for (size_t j = i + 1; j < insts.size(); ++j) {
         const il::Instruction& next = insts[j];
         if (il::isTerminator(next.op)) return false;
@@ -40,9 +50,10 @@ bool overwrittenBeforeRead(const std::vector<il::Instruction>& insts, size_t i, 
         if (e.throws || e.barrier || e.callsUnknown) return false;
         // The collector reads an object's shape word to find its slots.
         if (e.collects && store.where.place == Place::Shape) return false;
-        if (mayOverlap(store, readOf(next, e), alias)) return false;
+        if (mayOverlap(store, readOf(next, e), alias, &facts)) return false;
         const Access write = writeOf(next, e);
         if (write.where.place != Place::None && sameLocation(write.where, store.where, alias)) return true;
+        facts.stepOver(next);
     }
     return false;
 }
@@ -120,38 +131,51 @@ bool eliminateDeadAllocations(JobContext& ctx, const AliasInfo& alias) {
 bool runDeadStores(JobContext& ctx) {
     il::Function& fn = ctx.fn;
     if (fn.blocks.empty()) return false;
-    const AliasInfo alias(fn);
-    bool changed = false;
-    for (il::Block& block : fn.blocks) {
-        auto& insts = block.instructions;
-        std::vector<uint8_t> dead(insts.size(), 0);
-        bool any = false;
+    const Cfg cfg(fn);
+    const DomTree dom(cfg);
+    const DefUse defs(fn);
+    const AliasInfo alias(fn, &dom);
+    FactEnv facts;
+    std::vector<std::vector<uint8_t>> dead(fn.blocks.size());
+    bool anyBlocks = false;
+    walkWithFacts(fn, cfg, dom, defs, facts, [&](BlockId b, FactEnv& env) {
+        const auto& insts = fn.blocks[b].instructions;
         for (size_t i = 0; i < insts.size(); ++i) {
-            const il::Effects e = il::effectsOf(insts[i]);
+            const il::Instruction& inst = insts[i];
+            const il::Effects e = il::effectsOf(inst);
             // Only a store whose ONLY effect is its keyed write: one that also
             // throws, calls or orders against output is kept whatever follows.
-            if (e.throws || e.callsUnknown || e.observableOrder || e.barrier || e.allocates) continue;
-            const Access store = writeOf(insts[i], e);
-            // The place covers the whole write only when it is the write's one
-            // location class; a store touching more is not this job's.
-            if (store.where.place == Place::None || std::popcount(store.locs.bits()) != 1) continue;
-            if (overwrittenBeforeRead(insts, i, store, alias)) {
-                dead[i] = 1;
-                any = true;
+            if (!e.throws && !e.callsUnknown && !e.observableOrder && !e.barrier && !e.allocates) {
+                const Access store = writeOf(inst, e);
+                // The place covers the whole write only when it is the write's one
+                // location class; a store touching more is not this job's.
+                if (store.where.place != Place::None && std::popcount(store.locs.bits()) == 1 &&
+                    overwrittenBeforeRead(insts, i, store, alias, env)) {
+                    if (dead[b].empty()) dead[b].assign(insts.size(), 0);
+                    dead[b][i] = 1;
+                    anyBlocks = true;
+                }
             }
+            env.stepOver(inst);
         }
-        if (!any) continue;
-        std::vector<il::Instruction> kept;
-        kept.reserve(insts.size());
-        for (size_t i = 0; i < insts.size(); ++i) {
-            if (dead[i]) {
-                ++ctx.stats.deadStores;
-            } else {
-                kept.push_back(std::move(insts[i]));
+    });
+    bool changed = false;
+    if (anyBlocks) {
+        for (size_t b = 0; b < fn.blocks.size(); ++b) {
+            if (dead[b].empty()) continue;
+            auto& insts = fn.blocks[b].instructions;
+            std::vector<il::Instruction> kept;
+            kept.reserve(insts.size());
+            for (size_t i = 0; i < insts.size(); ++i) {
+                if (dead[b][i]) {
+                    ++ctx.stats.deadStores;
+                } else {
+                    kept.push_back(std::move(insts[i]));
+                }
             }
+            insts = std::move(kept);
+            changed = true;
         }
-        insts = std::move(kept);
-        changed = true;
     }
     changed |= eliminateDeadAllocations(ctx, alias);
     return changed;

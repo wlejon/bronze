@@ -38,7 +38,7 @@ void walkDominatorTree(const il::Function& fn, const Cfg& cfg, const DomTree& do
             } else {
                 const WriteSet between = regionWrites(cfg, writes, dom.idom(b), b, &deadEdge);
                 facts.killLocs(between.allLocs());
-                exprs.killAll(between, alias);
+                exprs.killAll(between, alias, &facts);
             }
             // Entered, on some path, through the throw edge of the immediate
             // dominator: what that block computed may not exist here.
