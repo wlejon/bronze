@@ -846,6 +846,7 @@ Value* PropertyLoweringHelper::typed_array_chain_pristine(Builder& b, Value* ptr
 
 Value* PropertyLoweringHelper::lower_is_typed_array(Builder& b, Value* obj, int64_t imm) {
     const int64_t elem_kind = imm & 0xFF;
+    const bool any_kind = elem_kind == bronze::il::kTypedArrayAnyKind;
     const bool pristine = (imm & bronze::il::kTypedArrayPristineLength) != 0;
     BasicBlock* cur = b.current_block();
     Function* fn = cur->parent();
@@ -866,10 +867,14 @@ Value* PropertyLoweringHelper::lower_is_typed_array(Builder& b, Value* obj, int6
     b.build_br_if(is_view, bb_view, {}, bb_merge, {b.build_iconst_i32(0)});
 
     b.position_at_end(bb_view);
-    Value* kind = b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET);
-    Value* kind_ok = b.build_eq(kind, b.build_iconst_i32(static_cast<int32_t>(elem_kind)));
+    Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET),
+                                   kTypedArrayHeaderAliasClass);
+    Value* kind_ok = any_kind
+                         ? b.build_iconst_i32(1)
+                         : b.build_eq(kind, b.build_iconst_i32(static_cast<int32_t>(elem_kind)));
     if (pristine) {
-        kind_ok = b.build_and(kind_ok, typed_array_chain_pristine(b, ptr, iconst(b, static_cast<uint64_t>(elem_kind))));
+        Value* kind_i64 = any_kind ? b.build_zext_i64(kind) : iconst(b, static_cast<uint64_t>(elem_kind));
+        kind_ok = b.build_and(kind_ok, typed_array_chain_pristine(b, ptr, kind_i64));
     }
     b.build_br(bb_merge, {kind_ok});
 

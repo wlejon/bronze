@@ -337,6 +337,15 @@ std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& 
             return ptrEqTest(inst, facts, exprs, values);
         case Op::ShapeIn:
             return shapeInTest(inst, facts, exprs, values);
+        case Op::TypeOfIs:
+            if (inst.immI32 == il::kTypeOfString) {
+                if (const auto k = facts.known(FactKind::String, x)) return k;
+                const il::Instruction* d = values.def(x);
+                if (d != nullptr && d->op == Op::Box && d->boxType == Type::Str) return true;
+                if (def != DefTag::Unknown && def != DefTag::Primitive) return false;
+                if (facts.tagOf(x) != ValueTag::Unknown) return false;
+            }
+            return std::nullopt;
         default:
             return std::nullopt;
     }

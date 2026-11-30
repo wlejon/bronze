@@ -29,7 +29,9 @@ void rewriteMethodCall(RewriteContext& ctx, const SitePlan& plan);
 void rewritePlainCall(RewriteContext& ctx, const SitePlan& plan);
 void rewriteArith(RewriteContext& ctx, const SitePlan& plan);
 void rewriteElem(RewriteContext& ctx, const SitePlan& plan);
-void rewriteArrayLength(RewriteContext& ctx, const SitePlan& plan);  // elem.cpp
+void rewriteArrayLength(RewriteContext& ctx, const SitePlan& plan);   // elem.cpp
+void rewriteTypedLength(RewriteContext& ctx, const SitePlan& plan);   // elem.cpp
+void rewriteStringLength(RewriteContext& ctx, const SitePlan& plan);  // elem.cpp
 void rewriteMathCall(RewriteContext& ctx, const SitePlan& plan);     // math_call.cpp
 void rewriteMember(RewriteContext& ctx, const SitePlan& plan);       // member_call.cpp
 void rewriteMemberData(RewriteContext& ctx, const SitePlan& plan);   // member_data.cpp

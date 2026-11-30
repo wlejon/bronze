@@ -276,4 +276,43 @@ void rewriteArrayLength(RewriteContext& ctx, const SitePlan& plan) {
     ++ctx.stats.arrayLengths;
 }
 
+void rewriteTypedLength(RewriteContext& ctx, const SitePlan& plan) {
+    assert(plan.kind == SiteKind::TypedLength);
+    GuardBuilder b(ctx, plan.block, plan.index);
+    const il::Instruction site = b.site();
+    assert(site.op == il::Op::PropGet && site.type == il::Type::Dynamic);
+    const ValueId view = site.operands[0];
+    b.guard(b.emit(il::Op::IsTypedArray, il::Type::Bool, {view},
+                   il::kTypedArrayAnyKind | il::kTypedArrayPristineLength));
+    const ValueId n = b.emit(il::Op::TypedLength, il::Type::I32, {view});
+    b.guard(b.emit(il::Op::CmpGe, il::Type::Bool, {n, b.constI32(0)}));
+    il::Instruction boxed;
+    boxed.op = il::Op::Box;
+    boxed.type = il::Type::Dynamic;
+    boxed.boxType = il::Type::I32;
+    boxed.operands = {n};
+    b.emitResult(std::move(boxed));
+    b.finish();
+    ++ctx.stats.arrayLengths;
+}
+
+void rewriteStringLength(RewriteContext& ctx, const SitePlan& plan) {
+    assert(plan.kind == SiteKind::StringLength);
+    GuardBuilder b(ctx, plan.block, plan.index);
+    const il::Instruction site = b.site();
+    assert(site.op == il::Op::PropGet && site.type == il::Type::Dynamic);
+    const ValueId str = site.operands[0];
+    b.guard(b.emit(il::Op::TypeOfIs, il::Type::Bool, {str}, il::kTypeOfString));
+    const ValueId n = b.emit(il::Op::StringLength, il::Type::I32, {str});
+    b.guard(b.emit(il::Op::CmpGe, il::Type::Bool, {n, b.constI32(0)}));
+    il::Instruction boxed;
+    boxed.op = il::Op::Box;
+    boxed.type = il::Type::Dynamic;
+    boxed.boxType = il::Type::I32;
+    boxed.operands = {n};
+    b.emitResult(std::move(boxed));
+    b.finish();
+    ++ctx.stats.arrayLengths;
+}
+
 }  // namespace bronze::opt::speculate

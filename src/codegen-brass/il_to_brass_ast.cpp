@@ -632,6 +632,9 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
             out.op = il2mir::BronzeOp::TypeOfIs;
             out.imm_i64 = inst.immI32;
             break;
+        case il::Op::StringLength:
+            out.op = il2mir::BronzeOp::StringLength;
+            break;
     }
 
     return out;

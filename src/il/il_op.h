@@ -835,6 +835,10 @@ enum class Op : uint8_t {
     // not the internal slots. Speculation's form of a harvested
     // `get` / `has` (speculate/collection_call.cpp).
     CollectionOp,
+    // a: i32 = string.length %s. Length in UTF-16 code units of a string
+    // primitive (%s guarded by `typeof.is %s, string`). Pure (strings are
+    // immutable), guarded so it never hoists above its string check.
+    StringLength,
 };
 
 // typeof.is's immI32: which answer of `typeof` it tests for. kTypeOfNone
@@ -857,7 +861,7 @@ enum TypeOfKind : int32_t {
 inline constexpr int32_t kToStrKeepNumber = 1;
 
 // The last op, for the serializer's range check.
-inline constexpr Op kLastOp = Op::CollectionOp;
+inline constexpr Op kLastOp = Op::StringLength;
 
 // The intrinsics `fn.native_is` and `math.*` name (immI32): Math functions
 // whose native's code pointer the runtime exports, so a test can compare a
@@ -908,6 +912,8 @@ const IntrinsicInfo* intrinsicInfo(int32_t i);
 
 // The bit of `is.typed_array`'s immI32 above its element kind (see there).
 inline constexpr int32_t kTypedArrayPristineLength = 1 << 8;
+// Wildcard element kind for `is.typed_array` (matches any TypedArray kind).
+inline constexpr int32_t kTypedArrayAnyKind = 0xFF;
 // Bits of `is.dense_array`'s immI32 above its max index (see there), and
 // `elem.load`'s immI32 under such a test.
 inline constexpr int32_t kDenseDynamic = 1 << 29;

@@ -84,6 +84,7 @@ public:
     bool isArray(ValueId v) const;
     // Whether a holding `is.typed_array` fact (of any kind) is known of `v`.
     bool isTypedArray(ValueId v) const;
+    bool isString(ValueId v) const { return known(FactKind::String, v) == true; }
     bool inBounds(ValueId index, ValueId length) const {
         return known(FactKind::InBounds, index, 0, length) == true;
     }

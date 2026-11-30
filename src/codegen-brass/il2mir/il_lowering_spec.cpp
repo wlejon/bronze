@@ -99,6 +99,7 @@ bool is_spec_il_op(BronzeOp op) {
         case BronzeOp::FnCodeIs:
         case BronzeOp::FnEnv:
         case BronzeOp::ArrayLength:
+        case BronzeOp::StringLength:
         case BronzeOp::ElemLoad:
         case BronzeOp::ElemStore:
         case BronzeOp::InBounds:
@@ -580,6 +581,13 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             if (!need(1)) return false;
             res_val = non_trapping_header(
                 b.build_load(Type::i32(), object_address(b, bits(0)), BRONZE_ABI_TA_LENGTH_OFFSET));
+            return true;
+        }
+        // i32 = string.length %s: the StringHeader's UTF-16 length.
+        case BronzeOp::StringLength: {
+            if (!need(1)) return false;
+            Value* text = b.build_and(bits(0), b.build_iconst_i64(static_cast<int64_t>(kPayloadMask)));
+            res_val = non_trapping_header(b.build_load(Type::i32(), text, BRONZE_ABI_STRING_LENGTH_OFFSET));
             return true;
         }
         // f64|i32 = typed.load %ta, %i, <kind>: the element at the view's data

@@ -374,6 +374,7 @@ Effects rawEffects(const Instruction& inst) {
             return guardedOp(LocSet::none(), Loc::Slots);
         // The captured record is fixed when the closure is made.
         case Op::FnEnv:
+        case Op::StringLength:
             return guardedOp(LocSet::none(), LocSet::none());
         case Op::ArrayLength:
             return guardedOp(Loc::ArrayLen, LocSet::none());

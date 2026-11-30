@@ -141,6 +141,8 @@ enum class SiteKind : uint8_t {
     ElemRead,     // elem.get (or prop.get of an index key) of a dense Array or a typed array
     ElemWrite,    // elem.set (or prop.set of an index key): an existing element of either
     ArrayLength,  // prop.get "length" of an Array
+    TypedLength,  // prop.get "length" of a TypedArray
+    StringLength, // prop.get "length" of a string primitive
     MathCall,     // method.call or call.dynamic of a Math intrinsic
     // A member found above the receiver, one function per receiver shape
     // (1..kMaxChainShapes), each behind a member cell (member_call.cpp):

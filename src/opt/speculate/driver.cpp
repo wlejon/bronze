@@ -50,6 +50,8 @@ void rewriteSite(RewriteContext& ctx, const SitePlan& site) {
         case SiteKind::ElemRead:
         case SiteKind::ElemWrite: rewriteElem(ctx, site); return;
         case SiteKind::ArrayLength: rewriteArrayLength(ctx, site); return;
+        case SiteKind::TypedLength: rewriteTypedLength(ctx, site); return;
+        case SiteKind::StringLength: rewriteStringLength(ctx, site); return;
         case SiteKind::MathCall: rewriteMathCall(ctx, site); return;
         case SiteKind::MemberMethod:
         case SiteKind::MemberGet:

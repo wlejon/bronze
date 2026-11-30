@@ -102,6 +102,10 @@ std::optional<Licence> licenceAt(const il::Module& module, const il::Function& f
         case il::Op::TypedLength:
             if (!facts.isTypedArray(x)) return std::nullopt;
             return Licence{LicenceKind::TypedArray, x, 0, {}};
+        // A string primitive stays a string; `typeof.is string` is a value fact.
+        case il::Op::StringLength:
+            if (!facts.isString(x)) return std::nullopt;
+            return Licence{LicenceKind::String, x, 0, {}};
         default:
             return std::nullopt;
     }
@@ -126,6 +130,8 @@ bool licenceHolds(const Licence& licence, const FactEnv& facts) {
             return facts.isArray(licence.subject);
         case LicenceKind::TypedArray:
             return facts.isTypedArray(licence.subject);
+        case LicenceKind::String:
+            return facts.isString(licence.subject);
     }
     return false;
 }

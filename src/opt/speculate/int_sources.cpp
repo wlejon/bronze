@@ -167,7 +167,9 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
     };
     auto siteIsInt = [&](size_t s) {
         const SitePlan& p = plan.sites[s];
-        if (p.kind == SiteKind::ArrayLength) return true;
+        if (p.kind == SiteKind::ArrayLength || p.kind == SiteKind::TypedLength || p.kind == SiteKind::StringLength) {
+            return true;
+        }
         if (p.kind != SiteKind::Arith) return false;
         const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
         if (p.form == ArithForm::Bits) return inst.op != il::Op::UShr;

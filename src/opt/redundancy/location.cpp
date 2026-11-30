@@ -25,6 +25,7 @@ bool nonCapturingUse(const il::Instruction& inst, size_t slot) {
         case Op::ElemStore:     // operand 2 is the stored value
         case Op::ArrayLength:
         case Op::TypedLength:
+        case Op::StringLength:
         case Op::TypedLoad:
         case Op::TypedStore:
         case Op::ArrayPush:     // operand 1 is the pushed value: that captures
@@ -42,6 +43,7 @@ bool nonCapturingUse(const il::Instruction& inst, size_t slot) {
         case Op::CollectionOp:  // get / has store neither operand
         case Op::IsTypedArray:
         case Op::IsArray:
+        case Op::TypeOfIs:
         case Op::FnCodeIs:
         case Op::FnNativeIs:
         // A way out of S: no instruction of S runs after it (location.h).

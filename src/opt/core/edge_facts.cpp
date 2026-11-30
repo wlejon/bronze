@@ -26,6 +26,7 @@ const char* factKindName(FactKind kind) {
         case FactKind::InRange: return "in-range";
         case FactKind::ConstBound: return "const-bound";
         case FactKind::PtrEq: return "ptr-eq";
+        case FactKind::String: return "string";
     }
     return "?";
 }
@@ -61,6 +62,9 @@ public:
                 memoryFact(cond, FactKind::FnConstructs, truth, d->operands[0], 0, Loc::FnFields, out);
                 return;
             case il::Op::IsArray: valueFact(FactKind::Array); return;
+            case il::Op::TypeOfIs:
+                if (d->immI32 == il::kTypeOfString) valueFact(FactKind::String);
+                return;
             case il::Op::InBounds: {
                 if (d->operands.size() != 2) return;
                 out.push_back(Fact{FactKind::InBounds, truth, d->operands[0], d->operands[1], 0, {}});

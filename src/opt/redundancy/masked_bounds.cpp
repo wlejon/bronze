@@ -12,7 +12,9 @@
 #include "opt/redundancy/jobs.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <vector>
@@ -154,6 +156,45 @@ struct HoistCandidate {
     bool optimistic = false;
 };
 
+std::optional<int64_t> constNonNegIntArg(const ValueView& values, ValueId v) {
+    const il::Instruction* d = values.def(v);
+    for (int depth = 0; depth < 4 && d != nullptr; ++depth) {
+        if ((d->op == Op::Box || d->op == Op::I32ToF64) && d->operands.size() == 1) {
+            d = values.def(d->operands[0]);
+            continue;
+        }
+        break;
+    }
+    if (d == nullptr) return std::nullopt;
+    if (d->op == Op::ConstI32 && d->immI32 >= 0) {
+        return static_cast<int64_t>(d->immI32);
+    }
+    if (d->op == Op::ConstF64 && std::isfinite(d->immF64) && d->immF64 >= 0.0 &&
+        d->immF64 <= static_cast<double>(std::numeric_limits<int32_t>::max()) &&
+        std::trunc(d->immF64) == d->immF64) {
+        return static_cast<int64_t>(d->immF64);
+    }
+    return std::nullopt;
+}
+
+bool knownLengthAtMost(const ValueView& values, ValueId len, int64_t need) {
+    const il::Instruction* lenDef = values.def(len);
+    if (lenDef == nullptr || lenDef->operands.size() != 1) return false;
+    if (lenDef->op != Op::TypedLength && lenDef->op != Op::ArrayLength) return false;
+    const il::Instruction* arrDef = values.def(lenDef->operands[0]);
+    if (arrDef == nullptr) return false;
+    if (arrDef->op == Op::Construct && arrDef->operands.size() == 2) {
+        if (const std::optional<int64_t> n = constNonNegIntArg(values, arrDef->operands[1])) {
+            return *n <= need;
+        }
+    } else if (arrDef->op == Op::CreateArray) {
+        return arrDef->immI32 >= 0 && static_cast<int64_t>(arrDef->immI32) <= need;
+    } else if (arrDef->op == Op::ArrayLiteral) {
+        return static_cast<int64_t>(arrDef->operands.size()) <= need;
+    }
+    return false;
+}
+
 bool processLoop(JobContext& ctx, uint32_t loopIndex) {
     il::Function& fn = ctx.fn;
     const Cfg cfg(fn);
@@ -190,6 +231,7 @@ bool processLoop(JobContext& ctx, uint32_t loopIndex) {
         if (!upper) continue;
         const int64_t need = static_cast<int64_t>(*upper) + ib->immI32;
         if (need < 0 || need > kMaxHoistedMaskBound) continue;
+        if (knownLengthAtMost(values, len, need)) continue;
 
         const bool opt = fn.blocks[elseBlock].instructions.back().keyIndex == il::kResumeOptimistic;
         auto& entry = candidates[len];

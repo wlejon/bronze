@@ -210,7 +210,9 @@ static const SpecSignature* specSignature(Op op) {
         case Op::InBounds:
             return &kI32Test;
         case Op::FnEnv: return &kFnEnv;
-        case Op::ArrayLength: return &kArrayLength;
+        case Op::ArrayLength:
+        case Op::StringLength:
+            return &kArrayLength;
         case Op::ElemLoad: return &kElemLoad;
         case Op::ElemStore: return &kElemStore;
         default: return nullptr;
@@ -669,12 +671,12 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                 return false;
             }
             // The kind is compared against the view header's kind word, so it
-            // must be one of the Number kinds.
+            // must be one of the Number kinds (or the wildcard kTypedArrayAnyKind).
             const int32_t taKind = inst.immI32 & ~kTypedArrayPristineLength;
             if (inst.op == Op::IsTypedArray &&
                 (inst.operands.size() != 1 || inst.type != Type::Bool || inst.result == kNoValue ||
                  definedTypes[inst.operands[0]] != Type::Dynamic ||
-                 taKind < 0 || taKind > BRONZE_ABI_TA_KIND_FLOAT64)) {
+                 ((taKind < 0 || taKind > BRONZE_ABI_TA_KIND_FLOAT64) && taKind != kTypedArrayAnyKind))) {
                 diags.error(Span{}, "Function " + fn.name +
                                         ": is.typed_array takes one dynamic operand and a Number element kind, "
                                         "and is a bool");

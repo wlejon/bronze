@@ -307,6 +307,16 @@ FoldOutcome foldUnary(il::Instruction& inst, const ValueView& values) {
                     makeI32Constant(inst, jsToInt32(*c));
                     return constant();
                 }
+                if (d != nullptr && d->op == Op::I32ToF64 && d->operands.size() == 1 &&
+                    values.type(d->operands[0]) == Type::I32) {
+                    return identity(d->operands[0]);
+                }
+                if (d != nullptr && d->op == Op::UShr && d->operands.size() == 2 &&
+                    values.type(d->operands[0]) == Type::I32) {
+                    if (const auto sh = constI32(values, d->operands[1]); sh && (*sh & 31) == 0) {
+                        return identity(d->operands[0]);
+                    }
+                }
             } else if (from == Type::Bool) {
                 if (const auto c = constBool(values, x)) {
                     makeI32Constant(inst, *c ? 1 : 0);

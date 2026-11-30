@@ -70,7 +70,8 @@ namespace bronze::il {
 // 57: remove pin flags and census table (PinGuard, FeedbackRecord).
 // 58: Module::arrayPinned.
 // 59: Op::MemberClosure (il_op.h) for closure-carrying member cells.
-inline constexpr uint32_t kFormatVersion = 59;
+// 60: Op::StringLength and kTypedArrayAnyKind (il_op.h).
+inline constexpr uint32_t kFormatVersion = 60;
 
 std::string serializeModule(const Module& module);
 

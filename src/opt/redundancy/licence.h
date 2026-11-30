@@ -38,6 +38,7 @@ enum class LicenceKind : uint8_t {
     FnConstructs, // the subject passed `fn.constructs` (`fn.instance_shape`)
     Array,        // the subject is an Array (`array.length`)
     TypedArray,   // the subject is a typed array (`typed.length`)
+    String,       // the subject is a string primitive (`string.length`)
 };
 
 struct Licence {

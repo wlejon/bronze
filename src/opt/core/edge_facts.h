@@ -58,6 +58,7 @@ enum class FactKind : uint8_t {
     // (uint32)imm < (uint32)value: non-negative constant index proven < length `value`.
     ConstBound,
     PtrEq,       // ptr value == ptr other (a `ptr.eq` that is not a shape test)
+    String,      // value is a string primitive (`typeof.is value, string`)
 };
 
 const char* factKindName(FactKind kind);

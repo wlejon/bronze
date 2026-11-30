@@ -597,20 +597,21 @@ std::optional<SitePlan> Evidence::planElem(const il::Instruction& inst, const Si
     return plan;
 }
 
-// `x.length` the harvested build answered from an Array's header every time:
-// its Array arm ran, its String and typed-array arms did not, and no other
-// receiver reached the cache (the slow arm, a filled way, a shape turn).
+// `x.length` the harvested build answered solely from an Array header,
+// pristine TypedArray header, or String header, with no other receiver
+// reaching the cache (the slow arm, a filled way, a shape turn).
 std::optional<SitePlan> Evidence::planLength(const il::Instruction& inst, BlockId block, uint32_t index) const {
     const uint32_t site = inst.slowSite;
     if (inst.operands.size() != 1 || inst.type != il::Type::Dynamic) return std::nullopt;
     if (site == il::Instruction::kNoSlowSite || !slowArmed(site) || slowRan(site)) return std::nullopt;
-    if (!slowRan(site + kLengthArmArray) || slowRan(site + kLengthArmString) || slowRan(site + kLengthArmView) ||
-        slowRan(site + il::kShapeTurnArm)) {
-        return std::nullopt;
-    }
+    const bool ranArray = slowRan(site + kLengthArmArray);
+    const bool ranString = slowRan(site + kLengthArmString);
+    const bool ranView = slowRan(site + kLengthArmView);
+    if (slowRan(site + il::kShapeTurnArm)) return std::nullopt;
+    if ((ranArray ? 1 : 0) + (ranString ? 1 : 0) + (ranView ? 1 : 0) != 1) return std::nullopt;
     if (const spec::HarvestSite* h = harvested(inst.icIndex); h != nullptr && !h->ways.empty()) return std::nullopt;
     SitePlan plan;
-    plan.kind = SiteKind::ArrayLength;
+    plan.kind = ranArray ? SiteKind::ArrayLength : (ranView ? SiteKind::TypedLength : SiteKind::StringLength);
     plan.block = block;
     plan.index = index;
     return plan;

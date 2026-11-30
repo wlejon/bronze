@@ -236,6 +236,7 @@ enum class BronzeOp {
     ConcatN,
     TypeOfIs,
     ArrayPush,
+    StringLength,
     Unknown
 };
 
