@@ -106,7 +106,7 @@ private:
     bool narrowCompare(BlockId b, size_t i);
     ValueId asF64(BlockId b, size_t i, const BoxSource& s);
     ValueId asExactInt32(BlockId b, size_t i, const BoxSource& s, bool& isConst);
-    bool foldUint32LoadToInt32(BlockId b, size_t i, ValueId f64Load);
+    bool foldUint32LoadToInt32(ValueId f64Load);
 
     PhaseContext& ctx_;
     il::Function& fn_;
@@ -149,6 +149,17 @@ void BoxFolder::visit(BlockId b, size_t i) {
     const std::optional<BoxSource> s = source(inst.operands[0]);
 
     switch (inst.op) {
+        case Op::Box:
+            if (inst.boxType == Type::F64 && inst.operands.size() == 1) {
+                if (const il::Instruction* d = defs_.defInstIs(fn_, inst.operands[0], Op::I32ToF64);
+                    d != nullptr && d->operands.size() == 1 && defs_.type(d->operands[0]) == Type::I32) {
+                    inst.operands[0] = resolve(d->operands[0]);
+                    inst.boxType = Type::I32;
+                    ++ctx_.stats.conversionsFolded;
+                    changed_ = true;
+                }
+            }
+            return;
         case Op::IsI32:
         case Op::IsNumber:
         case Op::IsObject:
@@ -203,7 +214,15 @@ void BoxFolder::visit(BlockId b, size_t i) {
                         changed_ = true;
                     }
                     ++ctx_.stats.conversionsFolded;
-                } else if (foldUint32LoadToInt32(b, i, inst.operands[0])) {
+                } else if (const il::Instruction* u = defs_.defInstIs(fn_, inst.operands[0], Op::UShr);
+                           u != nullptr && u->type == Type::F64 && u->operands.size() == 2 &&
+                           defs_.type(u->operands[0]) == Type::I32) {
+                    const il::Instruction* sh = defs_.defInstIs(fn_, u->operands[1], Op::ConstI32);
+                    if (sh != nullptr && (sh->immI32 & 31) == 0) {
+                        replaceBy(b, i, resolve(u->operands[0]));
+                        ++ctx_.stats.conversionsFolded;
+                    }
+                } else if (foldUint32LoadToInt32(inst.operands[0])) {
                     ++ctx_.stats.conversionsFolded;
                 }
                 return;
@@ -398,23 +417,34 @@ ValueId BoxFolder::asExactInt32(BlockId b, size_t i, const BoxSource& s, bool& i
     return v;
 }
 
-bool BoxFolder::foldUint32LoadToInt32(BlockId b, size_t i, ValueId f64Load) {
+bool BoxFolder::foldUint32LoadToInt32(ValueId f64Load) {
     const il::Instruction* d = defs_.defInstIs(fn_, f64Load, Op::TypedLoad);
     if (!d || d->type != Type::F64 || d->immI32 != BRONZE_ABI_TA_KIND_UINT32 || d->operands.size() != 2) {
         return false;
     }
     const DefSite& site = defs_.def(f64Load);
-    if (site.kind != DefSite::Kind::Instruction || site.block != b || site.index >= i) return false;
-    const il::LocSet viewLocs = il::Loc::Views | il::Loc::TypedElements;
-    const auto& insts = fn_.blocks[b].instructions;
-    for (size_t k = static_cast<size_t>(site.index) + 1; k < i; ++k) {
-        const il::Effects fx = il::effectsOf(insts[k]);
-        if (fx.callsUnknown || fx.barrier || fx.writes.intersects(viewLocs)) return false;
-    }
-    il::Instruction& inst = fn_.blocks[b].instructions[i];
-    const std::vector<ValueId> ops = d->operands;
-    rewriteInPlace(inst, Op::TypedLoad, ops);
-    inst.immI32 = BRONZE_ABI_TA_KIND_INT32;
+    if (site.kind != DefSite::Kind::Instruction) return false;
+
+    il::Instruction rawLoad;
+    rawLoad.op = Op::TypedLoad;
+    rawLoad.type = Type::I32;
+    const ValueId rawVal = newValue(fn_);
+    rawLoad.result = rawVal;
+    rawLoad.operands = {resolve(d->operands[0]), resolve(d->operands[1])};
+    rawLoad.immI32 = BRONZE_ABI_TA_KIND_INT32;
+    rawLoad.span = d->span;
+
+    il::Instruction zero = makeConstI32(fn_, 0, d->span);
+    const ValueId zeroVal = zero.result;
+
+    edits_.insertBefore(site.block, site.index, std::move(rawLoad));
+    edits_.insertBefore(site.block, site.index, std::move(zero));
+
+    // Preserve `f64Load` (uint32 value as f64) for any non-truncating / exit
+    // uses via `ushr rawVal, 0` without emitting a duplicate memory load; the
+    // next round folds `to.int32(ushr(rawVal, 0)) -> rawVal`.
+    il::Instruction& defInst = fn_.blocks[site.block].instructions[site.index];
+    rewriteInPlace(defInst, Op::UShr, {rawVal, zeroVal});
     changed_ = true;
     return true;
 }

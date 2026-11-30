@@ -80,6 +80,12 @@ bool movableBox(const il::Instruction& inst) {
            (inst.boxType == Type::I32 || inst.boxType == Type::F64 || inst.boxType == Type::Bool);
 }
 
+bool movableExitConversion(const il::Instruction& inst) {
+    if (inst.result == kNoValue || inst.type != Type::F64) return false;
+    return (inst.op == Op::I32ToF64 && inst.operands.size() == 1) ||
+           (inst.op == Op::UShr && inst.operands.size() == 2);
+}
+
 class Sinker {
 public:
     explicit Sinker(PhaseContext& ctx)
@@ -125,10 +131,11 @@ void Sinker::copyToUses(BlockId b, size_t i, const std::vector<UseSite>& uses) {
         if (u.block != current) {
             current = u.block;
             assert(dom_.strictlyDominates(b, current));
-            il::Instruction clone = makeBox(fn_, box.operands[0], box.boxType, box.span);
+            il::Instruction clone = box;
+            clone.result = newValue(fn_);
             copy = clone.result;
             edits_.insertBefore(current, u.inst, std::move(clone));
-            if (exit_[current]) ++ctx_.stats.exitBoxClones;
+            if (exit_[current] && box.op == Op::Box) ++ctx_.stats.exitBoxClones;
         }
         rewrites_.emplace_back(u, copy);
     }
@@ -166,10 +173,13 @@ bool Sinker::run() {
         if (exit_[b]) continue;
         const auto& insts = fn_.blocks[b].instructions;
         for (size_t i = 0; i < insts.size(); ++i) {
-            if (!movableBox(insts[i])) continue;
-            const std::vector<UseSite>& uses = defs_.uses(insts[i].result);
-            if (uses.empty()) continue;
-            if (toExits(b, i, uses) || toUseBlocks(b, i, uses)) changed = true;
+            if (movableBox(insts[i])) {
+                const std::vector<UseSite>& uses = defs_.uses(insts[i].result);
+                if (!uses.empty() && (toExits(b, i, uses) || toUseBlocks(b, i, uses))) changed = true;
+            } else if (movableExitConversion(insts[i])) {
+                const std::vector<UseSite>& uses = defs_.uses(insts[i].result);
+                if (!uses.empty() && toExits(b, i, uses)) changed = true;
+            }
         }
     }
     if (!changed) return false;
@@ -184,8 +194,12 @@ bool Sinker::run() {
 
 bool sinkBoxes(PhaseContext& ctx) {
     if (ctx.fn.blocks.empty()) return false;
-    Sinker sinker(ctx);
-    return sinker.run();
+    bool any = false;
+    for (int pass = 0; pass < 2; ++pass) {
+        if (!Sinker(ctx).run()) break;
+        any = true;
+    }
+    return any;
 }
 
 }  // namespace bronze::opt::repr

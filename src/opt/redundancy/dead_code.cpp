@@ -19,7 +19,10 @@
 //      loop's preheader, which job 4 needs and would only make again), not
 //      for a handler (entered by throw edges, which cannot move), and not
 //      when a predecessor's branch would end with both arms on T.
-//   4. Unreachable blocks go.
+//   4. Block coalescing: merge single-predecessor `A -> jump B` chains when
+//      `B` takes no parameters, is no handler, shares `A`'s handler and coldness,
+//      and (in generic functions) carries no resume point.
+//   5. Unreachable blocks go.
 // `removeUnnamedResumePoints` is the resume-point half, run by the driver
 // before the first round on a generic function.
 
@@ -363,6 +366,66 @@ bool removeForwarders(JobContext& ctx) {
     return true;
 }
 
+bool blockHasResumePoint(const il::Block& block) {
+    for (const il::Instruction& inst : block.instructions) {
+        if (inst.op == Op::ResumePoint) return true;
+    }
+    return false;
+}
+
+// Merges single-predecessor `A -> jump B` chains across reachable blocks so
+// guard folding and jump threading leave contiguous blocks for DSE and sizing.
+bool mergeBlocks(JobContext& ctx) {
+    il::Function& fn = ctx.fn;
+    const size_t n = fn.blocks.size();
+    if (n <= 1) return false;
+
+    std::vector<uint32_t> inCount(n, 0);
+    std::vector<uint8_t> isHandler(n, 0);
+    for (size_t u = 0; u < n; ++u) {
+        if (fn.blocks[u].handler != kNoBlock && fn.blocks[u].handler < n) {
+            isHandler[fn.blocks[u].handler] = 1;
+        }
+        const auto& insts = fn.blocks[u].instructions;
+        if (insts.empty()) continue;
+        const il::Instruction& term = insts.back();
+        if ((term.op == Op::Jump || term.op == Op::Branch) && term.target.block < n) {
+            ++inCount[term.target.block];
+        }
+        if (term.op == Op::Branch && term.elseTarget.block < n) {
+            ++inCount[term.elseTarget.block];
+        }
+    }
+
+    std::vector<uint8_t> merged(n, 0);
+    bool changed = false;
+    for (size_t a = 0; a < n; ++a) {
+        if (merged[a]) continue;
+        for (;;) {
+            auto& aInsts = fn.blocks[a].instructions;
+            if (aInsts.empty() || aInsts.back().op != Op::Jump) break;
+            const BlockId b = aInsts.back().target.block;
+            if (b == 0 || b == a || b >= n || merged[b]) break;
+            if (inCount[b] != 1 || isHandler[b]) break;
+            if (fn.blocks[b].handler != fn.blocks[a].handler || fn.blocks[b].cold != fn.blocks[a].cold) break;
+            if (!fn.blocks[b].params.empty() || fn.blocks[b].instructions.empty()) break;
+            if (!fn.isSpeculated() && blockHasResumePoint(fn.blocks[b])) break;
+
+            aInsts.pop_back();
+            auto& bInsts = fn.blocks[b].instructions;
+            aInsts.reserve(aInsts.size() + bInsts.size());
+            for (il::Instruction& inst : bInsts) {
+                aInsts.push_back(std::move(inst));
+            }
+            bInsts.clear();
+            merged[b] = 1;
+            inCount[b] = 0;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 }  // namespace
 
 bool removeUnnamedResumePoints(JobContext& ctx) {
@@ -399,6 +462,10 @@ bool runDeadCode(JobContext& ctx) {
     changed |= sweepDeadValues(ctx);
     changed |= removeForwarders(ctx);
     removed += removeUnreachableBlocks(fn);
+    if (mergeBlocks(ctx)) {
+        changed = true;
+        removed += removeUnreachableBlocks(fn);
+    }
     ctx.stats.blocksRemoved += removed;
     return changed || removed != 0;
 }
