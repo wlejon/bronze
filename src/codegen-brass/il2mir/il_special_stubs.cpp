@@ -333,12 +333,16 @@ void emit_mega_prop_probe(Builder& b, Value* shape, Value* key, BasicBlock* hit,
     Value* index = b.build_lshr(h, imm(b, 64 - BRONZE_ABI_MEGA_PROP_BITS));
     static_assert(BRONZE_ABI_MEGA_PROP_ENTRY_WORDS * 8 == 32, "an entry is 32 bytes");
     Value* at = b.build_add(tls(b), b.build_add(b.build_shl(index, imm(b, 5)), imm(b, BRONZE_TLS_MEGA_PROP_OFF)));
-    Value* match = b.build_and(b.build_eq(b.build_load(Type::i64(), at, BRONZE_ABI_IC_SHAPE_OFFSET), shape),
-                               b.build_eq(b.build_load(Type::i64(), at, BRONZE_ABI_MEGA_PROP_KEY_WORD * 8), key));
-    b.build_br_if(match, hit,
-                  {b.build_load(Type::i64(), at, BRONZE_ABI_IC_SLOT_OFFSET),
-                   b.build_load(Type::i64(), at, BRONZE_ABI_IC_EPOCH_OFFSET)},
-                  miss, {});
+    BasicBlock* cur = b.current_block();
+    BasicBlock* mega_key = b.append_block(std::string(cur->name()) + "_mkey");
+    BasicBlock* mega_hit = b.append_block(std::string(cur->name()) + "_mhit");
+    b.position_at_end(cur);
+    b.build_br_if(b.build_eq(b.build_load(Type::i64(), at, BRONZE_ABI_IC_SHAPE_OFFSET), shape), mega_key, miss);
+    b.position_at_end(mega_key);
+    b.build_br_if(b.build_eq(b.build_load(Type::i64(), at, BRONZE_ABI_MEGA_PROP_KEY_WORD * 8), key), mega_hit, miss);
+    b.position_at_end(mega_hit);
+    b.build_br(hit, {b.build_load(Type::i64(), at, BRONZE_ABI_IC_SLOT_OFFSET),
+                     b.build_load(Type::i64(), at, BRONZE_ABI_IC_EPOCH_OFFSET)});
 }
 
 void emit_walk_to_holder(Builder& b, Value* shape, Value* links, BasicBlock* found) {

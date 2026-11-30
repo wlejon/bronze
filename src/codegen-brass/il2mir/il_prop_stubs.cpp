@@ -65,6 +65,17 @@ void walk_to_holder(Builder& b, Value* shape, Value* links, BasicBlock* found) {
     emit_walk_to_holder(b, shape, links, found);
 }
 
+void emit_way_probe(Builder& b, Value* shape, Value* site, int way, BasicBlock* hit, BasicBlock* next,
+                    const std::string& tag) {
+    BasicBlock* cur = b.current_block();
+    BasicBlock* matched = b.append_block(tag + "_hit");
+    b.position_at_end(cur);
+    b.build_br_if(b.build_eq(shape, way_word(b, site, way, BRONZE_ABI_IC_SHAPE_OFFSET)), matched, next);
+    b.position_at_end(matched);
+    b.build_br(hit, {way_word(b, site, way, BRONZE_ABI_IC_SLOT_OFFSET),
+                     way_word(b, site, way, BRONZE_ABI_IC_EPOCH_OFFSET)});
+}
+
 }  // namespace
 
 namespace {
@@ -93,6 +104,7 @@ void answer_entry(Builder& b, Value* obj, Value* ptr, Value* shape, Value* word,
     BasicBlock* holder_bb = b.append_block(p + "_holder");
     Value* holder = b.add_block_param(holder_bb, Type::i64());
     BasicBlock* getter_bb = b.append_block(p + "_getter");
+    getter_bb->set_cold();
     Value* getter = b.add_block_param(getter_bb, Type::i64());
 
     b.position_at_end(hit);
@@ -156,6 +168,7 @@ void build_prop_get_stub(Function* fn) {
     Value* word = b.add_block_param(hit, Type::i64());
     Value* epoch = b.add_block_param(hit, Type::i64());
     BasicBlock* helper = b.append_block("pg_helper");
+    helper->set_cold();
 
     b.position_at_end(entry);
     Value* ptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kObjectTagBits)));
@@ -178,9 +191,7 @@ void build_prop_get_stub(Function* fn) {
         BasicBlock* cur = b.current_block();
         BasicBlock* next = b.append_block("pg_way" + std::to_string(way + 1));
         b.position_at_end(cur);
-        b.build_br_if(b.build_eq(shape, way_word(b, site, way, BRONZE_ABI_IC_SHAPE_OFFSET)), hit,
-                      {way_word(b, site, way, BRONZE_ABI_IC_SLOT_OFFSET), way_word(b, site, way, BRONZE_ABI_IC_EPOCH_OFFSET)},
-                      next, {});
+        emit_way_probe(b, shape, site, way, hit, next, "pg_w" + std::to_string(way));
         b.position_at_end(next);
     }
     mega_probe(b, site, BRONZE_ABI_IC_WAYS - 1, shape, b.build_zext_i64(key), hit, helper);
@@ -238,6 +249,7 @@ void build_elem_get_stub(Function* fn) {
     BasicBlock* beside_hit = b.append_block("eg_beside_hit");
     Value* at_beside = b.add_block_param(beside_hit, Type::i64());
     BasicBlock* promote = b.append_block("eg_promote");
+    promote->set_cold();
     BasicBlock* hit_fast = b.append_block("eg_hit_fast");
     Value* at = b.add_block_param(hit_fast, Type::i64());
     BasicBlock* hit_inline = b.append_block("eg_hit_inline");
@@ -246,6 +258,7 @@ void build_elem_get_stub(Function* fn) {
     BasicBlock* hit_dict = b.append_block("eg_hit_dict");
     BasicBlock* dict_read = b.append_block("eg_dict_read");
     BasicBlock* helper = b.append_block("eg_helper");
+    helper->set_cold();
 
     b.position_at_end(entry);
     Value* ptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kObjectTagBits)));
@@ -460,9 +473,11 @@ void build_prop_set_stub(Function* fn, const std::string& setter_call_sym) {
     Value* slot = b.add_block_param(store, Type::i64());
     BasicBlock* add = b.append_block("ps_add");
     BasicBlock* barrier = b.append_block("ps_barrier");
+    barrier->set_cold();
     Value* slot_addr = b.add_block_param(barrier, Type::i64());
     BasicBlock* done = b.append_block("ps_done");
     BasicBlock* helper = b.append_block("ps_helper");
+    helper->set_cold();
 
     b.position_at_end(entry);
     Value* ptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kObjectTagBits)));
@@ -474,10 +489,7 @@ void build_prop_set_stub(Function* fn, const std::string& setter_call_sym) {
         BasicBlock* cur = b.current_block();
         BasicBlock* next = b.append_block("ps_way" + std::to_string(way + 1));
         b.position_at_end(cur);
-        b.build_br_if(b.build_eq(shape, way_word(b, site, way, BRONZE_ABI_IC_SHAPE_OFFSET)),
-                      way == 0 ? own : way_promote,
-                      {way_word(b, site, way, BRONZE_ABI_IC_SLOT_OFFSET), way_word(b, site, way, BRONZE_ABI_IC_EPOCH_OFFSET)},
-                      next, {});
+        emit_way_probe(b, shape, site, way, way == 0 ? own : way_promote, next, "ps_w" + std::to_string(way));
         b.position_at_end(next);
     }
     // The megamorphic table answers a site up to BRONZE_ABI_IC_SET_MEGA_RELATCH
@@ -540,6 +552,7 @@ void build_prop_set_stub(Function* fn, const std::string& setter_call_sym) {
         BasicBlock* not_dbl = b.append_block("ps_not_double");
         BasicBlock* objslot = b.append_block("ps_objslot");
         BasicBlock* accessor = b.append_block("ps_accessor");
+        accessor->set_cold();
         BasicBlock* chain = b.append_block("ps_chain");
         BasicBlock* walk = b.append_block("ps_walk");
         BasicBlock* holder_bb = b.append_block("ps_holder");
@@ -686,7 +699,9 @@ void build_prop_set_stub(Function* fn, const std::string& setter_call_sym) {
     b.position_at_end(helper);
     {
         BasicBlock* define = b.append_block("ps_define");
+        define->set_cold();
         BasicBlock* assign = b.append_block("ps_assign");
+        assign->set_cold();
         b.position_at_end(helper);
         b.build_br_if(b.build_uge(mode, b.build_iconst_i32(static_cast<int32_t>(kDefineWriteMode))), define, assign);
         b.position_at_end(define);
@@ -727,6 +742,7 @@ void build_elem_cell_stub(Function* fn) {
     BasicBlock* holder_bb = b.append_block("ec_holder");
     Value* holder = b.add_block_param(holder_bb, Type::i64());
     BasicBlock* helper = b.append_block("ec_helper");
+    helper->set_cold();
     auto word_at = [&](int32_t w) { return b.build_load(Type::i64(), cell, w * 8); };
 
     b.position_at_end(entry);
@@ -820,6 +836,7 @@ void build_method_call_stub(Function* fn) {
     BasicBlock* call = b.append_block("mc_call");
     Value* callee = b.add_block_param(call, Type::i64());
     BasicBlock* helper = b.append_block("mc_helper");
+    helper->set_cold();
     auto word_at = [&](int32_t w) { return b.build_load(Type::i64(), site, w * 8); };
 
     BasicBlock* prim = b.append_block("mc_prim");
@@ -827,11 +844,15 @@ void build_method_call_stub(Function* fn) {
     b.position_at_end(entry);
     // Way 0's EXOTIC and PRIMITIVE forms (bronze_abi_layout.h, the method
     // site contract): word 0 odd, its kind field the receiver's heap kind or
-    // value tag.
-    Value* w0 = word_at(0);
-    Value* w0_kind = b.build_and(b.build_lshr(w0, imm(b, BRONZE_ABI_METHOD_IC_KIND_SHIFT)),
-                                 imm(b, 0xFFFFFFFFLL >> BRONZE_ABI_METHOD_IC_KIND_SHIFT));
-    Value* w0_exotic = b.build_ne(b.build_and(w0, imm(b, static_cast<int64_t>(BRONZE_ABI_METHOD_IC_EXOTIC_BIT))), imm(b, 0));
+    // value tag. Loaded only in prim / exotic so the plain path never spills w0.
+    auto read_w0_kind_exotic = [&](Value*& out_kind, Value*& out_exotic) {
+        Value* w0 = word_at(0);
+        out_kind = b.build_and(b.build_lshr(w0, imm(b, BRONZE_ABI_METHOD_IC_KIND_SHIFT)),
+                               imm(b, 0xFFFFFFFFLL >> BRONZE_ABI_METHOD_IC_KIND_SHIFT));
+        out_exotic = b.build_ne(b.build_and(w0, imm(b, static_cast<int64_t>(BRONZE_ABI_METHOD_IC_EXOTIC_BIT))),
+                                imm(b, 0));
+        return w0;
+    };
     Value* ptr = b.build_xor(recv, imm(b, static_cast<int64_t>(kObjectTagBits)));
     b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), object, prim);
     b.position_at_end(object);
@@ -846,6 +867,9 @@ void build_method_call_stub(Function* fn) {
         BasicBlock* holder_plain = b.append_block("mc_prim_plain");
         BasicBlock* read = b.append_block("mc_prim_read");
         b.position_at_end(prim);
+        Value* w0_kind = nullptr;
+        Value* w0_exotic = nullptr;
+        read_w0_kind_exotic(w0_kind, w0_exotic);
         Value* is_number = b.build_ule(recv, imm(b, static_cast<int64_t>(kBronzeNumberMaxBits)));
         Value* kind = b.build_select(is_number, imm(b, BRONZE_ABI_METHOD_IC_KIND_NUMBER), b.build_lshr(recv, imm(b, 48)));
         Value* slot_plus_one = b.build_lshr(word_at(BRONZE_ABI_METHOD_IC_ARITY_WORD), imm(b, BRONZE_ABI_METHOD_IC_SLOT_SHIFT));
@@ -874,6 +898,9 @@ void build_method_call_stub(Function* fn) {
         BasicBlock* epoch_test = b.append_block("mc_exotic_epoch");
         BasicBlock* enter = b.append_block("mc_exotic_enter");
         b.position_at_end(exotic);
+        Value* w0_kind = nullptr;
+        Value* w0_exotic = nullptr;
+        Value* w0 = read_w0_kind_exotic(w0_kind, w0_exotic);
         static_assert(BRONZE_ABI_OBJ_FLAGS_OFFSET == 2, "the flags are the header word's bits 16..31");
         Value* flags = b.build_lshr(b.build_zext_i64(b.build_load(Type::i32(), ptr, 0)), imm(b, 16));
         Value* not_fn = b.build_ne(flags, imm(b, BRONZE_ABI_OBJ_FLAGS_FUNCTION));
