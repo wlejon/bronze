@@ -149,6 +149,28 @@ std::optional<bool> knownBoolOnEdge(const il::Function& fn, const DefUse& defs, 
     return std::nullopt;
 }
 
+// Whether any block marked in `useBlocks` is reachable from `dst` without
+// passing through `m` (normal and throw edges via `cfg.succs`).
+bool paramUseReachableFrom(const Cfg& cfg, BlockId m, BlockId dst,
+                           const std::vector<uint8_t>& useBlocks) {
+    if (dst >= useBlocks.size()) return false;
+    std::vector<uint8_t> seen(useBlocks.size(), 0);
+    std::vector<BlockId> work;
+    seen[dst] = 1;
+    work.push_back(dst);
+    while (!work.empty()) {
+        const BlockId cur = work.back();
+        work.pop_back();
+        if (useBlocks[cur]) return true;
+        for (BlockId succ : cfg.succs(cur)) {
+            if (succ == m || succ >= seen.size() || seen[succ]) continue;
+            seen[succ] = 1;
+            work.push_back(succ);
+        }
+    }
+    return false;
+}
+
 bool threadOneRound(JobContext& ctx) {
     il::Function& fn = ctx.fn;
     const Cfg cfg(fn);
@@ -178,16 +200,21 @@ bool threadOneRound(JobContext& ctx) {
         }
         if (isLoopHeader) continue;
 
+        std::vector<uint8_t> outsideUseBlocks;
         bool paramsUsedOutsideM = false;
         for (const il::BlockParam& p : fn.blocks[m].params) {
             for (const UseSite& u : defs.uses(p.id)) {
                 if (u.block != m) {
-                    paramsUsedOutsideM = true;
-                    break;
+                    if (!paramsUsedOutsideM) {
+                        outsideUseBlocks.assign(fn.blocks.size(), 0);
+                        paramsUsedOutsideM = true;
+                    }
+                    outsideUseBlocks[u.block] = 1;
                 }
             }
-            if (paramsUsedOutsideM) break;
         }
+        int8_t reachThen = -1;
+        int8_t reachElse = -1;
 
         const il::Instruction mTerm = fn.blocks[m].instructions.back();
         const std::vector<il::BlockParam> mParams = fn.blocks[m].params;
@@ -206,7 +233,11 @@ bool threadOneRound(JobContext& ctx) {
             const il::BlockTarget& chosen = *known ? mTerm.target : mTerm.elseTarget;
             const BlockId dst = chosen.block;
             if (dst == m) continue;
-            if (paramsUsedOutsideM && dom.dominates(m, dst)) continue;
+            if (paramsUsedOutsideM && dom.dominates(m, dst)) {
+                int8_t& cached = *known ? reachThen : reachElse;
+                if (cached < 0) cached = paramUseReachableFrom(cfg, m, dst, outsideUseBlocks) ? 1 : 0;
+                if (cached != 0) continue;
+            }
 
             std::vector<ValueId> newArgs;
             newArgs.reserve(chosen.args.size());
