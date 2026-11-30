@@ -14,6 +14,7 @@
 // closure's captured variable).
 
 #include "il_lowering.h"
+#include "il_abi.h"
 
 namespace il2mir {
 
@@ -23,12 +24,18 @@ Value* iconst64(Builder& b, uint64_t v) { return b.build_iconst_i64(static_cast<
 
 constexpr uint64_t kEnvObjectTagBits = static_cast<uint64_t>(BRONZE_ABI_TAG_OBJECT) << BRONZE_ABI_VALUE_TAG_SHIFT;
 
+Value* env_load(Builder& b, Value* base, int32_t offset) {
+    Value* v = with_alias_class(b.build_load(Type::i64(), base, offset), kEnvSlotAliasClass);
+    v->defining_instruction()->set_non_trapping_load(true);
+    return v;
+}
+
 // The record `depth` parent links above `env` (a tagged record), as a raw
 // pointer to its header.
 Value* env_record_ptr(Builder& b, Value* env, uint32_t depth) {
     Value* ptr = b.build_xor(env, iconst64(b, kEnvObjectTagBits));
     for (uint32_t d = 0; d < depth; ++d) {
-        Value* parent = b.build_load(Type::i64(), ptr, BRONZE_ABI_ENV_PARENT_OFFSET);
+        Value* parent = env_load(b, ptr, BRONZE_ABI_ENV_PARENT_OFFSET);
         ptr = b.build_xor(parent, iconst64(b, kEnvObjectTagBits));
     }
     return ptr;
@@ -42,7 +49,7 @@ int32_t slot_offset(uint32_t index) {
 
 Value* IlLowering::lower_env_get(Builder& b, Value* env, uint32_t depth, uint32_t index) {
     Value* rec = env_record_ptr(b, ensure_type(env, Type::i64(), b), depth);
-    return b.build_load(Type::i64(), rec, slot_offset(index));
+    return env_load(b, rec, slot_offset(index));
 }
 
 // The TDZ read: the uninitialized marker can never be a program's value, so one
@@ -52,7 +59,7 @@ Value* IlLowering::lower_env_get(Builder& b, Value* env, uint32_t depth, uint32_
 Value* IlLowering::lower_env_get_tdz(Builder& b, Value* env, uint32_t depth, uint32_t index, uint32_t key_idx) {
     Value* env_bits = ensure_type(env, Type::i64(), b);
     Value* rec = env_record_ptr(b, env_bits, depth);
-    Value* bits = b.build_load(Type::i64(), rec, slot_offset(index));
+    Value* bits = env_load(b, rec, slot_offset(index));
 
     BasicBlock* cur = b.current_block();
     const std::string prefix = "env_tdz_" + std::to_string(cur->parent()->next_block_id());
@@ -84,7 +91,7 @@ void IlLowering::lower_env_set(Builder& b, Value* env, uint32_t depth, uint32_t 
     Value* rec = env_record_ptr(b, ensure_type(env, Type::i64(), b), depth);
     Value* bits = ensure_type(val, Type::i64(), b);
     Value* slot_addr = b.build_add(rec, iconst64(b, static_cast<uint64_t>(slot_offset(index))));
-    prop_lowering_.store_value(b, slot_addr, bits, /*alias_class=*/0,
+    prop_lowering_.store_value(b, slot_addr, bits, kEnvSlotAliasClass,
                                !val_is_primitive && !prop_lowering_.is_known_non_ref(bits));
 }
 

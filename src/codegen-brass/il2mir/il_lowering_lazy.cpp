@@ -37,6 +37,8 @@ bool IlLowering::lower_wrapper(size_t i, Module& mod) {
     prop_lowering_.set_cold_code(false);
     // What the function's body computed at its entry is not the wrapper's.
     current_module_delta_ = nullptr;
+    current_module_env_addr_ = nullptr;
+    current_module_env_block_ = nullptr;
     uint32_t arity = static_cast<uint32_t>(fn_ast.params.size());
     auto it_ar = callee_param_counts_.find(fn_ast.name);
     if (it_ar != callee_param_counts_.end()) {

@@ -68,6 +68,12 @@ constexpr uint8_t kRuntimeWordAliasClass = 6;
 constexpr uint8_t kArrayHeaderAliasClass = 7;
 // A slow site's counter (il.h `slowSite`): written by its slow arm only.
 constexpr uint8_t kSlowCountAliasClass = 8;
+// The module's root environment cell (`__bronze_module_env`): written only
+// by ModuleEnvSet (once at module entry) and relocated by GC at calls.
+constexpr uint8_t kModuleEnvAliasClass = 9;
+// Closure/module EnvHeader parent links and variable slots: written only by
+// EnvSet/EnvInitTdz (never aliases object slots, arrays, or typed arrays).
+constexpr uint8_t kEnvSlotAliasClass = 10;
 
 // Marks the access `v` (a load's result) or `inst` (a store) with `cls`.
 inline brass::Value* with_alias_class(brass::Value* v, uint8_t cls) {

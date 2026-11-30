@@ -296,6 +296,8 @@ bool IlLowering::build_resume_twins(Module& mod) {
     // Nothing of the last lowered function's entry is in a twin: the deopt
     // counters' address loads the delta afresh.
     current_module_delta_ = nullptr;
+    current_module_env_addr_ = nullptr;
+    current_module_env_block_ = nullptr;
     // Each twin is drafted here, one at a time (a draft adds to the module),
     // and finished below, the twins in parallel (a finish touches only its
     // own twin: brass resume_twin.hpp).

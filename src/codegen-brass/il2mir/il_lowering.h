@@ -106,6 +106,7 @@ public:
     // data — the symbol plus this thread's delta
     // (TranslatorOptions::per_thread_module_data).
     Value* module_data_addr(Builder& b, const std::string& base);
+    Value* module_env_addr(Builder& b);
     // ALLOCATION MEMENTOS (docs/type-feedback.md, "Pretenuring"): in a build
     // made to be harvested (TranslatorOptions::cache_evidence: a memento is
     // two words more of eden per object, which a build that may only be
@@ -313,6 +314,8 @@ private:
     // The function's per-thread module-data delta, computed at its entry;
     // null before the entry computed it.
     Value* current_module_delta_ = nullptr;
+    Value* current_module_env_addr_ = nullptr;
+    BasicBlock* current_module_env_block_ = nullptr;
     Value* load_module_delta(Builder& b);
     // The stack-limit check the function was given at entry (pinned-register
     // mode), kept so a body that turned out to call nothing can drop it.

@@ -163,6 +163,16 @@ Value* IlLowering::module_data_addr(Builder& b, const std::string& base) {
     return b.build_add(addr, module_delta(b));
 }
 
+Value* IlLowering::module_env_addr(Builder& b) {
+    if (current_module_env_addr_ &&
+        (current_module_env_block_ == nullptr || current_module_env_block_ == b.current_block())) {
+        return current_module_env_addr_;
+    }
+    current_module_env_block_ = b.current_block();
+    current_module_env_addr_ = module_data_addr(b, "__bronze_module_env");
+    return current_module_env_addr_;
+}
+
 Value* IlLowering::alloc_memento(Builder& b, uint32_t site) {
     if (!options_.cache_evidence || site == BronzeInstruction::kNoSlowSite || site + kAllocTenuredArm >= options_.slow_site_count) {
         return nullptr;
@@ -195,8 +205,10 @@ uint32_t IlLowering::find_key_constant(const std::string& name) const {
 
 Value* IlLowering::get_val_by_id(uint32_t id, Builder& b, const std::unordered_map<uint32_t, Value*>& val_map) {
     if (module_env_regs_.count(id)) {
-        Value* env_addr = module_data_addr(b, "__bronze_module_env");
-        return b.build_load(Type::i64(), env_addr, 0);
+        Value* env_addr = module_env_addr(b);
+        Value* env = with_alias_class(b.build_load(Type::tagged(), env_addr, 0), kModuleEnvAliasClass);
+        env->defining_instruction()->set_non_trapping_load(true);
+        return unbox_tagged(env, b);
     }
     auto it = val_map.find(id);
     if (it == val_map.end()) return nullptr;
@@ -313,15 +325,17 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
     leave_state_words_ = 0;
     il_types_built_ = false;
     current_module_delta_ = nullptr;
+    current_module_env_addr_ = nullptr;
+    current_module_env_block_ = nullptr;
     cur_fn_has_resume_points_ = false;
+    bool has_module_env = false;
     for (const auto& blk : fn_ast.blocks) {
         for (const auto& inst : blk.instructions) {
-            if (inst.op == BronzeOp::ResumePoint) {
-                cur_fn_has_resume_points_ = true;
-                break;
-            }
+            if (inst.op == BronzeOp::ResumePoint) cur_fn_has_resume_points_ = true;
+            if (inst.op == BronzeOp::ModuleEnvGet || inst.op == BronzeOp::ModuleEnvSet) has_module_env = true;
+            if (cur_fn_has_resume_points_ && has_module_env) break;
         }
-        if (cur_fn_has_resume_points_) break;
+        if (cur_fn_has_resume_points_ && has_module_env) break;
     }
     prop_lowering_.set_slow_sites({});
     analyze_function(fn_ast);
@@ -457,6 +471,10 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
                 current_module_delta_ = load_module_delta(b);
             }
         }
+        if (!cur_fn_has_resume_points_ && has_module_env) {
+            current_module_env_addr_ = module_data_addr(b, "__bronze_module_env");
+            current_module_env_block_ = nullptr;
+        }
         if (fn_name == "main") {
             // The module's code ranges first, before anything here can
             // allocate: their stack maps are how a collection finds the
@@ -466,7 +484,7 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
             Value* ranges_addr = b.build_func_addr(code_ranges_symbol(options_.entry_symbol));
             Value* range_count = b.build_load(Type::i32(), b.build_func_addr(code_range_count_symbol(options_.entry_symbol)), 0);
             b.build_call("bronze_register_code_ranges", Type::void_type(), {ranges_addr, range_count});
-            Value* env_addr = module_data_addr(b, "__bronze_module_env");
+            Value* env_addr = module_env_addr(b);
             Value* count_val = b.build_iconst_i64(1);
             b.build_call("bronze_register_value_cells", Type::void_type(), {env_addr, count_val});
             Value* tpl_addr = module_data_addr(b, "__bronze_template_cells");

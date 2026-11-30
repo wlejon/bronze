@@ -381,8 +381,8 @@ bool IlLowering::lower_instruction(
 
         case BronzeOp::ModuleEnvSet: {
             Value* env_val = ensure_type(get_opd(0), Type::i64(), b);
-            Value* env_addr = module_data_addr(b, "__bronze_module_env");
-            b.build_store(Type::i64(), env_addr, 0, env_val);
+            Value* env_addr = module_env_addr(b);
+            with_alias_class(b.build_store(Type::i64(), env_addr, 0, env_val), kModuleEnvAliasClass);
             if (!inst_ast.operands.empty()) {
                 module_env_regs_.insert(inst_ast.operands[0]);
             }
@@ -393,8 +393,10 @@ bool IlLowering::lower_instruction(
             if (inst_ast.result_id != UINT32_MAX) {
                 module_env_regs_.insert(inst_ast.result_id);
             }
-            Value* env_addr = module_data_addr(b, "__bronze_module_env");
-            res_val = b.build_load(Type::i64(), env_addr, 0);
+            Value* env_addr = module_env_addr(b);
+            Value* env = with_alias_class(b.build_load(Type::tagged(), env_addr, 0), kModuleEnvAliasClass);
+            env->defining_instruction()->set_non_trapping_load(true);
+            res_val = unbox_tagged(env, b);
             break;
         }
 
