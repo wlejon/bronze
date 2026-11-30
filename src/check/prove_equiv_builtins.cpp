@@ -762,16 +762,15 @@ bool evalFloatBinaryOpSymbolic(BVContext& ctx,
             if (std::isfinite(d) && d != 0.0) {
                 uint64_t mant = rNode.imm & 0xFFFFFFFFFFFFFULL;
                 uint64_t exp = (rNode.imm >> 52) & 0x7FFULL;
-                if (mant != 0 || exp == 0) {
-                    if (outReason) *outReason = "non-dyadic floating-point division";
-                    return false;
-                }
-                double inv = 1.0 / d;
-                uint64_t invBits = 0;
-                std::memcpy(&invBits, &inv, sizeof(double));
-                if (std::isfinite(inv) && (invBits & 0xFFFFFFFFFFFFFULL) == 0 && ((invBits >> 52) & 0x7FFULL) != 0) {
-                    outVal = ctx.make_binary(BVOp::FMul, lhs, ctx.make_const(invBits, 64), 64);
-                    return true;
+                if (mant == 0 && exp != 0) {
+                    double inv = 1.0 / d;
+                    uint64_t invBits = 0;
+                    std::memcpy(&invBits, &inv, sizeof(double));
+                    if (std::isfinite(inv) && (invBits & 0xFFFFFFFFFFFFFULL) == 0 &&
+                        ((invBits >> 52) & 0x7FFULL) != 0) {
+                        outVal = ctx.make_binary(BVOp::FMul, lhs, ctx.make_const(invBits, 64), 64);
+                        return true;
+                    }
                 }
             }
         }

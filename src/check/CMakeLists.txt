@@ -7,6 +7,7 @@ bronze_add_module(check
         prove_equiv_heap.cpp
         prove_equiv_builtins.cpp
         prove_equiv_bitwise.cpp
+        prove_equiv_diamond.cpp
         prove_equiv_calls.cpp
         prove_equiv_globals.cpp
         prove_equiv_seq.cpp

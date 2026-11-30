@@ -13,43 +13,12 @@
 
 namespace bronze::check {
 
-namespace {
-
 using brass::verify::BVIncrementalSolver;
 using brass::verify::BVNodeId;
 using brass::verify::BVOp;
 using brass::verify::MaxSmtResult;
 using brass::verify::SoftConstraint;
 using brass::verify::SolveOutcome;
-
-void populateSolvedArgs(const PreparedSolverContext& prep,
-                        const std::vector<uint64_t>& model,
-                        SolveResult& result) {
-    auto readScalar = [&](uint32_t vi) -> int64_t {
-        uint64_t raw = (vi < model.size()) ? model[vi] : 0ULL;
-        if (prep.use64Bit) return static_cast<int64_t>(raw);
-        return static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(raw)));
-    };
-    result.args.resize(prep.numParams, 0);
-    for (uint32_t i = 0; i < prep.numParams; ++i) {
-        uint32_t vi = prep.scalarVarIdx[i];
-        if (vi != UINT32_MAX) {
-            result.args[i] = readScalar(vi);
-            result.modelMap[prep.paramNames[i]] = result.args[i];
-        } else {
-            auto it = prep.arrayVarIndices.find(prep.paramNames[i]);
-            if (it != prep.arrayVarIndices.end()) {
-                std::vector<int64_t> arrVals;
-                arrVals.reserve(it->second.size());
-                for (uint32_t evi : it->second) arrVals.push_back(readScalar(evi));
-                result.arrayModels[prep.paramNames[i]] = std::move(arrVals);
-            }
-        }
-    }
-    result.returnValue = static_cast<int64_t>(prep.ctx.eval_concrete(prep.retNode, model));
-}
-
-}  // namespace
 
 SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOptions& opts) {
     auto t0 = std::chrono::steady_clock::now();
@@ -107,9 +76,10 @@ SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOption
     BVNodeId zero64 = prep.ctx.make_const(0, 64);
 
     // Lower named hard constraints (for unsat-core reporting)
+    BVNodeId effMainGoal = effectiveGoalWithLoopGuard(prep, prep.goalCond);
     std::vector<std::pair<BVNodeId, uint32_t>> hardTracked;
     std::vector<std::string> hardLabels;
-    hardTracked.push_back({prep.goalCond, 0u});
+    hardTracked.push_back({effMainGoal, 0u});
     hardLabels.push_back("__main__");
 
     for (size_t i = 0; i < opts.namedConstraints.size(); ++i) {
@@ -190,7 +160,7 @@ SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOption
             if (t < softLabels.size()) result.violatedSoft.push_back(softLabels[t]);
         }
         if (mres.model.size() < prep.ctx.vars().size()) mres.model.resize(prep.ctx.vars().size(), 0);
-        populateSolvedArgs(prep, mres.model, result);
+        populateSolverResultModels(prep, mres.model, result);
         if (hasObjective) {
             result.hasObjectiveValue = true;
             result.objectiveValue = static_cast<int64_t>(prep.ctx.eval_concrete(objNode, mres.model));
@@ -209,6 +179,13 @@ SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOption
 
     auto trackedRes = inc.solve_tracked(activeTags, opts.maxConflicts, opts.timeoutMs);
     if (trackedRes.status == SolveOutcome::Unsat) {
+        if (isLoopUnrollDomainExhausted(prep, opts)) {
+            auto t1 = std::chrono::steady_clock::now();
+            result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            result.status = SolveStatus::Unknown;
+            result.error = "loop unroll bound exceeded on domain";
+            return result;
+        }
         auto t1 = std::chrono::steady_clock::now();
         result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
         result.status = SolveStatus::Unsat;
@@ -250,7 +227,7 @@ SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOption
     result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     result.status = SolveStatus::Sat;
     if (model.size() < prep.ctx.vars().size()) model.resize(prep.ctx.vars().size(), 0);
-    populateSolvedArgs(prep, model, result);
+    populateSolverResultModels(prep, model, result);
     return result;
 }
 

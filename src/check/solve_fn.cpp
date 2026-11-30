@@ -172,7 +172,10 @@ bool prepareSolverContext(std::string_view fnSource,
     std::string normalized = normalizeJsFunctionSource(fnSource, &detectedName);
     std::string filter = !opts.fnName.empty() ? opts.fnName : detectedName;
 
-    if (!lowerSingleSourceForEquiv(normalized, "solve_target.js", prep.mod, &errOut)) {
+    std::string combinedSource = opts.preambleSource.empty()
+                                     ? normalized
+                                     : (opts.preambleSource + "\n" + normalized);
+    if (!lowerSingleSourceForEquiv(combinedSource, "solve_target.js", prep.mod, &errOut)) {
         return false;
     }
     prep.fn = findTargetFunction(prep.mod, filter);
@@ -191,9 +194,10 @@ bool prepareSolverContext(std::string_view fnSource,
     prep.argNodes.reserve(prep.numParams);
     prep.scalarVarIdx.reserve(prep.numParams);
 
-    prep.use64Bit = (opts.bitWidth > 32) || opts.hasDomainMin64 ||
+    prep.use64Bit = (opts.bitWidth > 32) || opts.isUnsigned || opts.hasDomainMin64 ||
                     opts.hasDomainMax64 || !opts.varBounds64.empty();
     prep.heapTable = std::make_unique<SymbolicHeapTable>(prep.ctx, opts.floatParams);
+    if (opts.floatParams) prep.heapTable->setAllowUfCalls(true);
 
     auto makeScalarNode = [&](const std::string& vname, uint32_t& outVarIdx) -> BVNodeId {
         if (opts.floatParams) {
@@ -212,6 +216,7 @@ bool prepareSolverContext(std::string_view fnSource,
     };
 
     std::vector<std::pair<BVNodeId, std::string>> boundedNodes;
+    std::vector<BVNodeId> extraDomainConds;
     for (uint32_t i = 0; i < prep.numParams; ++i) {
         std::string pname;
         if ((firstSrc + i) < prep.fn->params.size()) {
@@ -220,8 +225,49 @@ bool prepareSolverContext(std::string_view fnSource,
         if (pname.empty()) pname = "arg_" + std::to_string(i);
         prep.paramNames.push_back(pname);
 
+        std::string argPath = "arg_" + std::to_string(i);
+        auto strIt = opts.stringParamLengths.find(pname);
+        auto objIt = opts.objectParamFields.find(pname);
         auto arrIt = opts.arrayParamLengths.find(pname);
-        if (arrIt != opts.arrayParamLengths.end() && !opts.floatParams) {
+        if (strIt != opts.stringParamLengths.end() && !opts.floatParams) {
+            uint32_t maxLen = std::min<uint32_t>(strIt->second, static_cast<uint32_t>(kMaxBoundedSeqLen));
+            uint32_t lenVi = 0;
+            BVNodeId lenVar = makeScalarNode("str_" + std::to_string(i) + "_len", lenVi);
+            extraDomainConds.push_back(prep.ctx.make_binary(BVOp::Sge, lenVar, prep.ctx.make_const(0, 64), 1));
+            extraDomainConds.push_back(prep.ctx.make_binary(BVOp::Sle, lenVar, prep.ctx.make_const(maxLen, 64), 1));
+            PreparedSolverContext::StringVarIndices svi;
+            svi.lenVarIdx = lenVi;
+            std::vector<BVNodeId> cNodes;
+            cNodes.reserve(maxLen);
+            for (uint32_t k = 0; k < maxLen; ++k) {
+                uint32_t cVi = 0;
+                BVNodeId cNode = makeScalarNode("str_" + std::to_string(i) + "_c" + std::to_string(k), cVi);
+                extraDomainConds.push_back(prep.ctx.make_binary(BVOp::Sge, cNode, prep.ctx.make_const(0, 64), 1));
+                extraDomainConds.push_back(prep.ctx.make_binary(BVOp::Sle, cNode, prep.ctx.make_const(127, 64), 1));
+                svi.charVarIdx.push_back(cVi);
+                cNodes.push_back(cNode);
+            }
+            prep.heapTable->seedFixedString(argPath, lenVar, cNodes);
+            prep.stringVarIndices[pname] = std::move(svi);
+            prep.argNodes.push_back(prep.heapTable->getObjectToken(argPath));
+            prep.scalarVarIdx.push_back(UINT32_MAX);
+        } else if (objIt != opts.objectParamFields.end() && !objIt->second.empty()) {
+            std::unordered_map<std::string, uint32_t> fIndices;
+            for (const std::string& field : objIt->second) {
+                uint32_t fVi = 0;
+                BVNodeId fNode = makeScalarNode("obj_" + std::to_string(i) + "_" + field, fVi);
+                prep.heapTable->seedObjectField(argPath, field, fNode);
+                fIndices[field] = fVi;
+                boundedNodes.push_back({fNode, pname});
+            }
+            prep.objectVarIndices[pname] = std::move(fIndices);
+            prep.argNodes.push_back(prep.heapTable->getObjectToken(argPath));
+            prep.scalarVarIdx.push_back(UINT32_MAX);
+        } else if (opts.callbackParams.count(pname)) {
+            prep.heapTable->seedCallbackRoot(argPath);
+            prep.argNodes.push_back(prep.heapTable->getObjectToken(argPath));
+            prep.scalarVarIdx.push_back(UINT32_MAX);
+        } else if (arrIt != opts.arrayParamLengths.end() && !opts.floatParams) {
             uint32_t len = std::min<uint32_t>(arrIt->second, 64u);
             std::vector<BVNodeId> elemNodes;
             std::vector<uint32_t> elemIdx;
@@ -273,8 +319,8 @@ bool prepareSolverContext(std::string_view fnSource,
     std::string reason;
     if (!evalIlFunctionSymbolic(prep.ctx, prep.mod, *prep.fn, prep.argNodes,
                                 /*strictJs32Bitwise=*/true, &prep.retNode, &reason,
-                                prep.heapTable.get(), nullptr, nullptr, nullptr, nullptr, nullptr,
-                                &prep.retKind)) {
+                                prep.heapTable.get(), nullptr, &prep.hitLoopUnrollBound, nullptr,
+                                &prep.exceededBoundNode, nullptr, &prep.retKind)) {
         errOut = "function not symbolically decidable: " + reason;
         return false;
     }
@@ -285,6 +331,9 @@ bool prepareSolverContext(std::string_view fnSource,
 
     BVNodeId zero64 = prep.ctx.make_const(0, 64);
     prep.domainCond = prep.ctx.make_const(1, 1);
+    for (BVNodeId ec : extraDomainConds) {
+        prep.domainCond = prep.ctx.make_binary(BVOp::And, prep.domainCond, ec, 1);
+    }
 
     if (opts.floatParams) {
         if (opts.matchFloatReturn || opts.matchReturnValue) {
@@ -368,6 +417,16 @@ bool prepareSolverContext(std::string_view fnSource,
                 uint64_t hi = opts.hasDomainMax64
                     ? static_cast<uint64_t>(opts.domainMax64)
                     : ((opts.bitWidth >= 64) ? ~0ULL : ((1ULL << opts.bitWidth) - 1ULL));
+                if (!opts.hasDomainMin64 && opts.domainMin > INT32_MIN && opts.domainMin >= 0) {
+                    lo = std::max<uint64_t>(lo, static_cast<uint64_t>(opts.domainMin));
+                }
+                if (!opts.hasDomainMax64 && opts.domainMax < INT32_MAX && opts.domainMax >= 0) {
+                    hi = std::min<uint64_t>(hi, static_cast<uint64_t>(opts.domainMax));
+                }
+                if (auto it32 = opts.varBounds.find(pname); it32 != opts.varBounds.end()) {
+                    if (it32->second.first >= 0) lo = std::max<uint64_t>(lo, static_cast<uint64_t>(it32->second.first));
+                    if (it32->second.second >= 0) hi = std::min<uint64_t>(hi, static_cast<uint64_t>(it32->second.second));
+                }
                 auto it64 = opts.varBounds64.find(pname);
                 if (it64 != opts.varBounds64.end()) {
                     lo = std::max(lo, static_cast<uint64_t>(it64->second.first));
@@ -480,6 +539,7 @@ std::string parameterHeapReadReason(const SymbolicHeapTable& heapTable,
                                     const std::vector<std::string>& paramNames) {
     for (const std::string& path : heapTable.varPaths()) {
         std::string root = path.substr(0, path.find_first_of(".["));
+        if (heapTable.isAllowedRoot(root)) continue;
         std::string param;
         if (root.rfind("arg_", 0) == 0) {
             size_t idx = static_cast<size_t>(std::strtoul(root.c_str() + 4, nullptr, 10));
@@ -583,6 +643,67 @@ std::string normalizeJsFunctionSource(std::string_view raw,
     return std::string(raw);
 }
 
+void populateSolverResultModels(const PreparedSolverContext& prep,
+                                const std::vector<uint64_t>& model,
+                                SolveResult& result) {
+    auto readScalar = [&](uint32_t vi) -> int64_t {
+        uint64_t raw = (vi < model.size()) ? model[vi] : 0ULL;
+        if (prep.use64Bit) return static_cast<int64_t>(raw);
+        return static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(raw)));
+    };
+    result.args.resize(prep.numParams, 0);
+    for (uint32_t i = 0; i < prep.numParams; ++i) {
+        const std::string& pname = prep.paramNames[i];
+        uint32_t vi = prep.scalarVarIdx[i];
+        if (vi != UINT32_MAX) {
+            result.args[i] = readScalar(vi);
+            result.modelMap[pname] = result.args[i];
+        } else if (auto itA = prep.arrayVarIndices.find(pname); itA != prep.arrayVarIndices.end()) {
+            std::vector<int64_t> arrVals;
+            arrVals.reserve(itA->second.size());
+            for (uint32_t evi : itA->second) arrVals.push_back(readScalar(evi));
+            result.arrayModels[pname] = std::move(arrVals);
+        } else if (auto itS = prep.stringVarIndices.find(pname); itS != prep.stringVarIndices.end()) {
+            int64_t rawLen = (itS->second.lenVarIdx < model.size()) ? static_cast<int64_t>(model[itS->second.lenVarIdx]) : 0;
+            size_t len = static_cast<size_t>(std::clamp<int64_t>(rawLen, 0, static_cast<int64_t>(itS->second.charVarIdx.size())));
+            std::string s;
+            s.reserve(len);
+            for (size_t k = 0; k < len; ++k) {
+                uint32_t cvi = itS->second.charVarIdx[k];
+                uint64_t ch = (cvi < model.size()) ? (model[cvi] & 0x7FULL) : 0ULL;
+                s.push_back(static_cast<char>(ch));
+            }
+            result.stringModels[pname] = std::move(s);
+        } else if (auto itO = prep.objectVarIndices.find(pname); itO != prep.objectVarIndices.end()) {
+            std::unordered_map<std::string, int64_t> objMap;
+            for (const auto& [field, fvi] : itO->second) {
+                objMap[field] = readScalar(fvi);
+            }
+            result.objectModels[pname] = std::move(objMap);
+        }
+    }
+    result.returnValue = static_cast<int64_t>(prep.ctx.eval_concrete(prep.retNode, model));
+}
+
+BVNodeId effectiveGoalWithLoopGuard(PreparedSolverContext& prep, BVNodeId rawGoal) {
+    if (!prep.hitLoopUnrollBound || prep.exceededBoundNode == 0) return rawGoal;
+    return prep.ctx.make_binary(BVOp::And, rawGoal, prep.ctx.make_unary(BVOp::Not, prep.exceededBoundNode, 1), 1);
+}
+
+bool isLoopUnrollDomainExhausted(PreparedSolverContext& prep, const SolveOptions& opts) {
+    if (!prep.hitLoopUnrollBound || prep.exceededBoundNode == 0) return false;
+    BVNodeId excInDom = prep.ctx.make_binary(BVOp::And, prep.domainCond, prep.exceededBoundNode, 1);
+    SolveOutcome::Status st = SolveOutcome::Unknown;
+    if (opts.timeoutMs == 0) {
+        st = brass::verify::solve_nonzero(prep.ctx, excInDom, opts.maxConflicts).status;
+    } else {
+        BVIncrementalSolver inc(prep.ctx);
+        if (!inc.assert_true(excInDom)) st = SolveOutcome::Unsat;
+        else st = inc.solve({}, opts.maxConflicts, opts.timeoutMs).status;
+    }
+    return st != SolveOutcome::Unsat;
+}
+
 SolveResult solveJsFunction(std::string_view fnSource, const SolveOptions& opts) {
     if (opts.floatParams || !opts.minimizeExprSource.empty() || !opts.maximizeExprSource.empty() ||
         !opts.softConstraints.empty() || !opts.namedConstraints.empty()) {
@@ -601,16 +722,17 @@ SolveResult solveJsFunction(std::string_view fnSource, const SolveOptions& opts)
     }
 
     result.paramNames = prep.paramNames;
+    BVNodeId effGoal = effectiveGoalWithLoopGuard(prep, prep.goalCond);
     std::vector<uint64_t> model;
     SolveOutcome::Status st = SolveOutcome::Unknown;
 
     if (opts.timeoutMs == 0 && !opts.minimizeResult) {
-        SolveOutcome satRes = brass::verify::solve_nonzero(prep.ctx, prep.goalCond, opts.maxConflicts);
+        SolveOutcome satRes = brass::verify::solve_nonzero(prep.ctx, effGoal, opts.maxConflicts);
         st = satRes.status;
         model = std::move(satRes.model);
     } else {
         BVIncrementalSolver inc(prep.ctx);
-        if (!inc.assert_true(prep.goalCond)) {
+        if (!inc.assert_true(effGoal)) {
             st = SolveOutcome::Unsat;
         } else {
             auto satRes = inc.solve({}, opts.maxConflicts, opts.timeoutMs);
@@ -618,9 +740,17 @@ SolveResult solveJsFunction(std::string_view fnSource, const SolveOptions& opts)
             if (st == SolveOutcome::Sat) {
                 model = std::move(satRes.model);
                 if (model.size() < prep.ctx.vars().size()) model.resize(prep.ctx.vars().size(), 0);
-                refineModelIncremental(prep, inc, prep.goalCond, opts, model);
+                refineModelIncremental(prep, inc, effGoal, opts, model);
             }
         }
+    }
+
+    if (st == SolveOutcome::Unsat && isLoopUnrollDomainExhausted(prep, opts)) {
+        auto t1 = std::chrono::steady_clock::now();
+        result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        result.status = SolveStatus::Unknown;
+        result.error = "loop unroll bound exceeded on domain";
+        return result;
     }
 
     auto t1 = std::chrono::steady_clock::now();
@@ -638,29 +768,7 @@ SolveResult solveJsFunction(std::string_view fnSource, const SolveOptions& opts)
 
     result.status = SolveStatus::Sat;
     if (model.size() < prep.ctx.vars().size()) model.resize(prep.ctx.vars().size(), 0);
-
-    auto readScalar = [&](uint32_t vi) -> int64_t {
-        if (prep.use64Bit) return static_cast<int64_t>(model[vi]);
-        int32_t s32 = static_cast<int32_t>(static_cast<uint32_t>(model[vi]));
-        model[vi] = static_cast<uint64_t>(static_cast<uint32_t>(s32));
-        return static_cast<int64_t>(s32);
-    };
-
-    result.args.resize(prep.numParams, 0);
-    for (uint32_t i = 0; i < prep.numParams; ++i) {
-        uint32_t vi = prep.scalarVarIdx[i];
-        if (vi != UINT32_MAX) {
-            result.args[i] = readScalar(vi);
-            result.modelMap[prep.paramNames[i]] = result.args[i];
-        } else {
-            const auto& elemIdx = prep.arrayVarIndices[prep.paramNames[i]];
-            std::vector<int64_t> arrVals;
-            arrVals.reserve(elemIdx.size());
-            for (uint32_t evi : elemIdx) arrVals.push_back(readScalar(evi));
-            result.arrayModels[prep.paramNames[i]] = std::move(arrVals);
-        }
-    }
-    result.returnValue = static_cast<int64_t>(prep.ctx.eval_concrete(prep.retNode, model));
+    populateSolverResultModels(prep, model, result);
     return result;
 }
 

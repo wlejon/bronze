@@ -162,6 +162,16 @@ private:
                            std::string& outErr);
 
     SymEvalOutcome evalGlobalGetOp(const il::Instruction& inst, SymState& state);
+
+    // Pure side-effect-free local CFG diamond merger (collapses short-circuit chains into SSA ITEs)
+    bool tryMergeLocalDiamond(const il::Function& fn,
+                              il::BlockId curBlkId,
+                              const il::Instruction& branchInst,
+                              brass::verify::BVNodeId condNode,
+                              uint32_t steps,
+                              uint32_t inlineDepth,
+                              SymState& state,
+                              il::BlockId& outJoinBlk);
     SymEvalOutcome evalConstructOp(const il::Instruction& inst, uint32_t inlineDepth, SymState& state);
     SymEvalOutcome evalMethodCallOp(const il::Instruction& inst, uint32_t inlineDepth, SymState& state);
     SymEvalOutcome evalDynamicCallOp(const il::Instruction& inst, uint32_t inlineDepth, SymState& state);
@@ -187,7 +197,9 @@ private:
                                  il::BlockId blockId,
                                  SymState state,
                                  uint32_t steps,
-                                 uint32_t inlineDepth);
+                                 uint32_t inlineDepth,
+                                 il::BlockId stopAtBlock = il::kNoBlock,
+                                 SymState* outStopState = nullptr);
 };
 
 }  // namespace bronze::check

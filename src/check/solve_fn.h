@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -56,6 +57,18 @@ struct SolveOptions {
     // Fixed-length symbolic array parameters: paramName -> length
     std::unordered_map<std::string, uint32_t> arrayParamLengths;
 
+    // Bounded symbolic string parameters: paramName -> maxLen (<= 8)
+    std::unordered_map<std::string, uint32_t> stringParamLengths;
+
+    // Symbolic object parameters: paramName -> field names
+    std::unordered_map<std::string, std::vector<std::string>> objectParamFields;
+
+    // Uninterpreted pure callback parameters: paramName set
+    std::unordered_set<std::string> callbackParams;
+
+    // Optional module preamble (constants, helpers, self-host intrinsic stubs)
+    std::string preambleSource;
+
     bool minimizeResult = false;
     std::string minimizeExprSource;
     std::string maximizeExprSource;
@@ -76,6 +89,8 @@ struct SolveResult {
     std::vector<std::string> paramNames;
     std::unordered_map<std::string, int64_t> modelMap;
     std::unordered_map<std::string, std::vector<int64_t>> arrayModels;
+    std::unordered_map<std::string, std::string> stringModels;
+    std::unordered_map<std::string, std::unordered_map<std::string, int64_t>> objectModels;
     int64_t returnValue = 0;
     double floatReturnValue = 0.0;
     bool hasObjectiveValue = false;

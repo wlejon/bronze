@@ -96,11 +96,33 @@ void SymbolicHeapTable::seedFixedArray(const std::string& basePath,
                                        const std::vector<BVNodeId>& elemNodes) {
     if (basePath.empty()) return;
     arrayRoots_.insert(basePath);
+    allowedRoots_.insert(basePath);
     fixedArrayLens_[basePath] = len;
     initialVals_[basePath + ".length"] = ctx_.make_const(len, 64);
     for (uint32_t i = 0; i < len && i < elemNodes.size(); ++i) {
         initialVals_[basePath + "." + std::to_string(i)] = elemNodes[i];
     }
+}
+
+void SymbolicHeapTable::seedFixedString(const std::string& basePath,
+                                        BVNodeId lenNode,
+                                        const std::vector<BVNodeId>& charNodes) {
+    if (basePath.empty()) return;
+    stringRoots_.insert(basePath);
+    allowedRoots_.insert(basePath);
+    initialVals_[basePath + ".length"] = lenNode;
+    BVNodeId zero64 = ctx_.make_const(0, 64);
+    for (size_t i = 0; i < kMaxBoundedSeqLen; ++i) {
+        initialVals_[basePath + "." + std::to_string(i)] = (i < charNodes.size()) ? charNodes[i] : zero64;
+    }
+}
+
+void SymbolicHeapTable::seedObjectField(const std::string& basePath,
+                                        const std::string& field,
+                                        BVNodeId valNode) {
+    if (basePath.empty() || field.empty()) return;
+    allowedRoots_.insert(basePath);
+    initialVals_[basePath + "." + field] = valNode;
 }
 
 void SymbolicHeapTable::seedSymbolicArray(const std::string& basePath,
@@ -201,11 +223,11 @@ void SymbolicHeapState::initFunctionHeap(SymbolicHeapTable& table,
     uint32_t srcCount = static_cast<uint32_t>(fn.callerParamCount());
     for (uint32_t i = 0; i < srcCount; ++i) {
         il::ValueId pid = static_cast<il::ValueId>(firstSrc + i);
-        if (callerArgPaths && i < callerArgPaths->size() && !(*callerArgPaths)[i].empty()) {
-            objPaths[pid] = (*callerArgPaths)[i];
-        } else {
-            objPaths[pid] = "arg_" + std::to_string(i);
-        }
+        std::string p = (callerArgPaths && i < callerArgPaths->size() && !(*callerArgPaths)[i].empty())
+                            ? (*callerArgPaths)[i]
+                            : ("arg_" + std::to_string(i));
+        objPaths[pid] = p;
+        if (table.isStringRoot(p)) stringPaths.insert(p);
     }
 }
 

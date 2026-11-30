@@ -81,6 +81,19 @@ public:
     void seedFixedArray(const std::string& basePath,
                         uint32_t len,
                         const std::vector<brass::verify::BVNodeId>& elemNodes);
+    void seedFixedString(const std::string& basePath,
+                         brass::verify::BVNodeId lenNode,
+                         const std::vector<brass::verify::BVNodeId>& charNodes);
+    void seedObjectField(const std::string& basePath,
+                         const std::string& field,
+                         brass::verify::BVNodeId valNode);
+    void seedAllowedRoot(const std::string& basePath) { allowedRoots_.insert(basePath); }
+    bool isAllowedRoot(const std::string& basePath) const { return allowedRoots_.count(basePath) > 0; }
+    void seedCallbackRoot(const std::string& basePath) {
+        callbackRoots_.insert(basePath);
+        allowedRoots_.insert(basePath);
+    }
+    bool isCallbackRoot(const std::string& basePath) const { return callbackRoots_.count(basePath) > 0; }
     uint32_t fixedArrayLen(const std::string& basePath) const {
         auto it = fixedArrayLens_.find(basePath);
         return (it != fixedArrayLens_.end()) ? it->second : 0u;
@@ -140,6 +153,8 @@ private:
     std::unordered_map<std::string, uint32_t> fixedArrayLens_;
     std::unordered_set<std::string> boundedLenPaths_;
     std::unordered_set<std::string> charCodePaths_;
+    std::unordered_set<std::string> allowedRoots_;
+    std::unordered_set<std::string> callbackRoots_;
 };
 
 struct PendingDivInfo {

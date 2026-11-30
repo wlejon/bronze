@@ -690,6 +690,20 @@ SymEvalOutcome SymbolicIlBuilder::evalDynamicCallOp(const il::Instruction& inst,
             std::string thisPath = (inst.operands.size() > 1) ? state.heap.lookupObjPath(inst.operands[1]) : std::string{};
             return invokeCallee(mod_.functions[calleeIdx], inst, 2, thisPath, capEnv, inlineDepth, state);
         }
+        std::string cbPath = state.heap.lookupObjPath(op0);
+        if (!cbPath.empty() && heapTable_.isCallbackRoot(cbPath)) {
+            std::vector<BVNodeId> ufArgs;
+            for (size_t k = 2; k < inst.operands.size(); ++k) {
+                ufArgs.push_back(toBV64(getVal(state, inst.operands[k])));
+            }
+            if (ufArgs.empty()) ufArgs.push_back(zero64_);
+            BVNodeId ufRes = ctx_.make_uf("cb_" + cbPath, ufArgs, 64);
+            if (inst.result != il::kNoValue) {
+                state.values[inst.result] = ufRes;
+                setKind(state, inst.result, kindConst(kKindNumber));
+            }
+            return {true, {}, false, zero64_, {}, {}, zero1_};
+        }
     }
     if (inModuleInit_) {
         state.values[inst.result] = zero64_;

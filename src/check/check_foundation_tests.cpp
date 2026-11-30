@@ -13,6 +13,7 @@
 #include "check/prove_equiv.h"
 #include "check/prove_equiv_heap.h"
 #include "check/prove_equiv_sym.h"
+#include "check/solve_fn.h"
 #include "lex/lexer.h"
 #include "lower/lower.h"
 #include "opt/pipeline/pipeline.h"
@@ -122,4 +123,115 @@ TEST_CASE("AOT-Round-Trip + E-Graph Optimization & Abductive Guard Synthesis") {
         "function fastAbs(x) { if (x < 0) return -x; return x; }",
         r3.optimizedSource, "fastAbs");
     CHECK(eq.isEquivalent());
+}
+
+TEST_CASE("Solver Improvements: Sound Loop Unroll, u32, ArrayLiteral, Diamond, Strings, Objects, Callbacks, Preamble") {
+    // 1. Symbolic loop bound exceeding unroll cap must return Unknown, NOT false SAT
+    {
+        check::SolveOptions opts;
+        opts.domainMin = 0;
+        opts.domainMax = 100;
+        auto res = check::solveJsFunction(
+            "(n, x) => { if (n < 0 || n > 100) return false; let s = 0; for (let i = 0; i < n; i++) s += x; return s !== n * x; }",
+            opts);
+        CHECK(res.status == check::SolveStatus::Unknown);
+    }
+
+    // 2. Bounded loop within unroll cap proves sound UNSAT
+    {
+        check::SolveOptions opts;
+        opts.domainMin = 0;
+        opts.domainMax = 8;
+        auto res = check::solveJsFunction(
+            "(n, x) => { if (n < 0 || n > 8) return false; let s = 0; for (let i = 0; i < n; i++) s += x; return s !== n * x; }",
+            opts);
+        CHECK(res.status == check::SolveStatus::Unsat);
+    }
+
+    // 3. { bitWidth: 32, unsigned: true } handles >>> 0 cleanly
+    {
+        check::SolveOptions opts;
+        opts.bitWidth = 32;
+        opts.isUnsigned = true;
+        auto res = check::solveJsFunction(
+            "(v) => { const r = ((v & 0xff) | (((v >>> 8) & 0xff) << 8) | (((v >>> 16) & 0xff) << 16) | (((v >>> 24) & 0xff) << 24)) >>> 0; return r !== v; }",
+            opts);
+        CHECK(res.status == check::SolveStatus::Unsat);
+    }
+
+    // 4. Local ArrayLiteral + symbolic ElemSet
+    {
+        check::SolveOptions opts;
+        opts.domainMin = 0;
+        opts.domainMax = 255;
+        auto res = check::solveJsFunction(
+            "(i, v) => { const a = [0, 0, 0, 0]; a[i & 3] = v; return a[i & 3] !== v; }",
+            opts);
+        CHECK(res.status == check::SolveStatus::Unsat);
+    }
+
+    // 5. Pure local diamond merge avoids path explosion on chained conditionals
+    {
+        check::SolveOptions opts;
+        opts.domainMin = 0;
+        opts.domainMax = 255;
+        auto res = check::solveJsFunction(
+            "(b0, b1, b2, b3) => {\n"
+            "  const s3 = (b3 & 0xE0) === 0xC0 || (b3 & 0xF0) === 0xE0 || (b3 & 0xF8) === 0xF0;\n"
+            "  const c3 = (b3 & 0xC0) === 0x80;\n"
+            "  const s2 = (b2 & 0xF0) === 0xE0 || (b2 & 0xF8) === 0xF0;\n"
+            "  const c2 = (b2 & 0xC0) === 0x80;\n"
+            "  const s1 = (b1 & 0xF8) === 0xF0;\n"
+            "  const cut = s3 ? 1 : (c3 ? (s2 ? 2 : (c2 && s1 ? 3 : 0)) : 0);\n"
+            "  const ok1 = (b3 & 0x80) === 0;\n"
+            "  const ok2 = (b2 & 0xE0) === 0xC0 && c3;\n"
+            "  const ok3 = (b1 & 0xF0) === 0xE0 && c2 && c3;\n"
+            "  const ok4 = (b0 & 0xF8) === 0xF0 && (b1 & 0xC0) === 0x80 && c2 && c3;\n"
+            "  return (ok1 || ok2 || ok3 || ok4) && cut !== 0;\n"
+            "}",
+            opts);
+        CHECK(res.status == check::SolveStatus::Unsat);
+    }
+
+    // 6. Bounded string parameter
+    {
+        check::SolveOptions opts;
+        opts.stringParamLengths["s"] = 4;
+        auto satRes = check::solveJsFunction(
+            "(s) => s.length >= 2 && s.charCodeAt(0) === 65 && s.charCodeAt(1) === 66",
+            opts);
+        CHECK(satRes.status == check::SolveStatus::Sat);
+        CHECK(satRes.stringModels["s"].size() >= 2);
+        CHECK(satRes.stringModels["s"].substr(0, 2) == "AB");
+    }
+
+    // 7. Object parameter fields + preamble helper/constants + symbolic callback UF
+    {
+        check::SolveOptions opts;
+        opts.objectParamFields["r"] = {"x", "width"};
+        opts.domainMin = -100;
+        opts.domainMax = 100;
+        auto objRes = check::solveJsFunction(
+            "(r) => { const l = Math.min(r.x, r.x + r.width); const rt = Math.max(r.x, r.x + r.width); return l > rt; }",
+            opts);
+        CHECK(objRes.status == check::SolveStatus::Unsat);
+
+        check::SolveOptions cbOpts;
+        cbOpts.arrayParamLengths["a"] = 4;
+        cbOpts.callbackParams.insert("fn");
+        cbOpts.preambleSource = "const table = [10, 20, 30, 40];\nfunction $ToObject(v) { return v; }\nfunction $Call(f, t, x, k) { return f(x, k); }\n";
+        cbOpts.domainMin = -20;
+        cbOpts.domainMax = 20;
+        auto cbRes = check::solveJsFunction(
+            "(a, fn, idx) => {\n"
+            "  const o = $ToObject(a);\n"
+            "  const i = idx & 3;\n"
+            "  if (table[i] < 10 || table[i] > 40) return true;\n"
+            "  let all = true; for (let k = 0; k < 4; k++) if (!$Call(fn, undefined, o[k], k)) { all = false; break; }\n"
+            "  let someF = false; for (let k = 0; k < 4; k++) if (!$Call(fn, undefined, o[k], k)) { someF = true; break; }\n"
+            "  return all === someF;\n"
+            "}",
+            cbOpts);
+        CHECK(cbRes.status == check::SolveStatus::Unsat);
+    }
 }

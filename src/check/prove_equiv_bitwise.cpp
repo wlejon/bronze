@@ -14,7 +14,9 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                                                 il::BlockId blockId,
                                                 SymState state,
                                                 uint32_t steps,
-                                                uint32_t inlineDepth) {
+                                                uint32_t inlineDepth,
+                                                il::BlockId stopAtBlock,
+                                                SymState* outStopState) {
     const uint32_t maxSteps = inModuleInit_ ? kMaxModuleInitSteps : kMaxBlockSteps;
     const uint32_t maxVisits = inModuleInit_ ? kMaxModuleInitVisits : kMaxTotalBlockVisits;
     std::vector<uint8_t> blockInCycle;
@@ -36,6 +38,10 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
         return true;
     };
     while (true) {
+        if (stopAtBlock != il::kNoBlock && blockId == stopAtBlock) {
+            if (outStopState) *outStopState = std::move(state);
+            return {true, {}, true, zero64_, {}, {}, zero1_, zero1_};
+        }
         if (++totalVisits_ > maxVisits) {
             if (inModuleInit_) {
                 saveModuleInitSnapshot(state);
@@ -135,8 +141,10 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         bool isFnTok = (v0 < ctx_.nodes().size() && ctx_.nodes()[v0].op == BVOp::Const &&
                                         (ctx_.nodes()[v0].imm >> 48) == 0x00F0u);
                         if (state.undefValues.count(op0)) tag = "undefined";
-                        else if (state.funcRefs.count(op0) || isFnTok) tag = "function";
-                        else if (state.heap.isStringValue(op0)) tag = "string";
+                        else if (state.funcRefs.count(op0) || isFnTok ||
+                                 heapTable_.isCallbackRoot(state.heap.lookupObjPath(op0))) tag = "function";
+                        else if (state.heap.isStringValue(op0) ||
+                                 heapTable_.isStringRoot(state.heap.lookupObjPath(op0))) tag = "string";
                     }
                     if (inst.op == Op::TypeOfIs) {
                         static const char* const kNames[] = {"undefined", "object", "boolean", "number",
@@ -607,6 +615,31 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     state.arrayValues[inst.result] = {};
                     break;
                 }
+                case Op::ObjectLiteral:
+                case Op::ArrayLiteral: {
+                    const bool isArr = (inst.op == Op::ArrayLiteral);
+                    state.values[inst.result] = state.heap.createLocalObject(heapTable_, inst.result);
+                    std::vector<BVNodeId> elems;
+                    if (isArr) {
+                        elems.reserve(inst.operands.size());
+                        state.heap.evalPropSet(heapTable_, inst.result, "length",
+                                               ctx_.make_const(inst.operands.size(), 64));
+                    }
+                    for (size_t k = 0; k < inst.operands.size(); ++k) {
+                        BVNodeId ev = toBV64(getVal(state, inst.operands[k]));
+                        if (isArr) {
+                            elems.push_back(ev);
+                            state.heap.evalPropSet(heapTable_, inst.result, std::to_string(k), ev, inst.operands[k]);
+                        } else if (inst.immI32 >= 0 && static_cast<size_t>(inst.immI32) < mod_.objectLiterals.size() &&
+                                   k < mod_.objectLiterals[inst.immI32].keys.size() &&
+                                   mod_.objectLiterals[inst.immI32].keys[k] < mod_.keyConstants.size()) {
+                            const auto& kName = mod_.keyConstants[mod_.objectLiterals[inst.immI32].keys[k]];
+                            state.heap.evalPropSet(heapTable_, inst.result, kName, ev, inst.operands[k]);
+                        }
+                    }
+                    if (isArr) state.arrayValues[inst.result] = std::move(elems);
+                    break;
+                }
                 case Op::ArrayAppend: {
                     if (inst.operands.size() >= 2) {
                         BVNodeId elem = toBV64(getVal(state, inst.operands[1]));
@@ -678,6 +711,15 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                                 arrIt->second.resize(static_cast<size_t>(cIdx) + 1, zero64_);
                             }
                             arrIt->second[static_cast<size_t>(cIdx)] = valNode;
+                        }
+                    } else if (arrIt != state.arrayValues.end()) {
+                        if (arrIt->second.size() <= 64) {
+                            for (size_t k = 0; k < arrIt->second.size(); ++k) {
+                                BVNodeId eqK = ctx_.make_binary(BVOp::Eq, idxNode, ctx_.make_const(k, 64), 1);
+                                arrIt->second[k] = ctx_.make_ite(eqK, valNode, arrIt->second[k]);
+                            }
+                        } else {
+                            state.arrayValues.erase(arrIt);
                         }
                     }
                     if (!state.heap.evalElemSet(heapTable_, inst.operands[0], idxNode, valNode, inst.operands[2])) {
@@ -830,6 +872,13 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     }
                     if (blockId < blockInCycle.size() && blockInCycle[blockId]) {
                         state.symbolicLoopActive = true;
+                    }
+                    il::BlockId mergedJoin = il::kNoBlock;
+                    if (tryMergeLocalDiamond(fn, blockId, inst, condNode, steps, inlineDepth, state, mergedJoin)) {
+                        blockId = mergedJoin;
+                        ++steps;
+                        jumpedInPlace = true;
+                        break;
                     }
                     SymState trueState = state;
                     trueState.heap.unifyBranchAlias(heapTable_, inst.operands[0], condNode, true);
