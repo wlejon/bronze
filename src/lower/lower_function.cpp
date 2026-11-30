@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "ast/assigned.h"
@@ -11,6 +12,11 @@ namespace bronze::lower {
 bool Lowerer::lowerFunctionBody(const std::vector<ast::Param>& params,
                                 const std::vector<ast::StmtPtr>& body, il::Function& ilFn,
                                 bool isGenerator, bool isAsync) {
+    if ((ilFn.fnFlags & BRONZE_ABI_FN_FLAG_CONSTRUCT) != 0) {
+        std::unordered_set<std::string> seen;
+        collectThisPropNames(body, seen);
+        mergeFnInlineSlots(ilFn.fnFlags, static_cast<uint32_t>(seen.size()));
+    }
     bool oldUserFn = inUserFunction_;
     inUserFunction_ = true;
     // A generator or async function lowers as the COROUTINE BODY it is, whole

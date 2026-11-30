@@ -14,6 +14,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "abi/bronze_abi.h"
 #include "ast/ast.h"
 #include "il/il.h"
 
@@ -244,6 +245,24 @@ enum class ChainMiss { Undefined, True };
 
 // The BRONZE_ABI_FN_FLAG_* byte for a function the source wrote.
 uint32_t functionObjectFlags(ast::FunctionKind kind, bool isGenerator, bool isAsync);
+
+// Encodes a predicted inline-slot capacity in fnFlags, keeping the larger of
+// any existing prediction and `count` (values fitting the default 4 need none).
+inline void mergeFnInlineSlots(uint32_t& fnFlags, uint32_t count) noexcept {
+    if (count <= BRONZE_ABI_OBJ_INLINE_SLOTS) return;
+    const uint32_t clamped =
+        count > BRONZE_ABI_OBJ_OVERFLOW_SLOT ? BRONZE_ABI_OBJ_OVERFLOW_SLOT : count;
+    const uint32_t prev =
+        (fnFlags >> BRONZE_ABI_FN_INLINE_SLOTS_SHIFT) & BRONZE_ABI_FN_INLINE_SLOTS_MASK;
+    if (clamped <= prev) return;
+    fnFlags = (fnFlags & ~(BRONZE_ABI_FN_INLINE_SLOTS_MASK << BRONZE_ABI_FN_INLINE_SLOTS_SHIFT)) |
+              (clamped << BRONZE_ABI_FN_INLINE_SLOTS_SHIFT);
+}
+
+// Linear-time collection of distinct `this.<prop>` assignment targets
+// directly in `body` (skipping nested non-arrow functions and classes).
+void collectThisPropNames(const std::vector<ast::StmtPtr>& body,
+                          std::unordered_set<std::string>& out);
 
 }  // namespace bronze::lower
 

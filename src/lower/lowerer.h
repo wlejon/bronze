@@ -394,8 +394,10 @@ private:
                                     il::Function& ilFn, bool bindsOwnName = false,
                                     const std::string& inferredName = {});
     Value emitPrototypeOf(Value ctorVal, il::Function& ilFn);
-    // The inline capacity predicted for `name`'s instances (lower_class.cpp).
-    uint32_t classInstanceInlineSlots(const std::string& name) const;
+    // The inline capacity predicted for a class's instances (lower_class.cpp).
+    uint32_t classInstanceInlineSlots(const std::string& name, const std::string& superName,
+                                      const ast::Expr* superClass,
+                                      const std::vector<ast::ClassMethod>& methods) const;
     std::optional<Value> readHomeBinding(const std::string& binding, Span span, il::Function& ilFn);
     bool writeHomeBinding(const std::string& binding, Value val, Span span, il::Function& ilFn);
     std::optional<Value> lowerSuperLookupStart(const ast::SuperMember& sm, il::Function& ilFn);

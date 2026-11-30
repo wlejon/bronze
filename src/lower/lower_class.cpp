@@ -7,6 +7,7 @@
 
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "abi/bronze_abi.h"
@@ -51,12 +52,49 @@ uint32_t predictedInstanceFields(const types::ClassLayoutTable& table, const typ
 // The inline capacity a class's instances are allocated with (bronze_abi.h
 // BRONZE_ABI_FN_INLINE_SLOTS_SHIFT): every predicted field inline, up to the
 // overflow split; 0, the runtime default, for a class predicted to fit it.
-uint32_t Lowerer::classInstanceInlineSlots(const std::string& name) const {
-    if (inference_ == nullptr || name.empty()) return 0;
-    const types::ClassLayout* layout = inference_->classLayouts.byName(name);
-    const uint32_t n = predictedInstanceFields(inference_->classLayouts, layout);
-    if (n <= BRONZE_ABI_OBJ_INLINE_SLOTS) return 0;
-    return n > BRONZE_ABI_OBJ_OVERFLOW_SLOT ? BRONZE_ABI_OBJ_OVERFLOW_SLOT : n;
+uint32_t Lowerer::classInstanceInlineSlots(const std::string& name, const std::string& superName,
+                                           const ast::Expr* superClass,
+                                           const std::vector<ast::ClassMethod>& methods) const {
+    if (inference_ != nullptr && !name.empty()) {
+        if (const types::ClassLayout* layout = inference_->classLayouts.byName(name)) {
+            const uint32_t n = predictedInstanceFields(inference_->classLayouts, layout);
+            if (n <= BRONZE_ABI_OBJ_INLINE_SLOTS) return 0;
+            return n > BRONZE_ABI_OBJ_OVERFLOW_SLOT ? BRONZE_ABI_OBJ_OVERFLOW_SLOT : n;
+        }
+    }
+    std::unordered_set<std::string> seen;
+    for (const ast::ClassMethod& m : methods) {
+        if (m.isStatic) continue;
+        if (m.isField) {
+            if (!m.computed() && !m.isPrivate() && !m.name.empty()) seen.insert(m.name);
+            continue;
+        }
+        if (m.fn) collectThisPropNames(m.fn->body, seen);
+    }
+    uint32_t total = static_cast<uint32_t>(seen.size());
+    if (superClass != nullptr || !superName.empty()) {
+        std::string baseName = superName;
+        if (const auto* id = dynamic_cast<const ast::Ident*>(superClass)) {
+            baseName = id->name;
+        }
+        uint32_t baseCount = BRONZE_ABI_OBJ_INLINE_SLOTS;
+        if (!baseName.empty()) {
+            const types::ClassLayout* base =
+                inference_ != nullptr ? inference_->classLayouts.byName(baseName) : nullptr;
+            if (base != nullptr) {
+                baseCount = predictedInstanceFields(inference_->classLayouts, base);
+            } else if (const auto fnIt = functionIndices_.find(baseName);
+                       fnIt != functionIndices_.end() && fnIt->second < ilModule_.functions.size()) {
+                const uint32_t pred =
+                    (ilModule_.functions[fnIt->second].fnFlags >> BRONZE_ABI_FN_INLINE_SLOTS_SHIFT) &
+                    BRONZE_ABI_FN_INLINE_SLOTS_MASK;
+                if (pred != 0) baseCount = pred;
+            }
+        }
+        total += baseCount;
+    }
+    if (total <= BRONZE_ABI_OBJ_INLINE_SLOTS) return 0;
+    return total > BRONZE_ABI_OBJ_OVERFLOW_SLOT ? BRONZE_ABI_OBJ_OVERFLOW_SLOT : total;
 }
 
 // Reads `<ctor>.prototype`, the object every instance method is stored on.
@@ -245,9 +283,8 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     if (!ctorVal) return std::nullopt;
     ilModule_.functions[lastClosureFnIndex_].displayName = shownName.empty() ? "<anonymous>" : shownName;
     ilModule_.functions[lastClosureFnIndex_].descFlags |= BRONZE_FN_DESC_CONSTRUCTOR;
-    if (const uint32_t cap = classInstanceInlineSlots(name); cap != 0) {
-        ilModule_.functions[lastClosureFnIndex_].fnFlags |= cap << BRONZE_ABI_FN_INLINE_SLOTS_SHIFT;
-    }
+    mergeFnInlineSlots(ilModule_.functions[lastClosureFnIndex_].fnFlags,
+                       classInstanceInlineSlots(name, superName, superClass, methods));
 
     // `extends` REPLACES the prototype object (the prototype lives on the
     // shape), so it has to be linked before a single method is stored. It is

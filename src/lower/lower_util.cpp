@@ -3,9 +3,11 @@
 // JS truthiness.
 
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "lower/lowerer.h"
+#include "types/walk.h"
 
 namespace bronze::lower {
 
@@ -42,6 +44,52 @@ uint32_t functionObjectFlags(ast::FunctionKind kind, bool isGenerator, bool isAs
     if (isGenerator || (ordinaryForm && !isAsync)) flags |= BRONZE_ABI_FN_FLAG_PROTOTYPE;
     if (ordinaryForm && !isGenerator && !isAsync) flags |= BRONZE_ABI_FN_FLAG_CONSTRUCT;
     return flags;
+}
+
+namespace {
+
+class ThisPropNameCollector final : public types::Walker {
+public:
+    explicit ThisPropNameCollector(std::unordered_set<std::string>& out) : out_(out) {}
+
+    void visit(const ast::FunctionExpr& n) override {
+        if (n.isArrow) Walker::visit(n);
+    }
+    void visit(const ast::FunctionDecl&) override {}
+    void visit(const ast::ClassDecl&) override {}
+    void visit(const ast::ClassExpr&) override {}
+
+    void visit(const ast::Binary& n) override {
+        if (ast::isAssignOp(n.op)) recordMember(n.lhs.get());
+        Walker::visit(n);
+    }
+
+    void visit(const ast::Unary& n) override {
+        if (n.op == ast::UnaryOp::PreInc || n.op == ast::UnaryOp::PreDec ||
+            n.op == ast::UnaryOp::PostInc || n.op == ast::UnaryOp::PostDec) {
+            recordMember(n.operand.get());
+        }
+        Walker::visit(n);
+    }
+
+private:
+    void recordMember(const ast::Expr* expr) {
+        const auto* m = dynamic_cast<const ast::MemberAccess*>(expr);
+        if (m == nullptr || m->isPrivate || m->property.empty()) return;
+        if (dynamic_cast<const ast::ThisExpr*>(m->object.get()) != nullptr) {
+            out_.insert(m->property);
+        }
+    }
+
+    std::unordered_set<std::string>& out_;
+};
+
+}  // namespace
+
+void collectThisPropNames(const std::vector<ast::StmtPtr>& body,
+                          std::unordered_set<std::string>& out) {
+    ThisPropNameCollector collector(out);
+    collector.walkList(body);
 }
 
 // The globals bronze provides, resolved by name because there is no global
