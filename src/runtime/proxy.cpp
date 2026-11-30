@@ -16,6 +16,7 @@
 // afterwards is rooted before the call, and a throw unwinds out of the step
 // before any later step uses a result.
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -30,11 +31,13 @@
 #include "runtime/object.h"
 #include "runtime/promise.h"
 #include "runtime/proxy.h"
+#include "runtime/realm.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/selfhost.h"
 #include "runtime/string.h"
 
 namespace bronze {
@@ -80,11 +83,52 @@ namespace runtime {
 
 namespace {
 
+StringHeader* internedTrapKey(const char* name) {
+    struct Entry {
+        const char* name;
+        StringHeader* str;
+    };
+    thread_local const NonMovingArena* t_arena = nullptr;
+    thread_local Entry t_entries[16]{};
+    thread_local size_t t_count = 0;
+    NonMovingArena& arena = rtArena();
+    if (t_arena != &arena) {
+        t_arena = &arena;
+        t_count = 0;
+    }
+    for (size_t i = 0; i < t_count; ++i) {
+        if (t_entries[i].name == name || std::strcmp(t_entries[i].name, name) == 0) {
+            return t_entries[i].str;
+        }
+    }
+    StringHeader* interned = StringHeader::internToArena(
+        arena, StringHeader::createLatin1InArena(arena, name, static_cast<uint32_t>(std::strlen(name))));
+    if (t_count < 16) t_entries[t_count++] = {name, interned};
+    return interned;
+}
+
 // 7.3.11 GetMethod(handler, name): an ordinary read, then `undefined` for
 // null/undefined and a TypeError for anything else that is not callable.
 // Undefined out means "no trap", which is every internal method's forward
 // case. The read itself can throw (an accessor on the handler).
 Value trapOf(Rooted<Value>& handlerRoot, const char* name) {
+    if (handlerRoot.get().isObject() &&
+        handlerRoot.get().asObject<HeapObjectHeader>()->flags == BRONZE_ABI_OBJ_FLAGS_PLAIN) {
+        ObjectHeader* hObj = handlerRoot.get().asObject<ObjectHeader>();
+        if (hObj->shape != nullptr && !hObj->shape->isDictionary()) {
+            PropertyInfo info;
+            if (hObj->shape->lookupProperty(PropertyKey::forString(internedTrapKey(name)), info) &&
+                !info.accessor) {
+                const Value found = hObj->getSlot(info.slot);
+                if (found.isUndefined() || found.isNull()) return Value::fromUndefined();
+                if (!rtIsCallableValue(found)) {
+                    rtThrowTypeError(std::string("'") + name + "' trap on proxy is not a function");
+                    return Value::fromUndefined();
+                }
+                return found;
+            }
+        }
+    }
     Rooted<Value> key{rtMakeString(name)};
     Value found = Value(bronze_elem_get(handlerRoot.get().rawBits(), key.get().rawBits()));
     if (found.isUndefined() || found.isNull()) return Value::fromUndefined();
@@ -485,12 +529,23 @@ namespace {
 // trap. A real Array, not an `arguments` object: `Array.isArray(args)` inside
 // an `apply` trap is true, and a trap that called `.map` on what it received
 // would otherwise fail on the first line.
-Value argumentsArray(uint32_t argc, const uint64_t* argv) {
-    RootedArgs args(argc, argv);
-    Rooted<Value> arr{Value(bronze_create_array(argc))};
-    for (uint32_t i = 0; i < argc; ++i) {
-        Rooted<Value> elem{args[i]};
-        arr.get().asObject<ArrayHeader>()->setElem(rtHeap(), i, elem);
+Value argumentsArrayFromRooted(const RootedBlock& incoming) {
+    const uint32_t count = incoming.count();
+    const uint64_t* src = incoming.data();
+    Rooted<Value> arr{Value(bronze_create_array(count))};
+    auto* ah = arr.get().asObject<ArrayHeader>();
+    if (count <= 64 && ah->elements.isPointer() && ah->head_offset == 0 && count <= ah->capacity) {
+        HeapValue* dst = ah->elementsKeepingNumbers();
+        for (uint32_t i = 0; i < count; ++i) {
+            const Value v(src[i]);
+            if (v.rawBits() > kNumberMaxBits) ah->forgetNumbers();
+            dst[i] = v;
+        }
+    } else {
+        for (uint32_t i = 0; i < count; ++i) {
+            Rooted<Value> elem{Value(src[i])};
+            arr.get().asObject<ArrayHeader>()->setElem(rtHeap(), i, elem);
+        }
     }
     return arr.get();
 }
@@ -524,10 +579,21 @@ uint64_t rtProxyCall(Value proxyVal, Value thisArg, uint32_t argc, const uint64_
                                    incoming.count(), incoming.data());
     }
     Rooted<Value> trapRoot{trap};
-    Rooted<Value> argArray{argumentsArray(incoming.count(), incoming.data())};
+    Rooted<Value> argArray{argumentsArrayFromRooted(incoming)};
     const uint64_t args[3] = {targetRoot.get().rawBits(), thisRoot.get().rawBits(),
                               argArray.get().rawBits()};
-    return bronze_dynamic_call(trapRoot.get().rawBits(), handlerRoot.get().rawBits(), 3, args);
+    const Value trapFnVal = trapRoot.get();
+    if (trapFnVal.isObject() && trapFnVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+        const auto* fnHdr = trapFnVal.asObject<FunctionHeader>();
+        if ((fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
+            rtEntersWithoutScope(fnHdr) && (fnHdr->arity == 0 || 3 >= fnHdr->arity)) {
+            if (!fnHdr->isNativeCode() || rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code))) {
+                return rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), handlerRoot.get().rawBits(), 3, args);
+            }
+            return fnHdr->code(fnHdr->env_record.rawBits(), handlerRoot.get().rawBits(), 3, args);
+        }
+    }
+    return bronze_dynamic_call(trapFnVal.rawBits(), handlerRoot.get().rawBits(), 3, args);
 }
 
 uint64_t rtProxyConstruct(Value proxyVal, uint32_t argc, const uint64_t* argv, Value newTarget) {
@@ -557,7 +623,7 @@ uint64_t rtProxyConstruct(Value proxyVal, uint32_t argc, const uint64_t* argv, V
                                         newTargetRoot);
     }
     Rooted<Value> trapRoot{trap};
-    Rooted<Value> argArray{argumentsArray(incoming.count(), incoming.data())};
+    Rooted<Value> argArray{argumentsArrayFromRooted(incoming)};
     const uint64_t args[3] = {targetRoot.get().rawBits(), argArray.get().rawBits(),
                               newTargetRoot.get().rawBits()};
     Value result = Value(

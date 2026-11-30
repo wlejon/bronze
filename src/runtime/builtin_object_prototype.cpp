@@ -108,6 +108,11 @@ bool rtShapelessPrototypeOf(Value obj, Value& out) {
 // whatever it wraps, so building it would allocate an object to read a constant
 // off it.
 uint64_t objectGetPrototypeOf(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    if (argc >= 1 && isPlainObject(Value(argv[0]))) {
+        Shape* shape = Value(argv[0]).asObject<ObjectHeader>()->shape;
+        const Value proto = shape ? shape->prototypeValue() : Value::fromUndefined();
+        if (proto.isObject() || proto.isNull()) return proto.rawBits();
+    }
     RootedArgs args(argc, argv);
     if (!isPlainObject(args[0])) {
         if (args[0].isNull() || args[0].isUndefined()) {
@@ -316,6 +321,15 @@ uint64_t objectSetPrototypeOf(uint64_t, uint64_t, uint32_t argc, const uint64_t*
 // object — so an object with no prototype needs no special case anywhere,
 // which is the point of putting the prototype on the shape.
 uint64_t objectCreate(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    if (argc >= 1 && (argc == 1 || Value(argv[1]).isUndefined())) {
+        const Value proto(argv[0]);
+        if (proto.isObject() || proto.isNull()) {
+            Shape* rootShape = rtRootShapeForPrototype(proto);
+            ObjectHeader* out = ObjectHeader::create(rtHeap(), rtArena(), rootShape);
+            out->header.flags = BRONZE_ABI_OBJ_FLAGS_PLAIN;
+            return Value::fromObject(out).rawBits();
+        }
+    }
     RootedArgs args(argc, argv);
     if (!args[0].isObject() && !args[0].isNull()) {
         return rtThrowTypeError("Object prototype may only be an Object or null").rawBits();

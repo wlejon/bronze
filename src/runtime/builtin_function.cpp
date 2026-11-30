@@ -232,16 +232,30 @@ uint64_t functionApply(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
                 return dispatchForwardedCall(thisBits, thisArg, 0, nullptr);
             }
             const bool dense = arr->elements.isPointer() && arr->head_offset == 0 && count <= arr->capacity;
-            if (dense && count <= 8 && arr->elementsAreNumbers()) {
-                uint64_t stackArgs[8];
-                const Value* src = std::as_const(*arr).elementsData();
-                const uint64_t holeBits = Value::fromHole().rawBits();
-                const uint64_t undefBits = Value::fromUndefined().rawBits();
-                for (uint32_t i = 0; i < count; ++i) {
-                    const uint64_t bits = src[i].rawBits();
-                    stackArgs[i] = bits == holeBits ? undefBits : bits;
+            if (dense && count <= 8) {
+                const auto* fnHdr = Value(thisBits).asObject<FunctionHeader>();
+                const bool directFn =
+                    (fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
+                    rtEntersWithoutScope(fnHdr) && (fnHdr->arity == 0 || count >= fnHdr->arity);
+                if (directFn || arr->elementsAreNumbers()) {
+                    uint64_t stackArgs[8];
+                    const Value* src = std::as_const(*arr).elementsData();
+                    const uint64_t holeBits = Value::fromHole().rawBits();
+                    const uint64_t undefBits = Value::fromUndefined().rawBits();
+                    for (uint32_t i = 0; i < count; ++i) {
+                        const uint64_t bits = src[i].rawBits();
+                        stackArgs[i] = bits == holeBits ? undefBits : bits;
+                    }
+                    if (directFn) {
+                        if (!fnHdr->isNativeCode() ||
+                            rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code))) {
+                            return rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg, count,
+                                             stackArgs);
+                        }
+                        return fnHdr->code(fnHdr->env_record.rawBits(), thisArg, count, stackArgs);
+                    }
+                    return dispatchForwardedCall(thisBits, thisArg, count, stackArgs);
                 }
-                return dispatchForwardedCall(thisBits, thisArg, count, stackArgs);
             }
             RootedBlock block(count);
             if (dense) {

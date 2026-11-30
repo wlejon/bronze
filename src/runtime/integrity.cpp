@@ -489,6 +489,28 @@ uint64_t rtObjectFreeze(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv)
 }
 
 uint64_t rtObjectSeal(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    if (argc >= 1) {
+        const Value recv(argv[0]);
+        if (recv.isObject() && recv.asObject<HeapObjectHeader>()->flags == BRONZE_ABI_OBJ_FLAGS_PLAIN) {
+            auto* obj = recv.asObject<ObjectHeader>();
+            if (obj->shape != nullptr) {
+                if (obj->shape->isDictionary() && !obj->shape->dict->extensible &&
+                    (obj->shape->dict->level == IntegrityLevel::Sealed ||
+                     obj->shape->dict->level == IntegrityLevel::Frozen)) {
+                    return recv.rawBits();
+                }
+                if (!obj->shape->isDictionary() && !obj->shape->used_as_prototype &&
+                    !rtMaybeGlobalObjectShape(obj->shape)) {
+                    rtIntrinsicAdditionsClose(recv);
+                    Shape* prev = obj->shape;
+                    Shape* shared = rtSharedSealedShape(rtArena(), prev);
+                    runtime::noteShapeLeave(prev, shared, ShapeLeave::Integrity);
+                    obj->shape = shared;
+                    return recv.rawBits();
+                }
+            }
+        }
+    }
     RootedArgs args(argc, argv);
     rtIntrinsicAdditionsClose(args[0]);
     return setIntegrity(args[0], IntegrityLevel::Sealed, "seal");
