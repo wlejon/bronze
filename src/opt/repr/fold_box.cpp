@@ -161,6 +161,27 @@ void BoxFolder::visit(BlockId b, size_t i) {
             }
             return;
         case Op::IsI32:
+            if (s && inst.operands.size() == 1) {
+                if (foldTest(inst, *s)) {
+                    ++ctx_.stats.testsFolded;
+                    changed_ = true;
+                } else if (s->type == Type::F64) {
+                    inst.operands[0] = s->value;
+                    ++ctx_.stats.conversionsFolded;
+                    changed_ = true;
+                }
+            } else if (!s && inst.operands.size() == 1 && defs_.type(inst.operands[0]) == Type::F64) {
+                if (exactInt32(fn_, defs_, inst.operands[0]) || isUShrInt32(fn_, defs_, inst.operands[0])) {
+                    redundancy::makeBoolConstant(inst, true);
+                    ++ctx_.stats.testsFolded;
+                    changed_ = true;
+                } else if (const std::optional<double> c = constF64(fn_, defs_, inst.operands[0])) {
+                    redundancy::makeBoolConstant(inst, isInt32Double(*c));
+                    ++ctx_.stats.testsFolded;
+                    changed_ = true;
+                }
+            }
+            return;
         case Op::IsNumber:
         case Op::IsObject:
         case Op::IsNullish:
@@ -189,7 +210,20 @@ void BoxFolder::visit(BlockId b, size_t i) {
             }
             return;
         case Op::UnboxI32:
-            if (s && foldUnboxI32(b, i, *s)) ++ctx_.stats.unboxesFolded;
+            if (s && foldUnboxI32(b, i, *s)) {
+                ++ctx_.stats.unboxesFolded;
+            } else if (!s && inst.type == Type::I32 && inst.operands.size() == 1 &&
+                       defs_.type(inst.operands[0]) == Type::F64) {
+                if (const std::optional<Int32Source> k = exactInt32(fn_, defs_, inst.operands[0])) {
+                    if (!k->isConst) {
+                        replaceBy(b, i, k->value);
+                    } else {
+                        redundancy::makeI32Constant(inst, k->constant);
+                        changed_ = true;
+                    }
+                    ++ctx_.stats.unboxesFolded;
+                }
+            }
             return;
         case Op::UnboxF64:
             if (s && foldUnboxF64(b, i, *s)) ++ctx_.stats.unboxesFolded;
@@ -336,9 +370,10 @@ bool BoxFolder::foldUnboxI32(BlockId b, size_t i, const BoxSource& s) {
         }
         return true;
     }
-    // Under its `is.i32` licence the double is an integral int32, which
-    // to.int32 returns unchanged.
-    rewriteInPlace(inst, Op::ToInt32, {s.value}, Type::F64);
+    // Under its `is.i32` licence the double is an integral int32: keep it
+    // unchecked on the f64 so lowering emits `trunc_i32(fptosi_i64)` (GVN'd
+    // with `is.i32`) with no ToInt32 overflow branch or block split.
+    rewriteInPlace(inst, Op::UnboxI32, {s.value});
     changed_ = true;
     return true;
 }

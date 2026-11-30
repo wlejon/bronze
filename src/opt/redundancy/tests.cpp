@@ -81,8 +81,17 @@ std::optional<bool> isObjectTest(const FactEnv& facts, DefTag def, ValueId x) {
     return std::nullopt;
 }
 
-std::optional<bool> isI32Test(const FactEnv& facts, DefTag def, ValueId x) {
+std::optional<bool> isI32Test(const FactEnv& facts, DefTag def, const ValueView& values, ValueId x) {
     if (const auto k = facts.known(FactKind::I32, x)) return k;
+    if (values.defIs(x, Op::I32ToF64) != nullptr) return true;
+    if (const il::Instruction* bx = values.defIs(x, Op::Box);
+        bx != nullptr && bx->boxType == Type::F64 && bx->operands.size() == 1) {
+        if (const auto k = facts.known(FactKind::I32, bx->operands[0])) return k;
+    }
+    if (const il::Instruction* u = values.defIs(x, Op::UnboxF64);
+        u != nullptr && u->operands.size() == 1) {
+        if (const auto k = facts.known(FactKind::I32, u->operands[0])) return k;
+    }
     if (def == DefTag::Int32) return true;
     if (def == DefTag::Primitive || def == DefTag::Nullish) return false;
     if (knownObject(facts, def, x) || facts.known(FactKind::Nullish, x) == true ||
@@ -297,7 +306,7 @@ std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& 
         case Op::IsObject:
             return isObjectTest(facts, def, x);
         case Op::IsI32:
-            return isI32Test(facts, def, x);
+            return isI32Test(facts, def, values, x);
         case Op::IsNumber:
             return isNumberTest(facts, def, x);
         case Op::IsNullish:

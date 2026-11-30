@@ -237,6 +237,30 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
         changed_ = true;
     }
 
+    if (inst.op == Op::ToInt32 && inst.type == il::Type::I32 && inst.operands.size() == 1) {
+        const ValueId op = inst.operands[0];
+        if (inst.boxType == il::Type::Dynamic && facts_.isI32(op)) {
+            inst.op = Op::UnboxI32;
+            inst.boxType = il::Type::Void;
+            ++ctx_.stats.identitiesFolded;
+            changed_ = true;
+        } else if (inst.boxType == il::Type::F64) {
+            if (facts_.isI32(op)) {
+                inst.op = Op::UnboxI32;
+                inst.boxType = il::Type::Void;
+                ++ctx_.stats.identitiesFolded;
+                changed_ = true;
+            } else if (const il::Instruction* u = values_.defIs(op, Op::UnboxF64);
+                       u != nullptr && u->operands.size() == 1 && facts_.isI32(u->operands[0])) {
+                inst.op = Op::UnboxI32;
+                inst.operands[0] = u->operands[0];
+                inst.boxType = il::Type::Void;
+                ++ctx_.stats.identitiesFolded;
+                changed_ = true;
+            }
+        }
+    }
+
     // A store of a known Number keeps the array's NUMBERS bit: marked, its
     // effect no longer writes `ElemKinds`, so NUMBERS tests survive it.
     if (inst.op == Op::ElemStore && (inst.immI32 & il::kStoreNumber) == 0) {

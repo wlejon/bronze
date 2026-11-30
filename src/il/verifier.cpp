@@ -154,7 +154,6 @@ static const SpecSignature* specSignature(Op op) {
     static const SpecSignature kDynTest{1, {Type::Dynamic}, Type::Bool, false};
     static const SpecSignature kSlotLoad{1, {Type::Dynamic}, Type::Dynamic, true};
     static const SpecSignature kSlotStore{2, {Type::Dynamic, Type::Dynamic}, Type::Void, true};
-    static const SpecSignature kUnboxI32{1, {Type::Dynamic}, Type::I32, false};
     static const SpecSignature kUnboxF64{1, {Type::Dynamic}, Type::F64, false};
     static const SpecSignature kI32ToF64{1, {Type::I32}, Type::F64, false};
     static const SpecSignature kI32Test{2, {Type::I32, Type::I32}, Type::Bool, false};
@@ -191,7 +190,6 @@ static const SpecSignature* specSignature(Op op) {
         case Op::ShapeLacks: return &kShapeLacks;
         case Op::IsObject:
         case Op::TypeOfIs:
-        case Op::IsI32:
         case Op::IsHole:
         case Op::IsUninit:
         case Op::FnCodeIs:
@@ -201,7 +199,6 @@ static const SpecSignature* specSignature(Op op) {
         case Op::TypedLength: return &kArrayLength;
         case Op::SlotLoad: return &kSlotLoad;
         case Op::SlotStore: return &kSlotStore;
-        case Op::UnboxI32: return &kUnboxI32;
         case Op::UnboxF64: return &kUnboxF64;
         case Op::I32ToF64: return &kI32ToF64;
         case Op::AddWouldOvf:
@@ -626,6 +623,27 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                     diags.error(Span{}, "Function " + fn.name + ": string.char_code_at in b" +
                                             std::to_string(bIdx) +
                                             " does not have the form (dynamic, i32|f64) -> f64");
+                    return false;
+                }
+            }
+            if (inst.op == Op::IsI32) {
+                const bool ok = inst.operands.size() == 1 && inst.type == Type::Bool && inst.result != kNoValue &&
+                                (definedTypes[inst.operands[0]] == Type::Dynamic ||
+                                 definedTypes[inst.operands[0]] == Type::F64);
+                if (!ok) {
+                    diags.error(Span{}, "Function " + fn.name + ": is.i32 in b" + std::to_string(bIdx) +
+                                            " does not have the form (dynamic|f64) -> bool");
+                    return false;
+                }
+            }
+            if (inst.op == Op::UnboxI32) {
+                const bool ok = inst.operands.size() == 1 && inst.type == Type::I32 && inst.result != kNoValue &&
+                                (definedTypes[inst.operands[0]] == Type::Dynamic ||
+                                 definedTypes[inst.operands[0]] == Type::F64);
+                if (!ok) {
+                    diags.error(Span{}, "Function " + fn.name + ": unbox.i32.unchecked in b" +
+                                            std::to_string(bIdx) +
+                                            " does not have the form (dynamic|f64) -> i32");
                     return false;
                 }
             }

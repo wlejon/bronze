@@ -53,7 +53,13 @@ public:
             out.push_back(Fact{kind, truth, d->operands[0], kNoValue, imm, {}});
         };
         switch (d->op) {
-            case il::Op::IsI32: valueFact(FactKind::I32); return;
+            case il::Op::IsI32:
+                valueFact(FactKind::I32);
+                if (const il::Instruction* bx = defs_.defInstIs(fn_, d->operands[0], il::Op::Box);
+                    bx != nullptr && bx->boxType == il::Type::F64 && bx->operands.size() == 1) {
+                    out.push_back(Fact{FactKind::I32, truth, bx->operands[0], kNoValue, 0, {}});
+                }
+                return;
             case il::Op::IsNumber: valueFact(FactKind::Number); return;
             case il::Op::IsObject: valueFact(FactKind::Object); return;
             case il::Op::IsNullish: valueFact(FactKind::Nullish); return;

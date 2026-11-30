@@ -335,7 +335,6 @@ FoldOutcome foldUnary(il::Instruction& inst, const ValueView& values) {
         // checked forms (the conversion is exact on its own type) and the
         // unchecked ones alike.
         case Op::Unbox:
-        case Op::UnboxI32:
         case Op::UnboxF64:
             if (d != nullptr && d->op == Op::Box && d->boxType == inst.type && d->operands.size() == 1 &&
                 values.type(d->operands[0]) == inst.type) {
@@ -346,6 +345,35 @@ FoldOutcome foldUnary(il::Instruction& inst, const ValueView& values) {
                 (d->op == Op::ConstUndefined || d->op == Op::ConstNull)) {
                 makeBoolConstant(inst, false);
                 return constant();
+            }
+            return none();
+        case Op::IsI32:
+            if (inst.type == Type::Bool && values.type(x) == Type::F64) {
+                if (const auto c = constF64(values, x)) {
+                    makeBoolConstant(inst, std::isfinite(*c) && !(*c == 0.0 && std::signbit(*c)) &&
+                                               *c >= -2147483648.0 && *c <= 2147483647.0 && std::trunc(*c) == *c);
+                    return constant();
+                }
+                if (d != nullptr && d->op == Op::I32ToF64) {
+                    makeBoolConstant(inst, true);
+                    return constant();
+                }
+            }
+            return none();
+        case Op::UnboxI32:
+            if (d != nullptr && d->op == Op::Box && d->boxType == inst.type && d->operands.size() == 1 &&
+                values.type(d->operands[0]) == inst.type) {
+                return identity(d->operands[0]);
+            }
+            if (inst.type == Type::I32 && values.type(x) == Type::F64) {
+                if (const auto c = constF64(values, x)) {
+                    makeI32Constant(inst, jsToInt32(*c));
+                    return constant();
+                }
+                if (d != nullptr && d->op == Op::I32ToF64 && d->operands.size() == 1 &&
+                    values.type(d->operands[0]) == Type::I32) {
+                    return identity(d->operands[0]);
+                }
             }
             return none();
         default:

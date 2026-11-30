@@ -348,6 +348,10 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
         // <= kBronzeNumberMaxBits; non-Number tags are NaNs that fail back == f).
         case BronzeOp::IsI32: {
             if (!need(1)) return false;
+            if (opd[0] && opd[0]->type() == Type::f64()) {
+                res_val = double_is_int32(b, opd[0]);
+                return true;
+            }
             if (Value* f = boxed_f64_source(opd[0])) {
                 res_val = double_is_int32(b, f);
                 return true;
@@ -360,6 +364,10 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
         // matching IsI32's prefix opcode-for-opcode so GVN eliminates it.
         case BronzeOp::UnboxI32: {
             if (!need(1)) return false;
+            if (opd[0] && opd[0]->type() == Type::f64()) {
+                res_val = b.build_trunc_i32(b.build_fptosi_i64(opd[0]));
+                return true;
+            }
             if (Value* f = boxed_f64_source(opd[0])) {
                 res_val = b.build_trunc_i32(b.build_fptosi_i64(f));
                 return true;
