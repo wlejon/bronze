@@ -33,7 +33,9 @@ std::vector<uint8_t> exitOnlyBlocks(const il::Function& fn, const Cfg& cfg) {
     std::vector<uint8_t> exit(fn.blocks.size(), 0);
     for (bool changed = true; changed;) {
         changed = false;
-        for (BlockId b : cfg.postorder()) {
+        const std::vector<BlockId>& rpo = cfg.rpo();
+        for (auto it = rpo.rbegin(); it != rpo.rend(); ++it) {  // postorder, without a copy
+            const BlockId b = *it;
             if (exit[b]) continue;
             const il::Block& block = fn.blocks[b];
             if (block.instructions.empty()) continue;
