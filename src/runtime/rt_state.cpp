@@ -395,13 +395,13 @@ static_assert(Value::fromBool(false).rawBits() == BRONZE_ABI_FALSE_BITS,
               "BRONZE_ABI_FALSE_BITS in bronze_abi.h has drifted from the value model");
 static_assert(Value::fromBool(true).rawBits() == BRONZE_ABI_TRUE_BITS,
               "BRONZE_ABI_TRUE_BITS in bronze_abi.h has drifted from the value model");
-static_assert(kTagShift == BRONZE_ABI_VALUE_TAG_SHIFT);
-static_assert(kPayloadMask == BRONZE_ABI_VALUE_PAYLOAD_MASK);
-static_assert(static_cast<uint16_t>(Tag::Object) == BRONZE_ABI_TAG_OBJECT);
-static_assert(static_cast<uint16_t>(Tag::Bool) == BRONZE_ABI_TAG_BOOL);
-static_assert(static_cast<uint16_t>(Tag::Int32) == BRONZE_ABI_TAG_INT32);
-static_assert(kCanonicalNaNBits == BRONZE_ABI_CANONICAL_NAN_BITS);
-static_assert(kNumberMaxBits == BRONZE_ABI_NUMBER_MAX_BITS);
+static_assert(Value::fromHole().rawBits() == BRONZE_ABI_HOLE_BITS && kTagShift == BRONZE_ABI_VALUE_TAG_SHIFT &&
+              kPayloadMask == BRONZE_ABI_VALUE_PAYLOAD_MASK && kCanonicalNaNBits == BRONZE_ABI_CANONICAL_NAN_BITS &&
+              kNumberMaxBits == BRONZE_ABI_NUMBER_MAX_BITS);
+static_assert(static_cast<uint16_t>(Tag::Object) == BRONZE_ABI_TAG_OBJECT &&
+              static_cast<uint16_t>(Tag::String) == BRONZE_ABI_TAG_STRING &&
+              static_cast<uint16_t>(Tag::Symbol) == BRONZE_ABI_TAG_SYMBOL &&
+              static_cast<uint16_t>(Tag::BigInt) == BRONZE_ABI_TAG_BIGINT && static_cast<uint16_t>(Tag::Int32) == BRONZE_ABI_TAG_INT32);
 
 // The inline fast path loads HeapObjectHeader::flags (offset 2) and
 // ObjectHeader::shape (offsets 8..15) from any Object-tagged pointer BEFORE

@@ -1,6 +1,7 @@
 #include "il_bridge_verifier.h"
 #include "il_abi.h"
 #include <brass/core/parallel_for.hpp>
+#include <brass/mir/uses.hpp>
 #include <brass/mir/verifier.hpp>
 #include <algorithm>
 #include <unordered_map>
@@ -66,56 +67,109 @@ private:
     const std::vector<const brass::BranchTarget*> none_;
 };
 
-// A double that IS a Value's bits rather than the result of arithmetic: a
-// boxed Array element or a double slot loaded as one (il_abi.h
-// kBoxedElementAliasClass, kObjectSlotAliasClass), an
-// i64's bits reinterpreted, or a block parameter every incoming edge
-// passes one of those (the read runs of il_lowering_hoist.cpp merge them).
-// `seen` cuts a loop of parameters: a cycle contributes no other value.
-bool is_value_bits_f64(IncomingEdges& incoming, const brass::Value* v,
-                       std::unordered_set<const brass::Value*>& seen) {
-    if (!v) return false;
-    if (v->is_block_param()) {
-        if (!seen.insert(v).second) return true;
-        bool any = false;
-        for (const brass::BranchTarget* t : incoming.into(v->defining_block())) {
-            if (v->param_index() >= t->args.size()) continue;
-            any = true;
-            if (!is_value_bits_f64(incoming, t->args[v->param_index()], seen)) return false;
-        }
-        return any;
-    }
-    const brass::Instruction* def = v->is_instruction() ? v->defining_instruction() : nullptr;
-    if (!def) return false;
-    if ((def->opcode() == brass::Opcode::load || def->opcode() == brass::Opcode::load_indexed) &&
-        (def->alias_class() == kBoxedElementAliasClass || def->alias_class() == kObjectSlotAliasClass)) {
-        return true;
-    }
-    // An i64 reinterpreted: turned back, it is the same i64, which this rule
-    // has nothing to say about (it is about doubles that arithmetic made).
-    return def->opcode() == brass::Opcode::bitcast_f64_i64;
-}
-
-bool bits_need_no_canonicalization(IncomingEdges& incoming, const brass::Value* v) {
-    std::unordered_set<const brass::Value*> seen;
-    if (is_value_bits_f64(incoming, v, seen)) return true;
-    if (!v || !v->is_instruction()) return false;
-    const brass::Instruction* def = v->defining_instruction();
-    if (!def) return false;
-    switch (def->opcode()) {
-        case brass::Opcode::sitofp_f64_i32:
-        case brass::Opcode::sitofp_f64_i64:
-            return true;
+bool is_base_safe_f64_inst(const brass::Instruction& def) {
+    switch (def.opcode()) {
         case brass::Opcode::fconst_f64: {
-            double d = def->imm_f64();
+            double d = def.imm_f64();
             if (!std::isnan(d)) return true;
             uint64_t bits = 0;
             std::memcpy(&bits, &d, sizeof(bits));
-            return bits == BRONZE_ABI_CANONICAL_NAN_BITS;
+            return bits <= BRONZE_ABI_NUMBER_MAX_BITS;
         }
+        case brass::Opcode::sitofp_f64_i32:
+        case brass::Opcode::sitofp_f64_i64:
+        case brass::Opcode::bitcast_f64_i64:
+            return true;
+        case brass::Opcode::load:
+        case brass::Opcode::load_indexed:
+            return def.alias_class() == kBoxedElementAliasClass || def.alias_class() == kObjectSlotAliasClass;
+        case brass::Opcode::call:
+            return def.symbol() == "bronze_unbox_f64";
         default:
             return false;
     }
+}
+
+bool is_propagating_safe_f64_op(brass::Opcode op) {
+    switch (op) {
+        case brass::Opcode::add:
+        case brass::Opcode::sub:
+        case brass::Opcode::mul:
+        case brass::Opcode::sdiv:
+        case brass::Opcode::neg:
+        case brass::Opcode::fma_f64:
+        case brass::Opcode::sqrt_f64:
+        case brass::Opcode::floor_f64:
+        case brass::Opcode::ceil_f64:
+        case brass::Opcode::round_f64:
+        case brass::Opcode::fabs_f64:
+        case brass::Opcode::fmin_f64:
+        case brass::Opcode::fmax_f64:
+        case brass::Opcode::select:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Greatest fixed point over Type::f64 values whose runtime bits are guaranteed
+// <= BRONZE_ABI_NUMBER_MAX_BITS (all finite/Inf doubles plus hardware +qNaN
+// 0x7FF8... and -qNaN 0xFFF8...). Reads from Float64Array / Float32Array /
+// DataView, foreign calls, and entry f64 parameters stay unsafe and canonicalize.
+std::unordered_set<const brass::Value*> compute_safe_f64_values(const brass::Function& fn,
+                                                                 IncomingEdges& incoming) {
+    std::unordered_set<const brass::Value*> safe;
+    std::vector<const brass::Instruction*> prop_insts;
+    std::vector<const brass::Value*> param_vals;
+
+    for (const brass::BasicBlock* bb : fn.blocks()) {
+        if (!bb) continue;
+        if (bb != fn.entry_block() && !incoming.into(bb).empty()) {
+            for (const brass::Value* p : bb->params()) {
+                if (p && p->type() == brass::Type::f64()) {
+                    safe.insert(p);
+                    param_vals.push_back(p);
+                }
+            }
+        }
+        for (const brass::Instruction* inst = bb->head(); inst != nullptr; inst = inst->next()) {
+            const brass::Value* r = inst->result();
+            if (!r || r->type() != brass::Type::f64()) continue;
+            if (is_base_safe_f64_inst(*inst)) {
+                safe.insert(r);
+            } else if (is_propagating_safe_f64_op(inst->opcode())) {
+                safe.insert(r);
+                prop_insts.push_back(inst);
+            }
+        }
+    }
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (const brass::Instruction* inst : prop_insts) {
+            const brass::Value* r = inst->result();
+            if (!safe.count(r)) continue;
+            for (const brass::Value* opd : inst->operands()) {
+                if (opd && opd->type() == brass::Type::f64() && !safe.count(opd)) {
+                    safe.erase(r);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        for (const brass::Value* p : param_vals) {
+            if (!safe.count(p)) continue;
+            for (const brass::BranchTarget* t : incoming.into(p->defining_block())) {
+                if (p->param_index() >= t->args.size() || !safe.count(t->args[p->param_index()])) {
+                    safe.erase(p);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    return safe;
 }
 
 bool is_sign_mask_of(const brass::Value* v, const brass::Value* target) {
@@ -217,6 +271,7 @@ bool branch_targets_use_value(const brass::Instruction* inst, const brass::Value
 BridgeVerifyResult verify_bridge_rules(const brass::Function& fn) {
     BridgeVerifyResult res;
     IncomingEdges incoming(fn);
+    const auto safe_f64 = compute_safe_f64_values(fn, incoming);
     std::vector<std::pair<uint32_t, const brass::Value*>> uncanonicalized_f64_bits;
 
     for (const brass::BasicBlock* bb : fn.blocks()) {
@@ -224,9 +279,9 @@ BridgeVerifyResult verify_bridge_rules(const brass::Function& fn) {
         for (const brass::Instruction* inst = bb->head(); inst != nullptr; inst = inst->next()) {
             const brass::Opcode op = inst->opcode();
 
-            // 1. Track bitcast_i64_f64 instructions whose input is not proven non-NaN.
+            // 1. Track bitcast_i64_f64 instructions whose input is not proven safe.
             if (op == brass::Opcode::bitcast_i64_f64 && inst->operand_count() == 1 && inst->result()) {
-                if (!bits_need_no_canonicalization(incoming, inst->operand(0))) {
+                if (!safe_f64.count(inst->operand(0))) {
                     uncanonicalized_f64_bits.emplace_back(bb->id(), inst->result());
                 }
             }
@@ -316,7 +371,7 @@ BridgeVerifyResult verify_bridge_rules(const brass::Function& fn) {
                         res.errors.push_back({
                             std::string(fn.name()),
                             def_block_id,
-                            "Uncanonicalized bitcast_i64_f64 escapes without NaN canonicalization; negative NaNs (0xFFF8...) would corrupt NaN-box tags"
+                            "Uncanonicalized bitcast_i64_f64 escapes without NaN canonicalization; non-canonical negative NaNs (> 0xFFF8FFFFFFFFFFFF) would corrupt NaN-box tags"
                         });
                     }
                 }
@@ -335,7 +390,84 @@ BridgeVerifyResult verify_bridge_rules(const brass::Function& fn) {
     return res;
 }
 
+void strip_safe_in_function(brass::Function& fn) {
+    if (!fn.body_ready() || fn.blocks().empty()) return;
+    IncomingEdges incoming(fn);
+    const auto safe_f64 = compute_safe_f64_values(fn, incoming);
+    if (safe_f64.empty()) return;
+
+    struct StripTarget {
+        brass::BasicBlock* bb = nullptr;
+        brass::Instruction* sel = nullptr;
+        brass::Value* raw_bits = nullptr;
+    };
+    std::vector<StripTarget> targets;
+    std::unordered_map<const brass::Value*, brass::Value*> repl;
+
+    for (brass::BasicBlock* bb : fn.blocks()) {
+        if (!bb) continue;
+        for (brass::Instruction* inst = bb->head(); inst != nullptr; inst = inst->next()) {
+            if (inst->opcode() != brass::Opcode::select || !inst->result() || inst->operand_count() < 3) continue;
+            brass::Value* raw_bits = inst->operand(2);
+            if (!is_canonical_nan_select_use(inst, raw_bits)) continue;
+            brass::Instruction* bc = raw_bits->is_instruction() ? raw_bits->defining_instruction() : nullptr;
+            if (!bc || bc->opcode() != brass::Opcode::bitcast_i64_f64 || bc->operand_count() < 1) continue;
+            if (!safe_f64.count(bc->operand(0))) continue;
+            repl.emplace(inst->result(), raw_bits);
+            targets.push_back(StripTarget{bb, inst, raw_bits});
+        }
+    }
+    if (targets.empty()) return;
+
+    for (brass::BasicBlock* bb : fn.blocks()) {
+        if (!bb) continue;
+        for (brass::Instruction* inst = bb->head(); inst != nullptr; inst = inst->next()) {
+            brass::for_each_use_slot(*inst, [&](brass::Value*& slot) {
+                if (!slot) return;
+                if (auto it = repl.find(slot); it != repl.end()) slot = it->second;
+            });
+        }
+    }
+
+    brass::UseCounts uses = brass::compute_use_counts(fn);
+    for (const StripTarget& t : targets) {
+        brass::Value* cv = t.sel->operand(0);
+        brass::Value* nv = t.sel->operand(1);
+        brass::Instruction* cond = (cv && cv->is_instruction()) ? cv->defining_instruction() : nullptr;
+        brass::Instruction* nan = (nv && nv->is_instruction()) ? nv->defining_instruction() : nullptr;
+        bool drop_cond = false;
+        bool drop_nan = false;
+        if (cv) {
+            if (uint32_t* uc = uses.find(cv); uc && *uc > 0 && --(*uc) == 0) drop_cond = true;
+        }
+        if (nv) {
+            if (uint32_t* un = uses.find(nv); un && *un > 0 && --(*un) == 0) drop_nan = true;
+        }
+        t.bb->remove_instruction(t.sel);
+        if (drop_cond && cond && cond->parent() == t.bb && cond->result()) {
+            t.bb->remove_instruction(cond);
+        }
+        if (drop_nan && nan && nan->parent() == t.bb && nan->result()) {
+            t.bb->remove_instruction(nan);
+        }
+    }
+}
+
 } // namespace
+
+void strip_safe_f64_canonicalization(brass::Module& mod, size_t threads) {
+    const std::vector<brass::Function*>& fns = mod.functions();
+    std::vector<size_t> weights(fns.size(), 1);
+    size_t total = 0;
+    for (size_t i = 0; i < fns.size(); ++i) {
+        if (fns[i]) weights[i] += fns[i]->block_count();
+        total += weights[i];
+    }
+    const size_t n = brass::threads_for_work(threads, fns.size(), total, 4000);
+    brass::parallel_for_each(brass::heaviest_first(weights), n, [&](size_t i) {
+        if (fns[i]) strip_safe_in_function(*fns[i]);
+    });
+}
 
 BridgeVerifyResult verify_bridge_function_detailed(const brass::Function& fn) {
     BridgeVerifyResult res;

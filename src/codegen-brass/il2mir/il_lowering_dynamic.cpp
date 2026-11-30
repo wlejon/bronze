@@ -16,8 +16,8 @@ bool is_bits_identity_constant(const Value* v) {
     const brass::Instruction* def = v->defining_instruction();
     if (!def) return false;
     if (def->opcode() == brass::Opcode::iconst_i64) {
-        const uint64_t tag = static_cast<uint64_t>(def->imm_i64()) >> BRONZE_ABI_VALUE_TAG_SHIFT;
-        return tag == BRONZE_ABI_TAG_UNDEFINED || tag == BRONZE_ABI_TAG_NULL || tag == BRONZE_ABI_TAG_BOOL;
+        const uint64_t imm = static_cast<uint64_t>(def->imm_i64());
+        return imm == kUndefinedTag || imm == kNullTag || imm == kBoolTag || imm == (kBoolTag | 1);
     }
     // A boxed Boolean as il_lowering_inst.cpp's Box builds it, `zext(b & 1) |
     // kBoolTag`, constant or not (`update === true` against a bool parameter
@@ -46,8 +46,8 @@ bool is_nullish_constant(const Value* v) {
     if (!v || !v->is_instruction()) return false;
     const brass::Instruction* def = v->defining_instruction();
     if (!def || def->opcode() != brass::Opcode::iconst_i64) return false;
-    const uint64_t tag = static_cast<uint64_t>(def->imm_i64()) >> BRONZE_ABI_VALUE_TAG_SHIFT;
-    return tag == BRONZE_ABI_TAG_UNDEFINED || tag == BRONZE_ABI_TAG_NULL;
+    const uint64_t imm = static_cast<uint64_t>(def->imm_i64());
+    return imm == kUndefinedTag || imm == kNullTag;
 }
 
 // Whether two String headers with different bits are proven to hold different
@@ -260,8 +260,10 @@ Value* lower_dynamic_truthy(Builder& b, Value* v, PropertyLoweringHelper* arms) 
     // tags are consecutive and their payloads 0 or 1, so `v - kBoolTag` is at
     // most undefined's distance for exactly false, true, null and undefined,
     // and only `true` among them is truthy.
-    static_assert(BRONZE_ABI_TAG_NULL == BRONZE_ABI_TAG_BOOL + 1 && BRONZE_ABI_TAG_UNDEFINED == BRONZE_ABI_TAG_BOOL + 2 &&
-                      kUndefinedTag == uint64_t{BRONZE_ABI_TAG_UNDEFINED} << BRONZE_ABI_VALUE_TAG_SHIFT,
+    // Boolean (false/true), null and undefined live at consecutive immediate bit patterns.
+    static_assert(BRONZE_ABI_TRUE_BITS == BRONZE_ABI_FALSE_BITS + 1 &&
+                  BRONZE_ABI_NULL_BITS == BRONZE_ABI_FALSE_BITS + 2 &&
+                  BRONZE_ABI_UNDEFINED_BITS == BRONZE_ABI_FALSE_BITS + 3,
                   "Boolean, null and undefined are one range of bits");
     // Each answer is an ARM (il_property.h arm_begin), marked in its own block in a
     // build that may be harvested.

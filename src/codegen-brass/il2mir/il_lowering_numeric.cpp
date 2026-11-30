@@ -388,14 +388,16 @@ Value* lower_dynamic_loose_eq(PropertyLoweringHelper& prop, Builder& b, Value* o
     b.build_br_if(b.build_and(obj0, obj1), merge, {b.build_iconst_i32(0)}, not_objs, {});
 
     b.position_at_end(not_objs);
-    Value* shift = b.build_iconst_i64(BRONZE_ABI_VALUE_TAG_SHIFT);
-    Value* tag0 = b.build_lshr(op0, shift);
-    Value* tag1 = b.build_lshr(op1, shift);
-    Value* k_bool_tag = b.build_iconst_i64(BRONZE_ABI_TAG_BOOL);
-    Value* both_bool = b.build_and(b.build_eq(tag0, k_bool_tag), b.build_eq(tag1, k_bool_tag));
+    Value* bool_mask = iconst64(b, ~uint64_t{1});
+    Value* k_false = iconst64(b, kBoolTag);
+    Value* both_bool = b.build_and(b.build_eq(b.build_and(op0, bool_mask), k_false),
+                                   b.build_eq(b.build_and(op1, bool_mask), k_false));
     b.build_br_if(both_bool, merge, {b.build_iconst_i32(0)}, not_bools, {});
 
     b.position_at_end(not_bools);
+    Value* shift = b.build_iconst_i64(BRONZE_ABI_VALUE_TAG_SHIFT);
+    Value* tag0 = b.build_lshr(op0, shift);
+    Value* tag1 = b.build_lshr(op1, shift);
     Value* k_str_tag = b.build_iconst_i64(BRONZE_ABI_TAG_STRING);
     Value* both_str = b.build_and(b.build_eq(tag0, k_str_tag), b.build_eq(tag1, k_str_tag));
     b.build_br_if(both_str, strings, slow);

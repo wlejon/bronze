@@ -9,7 +9,9 @@
 // ARE (a double, an int32, a boxed value) and only then which instruction it
 // is.
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -464,6 +466,40 @@ std::optional<Lowerer::Value> Lowerer::lowerBinary(const ast::Binary* bin, il::F
     } else if (resType == il::Type::F64) {
         lhs = unboxValueIfNeeded(lhs, il::Type::F64, ilFn);
         rhs = unboxValueIfNeeded(rhs, il::Type::F64, ilFn);
+        if (currentBlockIdx_ < ilFn.blocks.size()) {
+            const auto& insts = ilFn.blocks[currentBlockIdx_].instructions;
+            auto recentConstF64 = [&](il::ValueId id) -> std::optional<double> {
+                const size_t limit = std::min<size_t>(insts.size(), 6);
+                for (size_t k = 0; k < limit; ++k) {
+                    const auto& prev = insts[insts.size() - 1 - k];
+                    if (prev.result == id && prev.op == il::Op::ConstF64 && prev.type == il::Type::F64) {
+                        return prev.immF64;
+                    }
+                }
+                return std::nullopt;
+            };
+            if (auto ca = recentConstF64(lhs.id), cb = recentConstF64(rhs.id); ca && cb) {
+                double folded = 0.0;
+                switch (op) {
+                    case il::Op::Add: folded = *ca + *cb; break;
+                    case il::Op::Sub: folded = *ca - *cb; break;
+                    case il::Op::Mul: folded = *ca * *cb; break;
+                    case il::Op::Div: folded = *ca / *cb; break;
+                    default: folded = std::fmod(*ca, *cb); break;
+                }
+                if (std::isnan(folded)) {
+                    folded = std::bit_cast<double>(uint64_t{0x7FF8000000000000ull});
+                }
+                il::ValueId res = ilFn.valueCount++;
+                il::Instruction inst;
+                inst.op = il::Op::ConstF64;
+                inst.type = il::Type::F64;
+                inst.result = res;
+                inst.immF64 = folded;
+                emitInst(ilFn, inst);
+                return Value{res, il::Type::F64};
+            }
+        }
     }
 
     il::ValueId res = ilFn.valueCount++;

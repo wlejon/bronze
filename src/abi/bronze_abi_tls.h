@@ -317,7 +317,7 @@ typedef struct bronze_tls_block {
 #define BRONZE_TLS_CONSTANT_COUNT 16
 #define BRONZE_TLS_CONSTANT_OFF(i) (-8 * (BRONZE_TLS_CONSTANT_COUNT - (i)))
 #define BRONZE_TLS_CONSTANTS(X)                                                 \
-    X(0xFFF1000000000000ull) /* an object's tag (BRONZE_ABI_TAG_OBJECT) */      \
+    X(0xFFF9000000000000ull) /* an object's tag (BRONZE_ABI_TAG_OBJECT) */      \
     X(0x0001000000000000ull) /* 2^48: an untagged payload is below it */        \
     X(BRONZE_ABI_NUMBER_MAX_BITS)                                               \
     X(BRONZE_ABI_VALUE_PAYLOAD_MASK)                                            \
@@ -326,13 +326,13 @@ typedef struct bronze_tls_block {
     X(BRONZE_ABI_CANONICAL_NAN_BITS)                                            \
     X(0xFFFF000000000000ull) /* the tag bits */                                 \
     X(BRONZE_ABI_HOLE_BITS)                                                     \
-    X(0xFFF4000000000000ull) /* false (BRONZE_ABI_TAG_BOOL) */                  \
+    X(BRONZE_ABI_FALSE_BITS)                                                    \
     X(BRONZE_ABI_TRUE_BITS)                                                     \
     X(0x4000000000000000ull)                                                    \
     X(0xFFFFFF0000000090ull)                                                    \
-    X(0xFFFA000000000000ull)                                                    \
+    X(BRONZE_ABI_UNINITIALIZED_BITS)                                            \
     X(0x3FF0000000000000ull) /* 1.0 */                                          \
-    X(0xFFF5000000000000ull) /* null (BRONZE_ABI_TAG_NULL) */
+    X(BRONZE_ABI_NULL_BITS)
 
 /* The block's holder: the constants, then the block, which the pinned
  * register and bronze_tls_block_addr point at. */

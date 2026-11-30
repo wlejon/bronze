@@ -22,13 +22,14 @@ struct BridgeVerifyResult {
 // Verify Bronze IL -> Brass MIR bridge invariants on a single function or
 // module:
 //  1. Structural MIR verification (brass::verify_function / verify_module).
-//  2. NaN-box canonicalization invariant: every bitcast_i64_f64 of a general
-//     f64 must either feed a sign-masked range check (& 0x7FFFFFFFFFFFFFFF) or
-//     be gated by the canonical-NaN select (ugt(abs, 0x7FF0000000000000) ?
-//     0x7FF8000000000000 : bits) so negative NaNs (0xFFF8...) never leak into
-//     the NaN-box tag space (> 0xFFF0000000000000).
+//  2. NaN-box canonicalization invariant: every bitcast_i64_f64 of an unsafe
+//     f64 (one that may carry a non-canonical negative NaN > 0xFFF8FFFFFFFFFFFF)
+//     must either feed a sign-masked range check (& 0x7FFFFFFFFFFFFFFF) or be
+//     gated by the canonical-NaN select (f != f ? 0x7FF8000000000000 : bits)
+//     so payload-carrying negative NaNs (0xFFF9..0xFFFF) never leak into
+//     the NaN-box tag space (> 0xFFF8FFFFFFFFFFFF).
 //  3. Unsigned NaN-box tag comparison invariant: ordering comparisons against
-//     NaN-box tag boundaries (0xFFF0000000000000, 0x7FF0000000000000,
+//     NaN-box tag boundaries (0xFFF8FFFFFFFFFFFF, 0x7FF0000000000000,
 //     0x43E0000000000000, etc.) must use unsigned predicates (ult/ule/ugt/uge),
 //     never signed predicates (slt/sle/sgt/sge).
 //  4. Tag-mask comparison invariant: (v & 0xFFFF000000000000) == tag must
@@ -38,6 +39,10 @@ struct BridgeVerifyResult {
 // order, as one thread would.
 BridgeVerifyResult verify_bridge_function_detailed(const brass::Function& fn);
 BridgeVerifyResult verify_bridge_module_detailed(const brass::Module& mod, size_t threads = 1);
+
+// Strips redundant NaN-canonicalizing selects on bitcast_i64_f64(f) when f is
+// proven by greatest-fixed-point analysis to never carry a 0xFFF9..0xFFFF NaN.
+void strip_safe_f64_canonicalization(brass::Module& mod, size_t threads = 1);
 
 bool verify_bridge_function(const brass::Function& fn, brass::DiagnosticReporter* diag = nullptr);
 bool verify_bridge_module(const brass::Module& mod, brass::DiagnosticReporter* diag = nullptr, size_t threads = 1);

@@ -79,13 +79,11 @@ constexpr uint64_t OBJ_FLAGS_NUMBER_BLOCK = 20; // BRONZE_ABI_OBJ_FLAGS_NUMBER_B
 // NaN-boxing tags & masks (bronze_abi.h)
 constexpr uint32_t VALUE_TAG_SHIFT       = 48; // BRONZE_ABI_VALUE_TAG_SHIFT
 constexpr uint64_t VALUE_PAYLOAD_MASK    = 0x0000FFFFFFFFFFFFULL; // BRONZE_ABI_VALUE_PAYLOAD_MASK
-constexpr uint64_t TAG_OBJECT            = 0xFFF1ULL; // BRONZE_ABI_TAG_OBJECT
-constexpr uint64_t TAG_UNDEFINED         = 0xFFF6ULL; // BRONZE_ABI_TAG_UNDEFINED
-constexpr uint64_t TAG_HOLE              = 0xFFF7ULL; // BRONZE_ABI_TAG_HOLE
+constexpr uint64_t TAG_OBJECT            = BRONZE_ABI_TAG_OBJECT;
 
 constexpr uint64_t VALUE_TAG_OBJECT      = TAG_OBJECT << VALUE_TAG_SHIFT;
-constexpr uint64_t VALUE_TAG_UNDEFINED   = TAG_UNDEFINED << VALUE_TAG_SHIFT;
-constexpr uint64_t VALUE_TAG_HOLE        = TAG_HOLE << VALUE_TAG_SHIFT;
+constexpr uint64_t VALUE_TAG_UNDEFINED   = BRONZE_ABI_UNDEFINED_BITS;
+constexpr uint64_t VALUE_TAG_HOLE        = BRONZE_ABI_HOLE_BITS;
 
 // Compile-time static assertions verifying Bronze ABI invariants
 static_assert(TLS_ALLOC_LIMIT_OFF == TLS_ALLOC_CURSOR_OFF + 8, "Bronze TLS alloc window is {cursor, limit}");
@@ -103,9 +101,9 @@ static_assert(OBJ_FLAGS_ARRAY == 1, "Bronze HeapKind::Array must be 1");
 static_assert(OBJ_FLAGS_ENV == 12, "Bronze HeapKind::Env must be 12");
 static_assert(OBJ_FLAGS_VALUE_BLOCK == 19, "Bronze HeapKind::ValueBlock must be 19");
 static_assert(OBJ_FLAGS_NUMBER_BLOCK == 20, "Bronze HeapKind::NumberBlock must be 20");
-static_assert(VALUE_TAG_OBJECT == 0xFFF1000000000000ULL, "Bronze Object tag bits mismatch");
-static_assert(VALUE_TAG_UNDEFINED == 0xFFF6000000000000ULL, "Bronze Undefined tag bits mismatch");
-static_assert(VALUE_TAG_HOLE == 0xFFF7000000000000ULL, "Bronze Hole tag bits mismatch");
+static_assert(VALUE_TAG_OBJECT == (uint64_t{BRONZE_ABI_TAG_OBJECT} << 48), "Bronze Object tag bits mismatch");
+static_assert(VALUE_TAG_UNDEFINED == BRONZE_ABI_UNDEFINED_BITS, "Bronze Undefined tag bits mismatch");
+static_assert(VALUE_TAG_HOLE == BRONZE_ABI_HOLE_BITS, "Bronze Hole tag bits mismatch");
 static_assert(VALUE_PAYLOAD_MASK == 0x0000FFFFFFFFFFFFULL, "Bronze payload mask mismatch");
 
 // Helper to construct Bronze HeapObjectHeader word:

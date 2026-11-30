@@ -118,11 +118,11 @@ typedef uint64_t (*bronze_fn_code)(uint64_t env_bits, uint64_t this_bits, uint32
 
 /* Bit patterns of the NaN-boxed `undefined` and `null` values, so generated
  * code can materialize them as plain i64 constants. Pinned against the
- * runtime's Value constructors by static_asserts in rt_helpers.cpp. */
-#define BRONZE_ABI_UNDEFINED_BITS 0xFFF6000000000000ull
-#define BRONZE_ABI_NULL_BITS      0xFFF5000000000000ull
-#define BRONZE_ABI_FALSE_BITS     0xFFF4000000000000ull
-#define BRONZE_ABI_TRUE_BITS      0xFFF4000000000001ull
+ * runtime's Value constructors by static_asserts in rt_state.cpp. */
+#define BRONZE_ABI_FALSE_BITS     0xFFFF000000000000ull
+#define BRONZE_ABI_TRUE_BITS      0xFFFF000000000001ull
+#define BRONZE_ABI_NULL_BITS      0xFFFF000000000002ull
+#define BRONZE_ABI_UNDEFINED_BITS 0xFFFF000000000003ull
 
 /* A function object whose `name` was never recorded, as the key index
  * `bronze_create_function` and `bronze_function_singleton` take.
@@ -218,7 +218,7 @@ typedef uint64_t (*bronze_fn_code)(uint64_t env_bits, uint64_t this_bits, uint32
  * plain `bronze_env_set` of this constant — so no helper exists to produce
  * it, and no helper ever returns it. Pinned against the runtime's Value
  * constructor by a static_assert in rt_object.cpp. */
-#define BRONZE_ABI_UNINITIALIZED_BITS 0xFFFA000000000000ull
+#define BRONZE_ABI_UNINITIALIZED_BITS 0xFFFF000000000008ull
 
 /* A property descriptor that a compile-time literal already settled, as the
  * mask `bronze_define_own_attr` takes in place of the object 6.2.6.5 would

@@ -1,5 +1,6 @@
 #include "opt/redundancy/fold.h"
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -435,7 +436,9 @@ void makeI32Constant(il::Instruction& inst, int32_t value) {
 
 void makeF64Constant(il::Instruction& inst, double value) {
     rewriteAsConstant(inst, Op::ConstF64, Type::F64);
-    inst.immF64 = value;
+    inst.immF64 = std::isnan(value)
+                      ? std::bit_cast<double>(uint64_t{0x7FF8000000000000ull})
+                      : value;
 }
 
 FoldOutcome foldInstruction(il::Instruction& inst, const ValueView& values) {

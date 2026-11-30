@@ -450,6 +450,8 @@ void build_typeof_stub(Function* fn) {
     Value* tag32 = b.build_trunc_i32(b.build_lshr(val, imm(b, BRONZE_ABI_VALUE_TAG_SHIFT)));
     BasicBlock* bb_str = b.append_block("to_str");
     BasicBlock* bb_num = b.append_block("to_num");
+    BasicBlock* bb_imm = b.append_block("to_imm");
+    BasicBlock* bb_imm_nonbool = b.append_block("to_imm_nonbool");
     BasicBlock* bb_bool = b.append_block("to_bool");
     BasicBlock* bb_null = b.append_block("to_null");
     BasicBlock* bb_undef = b.append_block("to_undef");
@@ -460,12 +462,15 @@ void build_typeof_stub(Function* fn) {
                    {SwitchCase(BRONZE_ABI_TAG_OBJECT, bb_obj),
                     SwitchCase(BRONZE_ABI_TAG_STRING, bb_str),
                     SwitchCase(BRONZE_ABI_TAG_INT32, bb_num),
-                    SwitchCase(BRONZE_ABI_TAG_BOOL, bb_bool),
-                    SwitchCase(BRONZE_ABI_TAG_NULL, bb_null),
-                    SwitchCase(BRONZE_ABI_TAG_UNDEFINED, bb_undef),
-                    SwitchCase(BRONZE_ABI_TAG_HOLE, bb_undef),
+                    SwitchCase(BRONZE_ABI_TAG_IMMEDIATE, bb_imm),
                     SwitchCase(BRONZE_ABI_TAG_SYMBOL, bb_sym),
                     SwitchCase(BRONZE_ABI_TAG_BIGINT, bb_big)});
+
+    b.position_at_end(bb_imm);
+    b.build_br_if(b.build_ule(val, imm(b, static_cast<int64_t>(BRONZE_ABI_TRUE_BITS))), bb_bool, bb_imm_nonbool);
+
+    b.position_at_end(bb_imm_nonbool);
+    b.build_br_if(b.build_eq(val, imm(b, static_cast<int64_t>(kNullTag))), bb_null, bb_undef);
 
     b.position_at_end(bb_obj);
     Value* ptr = b.build_xor(val, imm(b, static_cast<int64_t>(kObjectTagBits)));

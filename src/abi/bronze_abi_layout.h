@@ -589,26 +589,21 @@
 #define BRONZE_ABI_ELEM_BUCKET_SHIFT     52 /* 64 - log2(BRONZE_ABI_ELEM_ENTRIES) */
 #define BRONZE_ABI_ELEM_SET_BUCKET_SHIFT 52 /* 64 - log2(BRONZE_ABI_ELEM_SET_ENTRIES) */
 
-/* Value: NaN-boxed, tag in the top 16 bits (runtime/value.h). */
+/* Value: NaN-boxed above hardware NaNs (runtime/value.h):
+ *   bits <= BRONZE_ABI_NUMBER_MAX_BITS (0xFFF8FFFFFFFFFFFF) are IEEE-754 doubles
+ *   including both positive (+qNaN = 0x7FF8...) and negative (-qNaN = 0xFFF8...)
+ *   hardware NaNs. All pointer/tagged/immediate values sit at 0xFFF9..0xFFFF. */
 #define BRONZE_ABI_VALUE_TAG_SHIFT      48
 #define BRONZE_ABI_VALUE_PAYLOAD_MASK   0x0000FFFFFFFFFFFFull
-#define BRONZE_ABI_TAG_OBJECT           0xFFF1
-#define BRONZE_ABI_TAG_STRING           0xFFF2
-#define BRONZE_ABI_TAG_INT32            0xFFF3
-#define BRONZE_ABI_TAG_BOOL             0xFFF4
-#define BRONZE_ABI_TAG_NULL             0xFFF5
-#define BRONZE_ABI_TAG_UNDEFINED        0xFFF6
-#define BRONZE_ABI_TAG_HOLE             0xFFF7
-#define BRONZE_ABI_TAG_SYMBOL           0xFFF8
-/* Above the number range like every other tag, and named here because the
- * inline `===` needs to tell the two values whose equality is NOT bit
- * equality — a string and a BigInt — from every value whose equality is.
- * runtime/value.h holds the definition; runtime/rt_convert.cpp asserts the
- * two agree. */
-#define BRONZE_ABI_TAG_BIGINT           0xFFFB
+#define BRONZE_ABI_TAG_OBJECT           0xFFF9
+#define BRONZE_ABI_TAG_STRING           0xFFFA
+#define BRONZE_ABI_TAG_SYMBOL           0xFFFB
+#define BRONZE_ABI_TAG_BIGINT           0xFFFC
+#define BRONZE_ABI_TAG_INT32            0xFFFD
+#define BRONZE_ABI_TAG_IMMEDIATE        0xFFFF
 #define BRONZE_ABI_CANONICAL_NAN_BITS   0x7FF8000000000000ull
-#define BRONZE_ABI_NUMBER_MAX_BITS      0xFFF0000000000000ull
-#define BRONZE_ABI_HOLE_BITS            0xFFF7000000000000ull
+#define BRONZE_ABI_NUMBER_MAX_BITS      0xFFF8FFFFFFFFFFFFull
+#define BRONZE_ABI_HOLE_BITS            0xFFFF000000000007ull
 
 /* HeapObjectHeader::flags, and the values that mean "a plain object" as
  * opposed to an array (1), a function (2), a typed-array view (3) or an

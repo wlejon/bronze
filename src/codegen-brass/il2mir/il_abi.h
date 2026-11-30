@@ -19,8 +19,8 @@ class Module;
 namespace il2mir {
 
 constexpr uint64_t kUndefinedTag = BRONZE_ABI_UNDEFINED_BITS;
-constexpr uint64_t kNullTag = uint64_t{BRONZE_ABI_TAG_NULL} << 48;
-constexpr uint64_t kBoolTag = uint64_t{BRONZE_ABI_TAG_BOOL} << 48;
+constexpr uint64_t kNullTag = BRONZE_ABI_NULL_BITS;
+constexpr uint64_t kBoolTag = BRONZE_ABI_FALSE_BITS;
 constexpr uint64_t kInt32Tag = uint64_t{BRONZE_ABI_TAG_INT32} << 48;
 // Marker values a NameResolve of `print` / `print.err` lowers to.
 constexpr uint64_t kPrintTag = 0xFFFE000000000001ULL;

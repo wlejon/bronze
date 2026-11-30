@@ -8,48 +8,33 @@
 namespace bronze {
 
 enum class Tag : uint16_t {
-    Object    = 0xFFF1,
-    String    = 0xFFF2,
-    Int32     = 0xFFF3,
-    Bool      = 0xFFF4,
-    Null      = 0xFFF5,
-    Undefined = 0xFFF6,
-    Hole      = 0xFFF7,
-    Symbol    = 0xFFF8,
+    Object    = 0xFFF9,
+    String    = 0xFFFA,
+    Symbol    = 0xFFFB,
+    BigInt    = 0xFFFC,
+    Int32     = 0xFFFD,
     // Heap-header-only tag (never appears in a Value): payload is raw bytes
-    // the GC must not scan as Values (ArrayBuffer data).
-    RawBytes  = 0xFFF9,
-    // A `let`, `const` or `class` binding that has been created and not yet
-    // initialized — ECMA-262 9.1.1.1.6's "uninitialized binding", the state a
-    // read of which is a ReferenceError. A tag of its OWN rather than a reuse
-    // of Hole: Hole is the empty cache cell and the array hole, and one
-    // internal singleton meaning two things is one place where "is this slot
-    // empty?" and "is this binding in its dead zone?" can be confused.
-    //
-    // Like Hole it is internal by construction: it lives only in an
-    // environment slot, and the only instruction that can read such a slot
-    // without checking for it is one lowering emitted for a binding that is
-    // not lexical.
-    Uninitialized = 0xFFFA,
-    // A BigInt (ECMA-262 6.1.6.2): a heap allocation whose payload is limbs,
-    // not Values. Its own tag rather than a `Tag::Object` heap kind, because
-    // `typeof` has to answer "bigint" and every numeric predicate in the value
-    // model has to answer no — a heap kind is discovered by dereferencing the
-    // pointer, and `isNumber()` must be decidable from the bits alone.
-    //
-    // Above the number range like every other tag here, so `isNumber()` is
-    // still the single unsigned compare it was.
-    BigInt = 0xFFFB,
+    // the GC must not scan as Values (ArrayBuffer data, Map buckets).
+    RawBytes  = 0xFFFE,
+    // Immediate singletons (false, true, null, undefined, hole, uninitialized)
+    // live under top 16 bits 0xFFFF.
+    Immediate = 0xFFFF,
 };
 
-constexpr uint64_t kCanonicalNaNBits = 0x7FF8000000000000ULL;
-constexpr uint64_t kNumberMaxBits    = 0xFFF0000000000000ULL;
-constexpr uint64_t kPayloadMask      = 0x0000FFFFFFFFFFFFULL;
-constexpr uint32_t kTagShift         = 48;
+constexpr uint64_t kCanonicalNaNBits    = 0x7FF8000000000000ULL;
+constexpr uint64_t kNumberMaxBits       = 0xFFF8FFFFFFFFFFFFULL;
+constexpr uint64_t kPayloadMask         = 0x0000FFFFFFFFFFFFULL;
+constexpr uint32_t kTagShift            = 48;
+constexpr uint64_t kFalseBits           = 0xFFFF000000000000ULL;
+constexpr uint64_t kTrueBits            = 0xFFFF000000000001ULL;
+constexpr uint64_t kNullBits            = 0xFFFF000000000002ULL;
+constexpr uint64_t kUndefinedBits       = 0xFFFF000000000003ULL;
+constexpr uint64_t kHoleBits            = 0xFFFF000000000007ULL;
+constexpr uint64_t kUninitializedBits   = 0xFFFF000000000008ULL;
 
 class Value {
 public:
-    constexpr Value() noexcept : bits_(static_cast<uint64_t>(Tag::Undefined) << kTagShift) {}
+    constexpr Value() noexcept : bits_(kUndefinedBits) {}
     constexpr explicit Value(uint64_t bits) noexcept : bits_(bits) {}
 
     static Value fromDouble(double d) noexcept {
@@ -60,23 +45,23 @@ public:
     }
 
     static constexpr Value fromBool(bool b) noexcept {
-        return Value((static_cast<uint64_t>(Tag::Bool) << kTagShift) | (b ? 1ULL : 0ULL));
+        return Value(b ? kTrueBits : kFalseBits);
     }
 
     static constexpr Value fromNull() noexcept {
-        return Value(static_cast<uint64_t>(Tag::Null) << kTagShift);
+        return Value(kNullBits);
     }
 
     static constexpr Value fromUndefined() noexcept {
-        return Value(static_cast<uint64_t>(Tag::Undefined) << kTagShift);
+        return Value(kUndefinedBits);
     }
 
     static constexpr Value fromHole() noexcept {
-        return Value(static_cast<uint64_t>(Tag::Hole) << kTagShift);
+        return Value(kHoleBits);
     }
 
     static constexpr Value fromUninitialized() noexcept {
-        return Value(static_cast<uint64_t>(Tag::Uninitialized) << kTagShift);
+        return Value(kUninitializedBits);
     }
 
     static Value fromObject(const void* ptr) noexcept {
@@ -126,7 +111,7 @@ public:
     }
 
     constexpr bool isBool() const noexcept {
-        return tag() == static_cast<uint16_t>(Tag::Bool);
+        return (bits_ & ~1ULL) == kFalseBits;
     }
 
     constexpr bool asBool() const noexcept {
@@ -134,19 +119,19 @@ public:
     }
 
     constexpr bool isNull() const noexcept {
-        return tag() == static_cast<uint16_t>(Tag::Null);
+        return bits_ == kNullBits;
     }
 
     constexpr bool isUndefined() const noexcept {
-        return tag() == static_cast<uint16_t>(Tag::Undefined);
+        return bits_ == kUndefinedBits;
     }
 
     constexpr bool isHole() const noexcept {
-        return tag() == static_cast<uint16_t>(Tag::Hole);
+        return bits_ == kHoleBits;
     }
 
     constexpr bool isUninitialized() const noexcept {
-        return tag() == static_cast<uint16_t>(Tag::Uninitialized);
+        return bits_ == kUninitializedBits;
     }
 
     constexpr bool isObject() const noexcept {

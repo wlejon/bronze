@@ -22,8 +22,8 @@ Value* lower_typeof_is(Builder& b, Value* v, int64_t kind) {
     };
     switch (kind) {
         case 0:  // undefined, and the hole a read of one becomes
-            return b.build_eq(b.build_and(v, bits(~(uint64_t{1} << BRONZE_ABI_VALUE_TAG_SHIFT))), bits(kUndefinedTag));
-        case 2: return tag_is(BRONZE_ABI_TAG_BOOL);
+            return b.build_eq(b.build_and(v, bits(~uint64_t{4})), bits(kUndefinedTag));
+        case 2: return b.build_eq(b.build_and(v, bits(~uint64_t{1})), bits(kBoolTag));
         case 3: return b.build_or(b.build_ule(v, bits(kBronzeNumberMaxBits)), tag_is(BRONZE_ABI_TAG_INT32));
         case 4: return tag_is(BRONZE_ABI_TAG_STRING);
         case 5: return tag_is(BRONZE_ABI_TAG_SYMBOL);
@@ -836,7 +836,7 @@ bool lower_ops_instruction(
         case BronzeOp::IsNullish: {
             Value* op0 = lowering->ensure_type(get_opd(0), Type::i64(), b);
             Value* is_null = b.build_eq(op0, b.build_iconst_i64(static_cast<int64_t>(kNullTag)));
-            Value* masked = b.build_and(op0, b.build_iconst_i64(~(1LL << BRONZE_ABI_VALUE_TAG_SHIFT)));
+            Value* masked = b.build_and(op0, b.build_iconst_i64(~4LL));
             Value* is_undef_or_hole = b.build_eq(masked, b.build_iconst_i64(static_cast<int64_t>(kUndefinedTag)));
             res_val = b.build_or(is_null, is_undef_or_hole);
             if (lowering) lowering->note_boolean(res_val);
