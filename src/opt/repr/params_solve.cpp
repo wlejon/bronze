@@ -181,6 +181,7 @@ Lat ParamSolver::argLat(ValueId a, BlockId from) const {
     }
     if (unboxes_.available(a, Type::I32, from, dom_) != kNoValue) return Lat::I32;
     if (unboxes_.available(a, Type::F64, from, dom_) != kNoValue) return Lat::F64;
+    if (isGuaranteedNumberDef(fn_, defs_, a)) return Lat::F64;
     return Lat::Bottom;
 }
 

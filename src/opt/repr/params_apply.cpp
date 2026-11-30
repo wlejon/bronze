@@ -84,6 +84,22 @@ public:
         return v;
     }
 
+    ValueId unboxF64(ValueId x) {
+        for (const auto& [from, to] : unboxF64_) {
+            if (from == x) return to;
+        }
+        il::Instruction unbox;
+        unbox.op = Op::UnboxF64;
+        unbox.type = Type::F64;
+        unbox.result = newValue(fn_);
+        unbox.operands = {x};
+        unbox.span = span_;
+        const ValueId v = unbox.result;
+        unboxF64_.emplace_back(x, v);
+        made_.push_back(std::move(unbox));
+        return v;
+    }
+
     std::vector<il::Instruction> take() { return std::move(made_); }
 
 private:
@@ -91,6 +107,7 @@ private:
     Span span_;
     std::vector<std::pair<ValueId, ValueId>> f64_;
     std::vector<std::pair<ValueId, ValueId>> i32_;
+    std::vector<std::pair<ValueId, ValueId>> unboxF64_;
     std::vector<std::pair<int32_t, ValueId>> consts_;
     std::vector<il::Instruction> made_;
 };
@@ -180,21 +197,24 @@ ValueId PlanApplier::typedArg(const DefUse& defs, ValueId a, BlockId from, Type 
         return kNoValue;
     }
     // Not a box: the solve admitted it through an unchecked unbox that
-    // dominates the edge, preferring the int32 one as it does here.
+    // dominates the edge (preferring int32), or a definition guaranteed to
+    // yield a double Number (whose dynamic-typed value needs Op::UnboxF64).
     if (t == Type::F64) {
         const ValueId f = unboxes_.available(a, Type::F64, from, dom_);
         if (f != kNoValue) return f;
         const ValueId i = unboxes_.available(a, Type::I32, from, dom_);
-        assert(i != kNoValue);
-        return conv.toF64(i);
+        if (i != kNoValue) return conv.toF64(i);
+        assert(isGuaranteedNumberDef(fn_, defs, a));
+        return conv.unboxF64(a);
     }
     assert(t == Type::I32);
     const ValueId i = unboxes_.available(a, Type::I32, from, dom_);
     if (i != kNoValue) return i;
     assert(truncateF64);
     const ValueId f = unboxes_.available(a, Type::F64, from, dom_);
-    assert(f != kNoValue);
-    return conv.toInt32(f);
+    if (f != kNoValue) return conv.toInt32(f);
+    assert(isGuaranteedNumberDef(fn_, defs, a));
+    return conv.toInt32(conv.unboxF64(a));
 }
 
 void PlanApplier::rewriteEdges() {

@@ -111,6 +111,8 @@ constexpr uint32_t kLoopLargeCallee = 350;     // depth >= 1 (loop or `new`), no
 constexpr uint32_t kLoopHotCallee = 800;       // depth >= 1 (loop or `new`), hot
 constexpr uint64_t kHotShare = 1000;
 constexpr uint64_t kRareShare = 16;
+constexpr uint64_t kSmallRareShare = 64;     // 1.56%: still rejects <1% cold init paths (pixi 1/360)
+constexpr uint32_t kSmallRareCallee = 64;    // small helpers (e.g. Vec2 ops) on multi-way branches
 constexpr uint32_t kGrowthFactor = 3;
 constexpr uint32_t kMinGrowth = 400;
 constexpr uint32_t kHotGrowth = 1800;
@@ -240,6 +242,7 @@ struct Candidate {
     const AfterCall* after = nullptr;
     std::optional<uint64_t> count;  // the call's weight (callWeight), from InlineOptions::harvestCount
     bool rare = false;              // made on fewer than one in kRareShare of the caller's entries
+    bool veryRare = false;          // made on fewer than one in kSmallRareShare of the caller's entries
 };
 
 // The calls of `caller` (module function `c`) that may take their callee's
@@ -289,6 +292,7 @@ std::vector<Candidate> candidatesOf(const il::Module& module, const il::Function
             Candidate cand{b, i, body, bodySize(callee), depth, after, std::nullopt};
             cand.count = callWeight(module, caller, options, call);
             cand.rare = cand.count && entries && *cand.count * kRareShare < *entries;
+            cand.veryRare = cand.count && entries && *cand.count * kSmallRareShare < *entries;
             out.push_back(cand);
         }
     }
@@ -338,7 +342,8 @@ std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<
         const bool small = cand.size <= kSmallCallee;
         const bool hot = cand.count && total != 0 && *cand.count * kHotShare >= total;
         const bool neverRan = cand.count && *cand.count == 0;
-        if (!small && !neverRan && cand.rare) {
+        const bool rare = cand.size <= kSmallRareCallee ? cand.veryRare : cand.rare;
+        if (!small && !hot && !neverRan && rare) {
             ++stats.refusedRare;
             trace(module, c, size, cand, "rare");
             continue;

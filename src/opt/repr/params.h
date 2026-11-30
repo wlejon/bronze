@@ -36,6 +36,17 @@ enum class Lat : uint8_t { Top, I32, F64, Bool, Bottom };
 Lat meet(Lat a, Lat b);
 il::Type latType(Lat l);
 
+// A dynamic instruction whose definition alone guarantees an IEEE-754 double
+// Number (matching opt/redundancy/tests.cpp tagByDefinition): a typed double
+// slot load (`slot.load ... number`) or a dense-number array load.
+inline bool isGuaranteedNumberDef(const il::Function& fn, const DefUse& defs, ValueId v) {
+    const il::Instruction* d = defs.defInst(fn, v);
+    if (d == nullptr) return false;
+    if (d->op == il::Op::SlotLoad) return d->boxType == il::Type::F64;
+    if (d->op == il::Op::ElemLoad) return (d->immI32 & il::kElemLoadNumber) != 0;
+    return false;
+}
+
 // Every unchecked unbox (`unbox.i32.unchecked` / `unbox.f64.unchecked`) of
 // each dynamic value, in block then instruction order.
 class UnboxIndex {
