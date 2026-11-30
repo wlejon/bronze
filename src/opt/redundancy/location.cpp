@@ -3,6 +3,7 @@
 #include <cassert>
 #include <limits>
 
+#include "abi/bronze_abi.h"
 #include "opt/core/fact_env.h"
 
 namespace bronze::opt::redundancy {
@@ -43,7 +44,6 @@ bool nonCapturingUse(const il::Instruction& inst, size_t slot) {
         case Op::IsPlainArray:
         case Op::IsPlainFunction:
         case Op::IsCollection:
-        case Op::CollectionOp:  // get / has store neither operand
         case Op::IsTypedArray:
         case Op::IsArray:
         case Op::TypeOfIs:
@@ -54,6 +54,9 @@ bool nonCapturingUse(const il::Instruction& inst, size_t slot) {
         case Op::Leave:
         case Op::ResumeCall:
             return true;
+        case Op::CollectionOp:
+            // get / has do not store their operands; set / add capture recv, key, and val.
+            return inst.immI32 < BRONZE_ABI_COLLECTION_MAP_SET;
         default:
             return false;
     }

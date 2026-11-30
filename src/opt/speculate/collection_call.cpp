@@ -48,10 +48,14 @@ struct CollectionNative {
 constexpr CollectionNative kNatives[] = {
     {"Map{}", "get", "intrinsic:Map.get", BRONZE_ABI_COLLECTION_MAP_GET, BRONZE_ABI_COLLECTION_MAP},
     {"Map{}", "has", "intrinsic:Map.has", BRONZE_ABI_COLLECTION_MAP_HAS, BRONZE_ABI_COLLECTION_MAP},
+    {"Map{}", "set", "intrinsic:Map.set", BRONZE_ABI_COLLECTION_MAP_SET, BRONZE_ABI_COLLECTION_MAP},
     {"Set{}", "has", "intrinsic:Set.has", BRONZE_ABI_COLLECTION_SET_HAS, BRONZE_ABI_COLLECTION_SET},
+    {"Set{}", "add", "intrinsic:Set.add", BRONZE_ABI_COLLECTION_SET_ADD, BRONZE_ABI_COLLECTION_SET},
     {"WeakMap{}", "get", "intrinsic:WeakMap.get", BRONZE_ABI_COLLECTION_WEAKMAP_GET, BRONZE_ABI_COLLECTION_WEAKMAP},
     {"WeakMap{}", "has", "intrinsic:Weak.has", BRONZE_ABI_COLLECTION_WEAK_HAS, BRONZE_ABI_COLLECTION_WEAKMAP},
+    {"WeakMap{}", "set", "intrinsic:WeakMap.set", BRONZE_ABI_COLLECTION_WEAKMAP_SET, BRONZE_ABI_COLLECTION_WEAKMAP},
     {"WeakSet{}", "has", "intrinsic:Weak.has", BRONZE_ABI_COLLECTION_WEAK_HAS, BRONZE_ABI_COLLECTION_WEAKSET},
+    {"WeakSet{}", "add", "intrinsic:WeakSet.add", BRONZE_ABI_COLLECTION_WEAKSET_ADD, BRONZE_ABI_COLLECTION_WEAKSET},
 };
 
 }  // namespace
@@ -90,7 +94,13 @@ void rewriteCollectionCall(RewriteContext& ctx, const SitePlan& plan) {
     il::Instruction op;
     op.op = il::Op::CollectionOp;
     op.type = il::Type::Dynamic;
-    op.operands = {receiver, b.box(site.operands[1])};
+    if (plan.intrinsic == BRONZE_ABI_COLLECTION_MAP_SET || plan.intrinsic == BRONZE_ABI_COLLECTION_WEAKMAP_SET) {
+        ValueId val =
+            site.operands.size() >= 3 ? b.box(site.operands[2]) : b.emit(il::Op::ConstUndefined, il::Type::Dynamic, {});
+        op.operands = {receiver, b.box(site.operands[1]), val};
+    } else {
+        op.operands = {receiver, b.box(site.operands[1])};
+    }
     op.immI32 = plan.intrinsic;
     if (site.result != il::kNoValue) {
         b.emitResult(std::move(op));

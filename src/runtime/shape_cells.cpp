@@ -40,8 +40,9 @@ struct PendingCell {
 
 struct Registry {
     std::vector<PendingCell> pending;
+    size_t tombstones = 0;
     // Pending cells by the last key of their name (`` for none) and by
-    // prototype name: rebuilt after any removal.
+    // prototype name: rebuilt when tombstones accumulate or an entry drops.
     std::unordered_map<std::string, std::vector<size_t>> byLastKey;
     std::unordered_map<std::string, std::vector<size_t>> byProto;
 };
@@ -77,6 +78,7 @@ bool parseName(std::string_view name, ParsedName& out) {
 }
 
 void reindex(Registry& r) {
+    r.tombstones = 0;
     r.byLastKey.clear();
     r.byProto.clear();
     for (size_t i = 0; i < r.pending.size(); ++i) {
@@ -88,6 +90,11 @@ void reindex(Registry& r) {
             r.byProto[p.parsed.proto].push_back(i);
         }
     }
+}
+
+void compactAndReindex(Registry& r) {
+    std::erase_if(r.pending, [](const PendingCell& p) { return p.cell == nullptr; });
+    reindex(r);
 }
 
 // Whether a slot load and store may touch every property of an object at
@@ -160,20 +167,31 @@ void rtShapeCellsNoteShape(const Shape* shape) {
         last = (!shape->writable ? "!" : shape->repr == SlotRepr::Double ? "%" : "") + rtUtf8Chars(s);
     }
     const auto it = r.byLastKey.find(last);
-    if (it == r.byLastKey.end()) return;
+    if (it == r.byLastKey.end() || it->second.empty()) return;
     std::unordered_map<const Shape*, std::string> protoNames;
     const std::string name = typeFeedbackShapeName(shape, protoNames);
+    std::vector<size_t>& indices = it->second;
     bool filled = false;
-    for (size_t i : it->second) {
-        PendingCell& p = r.pending[i];
-        if (p.cell == nullptr || p.key != name) continue;
-        fill(p.cell, shape);
-        p.cell = nullptr;
-        filled = true;
+    for (size_t j = 0; j < indices.size();) {
+        PendingCell& p = r.pending[indices[j]];
+        if (p.cell == nullptr) {
+            indices[j] = indices.back();
+            indices.pop_back();
+            continue;
+        }
+        if (p.key == name) {
+            fill(p.cell, shape);
+            p.cell = nullptr;
+            ++r.tombstones;
+            indices[j] = indices.back();
+            indices.pop_back();
+            filled = true;
+            continue;
+        }
+        ++j;
     }
     if (!filled) return;
-    std::erase_if(r.pending, [](const PendingCell& p) { return p.cell == nullptr; });
-    reindex(r);
+    if (r.tombstones >= 256 && r.tombstones * 2 >= r.pending.size()) compactAndReindex(r);
 }
 
 void rtShapeCellsWarmPendingChildren(Shape* root) {
@@ -198,6 +216,7 @@ void rtShapeCellsWarmPendingChildren(Shape* root) {
     }
     if (targets.empty()) return;
 
+    std::unordered_map<std::string_view, StringHeader*> keyCache;
     for (const ParsedName& target : targets) {
         Shape* cur = root;
         for (const std::string& spelled : target.keys) {
@@ -213,8 +232,27 @@ void rtShapeCellsWarmPendingChildren(Shape* root) {
                 cur = nullptr;
                 break;
             }
-            StringHeader* arenaKey =
-                StringHeader::adoptIntoArena(rtArena(), StringHeader::createFromUTF8InArena(rtArena(), rawKey));
+            Shape* next = nullptr;
+            for (const ShapeTransition& t : cur->transitions) {
+                if (t.accessor || !t.enumerable || !t.writable || !t.configurable || t.repr != desired ||
+                    !t.key.isString()) {
+                    continue;
+                }
+                if (rtUtf8Chars(t.key.string()) == rawKey) {
+                    next = t.next_shape;
+                    break;
+                }
+            }
+            if (next != nullptr && !next->isDictionary()) {
+                cur = next;
+                continue;
+            }
+            auto [kit, inserted] = keyCache.emplace(rawKey, nullptr);
+            if (inserted) {
+                kit->second = StringHeader::adoptIntoArena(
+                    rtArena(), StringHeader::createFromUTF8InArena(rtArena(), rawKey));
+            }
+            StringHeader* arenaKey = kit->second;
             const PropertyKey pk = PropertyKey::forString(arenaKey);
             PropertyInfo existing;
             if (cur->lookupProperty(pk, existing)) {

@@ -59,7 +59,7 @@ uint32_t Lowerer::classInstanceInlineSlots(const std::string& name, const std::s
         if (const types::ClassLayout* layout = inference_->classLayouts.byName(name)) {
             const uint32_t n = predictedInstanceFields(inference_->classLayouts, layout);
             if (n <= BRONZE_ABI_OBJ_INLINE_SLOTS) return 0;
-            return n > BRONZE_ABI_OBJ_OVERFLOW_SLOT ? BRONZE_ABI_OBJ_OVERFLOW_SLOT : n;
+            return std::min<uint32_t>(n + 2u, BRONZE_ABI_OBJ_OVERFLOW_SLOT);
         }
     }
     std::unordered_set<std::string> seen;
@@ -94,7 +94,7 @@ uint32_t Lowerer::classInstanceInlineSlots(const std::string& name, const std::s
         total += baseCount;
     }
     if (total <= BRONZE_ABI_OBJ_INLINE_SLOTS) return 0;
-    return total > BRONZE_ABI_OBJ_OVERFLOW_SLOT ? BRONZE_ABI_OBJ_OVERFLOW_SLOT : total;
+    return std::min<uint32_t>(total + 2u, BRONZE_ABI_OBJ_OVERFLOW_SLOT);
 }
 
 // Reads `<ctor>.prototype`, the object every instance method is stored on.

@@ -534,6 +534,7 @@ Value rtNewWeakCollectionWithShape(class Shape* shape, bool isWeakSet);
 const char* rtCollectionNativeName(const void* code);
 const char* rtWeakCollectionNativeName(const void* code);
 uint64_t rtWeakCollectionOp(uint64_t recv, uint64_t key, uint32_t op);
+uint64_t rtWeakCollectionSet(uint64_t recv, uint64_t key, uint64_t val, uint32_t op);
 
 // One typed-array element as a JS value, and one store into one
 // (builtin_typed_array.cpp). They exist as a pair because the two BigInt views

@@ -837,10 +837,16 @@ bool lower_ops_instruction(
             return true;
         }
 
-        // collection.op (il_op.h): fast inline probe stub with bronze_collection_op fallback.
+        // collection.op (il_op.h): fast inline probe stub (get/has) or bronze_collection_set (set/add).
         case BronzeOp::CollectionOp: {
             Value* recv = lowering->ensure_type(get_opd(0), Type::i64(), b);
             Value* key = lowering->ensure_type(get_opd(1), Type::i64(), b);
+            if (inst_ast.imm_i64 >= BRONZE_ABI_COLLECTION_MAP_SET) {
+                Value* val = inst_ast.operands.size() >= 3 ? lowering->ensure_type(get_opd(2), Type::i64(), b) : key;
+                res_val = b.build_call("bronze_collection_set", Type::i64(),
+                                       {recv, key, val, b.build_iconst_i32(static_cast<int32_t>(inst_ast.imm_i64))});
+                return true;
+            }
             res_val = b.build_call(lowering->prop_lowering().stub_sym(kCollectionOpStub), Type::i64(),
                                    {recv, key, b.build_iconst_i32(static_cast<int32_t>(inst_ast.imm_i64))});
             return true;

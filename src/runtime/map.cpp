@@ -285,7 +285,8 @@ uint32_t MapHeader::find(Heap& heap, Rooted<Value>& self, Rooted<Value>& key) {
 }
 
 void MapHeader::set(Heap& heap, Rooted<Value>& self, Rooted<Value>& key, Rooted<Value>& val) {
-    if (map_probe::setFast<false>(heap, self.get().asObject<MapHeader>(), key.get(), val.get())) {
+    const Value k = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
+    if (map_probe::setFast<false>(heap, self.get().asObject<MapHeader>(), k, val.get())) {
         return;
     }
     ensureIndex(heap, self);
@@ -293,23 +294,25 @@ void MapHeader::set(Heap& heap, Rooted<Value>& self, Rooted<Value>& key, Rooted<
     if (map->entries.isPointer()) {
         // Re-try via setFast now that the index is guaranteed valid; covers
         // both existing keys and free capacity without a duplicate probe.
-        if (map_probe::setFast<false>(heap, map, key.get(), val.get())) return;
+        const Value k2 = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
+        if (map_probe::setFast<false>(heap, map, k2, val.get())) return;
     }
     growEntries(heap, self);
     map = self.get().asObject<MapHeader>();
 
+    const Value normKey = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
     const uint32_t slot = map->used();
-    map->entryData()[slot * 2] = key.get();
+    map->entryData()[slot * 2] = normKey;
     map->entryData()[slot * 2 + 1] = val.get();
     map->usedCount = Value::fromDouble(static_cast<double>(slot + 1));
     map->liveCount = Value::fromDouble(static_cast<double>(map->liveSize() + 1));
-    if (map->indexEpoch.asNumber() == kStableIndex && keyMayMove(heap, key.get())) {
+    if (map->indexEpoch.asNumber() == kStableIndex && keyMayMove(heap, normKey)) {
         map->indexEpoch = Value::fromDouble(static_cast<double>(heap.relocation_epoch()));
     }
 
     uint32_t* buckets = bucketsOf(map);
     const uint32_t mask = bucketCountOf(map) - 1;
-    uint32_t b = mapHashKey(key.get()) & mask;
+    uint32_t b = mapHashKey(normKey) & mask;
     while (buckets[b] != 0) b = (b + 1) & mask;
     buckets[b] = slot + 1;
 }

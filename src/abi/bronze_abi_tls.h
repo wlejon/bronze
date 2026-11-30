@@ -249,7 +249,7 @@ typedef struct bronze_tls_block {
 
 /* The collection classes `collection_shapes` is indexed by, and the
  * operations `collection.op` performs (il_op.h; runtime/builtin_map.cpp
- * bronze_collection_op): `get` / `has` of one key. */
+ * bronze_collection_op / bronze_collection_set): `get` / `has` / `set` / `add`. */
 #define BRONZE_ABI_COLLECTION_MAP      0
 #define BRONZE_ABI_COLLECTION_SET      1
 #define BRONZE_ABI_COLLECTION_WEAKMAP  2
@@ -261,7 +261,11 @@ typedef struct bronze_tls_block {
 #define BRONZE_ABI_COLLECTION_SET_HAS      2
 #define BRONZE_ABI_COLLECTION_WEAKMAP_GET  3
 #define BRONZE_ABI_COLLECTION_WEAK_HAS     4  /* one native for WeakMap and WeakSet */
-#define BRONZE_ABI_COLLECTION_OP_COUNT     5
+#define BRONZE_ABI_COLLECTION_MAP_SET      5
+#define BRONZE_ABI_COLLECTION_SET_ADD      6
+#define BRONZE_ABI_COLLECTION_WEAKMAP_SET  7
+#define BRONZE_ABI_COLLECTION_WEAKSET_ADD  8
+#define BRONZE_ABI_COLLECTION_OP_COUNT     9
 
 #define BRONZE_TLS_PROTO_EPOCH_OFF                 0
 #define BRONZE_TLS_ALLOC_CURSOR_OFF                8

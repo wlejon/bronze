@@ -391,6 +391,8 @@ const char* rtCollectionNativeName(const void* code) {
     if (code == reinterpret_cast<const void*>(rtMapGetBody)) return "Map.get";
     if (code == reinterpret_cast<const void*>(rtMapHasBody)) return "Map.has";
     if (code == reinterpret_cast<const void*>(rtSetHasBody)) return "Set.has";
+    if (code == reinterpret_cast<const void*>(rtMapSetBody)) return "Map.set";
+    if (code == reinterpret_cast<const void*>(rtSetAddBody)) return "Set.add";
     return rtWeakCollectionNativeName(code);
 }
 
@@ -406,6 +408,14 @@ BRONZE_NOINLINE uint64_t collectionOpByNative(uint64_t recv, uint64_t key, uint3
         case BRONZE_ABI_COLLECTION_MAP_HAS: return rtMapHasBody(0, recv, 1, &key);
         default: return rtSetHasBody(0, recv, 1, &key);
     }
+}
+
+BRONZE_NOINLINE uint64_t collectionSetByNative(uint64_t recv, uint64_t key, uint64_t val, uint32_t op) {
+    if (op == BRONZE_ABI_COLLECTION_MAP_SET) {
+        uint64_t args[2] = {key, val};
+        return rtMapSetBody(0, recv, 2, args);
+    }
+    return rtSetAddBody(0, recv, 1, &key);
 }
 
 }  // namespace
@@ -439,4 +449,25 @@ extern "C" uint64_t bronze_collection_op(uint64_t recv, uint64_t key, uint32_t o
         }
     }
     return collectionOpByNative(recv, key, op);
+}
+
+extern "C" uint64_t bronze_collection_set(uint64_t recv, uint64_t key, uint64_t val, uint32_t op) {
+    using namespace bronze;
+    using namespace bronze::runtime;
+    if (op >= BRONZE_ABI_COLLECTION_WEAKMAP_SET) return rtWeakCollectionSet(recv, key, val, op);
+    // SameValueZero normalizes -0.0 keys to +0.0 without altering stored values.
+    if (key == 0x8000000000000000ULL) key = 0;
+    const Value self{Value(recv)};
+    if (op == BRONZE_ABI_COLLECTION_MAP_SET) {
+        if (map_probe::branded(self.asObject<ObjectHeader>(), g_map.brand) &&
+            map_probe::setFast<false>(rtHeap(), self.asObject<MapHeader>(), Value(key), Value(val))) {
+            return recv;
+        }
+    } else {
+        if (map_probe::branded(self.asObject<ObjectHeader>(), g_set.brand) &&
+            map_probe::setFast<false>(rtHeap(), self.asObject<MapHeader>(), Value(key), Value(key))) {
+            return recv;
+        }
+    }
+    return collectionSetByNative(recv, key, val, op);
 }

@@ -148,7 +148,8 @@ uint64_t rtMapSetBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     // or the receiver is invalid.
     if (argc >= 2 && rtIsMapKind(Value(thisBits))) {
         auto* map = Value(thisBits).asObject<MapHeader>();
-        if (map_probe::setFast<false>(rtHeap(), map, Value(argv[0]), Value(argv[1]))) {
+        const uint64_t normKey = argv[0] == 0x8000000000000000ULL ? 0ULL : argv[0];
+        if (map_probe::setFast<false>(rtHeap(), map, Value(normKey), Value(argv[1]))) {
             return thisBits;
         }
     }
@@ -156,6 +157,7 @@ uint64_t rtMapSetBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     Rooted<Value> self{Value(thisBits)};
     if (!rtRequireCollection(self.get(), false, "set")) return Value::fromUndefined().rawBits();
     Rooted<Value> key{args[0]};
+    if (key.get().rawBits() == 0x8000000000000000ULL) key.set(Value::fromDouble(0.0));
     Rooted<Value> val{args[1]};
     MapHeader::set(rtHeap(), self, key, val);
     return self.get().rawBits();  // 24.1.3.9 returns the map, so `.set` chains
@@ -194,7 +196,8 @@ uint64_t rtMapEntriesBody(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*
 uint64_t rtSetAddBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     if (argc >= 1 && rtIsSetKind(Value(thisBits))) {
         auto* map = Value(thisBits).asObject<MapHeader>();
-        const Value key(argv[0]);
+        const uint64_t normKey = argv[0] == 0x8000000000000000ULL ? 0ULL : argv[0];
+        const Value key(normKey);
         if (map_probe::setFast<false>(rtHeap(), map, key, key)) {
             return thisBits;
         }
@@ -203,6 +206,7 @@ uint64_t rtSetAddBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     Rooted<Value> self{Value(thisBits)};
     if (!rtRequireCollection(self.get(), true, "add")) return Value::fromUndefined().rawBits();
     Rooted<Value> key{args[0]};
+    if (key.get().rawBits() == 0x8000000000000000ULL) key.set(Value::fromDouble(0.0));
     // 24.2.3.1: an element already present keeps its POSITION, which falls
     // out of MapHeader::set updating in place rather than re-inserting.
     MapHeader::set(rtHeap(), self, key, key);

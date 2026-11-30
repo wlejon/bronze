@@ -351,6 +351,8 @@ const char* rtWeakCollectionNativeName(const void* code) {
     if (code == reinterpret_cast<const void*>(weakMapGet)) return "WeakMap.get";
     // WeakSet.prototype.has is the same native (the brand test takes both).
     if (code == reinterpret_cast<const void*>(weakMapHas)) return "Weak.has";
+    if (code == reinterpret_cast<const void*>(weakMapSet)) return "WeakMap.set";
+    if (code == reinterpret_cast<const void*>(weakSetAdd)) return "WeakSet.add";
     return nullptr;
 }
 
@@ -358,6 +360,14 @@ namespace {
 
 BRONZE_NOINLINE uint64_t weakCollectionOpByNative(uint64_t recv, uint64_t key, uint32_t op) {
     return op == BRONZE_ABI_COLLECTION_WEAKMAP_GET ? weakMapGet(0, recv, 1, &key) : weakMapHas(0, recv, 1, &key);
+}
+
+BRONZE_NOINLINE uint64_t weakCollectionSetByNative(uint64_t recv, uint64_t key, uint64_t val, uint32_t op) {
+    if (op == BRONZE_ABI_COLLECTION_WEAKMAP_SET) {
+        uint64_t args[2] = {key, val};
+        return weakMapSet(0, recv, 2, args);
+    }
+    return weakSetAdd(0, recv, 1, &key);
 }
 
 }  // namespace
@@ -386,6 +396,26 @@ uint64_t rtWeakCollectionOp(uint64_t recv, uint64_t key, uint32_t op) {
         }
     }
     return weakCollectionOpByNative(recv, key, op);
+}
+
+uint64_t rtWeakCollectionSet(uint64_t recv, uint64_t key, uint64_t val, uint32_t op) {
+    const Value self{Value(recv)};
+    const Value k{Value(key)};
+    if (k.isObject()) {
+        const auto* obj = self.asObject<ObjectHeader>();
+        if (op == BRONZE_ABI_COLLECTION_WEAKMAP_SET) {
+            if (map_probe::branded(obj, g_weakMap.brand) &&
+                map_probe::setFast<true>(rtHeap(), self.asObject<MapHeader>(), k, Value(val))) {
+                return recv;
+            }
+        } else {
+            if (map_probe::branded(obj, g_weakSet.brand) &&
+                map_probe::setFast<true>(rtHeap(), self.asObject<MapHeader>(), k, k)) {
+                return recv;
+            }
+        }
+    }
+    return weakCollectionSetByNative(recv, key, val, op);
 }
 
 }  // namespace bronze::runtime

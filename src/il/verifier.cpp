@@ -672,11 +672,15 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                 diags.error(Span{}, "Function " + fn.name + ": is.collection takes one operand and a class");
                 return false;
             }
-            if (inst.op == Op::CollectionOp &&
-                (inst.operands.size() != 2 || inst.type != Type::Dynamic || inst.immI32 < 0 ||
-                 inst.immI32 >= BRONZE_ABI_COLLECTION_OP_COUNT)) {
-                diags.error(Span{}, "Function " + fn.name + ": collection.op takes a receiver, a key and an op");
-                return false;
+            if (inst.op == Op::CollectionOp) {
+                const bool takesVal = inst.immI32 == BRONZE_ABI_COLLECTION_MAP_SET ||
+                                      inst.immI32 == BRONZE_ABI_COLLECTION_WEAKMAP_SET;
+                const size_t wantOps = takesVal ? 3u : 2u;
+                if (inst.operands.size() != wantOps || inst.type != Type::Dynamic || inst.immI32 < 0 ||
+                    inst.immI32 >= BRONZE_ABI_COLLECTION_OP_COUNT) {
+                    diags.error(Span{}, "Function " + fn.name + ": collection.op takes a receiver, key[, val] and op");
+                    return false;
+                }
             }
             if (inst.op == Op::IsPlainArray && (inst.operands.size() != 1 || inst.type != Type::Bool)) {
                 diags.error(Span{}, "Function " + fn.name + ": " + opName(inst.op) + " takes one operand and is a bool");
