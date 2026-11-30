@@ -49,6 +49,7 @@
     X(bronze_box_bool,            BRONZE_ABI_U64,  (BRONZE_ABI_BOOL)) \
     X(bronze_box_str,             BRONZE_ABI_U64,  (BRONZE_ABI_CSTR)) \
     X(bronze_box_str_key,         BRONZE_ABI_U64,  (BRONZE_ABI_U32)) \
+    X(bronze_find_interned_string, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
     X(bronze_unbox_f64,           BRONZE_ABI_F64,  (BRONZE_ABI_U64)) \
     X(bronze_unbox_i32,           BRONZE_ABI_I32,  (BRONZE_ABI_U64)) \
     X(bronze_unbox_bool,          BRONZE_ABI_BOOL, (BRONZE_ABI_U64)) \

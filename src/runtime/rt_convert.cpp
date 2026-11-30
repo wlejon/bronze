@@ -605,6 +605,15 @@ uint64_t bronze_box_str_key(uint32_t keyIndex) {
     return bronze_box_str(rtKeyString(keyIndex).c_str());
 }
 
+extern "C" uint64_t bronze_find_interned_string(uint64_t sBits) {
+    const Value v(sBits);
+    if (!v.isString()) return Value::fromUndefined().rawBits();
+    const StringHeader* s = v.asString<StringHeader>();
+    if (s->isInterned()) return sBits;
+    StringHeader* found = StringHeader::findInternedInArena(rtArena(), s);
+    return found ? Value::fromString(found).rawBits() : Value::fromUndefined().rawBits();
+}
+
 double bronze_unbox_f64(uint64_t bits) {
     // Generated code's only numeric coercion, and it is exactly ToNumber
     // (7.1.4) — the same function the builtins already call, rather than a

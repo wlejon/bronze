@@ -120,6 +120,19 @@ StringHeader* rtKeyHeader(uint32_t index) {
     return hdr;
 }
 
+void rtPreInternKeys(const uint32_t* ids, size_t count) {
+    if (!ids || count == 0) return;
+    uint32_t maxId = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (ids[i] > maxId) maxId = ids[i];
+    }
+    if (maxId >= g_keyHeaders.size()) {
+        g_keyHeaders.resize(static_cast<size_t>(maxId) + 1, nullptr);
+        publishKeyHeaders();
+    }
+    for (size_t i = 0; i < count; ++i) (void)rtKeyHeader(ids[i]);
+}
+
 bool rtKeyIndexOf(std::string_view text, uint32_t& out) {
     std::lock_guard<std::mutex> lock(g_keyMutex);
     const auto it = g_keyIndex.find(std::string(text));

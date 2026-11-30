@@ -850,6 +850,10 @@ enum class Op : uint8_t {
     // its [[Get]] of `"call"` reaches frozen `%Function.prototype%.call`.
     // Reads `Loc::Shapes` (writes may add own properties or change [[Prototype]]).
     IsPlainFunction,
+    // a: dynamic = string.intern_probe %v. Read-only lookup returning an
+    // arena-interned string content-equal to %v when %v is a string whose text
+    // is already in the arena's intern table, else `undefined`. Pure, total.
+    StringInternProbe,
 };
 
 // typeof.is's immI32: which answer of `typeof` it tests for. kTypeOfNone
@@ -870,9 +874,12 @@ enum TypeOfKind : int32_t {
 // the result is a String or a Number, and its one use is a `concat.n`
 // operand, which converts the Number itself (lower_expr.cpp, templates).
 inline constexpr int32_t kToStrKeepNumber = 1;
+// The flag on `strict.eq`'s immI32 indicating both string sides are canonicalized
+// (interned literal vs string.intern_probe result), so bit equality suffices.
+inline constexpr int32_t kStrictEqIdentityDispatch = 1;
 
 // The last op, for the serializer's range check.
-inline constexpr Op kLastOp = Op::IsPlainFunction;
+inline constexpr Op kLastOp = Op::StringInternProbe;
 
 // The intrinsics `fn.native_is` and `math.*` name (immI32): Math functions
 // whose native's code pointer the runtime exports, so a test can compare a

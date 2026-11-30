@@ -119,6 +119,7 @@ struct KeyInfo {
 
 const std::string& rtKeyString(uint32_t index);
 StringHeader* rtKeyHeader(uint32_t index);
+void rtPreInternKeys(const uint32_t* ids, size_t count);
 // The index a module registered `text` under, without registering it.
 bool rtKeyIndexOf(std::string_view text, uint32_t& out);
 const KeyInfo& rtKeyInfo(uint32_t index);

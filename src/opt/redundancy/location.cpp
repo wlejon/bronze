@@ -49,6 +49,7 @@ bool nonCapturingUse(const il::Instruction& inst, size_t slot) {
         case Op::TypeOfIs:
         case Op::FnCodeIs:
         case Op::FnNativeIs:
+        case Op::StringInternProbe:
         // A way out of S: no instruction of S runs after it (location.h).
         case Op::Leave:
         case Op::ResumeCall:

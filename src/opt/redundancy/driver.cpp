@@ -99,6 +99,7 @@ bool runRedundancyWithAlias(il::Module& module, il::Function& fn, const Redundan
     // The bound cut the rounds short: what the last round's hoisting left
     // behind (the guards it made redundant, empty blocks) still goes.
     if (lastRoundChanged && options.maxRounds > 0) any |= runCleanup(ctx);
+    if (options.hoistLoops) any |= redundancy::optimizeStringCompareChains(ctx);
     return any;
 }
 

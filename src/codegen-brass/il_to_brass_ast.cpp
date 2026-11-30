@@ -204,7 +204,6 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
             out.imm_i64 = inst.immI32;
             break;
         case il::Op::IsPlainArray: out.op = il2mir::BronzeOp::IsPlainArray; break;
-        case il::Op::IsPlainFunction: out.op = il2mir::BronzeOp::IsPlainFunction; break;
 
         // --- Control Flow & Call Termination ---
         case il::Op::Ret: out.op = il2mir::BronzeOp::Ret; break;
@@ -638,6 +637,12 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
             break;
         case il::Op::StringCharCodeAt:
             out.op = il2mir::BronzeOp::StringCharCodeAt;
+            break;
+        case il::Op::StringInternProbe:
+            out.op = il2mir::BronzeOp::StringInternProbe;
+            break;
+        case il::Op::IsPlainFunction:
+            out.op = il2mir::BronzeOp::IsPlainFunction;
             break;
     }
 

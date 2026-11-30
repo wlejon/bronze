@@ -367,6 +367,7 @@ bool is_ops_il_op(BronzeOp op) {
         case BronzeOp::IsPlainFunction:
         case BronzeOp::IsCollection:
         case BronzeOp::CollectionOp:
+        case BronzeOp::StringInternProbe:
         case BronzeOp::IsNullish:
         case BronzeOp::TypeOf:
         case BronzeOp::TypeOfIs:
@@ -822,6 +823,11 @@ bool lower_ops_instruction(
         case BronzeOp::IsPlainFunction: {
             res_val = lowering->prop_lowering().lower_is_plain_function(
                 b, lowering->ensure_type(get_opd(0), Type::i64(), b));
+            return true;
+        }
+
+        case BronzeOp::StringInternProbe: {
+            res_val = lower_string_intern_probe(b, lowering->ensure_type(get_opd(0), Type::i64(), b));
             return true;
         }
 

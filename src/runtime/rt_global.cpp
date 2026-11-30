@@ -6,6 +6,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "abi/bronze_abi.h"
 #include "runtime/atomic_ref.h"
@@ -290,11 +291,14 @@ extern "C" void bronze_register_key_manifest(const uint8_t* data, uint32_t* key_
     uint32_t count = 0;
     std::memcpy(&count, data, sizeof(uint32_t));
     const uint8_t* ptr = data + sizeof(uint32_t);
+    std::vector<uint32_t> ids;
+    ids.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t len = 0;
         std::memcpy(&len, ptr, sizeof(uint32_t));
         ptr += sizeof(uint32_t);
         uint32_t id = bronze_register_key_string_len(reinterpret_cast<const char*>(ptr), len);
+        ids.push_back(id);
         // The remap is shared by every thread that runs the module (it sits
         // outside the per-thread instance run, bronze_module_instance), and
         // interning is process-wide, so a second thread's entry computes the
@@ -306,6 +310,7 @@ extern "C" void bronze_register_key_manifest(const uint8_t* data, uint32_t* key_
         }
         ptr += len + 1;
     }
+    rtPreInternKeys(ids.data(), ids.size());
 }
 
 extern "C" double bronze_f64_mod(double a, double b) {

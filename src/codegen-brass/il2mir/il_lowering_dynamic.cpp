@@ -389,4 +389,38 @@ void lower_dynamic_truthy_branch(Builder& b, Value* v,
     b.build_br_if(res, true_tgt, false_tgt);
 }
 
+Value* lower_string_intern_probe(Builder& b, Value* v) {
+    constexpr uint64_t kStringTagBits = uint64_t{BRONZE_ABI_TAG_STRING} << BRONZE_ABI_VALUE_TAG_SHIFT;
+    constexpr int64_t kPayloadLimit = int64_t{1} << BRONZE_ABI_VALUE_TAG_SHIFT;
+    BasicBlock* cur = b.current_block();
+    const std::string prefix = "iprobe_" + std::to_string(cur->parent()->next_block_id());
+    BasicBlock* bb_str = b.append_block(prefix + "_str");
+    BasicBlock* bb_notstr = b.append_block(prefix + "_notstr");
+    BasicBlock* bb_slow = b.append_block(prefix + "_slow");
+    BasicBlock* bb_merge = b.append_block(prefix + "_merge");
+    bb_notstr->set_cold();
+    bb_slow->set_cold();
+    Value* result = b.add_block_param(bb_merge, Type::i64());
+
+    b.position_at_end(cur);
+    Value* s = b.build_xor(v, b.build_iconst_i64(static_cast<int64_t>(kStringTagBits)));
+    b.build_br_if(b.build_ult(s, b.build_iconst_i64(kPayloadLimit)), bb_str, {}, bb_notstr, {});
+
+    b.position_at_end(bb_str);
+    Value* h0 = b.build_load(Type::i32(), s, 0);
+    Value* is_interned =
+        b.build_ne(b.build_and(h0, b.build_iconst_i32(static_cast<int32_t>(BRONZE_ABI_STRING_INTERNED_BIT << 16))),
+                   b.build_iconst_i32(0));
+    b.build_br_if(is_interned, bb_merge, {v}, bb_slow, {});
+
+    b.position_at_end(bb_notstr);
+    b.build_br(bb_merge, {b.build_iconst_i64(static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS))});
+
+    b.position_at_end(bb_slow);
+    b.build_br(bb_merge, {b.build_call("bronze_find_interned_string", Type::i64(), {v})});
+
+    b.position_at_end(bb_merge);
+    return result;
+}
+
 } // namespace il2mir

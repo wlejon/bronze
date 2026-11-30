@@ -53,7 +53,7 @@ void register_all_module_external_symbols(Module* mod, const std::string& entry_
         "bronze_rel_lt", "bronze_rel_gt", "bronze_rel_le", "bronze_rel_ge",
         "bronze_to_int32", "bronze_to_int32_f64", "bronze_private_new", "bronze_private_has",
         "bronze_private_get", "bronze_private_add", "bronze_private_set", "bronze_private_misuse",
-        "bronze_register_key_manifest", "bronze_box_str_key", "bronze_box_str", "bronze_unbox_str",
+        "bronze_register_key_manifest", "bronze_box_str_key", "bronze_find_interned_string", "bronze_box_str", "bronze_unbox_str",
         "bronze_unbox_f64", "bronze_box_f64", "bronze_unbox_i32", "bronze_box_i32", "bronze_unbox_bool",
         "bronze_box_bool",
         "bronze_tls_enter", "bronze_stack_overflow", "bronze_interrupt_poll", "bronze_pow",

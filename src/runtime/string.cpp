@@ -3,7 +3,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <new>
 #include <unordered_set>
+#include <vector>
 
 namespace bronze {
 
@@ -548,6 +550,54 @@ void StringHeader::appendToBuilder(Heap& heap, Rooted<Value>& dst, Rooted<Value>
 // megabytes a minute of property names it already had. A shared copy is sound
 // because an arena string is immutable (sealed, never a builder) and every
 // consumer matches string keys by content.
+StringHeader* StringHeader::findInternedInArena(NonMovingArena& arena, const StringHeader* src) {
+    ArenaStringTable* table = static_cast<ArenaStringTable*>(arena.string_table());
+    if (table == nullptr || src == nullptr) return nullptr;
+    if (src->isLatin1()) {
+        if (src->length == 0 && table->empty != nullptr) return table->empty;
+        if (src->length == 1) {
+            if (StringHeader* ch = table->latin1Chars[static_cast<uint8_t>(src->latin1Data()[0])]) {
+                return ch;
+            }
+        }
+    }
+    auto found = table->strings.find(src);
+    if (found != table->strings.end()) return const_cast<StringHeader*>(*found);
+    // A UTF-16 string whose code units all fit Latin-1 must match an interned
+    // Latin-1 string of the same characters (`===` is encoding-independent).
+    if (src->isUTF16()) {
+        const uint16_t* units = src->utf16Data();
+        const uint32_t len = src->length;
+        for (uint32_t i = 0; i < len; ++i) {
+            if (units[i] > 0xFF) return nullptr;
+        }
+        if (len == 0 && table->empty != nullptr) return table->empty;
+        if (len == 1) {
+            if (StringHeader* ch = table->latin1Chars[static_cast<uint8_t>(units[0])]) return ch;
+        }
+        struct StackProbe {
+            StringHeader hdr;
+            char buf[256];
+        };
+        if (len <= 256) {
+            StackProbe probe{};
+            probe.hdr.length = len;
+            for (uint32_t i = 0; i < len; ++i) probe.buf[i] = static_cast<char>(units[i]);
+            auto f2 = table->strings.find(&probe.hdr);
+            return f2 != table->strings.end() ? const_cast<StringHeader*>(*f2) : nullptr;
+        }
+        std::vector<uint8_t> raw(sizeof(StringHeader) + len);
+        auto* probe = reinterpret_cast<StringHeader*>(raw.data());
+        new (probe) StringHeader{};
+        probe->length = len;
+        char* out = reinterpret_cast<char*>(probe + 1);
+        for (uint32_t i = 0; i < len; ++i) out[i] = static_cast<char>(units[i]);
+        auto f2 = table->strings.find(probe);
+        return f2 != table->strings.end() ? const_cast<StringHeader*>(*f2) : nullptr;
+    }
+    return nullptr;
+}
+
 StringHeader* StringHeader::internToArena(NonMovingArena& arena, const StringHeader* src) {
     if (src->isLatin1()) {
         if (src->length == 0) return emptyInArena(arena);

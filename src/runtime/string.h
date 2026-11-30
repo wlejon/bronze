@@ -72,6 +72,9 @@ struct StringHeader {
     // the movable heap (shape keys, the compiled key-constant table).
     // Deduplicated: the same content answers the same copy.
     static StringHeader* internToArena(NonMovingArena& arena, const StringHeader* src);
+    // Read-only intern lookup: returns the arena's canonical copy when content
+    // matches (without allocating), or nullptr if no matching string is interned.
+    static StringHeader* findInternedInArena(NonMovingArena& arena, const StringHeader* src);
     // internToArena for a string already in `arena`: the table's copy when it
     // has one, else `owned` itself, now the copy every later intern answers.
     static StringHeader* adoptIntoArena(NonMovingArena& arena, StringHeader* owned);

@@ -239,6 +239,7 @@ enum class BronzeOp {
     ArrayPush,
     StringLength,
     StringCharCodeAt,
+    StringInternProbe,
     Unknown
 };
 

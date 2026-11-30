@@ -62,5 +62,8 @@ bool is_nullish_constant(const Value* v);
 // Whether two String headers (payload pointers) with different bits are proven
 // to hold different text, as an i32.
 Value* build_strings_differ(Builder& b, Value* s0, Value* s1);
+// Read-only intern probe: returns an arena-interned string equal to `v` if `v`
+// is an interned string or matches one in the arena table, else `undefined`.
+Value* lower_string_intern_probe(Builder& b, Value* v);
 
 } // namespace il2mir

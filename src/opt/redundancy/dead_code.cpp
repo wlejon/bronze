@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <map>
 #include <vector>
 
 #include "il/effects.h"
@@ -468,6 +469,136 @@ bool runDeadCode(JobContext& ctx) {
     }
     ctx.stats.blocksRemoved += removed;
     return changed || removed != 0;
+}
+
+bool optimizeStringCompareChains(JobContext& ctx) {
+    il::Function& fn = ctx.fn;
+    if (fn.blocks.size() < 2) return false;
+    const DefUse defs(fn);
+    const Cfg cfg(fn);
+    // Do not hoist a StringInternProbe across a ResumePoint of G: resuming
+    // directly at the resume.point would skip any value computed before it that
+    // is not in the point's state operand list (matching runValueWalk).
+    std::vector<BlockId> resumed;
+    std::vector<uint32_t> blockResumeCount(fn.blocks.size(), 0);
+    for (size_t b = 0; b < fn.blocks.size(); ++b) {
+        uint32_t count = 0;
+        for (const il::Instruction& inst : fn.blocks[b].instructions) {
+            if (inst.op == Op::ResumePoint) ++count;
+        }
+        if (count != 0) {
+            resumed.push_back(static_cast<BlockId>(b));
+            blockResumeCount[b] = count;
+        }
+    }
+    const DomTree dom(cfg, resumed);
+
+    auto isBoxStrConst = [&](il::ValueId v) -> bool {
+        const il::Instruction* d = defs.defInstIs(fn, v, Op::Box);
+        return d != nullptr && d->boxType == il::Type::Str && d->operands.empty();
+    };
+
+    struct Site {
+        BlockId block;
+        size_t instIdx;
+        uint32_t resumeEpoch;
+        uint8_t subjectSlot;
+    };
+    auto dominatesWithoutResume = [&](const Site& a, const Site& b) -> bool {
+        if (a.block == b.block) return a.instIdx <= b.instIdx && a.resumeEpoch == b.resumeEpoch;
+        return a.resumeEpoch == blockResumeCount[a.block] && dom.dominates(a.block, b.block);
+    };
+
+    std::map<il::ValueId, std::vector<Site>> bySubject;
+    for (BlockId b : cfg.rpo()) {
+        if (fn.blocks[b].cold) continue;
+        const auto& insts = fn.blocks[b].instructions;
+        uint32_t epoch = 0;
+        for (size_t i = 0; i < insts.size(); ++i) {
+            const il::Instruction& inst = insts[i];
+            if (inst.op == Op::ResumePoint) {
+                ++epoch;
+                continue;
+            }
+            if (inst.op != Op::StrictEq || inst.immI32 != 0 || inst.operands.size() != 2) continue;
+            const bool c0 = isBoxStrConst(inst.operands[0]);
+            const bool c1 = isBoxStrConst(inst.operands[1]);
+            if (c0 == c1) continue;
+            const uint8_t subjectSlot = c0 ? 1 : 0;
+            const il::ValueId subj = inst.operands[subjectSlot];
+            if (defs.type(subj) != il::Type::Dynamic) continue;
+            if (defs.defInstIs(fn, subj, Op::StringInternProbe) != nullptr) continue;
+            bySubject[subj].push_back(Site{b, i, epoch, subjectSlot});
+        }
+    }
+
+    struct PendingProbe {
+        BlockId block;
+        size_t beforeIdx;
+        il::ValueId subject;
+        il::ValueId result;
+        Span span;
+    };
+    struct PendingRewrite {
+        BlockId block;
+        size_t instIdx;
+        uint8_t subjectSlot;
+        il::ValueId probeResult;
+    };
+    std::vector<PendingProbe> probes;
+    std::vector<PendingRewrite> rewrites;
+
+    for (const auto& [subj, sites] : bySubject) {
+        if (sites.size() < 2) continue;
+        std::vector<size_t> root(sites.size(), 0);
+        for (size_t k = 0; k < sites.size(); ++k) {
+            size_t best = k;
+            for (size_t r = 0; r < k; ++r) {
+                if (dominatesWithoutResume(sites[r], sites[k])) {
+                    best = r;
+                    break;
+                }
+            }
+            root[k] = best;
+        }
+        std::map<size_t, std::vector<size_t>> clusters;
+        for (size_t k = 0; k < sites.size(); ++k) clusters[root[k]].push_back(k);
+        for (const auto& [rootIdx, members] : clusters) {
+            if (members.size() < 2) continue;
+            const BlockId headBlock = sites[rootIdx].block;
+            const size_t firstIdx = sites[rootIdx].instIdx;
+            const il::ValueId probeId = newValue(fn);
+            probes.push_back(PendingProbe{headBlock, firstIdx, subj, probeId,
+                                          fn.blocks[headBlock].instructions[firstIdx].span});
+            for (size_t k : members) {
+                rewrites.push_back(PendingRewrite{sites[k].block, sites[k].instIdx, sites[k].subjectSlot, probeId});
+            }
+        }
+    }
+
+    if (probes.empty()) return false;
+
+    for (const PendingRewrite& rw : rewrites) {
+        il::Instruction& inst = fn.blocks[rw.block].instructions[rw.instIdx];
+        inst.operands[rw.subjectSlot] = rw.probeResult;
+        inst.immI32 = il::kStrictEqIdentityDispatch;
+    }
+
+    std::sort(probes.begin(), probes.end(), [](const PendingProbe& a, const PendingProbe& b) {
+        if (a.block != b.block) return a.block < b.block;
+        return a.beforeIdx > b.beforeIdx;
+    });
+    for (const PendingProbe& p : probes) {
+        il::Instruction probe;
+        probe.op = Op::StringInternProbe;
+        probe.type = il::Type::Dynamic;
+        probe.result = p.result;
+        probe.operands = {p.subject};
+        probe.span = p.span;
+        auto& insts = fn.blocks[p.block].instructions;
+        insts.insert(insts.begin() + static_cast<std::ptrdiff_t>(p.beforeIdx), std::move(probe));
+    }
+    return true;
 }
 
 }  // namespace bronze::opt::redundancy

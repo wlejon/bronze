@@ -199,10 +199,11 @@ Effects rawEffects(const Instruction& inst) {
                        ? reading(Loc::Shapes | Loc::Heap)
                        : none();
 
-        // Boxing a number, bool or int is a bitcast. A STRING box mints the
-        // key's Value (bronze_box_str_key), which allocates.
+        // Boxing a number, bool, int, or pre-interned key string constant
+        // (operands.empty()) does not allocate on the JS heap or collect;
+        // only boxing a runtime string pointer allocates.
         case Op::Box:
-            return inst.boxType == Type::Str ? allocation() : none();
+            return (inst.boxType == Type::Str && !inst.operands.empty()) ? allocation() : none();
         // `unbox.f64` is ToNumber (7.1.4), which runs ToPrimitive. `unbox.bool`
         // is ToBoolean, which is total; `unbox.i32` reads a number already
         // tested for.
@@ -378,6 +379,8 @@ Effects rawEffects(const Instruction& inst) {
         case Op::StringLength:
         case Op::StringCharCodeAt:
             return guardedOp(LocSet::none(), LocSet::none());
+        case Op::StringInternProbe:
+            return none();
         case Op::ArrayLength:
             return guardedOp(Loc::ArrayLen, LocSet::none());
         case Op::ElemLoad:

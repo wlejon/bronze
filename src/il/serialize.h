@@ -73,7 +73,8 @@ namespace bronze::il {
 // 60: Op::StringLength and kTypedArrayAnyKind (il_op.h).
 // 61: Op::StringCharCodeAt (il_op.h).
 // 62: Op::IsPlainFunction (il_op.h).
-inline constexpr uint32_t kFormatVersion = 62;
+// 63: Op::StringInternProbe (il_op.h).
+inline constexpr uint32_t kFormatVersion = 63;
 
 std::string serializeModule(const Module& module);
 

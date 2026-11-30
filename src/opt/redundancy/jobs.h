@@ -70,4 +70,8 @@ bool runDeadCode(JobContext& ctx);
 // `removeUnnamedResumePoints`, every `resume.point` no `leave` names.
 bool removeUnnamedResumePoints(JobContext& ctx);
 
+// Canonicalizes dominated multi-case `strict.eq %x, (box.str k)` chains by
+// probing `%x` once via `string.intern_probe` and dispatching on pointer identity.
+bool optimizeStringCompareChains(JobContext& ctx);
+
 }  // namespace bronze::opt::redundancy
