@@ -44,11 +44,29 @@ inline uint32_t mix64(uint64_t x) noexcept {
     return static_cast<uint32_t>(x);
 }
 
+template <bool kIdentity>
+inline uint32_t hashKeyForProbe(Value key, bool& byValue) noexcept {
+    byValue = !kIdentity;
+    if (kIdentity) {
+        return mix64(key.rawBits());
+    }
+    if (key.isString()) {
+        const auto* str = key.asString<StringHeader>();
+        const uint32_t f = str->flags;
+        return mix64((f & StringHeader::kHasHashFlag) != 0 ? (f & 0xFFFFFFFCU) : str->hash());
+    }
+    if (key.isNumber() || key.isBigInt()) {
+        return mapHashKey(key);
+    }
+    byValue = false;
+    return mix64(key.rawBits());
+}
+
 // The index's bucket table and mask when ensureIndex would keep it as it is
 // (index present, epoch unmoved, anchor unmoved), else nullptr. The index is
 // an object-tagged block or undefined. Epochs and heap addresses are below
 // 2^63, so converting them as signed gives the doubles the index stored.
-inline const uint32_t* usableBuckets(const Heap& heap, const MapHeader* map, uint32_t& mask) noexcept {
+inline uint32_t* usableBucketsMut(const Heap& heap, MapHeader* map, uint32_t& mask) noexcept {
     const Value index = map->index;
     if (!index.isObject()) return nullptr;
     if (map->indexEpoch.rawBits() != kStableIndexBits &&
@@ -59,11 +77,15 @@ inline const uint32_t* usableBuckets(const Heap& heap, const MapHeader* map, uin
         static_cast<double>(static_cast<int64_t>(reinterpret_cast<uintptr_t>(map)))) {
         return nullptr;
     }
-    const auto* hdr = index.asObject<HeapObjectHeader>();
+    auto* hdr = index.asObject<HeapObjectHeader>();
     const auto count = static_cast<uint32_t>((hdr->size - sizeof(HeapObjectHeader)) / sizeof(uint32_t));
     if (count == 0) return nullptr;
     mask = count - 1;
     return hdr->payload<uint32_t>();
+}
+
+inline const uint32_t* usableBuckets(const Heap& heap, const MapHeader* map, uint32_t& mask) noexcept {
+    return usableBucketsMut(heap, const_cast<MapHeader*>(map), mask);
 }
 
 // The probe. A key whose bits are equal is the same key (a tombstone, a hole,
@@ -80,20 +102,8 @@ inline bool probeEntry(const Heap& heap, MapHeader* map, Value key, uint32_t& sl
     const uint32_t* buckets = usableBuckets(heap, map, mask);
     if (buckets == nullptr) return false;
     const uint64_t want = key.rawBits();
-    uint32_t h;
-    bool byValue = !kIdentity;
-    if (kIdentity) {
-        h = mix64(want);
-    } else if (key.isString()) {
-        const auto* str = key.asString<StringHeader>();
-        const uint32_t f = str->flags;
-        h = mix64((f & StringHeader::kHasHashFlag) != 0 ? (f & 0xFFFFFFFCU) : str->hash());
-    } else if (key.isNumber() || key.isBigInt()) {
-        h = mapHashKey(key);
-    } else {
-        h = mix64(want);
-        byValue = false;
-    }
+    bool byValue = false;
+    const uint32_t h = hashKeyForProbe<kIdentity>(key, byValue);
     uint32_t b = h & mask;
     if (buckets[b] == 0) {
         slot = UINT32_MAX;
@@ -110,6 +120,45 @@ inline bool probeEntry(const Heap& heap, MapHeader* map, Value key, uint32_t& sl
         }
     }
     slot = UINT32_MAX;
+    return true;
+}
+
+// Allocation-free update OR insert into `map` when its index is valid and (for
+// new keys) `entries` has unused capacity. Returns false when the slow path
+// must allocate `entries` or rebuild the index.
+template <bool kIdentity>
+inline bool setFast(Heap& heap, MapHeader* map, Value key, Value val) noexcept {
+    uint32_t mask = 0;
+    uint32_t* buckets = usableBucketsMut(heap, map, mask);
+    if (buckets == nullptr) return false;
+    if (!map->entries.isPointer()) return false;
+    bool byValue = false;
+    const uint32_t h = hashKeyForProbe<kIdentity>(key, byValue);
+    const uint64_t want = key.rawBits();
+    uint32_t b = h & mask;
+    auto* ehdr = map->entries.asObject<HeapObjectHeader>();
+    HeapValue* entries = ehdr->payload<HeapValue>();
+    for (; buckets[b] != 0; b = (b + 1) & mask) {
+        const uint32_t s = buckets[b] - 1;
+        const Value k = entries[s * 2].get();
+        if (k.rawBits() == want || (byValue && !k.isHole() && sameValueZero(k, key))) {
+            entries[s * 2 + 1] = val;
+            return true;
+        }
+    }
+    const uint32_t used = map->used();
+    const uint32_t cap = static_cast<uint32_t>((ehdr->size - sizeof(HeapObjectHeader)) / (sizeof(Value) * 2));
+    if (used >= cap) return false;
+    entries[used * 2] = key;
+    entries[used * 2 + 1] = val;
+    map->usedCount = Value::fromDouble(static_cast<double>(used + 1));
+    map->liveCount = Value::fromDouble(static_cast<double>(map->liveSize() + 1));
+    if (map->indexEpoch.rawBits() == kStableIndexBits &&
+        (kIdentity || key.isObject() || key.isSymbol()) &&
+        heap.is_movable(key.asObject())) {
+        map->indexEpoch = Value::fromDouble(static_cast<double>(heap.relocation_epoch()));
+    }
+    buckets[b] = used + 1;
     return true;
 }
 

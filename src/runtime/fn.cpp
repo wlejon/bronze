@@ -12,6 +12,7 @@
 
 #include "runtime/builtin_object.h"
 #include "runtime/exception.h"
+#include "runtime/profile.h"
 #include "runtime/realm.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_state.h"
@@ -198,12 +199,6 @@ Value FunctionHeader::call(Value thisArg, uint32_t argc, Value* argv) const {
                            reinterpret_cast<const uint64_t*>(args_data)));
 }
 
-bool rtEntersWithoutScope(const FunctionHeader* fn) noexcept {
-    if (!fn->code) return false;
-    return (fn->function_flags & (BRONZE_ABI_FN_FLAG_DIRECT_CALL | BRONZE_ABI_FN_FLAG_CLASS_CTOR)) ==
-           BRONZE_ABI_FN_FLAG_DIRECT_CALL;
-}
-
 static thread_local EnterJsHook s_enter_js_hook = nullptr;
 
 EnterJsHook rtGetEnterJsHook() noexcept {
@@ -223,11 +218,30 @@ namespace {
     throw brass::runtime::BrassException(brass::HostValue::from_raw(bits));
 }
 
+BRONZE_NOINLINE uint64_t rtEnterJsInSlow(const JsEntryContext& ctx, bronze_fn_code code,
+                                         uint64_t env_bits, uint64_t this_bits, uint32_t argc,
+                                         const uint64_t* argv) {
+    runtime::ActiveDynamicTokenScope activeScope(reinterpret_cast<const void*>(code));
+    uint64_t thrown = 0;
+    try {
+        if (auto* hook = ctx.hook) {
+            uint64_t result = 0;
+            if (hook(code, env_bits, this_bits, argc, argv, &result)) return result;
+        }
+        brass::GeneratedCodeEntryScope entry;
+        return bronze_enter_js_tls(code, env_bits, this_bits, argc, argv, ctx.tls);
+    } catch (const brass::InterpreterThrownException& e) {
+        thrown = e.value().raw_bits();
+    }
+    rethrowAsBrass(thrown);
+}
+
 }  // namespace
 
 uint64_t rtEnterJs(bronze_fn_code code, uint64_t env_bits, uint64_t this_bits, uint32_t argc,
                    const uint64_t* argv) {
-    return rtEnterJsIn(JsEntryContext::current(), code, env_bits, this_bits, argc, argv);
+    const JsEntryContext ctx{s_enter_js_hook, bronze_tls_enter()};
+    return rtEnterJsIn(ctx, code, env_bits, this_bits, argc, argv);
 }
 
 JsEntryContext JsEntryContext::current() noexcept {
@@ -236,13 +250,11 @@ JsEntryContext JsEntryContext::current() noexcept {
 
 uint64_t rtEnterJsIn(const JsEntryContext& ctx, bronze_fn_code code, uint64_t env_bits,
                      uint64_t this_bits, uint32_t argc, const uint64_t* argv) {
-    runtime::ActiveDynamicTokenScope activeScope(reinterpret_cast<const void*>(code));
+    if (BRONZE_UNLIKELY(ctx.hook != nullptr || runtime::rtHasDynamicModules())) {
+        return rtEnterJsInSlow(ctx, code, env_bits, this_bits, argc, argv);
+    }
     uint64_t thrown = 0;
     try {
-        if (auto* hook = ctx.hook) {
-            uint64_t result = 0;
-            if (hook(code, env_bits, this_bits, argc, argv, &result)) return result;
-        }
         // Marks where C++ called generated code: a native raise lands at a
         // pad below it, never past this frame's destructors (the unwinder
         // carries it here as a C++ exception instead).

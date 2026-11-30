@@ -299,7 +299,11 @@ static_assert(offsetof(FunctionHeader, statics_materialized) == BRONZE_ABI_FN_FL
 // native but the Object constructor, the one native that reads the
 // new.target scope a direct entry would leave at the enclosing
 // construction's (builtin_object_methods.cpp).
-bool rtEntersWithoutScope(const FunctionHeader* fn) noexcept;
+inline bool rtEntersWithoutScope(const FunctionHeader* fn) noexcept {
+    if (!fn->code) return false;
+    return (fn->function_flags & (BRONZE_ABI_FN_FLAG_DIRECT_CALL | BRONZE_ABI_FN_FLAG_CLASS_CTOR)) ==
+           BRONZE_ABI_FN_FLAG_DIRECT_CALL;
+}
 
 // The trampoline (enter_js_msvc_x64.asm / enter_js.S): saves the caller's
 // pinned register, loads the TLS block into it, calls `code`, restores it.

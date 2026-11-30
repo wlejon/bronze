@@ -267,23 +267,18 @@ void rtDisarmInterrupt() noexcept {
     blockLimit(&g_tls_area.block).store(g_stackLimit, std::memory_order_relaxed);
 }
 
-}  // namespace bronze::runtime
-
-extern "C" void* bronze_tls_enter(void) {
-    bronze_tls_block* tls = &bronze::runtime::g_tls_area.block;
-    uintptr_t limit = bronze::runtime::rtStackLimit();
-    if (BRONZE_UNLIKELY(limit == 0)) {
+BRONZE_NOINLINE void bronze_tls_enter_slow(uintptr_t cur_sp) {
+    uintptr_t limit = g_stackLimit;
+    if (limit == 0) {
         // The thread's first entry into generated code. That code calls brass
         // directly (brass_coro_create allocates a generator's frame on
         // Heap::current()), so the thread's heap is bound before it runs, not
         // on the runtime's first allocation.
-        bronze::runtime::rtHeap();
+        rtHeap();
         uintptr_t low = 0, high = 0;
-        bronze::runtime::threadStackBounds(low, high);
-        limit = bronze::runtime::rtStackLimitFor(low, high);
+        threadStackBounds(low, high);
+        limit = rtStackLimitFor(low, high);
     }
-    char marker = 0;
-    const uintptr_t cur_sp = reinterpret_cast<uintptr_t>(&marker);
     if (limit != 0 && cur_sp <= limit + 32 * 1024) {
         // Near or past the limit. When the limit is the one this thread's
         // own stack gives and the entry is on that stack, a recursion that
@@ -295,17 +290,32 @@ extern "C" void* bronze_tls_enter(void) {
         // on (bounds misread, or a stack the limit was not computed for), and
         // the entry gets the reserve below where it stands.
         uintptr_t low = 0, high = 0;
-        bronze::runtime::threadStackBounds(low, high);
-        const bool own = low < cur_sp && cur_sp <= high && limit == bronze::runtime::rtStackLimitFor(low, high);
+        threadStackBounds(low, high);
+        const bool own = low < cur_sp && cur_sp <= high && limit == rtStackLimitFor(low, high);
         if (!own) {
-            limit = cur_sp > bronze::runtime::kStackReserveBytes ? cur_sp - bronze::runtime::kStackReserveBytes : 0;
+            limit = cur_sp > kStackReserveBytes ? cur_sp - kStackReserveBytes : 0;
         }
     }
     // Through the setter: an interrupt armed on this thread stays armed only
     // if nothing changed (the store below would drop it otherwise, and the
     // scheduler's next tick arms it again).
-    if (limit != bronze::runtime::rtStackLimit()) bronze::runtime::rtSetStackLimit(limit);
-    return tls;
+    if (limit != g_stackLimit) rtSetStackLimit(limit);
+}
+
+}  // namespace bronze::runtime
+
+extern "C" void* bronze_tls_enter(void) {
+    const uintptr_t limit = bronze::runtime::rtStackLimit();
+#if defined(__GNUC__) || defined(__clang__)
+    const uintptr_t cur_sp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+#else
+    char marker = 0;
+    const uintptr_t cur_sp = reinterpret_cast<uintptr_t>(&marker);
+#endif
+    if (BRONZE_UNLIKELY(limit == 0 || cur_sp <= limit + 32 * 1024)) {
+        bronze::runtime::bronze_tls_enter_slow(cur_sp);
+    }
+    return &bronze::runtime::g_tls_area.block;
 }
 
 // A loop backedge's interrupt poll (brass Module::interrupt_poll) found the

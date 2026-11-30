@@ -22,6 +22,7 @@
 #include "runtime/exception.h"
 #include "runtime/fn.h"
 #include "runtime/map.h"
+#include "runtime/map_probe.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_roots.h"
@@ -141,15 +142,13 @@ uint64_t rtMapGetBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
 }
 
 uint64_t rtMapSetBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
-    // A key the map already holds, found against a valid index: the value is
-    // stored in place and nothing allocates, so nothing is rooted (`get`'s
-    // prologue, with a store). A new key, a stale index and a refused
-    // receiver take the full path.
+    // Allocation-free fast path: updates an existing entry or appends to a
+    // spare slot against a valid index without constructing Rooted handles.
+    // Falls through only when the index is missing/stale, capacity is full,
+    // or the receiver is invalid.
     if (argc >= 2 && rtIsMapKind(Value(thisBits))) {
         auto* map = Value(thisBits).asObject<MapHeader>();
-        uint32_t slot;
-        if (MapHeader::findFast(rtHeap(), map, Value(argv[0]), slot) && slot != UINT32_MAX) {
-            map->entryData()[slot * 2 + 1] = Value(argv[1]);
+        if (map_probe::setFast<false>(rtHeap(), map, Value(argv[0]), Value(argv[1]))) {
             return thisBits;
         }
     }
@@ -193,6 +192,13 @@ uint64_t rtMapEntriesBody(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*
 // ---- Set.prototype (24.2.3) ---------------------------------------------------
 
 uint64_t rtSetAddBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    if (argc >= 1 && rtIsSetKind(Value(thisBits))) {
+        auto* map = Value(thisBits).asObject<MapHeader>();
+        const Value key(argv[0]);
+        if (map_probe::setFast<false>(rtHeap(), map, key, key)) {
+            return thisBits;
+        }
+    }
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
     if (!rtRequireCollection(self.get(), true, "add")) return Value::fromUndefined().rawBits();

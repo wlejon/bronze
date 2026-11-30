@@ -110,6 +110,14 @@ uint64_t weakMapGet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
 }
 
 uint64_t weakMapSet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    if (argc >= 2) {
+        const Value selfV(thisBits);
+        const Value keyV(argv[0]);
+        if (isWeakCollection(selfV) && keyV.isObject() &&
+            map_probe::setFast<true>(rtHeap(), selfV.asObject<MapHeader>(), keyV, Value(argv[1]))) {
+            return thisBits;
+        }
+    }
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
     if (!requireWeakCollection(self.get(), "set")) return Value::fromUndefined().rawBits();
@@ -126,6 +134,14 @@ uint64_t weakMapSet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
 }
 
 uint64_t weakSetAdd(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    if (argc >= 1) {
+        const Value selfV(thisBits);
+        const Value keyV(argv[0]);
+        if (isWeakCollection(selfV) && keyV.isObject() &&
+            map_probe::setFast<true>(rtHeap(), selfV.asObject<MapHeader>(), keyV, keyV)) {
+            return thisBits;
+        }
+    }
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
     if (!requireWeakCollection(self.get(), "add")) return Value::fromUndefined().rawBits();

@@ -285,18 +285,19 @@ uint32_t MapHeader::find(Heap& heap, Rooted<Value>& self, Rooted<Value>& key) {
 }
 
 void MapHeader::set(Heap& heap, Rooted<Value>& self, Rooted<Value>& key, Rooted<Value>& val) {
-    const uint32_t existing = find(heap, self, key);
-    if (existing != UINT32_MAX) {
-        self.get().asObject<MapHeader>()->entryData()[existing * 2 + 1] = val.get();
+    if (map_probe::setFast<false>(heap, self.get().asObject<MapHeader>(), key.get(), val.get())) {
         return;
     }
-    {
-        auto* map = self.get().asObject<MapHeader>();
-        if (map->used() >= map->capacity()) growEntries(heap, self);
-    }
     ensureIndex(heap, self);
-
     auto* map = self.get().asObject<MapHeader>();
+    if (map->entries.isPointer()) {
+        // Re-try via setFast now that the index is guaranteed valid; covers
+        // both existing keys and free capacity without a duplicate probe.
+        if (map_probe::setFast<false>(heap, map, key.get(), val.get())) return;
+    }
+    growEntries(heap, self);
+    map = self.get().asObject<MapHeader>();
+
     const uint32_t slot = map->used();
     map->entryData()[slot * 2] = key.get();
     map->entryData()[slot * 2 + 1] = val.get();

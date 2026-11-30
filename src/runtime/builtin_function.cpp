@@ -298,7 +298,7 @@ BRONZE_NOINLINE uint64_t functionApplySlow(uint64_t thisBits, uint32_t argc, con
 }
 
 BRONZE_NOINLINE uint64_t functionApplySmallDirect(const FunctionHeader* fnHdr, uint64_t thisArg,
-                                                    const ArrayHeader* arr, uint32_t count) {
+                                                    const ArrayHeader* arr, uint32_t count, bool isJs) {
     uint64_t stackArgs[16];
     const Value* src = std::as_const(*arr).elementsData();
     const uint64_t holeBits = Value::fromHole().rawBits();
@@ -307,8 +307,6 @@ BRONZE_NOINLINE uint64_t functionApplySmallDirect(const FunctionHeader* fnHdr, u
         const uint64_t bits = src[i].rawBits();
         stackArgs[i] = bits == holeBits ? undefBits : bits;
     }
-    const bool isJs =
-        !fnHdr->isNativeCode() || rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code));
     if (isJs) {
         uint32_t callArgc = count;
         if (count < fnHdr->arity) {
@@ -341,12 +339,12 @@ uint64_t functionApply(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
                                     : fnHdr->code(fnHdr->env_record.rawBits(), argv[0], 0, nullptr);
                     }
                     if (isJs && fnHdr->arity <= 16) {
-                        return functionApplySmallDirect(fnHdr, argv[0], arr, 0);
+                        return functionApplySmallDirect(fnHdr, argv[0], arr, 0, true);
                     }
                 } else if (count <= 16 && arr->elements.isPointer() && arr->head_offset <= arr->capacity &&
                            count <= arr->capacity - arr->head_offset) {
                     if (isJs ? (fnHdr->arity <= 16) : (fnHdr->arity == 0 || count >= fnHdr->arity)) {
-                        return functionApplySmallDirect(fnHdr, argv[0], arr, count);
+                        return functionApplySmallDirect(fnHdr, argv[0], arr, count, isJs);
                     }
                 }
             }
