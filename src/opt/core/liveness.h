@@ -22,7 +22,7 @@ namespace bronze::opt {
 
 class Liveness {
 public:
-    Liveness(const il::Function& fn, const Cfg& cfg);
+    Liveness(const il::Function& fn, const Cfg& cfg, bool pruneDead = false);
 
     // Ascending by id.
     std::vector<ValueId> liveIn(BlockId b) const { return toVector(in_, b); }
@@ -45,6 +45,7 @@ private:
     size_t words_ = 0;
     Bits in_;   // block-major: block b's set is words [b * words_, (b + 1) * words_)
     Bits out_;
+    std::vector<uint8_t> needed_;
 };
 
 // One-shot form: builds the Cfg and the Liveness and answers one query. A

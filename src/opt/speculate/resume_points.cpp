@@ -6,7 +6,7 @@
 namespace bronze::opt::speculate {
 
 ResumePoints::ResumePoints(const il::Function& generic)
-    : generic_(generic), cfg_(generic), live_(generic, cfg_) {
+    : generic_(generic), cfg_(generic), live_(generic, cfg_, /*pruneDead=*/true) {
     // Ids are unique within G. A G that already carries points (none does
     // today: the step runs once, on lowering's output) keeps them, and the new
     // ones start past the largest.
