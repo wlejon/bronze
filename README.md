@@ -115,8 +115,9 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   arguments and the same heap it can reach (what the function allocated and
   kept to itself excepted), and not to call back into the module but into a
   function it is given (`r.map((v) => v * 2)`), which is compared as that
-  function, and after which a variable it may set (or a function it may
-  run) is unknown, and the objects its scopes hold are the call's: its
+  function (one left in an object it is given too), whose call's key holds
+  what each variable of the run holds then, and after which a variable it
+  may set is unknown, and the objects its scopes hold are the call's: its
   result is only passed on (to another call outside too), stored, returned,
   thrown, tested for truth or nullishness, compared (each operator its own
   uninterpreted test: `==` is not `===`), read for a field, made a number,
@@ -172,10 +173,13 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   `typeof a` is not taken to be `'number'`; one compared with a string
   (`o.type === 'mesh'`) may be that string, one string at most and the same
   at every read, so `t === 'a' || t === 'b'` is not `t === 'a'` (undecided:
-  its strings are not modelled further). A field whose key either version
+  its strings are not modelled further); `==` with a string (`x == '5'`,
+  true where x is 5) is an unknown test of the value and the string. A
+  field whose key either version
   compares with undefined or null (`opts.depth !== undefined`) may be
-  missing or null where it is read from an object the function was given,
-  and reading a field of it then throws. An argument keeps its type into a
+  missing or null where it is read from an object the function was given
+  (each anew after a call outside), and reading a field of it then throws.
+  An argument keeps its type into a
 call (`g(true)` is not `g(1)`). A parameter either version tests for
 undefined or null (`== null`, `=== undefined`, `??`, `typeof`) is also
 tried as each, and the pair is proven only if it is proven so too: a

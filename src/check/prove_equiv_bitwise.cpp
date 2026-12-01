@@ -683,6 +683,24 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     // Which string it is is one unknown of where it came
                     // from, so it is one string at most (`t === 'a' || t ===
                     // 'b'` is not `t === 'a'`) and the same at every read.
+                    // `==` with a string converts (`5 == '5'`, `0 == ''`, an
+                    // object's toString): one unknown test of the value (or
+                    // where it came from) and the string, the same in both.
+                    if (inst.op == Op::LooseEq && inst.operands.size() == 2) {
+                        const bool litL = stringLiteralOf(fn, inst.operands[0]) != nullptr;
+                        const std::string* lit = stringLiteralOf(fn, inst.operands[litL ? 0 : 1]);
+                        const il::ValueId other = inst.operands[litL ? 1 : 0];
+                        if (lit && !stringLiteralOf(fn, other) && !state.heap.isStringValue(other)) {
+                            const BVNodeId litC = ctx_.make_const(hashStringLiteral(*lit), 64);
+                            const BVNodeId where = givenValueSite(fn, state, other, inlineDepth);
+                            const BVNodeId hit = where != 0
+                                ? ctx_.make_uf("looseeq:str", {where, litC}, 1)
+                                : ctx_.make_uf("looseeq:str", {toBV64(getVal(state, other)), effKind(state, other), litC}, 1);
+                            state.values[inst.result] = ctx_.make_ite(
+                                isEq ? hit : ctx_.make_binary(BVOp::Xor, hit, one1_, 1), tVal, zero64_);
+                            break;
+                        }
+                    }
                     if (inst.operands.size() == 2) {
                         const bool litL = stringLiteralOf(fn, inst.operands[0]) != nullptr;
                         const std::string* lit = stringLiteralOf(fn, inst.operands[litL ? 0 : 1]);

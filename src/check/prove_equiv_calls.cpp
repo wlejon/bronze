@@ -743,10 +743,13 @@ void SymbolicIlBuilder::loadKind(SymState& st, il::ValueId recv, const std::stri
                                            std::all_of(root.begin() + 4, root.end(),
                                                        [](char c) { return c >= '0' && c <= '9'; })));
     if (!input || st.heap.writes.count(path) || !heapTable_.nullTestedKeys().count(key)) return;
+    // Of what the calls before it left too: a call outside given the object
+    // may set or delete the field.
     const BVNodeId where = ctx_.make_const(hashStringLiteral(path), 64);
+    const BVNodeId world = st.heap.world != 0 ? st.heap.world : heapTable_.worldStart();
     setKind(st, result,
-            ctx_.make_ite(ctx_.make_uf("field:missing", {where}, 1), kindConst(kKindNullish),
-                          ctx_.make_ite(ctx_.make_uf("field:null", {where}, 1), kindConst(kKindNull),
+            ctx_.make_ite(ctx_.make_uf("field:missing", {where, world}, 1), kindConst(kKindNullish),
+                          ctx_.make_ite(ctx_.make_uf("field:null", {where, world}, 1), kindConst(kKindNull),
                                         kindConst(kKindNumber))));
 }
 
@@ -1107,6 +1110,16 @@ void collectObjectTokens(const BVContext& ctx, BVNodeId n, std::vector<BVNodeId>
     if (nd.op == BVOp::Ite) {
         collectObjectTokens(ctx, nd.b, out, depth + 1);
         collectObjectTokens(ctx, nd.c, out, depth + 1);
+    }
+}
+
+void collectFunctionTokens(const BVContext& ctx, BVNodeId n, std::vector<uint32_t>& out, int depth = 0) {
+    if (n >= ctx.nodes().size() || depth > 8) return;
+    const brass::verify::BVNode nd = ctx.nodes()[n];
+    if (nd.op == BVOp::Const && (nd.imm >> 48) == 0x00F0u) out.push_back(static_cast<uint32_t>(nd.imm & 0xFFFFFFFFu));
+    if (nd.op == BVOp::Ite) {
+        collectFunctionTokens(ctx, nd.b, out, depth + 1);
+        collectFunctionTokens(ctx, nd.c, out, depth + 1);
     }
 }
 
@@ -1641,41 +1654,88 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
         const std::string root = SymbolicHeapState::rootOfPath(p);
         if (isLocalRoot(root)) escaped.insert(root);
     }
+    auto reachable = [&](const std::string& path) {
+        const std::string root = SymbolicHeapState::rootOfPath(path);
+        return !isLocalRoot(root) || escaped.count(root) > 0;
+    };
+    auto closeOver = [&]() {
+        for (bool grew = true; grew;) {
+            grew = false;
+            auto reach = [&](const std::string& objPath) {
+                const std::string root = SymbolicHeapState::rootOfPath(objPath);
+                if (isLocalRoot(root) && escaped.insert(root).second) grew = true;
+            };
+            for (const auto& [k, v] : heap.propObjAliases) {
+                if (reachable(k)) reach(v);
+            }
+            for (const auto& [k, v] : heap.writes) {
+                if (!reachable(k)) continue;
+                std::vector<BVNodeId> toks;
+                collectObjectTokens(ctx_, v, toks);
+                for (BVNodeId t : toks) reach(heapTable_.pathOfToken(t));
+            }
+        }
+    };
+    closeOver();
+    // A function of the module left in an object it is given, or in one of
+    // this run's that it reaches (`host.each(x, {f: (v) => ...})`), is given
+    // it too. (One in the module's own objects is taken not to be called.)
+    auto underPassed = [&](const std::string& k) {
+        for (const std::string& p : passed)
+            if (k.size() > p.size() && k.compare(0, p.size(), p) == 0 && (k[p.size()] == '.' || k[p.size()] == '['))
+                return true;
+        return false;
+    };
+    for (const auto& [k, v] : heap.writes) {
+        const std::string root = SymbolicHeapState::rootOfPath(k);
+        if (!(isLocalRoot(root) && escaped.count(root)) && !underPassed(k)) continue;
+        std::vector<uint32_t> fns;
+        collectFunctionTokens(ctx_, v, fns);
+        for (uint32_t f : fns) {
+            givenFunction = true;
+            if (mayWriteOuterVariable(f)) runsOurs = true;
+        }
+    }
     if (givenFunction) {
         // A function given to it reaches what its scopes hold: every object a
-        // variable of this run holds is reachable.
-        for (const auto& [k, v] : state.envSlots) {
-            std::vector<BVNodeId> toks;
-            collectObjectTokens(ctx_, v, toks);
-            for (BVNodeId t : toks) {
-                const std::string root = SymbolicHeapState::rootOfPath(heapTable_.pathOfToken(t));
-                if (isLocalRoot(root)) escaped.insert(root);
+        // variable of this run holds is reachable, and what each variable
+        // holds is in the key (a closure reads it).
+        std::set<uint64_t> vars;   // in order, so both versions' keys line up
+        for (const auto& [k, v] : state.envSlots) vars.insert(k);
+        for (const auto& [k, v] : state.envFuncRefs) vars.insert(k);
+        for (const auto& [k, v] : state.envArrays) vars.insert(k);
+        for (const auto& [k, v] : state.envGlobalRefs) vars.insert(k);
+        for (uint64_t k : state.envUndef) vars.insert(k);
+        for (uint64_t k : vars) {
+            key.push_back(ctx_.make_const(k, 64));
+            if (auto it = state.envSlots.find(k); it != state.envSlots.end()) {
+                std::vector<BVNodeId> toks;
+                collectObjectTokens(ctx_, it->second, toks);
+                for (BVNodeId t : toks) {
+                    const std::string root = SymbolicHeapState::rootOfPath(heapTable_.pathOfToken(t));
+                    if (isLocalRoot(root)) escaped.insert(root);
+                }
+                key.push_back(it->second);
             }
+            if (auto it = state.envKinds.find(k); it != state.envKinds.end()) key.push_back(it->second);
+            if (auto it = state.envFuncRefs.find(k); it != state.envFuncRefs.end()) {
+                const uint32_t env = state.envFuncEnvs.count(k) ? state.envFuncEnvs[k] : 0;
+                key.push_back(ctx_.make_const(
+                    0x00F0000000000000ULL | (static_cast<uint64_t>(env & 0xFFFFu) << 32) | it->second, 64));
+            }
+            if (auto it = state.envArrays.find(k); it != state.envArrays.end()) {
+                key.push_back(ctx_.make_const(it->second.size(), 64));
+                for (BVNodeId e : it->second) key.push_back(e);
+            }
+            if (auto it = state.envGlobalRefs.find(k); it != state.envGlobalRefs.end())
+                key.push_back(ctx_.make_const(hashStringLiteral(it->second), 64));
+            if (state.envUndef.count(k)) key.push_back(ctx_.make_const(0x00DEu, 64));
         }
         for (const auto& [k, p] : heap.envObjPaths) {
             const std::string root = SymbolicHeapState::rootOfPath(heap.resolveObjPath(p));
             if (isLocalRoot(root)) escaped.insert(root);
         }
-    }
-    auto reachable = [&](const std::string& path) {
-        const std::string root = SymbolicHeapState::rootOfPath(path);
-        return !isLocalRoot(root) || escaped.count(root) > 0;
-    };
-    for (bool grew = true; grew;) {
-        grew = false;
-        auto reach = [&](const std::string& objPath) {
-            const std::string root = SymbolicHeapState::rootOfPath(objPath);
-            if (isLocalRoot(root) && escaped.insert(root).second) grew = true;
-        };
-        for (const auto& [k, v] : heap.propObjAliases) {
-            if (reachable(k)) reach(v);
-        }
-        for (const auto& [k, v] : heap.writes) {
-            if (!reachable(k)) continue;
-            std::vector<BVNodeId> toks;
-            collectObjectTokens(ctx_, v, toks);
-            for (BVNodeId t : toks) reach(heapTable_.pathOfToken(t));
-        }
+        closeOver();
     }
     for (const auto& [k, v] : heap.writes) {
         if (!reachable(k)) continue;
