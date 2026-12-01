@@ -60,6 +60,11 @@ public:
     bool allowUfCalls() const { return allowUfCalls_; }
     void setAllowUfCalls(bool v) { allowUfCalls_ = v; }
 
+    // Field keys either version compares with undefined or null: such a field
+    // of an object given to the function may be missing or null.
+    const std::set<std::string>& nullTestedKeys() const { return nullTestedKeys_; }
+    void setNullTestedKeys(std::set<std::string> keys) { nullTestedKeys_ = std::move(keys); }
+
     // Calls outside the module (a host API, a builtin not modelled, a
     // function value from the input) as functions of what they can see:
     // the same call, with the same arguments, after the same calls and on
@@ -233,6 +238,7 @@ private:
     bool preferStringSeq_ = false;
     bool numericParams_ = false;
     bool allowUfCalls_ = false;
+    std::set<std::string> nullTestedKeys_;
     bool usedBoundedStringLen_ = false;
     bool usedBoundedArrayLen_ = false;
     std::unordered_map<std::string, brass::verify::BVNodeId> symArrayVars_;

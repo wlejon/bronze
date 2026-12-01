@@ -474,6 +474,39 @@ bool makesStrings(const il::Module& mod, const il::Function& fn) {
 }
 
 bool coneUnknownsAreTypeofTests(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root);
+// The keys of fields a module compares with undefined or null (`o.k ===
+// undefined`, `o.k == null`, `o.k ?? d`): of the whole module, since its
+// functions are inlined into one another.
+void nullTestedFieldKeys(const il::Module& mod, std::set<std::string>& out) {
+    for (const auto& fn : mod.functions) {
+        std::unordered_map<il::ValueId, const il::Instruction*> def;
+        for (const auto& b : fn.blocks)
+            for (const auto& i : b.instructions)
+                if (i.result != il::kNoValue) def[i.result] = &i;
+        auto fieldKey = [&](il::ValueId v) -> const std::string* {
+            auto it = def.find(v);
+            if (it == def.end() || it->second->op != il::Op::PropGet) return nullptr;
+            return it->second->keyIndex < mod.keyConstants.size() ? &mod.keyConstants[it->second->keyIndex] : nullptr;
+        };
+        auto isNull = [&](il::ValueId v) {
+            auto it = def.find(v);
+            return it != def.end() && (it->second->op == il::Op::ConstUndefined || it->second->op == il::Op::ConstNull);
+        };
+        for (const auto& b : fn.blocks) {
+            for (const auto& i : b.instructions) {
+                const std::string* k = nullptr;
+                if (i.op == il::Op::IsNullish && !i.operands.empty()) {
+                    k = fieldKey(i.operands[0]);
+                } else if ((i.op == il::Op::StrictEq || i.op == il::Op::LooseEq || i.op == il::Op::CmpEq ||
+                            i.op == il::Op::CmpNe) && i.operands.size() == 2) {
+                    if (isNull(i.operands[1])) k = fieldKey(i.operands[0]);
+                    else if (isNull(i.operands[0])) k = fieldKey(i.operands[1]);
+                }
+                if (k) out.insert(*k);
+            }
+        }
+    }
+}
 bool coneHasUf(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root, std::string_view name);
 
 // Where a comparison of one pair gathers the functions whose values reach
@@ -596,6 +629,12 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     heapTable.addModuleNames(oldMod);
     heapTable.addModuleNames(newMod);
     heapTable.setPreferStringSeq(functionUsesStringOps(oldMod, oldFn) || functionUsesStringOps(newMod, newFn));
+    {
+        std::set<std::string> keys;
+        nullTestedFieldKeys(oldMod, keys);
+        nullTestedFieldKeys(newMod, keys);
+        heapTable.setNullTestedKeys(std::move(keys));
+    }
     // A parameter that is one object with others has that object's token as
     // its value (so === sees them as one); it is not an int32 of the domain.
     std::vector<bool> argIsObject(numParams, false);

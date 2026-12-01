@@ -381,6 +381,10 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     if (isUndefProp) state.undefValues.insert(inst.result);
                     state.values[inst.result] = propVal;
                     loadKind(state, inst.operands[0], key, inst.result);
+                    if (const BVNodeId rk = effKind(state, inst.operands[0]); rk != kindConst(kKindNumber)) {
+                        // A field of undefined or null: it throws.
+                        if (const BVNodeId n = nullishKind(rk); n != zero1_) noteThrow(state, n, state.heap);
+                    }
                     break;
                 }
                 case Op::PropSet:
@@ -996,6 +1000,12 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 case Op::EnvSet: {
                     if (inst.operands.size() >= 2) {
                         uint64_t key = resolveEnvSlotKey(state, inst.operands[0], inst.envDepth, inst.envIndex);
+                        if (foreignEnvs_.count(static_cast<uint32_t>(key >> 32))) {
+                            // Which binding a slot of a scope not this run's is
+                            // in the other version is not known.
+                            return {false, "a variable of the function that made this one is set", false, zero64_,
+                                    {}, {}, zero1_, zero1_};
+                        }
                         il::ValueId valId = inst.operands[1];
                         state.envSlots[key] = toBV64(getVal(state, valId));
                         state.heap.propagateEnvSet(key, valId);
@@ -1030,7 +1040,71 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 case Op::EnvGetTdz: {
                     uint64_t key = resolveEnvSlotKey(state, inst.operands.empty() ? 0 : inst.operands[0],
                                                      inst.envDepth, inst.envIndex);
-                    if (!state.envSlots.count(key) && !state.envFuncRefs.count(key) &&
+                    if (foreignEnvs_.count(static_cast<uint32_t>(key >> 32)) && !state.envSlots.count(key) &&
+                        !state.envFuncRefs.count(key) && !state.envGlobalRefs.count(key) &&
+                        !state.envArrays.count(key) && !state.heap.writes.count(envPath(key)) &&
+                        !state.envUndef.count(key)) {
+                        // A function its maker keeps in a variable set once
+                        // (`const f = () => ...`), read where it is set.
+                        const uint32_t envId = static_cast<uint32_t>(key >> 32);
+                        auto sc = foreignScope_.find(envId);
+                        if (sc != foreignScope_.end()) {
+                            auto sf = slotFunctions_.find({sc->second.first, sc->second.second, inst.envIndex});
+                            // Read where the maker has set it: an env.get.tdz
+                            // only in a function made after the set.
+                            bool set = sf != slotFunctions_.end();
+                            if (set && inst.op == Op::EnvGetTdz) {
+                                uint32_t self = UINT32_MAX;
+                                for (size_t fi = 0; fi < mod_.functions.size(); ++fi) {
+                                    if (&mod_.functions[fi] == &fn) self = static_cast<uint32_t>(fi);
+                                }
+                                const uint32_t a = self == UINT32_MAX ? UINT32_MAX : ancestorMadeBy(self, sc->second.first);
+                                set = a != UINT32_MAX && madeAfterSet(sc->second.first, a, sf->second);
+                            }
+                            if (set) {
+                                uint32_t madeIn = UINT32_MAX;
+                                if (sf->second.fn < mod_.functions.size() && !mod_.functions[sf->second.fn].needsEnv) {
+                                    madeIn = 0;   // it reads no scope
+                                }
+                                for (const auto& [id, at] : foreignScope_) {
+                                    if (at == std::make_pair(sc->second.first, sf->second.madeIn)) madeIn = id;
+                                }
+                                if (madeIn != UINT32_MAX) {
+                                    const uint32_t k = sf->second.fn;
+                                    state.funcRefs[inst.result] = k;
+                                    state.funcEnvs[inst.result] = madeIn;
+                                    state.heap.objPaths[inst.result] = "__fn_" + std::to_string(k);
+                                    state.values[inst.result] = ctx_.make_const(
+                                        0x00F0000000000000ULL | (static_cast<uint64_t>(madeIn & 0xFFFFu) << 32) | k, 64);
+                                    break;
+                                }
+                            }
+                        }
+                        // Else it is an input, as a parameter is: the binding
+                        // of its name that many scopes out, the same in both
+                        // versions (a pair of closures is compared for every
+                        // value of what they share with their maker).
+                        auto fd = foreignDepth_.find(envId);
+                        const std::string name =
+                            inst.keyIndex < mod_.keyConstants.size() ? mod_.keyConstants[inst.keyIndex] : std::string();
+                        if (fd == foreignDepth_.end() || name.empty()) {
+                            return {false, "a variable of the function that made this one is not modelled", false,
+                                    zero64_, {}, {}, zero1_, zero1_};
+                        }
+                        const BVNodeId site = ctx_.make_const(
+                            hashStringLiteral("captured:" + std::to_string(fd->second) + ":" + name), 64);
+                        if (inst.op == Op::EnvGetTdz) {   // read in its dead zone: it throws
+                            noteThrow(state, ctx_.make_uf("throws:captured", {site}, 1), state.heap);
+                        }
+                        state.values[inst.result] = ctx_.make_uf("captured", {site}, 64);
+                        capturedSite_[state.values[inst.result]] = site;
+                        state.valueKind[inst.result] = ctx_.make_uf("kind:captured", {site}, kKindWidth);
+                        state.heap.objPaths.erase(inst.result);
+                        state.undefValues.erase(inst.result);
+                        break;
+                    }
+                    if (!foreignEnvs_.count(static_cast<uint32_t>(key >> 32)) &&
+                        !state.envSlots.count(key) && !state.envFuncRefs.count(key) &&
                         !state.envGlobalRefs.count(key) && !state.envArrays.count(key)) {
                         for (uint32_t eid = 0; eid < state.nextEnvId; ++eid) {
                             uint64_t alt = (static_cast<uint64_t>(eid) << 32) | inst.envIndex;
@@ -1268,6 +1342,7 @@ BVNodeId SymbolicIlBuilder::givenValueSite(const il::Function& fn, const SymStat
         return 0;
     }
     const BVNodeId val = toBV64(getVal(state, v));
+    if (auto c = capturedSite_.find(val); c != capturedSite_.end()) return c->second;
     if (isOpaqueResult(val)) return 0;
     if (val < ctx_.nodes().size() && ctx_.nodes()[val].op == BVOp::Const && (ctx_.nodes()[val].imm >> 48) == 0x00F0u) {
         return 0;   // a function
@@ -1305,6 +1380,24 @@ std::string SymbolicIlBuilder::evalTypeOfInst(const il::Function& fn, const il::
                         (ctx_.nodes()[v0].imm >> 48) == 0x00F0u);
         const std::string path = state.heap.lookupObjPath(op0);
         kind = effKind(state, op0);
+        if (auto cap = capturedSite_.find(v0); cap != capturedSite_.end()) {
+            // A variable of the function that made this one: undefined or
+            // null by its kind, any other type an unknown of where it came from.
+            if (inst.op != Op::TypeOfIs) return "typeof of a variable of the function that made this one";
+            const auto kindIs = [&](uint64_t k) { return ctx_.make_binary(BVOp::Eq, kind, kindConst(k), 1); };
+            BVNodeId hit;
+            if (inst.immI32 == il::kTypeOfUndefined) {
+                hit = kindIs(kKindNullish);
+            } else {
+                hit = ctx_.make_binary(
+                    BVOp::And, kindIs(kKindNumber),
+                    ctx_.make_uf("typeof", {cap->second, ctx_.make_const(static_cast<uint64_t>(inst.immI32), 64)}, 1), 1);
+                if (inst.immI32 == il::kTypeOfObject) hit = ctx_.make_binary(BVOp::Or, hit, kindIs(kKindNull), 1);
+                if (inst.immI32 == il::kTypeOfBoolean) hit = ctx_.make_binary(BVOp::Or, hit, kindIs(kKindBool), 1);
+            }
+            state.values[inst.result] = ctx_.make_ite(hit, floatMode_ ? f64One_ : one64_, zero64_);
+            return {};
+        }
         if (state.funcRefs.count(op0) || isFnTok || heapTable_.isCallbackRoot(path)) tag = "function";
         else if (state.heap.isStringValue(op0) || heapTable_.isStringRoot(path)) tag = "string";
         else if (kind == kindConst(kKindNumber) &&

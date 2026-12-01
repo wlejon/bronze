@@ -2,6 +2,7 @@
 
 #include "check/prove_equiv.h"
 #include "check/prove_equiv_heap.h"
+#include "opt/core/cfg.h"
 
 #include <cstdint>
 #include <memory>
@@ -199,6 +200,43 @@ private:
 
     void initModuleState();
     uint64_t resolveEnvSlotKey(const SymState& st, il::ValueId envVal, uint32_t depth, uint32_t index) const;
+    // A function made by another function, not by the module as it ran: its
+    // environment is that function's scopes (whose variables are not known
+    // here, foreignEnvs_) down to the scope the module gave the outermost.
+    // Returns the env id of its own scope.
+    uint32_t foreignEnvChain(SymState& st, uint32_t fnIdx, int guard = 0);
+    // Function index -> (the function that makes it, the scopes between the
+    // made function's and its maker's own); UINT32_MAX hops where it is made
+    // in more than one way or the count is not plain.
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> creatorHops_;
+    // The maker's scopes (env.create results) the made function's
+    // environment lies in, innermost first.
+    std::map<uint32_t, std::vector<il::ValueId>> creatorScopes_;
+    bool creatorHopsBuilt_ = false;
+    std::set<uint32_t> foreignEnvs_;
+    // A foreign env id -> its distance from the function's own environment.
+    std::map<uint32_t, uint32_t> foreignDepth_;
+    // A captured input's value -> where it came from (givenValueSite's site).
+    std::map<brass::verify::BVNodeId, brass::verify::BVNodeId> capturedSite_;
+    // A foreign env id -> (the function, the env.create of it) it stands for.
+    std::map<uint32_t, std::pair<uint32_t, il::ValueId>> foreignScope_;
+    // A maker's slot set once, to a function it makes, and by nothing else:
+    // (maker, scope, slot) -> (function, the scope it is made in).
+    struct SlotFunction {
+        uint32_t fn;              // the function it holds
+        il::ValueId madeIn;       // the maker's scope it is made in
+        il::BlockId setBlock;     // where the maker sets it
+        size_t setPos;
+    };
+    std::map<std::tuple<uint32_t, il::ValueId, uint32_t>, SlotFunction> slotFunctions_;
+    std::set<uint32_t> funcReferenced_;   // func.ref'd: made other than by create.func
+    std::map<uint32_t, std::unique_ptr<opt::DomTree>> makerDoms_;
+    std::map<uint32_t, std::unique_ptr<opt::Cfg>> makerCfgs_;
+    // The function made directly by `c` that `r` is made under (r itself
+    // where c makes it); UINT32_MAX where that is not plain.
+    uint32_t ancestorMadeBy(uint32_t r, uint32_t c) const;
+    // Whether every place `c` makes `a` comes after `c` sets the slot.
+    bool madeAfterSet(uint32_t c, uint32_t a, const SlotFunction& sf);
     brass::verify::BVNodeId getVal(const SymState& st, il::ValueId v) const;
     brass::verify::BVNodeId toBool1(brass::verify::BVNodeId node);
     brass::verify::BVNodeId toBV64(brass::verify::BVNodeId node);

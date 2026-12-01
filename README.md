@@ -152,7 +152,13 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   each version still names it. A variable of the module, or of a function
   a closure was made in, is compared in what each version leaves in it
   (one written by only one version is undecided, not a counterexample),
-  and a closure's write to it is seen by its caller. Values carry their
+  and a closure's write to it is seen by its caller. A function made by
+  another function, compared on its own, reads its maker's variables as
+  inputs, as parameters are: each is the binding of its name that many
+  scopes out, the same in both versions, so the pair is compared for every
+  value they share (a closure setting one is undecided); a function its
+  maker keeps in a variable set once, before the closure reading it is made
+  (`const f = () => ...`), is that function. Values carry their
   type where the bits alone do not tell it, kept in a field, an element
   or a variable too: `null` is not
   `undefined` (but `==` it), `true` is not `1` under `===` nor left in a
@@ -163,7 +169,10 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   `typeof a` is not taken to be `'number'`; one compared with a string
   (`o.type === 'mesh'`) may be that string, one string at most and the same
   at every read, so `t === 'a' || t === 'b'` is not `t === 'a'` (undecided:
-  its strings are not modelled further). An argument keeps its type into a
+  its strings are not modelled further). A field whose key either version
+  compares with undefined or null (`opts.depth !== undefined`) may be
+  missing or null where it is read from an object the function was given,
+  and reading a field of it then throws. An argument keeps its type into a
 call (`g(true)` is not `g(1)`). A parameter either version tests for
 undefined or null (`== null`, `=== undefined`, `??`, `typeof`) is also
 tried as each, and the pair is proven only if it is proven so too: a

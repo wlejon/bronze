@@ -212,10 +212,9 @@ Lowerer::Value Lowerer::emitEnvGet(uint32_t depth, uint32_t index, il::Function&
         (imm == SlotImmutability::Throws ||
          (envScopes_[scopeIndex].rebindsKnown && !envScopes_[scopeIndex].deeplyAssigned.contains(slotName)));
     inst.envImmutable = lexical ? tdzImmutable : isImmutable;
-    if (lexical) {
-        inst.keyIndex =
-            getKeyConstantIndex(envScopes_[scopeIndex].slotNames[index]);
-    }
+    // The binding's name: an env.get.tdz's error names it, and a checker
+    // pairs a closure's reads of an outer scope by it.
+    if (lexical || isOuterScope) inst.keyIndex = getKeyConstantIndex(slotName);
 
     if (isHoistableImmutable && currentBlockIdx_ != 0 && !ilFn.blocks.empty()) {
         auto& b0 = ilFn.blocks[0];

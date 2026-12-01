@@ -331,8 +331,9 @@ bool SymbolicIlBuilder::tryEvalGlobalCall(const std::string& gName,
         const il::ValueId a = inst.operands.empty() ? il::kNoValue : inst.operands.back();
         const std::string path = a == il::kNoValue ? std::string() : state.heap.resolveObjPath(state.heap.lookupObjPath(a));
         bool yes = false, no = a == il::kNoValue;
-        if (!no && isOpaqueResult(toBV64(getVal(state, a)))) {
-            // A call's result: the same answer for the same value.
+        if (!no && (isOpaqueResult(toBV64(getVal(state, a))) || capturedSite_.count(toBV64(getVal(state, a))))) {
+            // A call's result, or a variable of the function that made this
+            // one: the same answer for the same value.
             state.values[inst.result] = ctx_.make_ite(ctx_.make_uf("isArray", {toBV64(getVal(state, a))}, 1),
                                                       floatMode_ ? f64One_ : one64_, zero64_);
             setKind(state, inst.result, kindConst(kKindBool));

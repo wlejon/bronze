@@ -773,6 +773,115 @@ TEST_CASE("a method's parameter is not taken for an instance of a class of its m
     }
 }
 
+TEST_CASE("a function made by another function does not read that function's variables as the module's") {
+    const char* oldSrc =
+        "let m = 0;\n"
+        "export function make(n) { return { add(x) { return n + x; } }; }\n"
+        "export function make2(opts) { const n = opts.n; return function add2(x) { return n + x; }; }\n"
+        "export function make3(n) { return function add3(x) { return m + x; }; }\n"
+        "export function bump() { m = m + 1; return m; }\n";
+    const char* newSrc =
+        "let m = 0;\n"
+        "export function make(n) { return { add(x) { return n * 0 + x; } }; }\n"
+        "export function make2(opts) { const n = opts.n; return function add2(x) { return x; }; }\n"
+        "export function make3(n) { return function add3(x) { return x + m; }; }\n"
+        "export function bump() { m = m + 1; return m; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"make", "Object.add", "add2"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    const auto* a3 = equivOf(rep, "add3");   // the module's m, past make3's scope
+    REQUIRE(a3);
+    CHECK_MESSAGE(a3->status == check::EquivStatus::Equivalent, a3->detail);
+
+    // What it shares with its maker is an input, the same in both versions;
+    // a function its maker keeps in a const it set before making it is that
+    // function.
+    const char* oldCap =
+        "export function make(n, cb, s) {\n"
+        "    const twice = (v) => v * 2;\n"
+        "    return {\n"
+        "        s1(x) { return n + x; },\n"
+        "        s2(x) { return twice(x) + n; },\n"
+        "        d1(x) { return typeof n === 'string' ? 1 : 2; },\n"
+        "        d2(x) { return Array.isArray(n) ? 1 : 2; },\n"
+        "        d3(x) { return n === 'a' ? 1 : 2; },\n"
+        "        d4(x) { return n.toUpperCase(); },\n"
+        "        d5(x) { return cb(x); },\n"
+        "        d6(x) { return s + 'a'; },\n"
+        "        d7(x) { return n === undefined ? 1 : 2; },\n"
+        "        d8(x) { n = x; return 1; },\n"
+        "    };\n"
+        "}\n";
+    const char* newCap =
+        "export function make(n, cb, s) {\n"
+        "    const twice = (v) => v * 2;\n"
+        "    return {\n"
+        "        s1(x) { return x + n; },\n"
+        "        s2(x) { return n + twice(x); },\n"
+        "        d1(x) { return 2; },\n"
+        "        d2(x) { return 2; },\n"
+        "        d3(x) { return 2; },\n"
+        "        d4(x) { return n.toLowerCase(); },\n"
+        "        d5(x) { return cb(x + 1); },\n"
+        "        d6(x) { return 'a' + s; },\n"
+        "        d7(x) { return 2; },\n"
+        "        d8(x) { n = x + 1; return 1; },\n"
+        "    };\n"
+        "}\n";
+    auto cap = check::proveSourceEquiv(oldCap, newCap);
+    for (const char* n : {"Object.s1", "Object.s2"}) {
+        const auto* f = equivOf(cap, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    for (const char* n : {"Object.d1", "Object.d2", "Object.d3", "Object.d4", "Object.d5", "Object.d6",
+                          "Object.d7", "Object.d8"}) {
+        const auto* f = equivOf(cap, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
+TEST_CASE("a field compared with undefined or null may be missing or null") {
+    const char* oldSrc =
+        "export function d1(name, opts) {\n"
+        "    const volume = opts.depth !== undefined;\n"
+        "    if (volume && opts.layers !== undefined) throw new TypeError('both');\n"
+        "    host.f(name, opts.width | 0);\n"
+        "    return 1;\n"
+        "}\n"
+        "export function d2(o) { return o.k == null ? 1 : 2; }\n"
+        "export function d3(o) { return o.k ?? 5; }\n"
+        "export function d4(o) { if (o.p === undefined) return 0; return 1; }\n"
+        "export function s1(o) { return o.k === undefined ? 1 : 2; }\n";
+    const char* newSrc =
+        "export function d1(name, opts) {\n"
+        "    const volume = opts.depth !== undefined;\n"
+        "    if (volume && opts.layers !== undefined) throw new TypeError('both');\n"
+        "    host.f(name, opts.width | 0, 7);\n"
+        "    return 1;\n"
+        "}\n"
+        "export function d2(o) { return 2; }\n"
+        "export function d3(o) { return o.k; }\n"
+        "export function d4(o) { return o.p.q === undefined ? 0 : 1; }\n"   // throws where o.p is missing
+        "export function s1(o) { return o.k !== undefined ? 2 : 1; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"d1", "d2", "d3", "d4"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    const auto* s1 = equivOf(rep, "s1");
+    REQUIRE(s1);
+    CHECK_MESSAGE(s1->status == check::EquivStatus::Equivalent, s1->detail);
+}
+
 TEST_CASE("a parameter or a field of one compared with a string may be that string") {
     const char* oldSrc =
         "export function d1(o) { const t = o.type; return t === 'p3' ? host.x(o) : host.y(o); }\n"

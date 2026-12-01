@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <optional>
+
+#include "opt/core/cfg.h"
 
 namespace bronze::check {
 
@@ -110,11 +114,24 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
 
     uint32_t firstSrc = static_cast<uint32_t>(fn.firstSourceParam());
     for (uint32_t i = 0; i < firstSrc; ++i) initState.values[i] = zero64_;
+    if (inlineDepth == 0) {
+        foreignEnvs_.clear();
+        foreignScope_.clear();
+        foreignDepth_.clear();
+    }
     if (fn.needsEnv) {
         if (callerEnvId != 0) {
             initState.envIds[0] = callerEnvId;
         } else if (fnIdx != UINT32_MAX && initState.funcCapturedEnvs.count(fnIdx)) {
             initState.envIds[0] = initState.funcCapturedEnvs[fnIdx];
+        } else if (inlineDepth == 0 && !inModuleInit_ && fnIdx != UINT32_MAX) {
+            // Made by another function: its variables are that function's.
+            uint32_t id = foreignEnvChain(initState, fnIdx);
+            initState.envIds[0] = id;
+            for (uint32_t d = 0; foreignEnvs_.count(id) && !foreignDepth_.count(id); ++d) {
+                foreignDepth_[id] = d;
+                id = initState.envParent[id];
+            }
         } else {
             initState.envIds[0] = 0;
         }
@@ -420,6 +437,167 @@ void SymbolicIlBuilder::initModuleState() {
     maxLoopBoundUsed_ = savedLoopBound;
 }
 
+uint32_t SymbolicIlBuilder::ancestorMadeBy(uint32_t r, uint32_t c) const {
+    for (int g = 0; g < 16; ++g) {
+        auto it = creatorHops_.find(r);
+        if (it == creatorHops_.end() || it->second.second == UINT32_MAX || funcReferenced_.count(r)) {
+            return UINT32_MAX;
+        }
+        if (it->second.first == c) return r;
+        r = it->second.first;
+    }
+    return UINT32_MAX;
+}
+
+bool SymbolicIlBuilder::madeAfterSet(uint32_t c, uint32_t a, const SlotFunction& sf) {
+    if (!makerCfgs_.count(c)) {
+        makerCfgs_[c] = std::make_unique<opt::Cfg>(mod_.functions[c]);
+        makerDoms_[c] = std::make_unique<opt::DomTree>(*makerCfgs_[c]);
+    }
+    const auto& blocks = mod_.functions[c].blocks;
+    for (il::BlockId bi = 0; bi < blocks.size(); ++bi) {
+        for (size_t pos = 0; pos < blocks[bi].instructions.size(); ++pos) {
+            const auto& i = blocks[bi].instructions[pos];
+            if (i.op != il::Op::CreateFunction || i.calleeIndex != a) continue;
+            if (!makerDoms_[c]->dominates(sf.setBlock, bi) || (bi == sf.setBlock && pos < sf.setPos)) return false;
+        }
+    }
+    return true;
+}
+
+uint32_t SymbolicIlBuilder::foreignEnvChain(SymState& st, uint32_t fnIdx, int guard) {
+    using Op = il::Op;
+    if (!creatorHopsBuilt_) {
+        creatorHopsBuilt_ = true;
+        const uint32_t nf = static_cast<uint32_t>(mod_.functions.size());
+        std::vector<std::unordered_map<il::ValueId, const il::Instruction*>> defs(nf);
+        for (uint32_t ci = 0; ci < nf; ++ci)
+            for (const auto& b : mod_.functions[ci].blocks)
+                for (const auto& i : b.instructions)
+                    if (i.result != il::kNoValue) defs[ci][i.result] = &i;
+        // The scopes of function ci from v up to its env parameter (v first);
+        // false where v is not plainly one of them.
+        auto localChain = [&](uint32_t ci, il::ValueId v, std::vector<il::ValueId>& out) {
+            for (int g = 0; g < 64; ++g) {
+                if (mod_.functions[ci].needsEnv && v == 0) return true;
+                auto it = defs[ci].find(v);
+                if (it == defs[ci].end() || it->second->op != Op::EnvCreate || it->second->operands.empty()) {
+                    return false;
+                }
+                out.push_back(v);
+                v = it->second->operands[0];
+                // A function given no environment begins its own.
+                if (!mod_.functions[ci].needsEnv) {
+                    auto p = defs[ci].find(v);
+                    if (p != defs[ci].end() && p->second->op == Op::ConstUndefined) return true;
+                }
+            }
+            return false;
+        };
+        for (uint32_t ci = 0; ci < nf; ++ci) {
+            for (const auto& b : mod_.functions[ci].blocks) {
+                for (const auto& i : b.instructions) {
+                    if (i.op != Op::CreateFunction) continue;
+                    std::vector<il::ValueId> scopes;
+                    const bool plain = !i.operands.empty() && localChain(ci, i.operands[0], scopes);
+                    const uint32_t h = plain ? static_cast<uint32_t>(scopes.size()) : UINT32_MAX;
+                    auto [it, fresh] = creatorHops_.emplace(i.calleeIndex, std::make_pair(ci, h));
+                    if (!fresh && it->second != std::make_pair(ci, h)) it->second.second = UINT32_MAX;
+                    if (fresh) creatorScopes_[i.calleeIndex] = std::move(scopes);
+                }
+            }
+        }
+        // The scope (function, env.create) env.set's `env` at `depth` names.
+        auto target = [&](uint32_t fi, il::ValueId v, uint32_t depth)
+            -> std::optional<std::pair<uint32_t, il::ValueId>> {
+            std::vector<il::ValueId> local;
+            if (!localChain(fi, v, local)) return std::nullopt;
+            if (depth < local.size()) return std::make_pair(fi, local[depth]);
+            uint32_t r = depth - static_cast<uint32_t>(local.size());
+            for (int g = 0; g < 16; ++g) {
+                auto it = creatorHops_.find(fi);
+                if (it == creatorHops_.end() || it->second.second == UINT32_MAX) return std::nullopt;
+                const auto& sc = creatorScopes_[fi];
+                if (r < sc.size()) return std::make_pair(it->second.first, sc[r]);
+                r -= static_cast<uint32_t>(sc.size());
+                fi = it->second.first;
+                if (!mod_.functions[fi].needsEnv) return std::nullopt;
+            }
+            return std::nullopt;
+        };
+        // Each scope's slots: how often set anywhere, and to what where set
+        // by the function that makes the scope.
+        using SlotKey = std::tuple<uint32_t, il::ValueId, uint32_t>;
+        std::map<SlotKey, int> sets;
+        std::map<SlotKey, il::ValueId> setTo;
+        std::map<SlotKey, std::pair<il::BlockId, size_t>> setAt;
+        std::set<uint32_t> killedSlots;   // set where it is not known which scope's
+        std::set<uint32_t> referenced;    // func.ref'd: made other than by create.func
+        for (uint32_t fi = 0; fi < nf; ++fi) {
+            const auto& blocks = mod_.functions[fi].blocks;
+            for (il::BlockId bi = 0; bi < blocks.size(); ++bi) {
+                for (size_t pos = 0; pos < blocks[bi].instructions.size(); ++pos) {
+                    const auto& i = blocks[bi].instructions[pos];
+                    if (i.op == Op::FunctionRef) referenced.insert(i.calleeIndex);
+                    if (i.op != Op::EnvSet || i.operands.size() < 2) continue;
+                    const auto t = target(fi, i.operands[0], i.envDepth);
+                    if (!t) {
+                        killedSlots.insert(i.envIndex);
+                        continue;
+                    }
+                    const SlotKey key{t->first, t->second, i.envIndex};
+                    ++sets[key];
+                    if (t->first == fi) {
+                        setTo[key] = i.operands[1];
+                        setAt[key] = {bi, pos};
+                    } else {
+                        sets[key] = 2;   // set by another function: any value
+                    }
+                }
+            }
+        }
+        funcReferenced_ = std::move(referenced);
+        for (const auto& [key, n] : sets) {
+            if (n != 1 || killedSlots.count(std::get<2>(key)) || !setTo.count(key)) continue;
+            const auto& def = defs[std::get<0>(key)];
+            auto d = def.find(setTo[key]);
+            if (d == def.end() || d->second->op != Op::CreateFunction || d->second->operands.empty()) continue;
+            slotFunctions_[key] = {d->second->calleeIndex, d->second->operands[0], setAt[key].first,
+                                   setAt[key].second};
+        }
+    }
+    auto fresh = [&](uint32_t parent) {
+        const uint32_t id = st.nextEnvId++;
+        st.envParent[id] = parent;
+        foreignEnvs_.insert(id);
+        return id;
+    };
+    auto it = creatorHops_.find(fnIdx);
+    if (guard > 8 || it == creatorHops_.end() || it->second.second == UINT32_MAX) {
+        // Where its scopes end is not known: every one of them is foreign.
+        const uint32_t id = fresh(0);
+        st.envParent[id] = id;
+        return id;
+    }
+    const auto [creator, h] = it->second;
+    uint32_t outer;
+    if (st.funcCapturedEnvs.count(creator)) {
+        outer = st.funcCapturedEnvs[creator];
+    } else if (creator < mod_.functions.size() && !mod_.functions[creator].isEntryPoint &&
+               mod_.functions[creator].needsEnv) {
+        outer = foreignEnvChain(st, creator, guard + 1);
+    } else {
+        outer = fresh(0);   // past the maker's scopes: not known
+        st.envParent[outer] = outer;
+    }
+    const auto& scopes = creatorScopes_[fnIdx];   // innermost first
+    for (uint32_t k = 0; k < h; ++k) {
+        outer = fresh(outer);
+        if (scopes.size() == h) foreignScope_[outer] = {creator, scopes[h - 1 - k]};
+    }
+    return outer;
+}
+
 uint64_t SymbolicIlBuilder::resolveEnvSlotKey(const SymState& st,
                                               il::ValueId envVal,
                                               uint32_t depth,
@@ -493,8 +671,27 @@ void SymbolicIlBuilder::storeKind(SymState& st, il::ValueId recv, const std::str
 void SymbolicIlBuilder::loadKind(SymState& st, il::ValueId recv, const std::string& key, il::ValueId result) {
     const std::string base = st.heap.lookupObjPath(recv);
     if (base.empty() || key.empty() || result == il::kNoValue) return;
-    auto it = st.heap.writeKinds.find(st.heap.resolveObjPath(base) + "." + key);
-    if (it != st.heap.writeKinds.end()) setKind(st, result, it->second);
+    const std::string path = st.heap.resolveObjPath(base) + "." + key;
+    auto it = st.heap.writeKinds.find(path);
+    if (it != st.heap.writeKinds.end()) {
+        setKind(st, result, it->second);
+        return;
+    }
+    // A field of an object the function was given, not written here: it
+    // may be missing (undefined) or null, which is an unknown of where it
+    // is, the same in both versions (`opts.depth !== undefined` is not
+    // always true).
+    const std::string root = path.substr(0, path.find('.'));
+    const bool input = path.find('[') == std::string::npos && path.find('@') == std::string::npos &&
+                       (root == "this" || (root.size() > 4 && root.compare(0, 4, "arg_") == 0 &&
+                                           std::all_of(root.begin() + 4, root.end(),
+                                                       [](char c) { return c >= '0' && c <= '9'; })));
+    if (!input || st.heap.writes.count(path) || !heapTable_.nullTestedKeys().count(key)) return;
+    const BVNodeId where = ctx_.make_const(hashStringLiteral(path), 64);
+    setKind(st, result,
+            ctx_.make_ite(ctx_.make_uf("field:missing", {where}, 1), kindConst(kKindNullish),
+                          ctx_.make_ite(ctx_.make_uf("field:null", {where}, 1), kindConst(kKindNull),
+                                        kindConst(kKindNumber))));
 }
 
 BVNodeId SymbolicIlBuilder::nullishKind(BVNodeId kind) {
