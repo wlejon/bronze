@@ -37,7 +37,8 @@ int runProveEquivCmd(const std::string& oldPath, const std::string& newPath,
                      const std::string& fnFilter = {}, bool jsonOutput = false,
                      std::string* outString = nullptr,
                      const std::vector<modules::ModuleRoot>& moduleRoots = {},
-                     const std::string& importMapPath = {});
+                     const std::string& importMapPath = {},
+                     bool changedOnly = false);
 
 int runSynthTestsCmd(const std::string& inputPath, const std::string& outputPath = {},
                      bool jsonOutput = false, std::string* outString = nullptr,

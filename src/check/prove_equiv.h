@@ -65,8 +65,14 @@ struct FunctionEquivResult {
 
 struct ProveEquivReport {
     std::vector<FunctionEquivResult> functions;
+    // With `changedOnly`: the functions in both modules left out as unchanged.
+    std::vector<std::string> unchanged;
+    // Old functions with no counterpart: among same-named siblings of one
+    // place, a run of changed ones whose count differs between the versions
+    // (one added or removed there), or none of that name and place left.
+    std::vector<std::string> unpaired;
 
-    bool empty() const { return functions.empty(); }
+    bool empty() const { return functions.empty() && unchanged.empty() && unpaired.empty(); }
     bool allEquivalent() const;
     bool hasCounterexample() const;
 
@@ -170,9 +176,15 @@ EquivReport proveLoopClosedFormInductive(std::string_view loopSrc,
 // both into a shared Brass bitvector SMT context (`brass::verify::BVContext`)
 // and invoking CDCL bit-blasting (`brass::verify::solve_nonzero`) plus MIR
 // equivalence verification (`brass::verify::verify_mir_equivalence`).
+// `changedOnly` compares only the functions that changed: a function is
+// unchanged when its IL is the same in both modules, as is that of every
+// function of the module it calls (by index or by a method name the module
+// defines), transitively. Module-level code is not part of this: a function
+// reading a module variable whose initial value changed counts as unchanged.
 ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
                                   const il::Module& newMod,
-                                  const std::string& fnFilter = "");
+                                  const std::string& fnFilter = "",
+                                  bool changedOnly = false);
 
 // Parses, infers, and lowers two in-memory JS source strings (`oldSrc`,
 // `newSrc`) and proves equivalence of their exported/top-level functions.
@@ -213,6 +225,7 @@ int runProveEquiv(const std::string& oldPath,
                   std::ostream& out = std::cout,
                   std::ostream& err = std::cerr,
                   const std::vector<modules::ModuleRoot>& moduleRoots = {},
-                  const std::string& importMapPath = {});
+                  const std::string& importMapPath = {},
+                  bool changedOnly = false);
 
 }  // namespace bronze::check

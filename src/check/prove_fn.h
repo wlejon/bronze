@@ -19,6 +19,11 @@ struct ProveOptions {
     bool strictDomNullability = true;
     std::string fnName;
     std::vector<std::string> hostGlobals;
+    // The source is a class's (`class C { ... }`), and the function proven is
+    // its method of this name, with the class's other methods in view (a
+    // `this.other()` call runs the class's `other`). equivalentToSource is a
+    // class too (its method of the same name), or a function.
+    std::string method;
 };
 
 struct ProofCertificateReport {

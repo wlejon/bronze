@@ -162,10 +162,13 @@ int dispatchProveEquivArgs(int argc, char** argv) {
     std::string importMapPath;
     std::vector<modules::ModuleRoot> moduleRoots;
     bool jsonOutput = false;
+    bool changedOnly = false;
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--json") {
             jsonOutput = true;
+        } else if (arg == "--changed") {
+            changedOnly = true;
         } else if (arg == "--fn") {
             if (i + 1 < argc) {
                 fnFilter = argv[++i];
@@ -207,9 +210,9 @@ int dispatchProveEquivArgs(int argc, char** argv) {
         }
     }
     if (oldPath.empty() || newPath.empty()) {
-        return fail("error: usage: bronze prove-equiv <old.js> <new.js> [--fn <name>] [--json]\n");
+        return fail("error: usage: bronze prove-equiv <old.js> <new.js> [--fn <name>] [--changed] [--json]\n");
     }
-    return runProveEquivCmd(oldPath, newPath, fnFilter, jsonOutput, nullptr, moduleRoots, importMapPath);
+    return runProveEquivCmd(oldPath, newPath, fnFilter, jsonOutput, nullptr, moduleRoots, importMapPath, changedOnly);
 }
 
 int dispatchSynthTestsArgs(int argc, char** argv) {

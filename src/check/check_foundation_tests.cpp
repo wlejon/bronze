@@ -15,6 +15,7 @@
 #include "check/prove_equiv.h"
 #include "check/prove_equiv_heap.h"
 #include "check/prove_equiv_sym.h"
+#include "check/prove_fn.h"
 #include "check/solve_fn.h"
 #include "lex/lexer.h"
 #include "lower/lower.h"
@@ -251,6 +252,180 @@ TEST_CASE("this: a class's methods call its own methods, not a builtin of the sa
     CHECK(swapFrom->status == check::EquivStatus::Counterexample);
     REQUIRE(swapFrom->sameObjectAs.size() == 1);
     CHECK(swapFrom->sameObjectAs[0] == "this");
+}
+
+TEST_CASE("calls outside the module: the same calls on the same state are the same, nothing else is") {
+    auto rep = check::proveSourceEquiv(
+        "function nOrder(o) { o.a(); o.b(); return 1; }\n"
+        "function nArgs(o, x, y) { o.f(x, y); return 1; }\n"
+        "function nMoved(o) { o.x = 1; o.h(); return 0; }\n"
+        "function nLocal(o) { o.h({ x: 1 }); return 0; }\n"
+        "function nArray(o) { o.h([1, 2]); return 0; }\n"
+        "function nString(o) { o.h('ab'); return 0; }\n"
+        "function nPlus(o) { return o.g() + 1; }\n"
+        "function nUnary(o) { return o.g(); }\n"
+        "function nCmp(o) { return o.g() === 0 ? 1 : 2; }\n"
+        "function nMath(o) { return Math.max(o.g(), 1); }\n"
+        "function nReadAfter(o) { const a = o.x; o.h(); return o.x - a; }\n"
+        "function nEscaped(o) { const v = { x: 1 }; o.h(v); return v.x; }\n"
+        "function nFieldObj(o) { const p = o.p; o.h(); return p === o.p ? 1 : 2; }\n"
+        "function nDropped(o) { o.h(); return 1; }\n"
+        "function nTwice(o) { o.h(); o.h(); return 0; }\n"
+        "function pRet(o) { const r = o.h(1); return r; }\n"
+        "function pSum(o) { o.a(); const v = o.x; return v + v; }\n"
+        "function pBranch(o) { if (o.isOn()) return 1; return 2; }\n"
+        "function pString(o) { const s = 'ab'; const t = {}; t.k = 1; o.h(s); return t.k; }\n"
+        "function pCount(o) { o.count += 1; o.el.update(o.count); return 0; }\n"
+        "function pLocalKept(o) { const v = { x: 1 }; o.h(); return v.x; }\n"
+        "function pStore(o) { o.v = o.g(); return o.v; }\n",
+        "function nOrder(o) { o.b(); o.a(); return 1; }\n"
+        "function nArgs(o, x, y) { o.f(y, x); return 1; }\n"
+        "function nMoved(o) { o.h(); o.x = 1; return 0; }\n"
+        "function nLocal(o) { o.h({ x: 2 }); return 0; }\n"
+        "function nArray(o) { o.h([1, 3]); return 0; }\n"
+        "function nString(o) { o.h('ac'); return 0; }\n"
+        "function nPlus(o) { return 1 + o.g(); }\n"
+        "function nUnary(o) { return +o.g(); }\n"
+        "function nCmp(o) { return !o.g() ? 1 : 2; }\n"
+        "function nMath(o) { const v = o.g(); return v > 1 ? v : 1; }\n"
+        "function nReadAfter(o) { o.h(); return 0; }\n"
+        "function nEscaped(o) { const v = { x: 1 }; o.h(v); return 1; }\n"
+        "function nFieldObj(o) { o.h(); return 1; }\n"
+        "function nDropped(o) { return 1; }\n"
+        "function nTwice(o) { o.h(); return 0; }\n"
+        "function pRet(o) { return o.h(1); }\n"
+        "function pSum(o) { o.a(); return 2 * o.x; }\n"
+        "function pBranch(o) { return o.isOn() ? 1 : 2; }\n"
+        "function pString(o) { o.h('ab'); return 1; }\n"
+        "function pCount(o) { const c = o.count + 1; o.count = c; o.el.update(c); return 0; }\n"
+        "function pLocalKept(o) { o.h(); return 1; }\n"
+        "function pStore(o) { return (o.v = o.g()); }\n");
+    for (const auto& f : rep.functions) {
+        if (f.name[0] == 'p') {
+            CHECK_MESSAGE(f.status == check::EquivStatus::Equivalent, f.name, ": ", f.detail);
+            CHECK_MESSAGE(f.detail.find("calls outside the module") != std::string::npos, f.name, ": ", f.detail);
+        } else {
+            CHECK_MESSAGE(f.status == check::EquivStatus::Unknown, f.name, ": ", f.detail);
+        }
+    }
+    CHECK(rep.functions.size() == 22);
+
+    // A method of the module, changed, is not taken for a call outside it.
+    auto sib = check::proveSourceEquiv(
+        "class C { other() { return 1; } }\nfunction f(o) { return o.other(); }\n",
+        "class C { other() { return 2; } }\nfunction f(o) { return o.other(); }\n");
+    const auto* f = equivOf(sib, "f");
+    REQUIRE(f);
+    CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, f->detail);
+}
+
+TEST_CASE("a string from a ternary or a long concatenation is concatenated, never added") {
+    const std::string longLit(72, 'c');
+    auto rep = check::proveSourceEquiv(
+        "export const X = (p, r) => `f(${p})` + '" + longLit + "' + (r ? 'b' : '');\n"
+        "export const T = (q, r) => (q ? 'a' : '') + (r ? 'b' : '');\n"
+        "export const D = (q, r) => (q ? 'a' : '') + (r ? 'b' : '');\n"
+        "export const Y = (p, r) => `f(${p}) {\\n` + 'aaaaaaaaaaaa\\n' + 'bbbbbbbbbbbb\\n' +\n"
+        "    (r ? 'dddddddddddd\\n' + 'eeeeeeeeeeee\\n' + 'ff\\n' : '') + 'gggggggggggg\\n' + '}\\n';\n",
+        "export const X = (p, r) => `f(${p})` + '" + longLit + "' + (r ? 'b' : '');\n"
+        "export const T = (q, r) => (q ? 'a' : '') + (r ? 'b' : '');\n"
+        "export const D = (q, r) => (q ? 'a' : '') + (r ? 'bb' : '');\n"
+        "export const Y = (p, r) => `f(${p}) {\\n` + 'aaaaaaaaaaaa\\n' + 'bbbbbbbbbbbb\\n' + 'cc\\n' +\n"
+        "    (r ? 'dddddddddddd\\n' + 'eeeeeeeeeeee\\n' + 'ff\\n' : '') + 'gggggggggggg\\n' + '}\\n';\n");
+    for (const char* n : {"X", "T"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE((f->status == check::EquivStatus::Equivalent || f->status == check::EquivStatus::Bounded), n,
+                      ": ", f->detail);
+        CHECK(f->detail.find("2^53") == std::string::npos);
+    }
+    const auto* d = equivOf(rep, "D");
+    REQUIRE(d);
+    CHECK(d->status == check::EquivStatus::Counterexample);
+    // A line added to a long template: a difference of strings, not of the
+    // doubles their encodings would be as numbers.
+    const auto* y = equivOf(rep, "Y");
+    REQUIRE(y);
+    CHECK_MESSAGE(y->status == check::EquivStatus::Counterexample, y->detail);
+    CHECK(!y->floatValues);
+}
+
+TEST_CASE("prove-equiv pairs same-named functions by place and order, never by name alone") {
+    const char* oldSrc =
+        "export const fs = [function (x) { return x + 1; }, function (x) { return x * 2; }];\n";
+    // The second callback is rewritten; each is paired with its own.
+    auto rep = check::proveSourceEquiv(
+        oldSrc, "export const fs = [function (x) { return x + 1; }, function (x) { return x + x; }];\n");
+    REQUIRE(rep.functions.size() == 2);
+    for (const auto& f : rep.functions) CHECK_MESSAGE(f.status == check::EquivStatus::Equivalent, f.detail);
+
+    // One inserted between: the unchanged first is paired, the rest are not
+    // guessed at.
+    il::Module oldMod, newMod;
+    REQUIRE(check::lowerSingleSourceForEquiv(oldSrc, "old.js", oldMod));
+    REQUIRE(check::lowerSingleSourceForEquiv(
+        "export const fs = [function (x) { return x + 1; }, function (y) { return 0; },"
+        " function (x) { return x + x; }];\n",
+        "new.js", newMod));
+    auto ins = check::proveModuleEquiv(oldMod, newMod, "", true);
+    CHECK(ins.functions.empty());
+    CHECK(ins.unchanged.size() == 1);
+    CHECK(ins.unpaired.size() == 1);
+    CHECK(!ins.allEquivalent());
+}
+
+TEST_CASE("integers that may pass 2^53 are compared as the doubles JS computes") {
+    auto rep = check::proveSourceEquiv(
+        "function lenSq(x, y) { return x * x + y * y; }\n"
+        "function dot(o) { return o.x * o.x + o.y * o.y; }\n"
+        "function off(x) { return x * x + 1; }\n"
+        "function assoc(a, b, c) { return (a * a + b * b) + c * c; }\n",
+        "function lenSq(x, y) { return y * y + x * x; }\n"
+        "function dot(o) { const x = o.x, y = o.y; return y * y + x * x; }\n"
+        "function off(x) { return x * x; }\n"
+        "function assoc(a, b, c) { return a * a + (b * b + c * c); }\n");
+    for (const char* n : {"lenSq", "dot"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK(f->detail.find("as doubles") != std::string::npos);
+    }
+    const auto* off = equivOf(rep, "off");
+    REQUIRE(off);
+    CHECK(off->status == check::EquivStatus::Counterexample);
+    CHECK(off->floatValues);
+    // Sums past 2^53 round: the order they are added in is seen.
+    const auto* assoc = equivOf(rep, "assoc");
+    REQUIRE(assoc);
+    CHECK(assoc->status == check::EquivStatus::Counterexample);
+}
+
+TEST_CASE("prove: a class's method, with its other methods in view") {
+    check::ProveOptions opts;
+    opts.method = "area";
+    opts.synthesizeTests = false;
+    opts.equivalentToSource =
+        "class R { w() { return this.b - this.a; } area() { const k = this.w(); return k + k + k; } }";
+    auto same = check::proveJsFunction(
+        "class { w() { return this.b - this.a; } area() { return this.w() * 3; } }", opts);
+    CHECK_MESSAGE(same.error.empty(), same.error);
+    CHECK_MESSAGE(same.equivalent, same.equivalenceDetail);
+    opts.equivalentToSource =
+        "class R { w() { return this.b - this.a; } area() { const k = this.w(); return k * k; } }";
+    auto sq = check::proveJsFunction(
+        "class { w() { return this.b - this.a; } area() { return this.w() * this.w(); } }", opts);
+    CHECK_MESSAGE(sq.equivalent, sq.equivalenceDetail);
+
+    opts.equivalentToSource =
+        "class R { w() { return this.a - this.b; } area() { const k = this.w(); return k + k + k; } }";
+    auto diff = check::proveJsFunction(
+        "class { w() { return this.b - this.a; } area() { return this.w() * 3; } }", opts);
+    CHECK(!diff.equivalent);
+    CHECK(diff.hasCounterexample);
+
+    check::ProveOptions notClass;
+    notClass.method = "area";
+    CHECK(!check::proveJsFunction("function area() { return 1; }", notClass).error.empty());
 }
 
 TEST_CASE("EUF Congruence across Math Transcendentals in proveSourceEquivalent") {

@@ -235,7 +235,8 @@ const char* equivStatusTag(EquivStatus status) {
 }
 
 bool ProveEquivReport::allEquivalent() const {
-    if (functions.empty()) return false;
+    if (!unpaired.empty()) return false;
+    if (functions.empty()) return !unchanged.empty();
     for (const auto& f : functions) {
         if (f.status != EquivStatus::Equivalent) return false;
     }
@@ -296,7 +297,21 @@ std::string ProveEquivReport::renderText() const {
                << ", new = " << (f.newThrows ? std::string("throws") : cexValueText(f.newReturnValue, f.floatValues));
         } else if (f.status == EquivStatus::Unknown && !f.detail.empty()) {
             os << " (" << f.detail << ")";
+        } else if (f.status == EquivStatus::Equivalent) {
+            // What the proof takes for granted.
+            const size_t at = f.detail.find(" (calls outside the module");
+            if (at != std::string::npos) os << f.detail.substr(at);
         }
+        os << "\n";
+    }
+    if (!unchanged.empty()) {
+        os << unchanged.size() << " unchanged (not compared):";
+        for (const auto& n : unchanged) os << " " << n;
+        os << "\n";
+    }
+    if (!unpaired.empty()) {
+        os << unpaired.size() << " not paired (added or removed beside same-named functions, not compared):";
+        for (const auto& n : unpaired) os << " " << n;
         os << "\n";
     }
     return os.str();
@@ -355,7 +370,18 @@ std::string ProveEquivReport::renderJson() const {
         }
         os << "}";
     }
-    os << "],\"allEquivalent\":" << (allEquivalent() ? "true" : "false") << "}\n";
+    os << "]";
+    if (!unchanged.empty()) {
+        os << ",\"unchanged\":[";
+        for (size_t i = 0; i < unchanged.size(); ++i) os << (i ? "," : "") << "\"" << jsonEscape(unchanged[i]) << "\"";
+        os << "]";
+    }
+    if (!unpaired.empty()) {
+        os << ",\"unpaired\":[";
+        for (size_t i = 0; i < unpaired.size(); ++i) os << (i ? "," : "") << "\"" << jsonEscape(unpaired[i]) << "\"";
+        os << "]";
+    }
+    os << ",\"allEquivalent\":" << (allEquivalent() ? "true" : "false") << "}\n";
     return os.str();
 }
 
@@ -386,7 +412,8 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
                                                int32_t domainMin,
                                                int32_t domainMax,
                                                const Aliasing* al,
-                                               RunObjects* objs) {
+                                               RunObjects* objs,
+                                               bool intArgsOverDoubles = false) {
     const std::vector<std::string>* argRootPaths = al ? &al->argRoot : nullptr;
     using brass::verify::BVContext;
     using brass::verify::BVNodeId;
@@ -411,15 +438,23 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         res.paramNames.push_back(pname);
     }
 
-    const bool floatMode = (domainMin == INT32_MIN && domainMax == INT32_MAX) &&
-                           (functionRequiresFloatMode(oldMod, oldFn) || functionRequiresFloatMode(newMod, newFn));
+    // intArgsOverDoubles: integer arguments (in the domain) computed with as
+    // doubles, as JS does, where an integer result could pass 2^53.
+    const bool floatMode = intArgsOverDoubles ||
+                           ((domainMin == INT32_MIN && domainMax == INT32_MAX) &&
+                            (functionRequiresFloatMode(oldMod, oldFn) || functionRequiresFloatMode(newMod, newFn)));
     res.floatValues = floatMode;
 
     BVContext ctx;
     std::vector<BVNodeId> argNodes;
+    std::vector<BVNodeId> argInts;  // intArgsOverDoubles: each argument's integer
     argNodes.reserve(numParams);
     for (uint32_t i = 0; i < numParams; ++i) {
-        if (floatMode) {
+        if (intArgsOverDoubles) {
+            BVNodeId asInt = ctx.make_sext(ctx.make_var("arg_" + std::to_string(i), 32), 32);
+            argInts.push_back(asInt);
+            argNodes.push_back(ctx.make_unary(BVOp::SiToFp, asInt, 64));
+        } else if (floatMode) {
             argNodes.push_back(ctx.make_var("arg_" + std::to_string(i), 64, true));
         } else {
             BVNodeId raw32 = ctx.make_var("arg_" + std::to_string(i), 32);
@@ -430,6 +465,9 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     SymbolicHeapTable heapTable(ctx, floatMode);
     heapTable.setDomainBounds(domainMin, domainMax);
     heapTable.setAllowUfCalls(true);
+    heapTable.setOpaqueCalls(true);
+    heapTable.addModuleNames(oldMod);
+    heapTable.addModuleNames(newMod);
     heapTable.setPreferStringSeq(functionUsesStringOps(oldMod, oldFn) || functionUsesStringOps(newMod, newFn));
     // A parameter that is one object with others has that object's token as
     // its value (so === sees them as one); it is not an int32 of the domain.
@@ -492,6 +530,17 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         }
     }
 
+    // An integer that may pass 2^53 is no longer exact as an int64: compare
+    // over doubles instead, with the arguments still integers in the domain.
+    if (!floatMode && ((!oldOk && oldReason.find("2^53") != std::string::npos) ||
+                       (!newOk && newReason.find("2^53") != std::string::npos))) {
+        FunctionEquivResult r = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
+                                                           domainMin, domainMax, al, objs, true);
+        if (r.status == EquivStatus::Equivalent || r.status == EquivStatus::Bounded) {
+            r.detail += " (computed as doubles, as JS does: past 2^53 an integer is rounded)";
+        }
+        return r;
+    }
     const bool aliased = al != nullptr && al->grouped;
     if (!oldOk || !newOk || oldHitUnroll || newHitUnroll) {
         // The inductive proof has no aliasing of its own: only the unaliased run takes it.
@@ -553,18 +602,42 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
                 }
             };
             for (size_t i = 0; i < argNodes.size(); ++i) {
-                if (!argIsObject[i]) constrainNode(argNodes[i]);
+                if (argIsObject[i]) continue;
+                constrainNode(intArgsOverDoubles ? argInts[i] : argNodes[i]);
             }
-            for (size_t i = 0; i < heapTable.varNodes().size(); ++i) {
-                const std::string& vp = heapTable.varPaths()[i];
-                if (heapTable.isBoundedLenPath(vp) || heapTable.isCharCodePath(vp)) continue;
-                constrainNode(heapTable.varNodes()[i]);
+            // Over doubles a field is any double; as integers, one in the domain.
+            if (!floatMode) {
+                for (size_t i = 0; i < heapTable.varNodes().size(); ++i) {
+                    const std::string& vp = heapTable.varPaths()[i];
+                    if (heapTable.isBoundedLenPath(vp) || heapTable.isCharCodePath(vp)) continue;
+                    constrainNode(heapTable.varNodes()[i]);
+                }
+                for (BVNodeId v : heapTable.havocValues()) constrainNode(v);
             }
         }
         return cond;
     };
+    // An argument's value in a model: an int32, a double's bits, or (over
+    // doubles with integer arguments) the bits of that integer as a double.
+    auto argOfModel = [&](const std::vector<uint64_t>& model, size_t i) -> int64_t {
+        if (intArgsOverDoubles) {
+            const double d = static_cast<double>(static_cast<int32_t>(model[i]));
+            int64_t bits = 0;
+            std::memcpy(&bits, &d, sizeof bits);
+            return bits;
+        }
+        return floatMode ? static_cast<int64_t>(model[i]) : static_cast<int64_t>(static_cast<int32_t>(model[i]));
+    };
 
+    // A proof that rests on calls outside the module says so.
+    std::string callsNote;
+    if (!heapTable.opaqueCallNames().empty()) {
+        callsNote = " (calls outside the module, taken to act the same in both and not to call back into it:";
+        for (const std::string& n : heapTable.opaqueCallNames()) callsNote += " " + n;
+        callsNote += ")";
+    }
     auto finalizeNoCounterexample = [&](std::string unbDetail) -> FunctionEquivResult {
+        unbDetail += callsNote;
         if (!isBounded) {
             res.status = EquivStatus::Equivalent;
             res.detail = std::move(unbDetail);
@@ -577,17 +650,16 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
                 const size_t totalVars = numParams + heapTable.varNodes().size();
                 std::vector<uint64_t> candModel = excSat.model;
                 if (candModel.size() < totalVars) candModel.resize(totalVars, 0);
-                if (floatMode) {
+                if (intArgsOverDoubles) {
+                    // Integer arguments and double fields: neither search fits.
+                } else if (floatMode) {
                     minimizeFloatCounterexampleModel(ctx, excDiff, totalVars, candModel);
                 } else {
                     minimizeCounterexampleModel(ctx, excDiff, totalVars, domainMin, domainMax, candModel);
                 }
                 std::vector<std::string> candNames = res.paramNames;
                 std::vector<int64_t> candArgs(numParams, 0);
-                for (uint32_t i = 0; i < numParams; ++i) {
-                    candArgs[i] = floatMode ? static_cast<int64_t>(candModel[i])
-                                            : static_cast<int64_t>(static_cast<int32_t>(candModel[i]));
-                }
+                for (uint32_t i = 0; i < numParams; ++i) candArgs[i] = argOfModel(candModel, i);
                 for (size_t i = 0; i < heapTable.varNodes().size(); ++i) {
                     candNames.push_back(heapTable.varPaths()[i]);
                     candArgs.push_back(floatMode ? static_cast<int64_t>(candModel[numParams + i])
@@ -617,13 +689,20 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         }
         res.status = EquivStatus::Bounded;
         res.bounds = combinedBounds;
-        res.detail = "proven equivalent for all inputs up to stated bounds";
+        res.detail = "proven equivalent for all inputs up to stated bounds" + callsNote;
         return res;
     };
 
     std::vector<std::string> checkedHeapPaths;
     BVNodeId heapMismatch = SymbolicHeapState::buildHeapMismatchCond(
         heapTable, oldFinalHeap, newFinalHeap, &checkedHeapPaths);
+    // The calls outside the module made, and what they did, are the same.
+    if (oldFinalHeap.world != newFinalHeap.world) {
+        BVNodeId ow = oldFinalHeap.world != 0 ? oldFinalHeap.world : heapTable.worldStart();
+        BVNodeId nw = newFinalHeap.world != 0 ? newFinalHeap.world : heapTable.worldStart();
+        BVNodeId worldDiff = ctx.make_binary(BVOp::Ne, ow, nw, 1);
+        heapMismatch = heapMismatch == 0 ? worldDiff : ctx.make_binary(BVOp::Or, heapMismatch, worldDiff);
+    }
 
     if (oldRetNode == newRetNode && oldKind == newKind && heapMismatch == 0 &&
         oldThrewNode == newThrewNode) {
@@ -679,14 +758,19 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     if (satRes.status == SolveOutcome::Sat) {
         if (brass::verify::cone_has_arrays_or_uf(ctx, badCond)) {
             res.status = EquivStatus::Unknown;
-            res.detail = "unproven under abstract array/UF theory";
+            res.detail = callsNote.empty()
+                             ? "unproven under abstract array/UF theory"
+                             : "not proven: the versions may differ in, or through, their calls outside the module" +
+                                   callsNote.substr(callsNote.find(':'), callsNote.size() - 1 - callsNote.find(':'));
             return res;
         }
         res.status = EquivStatus::Counterexample;
         const size_t totalVars = numParams + heapTable.varNodes().size();
         std::vector<uint64_t> bestModel = satRes.model;
         if (bestModel.size() < totalVars) bestModel.resize(totalVars, 0);
-        if (floatMode) {
+        if (intArgsOverDoubles) {
+            // Integer arguments and double fields: neither search fits.
+        } else if (floatMode) {
             minimizeFloatCounterexampleModel(ctx, badCond, totalVars, bestModel);
         } else {
             minimizeCounterexampleModel(ctx, badCond, totalVars, domainMin, domainMax, bestModel);
@@ -696,11 +780,7 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
             }
         }
         res.counterexampleArgs.resize(numParams, 0);
-        for (uint32_t i = 0; i < numParams; ++i) {
-            res.counterexampleArgs[i] = floatMode
-                ? static_cast<int64_t>(bestModel[i])
-                : static_cast<int64_t>(static_cast<int32_t>(bestModel[i]));
-        }
+        for (uint32_t i = 0; i < numParams; ++i) res.counterexampleArgs[i] = argOfModel(bestModel, i);
         if (!heapTable.varNodes().empty()) {
             for (size_t i = 0; i < heapTable.varNodes().size(); ++i) {
                 res.paramNames.push_back(heapTable.varPaths()[i]);
@@ -1053,10 +1133,140 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
     return base;
 }
 
+namespace {
+
+// The functions of `mod` a method call by `key` may run: those named `key`,
+// `Cls.key` or `x_key` (findMethodCalleeInModule's resolution).
+std::vector<uint32_t> methodsNamed(const il::Module& mod, const std::string& key) {
+    std::vector<uint32_t> out;
+    auto endsWith = [](const std::string& s, const std::string& suf) {
+        return s.size() > suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0;
+    };
+    for (size_t i = 0; i < mod.functions.size(); ++i) {
+        const auto& f = mod.functions[i];
+        if (f.isExternal || f.isEntryPoint || f.name == "main") continue;
+        if (f.name == key || f.displayName == key || endsWith(f.displayName, "." + key) ||
+            endsWith(f.name, "." + key) || endsWith(f.name, "_" + key)) {
+            out.push_back(static_cast<uint32_t>(i));
+        }
+    }
+    return out;
+}
+
+// Whether `a` and `b` are the same IL, and so is every function they call,
+// make or name, pairwise (a cycle is taken as the same).
+bool sameFunctionDeep(const il::Module& modA, uint32_t ai, const il::Module& modB, uint32_t bi,
+                      std::set<std::pair<uint32_t, uint32_t>>& assumed) {
+    if (ai >= modA.functions.size() || bi >= modB.functions.size()) return false;
+    if (!assumed.insert({ai, bi}).second) return true;
+    const il::Function& a = modA.functions[ai];
+    const il::Function& b = modB.functions[bi];
+    if (a.isExternal != b.isExternal) return false;
+    if (!ilFunctionsIdentical(modA, a, modB, b)) return false;
+    for (size_t bk = 0; bk < a.blocks.size(); ++bk) {
+        for (size_t ik = 0; ik < a.blocks[bk].instructions.size(); ++ik) {
+            const auto& ia = a.blocks[bk].instructions[ik];
+            const auto& ib = b.blocks[bk].instructions[ik];
+            if (ia.op == il::Op::Call || ia.op == il::Op::CreateFunction || ia.op == il::Op::FunctionRef) {
+                if (!sameFunctionDeep(modA, ia.calleeIndex, modB, ib.calleeIndex, assumed)) return false;
+            }
+            if ((ia.directTarget != il::Instruction::kNoDirectTarget) !=
+                (ib.directTarget != il::Instruction::kNoDirectTarget)) {
+                return false;
+            }
+            if (ia.directTarget != il::Instruction::kNoDirectTarget &&
+                !sameFunctionDeep(modA, ia.directTarget, modB, ib.directTarget, assumed)) {
+                return false;
+            }
+            if ((ia.op == il::Op::MethodCall || ia.op == il::Op::MethodCallSpread) &&
+                ia.keyIndex < modA.keyConstants.size()) {
+                const auto ma = methodsNamed(modA, modA.keyConstants[ia.keyIndex]);
+                const auto mb = methodsNamed(modB, modA.keyConstants[ia.keyIndex]);
+                if (ma.size() != mb.size()) return false;
+                for (size_t m = 0; m < ma.size(); ++m) {
+                    if (!sameFunctionDeep(modA, ma[m], modB, mb[m], assumed)) return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// Each comparable function grouped by its place: the path of the functions
+// that create it (each named with its ordinal among same-named siblings)
+// and its own name, the group in source order.
+struct ModuleLayout {
+    std::map<std::string, std::vector<uint32_t>> groups;
+};
+
+ModuleLayout layoutOf(const il::Module& m) {
+    const uint32_t n = static_cast<uint32_t>(m.functions.size());
+    std::vector<uint32_t> parent(n, UINT32_MAX);
+    for (int pass = 0; pass < 2; ++pass) {  // CreateFunction first, then FunctionRef
+        const il::Op want = pass == 0 ? il::Op::CreateFunction : il::Op::FunctionRef;
+        for (uint32_t i = 0; i < n; ++i) {
+            for (const auto& blk : m.functions[i].blocks) {
+                for (const auto& inst : blk.instructions) {
+                    if (inst.op == want && inst.calleeIndex < n && inst.calleeIndex != i &&
+                        parent[inst.calleeIndex] == UINT32_MAX) {
+                        parent[inst.calleeIndex] = i;
+                    }
+                }
+            }
+        }
+    }
+    auto comparable = [&](uint32_t i) {
+        const il::Function& f = m.functions[i];
+        return !f.isExternal && !f.isEntryPoint && f.name != "main";
+    };
+    // Siblings of one parent by name, in source order, give each its ordinal.
+    std::map<std::pair<uint32_t, std::string>, std::vector<uint32_t>> siblings;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (comparable(i)) siblings[{parent[i], effectiveFnName(m.functions[i])}].push_back(i);
+    }
+    std::vector<uint32_t> ordinal(n, 0);
+    for (auto& [k, list] : siblings) {
+        std::stable_sort(list.begin(), list.end(), [&](uint32_t a, uint32_t b) {
+            return m.functions[a].sourceBegin < m.functions[b].sourceBegin;
+        });
+        for (size_t o = 0; o < list.size(); ++o) ordinal[list[o]] = static_cast<uint32_t>(o);
+    }
+    std::vector<std::string> path(n);
+    std::vector<char> done(n, 0);
+    std::function<const std::string&(uint32_t, int)> pathOf = [&](uint32_t i, int depth) -> const std::string& {
+        if (done[i]) return path[i];
+        done[i] = 1;  // a cycle (it cannot be one) ends here
+        std::string p;
+        if (parent[i] != UINT32_MAX && depth < 64) p = pathOf(parent[i], depth + 1);
+        if (comparable(i)) p += "/" + effectiveFnName(m.functions[i]) + "#" + std::to_string(ordinal[i]);
+        path[i] = std::move(p);
+        return path[i];
+    };
+    ModuleLayout lay;
+    for (auto& [k, list] : siblings) {
+        const std::string parentPath = k.first == UINT32_MAX ? std::string() : pathOf(k.first, 0);
+        lay.groups[parentPath + "/" + k.second] = list;
+    }
+    return lay;
+}
+
+}  // namespace
+
 ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
                                   const il::Module& newMod,
-                                  const std::string& fnFilter) {
+                                  const std::string& fnFilter,
+                                  bool changedOnly) {
     ProveEquivReport report;
+    auto indexOf = [](const il::Module& m, const il::Function& f) {
+        for (size_t i = 0; i < m.functions.size(); ++i) {
+            if (&m.functions[i] == &f) return static_cast<uint32_t>(i);
+        }
+        return UINT32_MAX;
+    };
+    auto unchanged = [&](const il::Function& o, const il::Function& n) {
+        std::set<std::pair<uint32_t, uint32_t>> assumed;
+        return changedOnly && sameFunctionDeep(oldMod, indexOf(oldMod, o), newMod, indexOf(newMod, n), assumed);
+    };
 
     if (!fnFilter.empty()) {
         const il::Function* oldFn = nullptr;
@@ -1082,29 +1292,81 @@ ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
             report.functions.push_back(std::move(missing));
             return report;
         }
+        if (unchanged(*oldFn, *newFn)) {
+            report.unchanged.push_back(effectiveFnName(*oldFn));
+            return report;
+        }
         report.functions.push_back(compareIlFunctionPair(oldMod, *oldFn, newMod, *newFn));
         return report;
     }
 
-    for (const auto& oldFn : oldMod.functions) {
-        if (oldFn.isExternal || oldFn.isEntryPoint || oldFn.name == "main") continue;
-        const std::string& oldKey = effectiveFnName(oldFn);
-        const il::Function* matchedNew = nullptr;
-        for (const auto& newFn : newMod.functions) {
-            if (newFn.isExternal || newFn.isEntryPoint || newFn.name == "main") continue;
-            if (effectiveFnName(newFn) == oldKey ||
-                functionMatchesName(newFn, oldKey) ||
-                functionMatchesName(oldFn, effectiveFnName(newFn))) {
-                matchedNew = &newFn;
-                break;
+    // Functions are paired by where they are: the functions that create
+    // them, outermost first, and their name. Same-named siblings (the
+    // callbacks of a module, two `pick`s) are aligned in source order on
+    // those left unchanged; between two such, an equal run is paired in
+    // order, and an unequal one (a function added or removed there) is not
+    // paired at all, never a guess that compares two different functions.
+    const ModuleLayout oldLay = layoutOf(oldMod);
+    const ModuleLayout newLay = layoutOf(newMod);
+    for (const auto& [groupKey, oldList] : oldLay.groups) {
+        auto it = newLay.groups.find(groupKey);
+        const std::vector<uint32_t> empty;
+        const std::vector<uint32_t>& newList = it == newLay.groups.end() ? empty : it->second;
+        auto same = [&](uint32_t o, uint32_t n) {
+            std::set<std::pair<uint32_t, uint32_t>> assumed;
+            return sameFunctionDeep(oldMod, o, newMod, n, assumed);
+        };
+        // LCS over "unchanged", then pair the equal runs between anchors.
+        const size_t no = oldList.size(), nn = newList.size();
+        std::vector<std::vector<uint16_t>> lcs(no + 1, std::vector<uint16_t>(nn + 1, 0));
+        std::vector<std::vector<char>> eq(no, std::vector<char>(nn, 0));
+        for (size_t i = no; i-- > 0;) {
+            for (size_t j = nn; j-- > 0;) {
+                eq[i][j] = same(oldList[i], newList[j]) ? 1 : 0;
+                lcs[i][j] = eq[i][j] ? static_cast<uint16_t>(lcs[i + 1][j + 1] + 1)
+                                     : std::max(lcs[i + 1][j], lcs[i][j + 1]);
             }
         }
-        if (matchedNew) {
-            report.functions.push_back(compareIlFunctionPair(oldMod, oldFn, newMod, *matchedNew));
+        std::vector<std::pair<size_t, size_t>> anchors;
+        for (size_t i = 0, j = 0; i < no && j < nn;) {
+            if (eq[i][j] && lcs[i][j] == lcs[i + 1][j + 1] + 1) {
+                anchors.push_back({i, j});
+                ++i, ++j;
+            } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
+                ++i;
+            } else {
+                ++j;
+            }
+        }
+        anchors.push_back({no, nn});
+        size_t pi = 0, pj = 0;
+        for (const auto& [ai, aj] : anchors) {
+            if (ai - pi == aj - pj) {
+                for (size_t k = 0; k < ai - pi; ++k) {
+                    const il::Function& o = oldMod.functions[oldList[pi + k]];
+                    const il::Function& n = newMod.functions[newList[pj + k]];
+                    if (unchanged(o, n)) {
+                        report.unchanged.push_back(effectiveFnName(o));
+                    } else {
+                        report.functions.push_back(compareIlFunctionPair(oldMod, o, newMod, n));
+                    }
+                }
+            } else {
+                for (size_t k = pi; k < ai; ++k) report.unpaired.push_back(effectiveFnName(oldMod.functions[oldList[k]]));
+            }
+            if (ai < no) {
+                const il::Function& o = oldMod.functions[oldList[ai]];
+                if (changedOnly) {
+                    report.unchanged.push_back(effectiveFnName(o));
+                } else {
+                    report.functions.push_back(compareIlFunctionPair(oldMod, o, newMod, newMod.functions[newList[aj]]));
+                }
+            }
+            pi = ai + 1, pj = aj + 1;
         }
     }
 
-    if (report.functions.empty()) {
+    if (report.functions.empty() && report.unchanged.empty() && report.unpaired.empty()) {
         const il::Function* oldMain = nullptr;
         const il::Function* newMain = nullptr;
         for (const auto& f : oldMod.functions) {
@@ -1401,7 +1663,8 @@ int runProveEquiv(const std::string& oldPath,
                   std::ostream& out,
                   std::ostream& err,
                   const std::vector<modules::ModuleRoot>& moduleRoots,
-                  const std::string& importMapPath) {
+                  const std::string& importMapPath,
+                  bool changedOnly) {
     il::Module oldMod;
     il::Module newMod;
     std::string errMsg;
@@ -1414,7 +1677,7 @@ int runProveEquiv(const std::string& oldPath,
         return 1;
     }
 
-    ProveEquivReport report = proveModuleEquiv(oldMod, newMod, fnFilter);
+    ProveEquivReport report = proveModuleEquiv(oldMod, newMod, fnFilter, changedOnly);
     if (report.empty()) {
         err << "error: no matching functions found to compare between " << oldPath << " and " << newPath << "\n";
         return 1;

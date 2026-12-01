@@ -58,6 +58,10 @@ struct SymState {
     uint32_t moduleCtorIdx = UINT32_MAX;
     std::unordered_map<il::ValueId, uint32_t> ctorOf;
     std::unordered_set<il::ValueId> undefValues;
+    // Strings held only as a value, with no sequence to read: a concatenation
+    // too long for one, and a merge of two branches' strings. `+` on one is
+    // concatenation, never a number's addition.
+    std::unordered_set<il::ValueId> hashedStrings;
     std::unordered_set<uint64_t> envUndef;
     std::unordered_map<il::BlockId, uint32_t> loopHeaderVisits;
     bool symbolicLoopActive = false;
@@ -179,6 +183,24 @@ private:
                               uint32_t inlineDepth,
                               SymState& state,
                               il::BlockId& outJoinBlk);
+    // A call outside the module (SymbolicHeapTable::opaqueCalls): `name`
+    // keys its functions, `method` is the name a module function would have
+    // (a call by a name the module defines is refused with `refusal`), and
+    // `operands` are its receiver and arguments; `callee`, when not
+    // kNoValue, is the function value called.
+    SymEvalOutcome evalOpaqueCall(const il::Instruction& inst,
+                                  const std::string& name,
+                                  const std::string& method,
+                                  il::ValueId callee,
+                                  const std::vector<il::ValueId>& operands,
+                                  SymState& state,
+                                  const std::string& refusal);
+    // Whether `n` is (on some path) the result of a call outside the module:
+    // a value of no known type, which only a few operations may use.
+    bool isOpaqueResult(brass::verify::BVNodeId n, int depth = 0) const;
+    bool anyOpaqueOperand(const il::Instruction& inst, size_t from, const SymState& state) const;
+    // Why `inst` may not use the result of such a call it is given, or empty.
+    std::string opaqueUseRefusal(const il::Instruction& inst, const SymState& state) const;
     SymEvalOutcome evalConstructOp(const il::Instruction& inst, uint32_t inlineDepth, SymState& state);
     SymEvalOutcome evalMethodCallOp(const il::Instruction& inst, uint32_t inlineDepth, SymState& state);
     SymEvalOutcome evalDynamicCallOp(const il::Instruction& inst, uint32_t inlineDepth, SymState& state);

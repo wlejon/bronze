@@ -83,6 +83,8 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
         initState.heap.propGlobalRefs = callerHeap->propGlobalRefs;
         initState.heap.refinedIntervals = callerHeap->refinedIntervals;
         initState.heap.localObjCounter = callerHeap->localObjCounter;
+        initState.heap.world = callerHeap->world;
+        initState.heap.escapedLocals = callerHeap->escapedLocals;
     } else if (inlineDepth == 0) {
         for (const auto& [from, to] : seedAliases_) initState.heap.propObjAliases[from] = to;
     }
@@ -301,11 +303,13 @@ void SymbolicIlBuilder::applyEdgeArgsInPlace(const il::Function& fn,
     std::vector<std::pair<il::ValueId, BVNodeId>> updates;
     std::vector<std::pair<il::ValueId, bool>> undefUpdates;
     std::vector<std::pair<il::ValueId, BVNodeId>> kindUpdates;
+    std::vector<std::pair<il::ValueId, bool>> hashedUpdates;
     updates.reserve(targetBlk.params.size());
     for (size_t k = 0; k < targetBlk.params.size() && k < edge.args.size(); ++k) {
         il::ValueId src = edge.args[k], dst = targetBlk.params[k].id;
         updates.emplace_back(dst, toBV64(getVal(state, src)));
         undefUpdates.emplace_back(dst, state.undefValues.count(src) > 0);
+        hashedUpdates.emplace_back(dst, state.hashedStrings.count(src) > 0);
         kindUpdates.emplace_back(dst, kindOf(state, src));
         state.heap.propagateAlias(src, dst);
         if (state.funcRefs.count(src)) state.funcRefs[dst] = state.funcRefs[src];
@@ -319,6 +323,10 @@ void SymbolicIlBuilder::applyEdgeArgsInPlace(const il::Function& fn,
     for (const auto& [dst, isU] : undefUpdates) {
         if (isU) state.undefValues.insert(dst);
         else state.undefValues.erase(dst);
+    }
+    for (const auto& [dst, isH] : hashedUpdates) {
+        if (isH) state.hashedStrings.insert(dst);
+        else state.hashedStrings.erase(dst);
     }
     for (const auto& [dst, kind] : kindUpdates) setKind(state, dst, kind);
 }
@@ -467,8 +475,12 @@ SymEvalOutcome SymbolicIlBuilder::invokeCallee(const il::Function& callee,
         SymbolicHeapState merged = SymbolicHeapState::mergeBranches(
             heapTable_, calleeThrew, state.heap, sub.finalHeap);
         state.heap.writes = std::move(merged.writes);
+        state.heap.world = merged.world;
+        state.heap.escapedLocals = std::move(merged.escapedLocals);
     } else {
         state.heap.writes = std::move(sub.finalHeap.writes);
+        state.heap.world = sub.finalHeap.world;
+        state.heap.escapedLocals = std::move(sub.finalHeap.escapedLocals);
     }
     if (sub.exceededBoundNode != 0 && sub.exceededBoundNode != zero1_) {
         state.exceededCond = (state.exceededCond == 0 || state.exceededCond == zero1_)
@@ -580,6 +592,204 @@ SymEvalOutcome SymbolicIlBuilder::evalConstructOp(const il::Instruction& inst,
     return {true, {}, false, zero64_, {}, {}, zero1_};
 }
 
+namespace {
+
+bool isFunctionToken(const BVContext& ctx, BVNodeId n, int depth = 0) {
+    if (n >= ctx.nodes().size() || depth > 8) return false;
+    const brass::verify::BVNode nd = ctx.nodes()[n];
+    if (nd.op == BVOp::Const) return (nd.imm >> 48) == 0x00F0u;
+    if (nd.op == BVOp::Ite) return isFunctionToken(ctx, nd.b, depth + 1) || isFunctionToken(ctx, nd.c, depth + 1);
+    return false;
+}
+
+void collectObjectTokens(const BVContext& ctx, BVNodeId n, std::vector<BVNodeId>& out, int depth = 0) {
+    if (n >= ctx.nodes().size() || depth > 8) return;
+    const brass::verify::BVNode nd = ctx.nodes()[n];
+    if (nd.op == BVOp::Const && (nd.imm >> 48) == 0x00B1u) out.push_back(n);
+    if (nd.op == BVOp::Ite) {
+        collectObjectTokens(ctx, nd.b, out, depth + 1);
+        collectObjectTokens(ctx, nd.c, out, depth + 1);
+    }
+}
+
+bool isLocalRoot(const std::string& root) { return root.rfind("__local_", 0) == 0; }
+
+}  // namespace
+
+bool SymbolicIlBuilder::isOpaqueResult(BVNodeId n, int depth) const {
+    if (n >= ctx_.nodes().size() || depth > 8) return false;
+    const brass::verify::BVNode nd = ctx_.nodes()[n];
+    if (nd.op == BVOp::UF) return ctx_.uf_symbol_name(nd.imm).rfind("result:", 0) == 0;
+    if (nd.op == BVOp::Ite) return isOpaqueResult(nd.b, depth + 1) || isOpaqueResult(nd.c, depth + 1);
+    return false;
+}
+
+bool SymbolicIlBuilder::anyOpaqueOperand(const il::Instruction& inst, size_t from, const SymState& state) const {
+    if (!heapTable_.opaqueCalls()) return false;
+    for (size_t k = from; k < inst.operands.size(); ++k) {
+        auto it = state.values.find(inst.operands[k]);
+        if (it != state.values.end() && isOpaqueResult(it->second)) return true;
+    }
+    return false;
+}
+
+std::string SymbolicIlBuilder::opaqueUseRefusal(const il::Instruction& inst, const SymState& state) const {
+    using Op = il::Op;
+    if (!heapTable_.opaqueCalls()) return {};
+    for (size_t k = 0; k < inst.operands.size(); ++k) {
+        auto it = state.values.find(inst.operands[k]);
+        if (it == state.values.end() || !isOpaqueResult(it->second)) continue;
+        // Passed on, stored, returned or tested for truth: the same in both
+        // versions whatever its type. Anything else depends on the type.
+        switch (inst.op) {
+            case Op::Ret: case Op::Box: case Op::KeepAlive: case Op::Call:
+            case Op::ArrayLiteral: case Op::ObjectLiteral:
+                continue;
+            case Op::Branch: case Op::NumTruthy:
+                if (k == 0) continue;
+                break;
+            case Op::Unbox:  // to a boolean: its truth
+                if (inst.type == il::Type::Bool) continue;
+                break;
+            case Op::PropSet: case Op::DefineOwnAttr: case Op::ArrayAppend: case Op::EnvSet:
+                if (k == 1) continue;
+                break;
+            case Op::ElemSet:
+                if (k == 2) continue;
+                break;
+            case Op::MethodCall: case Op::Construct:
+                if (k >= 1) continue;
+                break;
+            case Op::DynamicCall:
+                if (k >= 2) continue;
+                break;
+            default:
+                break;
+        }
+        return std::string("the result of a call outside the module (of no known type) is used as an operand (") +
+               il::opName(inst.op) + ")";
+    }
+    return {};
+}
+
+SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
+                                                 const std::string& name,
+                                                 const std::string& method,
+                                                 il::ValueId callee,
+                                                 const std::vector<il::ValueId>& operands,
+                                                 SymState& state,
+                                                 const std::string& refusal) {
+    auto refuse = [&](std::string why) {
+        return SymEvalOutcome{false, std::move(why), false, zero64_, {}, {}, zero1_};
+    };
+    if (!heapTable_.opaqueCalls() || inModuleInit_ || heapTable_.moduleDefines(method) ||
+        heapTable_.anySymbolicArrays() || !state.heap.symArrays.empty()) {
+        return refuse(refusal);
+    }
+    SymbolicHeapState& heap = state.heap;
+    std::vector<BVNodeId> key{heap.world != 0 ? heap.world : heapTable_.worldStart()};
+    if (callee != il::kNoValue) key.push_back(toBV64(getVal(state, callee)));
+    std::set<std::string> passed;  // the objects it is given
+    for (il::ValueId op : operands) {
+        const BVNodeId v = toBV64(getVal(state, op));
+        const std::string path = heap.lookupObjPath(op);
+        if (state.funcRefs.count(op) || isFunctionToken(ctx_, v) || heapTable_.isCallbackRoot(path)) {
+            return refuse("a function passed to " + name + " (outside the module) is not modelled");
+        }
+        if (heap.isStringValue(op)) {
+            // A string is its characters (a string is not changed).
+            if (heap.resolveObjPath(path).rfind("__strlit_", 0) == 0) {
+                key.push_back(v);
+            } else {
+                BoundedSeq seq;
+                loadBoundedSeq(state, op, /*asString=*/true, seq);
+                key.push_back(seq.len);
+                for (size_t i = 0; i < kMaxBoundedSeqLen; ++i) key.push_back(seq.elems[i]);
+            }
+            continue;
+        }
+        key.push_back(v);
+        key.push_back(state.undefValues.count(op) ? kindConst(kKindNullish) : kindOf(state, op));
+        if (!path.empty()) passed.insert(heap.resolveObjPath(path));
+    }
+
+    // What it can reach: every object not the function's own, the function's
+    // own objects it is given, and those reachable from them.
+    std::set<std::string> escaped = heap.escapedLocals;
+    for (const std::string& p : passed) {
+        const std::string root = SymbolicHeapState::rootOfPath(p);
+        if (isLocalRoot(root)) escaped.insert(root);
+    }
+    auto reachable = [&](const std::string& path) {
+        const std::string root = SymbolicHeapState::rootOfPath(path);
+        return !isLocalRoot(root) || escaped.count(root) > 0;
+    };
+    for (bool grew = true; grew;) {
+        grew = false;
+        auto reach = [&](const std::string& objPath) {
+            const std::string root = SymbolicHeapState::rootOfPath(objPath);
+            if (isLocalRoot(root) && escaped.insert(root).second) grew = true;
+        };
+        for (const auto& [k, v] : heap.propObjAliases) {
+            if (reachable(k)) reach(v);
+        }
+        for (const auto& [k, v] : heap.writes) {
+            if (!reachable(k)) continue;
+            std::vector<BVNodeId> toks;
+            collectObjectTokens(ctx_, v, toks);
+            for (BVNodeId t : toks) reach(heapTable_.pathOfToken(t));
+        }
+    }
+    for (const auto& [k, v] : heap.writes) {
+        if (!reachable(k)) continue;
+        if (isFunctionToken(ctx_, v)) {
+            return refuse("a function stored where " + name + " (outside the module) reaches it is not modelled");
+        }
+        key.push_back(ctx_.make_const(hashStringLiteral(k), 64));
+        key.push_back(v);
+    }
+
+    const BVNodeId after = ctx_.make_uf("call:" + name, key, 64);
+    const BVNodeId result = ctx_.make_uf("result:" + name, {after}, 64);
+    const BVNodeId kind = ctx_.make_uf("kind:" + name, {after}, kKindWidth);
+    const BVNodeId threw = ctx_.make_uf("throws:" + name, {after}, 1);
+    state.threwCond = (state.threwCond == 0 || state.threwCond == zero1_)
+                          ? threw : ctx_.make_binary(BVOp::Or, state.threwCond, threw, 1);
+
+    // After it, what it could reach is unknown (SymbolicHeapState::world).
+    for (auto it = heap.writes.begin(); it != heap.writes.end();) {
+        it = reachable(it->first) ? heap.writes.erase(it) : std::next(it);
+    }
+    for (auto it = heap.propObjAliases.begin(); it != heap.propObjAliases.end();) {
+        it = reachable(it->first) ? heap.propObjAliases.erase(it) : std::next(it);
+    }
+    // The elements of its arrays known by value (a string's are its own).
+    for (auto it = state.arrayValues.begin(); it != state.arrayValues.end();) {
+        const std::string p = heap.lookupObjPath(it->first);
+        const bool drop = !heap.isStringValue(it->first) && (p.empty() || reachable(heap.resolveObjPath(p)));
+        it = drop ? state.arrayValues.erase(it) : std::next(it);
+    }
+    for (auto it = state.envArrays.begin(); it != state.envArrays.end();) {
+        auto pIt = heap.envObjPaths.find(it->first);
+        const bool drop = pIt == heap.envObjPaths.end() ||
+                          (!heap.isStringPath(pIt->second) && reachable(heap.resolveObjPath(pIt->second)));
+        it = drop ? state.envArrays.erase(it) : std::next(it);
+    }
+    heap.escapedLocals = std::move(escaped);
+    heap.world = after;
+    heapTable_.noteOpaqueCall(name);
+    if (inst.result != il::kNoValue) {
+        state.values[inst.result] = result;
+        state.valueKind[inst.result] = kind;
+        heap.objPaths.erase(inst.result);
+        state.undefValues.erase(inst.result);
+        state.funcRefs.erase(inst.result);
+        state.ctorOf.erase(inst.result);
+        state.globalRefs.erase(inst.result);
+    }
+    return {true, {}, false, zero64_, {}, {}, zero1_};
+}
+
 SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
                                                    uint32_t inlineDepth,
                                                    SymState& state) {
@@ -594,7 +804,12 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
             return invokeCallee(*m, inst, 1, state.heap.lookupObjPath(inst.operands[0]), 0, inlineDepth, state);
         }
     }
+    // A builtin given the result of a call outside the module would take
+    // it for a number (or a string): its type is not known.
+    const bool opaqueArg = anyOpaqueOperand(inst, 1, state);
+    const char* opaqueArgReason = "the result of a call outside the module (of no known type) is passed to a builtin";
     if (state.globalRefs.count(inst.operands[0])) {
+        if (opaqueArg) return {false, opaqueArgReason, false, zero64_, {}, {}, zero1_};
         std::string gErr;
         if (tryEvalGlobalCall(state.globalRefs[inst.operands[0]], method, inst, state, gErr)) {
             if (!gErr.empty()) return {false, gErr, false, zero64_, {}, {}, zero1_};
@@ -602,8 +817,13 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
         }
     }
     SymEvalOutcome seqOut;
-    if (tryEvalSeqMethodCallOp(method, inst, state, seqOut)) {
-        return seqOut;
+    {
+        SymState probe = opaqueArg ? state : SymState{};
+        if (tryEvalSeqMethodCallOp(method, inst, opaqueArg ? probe : state, seqOut)) {
+            if (opaqueArg && method != "push") return {false, opaqueArgReason, false, zero64_, {}, {}, zero1_};
+            if (opaqueArg) state = std::move(probe);
+            return seqOut;
+        }
     }
     std::string recvPath = state.heap.lookupObjPath(inst.operands[0]);
     const il::Function* callee = (inst.directTarget != il::Instruction::kNoDirectTarget &&
@@ -611,13 +831,25 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
                                      ? &mod_.functions[inst.directTarget]
                                      : findMethodCalleeInModule(mod_, state.heap, recvPath, method);
     if (callee && !callee->isExternal) {
+        if (recvPath.empty() && callee->needsThis && !inModuleInit_ && !state.globalRefs.count(inst.operands[0])) {
+            // Its `this` would be the caller's: the receiver is not one the
+            // heap knows (an object read from a field after a call).
+            return {false, "method call on an object not known: " + method, false, zero64_, {}, {}, zero1_};
+        }
         return invokeCallee(*callee, inst, 1, recvPath, 0, inlineDepth, state);
     }
     if (inModuleInit_) {
         state.values[inst.result] = zero64_;
         return {true, {}, false, zero64_, {}, {}, zero1_};
     }
-    return {false, "unsupported method call: " + method, false, zero64_, {}, {}, zero1_};
+    // A method of `this` is its class's, whose other version may differ:
+    // never a call outside the module.
+    if (inst.operands[0] == state.receiverId || state.heap.resolveObjPath(recvPath) == "this") {
+        return {false, "unsupported method call: " + method, false, zero64_, {}, {}, zero1_};
+    }
+    const std::string recvName = state.globalRefs.count(inst.operands[0]) ? state.globalRefs[inst.operands[0]] : "";
+    return evalOpaqueCall(inst, recvName + "." + method, method, il::kNoValue, inst.operands, state,
+                          "unsupported method call: " + method);
 }
 
 namespace {
@@ -663,6 +895,10 @@ SymEvalOutcome SymbolicIlBuilder::evalDynamicCallOp(const il::Instruction& inst,
                                                     uint32_t inlineDepth,
                                                     SymState& state) {
     if (!inst.operands.empty() && state.globalRefs.count(inst.operands[0])) {
+        if (anyOpaqueOperand(inst, 2, state)) {
+            return {false, "the result of a call outside the module (of no known type) is passed to a builtin",
+                    false, zero64_, {}, {}, zero1_};
+        }
         std::string gErr;
         if (tryEvalGlobalCall(state.globalRefs[inst.operands[0]], "", inst, state, gErr)) {
             if (!gErr.empty()) return {false, gErr, false, zero64_, {}, {}, zero1_};
@@ -714,6 +950,11 @@ SymEvalOutcome SymbolicIlBuilder::evalDynamicCallOp(const il::Instruction& inst,
                                               ? invalidCond : ctx_.make_binary(BVOp::Or, state.threwCond, invalidCond, 1);
                     }
                     state.heap.writes = std::move(mergedHeap.writes);
+                    if (mergedHeap.world != state.heap.world) {
+                        state.heap.propObjAliases = std::move(mergedHeap.propObjAliases);
+                    }
+                    state.heap.world = mergedHeap.world;
+                    state.heap.escapedLocals = std::move(mergedHeap.escapedLocals);
                     if (inst.result != il::kNoValue) {
                         state.values[inst.result] = mergedVal;
                         setKind(state, inst.result, mergedKind);
@@ -747,6 +988,17 @@ SymEvalOutcome SymbolicIlBuilder::evalDynamicCallOp(const il::Instruction& inst,
     if (inModuleInit_) {
         state.values[inst.result] = zero64_;
         return {true, {}, false, zero64_, {}, {}, zero1_};
+    }
+    if (inst.operands.size() >= 2) {
+        // A function value from outside (a parameter, a field, a global).
+        const il::ValueId fnVal = inst.operands[0];
+        const bool known = state.funcRefs.count(fnVal) || isFunctionToken(ctx_, toBV64(getVal(state, fnVal)));
+        if (!known) {
+            const std::string gName = state.globalRefs.count(fnVal) ? state.globalRefs[fnVal] : "";
+            std::vector<il::ValueId> ops(inst.operands.begin() + 1, inst.operands.end());
+            return evalOpaqueCall(inst, gName + "()", gName, gName.empty() ? fnVal : il::kNoValue, ops, state,
+                                  "unsupported IL operation: call.dynamic");
+        }
     }
     return {false, "unsupported IL operation: call.dynamic", false, zero64_, {}, {}, zero1_};
 }

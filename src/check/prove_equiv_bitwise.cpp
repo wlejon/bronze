@@ -67,6 +67,9 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
         for (size_t instIdx = 0; instIdx < blk.instructions.size(); ++instIdx) {
             const auto& inst = blk.instructions[instIdx];
             using Op = il::Op;
+            if (std::string why = opaqueUseRefusal(inst, state); !why.empty()) {
+                return {false, std::move(why), false, zero64_, {}, {}, zero1_, zero1_};
+            }
             switch (inst.op) {
                 case Op::ConstI32:
                     state.values[inst.result] = floatMode_
@@ -124,6 +127,9 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         if (state.globalRefs.count(src)) state.globalRefs[inst.result] = state.globalRefs[src];
                         if (state.envIds.count(src)) state.envIds[inst.result] = state.envIds[src];
                         if (state.undefValues.count(src)) state.undefValues.insert(inst.result);
+                        if (inst.op != Op::ToNumeric && state.hashedStrings.count(src)) {
+                            state.hashedStrings.insert(inst.result);
+                        }
                         if (inst.op == Op::Box) setKind(state, inst.result, kindOf(state, src));
                     } else if (inst.op == Op::Box && inst.keyIndex < mod_.keyConstants.size()) {
                         evalBoxStringLiteral(mod_.keyConstants[inst.keyIndex], inst.result, state);
@@ -415,6 +421,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     } else if (inst.operands.size() == 1) {
                         state.values[inst.result] = toBV64(getVal(state, inst.operands[0]));
                         state.heap.propagateAlias(inst.operands[0], inst.result);
+                        if (state.hashedStrings.count(inst.operands[0])) state.hashedStrings.insert(inst.result);
                     } else {
                         evalStringConcatOp(inst.operands[0], inst.operands[1], inst.result, state);
                     }
@@ -436,6 +443,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     if (!inst.operands.empty()) {
                         state.values[inst.result] = toBV64(getVal(state, inst.operands[0]));
                         state.heap.propagateAlias(inst.operands[0], inst.result);
+                        if (state.hashedStrings.count(inst.operands[0])) state.hashedStrings.insert(inst.result);
                     }
                     break;
                 case Op::NumericStep:
@@ -448,10 +456,12 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 case Op::Add:
                 case Op::Sub:
                 case Op::Mul: {
+                    auto isStr = [&](il::ValueId v) {
+                        return state.heap.isStringValue(v) || state.hashedStrings.count(v) > 0;
+                    };
                     if (inst.op == Op::Add && inst.operands.size() >= 2 &&
-                        (state.heap.isStringValue(inst.operands[0]) || state.heap.isStringValue(inst.operands[1]))) {
-                        if (heapTable_.numericParams() && !(state.heap.isStringValue(inst.operands[0]) &&
-                                                            state.heap.isStringValue(inst.operands[1]))) {
+                        (isStr(inst.operands[0]) || isStr(inst.operands[1]))) {
+                        if (heapTable_.numericParams() && !(isStr(inst.operands[0]) && isStr(inst.operands[1]))) {
                             return {false, kNumberConcatReason, false, zero64_, {}, {}, zero1_};
                         }
                         evalStringConcatOp(inst.operands[0], inst.operands[1], inst.result, state);
@@ -977,6 +987,12 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     BVNodeId pathExc = (state.exceededCond != 0) ? state.exceededCond : zero1_;
                     BVNodeId retKind = (inst.operands.empty() || state.undefValues.count(inst.operands[0]))
                                            ? kindConst(kKindNullish) : kindOf(state, inst.operands[0]);
+                    if (ret < ctx_.nodes().size() && ctx_.nodes()[ret].op == BVOp::UF && isOpaqueResult(ret)) {
+                        // A call's result read back from where it was stored keeps its type.
+                        const std::string sym(ctx_.uf_symbol_name(ctx_.nodes()[ret].imm));
+                        const std::vector<BVNodeId> args = ctx_.uf_args(ret);
+                        retKind = ctx_.make_uf("kind:" + sym.substr(7), args, kKindWidth);
+                    }
                     return {true, {}, true, ret, std::move(state.heap), std::move(retPath), pathThrew, pathExc,
                             retFnRef, retFnEnv, retCtor, std::move(retGlob), std::move(retArr), retKind};
                 }

@@ -95,6 +95,15 @@ void SymbolicIlBuilder::loadBoundedSeq(SymState& state,
     std::string path = state.heap.lookupObjPath(valId);
     if (!path.empty()) {
         path = state.heap.resolveObjPath(path);
+        if (!asString && state.heap.fieldAfterCalls(heapTable_, path + ".length")) {
+            // An array a call outside the module could have changed.
+            outSeq.len = state.heap.getFinalValue(heapTable_, path + ".length");
+            for (size_t i = 0; i < kMaxBoundedSeqLen; ++i) {
+                outSeq.elems[i] = state.heap.getFinalValue(heapTable_, path + "." + std::to_string(i));
+            }
+            maxArrayBoundUsed_ = static_cast<uint32_t>(kMaxBoundedSeqLen);
+            return;
+        }
         bool isLocal = (path.rfind("__local_", 0) == 0 || path.rfind("__fn_", 0) == 0);
         auto lenIt = state.heap.writes.find(path + ".length");
         if (lenIt != state.heap.writes.end()) {
@@ -251,8 +260,10 @@ void SymbolicIlBuilder::evalStringConcatOp(il::ValueId lhsId,
         BVNodeId rhs = toBV64(getVal(state, rhsId));
         BVNodeId mixed = ctx_.make_binary(BVOp::Mul, lhs, ctx_.make_const(1099511628211ULL, 64));
         state.values[resultId] = ctx_.make_binary(BVOp::Add, mixed, rhs);
+        state.hashedStrings.insert(resultId);
         return;
     }
+    state.hashedStrings.erase(resultId);
     BoundedSeq seqA, seqB, out;
     loadBoundedSeq(state, lhsId, /*asString=*/true, seqA);
     loadBoundedSeq(state, rhsId, /*asString=*/true, seqB);
@@ -808,7 +819,9 @@ void SymbolicIlBuilder::canonicalizeSeqReturn(il::ValueId retOpId,
         ret = heapTable_.getObjectToken("__ret");
         return;
     }
-    if (resolved.rfind("__local_", 0) == 0) {
+    // An object the function made (a field of one that holds an object is
+    // that object; one that holds a value is no object).
+    if (resolved.rfind("__local_", 0) == 0 && resolved.find_first_of(".[") == std::string::npos) {
         auto isObjTokenExpr = [&](auto& self, BVNodeId nid) -> bool {
             if (nid >= ctx_.nodes().size()) return false;
             const auto& nd = ctx_.nodes()[nid];

@@ -133,8 +133,69 @@ void SymbolicHeapTable::seedSymbolicArray(const std::string& basePath,
     symArrayVars_[basePath] = ctx_.make_array_var("symarr_" + basePath, idxWidth, elemWidth);
 }
 
+void SymbolicHeapTable::addModuleNames(const il::Module& mod) {
+    for (const auto& f : mod.functions) {
+        if (f.isExternal || f.isEntryPoint || f.name == "main") continue;
+        moduleNames_.emplace_back(f.name, f.displayName);
+    }
+}
+
+bool SymbolicHeapTable::moduleDefines(const std::string& method) const {
+    if (method.empty()) return false;
+    const std::string dotM = "." + method;
+    const std::string underM = "_" + method;
+    auto endsWith = [](const std::string& s, const std::string& suf) {
+        return s.size() > suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0;
+    };
+    for (const auto& [name, display] : moduleNames_) {
+        if (name == method || display == method || endsWith(display, dotM) || endsWith(name, dotM) ||
+            endsWith(name, underM)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+BVNodeId SymbolicHeapTable::worldStart() {
+    if (worldStart_ == 0) worldStart_ = ctx_.make_const(0x00C0000000000000ULL, 64);
+    return worldStart_;
+}
+
+BVNodeId SymbolicHeapTable::havocField(BVNodeId world, const std::string& path, BVNodeId idx, FieldKind kind) {
+    std::vector<BVNodeId> args{world};
+    if (idx != 0) args.push_back(idx);
+    const std::string sym = "field:" + path;
+    // Represented as an input's field is (getInitialVal).
+    BVNodeId v = floatMode_ ? ctx_.make_uf(sym, args, 64)
+                     : ctx_.make_sext(ctx_.make_uf(sym, args, 32), 32);
+    switch (kind) {
+        case FieldKind::Value: havocValues_.push_back(v); break;
+        case FieldKind::Length: havocLens_.push_back(v); usedBoundedArrayLen_ = true; break;
+        case FieldKind::Char: havocChars_.push_back(v); usedBoundedStringLen_ = true; break;
+    }
+    return v;
+}
+
+std::string SymbolicHeapState::rootOfPath(const std::string& p) {
+    const size_t cut = p.find_first_of(".[");
+    return cut == std::string::npos ? p : p.substr(0, cut);
+}
+
+bool SymbolicHeapState::fieldAfterCalls(const SymbolicHeapTable& table, const std::string& path) const {
+    if (world == 0) return false;
+    const std::string root = rootOfPath(path);
+    if (isLocalRootPath(root) && !escapedLocals.count(root)) return false;
+    const size_t dot = path.rfind('.');
+    const std::string base = dot == std::string::npos ? path : path.substr(0, dot);
+    return !isStringPath(base) && !table.isStringRoot(base) && base.rfind("__strlit_", 0) != 0;
+}
+
+bool SymbolicHeapState::objectAfterCalls(const SymbolicHeapTable& table, const std::string& path) const {
+    return fieldAfterCalls(table, path) && !propObjAliases.count(path);
+}
+
 BVNodeId SymbolicHeapTable::buildBoundedSeqConstraintCond() {
-    if (boundedLenPaths_.empty() && charCodePaths_.empty()) return 0;
+    if (boundedLenPaths_.empty() && charCodePaths_.empty() && havocLens_.empty() && havocChars_.empty()) return 0;
     BVNodeId conj = 0;
     auto andCond = [&](BVNodeId c) {
         if (c == 0) return;
@@ -152,6 +213,14 @@ BVNodeId SymbolicHeapTable::buildBoundedSeqConstraintCond() {
     }
     for (const std::string& p : charCodePaths_) {
         BVNodeId v = getInitialVal(p);
+        andCond(ctx_.make_binary(BVOp::Sge, v, zero64, 1));
+        andCond(ctx_.make_binary(BVOp::Sle, v, maxChar64, 1));
+    }
+    for (BVNodeId v : havocLens_) {
+        andCond(ctx_.make_binary(BVOp::Sge, v, zero64, 1));
+        andCond(ctx_.make_binary(BVOp::Sle, v, maxLen64, 1));
+    }
+    for (BVNodeId v : havocChars_) {
         andCond(ctx_.make_binary(BVOp::Sge, v, zero64, 1));
         andCond(ctx_.make_binary(BVOp::Sle, v, maxChar64, 1));
     }
@@ -464,8 +533,11 @@ bool SymbolicHeapState::evalPropGet(SymbolicHeapTable& table,
     std::string recvBase = resolveObjPath(it->second);
     table.noteReceiver(recvBase);
     std::string path = recvBase + "." + key;
+    // A call outside the module may have put another object in the field.
+    const bool afterCalls = fieldAfterCalls(table, path);
     if (resultId != il::kNoValue) {
-        objPaths[resultId] = resolveObjPath(path);
+        if (afterCalls && !propObjAliases.count(path)) objPaths.erase(resultId);
+        else objPaths[resultId] = resolveObjPath(path);
     }
     auto wIt = writes.find(path);
     if (wIt != writes.end()) {
@@ -477,6 +549,7 @@ bool SymbolicHeapState::evalPropGet(SymbolicHeapTable& table,
         return true;
     }
     BVContext& ctx = table.ctx();
+    if (afterCalls && table.fixedArrayLen(recvBase) > 0) return false;
     int64_t constIdx = 0;
     std::string base;
     if (parseConstElemPath(path, base, constIdx)) {
@@ -489,8 +562,17 @@ bool SymbolicHeapState::evalPropGet(SymbolicHeapTable& table,
         BVNodeId idxConst = ctx.make_const(static_cast<uint64_t>(constIdx), 64);
         bool localBase = isLocalRootPath(base);
         bool isStrBase = isStringPath(base) || table.isStringRoot(base);
-        BVNodeId res = localBase ? ctx.make_const(0, 64)
-                                 : (isStrBase ? table.getCharCodeVal(path) : table.getInitialVal(path));
+        BVNodeId res = 0;
+        auto initial = [&] {
+            return localBase ? ctx.make_const(0, 64)
+                             : (isStrBase ? table.getCharCodeVal(path) : table.getInitialVal(path));
+        };
+        if (afterCalls) {
+            res = table.readInWorld(world, path, 0, SymbolicHeapTable::FieldKind::Value, initial);
+            localBase = false;  // its fields are not known to be unset
+        } else {
+            res = initial();
+        }
         bool matchedSymWrite = false;
         for (const auto& [wPath, wVal] : writes) {
             std::string symBase;
@@ -505,6 +587,18 @@ bool SymbolicHeapState::evalPropGet(SymbolicHeapTable& table,
             *outIsUndefined = true;
         }
         outVal = res;
+        return true;
+    }
+    if (afterCalls) {
+        const bool asStr = isStringPath(recvBase) || table.isStringRoot(recvBase) || table.preferStringSeq();
+        auto initial = [&] {
+            if (isLocalRootPath(recvBase)) return ctx.make_const(0, 64);
+            return key == "length" ? table.getBoundedLenVal(path, asStr) : table.getInitialVal(path);
+        };
+        outVal = table.readInWorld(world, path, 0,
+                                   key == "length" ? SymbolicHeapTable::FieldKind::Length
+                                                   : SymbolicHeapTable::FieldKind::Value,
+                                   initial);
         return true;
     }
     if (isLocalRootPath(recvBase)) {
@@ -612,6 +706,8 @@ bool SymbolicHeapState::evalElemGet(SymbolicHeapTable& table,
     auto it = objPaths.find(recvId);
     if (it == objPaths.end()) return false;
     std::string base = resolveObjPath(it->second);
+    const bool afterCalls = fieldAfterCalls(table, base + "[]");
+    if (afterCalls && table.fixedArrayLen(base) > 0) return false;
     if (table.hasBoundedLen(base) || table.fixedArrayLen(base) > 0 ||
         stringPaths.count(base) || arrayPaths.count(base)) {
         BVNodeId lenNode = 0;
@@ -634,15 +730,23 @@ bool SymbolicHeapState::evalElemGet(SymbolicHeapTable& table,
     }
     std::string symPath = base + "[@" + std::to_string(idxNode) + "]";
     if (resultId != il::kNoValue) {
-        objPaths[resultId] = symPath;
+        if (afterCalls) objPaths.erase(resultId);
+        else objPaths[resultId] = symPath;
     }
     auto directIt = writes.find(symPath);
     if (directIt != writes.end()) {
         outVal = directIt->second;
         return true;
     }
-    bool localBase = isLocalRootPath(base);
-    BVNodeId res = localBase ? ctx.make_const(0, 64) : table.getInitialVal(symPath);
+    const bool localBase = isLocalRootPath(base);
+    BVNodeId res = 0;
+    if (afterCalls) {
+        res = table.readInWorld(world, base + "[]", idxNode, SymbolicHeapTable::FieldKind::Value, [&] {
+            return localBase ? ctx.make_const(0, 64) : table.getInitialVal(symPath);
+        });
+    } else {
+        res = localBase ? ctx.make_const(0, 64) : table.getInitialVal(symPath);
+    }
     bool anyBaseWrite = false;
     for (const auto& [wPath, wVal] : writes) {
         std::string wBase;
@@ -668,7 +772,7 @@ bool SymbolicHeapState::evalElemGet(SymbolicHeapTable& table,
             }
         }
     }
-    if (localBase && !anyBaseWrite && outIsUndefined) {
+    if (localBase && !afterCalls && !anyBaseWrite && outIsUndefined) {
         *outIsUndefined = true;
     }
     outVal = res;
@@ -710,6 +814,19 @@ BVNodeId SymbolicHeapState::getFinalValue(SymbolicHeapTable& table,
                                           const std::string& path) const {
     auto it = writes.find(path);
     if (it != writes.end()) return it->second;
+    if (fieldAfterCalls(table, path)) {
+        std::string symBase;
+        BVNodeId symIdx = 0;
+        const bool isSym = parseSymbolicIdxPath(path, symBase, symIdx);
+        const bool isLen = path.size() > 7 && path.compare(path.size() - 7, 7, ".length") == 0;
+        return table.readInWorld(world, isSym ? symBase + "[]" : path, isSym ? symIdx : 0,
+                                 isLen ? SymbolicHeapTable::FieldKind::Length : SymbolicHeapTable::FieldKind::Value,
+                                 [&] { return unwrittenValue(table, path); });
+    }
+    return unwrittenValue(table, path);
+}
+
+BVNodeId SymbolicHeapState::unwrittenValue(SymbolicHeapTable& table, const std::string& path) const {
     if (isSyntheticNoInitialVarPath(path)) return table.ctx().make_const(0, 64);
     if (path.size() > 7 && path.compare(path.size() - 7, 7, ".length") == 0) {
         std::string base = path.substr(0, path.size() - 7);
@@ -786,6 +903,21 @@ SymbolicHeapState SymbolicHeapState::mergeBranches(SymbolicHeapTable& table,
     for (const auto& s : fHeap.stringPaths) merged.stringPaths.insert(s);
     for (const auto& a : fHeap.arrayPaths) merged.arrayPaths.insert(a);
     merged.localObjCounter = std::max(tHeap.localObjCounter, fHeap.localObjCounter);
+    for (const auto& l : fHeap.escapedLocals) merged.escapedLocals.insert(l);
+    if (tHeap.world != fHeap.world) {
+        BVNodeId tw = tHeap.world != 0 ? tHeap.world : table.worldStart();
+        BVNodeId fw = fHeap.world != 0 ? fHeap.world : table.worldStart();
+        merged.world = ctx.make_ite(condNode, tw, fw);
+        // An object one branch put in a field is not known to be there
+        // after a call the other made.
+        for (auto it = merged.propObjAliases.begin(); it != merged.propObjAliases.end();) {
+            auto fIt = fHeap.propObjAliases.find(it->first);
+            auto tIt = tHeap.propObjAliases.find(it->first);
+            const bool same = fIt != fHeap.propObjAliases.end() && tIt != tHeap.propObjAliases.end() &&
+                              fIt->second == tIt->second;
+            it = same ? std::next(it) : merged.propObjAliases.erase(it);
+        }
+    }
 
     bool tAlwaysThrows = (tThrew != 0 && tThrew < ctx.nodes().size() &&
                           ctx.nodes()[tThrew].op == BVOp::Const && ctx.nodes()[tThrew].imm != 0);

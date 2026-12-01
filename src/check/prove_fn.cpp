@@ -1,5 +1,6 @@
 #include "check/prove_fn.h"
 
+#include <cctype>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -38,6 +39,47 @@ std::string jsonEscape(std::string_view s) {
     return out;
 }
 
+bool isClassSource(std::string_view src) {
+    size_t i = src.find_first_not_of(" \t\r\n(");
+    if (i == std::string_view::npos) return false;
+    if (src.substr(i, 7) == "export ") i = src.find_first_not_of(" \t\r\n", i + 7);
+    return i != std::string_view::npos && src.substr(i, 5) == "class" &&
+           (i + 5 == src.size() || !(std::isalnum(static_cast<unsigned char>(src[i + 5])) || src[i + 5] == '_' ||
+                                     src[i + 5] == '$'));
+}
+
+// A class's source as a declaration (`class { ... }` gets `name`).
+std::string classDeclarationSource(std::string_view src, const std::string& name) {
+    std::string s(src);
+    while (!s.empty() && (s.back() == ';' || std::isspace(static_cast<unsigned char>(s.back())))) s.pop_back();
+    size_t i = s.find_first_not_of(" \t\r\n");
+    if (i != std::string::npos && s[i] == '(' && s.back() == ')') {
+        s = s.substr(i + 1, s.size() - i - 2);
+        i = s.find_first_not_of(" \t\r\n");
+    }
+    if (i != std::string::npos && s.compare(i, 7, "export ") == 0) {
+        s.erase(i, 7);
+        i = s.find_first_not_of(" \t\r\n", i);
+    }
+    if (i == std::string::npos) return s;
+    const size_t after = s.find_first_not_of(" \t\r\n", i + 5);
+    if (after != std::string::npos && (s[after] == '{' || s.compare(after, 8, "extends ") == 0)) {
+        s.insert(i + 5, " " + name);
+    }
+    return s;
+}
+
+// The source a proof of `opts.method` (a method of a class) or of a
+// function runs on.
+std::string proveSourceOf(std::string_view src, const ProveOptions& opts, const std::string& classFallback,
+                          std::string* outFnName, std::string_view defaultName) {
+    if (!opts.method.empty() && isClassSource(src)) {
+        if (outFnName) *outFnName = opts.method;
+        return classDeclarationSource(src, classFallback);
+    }
+    return normalizeJsFunctionSource(src, outFnName, defaultName);
+}
+
 }  // namespace
 
 ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOptions& opts) {
@@ -45,7 +87,15 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
 
     std::string fnName;
     std::string defaultName = opts.fnName.empty() ? "__prove_target" : opts.fnName;
-    std::string normalized = normalizeJsFunctionSource(fnSource, &fnName, defaultName);
+    if (!opts.method.empty() && !isClassSource(fnSource)) {
+        rep.error = "method '" + opts.method + "': the first argument is not a class";
+        return rep;
+    }
+    if (!opts.method.empty() && !opts.inverseFnSource.empty()) {
+        rep.error = "method '" + opts.method + "': roundTripWith takes functions, not a class's method";
+        return rep;
+    }
+    std::string normalized = proveSourceOf(fnSource, opts, "__ProveClass", &fnName, defaultName);
     if (fnName.empty()) fnName = defaultName;
 
     SourceSet sources;
@@ -84,7 +134,10 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
                                      std::pair<const char*, const std::string*>{"roundTripWith", &opts.inverseFnSource}}) {
         if (src->empty()) continue;
         il::Module otherMod;
-        if (!lowerSingleSourceForEquiv(normalizeJsFunctionSource(*src), "prove_other.js", otherMod)) continue;
+        if (!lowerSingleSourceForEquiv(proveSourceOf(*src, opts, "__ProveOtherClass", nullptr, "__prove_target"),
+                                       "prove_other.js", otherMod)) {
+            continue;
+        }
         if (std::string freeVar = freeVariableReason(otherMod); !freeVar.empty()) {
             rep.error = std::string(label) + " function: " + freeVar;
             return rep;
@@ -132,7 +185,7 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
     // 4. Optional equivalence proof against `opts.equivalentToSource`
     if (!opts.equivalentToSource.empty()) {
         rep.hasEquivalenceCheck = true;
-        std::string normOther = normalizeJsFunctionSource(opts.equivalentToSource, nullptr, fnName);
+        std::string normOther = proveSourceOf(opts.equivalentToSource, opts, "__ProveOtherClass", nullptr, fnName);
         std::string eqErr;
         EquivReport eq = proveSourceEquivalent(
             normalized, normOther, fnName, opts.domainMin, opts.domainMax, &eqErr);

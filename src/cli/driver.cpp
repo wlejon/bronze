@@ -146,14 +146,17 @@ int runProveEquivCmd(const std::string& oldPath, const std::string& newPath,
                      const std::string& fnFilter, bool jsonOutput,
                      std::string* outString,
                      const std::vector<modules::ModuleRoot>& moduleRoots,
-                     const std::string& importMapPath) {
+                     const std::string& importMapPath,
+                     bool changedOnly) {
     if (outString) {
         std::ostringstream out, err;
-        int rc = check::runProveEquiv(oldPath, newPath, fnFilter, jsonOutput, out, err, moduleRoots, importMapPath);
+        int rc = check::runProveEquiv(oldPath, newPath, fnFilter, jsonOutput, out, err, moduleRoots, importMapPath,
+                                      changedOnly);
         *outString = out.str() + err.str();
         return rc;
     }
-    return check::runProveEquiv(oldPath, newPath, fnFilter, jsonOutput, std::cout, std::cerr, moduleRoots, importMapPath);
+    return check::runProveEquiv(oldPath, newPath, fnFilter, jsonOutput, std::cout, std::cerr, moduleRoots, importMapPath,
+                                changedOnly);
 }
 
 int runSynthTestsCmd(const std::string& inputPath, const std::string& outputPath,

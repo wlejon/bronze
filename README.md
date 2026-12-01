@@ -103,7 +103,23 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   confirmed by a concrete replay, that names the fewest objects that are
   one. A class's methods are inlined where `this.m()` calls one, `this`
   taken as an instance of the class as declared (a subclass overriding `m`
-  is not considered).
+  is not considered). A call to a function outside the module (a host API,
+  an unmodelled builtin, a function value from the input) is taken to act
+  the same in both versions given the same calls before it, the same
+  arguments and the same heap it can reach (what the function allocated and
+  kept to itself excepted), and not to call back into the module: its
+  result is only passed on, stored, returned or tested for truth, and every
+  field it can reach is unknown after it. A proof that rests on such calls
+  names them; a function passing one a function, or a name the module
+  defines, is undecided. Where an integer result could pass 2^53 the pair is
+  compared over doubles, as JS computes them (int32 arguments, any double in
+  a field), so `x * x + y * y` is decided and a reassociated sum that rounds
+  differently is a counterexample. Functions are paired by place (the
+  functions that create them, and their name); same-named siblings, such as
+  a module's anonymous callbacks, are aligned in source order on those left
+  unchanged, and one added or removed among them leaves its run unpaired
+  (listed, not compared). `--changed` compares only the functions whose IL,
+  or that of a module function they call, differs.
 
 ## The CLI
 

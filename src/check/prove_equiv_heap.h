@@ -59,6 +59,53 @@ public:
     bool allowUfCalls() const { return allowUfCalls_; }
     void setAllowUfCalls(bool v) { allowUfCalls_ = v; }
 
+    // Calls outside the module (a host API, a builtin not modelled, a
+    // function value from the input) as functions of what they can see:
+    // the same call, with the same arguments, after the same calls and on
+    // the same heap, returns the same value and leaves the same heap in the
+    // old and new versions alike. Each call is a step of a "world": the
+    // world before it, its callee and arguments, and every field it can
+    // reach key it. After it, every field it can reach is unknown (a
+    // function of the world and the field's path). Such a call is assumed
+    // not to call back into the module. Only equivalence turns this on.
+    bool opaqueCalls() const { return opaqueCalls_; }
+    void setOpaqueCalls(bool v) { opaqueCalls_ = v; }
+    // The names a method call could resolve to in either module: a call
+    // by such a name is the module's own function, not one outside it.
+    void addModuleNames(const il::Module& mod);
+    bool moduleDefines(const std::string& method) const;
+    void noteOpaqueCall(const std::string& name) { opaqueCallNames_.insert(name); }
+    const std::set<std::string>& opaqueCallNames() const { return opaqueCallNames_; }
+    bool anySymbolicArrays() const { return !symArrayVars_.empty(); }
+    // The world before any call (a marker; a heap with no calls has world 0).
+    brass::verify::BVNodeId worldStart();
+    enum class FieldKind { Value, Length, Char };
+    // The value of the unwritten field `path` in world `world`: `initial()`
+    // where no call was made, else a function of the world and the path.
+    // `idx` (non-zero) is a symbolic index the read is of. A length is
+    // within [0, 8] as an input's is, and a value within the domain.
+    template <class Initial>
+    brass::verify::BVNodeId readInWorld(brass::verify::BVNodeId world,
+                                        const std::string& path,
+                                        brass::verify::BVNodeId idx,
+                                        FieldKind kind,
+                                        Initial&& initial) {
+        if (world == worldStart()) return initial();
+        const brass::verify::BVNode n = ctx_.nodes()[world];
+        if (n.op == brass::verify::BVOp::Ite) {
+            brass::verify::BVNodeId t = readInWorld(n.b, path, idx, kind, initial);
+            brass::verify::BVNodeId f = readInWorld(n.c, path, idx, kind, initial);
+            return t == f ? t : ctx_.make_ite(n.a, t, f);
+        }
+        return havocField(world, path, idx, kind);
+    }
+    brass::verify::BVNodeId havocField(brass::verify::BVNodeId world,
+                                       const std::string& path,
+                                       brass::verify::BVNodeId idx,
+                                       FieldKind kind);
+    // Field values read after a call, constrained to the domain as inputs are.
+    const std::vector<brass::verify::BVNodeId>& havocValues() const { return havocValues_; }
+
     void seedSymbolicArray(const std::string& basePath,
                            uint32_t idxWidth = 64,
                            uint32_t elemWidth = 64);
@@ -117,6 +164,13 @@ public:
     // Returns a deterministic non-zero 64-bit identity token for an object reference
     // (`"this"`, `"arg_0"`, `"__local_0"`, etc.) so `return this;` matches across pairs.
     brass::verify::BVNodeId getObjectToken(const std::string& rootPath);
+    // The object whose token `tok` is, or "".
+    std::string pathOfToken(brass::verify::BVNodeId tok) const {
+        for (const auto& [p, t] : objectTokens_) {
+            if (t == tok) return p;
+        }
+        return {};
+    }
 
     void recordAliasedRoots(const std::string& rootA,
                             const std::string& rootB,
@@ -142,6 +196,13 @@ public:
     const std::set<std::pair<std::string, std::string>>& compared() const { return compared_; }
 
 private:
+    bool opaqueCalls_ = false;
+    std::vector<std::pair<std::string, std::string>> moduleNames_;
+    std::set<std::string> opaqueCallNames_;
+    brass::verify::BVNodeId worldStart_ = 0;
+    std::vector<brass::verify::BVNodeId> havocValues_;
+    std::vector<brass::verify::BVNodeId> havocLens_;
+    std::vector<brass::verify::BVNodeId> havocChars_;
     std::set<std::string> receivers_;
     std::set<std::string> written_;
     std::set<std::pair<std::string, std::string>> compared_;
@@ -203,6 +264,21 @@ struct SymbolicHeapState {
     std::map<std::string, std::string> propGlobalRefs;
     std::unordered_map<std::string, brass::verify::BVNodeId> symArrays;
     uint32_t localObjCounter = 0;
+    // The world after the calls outside the module made so far (0: none;
+    // see SymbolicHeapTable::opaqueCalls), and the objects the function
+    // allocated that such a call can reach.
+    brass::verify::BVNodeId world = 0;
+    std::set<std::string> escapedLocals;
+
+    // Whether an unwritten field at `path` may have been changed by a call
+    // outside the module: some call was made, and the object is not one the
+    // function allocated and kept to itself, nor a string (strings are not
+    // changed).
+    bool fieldAfterCalls(const SymbolicHeapTable& table, const std::string& path) const;
+    // Whether a field object read from `path` is not known after a call
+    // (one may have put another object there).
+    bool objectAfterCalls(const SymbolicHeapTable& table, const std::string& path) const;
+    static std::string rootOfPath(const std::string& p);
 
     std::string resolveObjPath(const std::string& p) const;
     bool isStringPath(const std::string& p) const;
@@ -256,6 +332,9 @@ struct SymbolicHeapState {
 
     brass::verify::BVNodeId getFinalValue(SymbolicHeapTable& table,
                                           const std::string& path) const;
+    // The value of a field the function did not write, before any call.
+    brass::verify::BVNodeId unwrittenValue(SymbolicHeapTable& table,
+                                           const std::string& path) const;
 
     static SymbolicHeapState mergeBranches(SymbolicHeapTable& table,
                                            brass::verify::BVNodeId condNode,
