@@ -114,12 +114,16 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   defines, is undecided. Where an integer result could pass 2^53 the pair is
   compared over doubles, as JS computes them (int32 arguments, any double in
   a field), so `x * x + y * y` is decided and a reassociated sum that rounds
-  differently is a counterexample. Functions are paired by place (the
-  functions that create them, and their name); same-named siblings, such as
-  a module's anonymous callbacks, are aligned in source order on those left
-  unchanged, and one added or removed among them leaves its run unpaired
-  (listed, not compared). `--changed` compares only the functions whose IL,
-  or that of a module function they call, differs.
+  differently is a counterexample. Where both versions throw, what each
+  wrote and the calls outside it made before the throw are compared (what
+  is thrown is not). Functions are paired by place: a top-level function
+  with a top-level one of its name, a function's inner functions with those
+  of the function it is paired with. Same-named siblings, such as a module's
+  anonymous callbacks, are aligned in source order on those left unchanged,
+  and one added or removed among them leaves its run, and what is inside it,
+  unpaired (listed, not compared), unless a name only one function has in
+  each version still names it. `--changed` compares only the functions
+  whose IL, or that of a module function they call, differs.
 
 ## The CLI
 
