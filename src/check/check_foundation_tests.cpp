@@ -1,6 +1,8 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -23,6 +25,30 @@
 #include "types/infer.h"
 
 using namespace bronze;
+
+// Compared over floats, a counterexample's values are doubles' bits, and the
+// report says so: x / 3 and x * (1 / 3) differ at a finite x and return
+// finite, different doubles.
+TEST_CASE("Float counterexample values are flagged as doubles") {
+    auto rep = check::proveSourceEquivalent(
+        "function f(x) { return x / 3; }",
+        "function f(x) { return x * (1 / 3); }",
+        "f");
+    REQUIRE(rep.hasCounterexample());
+    CHECK(rep.floatValues);
+    REQUIRE(rep.counterexampleArgs.size() == 1);
+    double x, a, b;
+    std::memcpy(&x, &rep.counterexampleArgs[0], sizeof x);
+    std::memcpy(&a, &rep.expectedOutput, sizeof a);
+    std::memcpy(&b, &rep.actualOutput, sizeof b);
+    CHECK(std::isfinite(x));
+    CHECK(a == x / 3);
+    CHECK(b == x * (1.0 / 3));
+    CHECK(a != b);
+    check::ProveEquivReport pr;
+    pr.functions = rep.functions;
+    CHECK(pr.renderText().find(std::to_string(rep.counterexampleArgs[0])) == std::string::npos);
+}
 
 TEST_CASE("EUF Congruence across Math Transcendentals in proveSourceEquivalent") {
     auto rep1 = check::proveSourceEquivalent(

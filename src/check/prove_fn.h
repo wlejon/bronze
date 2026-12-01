@@ -37,6 +37,9 @@ struct ProofCertificateReport {
     std::vector<int64_t> counterexampleArgs;
     int64_t expectedOutput = 0;
     int64_t actualOutput = 0;
+    // The counterexample's arguments and outputs are the bits of IEEE-754
+    // doubles (the functions were compared over floats), not integers.
+    bool counterexampleFloats = false;
     std::vector<std::string> hazards;
     std::vector<std::string> lockstepHazards;
     std::vector<SynthesizedTestCase> synthesizedTests;

@@ -142,6 +142,7 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
             rep.counterexampleArgs = eq.counterexampleArgs;
             rep.expectedOutput = eq.expectedOutput;
             rep.actualOutput = eq.actualOutput;
+            rep.counterexampleFloats = eq.floatValues;
         }
     }
 
@@ -171,6 +172,7 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
             rep.counterexampleArgs = rt.counterexampleArgs;
             rep.expectedOutput = rt.expectedOutput;
             rep.actualOutput = rt.actualOutput;
+            rep.counterexampleFloats = rt.floatValues;
         }
     }
 

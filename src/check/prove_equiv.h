@@ -50,6 +50,9 @@ struct FunctionEquivResult {
     bool oldThrows = false;
     bool newThrows = false;
     ProofBounds bounds;
+    // The arguments and return values are the bits of IEEE-754 doubles (the
+    // functions were compared over floats), not integers.
+    bool floatValues = false;
 };
 
 struct ProveEquivReport {
@@ -72,6 +75,7 @@ struct EquivReport {
     std::vector<int64_t> counterexampleArgs;
     int64_t expectedOutput = 0;
     int64_t actualOutput = 0;
+    bool floatValues = false;   // as FunctionEquivResult::floatValues
     int64_t encodedIntermediate = 0;
     std::string detail;
     ProofBounds bounds;

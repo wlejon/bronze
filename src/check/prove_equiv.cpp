@@ -3,6 +3,10 @@
 #include "check/il_interp.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -20,6 +24,31 @@
 
 namespace bronze::check {
 namespace {
+
+// A counterexample value as JS would print it: a double's bits as that
+// double (shortest round-trip form), else the integer.
+std::string cexValueText(int64_t v, bool isFloat) {
+    if (!isFloat) return std::to_string(v);
+    double d;
+    std::memcpy(&d, &v, sizeof d);
+    if (std::isnan(d)) return "NaN";
+    if (std::isinf(d)) return d > 0 ? "Infinity" : "-Infinity";
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.17g", d);
+    for (int prec = 1; prec < 17; ++prec) {
+        char shorter[32];
+        std::snprintf(shorter, sizeof shorter, "%.*g", prec, d);
+        if (std::strtod(shorter, nullptr) == d) return shorter;
+    }
+    return buf;
+}
+
+// The same in JSON, where NaN and the infinities are strings.
+std::string cexJson(int64_t v, bool isFloat) {
+    std::string t = cexValueText(v, isFloat);
+    if (t == "NaN" || t == "Infinity" || t == "-Infinity") return "\"" + t + "\"";
+    return t;
+}
 
 const std::string& effectiveFnName(const il::Function& fn) {
     return !fn.displayName.empty() ? fn.displayName : fn.name;
@@ -246,10 +275,10 @@ std::string ProveEquivReport::renderText() const {
             for (size_t i = 0; i < f.counterexampleArgs.size(); ++i) {
                 if (i > 0) os << ", ";
                 std::string pname = (i < f.paramNames.size()) ? f.paramNames[i] : ("arg_" + std::to_string(i));
-                os << pname << " = " << f.counterexampleArgs[i];
+                os << pname << " = " << cexValueText(f.counterexampleArgs[i], f.floatValues);
             }
-            os << ") -> old = " << (f.oldThrows ? std::string("throws") : std::to_string(f.oldReturnValue))
-               << ", new = " << (f.newThrows ? std::string("throws") : std::to_string(f.newReturnValue));
+            os << ") -> old = " << (f.oldThrows ? std::string("throws") : cexValueText(f.oldReturnValue, f.floatValues))
+               << ", new = " << (f.newThrows ? std::string("throws") : cexValueText(f.newReturnValue, f.floatValues));
         } else if (f.status == EquivStatus::Unknown && !f.detail.empty()) {
             os << " (" << f.detail << ")";
         }
@@ -282,10 +311,10 @@ std::string ProveEquivReport::renderJson() const {
             os << "],\"args\":[";
             for (size_t j = 0; j < f.counterexampleArgs.size(); ++j) {
                 if (j > 0) os << ",";
-                os << f.counterexampleArgs[j];
+                os << cexJson(f.counterexampleArgs[j], f.floatValues);
             }
-            os << "],\"oldReturn\":" << f.oldReturnValue
-               << ",\"newReturn\":" << f.newReturnValue
+            os << "],\"oldReturn\":" << cexJson(f.oldReturnValue, f.floatValues)
+               << ",\"newReturn\":" << cexJson(f.newReturnValue, f.floatValues)
                << ",\"oldThrows\":" << (f.oldThrows ? "true" : "false")
                << ",\"newThrows\":" << (f.newThrows ? "true" : "false") << "}";
         }
@@ -327,6 +356,7 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
 
     const bool floatMode = (domainMin == INT32_MIN && domainMax == INT32_MAX) &&
                            (functionRequiresFloatMode(oldMod, oldFn) || functionRequiresFloatMode(newMod, newFn));
+    res.floatValues = floatMode;
 
     BVContext ctx;
     std::vector<BVNodeId> argNodes;
@@ -744,6 +774,7 @@ EquivReport proveSourceEquivalent(std::string_view oldSrc, std::string_view newS
         }
         rep.expectedOutput = fnRes.oldReturnValue;
         rep.actualOutput = fnRes.newReturnValue;
+        rep.floatValues = fnRes.floatValues;
         rep.functions.push_back(std::move(fnRes));
     };
 
