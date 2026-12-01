@@ -103,12 +103,19 @@ void reindex(Heap& heap, Rooted<Value>& self) {
     std::memset(buckets, 0, wanted * sizeof(uint32_t));
 
     const uint32_t used = map->used();
+    if (used == 0) {
+        map->liveCount = Value::fromDouble(0.0);
+        map->indexEpoch = Value::fromDouble(kStableIndex);
+        map->indexAnchor = Value::fromDouble(selfAddress(self));
+        return;
+    }
+    const Value* entries = static_cast<const MapHeader*>(map)->entryData();
     bool movable = false;
     uint32_t live = 0;
     for (uint32_t slot = 0; slot < used; ++slot) {
-        if (!map->liveAt(slot)) continue;
+        const Value key = entries[slot * 2];
+        if (key.isHole()) continue;
         ++live;
-        const Value key = map->keyAt(slot);
         movable = movable || keyMayMove(heap, key);
         uint32_t b = mapHashKey(key) & mask;
         while (buckets[b] != 0) b = (b + 1) & mask;
@@ -133,13 +140,15 @@ bool epochCurrent(const Heap& heap, const MapHeader* map) noexcept {
 // every collection that moves an object (or is the stable marker while every
 // address-hashed key is old, and so never moves), and the anchor is this map's
 // own address, which catches a map copied or moved with its index.
-void ensureIndex(Heap& heap, Rooted<Value>& self) {
+// Returns true if the index was rebuilt, false if it was already current.
+bool ensureIndex(Heap& heap, Rooted<Value>& self) {
     auto* map = self.get().asObject<MapHeader>();
     if (map->index.isPointer() && epochCurrent(heap, map) &&
         map->indexAnchor.asNumber() == selfAddress(self)) {
-        return;
+        return false;
     }
     reindex(heap, self);
+    return true;
 }
 
 // Grow (or, when tombstones are what filled the table, compact in place). The
@@ -153,8 +162,11 @@ void growEntries(Heap& heap, Rooted<Value>& self) {
     // from that count would double the table at every growth however few of
     // its keys are still alive.
     uint32_t live = 0;
-    for (uint32_t slot = 0, used = map->used(); slot < used; ++slot) {
-        if (map->liveAt(slot)) ++live;
+    const uint32_t oldUsed = map->used();
+    if (const Value* countSrc = static_cast<const MapHeader*>(map)->entryData()) {
+        for (uint32_t slot = 0; slot < oldUsed; ++slot) {
+            if (!countSrc[slot * 2].isHole()) ++live;
+        }
     }
     // Sized from the LIVE count, not the old capacity, so a table whose used
     // slots are mostly tombstones compacts instead of growing — which is what
@@ -173,17 +185,30 @@ void growEntries(Heap& heap, Rooted<Value>& self) {
     // See setCapacity in array.cpp: a Value run must not read as a plain
     // object, out of which the collector reads a shape.
     block->flags = HeapKind::ValueBlock;
-    HeapValue* dst = block->payload<HeapValue>();
-    for (uint32_t i = 0; i < newCap * 2; ++i) dst[i] = Value::fromUndefined();
+    Value* rawDst = block->payload<Value>();
+    const Value undef = Value::fromUndefined();
+    for (uint32_t i = 0; i < newCap * 2; ++i) rawDst[i] = undef;
 
     map = self.get().asObject<MapHeader>();  // the allocation may have moved it
-    const HeapValue* src = map->entryData();
+    const Value* src = static_cast<const MapHeader*>(map)->entryData();
     uint32_t at = 0;
-    for (uint32_t slot = 0, used = map->used(); slot < used; ++slot) {
-        if (src[slot * 2].isHole()) continue;
-        dst[at * 2] = src[slot * 2];
-        dst[at * 2 + 1] = src[slot * 2 + 1];
-        ++at;
+    if (heap.is_movable(block)) {
+        for (uint32_t slot = 0, used = map->used(); slot < used; ++slot) {
+            const Value k = src[slot * 2];
+            if (k.isHole()) continue;
+            rawDst[at * 2] = k;
+            rawDst[at * 2 + 1] = src[slot * 2 + 1];
+            ++at;
+        }
+    } else {
+        HeapValue* dst = block->payload<HeapValue>();
+        for (uint32_t slot = 0, used = map->used(); slot < used; ++slot) {
+            const Value k = src[slot * 2];
+            if (k.isHole()) continue;
+            dst[at * 2] = k;
+            dst[at * 2 + 1] = src[slot * 2 + 1];
+            ++at;
+        }
     }
     map->entries = Value::fromObject(block);
     map->usedCount = Value::fromDouble(static_cast<double>(at));
@@ -284,18 +309,17 @@ uint32_t MapHeader::find(Heap& heap, Rooted<Value>& self, Rooted<Value>& key) {
     return UINT32_MAX;
 }
 
-void MapHeader::set(Heap& heap, Rooted<Value>& self, Rooted<Value>& key, Rooted<Value>& val) {
-    const Value k = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
-    if (map_probe::setFast<false>(heap, self.get().asObject<MapHeader>(), k, val.get())) {
-        return;
-    }
-    ensureIndex(heap, self);
+void MapHeader::setAfterFastMiss(Heap& heap, Rooted<Value>& self, Rooted<Value>& key, Rooted<Value>& val) {
     auto* map = self.get().asObject<MapHeader>();
     if (map->entries.isPointer()) {
-        // Re-try via setFast now that the index is guaranteed valid; covers
-        // both existing keys and free capacity without a duplicate probe.
-        const Value k2 = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
-        if (map_probe::setFast<false>(heap, map, k2, val.get())) return;
+        if (ensureIndex(heap, self)) {
+            map = self.get().asObject<MapHeader>();
+            // Retry via setFast now that a previously stale/missing index was
+            // rebuilt; covers both existing keys and free capacity without a
+            // duplicate probe when the index was already current.
+            const Value k2 = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
+            if (map_probe::setFast<false>(heap, map, k2, val.get())) return;
+        }
     }
     growEntries(heap, self);
     map = self.get().asObject<MapHeader>();
@@ -315,6 +339,14 @@ void MapHeader::set(Heap& heap, Rooted<Value>& self, Rooted<Value>& key, Rooted<
     uint32_t b = mapHashKey(normKey) & mask;
     while (buckets[b] != 0) b = (b + 1) & mask;
     buckets[b] = slot + 1;
+}
+
+void MapHeader::set(Heap& heap, Rooted<Value>& self, Rooted<Value>& key, Rooted<Value>& val) {
+    const Value k = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
+    if (map_probe::setFast<false>(heap, self.get().asObject<MapHeader>(), k, val.get())) {
+        return;
+    }
+    setAfterFastMiss(heap, self, key, val);
 }
 
 bool MapHeader::remove(Heap& heap, Rooted<Value>& self, Rooted<Value>& key) {

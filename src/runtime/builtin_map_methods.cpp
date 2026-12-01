@@ -146,12 +146,14 @@ uint64_t rtMapSetBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     // spare slot against a valid index without constructing Rooted handles.
     // Falls through only when the index is missing/stale, capacity is full,
     // or the receiver is invalid.
+    bool triedFast = false;
     if (argc >= 2 && rtIsMapKind(Value(thisBits))) {
         auto* map = Value(thisBits).asObject<MapHeader>();
         const uint64_t normKey = argv[0] == 0x8000000000000000ULL ? 0ULL : argv[0];
         if (map_probe::setFast<false>(rtHeap(), map, Value(normKey), Value(argv[1]))) {
             return thisBits;
         }
+        triedFast = true;
     }
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
@@ -159,7 +161,11 @@ uint64_t rtMapSetBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     Rooted<Value> key{args[0]};
     if (key.get().rawBits() == 0x8000000000000000ULL) key.set(Value::fromDouble(0.0));
     Rooted<Value> val{args[1]};
-    MapHeader::set(rtHeap(), self, key, val);
+    if (triedFast) {
+        MapHeader::setAfterFastMiss(rtHeap(), self, key, val);
+    } else {
+        MapHeader::set(rtHeap(), self, key, val);
+    }
     return self.get().rawBits();  // 24.1.3.9 returns the map, so `.set` chains
 }
 
@@ -194,6 +200,7 @@ uint64_t rtMapEntriesBody(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*
 // ---- Set.prototype (24.2.3) ---------------------------------------------------
 
 uint64_t rtSetAddBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    bool triedFast = false;
     if (argc >= 1 && rtIsSetKind(Value(thisBits))) {
         auto* map = Value(thisBits).asObject<MapHeader>();
         const uint64_t normKey = argv[0] == 0x8000000000000000ULL ? 0ULL : argv[0];
@@ -201,6 +208,7 @@ uint64_t rtSetAddBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
         if (map_probe::setFast<false>(rtHeap(), map, key, key)) {
             return thisBits;
         }
+        triedFast = true;
     }
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
@@ -209,7 +217,11 @@ uint64_t rtSetAddBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     if (key.get().rawBits() == 0x8000000000000000ULL) key.set(Value::fromDouble(0.0));
     // 24.2.3.1: an element already present keeps its POSITION, which falls
     // out of MapHeader::set updating in place rather than re-inserting.
-    MapHeader::set(rtHeap(), self, key, key);
+    if (triedFast) {
+        MapHeader::setAfterFastMiss(rtHeap(), self, key, key);
+    } else {
+        MapHeader::set(rtHeap(), self, key, key);
+    }
     return self.get().rawBits();
 }
 

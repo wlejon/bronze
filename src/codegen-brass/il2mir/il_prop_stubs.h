@@ -130,4 +130,10 @@ void build_fn_apply_stub(Function* fn);
 constexpr const char* kCollectionOpStub = "__bronze_collection_op_stub";
 void build_collection_op_stub(Function* fn);
 
+// (i64 recv, i64 key, i64 val, i32 op) -> i64: fast inline open-addressed
+// collection update/insert (Map.set/Set.add/WeakMap.set/WeakSet.add), falling
+// back to bronze_collection_set.
+constexpr const char* kCollectionSetStub = "__bronze_collection_set_stub";
+void build_collection_set_stub(Function* fn);
+
 }  // namespace il2mir

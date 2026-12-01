@@ -21,13 +21,17 @@ namespace {
 
 constexpr uint64_t kObjectTagBits = uint64_t{BRONZE_ABI_TAG_OBJECT} << 48;
 constexpr uint64_t kStringTagBits = uint64_t{BRONZE_ABI_TAG_STRING} << 48;
+constexpr uint64_t kSymbolTagBits = uint64_t{BRONZE_ABI_TAG_SYMBOL} << 48;
 constexpr uint64_t kBigIntTagBits = uint64_t{BRONZE_ABI_TAG_BIGINT} << 48;
+constexpr uint64_t kPtrTagSpan = uint64_t{4} << 48;  // Tags 0xFFF9..0xFFFC (Object, String, Symbol, BigInt).
 constexpr int64_t kPayloadLimit = int64_t{1} << 48;
 constexpr int32_t kPlainHeaderLow = (BRONZE_ABI_OBJ_FLAGS_PLAIN << 16) | BRONZE_ABI_TAG_OBJECT;
 constexpr int32_t kArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
 constexpr uint64_t kStableIndexBits = 0xC000000000000000ULL;
 constexpr int64_t kCollectionSlotsBytes = 56;
 constexpr int32_t kMapHeaderBytes = BRONZE_ABI_PLAIN_OBJECT_BYTES + static_cast<int32_t>(kCollectionSlotsBytes);
+constexpr int32_t kMapHeaderLiveOffset = BRONZE_ABI_MAP_HEADER_INDEX_OFFSET + 8;
+constexpr int64_t kOneDoubleBits = 0x3FF0000000000000LL;
 constexpr int32_t kMaxApplyArgs = 4;
 constexpr int32_t kMaxCollectionProbeSteps = 16;
 
@@ -160,56 +164,87 @@ void build_fn_apply_stub(Function* fn) {
     fn->rebuild_cfg_predecessors();
 }
 
-void build_collection_op_stub(Function* fn) {
+namespace {
+
+// Emits a pointer-tag filter around a GC write barrier for `entries_ptr[entry_idx] = val`.
+void emit_entry_write_barrier(Builder& b, Value* entries_ptr, Value* entry_idx, Value* val, BasicBlock* cont,
+                              const std::string& name) {
+    BasicBlock* cur = b.current_block();
+    BasicBlock* bb_wb = b.append_block(name);
+    b.position_at_end(cur);
+    Value* is_ptr = b.build_ult(b.build_sub(val, imm64(b, static_cast<int64_t>(kObjectTagBits))),
+                                imm64(b, static_cast<int64_t>(kPtrTagSpan)));
+    b.build_br_if(is_ptr, bb_wb, cont);
+
+    b.position_at_end(bb_wb);
+    Value* slot_addr =
+        b.build_add(b.build_add(entries_ptr, b.build_shl(entry_idx, imm64(b, 3))),
+                    imm64(b, static_cast<int64_t>(BRONZE_ABI_HDR_BYTES)));
+    b.build_write_barrier(slot_addr, val);
+    b.build_br(cont);
+}
+
+void build_collection_stub(Function* fn, bool is_set_stub) {
     Builder b(*fn->parent());
     b.set_function(fn);
+    const std::string p = is_set_stub ? "cs_" : "co_";
 
     BasicBlock* entry = b.append_block("entry");
     Value* recv = b.add_block_param(entry, Type::i64());
     Value* key = b.add_block_param(entry, Type::i64());
+    Value* val = is_set_stub ? b.add_block_param(entry, Type::i64()) : nullptr;
     Value* op = b.add_block_param(entry, Type::i32());
 
-    BasicBlock* bb_obj = b.append_block("co_obj");
-    BasicBlock* bb_brand = b.append_block("co_brand");
-    BasicBlock* bb_weak = b.append_block("co_weak");
-    BasicBlock* bb_strong = b.append_block("co_strong");
-    BasicBlock* bb_idx = b.append_block("co_idx");
-    BasicBlock* bb_epoch_chk = b.append_block("co_epoch");
-    BasicBlock* bb_anchor = b.append_block("co_anchor");
-    BasicBlock* bb_hash = b.append_block("co_hash");
-    BasicBlock* bb_hash_weak = b.append_block("co_hash_weak");
-    BasicBlock* bb_hash_strong = b.append_block("co_hash_strong");
-    BasicBlock* bb_hash_num = b.append_block("co_hash_num");
-    BasicBlock* bb_hash_num_ok = b.append_block("co_hash_num_ok");
-    BasicBlock* bb_not_num = b.append_block("co_not_num");
-    BasicBlock* bb_hash_str = b.append_block("co_hash_str");
-    BasicBlock* bb_probe_init = b.append_block("co_probe_init");
+    BasicBlock* bb_obj = b.append_block(p + "obj");
+    BasicBlock* bb_brand = b.append_block(p + "brand");
+    BasicBlock* bb_weak = is_set_stub ? nullptr : b.append_block(p + "weak");
+    BasicBlock* bb_strong = is_set_stub ? nullptr : b.append_block(p + "strong");
+    BasicBlock* bb_idx = b.append_block(p + "idx");
+    BasicBlock* bb_epoch_chk = b.append_block(p + "epoch");
+    BasicBlock* bb_reloc = b.append_block(p + "reloc");
+    BasicBlock* bb_reloc_cmp = b.append_block(p + "reloc_cmp");
+    BasicBlock* bb_anchor = b.append_block(p + "anchor");
+    BasicBlock* bb_hash = b.append_block(p + "hash");
+    BasicBlock* bb_hash_weak = b.append_block(p + "hash_weak");
+    BasicBlock* bb_hash_strong = b.append_block(p + "hash_strong");
+    BasicBlock* bb_hash_num = b.append_block(p + "hash_num");
+    BasicBlock* bb_hash_num_ok = b.append_block(p + "hash_num_ok");
+    BasicBlock* bb_not_num = b.append_block(p + "not_num");
+    BasicBlock* bb_not_num_big = b.append_block(p + "nnb");
+    BasicBlock* bb_hash_ident = b.append_block(p + "hash_id");
+    BasicBlock* bb_hash_str = b.append_block(p + "hash_str");
+    BasicBlock* bb_str_hashed = b.append_block(p + "str_hashed");
+    BasicBlock* bb_probe_init = b.append_block(p + "probe_init");
     Value* key_hash = b.add_block_param(bb_probe_init, Type::i64());
     Value* is_str = b.add_block_param(bb_probe_init, Type::i32());
     Value* key_interned = b.add_block_param(bb_probe_init, Type::i32());
+    Value* key_addr_hashed = b.add_block_param(bb_probe_init, Type::i32());
     Value* probe_key = b.add_block_param(bb_probe_init, Type::i64());
-    BasicBlock* bb_probe = b.append_block("co_probe");
+    BasicBlock* bb_probe = b.append_block(p + "probe");
     Value* b_idx = b.add_block_param(bb_probe, Type::i32());
     Value* step = b.add_block_param(bb_probe, Type::i32());
-    BasicBlock* bb_bucket = b.append_block("co_bucket");
-    BasicBlock* bb_cmp = b.append_block("co_cmp");
+    BasicBlock* bb_bucket = b.append_block(p + "bucket");
+    BasicBlock* bb_cmp = b.append_block(p + "cmp");
     Value* slot_p1 = b.add_block_param(bb_cmp, Type::i32());
-    BasicBlock* bb_miss = b.append_block("co_miss");
-    BasicBlock* bb_hit = b.append_block("co_hit");
+    BasicBlock* bb_miss = b.append_block(p + (is_set_stub ? "insert" : "miss"));
+    Value* miss_b_idx = is_set_stub ? b.add_block_param(bb_miss, Type::i32()) : nullptr;
+    BasicBlock* bb_hit = b.append_block(p + "hit");
     Value* hit_slot = b.add_block_param(bb_hit, Type::i64());
-    BasicBlock* bb_not_eq = b.append_block("co_noteq");
+    BasicBlock* bb_not_eq = b.append_block(p + "noteq");
     Value* cmp_key = b.add_block_param(bb_not_eq, Type::i64());
-    BasicBlock* bb_str_ne = b.append_block("co_strne");
-    BasicBlock* bb_str_k = b.append_block("co_strk");
-    BasicBlock* bb_next = b.append_block("co_next");
-    BasicBlock* bb_slow = b.append_block("co_slow");
+    BasicBlock* bb_str_ne = b.append_block(p + "strne");
+    BasicBlock* bb_str_k = b.append_block(p + "strk");
+    BasicBlock* bb_next = b.append_block(p + "next");
+    BasicBlock* bb_slow = b.append_block(p + "slow");
     bb_slow->set_cold();
 
     b.position_at_end(entry);
     Value* ptr = b.build_xor(recv, imm64(b, static_cast<int64_t>(kObjectTagBits)));
-    Value* in_range =
-        b.build_and(b.build_ule(op, imm32(b, BRONZE_ABI_COLLECTION_WEAK_HAS)),
-                    b.build_ult(ptr, imm64(b, kPayloadLimit)));
+    Value* op_idx = is_set_stub ? b.build_sub(op, imm32(b, BRONZE_ABI_COLLECTION_MAP_SET)) : nullptr;
+    Value* op_ok = is_set_stub
+        ? b.build_ule(op_idx, imm32(b, BRONZE_ABI_COLLECTION_WEAKSET_ADD - BRONZE_ABI_COLLECTION_MAP_SET))
+        : b.build_ule(op, imm32(b, BRONZE_ABI_COLLECTION_WEAK_HAS));
+    Value* in_range = b.build_and(op_ok, b.build_ult(ptr, imm64(b, kPayloadLimit)));
     b.build_br_if(in_range, bb_obj, bb_slow);
 
     b.position_at_end(bb_obj);
@@ -220,47 +255,67 @@ void build_collection_op_stub(Function* fn) {
     b.position_at_end(bb_brand);
     Value* tls_base = read_tls(b);
     Value* brand = b.build_load(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_BRAND_OFFSET);
-    Value* is_weak = b.build_uge(op, imm32(b, BRONZE_ABI_COLLECTION_WEAKMAP_GET));
-    b.build_br_if(is_weak, bb_weak, bb_strong);
+    Value* is_weak = nullptr;
+    Value* is_set = nullptr;
+    Value* key_obj = nullptr;
+    if (is_set_stub) {
+        is_weak = b.build_uge(op_idx, imm32(b, BRONZE_ABI_COLLECTION_WEAKMAP_SET - BRONZE_ABI_COLLECTION_MAP_SET));
+        is_set = b.build_ne(b.build_and(op_idx, imm32(b, 1)), imm32(b, 0));
+        Value* expected = b.build_load_indexed(Type::i64(), tls_base, b.build_zext_i64(op_idx), 8,
+                                               BRONZE_TLS_COLLECTION_BRANDS_OFF);
+        key_obj = b.build_ult(b.build_xor(key, imm64(b, static_cast<int64_t>(kObjectTagBits))),
+                              imm64(b, kPayloadLimit));
+        Value* brand_ok = b.build_and(b.build_ne(brand, imm64(b, 0)), b.build_eq(brand, expected));
+        Value* key_ok = b.build_select(is_weak, key_obj, imm32(b, 1));
+        b.build_br_if(b.build_and(brand_ok, key_ok), bb_idx, bb_slow);
+    } else {
+        is_weak = b.build_uge(op, imm32(b, BRONZE_ABI_COLLECTION_WEAKMAP_GET));
+        b.build_br_if(is_weak, bb_weak, bb_strong);
 
-    b.position_at_end(bb_strong);
-    Value* strong_cls = b.build_select(b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_SET_HAS)),
-                                       imm64(b, BRONZE_TLS_COLLECTION_BRANDS_OFF + 8 * BRONZE_ABI_COLLECTION_SET),
-                                       imm64(b, BRONZE_TLS_COLLECTION_BRANDS_OFF + 8 * BRONZE_ABI_COLLECTION_MAP));
-    Value* expected_strong = b.build_load(Type::i64(), b.build_add(tls_base, strong_cls), 0);
-    Value* strong_ok = b.build_and(b.build_ne(brand, imm64(b, 0)), b.build_eq(brand, expected_strong));
-    b.build_br_if(strong_ok, bb_idx, bb_slow);
+        b.position_at_end(bb_strong);
+        Value* strong_cls = b.build_select(b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_SET_HAS)),
+                                           imm64(b, BRONZE_TLS_COLLECTION_BRANDS_OFF + 8 * BRONZE_ABI_COLLECTION_SET),
+                                           imm64(b, BRONZE_TLS_COLLECTION_BRANDS_OFF + 8 * BRONZE_ABI_COLLECTION_MAP));
+        Value* expected_strong = b.build_load(Type::i64(), b.build_add(tls_base, strong_cls), 0);
+        Value* strong_ok = b.build_and(b.build_ne(brand, imm64(b, 0)), b.build_eq(brand, expected_strong));
+        b.build_br_if(strong_ok, bb_idx, bb_slow);
 
-    b.position_at_end(bb_weak);
-    Value* key_obj = b.build_ult(b.build_xor(key, imm64(b, static_cast<int64_t>(kObjectTagBits))),
-                                 imm64(b, kPayloadLimit));
-    Value* wm_brand =
-        b.build_load(Type::i64(), tls_base, BRONZE_TLS_COLLECTION_BRANDS_OFF + 8 * BRONZE_ABI_COLLECTION_WEAKMAP);
-    Value* ws_brand =
-        b.build_load(Type::i64(), tls_base, BRONZE_TLS_COLLECTION_BRANDS_OFF + 8 * BRONZE_ABI_COLLECTION_WEAKSET);
-    Value* wm_ok = b.build_eq(brand, wm_brand);
-    Value* weak_brand_ok = b.build_select(
-        b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_WEAKMAP_GET)), wm_ok, b.build_or(wm_ok, b.build_eq(brand, ws_brand)));
-    Value* weak_ok = b.build_and(b.build_ne(brand, imm64(b, 0)), b.build_and(key_obj, weak_brand_ok));
-    b.build_br_if(weak_ok, bb_idx, bb_slow);
+        b.position_at_end(bb_weak);
+        Value* weak_key_obj = b.build_ult(b.build_xor(key, imm64(b, static_cast<int64_t>(kObjectTagBits))),
+                                          imm64(b, kPayloadLimit));
+        Value* wm_brand =
+            b.build_load(Type::i64(), tls_base, BRONZE_TLS_COLLECTION_BRANDS_OFF + 8 * BRONZE_ABI_COLLECTION_WEAKMAP);
+        Value* ws_brand =
+            b.build_load(Type::i64(), tls_base, BRONZE_TLS_COLLECTION_BRANDS_OFF + 8 * BRONZE_ABI_COLLECTION_WEAKSET);
+        Value* wm_ok = b.build_eq(brand, wm_brand);
+        Value* weak_brand_ok = b.build_select(
+            b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_WEAKMAP_GET)), wm_ok,
+            b.build_or(wm_ok, b.build_eq(brand, ws_brand)));
+        Value* weak_ok = b.build_and(b.build_ne(brand, imm64(b, 0)), b.build_and(weak_key_obj, weak_brand_ok));
+        b.build_br_if(weak_ok, bb_idx, bb_slow);
+    }
 
     b.position_at_end(bb_idx);
     Value* idx_ptr = b.build_xor(b.build_load(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_INDEX_OFFSET),
                                  imm64(b, static_cast<int64_t>(kObjectTagBits)));
-    b.build_br_if(b.build_ult(idx_ptr, imm64(b, kPayloadLimit)), bb_epoch_chk, bb_slow);
+    Value* entries_ptr_hdr = nullptr;
+    Value* ptrs_ok = b.build_ult(idx_ptr, imm64(b, kPayloadLimit));
+    if (is_set_stub) {
+        entries_ptr_hdr = b.build_xor(b.build_load(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_ENTRIES_OFFSET),
+                                      imm64(b, static_cast<int64_t>(kObjectTagBits)));
+        ptrs_ok = b.build_and(ptrs_ok, b.build_ult(entries_ptr_hdr, imm64(b, kPayloadLimit)));
+    }
+    b.build_br_if(ptrs_ok, bb_epoch_chk, bb_slow);
 
     b.position_at_end(bb_epoch_chk);
     Value* idx_epoch = b.build_load(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_INDEX_EPOCH_OFFSET);
     Value* stable = b.build_eq(idx_epoch, imm64(b, static_cast<int64_t>(kStableIndexBits)));
-    BasicBlock* bb_reloc = b.append_block("co_reloc");
-    b.position_at_end(bb_epoch_chk);
     b.build_br_if(stable, bb_anchor, bb_reloc);
 
     b.position_at_end(bb_reloc);
     Value* ep_ptr = b.build_load(Type::i64(), tls_base, BRONZE_TLS_RELOCATION_EPOCH_PTR_OFF);
-    BasicBlock* bb_reloc_cmp = b.append_block("co_reloc_cmp");
-    b.position_at_end(bb_reloc);
     b.build_br_if(b.build_ne(ep_ptr, imm64(b, 0)), bb_reloc_cmp, bb_slow);
+
     b.position_at_end(bb_reloc_cmp);
     Value* cur_epoch_bits = b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(b.build_load(Type::i64(), ep_ptr, 0)));
     Value* epoch_eq = b.build_eq(idx_epoch, cur_epoch_bits);
@@ -278,7 +333,7 @@ void build_collection_op_stub(Function* fn) {
     b.build_br_if(is_weak, bb_hash_weak, bb_hash_strong);
 
     b.position_at_end(bb_hash_weak);
-    b.build_br(bb_probe_init, {build_mix64(b, key), imm32(b, 0), imm32(b, 0), key});
+    b.build_br(bb_probe_init, {build_mix64(b, key), imm32(b, 0), imm32(b, 0), imm32(b, 1), key});
 
     b.position_at_end(bb_hash_strong);
     Value* is_num = b.build_ule(key, imm64(b, static_cast<int64_t>(BRONZE_ABI_NUMBER_MAX_BITS)));
@@ -291,29 +346,29 @@ void build_collection_op_stub(Function* fn) {
     b.position_at_end(bb_hash_num_ok);
     Value* norm_key =
         b.build_select(b.build_eq(key, imm64(b, static_cast<int64_t>(0x8000000000000000ULL))), imm64(b, 0), key);
-    b.build_br(bb_probe_init, {build_mix64(b, norm_key), imm32(b, 0), imm32(b, 0), norm_key});
+    b.build_br(bb_probe_init, {build_mix64(b, norm_key), imm32(b, 0), imm32(b, 0), imm32(b, 0), norm_key});
 
     b.position_at_end(bb_not_num);
     Value* is_big = b.build_ult(b.build_xor(key, imm64(b, static_cast<int64_t>(kBigIntTagBits))),
                                 imm64(b, kPayloadLimit));
-    BasicBlock* bb_not_num_big = b.append_block("co_nnb");
-    b.position_at_end(bb_not_num);
     b.build_br_if(is_big, bb_slow, bb_not_num_big);
 
     b.position_at_end(bb_not_num_big);
     Value* sptr = b.build_xor(key, imm64(b, static_cast<int64_t>(kStringTagBits)));
-    BasicBlock* bb_hash_ident = b.append_block("co_hash_id");
-    b.position_at_end(bb_not_num_big);
     b.build_br_if(b.build_ult(sptr, imm64(b, kPayloadLimit)), bb_hash_str, bb_hash_ident);
 
     b.position_at_end(bb_hash_ident);
-    b.build_br(bb_probe_init, {build_mix64(b, key), imm32(b, 0), imm32(b, 0), key});
+    Value* ident_addr_hashed = imm32(b, 0);
+    if (is_set_stub) {
+        Value* is_sym = b.build_ult(b.build_xor(key, imm64(b, static_cast<int64_t>(kSymbolTagBits))),
+                                    imm64(b, kPayloadLimit));
+        ident_addr_hashed = b.build_or(key_obj, is_sym);
+    }
+    b.build_br(bb_probe_init, {build_mix64(b, key), imm32(b, 0), imm32(b, 0), ident_addr_hashed, key});
 
     b.position_at_end(bb_hash_str);
     Value* sflags = b.build_load(Type::i32(), sptr, BRONZE_ABI_STRING_FLAGS_OFFSET);
     Value* has_hash = b.build_ne(b.build_and(sflags, imm32(b, BRONZE_ABI_STRING_HASHED_BIT)), imm32(b, 0));
-    BasicBlock* bb_str_hashed = b.append_block("co_str_hashed");
-    b.position_at_end(bb_hash_str);
     b.build_br_if(has_hash, bb_str_hashed, bb_slow);
 
     b.position_at_end(bb_str_hashed);
@@ -322,11 +377,13 @@ void build_collection_op_stub(Function* fn) {
     Value* skind = b.build_load(Type::i32(), sptr, 0);
     Value* key_is_interned =
         b.build_ne(b.build_and(skind, imm32(b, BRONZE_ABI_STRING_INTERNED_BIT << 16)), imm32(b, 0));
-    b.build_br(bb_probe_init, {shash, imm32(b, 1), key_is_interned, key});
+    b.build_br(bb_probe_init, {shash, imm32(b, 1), key_is_interned, imm32(b, 0), key});
 
     b.position_at_end(bb_probe_init);
-    Value* entries_ptr = b.build_xor(b.build_load(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_ENTRIES_OFFSET),
-                                     imm64(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* entries_ptr = entries_ptr_hdr
+        ? entries_ptr_hdr
+        : b.build_xor(b.build_load(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_ENTRIES_OFFSET),
+                      imm64(b, static_cast<int64_t>(kObjectTagBits)));
     Value* mask = b.build_sub(bucket_count, imm32(b, 1));
     Value* start_b = b.build_and(b.build_trunc_i32(key_hash), mask);
     b.build_br(bb_probe, {start_b, imm32(b, 0)});
@@ -337,31 +394,17 @@ void build_collection_op_stub(Function* fn) {
     b.position_at_end(bb_bucket);
     Value* sp1 = b.build_load_indexed(Type::i32(), idx_ptr, b.build_zext_i64(b_idx), 4,
                                       static_cast<int32_t>(BRONZE_ABI_HDR_BYTES));
-    b.build_br_if(b.build_eq(sp1, imm32(b, 0)), bb_miss, {}, bb_cmp, {sp1});
-
-    b.position_at_end(bb_miss);
-    Value* is_get = b.build_or(b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_MAP_GET)),
-                               b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_WEAKMAP_GET)));
-    b.build_ret(b.build_select(is_get, imm64(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS)),
-                               imm64(b, static_cast<int64_t>(BRONZE_ABI_FALSE_BITS))));
+    if (is_set_stub) {
+        b.build_br_if(b.build_eq(sp1, imm32(b, 0)), bb_miss, {b_idx}, bb_cmp, {sp1});
+    } else {
+        b.build_br_if(b.build_eq(sp1, imm32(b, 0)), bb_miss, {}, bb_cmp, {sp1});
+    }
 
     b.position_at_end(bb_cmp);
     Value* slot = b.build_zext_i64(b.build_sub(slot_p1, imm32(b, 1)));
     Value* cand = b.build_load_indexed(Type::i64(), entries_ptr, b.build_shl(slot, imm64(b, 1)), 8,
                                        static_cast<int32_t>(BRONZE_ABI_HDR_BYTES));
     b.build_br_if(b.build_eq(cand, probe_key), bb_hit, {slot}, bb_not_eq, {cand});
-
-    BasicBlock* bb_hit_val = b.append_block("co_hit_val");
-    BasicBlock* bb_hit_bool = b.append_block("co_hit_bool");
-    b.position_at_end(bb_hit);
-    Value* hit_is_get = b.build_or(b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_MAP_GET)),
-                                   b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_WEAKMAP_GET)));
-    b.build_br_if(hit_is_get, bb_hit_val, bb_hit_bool);
-    b.position_at_end(bb_hit_val);
-    b.build_ret(b.build_load_indexed(Type::i64(), entries_ptr, b.build_add(b.build_shl(hit_slot, imm64(b, 1)), imm64(b, 1)),
-                                     8, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES)));
-    b.position_at_end(bb_hit_bool);
-    b.build_ret(imm64(b, static_cast<int64_t>(BRONZE_ABI_TRUE_BITS)));
 
     b.position_at_end(bb_not_eq);
     b.build_br_if(b.build_ne(is_str, imm32(b, 0)), bb_str_ne, bb_next);
@@ -379,9 +422,119 @@ void build_collection_op_stub(Function* fn) {
     b.position_at_end(bb_next);
     b.build_br(bb_probe, {b.build_and(b.build_add(b_idx, imm32(b, 1)), mask), b.build_add(step, imm32(b, 1))});
 
+    if (!is_set_stub) {
+        b.position_at_end(bb_miss);
+        Value* is_get = b.build_or(b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_MAP_GET)),
+                                   b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_WEAKMAP_GET)));
+        b.build_ret(b.build_select(is_get, imm64(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS)),
+                                   imm64(b, static_cast<int64_t>(BRONZE_ABI_FALSE_BITS))));
+
+        BasicBlock* bb_hit_val = b.append_block("co_hit_val");
+        BasicBlock* bb_hit_bool = b.append_block("co_hit_bool");
+        b.position_at_end(bb_hit);
+        Value* hit_is_get = b.build_or(b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_MAP_GET)),
+                                       b.build_eq(op, imm32(b, BRONZE_ABI_COLLECTION_WEAKMAP_GET)));
+        b.build_br_if(hit_is_get, bb_hit_val, bb_hit_bool);
+        b.position_at_end(bb_hit_val);
+        b.build_ret(b.build_load_indexed(Type::i64(), entries_ptr,
+                                         b.build_add(b.build_shl(hit_slot, imm64(b, 1)), imm64(b, 1)),
+                                         8, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES)));
+        b.position_at_end(bb_hit_bool);
+        b.build_ret(imm64(b, static_cast<int64_t>(BRONZE_ABI_TRUE_BITS)));
+
+        b.position_at_end(bb_slow);
+        b.build_ret(b.build_call("bronze_collection_op", Type::i64(), {recv, key, op}));
+        fn->rebuild_cfg_predecessors();
+        return;
+    }
+
+    // Set/add hit: Set/WeakSet needs no store (key is already in both slots); Map/WeakMap overwrites value + WB.
+    BasicBlock* bb_hit_set = b.append_block("cs_hit_set");
+    BasicBlock* bb_hit_map = b.append_block("cs_hit_map");
+    BasicBlock* bb_hit_done = b.append_block("cs_hit_done");
+    b.position_at_end(bb_hit);
+    b.build_br_if(is_set, bb_hit_set, bb_hit_map);
+    b.position_at_end(bb_hit_set);
+    b.build_ret(recv);
+
+    b.position_at_end(bb_hit_map);
+    Value* hit_val_idx = b.build_add(b.build_shl(hit_slot, imm64(b, 1)), imm64(b, 1));
+    b.build_store_indexed(Type::i64(), entries_ptr, hit_val_idx, 8, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES), val);
+    emit_entry_write_barrier(b, entries_ptr, hit_val_idx, val, bb_hit_done, "cs_hit_wb");
+    b.position_at_end(bb_hit_done);
+    b.build_ret(recv);
+
+    // Set/add insert: perform capacity and relocation-epoch fallback checks before mutating any state.
+    BasicBlock* bb_ins_epoch_chk = b.append_block("cs_ins_epoch_chk");
+    BasicBlock* bb_ins_epoch = b.append_block("cs_ins_epoch");
+    BasicBlock* bb_ins_young = b.append_block("cs_ins_young");
+    BasicBlock* bb_ins_set_epoch = b.append_block("cs_ins_set_epoch");
+    BasicBlock* bb_ins_write_epoch = b.append_block("cs_ins_write_epoch");
+    BasicBlock* bb_ins_commit = b.append_block("cs_ins_commit");
+    BasicBlock* bb_ins_wb_val_chk = b.append_block("cs_ins_wb_val_chk");
+    BasicBlock* bb_ins_done = b.append_block("cs_ins_done");
+
+    b.position_at_end(bb_miss);
+    Value* used_f64 = b.build_bitcast_f64_i64(b.build_load(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_USED_OFFSET));
+    Value* used = b.build_fptosi_i32(used_f64);
+    Value* entries_sz = b.build_load(Type::i32(), entries_ptr, BRONZE_ABI_HDR_SIZE_OFFSET);
+    Value* cap = b.build_lshr(b.build_sub(entries_sz, imm32(b, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES))), imm32(b, 4));
+    b.build_br_if(b.build_ult(used, cap), bb_ins_epoch_chk, bb_slow);
+
+    b.position_at_end(bb_ins_epoch_chk);
+    b.build_br_if(b.build_and(stable, key_addr_hashed), bb_ins_epoch, bb_ins_commit);
+
+    b.position_at_end(bb_ins_epoch);
+    Value* young_base = b.build_load(Type::i64(), tls_base, BRONZE_TLS_YOUNG_BASE_OFF);
+    Value* young_span = b.build_load(Type::i64(), tls_base, BRONZE_TLS_YOUNG_SPAN_OFF);
+    b.build_br_if(b.build_ne(young_span, imm64(b, 0)), bb_ins_young, bb_slow);
+
+    b.position_at_end(bb_ins_young);
+    Value* key_ptr = b.build_and(probe_key, imm64(b, static_cast<int64_t>(BRONZE_ABI_VALUE_PAYLOAD_MASK)));
+    Value* key_is_young = b.build_ult(b.build_sub(key_ptr, young_base), young_span);
+    b.build_br_if(key_is_young, bb_ins_set_epoch, bb_ins_commit);
+
+    b.position_at_end(bb_ins_set_epoch);
+    Value* ins_ep_ptr = b.build_load(Type::i64(), tls_base, BRONZE_TLS_RELOCATION_EPOCH_PTR_OFF);
+    b.build_br_if(b.build_ne(ins_ep_ptr, imm64(b, 0)), bb_ins_write_epoch, bb_slow);
+
+    b.position_at_end(bb_ins_write_epoch);
+    Value* ins_cur_ep = b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(b.build_load(Type::i64(), ins_ep_ptr, 0)));
+    b.build_store(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_INDEX_EPOCH_OFFSET, ins_cur_ep);
+    b.build_br(bb_ins_commit);
+
+    b.position_at_end(bb_ins_commit);
+    Value* used64 = b.build_zext_i64(used);
+    Value* key_idx = b.build_shl(used64, imm64(b, 1));
+    Value* val_idx = b.build_add(key_idx, imm64(b, 1));
+    Value* store_val = b.build_select(is_set, probe_key, val);
+    b.build_store_indexed(Type::i64(), entries_ptr, key_idx, 8, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES), probe_key);
+    b.build_store_indexed(Type::i64(), entries_ptr, val_idx, 8, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES), store_val);
+    Value* one_f64 = b.build_bitcast_f64_i64(imm64(b, kOneDoubleBits));
+    Value* next_used = b.build_bitcast_i64_f64(b.build_fadd(used_f64, one_f64));
+    b.build_store(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_USED_OFFSET, next_used);
+    Value* live_f64 = b.build_bitcast_f64_i64(b.build_load(Type::i64(), ptr, kMapHeaderLiveOffset));
+    Value* next_live = b.build_bitcast_i64_f64(b.build_fadd(live_f64, one_f64));
+    b.build_store(Type::i64(), ptr, kMapHeaderLiveOffset, next_live);
+    b.build_store_indexed(Type::i32(), idx_ptr, b.build_zext_i64(miss_b_idx), 4,
+                          static_cast<int32_t>(BRONZE_ABI_HDR_BYTES), b.build_add(used, imm32(b, 1)));
+    emit_entry_write_barrier(b, entries_ptr, key_idx, probe_key, bb_ins_wb_val_chk, "cs_ins_wb_key");
+
+    b.position_at_end(bb_ins_wb_val_chk);
+    emit_entry_write_barrier(b, entries_ptr, val_idx, store_val, bb_ins_done, "cs_ins_wb_val");
+
+    b.position_at_end(bb_ins_done);
+    b.build_ret(recv);
+
     b.position_at_end(bb_slow);
-    b.build_ret(b.build_call("bronze_collection_op", Type::i64(), {recv, key, op}));
+    b.build_ret(b.build_call("bronze_collection_set", Type::i64(), {recv, key, val, op}));
     fn->rebuild_cfg_predecessors();
 }
+
+}  // namespace
+
+void build_collection_op_stub(Function* fn) { build_collection_stub(fn, /*is_set_stub=*/false); }
+
+void build_collection_set_stub(Function* fn) { build_collection_stub(fn, /*is_set_stub=*/true); }
 
 }  // namespace il2mir

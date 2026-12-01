@@ -110,12 +110,15 @@ uint64_t weakMapGet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
 }
 
 uint64_t weakMapSet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    bool triedFast = false;
     if (argc >= 2) {
         const Value selfV(thisBits);
         const Value keyV(argv[0]);
-        if (isWeakCollection(selfV) && keyV.isObject() &&
-            map_probe::setFast<true>(rtHeap(), selfV.asObject<MapHeader>(), keyV, Value(argv[1]))) {
-            return thisBits;
+        if (isWeakCollection(selfV) && keyV.isObject()) {
+            if (map_probe::setFast<true>(rtHeap(), selfV.asObject<MapHeader>(), keyV, Value(argv[1]))) {
+                return thisBits;
+            }
+            triedFast = true;
         }
     }
     RootedArgs args(argc, argv);
@@ -129,17 +132,24 @@ uint64_t weakMapSet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
     }
     Rooted<Value> key{args[0]};
     Rooted<Value> val{args[1]};
-    MapHeader::set(rtHeap(), self, key, val);
+    if (triedFast) {
+        MapHeader::setAfterFastMiss(rtHeap(), self, key, val);
+    } else {
+        MapHeader::set(rtHeap(), self, key, val);
+    }
     return self.get().rawBits();  // 24.3.3.5 returns the map, so `.set` chains
 }
 
 uint64_t weakSetAdd(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    bool triedFast = false;
     if (argc >= 1) {
         const Value selfV(thisBits);
         const Value keyV(argv[0]);
-        if (isWeakCollection(selfV) && keyV.isObject() &&
-            map_probe::setFast<true>(rtHeap(), selfV.asObject<MapHeader>(), keyV, keyV)) {
-            return thisBits;
+        if (isWeakCollection(selfV) && keyV.isObject()) {
+            if (map_probe::setFast<true>(rtHeap(), selfV.asObject<MapHeader>(), keyV, keyV)) {
+                return thisBits;
+            }
+            triedFast = true;
         }
     }
     RootedArgs args(argc, argv);
@@ -149,7 +159,11 @@ uint64_t weakSetAdd(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
         return rtThrowTypeError("Invalid value used in weak set").rawBits();
     }
     Rooted<Value> key{args[0]};
-    MapHeader::set(rtHeap(), self, key, key);
+    if (triedFast) {
+        MapHeader::setAfterFastMiss(rtHeap(), self, key, key);
+    } else {
+        MapHeader::set(rtHeap(), self, key, key);
+    }
     return self.get().rawBits();
 }
 
@@ -403,16 +417,17 @@ uint64_t rtWeakCollectionSet(uint64_t recv, uint64_t key, uint64_t val, uint32_t
     const Value k{Value(key)};
     if (k.isObject()) {
         const auto* obj = self.asObject<ObjectHeader>();
-        if (op == BRONZE_ABI_COLLECTION_WEAKMAP_SET) {
-            if (map_probe::branded(obj, g_weakMap.brand) &&
-                map_probe::setFast<true>(rtHeap(), self.asObject<MapHeader>(), k, Value(val))) {
+        const Value brand = op == BRONZE_ABI_COLLECTION_WEAKMAP_SET ? g_weakMap.brand : g_weakSet.brand;
+        if (map_probe::branded(obj, brand)) {
+            const Value storedVal = op == BRONZE_ABI_COLLECTION_WEAKMAP_SET ? Value(val) : k;
+            if (map_probe::setFast<true>(rtHeap(), self.asObject<MapHeader>(), k, storedVal)) {
                 return recv;
             }
-        } else {
-            if (map_probe::branded(obj, g_weakSet.brand) &&
-                map_probe::setFast<true>(rtHeap(), self.asObject<MapHeader>(), k, k)) {
-                return recv;
-            }
+            Rooted<Value> rSelf{self};
+            Rooted<Value> rKey{k};
+            Rooted<Value> rVal{storedVal};
+            MapHeader::setAfterFastMiss(rtHeap(), rSelf, rKey, rVal);
+            return rSelf.get().rawBits();
         }
     }
     return weakCollectionSetByNative(recv, key, val, op);

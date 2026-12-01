@@ -51,6 +51,7 @@ static_assert(offsetof(MapHeader, index) == BRONZE_ABI_MAP_HEADER_INDEX_OFFSET);
 static_assert(offsetof(MapHeader, usedCount) == BRONZE_ABI_MAP_HEADER_USED_OFFSET);
 static_assert(offsetof(MapHeader, indexEpoch) == BRONZE_ABI_MAP_HEADER_INDEX_EPOCH_OFFSET);
 static_assert(offsetof(MapHeader, indexAnchor) == BRONZE_ABI_MAP_HEADER_INDEX_ANCHOR_OFFSET);
+static_assert(offsetof(MapHeader, liveCount) == BRONZE_ABI_MAP_HEADER_INDEX_OFFSET + 8);
 
 namespace {
 
@@ -458,16 +459,17 @@ extern "C" uint64_t bronze_collection_set(uint64_t recv, uint64_t key, uint64_t 
     // SameValueZero normalizes -0.0 keys to +0.0 without altering stored values.
     if (key == 0x8000000000000000ULL) key = 0;
     const Value self{Value(recv)};
-    if (op == BRONZE_ABI_COLLECTION_MAP_SET) {
-        if (map_probe::branded(self.asObject<ObjectHeader>(), g_map.brand) &&
-            map_probe::setFast<false>(rtHeap(), self.asObject<MapHeader>(), Value(key), Value(val))) {
+    const Value brand = op == BRONZE_ABI_COLLECTION_MAP_SET ? g_map.brand : g_set.brand;
+    if (map_probe::branded(self.asObject<ObjectHeader>(), brand)) {
+        const Value storedVal = op == BRONZE_ABI_COLLECTION_MAP_SET ? Value(val) : Value(key);
+        if (map_probe::setFast<false>(rtHeap(), self.asObject<MapHeader>(), Value(key), storedVal)) {
             return recv;
         }
-    } else {
-        if (map_probe::branded(self.asObject<ObjectHeader>(), g_set.brand) &&
-            map_probe::setFast<false>(rtHeap(), self.asObject<MapHeader>(), Value(key), Value(key))) {
-            return recv;
-        }
+        Rooted<Value> rSelf{self};
+        Rooted<Value> rKey{Value(key)};
+        Rooted<Value> rVal{storedVal};
+        MapHeader::setAfterFastMiss(rtHeap(), rSelf, rKey, rVal);
+        return rSelf.get().rawBits();
     }
     return collectionSetByNative(recv, key, val, op);
 }

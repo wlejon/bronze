@@ -152,6 +152,11 @@ struct MapHeader {
     // 24.1.3.9 step 4 and the reason the table is ordered at all.
     static void set(Heap& heap, Rooted<Value>& self, Rooted<Value>& key, Rooted<Value>& val);
 
+    // Continuation of `set` when the caller has already verified that
+    // `map_probe::setFast` returned false for the normalized key (e.g.
+    // missing/stale index or full capacity), avoiding a redundant probe.
+    static void setAfterFastMiss(Heap& heap, Rooted<Value>& self, Rooted<Value>& key, Rooted<Value>& val);
+
     // True when something was removed. Tombstones the slot; the key and value
     // are dropped so the collector stops holding them live.
     static bool remove(Heap& heap, Rooted<Value>& self, Rooted<Value>& key);
