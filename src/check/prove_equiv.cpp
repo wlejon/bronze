@@ -397,6 +397,51 @@ struct Aliasing {
 };
 
 // The objects a run read or wrote through, and those it wrote a field of.
+std::vector<uint32_t> methodsNamed(const il::Module& mod, const std::string& key);
+
+// Whether `fn`, or a module function it calls or creates, makes a string: a
+// string literal, a concatenation, a conversion to a string.
+bool makesStrings(const il::Module& mod, uint32_t fi, std::set<uint32_t>& seen) {
+    if (fi >= mod.functions.size() || !seen.insert(fi).second) return false;
+    for (const auto& blk : mod.functions[fi].blocks) {
+        for (const auto& inst : blk.instructions) {
+            using Op = il::Op;
+            switch (inst.op) {
+                case Op::ConcatBegin: case Op::ConcatAppend: case Op::ConcatEnd: case Op::ConcatN: case Op::ToStr:
+                    return true;
+                case Op::Box:
+                    if (inst.operands.empty() && inst.keyIndex < mod.keyConstants.size()) return true;
+                    break;
+                case Op::Call: case Op::CreateFunction: case Op::FunctionRef:
+                    if (makesStrings(mod, inst.calleeIndex, seen)) return true;
+                    break;
+                case Op::MethodCall: case Op::MethodCallSpread:
+                    if (inst.keyIndex < mod.keyConstants.size()) {
+                        for (uint32_t m : methodsNamed(mod, mod.keyConstants[inst.keyIndex])) {
+                            if (makesStrings(mod, m, seen)) return true;
+                        }
+                    }
+                    break;
+                default:
+                    break;
+            }
+            if (inst.directTarget != il::Instruction::kNoDirectTarget &&
+                makesStrings(mod, inst.directTarget, seen)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool makesStrings(const il::Module& mod, const il::Function& fn) {
+    std::set<uint32_t> seen;
+    for (uint32_t i = 0; i < mod.functions.size(); ++i) {
+        if (&mod.functions[i] == &fn) return makesStrings(mod, i, seen);
+    }
+    return true;
+}
+
 struct RunObjects {
     std::set<std::string> receivers;
     std::set<std::string> written;
@@ -532,8 +577,11 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
 
     // An integer that may pass 2^53 is no longer exact as an int64: compare
     // over doubles instead, with the arguments still integers in the domain.
+    // Not where a string is made: an encoding of one reaching `+` unmarked
+    // would be a double there, and a large one absorbs what is added.
     if (!floatMode && ((!oldOk && oldReason.find("2^53") != std::string::npos) ||
-                       (!newOk && newReason.find("2^53") != std::string::npos))) {
+                       (!newOk && newReason.find("2^53") != std::string::npos)) &&
+        !makesStrings(oldMod, oldFn) && !makesStrings(newMod, newFn)) {
         FunctionEquivResult r = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
                                                            domainMin, domainMax, al, objs, true);
         if (r.status == EquivStatus::Equivalent || r.status == EquivStatus::Bounded) {
@@ -735,6 +783,13 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
                              ? ctx.make_binary(BVOp::Ne, oldThrewNode, newThrewNode) : 0;
     BVNodeId neitherThrew = ctx.make_unary(BVOp::Not, ctx.make_binary(BVOp::Or, oldThrewNode, newThrewNode));
     BVNodeId badCond = (valMismatch != 0) ? ctx.make_binary(BVOp::And, neitherThrew, valMismatch) : 0;
+    // Both threw: what they wrote, and the calls outside they made, before
+    // the throw still differ (what is thrown is not compared).
+    if (heapMismatch != 0) {
+        BVNodeId bothThrew = ctx.make_binary(BVOp::And, oldThrewNode, newThrewNode);
+        BVNodeId thrownDiff = ctx.make_binary(BVOp::And, bothThrew, heapMismatch);
+        badCond = (badCond == 0) ? thrownDiff : ctx.make_binary(BVOp::Or, badCond, thrownDiff);
+    }
     if (threwDiff != 0) {
         badCond = (badCond == 0) ? threwDiff : ctx.make_binary(BVOp::Or, threwDiff, badCond);
     }
@@ -1192,11 +1247,11 @@ bool sameFunctionDeep(const il::Module& modA, uint32_t ai, const il::Module& mod
     return true;
 }
 
-// Each comparable function grouped by its place: the path of the functions
-// that create it (each named with its ordinal among same-named siblings)
-// and its own name, the group in source order.
+// Each comparable function under the function that creates it (kRoot for
+// the module's top level), by name, each name's functions in source order.
 struct ModuleLayout {
-    std::map<std::string, std::vector<uint32_t>> groups;
+    static constexpr uint32_t kRoot = UINT32_MAX;
+    std::map<uint32_t, std::map<std::string, std::vector<uint32_t>>> children;
 };
 
 ModuleLayout layoutOf(const il::Module& m) {
@@ -1219,35 +1274,68 @@ ModuleLayout layoutOf(const il::Module& m) {
         const il::Function& f = m.functions[i];
         return !f.isExternal && !f.isEntryPoint && f.name != "main";
     };
-    // Siblings of one parent by name, in source order, give each its ordinal.
-    std::map<std::pair<uint32_t, std::string>, std::vector<uint32_t>> siblings;
-    for (uint32_t i = 0; i < n; ++i) {
-        if (comparable(i)) siblings[{parent[i], effectiveFnName(m.functions[i])}].push_back(i);
-    }
-    std::vector<uint32_t> ordinal(n, 0);
-    for (auto& [k, list] : siblings) {
-        std::stable_sort(list.begin(), list.end(), [&](uint32_t a, uint32_t b) {
-            return m.functions[a].sourceBegin < m.functions[b].sourceBegin;
-        });
-        for (size_t o = 0; o < list.size(); ++o) ordinal[list[o]] = static_cast<uint32_t>(o);
-    }
-    std::vector<std::string> path(n);
-    std::vector<char> done(n, 0);
-    std::function<const std::string&(uint32_t, int)> pathOf = [&](uint32_t i, int depth) -> const std::string& {
-        if (done[i]) return path[i];
-        done[i] = 1;  // a cycle (it cannot be one) ends here
-        std::string p;
-        if (parent[i] != UINT32_MAX && depth < 64) p = pathOf(parent[i], depth + 1);
-        if (comparable(i)) p += "/" + effectiveFnName(m.functions[i]) + "#" + std::to_string(ordinal[i]);
-        path[i] = std::move(p);
-        return path[i];
-    };
+    // Whose child each is: a function made by the module's entry (or by
+    // nothing) is at the top level.
     ModuleLayout lay;
-    for (auto& [k, list] : siblings) {
-        const std::string parentPath = k.first == UINT32_MAX ? std::string() : pathOf(k.first, 0);
-        lay.groups[parentPath + "/" + k.second] = list;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!comparable(i)) continue;
+        const uint32_t p = (parent[i] != UINT32_MAX && comparable(parent[i])) ? parent[i] : ModuleLayout::kRoot;
+        lay.children[p][effectiveFnName(m.functions[i])].push_back(i);
+    }
+    for (auto& [p, byName] : lay.children) {
+        for (auto& [name, list] : byName) {
+            std::stable_sort(list.begin(), list.end(), [&](uint32_t a, uint32_t b) {
+                return m.functions[a].sourceBegin < m.functions[b].sourceBegin;
+            });
+        }
     }
     return lay;
+}
+
+// Same-named siblings of two versions paired: the longest run of unchanged
+// ones in source order anchors, and between two anchors a run of equal
+// length on both sides is paired in order; an unequal run is unpaired.
+struct SiblingAlignment {
+    std::vector<std::pair<uint32_t, uint32_t>> pairs;
+    std::vector<uint32_t> unpaired;
+};
+
+SiblingAlignment alignSiblings(const il::Module& oldMod, const std::vector<uint32_t>& oldList,
+                               const il::Module& newMod, const std::vector<uint32_t>& newList) {
+    const size_t no = oldList.size(), nn = newList.size();
+    std::vector<std::vector<uint32_t>> lcs(no + 1, std::vector<uint32_t>(nn + 1, 0));
+    std::vector<std::vector<char>> eq(no, std::vector<char>(nn, 0));
+    for (size_t i = no; i-- > 0;) {
+        for (size_t j = nn; j-- > 0;) {
+            std::set<std::pair<uint32_t, uint32_t>> assumed;
+            eq[i][j] = sameFunctionDeep(oldMod, oldList[i], newMod, newList[j], assumed) ? 1 : 0;
+            lcs[i][j] = eq[i][j] ? lcs[i + 1][j + 1] + 1 : std::max(lcs[i + 1][j], lcs[i][j + 1]);
+        }
+    }
+    std::vector<std::pair<size_t, size_t>> anchors;
+    for (size_t i = 0, j = 0; i < no && j < nn;) {
+        if (eq[i][j] && lcs[i][j] == lcs[i + 1][j + 1] + 1) {
+            anchors.push_back({i, j});
+            ++i, ++j;
+        } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
+            ++i;
+        } else {
+            ++j;
+        }
+    }
+    anchors.push_back({no, nn});
+    SiblingAlignment out;
+    size_t pi = 0, pj = 0;
+    for (const auto& [ai, aj] : anchors) {
+        if (ai - pi == aj - pj) {
+            for (size_t k = 0; k < ai - pi; ++k) out.pairs.push_back({oldList[pi + k], newList[pj + k]});
+        } else {
+            for (size_t k = pi; k < ai; ++k) out.unpaired.push_back(oldList[k]);
+        }
+        if (ai < no) out.pairs.push_back({oldList[ai], newList[aj]});
+        pi = ai + 1, pj = aj + 1;
+    }
+    return out;
 }
 
 }  // namespace
@@ -1300,69 +1388,77 @@ ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
         return report;
     }
 
-    // Functions are paired by where they are: the functions that create
-    // them, outermost first, and their name. Same-named siblings (the
-    // callbacks of a module, two `pick`s) are aligned in source order on
-    // those left unchanged; between two such, an equal run is paired in
-    // order, and an unequal one (a function added or removed there) is not
-    // paired at all, never a guess that compares two different functions.
+    // Functions are paired by where they are: a top-level function with a
+    // top-level one of its name, a function's children with the children of
+    // the function it is paired with. Same-named siblings (the callbacks of
+    // a module, two `pick`s) are aligned in source order on those left
+    // unchanged; between two such, an equal run is paired in order, and an
+    // unequal one (a function added or removed there) is not paired at all,
+    // nor is anything inside it: a pairing is never a guess.
     const ModuleLayout oldLay = layoutOf(oldMod);
     const ModuleLayout newLay = layoutOf(newMod);
-    for (const auto& [groupKey, oldList] : oldLay.groups) {
-        auto it = newLay.groups.find(groupKey);
-        const std::vector<uint32_t> empty;
-        const std::vector<uint32_t>& newList = it == newLay.groups.end() ? empty : it->second;
-        auto same = [&](uint32_t o, uint32_t n) {
-            std::set<std::pair<uint32_t, uint32_t>> assumed;
-            return sameFunctionDeep(oldMod, o, newMod, n, assumed);
-        };
-        // LCS over "unchanged", then pair the equal runs between anchors.
-        const size_t no = oldList.size(), nn = newList.size();
-        std::vector<std::vector<uint16_t>> lcs(no + 1, std::vector<uint16_t>(nn + 1, 0));
-        std::vector<std::vector<char>> eq(no, std::vector<char>(nn, 0));
-        for (size_t i = no; i-- > 0;) {
-            for (size_t j = nn; j-- > 0;) {
-                eq[i][j] = same(oldList[i], newList[j]) ? 1 : 0;
-                lcs[i][j] = eq[i][j] ? static_cast<uint16_t>(lcs[i + 1][j + 1] + 1)
-                                     : std::max(lcs[i + 1][j], lcs[i][j + 1]);
-            }
+    const std::map<std::string, std::vector<uint32_t>> noChildren;
+    auto childrenOf = [&](const ModuleLayout& lay, uint32_t p) -> const std::map<std::string, std::vector<uint32_t>>& {
+        auto it = lay.children.find(p);
+        return it == lay.children.end() ? noChildren : it->second;
+    };
+    std::vector<uint32_t> unpairedOld;
+    std::set<uint32_t> pairedNew;
+    std::function<void(uint32_t)> unpairAll = [&](uint32_t o) {
+        unpairedOld.push_back(o);
+        for (const auto& [name, list] : childrenOf(oldLay, o)) {
+            for (uint32_t c : list) unpairAll(c);
         }
-        std::vector<std::pair<size_t, size_t>> anchors;
-        for (size_t i = 0, j = 0; i < no && j < nn;) {
-            if (eq[i][j] && lcs[i][j] == lcs[i + 1][j + 1] + 1) {
-                anchors.push_back({i, j});
-                ++i, ++j;
-            } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
-                ++i;
-            } else {
-                ++j;
-            }
-        }
-        anchors.push_back({no, nn});
-        size_t pi = 0, pj = 0;
-        for (const auto& [ai, aj] : anchors) {
-            if (ai - pi == aj - pj) {
-                for (size_t k = 0; k < ai - pi; ++k) {
-                    const il::Function& o = oldMod.functions[oldList[pi + k]];
-                    const il::Function& n = newMod.functions[newList[pj + k]];
-                    if (unchanged(o, n)) {
-                        report.unchanged.push_back(effectiveFnName(o));
-                    } else {
-                        report.functions.push_back(compareIlFunctionPair(oldMod, o, newMod, n));
-                    }
-                }
-            } else {
-                for (size_t k = pi; k < ai; ++k) report.unpaired.push_back(effectiveFnName(oldMod.functions[oldList[k]]));
-            }
-            if (ai < no) {
-                const il::Function& o = oldMod.functions[oldList[ai]];
-                if (changedOnly) {
+    };
+    std::function<void(uint32_t, uint32_t)> pairUnder = [&](uint32_t oldParent, uint32_t newParent) {
+        const auto& newByName = childrenOf(newLay, newParent);
+        for (const auto& [name, oldList] : childrenOf(oldLay, oldParent)) {
+            auto it = newByName.find(name);
+            const std::vector<uint32_t> empty;
+            const SiblingAlignment al = alignSiblings(oldMod, oldList, newMod, it == newByName.end() ? empty : it->second);
+            for (uint32_t o : al.unpaired) unpairAll(o);
+            for (const auto& [oi, ni] : al.pairs) {
+                const il::Function& o = oldMod.functions[oi];
+                const il::Function& n = newMod.functions[ni];
+                pairedNew.insert(ni);
+                if (unchanged(o, n)) {
                     report.unchanged.push_back(effectiveFnName(o));
                 } else {
-                    report.functions.push_back(compareIlFunctionPair(oldMod, o, newMod, newMod.functions[newList[aj]]));
+                    report.functions.push_back(compareIlFunctionPair(oldMod, o, newMod, n));
                 }
+                pairUnder(oi, ni);
             }
-            pi = ai + 1, pj = aj + 1;
+        }
+    };
+    pairUnder(ModuleLayout::kRoot, ModuleLayout::kRoot);
+    // Left unpaired inside a function that was: a name only one function has
+    // in each version (no anonymous one) still names one function, whatever
+    // encloses it.
+    auto onlyOneNamed = [](const il::Module& m, const std::string& name, uint32_t& out) {
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < m.functions.size(); ++i) {
+            const il::Function& f = m.functions[i];
+            if (f.isExternal || f.isEntryPoint || f.name == "main" || effectiveFnName(f) != name) continue;
+            out = i;
+            ++count;
+        }
+        return count == 1;
+    };
+    for (uint32_t oi : unpairedOld) {
+        const std::string& name = effectiveFnName(oldMod.functions[oi]);
+        uint32_t oOnly = 0, ni = 0;
+        if (name.empty() || name.front() == '<' || !onlyOneNamed(oldMod, name, oOnly) ||
+            !onlyOneNamed(newMod, name, ni) || pairedNew.count(ni)) {
+            report.unpaired.push_back(name);
+            continue;
+        }
+        pairedNew.insert(ni);
+        const il::Function& o = oldMod.functions[oi];
+        const il::Function& n = newMod.functions[ni];
+        if (unchanged(o, n)) {
+            report.unchanged.push_back(name);
+        } else {
+            report.functions.push_back(compareIlFunctionPair(oldMod, o, newMod, n));
         }
     }
 

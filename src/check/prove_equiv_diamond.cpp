@@ -129,20 +129,25 @@ bool SymbolicIlBuilder::tryMergeLocalDiamond(const il::Function& fn,
     auto fOut = evalBlockPath(fn, fBlk, std::move(fState), steps + 1, inlineDepth, joinBlk, &fStop);
     if (!fOut.supported || !fOut.hasReturn) return false;
 
-    // A value that is a string on either side is one held only as a value
+    // A value that is a string on both sides is one held only as a value
     // after the join (the join keeps the heap from before the branch, so a
-    // string's sequence is not read there).
+    // string's sequence is not read there). A string on one side only is
+    // not merged: the paths are taken apart instead.
     auto isStr = [](const SymState& s, il::ValueId v) {
         return s.hashedStrings.count(v) > 0 || s.heap.isStringValue(v);
     };
+    std::vector<il::ValueId> joinedStrings;
     for (const SymState* side : {&tStop, &fStop}) {
         for (const auto& [vid, unused] : side->values) {
             (void)unused;
-            if (isStr(tStop, vid) || isStr(fStop, vid)) {
-                if (!state.heap.isStringValue(vid)) state.hashedStrings.insert(vid);
-            }
+            // A value one side alone made is not used past the join.
+            if (!tStop.values.count(vid) || !fStop.values.count(vid)) continue;
+            const bool ts = isStr(tStop, vid), fs = isStr(fStop, vid);
+            if (ts != fs) return false;
+            if (ts && !state.heap.isStringValue(vid)) joinedStrings.push_back(vid);
         }
     }
+    for (il::ValueId vid : joinedStrings) state.hashedStrings.insert(vid);
     // Merge incoming values for joinBlk's block params and any updated SSA slots
     for (const auto& [vid, rawTv] : tStop.values) {
         BVNodeId tv = toBV64(rawTv);

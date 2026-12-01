@@ -558,6 +558,25 @@ SymEvalOutcome SymbolicIlBuilder::evalConstructOp(const il::Instruction& inst,
         ctorIdx == UINT32_MAX && !state.globalRefs.count(inst.operands[0])) {
         return {false, "unsupported IL operation: construct on unknown target", false, zero64_, {}, {}, zero1_};
     }
+    // The object below is an array's: its length (and elements) from the
+    // arguments. Any other constructor outside the module makes an object
+    // its arguments decide, which is a call outside.
+    if (heapTable_.opaqueCalls() && ctorIdx == UINT32_MAX && !inst.operands.empty() &&
+        state.globalRefs.count(inst.operands[0])) {
+        static const std::set<std::string> kArrayCtors = {
+            "Array", "ArrayBuffer", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
+            "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"};
+        // An error made of its message, which nothing else reads or sees.
+        static const std::set<std::string> kErrorCtors = {"Error", "TypeError", "RangeError", "SyntaxError",
+                                                          "ReferenceError", "EvalError", "URIError"};
+        const std::string gName = state.globalRefs[inst.operands[0]];
+        if (!kArrayCtors.count(gName)) {
+            std::vector<il::ValueId> ops(inst.operands.begin() + 1, inst.operands.end());
+            return evalOpaqueCall(inst, "new " + gName, gName, il::kNoValue, ops, state,
+                                  "construct of " + gName + " outside the module is not modelled",
+                                  kErrorCtors.count(gName) > 0);
+        }
+    }
     state.values[inst.result] = state.heap.createLocalObject(heapTable_, inst.result);
     std::string localPath = state.heap.lookupObjPath(inst.result);
     if (ctorIdx != UINT32_MAX) {
@@ -644,6 +663,7 @@ std::string SymbolicIlBuilder::opaqueUseRefusal(const il::Instruction& inst, con
         switch (inst.op) {
             case Op::Ret: case Op::Box: case Op::KeepAlive: case Op::Call:
             case Op::ArrayLiteral: case Op::ObjectLiteral:
+            case Op::Throw:  // what is thrown is not compared, only that it is
                 continue;
             case Op::Branch: case Op::NumTruthy:
                 if (k == 0) continue;
@@ -678,7 +698,8 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
                                                  il::ValueId callee,
                                                  const std::vector<il::ValueId>& operands,
                                                  SymState& state,
-                                                 const std::string& refusal) {
+                                                 const std::string& refusal,
+                                                 bool pure) {
     auto refuse = [&](std::string why) {
         return SymEvalOutcome{false, std::move(why), false, zero64_, {}, {}, zero1_};
     };
@@ -687,7 +708,8 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
         return refuse(refusal);
     }
     SymbolicHeapState& heap = state.heap;
-    std::vector<BVNodeId> key{heap.world != 0 ? heap.world : heapTable_.worldStart()};
+    std::vector<BVNodeId> key;
+    if (!pure) key.push_back(heap.world != 0 ? heap.world : heapTable_.worldStart());
     if (callee != il::kNoValue) key.push_back(toBV64(getVal(state, callee)));
     std::set<std::string> passed;  // the objects it is given
     for (il::ValueId op : operands) {
@@ -711,6 +733,22 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
         key.push_back(v);
         key.push_back(state.undefValues.count(op) ? kindConst(kKindNullish) : kindOf(state, op));
         if (!path.empty()) passed.insert(heap.resolveObjPath(path));
+    }
+    if (pure) {
+        // A value of its arguments alone: it reads and changes nothing else
+        // (an object given to it would be read, and is not in the key).
+        if (!passed.empty()) return refuse(refusal);
+        if (inst.result != il::kNoValue) {
+            const BVNodeId site = ctx_.make_uf("call:" + name, key, 64);
+            state.values[inst.result] = ctx_.make_uf("result:" + name, {site}, 64);
+            state.valueKind[inst.result] = ctx_.make_uf("kind:" + name, {site}, kKindWidth);
+            heap.objPaths.erase(inst.result);
+            state.undefValues.erase(inst.result);
+            state.funcRefs.erase(inst.result);
+            state.ctorOf.erase(inst.result);
+            state.globalRefs.erase(inst.result);
+        }
+        return {true, {}, false, zero64_, {}, {}, zero1_};
     }
 
     // What it can reach: every object not the function's own, the function's

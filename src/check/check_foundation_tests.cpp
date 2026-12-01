@@ -372,6 +372,88 @@ TEST_CASE("prove-equiv pairs same-named functions by place and order, never by n
     CHECK(ins.unchanged.size() == 1);
     CHECK(ins.unpaired.size() == 1);
     CHECK(!ins.allEquivalent());
+
+    // A callback inserted before one with a function inside it: the inner
+    // function is not paired with the inserted callback's.
+    il::Module nestOld, nestNew;
+    REQUIRE(check::lowerSingleSourceForEquiv(
+        "export const fs = [function (x) { const g = (y) => y + 1; return g(x) * 2; }];\n", "old.js", nestOld));
+    REQUIRE(check::lowerSingleSourceForEquiv(
+        "export const fs = [function (x) { const g = (y) => y - 1; return g(x) + 5; },\n"
+        "                   function (x) { const g = (y) => y + 1; return g(x) * 3; }];\n",
+        "new.js", nestNew));
+    auto nest = check::proveModuleEquiv(nestOld, nestNew, "", true);
+    for (const auto& f : nest.functions) {
+        CHECK_MESSAGE(f.status != check::EquivStatus::Counterexample, f.name, " compared with another: ", f.detail);
+    }
+    CHECK(!nest.unpaired.empty());
+}
+
+TEST_CASE("an object a constructor outside the module makes is its arguments' call") {
+    auto rep = check::proveSourceEquiv(
+        "export function a(t) { return new host.Spec(t); }\n"
+        "export function b(t) { return new host.Spec(t); }\n"
+        "export function c(t) { if (t < 0) throw new Error('neg'); return t; }\n",
+        "export function a(n) { return new host.Spec(n || ''); }\n"
+        "export function b(n) { const k = n; return new host.Spec(k); }\n"
+        "export function c(t) { if (t < 0) throw new Error('negative'); return t; }\n");
+    const auto* a = equivOf(rep, "a");
+    REQUIRE(a);
+    CHECK_MESSAGE(a->status != check::EquivStatus::Equivalent, a->detail);
+    CHECK(a->status != check::EquivStatus::Bounded);
+    const auto* b = equivOf(rep, "b");
+    REQUIRE(b);
+    CHECK_MESSAGE(b->status == check::EquivStatus::Equivalent, b->detail);
+    // What is thrown is not compared, only that it is.
+    const auto* c = equivOf(rep, "c");
+    REQUIRE(c);
+    CHECK_MESSAGE((c->status == check::EquivStatus::Equivalent || c->status == check::EquivStatus::Bounded),
+                  c->detail);
+}
+
+TEST_CASE("what a function does before it throws is compared") {
+    auto rep = check::proveSourceEquiv(
+        "export function w(o, t) { if (t < 0) { o.x = 1; throw 0; } return t; }\n"
+        "export function l(o, t) { if (t < 0) { host.log(1); throw 0; } return t; }\n"
+        "export function s(o, t) { if (t < 0) { o.x = 1; throw 0; } return t; }\n",
+        "export function w(o, t) { if (t < 0) { o.x = 2; throw 0; } return t; }\n"
+        "export function l(o, t) { if (t < 0) { host.log(2); throw 0; } return t; }\n"
+        "export function s(o, t) { if (t < 0) { o.x = 1; throw 1; } return t; }\n");
+    const auto* w = equivOf(rep, "w");
+    REQUIRE(w);
+    CHECK_MESSAGE(w->status == check::EquivStatus::Counterexample, w->detail);
+    const auto* l = equivOf(rep, "l");
+    REQUIRE(l);
+    CHECK_MESSAGE(l->status != check::EquivStatus::Equivalent, l->detail);
+    const auto* s = equivOf(rep, "s");
+    REQUIRE(s);
+    CHECK_MESSAGE(s->status == check::EquivStatus::Equivalent, s->detail);
+}
+
+TEST_CASE("a long string reaching + by any route is never added as a number") {
+    const std::string longLit(72, 'c');
+    const std::string pre = "`f(${p})` + '" + longLit + "'";
+    auto src = [&](const char* tail) {
+        return "function mk(p) { return " + pre + "; }\n"
+               "export function viaCall(p) { return mk(p) + '" + tail + "'; }\n"
+               "export function viaClosure(p) { let s = " + pre + "; const f = () => s + '" + tail + "'; return f(); }\n"
+               "export function viaField(p) { const o = { s: " + pre + " }; return o.s + '" + tail + "'; }\n"
+               "export function viaArray(p) { const a = [" + pre + "]; return a[0] + '" + tail + "'; }\n"
+               "export function viaMul(p) { return (" + pre + ") + p * p; }\n";
+    };
+    auto rep = check::proveSourceEquiv(src("b"), src("c"));
+    for (const char* n : {"viaCall", "viaClosure", "viaField", "viaArray"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    // The same function both sides: a string plus a product is not compared
+    // over doubles.
+    auto same = check::proveSourceEquiv(src("b"), src("b"));
+    const auto* m = equivOf(same, "viaMul");
+    REQUIRE(m);
+    CHECK(!m->floatValues);
 }
 
 TEST_CASE("integers that may pass 2^53 are compared as the doubles JS computes") {
@@ -426,6 +508,12 @@ TEST_CASE("prove: a class's method, with its other methods in view") {
     check::ProveOptions notClass;
     notClass.method = "area";
     CHECK(!check::proveJsFunction("function area() { return 1; }", notClass).error.empty());
+    check::ProveOptions missing;
+    missing.method = "nope";
+    missing.synthesizeTests = false;
+    auto none = check::proveJsFunction("class { area() { return 1; } }", missing);
+    CHECK(none.error.find("no method of that name") != std::string::npos);
+    CHECK(!none.verified);
 }
 
 TEST_CASE("EUF Congruence across Math Transcendentals in proveSourceEquivalent") {

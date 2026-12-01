@@ -492,6 +492,7 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                 case Op::Throw:
                     res.completed = true;
                     res.threw = true;
+                    res.finalHeapWrites = recordedWrites;  // made before the throw
                     return res;
                 case Op::Jump:
                 case Op::Branch: {
@@ -724,7 +725,19 @@ bool concreteResultsDiverge(const InterpResult& oldRun,
                             int64_t* outOldScalar,
                             int64_t* outNewScalar) {
     if (oldRun.threw != newRun.threw) return true;
-    if (oldRun.threw && newRun.threw) return false;
+    if (oldRun.threw && newRun.threw) {
+        // What is thrown is not compared; what each wrote before it is.
+        for (const auto& [k, ov] : oldRun.finalHeapWrites) {
+            if (k.rfind("__ret.", 0) == 0) continue;
+            auto it = newRun.finalHeapWrites.find(k);
+            if (it != newRun.finalHeapWrites.end() && it->second != ov) {
+                if (outOldScalar) *outOldScalar = ov;
+                if (outNewScalar) *outNewScalar = it->second;
+                return true;
+            }
+        }
+        return false;
+    }
     if (oldRun.isUndefined != newRun.isUndefined) return true;
     if (oldRun.isString != newRun.isString) return true;
     if (oldRun.isBool != newRun.isBool) {

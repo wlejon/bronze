@@ -333,8 +333,8 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
     // `is.nullish`, and operands already proven to share a primitive/object
     // type reduce directly to `strict.eq` (ECMA-262 7.2.15 step 1).
     if (inst.op == Op::LooseEq && inst.type == il::Type::Bool && inst.operands.size() == 2) {
-        const ValueId a = inst.operands[0];
-        const ValueId b = inst.operands[1];
+        const ValueId lhs = inst.operands[0];
+        const ValueId rhs = inst.operands[1];
         auto isNullishVal = [&](ValueId v) {
             if (facts_.tagOf(v) == ValueTag::Nullish) return true;
             const il::Instruction* d = values_.def(v);
@@ -356,16 +356,16 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
             const il::Instruction* d = values_.def(v);
             return d != nullptr && d->op == Op::Box && d->boxType == il::Type::Bool;
         };
-        if (isNullishVal(a) || isNullishVal(b)) {
+        if (isNullishVal(lhs) || isNullishVal(rhs)) {
             inst.op = Op::IsNullish;
-            inst.operands = {isNullishVal(a) ? b : a};
+            inst.operands = {isNullishVal(lhs) ? rhs : lhs};
             inst.immI32 = 0;
             inst.boxType = il::Type::Void;
             ++ctx_.stats.identitiesFolded;
             changed_ = true;
-        } else if ((isObjVal(a) && isObjVal(b)) || (isStrVal(a) && isStrVal(b)) ||
-                   (isBoolVal(a) && isBoolVal(b)) ||
-                   (knownNumber(facts_, values_, a) && knownNumber(facts_, values_, b))) {
+        } else if ((isObjVal(lhs) && isObjVal(rhs)) || (isStrVal(lhs) && isStrVal(rhs)) ||
+                   (isBoolVal(lhs) && isBoolVal(rhs)) ||
+                   (knownNumber(facts_, values_, lhs) && knownNumber(facts_, values_, rhs))) {
             inst.op = Op::StrictEq;
             inst.immI32 = 0;
             inst.boxType = il::Type::Void;

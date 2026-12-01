@@ -194,7 +194,8 @@ private:
                                   il::ValueId callee,
                                   const std::vector<il::ValueId>& operands,
                                   SymState& state,
-                                  const std::string& refusal);
+                                  const std::string& refusal,
+                                  bool pure = false);  // a builtin of its arguments alone
     // Whether `n` is (on some path) the result of a call outside the module:
     // a value of no known type, which only a few operations may use.
     bool isOpaqueResult(brass::verify::BVNodeId n, int depth = 0) const;

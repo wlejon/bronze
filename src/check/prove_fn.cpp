@@ -124,6 +124,23 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
         return rep;
     }
 
+    if (!opts.method.empty()) {
+        bool found = false;
+        for (const auto& f : ilMod->functions) {
+            const std::string& dn = f.displayName;
+            if (dn.size() > opts.method.size() && dn.compare(dn.size() - opts.method.size(), opts.method.size(),
+                                                             opts.method) == 0 &&
+                dn[dn.size() - opts.method.size() - 1] == '.') {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            rep.error = "method '" + opts.method + "': the class has no method of that name";
+            return rep;
+        }
+    }
+
     // Every answer below would be about the value a free name has, which a
     // function recompiled from its source alone does not have.
     if (std::string freeVar = freeVariableReason(*ilMod); !freeVar.empty()) {
