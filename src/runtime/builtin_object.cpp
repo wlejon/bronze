@@ -483,7 +483,7 @@ const NamespaceFn kObjectFunctions[] = {
     {"isSealed", rtObjectIsSealed, 1, 1},
     {"preventExtensions", rtObjectPreventExtensions, 1, 1},
     {"isExtensible", rtObjectIsExtensible, 1, 1},
-    {"create", objectCreate, 2, 2},
+    {"create", objectCreate, 0, 2},
     {"getPrototypeOf", objectGetPrototypeOf, 1, 1},
     {"setPrototypeOf", objectSetPrototypeOf, 2, 2},
     {"getOwnPropertyNames", rtObjectGetOwnPropertyNames, 1, 1},

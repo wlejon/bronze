@@ -69,6 +69,10 @@ struct IterRecordHeader {
         // kinds above, and `bronze_async_iter_next` is its
         // CreateAsyncFromSyncIterator (27.1.6).
         AsyncProtocol = 8,
+        // A plain object inheriting %Array.prototype.values% with no own or
+        // intervening [Symbol.iterator] override: stepped directly by index
+        // without allocating an ArrayIterator or calling .next().
+        PlainArrayLike = 9,
     };
 
     static IterRecordHeader* create(Heap& heap, uint32_t kind);
@@ -117,6 +121,7 @@ bool rtArrayIteratorStep(Rooted<Value>& it, Value& produced);
 bronze_fn_code rtMapIteratorNextCode();
 bronze_fn_code rtArrayIteratorNextCode();
 Value rtOpenAsyncIterator(Value source);
+void rtForgetPlainIterCache() noexcept;
 
 // The kind of a value, for that TypeError. `rt_object.cpp` answers the same
 // question for "is not a function"; the two spellings are deliberately not

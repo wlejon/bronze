@@ -92,6 +92,96 @@ bool isSurrogatePair(uint16_t high, uint16_t low) {
            low >= kLowSurrogateFirst && low <= kLowSurrogateLast;
 }
 
+struct PlainIterCacheEntry {
+    enum LenKind : uint8_t { Slow = 0, Absent = 1, OwnSlot = 2, ProtoSlot = 3 };
+    const Shape* shape = nullptr;
+    uint64_t epoch = 0;
+    bool isArrayValues = false;
+    LenKind lenKind = Slow;
+    uint8_t lenDepth = 0;
+    uint32_t lenSlot = 0;
+};
+constexpr uint32_t kPlainIterCacheSize = 64;
+constinit thread_local PlainIterCacheEntry g_plainIterCache[kPlainIterCacheSize] = {};
+constinit thread_local StringHeader* t_plainIterLenKey = nullptr;
+
+StringHeader* plainIterLengthKey() {
+    if (t_plainIterLenKey == nullptr) {
+        t_plainIterLenKey = StringHeader::createLatin1InArena(rtArena(), "length", 6);
+    }
+    return t_plainIterLenKey;
+}
+
+const PlainIterCacheEntry* lookupPlainArrayLike(const ObjectHeader* obj) {
+    if (!obj->isBarePlain() || obj->shape == nullptr || !obj->shape->readCacheable()) return nullptr;
+    const Shape* sh = obj->shape;
+    const uint64_t epoch = protoMutationEpoch();
+    const uint32_t bucket = static_cast<uint32_t>(
+        ((reinterpret_cast<uintptr_t>(sh) >> 4) * 0x9E3779B97F4A7C15ULL) >> 58);
+    PlainIterCacheEntry& entry = g_plainIterCache[bucket];
+    if (entry.shape == sh && entry.epoch == epoch) return &entry;
+
+    const PropertyKey iterKey = PropertyKey::forSymbol(rtSymbolIterator());
+    const PropertyKey lenKey = PropertyKey::forString(plainIterLengthKey());
+    bool isArrayValues = false;
+    bool foundIter = false;
+    bool foundLen = false;
+    bool chainOk = true;
+    PlainIterCacheEntry::LenKind lenKind = PlainIterCacheEntry::Absent;
+    uint8_t lenDepth = 0;
+    uint32_t lenSlot = 0;
+
+    const ObjectHeader* cur = obj;
+    for (uint32_t depth = 0; depth <= 8; ++depth) {
+        const Shape* cs = cur->shape;
+        if (!cur->isBarePlain() || cs == nullptr || !cs->readCacheable() ||
+            (depth > 0 && !cs->used_as_prototype)) {
+            chainOk = false;
+            break;
+        }
+        PropertyInfo info;
+        if (!foundIter && cs->lookupProperty(iterKey, info)) {
+            foundIter = true;
+            if (depth > 0 && !info.accessor) {
+                const Value fn = cur->getSlot(info.slot);
+                if (fn.isObject() && fn.asObject<HeapObjectHeader>()->flags == HeapKind::Function &&
+                    fn.asObject<FunctionHeader>()->code == rtArrayValuesBuiltin) {
+                    isArrayValues = true;
+                }
+            }
+        }
+        if (!foundLen && cs->lookupProperty(lenKey, info)) {
+            foundLen = true;
+            if (info.accessor) {
+                lenKind = PlainIterCacheEntry::Slow;
+            } else if (depth == 0) {
+                lenKind = PlainIterCacheEntry::OwnSlot;
+                lenSlot = info.slot;
+            } else {
+                lenKind = PlainIterCacheEntry::ProtoSlot;
+                lenDepth = static_cast<uint8_t>(depth);
+                lenSlot = info.slot;
+            }
+        }
+        if (foundIter && foundLen) break;
+        const Value proto = cs->prototypeValue();
+        if (proto.isNull()) break;
+        if (!proto.isObject() || proto.asObject<HeapObjectHeader>()->flags != HeapKind::Plain || depth == 8) {
+            chainOk = false;
+            break;
+        }
+        cur = proto.asObject<ObjectHeader>();
+    }
+    if (!chainOk) return nullptr;
+    entry.shape = sh;
+    entry.epoch = epoch;
+    entry.isArrayValues = isArrayValues;
+    entry.lenKind = lenKind;
+    entry.lenDepth = lenDepth;
+    entry.lenSlot = lenSlot;
+    return &entry;
+}
+
 Value iteratorMethodOf(Value v) {
     if (!v.isObject()) return Value::fromUndefined();
     if (v.asObject<HeapObjectHeader>()->flags == ProxyHeader::kFlags) {
@@ -231,12 +321,65 @@ bool stepFast(IterRecordHeader* rec) {
             rec->current = map->keyAt(slot);
             return true;
         }
+        case IterRecordHeader::PlainArrayLike: {
+            auto* obj = rec->target.asObject<ObjectHeader>();
+            const PlainIterCacheEntry* e = lookupPlainArrayLike(obj);
+            Value lenVal = Value::fromUndefined();
+            bool haveLen = false;
+            if (e != nullptr) {
+                if (e->lenKind == PlainIterCacheEntry::Absent) return false;
+                if (e->lenKind == PlainIterCacheEntry::OwnSlot) {
+                    lenVal = obj->getSlot(e->lenSlot);
+                    haveLen = true;
+                } else if (e->lenKind == PlainIterCacheEntry::ProtoSlot) {
+                    bool crossed = false;
+                    if (ObjectHeader* holder = obj->cachedProtoHolder(e->lenDepth, crossed)) {
+                        lenVal = holder->getSlot(e->lenSlot);
+                        haveLen = true;
+                    }
+                }
+            }
+            if (haveLen && lenVal.isNumber()) {
+                const double d = lenVal.asNumber();
+                const uint32_t len =
+                    !(d >= 1.0) ? 0u : (d > 4294967295.0 ? 4294967295u : static_cast<uint32_t>(d));
+                if (i >= len) return false;
+                Rooted<Value> recRoot{Value::fromObject(rec)};
+                Rooted<Value> targetRoot{rec->target};
+                Rooted<Value> elem{rtArrayLikeElement(targetRoot, i)};
+                rec = recRoot.get().asObject<IterRecordHeader>();
+                rec->current = elem.get();
+                rec->cursor = Value::fromDouble(static_cast<double>(i + 1));
+                return true;
+            }
+            Rooted<Value> recRoot{Value::fromObject(rec)};
+            Rooted<Value> targetRoot{rec->target};
+            uint32_t len = 0;
+            if (!haveLen) {
+                len = rtArrayLikeLength(targetRoot);
+            } else {
+                Rooted<Value> lvRoot{lenVal};
+                const double d = rtToNumber(lvRoot.get());
+                len = !(d >= 1.0) ? 0u : (d > 4294967295.0 ? 4294967295u : static_cast<uint32_t>(d));
+            }
+            if (i >= len) return false;
+            Rooted<Value> elem{rtArrayLikeElement(targetRoot, i)};
+            rec = recRoot.get().asObject<IterRecordHeader>();
+            rec->current = elem.get();
+            rec->cursor = Value::fromDouble(static_cast<double>(i + 1));
+            return true;
+        }
         default:
             return false;
     }
 }
 
 }  // namespace
+
+void rtForgetPlainIterCache() noexcept {
+    for (PlainIterCacheEntry& e : g_plainIterCache) e = {};
+    t_plainIterLenKey = nullptr;
+}
 
 std::string rtIterableKindName(Value v) {
     if (v.isNumber()) return "a number";
@@ -305,6 +448,10 @@ Value rtOpenIterator(Value source) {
                 } else if (pristineBuiltinIterator(source, IteratorProto::Array,
                                                    rtArrayIteratorNextCode())) {
                     kind = IterRecordHeader::ArrayIterator;
+                } else if (const PlainIterCacheEntry* e =
+                               lookupPlainArrayLike(source.asObject<ObjectHeader>());
+                           e != nullptr && e->isArrayValues) {
+                    kind = IterRecordHeader::PlainArrayLike;
                 }
                 break;
             default: break;
@@ -595,7 +742,10 @@ void bronze_iter_close(uint64_t recBits, bool suppress) {
     }
     Rooted<Value> recRoot{recVal};
     auto* rec = recRoot.get().asObject<IterRecordHeader>();
-    if (rec->kindOf() < IterRecordHeader::Protocol || rec->done.asBool()) return;
+    if (rec->kindOf() < IterRecordHeader::Protocol || rec->kindOf() == IterRecordHeader::PlainArrayLike ||
+        rec->done.asBool()) {
+        return;
+    }
     rec->done = Value::fromBool(true);
 
     Rooted<Value> iterObj{rec->target};

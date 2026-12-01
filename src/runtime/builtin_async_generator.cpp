@@ -282,9 +282,9 @@ uint64_t asyncGeneratorThrow(uint64_t, uint64_t thisBits, uint32_t argc, const u
 void rtInstallAsyncGeneratorPrototype(Rooted<Value>& proto) {
     // 27.6.1.2 through 27.6.1.4, each of length 1.
     const NativeMethod methods[] = {
-        {"next", asyncGeneratorNext, 1, 1},
-        {"return", asyncGeneratorReturn, 1, 1},
-        {"throw", asyncGeneratorThrow, 1, 1},
+        {"next", asyncGeneratorNext, 0, 1},
+        {"return", asyncGeneratorReturn, 0, 1},
+        {"throw", asyncGeneratorThrow, 0, 1},
     };
     for (const auto& method : methods) {
         Rooted<Value> fn{rtNativeFunction(method.code, method.arity, method.name, method.length)};

@@ -155,9 +155,9 @@ void rtInstallGeneratorPrototype(Rooted<Value>& proto) {
     // 27.5.1.2 through 27.5.1.4, in the order the spec lists them, each taking
     // one argument.
     const NativeMethod methods[] = {
-        {"next", generatorNext, 1, 1},
-        {"return", generatorReturn, 1, 1},
-        {"throw", generatorThrow, 1, 1},
+        {"next", generatorNext, 0, 1},
+        {"return", generatorReturn, 0, 1},
+        {"throw", generatorThrow, 0, 1},
     };
     for (const auto& method : methods) {
         Rooted<Value> fn{rtNativeFunction(method.code, method.arity, method.name, method.length)};

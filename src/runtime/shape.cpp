@@ -11,6 +11,7 @@
 #include "runtime/dictionary.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
+#include "runtime/iterator.h"
 #include "runtime/object.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_receivers.h"
@@ -646,6 +647,7 @@ void Shape::forgetLookupMemo() noexcept {
     runtime::rtForgetSpreadShapeHints();
     runtime::rtForgetSmallIntStrings();
     runtime::rtForgetRegExpLiteralMemo();
+    runtime::rtForgetPlainIterCache();
     bumpProtoMutationEpoch();
 }
 

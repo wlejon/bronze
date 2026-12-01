@@ -471,6 +471,8 @@ void build_prop_set_stub(Function* fn, const std::string& setter_call_sym) {
     Value* epoch = b.add_block_param(own, Type::i64());
     BasicBlock* store = b.append_block("ps_store");
     Value* slot = b.add_block_param(store, Type::i64());
+    BasicBlock* store_num = b.append_block("ps_store_num");
+    Value* slot_num = b.add_block_param(store_num, Type::i64());
     BasicBlock* add = b.append_block("ps_add");
     BasicBlock* barrier = b.append_block("ps_barrier");
     barrier->set_cold();
@@ -564,7 +566,7 @@ void build_prop_set_stub(Function* fn, const std::string& setter_call_sym) {
         Value* lo = b.build_and(word, imm(b, 0xFFFFFFFFLL));
         b.build_br_if(b.build_eq(hi, imm(b, BRONZE_ABI_IC_DEPTH_DOUBLE_FLAG)), dbl, not_dbl);
         b.position_at_end(dbl);
-        b.build_br_if(is_number(b), store, {lo}, helper, {});
+        b.build_br_if(is_number(b), store_num, {lo}, helper, {});
         b.position_at_end(not_dbl);
         b.build_br_if(b.build_eq(hi, imm(b, BRONZE_ABI_IC_DEPTH_OBJECT_FLAG)), objslot, accessor);
         b.position_at_end(objslot);
@@ -599,6 +601,9 @@ void build_prop_set_stub(Function* fn, const std::string& setter_call_sym) {
         b.build_store(Type::i64(), at, 0, val);
         b.build_br_if(b.build_ugt(val, imm(b, static_cast<int64_t>(kBronzeNumberMaxBits))), barrier, {at}, done, {});
     }
+    b.position_at_end(store_num);
+    b.build_store(Type::i64(), PropertyLoweringHelper::slot_address(b, ptr, slot_num), 0, val);
+    b.build_br(done);
 
     // The add, way 0's: each test is one of the runtime transition hit's
     // conditions (object.cpp, ObjectHeader::setProp). The way's shape is the
