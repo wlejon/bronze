@@ -46,6 +46,7 @@ add_library(bronze_codegen_brass STATIC
     il2mir/il_lowering_calls.cpp
     il2mir/il_call_entry.cpp
     il2mir/il_prop_stubs.cpp
+    il2mir/il_method_stub.cpp
     il2mir/il_special_stubs.cpp
     il2mir/il_fast_stubs.cpp
     il2mir/il_view_stubs.cpp

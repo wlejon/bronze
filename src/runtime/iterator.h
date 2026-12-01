@@ -73,6 +73,10 @@ struct IterRecordHeader {
         // intervening [Symbol.iterator] override: stepped directly by index
         // without allocating an ArrayIterator or calling .next().
         PlainArrayLike = 9,
+        // An unmodified JS generator object: resumed directly without
+        // allocating {value, done} result objects or calling .next()/.return()
+        // through bronze_dynamic_call.
+        Generator = 10,
     };
 
     static IterRecordHeader* create(Heap& heap, uint32_t kind);
@@ -122,6 +126,7 @@ bronze_fn_code rtMapIteratorNextCode();
 bronze_fn_code rtArrayIteratorNextCode();
 Value rtOpenAsyncIterator(Value source);
 void rtForgetPlainIterCache() noexcept;
+bool rtIsIteratorProtoSelfCode(bronze_fn_code code) noexcept;
 
 // The kind of a value, for that TypeError. `rt_object.cpp` answers the same
 // question for "is not a function"; the two spellings are deliberately not

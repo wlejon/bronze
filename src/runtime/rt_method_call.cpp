@@ -251,7 +251,7 @@ bool latchExoticMethodIc(uint64_t* icEntry, const HeapObjectHeader* objHdr, Valu
             // prototype-mutation epoch (rtPrepareFunctionOwnWrite). The
             // witness above still holds: the read found the table's own
             // function there.
-            if (recvFn->statics_materialized) epochWord = protoMutationEpoch();
+            epochWord = protoMutationEpoch();
         } else if (recvFn->shape == rtFunctionShape() && fn->isNativeCode() &&
                    rtIntrinsicConstructorName(
                        Value::fromObject(const_cast<FunctionHeader*>(recvFn))) == nullptr &&
@@ -623,9 +623,7 @@ bool methodIcHit(uint64_t* icEntry, uint64_t thisBits, uint32_t keyIndex, uint32
         // typed-array one does; one never touched answers from the C table.
         const bool epochGuarded =
             kind == TypedArrayHeader::kFlags || kind == RegExpHeader::kFlags ||
-            (kind == HeapKind::Function &&
-             ((w0 & BRONZE_ABI_METHOD_IC_CODE_GUARD_BIT) == 0 ||
-              reinterpret_cast<const FunctionHeader*>(hdr)->statics_materialized));
+            kind == HeapKind::Function;
         return dispatchDirect(icEntry, epochGuarded ? BRONZE_ABI_METHOD_IC_EPOCH_WORD : -1,
                               /*native=*/true);
     }

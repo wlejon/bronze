@@ -369,6 +369,20 @@ bool stepFast(IterRecordHeader* rec) {
             rec->cursor = Value::fromDouble(static_cast<double>(i + 1));
             return true;
         }
+        case IterRecordHeader::Generator: {
+            Rooted<Value> recRoot{Value::fromObject(rec)};
+            Rooted<Value> gen{rec->target};
+            Rooted<Value> val{Value::fromUndefined()};
+            Value thrown;
+            bool ok = false;
+            if (rtTryCatch([&] { ok = rtGeneratorStepDirect(gen, val); }, thrown)) {
+                recRoot.get().asObject<IterRecordHeader>()->done = Value::fromBool(true);
+                rtThrow(thrown);
+            }
+            if (!ok) return false;
+            recRoot.get().asObject<IterRecordHeader>()->current = val.get();
+            return true;
+        }
         default:
             return false;
     }
@@ -452,6 +466,8 @@ Value rtOpenIterator(Value source) {
                                lookupPlainArrayLike(source.asObject<ObjectHeader>());
                            e != nullptr && e->isArrayValues) {
                     kind = IterRecordHeader::PlainArrayLike;
+                } else if (rtIsUnmodifiedGenerator(source)) {
+                    kind = IterRecordHeader::Generator;
                 }
                 break;
             default: break;
@@ -749,6 +765,15 @@ void bronze_iter_close(uint64_t recBits, bool suppress) {
     rec->done = Value::fromBool(true);
 
     Rooted<Value> iterObj{rec->target};
+    if (rec->kindOf() == IterRecordHeader::Generator && rtGeneratorReturnIsDefault(iterObj.get())) {
+        if (suppress) {
+            Value ignored;
+            rtTryCatch([&] { rtGeneratorReturnDirect(iterObj); }, ignored);
+        } else {
+            rtGeneratorReturnDirect(iterObj);
+        }
+        return;
+    }
     // 7.4.9 with a throw completion: the caller holds the original throw and
     // re-raises it, so whatever `return` does — its lookup, its call, its
     // result — is discarded.

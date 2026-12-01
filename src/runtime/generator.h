@@ -48,4 +48,13 @@ void rtInstallGeneratorPrototype(Rooted<Value>& proto);
 // stopped at its START suspension (runtime/coro.cpp).
 Value rtCreateGeneratorObject(Rooted<Value>& frame);
 
+// Fast-path queries and direct resumption helpers for unmodified generator
+// objects walked by `for..of` / spread / destructuring (iterator_records.cpp).
+bool rtIsUnmodifiedGenerator(Value v) noexcept;
+bool rtGeneratorReturnIsDefault(Value v) noexcept;
+bool rtGeneratorStepDirect(Rooted<Value>& gen, Rooted<Value>& outValue);
+void rtGeneratorReturnDirect(Rooted<Value>& gen);
+void rtForgetGeneratorIterCache() noexcept;
+Value rtGeneratorDelegateNext(Rooted<Value>& gen, Rooted<Value>& sent);
+
 }  // namespace bronze::runtime

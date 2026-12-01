@@ -247,4 +247,6 @@ Value rtIteratorPrototype(IteratorProto kind) {
 
 Value rtIteratorSharedPrototype() { return iteratorPrototypeRoot(); }
 
+bool rtIsIteratorProtoSelfCode(bronze_fn_code code) noexcept { return code == &iteratorProtoSelf; }
+
 }  // namespace bronze::runtime

@@ -104,6 +104,10 @@ IterRecordHeader* recordOf(Value recVal) {
 // own `next` mid-delegation does not change what this calls.
 Value delegateNext(Rooted<Value>& recRoot, Rooted<Value>& sent) {
     IterRecordHeader* rec = recordOf(recRoot.get());
+    if (rec->kindOf() == IterRecordHeader::Generator) {
+        Rooted<Value> gen{rec->target};
+        return requireResultObject(rtGeneratorDelegateNext(gen, sent));
+    }
     if (rec->kindOf() != IterRecordHeader::Protocol) {
         const bool more = bronze_iter_step(recRoot.get().rawBits());
         Rooted<Value> produced{more ? Value(bronze_iter_value(recRoot.get().rawBits()))
@@ -122,9 +126,10 @@ Value delegateNext(Rooted<Value>& recRoot, Rooted<Value>& sent) {
 // close.
 Value delegateThrow(Rooted<Value>& recRoot, Rooted<Value>& sent) {
     IterRecordHeader* rec = recordOf(recRoot.get());
-    // Every kind from Protocol up holds an iterator OBJECT in `target`, and a
+    // Every Protocol-compatible kind holds an iterator OBJECT in `target`, and a
     // built-in one may have been given a `return` or `throw` after the open.
-    const bool protocol = rec->kindOf() >= IterRecordHeader::Protocol;
+    const bool protocol = rec->kindOf() >= IterRecordHeader::Protocol &&
+                          rec->kindOf() != IterRecordHeader::PlainArrayLike;
     Rooted<Value> iterObj{protocol ? rec->target : Value::fromUndefined()};
     Rooted<Value> thrower{protocol ? getMethod(iterObj, "throw") : Value::fromUndefined()};
     if (!isCallable(thrower.get())) {
@@ -146,9 +151,10 @@ Value delegateThrow(Rooted<Value>& recRoot, Rooted<Value>& sent) {
 // throws.
 Value delegateReturn(Rooted<Value>& recRoot, Rooted<Value>& sent) {
     IterRecordHeader* rec = recordOf(recRoot.get());
-    // Every kind from Protocol up holds an iterator OBJECT in `target`, and a
+    // Every Protocol-compatible kind holds an iterator OBJECT in `target`, and a
     // built-in one may have been given a `return` or `throw` after the open.
-    const bool protocol = rec->kindOf() >= IterRecordHeader::Protocol;
+    const bool protocol = rec->kindOf() >= IterRecordHeader::Protocol &&
+                          rec->kindOf() != IterRecordHeader::PlainArrayLike;
     Rooted<Value> iterObj{protocol ? rec->target : Value::fromUndefined()};
     Rooted<Value> returner{protocol ? getMethod(iterObj, "return") : Value::fromUndefined()};
     if (!isCallable(returner.get())) return Value::fromUndefined();

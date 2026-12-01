@@ -33,12 +33,15 @@
 #include "runtime/generator.h"
 #include "runtime/heap.h"
 #include "runtime/iterator.h"
+#include "runtime/iterator_internal.h"
 #include "runtime/object.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/shape.h"
 #include "runtime/string.h"
+#include "runtime/symbol.h"
 #include "runtime/value.h"
 
 namespace bronze::runtime {
@@ -149,6 +152,68 @@ uint64_t generatorThrow(uint64_t, uint64_t thisBits, uint32_t argc, const uint64
     return resume(thisBits, GeneratorResumeMode::Throw, sent, "throw");
 }
 
+struct GenIterCacheEntry {
+    const Shape* shape = nullptr;
+    uint64_t epoch = 0;
+    bool iterNextOk = false;
+    bool returnOk = false;
+};
+
+thread_local GenIterCacheEntry g_genIterCache[8];
+
+bool lookupInheritedNative(const ObjectHeader* start, PropertyKey pk, NativeFunctionCode& outCode) {
+    if (!start->shape || !start->shape->readCacheable()) return false;
+    PropertyInfo ownInfo;
+    if (start->shape->lookupProperty(pk, ownInfo)) return false;
+    Value protoVal = start->shape->prototypeValue();
+    for (uint32_t depth = 1; depth <= 8 && !protoVal.isNull(); ++depth) {
+        if (!protoVal.isObject() || protoVal.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) {
+            return false;
+        }
+        const auto* cur = protoVal.asObject<ObjectHeader>();
+        const Shape* cs = cur->shape;
+        if (!cs || !cs->readCacheable() || !cs->used_as_prototype) return false;
+        PropertyInfo info;
+        if (cs->lookupProperty(pk, info)) {
+            if (info.accessor) return false;
+            const Value fnVal = cur->getSlot(info.slot);
+            if (!fnVal.isObject() || fnVal.asObject<HeapObjectHeader>()->flags != HeapKind::Function) {
+                return false;
+            }
+            outCode = fnVal.asObject<FunctionHeader>()->code;
+            return true;
+        }
+        protoVal = cs->prototypeValue();
+    }
+    return false;
+}
+
+const GenIterCacheEntry* lookupGeneratorIterCache(Value v) noexcept {
+    if (!v.isObject() || v.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return nullptr;
+    if (!rtIsIteratorObject(v, IteratorProto::Generator)) return nullptr;
+    const auto* obj = v.asObject<ObjectHeader>();
+    const Shape* shape = obj->shape;
+    if (!shape || !shape->readCacheable()) return nullptr;
+    const uint64_t epoch = protoMutationEpoch();
+    GenIterCacheEntry& entry = g_genIterCache[(reinterpret_cast<uintptr_t>(shape) >> 4) & 7u];
+    if (entry.shape == shape && entry.epoch == epoch) return &entry;
+
+    NativeFunctionCode iterCode = nullptr;
+    NativeFunctionCode nextCode = nullptr;
+    NativeFunctionCode retCode = nullptr;
+    const bool iterOk =
+        lookupInheritedNative(obj, PropertyKey::forSymbol(rtSymbolIterator()), iterCode) &&
+        rtIsIteratorProtoSelfCode(iterCode);
+    const bool nextOk =
+        lookupInheritedNative(obj, PropertyKey::forString(keyNext()), nextCode) &&
+        nextCode == &generatorNext;
+    const bool retOk =
+        lookupInheritedNative(obj, PropertyKey::forString(keyReturn()), retCode) &&
+        retCode == &generatorReturn;
+    entry = GenIterCacheEntry{shape, epoch, iterOk && nextOk, retOk};
+    return &entry;
+}
+
 }  // namespace
 
 void rtInstallGeneratorPrototype(Rooted<Value>& proto) {
@@ -192,6 +257,90 @@ Value rtCreateGeneratorObject(Rooted<Value>& frame) {
     }
     setState(gen, GeneratorState::SuspendedStart);
     return gen.get();
+}
+
+void rtForgetGeneratorIterCache() noexcept {
+    for (GenIterCacheEntry& e : g_genIterCache) e = {};
+}
+
+bool rtIsUnmodifiedGenerator(Value v) noexcept {
+    const GenIterCacheEntry* e = lookupGeneratorIterCache(v);
+    return e && e->iterNextOk;
+}
+
+bool rtGeneratorReturnIsDefault(Value v) noexcept {
+    const GenIterCacheEntry* e = lookupGeneratorIterCache(v);
+    return e && e->returnOk;
+}
+
+bool rtGeneratorStepDirect(Rooted<Value>& gen, Rooted<Value>& outValue) {
+    const uint32_t state = stateOf(gen);
+    if (state == GeneratorState::Executing) {
+        rtThrowTypeError("Generator.prototype.next called on a generator that is already running");
+        return false;
+    }
+    if (state == GeneratorState::Completed) return false;
+    Rooted<Value> frame{readSlot(gen, GeneratorSlot::Frame)};
+    setState(gen, GeneratorState::Executing);
+    Rooted<Value> sent{Value::fromUndefined()};
+    Rooted<Value> out{Value::fromUndefined()};
+    CoroStep step;
+    Value caught;
+    if (rtTryCatch([&] { step = rtCoroResume(frame, GeneratorResumeMode::Next, sent, out); }, caught)) {
+        Rooted<Value> thrown{caught};
+        complete(gen);
+        rtThrow(thrown.get());
+    }
+    if (step.done) {
+        complete(gen);
+        return false;
+    }
+    setState(gen, GeneratorState::SuspendedYield);
+    if (step.kind == BRONZE_ABI_SUSPEND_DELEGATE) {
+        if (!out.get().isObject()) rtThrowTypeError("Iterator result is not an object");
+        const Value done = namedProp(out.get(), keyDone());
+        if (bronze_truthy(done.rawBits())) return false;
+        outValue.set(namedProp(out.get(), keyValue()));
+        return true;
+    }
+    outValue.set(out.get());
+    return true;
+}
+
+void rtGeneratorReturnDirect(Rooted<Value>& gen) {
+    const uint32_t state = stateOf(gen);
+    if (state == GeneratorState::Executing) {
+        rtThrowTypeError("Generator.prototype.return called on a generator that is already running");
+        return;
+    }
+    if (state == GeneratorState::Completed) return;
+    if (state == GeneratorState::SuspendedStart) {
+        complete(gen);
+        return;
+    }
+    Rooted<Value> frame{readSlot(gen, GeneratorSlot::Frame)};
+    setState(gen, GeneratorState::Executing);
+    Rooted<Value> sent{Value::fromUndefined()};
+    Rooted<Value> out{Value::fromUndefined()};
+    CoroStep step;
+    Value caught;
+    if (rtTryCatch([&] { step = rtCoroResume(frame, GeneratorResumeMode::Return, sent, out); }, caught)) {
+        Rooted<Value> thrown{caught};
+        complete(gen);
+        rtThrow(thrown.get());
+    }
+    if (step.done) {
+        complete(gen);
+        return;
+    }
+    setState(gen, GeneratorState::SuspendedYield);
+    if (step.kind == BRONZE_ABI_SUSPEND_DELEGATE && !out.get().isObject()) {
+        rtThrowTypeError("iterator return() result is not an object");
+    }
+}
+
+Value rtGeneratorDelegateNext(Rooted<Value>& gen, Rooted<Value>& sent) {
+    return Value(resume(gen.get().rawBits(), GeneratorResumeMode::Next, sent, "next"));
 }
 
 }  // namespace bronze::runtime
