@@ -146,4 +146,10 @@ void build_private_get_stub(Function* fn);
 constexpr const char* kPrivateSetStub = "__bronze_private_set_stub";
 void build_private_set_stub(Function* fn);
 
+// (i64 obj, i64 val) -> void: cold-path write-barrier value-range filter,
+// tail-calling brass_gc_write_barrier only when (val & mask) lies in
+// [barrier_val_base, barrier_val_base + barrier_val_span).
+constexpr const char* kWriteBarrierStub = "__bronze_wb_stub";
+void build_write_barrier_stub(Function* fn);
+
 }  // namespace il2mir

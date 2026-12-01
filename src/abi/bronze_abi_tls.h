@@ -235,6 +235,11 @@ typedef struct bronze_tls_block {
     /* Arena-immortal brand Symbol bits for Map, Set, WeakMap, WeakSet
      * (indexed by BRONZE_ABI_COLLECTION_MAP..WEAKSET), published at buildKind. */
     uint64_t collection_brands[4];
+    /* Active barrier value range from Brass GC
+     * (Heap::bind_barrier_value_range): [young_base, young_span] normally,
+     * expanding to the full heap reservation while incremental marking is open. */
+    uint64_t barrier_val_base;
+    uint64_t barrier_val_span;
 } bronze_tls_block;
 
 /* One cell of `global_read_cells` (the head of Realm::GlobalReadEntry):
@@ -310,6 +315,8 @@ typedef struct bronze_tls_block {
 #define BRONZE_TLS_ARRAY_VALUES_FN_BITS_OFF      (BRONZE_TLS_SYMBOL_ITERATOR_BITS_OFF + 8)
 #define BRONZE_TLS_RELOCATION_EPOCH_PTR_OFF      (BRONZE_TLS_ARRAY_VALUES_FN_BITS_OFF + 8)
 #define BRONZE_TLS_COLLECTION_BRANDS_OFF         (BRONZE_TLS_RELOCATION_EPOCH_PTR_OFF + 8)
+#define BRONZE_TLS_BARRIER_VAL_BASE_OFF          (BRONZE_TLS_COLLECTION_BRANDS_OFF + 8 * 4)
+#define BRONZE_TLS_BARRIER_VAL_SPAN_OFF          (BRONZE_TLS_BARRIER_VAL_BASE_OFF + 8)
 
 /*
  * ---- the constants below the block ---------------------------------------

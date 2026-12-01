@@ -226,6 +226,12 @@ Heap::Heap() : gc_(std::make_unique<brass::gc::Heap>(bronzeHeapConfig())) {
         fatal("bronze: too many heaps on one thread for the write barrier's heap list");
     }
     barrier.heaps[barrier.count++] = gc_.get();
+    if (barrier.count > 1) {
+        for (uint32_t i = 0; i < barrier.count; ++i) barrier.heaps[i]->bind_barrier_value_range(nullptr);
+        bronze_tls_block* tls = runtime::rtTls();
+        tls->barrier_val_base = 0;
+        tls->barrier_val_span = ~uint64_t{0};
+    }
 
     // First, so every later hook can ask which kind of collection runs it.
     gc_->add_post_collection_hook([this](brass::gc::Heap&, brass::gc::CollectionKind kind) {
@@ -286,6 +292,7 @@ void armGcLogReport() {
 }  // namespace runtime
 
 Heap::~Heap() {
+    gc_->bind_barrier_value_range(nullptr);
     if (bound_) {
         // The window is this heap's young bump region, released below.
         gc_->bind_allocation_buffer(nullptr);
@@ -296,6 +303,8 @@ Heap::~Heap() {
         tls->young_span = 0;
         tls->relocation_epoch_ptr = nullptr;
         for (uint32_t i = 0; i < 4; ++i) tls->collection_brands[i] = 0;
+        tls->barrier_val_base = 0;
+        tls->barrier_val_span = 0;
         if (brass::gc::Heap::current() == gc_.get()) brass::gc::Heap::set_current(nullptr);
     }
     if (g_gcLog.heap == gc_.get()) {
@@ -308,6 +317,11 @@ Heap::~Heap() {
         for (uint32_t j = i + 1; j < barrier.count; ++j) barrier.heaps[j - 1] = barrier.heaps[j];
         --barrier.count;
         break;
+    }
+    if (barrier.count == 1 && brass::gc::Heap::current() == barrier.heaps[0]) {
+        bronze_tls_block* tls = runtime::rtTls();
+        barrier.heaps[0]->bind_barrier_value_range(
+            reinterpret_cast<brass::gc::Heap::BarrierRange*>(&tls->barrier_val_base));
     }
 }
 
@@ -444,6 +458,13 @@ void Heap::bind_thread() {
     // it when the heap reserves its space, so it is read once, here.
     tls->young_base = gc_->young_base();
     tls->young_span = gc_->young_span();
+    if (gc_detail::t_barrierHeaps.count == 1) {
+        gc_->bind_barrier_value_range(reinterpret_cast<brass::gc::Heap::BarrierRange*>(&tls->barrier_val_base));
+    } else {
+        gc_->bind_barrier_value_range(nullptr);
+        tls->barrier_val_base = 0;
+        tls->barrier_val_span = ~uint64_t{0};
+    }
     tls->relocation_epoch_ptr = gc_->relocation_epoch_ptr();
     bound_ = true;
 }

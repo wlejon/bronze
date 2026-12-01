@@ -22,6 +22,9 @@ void copyModuleAttributes(const brass::Module& src, brass::Module& dst) {
     if (const auto& yr = src.young_range()) {
         dst.set_young_range(yr.base_offset, yr.span_offset);
     }
+    if (!src.write_barrier_symbol().empty()) {
+        dst.set_write_barrier_symbol(src.write_barrier_symbol());
+    }
     if (const auto& ta = src.tagged_allocator()) {
         dst.set_tagged_allocator(ta.symbol, ta.top_offset, ta.end_offset, ta.tag);
     }

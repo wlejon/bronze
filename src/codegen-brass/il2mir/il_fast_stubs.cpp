@@ -658,4 +658,32 @@ void build_private_get_stub(Function* fn) { build_private_stub(fn, /*is_set=*/fa
 
 void build_private_set_stub(Function* fn) { build_private_stub(fn, /*is_set=*/true); }
 
+void build_write_barrier_stub(Function* fn) {
+    Builder b(*fn->parent());
+    b.set_function(fn);
+
+    BasicBlock* entry = b.append_block("entry");
+    Value* obj = b.add_block_param(entry, Type::i64());
+    Value* val = b.add_block_param(entry, Type::i64());
+
+    BasicBlock* wb_call = b.append_block("wb_call");
+    wb_call->set_cold();
+    BasicBlock* wb_ret = b.append_block("wb_ret");
+
+    b.position_at_end(entry);
+    Value* tls = read_tls(b);
+    Value* val_addr = b.build_and(val, imm64(b, static_cast<int64_t>(BRONZE_ABI_VALUE_PAYLOAD_MASK)));
+    Value* vbase = b.build_load(Type::i64(), tls, BRONZE_TLS_BARRIER_VAL_BASE_OFF);
+    Value* vspan = b.build_load(Type::i64(), tls, BRONZE_TLS_BARRIER_VAL_SPAN_OFF);
+    b.build_br_if(b.build_ult(b.build_sub(val_addr, vbase), vspan), wb_call, wb_ret);
+
+    b.position_at_end(wb_ret);
+    b.build_ret_void();
+
+    b.position_at_end(wb_call);
+    b.build_call("brass_gc_write_barrier", Type::void_type(), {obj, val});
+    b.build_ret_void();
+    fn->rebuild_cfg_predecessors();
+}
+
 }  // namespace il2mir

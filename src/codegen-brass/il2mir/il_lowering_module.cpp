@@ -166,7 +166,10 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
     // The thread's young range (bronze_abi_tls.h young_base/young_span):
     // brass lowers each write_barrier to a test of its target against it and
     // calls brass_gc_write_barrier only for a target outside it.
-    if (options_.pin_tls_register) mod->set_young_range(BRONZE_TLS_YOUNG_BASE_OFF, BRONZE_TLS_YOUNG_SPAN_OFF);
+    if (options_.pin_tls_register) {
+        mod->set_young_range(BRONZE_TLS_YOUNG_BASE_OFF, BRONZE_TLS_YOUNG_SPAN_OFF);
+        mod->set_write_barrier_symbol(module_sym(kWriteBarrierStub));
+    }
     // The module's tagged allocator: bronze_gc_alloc, Object-tagged, with
     // the allocation window brass bumps inline through the pinned register.
     mod->set_tagged_allocator("bronze_gc_alloc", BRONZE_TLS_ALLOC_CURSOR_OFF, BRONZE_TLS_ALLOC_LIMIT_OFF,
@@ -478,6 +481,11 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         const Type priv_set_params[] = {Type::i64(), Type::i64(), Type::i64(), Type::i32()};
         build_private_set_stub(
             make_stub(module_sym(kPrivateSetStub), Type::void_type(), Span<const Type>(priv_set_params, 4)));
+        if (options_.pin_tls_register) {
+            const Type wb_params[] = {Type::i64(), Type::i64()};
+            build_write_barrier_stub(
+                make_stub(module_sym(kWriteBarrierStub), Type::void_type(), Span<const Type>(wb_params, 2)));
+        }
     }
     ltimer.mark("declare");
     // 2. Lower each function body, or leave it lazy (il_lowering_lazy.cpp).
