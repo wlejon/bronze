@@ -93,14 +93,16 @@ uint32_t bucketCountOf(const MapHeader* map) noexcept {
 void reindex(Heap& heap, Rooted<Value>& self) {
     auto* map = self.get().asObject<MapHeader>();
     const uint32_t wanted = bucketCountFor(map->capacity());
+    bool allocated = false;
     if (bucketCountOf(map) != wanted) {
         HeapObjectHeader* block = heap.allocate(wanted * sizeof(uint32_t), Tag::RawBytes);
         map = self.get().asObject<MapHeader>();  // the allocation may have moved it
         map->index = Value::fromObject(block);
+        allocated = true;
     }
     uint32_t* buckets = bucketsOf(map);
     const uint32_t mask = wanted - 1;
-    std::memset(buckets, 0, wanted * sizeof(uint32_t));
+    if (!allocated) std::memset(buckets, 0, wanted * sizeof(uint32_t));
 
     const uint32_t used = map->used();
     if (used == 0) {
@@ -311,15 +313,46 @@ uint32_t MapHeader::find(Heap& heap, Rooted<Value>& self, Rooted<Value>& key) {
 
 void MapHeader::setAfterFastMiss(Heap& heap, Rooted<Value>& self, Rooted<Value>& key, Rooted<Value>& val) {
     auto* map = self.get().asObject<MapHeader>();
-    if (map->entries.isPointer()) {
-        if (ensureIndex(heap, self)) {
-            map = self.get().asObject<MapHeader>();
-            // Retry via setFast now that a previously stale/missing index was
-            // rebuilt; covers both existing keys and free capacity without a
-            // duplicate probe when the index was already current.
-            const Value k2 = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
-            if (map_probe::setFast<false>(heap, map, k2, val.get())) return;
+    if (!map->entries.isPointer()) {
+        const bool weak = runtime::rtIsWeakMapObject(self.get()) || runtime::rtIsWeakSetObject(self.get());
+        HeapObjectHeader* entriesBlk = heap.allocate(kInitialCapacity * 2 * sizeof(Value), Tag::Object,
+                                                     weak ? GcLayout::Ephemerons : GcLayout::Cell);
+        entriesBlk->flags = HeapKind::ValueBlock;
+        Value* rawDst = entriesBlk->payload<Value>();
+        const Value undef = Value::fromUndefined();
+        for (uint32_t i = 2; i < kInitialCapacity * 2; ++i) rawDst[i] = undef;
+        Value normKey = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
+        if (heap.is_movable(entriesBlk)) {
+            rawDst[0] = normKey;
+            rawDst[1] = val.get();
+        } else {
+            rawDst[0] = undef;
+            rawDst[1] = undef;
+            HeapValue* hv = entriesBlk->payload<HeapValue>();
+            hv[0] = normKey;
+            hv[1] = val.get();
         }
+        self.get().asObject<MapHeader>()->entries = Value::fromObject(entriesBlk);
+        const uint32_t capBuckets = bucketCountFor(kInitialCapacity);
+        HeapObjectHeader* idxBlk = heap.allocate(capBuckets * sizeof(uint32_t), Tag::RawBytes);
+        map = self.get().asObject<MapHeader>();
+        map->index = Value::fromObject(idxBlk);
+        map->usedCount = Value::fromDouble(1.0);
+        map->liveCount = Value::fromDouble(1.0);
+        normKey = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
+        map->indexEpoch = Value::fromDouble(
+            keyMayMove(heap, normKey) ? static_cast<double>(heap.relocation_epoch()) : kStableIndex);
+        map->indexAnchor = Value::fromDouble(selfAddress(self));
+        idxBlk->payload<uint32_t>()[mapHashKey(normKey) & (capBuckets - 1)] = 1;
+        return;
+    }
+    if (ensureIndex(heap, self)) {
+        map = self.get().asObject<MapHeader>();
+        // Retry via setFast now that a previously stale/missing index was
+        // rebuilt; covers both existing keys and free capacity without a
+        // duplicate probe when the index was already current.
+        const Value k2 = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
+        if (map_probe::setFast<false>(heap, map, k2, val.get())) return;
     }
     growEntries(heap, self);
     map = self.get().asObject<MapHeader>();

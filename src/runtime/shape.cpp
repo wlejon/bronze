@@ -508,13 +508,13 @@ PropertyKeyList Shape::ownKeysInInsertionOrder(bool enumerableOnly) const {
 // (rtTeardownThreadState) empties the memo, since its addresses go with it.
 namespace {
 struct LookupMemo {
-    const Shape* shape;
-    const void* key;
-    PropertyInfo info;
-    bool found;
+    const Shape* shape = nullptr;
+    const void* key = nullptr;
+    PropertyInfo info{0, false, false, false, false, SlotRepr::Boxed};
+    bool found = false;
 };
 constexpr uint32_t kLookupMemoBits = 14;
-thread_local LookupMemo g_lookupMemo[1u << kLookupMemoBits];
+constinit thread_local LookupMemo g_lookupMemo[1u << kLookupMemoBits] = {};
 
 inline uint64_t mixLookupHash(uint64_t h) noexcept {
     h ^= h >> 33;
@@ -537,16 +537,16 @@ inline LookupMemo& lookupMemoFor(const Shape* shape, const void* key) noexcept {
 // movable heap address across collections.
 struct StringLookupMemo {
     static constexpr uint32_t kMaxInlineMissLen = 30;
-    const Shape* shape;
-    const StringHeader* arenaKey;
-    uint32_t keyHash;
-    PropertyInfo info;
-    char missChars[kMaxInlineMissLen];
-    uint8_t missLen;
-    bool isMiss;
+    const Shape* shape = nullptr;
+    const StringHeader* arenaKey = nullptr;
+    uint32_t keyHash = 0;
+    PropertyInfo info{0, false, false, false, false, SlotRepr::Boxed};
+    char missChars[kMaxInlineMissLen] = {};
+    uint8_t missLen = 0;
+    bool isMiss = false;
 };
 constexpr uint32_t kStringLookupMemoBits = 12;
-thread_local StringLookupMemo g_stringLookupMemo[1u << kStringLookupMemoBits];
+constinit thread_local StringLookupMemo g_stringLookupMemo[1u << kStringLookupMemoBits] = {};
 
 inline StringLookupMemo& stringLookupMemoFor(const Shape* shape, uint32_t keyHash) noexcept {
     const uint64_t s = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(shape)) >> 4;
@@ -594,7 +594,7 @@ struct ChainIndexSlot {
 };
 constexpr uint32_t kChainIndexCacheBits = 8;
 constexpr uint32_t kChainIndexCacheSize = 1u << kChainIndexCacheBits;
-thread_local ChainIndexSlot g_chainIndexCache[kChainIndexCacheSize];
+constinit thread_local ChainIndexSlot g_chainIndexCache[kChainIndexCacheSize] = {};
 
 const std::vector<const Shape*>& chainIndexFor(const Shape* checkpoint) {
     if (t_chainIndex == nullptr) t_chainIndex = new ChainIndex;

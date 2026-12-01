@@ -356,7 +356,7 @@ uint64_t hashWide(const uint16_t* units, uint32_t length) noexcept {
 
 }  // namespace
 
-uint32_t StringHeader::hash() const noexcept {
+uint32_t StringHeader::computeHash() const noexcept {
     if ((flags & kHasHashFlag) != 0) {
         return flags & 0xFFFFFFFCU;
     }

@@ -140,7 +140,12 @@ struct StringHeader {
     // precedes 0x61, and a locale would answer otherwise; deterministic output
     // is a house rule; localeCompare provides deterministic root-locale code unit comparison.
     bool lessThan(const StringHeader& other) const noexcept;
-    uint32_t hash() const noexcept;
+    uint32_t hash() const noexcept {
+        const uint32_t f = flags;
+        if ((f & kHasHashFlag) != 0) return f & 0xFFFFFFFCU;
+        return computeHash();
+    }
+    uint32_t computeHash() const noexcept;
     // hash() of the one-byte string whose units are `bytes`, without one:
     // what a key spelled in a buffer (a Number's digits) is looked up under.
     static uint32_t hashLatin1(const char* bytes, uint32_t length) noexcept;
