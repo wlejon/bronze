@@ -252,11 +252,18 @@ bool latchExoticMethodIc(uint64_t* icEntry, const HeapObjectHeader* objHdr, Valu
             // witness above still holds: the read found the table's own
             // function there.
             epochWord = protoMutationEpoch();
-        } else if (recvFn->shape == rtFunctionShape() && fn->isNativeCode() &&
+        } else if (recvFn->shape != nullptr && !recvFn->shape->isDictionary() &&
+                   recvFn->shape->root != nullptr && recvFn->shape->root->prototype.isNull() &&
+                   recvFn->parent.isUndefined() && fn->isNativeCode() &&
                    rtIntrinsicConstructorName(
                        Value::fromObject(const_cast<FunctionHeader*>(recvFn))) == nullptr &&
                    (keyStr == "call" || keyStr == "apply" || keyStr == "bind" ||
                     keyStr == "toString")) {
+            PropertyInfo ownInfo;
+            if (recvFn->shape->lookupProperty(PropertyKey::forString(rtKeyHeader(keyIndex)),
+                                              ownInfo)) {
+                return false;
+            }
             const Value fpVal = rtFunctionPrototypeObject();
             if (!fpVal.isObject()) return false;
             // %Function.prototype%'s own member, read by a receiver with no
@@ -618,6 +625,10 @@ bool methodIcHit(uint64_t* icEntry, uint64_t thisBits, uint32_t keyIndex, uint32
         uint64_t aux;
         std::memcpy(&aux, reinterpret_cast<const char*>(hdr) + auxOffset, sizeof(aux));
         if (aux != icEntry[BRONZE_ABI_METHOD_IC_AUX_WORD]) return false;
+        if (kind == HeapKind::Function && auxOffset == BRONZE_ABI_OBJ_SHAPE_OFFSET &&
+            !reinterpret_cast<const FunctionHeader*>(hdr)->parent.isUndefined()) {
+            return false;
+        }
         // A constructor whose statics were written down answers from slots
         // the program can write to, so its entry carries an epoch as the
         // typed-array one does; one never touched answers from the C table.
@@ -690,6 +701,33 @@ uint64_t bronze_call_method(uint64_t thisBits, uint32_t keyIndex, uint32_t argc,
 
 uint64_t bronze_call_method_spread(uint64_t thisBits, uint32_t keyIndex, uint64_t argsArrBits,
                                    uint64_t* icEntry) {
+    if (icEntry != nullptr && icEntry[0] != 0) {
+        const Value argsVal(argsArrBits);
+        if (argsVal.isObject() && argsVal.asObject<HeapObjectHeader>()->flags == HeapKind::Array &&
+            !rtArrayChainHoldsIndex(argsVal)) {
+            const auto* arr = argsVal.asObject<ArrayHeader>();
+            const uint32_t count = arr->length;
+            if (count == 0) {
+                if (uint64_t hit; methodIcHit(icEntry, thisBits, keyIndex, 0, nullptr, hit)) {
+                    return hit;
+                }
+            } else if (count <= 16 && arr->elements.isPointer() &&
+                       arr->head_offset <= arr->capacity &&
+                       count <= arr->capacity - arr->head_offset) {
+                uint64_t stackArgs[16];
+                const Value* src = arr->elementsData();
+                const uint64_t holeBits = Value::fromHole().rawBits();
+                const uint64_t undefBits = Value::fromUndefined().rawBits();
+                for (uint32_t i = 0; i < count; ++i) {
+                    const uint64_t bits = src[i].rawBits();
+                    stackArgs[i] = bits == holeBits ? undefBits : bits;
+                }
+                if (uint64_t hit; methodIcHit(icEntry, thisBits, keyIndex, count, stackArgs, hit)) {
+                    return hit;
+                }
+            }
+        }
+    }
     Rooted<Value> thisRoot{Value(thisBits)};
     Rooted<Value> argsRoot{Value(argsArrBits)};
     InlineCacheSite scratch{};

@@ -57,12 +57,6 @@ FunctionHeader* FunctionHeader::create(Heap& heap, NativeFunctionCode code, Valu
         function_flags |= BRONZE_ABI_FN_FLAG_DIRECT_CALL;
     }
     fn->function_flags = static_cast<uint8_t>(function_flags);
-    // The bits above the flag byte are the compiler's instance-capacity
-    // prediction for this code (bronze_abi.h, BRONZE_ABI_FN_INLINE_SLOTS_SHIFT),
-    // which the instance root shape is made with when one is.
-    if ((function_flags >> BRONZE_ABI_FN_INLINE_SLOTS_SHIFT) != 0) {
-        runtime::rtNoteInstanceInlineSlots(reinterpret_cast<const void*>(code), function_flags);
-    }
     // Explicit, like every field here: the memory is a raw heap block, so a
     // field the constructor-syntax initializers name is still garbage until
     // this function writes it.
@@ -79,6 +73,14 @@ FunctionHeader* FunctionHeader::create(Heap& heap, NativeFunctionCode code, Valu
     fn->prototype_readonly = (function_flags & BRONZE_ABI_FN_FLAG_CLASS_CTOR) != 0;
     fn->harden_on_write = false;
     fn->statics_materialized = 0;
+    // The bits above the flag byte are the compiler's instance-capacity
+    // prediction (bronze_abi.h, BRONZE_ABI_FN_INLINE_SLOTS_SHIFT), packed into
+    // `statics_materialized` bits 1..6.
+    const uint32_t inlineWant =
+        (function_flags >> BRONZE_ABI_FN_INLINE_SLOTS_SHIFT) & BRONZE_ABI_FN_INLINE_SLOTS_MASK;
+    if (inlineWant != 0) {
+        fn->setPredictedInlineSlots(Shape::clampInlineSlots(inlineWant));
+    }
     // The word these bools share is scanned as a Value; unwritten padding in
     // it is recycled-memory residue that can parse as a heap pointer (fn.h).
     // The realm compiled code is made in (fn.h): the current one, or 0 before
@@ -144,7 +146,11 @@ FunctionHeader* FunctionHeader::createCompiled(Heap& heap, NativeFunctionCode co
     fn->arity = arity;
     new (&fn->parent) HeapValue(Value::fromUndefined());
     if ((fnFlags >> BRONZE_ABI_FN_INLINE_SLOTS_SHIFT) != 0) [[unlikely]] {
-        runtime::rtNoteInstanceInlineSlots(reinterpret_cast<const void*>(code), fnFlags);
+        const uint32_t inlineWant =
+            (fnFlags >> BRONZE_ABI_FN_INLINE_SLOTS_SHIFT) & BRONZE_ABI_FN_INLINE_SLOTS_MASK;
+        if (inlineWant != 0) {
+            fn->setPredictedInlineSlots(Shape::clampInlineSlots(inlineWant));
+        }
     }
     if (nameKey == BRONZE_ABI_FN_NAME_NONE) {
         fn->name = nullptr;

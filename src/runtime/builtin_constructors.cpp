@@ -742,7 +742,7 @@ bool rtGlobalConstructorMember(Value fn, const std::string& key, Value& out) {
         // or after `delete Array.isArray`. (A name the program defined there
         // is answered ahead of this whole function by rtFunctionMember, so
         // a polyfill for a member bronze has not built is not diagnosed.)
-        if (!fn.asObject<FunctionHeader>()->statics_materialized) {
+        if (!fn.asObject<FunctionHeader>()->isStaticsMaterialized()) {
             for (size_t i = 0; i < entry.staticCount; ++i) {
                 if (const StaticFn& s = entry.statics[i]; key == s.name) {
                     out = rtNativeFunction(s.code, s.arity, s.name, s.length);
@@ -800,7 +800,7 @@ bool rtInstallGlobalConstructorStatics(Rooted<Value>& ctor) {
         // Once only: after the first time its own slots are the statics' home and
         // what the program wrote there since (an assignment, a delete) must
         // not be put back.
-        if (ctor.get().asObject<FunctionHeader>()->statics_materialized) return true;
+        if (ctor.get().asObject<FunctionHeader>()->isStaticsMaterialized()) return true;
         rtEnsureFunctionProperties(ctor);
         for (size_t i = 0; i < entry.staticCount; ++i) {
             // The SAME interned function object the read path hands out, so
@@ -816,7 +816,7 @@ bool rtInstallGlobalConstructorStatics(Rooted<Value>& ctor) {
         // object and a subclass has one of its own, so copying it here would
         // put %Array.prototype% on a chain `MyArr.prototype` already sits at
         // the bottom of.
-        ctor.get().asObject<FunctionHeader>()->statics_materialized = 1;
+        ctor.get().asObject<FunctionHeader>()->setStaticsMaterialized();
         return true;
     }
     return false;

@@ -770,6 +770,28 @@ static uint64_t concatStringAndNumber(Value strVal, double num, bool strFirst) {
     return StringHeader::concat(rtHeap(), aRoot, bRoot).rawBits();
 }
 
+static inline void copyLatin1Small(char* dst, const char* src, uint32_t n) {
+    if (n > 16) {
+        std::memcpy(dst, src, n);
+    } else if (n >= 8) {
+        uint64_t a, b;
+        std::memcpy(&a, src, 8);
+        std::memcpy(&b, src + n - 8, 8);
+        std::memcpy(dst, &a, 8);
+        std::memcpy(dst + n - 8, &b, 8);
+    } else if (n >= 4) {
+        uint32_t a, b;
+        std::memcpy(&a, src, 4);
+        std::memcpy(&b, src + n - 4, 4);
+        std::memcpy(dst, &a, 4);
+        std::memcpy(dst + n - 4, &b, 4);
+    } else if (n > 0) {
+        dst[0] = src[0];
+        dst[n / 2] = src[n / 2];
+        dst[n - 1] = src[n - 1];
+    }
+}
+
 static uint64_t stringConcatImpl(uint64_t aBits, uint64_t bBits) {
     const Value aVal(aBits);
     const Value bVal(bBits);
@@ -805,10 +827,32 @@ static uint64_t stringConcatImpl(uint64_t aBits, uint64_t bBits) {
                 out->length = static_cast<uint32_t>(total);
                 out->flags = 0;
                 char* text = out->latin1Data();
-                std::memcpy(text, sA->latin1Data(), sA->length);
-                std::memcpy(text + sA->length, sB->latin1Data(), sB->length);
+                copyLatin1Small(text, sA->latin1Data(), sA->length);
+                copyLatin1Small(text + sA->length, sB->latin1Data(), sB->length);
                 text[total] = '\0';
                 return Value::fromString(out).rawBits();
+            }
+        }
+        if (sA->isView() && sA->isLatin1() && sB->isLatin1() && !sB->isBuilder()) {
+            auto* buf = const_cast<StringHeader*>(sA->storage());
+            if (buf->length == sA->length && buf->isLatin1() &&
+                sB->length <= buf->capacity() - sA->length) {
+                if (HeapObjectHeader* h = rtHeap().tryAllocate(
+                        2 * sizeof(uint32_t) + sizeof(Value), Tag::String, GcLayout::Cell)) {
+                    const uint32_t lenA = sA->length;
+                    const uint32_t lenB = sB->length;
+                    const uint32_t newLen = lenA + lenB;
+                    char* dst = buf->latin1Data();
+                    copyLatin1Small(dst + lenA, sB->latin1Data(), lenB);
+                    dst[newLen] = '\0';
+                    buf->length = newLen;
+                    auto* v = reinterpret_cast<StringHeader*>(h);
+                    v->header.flags = StringHeader::kViewFlag;
+                    v->length = newLen;
+                    v->flags = 0;
+                    *reinterpret_cast<Value*>(v + 1) = Value::fromString(buf);
+                    return Value::fromString(v).rawBits();
+                }
             }
         }
         Rooted<Value> aRoot{aVal};

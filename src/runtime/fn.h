@@ -127,7 +127,27 @@ struct FunctionHeader {
     // defineProperty the program made is what a read sees. The table stays the
     // answer for every constructor the program never touched, which is all of
     // them in the common case. Another byte of the padding below.
+    // Done once per constructor (statics_materialized bit 0); bits 1..6 store
+    // the compiler's clamped instance inline-slot prediction (0..62), avoiding
+    // a per-thread hash table lookup in rtInstanceInlineSlots. Another byte of
+    // the padding below.
+    static constexpr uint8_t kStaticsMaterializedBit = 0x01u;
+    static constexpr uint8_t kPredictedSlotsShift = 1u;
+    static constexpr uint8_t kPredictedSlotsMask = 0x3Fu;
     uint8_t statics_materialized{0};
+
+    bool isStaticsMaterialized() const noexcept {
+        return (statics_materialized & kStaticsMaterializedBit) != 0;
+    }
+    void setStaticsMaterialized() noexcept { statics_materialized |= kStaticsMaterializedBit; }
+    uint32_t predictedInlineSlots() const noexcept {
+        return (statics_materialized >> kPredictedSlotsShift) & kPredictedSlotsMask;
+    }
+    void setPredictedInlineSlots(uint32_t n) noexcept {
+        statics_materialized = static_cast<uint8_t>(
+            (statics_materialized & kStaticsMaterializedBit) |
+            ((n & kPredictedSlotsMask) << kPredictedSlotsShift));
+    }
     // The rest of this word, spelled out because the GC payload scan reads
     // the whole payload as Values and this word — two bools, one code byte
     // and padding — is one of them. A heap block is recycled memory, so padding

@@ -161,11 +161,23 @@ void build_method_call_stub(Function* fn) {
         Value* entry_ok = b.build_ule(b.build_xor(arity_word, imm(b, static_cast<int64_t>(BRONZE_ABI_METHOD_IC_DIRECT_ENTRY_BIT))),
                                       b.build_zext_i64(argc));
         b.build_br_if(b.build_and(b.build_eq(aux, word_at(BRONZE_ABI_METHOD_IC_AUX_WORD)), entry_ok), epoch_test, helper);
+        BasicBlock* fn_parent_check = b.append_block("mc_exotic_fn_parent");
+        BasicBlock* fn_parent_load = b.append_block("mc_exotic_fn_parent_load");
         b.position_at_end(epoch_test);
         Value* epoch_ok = b.build_eq(word_at(BRONZE_ABI_METHOD_IC_EPOCH_WORD),
                                      b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
         Value* array = b.build_eq(flags, imm(b, BRONZE_ABI_OBJ_FLAGS_ARRAY));
-        b.build_br_if(b.build_or(array, epoch_ok), enter, helper);
+        b.build_br_if(b.build_or(array, epoch_ok), fn_parent_check, helper);
+        b.position_at_end(fn_parent_check);
+        constexpr uint64_t kFnShapeLatch =
+            (uint64_t{BRONZE_ABI_OBJ_SHAPE_OFFSET} << BRONZE_ABI_METHOD_IC_BOX_SHIFT) |
+            (uint64_t{BRONZE_ABI_OBJ_FLAGS_FUNCTION} << BRONZE_ABI_METHOD_IC_KIND_SHIFT) |
+            BRONZE_ABI_METHOD_IC_EXOTIC_BIT;
+        b.build_br_if(b.build_eq(w0, imm(b, static_cast<int64_t>(kFnShapeLatch))), fn_parent_load, enter);
+        b.position_at_end(fn_parent_load);
+        Value* parent_ok = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_FN_PARENT_OFFSET),
+                                      imm(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS)));
+        b.build_br_if(parent_ok, enter, helper);
         b.position_at_end(enter);
         b.build_ret(b.build_call_indirect(b.build_load(Type::ptr(), site, BRONZE_ABI_METHOD_IC_CODE_WORD * 8), Type::i64(),
                                           {word_at(BRONZE_ABI_METHOD_IC_ENV_WORD), recv, argc, argv}));

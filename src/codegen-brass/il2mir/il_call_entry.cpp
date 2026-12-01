@@ -274,7 +274,13 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
         Value* latched = b.build_and(b.build_eq(word(0), imm(b, static_cast<int64_t>(kFunctionShapeLatch))),
                                      b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
                                                 word(BRONZE_ABI_METHOD_IC_AUX_WORD)));
-        b.build_br_if(b.build_and(b.build_eq(header, b.build_iconst_i32(kFunctionHeaderLow)), latched), fn_test, helper);
+        Value* epoch_ok = b.build_eq(word(BRONZE_ABI_METHOD_IC_EPOCH_WORD),
+                                     b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
+        Value* parent_ok = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_FN_PARENT_OFFSET),
+                                      imm(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS)));
+        Value* fn_ok = b.build_and(b.build_eq(header, b.build_iconst_i32(kFunctionHeaderLow)),
+                                   b.build_and(latched, b.build_and(epoch_ok, parent_ok)));
+        b.build_br_if(fn_ok, fn_test, helper);
         b.position_at_end(fn_test);
         Value* fn = function_entry_test(b, recv, kCallMask, kCallBits, helper,
                                         b.build_iconst_i32(static_cast<int32_t>(argc - 1)));

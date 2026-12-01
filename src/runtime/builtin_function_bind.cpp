@@ -41,6 +41,7 @@
 #include "runtime/rt_convert.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/selfhost.h"
 #include "runtime/string.h"
 #include "runtime/value.h"
 
@@ -82,23 +83,35 @@ uint64_t boundCallTrampoline(uint64_t envBits, uint64_t thisBits, uint32_t argc,
                 targetVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
                 const FunctionHeader* targetFn = targetVal.asObject<FunctionHeader>();
                 const uint32_t total = static_cast<uint32_t>(total64);
-                if (rtEntersWithoutScope(targetFn) && total >= targetFn->arity) {
+                const bool isNative = targetFn->isNativeCode() &&
+                                      !rtIsSelfHostedCode(reinterpret_cast<const void*>(targetFn->code));
+                const bool arityOk =
+                    isNative ? (total >= targetFn->arity) : (targetFn->arity <= kInlineMaxArgs);
+                if (rtEntersWithoutScope(targetFn) && arityOk) {
                     const uint32_t realm = targetFn->realmSlot();
                     if (realm == 0 || realm == rtCurrentRealmSlot()) {
+                        const uint32_t callArgc =
+                            (!isNative && total < targetFn->arity) ? targetFn->arity : total;
+                        const uint64_t* callArgv = argv;
                         uint64_t stackArgs[kInlineMaxArgs];
-                        for (uint32_t i = 0; i < bound; ++i) {
-                            stackArgs[i] = slots[BoundSlot::FirstBoundArg + i].rawBits();
+                        if (bound != 0 || callArgc != argc) {
+                            for (uint32_t i = 0; i < bound; ++i) {
+                                stackArgs[i] = slots[BoundSlot::FirstBoundArg + i].rawBits();
+                            }
+                            for (uint32_t i = 0; i < argc; ++i) {
+                                stackArgs[bound + i] = argv[i];
+                            }
+                            for (uint32_t i = total; i < callArgc; ++i) {
+                                stackArgs[i] = Value::fromUndefined().rawBits();
+                            }
+                            callArgv = stackArgs;
                         }
-                        for (uint32_t i = 0; i < argc; ++i) {
-                            stackArgs[bound + i] = argv[i];
+                        if (isNative) {
+                            return targetFn->code(targetFn->env_record.rawBits(),
+                                                  boundThisVal.rawBits(), callArgc, callArgv);
                         }
-                        const uint64_t* callArgv = (bound == 0) ? argv : stackArgs;
-                        if (targetFn->isNativeCode()) {
-                            return targetFn->code(targetFn->env_record.rawBits(), boundThisVal.rawBits(), total,
-                                                  callArgv);
-                        }
-                        return rtEnterJs(targetFn->code, targetFn->env_record.rawBits(), boundThisVal.rawBits(),
-                                         total, callArgv);
+                        return rtEnterJs(targetFn->code, targetFn->env_record.rawBits(),
+                                         boundThisVal.rawBits(), callArgc, callArgv);
                     }
                 }
             }
@@ -214,12 +227,9 @@ uint64_t rtFunctionBindBuiltin(uint64_t, uint64_t thisBits, uint32_t argc, const
                                BRONZE_ABI_FN_FLAG_NATIVE | BRONZE_ABI_FN_FLAG_NEEDS_ENV);
     fn->env_record = env.get();
     fn->header.flags = HeapKind::Function;
-    // The target's realm (fn.h): a host calling the bound function enters the
-    // realm its target would run in.
-    if (!targetIsProxy && target.get().isObject() &&
-        target.get().asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-        fn->setRealmSlot(target.get().asObject<FunctionHeader>()->realmSlot());
-    }
+    // Keep realmSlot == 0 (universal native) so generated code can enter
+    // boundCallTrampoline directly via kNativeCallBits; boundCallTrampoline
+    // enforces targetFn's realm against rtCurrentRealmSlot() before direct call.
     if (targetIsProxy) {
         Rooted<Value> fnRoot{Value::fromObject(fn)};
         // 10.4.1.3 step 1 and 20.2.3.2 steps 3-6 spelled as the internal

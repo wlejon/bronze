@@ -335,7 +335,7 @@ uint64_t functionMemberImpl(Value objVal, const std::string* optKeyStr, StringHe
     // source functions skip both the pre-probe and the table lookup.
     if (recv.get().asObject<FunctionHeader>()->isNativeCode()) {
         bool boxFirst = false;
-        if (recv.get().asObject<FunctionHeader>()->statics_materialized) {
+        if (recv.get().asObject<FunctionHeader>()->isStaticsMaterialized()) {
             const Shape* own_shape = recv.get().asObject<FunctionHeader>()->shape;
             PropertyInfo own;
             boxFirst = own_shape && own_shape->lookupProperty(PropertyKey::forString(keyHeader), own);

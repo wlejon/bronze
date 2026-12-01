@@ -25,10 +25,12 @@
 #include "runtime/object.h"
 #include "runtime/profile.h"
 #include "runtime/proxy.h"
+#include "runtime/realm.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
 #include "runtime/rt_receivers.h"
+#include "runtime/selfhost.h"
 #include "runtime/spread_plain.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
@@ -851,7 +853,52 @@ uint64_t bronze_object_rest(uint64_t srcBits, uint64_t excludedBits) {
 // roots its parameters before it can allocate.
 uint64_t bronze_dynamic_call_spread(uint64_t calleeBits, uint64_t thisBits, uint64_t argsBits) {
     recordCallSite("bronze_dynamic_call_spread", calleeBits);
-    Value argsVal(argsBits);
+    const Value argsVal(argsBits);
+    const Value calleeVal(calleeBits);
+    if (argsVal.isObject() && argsVal.asObject<HeapObjectHeader>()->flags == HeapKind::Array &&
+        !rtArrayChainHoldsIndex(argsVal) && calleeVal.isObject() &&
+        calleeVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+        const auto* fnHdr = calleeVal.asObject<FunctionHeader>();
+        const auto* arr = argsVal.asObject<ArrayHeader>();
+        const uint32_t count = arr->length;
+        const bool isJs =
+            !fnHdr->isNativeCode() || rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code));
+        if ((fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
+            rtEntersWithoutScope(fnHdr) &&
+            (isJs ? (fnHdr->arity <= 16) : (fnHdr->arity == 0 || count >= fnHdr->arity))) {
+            if (count == 0) {
+                uint64_t stackArgs[16];
+                uint32_t callArgc = 0;
+                if (isJs && fnHdr->arity > 0) {
+                    const uint64_t undefBits = Value::fromUndefined().rawBits();
+                    for (uint32_t i = 0; i < fnHdr->arity; ++i) stackArgs[i] = undefBits;
+                    callArgc = fnHdr->arity;
+                }
+                return isJs ? rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisBits,
+                                        callArgc, callArgc > 0 ? stackArgs : nullptr)
+                            : fnHdr->code(fnHdr->env_record.rawBits(), thisBits, 0, nullptr);
+            }
+            if (count <= 16 && arr->elements.isPointer() && arr->head_offset <= arr->capacity &&
+                count <= arr->capacity - arr->head_offset) {
+                uint64_t stackArgs[16];
+                const Value* src = arr->elementsData();
+                const uint64_t holeBits = Value::fromHole().rawBits();
+                const uint64_t undefBits = Value::fromUndefined().rawBits();
+                for (uint32_t i = 0; i < count; ++i) {
+                    const uint64_t bits = src[i].rawBits();
+                    stackArgs[i] = bits == holeBits ? undefBits : bits;
+                }
+                uint32_t callArgc = count;
+                if (isJs && count < fnHdr->arity) {
+                    for (uint32_t i = count; i < fnHdr->arity; ++i) stackArgs[i] = undefBits;
+                    callArgc = fnHdr->arity;
+                }
+                return isJs ? rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisBits,
+                                        callArgc, stackArgs)
+                            : fnHdr->code(fnHdr->env_record.rawBits(), thisBits, count, stackArgs);
+            }
+        }
+    }
     if (!isArray(argsVal)) {
         fatal("internal: spread call arguments are not an array");
     }

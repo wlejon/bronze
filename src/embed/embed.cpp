@@ -172,8 +172,18 @@ namespace {
 // be, and the callback must read its own globals and its own module
 // instances, never the caller's.
 uint32_t realmSlotOf(Value fn) {
-    if (!fn.isObject() || fn.asObject<HeapObjectHeader>()->flags != HeapKind::Function) return 0;
-    return fn.asObject<FunctionHeader>()->realmSlot();
+    Value cur = fn;
+    for (;;) {
+        if (!cur.isObject() || cur.asObject<HeapObjectHeader>()->flags != HeapKind::Function) {
+            return 0;
+        }
+        Value target, boundThis, boundArgs;
+        if (runtime::rtBoundFunctionState(cur, target, boundThis, boundArgs)) {
+            cur = target;
+            continue;
+        }
+        return cur.asObject<FunctionHeader>()->realmSlot();
+    }
 }
 
 }  // namespace
