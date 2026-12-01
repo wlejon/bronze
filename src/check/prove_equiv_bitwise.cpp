@@ -67,6 +67,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
         for (size_t instIdx = 0; instIdx < blk.instructions.size(); ++instIdx) {
             const auto& inst = blk.instructions[instIdx];
             using Op = il::Op;
+            if (evalOnOpaque(inst, state)) continue;
             if (std::string why = opaqueUseRefusal(inst, state); !why.empty()) {
                 return {false, std::move(why), false, zero64_, {}, {}, zero1_, zero1_};
             }
@@ -212,6 +213,10 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     }
                     if (inModuleInit_) {
                         state.values[inst.result] = zero64_;
+                        break;
+                    }
+                    if (heapTable_.opaqueCalls() && inst.operands.size() >= 2) {
+                        evalInstanceOfUnknown(inst, state);
                         break;
                     }
                     return {false, "unsupported IL operation: instanceof on unknown object", false, zero64_, {}, {}, zero1_};

@@ -411,6 +411,41 @@ TEST_CASE("an object a constructor outside the module makes is its arguments' ca
                   c->detail);
 }
 
+TEST_CASE("a call result compared, tested for nullish or read, and instanceof on what is not the module's") {
+    auto rep = check::proveSourceEquiv(
+        "export function eqU(v) { const r = host.get(v); return r === undefined ? 1 : 2; }\n"
+        "export function nul(v) { const r = host.get(v); return r == null ? 0 : 1; }\n"
+        "export function sym(v) { const r = host.get(v); return r === 5 ? 1 : 2; }\n"
+        "export function loose(v) { const r = host.get(v); return r == 0 ? 1 : 2; }\n"
+        "export function fld(v) { return host.get(v).x; }\n"
+        "export function fldKey(v) { return host.get(v).x; }\n"
+        "export function fldWhen(v) { const r = host.get(v); host.poke(); return r.x; }\n"
+        "export function inst(v) { return v instanceof Float32Array ? 1 : 2; }\n"
+        "export function instC(v) { return v instanceof Float32Array ? 1 : 2; }\n",
+        "export function eqU(v) { const r = host.get(v); return r === undefined ? 1 : 2; }\n"
+        "export function nul(v) { const r = host.get(v); return r != null ? 1 : 0; }\n"
+        "export function sym(v) { const r = host.get(v); return 5 === r ? 1 : 2; }\n"
+        "export function loose(v) { const r = host.get(v); return r === 0 ? 1 : 2; }\n"
+        "export function fld(v) { const r = host.get(v); return r.x; }\n"
+        "export function fldKey(v) { return host.get(v).y; }\n"
+        "export function fldWhen(v) { const r = host.get(v); const x = r.x; host.poke(); return x; }\n"
+        "export function inst(v) { return v instanceof Float32Array ? 1 : 2; }\n"
+        "export function instC(v) { return v instanceof Float64Array ? 1 : 2; }\n");
+    for (const char* n : {"eqU", "nul", "sym", "fld", "inst"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    // `==` is not `===`; another field; a field read before a call against
+    // one read after it; another class.
+    for (const char* n : {"loose", "fldKey", "fldWhen", "instC"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("what a function does before it throws is compared") {
     auto rep = check::proveSourceEquiv(
         "export function w(o, t) { if (t < 0) { o.x = 1; throw 0; } return t; }\n"

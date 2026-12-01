@@ -108,8 +108,12 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   the same in both versions given the same calls before it, the same
   arguments and the same heap it can reach (what the function allocated and
   kept to itself excepted), and not to call back into the module: its
-  result is only passed on, stored, returned or tested for truth, and every
-  field it can reach is unknown after it. A proof that rests on such calls
+  result is only passed on, stored, returned, thrown, tested for truth or
+  nullishness, compared (each operator its own uninterpreted test: `==` is
+  not `===`) or read for a field (what the calls before the read left
+  there; reading is taken to change nothing), and every field it can reach
+  is unknown after it. `x instanceof C` on an object not the module's own
+  is an uninterpreted test of x, C and the calls before it. A proof that rests on such calls
   names them; a function passing one a function, or a name the module
   defines, is undecided. Where an integer result could pass 2^53 the pair is
   compared over doubles, as JS computes them (int32 arguments, any double in

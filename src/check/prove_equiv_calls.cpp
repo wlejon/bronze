@@ -652,6 +652,85 @@ bool SymbolicIlBuilder::anyOpaqueOperand(const il::Instruction& inst, size_t fro
     return false;
 }
 
+bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& state) {
+    using Op = il::Op;
+    if (!heapTable_.opaqueCalls() || inModuleInit_ || inst.result == il::kNoValue || !anyOpaqueOperand(inst, 0, state)) {
+        return false;
+    }
+    auto setBool = [&](BVNodeId b1) {
+        state.values[inst.result] = ctx_.make_ite(b1, floatMode_ ? f64One_ : one64_, zero64_);
+        setKind(state, inst.result, kindConst(kKindBool));
+        state.heap.objPaths.erase(inst.result);
+        state.undefValues.erase(inst.result);
+    };
+    auto operandKey = [&](il::ValueId op, std::vector<BVNodeId>& key) {
+        key.push_back(toBV64(getVal(state, op)));
+        key.push_back(state.undefValues.count(op) ? kindConst(kKindNullish) : kindOf(state, op));
+    };
+    switch (inst.op) {
+        case Op::IsNullish:
+            if (inst.operands.size() != 1) return false;
+            setBool(ctx_.make_binary(BVOp::Eq, kindOf(state, inst.operands[0]), kindConst(kKindNullish), 1));
+            return true;
+        case Op::StrictEq: case Op::LooseEq: case Op::CmpEq: case Op::CmpNe:
+        case Op::CmpLt: case Op::CmpGt: case Op::CmpLe: case Op::CmpGe:
+        case Op::RelLt: case Op::RelGt: case Op::RelLe: case Op::RelGe: {
+            if (inst.operands.size() != 2) return false;
+            std::vector<BVNodeId> a, b;
+            operandKey(inst.operands[0], a);
+            operandKey(inst.operands[1], b);
+            // Equality does not care which side is which.
+            const bool symmetric =
+                inst.op == Op::StrictEq || inst.op == Op::LooseEq || inst.op == Op::CmpEq || inst.op == Op::CmpNe;
+            if (symmetric && b < a) std::swap(a, b);
+            a.insert(a.end(), b.begin(), b.end());
+            // Each operator its own function: `==` is not `===`.
+            setBool(ctx_.make_uf(std::string("cmp:") + il::opName(inst.op), a, 1));
+            return true;
+        }
+        case Op::PropGet: {
+            if (inst.operands.empty() || !isOpaqueResult(toBV64(getVal(state, inst.operands[0])))) return false;
+            const std::string key =
+                inst.keyIndex < mod_.keyConstants.size() ? mod_.keyConstants[inst.keyIndex] : std::string();
+            if (key.empty()) return false;
+            // A field of an object from outside: what the calls before it
+            // left there (reading it is taken to change nothing).
+            std::vector<BVNodeId> args{state.heap.world != 0 ? state.heap.world : heapTable_.worldStart(),
+                                       toBV64(getVal(state, inst.operands[0])),
+                                       ctx_.make_const(hashStringLiteral(key), 64)};
+            const BVNodeId site = ctx_.make_uf("call:get", args, 64);
+            state.values[inst.result] = ctx_.make_uf("result:get", {site}, 64);
+            state.valueKind[inst.result] = ctx_.make_uf("kind:get", {site}, kKindWidth);
+            state.heap.objPaths.erase(inst.result);
+            state.undefValues.erase(inst.result);
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+void SymbolicIlBuilder::evalInstanceOfUnknown(const il::Instruction& inst, SymState& state) {
+    std::vector<BVNodeId> key{state.heap.world != 0 ? state.heap.world : heapTable_.worldStart(),
+                              toBV64(getVal(state, inst.operands[0])),
+                              state.undefValues.count(inst.operands[0]) ? kindConst(kKindNullish)
+                                                                        : kindOf(state, inst.operands[0])};
+    // The class by name: a global's, or the module function's (its index is
+    // not the same in two versions).
+    const il::ValueId rhs = inst.operands[1];
+    std::string rhsName;
+    if (state.globalRefs.count(rhs)) {
+        rhsName = state.globalRefs[rhs];
+    } else if (state.funcRefs.count(rhs) && state.funcRefs[rhs] < mod_.functions.size()) {
+        const il::Function& f = mod_.functions[state.funcRefs[rhs]];
+        rhsName = "module:" + (f.displayName.empty() ? f.name : f.displayName);
+    }
+    key.push_back(rhsName.empty() ? toBV64(getVal(state, rhs)) : ctx_.make_const(hashStringLiteral(rhsName), 64));
+    state.values[inst.result] =
+        ctx_.make_ite(ctx_.make_uf("instanceof", key, 1), floatMode_ ? f64One_ : one64_, zero64_);
+    setKind(state, inst.result, kindConst(kKindBool));
+}
+
 std::string SymbolicIlBuilder::opaqueUseRefusal(const il::Instruction& inst, const SymState& state) const {
     using Op = il::Op;
     if (!heapTable_.opaqueCalls()) return {};

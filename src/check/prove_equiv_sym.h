@@ -200,6 +200,13 @@ private:
     // a value of no known type, which only a few operations may use.
     bool isOpaqueResult(brass::verify::BVNodeId n, int depth = 0) const;
     bool anyOpaqueOperand(const il::Instruction& inst, size_t from, const SymState& state) const;
+    // A comparison, a nullish test or a field read on such a result, made an
+    // uninterpreted value of its operands (`== null` exactly: its kind is
+    // nullish). False when `inst` is not one of them or has no such operand.
+    bool evalOnOpaque(const il::Instruction& inst, SymState& state);
+    // `x instanceof C` where x is not one of the module's own objects: an
+    // uninterpreted boolean of x, C and the calls outside made before it.
+    void evalInstanceOfUnknown(const il::Instruction& inst, SymState& state);
     // Why `inst` may not use the result of such a call it is given, or empty.
     std::string opaqueUseRefusal(const il::Instruction& inst, const SymState& state) const;
     SymEvalOutcome evalConstructOp(const il::Instruction& inst, uint32_t inlineDepth, SymState& state);
