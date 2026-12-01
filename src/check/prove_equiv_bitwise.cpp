@@ -116,13 +116,13 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     state.undefValues.insert(inst.result);
                     setKind(state, inst.result, kindConst(inst.op == Op::ConstNull ? kKindNull : kKindNullish));
                     break;
-                case Op::IsNullish:
-                    state.values[inst.result] =
-                        inst.operands.empty()
-                            ? zero64_
-                            : ctx_.make_ite(nullishKind(effKind(state, inst.operands[0])),
-                                            floatMode_ ? f64One_ : one64_, zero64_);
+                case Op::IsNullish: {
+                    const BVNodeId n = inst.operands.empty() ? zero1_ : nullishKind(effKind(state, inst.operands[0]));
+                    state.values[inst.result] = n == zero1_ ? zero64_
+                                              : n == one1_  ? (floatMode_ ? f64One_ : one64_)
+                                                            : ctx_.make_ite(n, floatMode_ ? f64One_ : one64_, zero64_);
                     break;
+                }
                 case Op::ToInt32:
                     state.values[inst.result] = toSInt32In64(inst.operands.empty() ? zero64_ : getVal(state, inst.operands[0]));
                     break;
@@ -704,8 +704,20 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     const BVNodeId n0 = nullishKind(k0), n1 = nullishKind(k1);
                     BVNodeId a = toBV64(getVal(state, inst.operands[0])), b = toBV64(getVal(state, inst.operands[1]));
                     const BVNodeId sameVal = ctx_.make_binary(floatMode_ ? BVOp::FEq : BVOp::Eq, a, b, 1);
+                    // Kinds known here are folded, so a comparison of two
+                    // numbers is the bare value test the solvers recognise.
+                    auto constKind = [&](BVNodeId k) {
+                        for (uint64_t c = 0; c < 4; ++c)
+                            if (k == kindConst(c)) return static_cast<int>(c);
+                        return -1;
+                    };
+                    const int c0 = constKind(k0), c1 = constKind(k1);
                     BVNodeId eq1;
-                    if (inst.op == Op::LooseEq) {
+                    if (c0 >= 0 && c1 >= 0) {
+                        const bool nul0 = c0 >= static_cast<int>(kKindNullish), nul1 = c1 >= static_cast<int>(kKindNullish);
+                        if (inst.op == Op::LooseEq) eq1 = (nul0 && nul1) ? one1_ : (nul0 || nul1) ? zero1_ : sameVal;
+                        else eq1 = c0 != c1 ? zero1_ : nul0 ? one1_ : sameVal;
+                    } else if (inst.op == Op::LooseEq) {
                         eq1 = ctx_.make_binary(BVOp::Or, ctx_.make_binary(BVOp::And, n0, n1, 1),
                                                ctx_.make_binary(BVOp::And, ctx_.make_binary(BVOp::Xor, ctx_.make_binary(BVOp::Or, n0, n1, 1), one1_, 1),
                                                                 sameVal, 1), 1);
@@ -713,7 +725,12 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         eq1 = ctx_.make_binary(BVOp::And, ctx_.make_binary(BVOp::Eq, k0, k1, 1),
                                                ctx_.make_binary(BVOp::Or, n0, sameVal, 1), 1);
                     }
-                    state.values[inst.result] = ctx_.make_ite(isEq ? eq1 : ctx_.make_binary(BVOp::Xor, eq1, one1_, 1), tVal, zero64_);
+                    if (eq1 == sameVal) {
+                        const BVOp cmpOp = floatMode_ ? (isEq ? BVOp::FEq : BVOp::FNe) : (isEq ? BVOp::Eq : BVOp::Ne);
+                        state.values[inst.result] = toBV64(ctx_.make_binary(cmpOp, a, b, 1));
+                    } else {
+                        state.values[inst.result] = ctx_.make_ite(isEq ? eq1 : ctx_.make_binary(BVOp::Xor, eq1, one1_, 1), tVal, zero64_);
+                    }
                     state.heap.recordObjComparison(inst.result, inst.operands[0], inst.operands[1], isEq);
                     {
                         const std::string lp = state.heap.lookupObjPath(inst.operands[0]);

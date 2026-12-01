@@ -315,6 +315,8 @@ void SymbolicIlBuilder::loadKind(SymState& st, il::ValueId recv, const std::stri
 }
 
 BVNodeId SymbolicIlBuilder::nullishKind(BVNodeId kind) {
+    if (kind == kindConst(kKindNumber) || kind == kindConst(kKindBool)) return zero1_;
+    if (kind == kindConst(kKindNullish) || kind == kindConst(kKindNull)) return one1_;
     return ctx_.make_binary(BVOp::Ugt, kind, kindConst(kKindBool), 1);
 }
 
