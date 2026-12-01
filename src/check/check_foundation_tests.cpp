@@ -910,6 +910,28 @@ TEST_CASE("what a function given to a call outside reads, a field after a call, 
     }
 }
 
+TEST_CASE("the same function is proven where one version's run learns a parameter is a string") {
+    const char* src =
+        "export function r5(rank) { return rank || 'x'; }\n"
+        "export function r9(rank) { return rank ? rank : 'x'; }\n";
+    auto rep = check::proveSourceEquiv(src, src);
+    for (const char* n : {"r5", "r9"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE((f->status == check::EquivStatus::Equivalent || f->status == check::EquivStatus::Bounded), n, ": ",
+                      f->detail);
+    }
+    const char* other =
+        "export function r5(rank) { return rank || 'y'; }\n"
+        "export function r9(rank) { return rank ? 'x' : rank; }\n";
+    auto rep2 = check::proveSourceEquiv(src, other);
+    for (const char* n : {"r5", "r9"}) {
+        const auto* f = equivOf(rep2, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Counterexample, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("a field of an object a closure's maker holds is read as a parameter's, never set") {
     const char* oldSrc =
         "export function make(D) {\n"

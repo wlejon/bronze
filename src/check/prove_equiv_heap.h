@@ -166,6 +166,9 @@ public:
     }
     bool isStringRoot(const std::string& basePath) const { return stringRoots_.count(basePath) > 0; }
     bool isArrayRoot(const std::string& basePath) const { return arrayRoots_.count(basePath) > 0; }
+    // How many roots are known to be strings or arrays: a run that learns
+    // one (reading it as such) changes how a later run reads it.
+    size_t learnedRoots() const { return stringRoots_.size() + arrayRoots_.size(); }
     bool hasBoundedLen(const std::string& basePath) const {
         return stringRoots_.count(basePath) > 0 || arrayRoots_.count(basePath) > 0 ||
                boundedLenPaths_.count(basePath + ".length") > 0;

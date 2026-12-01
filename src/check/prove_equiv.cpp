@@ -665,16 +665,27 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     BVNodeId newKind = 0;
     BVNodeId oldUndefUse = 0;
     BVNodeId newUndefUse = 0;
-    bool oldOk = evalIlFunctionSymbolic(ctx, oldMod, oldFn, argNodes, strictJs32Bitwise,
-                                        &oldRetNode, &oldReason, &heapTable, &oldFinalHeap,
-                                        &oldHitUnroll, &oldThrewNode, &oldExceededNode, &oldBounds,
-                                        &oldKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr,
-                                        &oldUndefUse);
-    bool newOk = evalIlFunctionSymbolic(ctx, newMod, newFn, argNodes, strictJs32Bitwise,
-                                        &newRetNode, &newReason, &heapTable, &newFinalHeap,
-                                        &newHitUnroll, &newThrewNode, &newExceededNode, &newBounds,
-                                        &newKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr,
-                                        &newUndefUse);
+    bool oldOk = false;
+    bool newOk = false;
+    // Each run reads the roots it learns are strings or arrays as such; one
+    // learned in the new run that the old did not know is read again in
+    // both, so the versions are read alike.
+    for (int pass = 0; pass < 3; ++pass) {
+        const size_t known = heapTable.learnedRoots();
+        oldReason.clear();
+        newReason.clear();
+        oldOk = evalIlFunctionSymbolic(ctx, oldMod, oldFn, argNodes, strictJs32Bitwise,
+                                       &oldRetNode, &oldReason, &heapTable, &oldFinalHeap,
+                                       &oldHitUnroll, &oldThrewNode, &oldExceededNode, &oldBounds,
+                                       &oldKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr,
+                                       &oldUndefUse);
+        newOk = evalIlFunctionSymbolic(ctx, newMod, newFn, argNodes, strictJs32Bitwise,
+                                       &newRetNode, &newReason, &heapTable, &newFinalHeap,
+                                       &newHitUnroll, &newThrewNode, &newExceededNode, &newBounds,
+                                       &newKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr,
+                                       &newUndefUse);
+        if (!oldOk || !newOk || heapTable.learnedRoots() == known) break;
+    }
     if (t_functionValues) {
         for (BVNodeId r : {oldRetNode, newRetNode, oldFinalHeap.world, newFinalHeap.world}) {
             collectFunctionValues(ctx, r, *t_functionValues);
