@@ -71,6 +71,11 @@ struct FunctionEquivResult {
     // 0 or 1), 2 undefined, 3 null.
     uint8_t oldReturnKind = 0;
     uint8_t newReturnKind = 0;
+    // The module functions (by index, the same in both versions where the
+    // pair is proven) whose values reach what was compared: returned, left
+    // in a field, given to a call outside. A proof is one of the pair only
+    // where those functions are equivalent too (proveModuleEquiv).
+    std::vector<uint32_t> functionValues;
 };
 
 struct ProveEquivReport {

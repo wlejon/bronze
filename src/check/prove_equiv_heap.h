@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -285,6 +286,10 @@ struct SymbolicHeapState {
     uint32_t localObjCounter = 0;
     // Objects made now are module init's (`__mod_<n>`): they outlive a call.
     bool madeByModuleInit = false;
+    // Every field module init left, as it left it (shared by the states made
+    // from it): what a function's final heap holds unchanged from there is
+    // init's, not the function's.
+    std::shared_ptr<const std::map<std::string, brass::verify::BVNodeId>> initWrites;
     // The world after the calls outside the module made so far (0: none;
     // see SymbolicHeapTable::opaqueCalls), and the objects the function
     // allocated that such a call can reach.

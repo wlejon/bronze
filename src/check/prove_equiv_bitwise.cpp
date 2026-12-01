@@ -360,7 +360,8 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     bool isUndefProp = false;
                     if (!state.heap.evalPropGet(heapTable_, inst.operands[0], key, inst.result, propVal, &isUndefProp)) {
                         if (inModuleInit_) { state.values[inst.result] = state.heap.createLocalObject(heapTable_, inst.result); break; }
-                        return {false, "unsupported PropGet on non-tracked receiver", false, zero64_, {}, {}, zero1_};
+                        return {false, "unsupported PropGet on non-tracked receiver: ." + key, false, zero64_, {}, {},
+                                zero1_};
                     }
                     if (key == "prototype" && state.funcRefs.count(inst.operands[0])) {
                         uint32_t cIdx = state.funcRefs[inst.operands[0]];

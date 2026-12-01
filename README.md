@@ -103,7 +103,13 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   confirmed by a concrete replay, that names the fewest objects that are
   one. A class's methods are inlined where `this.m()` calls one, `this`
   taken as an instance of the class as declared (a subclass overriding `m`
-  is not considered). A call to a function outside the module (a host API,
+  is not considered); a function using `this` in no class is taken to be
+  called on an instance of the module's one class only where it has one,
+  and a parameter is never taken for an instance of a class. A function
+  value a function hands on (returns, leaves in a field, gives to a call
+  outside) is compared as that function, so the pair is proven only where
+  that function is the same in both versions or its own pair is proven;
+  otherwise it is undecided ("it hands on the function f"). A call to a function outside the module (a host API,
   an unmodelled builtin, a function value from the input) is taken to act
   the same in both versions given the same calls before it, the same
   arguments and the same heap it can reach (what the function allocated and

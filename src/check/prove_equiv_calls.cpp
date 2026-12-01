@@ -147,10 +147,10 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
             initState.undefValues.insert(pid);
         }
         if (argKinds && i < argKinds->size() && i < argNodes.size()) setKind(initState, pid, (*argKinds)[i]);
+        // An argument is an instance of a class only where the caller made
+        // one: a method's parameters are not taken for its own class's.
         if (callerArgCtors && i < callerArgCtors->size() && (*callerArgCtors)[i] != UINT32_MAX) {
             initState.ctorOf[pid] = (*callerArgCtors)[i];
-        } else if (inlineDepth == 0 && fn.needsThis && ownerCtor != UINT32_MAX && fnIdx != ownerCtor) {
-            initState.ctorOf[pid] = ownerCtor;
         }
         if (initState.values[pid] < ctx_.nodes().size() &&
             ctx_.nodes()[initState.values[pid]].op == BVOp::Const) {
@@ -316,6 +316,10 @@ std::string SymbolicIlBuilder::envPath(uint64_t key) const {
 }
 
 void SymbolicIlBuilder::initModuleState() {
+    // The module's one class, whose instance a function using `this` and
+    // owned by no class is taken to be called on: none where the module has
+    // more than one (scene.js's SceneNode and SceneGraph).
+    std::set<uint32_t> ctorCandidates;
     for (size_t fi = 0; fi < mod_.functions.size(); ++fi) {
         const auto& f = mod_.functions[fi];
         if (f.isExternal || f.isEntryPoint || f.name == "main") continue;
@@ -328,6 +332,7 @@ void SymbolicIlBuilder::initModuleState() {
                 if (!cf.isExternal && !cf.isEntryPoint &&
                     (cf.name == clsName || cf.displayName == clsName)) {
                     moduleState_.funcOwnerCtor[static_cast<uint32_t>(fi)] = static_cast<uint32_t>(ci);
+                    ctorCandidates.insert(static_cast<uint32_t>(ci));
                     if (moduleState_.moduleCtorIdx == UINT32_MAX) {
                         moduleState_.moduleCtorIdx = static_cast<uint32_t>(ci);
                     }
@@ -345,8 +350,10 @@ void SymbolicIlBuilder::initModuleState() {
                            mod_.keyConstants[inst.keyIndex] == "prototype" &&
                            localFnRefs.count(inst.operands[0])) {
                     moduleState_.moduleCtorIdx = localFnRefs[inst.operands[0]];
+                    ctorCandidates.insert(localFnRefs[inst.operands[0]]);
                 } else if (inst.op == il::Op::Construct && !inst.operands.empty() &&
                            localFnRefs.count(inst.operands[0])) {
+                    ctorCandidates.insert(localFnRefs[inst.operands[0]]);
                     if (moduleState_.moduleCtorIdx == UINT32_MAX) {
                         moduleState_.moduleCtorIdx = localFnRefs[inst.operands[0]];
                     }
@@ -354,6 +361,7 @@ void SymbolicIlBuilder::initModuleState() {
             }
         }
     }
+    if (ctorCandidates.size() > 1) moduleState_.moduleCtorIdx = UINT32_MAX;
 
     const il::Function* entryFn = nullptr;
     for (const auto& f : mod_.functions) {
@@ -398,6 +406,8 @@ void SymbolicIlBuilder::initModuleState() {
         // What it made is not known: nothing it made is told apart.
         heapTable_.noteModuleObjects(0, "?");
     }
+    moduleState_.heap.initWrites = std::make_shared<const std::map<std::string, BVNodeId>>(
+        moduleState_.heap.writes.begin(), moduleState_.heap.writes.end());
     for (const auto& [p, v] : moduleState_.heap.writes) {
         if (p.rfind("__mod_", 0) != 0) continue;
         moduleInitFields_[p] = v;
@@ -969,7 +979,7 @@ bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& stat
                 // (valueOf may read what the calls before it left), and an
                 // ordering throws for a Symbol.
                 a.insert(a.begin(), state.heap.world != 0 ? state.heap.world : heapTable_.worldStart());
-                if (!symmetric) noteThrow(state, ctx_.make_uf("throws:" + name, a, 1), state.heap);
+                noteThrow(state, ctx_.make_uf("throws:" + name, a, 1), state.heap);
             }
             // Each operator its own function: `==` is not `===`.
             setBool(ctx_.make_uf(name, a, 1));
@@ -986,6 +996,12 @@ bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& stat
                                        toBV64(getVal(state, inst.operands[0])),
                                        ctx_.make_const(hashStringLiteral(key), 64)};
             const BVNodeId site = ctx_.make_uf("call:get", args, 64);
+            // It throws where the value is undefined or null, and may where
+            // a getter does.
+            noteThrow(state,
+                      ctx_.make_binary(BVOp::Or, nullishKind(kindOf(state, inst.operands[0])),
+                                       ctx_.make_uf("throws:get", {site}, 1), 1),
+                      state.heap);
             state.values[inst.result] = ctx_.make_uf("result:get", {site}, 64);
             state.valueKind[inst.result] = ctx_.make_uf("kind:get", {site}, kKindWidth);
             state.heap.objPaths.erase(inst.result);
@@ -1002,8 +1018,8 @@ bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& stat
             if (!isOpaqueResult(v)) return false;
             const BVNodeId world = state.heap.world != 0 ? state.heap.world : heapTable_.worldStart();
             noteThrow(state, ctx_.make_uf("throws:op:to.int32", {world, v, effKind(state, op)}, 1), state.heap);
-            state.values[inst.result] =
-                toSInt32In64(ctx_.make_uf("int:to.int32", {world, v, effKind(state, op)}, 64));
+            // The same 32-bit value the bitwise ops below take of it.
+            state.values[inst.result] = ctx_.make_sext(ctx_.make_uf("int:to.int32", {world, v, effKind(state, op)}, 32), 32);
             setKind(state, inst.result, kindConst(kKindNumber));
             state.heap.objPaths.erase(inst.result);
             state.undefValues.erase(inst.result);
@@ -1355,7 +1371,7 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
     const bool opaqueArg = anyOpaqueOperand(inst, 1, state);
     const char* opaqueArgReason = "the result of a call outside the module (of no known type) is passed to a builtin";
     if (state.globalRefs.count(inst.operands[0])) {
-        const std::string& gName = state.globalRefs[inst.operands[0]];
+        const std::string gName = state.globalRefs[inst.operands[0]];
         if (opaqueArg) {
             if (isReadingBuiltin(gName, method)) {
                 std::vector<il::ValueId> ops(inst.operands.begin() + 1, inst.operands.end());
@@ -1375,18 +1391,18 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
                 return {false, std::string(opaqueArgReason) + ": " + gName + "." + method, false, zero64_, {}, {},
                         zero1_};
             }
-            // A global from outside (the host's): called as any call outside is.
-            return evalOpaqueCall(inst, gName + "." + method, method, il::kNoValue, inst.operands, state,
-                                  "unsupported method call: " + method, false, hostOwnsMethod(gName, method));
-        }
-        std::string gErr;
-        if (tryEvalGlobalCall(state.globalRefs[inst.operands[0]], method, inst, state, gErr)) {
-            if (!gErr.empty()) return {false, gErr, false, zero64_, {}, {}, zero1_};
-            return {true, {}, false, zero64_, {}, {}, zero1_};
+            // A global from outside (the host's): resolved below as with any
+            // other arguments (a function the module put there is its own).
+        } else {
+            std::string gErr;
+            if (tryEvalGlobalCall(gName, method, inst, state, gErr)) {
+                if (!gErr.empty()) return {false, gErr, false, zero64_, {}, {}, zero1_};
+                return {true, {}, false, zero64_, {}, {}, zero1_};
+            }
         }
     }
     SymEvalOutcome seqOut;
-    {
+    if (!(opaqueArg && state.globalRefs.count(inst.operands[0]))) {
         SymState probe = opaqueArg ? state : SymState{};
         if (tryEvalSeqMethodCallOp(method, inst, opaqueArg ? probe : state, seqOut)) {
             if (opaqueArg && method != "push") return {false, opaqueArgReason, false, zero64_, {}, {}, zero1_};

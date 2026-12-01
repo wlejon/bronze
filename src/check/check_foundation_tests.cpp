@@ -716,6 +716,63 @@ TEST_CASE("an operation on a call outside's result is a function of it, the same
     }
 }
 
+TEST_CASE("a function stored where a call outside reaches it, or handed to one, is not taken for its counterpart") {
+    // A different function published (defineProperty) or left where the host
+    // can reach it is a difference the calls' arguments do not show.
+    const char* oldSrc =
+        "const obj = { h: function (v) { return v + 1; } };\n"
+        "host.obj = obj;\n"
+        "export function d1(x) { host.g(); return obj.h(x); }\n"
+        "export function d2(x) { host.g(); const fn = obj.h; return fn(x); }\n"
+        "export function d3(x) { obj.k = function (v) { return v + 1; }; host.g(); return obj.k(x); }\n"
+        "export function d4(p) { Object.defineProperty(p, 'm', { value: function (v) { return v + 1; } }); return 1; }\n"
+        "export function d5(o) { o.cb = function (v) { return v + 1; }; return 1; }\n"
+        "export function d6() { return function (v) { return v + 1; }; }\n"
+        "export function s1(o, x) { o.cb = function (v) { return v * 3; }; return x * 2; }\n";
+    std::string newSrc = oldSrc;
+    for (size_t p; (p = newSrc.find("v + 1")) != std::string::npos;) newSrc.replace(p, 5, "v + 2");
+    newSrc.replace(newSrc.find("return x * 2"), 12, "return x + x");
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    {
+        // The function it hands on is the same: the proof stands.
+        const auto* f = equivOf(rep, "s1");
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, "s1: ", f->detail);
+    }
+    for (const char* n : {"d1", "d2", "d3", "d4", "d5", "d6"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
+TEST_CASE("a method's parameter is not taken for an instance of a class of its module") {
+    // scene.js: setBaseColorTexture(src) tests `src instanceof SceneGraph`
+    // in a module of two classes; src taken for one hid the branch after it.
+    const char* oldSrc =
+        "function SceneNode() { throw new TypeError('no'); }\n"
+        "function SceneGraph() { throw new TypeError('no'); }\n"
+        "Object.setPrototypeOf(host.nodeProto, SceneNode.prototype);\n"
+        "Object.setPrototypeOf(host.graphProto, SceneGraph.prototype);\n"
+        "SceneNode.prototype.setTex = function setTex(src) {\n"
+        "    const scn = src._scene || (src instanceof SceneGraph ? src : null);\n"
+        "    if (scn) return 1;\n"
+        "    return src.width;\n"
+        "};\n"
+        "export function f(src) { return src instanceof SceneGraph ? 1 : src.width; }\n";
+    std::string newSrc = oldSrc;
+    for (size_t p; (p = newSrc.find("return src.width")) != std::string::npos;) newSrc.replace(p, 16, "return 99");
+    newSrc.replace(newSrc.find(": src.width"), 11, ": 99");
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"setTex", "f"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("a builtin given a call outside's result reads it when it is called, and may throw") {
     auto rep = check::proveSourceEquiv(
         "export function s1(x) { const r = host.f(x); return Math.floor(r) + 1; }\n"
@@ -729,7 +786,10 @@ TEST_CASE("a builtin given a call outside's result reads it when it is called, a
         "export function d5(x) { const r = host.f(x); const c = r < 1; return 1; }\n"
         "export function d6(x) { const r = host.f(x); const v = r.v; host.g(); return v; }\n"
         "export function d7(x) { const r = host.f(x); const t = r | 0; host.g(); return t; }\n"
-        "export function d8(x) { const r = host.f(x); return r < 1 ? 0 : 1; }\n",
+        "export function d8(x) { const r = host.f(x); return r < 1 ? 0 : 1; }\n"
+        "export function d9(x) { const r = host.f(x); const v = r.v; return 1; }\n"
+        "export function d10(x) { const r = host.f(x); const e = r == 1; return 1; }\n"
+        "export function s5(x) { const r = host.f(x); return (r | 0) + 0; }\n",
         "export function s1(x) { const r = host.f(x); const f = Math.floor(r); return 1 + f; }\n"
         "export function s2(x) { const r = host.f(x); return host.g(r); }\n"
         "export function s3(x) { return host.h(Array.from(host.f(x))); }\n"
@@ -741,13 +801,16 @@ TEST_CASE("a builtin given a call outside's result reads it when it is called, a
         "export function d5(x) { const r = host.f(x); return 1; }\n"                       // so does <
         "export function d6(x) { const r = host.f(x); host.g(); return r.v; }\n"
         "export function d7(x) { const r = host.f(x); host.g(); return r | 0; }\n"
-        "export function d8(x) { const r = host.f(x); return r >= 1 ? 1 : 0; }\n");       // NaN
-    for (const char* n : {"s1", "s2", "s3", "s4"}) {
+        "export function d8(x) { const r = host.f(x); return r >= 1 ? 1 : 0; }\n"         // NaN
+        "export function d9(x) { const r = host.f(x); return 1; }\n"                       // r.v throws for null
+        "export function d10(x) { const r = host.f(x); return 1; }\n"                      // valueOf may throw
+        "export function s5(x) { const r = host.f(x); return r >> 0; }\n");                // one int32
+    for (const char* n : {"s1", "s2", "s3", "s4", "s5"}) {
         const auto* f = equivOf(rep, n);
         REQUIRE(f);
         CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
     }
-    for (const char* n : {"d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"}) {
+    for (const char* n : {"d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10"}) {
         const auto* f = equivOf(rep, n);
         REQUIRE(f);
         CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);

@@ -475,6 +475,24 @@ bool makesStrings(const il::Module& mod, const il::Function& fn) {
 
 bool coneUnknownsAreTypeofTests(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root);
 
+// Where a comparison of one pair gathers the functions whose values reach
+// what it compares (FunctionEquivResult::functionValues).
+thread_local std::set<uint32_t>* t_functionValues = nullptr;
+
+void collectFunctionValues(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root,
+                           std::set<uint32_t>& out) {
+    if (root == 0 || root >= ctx.nodes().size()) return;
+    std::vector<brass::verify::BVNodeId> cone;
+    std::vector<uint32_t> vars;
+    ctx.compute_cone(root, cone, vars);
+    for (brass::verify::BVNodeId id : cone) {
+        const brass::verify::BVNode& n = ctx.nodes()[id];
+        if (n.op == brass::verify::BVOp::Const && (n.imm >> 48) == 0x00F0u) {
+            out.insert(static_cast<uint32_t>(n.imm & 0xFFFFFFFFu));
+        }
+    }
+}
+
 struct RunObjects {
     std::set<std::string> receivers;
     std::set<std::string> written;
@@ -617,6 +635,22 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
                                         &newHitUnroll, &newThrewNode, &newExceededNode, &newBounds,
                                         &newKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr,
                                         &newUndefUse);
+    if (t_functionValues) {
+        for (BVNodeId r : {oldRetNode, newRetNode, oldFinalHeap.world, newFinalHeap.world}) {
+            collectFunctionValues(ctx, r, *t_functionValues);
+        }
+        for (const SymbolicHeapState* h : {&oldFinalHeap, &newFinalHeap}) {
+            // What the function left (a throw's too: leftHeap), not what
+            // module init put there and it left alone.
+            for (const auto& [key, v] : h->writes) {
+                if (h->initWrites) {
+                    auto it = h->initWrites->find(key);
+                    if (it != h->initWrites->end() && it->second == v) continue;
+                }
+                collectFunctionValues(ctx, v, *t_functionValues);
+            }
+        }
+    }
     if (objs) {
         objs->receivers = heapTable.receivers();
         objs->written = heapTable.written();
@@ -1110,6 +1144,13 @@ static FunctionEquivResult compareIlFunctionPairAliasings(const il::Module& oldM
                                                           bool strictJs32Bitwise,
                                                           int32_t domainMin,
                                                           int32_t domainMax);
+static FunctionEquivResult compareIlFunctionPairKinds(const il::Module& oldMod,
+                                                      const il::Function& oldFn,
+                                                      const il::Module& newMod,
+                                                      const il::Function& newFn,
+                                                      bool strictJs32Bitwise,
+                                                      int32_t domainMin,
+                                                      int32_t domainMax);
 
 // Parameters are numbers (or objects) in what is proven. A parameter either
 // version tests for undefined or null may also be one of those in a search
@@ -1121,6 +1162,26 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
                                           bool strictJs32Bitwise,
                                           int32_t domainMin,
                                           int32_t domainMax) {
+    std::set<uint32_t> functionValues;
+    std::set<uint32_t>* outerSink = t_functionValues;
+    t_functionValues = &functionValues;
+    struct Restore {
+        std::set<uint32_t>* prev;
+        ~Restore() { t_functionValues = prev; }
+    } restore{outerSink};
+    FunctionEquivResult res = compareIlFunctionPairKinds(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
+                                                         domainMin, domainMax);
+    res.functionValues.assign(functionValues.begin(), functionValues.end());
+    return res;
+}
+
+static FunctionEquivResult compareIlFunctionPairKinds(const il::Module& oldMod,
+                                                      const il::Function& oldFn,
+                                                      const il::Module& newMod,
+                                                      const il::Function& newFn,
+                                                      bool strictJs32Bitwise,
+                                                      int32_t domainMin,
+                                                      int32_t domainMax) {
     FunctionEquivResult res = compareIlFunctionPairAliasings(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
                                                              domainMin, domainMax);
     if (res.status == EquivStatus::Counterexample) return res;
@@ -1586,10 +1647,53 @@ ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
         std::set<std::pair<uint32_t, uint32_t>> assumed;
         return changedOnly && sameFunctionDeep(oldMod, indexOf(oldMod, o), newMod, indexOf(newMod, n), assumed);
     };
+    std::map<uint32_t, uint32_t> pairOf;        // old function -> the new one it is paired with
+    std::map<uint32_t, size_t> resultOf;        // old function -> its result in report.functions
+    std::vector<uint32_t> oldOfResult;          // report.functions[i]'s old function
     auto compare = [&](const il::Function& o, const il::Function& n) {
         FunctionEquivResult r = compareIlFunctionPair(oldMod, o, newMod, n);
         r.calleeChangedOnly = changedOnly && ilFunctionsIdentical(oldMod, o, newMod, n);
+        const uint32_t oi = indexOf(oldMod, o);
+        pairOf[oi] = indexOf(newMod, n);
+        resultOf[oi] = report.functions.size();
+        oldOfResult.push_back(oi);
         report.functions.push_back(std::move(r));
+    };
+    // A proof that hands on a function value (returned, stored, given to a
+    // call outside) compared it as the same function: it holds only where
+    // that function is the same in both versions, or paired with itself and
+    // proven. Demoted otherwise, and again for what rests on what was.
+    auto sameDeep = [&](uint32_t t) {
+        if (t >= oldMod.functions.size() || t >= newMod.functions.size()) return false;
+        std::set<std::pair<uint32_t, uint32_t>> assumed;
+        return sameFunctionDeep(oldMod, t, newMod, t, assumed);
+    };
+    auto settleFunctionValues = [&]() {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t i = 0; i < report.functions.size(); ++i) {
+                FunctionEquivResult& r = report.functions[i];
+                if (r.status != EquivStatus::Equivalent && r.status != EquivStatus::Bounded) continue;
+                const uint32_t self = i < oldOfResult.size() ? oldOfResult[i] : UINT32_MAX;
+                for (uint32_t t : r.functionValues) {
+                    if (t == self || sameDeep(t)) continue;
+                    auto pIt = pairOf.find(t);
+                    auto rIt = resultOf.find(t);
+                    const bool proven = pIt != pairOf.end() && pIt->second == t && rIt != resultOf.end() &&
+                                        (report.functions[rIt->second].status == EquivStatus::Equivalent ||
+                                         report.functions[rIt->second].status == EquivStatus::Bounded);
+                    if (proven) continue;
+                    const il::Function& tf = oldMod.functions[t];
+                    const std::string tn = effectiveFnName(tf).empty() ? std::string("<anonymous>") : effectiveFnName(tf);
+                    r.status = EquivStatus::Unknown;
+                    r.bounds = {};
+                    r.detail = "not proven: it hands on the function " + tn +
+                               ", which is not proven the same in both versions";
+                    changed = true;
+                    break;
+                }
+            }
+        }
     };
 
     if (!fnFilter.empty()) {
@@ -1621,6 +1725,7 @@ ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
             return report;
         }
         compare(*oldFn, *newFn);
+        settleFunctionValues();
         return report;
     }
 
@@ -1711,7 +1816,7 @@ ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
             report.functions.push_back(compareIlFunctionPair(oldMod, *oldMain, newMod, *newMain));
         }
     }
-
+    settleFunctionValues();
     return report;
 }
 
