@@ -10,6 +10,7 @@
 #include "runtime/elem_ic.h"
 #include "runtime/dictionary.h"
 #include "runtime/fatal.h"
+#include "runtime/profile.h"
 #include "runtime/fn.h"
 #include "runtime/generator.h"
 #include "runtime/iterator.h"
@@ -547,7 +548,7 @@ struct StringLookupMemo {
     uint8_t missLen = 0;
     bool isMiss = false;
 };
-constexpr uint32_t kStringLookupMemoBits = 12;
+constexpr uint32_t kStringLookupMemoBits = 10;
 constinit thread_local StringLookupMemo g_stringLookupMemo[1u << kStringLookupMemoBits] = {};
 
 inline StringLookupMemo& stringLookupMemoFor(const Shape* shape, uint32_t keyHash) noexcept {
@@ -564,50 +565,27 @@ inline StringLookupMemo& stringLookupMemoFor(const Shape* shape, uint32_t keyHas
 // over a few hundred uids: 500 walks a frame, 150 links each). So a walk that
 // has gone `kIndexAfter` links without an answer stops at the next CHECKPOINT
 // — a node whose slot is a multiple of `kIndexEvery` — and asks that node's
-// index: every key from the checkpoint up, hashed, built the first time it is
-// asked for. A walk is then at most kIndexAfter + 2 * kIndexEvery links and
-// one probe however long the chain.
-//
-// An entry is the node that defines the key (the newest, as the walk would
-// find it), and the answer is read off the node at the hit, so an attribute
-// a node changes in place (its slot's representation) is never stale. Nodes
-// are immortal and their parents fixed, so an index never goes stale either;
-// it is dropped with the memos (`forgetLookupMemo`) because a later runtime
-// on this thread may put another shape at a checkpoint's address.
-constexpr uint32_t kIndexAfter = 8;
-constexpr uint32_t kIndexEvery = 16;
+// index: every key from the checkpoint up, hashed, built directly on that
+// checkpoint Shape the first time it is asked for and freed in ~Shape().
+constexpr uint32_t kIndexAfter = 4;
+constexpr uint32_t kIndexEvery = 8;
 
-uint32_t chainKeyHash(PropertyKey key) noexcept {
+inline uint32_t chainKeyHash(PropertyKey key) noexcept {
     if (const StringHeader* s = key.string()) return s->hash() >> 2;
     return static_cast<uint32_t>(mixLookupHash(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(key.symbol()))));
 }
 
-// A pointer, made at the first long walk and deleted with the memos: the
-// thread's teardown runs from another thread_local's destructor, and a map
-// with a destructor of its own may already be gone by then (bro-headless
-// aborted in free() at start-up on exactly that).
-using ChainIndex = std::unordered_map<const Shape*, std::vector<const Shape*>>;
-thread_local ChainIndex* t_chainIndex = nullptr;
+inline uint32_t chainKeyHashPre(const void* nameId, const StringHeader* nameStr, uint32_t strHash) noexcept {
+    if (nameStr != nullptr) return strHash >> 2;
+    return static_cast<uint32_t>(mixLookupHash(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(nameId))));
+}
 
-struct ChainIndexSlot {
-    const Shape* checkpoint = nullptr;
-    const Shape* const* cells = nullptr;
-    uint32_t mask = 0;
-};
-constexpr uint32_t kChainIndexCacheBits = 8;
-constexpr uint32_t kChainIndexCacheSize = 1u << kChainIndexCacheBits;
-constinit thread_local ChainIndexSlot g_chainIndexCache[kChainIndexCacheSize] = {};
-
-const std::vector<const Shape*>& chainIndexFor(const Shape* checkpoint) {
-    if (t_chainIndex == nullptr) t_chainIndex = new ChainIndex;
-    auto [it, fresh] = t_chainIndex->try_emplace(checkpoint);
-    std::vector<const Shape*>& cells = it->second;
-    if (!fresh) return cells;
+BRONZE_NOINLINE void buildChainIndex(const Shape* checkpoint) noexcept {
     uint32_t count = 0;
     for (const Shape* s = checkpoint; s != nullptr && s->key.valid(); s = s->parent) ++count;
     uint32_t cap = 8;
     while (cap < count * 2) cap *= 2;
-    cells.assign(cap, nullptr);
+    auto cells = std::make_unique<const Shape*[]>(cap);
     const uint32_t mask = cap - 1;
     for (const Shape* s = checkpoint; s != nullptr && s->key.valid(); s = s->parent) {
         uint32_t i = chainKeyHash(s->key) & mask;
@@ -615,29 +593,115 @@ const std::vector<const Shape*>& chainIndexFor(const Shape* checkpoint) {
         while (cells[i] != nullptr && !cells[i]->key.matches(s->key)) i = (i + 1) & mask;
         if (cells[i] == nullptr) cells[i] = s;
     }
-    return cells;
+    checkpoint->chain_mask = mask;
+    checkpoint->chain_cells = std::move(cells);
 }
 
-const Shape* chainIndexLookup(const Shape* checkpoint, PropertyKey name) {
-    ChainIndexSlot& slot =
-        g_chainIndexCache[(reinterpret_cast<uintptr_t>(checkpoint) >> 5) & (kChainIndexCacheSize - 1)];
-    if (slot.checkpoint != checkpoint) {
-        const std::vector<const Shape*>& cells = chainIndexFor(checkpoint);
-        slot.checkpoint = checkpoint;
-        slot.cells = cells.data();
-        slot.mask = static_cast<uint32_t>(cells.size()) - 1;
+inline const Shape* chainIndexLookup(const Shape* checkpoint, const void* nameId, const StringHeader* nameStr,
+                                     uint32_t strHash, uint16_t nameHash16) noexcept {
+    if (!checkpoint->chain_cells) [[unlikely]] buildChainIndex(checkpoint);
+    const Shape* const* const cells = checkpoint->chain_cells.get();
+    const uint32_t mask = checkpoint->chain_mask;
+    for (uint32_t i = chainKeyHashPre(nameId, nameStr, strHash) & mask;; i = (i + 1) & mask) {
+        const Shape* node = cells[i];
+        if (node == nullptr) return nullptr;
+        if (node->key.identity() == nameId) return node;
+        if (nameHash16 != 0 && node->key_hash16 == nameHash16 && node->key.string()->equals(*nameStr)) {
+            return node;
+        }
     }
-    for (uint32_t i = chainKeyHash(name) & slot.mask;; i = (i + 1) & slot.mask) {
-        const Shape* node = slot.cells[i];
-        if (node == nullptr || node->key.matches(name)) return node;
+}
+
+BRONZE_NOINLINE bool lookupPropertySlow(const Shape* self, PropertyKey name, PropertyInfo& out,
+                                        LookupMemo* memo) noexcept {
+    StringLookupMemo* smemo = nullptr;
+    uint32_t strHash = 0;
+    const void* const nameId = name.identity();
+    const StringHeader* const nameStr = name.string();
+    if (nameStr != nullptr) strHash = nameStr->hash();
+    if (memo == nullptr && nameStr != nullptr) {
+        smemo = &stringLookupMemoFor(self, strHash);
+        if (smemo->shape == self && smemo->keyHash == strHash) {
+            if (smemo->arenaKey != nullptr) {
+                if (smemo->arenaKey->equals(*nameStr)) {
+                    out = smemo->info;
+                    return true;
+                }
+            } else if (smemo->isMiss && nameStr->isLatin1() && nameStr->length == smemo->missLen &&
+                       (smemo->missLen == 0 ||
+                        std::memcmp(smemo->missChars, nameStr->latin1Data(), smemo->missLen) == 0)) {
+                return false;
+            }
+        }
     }
+
+    const uint16_t nameHash16 = nameStr != nullptr ? static_cast<uint16_t>((strHash >> 2) | 1u) : 0u;
+    bool found = false;
+    PropertyInfo info;
+    const StringHeader* hitArenaKey = nullptr;
+    const auto take = [&](const Shape* node) {
+        info.slot = node->slot_index;
+        info.enumerable = node->enumerable;
+        info.accessor = node->accessor;
+        info.writable = node->writable;
+        info.configurable = node->configurable;
+        info.repr = node->repr;
+        hitArenaKey = node->key.string();
+        found = true;
+    };
+    uint32_t walked = 0;
+    for (const Shape* curr = self; curr != nullptr && curr->key.valid(); curr = curr->parent) {
+        // The chain index (above), for the rest of a long walk.
+        if (++walked > kIndexAfter && (curr->slot_index & (kIndexEvery - 1)) == 0) {
+            if (const Shape* node = chainIndexLookup(curr, nameId, nameStr, strHash, nameHash16)) take(node);
+            break;
+        }
+        if (curr->key.identity() == nameId ||
+            (nameHash16 != 0 && curr->key_hash16 == nameHash16 && curr->key.string()->equals(*nameStr))) {
+            take(curr);
+            break;
+        }
+    }
+    if (memo != nullptr) {
+        *memo = LookupMemo{self, nameId, info, found};
+    } else if (smemo != nullptr) {
+        if (found && hitArenaKey && hitArenaKey->isArena()) {
+            smemo->shape = self;
+            smemo->arenaKey = hitArenaKey;
+            smemo->keyHash = strHash;
+            smemo->info = info;
+            smemo->isMiss = false;
+        } else if (!found) {
+            if (nameStr->isLatin1() && nameStr->length <= StringLookupMemo::kMaxInlineMissLen) {
+                smemo->shape = self;
+                smemo->arenaKey = nullptr;
+                smemo->keyHash = strHash;
+                if (nameStr->length > 0) {
+                    std::memcpy(smemo->missChars, nameStr->latin1Data(), nameStr->length);
+                }
+                smemo->missLen = static_cast<uint8_t>(nameStr->length);
+                smemo->isMiss = true;
+            }
+        }
+    }
+    if (found) out = info;
+    return found;
+}
+
+BRONZE_NOINLINE bool lookupPropertyDictSlow(const Shape* self, PropertyKey name, PropertyInfo& out) noexcept {
+    const DictEntry* e = self->dict->find(name);
+    if (!e) return false;
+    out.slot = e->slot;
+    out.enumerable = e->enumerable;
+    out.accessor = e->accessor;
+    out.writable = e->writable;
+    out.configurable = e->configurable;
+    out.repr = SlotRepr::Boxed;
+    return true;
 }
 }  // namespace
 
 void Shape::forgetLookupMemo() noexcept {
-    delete t_chainIndex;
-    t_chainIndex = nullptr;
-    for (ChainIndexSlot& c : g_chainIndexCache) c = {};
     for (LookupMemo& m : g_lookupMemo) m.shape = nullptr;
     for (StringLookupMemo& m : g_stringLookupMemo) {
         m.shape = nullptr;
@@ -655,95 +719,19 @@ void Shape::forgetLookupMemo() noexcept {
 
 bool Shape::lookupProperty(PropertyKey name, PropertyInfo& out) const noexcept {
     if (!name.valid()) return false;
-
-    if (!isDictionary()) {
+    if (!isDictionary()) [[likely]] {
         if (!key.valid()) return false;
-        const bool memoize = name.immortal();
-        LookupMemo* memo = memoize ? &lookupMemoFor(this, name.identity()) : nullptr;
-        if (memo && memo->shape == this && memo->key == name.identity()) {
-            if (memo->found) out = memo->info;
-            return memo->found;
-        }
-        StringLookupMemo* smemo = nullptr;
-        uint32_t strHash = 0;
-        if (!memoize && name.isString()) {
-            const StringHeader* s = name.string();
-            strHash = s->hash();
-            smemo = &stringLookupMemoFor(this, strHash);
-            if (smemo->shape == this && smemo->keyHash == strHash) {
-                if (smemo->arenaKey != nullptr) {
-                    if (smemo->arenaKey->equals(*s)) {
-                        out = smemo->info;
-                        return true;
-                    }
-                } else if (smemo->isMiss && s->isLatin1() && s->length == smemo->missLen &&
-                           (smemo->missLen == 0 ||
-                            std::memcmp(smemo->missChars, s->latin1Data(), smemo->missLen) == 0)) {
-                    return false;
-                }
+        if (name.immortal()) [[likely]] {
+            LookupMemo& memo = lookupMemoFor(this, name.identity());
+            if (memo.shape == this && memo.key == name.identity()) [[likely]] {
+                if (memo.found) out = memo.info;
+                return memo.found;
             }
+            return lookupPropertySlow(this, name, out, &memo);
         }
-        bool found = false;
-        PropertyInfo info;
-        const StringHeader* hitArenaKey = nullptr;
-        const auto take = [&](const Shape* node) {
-            info.slot = node->slot_index;
-            info.enumerable = node->enumerable;
-            info.accessor = node->accessor;
-            info.writable = node->writable;
-            info.configurable = node->configurable;
-            info.repr = node->repr;
-            hitArenaKey = node->key.string();
-            found = true;
-        };
-        uint32_t walked = 0;
-        for (const Shape* curr = this; curr != nullptr && curr->key.valid(); curr = curr->parent) {
-            // The chain index (above), for the rest of a long walk.
-            if (++walked > kIndexAfter && curr->slot_index % kIndexEvery == 0) {
-                if (const Shape* node = chainIndexLookup(curr, name)) take(node);
-                break;
-            }
-            if (curr->key.matches(name)) {
-                take(curr);
-                break;
-            }
-        }
-        if (memo) {
-            *memo = LookupMemo{this, name.identity(), info, found};
-        } else if (smemo) {
-            if (found && hitArenaKey && hitArenaKey->isArena()) {
-                smemo->shape = this;
-                smemo->arenaKey = hitArenaKey;
-                smemo->keyHash = strHash;
-                smemo->info = info;
-                smemo->isMiss = false;
-            } else if (!found) {
-                const StringHeader* s = name.string();
-                if (s->isLatin1() && s->length <= StringLookupMemo::kMaxInlineMissLen) {
-                    smemo->shape = this;
-                    smemo->arenaKey = nullptr;
-                    smemo->keyHash = strHash;
-                    if (s->length > 0) {
-                        std::memcpy(smemo->missChars, s->latin1Data(), s->length);
-                    }
-                    smemo->missLen = static_cast<uint8_t>(s->length);
-                    smemo->isMiss = true;
-                }
-            }
-        }
-        if (found) out = info;
-        return found;
+        return lookupPropertySlow(this, name, out, nullptr);
     }
-
-    const DictEntry* e = dict->find(name);
-    if (!e) return false;
-    out.slot = e->slot;
-    out.enumerable = e->enumerable;
-    out.accessor = e->accessor;
-    out.writable = e->writable;
-    out.configurable = e->configurable;
-    out.repr = SlotRepr::Boxed;
-    return true;
+    return lookupPropertyDictSlow(this, name, out);
 }
 
 bool Shape::lookupProperty(PropertyKey name, uint32_t& out_slot) const noexcept {

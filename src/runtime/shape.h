@@ -124,6 +124,7 @@ public:
     // (`placeSlot`): the inline Values first, then the overflow block, whose
     // slots are numbered from kOverflowSlot whatever this is.
     uint8_t inline_slots{kDefaultInlineSlots};
+    uint16_t key_hash16{0};
     // What the megamorphic property cache hashes this shape by
     // (rt_prop_mega.h): its number among the shapes its thread made, where
     // the address would make the table's collisions, so which entries survive
@@ -250,6 +251,8 @@ public:
     // Shared sealed dictionary shape derived cleanly from this transition shape
     // by Object.seal(plainObj), so sealing many instances shares one shape.
     Shape* sealed_shape{nullptr};
+    mutable std::unique_ptr<const Shape*[]> chain_cells;
+    mutable uint32_t chain_mask{0};
 
     // The slot-number split (bronze_abi.h BRONZE_ABI_OBJ_OVERFLOW_SLOT): a slot
     // below it is an inline Value, slot kOverflowSlot + i is Value i of the
@@ -258,6 +261,11 @@ public:
     // An ordinary object's inline Values, and every exotic object's: their
     // internal slots sit right after these at fixed offsets.
     static constexpr uint32_t kDefaultInlineSlots = BRONZE_ABI_OBJ_INLINE_SLOTS;
+
+    static uint16_t keyHashTag(PropertyKey k) noexcept {
+        if (StringHeader* s = k.string()) return static_cast<uint16_t>((s->hash() >> 2) | 1u);
+        return 0;
+    }
 
     // A requested capacity made one an object can have: 0 (no request) and
     // anything below the default is the default, anything above the split
@@ -294,6 +302,7 @@ public:
           prototype(Value::fromUndefined()),
           inline_slots(parent_shape != nullptr ? parent_shape->inline_slots
                                                : static_cast<uint8_t>(kDefaultInlineSlots)),
+          key_hash16(keyHashTag(prop_key)),
           double_slots(parent_shape == nullptr
                            ? 0u
                            : parent_shape->double_slots |
