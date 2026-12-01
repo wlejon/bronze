@@ -1096,9 +1096,13 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         if (inst.op == Op::EnvGetTdz) {   // read in its dead zone: it throws
                             noteThrow(state, ctx_.make_uf("throws:captured", {site}, 1), state.heap);
                         }
-                        state.values[inst.result] = ctx_.make_uf("captured", {site}, 64);
-                        capturedSite_[state.values[inst.result]] = site;
-                        state.valueKind[inst.result] = ctx_.make_uf("kind:captured", {site}, kKindWidth);
+                        // After a call outside ran a function that may set it,
+                        // it is what that left (another input).
+                        const BVNodeId epoch = capturedEpoch_ != 0 ? capturedEpoch_ : zero64_;
+                        state.values[inst.result] = ctx_.make_uf("captured", {site, epoch}, 64);
+                        // Where it came from: that read (of that binding then).
+                        capturedSite_[state.values[inst.result]] = state.values[inst.result];
+                        state.valueKind[inst.result] = ctx_.make_uf("kind:captured", {site, epoch}, kKindWidth);
                         state.heap.objPaths.erase(inst.result);
                         state.undefValues.erase(inst.result);
                         break;

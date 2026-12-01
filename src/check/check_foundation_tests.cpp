@@ -847,6 +847,39 @@ TEST_CASE("a function made by another function does not read that function's var
     }
 }
 
+TEST_CASE("a function given to a call outside is compared as that function, and what it may set is unknown after") {
+    const char* oldSrc =
+        "let total = 0;\n"
+        "export function s1(x) { const r = host.list(x); return r.map((v) => v * 2); }\n"
+        "export function s2(x) { const r = host.list(x); return r.filter((v) => v > 1).length; }\n"
+        "export function s3(x) { let n = 0; host.list(x).forEach((v) => { n = n + 1; }); return n; }\n"
+        "export function d1(x) { const r = host.list(x); return r.map((v) => v * 2); }\n"
+        "export function d2(x) { let n = 0; host.list(x).forEach((v) => { n = n + 1; }); return n; }\n"
+        "export function d3(x) { const before = total; host.list(x).forEach((v) => { total = total + v; }); return total; }\n"
+        "export function d4(x) { const o = { c: 0 }; host.list(x).forEach((v) => { o.c = o.c + 1; }); return o.c; }\n";
+    const char* newSrc =
+        "let total = 0;\n"
+        "export function s1(x) { const r = host.list(x); return r.map((v) => 2 * v); }\n"
+        "export function s2(x) { const r = host.list(x); const k = r.filter((v) => 1 < v); return k.length; }\n"
+        "export function s3(x) { let n = 0; host.list(x).forEach((v) => { n = n + 1; }); const m = n; return m; }\n"
+        "export function d1(x) { const r = host.list(x); return r.map((v) => v * 3); }\n"
+        "export function d2(x) { let n = 0; host.list(x).forEach((v) => { n = n + 1; }); return 0; }\n"
+        "export function d3(x) { const before = total; host.list(x).forEach((v) => { total = total + v; }); return before; }\n"
+        "export function d4(x) { const o = { c: 0 }; host.list(x).forEach((v) => { o.c = o.c + 1; }); return 0; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"s1", "s2", "s3"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    for (const char* n : {"d1", "d2", "d3", "d4"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("a field compared with undefined or null may be missing or null") {
     const char* oldSrc =
         "export function d1(name, opts) {\n"

@@ -218,6 +218,13 @@ private:
     std::map<uint32_t, uint32_t> foreignDepth_;
     // A captured input's value -> where it came from (givenValueSite's site).
     std::map<brass::verify::BVNodeId, brass::verify::BVNodeId> capturedSite_;
+    // What a captured input is read after: the call outside that last ran a
+    // function of the module that may set a variable (0 before any).
+    brass::verify::BVNodeId capturedEpoch_ = 0;
+    // Whether running function `fn` may set a variable of a scope it did not
+    // make (itself, a function it calls, or one it makes and hands on).
+    bool mayWriteOuterVariable(uint32_t fn);
+    std::map<uint32_t, bool> mayWriteOuter_;
     // A foreign env id -> (the function, the env.create of it) it stands for.
     std::map<uint32_t, std::pair<uint32_t, il::ValueId>> foreignScope_;
     // A maker's slot set once, to a function it makes, and by nothing else:

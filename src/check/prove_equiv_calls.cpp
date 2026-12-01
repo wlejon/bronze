@@ -118,6 +118,7 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
         foreignEnvs_.clear();
         foreignScope_.clear();
         foreignDepth_.clear();
+        capturedEpoch_ = 0;
     }
     if (fn.needsEnv) {
         if (callerEnvId != 0) {
@@ -435,6 +436,61 @@ void SymbolicIlBuilder::initModuleState() {
     totalVisits_ = savedVisits;
     hitLoopUnrollBound_ = savedHit;
     maxLoopBoundUsed_ = savedLoopBound;
+}
+
+bool SymbolicIlBuilder::mayWriteOuterVariable(uint32_t root) {
+    using Op = il::Op;
+    if (auto it = mayWriteOuter_.find(root); it != mayWriteOuter_.end()) return it->second;
+    std::set<uint32_t> seen;
+    std::vector<uint32_t> work{root};
+    bool writes = false;
+    while (!work.empty() && !writes) {
+        const uint32_t f = work.back();
+        work.pop_back();
+        if (f >= mod_.functions.size() || !seen.insert(f).second) continue;
+        const il::Function& fn = mod_.functions[f];
+        if (fn.isExternal) continue;
+        std::unordered_map<il::ValueId, il::Op> defOp;
+        for (const auto& b : fn.blocks)
+            for (const auto& i : b.instructions)
+                if (i.result != il::kNoValue) defOp[i.result] = i.op;
+        for (const auto& b : fn.blocks) {
+            for (const auto& i : b.instructions) {
+                switch (i.op) {
+                    case Op::EnvSet: {
+                        // Its own scope's: a slot of an env.create of its own.
+                        auto d = i.operands.empty() ? defOp.end() : defOp.find(i.operands[0]);
+                        if (i.envDepth != 0 || d == defOp.end() || d->second != Op::EnvCreate) writes = true;
+                        break;
+                    }
+                    case Op::ModuleEnvSet:
+                        writes = true;
+                        break;
+                    case Op::Call: case Op::CreateFunction: case Op::FunctionRef:
+                        work.push_back(i.calleeIndex);
+                        if (i.directTarget != il::Instruction::kNoDirectTarget) work.push_back(i.directTarget);
+                        break;
+                    case Op::DynamicCall: case Op::DynamicCallSpread: case Op::Construct:
+                        writes = true;   // which function is not known here
+                        break;
+                    case Op::MethodCall: case Op::MethodCallSpread: {
+                        // A builtin's method sets none; one of the module's of
+                        // that name may.
+                        const std::string key =
+                            i.keyIndex < mod_.keyConstants.size() ? mod_.keyConstants[i.keyIndex] : std::string();
+                        if (key.empty() || heapTable_.moduleDefines(key)) writes = true;
+                        break;
+                    }
+                    default:
+                        break;
+                }
+                if (writes) break;
+            }
+            if (writes) break;
+        }
+    }
+    mayWriteOuter_[root] = writes;
+    return writes;
 }
 
 uint32_t SymbolicIlBuilder::ancestorMadeBy(uint32_t r, uint32_t c) const {
@@ -1521,11 +1577,29 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
     if (!pure) key.push_back(heap.world != 0 ? heap.world : heapTable_.worldStart());
     if (callee != il::kNoValue) key.push_back(toBV64(getVal(state, callee)));
     std::set<std::string> passed;  // the objects it is given
+    bool runsOurs = false;         // it is given a function that may set a variable
+    bool givenFunction = false;    // it is given a function of the module (or the caller's)
     for (il::ValueId op : operands) {
         const BVNodeId v = toBV64(getVal(state, op));
         const std::string path = heap.lookupObjPath(op);
         if (state.funcRefs.count(op) || isFunctionToken(ctx_, v) || heapTable_.isCallbackRoot(path)) {
-            return refuse("a function passed to " + name + " (outside the module) is not modelled");
+            // A function it may call: in the key as its token, which
+            // collectFunctionValues finds (the pair is proven only where the
+            // function is the same in both versions or proven too). What it
+            // can set is unknown after (below).
+            if (pure || callee == op) return refuse("a function passed to " + name + " (outside the module) is not modelled");
+            uint32_t f = UINT32_MAX;
+            if (state.funcRefs.count(op)) f = state.funcRefs[op];
+            else if (isFunctionToken(ctx_, v)) f = static_cast<uint32_t>(ctx_.nodes()[v].imm & 0xFFFFFFFFu);
+            if (f == UINT32_MAX || mayWriteOuterVariable(f)) runsOurs = true;
+            if (state.funcRefs.count(op)) {
+                const uint32_t env = state.funcEnvs.count(op) ? state.funcEnvs[op] : 0;
+                key.push_back(ctx_.make_const(0x00F0000000000000ULL | (static_cast<uint64_t>(env & 0xFFFFu) << 32) | f, 64));
+            } else {
+                key.push_back(v);
+            }
+            givenFunction = true;
+            continue;
         }
         if (heap.isStringValue(op)) {
             // A string is its characters (a string is not changed).
@@ -1566,6 +1640,22 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
     for (const std::string& p : passed) {
         const std::string root = SymbolicHeapState::rootOfPath(p);
         if (isLocalRoot(root)) escaped.insert(root);
+    }
+    if (givenFunction) {
+        // A function given to it reaches what its scopes hold: every object a
+        // variable of this run holds is reachable.
+        for (const auto& [k, v] : state.envSlots) {
+            std::vector<BVNodeId> toks;
+            collectObjectTokens(ctx_, v, toks);
+            for (BVNodeId t : toks) {
+                const std::string root = SymbolicHeapState::rootOfPath(heapTable_.pathOfToken(t));
+                if (isLocalRoot(root)) escaped.insert(root);
+            }
+        }
+        for (const auto& [k, p] : heap.envObjPaths) {
+            const std::string root = SymbolicHeapState::rootOfPath(heap.resolveObjPath(p));
+            if (isLocalRoot(root)) escaped.insert(root);
+        }
     }
     auto reachable = [&](const std::string& path) {
         const std::string root = SymbolicHeapState::rootOfPath(path);
@@ -1622,6 +1712,36 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
         const bool drop = pIt == heap.envObjPaths.end() ||
                           (!heap.isStringPath(pIt->second) && reachable(heap.resolveObjPath(pIt->second)));
         it = drop ? state.envArrays.erase(it) : std::next(it);
+    }
+    if (runsOurs) {
+        // A function it may run may set any variable: each is unknown after,
+        // what it held before a function of the call.
+        std::vector<uint64_t> keys;
+        for (const auto& [k, v] : state.envSlots) keys.push_back(k);
+        for (const auto& [k, v] : state.envFuncRefs) keys.push_back(k);
+        for (const auto& [k, v] : state.envArrays) keys.push_back(k);
+        for (const auto& [k, v] : state.envGlobalRefs) keys.push_back(k);
+        for (uint64_t k : state.envUndef) keys.push_back(k);
+        for (uint64_t k : keys) {
+            const BVNodeId slot = ctx_.make_const(k, 64);
+            state.envSlots[k] = ctx_.make_uf("env:after", {after, slot}, 64);
+            state.envKinds[k] = ctx_.make_uf("envkind:after", {after, slot}, kKindWidth);
+            state.envFuncRefs.erase(k);
+            state.envFuncEnvs.erase(k);
+            state.envArrays.erase(k);
+            state.envGlobalRefs.erase(k);
+            state.envUndef.erase(k);
+            heap.envObjPaths.erase(k);
+            const std::string p = envPath(k);
+            heap.writes.erase(p);
+            heap.writeKinds.erase(p);
+        }
+        for (auto it = heap.writes.begin(); it != heap.writes.end();) {
+            const bool env = it->first.rfind("__env", 0) == 0 || it->first.rfind("__local_env", 0) == 0;
+            if (env) heap.writeKinds.erase(it->first);
+            it = env ? heap.writes.erase(it) : std::next(it);
+        }
+        capturedEpoch_ = after;
     }
     heap.escapedLocals = std::move(escaped);
     heap.world = after;

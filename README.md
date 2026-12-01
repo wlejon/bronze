@@ -113,7 +113,10 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   an unmodelled builtin, a function value from the input) is taken to act
   the same in both versions given the same calls before it, the same
   arguments and the same heap it can reach (what the function allocated and
-  kept to itself excepted), and not to call back into the module: its
+  kept to itself excepted), and not to call back into the module but into a
+  function it is given (`r.map((v) => v * 2)`), which is compared as that
+  function, and after which a variable it may set (or a function it may
+  run) is unknown, and the objects its scopes hold are the call's: its
   result is only passed on (to another call outside too), stored, returned,
   thrown, tested for truth or nullishness, compared (each operator its own
   uninterpreted test: `==` is not `===`), read for a field, made a number,
