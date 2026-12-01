@@ -727,7 +727,7 @@ bool bronze_strict_eq(uint64_t aBits, uint64_t bBits) {
     return aBits == bBits;
 }
 
-static uint64_t concatStringAndNumber(Value strVal, double num, bool strFirst) {
+BRONZE_NOINLINE static uint64_t concatStringAndNumber(Value strVal, double num, bool strFirst) {
     char buf[64];
     const size_t numLen = formatJsNumber(num, buf);
     const auto* s = strVal.asString<StringHeader>();
@@ -792,6 +792,20 @@ static inline void copyLatin1Small(char* dst, const char* src, uint32_t n) {
     }
 }
 
+BRONZE_NOINLINE static uint64_t stringConcatTwoStringsSlow(uint64_t aBits, uint64_t bBits) {
+    Rooted<Value> aRoot{Value(aBits)};
+    Rooted<Value> bRoot{Value(bBits)};
+    return StringHeader::concat(rtHeap(), aRoot, bRoot).rawBits();
+}
+
+BRONZE_NOINLINE static uint64_t stringConcatGenericSlow(uint64_t aBits, uint64_t bBits) {
+    Rooted<Value> aRoot{Value(aBits)};
+    Rooted<Value> bRoot{Value(bBits)};
+    if (!aRoot.get().isString()) aRoot.set(valueToString(aRoot.get()));
+    if (!bRoot.get().isString()) bRoot.set(valueToString(bRoot.get()));
+    return StringHeader::concat(rtHeap(), aRoot, bRoot).rawBits();
+}
+
 static uint64_t stringConcatImpl(uint64_t aBits, uint64_t bBits) {
     const Value aVal(aBits);
     const Value bVal(bBits);
@@ -817,10 +831,11 @@ static uint64_t stringConcatImpl(uint64_t aBits, uint64_t bBits) {
         // Two sealed Latin-1 strings and room in the young window: nothing is
         // collected, so neither needs a root and the texts are copied straight
         // across (as bronze_concat_begin starts a chain).
+        Heap& heap = rtHeap();
         const uint64_t total = static_cast<uint64_t>(sA->length) + sB->length;
         if (sA->isLatin1() && sB->isLatin1() && !sA->isBuilder() && !sB->isBuilder() &&
             total < StringHeader::kViewMinLength) {
-            if (HeapObjectHeader* h = rtHeap().tryAllocateLeafUninitialized(
+            if (HeapObjectHeader* h = heap.tryAllocateLeafUninitialized(
                     2 * sizeof(uint32_t) + static_cast<size_t>(total) + 1, Tag::String)) {
                 auto* out = reinterpret_cast<StringHeader*>(h);
                 out->header.flags = 0;
@@ -837,8 +852,8 @@ static uint64_t stringConcatImpl(uint64_t aBits, uint64_t bBits) {
             auto* buf = const_cast<StringHeader*>(sA->storage());
             if (buf->length == sA->length && buf->isLatin1() &&
                 sB->length <= buf->capacity() - sA->length) {
-                if (HeapObjectHeader* h = rtHeap().tryAllocate(
-                        2 * sizeof(uint32_t) + sizeof(Value), Tag::String, GcLayout::Cell)) {
+                if (HeapObjectHeader* h =
+                        heap.tryAllocateCellUninitialized(2 * sizeof(uint32_t) + sizeof(Value), Tag::String)) {
                     const uint32_t lenA = sA->length;
                     const uint32_t lenB = sB->length;
                     const uint32_t newLen = lenA + lenB;
@@ -855,9 +870,7 @@ static uint64_t stringConcatImpl(uint64_t aBits, uint64_t bBits) {
                 }
             }
         }
-        Rooted<Value> aRoot{aVal};
-        Rooted<Value> bRoot{bVal};
-        return StringHeader::concat(rtHeap(), aRoot, bRoot).rawBits();
+        return stringConcatTwoStringsSlow(aBits, bBits);
     }
     if (aVal.isString() && (bVal.isNumber() || bVal.isInt32())) {
         const double num = bVal.isNumber()
@@ -877,11 +890,7 @@ static uint64_t stringConcatImpl(uint64_t aBits, uint64_t bBits) {
     // something roots them. Converting a then b left b's pointer stale across
     // a's allocation, so `a.length + ":"` concatenated an empty string under
     // BRONZE_GC_STRESS.
-    Rooted<Value> aRoot{aVal};
-    Rooted<Value> bRoot{bVal};
-    if (!aRoot.get().isString()) aRoot.set(valueToString(aRoot.get()));
-    if (!bRoot.get().isString()) bRoot.set(valueToString(bRoot.get()));
-    return StringHeader::concat(rtHeap(), aRoot, bRoot).rawBits();
+    return stringConcatGenericSlow(aBits, bBits);
 }
 
 uint64_t bronze_string_concat(uint64_t aBits, uint64_t bBits) {

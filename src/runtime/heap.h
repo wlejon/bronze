@@ -419,6 +419,18 @@ public:
         header->size = static_cast<uint32_t>(total);
         return header;
     }
+    HeapObjectHeader* tryAllocateCellUninitialized(size_t bytes, Tag tag) noexcept {
+        const size_t total = (sizeof(HeapObjectHeader) + bytes + 7) & ~static_cast<size_t>(7);
+        const brass::gc::LayoutId id =
+            gc_detail::g_layoutIds[static_cast<size_t>(GcLayout::Cell)].load(std::memory_order_relaxed);
+        const uintptr_t object = gc_->try_allocate_young_uninitialized(total, id);
+        if (object == 0) [[unlikely]] return nullptr;
+        auto* header = reinterpret_cast<HeapObjectHeader*>(object);
+        header->tag = static_cast<uint16_t>(tag);
+        header->flags = 0;
+        header->size = static_cast<uint32_t>(total);
+        return header;
+    }
     HeapObjectHeader* allocateLeafUninitialized(size_t bytes, Tag tag) {
         if (HeapObjectHeader* header = tryAllocateLeafUninitialized(bytes, tag)) [[likely]] return header;
         return allocateWith(bytes, tag, GcLayout::Leaf, brass::gc::kAllocUninitialized);
