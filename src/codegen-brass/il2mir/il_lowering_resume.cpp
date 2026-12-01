@@ -166,7 +166,7 @@ Function* IlLowering::stage_twin_state(const BronzeInstruction& inst, Builder& b
     }
     const size_t words = inst.operands.size() + (options_.per_thread_module_data ? 1 : 0);
     // lower_function sized the buffer for every leave and resume.call.
-    if (leave_state_ == nullptr || words > leave_state_words_) {
+    if (words > 0 && (leave_state_ == nullptr || words > leave_state_words_)) {
         inst_error(inst, std::string(what) + "'s state does not fit its buffer");
         return nullptr;
     }
@@ -209,8 +209,9 @@ bool IlLowering::lower_leave_call(const BronzeInstruction& inst, Builder& b, Fun
                                   std::unordered_map<uint32_t, Value*>& val_map) {
     Function* g = stage_twin_state(inst, b, fn, val_map);
     if (g == nullptr) return false;
+    Value* state_ptr = leave_state_ ? leave_state_ : b.build_iconst_i64(0);
     Value* r = b.build_call(brass::resume_twin_name(g->name()), g->return_type(),
-                            {b.build_iconst_i32(static_cast<int32_t>(inst.imm_i64)), leave_state_});
+                            {b.build_iconst_i32(static_cast<int32_t>(inst.imm_i64)), state_ptr});
     if (fn->return_type().is_void()) {
         b.build_ret_void();
     } else {
@@ -229,8 +230,9 @@ bool IlLowering::lower_resume_call(const BronzeInstruction& inst, Builder& b, Fu
                                    std::unordered_map<uint32_t, Value*>& val_map) {
     Function* g = stage_twin_state(inst, b, fn, val_map);
     if (g == nullptr) return false;
+    Value* state_ptr = leave_state_ ? leave_state_ : b.build_iconst_i64(0);
     Value* r = b.build_call(brass::resume_twin_name(g->name()), g->return_type(),
-                            {b.build_iconst_i32(static_cast<int32_t>(inst.imm_i64)), leave_state_});
+                            {b.build_iconst_i32(static_cast<int32_t>(inst.imm_i64)), state_ptr});
     if (inst.result_id != UINT32_MAX) {
         if (g->return_type().is_void()) return inst_error(inst, "resume.call has a result where G returns void");
         set_inst_result(inst.result_id, r, b, val_map);

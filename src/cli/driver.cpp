@@ -483,6 +483,10 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
     // runtime and needs no linker on the machine.
     BrassBackend backend;
     if (!entrySymbol.empty()) backend.setEntrySymbol(entrySymbol);
+    // Standalone CLI executables run on one main thread in a dedicated process
+    // image (`bronze_host`), whereas `--emit-shared` and `--emit-obj` may be
+    // loaded by multi-threaded hosts/workers.
+    if (!emitShared) backend.setPerThreadModuleData(false);
     backend.setHostGlobals(hostGlobals);
     backend.setTarget(target);
     backend.setEmitDebugInfo(emitDebugInfo);
