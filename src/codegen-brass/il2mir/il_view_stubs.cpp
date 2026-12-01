@@ -27,8 +27,6 @@ namespace il2mir {
 
 namespace {
 
-constexpr int64_t kPayloadMask = 0x0000FFFFFFFFFFFFLL;
-
 Value* imm(Builder& b, int64_t v) { return b.build_iconst_i64(v); }
 
 // One arm per element kind off `kind`: `arm(kind)` builds the arm's body in
