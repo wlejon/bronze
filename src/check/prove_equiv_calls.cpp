@@ -849,6 +849,59 @@ void collectObjectTokens(const BVContext& ctx, BVNodeId n, std::vector<BVNodeId>
 
 bool isLocalRoot(const std::string& root) { return root.rfind("__local_", 0) == 0; }
 
+// The language's own globals: what they do is the specification's, not the
+// host's, so one given a value of no known type is only taken where that is
+// modelled (isReadingBuiltin, makesFreshObject).
+bool isBuiltinRoot(const std::string& g) {
+    static const std::set<std::string> kRoots = {
+        "Math", "JSON", "Number", "String", "Object", "Array", "Reflect", "Date", "Promise", "Symbol", "BigInt",
+        "Boolean", "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "Proxy", "Atomics", "Intl", "RegExp", "Function",
+        "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError",
+        "ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array",
+        "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array",
+        "BigUint64Array", "globalThis", "window", "self", "global", "parseInt", "parseFloat", "isNaN", "isFinite",
+        "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI", "structuredClone", "eval"};
+    return kRoots.count(g) > 0;
+}
+
+// A builtin that reads its arguments (made numbers or strings, or their
+// fields read) and makes a number, a string or a boolean of them, changing
+// nothing and making no object: a value of what it is given and when.
+bool isReadingBuiltin(const std::string& g, const std::string& method) {
+    if (g == "Math") return method != "random";
+    static const std::set<std::string> kCalls = {
+        "Number", "String", "Boolean", "BigInt", "parseInt", "parseFloat", "isNaN", "isFinite",
+        "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI"};
+    if (method.empty()) return kCalls.count(g) > 0;
+    static const std::set<std::string> kMethods = {
+        "JSON.stringify", "Number.isFinite", "Number.isInteger", "Number.isNaN", "Number.isSafeInteger",
+        "Number.parseFloat", "Number.parseInt", "String.fromCharCode", "String.fromCodePoint", "Object.is"};
+    return kMethods.count(g + "." + method) > 0;
+}
+
+// The kind a reading builtin makes where it does not throw, or -1.
+int readingBuiltinKind(const std::string& g, const std::string& method) {
+    const std::string n = method.empty() ? g : g + "." + method;
+    if (g == "Math") return kKindNumber;
+    static const std::set<std::string> kNumbers = {"Number", "parseInt", "parseFloat", "Number.parseFloat",
+                                                   "Number.parseInt"};
+    static const std::set<std::string> kBools = {"Boolean", "isNaN", "isFinite", "Number.isFinite",
+                                                 "Number.isInteger", "Number.isNaN", "Number.isSafeInteger",
+                                                 "Object.is"};
+    if (kNumbers.count(n)) return kKindNumber;
+    if (kBools.count(n)) return kKindBool;
+    return -1;
+}
+
+// A builtin that reads its arguments and makes a new object of them each
+// time it is called: a call outside, whose result is its own each call.
+bool makesFreshObject(const std::string& g, const std::string& method) {
+    static const std::set<std::string> kMethods = {
+        "Array.from", "Array.of", "JSON.parse", "Object.keys", "Object.values", "Object.entries",
+        "Object.getOwnPropertyNames"};
+    return kMethods.count(g + "." + method) > 0;
+}
+
 }  // namespace
 
 bool SymbolicIlBuilder::isOpaqueResult(BVNodeId n, int depth) const {
@@ -910,8 +963,16 @@ bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& stat
                 inst.op == Op::StrictEq || inst.op == Op::LooseEq || inst.op == Op::CmpEq || inst.op == Op::CmpNe;
             if (symmetric && b < a) std::swap(a, b);
             a.insert(a.end(), b.begin(), b.end());
+            const std::string name = std::string("cmp:") + il::opName(inst.op);
+            if (inst.op != Op::StrictEq) {
+                // `==` and the orderings make an object a primitive first
+                // (valueOf may read what the calls before it left), and an
+                // ordering throws for a Symbol.
+                a.insert(a.begin(), state.heap.world != 0 ? state.heap.world : heapTable_.worldStart());
+                if (!symmetric) noteThrow(state, ctx_.make_uf("throws:" + name, a, 1), state.heap);
+            }
             // Each operator its own function: `==` is not `===`.
-            setBool(ctx_.make_uf(std::string("cmp:") + il::opName(inst.op), a, 1));
+            setBool(ctx_.make_uf(name, a, 1));
             return true;
         }
         case Op::PropGet: {
@@ -931,9 +992,149 @@ bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& stat
             state.undefValues.erase(inst.result);
             return true;
         }
+        case Op::ToInt32: {
+            // An int32, a function of the value (ToInt32 of what ToNumber
+            // makes of it), or a throw (a BigInt, a Symbol): a number from
+            // here, so what is done with it is modelled.
+            if (inst.operands.size() != 1) return false;
+            const il::ValueId op = inst.operands[0];
+            const BVNodeId v = toBV64(getVal(state, op));
+            if (!isOpaqueResult(v)) return false;
+            const BVNodeId world = state.heap.world != 0 ? state.heap.world : heapTable_.worldStart();
+            noteThrow(state, ctx_.make_uf("throws:op:to.int32", {world, v, effKind(state, op)}, 1), state.heap);
+            state.values[inst.result] =
+                toSInt32In64(ctx_.make_uf("int:to.int32", {world, v, effKind(state, op)}, 64));
+            setKind(state, inst.result, kindConst(kKindNumber));
+            state.heap.objPaths.erase(inst.result);
+            state.undefValues.erase(inst.result);
+            return true;
+        }
+        case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::BitNot:
+        case Op::Shl: case Op::Shr: case Op::UShr: {
+            // Each operand is made an int32 (ToInt32 of its ToNumber), a
+            // function of its bits, or the op throws (a BigInt mixed with a
+            // number, a Symbol): the op's own evaluation, with that throw.
+            for (il::ValueId op : inst.operands) {
+                const BVNodeId v = toBV64(getVal(state, op));
+                if (isOpaqueResult(v)) continue;
+                if (state.funcRefs.count(op) || isFunctionToken(ctx_, v) || state.heap.isStringValue(op) ||
+                    !state.heap.lookupObjPath(op).empty() || state.arrayValues.count(op)) {
+                    return false;
+                }
+            }
+            // The bits are what ToInt32 makes of the value now (an object's
+            // valueOf may read what the calls before it left).
+            const BVNodeId world = state.heap.world != 0 ? state.heap.world : heapTable_.worldStart();
+            std::vector<BVNodeId> i32;
+            for (il::ValueId op : inst.operands) {
+                const BVNodeId v = toBV64(getVal(state, op));
+                if (!isOpaqueResult(v)) {
+                    i32.push_back(floatMode_ ? evalFloatToInt32Node(ctx_, v) : ctx_.make_extract(v, 31, 0));
+                    continue;
+                }
+                noteThrow(state, ctx_.make_uf("throws:op:to.int32", {world, v, effKind(state, op)}, 1), state.heap);
+                i32.push_back(ctx_.make_uf("int:to.int32", {world, v, effKind(state, op)}, 32));
+            }
+            BVNodeId r32 = 0;
+            bool unsignedResult = false;
+            switch (inst.op) {
+                case Op::BitNot:
+                    if (i32.size() != 1) return false;
+                    r32 = ctx_.make_unary(BVOp::Not, i32[0]);
+                    break;
+                case Op::BitAnd: case Op::BitOr: case Op::BitXor:
+                    if (i32.size() != 2) return false;
+                    r32 = ctx_.make_binary(inst.op == Op::BitAnd ? BVOp::And : inst.op == Op::BitOr ? BVOp::Or : BVOp::Xor,
+                                           i32[0], i32[1]);
+                    break;
+                default: {
+                    if (i32.size() != 2) return false;
+                    const BVNodeId sh = ctx_.make_binary(BVOp::And, i32[1], ctx_.make_const(31, 32));
+                    r32 = ctx_.make_binary(inst.op == Op::Shl ? BVOp::Shl : inst.op == Op::Shr ? BVOp::AShr : BVOp::LShr,
+                                           i32[0], sh);
+                    unsignedResult = inst.op == Op::UShr;
+                    break;
+                }
+            }
+            const BVNodeId r64 = unsignedResult ? ctx_.make_zext(r32, 32) : ctx_.make_sext(r32, 32);
+            state.values[inst.result] = floatMode_ ? ctx_.make_unary(BVOp::SiToFp, r64, 64) : r64;
+            setKind(state, inst.result, kindConst(kKindNumber));
+            state.heap.objPaths.erase(inst.result);
+            state.undefValues.erase(inst.result);
+            return true;
+        }
+        case Op::Unbox:
+            if (inst.type == il::Type::Bool) return false;   // its truth: kept as is
+            [[fallthrough]];
+        case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::Pow:
+        case Op::Neg:
+        case Op::ToNumeric: case Op::NumericStep:
+        case Op::ToStr: case Op::ConcatBegin: case Op::ConcatAppend: case Op::ConcatEnd: case Op::ConcatN: {
+            // What the value is is outside's, and what it does when made a
+            // number or a string (valueOf, toString) is outside's too.
+            std::string name = std::string("op:") + il::opName(inst.op) + ":" + std::to_string(inst.immI32) + ":" +
+                               std::to_string(static_cast<int>(inst.type));
+            // ToNumber (unbox to a double) makes a number or throws (a
+            // BigInt, a Symbol); the rest may make a BigInt or a string.
+            const bool toNumber = inst.op == Op::Unbox && inst.type == il::Type::F64;
+            return evalOpaqueRead(inst, name, inst.operands, state, toNumber ? kKindNumber : -1);
+        }
         default:
             return false;
     }
+}
+
+bool SymbolicIlBuilder::evalOpaqueRead(const il::Instruction& inst, const std::string& name,
+                                       const std::vector<il::ValueId>& operands, SymState& state, int resultKind) {
+    std::vector<BVNodeId> key{state.heap.world != 0 ? state.heap.world : heapTable_.worldStart()};
+    for (il::ValueId op : operands) {
+        const BVNodeId v = toBV64(getVal(state, op));
+        if (isOpaqueResult(v)) {
+            key.push_back(v);
+            key.push_back(effKind(state, op));
+            continue;
+        }
+        if (state.funcRefs.count(op) || isFunctionToken(ctx_, v)) return false;
+        if (state.heap.isStringValue(op)) {
+            const std::string path = state.heap.lookupObjPath(op);
+            if (state.heap.resolveObjPath(path).rfind("__strlit_", 0) == 0) {
+                key.push_back(v);
+            } else {
+                BoundedSeq seq;
+                loadBoundedSeq(state, op, /*asString=*/true, seq);
+                key.push_back(seq.len);
+                for (size_t i = 0; i < kMaxBoundedSeqLen; ++i) key.push_back(seq.elems[i]);
+            }
+            continue;
+        }
+        if (!state.heap.lookupObjPath(op).empty() || state.arrayValues.count(op)) return false;
+        key.push_back(v);
+        key.push_back(effKind(state, op));
+    }
+    const BVNodeId site = ctx_.make_uf("call:" + name, key, 64);
+    noteThrow(state, ctx_.make_uf("throws:" + name, {site}, 1), state.heap);
+    if (inst.result != il::kNoValue) {
+        if (resultKind == kKindBool) {
+            state.values[inst.result] =
+                ctx_.make_ite(ctx_.make_uf("bool:" + name, {site}, 1), floatMode_ ? f64One_ : one64_, zero64_);
+            setKind(state, inst.result, kindConst(kKindBool));
+        } else if (resultKind == kKindNumber && floatMode_) {
+            // Any double (NaN, -0 and the infinities too): what float mode
+            // models a number as.
+            state.values[inst.result] = ctx_.make_uf("num:" + name, {site}, 64);
+            setKind(state, inst.result, kindConst(kKindNumber));
+        } else {
+            state.values[inst.result] = ctx_.make_uf("result:" + name, {site}, 64);
+            state.valueKind[inst.result] = ctx_.make_uf("kind:" + name, {site}, kKindWidth);
+        }
+        state.heap.objPaths.erase(inst.result);
+        state.undefValues.erase(inst.result);
+        state.funcRefs.erase(inst.result);
+        state.ctorOf.erase(inst.result);
+        state.globalRefs.erase(inst.result);
+        state.hashedStrings.erase(inst.result);
+    }
+    return true;
 }
 
 void SymbolicIlBuilder::evalInstanceOfUnknown(const il::Instruction& inst, SymState& state) {
@@ -1154,7 +1355,30 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
     const bool opaqueArg = anyOpaqueOperand(inst, 1, state);
     const char* opaqueArgReason = "the result of a call outside the module (of no known type) is passed to a builtin";
     if (state.globalRefs.count(inst.operands[0])) {
-        if (opaqueArg) return {false, opaqueArgReason, false, zero64_, {}, {}, zero1_};
+        const std::string& gName = state.globalRefs[inst.operands[0]];
+        if (opaqueArg) {
+            if (isReadingBuiltin(gName, method)) {
+                std::vector<il::ValueId> ops(inst.operands.begin() + 1, inst.operands.end());
+                if (evalOpaqueRead(inst, "builtin:" + gName + "." + method, ops, state,
+                                   readingBuiltinKind(gName, method))) {
+                    return {true, {}, false, zero64_, {}, {}, zero1_};
+                }
+                return {false, std::string(opaqueArgReason) + ": " + gName + "." + method, false, zero64_, {}, {},
+                        zero1_};
+            }
+            if (makesFreshObject(gName, method)) {
+                std::vector<il::ValueId> ops(inst.operands.begin() + 1, inst.operands.end());
+                return evalOpaqueCall(inst, gName + "." + method, method, il::kNoValue, ops, state,
+                                      std::string(opaqueArgReason) + ": " + gName + "." + method, false, true);
+            }
+            if (isBuiltinRoot(gName)) {
+                return {false, std::string(opaqueArgReason) + ": " + gName + "." + method, false, zero64_, {}, {},
+                        zero1_};
+            }
+            // A global from outside (the host's): called as any call outside is.
+            return evalOpaqueCall(inst, gName + "." + method, method, il::kNoValue, inst.operands, state,
+                                  "unsupported method call: " + method, false, hostOwnsMethod(gName, method));
+        }
         std::string gErr;
         if (tryEvalGlobalCall(state.globalRefs[inst.operands[0]], method, inst, state, gErr)) {
             if (!gErr.empty()) return {false, gErr, false, zero64_, {}, {}, zero1_};
@@ -1333,13 +1557,23 @@ SymEvalOutcome SymbolicIlBuilder::evalDynamicCallOp(const il::Instruction& inst,
                                                     SymState& state) {
     if (!inst.operands.empty() && state.globalRefs.count(inst.operands[0])) {
         if (anyOpaqueOperand(inst, 2, state)) {
-            return {false, "the result of a call outside the module (of no known type) is passed to a builtin",
-                    false, zero64_, {}, {}, zero1_};
-        }
-        std::string gErr;
-        if (tryEvalGlobalCall(state.globalRefs[inst.operands[0]], "", inst, state, gErr)) {
-            if (!gErr.empty()) return {false, gErr, false, zero64_, {}, {}, zero1_};
-            return {true, {}, false, zero64_, {}, {}, zero1_};
+            const std::string gName = state.globalRefs[inst.operands[0]];
+            std::vector<il::ValueId> args(inst.operands.begin() + 2, inst.operands.end());
+            if (isReadingBuiltin(gName, "") &&
+                evalOpaqueRead(inst, "builtin:" + gName, args, state, readingBuiltinKind(gName, ""))) {
+                return {true, {}, false, zero64_, {}, {}, zero1_};
+            }
+            if (isBuiltinRoot(gName) || isReadingBuiltin(gName, "")) {
+                return {false, "the result of a call outside the module (of no known type) is passed to a builtin: " +
+                                   gName, false, zero64_, {}, {}, zero1_};
+            }
+            // A function from outside (the host's): falls to the call outside below.
+        } else {
+            std::string gErr;
+            if (tryEvalGlobalCall(state.globalRefs[inst.operands[0]], "", inst, state, gErr)) {
+                if (!gErr.empty()) return {false, gErr, false, zero64_, {}, {}, zero1_};
+                return {true, {}, false, zero64_, {}, {}, zero1_};
+            }
         }
     }
     if (!inst.operands.empty()) {

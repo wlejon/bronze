@@ -108,11 +108,19 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   the same in both versions given the same calls before it, the same
   arguments and the same heap it can reach (what the function allocated and
   kept to itself excepted), and not to call back into the module: its
-  result is only passed on, stored, returned, thrown, tested for truth or
-  nullishness, compared (each operator its own uninterpreted test: `==` is
-  not `===`) or read for a field (what the calls before the read left
-  there; reading is taken to change nothing), and every field it can reach
-  is unknown after it. `x instanceof C` on an object not the module's own
+  result is only passed on (to another call outside too), stored, returned,
+  thrown, tested for truth or nullishness, compared (each operator its own
+  uninterpreted test: `==` is not `===`), read for a field, made a number,
+  an int32 or a string (`r + 1`, `r | 0`, `'id:' + r`), or given to a
+  builtin that reads it (`Math.*` but `random`, `Number`, `parseInt`,
+  `isNaN`, `JSON.stringify`, ...); a read is a value of what the calls
+  before it left (an object's `valueOf` or getter may see them) and is
+  taken to change nothing, an ordering, a conversion or a builtin may throw
+  (a Symbol, a BigInt), and `Math.*` and `Number` make a number, any double
+  where the pair is compared over doubles. A builtin that makes a new
+  object of it each call (`Array.from`, `JSON.parse`, `Object.keys`) is a
+  call outside, its result its own. Every field such a call can reach is
+  unknown after it. `x instanceof C` on an object not the module's own
   is an uninterpreted test of x, C and the calls before it. A proof that rests on such calls
   names them; a function passing one a function, or a name the module
   defines, is undecided. A method of a host global (`__bro_native.x.f()`)

@@ -687,6 +687,74 @@ TEST_CASE("a host object's method is not the module's function of its name") {
     CHECK_MESSAGE(g->status == check::EquivStatus::Unknown, g->detail);
 }
 
+TEST_CASE("an operation on a call outside's result is a function of it, the same in both versions") {
+    auto rep = check::proveSourceEquiv(
+        "export function s1(x) { const r = host.f(x); return r + 1; }\n"
+        "export function s2(x) { const r = host.f(x); return 'id:' + r; }\n"
+        "export function s3(x) { const r = host.f(x); return (r | 0) + x * 2; }\n"
+        "export function s4(x) { const r = host.f(x); return (r >> 2) & 255; }\n"
+        "export function d1(x) { const r = host.f(x); return r + 1; }\n"
+        "export function d2(x) { const r = host.f(x); return -r; }\n"
+        "export function d3(x) { const r = host.f(x); const t = r | 0; return 5; }\n",
+        "export function s1(x) { const r = host.f(x); const t = r + 1; return t; }\n"
+        "export function s2(x) { const r = host.f(x); return 'id:' + r; }\n"
+        "export function s3(x) { const r = host.f(x); return (r | 0) + x + x; }\n"
+        "export function s4(x) { const r = host.f(x); return ((r | 0) >> 2) & 0xff; }\n"
+        "export function d1(x) { const r = host.f(x); return 1 + r; }\n"     // '1' + r is not r + '1'
+        "export function d2(x) { const r = host.f(x); return 0 - r; }\n"     // -0
+        "export function d3(x) { const r = host.f(x); return 5; }\n");       // r | 0 throws for a BigInt
+    for (const char* n : {"s1", "s2", "s3", "s4"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    for (const char* n : {"d1", "d2", "d3"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
+TEST_CASE("a builtin given a call outside's result reads it when it is called, and may throw") {
+    auto rep = check::proveSourceEquiv(
+        "export function s1(x) { const r = host.f(x); return Math.floor(r) + 1; }\n"
+        "export function s2(x) { return host.g(host.f(x)); }\n"
+        "export function s3(x) { const a = Array.from(host.f(x)); return host.h(a); }\n"
+        "export function s4(x) { const r = host.f(x); return Math.floor(r) * 2; }\n"
+        "export function d1(x) { const r = host.f(x); const t = r + 1; host.g(); return t; }\n"
+        "export function d2(x) { const r = host.f(x); return Math.random(r) === Math.random(r); }\n"
+        "export function d3(x) { const r = host.f(x); return Array.from(r) === Array.from(r); }\n"
+        "export function d4(x) { const r = host.f(x); Math.floor(r); return 1; }\n"
+        "export function d5(x) { const r = host.f(x); const c = r < 1; return 1; }\n"
+        "export function d6(x) { const r = host.f(x); const v = r.v; host.g(); return v; }\n"
+        "export function d7(x) { const r = host.f(x); const t = r | 0; host.g(); return t; }\n"
+        "export function d8(x) { const r = host.f(x); return r < 1 ? 0 : 1; }\n",
+        "export function s1(x) { const r = host.f(x); const f = Math.floor(r); return 1 + f; }\n"
+        "export function s2(x) { const r = host.f(x); return host.g(r); }\n"
+        "export function s3(x) { return host.h(Array.from(host.f(x))); }\n"
+        "export function s4(x) { const r = host.f(x); const n = Math.floor(r); return n + n; }\n"
+        "export function d1(x) { const r = host.f(x); host.g(); return r + 1; }\n"       // valueOf after g
+        "export function d2(x) { const r = host.f(x); return true; }\n"                    // random
+        "export function d3(x) { const r = host.f(x); return true; }\n"                    // two arrays
+        "export function d4(x) { const r = host.f(x); return 1; }\n"                       // floor throws for a Symbol
+        "export function d5(x) { const r = host.f(x); return 1; }\n"                       // so does <
+        "export function d6(x) { const r = host.f(x); host.g(); return r.v; }\n"
+        "export function d7(x) { const r = host.f(x); host.g(); return r | 0; }\n"
+        "export function d8(x) { const r = host.f(x); return r >= 1 ? 1 : 0; }\n");       // NaN
+    for (const char* n : {"s1", "s2", "s3", "s4"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    for (const char* n : {"d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("what a function leaves in an object the module made is compared") {
     auto rep = check::proveSourceEquiv(
         "export const st = { a: 0, b: 0 };\n"

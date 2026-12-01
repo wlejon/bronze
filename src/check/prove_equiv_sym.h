@@ -276,6 +276,16 @@ private:
     // uninterpreted value of its operands (`== null` exactly: its kind is
     // nullish). False when `inst` is not one of them or has no such operand.
     bool evalOnOpaque(const il::Instruction& inst, SymState& state);
+    // An operation or builtin `name` that reads such a result (made a number
+    // or a string, or its fields read: valueOf, toString, getters) and
+    // changes nothing: an uninterpreted value of the operands and of the
+    // calls outside made before it, which may throw. False (nothing done)
+    // when an operand is a function or one of the module's own objects,
+    // which it could call back into or read.
+    // `resultKind` is the kind it makes where it does not throw, when that
+    // is known (a number or a boolean), else -1.
+    bool evalOpaqueRead(const il::Instruction& inst, const std::string& name,
+                        const std::vector<il::ValueId>& operands, SymState& state, int resultKind = -1);
     // `x instanceof C` where x is not one of the module's own objects: an
     // uninterpreted boolean of x, C and the calls outside made before it.
     void evalInstanceOfUnknown(const il::Instruction& inst, SymState& state);
