@@ -485,7 +485,7 @@ struct LookupMemo {
     PropertyInfo info;
     bool found;
 };
-constexpr uint32_t kLookupMemoBits = 13;
+constexpr uint32_t kLookupMemoBits = 14;
 thread_local LookupMemo g_lookupMemo[1u << kLookupMemoBits];
 
 inline uint64_t mixLookupHash(uint64_t h) noexcept {
@@ -548,7 +548,7 @@ constexpr uint32_t kIndexAfter = 8;
 constexpr uint32_t kIndexEvery = 16;
 
 uint32_t chainKeyHash(PropertyKey key) noexcept {
-    if (const StringHeader* s = key.string()) return s->hash();
+    if (const StringHeader* s = key.string()) return s->hash() >> 2;
     return static_cast<uint32_t>(mixLookupHash(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(key.symbol()))));
 }
 
@@ -559,13 +559,14 @@ uint32_t chainKeyHash(PropertyKey key) noexcept {
 using ChainIndex = std::unordered_map<const Shape*, std::vector<const Shape*>>;
 thread_local ChainIndex* t_chainIndex = nullptr;
 
-const Shape* chainIndexFind(const std::vector<const Shape*>& cells, PropertyKey name) noexcept {
-    const uint32_t mask = static_cast<uint32_t>(cells.size()) - 1;
-    for (uint32_t i = chainKeyHash(name) & mask;; i = (i + 1) & mask) {
-        const Shape* node = cells[i];
-        if (node == nullptr || node->key.matches(name)) return node;
-    }
-}
+struct ChainIndexSlot {
+    const Shape* checkpoint = nullptr;
+    const Shape* const* cells = nullptr;
+    uint32_t mask = 0;
+};
+constexpr uint32_t kChainIndexCacheBits = 8;
+constexpr uint32_t kChainIndexCacheSize = 1u << kChainIndexCacheBits;
+thread_local ChainIndexSlot g_chainIndexCache[kChainIndexCacheSize];
 
 const std::vector<const Shape*>& chainIndexFor(const Shape* checkpoint) {
     if (t_chainIndex == nullptr) t_chainIndex = new ChainIndex;
@@ -586,11 +587,27 @@ const std::vector<const Shape*>& chainIndexFor(const Shape* checkpoint) {
     }
     return cells;
 }
+
+const Shape* chainIndexLookup(const Shape* checkpoint, PropertyKey name) {
+    ChainIndexSlot& slot =
+        g_chainIndexCache[(reinterpret_cast<uintptr_t>(checkpoint) >> 5) & (kChainIndexCacheSize - 1)];
+    if (slot.checkpoint != checkpoint) {
+        const std::vector<const Shape*>& cells = chainIndexFor(checkpoint);
+        slot.checkpoint = checkpoint;
+        slot.cells = cells.data();
+        slot.mask = static_cast<uint32_t>(cells.size()) - 1;
+    }
+    for (uint32_t i = chainKeyHash(name) & slot.mask;; i = (i + 1) & slot.mask) {
+        const Shape* node = slot.cells[i];
+        if (node == nullptr || node->key.matches(name)) return node;
+    }
+}
 }  // namespace
 
 void Shape::forgetLookupMemo() noexcept {
     delete t_chainIndex;
     t_chainIndex = nullptr;
+    for (ChainIndexSlot& c : g_chainIndexCache) c = {};
     for (LookupMemo& m : g_lookupMemo) m.shape = nullptr;
     for (StringLookupMemo& m : g_stringLookupMemo) {
         m.shape = nullptr;
@@ -651,7 +668,7 @@ bool Shape::lookupProperty(PropertyKey name, PropertyInfo& out) const noexcept {
         for (const Shape* curr = this; curr != nullptr && curr->key.valid(); curr = curr->parent) {
             // The chain index (above), for the rest of a long walk.
             if (++walked > kIndexAfter && curr->slot_index % kIndexEvery == 0) {
-                if (const Shape* node = chainIndexFind(chainIndexFor(curr), name)) take(node);
+                if (const Shape* node = chainIndexLookup(curr, name)) take(node);
                 break;
             }
             if (curr->key.matches(name)) {

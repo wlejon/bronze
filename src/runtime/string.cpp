@@ -4,7 +4,7 @@
 #include <cstring>
 #include <iostream>
 #include <new>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace bronze {
@@ -17,24 +17,75 @@ size_t unitBytes(const StringHeader* s) {
     return s->isUTF16() ? static_cast<size_t>(s->length) * sizeof(uint16_t) : s->length;
 }
 
-struct ArenaStringHash {
-    size_t operator()(const StringHeader* s) const noexcept {
-        const auto* p = reinterpret_cast<const unsigned char*>(s->storage() + 1);
-        uint64_t h = 1469598103934665603ull ^ (s->isUTF16() ? 1u : 0u);
-        for (size_t i = 0, n = unitBytes(s); i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
-        return static_cast<size_t>(h);
-    }
-};
+inline uint32_t arenaStringHash(const StringHeader* s) noexcept {
+    const uint32_t f = s->flags;
+    const uint32_t h = ((f & StringHeader::kHasHashFlag) != 0 ? (f & 0xFFFFFFFCU) : s->hash()) >> 2;
+    return h ^ (s->isUTF16() ? 0x9E3779B9U : 0U);
+}
 
-struct ArenaStringEq {
-    bool operator()(const StringHeader* a, const StringHeader* b) const noexcept {
-        return a->isUTF16() == b->isUTF16() && a->length == b->length &&
-               std::memcmp(a->storage() + 1, b->storage() + 1, unitBytes(a)) == 0;
+inline bool arenaStringEq(const StringHeader* a, const StringHeader* b) noexcept {
+    if (a == b) return true;
+    return a->isUTF16() == b->isUTF16() && a->length == b->length &&
+           (a->flags & 0xFFFFFFFCU) == (b->flags & 0xFFFFFFFCU) &&
+           std::memcmp(a->storage() + 1, b->storage() + 1, unitBytes(a)) == 0;
+}
+
+struct ArenaStringSet {
+    std::vector<const StringHeader*> buckets;
+    size_t count = 0;
+
+    const StringHeader* find(const StringHeader* s) const noexcept {
+        if (buckets.empty()) return nullptr;
+        const uint32_t mask = static_cast<uint32_t>(buckets.size()) - 1;
+        for (uint32_t i = arenaStringHash(s) & mask;; i = (i + 1) & mask) {
+            const StringHeader* slot = buckets[i];
+            if (slot == nullptr || arenaStringEq(slot, s)) return slot;
+        }
+    }
+
+    const StringHeader* findLatin1(const char* bytes, uint32_t len, uint32_t hash) const noexcept {
+        if (buckets.empty()) return nullptr;
+        const uint32_t mask = static_cast<uint32_t>(buckets.size()) - 1;
+        for (uint32_t i = (hash >> 2) & mask;; i = (i + 1) & mask) {
+            const StringHeader* slot = buckets[i];
+            if (slot == nullptr) return nullptr;
+            if (!slot->isUTF16() && slot->length == len && (slot->flags & 0xFFFFFFFCU) == hash &&
+                std::memcmp(slot->latin1Data(), bytes, len) == 0) {
+                return slot;
+            }
+        }
+    }
+
+    void grow() {
+        const size_t nextCap = buckets.empty() ? 64 : buckets.size() * 2;
+        std::vector<const StringHeader*> next(nextCap, nullptr);
+        const uint32_t mask = static_cast<uint32_t>(nextCap) - 1;
+        for (const StringHeader* e : buckets) {
+            if (e == nullptr) continue;
+            uint32_t i = arenaStringHash(e) & mask;
+            while (next[i] != nullptr) i = (i + 1) & mask;
+            next[i] = e;
+        }
+        buckets = std::move(next);
+    }
+
+    std::pair<const StringHeader*, bool> insert(const StringHeader* s) {
+        if ((count + 1) * 2 > buckets.size()) grow();
+        const uint32_t mask = static_cast<uint32_t>(buckets.size()) - 1;
+        for (uint32_t i = arenaStringHash(s) & mask;; i = (i + 1) & mask) {
+            const StringHeader* slot = buckets[i];
+            if (slot == nullptr) {
+                buckets[i] = s;
+                ++count;
+                return {s, true};
+            }
+            if (arenaStringEq(slot, s)) return {slot, false};
+        }
     }
 };
 
 struct ArenaStringTable {
-    std::unordered_set<const StringHeader*, ArenaStringHash, ArenaStringEq> strings;
+    ArenaStringSet strings;
     StringHeader* empty = nullptr;
     StringHeader* latin1Chars[256] = {};
     bool allLatin1Ready = false;
@@ -561,8 +612,7 @@ StringHeader* StringHeader::findInternedInArena(NonMovingArena& arena, const Str
             }
         }
     }
-    auto found = table->strings.find(src);
-    if (found != table->strings.end()) return const_cast<StringHeader*>(*found);
+    if (const StringHeader* hit = table->strings.find(src)) return const_cast<StringHeader*>(hit);
     // A UTF-16 string whose code units all fit Latin-1 must match an interned
     // Latin-1 string of the same characters (`===` is encoding-independent).
     if (src->isUTF16()) {
@@ -575,25 +625,16 @@ StringHeader* StringHeader::findInternedInArena(NonMovingArena& arena, const Str
         if (len == 1) {
             if (StringHeader* ch = table->latin1Chars[static_cast<uint8_t>(units[0])]) return ch;
         }
-        struct StackProbe {
-            StringHeader hdr;
-            char buf[256];
-        };
         if (len <= 256) {
-            StackProbe probe{};
-            probe.hdr.length = len;
-            for (uint32_t i = 0; i < len; ++i) probe.buf[i] = static_cast<char>(units[i]);
-            auto f2 = table->strings.find(&probe.hdr);
-            return f2 != table->strings.end() ? const_cast<StringHeader*>(*f2) : nullptr;
+            char buf[256];
+            for (uint32_t i = 0; i < len; ++i) buf[i] = static_cast<char>(units[i]);
+            return const_cast<StringHeader*>(
+                table->strings.findLatin1(buf, len, StringHeader::hashLatin1(buf, len)));
         }
-        std::vector<uint8_t> raw(sizeof(StringHeader) + len);
-        auto* probe = reinterpret_cast<StringHeader*>(raw.data());
-        new (probe) StringHeader{};
-        probe->length = len;
-        char* out = reinterpret_cast<char*>(probe + 1);
-        for (uint32_t i = 0; i < len; ++i) out[i] = static_cast<char>(units[i]);
-        auto f2 = table->strings.find(probe);
-        return f2 != table->strings.end() ? const_cast<StringHeader*>(*f2) : nullptr;
+        std::vector<char> buf(len);
+        for (uint32_t i = 0; i < len; ++i) buf[i] = static_cast<char>(units[i]);
+        return const_cast<StringHeader*>(
+            table->strings.findLatin1(buf.data(), len, StringHeader::hashLatin1(buf.data(), len)));
     }
     return nullptr;
 }
@@ -606,8 +647,7 @@ StringHeader* StringHeader::internToArena(NonMovingArena& arena, const StringHea
         }
     }
     ArenaStringTable* table = ensureArenaStringTable(arena);
-    auto found = table->strings.find(src);
-    if (found != table->strings.end()) return const_cast<StringHeader*>(*found);
+    if (const StringHeader* hit = table->strings.find(src)) return const_cast<StringHeader*>(hit);
     const size_t units = unitBytes(src);
     const size_t term = src->isUTF16() ? sizeof(uint16_t) : 1;
     const size_t total = sizeof(StringHeader) + units + term;
@@ -664,8 +704,8 @@ StringHeader* StringHeader::adoptIntoArena(NonMovingArena& arena, StringHeader* 
     ArenaStringTable* table = ensureArenaStringTable(arena);
     owned->sealBuilder();
     static_assert(StringHeader::kInternedFlag == BRONZE_ABI_STRING_INTERNED_BIT);
-    auto [it, inserted] = table->strings.insert(owned);
-    StringHeader* canon = inserted ? owned : const_cast<StringHeader*>(*it);
+    auto [hit, inserted] = table->strings.insert(owned);
+    StringHeader* canon = const_cast<StringHeader*>(hit);
     canon->header.flags |= kInternedFlag;
     canon->hash();
     if (canon->isLatin1()) {

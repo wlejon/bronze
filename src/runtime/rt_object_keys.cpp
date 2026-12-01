@@ -282,7 +282,12 @@ uint64_t bronze_object_keys(uint64_t objBits) {
                 rtShapeEnumerableStringKeys(reinterpret_cast<ObjectHeader*>(hdr)->shape)) {
             const uint32_t n = static_cast<uint32_t>(keys->size());
             ArrayHeader* arr = ArrayHeader::create(rtHeap(), n ? n : 4);
-            for (uint32_t i = 0; i < n; ++i) arr->setElem(rtHeap(), i, rtKeyAsValue((*keys)[i]));
+            if (n > 0) {
+                auto* dst = reinterpret_cast<Value*>(arr->elementsData());
+                arr->length = n;
+                const StringHeader* const* kp = keys->data();
+                for (uint32_t i = 0; i < n; ++i) dst[i] = rtKeyAsValue(kp[i]);
+            }
             return Value::fromObject(arr).rawBits();
         }
     }
