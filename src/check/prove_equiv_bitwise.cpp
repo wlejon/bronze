@@ -431,6 +431,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     }
                     if (isUndefProp) state.undefValues.insert(inst.result);
                     state.values[inst.result] = propVal;
+                    loadKind(state, inst.operands[0], key, inst.result);
                     break;
                 }
                 case Op::PropSet:
@@ -484,6 +485,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         if (inModuleInit_) break;
                         return {false, "unsupported PropSet on non-tracked receiver", false, zero64_, {}, {}, zero1_};
                     }
+                    storeKind(state, inst.operands[0], key, inst.operands[1]);
                     if (key == "length") state.arrayValues.erase(inst.operands[0]);
                     if (inst.result != il::kNoValue) state.values[inst.result] = valNode;
                     break;
@@ -751,11 +753,13 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         if (isArr) {
                             elems.push_back(ev);
                             state.heap.evalPropSet(heapTable_, inst.result, std::to_string(k), ev, inst.operands[k]);
+                            storeKind(state, inst.result, std::to_string(k), inst.operands[k]);
                         } else if (inst.immI32 >= 0 && static_cast<size_t>(inst.immI32) < mod_.objectLiterals.size() &&
                                    k < mod_.objectLiterals[inst.immI32].keys.size() &&
                                    mod_.objectLiterals[inst.immI32].keys[k] < mod_.keyConstants.size()) {
                             const auto& kName = mod_.keyConstants[mod_.objectLiterals[inst.immI32].keys[k]];
                             state.heap.evalPropSet(heapTable_, inst.result, kName, ev, inst.operands[k]);
+                            storeKind(state, inst.result, kName, inst.operands[k]);
                         }
                     }
                     if (isArr) state.arrayValues[inst.result] = std::move(elems);
@@ -766,6 +770,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         BVNodeId elem = toBV64(getVal(state, inst.operands[1]));
                         auto& vec = state.arrayValues[inst.operands[0]];
                         state.heap.evalPropSet(heapTable_, inst.operands[0], std::to_string(vec.size()), elem, inst.operands[1]);
+                        storeKind(state, inst.operands[0], std::to_string(vec.size()), inst.operands[1]);
                         vec.push_back(elem);
                         state.heap.evalPropSet(heapTable_, inst.operands[0], "length", ctx_.make_const(vec.size(), 64));
                     }
@@ -781,6 +786,31 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         BoundedSeq sSeq;
                         loadBoundedSeq(state, inst.operands[1], /*asString=*/true, sSeq);
                         idx = packBoundedStringNode(ctx_, sSeq.len, sSeq.elems);
+                    }
+                    if (const std::string eb = state.heap.lookupObjPath(inst.operands[0]); !eb.empty()) {
+                        // The element's kind, where the function stored a
+                        // boolean, undefined or null in one.
+                        const std::string pre = state.heap.resolveObjPath(eb) + ".";
+                        if (idx < ctx_.nodes().size() && ctx_.nodes()[idx].op == BVOp::Const) {
+                            loadKind(state, inst.operands[0], std::to_string(static_cast<int64_t>(ctx_.nodes()[idx].imm)),
+                                     inst.result);
+                        } else {
+                            BVNodeId k = kindConst(kKindNumber);
+                            for (auto it = state.heap.writeKinds.lower_bound(pre);
+                                 it != state.heap.writeKinds.end() && it->first.compare(0, pre.size(), pre) == 0; ++it) {
+                                const std::string rest = it->first.substr(pre.size());
+                                if (rest.empty() || rest.find_first_not_of("0123456789") != std::string::npos) {
+                                    if (rest.rfind("[@", 0) == 0) {
+                                        return {false, "an element of unknown index that may be a boolean or null",
+                                                false, zero64_, {}, {}, zero1_, zero1_};
+                                    }
+                                    continue;
+                                }
+                                k = ctx_.make_ite(ctx_.make_binary(BVOp::Eq, idx, ctx_.make_const(std::stoull(rest), 64), 1),
+                                                  it->second, k);
+                            }
+                            setKind(state, inst.result, k);
+                        }
                     }
                     auto arrIt = state.arrayValues.find(inst.operands[0]);
                     if (arrIt != state.arrayValues.end() && !arrIt->second.empty()) {
@@ -846,6 +876,25 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     if (!state.heap.evalElemSet(heapTable_, inst.operands[0], idxNode, valNode, inst.operands[2])) {
                         if (inModuleInit_) break;
                         return {false, "unsupported ElemSet on non-tracked receiver", false, zero64_, {}, {}, zero1_};
+                    }
+                    if (idxNode < ctx_.nodes().size() && ctx_.nodes()[idxNode].op == BVOp::Const) {
+                        storeKind(state, inst.operands[0], std::to_string(static_cast<int64_t>(ctx_.nodes()[idxNode].imm)),
+                                  inst.operands[2]);
+                    } else if (const std::string eb = state.heap.lookupObjPath(inst.operands[0]); !eb.empty()) {
+                        if (effKind(state, inst.operands[2]) != kindConst(kKindNumber)) {
+                            return {false, "a boolean, undefined or null stored at an unknown index", false, zero64_,
+                                    {}, {}, zero1_, zero1_};
+                        }
+                        // A number, maybe over an element that was not one.
+                        const std::string pre = state.heap.resolveObjPath(eb) + ".";
+                        for (auto it = state.heap.writeKinds.lower_bound(pre);
+                             it != state.heap.writeKinds.end() && it->first.compare(0, pre.size(), pre) == 0; ++it) {
+                            const std::string rest = it->first.substr(pre.size());
+                            if (rest.empty() || rest.find_first_not_of("0123456789") != std::string::npos) continue;
+                            it->second = ctx_.make_ite(
+                                ctx_.make_binary(BVOp::Eq, idxNode, ctx_.make_const(std::stoull(rest), 64), 1),
+                                kindConst(kKindNumber), it->second);
+                        }
                     }
                     if (inst.result != il::kNoValue) state.values[inst.result] = valNode;
                     break;

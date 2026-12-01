@@ -259,6 +259,11 @@ struct SymbolicHeapState {
     std::unordered_map<il::ValueId, PendingDivInfo> divResults;
     std::unordered_map<brass::verify::BVNodeId, brass::verify::BVInterval> refinedIntervals;
     std::map<std::string, brass::verify::BVNodeId> writes;
+    // The kind (2-bit: boolean, undefined, null) of what `writes` holds at a
+    // path, where it is not a number.
+    std::map<std::string, brass::verify::BVNodeId> writeKinds;
+    // writeKinds at `path`, a number's kind where none is recorded.
+    brass::verify::BVNodeId kindAt(SymbolicHeapTable& table, const std::string& path) const;
     std::map<std::string, uint32_t> propFuncRefs;
     std::map<std::string, uint32_t> propFuncEnvs;
     std::map<std::string, std::string> propGlobalRefs;

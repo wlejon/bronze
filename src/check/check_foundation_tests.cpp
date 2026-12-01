@@ -509,6 +509,38 @@ TEST_CASE("typeof, null, booleans under === and Array.isArray answer as JS does"
     }
 }
 
+TEST_CASE("a boolean or null kept in a field, an element or a loop variable stays one") {
+    auto rep = check::proveSourceEquiv(
+        "export function k1(a) { const o = {x: a > 0}; return o.x === true ? 1 : 2; }\n"
+        "export function k2(a) { const o = {x: null}; return o.x === null ? 1 : 2; }\n"
+        "export function k3(a) { const o = {x: 1}; if (a > 0) o.x = true; return o.x === 1 ? 1 : 2; }\n"
+        "export function k4(a) { const r = [a > 0, 2]; return r[0] === true ? 1 : 2; }\n"
+        "export function k5(a) { const r = [false, 2]; r[a & 1] = 5; return r[0] === false ? 1 : 2; }\n"
+        "export function k6(o) { o.x = true; return 0; }\n"
+        "export function k7(n) { let f = false; for (let i = 0; i < n; i++) { f = i > 3; } return f; }\n"
+        "export function p1(a) { const o = {x: a > 0}; return o.x === true ? 1 : 2; }\n"
+        "export function p2(n) { let s = 0; for (let i = 0; i < n; i++) { s = s + i; } return s === 6 ? 1 : 2; }\n",
+        "export function k1(a) { return 2; }\n"
+        "export function k2(a) { return 2; }\n"
+        "export function k3(a) { return 1; }\n"
+        "export function k4(a) { return 2; }\n"
+        "export function k5(a) { return 2; }\n"
+        "export function k6(o) { o.x = 1; return 0; }\n"
+        "export function k7(n) { let f = 0; for (let i = 0; i < n; i++) { f = i > 3 ? 1 : 0; } return f; }\n"
+        "export function p1(a) { return a > 0 ? 1 : 2; }\n"
+        "export function p2(n) { let s = 0; for (let i = 0; i < n; i++) { s += i; } return s === 6 ? 1 : 2; }\n");
+    for (const char* n : {"k1", "k2", "k3", "k4", "k5", "k6", "k7"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Counterexample, n, ": ", f->detail);
+    }
+    for (const char* n : {"p1", "p2"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("what a function does before it throws is compared") {
     auto rep = check::proveSourceEquiv(
         "export function w(o, t) { if (t < 0) { o.x = 1; throw 0; } return t; }\n"

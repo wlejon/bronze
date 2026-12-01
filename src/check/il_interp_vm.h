@@ -111,6 +111,8 @@ struct ConcreteVM {
     uint32_t moduleCtorIdx = UINT32_MAX;
     uint32_t nextEnvId = 1;
     std::map<std::string, int64_t> recordedWrites;
+    // A written field's kind where it is a boolean, undefined or null.
+    std::map<std::string, uint8_t> recordedKinds;
 
     explicit ConcreteVM(const il::Module& m, uint32_t maxSteps) : mod(m), stepsLeft(maxSteps) {
         heap.push_back({"__null", {}, {}, {}, UINT32_MAX});

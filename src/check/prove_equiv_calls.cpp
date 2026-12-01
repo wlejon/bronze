@@ -77,6 +77,7 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
     initState.threwCond = zero1_;
     if (callerHeap) {
         initState.heap.writes = callerHeap->writes;
+        initState.heap.writeKinds = callerHeap->writeKinds;
         initState.heap.propObjAliases = callerHeap->propObjAliases;
         initState.heap.propFuncRefs = callerHeap->propFuncRefs;
         initState.heap.propFuncEnvs = callerHeap->propFuncEnvs;
@@ -215,6 +216,7 @@ void SymbolicIlBuilder::initModuleState() {
     auto out = evalBlockPath(*entryFn, 0, std::move(initSt), 0, 0);
     if (out.supported) {
         moduleState_.heap.writes = std::move(out.finalHeap.writes);
+        moduleState_.heap.writeKinds = std::move(out.finalHeap.writeKinds);
         moduleState_.heap.propFuncRefs = std::move(out.finalHeap.propFuncRefs);
         moduleState_.heap.propFuncEnvs = std::move(out.finalHeap.propFuncEnvs);
         moduleState_.heap.propGlobalRefs = std::move(out.finalHeap.propGlobalRefs);
@@ -287,6 +289,22 @@ BVNodeId SymbolicIlBuilder::effKind(const SymState& st, il::ValueId v) const {
     return (st.undefValues.count(v) && k == kindConst(kKindNumber)) ? kindConst(kKindNullish) : k;
 }
 
+void SymbolicIlBuilder::storeKind(SymState& st, il::ValueId recv, const std::string& key, il::ValueId val) {
+    const std::string base = st.heap.lookupObjPath(recv);
+    if (base.empty() || key.empty()) return;
+    const std::string path = st.heap.resolveObjPath(base) + "." + key;
+    const BVNodeId k = val == il::kNoValue ? kindConst(kKindNumber) : effKind(st, val);
+    if (k == kindConst(kKindNumber)) st.heap.writeKinds.erase(path);
+    else st.heap.writeKinds[path] = k;
+}
+
+void SymbolicIlBuilder::loadKind(SymState& st, il::ValueId recv, const std::string& key, il::ValueId result) {
+    const std::string base = st.heap.lookupObjPath(recv);
+    if (base.empty() || key.empty() || result == il::kNoValue) return;
+    auto it = st.heap.writeKinds.find(st.heap.resolveObjPath(base) + "." + key);
+    if (it != st.heap.writeKinds.end()) setKind(st, result, it->second);
+}
+
 BVNodeId SymbolicIlBuilder::nullishKind(BVNodeId kind) {
     return ctx_.make_binary(BVOp::Ugt, kind, kindConst(kKindBool), 1);
 }
@@ -356,7 +374,12 @@ void SymbolicIlBuilder::saveModuleInitSnapshot(const SymState& state) {
     for (const auto& [k, v] : state.funcOwnerCtor) moduleState_.funcOwnerCtor[k] = v;
     if (state.moduleCtorIdx != UINT32_MAX) moduleState_.moduleCtorIdx = state.moduleCtorIdx;
     for (const auto& [k, v] : state.heap.envObjPaths) moduleState_.heap.envObjPaths[k] = v;
-    for (const auto& [k, v] : state.heap.writes) moduleState_.heap.writes[k] = v;
+    for (const auto& [k, v] : state.heap.writes) {
+        moduleState_.heap.writes[k] = v;
+        auto kIt = state.heap.writeKinds.find(k);
+        if (kIt != state.heap.writeKinds.end()) moduleState_.heap.writeKinds[k] = kIt->second;
+        else moduleState_.heap.writeKinds.erase(k);
+    }
     for (const auto& [k, v] : state.heap.propFuncRefs) moduleState_.heap.propFuncRefs[k] = v;
     for (const auto& [k, v] : state.heap.propFuncEnvs) moduleState_.heap.propFuncEnvs[k] = v;
     for (const auto& [k, v] : state.heap.propGlobalRefs) moduleState_.heap.propGlobalRefs[k] = v;
@@ -484,10 +507,12 @@ SymEvalOutcome SymbolicIlBuilder::invokeCallee(const il::Function& callee,
         SymbolicHeapState merged = SymbolicHeapState::mergeBranches(
             heapTable_, calleeThrew, state.heap, sub.finalHeap);
         state.heap.writes = std::move(merged.writes);
+        state.heap.writeKinds = std::move(merged.writeKinds);
         state.heap.world = merged.world;
         state.heap.escapedLocals = std::move(merged.escapedLocals);
     } else {
         state.heap.writes = std::move(sub.finalHeap.writes);
+        state.heap.writeKinds = std::move(sub.finalHeap.writeKinds);
         state.heap.world = sub.finalHeap.world;
         state.heap.escapedLocals = std::move(sub.finalHeap.escapedLocals);
     }
@@ -895,6 +920,9 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
     for (auto it = heap.writes.begin(); it != heap.writes.end();) {
         it = reachable(it->first) ? heap.writes.erase(it) : std::next(it);
     }
+    for (auto it = heap.writeKinds.begin(); it != heap.writeKinds.end();) {
+        it = reachable(it->first) ? heap.writeKinds.erase(it) : std::next(it);
+    }
     for (auto it = heap.propObjAliases.begin(); it != heap.propObjAliases.end();) {
         it = reachable(it->first) ? heap.propObjAliases.erase(it) : std::next(it);
     }
@@ -1085,6 +1113,7 @@ SymEvalOutcome SymbolicIlBuilder::evalDynamicCallOp(const il::Instruction& inst,
                                               ? invalidCond : ctx_.make_binary(BVOp::Or, state.threwCond, invalidCond, 1);
                     }
                     state.heap.writes = std::move(mergedHeap.writes);
+                    state.heap.writeKinds = std::move(mergedHeap.writeKinds);
                     if (mergedHeap.world != state.heap.world) {
                         state.heap.propObjAliases = std::move(mergedHeap.propObjAliases);
                     }

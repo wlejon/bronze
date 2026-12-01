@@ -877,6 +877,11 @@ int tryFoldRefinedBranchCond(
     return -1;
 }
 
+BVNodeId SymbolicHeapState::kindAt(SymbolicHeapTable& table, const std::string& path) const {
+    auto it = writeKinds.find(path);
+    return it != writeKinds.end() ? it->second : table.ctx().make_const(0, 2);
+}
+
 SymbolicHeapState SymbolicHeapState::mergeBranches(SymbolicHeapTable& table,
                                                    BVNodeId condNode,
                                                    const SymbolicHeapState& tHeap,
@@ -961,10 +966,15 @@ SymbolicHeapState SymbolicHeapState::mergeBranches(SymbolicHeapTable& table,
     for (const auto& [p, _] : fHeap.writes) allPaths.insert(p);
 
     merged.writes.clear();
+    merged.writeKinds.clear();
     for (const std::string& p : allPaths) {
         BVNodeId tv = tHeap.getFinalValue(table, p);
         BVNodeId fv = fHeap.getFinalValue(table, p);
         merged.writes[p] = (tv == fv) ? tv : ctx.make_ite(condNode, tv, fv);
+        if (tHeap.writeKinds.count(p) || fHeap.writeKinds.count(p)) {
+            const BVNodeId tk = tHeap.kindAt(table, p), fk = fHeap.kindAt(table, p);
+            merged.writeKinds[p] = (tk == fk) ? tk : ctx.make_ite(condNode, tk, fk);
+        }
     }
     for (const auto& [base, ta] : tHeap.symArrays) {
         auto fit = fHeap.symArrays.find(base);
@@ -1027,6 +1037,9 @@ BVNodeId SymbolicHeapState::buildHeapMismatchCond(SymbolicHeapTable& table,
         if (oldV != newV) {
             orCond(ctx.make_binary(BVOp::Ne, oldV, newV));
         }
+        // `true` left where the other left 1.
+        const BVNodeId oldK = oldHeap.kindAt(table, p), newK = newHeap.kindAt(table, p);
+        if (oldK != newK) orCond(ctx.make_binary(BVOp::Ne, oldK, newK));
     }
 
     std::set<std::string> symBases;

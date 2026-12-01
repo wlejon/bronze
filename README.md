@@ -127,8 +127,9 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   and one added or removed among them leaves its run, and what is inside it,
   unpaired (listed, not compared), unless a name only one function has in
   each version still names it. Values carry their type where the bits
-  alone do not tell it: `null` is not `undefined` (but `==` it), `true` is
-  not `1` under `===`, and `typeof` and `Array.isArray` answer from what the
+  alone do not tell it, kept in a field or an element too: `null` is not
+  `undefined` (but `==` it), `true` is not `1` under `===` nor left in a
+  field in its place, and `typeof` and `Array.isArray` answer from what the
   value is: a parameter, or a field of one, is a number or an object (an
   object if used as one), the same one in both versions, so `switch
   (typeof a)` and `typeof a === 'number'` are decided alike and

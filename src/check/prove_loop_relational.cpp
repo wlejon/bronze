@@ -13,6 +13,34 @@ using brass::verify::SolveOutcome;
 
 namespace {
 
+// The evaluators here hold every value as a number: a boolean is its 0 or 1,
+// null and undefined are 0. That is only sound where no such value can be
+// seen as one: a boolean only ever a branch's condition, and no null,
+// undefined or test for them.
+bool kindsInvisible(const il::Function& fn) {
+    using Op = il::Op;
+    for (const auto& blk : fn.blocks) {
+        for (const auto& inst : blk.instructions) {
+            // (With these gone, neither side of a `===` can be one.)
+            if (inst.op == Op::ConstNull || inst.op == Op::ConstUndefined || inst.op == Op::IsNullish ||
+                (inst.op == Op::Ret && inst.operands.empty())) {
+                return false;
+            }
+            if (inst.type != il::Type::Bool || inst.result == il::kNoValue) continue;
+            for (const auto& b : fn.blocks) {
+                for (const auto& use : b.instructions) {
+                    for (size_t k = 0; k < use.operands.size(); ++k) {
+                        if (use.operands[k] == inst.result && !(use.op == Op::Branch && k == 0)) return false;
+                    }
+                    for (il::ValueId u : use.target.args) if (u == inst.result) return false;
+                    for (il::ValueId u : use.elseTarget.args) if (u == inst.result) return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 SolveOutcome solveObligation(const BVContext& ctx, BVNodeId badCond, int32_t domMin, int32_t domMax) {
     uint32_t mulCount = 0;
     for (const auto& n : ctx.nodes()) if (n.op == BVOp::Mul) ++mulCount;
@@ -146,6 +174,11 @@ FunctionEquivResult compareIlLoopFunctionPairInductive(const il::Module& oldMod,
     if (numParams == 0) {
         res.status = EquivStatus::Unknown;
         res.detail = "inductive loop prover requires at least one loop bound parameter";
+        return res;
+    }
+    if (!kindsInvisible(oldFn) || !kindsInvisible(newFn)) {
+        res.status = EquivStatus::Unknown;
+        res.detail = "inductive loop prover: a boolean, null or undefined is used as a value";
         return res;
     }
 

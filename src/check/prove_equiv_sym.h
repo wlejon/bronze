@@ -152,6 +152,10 @@ private:
     // kindOf, where a value known nullish with no kind of its own (a missing
     // argument or field) is undefined.
     brass::verify::BVNodeId effKind(const SymState& st, il::ValueId v) const;
+    // A field's kind kept with its value: what `val` is, stored at
+    // `recv`.`key`; and read back into `result`.
+    void storeKind(SymState& st, il::ValueId recv, const std::string& key, il::ValueId val);
+    void loadKind(SymState& st, il::ValueId recv, const std::string& key, il::ValueId result);
     // 1-bit: `kind` is undefined or null.
     brass::verify::BVNodeId nullishKind(brass::verify::BVNodeId kind);
     void setKind(SymState& st, il::ValueId v, brass::verify::BVNodeId kind) const;

@@ -20,6 +20,8 @@ struct InterpResult {
     int64_t returnI64 = 0;
     std::string returnStr;
     std::map<std::string, int64_t> finalHeapWrites;
+    // A written field's kind where it is a boolean, undefined or null.
+    std::map<std::string, uint8_t> finalHeapKinds;
     std::string failReason;
 };
 

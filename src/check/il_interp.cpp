@@ -55,6 +55,11 @@ void ConcreteVM::setProp(const CVal& recv, const std::string& key, const CVal& v
     obj.props[key] = val;
     if (!obj.rootPath.empty() && obj.rootPath.rfind("__local_", 0) != 0 && obj.rootPath.rfind("__fn_", 0) != 0) {
         recordedWrites[obj.rootPath + "." + key] = val.i64;
+        if (val.kind == CVal::Kind::Bool || val.kind == CVal::Kind::Undefined || val.kind == CVal::Kind::Null) {
+            recordedKinds[obj.rootPath + "." + key] = static_cast<uint8_t>(val.kind);
+        } else {
+            recordedKinds.erase(obj.rootPath + "." + key);
+        }
     }
     if (key == "length") {
         for (int64_t i = std::max<int64_t>(0, val.i64); i < 16; ++i) {
@@ -63,6 +68,7 @@ void ConcreteVM::setProp(const CVal& recv, const std::string& key, const CVal& v
                 obj.props[k] = CVal::makeI64(0);
                 if (!obj.rootPath.empty() && obj.rootPath.rfind("__local_", 0) != 0 && obj.rootPath.rfind("__fn_", 0) != 0) {
                     recordedWrites[obj.rootPath + "." + k] = 0;
+                    recordedKinds.erase(obj.rootPath + "." + k);
                 }
             }
         }
@@ -495,6 +501,7 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                     res.completed = true;
                     res.threw = true;
                     res.finalHeapWrites = recordedWrites;  // made before the throw
+                    res.finalHeapKinds = recordedKinds;
                     return res;
                 case Op::Jump:
                 case Op::Branch: {
@@ -523,6 +530,7 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                     res.returnNum = r.num;
                     res.returnI64 = r.i64;
                     res.finalHeapWrites = recordedWrites;
+                    res.finalHeapKinds = recordedKinds;
                     if (!outRetVal && r.objId > 0 && r.objId < heap.size() &&
                         heap[r.objId].rootPath.rfind("__local_", 0) == 0) {
                         for (const auto& [k, pv] : heap[r.objId].props) {
@@ -577,6 +585,7 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
             vm.inModuleInit = false;
             vm.stepsLeft = savedSteps;
             vm.recordedWrites.clear();
+            vm.recordedKinds.clear();
             break;
         }
     }
@@ -726,6 +735,22 @@ bool concreteResultsDiverge(const InterpResult& oldRun,
                             const InterpResult& newRun,
                             int64_t* outOldScalar,
                             int64_t* outNewScalar) {
+    // A field both wrote, one a boolean, undefined or null and the other not
+    // the same (`true` where the other wrote 1).
+    auto kindsDiffer = [&](bool skipRet) {
+        auto kindOf = [](const InterpResult& r, const std::string& k) {
+            auto it = r.finalHeapKinds.find(k);
+            return it == r.finalHeapKinds.end() ? static_cast<int>(CVal::Kind::Number) : static_cast<int>(it->second);
+        };
+        for (const InterpResult* r : {&oldRun, &newRun}) {
+            for (const auto& [k, _] : r->finalHeapKinds) {
+                if (skipRet && k.rfind("__ret.", 0) == 0) continue;
+                if (!oldRun.finalHeapWrites.count(k) || !newRun.finalHeapWrites.count(k)) continue;
+                if (kindOf(oldRun, k) != kindOf(newRun, k)) return true;
+            }
+        }
+        return false;
+    };
     if (oldRun.threw != newRun.threw) return true;
     if (oldRun.threw && newRun.threw) {
         // What is thrown is not compared; what each wrote before it is.
@@ -738,7 +763,7 @@ bool concreteResultsDiverge(const InterpResult& oldRun,
                 return true;
             }
         }
-        return false;
+        return kindsDiffer(true);
     }
     if (oldRun.isUndefined != newRun.isUndefined) return true;
     if (oldRun.isString != newRun.isString) return true;
@@ -768,7 +793,7 @@ bool concreteResultsDiverge(const InterpResult& oldRun,
             return true;
         }
     }
-    return false;
+    return kindsDiffer(false);
 }
 
 bool verifyCounterexampleWithReplay(const il::Module& oldMod,
