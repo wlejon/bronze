@@ -1,6 +1,7 @@
 #include "check/prove_equiv.h"
 #include "check/prove_equiv_heap.h"
 #include "check/il_interp.h"
+#include "check/prove_equiv_sym.h"
 
 #include <algorithm>
 #include <bit>
@@ -287,7 +288,10 @@ std::string ProveEquivReport::renderText() const {
                     os << pname << " = " << f.sameObjectAs[i];
                     continue;
                 }
-                os << pname << " = " << cexValueText(f.counterexampleArgs[i], f.floatValues);
+                const uint8_t k = i < f.argKinds.size() ? f.argKinds[i] : 0;
+                os << pname << " = "
+                   << (k == 2 ? std::string("undefined") : k == 3 ? std::string("null")
+                                                                  : cexValueText(f.counterexampleArgs[i], f.floatValues));
             }
             os << ")";
             for (size_t g = 0; g < f.sameObjects.size(); ++g) {
@@ -295,8 +299,15 @@ std::string ProveEquivReport::renderText() const {
                 for (size_t m = 0; m < f.sameObjects[g].size(); ++m) os << (m ? " and " : "") << f.sameObjects[g][m];
                 if (g + 1 == f.sameObjects.size()) os << " the same object";
             }
-            os << " -> old = " << (f.oldThrows ? std::string("throws") : cexValueText(f.oldReturnValue, f.floatValues))
-               << ", new = " << (f.newThrows ? std::string("throws") : cexValueText(f.newReturnValue, f.floatValues));
+            auto retText = [&](bool threw, uint8_t kind, int64_t v) {
+                if (threw) return std::string("throws");
+                if (kind == 1) return std::string(v != 0 ? "true" : "false");
+                if (kind == 2) return std::string("undefined");
+                if (kind == 3) return std::string("null");
+                return cexValueText(v, f.floatValues);
+            };
+            os << " -> old = " << retText(f.oldThrows, f.oldReturnKind, f.oldReturnValue)
+               << ", new = " << retText(f.newThrows, f.newReturnKind, f.newReturnValue);
         } else if (f.status == EquivStatus::Unknown && !f.detail.empty()) {
             os << " (" << f.detail << ")";
         } else if (f.status == EquivStatus::Equivalent) {
@@ -343,14 +354,30 @@ std::string ProveEquivReport::renderJson() const {
                 os << "\"" << jsonEscape(f.paramNames[j]) << "\"";
             }
             os << "],\"args\":[";
+            // An undefined argument is written as null, and named in argKinds.
+            bool anyKind = false;
             for (size_t j = 0; j < f.counterexampleArgs.size(); ++j) {
                 if (j > 0) os << ",";
-                os << cexJson(f.counterexampleArgs[j], f.floatValues);
+                const uint8_t k = j < f.argKinds.size() ? f.argKinds[j] : 0;
+                anyKind = anyKind || k == 2 || k == 3;
+                os << ((k == 2 || k == 3) ? std::string("null") : cexJson(f.counterexampleArgs[j], f.floatValues));
+            }
+            if (anyKind) {
+                os << "],\"argKinds\":[";
+                for (size_t j = 0; j < f.counterexampleArgs.size(); ++j) {
+                    const uint8_t k = j < f.argKinds.size() ? f.argKinds[j] : 0;
+                    os << (j ? "," : "") << (k == 2 ? "\"undefined\"" : k == 3 ? "\"null\"" : "\"number\"");
+                }
             }
             os << "],\"oldReturn\":" << cexJson(f.oldReturnValue, f.floatValues)
                << ",\"newReturn\":" << cexJson(f.newReturnValue, f.floatValues)
                << ",\"oldThrows\":" << (f.oldThrows ? "true" : "false")
                << ",\"newThrows\":" << (f.newThrows ? "true" : "false");
+            auto kindTag = [](uint8_t k) { return k == 1 ? "boolean" : k == 2 ? "undefined" : k == 3 ? "null" : "number"; };
+            if (f.oldReturnKind != 0 || f.newReturnKind != 0) {
+                os << ",\"oldReturnKind\":\"" << kindTag(f.oldReturnKind) << "\",\"newReturnKind\":\""
+                   << kindTag(f.newReturnKind) << "\"";
+            }
             if (!f.sameObjectAs.empty()) {
                 os << ",\"sameObjectAs\":[";
                 for (size_t j = 0; j < f.sameObjectAs.size(); ++j) {
@@ -446,6 +473,8 @@ bool makesStrings(const il::Module& mod, const il::Function& fn) {
     return true;
 }
 
+bool coneUnknownsAreTypeofTests(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root);
+
 struct RunObjects {
     std::set<std::string> receivers;
     std::set<std::string> written;
@@ -462,7 +491,9 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
                                                int32_t domainMax,
                                                const Aliasing* al,
                                                RunObjects* objs,
-                                               bool intArgsOverDoubles = false) {
+                                               bool intArgsOverDoubles = false,
+                                               // Parameters that may also be undefined or null.
+                                               const std::vector<bool>* kindedParams = nullptr) {
     const std::vector<std::string>* argRootPaths = al ? &al->argRoot : nullptr;
     using brass::verify::BVContext;
     using brass::verify::BVNodeId;
@@ -510,6 +541,34 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
             argNodes.push_back(ctx.make_sext(raw32, 32));
         }
     }
+    // A parameter that may be undefined or null has a kind of its own, the
+    // variables after the arguments' (the fields' come after them): null's
+    // value is 0, as arithmetic takes it, and undefined's NaN over doubles.
+    // As integers undefined's value is any int32, so only a counterexample
+    // the replay (given undefined) confirms is taken from such a run.
+    const std::vector<BVNodeId> argValueNodes = argNodes;
+    std::vector<BVNodeId> argKindNodes;
+    std::vector<size_t> kindVarOf(numParams, SIZE_MAX);
+    BVNodeId kindsAllowed = 0;
+    if (kindedParams) {
+        argKindNodes.assign(numParams, ctx.make_const(kKindNumber, kKindWidth));
+        for (uint32_t i = 0; i < numParams && i < kindedParams->size(); ++i) {
+            if (!(*kindedParams)[i]) continue;
+            kindVarOf[i] = ctx.vars().size();
+            const BVNodeId k = ctx.make_var("kind_" + std::to_string(i), kKindWidth);
+            argKindNodes[i] = k;
+            const BVNodeId notBool = ctx.make_binary(BVOp::Ne, k, ctx.make_const(kKindBool, kKindWidth), 1);
+            kindsAllowed = kindsAllowed == 0 ? notBool : ctx.make_binary(BVOp::And, kindsAllowed, notBool, 1);
+            const BVNodeId isNull = ctx.make_binary(BVOp::Eq, k, ctx.make_const(kKindNull, kKindWidth), 1);
+            BVNodeId v = ctx.make_ite(isNull, ctx.make_const(0, 64), argNodes[i]);   // +0 either way
+            if (floatMode) {
+                const BVNodeId isUndef = ctx.make_binary(BVOp::Eq, k, ctx.make_const(kKindNullish, kKindWidth), 1);
+                v = ctx.make_ite(isUndef, ctx.make_const(0x7FF8000000000000ULL, 64), v);
+            }
+            argNodes[i] = v;
+        }
+    }
+    const size_t heapBase = ctx.vars().size();
 
     SymbolicHeapTable heapTable(ctx, floatMode);
     heapTable.setDomainBounds(domainMin, domainMax);
@@ -549,11 +608,11 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     bool oldOk = evalIlFunctionSymbolic(ctx, oldMod, oldFn, argNodes, strictJs32Bitwise,
                                         &oldRetNode, &oldReason, &heapTable, &oldFinalHeap,
                                         &oldHitUnroll, &oldThrewNode, &oldExceededNode, &oldBounds,
-                                        &oldKind, argRootPaths, seeds);
+                                        &oldKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr);
     bool newOk = evalIlFunctionSymbolic(ctx, newMod, newFn, argNodes, strictJs32Bitwise,
                                         &newRetNode, &newReason, &heapTable, &newFinalHeap,
                                         &newHitUnroll, &newThrewNode, &newExceededNode, &newBounds,
-                                        &newKind, argRootPaths, seeds);
+                                        &newKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr);
     if (objs) {
         objs->receivers = heapTable.receivers();
         objs->written = heapTable.written();
@@ -587,7 +646,7 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
                        (!newOk && newReason.find("2^53") != std::string::npos)) &&
         !makesStrings(oldMod, oldFn) && !makesStrings(newMod, newFn)) {
         FunctionEquivResult r = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
-                                                           domainMin, domainMax, al, objs, true);
+                                                           domainMin, domainMax, al, objs, true, kindedParams);
         if (r.status == EquivStatus::Equivalent || r.status == EquivStatus::Bounded) {
             r.detail += " (computed as doubles, as JS does: past 2^53 an integer is rounded)";
         }
@@ -596,7 +655,7 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     const bool aliased = al != nullptr && al->grouped;
     if (!oldOk || !newOk || oldHitUnroll || newHitUnroll) {
         // The inductive proof has no aliasing of its own: only the unaliased run takes it.
-        auto indRes = aliased ? FunctionEquivResult{}
+        auto indRes = (aliased || kindedParams) ? FunctionEquivResult{}
                               : compareIlLoopFunctionPairInductive(
                                     oldMod, oldFn, newMod, newFn, strictJs32Bitwise, domainMin, domainMax);
         if (indRes.status != EquivStatus::Unknown) {
@@ -638,6 +697,7 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     BVNodeId neitherExceeded = ctx.make_unary(BVOp::Not, ctx.make_binary(BVOp::Or, oExc, nExc));
 
     auto applyDomainConstraints = [&](BVNodeId cond) {
+        if (kindsAllowed != 0) cond = ctx.make_binary(BVOp::And, cond, kindsAllowed, 1);
         BVNodeId seqCond = heapTable.buildBoundedSeqConstraintCond();
         if (seqCond != 0) {
             cond = ctx.make_binary(BVOp::And, cond, seqCond);
@@ -655,7 +715,7 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
             };
             for (size_t i = 0; i < argNodes.size(); ++i) {
                 if (argIsObject[i]) continue;
-                constrainNode(intArgsOverDoubles ? argInts[i] : argNodes[i]);
+                constrainNode(intArgsOverDoubles ? argInts[i] : argValueNodes[i]);
             }
             // Over doubles a field is any double; as integers, one in the domain.
             if (!floatMode) {
@@ -681,6 +741,19 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         return floatMode ? static_cast<int64_t>(model[i]) : static_cast<int64_t>(static_cast<int32_t>(model[i]));
     };
 
+    // Each parameter's kind in a model (empty when none has one).
+    auto kindsOfModel = [&](const std::vector<uint64_t>& model) {
+        std::vector<uint8_t> kinds;
+        if (heapBase == numParams) return kinds;
+        kinds.assign(numParams, 0);
+        for (uint32_t i = 0; i < numParams; ++i) {
+            if (kindVarOf[i] != SIZE_MAX && kindVarOf[i] < model.size()) {
+                kinds[i] = static_cast<uint8_t>(model[kindVarOf[i]]);
+            }
+        }
+        return kinds;
+    };
+
     // A proof that rests on calls outside the module says so.
     std::string callsNote;
     if (!heapTable.opaqueCallNames().empty()) {
@@ -699,11 +772,11 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
             BVNodeId excDiff = applyDomainConstraints(ctx.make_binary(BVOp::Ne, oExc, nExc));
             SolveOutcome excSat = brass::verify::solve_nonzero(ctx, excDiff);
             if (excSat.status == SolveOutcome::Sat) {
-                const size_t totalVars = numParams + heapTable.varNodes().size();
+                const size_t totalVars = heapBase + heapTable.varNodes().size();
                 std::vector<uint64_t> candModel = excSat.model;
                 if (candModel.size() < totalVars) candModel.resize(totalVars, 0);
-                if (intArgsOverDoubles) {
-                    // Integer arguments and double fields: neither search fits.
+                if (intArgsOverDoubles || heapBase != numParams) {
+                    // Integer arguments and double fields, or kinds: neither search fits.
                 } else if (floatMode) {
                     minimizeFloatCounterexampleModel(ctx, excDiff, totalVars, candModel);
                 } else {
@@ -714,16 +787,20 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
                 for (uint32_t i = 0; i < numParams; ++i) candArgs[i] = argOfModel(candModel, i);
                 for (size_t i = 0; i < heapTable.varNodes().size(); ++i) {
                     candNames.push_back(heapTable.varPaths()[i]);
-                    candArgs.push_back(floatMode ? static_cast<int64_t>(candModel[numParams + i])
-                                                 : static_cast<int64_t>(static_cast<int32_t>(candModel[numParams + i])));
+                    candArgs.push_back(floatMode ? static_cast<int64_t>(candModel[heapBase + i])
+                                                 : static_cast<int64_t>(static_cast<int32_t>(candModel[heapBase + i])));
                 }
-                InterpResult oRun = runIlFunctionConcrete(oldMod, oldFn, candNames, candArgs, 50000, floatMode);
-                InterpResult nRun = runIlFunctionConcrete(newMod, newFn, candNames, candArgs, 50000, floatMode);
+                const std::vector<uint8_t> candKinds = kindsOfModel(candModel);
+                InterpResult oRun = runIlFunctionConcrete(oldMod, oldFn, candNames, candArgs, 50000, floatMode,
+                                                          nullptr, nullptr, &candKinds);
+                InterpResult nRun = runIlFunctionConcrete(newMod, newFn, candNames, candArgs, 50000, floatMode,
+                                                          nullptr, nullptr, &candKinds);
                 int64_t oVal = 0, nVal = 0;
                 if (oRun.completed && nRun.completed && concreteResultsDiverge(oRun, nRun, &oVal, &nVal)) {
                     res.status = EquivStatus::Counterexample;
                     res.paramNames = std::move(candNames);
                     res.counterexampleArgs = std::move(candArgs);
+                    res.argKinds = candKinds;
                     res.oldReturnValue = oVal;
                     res.newReturnValue = nVal;
                     res.oldThrows = oRun.threw;
@@ -815,7 +892,10 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     }
 
     if (satRes.status == SolveOutcome::Sat) {
-        if (brass::verify::cone_has_arrays_or_uf(ctx, badCond)) {
+        // Looking for a counterexample with parameters that may be undefined
+        // or null, the replay decides typeof tests of them.
+        const bool replayDecides = kindedParams && callsNote.empty() && coneUnknownsAreTypeofTests(ctx, badCond);
+        if (!replayDecides && brass::verify::cone_has_arrays_or_uf(ctx, badCond)) {
             res.status = EquivStatus::Unknown;
             res.detail = callsNote.empty()
                              ? "unproven under abstract array/UF theory"
@@ -824,11 +904,11 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
             return res;
         }
         res.status = EquivStatus::Counterexample;
-        const size_t totalVars = numParams + heapTable.varNodes().size();
+        const size_t totalVars = heapBase + heapTable.varNodes().size();
         std::vector<uint64_t> bestModel = satRes.model;
         if (bestModel.size() < totalVars) bestModel.resize(totalVars, 0);
-        if (intArgsOverDoubles) {
-            // Integer arguments and double fields: neither search fits.
+        if (intArgsOverDoubles || heapBase != numParams) {
+            // Integer arguments and double fields, or kinds: neither search fits.
         } else if (floatMode) {
             minimizeFloatCounterexampleModel(ctx, badCond, totalVars, bestModel);
         } else {
@@ -840,12 +920,13 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         }
         res.counterexampleArgs.resize(numParams, 0);
         for (uint32_t i = 0; i < numParams; ++i) res.counterexampleArgs[i] = argOfModel(bestModel, i);
+        res.argKinds = kindsOfModel(bestModel);
         if (!heapTable.varNodes().empty()) {
             for (size_t i = 0; i < heapTable.varNodes().size(); ++i) {
                 res.paramNames.push_back(heapTable.varPaths()[i]);
                 res.counterexampleArgs.push_back(
-                    floatMode ? static_cast<int64_t>(bestModel[numParams + i])
-                              : static_cast<int64_t>(static_cast<int32_t>(bestModel[numParams + i])));
+                    floatMode ? static_cast<int64_t>(bestModel[heapBase + i])
+                              : static_cast<int64_t>(static_cast<int32_t>(bestModel[heapBase + i])));
             }
         }
         int64_t oldRet = static_cast<int64_t>(ctx.eval_concrete(oldRetNode, bestModel));
@@ -872,7 +953,7 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
             uint64_t ok = ctx.eval_concrete(oldKind, bestModel);
             uint64_t nk = ctx.eval_concrete(newKind, bestModel);
             auto kindName = [](uint64_t k) {
-                return k == 1 ? "a boolean" : k == 2 ? "undefined or null" : "a number";
+                return k == kKindBool ? "a boolean" : k == kKindNullish ? "undefined" : k == kKindNull ? "null" : "a number";
             };
             if (ok != nk) {
                 res.detail = std::string("counterexample found where the old function returns ") + kindName(ok) +
@@ -911,6 +992,77 @@ bool isInputObjectPath(const std::string& p) {
     return std::all_of(root.begin() + 4, root.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
 
+// Whether the only unknown functions under `root` are typeof tests of what a
+// value given to the function is (no arrays, no calls outside the module):
+// a replay, which knows what each argument is, decides those.
+bool coneUnknownsAreTypeofTests(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root) {
+    using brass::verify::BVOp;
+    const auto& nodes = ctx.nodes();
+    if (root >= nodes.size()) return true;
+    std::vector<uint8_t> vis(nodes.size(), 0);
+    std::vector<brass::verify::BVNodeId> stk = {root};
+    vis[root] = 1;
+    while (!stk.empty()) {
+        const auto u = stk.back();
+        stk.pop_back();
+        const auto& n = nodes[u];
+        if (n.op == BVOp::ArrayVar || n.op == BVOp::Select || n.op == BVOp::Store) return false;
+        if (n.op == BVOp::UF) {
+            const std::string_view sym = ctx.uf_symbol_name(n.imm);
+            if (sym != "typeof" && sym != "typeof:object") return false;
+            continue;   // its arguments are constants: where the value came from, the tag
+        }
+        for (auto ch : {n.a, n.b, n.c}) {
+            if (ch < nodes.size() && !vis[ch]) { vis[ch] = 1; stk.push_back(ch); }
+        }
+    }
+    return true;
+}
+
+// The parameters a function tests for undefined or null: `p == null`,
+// `p === undefined`, `p ?? d`, `typeof p` (a default value is the first).
+void markKindTestedParams(const il::Function& fn, std::vector<bool>& out) {
+    const il::ValueId first = static_cast<il::ValueId>(fn.firstSourceParam());
+    const size_t count = fn.callerParamCount();
+    std::unordered_map<il::ValueId, il::Op> defOp;
+    for (const auto& blk : fn.blocks) {
+        for (const auto& inst : blk.instructions) {
+            if (inst.result != il::kNoValue) defOp[inst.result] = inst.op;
+        }
+    }
+    auto paramOf = [&](il::ValueId v) -> int64_t {
+        return (v >= first && v < first + count) ? static_cast<int64_t>(v - first) : -1;
+    };
+    auto isNullConst = [&](il::ValueId v) {
+        auto it = defOp.find(v);
+        return it != defOp.end() && (it->second == il::Op::ConstUndefined || it->second == il::Op::ConstNull);
+    };
+    for (const auto& blk : fn.blocks) {
+        for (const auto& inst : blk.instructions) {
+            if (inst.operands.empty()) continue;
+            int64_t p = -1;
+            switch (inst.op) {
+                case il::Op::IsNullish:
+                case il::Op::TypeOf:
+                case il::Op::TypeOfIs:
+                    p = paramOf(inst.operands[0]);
+                    break;
+                case il::Op::CmpEq:
+                case il::Op::StrictEq:
+                case il::Op::LooseEq:
+                case il::Op::CmpNe:
+                    if (inst.operands.size() < 2) break;
+                    if (isNullConst(inst.operands[1])) p = paramOf(inst.operands[0]);
+                    else if (isNullConst(inst.operands[0])) p = paramOf(inst.operands[1]);
+                    break;
+                default:
+                    break;
+            }
+            if (p >= 0 && static_cast<size_t>(p) < out.size()) out[static_cast<size_t>(p)] = true;
+        }
+    }
+}
+
 }  // namespace
 
 // The objects of a comparison are the ones the unaliased run read or wrote
@@ -923,6 +1075,17 @@ bool isInputObjectPath(const std::string& p) {
 // covers it (and parameters' identity is their value, so one run covers
 // `a === b`). The pair is equivalent when every aliasing is; the first
 // aliasing with a counterexample, or that cannot be decided, is the answer.
+static FunctionEquivResult compareIlFunctionPairAliasings(const il::Module& oldMod,
+                                                          const il::Function& oldFn,
+                                                          const il::Module& newMod,
+                                                          const il::Function& newFn,
+                                                          bool strictJs32Bitwise,
+                                                          int32_t domainMin,
+                                                          int32_t domainMax);
+
+// Parameters are numbers (or objects) in what is proven. A parameter either
+// version tests for undefined or null may also be one of those in a search
+// for a counterexample, which the replay, given undefined or null, confirms.
 FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
                                           const il::Function& oldFn,
                                           const il::Module& newMod,
@@ -930,6 +1093,45 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
                                           bool strictJs32Bitwise,
                                           int32_t domainMin,
                                           int32_t domainMax) {
+    FunctionEquivResult res = compareIlFunctionPairAliasings(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
+                                                             domainMin, domainMax);
+    if (res.status == EquivStatus::Counterexample) return res;
+    std::vector<bool> kinded(std::max(oldFn.callerParamCount(), newFn.callerParamCount()), false);
+    markKindTestedParams(oldFn, kinded);
+    markKindTestedParams(newFn, kinded);
+    if (std::none_of(kinded.begin(), kinded.end(), [](bool b) { return b; })) return res;
+    FunctionEquivResult k = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise, domainMin,
+                                                       domainMax, nullptr, nullptr, false, &kinded);
+    if (k.status == EquivStatus::Counterexample) return k;
+    // A difference there that only calls outside the module (or an array or
+    // unknown test) stand between it and a replay is not ruled out: the
+    // proof holds for numbers only. One the replay does not show is.
+    const bool mayDiffer = k.status == EquivStatus::Unknown &&
+                           (k.detail.rfind("not proven: the versions may differ", 0) == 0 ||
+                            k.detail == "unproven under abstract array/UF theory");
+    if (mayDiffer && (res.status == EquivStatus::Equivalent || res.status == EquivStatus::Bounded)) {
+        std::string names;
+        for (size_t i = 0; i < kinded.size(); ++i) {
+            if (!kinded[i]) continue;
+            const std::string n = i < res.paramNames.size() ? res.paramNames[i] : "arg_" + std::to_string(i);
+            names += (names.empty() ? "" : " or ") + n;
+        }
+        res.status = EquivStatus::Unknown;
+        res.bounds = {};
+        res.detail = "proven for numbers; where " + names + " is undefined or null " +
+                     (k.detail[0] == 'n' ? k.detail.substr(std::string("not proven: ").size())
+                                         : std::string("it is unproven under abstract array/UF theory"));
+    }
+    return res;
+}
+
+static FunctionEquivResult compareIlFunctionPairAliasings(const il::Module& oldMod,
+                                                          const il::Function& oldFn,
+                                                          const il::Module& newMod,
+                                                          const il::Function& newFn,
+                                                          bool strictJs32Bitwise,
+                                                          int32_t domainMin,
+                                                          int32_t domainMax) {
     RunObjects objs;
     FunctionEquivResult base = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
                                                           domainMin, domainMax, nullptr, &objs);

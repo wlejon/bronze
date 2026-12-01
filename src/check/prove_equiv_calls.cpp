@@ -43,7 +43,8 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
                                                bool isConstructCall,
                                                uint32_t callerThisCtor,
                                                const std::vector<uint32_t>* callerArgCtors,
-                                               SymState* callerEnvState) {
+                                               SymState* callerEnvState,
+                                               const std::vector<BVNodeId>* argKinds) {
     if (fn.blocks.empty() || fn.isExternal) {
         return {false, "external or empty function", false, zero64_, {}, {}, zero1_};
     }
@@ -137,6 +138,7 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
         if ((callerUndefArgs && i < callerUndefArgs->size() && (*callerUndefArgs)[i]) || i >= argNodes.size()) {
             initState.undefValues.insert(pid);
         }
+        if (argKinds && i < argKinds->size() && i < argNodes.size()) setKind(initState, pid, (*argKinds)[i]);
         if (callerArgCtors && i < callerArgCtors->size() && (*callerArgCtors)[i] != UINT32_MAX) {
             initState.ctorOf[pid] = (*callerArgCtors)[i];
         } else if (inlineDepth == 0 && fn.needsThis && ownerCtor != UINT32_MAX && fnIdx != ownerCtor) {
@@ -493,16 +495,18 @@ SymEvalOutcome SymbolicIlBuilder::invokeCallee(const il::Function& callee,
     std::vector<std::string> callPaths;
     std::vector<bool> callUndef;
     std::vector<uint32_t> callCtors;
+    std::vector<BVNodeId> callKinds;
     for (size_t k = startOp; k < inst.operands.size(); ++k) {
         il::ValueId opId = inst.operands[k];
         callArgs.push_back(toBV64(getVal(state, opId)));
+        callKinds.push_back(kindOf(state, opId));
         callPaths.push_back(state.heap.lookupObjPath(opId));
         callUndef.push_back(state.undefValues.count(opId) > 0);
         callCtors.push_back(state.ctorOf.count(opId) ? state.ctorOf[opId] : UINT32_MAX);
     }
     auto sub = evalFunction(callee, callArgs, inlineDepth + 1, &state.heap,
                             effThis, &callPaths, envId, &callUndef, isConstructCall,
-                            callerThisCtor, &callCtors, &state);
+                            callerThisCtor, &callCtors, &state, &callKinds);
     if (!sub.supported || !sub.hasReturn) {
         return {false, sub.unsupportedReason.empty() ? "callee hit loop unroll bound" : sub.unsupportedReason,
                 false, zero64_, {}, {}, zero1_};

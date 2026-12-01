@@ -15,6 +15,7 @@ struct InterpResult {
     bool threw = false;
     bool isString = false;
     bool isUndefined = false;
+    bool isNull = false;
     bool isBool = false;
     double returnNum = 0.0;
     int64_t returnI64 = 0;
@@ -40,7 +41,11 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
                                    const std::vector<std::string>* argRootPaths = nullptr,
                                    // As evalIlFunctionSymbolic's: field paths
                                    // that are another object (or one of their own).
-                                   const std::map<std::string, std::string>* seedAliases = nullptr);
+                                   const std::map<std::string, std::string>* seedAliases = nullptr,
+                                   // Per parameter, kKindNullish makes it
+                                   // undefined and kKindNull null (its value
+                                   // unused); anything else, its number.
+                                   const std::vector<uint8_t>* argKinds = nullptr);
 
 // Returns true if two completed concrete executions diverge in exception behavior,
 // return value, or mutated post-state heap properties.

@@ -218,6 +218,7 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
                 rep.counterexampleSameObjectAs = eq.functions.front().sameObjectAs;
                 rep.counterexampleSameObjects = eq.functions.front().sameObjects;
                 rep.counterexampleParams = eq.functions.front().paramNames;
+                rep.counterexampleArgKinds = eq.functions.front().argKinds;
             }
         }
     }

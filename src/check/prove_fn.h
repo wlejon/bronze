@@ -55,6 +55,9 @@ struct ProofCertificateReport {
     // What each counterexampleArgs value is: a parameter's name, or a field
     // path such as "this.n" or "v.x" (the equivalence's; empty for a round trip).
     std::vector<std::string> counterexampleParams;
+    // FunctionEquivResult::argKinds: per argument, 2 undefined, 3 null (its
+    // counterexampleArgs value unused); empty or 0 a number.
+    std::vector<uint8_t> counterexampleArgKinds;
     std::vector<std::string> hazards;
     std::vector<std::string> lockstepHazards;
     std::vector<SynthesizedTestCase> synthesizedTests;

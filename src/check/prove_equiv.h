@@ -64,6 +64,13 @@ struct FunctionEquivResult {
     // Under `changedOnly`: the function's own IL is the same in both
     // versions, and it was compared because a function it calls changed.
     bool calleeChangedOnly = false;
+    // Per counterexample argument, 2 where it is undefined and 3 where it is
+    // null (its value then unused); empty or 0 where it is the number.
+    std::vector<uint8_t> argKinds;
+    // What the replay returned, where not a number: 1 a boolean (the value
+    // 0 or 1), 2 undefined, 3 null.
+    uint8_t oldReturnKind = 0;
+    uint8_t newReturnKind = 0;
 };
 
 struct ProveEquivReport {
@@ -145,7 +152,10 @@ bool evalIlFunctionSymbolic(brass::verify::BVContext& ctx,
                             // Field paths that are another object from the
                             // start ("this.p" -> "arg_0"; a path to itself
                             // makes the field's value that object's token).
-                            const std::map<std::string, std::string>* seedAliases = nullptr);
+                            const std::map<std::string, std::string>* seedAliases = nullptr,
+                            // Each parameter's kind node (number, undefined,
+                            // null); null or a short vector leaves the rest numbers.
+                            const std::vector<brass::verify::BVNodeId>* argKinds = nullptr);
 
 // Symbolically compares a single pair of IL functions via Brass bitvector SMT.
 FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,

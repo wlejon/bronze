@@ -524,6 +524,7 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                     if (outRetVal) *outRetVal = r;
                     res.completed = true;
                     res.isUndefined = (r.kind == CVal::Kind::Undefined);
+                    res.isNull = (r.kind == CVal::Kind::Null);
                     res.isString = (r.kind == CVal::Kind::String);
                     res.isBool = (r.kind == CVal::Kind::Bool);
                     res.returnStr = r.str;
@@ -574,7 +575,8 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
                                    uint32_t maxSteps,
                                    bool floatBitArgs,
                                    const std::vector<std::string>* argRootPaths,
-                                   const std::map<std::string, std::string>* seedAliases) {
+                                   const std::map<std::string, std::string>* seedAliases,
+                                   const std::vector<uint8_t>* argKinds) {
     ConcreteVM vm(mod, maxSteps);
     for (const auto& f : mod.functions) {
         if (!f.isExternal && (f.isEntryPoint || f.name == "main") && !f.blocks.empty()) {
@@ -728,6 +730,12 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
             }
         }
     }
+    if (argKinds) {
+        for (uint32_t i = 0; i < srcCount && i < argKinds->size(); ++i) {
+            if ((*argKinds)[i] == 2) callArgs[i] = CVal::makeUndef();     // kKindNullish
+            else if ((*argKinds)[i] == 3) callArgs[i] = CVal::makeNull();  // kKindNull
+        }
+    }
     return vm.evalFn(fn, callArgs, thisVal, 0, 0);
 }
 
@@ -766,6 +774,7 @@ bool concreteResultsDiverge(const InterpResult& oldRun,
         return kindsDiffer(true);
     }
     if (oldRun.isUndefined != newRun.isUndefined) return true;
+    if (oldRun.isNull != newRun.isNull) return true;
     if (oldRun.isString != newRun.isString) return true;
     if (oldRun.isBool != newRun.isBool) {
         if (outOldScalar) *outOldScalar = oldRun.returnI64;
@@ -806,9 +815,9 @@ bool verifyCounterexampleWithReplay(const il::Module& oldMod,
                                     const std::map<std::string, std::string>* seedAliases) {
     if (res.status != EquivStatus::Counterexample) return true;
     InterpResult oldRun = runIlFunctionConcrete(oldMod, oldFn, res.paramNames, res.counterexampleArgs, 50000,
-                                                floatBitArgs, argRootPaths, seedAliases);
+                                                floatBitArgs, argRootPaths, seedAliases, &res.argKinds);
     InterpResult newRun = runIlFunctionConcrete(newMod, newFn, res.paramNames, res.counterexampleArgs, 50000,
-                                                floatBitArgs, argRootPaths, seedAliases);
+                                                floatBitArgs, argRootPaths, seedAliases, &res.argKinds);
     if (!oldRun.completed || !newRun.completed) {
         if (oldRun.failReason == "step limit exceeded" || newRun.failReason == "step limit exceeded") {
             return true;
@@ -855,6 +864,13 @@ bool verifyCounterexampleWithReplay(const il::Module& oldMod,
     }
     res.oldThrows = oldRun.threw;
     res.newThrows = newRun.threw;
+    auto kindOf = [](const InterpResult& r) -> uint8_t {
+        return r.isBool ? 1 : r.isUndefined ? 2 : r.isNull ? 3 : 0;
+    };
+    res.oldReturnKind = kindOf(oldRun);
+    res.newReturnKind = kindOf(newRun);
+    if (res.oldReturnKind == 1) res.oldReturnValue = oldRun.returnI64;
+    if (res.newReturnKind == 1) res.newReturnValue = newRun.returnI64;
     return true;
 }
 

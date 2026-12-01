@@ -137,7 +137,13 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   value is: a parameter, or a field of one, is a number or an object (an
   object if used as one), the same one in both versions, so `switch
   (typeof a)` and `typeof a === 'number'` are decided alike and
-  `typeof a` is not taken to be `'number'`. `--changed` compares only the
+  `typeof a` is not taken to be `'number'`. An argument keeps its type into a
+call (`g(true)` is not `g(1)`). A parameter either version tests for
+undefined or null (`== null`, `=== undefined`, `??`, `typeof`) is also
+tried as each: a difference the replay, given it, confirms is a
+counterexample (`dt = undefined`), and one that only calls outside the
+module stand between leaves the pair undecided (proven for numbers only).
+`--changed` compares only the
   functions whose IL, or that of a module function they call, differs,
   and marks those whose own IL is the same.
 

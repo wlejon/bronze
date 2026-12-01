@@ -116,7 +116,10 @@ public:
                                 bool isConstructCall = false,
                                 uint32_t callerThisCtor = UINT32_MAX,
                                 const std::vector<uint32_t>* callerArgCtors = nullptr,
-                                SymState* callerEnvState = nullptr);
+                                SymState* callerEnvState = nullptr,
+                                // Each argument's kind (a boolean, null, ...),
+                                // where it is not a number.
+                                const std::vector<brass::verify::BVNodeId>* argKinds = nullptr);
 
     // Object paths that are another object from the start (`this.p` is
     // `arg_0`): seeded into the top-level frame's heap aliases.

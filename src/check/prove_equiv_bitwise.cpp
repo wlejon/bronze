@@ -179,20 +179,45 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                                  (path.rfind("__local_", 0) == 0 || state.arrayValues.count(op0) ||
                                   op0 == state.receiverId || state.heap.arrayPaths.count(state.heap.resolveObjPath(path)) ||
                                   heapTable_.isArrayRoot(state.heap.resolveObjPath(path)))) tag = "object";
-                        else if (kind == kindConst(kKindNumber) && !path.empty()) {
+                        else if (!path.empty() &&
+                                 (kind == kindConst(kKindNumber) ||
+                                  (op0 >= fn.firstSourceParam() && op0 < fn.firstSourceParam() + fn.callerParamCount() &&
+                                   inlineDepth == 0 && inst.op == Op::TypeOfIs))) {
                             // A value given to the function (a parameter, a
                             // field of one): an object if it is used as one,
                             // which may come later, else a number. Which is
                             // a function of where it came from; its other
                             // types (a function not yet called) are each an
-                            // unknown test of their own.
-                            const BVNodeId where = ctx_.make_const(hashStringLiteral(state.heap.resolveObjPath(path)), 64);
+                            // unknown test of their own. A parameter is
+                            // undefined or null only by its kind (a field
+                            // may be missing: that is unknown too).
+                            const std::string resolved = state.heap.resolveObjPath(path);
+                            const BVNodeId where = ctx_.make_const(hashStringLiteral(resolved), 64);
                             const BVNodeId isObj = ctx_.make_uf("typeof:object", {where}, 1);
                             if (inst.op == Op::TypeOfIs) {
+                                const bool isRoot = resolved.find('.') == std::string::npos;
+                                auto kindIs = [&](uint64_t k) {
+                                    for (uint64_t c = 0; c < 4; ++c) {
+                                        if (kind == kindConst(c)) return c == k ? one1_ : zero1_;
+                                    }
+                                    return ctx_.make_binary(BVOp::Eq, kind, kindConst(k), 1);
+                                };
+                                auto both = [&](BVNodeId a, BVNodeId b) {
+                                    return a == zero1_ || b == zero1_ ? zero1_ : a == one1_ ? b : b == one1_ ? a
+                                                                    : ctx_.make_binary(BVOp::And, a, b, 1);
+                                };
+                                const BVNodeId isNum = kindIs(kKindNumber);
                                 BVNodeId hit;
-                                if (inst.immI32 == il::kTypeOfObject) hit = isObj;
-                                else if (inst.immI32 == il::kTypeOfNumber) hit = ctx_.make_binary(BVOp::Xor, isObj, one1_, 1);
-                                else hit = ctx_.make_uf("typeof", {where, ctx_.make_const(static_cast<uint64_t>(inst.immI32), 64)}, 1);
+                                if (inst.immI32 == il::kTypeOfObject) {
+                                    const BVNodeId obj = both(isNum, isObj), nul = kindIs(kKindNull);
+                                    hit = nul == zero1_ ? obj : ctx_.make_binary(BVOp::Or, obj, nul, 1);
+                                } else if (inst.immI32 == il::kTypeOfNumber) {
+                                    hit = both(isNum, ctx_.make_binary(BVOp::Xor, isObj, one1_, 1));
+                                } else if (inst.immI32 == il::kTypeOfUndefined && isRoot) {
+                                    hit = kindIs(kKindNullish);
+                                } else {
+                                    hit = both(isNum, ctx_.make_uf("typeof", {where, ctx_.make_const(static_cast<uint64_t>(inst.immI32), 64)}, 1));
+                                }
                                 state.values[inst.result] = ctx_.make_ite(hit, floatMode_ ? f64One_ : one64_, zero64_);
                                 break;
                             }

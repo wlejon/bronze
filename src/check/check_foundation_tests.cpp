@@ -496,10 +496,19 @@ TEST_CASE("typeof, null, booleans under === and Array.isArray answer as JS does"
         "export function s4(a) { return typeof a === 'number' ? 1 : 0; }\n"
         "export function s5(a) { return 'number'; }\n"
         "export function s6(a) { return typeof a === 'object' ? 0 : 1; }\n");
-    for (const char* n : {"s1", "s2", "s3", "s6"}) {
+    for (const char* n : {"s1", "s2"}) {
         const auto* f = equivOf(given, n);
         REQUIRE(f);
         CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    // The same for a number or an object, not for undefined, which a
+    // parameter tested with typeof may be.
+    for (const char* n : {"s3", "s6"}) {
+        const auto* f = equivOf(given, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Counterexample, n, ": ", f->detail);
+        REQUIRE(f->argKinds.size() == 1);
+        CHECK(f->argKinds[0] == 2);
     }
     for (const char* n : {"s4", "s5"}) {
         const auto* f = equivOf(given, n);
@@ -575,6 +584,55 @@ TEST_CASE("a variable a closure or the module keeps: what a callee writes, its k
         REQUIRE(f);
         CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
     }
+}
+
+TEST_CASE("an argument keeps its kind into a call, and a parameter tested for undefined may be it") {
+    auto rep = check::proveSourceEquiv(
+        "function g(a) { return a === 1; }\n"
+        "export function f1() { return g(true); }\n"
+        "export function f3(x) { return g(x > 2); }\n"
+        "export function step(dt) { if (dt === undefined) throw new TypeError('dt'); return dt * 2; }\n"
+        "export function c1(x) { return x === undefined ? 0 : x; }\n"
+        "export function c3(x) { return x ?? 3; }\n"
+        "export function c5(x) { return x === undefined ? 9 : x + 1; }\n"
+        "export function d2(x) { return x == null ? 1 : x + 1; }\n"
+        "export function d4(x, y) { return (x ?? 3) + y; }\n"
+        "export function d5(x) { return typeof x === 'undefined' ? 7 : x; }\n"
+        "export function d6(x) { return x == null ? 1 : x + 1; }\n",
+        "function g(a) { return a === 1; }\n"
+        "export function f1() { return g(1); }\n"
+        "export function f3(x) { return g(x > 2 ? 1 : 0); }\n"
+        "export function step(dt) { return (dt === undefined ? 0 : dt) * 2; }\n"
+        "export function c1(x) { return x == null ? 0 : x; }\n"
+        "export function c3(x) { return x === undefined ? 3 : x; }\n"
+        "export function c5(x) { return x == null ? 9 : x + 1; }\n"
+        "export function d2(x) { return x === null || x === undefined ? 1 : 1 + x; }\n"
+        "export function d4(x, y) { return (x === null || x === undefined ? 3 : x) + y; }\n"
+        "export function d5(x) { return x === undefined ? 7 : x; }\n"
+        "export function d6(x) { return x === undefined ? 1 : x + 1; }\n");
+    for (const char* n : {"f1", "f3", "step", "c1", "c3", "c5"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Counterexample, n, ": ", f->detail);
+    }
+    // null + 1 is 1, so d6 is the same at null too.
+    for (const char* n : {"d2", "d4", "d5", "d6"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    const auto* step = equivOf(rep, "step");
+    REQUIRE(step);
+    REQUIRE(step->argKinds.size() == 1);
+    CHECK(step->argKinds[0] == 2);
+    CHECK(step->oldThrows);
+    CHECK(!step->newThrows);
+    const auto* c1 = equivOf(rep, "c1");
+    REQUIRE(c1);
+    REQUIRE(c1->argKinds.size() == 1);
+    CHECK(c1->argKinds[0] == 3);
+    CHECK(c1->oldReturnKind == 3);
+    CHECK(rep.renderText().find("x = null) -> old = null, new = 0") != std::string::npos);
 }
 
 TEST_CASE("what a function does before it throws is compared") {
