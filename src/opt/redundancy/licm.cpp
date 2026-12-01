@@ -164,6 +164,10 @@ private:
     bool dominatesLatches(BlockId b) const;
     std::optional<Step> guardStep(BlockId b);
     bool latchMatches(ValueId v, ValueId paramId, bool wantI32) const;
+    bool latchMatchesImpl(ValueId v, ValueId paramId, bool wantI32, int depth, std::vector<ValueId>& seen) const;
+    bool latchHasBox(ValueId v) const;
+    bool latchHasBoxImpl(ValueId v, int depth, std::vector<ValueId>& seen) const;
+    bool isKnownNumberInit(ValueId v) const;
     bool isProvablyNonNumber(ValueId v) const;
     void planParamGuards(std::vector<Step>& steps);
     const std::optional<LeaveTarget>& resumeTarget(bool optimistic);
@@ -461,23 +465,93 @@ std::vector<Step> LoopPlanner::plan() {
     return steps;
 }
 
-bool LoopPlanner::latchMatches(ValueId v, ValueId paramId, bool wantI32) const {
+bool LoopPlanner::latchMatchesImpl(ValueId v, ValueId paramId, bool wantI32, int depth,
+                                   std::vector<ValueId>& seen) const {
     if (v == paramId) return true;
     const il::Instruction* d = a_.defs.defInst(fn_, v);
-    if (d == nullptr) return false;
-    if (d->op == Op::Box) {
-        if (d->boxType == il::Type::I32) return true;
-        if (d->boxType == il::Type::F64) {
-            if (!wantI32) return true;
-            if (d->operands.size() == 1) {
-                if (const il::Instruction* c = a_.defs.defInstIs(fn_, d->operands[0], Op::ConstF64)) {
-                    return isInt32Double(c->immF64);
+    if (d != nullptr) {
+        if (d->op == Op::Box) {
+            if (d->boxType == il::Type::I32) return true;
+            if (d->boxType == il::Type::F64) {
+                if (!wantI32) return true;
+                if (d->operands.size() == 1) {
+                    if (a_.defs.defInstIs(fn_, d->operands[0], Op::I32ToF64) != nullptr) return true;
+                    if (const il::Instruction* c = a_.defs.defInstIs(fn_, d->operands[0], Op::ConstF64)) {
+                        return isInt32Double(c->immF64);
+                    }
                 }
             }
         }
         return false;
     }
+    const DefSite& ds = a_.defs.def(v);
+    if (ds.kind != DefSite::Kind::BlockParam || ds.block == loop_.header || !loop_.contains(ds.block)) {
+        return false;
+    }
+    if (std::find(seen.begin(), seen.end(), v) != seen.end()) return true;
+    if (depth >= 8) return false;
+    const auto& edges = a_.cfg.inEdges(ds.block);
+    if (edges.empty()) return false;
+    seen.push_back(v);
+    for (const Edge& e : edges) {
+        if (!loop_.contains(e.from) || e.kind == EdgeKind::Throw) {
+            seen.pop_back();
+            return false;
+        }
+        const std::vector<ValueId>& args = edgeArgs(fn_, e);
+        if (ds.index >= args.size() || !latchMatchesImpl(args[ds.index], paramId, wantI32, depth + 1, seen)) {
+            seen.pop_back();
+            return false;
+        }
+    }
+    seen.pop_back();
+    return true;
+}
+
+bool LoopPlanner::latchMatches(ValueId v, ValueId paramId, bool wantI32) const {
+    std::vector<ValueId> seen;
+    return latchMatchesImpl(v, paramId, wantI32, 0, seen);
+}
+
+bool LoopPlanner::latchHasBoxImpl(ValueId v, int depth, std::vector<ValueId>& seen) const {
+    if (const il::Instruction* d = a_.defs.defInst(fn_, v)) return d->op == Op::Box;
+    const DefSite& ds = a_.defs.def(v);
+    if (ds.kind != DefSite::Kind::BlockParam || ds.block == loop_.header || !loop_.contains(ds.block)) {
+        return false;
+    }
+    if (std::find(seen.begin(), seen.end(), v) != seen.end() || depth >= 8) return false;
+    seen.push_back(v);
+    for (const Edge& e : a_.cfg.inEdges(ds.block)) {
+        if (!loop_.contains(e.from) || e.kind == EdgeKind::Throw) continue;
+        const std::vector<ValueId>& args = edgeArgs(fn_, e);
+        if (ds.index < args.size() && latchHasBoxImpl(args[ds.index], depth + 1, seen)) {
+            seen.pop_back();
+            return true;
+        }
+    }
+    seen.pop_back();
     return false;
+}
+
+bool LoopPlanner::latchHasBox(ValueId v) const {
+    std::vector<ValueId> seen;
+    return latchHasBoxImpl(v, 0, seen);
+}
+
+bool LoopPlanner::isKnownNumberInit(ValueId v) const {
+    if (preheaderFacts_.isNumber(v)) return true;
+    const il::Instruction* d = a_.defs.defInst(fn_, v);
+    if (d == nullptr) return false;
+    switch (d->op) {
+        case Op::SlotLoad:
+            return d->boxType == il::Type::F64;
+        case Op::Box:
+            return d->boxType == il::Type::F64 || d->boxType == il::Type::I32;
+        case Op::ElemLoad:
+            return (d->immI32 & il::kElemLoadNumber) != 0;
+        default:
+            return false;
+    }
 }
 
 bool LoopPlanner::isProvablyNonNumber(ValueId v) const {
@@ -517,6 +591,7 @@ void LoopPlanner::planParamGuards(std::vector<Step>& steps) {
 
     enum class Need : uint8_t { None = 0, Number = 1, I32 = 2 };
     std::vector<Need> needs(header.params.size(), Need::None);
+    std::vector<uint8_t> domNeed(header.params.size(), 0);
     std::vector<bool> needOptimistic(header.params.size(), false);
     auto paramIndexOf = [&](ValueId id) -> std::optional<uint32_t> {
         for (uint32_t i = 0; i < header.params.size(); ++i) {
@@ -526,7 +601,9 @@ void LoopPlanner::planParamGuards(std::vector<Step>& steps) {
     };
 
     for (BlockId b : loop_.blocks) {
-        if (fn_.blocks[b].instructions.empty() || !dominatesLatches(b)) continue;
+        if (fn_.blocks[b].instructions.empty()) continue;
+        const bool domLatches = dominatesLatches(b);
+        if (!domLatches && fn_.blocks[b].cold) continue;
         const il::Instruction& term = fn_.blocks[b].instructions.back();
         if (term.op != Op::Branch || term.operands.empty()) continue;
         const BlockId thenBlock = term.target.block;
@@ -546,10 +623,12 @@ void LoopPlanner::planParamGuards(std::vector<Step>& steps) {
         if (test == nullptr || test->operands.size() != 1) continue;
         Need n = Need::None;
         if (test->op == Op::IsI32) n = Need::I32;
-        else if (test->op == Op::IsNumber) n = Need::Number;
+        else if (domLatches && test->op == Op::IsNumber) n = Need::Number;
         else continue;
         const std::optional<uint32_t> pIdx = paramIndexOf(test->operands[0]);
         if (!pIdx) continue;
+        if (!domLatches && !isKnownNumberInit(phJump.target.args[*pIdx])) continue;
+        if (domLatches) domNeed[*pIdx] = 1;
         const bool opt = fn_.blocks[elseBlock].instructions.back().keyIndex == il::kResumeOptimistic;
         if (static_cast<uint8_t>(n) > static_cast<uint8_t>(needs[*pIdx])) {
             needs[*pIdx] = n;
@@ -576,7 +655,7 @@ void LoopPlanner::planParamGuards(std::vector<Step>& steps) {
     for (bool changed = true; changed;) {
         changed = false;
         for (uint32_t pIdx = 0; pIdx < header.params.size(); ++pIdx) {
-            if (active[pIdx] == Need::None) continue;
+            if (active[pIdx] == Need::None || !domNeed[pIdx]) continue;
             for (const std::vector<ValueId>* args : backEdges) {
                 const std::optional<uint32_t> qIdx = paramIndexOf((*args)[pIdx]);
                 if (!qIdx || *qIdx == pIdx || active[*qIdx] != Need::None) continue;
@@ -616,7 +695,7 @@ void LoopPlanner::planParamGuards(std::vector<Step>& steps) {
                 }
                 const bool wantI32 = active[pIdx] == Need::I32;
                 if (!latchMatches(latchVal, paramId, wantI32)) {
-                    if (wantI32 && latchMatches(latchVal, paramId, /*wantI32=*/false)) {
+                    if (wantI32 && domNeed[pIdx] && latchMatches(latchVal, paramId, /*wantI32=*/false)) {
                         active[pIdx] = Need::Number;
                         changed = true;
                     } else {
@@ -635,7 +714,7 @@ void LoopPlanner::planParamGuards(std::vector<Step>& steps) {
         const ValueId paramId = header.params[pIdx].id;
         for (const std::vector<ValueId>* args : backEdges) {
             const ValueId latchVal = (*args)[pIdx];
-            if (latchVal != paramId && !paramIndexOf(latchVal)) {
+            if (latchVal != paramId && !paramIndexOf(latchVal) && latchHasBox(latchVal)) {
                 hasBox[pIdx] = 1;
                 break;
             }

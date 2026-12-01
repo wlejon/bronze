@@ -749,29 +749,41 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
         Value* val = ensure_type(opd[0], Type::i64(), b);
         Value* ptr = object_address(b, val);
         Value* is_obj = is_object_address(b, ptr);
-        Value* base = prop_lowering_.object_or_blank(b, ptr, is_obj);
-        Value* hdr = b.build_load(Type::i32(), base, 0);
-        Value* is_arr = b.build_eq(hdr, b.build_iconst_i32(kArrayHeaderLow));
-        Module* mod = b.current_block()->parent()->parent();
-        Value* tls = (mod && mod->pinned_tls_register()) ? b.build_pinned_tls_read()
-                                                         : b.build_call("bronze_tls_block_addr", Type::i64(), {});
-        Value* arr_proto = b.build_load(Type::i64(), tls, BRONZE_TLS_ARRAY_PROTO_BITS_OFF);
-        Value* fast_ans = b.build_and(is_obj, b.build_or(is_arr, b.build_eq(val, arr_proto)));
         constexpr int32_t kProxyHeaderLow = (BRONZE_ABI_OBJ_FLAGS_PROXY << 16) | BRONZE_ABI_TAG_OBJECT;
-        Value* is_proxy = b.build_and(is_obj, b.build_eq(hdr, b.build_iconst_i32(kProxyHeaderLow)));
 
         BasicBlock* cur = b.current_block();
         const std::string p = "isarray_" + std::to_string(cur->parent()->next_block_id());
+        BasicBlock* bb_obj = b.append_block(p + "_obj");
+        BasicBlock* bb_other = b.append_block(p + "_other");
         BasicBlock* bb_proxy = b.append_block(p + "_proxy");
+        BasicBlock* bb_proto = b.append_block(p + "_proto");
         BasicBlock* bb_merge = b.append_block(p + "_merge");
         bb_proxy->set_cold();
         Value* merge_ans = b.add_block_param(bb_merge, Type::i32());
 
         b.position_at_end(cur);
-        b.build_br_if(is_proxy, bb_proxy, {}, bb_merge, {fast_ans});
+        b.build_br_if(is_obj, bb_obj, {}, bb_merge, {b.build_iconst_i32(0)});
+
+        b.position_at_end(bb_obj);
+        Value* hdr = b.build_load(Type::i32(), ptr, 0);
+        Value* is_arr = b.build_eq(hdr, b.build_iconst_i32(kArrayHeaderLow));
+        b.build_br_if(is_arr, bb_merge, {b.build_iconst_i32(1)}, bb_other, {});
+
+        b.position_at_end(bb_other);
+        Value* is_proxy = b.build_eq(hdr, b.build_iconst_i32(kProxyHeaderLow));
+        b.build_br_if(is_proxy, bb_proxy, {}, bb_proto, {});
+
         b.position_at_end(bb_proxy);
         Value* prox = b.build_and(b.build_call("bronze_rt_is_array", Type::i32(), {val}), b.build_iconst_i32(1));
         b.build_br(bb_merge, {prox});
+
+        b.position_at_end(bb_proto);
+        Module* mod = cur->parent()->parent();
+        Value* tls = (mod && mod->pinned_tls_register()) ? b.build_pinned_tls_read()
+                                                         : b.build_call("bronze_tls_block_addr", Type::i64(), {});
+        Value* arr_proto = b.build_load(Type::i64(), tls, BRONZE_TLS_ARRAY_PROTO_BITS_OFF);
+        b.build_br(bb_merge, {b.build_eq(val, arr_proto)});
+
         b.position_at_end(bb_merge);
         res_val = merge_ans;
         return true;
