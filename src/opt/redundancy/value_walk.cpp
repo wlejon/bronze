@@ -329,6 +329,51 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
         }
     }
 
+    // Static strength reduction for `loose.eq`: nullish comparison becomes
+    // `is.nullish`, and operands already proven to share a primitive/object
+    // type reduce directly to `strict.eq` (ECMA-262 7.2.15 step 1).
+    if (inst.op == Op::LooseEq && inst.type == il::Type::Bool && inst.operands.size() == 2) {
+        const ValueId a = inst.operands[0];
+        const ValueId b = inst.operands[1];
+        auto isNullishVal = [&](ValueId v) {
+            if (facts_.tagOf(v) == ValueTag::Nullish) return true;
+            const il::Instruction* d = values_.def(v);
+            return d != nullptr && (d->op == Op::ConstNull || d->op == Op::ConstUndefined);
+        };
+        auto isObjVal = [&](ValueId v) {
+            if (facts_.isObject(v)) return true;
+            const il::Instruction* d = values_.def(v);
+            return d != nullptr &&
+                   (d->op == Op::CreateObject || d->op == Op::CreateArray || d->op == Op::ObjectLiteral ||
+                    d->op == Op::ArrayLiteral || d->op == Op::CreateThis || d->op == Op::CreateFunction);
+        };
+        auto isStrVal = [&](ValueId v) {
+            if (facts_.isString(v)) return true;
+            const il::Instruction* d = values_.def(v);
+            return d != nullptr && d->op == Op::Box && d->boxType == il::Type::Str;
+        };
+        auto isBoolVal = [&](ValueId v) {
+            const il::Instruction* d = values_.def(v);
+            return d != nullptr && d->op == Op::Box && d->boxType == il::Type::Bool;
+        };
+        if (isNullishVal(a) || isNullishVal(b)) {
+            inst.op = Op::IsNullish;
+            inst.operands = {isNullishVal(a) ? b : a};
+            inst.immI32 = 0;
+            inst.boxType = il::Type::Void;
+            ++ctx_.stats.identitiesFolded;
+            changed_ = true;
+        } else if ((isObjVal(a) && isObjVal(b)) || (isStrVal(a) && isStrVal(b)) ||
+                   (isBoolVal(a) && isBoolVal(b)) ||
+                   (knownNumber(facts_, values_, a) && knownNumber(facts_, values_, b))) {
+            inst.op = Op::StrictEq;
+            inst.immI32 = 0;
+            inst.boxType = il::Type::Void;
+            ++ctx_.stats.identitiesFolded;
+            changed_ = true;
+        }
+    }
+
     // Folding may have changed the op, so the effects are read afresh.
     const il::Effects e = il::effectsOf(inst);
     if (reusable(inst, e)) {

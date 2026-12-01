@@ -97,6 +97,9 @@ inline constexpr uint32_t kArithArmNumbers = 1;
 inline constexpr uint32_t kArithArmDouble0 = 2;
 inline constexpr uint32_t kArithArmDouble1 = 3;
 inline constexpr uint32_t kArithArmResultDouble = 4;
+inline constexpr uint32_t kLooseEqArmBools = 5;
+inline constexpr uint32_t kLooseEqArmStrings = 6;
+inline constexpr uint32_t kLooseEqArmObjects = 7;
 // The arms of a dynamic `===` (il2mir il_lowering_dynamic.cpp
 // lower_dynamic_strict_eq): equal bits of a Number, and two Numbers with
 // different bits. Any other arm is an operand that was no Number.
@@ -161,7 +164,7 @@ enum class SiteKind : uint8_t {
 // Double: every operand a Number, the operation on f64. Bits: the bitwise
 // family, each operand converted to int32 by the cheaper route its evidence
 // allows (an int32 unboxed, any other Number truncated by ToInt32).
-enum class ArithForm : uint8_t { Int, Double, Bits };
+enum class ArithForm : uint8_t { Int, Double, Bits, BoolEq, StringEq, ObjectEq };
 
 // A PropRead or PropWrite on a receiver value that several such sites of
 // the function share (shape_sets.cpp): the LEAD, which dominates the others,
@@ -323,6 +326,9 @@ private:
         bool intKnown = false;          // the arms tell int32s from other Numbers
         bool operandDouble[2] = {false, false};
         bool resultDouble = false;
+        bool looseBools = false;
+        bool looseStrings = false;
+        bool looseObjects = false;
     };
     ArmEvidence armEvidence(const il::Instruction& inst) const;
     std::optional<SitePlan> planElem(const il::Instruction& inst, const SiteRefs& refs, BlockId block,

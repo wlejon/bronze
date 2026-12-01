@@ -365,6 +365,22 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
         ++ctx.stats.arithmetic;
         return;
     }
+    if (plan.form == ArithForm::BoolEq || plan.form == ArithForm::StringEq || plan.form == ArithForm::ObjectEq) {
+        assert(site.op == il::Op::LooseEq && site.operands.size() == 2);
+        for (ValueId v : site.operands) {
+            if (plan.form == ArithForm::BoolEq) {
+                b.guard(b.emit(il::Op::TypeOfIs, il::Type::Bool, {v}, il::kTypeOfBoolean));
+            } else if (plan.form == ArithForm::StringEq) {
+                b.guard(b.emit(il::Op::TypeOfIs, il::Type::Bool, {v}, il::kTypeOfString));
+            } else {
+                b.guard(b.emit(il::Op::IsObject, il::Type::Bool, {v}));
+            }
+        }
+        emitResultOp(b, il::Op::StrictEq, il::Type::Bool, {site.operands[0], site.operands[1]});
+        b.finish();
+        ++ctx.stats.arithmetic;
+        return;
+    }
     if (site.op == il::Op::ToNumeric) {
         assert(b.typeOf(site.operands[0]) == il::Type::Dynamic);
         b.guard(b.emit(il::Op::IsNumber, il::Type::Bool, {site.operands[0]}));

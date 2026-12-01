@@ -367,6 +367,11 @@ std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& 
                 if (d != nullptr && d->op == Op::Box && d->boxType == Type::Str) return true;
                 if (def != DefTag::Unknown && def != DefTag::Primitive) return false;
                 if (facts.tagOf(x) != ValueTag::Unknown) return false;
+            } else if (inst.immI32 == il::kTypeOfBoolean) {
+                const il::Instruction* d = values.def(x);
+                if (d != nullptr && d->op == Op::Box && d->boxType == Type::Bool) return true;
+                if (def != DefTag::Unknown && def != DefTag::Primitive) return false;
+                if (facts.tagOf(x) != ValueTag::Unknown || facts.isString(x)) return false;
             }
             return std::nullopt;
         default:

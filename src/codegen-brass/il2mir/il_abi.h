@@ -236,6 +236,9 @@ inline constexpr uint32_t kArithArmNumbers = 1;
 inline constexpr uint32_t kArithArmDouble0 = 2;
 inline constexpr uint32_t kArithArmDouble1 = 3;
 inline constexpr uint32_t kArithArmResultDouble = 4;
+inline constexpr uint32_t kLooseEqArmBools = 5;
+inline constexpr uint32_t kLooseEqArmStrings = 6;
+inline constexpr uint32_t kLooseEqArmObjects = 7;
 // A `.length` read's arms (opt/speculate/evidence.h kLengthArmArray and on):
 // answered from an Array's, a String's or a typed array's header.
 inline constexpr uint32_t kLengthArmArray = 1;

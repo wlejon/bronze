@@ -346,10 +346,69 @@ Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, Bronze
 // are also resolved inline before falling back to bronze_loose_eq.
 Value* lower_dynamic_loose_eq(PropertyLoweringHelper& prop, Builder& b, Value* op0, Value* op1) {
     if (prop.arms_marked()) {
-        const Arms a = open_arms(prop, b, "leq", both_numbers(b, op0, op1), "bronze_loose_eq", {op0, op1},
-                                 Type::i32(), true);
-        mark_operand_kinds(prop, b, a.prefix, {op0, op1});
-        return close_arms(b, a, b.build_eq(b.build_bitcast_f64_i64(op0), b.build_bitcast_f64_i64(op1)));
+        BasicBlock* cur = b.current_block();
+        const std::string prefix = "leqh_" + std::to_string(cur->parent()->next_block_id());
+        BasicBlock* num = b.append_block(prefix + "_num");
+        BasicBlock* non_num = b.append_block(prefix + "_nonnum");
+        BasicBlock* bools = b.append_block(prefix + "_bools");
+        BasicBlock* not_bools = b.append_block(prefix + "_notbools");
+        BasicBlock* strs = b.append_block(prefix + "_strs");
+        BasicBlock* not_strs = b.append_block(prefix + "_notstrs");
+        BasicBlock* objs = b.append_block(prefix + "_objs");
+        BasicBlock* slow = b.append_block(prefix + "_slow");
+        slow->set_cold();
+        BasicBlock* merge = b.append_block(prefix + "_merge");
+        Value* result = b.add_block_param(merge, Type::i32());
+
+        b.position_at_end(cur);
+        b.build_br_if(both_numbers(b, op0, op1), num, non_num);
+
+        b.position_at_end(num);
+        prop.arm_begin(b, kArithArmNumbers);
+        mark_operand_kinds(prop, b, prefix, {op0, op1});
+        b.build_br(merge, {b.build_eq(b.build_bitcast_f64_i64(op0), b.build_bitcast_f64_i64(op1))});
+
+        b.position_at_end(non_num);
+        Value* bool_mask = iconst64(b, ~uint64_t{1});
+        Value* k_false = iconst64(b, kBoolTag);
+        Value* both_bool = b.build_and(b.build_eq(b.build_and(op0, bool_mask), k_false),
+                                       b.build_eq(b.build_and(op1, bool_mask), k_false));
+        b.build_br_if(both_bool, bools, not_bools);
+
+        b.position_at_end(bools);
+        prop.arm_begin(b, kLooseEqArmBools);
+        b.build_br(merge, {b.build_eq(op0, op1)});
+
+        b.position_at_end(not_bools);
+        Value* shift = b.build_iconst_i64(BRONZE_ABI_VALUE_TAG_SHIFT);
+        Value* tag0 = b.build_lshr(op0, shift);
+        Value* tag1 = b.build_lshr(op1, shift);
+        Value* k_str_tag = b.build_iconst_i64(BRONZE_ABI_TAG_STRING);
+        Value* both_str = b.build_and(b.build_eq(tag0, k_str_tag), b.build_eq(tag1, k_str_tag));
+        b.build_br_if(both_str, strs, not_strs);
+
+        b.position_at_end(strs);
+        prop.arm_begin(b, kLooseEqArmStrings);
+        b.build_br(merge, {lower_dynamic_strict_eq(b, op0, op1)});
+
+        b.position_at_end(not_strs);
+        Value* max = iconst64(b, kBronzeNumberMaxBits);
+        Value* text_bits = iconst64(b, uint64_t{BRONZE_ABI_TAG_STRING} << BRONZE_ABI_VALUE_TAG_SHIFT);
+        Value* obj0 = b.build_and(b.build_ugt(op0, max), b.build_ult(op0, text_bits));
+        Value* obj1 = b.build_and(b.build_ugt(op1, max), b.build_ult(op1, text_bits));
+        b.build_br_if(b.build_and(obj0, obj1), objs, slow);
+
+        b.position_at_end(objs);
+        prop.arm_begin(b, kLooseEqArmObjects);
+        b.build_br(merge, {b.build_eq(op0, op1)});
+
+        b.position_at_end(slow);
+        prop.slow_arm(b);
+        Value* called = b.build_and(b.build_call("bronze_loose_eq", Type::i32(), {op0, op1}), b.build_iconst_i32(1));
+        b.build_br(merge, {called});
+
+        b.position_at_end(merge);
+        return result;
     }
     BasicBlock* cur = b.current_block();
     const std::string prefix = "leq_" + std::to_string(cur->parent()->next_block_id());

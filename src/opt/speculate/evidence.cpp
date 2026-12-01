@@ -464,6 +464,19 @@ std::optional<SitePlan> Evidence::planArith(uint32_t fn, const il::Instruction& 
                                             BlockId block, uint32_t index) const {
     (void)fn;
     const ArmEvidence arms = armEvidence(inst);
+    if (inst.op == il::Op::LooseEq && inst.operands.size() == 2 &&
+        refs.type(inst.operands[0]) == il::Type::Dynamic && refs.type(inst.operands[1]) == il::Type::Dynamic &&
+        (arms.looseBools || arms.looseStrings || arms.looseObjects)) {
+        SitePlan plan;
+        plan.kind = SiteKind::Arith;
+        plan.block = block;
+        plan.index = index;
+        plan.operandTags = {0, 0};
+        plan.form = arms.looseBools   ? ArithForm::BoolEq
+                  : arms.looseStrings ? ArithForm::StringEq
+                                      : ArithForm::ObjectEq;
+        return plan;
+    }
     std::vector<uint8_t> tags;
     size_t boxed = 0;
     for (ValueId v : inst.operands) {
@@ -512,6 +525,26 @@ Evidence::ArmEvidence Evidence::armEvidence(const il::Instruction& inst) const {
             }
             out.numbers = slowRan(site + kTruthyArmNumber);
             return out;
+        case il::Op::LooseEq: {
+            const bool nums = slowRan(site + kArithArmNumbers);
+            const bool bools = slowRan(site + kLooseEqArmBools);
+            const bool strs = slowRan(site + kLooseEqArmStrings);
+            const bool objs = slowRan(site + kLooseEqArmObjects);
+            const int kinds = (nums ? 1 : 0) + (bools ? 1 : 0) + (strs ? 1 : 0) + (objs ? 1 : 0);
+            if (kinds != 1) return out;
+            if (nums) {
+                out.numbers = true;
+                out.intKnown = true;
+                out.operandDouble[0] = slowRan(site + kArithArmDouble0);
+                out.operandDouble[1] = slowRan(site + kArithArmDouble1);
+                out.resultDouble = false;
+            } else {
+                out.looseBools = bools;
+                out.looseStrings = strs;
+                out.looseObjects = objs;
+            }
+            return out;
+        }
         default:
             if (!numericArms(inst)) return out;
             out.numbers = slowRan(site + kArithArmNumbers);
