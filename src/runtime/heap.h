@@ -235,7 +235,7 @@ inline void gcWriteBarrier(const void* slot, Value v) noexcept {
     if (!v.isPointer()) return;
     const gc_detail::BarrierHeaps& b = gc_detail::t_barrierHeaps;
     if (b.count == 1) {
-        b.heaps[0]->write_barrier_interior(reinterpret_cast<uintptr_t>(slot), v.rawBits());
+        b.heaps[0]->write_barrier_interior_ref(reinterpret_cast<uintptr_t>(slot), v.rawBits());
         return;
     }
     gc_detail::writeBarrierAnyHeap(reinterpret_cast<uintptr_t>(slot), v.rawBits());
@@ -263,7 +263,7 @@ inline void gcRememberObject(const void* object) noexcept {
 inline void gcShadeEdge(Value proto) noexcept {
     if (!proto.isPointer()) return;
     const gc_detail::BarrierHeaps& b = gc_detail::t_barrierHeaps;
-    for (uint32_t i = 0; i < b.count; ++i) b.heaps[i]->shade_reference(proto.rawBits());
+    for (uint32_t i = 0; i < b.count; ++i) b.heaps[i]->shade_reference_ref(proto.rawBits());
 }
 
 // Whether `v` names a young object on one of this thread's heaps. A store into
@@ -274,7 +274,7 @@ inline bool gcHoldsYoung(Value v) noexcept {
     if (!v.isPointer()) return false;
     const gc_detail::BarrierHeaps& b = gc_detail::t_barrierHeaps;
     for (uint32_t i = 0; i < b.count; ++i) {
-        if (b.heaps[i]->holds_young(v.rawBits())) return true;
+        if (b.heaps[i]->holds_young_ref(v.rawBits())) return true;
     }
     return false;
 }

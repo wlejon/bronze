@@ -51,7 +51,7 @@ void writeBarrierAnyHeap(uintptr_t slot, uint64_t bits) noexcept {
     const BarrierHeaps& b = t_barrierHeaps;
     for (uint32_t i = 0; i < b.count; ++i) {
         if (!b.heaps[i]->contains(slot)) continue;
-        b.heaps[i]->write_barrier_interior(slot, bits);
+        b.heaps[i]->write_barrier_interior_ref(slot, bits);
         return;
     }
 }
