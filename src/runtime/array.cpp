@@ -126,7 +126,11 @@ void ArrayHeader::appendRange(Heap& heap, Rooted<Value>& self, Rooted<Value>& sr
     ArrayHeader* out = self.get().asObject<ArrayHeader>();
     const Value* from = std::as_const(*src.get().asObject<ArrayHeader>()).elementsData() + start;
     HeapValue* to = out->elementsData() + at;
-    gcCopyValues(out->elementsBlock(), to, from, count);
+    if (numbers || heap.gc().is_young(reinterpret_cast<uintptr_t>(out->elementsBlock()))) {
+        std::memcpy(static_cast<void*>(to), from, static_cast<size_t>(count) * sizeof(Value));
+    } else {
+        gcCopyValues(out->elementsBlock(), to, from, count);
+    }
     if (numbers) {
         // A run of Numbers after Numbers: no hole among them to rewrite.
         out->reserved |= kElementsAreNumbers;

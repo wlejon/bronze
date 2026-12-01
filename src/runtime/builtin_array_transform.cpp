@@ -94,6 +94,100 @@ uint64_t arrayConcat(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "concat")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
+
+    // Single-allocation fast path when `this` and every item have no species/@@isConcatSpreadable
+    // hooks or prototype chain holes to consult: compute total length upfront, allocate once with
+    // zero hole fill, and bulk-copy young blocks with memcpy.
+    if (isArray(self.get())) {
+        const auto* selfArr = self.get().asObject<ArrayHeader>();
+        if (selfArr->isBare() && (selfArr->reserved & ArrayHeader::kHasCustomPrototype) == 0 &&
+            !rtArrayChainHoldsIndex(self.get())) {
+            uint64_t totalLen = selfArr->length;
+            bool allNumbers = selfArr->elementsAreNumbers();
+            const Shape* const plainRoot = rtPlainObjectShape();
+            bool fastOk = true;
+            for (uint32_t a = 0; a < args.count(); ++a) {
+                const Value v = args[a];
+                if (!v.isObject()) {
+                    totalLen += 1;
+                    allNumbers = allNumbers && v.isNumber();
+                } else {
+                    const auto* hdr = v.asObject<HeapObjectHeader>();
+                    if (hdr->flags == HeapKind::Array) {
+                        const auto* arr = v.asObject<ArrayHeader>();
+                        if (arr->isBare() && (arr->reserved & ArrayHeader::kHasCustomPrototype) == 0 &&
+                            !rtArrayChainHoldsIndex(v)) {
+                            totalLen += arr->length;
+                            allNumbers = allNumbers && arr->elementsAreNumbers();
+                        } else {
+                            fastOk = false;
+                            break;
+                        }
+                    } else if (hdr->flags == HeapKind::Plain) {
+                        const Shape* sh = v.asObject<ObjectHeader>()->shape;
+                        if (sh && !sh->isDictionary() && !sh->has_symbol_keys && sh->root == plainRoot) {
+                            totalLen += 1;
+                            allNumbers = false;
+                        } else {
+                            fastOk = false;
+                            break;
+                        }
+                    } else {
+                        fastOk = false;
+                        break;
+                    }
+                }
+            }
+            if (fastOk && totalLen < 1000000000ULL) {
+                Heap& heap = rtHeap();
+                if (totalLen == 0) {
+                    return Value::fromObject(ArrayHeader::create(heap, 0)).rawBits();
+                }
+                const auto len32 = static_cast<uint32_t>(totalLen);
+                Rooted<Value> out{Value::fromObject(ArrayHeader::create(heap, 0))};
+                HeapObjectHeader* block =
+                    heap.allocate(static_cast<size_t>(len32) * sizeof(Value), Tag::Object);
+                block->flags = allNumbers ? HeapKind::NumberBlock : HeapKind::ValueBlock;
+                ArrayHeader* outArr = out.get().asObject<ArrayHeader>();
+                HeapValue* dst = block->payload<HeapValue>();
+                const bool fastCopy =
+                    allNumbers || heap.gc().is_young(reinterpret_cast<uintptr_t>(block));
+                uint32_t pos = 0;
+                auto copyBare = [&](const ArrayHeader* src) {
+                    const uint32_t n = src->length;
+                    if (n == 0) return;
+                    const Value* from = std::as_const(*src).elementsData();
+                    if (fastCopy) {
+                        std::memcpy(static_cast<void*>(dst + pos), from, static_cast<size_t>(n) * sizeof(Value));
+                    } else {
+                        gcCopyValues(block, dst + pos, from, n);
+                    }
+                    pos += n;
+                };
+                copyBare(self.get().asObject<ArrayHeader>());
+                for (uint32_t a = 0; a < args.count(); ++a) {
+                    const Value v = args[a];
+                    if (isArray(v)) {
+                        copyBare(v.asObject<ArrayHeader>());
+                    } else if (fastCopy) {
+                        reinterpret_cast<Value*>(dst)[pos++] = v;
+                    } else {
+                        dst[pos++] = v;
+                    }
+                }
+                outArr->elements = Value::fromObject(block);
+                outArr->capacity = len32;
+                outArr->length = len32;
+                outArr->head_offset = 0;
+                if (allNumbers) {
+                    outArr->reserved |= ArrayHeader::kElementsAreNumbers;
+                    outArr->syncElementsKind();
+                }
+                return out.get().rawBits();
+            }
+        }
+    }
+
     Rooted<Value> out{rtArraySpeciesCreate(self, 0)};
 
     // A receiver at the bare array shape has %Array% for its species
