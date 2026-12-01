@@ -910,6 +910,33 @@ TEST_CASE("what a function given to a call outside reads, a field after a call, 
     }
 }
 
+TEST_CASE("a function handing on a closure is compared in what the closure's scopes hold") {
+    const char* oldSrc =
+        "export function mk(x) { const k = 1; return () => k; }\n"
+        "export function mk2(x) { const k = x + 1; const f = () => k; return f; }\n"
+        "export function mk3(x) { const o = { t: 1 }; return { get: () => o.t }; }\n"
+        "export function mk4(x) { let k = 1; const f = () => k; k = x; return f; }\n"
+        "export function same(x) { const k = x + 1; return () => k; }\n"
+        "export const api = (function () { const D = 5; function rd() { return D; } return { rd }; })();\n";
+    const char* newSrc =
+        "export function mk(x) { const k = 2; return () => k; }\n"
+        "export function mk2(x) { const k = x + 2; const f = () => k; return f; }\n"
+        "export function mk3(x) { const o = { t: 2 }; return { get: () => o.t }; }\n"
+        "export function mk4(x) { let k = 1; const f = () => k; k = x + 1; return f; }\n"
+        "export function same(x) { const k = 1 + x; return () => k; }\n"
+        "export const api = (function () { const D = 6; function rd() { return D; } return { rd }; })();\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"mk", "mk2", "mk3", "mk4"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    const auto* s = equivOf(rep, "same");
+    REQUIRE(s);
+    CHECK_MESSAGE(s->status == check::EquivStatus::Equivalent, s->detail);
+}
+
 TEST_CASE("a field compared with undefined or null may be missing or null") {
     const char* oldSrc =
         "export function d1(name, opts) {\n"

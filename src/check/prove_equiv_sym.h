@@ -193,6 +193,9 @@ private:
     void noteThrow(SymState& st, brass::verify::BVNodeId threw, const SymbolicHeapState& heapAt);
     // The heap a frame leaves: as at the throw where it threw.
     SymbolicHeapState leftHeap(SymState& st);
+    // Where a function made over a scope of this (top-level) run leaves it,
+    // what the run's variables hold is written as compared fields.
+    void exposeClosureScopes(SymState& st, brass::verify::BVNodeId ret, uint32_t retFnEnv);
     // Where a variable's value is kept in the heap: `__env<scope>.<slot>`,
     // `__local_env…` for a scope the call made.
     std::string envPath(uint64_t key) const;

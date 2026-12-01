@@ -219,6 +219,106 @@ void SymbolicIlBuilder::noteThrow(SymState& st, BVNodeId threw, const SymbolicHe
     st.threwCond = before ? ctx_.make_binary(BVOp::Or, st.threwCond, threw, 1) : threw;
 }
 
+namespace {
+void collectObjectTokens(const BVContext& ctx, BVNodeId n, std::vector<BVNodeId>& out, int depth);
+bool isLocalRoot(const std::string& root);
+}  // namespace
+
+void SymbolicIlBuilder::exposeClosureScopes(SymState& st, BVNodeId ret, uint32_t retFnEnv) {
+    // Does a function made over one of this run's scopes leave it (returned,
+    // stored, or given to a call outside)?
+    bool escapes = retFnEnv >= topEnvFloor_ && retFnEnv != 0;
+    auto scan = [&](BVNodeId root) {
+        if (escapes || root == 0 || root >= ctx_.nodes().size()) return;
+        std::vector<BVNodeId> cone;
+        std::vector<uint32_t> vars;
+        ctx_.compute_cone(root, cone, vars);
+        for (BVNodeId id : cone) {
+            const brass::verify::BVNode& n = ctx_.nodes()[id];
+            if (n.op != BVOp::Const || (n.imm >> 48) != 0x00F0u) continue;
+            const uint32_t env = static_cast<uint32_t>((n.imm >> 32) & 0xFFFFu);
+            if (env != 0 && env >= topEnvFloor_) escapes = true;
+        }
+    };
+    // (One left in an object of the run's own counts too: the object may be
+    // what it returns.)
+    scan(ret);
+    scan(st.heap.world);
+    for (const auto& [k, v] : st.heap.writes) scan(v);
+    for (const auto& [k, env] : st.heap.propFuncEnvs) {
+        if (env != 0 && env >= topEnvFloor_) escapes = true;
+    }
+    if (!escapes) return;
+    // The run's own objects its variables reach are read by it too: their
+    // fields are compared (under their own names; a field of one the run
+    // returns is compared already).
+    std::set<std::string> roots;
+    std::vector<std::string> work;
+    auto reachObj = [&](BVNodeId v) {
+        std::vector<BVNodeId> toks;
+        collectObjectTokens(ctx_, v, toks, 0);
+        for (BVNodeId t : toks) {
+            const std::string root = SymbolicHeapState::rootOfPath(heapTable_.pathOfToken(t));
+            if (isLocalRoot(root) && roots.insert(root).second) work.push_back(root);
+        }
+    };
+    for (const auto& [k, v] : st.envSlots) reachObj(v);
+    for (const auto& [k, p] : st.heap.envObjPaths) {
+        const std::string root = SymbolicHeapState::rootOfPath(st.heap.resolveObjPath(p));
+        if (isLocalRoot(root) && roots.insert(root).second) work.push_back(root);
+    }
+    while (!work.empty()) {
+        const std::string r = work.back();
+        work.pop_back();
+        for (const auto& [k, v] : st.heap.writes)
+            if (SymbolicHeapState::rootOfPath(k) == r) reachObj(v);
+        for (const auto& [k, to] : st.heap.propObjAliases)
+            if (SymbolicHeapState::rootOfPath(k) == r) {
+                const std::string root = SymbolicHeapState::rootOfPath(to);
+                if (isLocalRoot(root) && roots.insert(root).second) work.push_back(root);
+            }
+    }
+    std::vector<std::pair<std::string, BVNodeId>> objWrites;
+    for (const auto& [k, v] : st.heap.writes)
+        if (roots.count(SymbolicHeapState::rootOfPath(k))) objWrites.emplace_back("__closure_obj" + k, v);
+    for (auto& [k, v] : objWrites) st.heap.writes[k] = v;
+    for (const auto& [k, v] : std::map<std::string, BVNodeId>(st.heap.writeKinds.begin(), st.heap.writeKinds.end()))
+        if (roots.count(SymbolicHeapState::rootOfPath(k))) st.heap.writeKinds["__closure_obj" + k] = v;
+    for (const auto& [k, f] : std::map<std::string, uint32_t>(st.heap.propFuncRefs))
+        if (roots.count(SymbolicHeapState::rootOfPath(k))) {
+            const uint32_t env = st.heap.propFuncEnvs.count(k) ? st.heap.propFuncEnvs[k] : 0;
+            st.heap.writes["__closure_obj" + k] =
+                ctx_.make_const(0x00F0000000000000ULL | (static_cast<uint64_t>(env & 0xFFFFu) << 32) | f, 64);
+        }
+    // It reads what they hold when it runs: what each variable of the run
+    // holds at the end is compared too.
+    std::set<uint64_t> vars;
+    auto local = [&](uint64_t k) { return static_cast<uint32_t>(k >> 32) >= topEnvFloor_; };
+    for (const auto& [k, v] : st.envSlots) if (local(k)) vars.insert(k);
+    for (const auto& [k, v] : st.envFuncRefs) if (local(k)) vars.insert(k);
+    for (const auto& [k, v] : st.envArrays) if (local(k)) vars.insert(k);
+    for (uint64_t k : st.envUndef) if (local(k)) vars.insert(k);
+    for (uint64_t k : vars) {
+        const std::string path = "__closure_env" + std::to_string(k >> 32) + "." + std::to_string(k & 0xFFFFFFFFu);
+        BVNodeId v = zero64_;
+        BVNodeId kind = kindConst(kKindNumber);
+        if (auto it = st.envFuncRefs.find(k); it != st.envFuncRefs.end()) {
+            const uint32_t env = st.envFuncEnvs.count(k) ? st.envFuncEnvs[k] : 0;
+            v = ctx_.make_const(0x00F0000000000000ULL | (static_cast<uint64_t>(env & 0xFFFFu) << 32) | it->second, 64);
+        } else if (auto it2 = st.envSlots.find(k); it2 != st.envSlots.end()) {
+            v = it2->second;
+        }
+        if (auto it = st.envKinds.find(k); it != st.envKinds.end()) kind = it->second;
+        if (st.envUndef.count(k)) kind = kindConst(kKindNullish);
+        st.heap.writes[path] = v;
+        if (kind != kindConst(kKindNumber)) st.heap.writeKinds[path] = kind;
+        if (auto it = st.envArrays.find(k); it != st.envArrays.end()) {
+            st.heap.writes[path + "#len"] = ctx_.make_const(it->second.size(), 64);
+            for (size_t i = 0; i < it->second.size(); ++i) st.heap.writes[path + "[" + std::to_string(i) + "]"] = it->second[i];
+        }
+    }
+}
+
 SymbolicHeapState SymbolicIlBuilder::leftHeap(SymState& st) {
     if (!st.throwHeap || st.threwCond == 0 || st.threwCond == zero1_) return std::move(st.heap);
     // The compared fields as the throw left them where it threw; the rest

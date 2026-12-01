@@ -162,7 +162,9 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   scopes out, the same in both versions, so the pair is compared for every
   value they share (a closure setting one is undecided); a function its
   maker keeps in a variable set once, before the closure reading it is made
-  (`const f = () => ...`), is that function. Values carry their
+  (`const f = () => ...`), is that function. The maker, where such a
+  closure leaves it (returned, stored, given to a call), is compared in what
+  its variables, and the objects they hold, are left holding too. Values carry their
   type where the bits alone do not tell it, kept in a field, an element
   or a variable too: `null` is not
   `undefined` (but `==` it), `true` is not `1` under `===` nor left in a

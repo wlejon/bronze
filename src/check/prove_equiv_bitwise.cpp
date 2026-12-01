@@ -1173,6 +1173,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     break;
                 }
                 case Op::Throw:
+                    if (inlineDepth == 0 && !inModuleInit_) exposeClosureScopes(state, 0, 0);
                     return {true, {}, true, zero64_, leftHeap(state), {}, one1_, zero1_};
                 case Op::Jump:
                     if (!checkBackedgeLimit(blockId, inst.target.block, state)) {
@@ -1287,6 +1288,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     if (inlineDepth == 0 && !inModuleInit_ && !inst.operands.empty()) {
                         canonicalizeSeqReturn(inst.operands[0], state, retPath, ret);
                     }
+                    if (inlineDepth == 0 && !inModuleInit_) exposeClosureScopes(state, ret, retFnEnv);
                     BVNodeId pathThrew = (state.threwCond != 0) ? state.threwCond : zero1_;
                     BVNodeId pathExc = (state.exceededCond != 0) ? state.exceededCond : zero1_;
                     BVNodeId retKind = inst.operands.empty() ? kindConst(kKindNullish) : effKind(state, inst.operands[0]);
