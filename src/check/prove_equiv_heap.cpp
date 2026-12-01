@@ -503,6 +503,8 @@ void SymbolicHeapState::propagateEnvSet(uint64_t envKey, il::ValueId src) {
     auto it = objPaths.find(src);
     if (it != objPaths.end()) {
         envObjPaths[envKey] = it->second;
+    } else {
+        envObjPaths.erase(envKey);  // no longer the object it held
     }
 }
 

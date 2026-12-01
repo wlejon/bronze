@@ -541,6 +541,42 @@ TEST_CASE("a boolean or null kept in a field, an element or a loop variable stay
     }
 }
 
+TEST_CASE("a variable a closure or the module keeps: what a callee writes, its kind, what is left") {
+    auto rep = check::proveSourceEquiv(
+        "let count = 0;\n"
+        "let flag = true;\n"
+        "export function inc(a) { count = count + a; return 0; }\n"
+        "export function cw(a) { let f = 0; const g = () => { f = a; }; g(); return f; }\n"
+        "export function c1(a) { let f = a > 0; const g = () => f; return g() === true ? 1 : 2; }\n"
+        "export function c3(a) { return flag === true ? 1 : 2; }\n"
+        "export function same(a) { count = count + a; return count; }\n"
+        "export function cws(a) { let f = 0; const g = () => { f = a; }; g(); return f; }\n",
+        "let count = 0;\n"
+        "let flag = true;\n"
+        "export function inc(a) { return 0; }\n"
+        "export function cw(a) { let f = 0; const g = () => { f = a; }; g(); return 0; }\n"
+        "export function c1(a) { return 2; }\n"
+        "export function c3(a) { return 2; }\n"
+        "export function same(a) { count += a; return count; }\n"
+        "export function cws(a) { let f = 0; const g = () => { f = a; }; g(); return a; }\n");
+    for (const char* n : {"cw", "c1", "c3"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Counterexample, n, ": ", f->detail);
+    }
+    // A module variable one version writes: not equivalent (the replay
+    // does not see module variables, so it is not a counterexample).
+    const auto* inc = equivOf(rep, "inc");
+    REQUIRE(inc);
+    CHECK_MESSAGE(inc->status != check::EquivStatus::Equivalent, inc->detail);
+    CHECK_MESSAGE(inc->status != check::EquivStatus::Bounded, inc->detail);
+    for (const char* n : {"same", "cws"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("what a function does before it throws is compared") {
     auto rep = check::proveSourceEquiv(
         "export function w(o, t) { if (t < 0) { o.x = 1; throw 0; } return t; }\n"

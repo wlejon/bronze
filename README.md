@@ -126,8 +126,12 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   anonymous callbacks, are aligned in source order on those left unchanged,
   and one added or removed among them leaves its run, and what is inside it,
   unpaired (listed, not compared), unless a name only one function has in
-  each version still names it. Values carry their type where the bits
-  alone do not tell it, kept in a field or an element too: `null` is not
+  each version still names it. A variable of the module, or of a function
+  a closure was made in, is compared in what each version leaves in it
+  (one written by only one version is undecided, not a counterexample),
+  and a closure's write to it is seen by its caller. Values carry their
+  type where the bits alone do not tell it, kept in a field, an element
+  or a variable too: `null` is not
   `undefined` (but `==` it), `true` is not `1` under `===` nor left in a
   field in its place, and `typeof` and `Array.isArray` answer from what the
   value is: a parameter, or a field of one, is a number or an object (an

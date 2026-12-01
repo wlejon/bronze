@@ -950,6 +950,19 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     uint32_t newId = (inModuleInit_ && state.nextEnvId == 1) ? 0 : state.nextEnvId++;
                     if (newId != 0) state.envParent[newId] = parentId;
                     state.envIds[inst.result] = newId;
+                    if (!inModuleInit_) {
+                        // A fresh scope: nothing of one a callee numbered alike.
+                        const std::string pre = envPath(static_cast<uint64_t>(newId) << 32);
+                        const std::string scope = pre.substr(0, pre.rfind('.') + 1);
+                        for (auto* m : {&state.heap.writes, &state.heap.writeKinds}) {
+                            for (auto it = m->lower_bound(scope); it != m->end() && it->first.rfind(scope, 0) == 0;) {
+                                it = m->erase(it);
+                            }
+                        }
+                        for (auto it = state.envKinds.begin(); it != state.envKinds.end();) {
+                            it = (static_cast<uint32_t>(it->first >> 32) == newId) ? state.envKinds.erase(it) : std::next(it);
+                        }
+                    }
                     state.values[inst.result] = zero64_;
                     break;
                 }
@@ -972,6 +985,24 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         if (state.globalRefs.count(valId)) state.envGlobalRefs[key] = state.globalRefs[valId];
                         if (state.undefValues.count(valId)) state.envUndef.insert(key);
                         else state.envUndef.erase(key);
+                        const BVNodeId k = effKind(state, valId);
+                        if (k == kindConst(kKindNumber)) state.envKinds.erase(key);
+                        else state.envKinds[key] = k;
+                        if (!inModuleInit_) {
+                            // Kept in the heap too: a caller reads what its
+                            // callee wrote, and what outlives the call is
+                            // compared.
+                            if (inlineDepth > 0 && static_cast<uint32_t>(key >> 32) < state.envFloor &&
+                                (state.funcRefs.count(valId) || state.arrayValues.count(valId) ||
+                                 state.globalRefs.count(valId))) {
+                                return {false, "a function called stores a function or an array in its caller's variable",
+                                        false, zero64_, {}, {}, zero1_, zero1_};
+                            }
+                            const std::string p = envPath(key);
+                            state.heap.writes[p] = state.envSlots[key];
+                            if (k == kindConst(kKindNumber)) state.heap.writeKinds.erase(p);
+                            else state.heap.writeKinds[p] = k;
+                        }
                     }
                     break;
                 }
@@ -992,13 +1023,24 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     }
                     auto it = state.envSlots.find(key);
                     BVNodeId ev = (it != state.envSlots.end()) ? it->second : zero64_;
+                    if (auto kIt = state.envKinds.find(key); kIt != state.envKinds.end()) setKind(state, inst.result, kIt->second);
+                    bool fromHeap = false;
+                    if (!inModuleInit_) {
+                        // What a callee (or a branch) left there, with its kind.
+                        const std::string p = envPath(key);
+                        if (auto hIt = state.heap.writes.find(p); hIt != state.heap.writes.end()) {
+                            ev = hIt->second;
+                            setKind(state, inst.result, state.heap.kindAt(heapTable_, p));
+                            fromHeap = true;
+                        }
+                    }
                     state.values[inst.result] = ev;
                     state.heap.propagateEnvGet(key, inst.result);
                     if (state.envArrays.count(key)) state.arrayValues[inst.result] = state.envArrays[key];
                     if (state.envFuncRefs.count(key)) state.funcRefs[inst.result] = state.envFuncRefs[key];
                     if (state.envFuncEnvs.count(key)) state.funcEnvs[inst.result] = state.envFuncEnvs[key];
                     if (state.envGlobalRefs.count(key)) state.globalRefs[inst.result] = state.envGlobalRefs[key];
-                    if (state.envUndef.count(key)) state.undefValues.insert(inst.result);
+                    if (state.envUndef.count(key) && !fromHeap) state.undefValues.insert(inst.result);
                     if (std::string gotPath = state.heap.lookupObjPath(inst.result); !gotPath.empty()) {
                         for (const auto& [cv, cIdx] : state.ctorOf) {
                             if (state.heap.lookupObjPath(cv) == gotPath) {

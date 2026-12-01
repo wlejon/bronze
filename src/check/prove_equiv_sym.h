@@ -64,6 +64,11 @@ struct SymState {
     // concatenation, never a number's addition.
     std::unordered_set<il::ValueId> hashedStrings;
     std::unordered_set<uint64_t> envUndef;
+    // A variable's kind where it is not a number (`let flag = true`).
+    std::unordered_map<uint64_t, brass::verify::BVNodeId> envKinds;
+    // The first scope this frame made: a scope numbered below it is its
+    // caller's (or the module's).
+    uint32_t envFloor = 0;
     std::unordered_map<il::BlockId, uint32_t> loopHeaderVisits;
     bool symbolicLoopActive = false;
     uint32_t nextEnvId = 1;
@@ -139,6 +144,13 @@ private:
     uint32_t maxArrayBoundUsed_ = 0;
     uint32_t maxStringBoundUsed_ = 0;
     bool inModuleInit_ = false;
+    // The first scope the function under proof made: a variable in one
+    // below it (the module's, or one it was handed a closure over) outlives
+    // the call, and is compared in what each version leaves.
+    uint32_t topEnvFloor_ = 0;
+    // Where a variable's value is kept in the heap: `__env<scope>.<slot>`,
+    // `__local_env…` for a scope the call made.
+    std::string envPath(uint64_t key) const;
     SymState moduleState_;
 
     void initModuleState();

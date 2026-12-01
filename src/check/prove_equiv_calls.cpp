@@ -60,6 +60,7 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
         for (const auto& [k, v] : callerEnvState->envFuncRefs) initState.envFuncRefs[k] = v;
         for (const auto& [k, v] : callerEnvState->envFuncEnvs) initState.envFuncEnvs[k] = v;
         for (uint64_t k : callerEnvState->envUndef) initState.envUndef.insert(k);
+        for (const auto& [k, v] : callerEnvState->envKinds) initState.envKinds[k] = v;
         initState.nextEnvId = std::max(initState.nextEnvId, callerEnvState->nextEnvId);
         for (const auto& [k, v] : callerEnvState->funcCapturedEnvs) initState.funcCapturedEnvs[k] = v;
         for (const auto& [k, v] : callerEnvState->protoToCtor) initState.protoToCtor[k] = v;
@@ -151,8 +152,16 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
         }
     }
     initState.heap.initFunctionHeap(heapTable_, fn, initState.values, thisPath, callerArgPaths);
+    initState.envFloor = initState.nextEnvId;
+    if (inlineDepth == 0 && !inModuleInit_) topEnvFloor_ = initState.nextEnvId;
     auto out = evalBlockPath(fn, 0, std::move(initState), 0, inlineDepth);
     return out;
+}
+
+std::string SymbolicIlBuilder::envPath(uint64_t key) const {
+    const uint32_t id = static_cast<uint32_t>(key >> 32);
+    return std::string(id >= topEnvFloor_ ? "__local_env" : "__env") + std::to_string(id) + "." +
+           std::to_string(key & 0xFFFFFFFFu);
 }
 
 void SymbolicIlBuilder::initModuleState() {
@@ -367,6 +376,7 @@ void SymbolicIlBuilder::saveModuleInitSnapshot(const SymState& state) {
     for (const auto& [k, v] : state.envFuncRefs) moduleState_.envFuncRefs[k] = v;
     for (const auto& [k, v] : state.envFuncEnvs) moduleState_.envFuncEnvs[k] = v;
     for (uint64_t k : state.envUndef) moduleState_.envUndef.insert(k);
+    for (const auto& [k, v] : state.envKinds) moduleState_.envKinds[k] = v;
     moduleState_.nextEnvId = std::max(moduleState_.nextEnvId, state.nextEnvId);
     for (const auto& [k, v] : state.funcCapturedEnvs) moduleState_.funcCapturedEnvs[k] = v;
     for (const auto& [k, v] : state.protoToCtor) moduleState_.protoToCtor[k] = v;
@@ -522,6 +532,9 @@ SymEvalOutcome SymbolicIlBuilder::invokeCallee(const il::Function& callee,
                                  : ctx_.make_binary(BVOp::Or, state.exceededCond, sub.exceededBoundNode);
     }
     state.heap.propObjAliases = std::move(sub.finalHeap.propObjAliases);
+    // Which object a variable holds, as the callee (handed the caller's)
+    // left it: it may have assigned one of its caller's.
+    if (!inModuleInit_) state.heap.envObjPaths = std::move(sub.finalHeap.envObjPaths);
     state.heap.propFuncRefs = std::move(sub.finalHeap.propFuncRefs);
     state.heap.propFuncEnvs = std::move(sub.finalHeap.propFuncEnvs);
     state.heap.propGlobalRefs = std::move(sub.finalHeap.propGlobalRefs);
@@ -538,6 +551,7 @@ SymEvalOutcome SymbolicIlBuilder::invokeCallee(const il::Function& callee,
         for (const auto& [k, v] : moduleState_.envParent) state.envParent[k] = v;
         for (const auto& [k, v] : moduleState_.envFuncRefs) state.envFuncRefs[k] = v;
         for (const auto& [k, v] : moduleState_.envFuncEnvs) state.envFuncEnvs[k] = v;
+        for (const auto& [k, v] : moduleState_.envKinds) state.envKinds[k] = v;
         state.nextEnvId = std::max(state.nextEnvId, moduleState_.nextEnvId);
         for (const auto& [k, v] : moduleState_.funcCapturedEnvs) state.funcCapturedEnvs[k] = v;
         for (const auto& [k, v] : moduleState_.protoToCtor) state.protoToCtor[k] = v;
