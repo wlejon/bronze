@@ -79,7 +79,8 @@ bool tryCachedPlainElemSet(Value objVal, uint64_t idxBits, uint64_t valBits, boo
             (next->key.string() == matchedArenaKey ||
              (next->key.isString() && next->key.string()->equals(*matchedArenaKey)))) {
             noteShapeLeave(sh, next, ShapeLeave::Add);
-            if (slot < ObjectHeader::kOverflowSlot) {
+            if (slot < ObjectHeader::kOverflowSlot ||
+                (slot - ObjectHeader::kOverflowSlot) < obj->overflowCapacity()) {
                 obj->shape = next;
                 obj->setSlot(slot, val);
                 return true;

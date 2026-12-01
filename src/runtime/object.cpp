@@ -18,6 +18,7 @@
 #include "runtime/slot_repr.h"
 #include "runtime/shape_leave.h"
 
+#include <algorithm>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -239,10 +240,11 @@ ObjectHeader* ObjectHeader::createWithInternalSlots(Heap& heap, NonMovingArena& 
 
     // The internal slots are initialized with the inline ones and by the same
     // loop: every payload word is a Value, and `undefined` is what an unset
-    // internal slot reads as.
-    HeapValue* slots = obj->slotsData();
+    // internal slot reads as. Non-pointer constant needs no write barrier.
+    Value* rawSlots = reinterpret_cast<Value*>(obj->slotsData());
+    const Value undef = Value::fromUndefined();
     for (uint32_t i = 0; i < inline_slots + count; ++i) {
-        slots[i] = Value::fromUndefined();
+        rawSlots[i] = undef;
     }
     return obj;
 }
@@ -256,12 +258,22 @@ ObjectHeader* ObjectHeader::ensureOverflow(Heap& heap, Rooted<Value>& self, uint
     if (needed <= cap) {
         return obj;
     }
+    Shape* root = (obj->shape && !obj->shape->isDictionary()) ? obj->shape->root : nullptr;
+    const bool trackHint = root != nullptr && !runtime::rtIsPlainObjectRoot(root);
+    uint32_t target = needed;
+    if (trackHint) {
+        const uint32_t hint = std::min<uint32_t>(root->run_overflow_hint, Shape::kDictionaryThreshold);
+        if (hint > target) target = hint;
+    }
     // A first block as big as asked, from 8: a copy that sizes its target
     // once (spread_plain.cpp) asks for what it needs, and an object grown a
     // key at a time doubles from there.
-    uint32_t new_cap = cap ? cap * 2 : (needed < 8 ? 8 : needed);
-    while (new_cap < needed) {
+    uint32_t new_cap = cap ? cap * 2 : (target < 8 ? 8 : target);
+    while (new_cap < target) {
         new_cap *= 2;
+    }
+    if (trackHint && root->run_overflow_hint < new_cap && new_cap <= Shape::kDictionaryThreshold) {
+        root->run_overflow_hint = new_cap;
     }
     HeapObjectHeader* block = heap.allocate(new_cap * sizeof(Value), Tag::Object);
     // A kind of its own, and not the zero `Heap::allocate` leaves behind: the
@@ -273,19 +285,26 @@ ObjectHeader* ObjectHeader::ensureOverflow(Heap& heap, Rooted<Value>& self, uint
     block->flags = HeapKind::SlotBlock;
     obj = self.get().asObject<ObjectHeader>();
 
-    HeapValue* slots = block->payload<HeapValue>();
+    Value* rawSlots = block->payload<Value>();
     uint32_t i = 0;
     if (obj->overflow.isPointer()) {
         // A raw copy, deliberately not a slot-by-slot `setSlot`: the bits in
         // the old block are already in the representation the shape names, and
         // growing storage changes no property's representation.
-        const HeapValue* old_slots = obj->overflow.asObject<HeapObjectHeader>()->payload<HeapValue>();
-        for (; i < cap; ++i) {
-            slots[i] = old_slots[i];
+        const Value* old_raw = obj->overflow.asObject<HeapObjectHeader>()->payload<Value>();
+        if (heap.is_movable(block)) {
+            std::memcpy(rawSlots, old_raw, cap * sizeof(Value));
+            i = cap;
+        } else {
+            HeapValue* slots = block->payload<HeapValue>();
+            for (; i < cap; ++i) {
+                slots[i] = old_raw[i];
+            }
         }
     }
+    const Value undef = Value::fromUndefined();
     for (; i < new_cap; ++i) {
-        slots[i] = Value::fromUndefined();
+        rawSlots[i] = undef;
     }
     obj->overflow = Value::fromObject(block);
     return obj;

@@ -531,10 +531,131 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
     fn->rebuild_cfg_predecessors();
 }
 
+void build_private_stub(Function* fn, bool is_set) {
+    Builder b(*fn->parent());
+    b.set_function(fn);
+    const std::string p = is_set ? "ps_" : "pg_";
+
+    BasicBlock* entry = b.append_block("entry");
+    Value* table = b.add_block_param(entry, Type::i64());
+    Value* obj = b.add_block_param(entry, Type::i64());
+    Value* val = is_set ? b.add_block_param(entry, Type::i64()) : nullptr;
+    Value* key_id = b.add_block_param(entry, Type::i32());
+
+    BasicBlock* bb_obj = b.append_block(p + "obj");
+    BasicBlock* bb_idx = b.append_block(p + "idx");
+    BasicBlock* bb_epoch = b.append_block(p + "epoch");
+    BasicBlock* bb_reloc = b.append_block(p + "reloc");
+    BasicBlock* bb_reloc_cmp = b.append_block(p + "reloc_cmp");
+    BasicBlock* bb_anchor = b.append_block(p + "anchor");
+    BasicBlock* bb_probe_init = b.append_block(p + "probe_init");
+    BasicBlock* bb_probe = b.append_block(p + "probe");
+    Value* b_idx = b.add_block_param(bb_probe, Type::i32());
+    Value* step = b.add_block_param(bb_probe, Type::i32());
+    BasicBlock* bb_bucket = b.append_block(p + "bucket");
+    BasicBlock* bb_cmp = b.append_block(p + "cmp");
+    Value* slot_p1 = b.add_block_param(bb_cmp, Type::i32());
+    BasicBlock* bb_hit = b.append_block(p + "hit");
+    Value* hit_slot = b.add_block_param(bb_hit, Type::i64());
+    BasicBlock* bb_next = b.append_block(p + "next");
+    BasicBlock* bb_done = is_set ? b.append_block(p + "done") : nullptr;
+    BasicBlock* bb_slow = b.append_block(p + "slow");
+    bb_slow->set_cold();
+
+    b.position_at_end(entry);
+    Value* tptr = b.build_xor(table, imm64(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* optr = b.build_xor(obj, imm64(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* both_obj = b.build_and(b.build_ult(tptr, imm64(b, kPayloadLimit)), b.build_ult(optr, imm64(b, kPayloadLimit)));
+    b.build_br_if(both_obj, bb_obj, bb_slow);
+
+    b.position_at_end(bb_obj);
+    Value* hdr_ok = b.build_eq(b.build_load(Type::i32(), tptr, 0), imm32(b, kPlainHeaderLow));
+    Value* sz_ok = b.build_eq(b.build_load(Type::i32(), tptr, BRONZE_ABI_HDR_SIZE_OFFSET), imm32(b, kMapHeaderBytes));
+    b.build_br_if(b.build_and(hdr_ok, sz_ok), bb_idx, bb_slow);
+
+    b.position_at_end(bb_idx);
+    Value* idx_ptr = b.build_xor(b.build_load(Type::i64(), tptr, BRONZE_ABI_MAP_HEADER_INDEX_OFFSET),
+                                 imm64(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* entries_ptr = b.build_xor(b.build_load(Type::i64(), tptr, BRONZE_ABI_MAP_HEADER_ENTRIES_OFFSET),
+                                     imm64(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* ptrs_ok = b.build_and(b.build_ult(idx_ptr, imm64(b, kPayloadLimit)),
+                                 b.build_ult(entries_ptr, imm64(b, kPayloadLimit)));
+    b.build_br_if(ptrs_ok, bb_epoch, bb_slow);
+
+    b.position_at_end(bb_epoch);
+    Value* tls_base = read_tls(b);
+    Value* idx_epoch = b.build_load(Type::i64(), tptr, BRONZE_ABI_MAP_HEADER_INDEX_EPOCH_OFFSET);
+    Value* stable = b.build_eq(idx_epoch, imm64(b, static_cast<int64_t>(kStableIndexBits)));
+    b.build_br_if(stable, bb_anchor, bb_reloc);
+
+    b.position_at_end(bb_reloc);
+    Value* ep_ptr = b.build_load(Type::i64(), tls_base, BRONZE_TLS_RELOCATION_EPOCH_PTR_OFF);
+    b.build_br_if(b.build_ne(ep_ptr, imm64(b, 0)), bb_reloc_cmp, bb_slow);
+
+    b.position_at_end(bb_reloc_cmp);
+    Value* cur_epoch_bits = b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(b.build_load(Type::i64(), ep_ptr, 0)));
+    b.build_br_if(b.build_eq(idx_epoch, cur_epoch_bits), bb_anchor, bb_slow);
+
+    b.position_at_end(bb_anchor);
+    Value* idx_anchor = b.build_load(Type::i64(), tptr, BRONZE_ABI_MAP_HEADER_INDEX_ANCHOR_OFFSET);
+    Value* anchor_ok = b.build_eq(idx_anchor, b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(tptr)));
+    Value* idx_bytes = b.build_sub(b.build_load(Type::i32(), idx_ptr, BRONZE_ABI_HDR_SIZE_OFFSET),
+                                   imm32(b, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES)));
+    Value* bucket_count = b.build_lshr(idx_bytes, imm32(b, 2));
+    b.build_br_if(b.build_and(anchor_ok, b.build_ne(bucket_count, imm32(b, 0))), bb_probe_init, bb_slow);
+
+    b.position_at_end(bb_probe_init);
+    Value* mask = b.build_sub(bucket_count, imm32(b, 1));
+    Value* start_b = b.build_and(b.build_trunc_i32(build_mix64(b, obj)), mask);
+    b.build_br(bb_probe, {start_b, imm32(b, 0)});
+
+    b.position_at_end(bb_probe);
+    b.build_br_if(b.build_ult(step, imm32(b, kMaxCollectionProbeSteps)), bb_bucket, bb_slow);
+
+    b.position_at_end(bb_bucket);
+    Value* sp1 = b.build_load_indexed(Type::i32(), idx_ptr, b.build_zext_i64(b_idx), 4,
+                                      static_cast<int32_t>(BRONZE_ABI_HDR_BYTES));
+    b.build_br_if(b.build_eq(sp1, imm32(b, 0)), bb_slow, {}, bb_cmp, {sp1});
+
+    b.position_at_end(bb_cmp);
+    Value* slot = b.build_zext_i64(b.build_sub(slot_p1, imm32(b, 1)));
+    Value* cand = b.build_load_indexed(Type::i64(), entries_ptr, b.build_shl(slot, imm64(b, 1)), 8,
+                                       static_cast<int32_t>(BRONZE_ABI_HDR_BYTES));
+    b.build_br_if(b.build_eq(cand, obj), bb_hit, {slot}, bb_next, {});
+
+    b.position_at_end(bb_next);
+    b.build_br(bb_probe, {b.build_and(b.build_add(b_idx, imm32(b, 1)), mask), b.build_add(step, imm32(b, 1))});
+
+    b.position_at_end(bb_hit);
+    Value* val_idx = b.build_add(b.build_shl(hit_slot, imm64(b, 1)), imm64(b, 1));
+    if (!is_set) {
+        b.build_ret(b.build_load_indexed(Type::i64(), entries_ptr, val_idx, 8,
+                                         static_cast<int32_t>(BRONZE_ABI_HDR_BYTES)));
+    } else {
+        b.build_store_indexed(Type::i64(), entries_ptr, val_idx, 8, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES), val);
+        emit_entry_write_barrier(b, entries_ptr, val_idx, val, bb_done, "ps_priv_wb");
+        b.position_at_end(bb_done);
+        b.build_ret_void();
+    }
+
+    b.position_at_end(bb_slow);
+    if (!is_set) {
+        b.build_ret(b.build_call("bronze_private_get", Type::i64(), {table, obj, key_id}));
+    } else {
+        b.build_call("bronze_private_set", Type::void_type(), {table, obj, val, key_id});
+        b.build_ret_void();
+    }
+    fn->rebuild_cfg_predecessors();
+}
+
 }  // namespace
 
 void build_collection_op_stub(Function* fn) { build_collection_stub(fn, /*is_set_stub=*/false); }
 
 void build_collection_set_stub(Function* fn) { build_collection_stub(fn, /*is_set_stub=*/true); }
+
+void build_private_get_stub(Function* fn) { build_private_stub(fn, /*is_set=*/false); }
+
+void build_private_set_stub(Function* fn) { build_private_stub(fn, /*is_set=*/true); }
 
 }  // namespace il2mir

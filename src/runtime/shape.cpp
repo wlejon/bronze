@@ -234,9 +234,37 @@ Shape* Shape::addProperty(NonMovingArena& arena, Heap& heap, Rooted<Value>& name
     PropertyKey stored = incoming;
     if (!incoming.isSymbol()) {
         stored = PropertyKey{};
-        forEachTransitionFor(*this, incoming, [&](const ShapeTransition& trans) {
-            if (!stored.valid() && trans.key.matches(incoming)) stored = trans.key;
-        });
+        if (!isDictionary()) {
+            const SlotRepr effDesired =
+                (is_accessor || nextSlotIndex(1u) >= kSlotReprLimit) ? SlotRepr::Boxed : desired;
+            Shape* next_shape = nullptr;
+            Shape* boxed_edge = nullptr;
+            forEachTransitionFor(*this, incoming, [&](const ShapeTransition& trans) {
+                if (!trans.key.matches(incoming)) return;
+                if (!stored.valid()) stored = trans.key;
+                if (trans.enumerable != is_enumerable || trans.accessor != is_accessor ||
+                    trans.writable != is_writable || trans.configurable != is_configurable) {
+                    return;
+                }
+                if (trans.repr == SlotRepr::Boxed) boxed_edge = trans.next_shape;
+                if (trans.repr == effDesired) next_shape = trans.next_shape;
+            });
+            if (next_shape != nullptr && effDesired != SlotRepr::Boxed && next_shape->repr_generalized) {
+                next_shape = boxed_edge;
+            }
+            if (next_shape != nullptr) {
+                out_slot = next_shape->slot_index;
+                if (used_as_prototype) next_shape->used_as_prototype = true;
+                noteKeyAddedToPrototype(used_as_prototype, stored);
+                g_shapeTransitions.store(g_shapeTransitions.load(std::memory_order_relaxed) + 1,
+                                         std::memory_order_relaxed);
+                return next_shape;
+            }
+        } else {
+            forEachTransitionFor(*this, incoming, [&](const ShapeTransition& trans) {
+                if (!stored.valid() && trans.key.matches(incoming)) stored = trans.key;
+            });
+        }
         if (!stored.valid()) stored = PropertyKey::forString(StringHeader::internToArena(arena, incoming.string()));
     }
     const size_t edgesBefore = transitions.size();

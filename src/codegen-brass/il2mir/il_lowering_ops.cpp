@@ -937,7 +937,7 @@ bool lower_ops_instruction(
             Value* obj = lowering->ensure_type(get_opd(1), Type::i64(), b);
             uint32_t key_idx = inst_ast.string_literal.empty() ? inst_ast.index : lowering->find_key_constant(inst_ast.string_literal);
             Value* key_id = lowering->get_key_id(b, key_idx);
-            res_val = b.build_call("bronze_private_get", Type::i64(), {table, obj, key_id});
+            res_val = b.build_call(lowering->prop_lowering().stub_sym(kPrivateGetStub), Type::i64(), {table, obj, key_id});
             return true;
         }
 
@@ -956,7 +956,7 @@ bool lower_ops_instruction(
             Value* val = lowering->ensure_type(get_opd(2), Type::i64(), b);
             uint32_t key_idx = inst_ast.string_literal.empty() ? inst_ast.index : lowering->find_key_constant(inst_ast.string_literal);
             Value* key_id = lowering->get_key_id(b, key_idx);
-            b.build_call("bronze_private_set", Type::void_type(), {table, obj, val, key_id});
+            b.build_call(lowering->prop_lowering().stub_sym(kPrivateSetStub), Type::void_type(), {table, obj, val, key_id});
             res_val = nullptr;
             return true;
         }

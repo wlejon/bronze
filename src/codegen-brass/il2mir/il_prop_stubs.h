@@ -136,4 +136,14 @@ void build_collection_op_stub(Function* fn);
 constexpr const char* kCollectionSetStub = "__bronze_collection_set_stub";
 void build_collection_set_stub(Function* fn);
 
+// (i64 table, i64 obj, i32 keyId) -> i64: fast inline private-field read
+// (identity-keyed MapHeader lookup), falling back to bronze_private_get.
+constexpr const char* kPrivateGetStub = "__bronze_private_get_stub";
+void build_private_get_stub(Function* fn);
+
+// (i64 table, i64 obj, i64 val, i32 keyId) -> void: fast inline private-field
+// overwrite + write barrier, falling back to bronze_private_set.
+constexpr const char* kPrivateSetStub = "__bronze_private_set_stub";
+void build_private_set_stub(Function* fn);
+
 }  // namespace il2mir

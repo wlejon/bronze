@@ -161,14 +161,21 @@ uint64_t bronze_private_get(uint64_t tableBits, uint64_t objBits, uint32_t nameK
 // error the early rules make unreachable — so the update MapHeader::set would
 // perform for a repeated key is not a path a program can reach.
 void bronze_private_add(uint64_t tableBits, uint64_t objBits, uint64_t valueBits) {
-    Rooted<Value> table{Value(tableBits)};
+    const Value rawTable(tableBits);
+    const Value rawObj(objBits);
+    const Value rawVal(valueBits);
+    if (isPrivateTable(rawTable) && rawObj.isObject() &&
+        map_probe::setFast<true>(rtHeap(), rawTable.asObject<MapHeader>(), rawObj, rawVal)) {
+        return;
+    }
+    Rooted<Value> table{rawTable};
     requireTable(table.get(), "private.add");
-    Rooted<Value> obj{Value(objBits)};
+    Rooted<Value> obj{rawObj};
     if (!obj.get().isObject()) {
         fatal("internal: private.add on a receiver that is not an object");
     }
-    Rooted<Value> val{Value(valueBits)};
-    MapHeader::set(rtHeap(), table, obj, val);
+    Rooted<Value> val{rawVal};
+    MapHeader::setAfterFastMiss(rtHeap(), table, obj, val);
 }
 
 // 6.2.12.3 PrivateSet for a field: the element must already be there. A write
