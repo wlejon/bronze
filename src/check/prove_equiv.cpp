@@ -367,6 +367,7 @@ struct Aliasing {
     std::vector<std::string> argRoot;               // per parameter: the object it is, or ""
     std::vector<std::string> argToken;              // per parameter: the object whose token is its value, or ""
     std::map<std::string, std::string> seeds;       // field path -> the object it is (itself: its own token)
+    bool grouped = false;                           // some objects are one (else: each its own token)
 };
 
 // The objects a run read or wrote through, and those it wrote a field of.
@@ -470,6 +471,20 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         objs->receivers = heapTable.receivers();
         objs->written = heapTable.written();
         objs->compared = heapTable.compared();
+        // Every write either version leaves (a builtin's too: push, fill)
+        // is to a field of an object it used.
+        for (const SymbolicHeapState* h : {&oldFinalHeap, &newFinalHeap}) {
+            for (const auto& [key, v] : h->writes) {
+                (void)v;
+                const size_t dot = key.rfind('.');
+                if (dot == std::string::npos || dot == 0) continue;
+                // A field that holds another object is that object (its
+                // copied keys are reached through the alias).
+                const std::string obj = h->resolveObjPath(key.substr(0, dot));
+                objs->written.insert(obj);
+                objs->receivers.insert(obj);
+            }
+        }
         for (const std::string& r : objs->receivers) {
             if (heapTable.isStringRoot(r) || oldFinalHeap.isStringPath(r) || newFinalHeap.isStringPath(r)) {
                 objs->strings.insert(r);
@@ -477,7 +492,7 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         }
     }
 
-    const bool aliased = al != nullptr;
+    const bool aliased = al != nullptr && al->grouped;
     if (!oldOk || !newOk || oldHitUnroll || newHitUnroll) {
         // The inductive proof has no aliasing of its own: only the unaliased run takes it.
         auto indRes = aliased ? FunctionEquivResult{}
@@ -831,34 +846,36 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
         return a < b;
     });
 
-    // The unaliased run's counterexample: parameters used as objects whose
-    // values (their identities) are equal are one object.
-    if (base.status == EquivStatus::Counterexample) {
-        std::vector<std::vector<size_t>> same;
+    // Where identities are compared, the unaliased run is run again with each
+    // object its own token: distinct objects are never ===, and objects that
+    // are one are the groupings' (where their fields are one from the start;
+    // the unaliased run's own `a === b`, an equality of two values, kept their
+    // fields apart up to it).
+    auto isCompared = [&](const std::string& p) {
+        for (const auto& [a, b] : objs.compared) {
+            if (a == p || b == p) return true;
+        }
+        return false;
+    };
+    bool identity = false;
+    for (const std::string& n : nodes) identity = identity || isCompared(n);
+    if (identity) {
+        Aliasing apart;
+        apart.argRoot.assign(numParams, std::string());
+        apart.argToken.assign(numParams, std::string());
         for (const std::string& n : nodes) {
             const int64_t i = paramIndex(n);
-            if (i < 0 || static_cast<size_t>(i) >= base.counterexampleArgs.size()) continue;
-            bool placed = false;
-            for (auto& g : same) {
-                if (base.counterexampleArgs[g[0]] == base.counterexampleArgs[static_cast<size_t>(i)]) {
-                    g.push_back(static_cast<size_t>(i));
-                    placed = true;
-                    break;
-                }
+            if (i >= 0 && static_cast<size_t>(i) < numParams) {
+                apart.argRoot[static_cast<size_t>(i)] = n;
+                apart.argToken[static_cast<size_t>(i)] = n;
+            } else if (pathDepth(n) > 0) {
+                apart.seeds[n] = n;
             }
-            if (!placed) same.push_back({static_cast<size_t>(i)});
         }
-        for (const auto& g : same) {
-            if (g.size() < 2) continue;
-            base.sameObjectAs.resize(numParams);
-            std::vector<std::string> names;
-            for (size_t m : g) {
-                names.push_back(display("arg_" + std::to_string(m)));
-                if (m != g[0]) base.sameObjectAs[m] = display("arg_" + std::to_string(g[0]));
-            }
-            base.sameObjects.push_back(std::move(names));
-        }
-        return base;
+        RunObjects again;
+        base = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise, domainMin, domainMax,
+                                          &apart, &again);
+        objs.written.insert(again.written.begin(), again.written.end());
     }
     if (base.status != EquivStatus::Equivalent && base.status != EquivStatus::Bounded) return base;
     // An object at a computed index is not one path: `a[i]` may be `a[0]` or
@@ -916,7 +933,7 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
         for (const auto& [g, members] : groups) {
             if (members.size() < 2) continue;
             for (size_t m : members) {
-                matters = matters || nodes[m] == "this" || objs.written.count(nodes[m]) > 0;
+                matters = matters || nodes[m] == "this" || objs.written.count(nodes[m]) > 0 || isCompared(nodes[m]);
             }
         }
         if (!matters) continue;
@@ -953,11 +970,23 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
         }
 
         Aliasing al;
+        al.grouped = true;
         al.argRoot.assign(numParams, std::string());
         al.argToken.assign(numParams, std::string());
         std::vector<std::vector<std::string>> together;
         for (const auto& [g, members] : groups) {
-            if (members.size() < 2) continue;
+            if (members.size() < 2) {
+                // Alone, but its identity is compared: its own object, as in the unaliased run.
+                const std::string& p = nodes[members.front()];
+                if (!identity) continue;
+                if (const int64_t i = paramIndex(p); i >= 0 && static_cast<size_t>(i) < numParams) {
+                    al.argToken[static_cast<size_t>(i)] = p;
+                    al.argRoot[static_cast<size_t>(i)] = p;   // the replay's object for it
+                } else if (pathDepth(p) > 0) {
+                    al.seeds[structPath(members.front())] = structPath(members.front());
+                }
+                continue;
+            }
             const std::string rep = structPath(members.front());
             std::vector<std::string> names;
             for (size_t m : members) {
@@ -1000,7 +1029,8 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
         if (r.status == EquivStatus::Counterexample) {
             r.sameObjectAs.assign(numParams, std::string());
             for (size_t i = 0; i < numParams; ++i) {
-                if (!al.argRoot[i].empty()) r.sameObjectAs[i] = display(al.argRoot[i]);
+                const std::string own = "arg_" + std::to_string(i);
+                if (!al.argRoot[i].empty() && al.argRoot[i] != own) r.sameObjectAs[i] = display(al.argRoot[i]);
             }
             // A parameter that is its group's representative is the group's
             // receiver or field (`v` is `this.p`).

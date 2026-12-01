@@ -181,6 +181,32 @@ TEST_CASE("this: identity, fields that are objects, and the least aliasing are c
           std::string::npos);
 }
 
+TEST_CASE("this: objects that are one share their fields from the start, builtins' writes included") {
+    auto rep = check::proveSourceEquiv(
+        "function push(a, b) { a.push(1); return b.length; }\n"
+        "function eqWrite(a, b) { b.x = 2; a.x = 1; return a === b ? b.x : 1; }\n"
+        "function eqWriteDiff(a, b) { b.x = 2; a.x = 1; return a === b ? b.x : 0; }\n"
+        "function pqEq() { this.q.x = 2; this.p.x = 1; return this.p === this.q ? this.q.x : 1; }\n"
+        "function stored(a, b) { a.p = b; b.x = 2; return a.p.x; }",
+        "function push(a, b) { const n = b.length; a.push(1); return n; }\n"
+        "function eqWrite(a, b) { b.x = 2; a.x = 1; return 1; }\n"
+        "function eqWriteDiff(a, b) { b.x = 2; a.x = 1; return 0; }\n"
+        "function pqEq() { this.q.x = 2; this.p.x = 1; return 1; }\n"
+        "function stored(a, b) { a.p = b; b.x = 2; return 2; }");
+    auto get = [&](const char* n) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        return f;
+    };
+    // a.push writes a's length, which b.length reads when a is b.
+    CHECK(get("push")->status == check::EquivStatus::Counterexample);
+    // a === b with both writes made to one object: b.x is 1, as the new one returns.
+    CHECK_MESSAGE(get("eqWrite")->status == check::EquivStatus::Equivalent, get("eqWrite")->detail);
+    CHECK(get("eqWriteDiff")->status == check::EquivStatus::Counterexample);
+    CHECK_MESSAGE(get("pqEq")->status == check::EquivStatus::Equivalent, get("pqEq")->detail);
+    CHECK_MESSAGE(get("stored")->status == check::EquivStatus::Equivalent, get("stored")->detail);
+}
+
 TEST_CASE("this: a class's methods call its own methods, not a builtin of the same name") {
     const char* oldSrc =
         "class V {\n"
