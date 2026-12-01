@@ -665,8 +665,12 @@ bool lower_ops_instruction(
                 // operands with different bits is a correct path, so the bits
                 // decide; one compare in place of the String arm's loads.
                 constexpr int64_t kIdentityDispatch = 1;
+                constexpr int64_t kInternedOrUndefRhs = 2;
                 if (inst_ast.imm_i64 == kIdentityDispatch) {
                     res_val = b.build_eq(op0, op1);
+                } else if (inst_ast.imm_i64 == kInternedOrUndefRhs && lowering &&
+                           !lowering->prop_lowering().arms_marked()) {
+                    res_val = lower_interned_string_strict_eq(b, op0, op1, /*lit_is_string=*/false);
                 } else if ((str0 || str1) && !lowering->prop_lowering().arms_marked()) {
                     if (str0 && str1) {
                         res_val = b.build_eq(op0, op1);

@@ -36,6 +36,7 @@
 #include "opt/core/cfg_edit.h"
 #include "opt/core/uses.h"
 #include "opt/redundancy/jobs.h"
+#include "opt/redundancy/location.h"
 
 namespace bronze::opt::redundancy {
 
@@ -473,7 +474,7 @@ bool runDeadCode(JobContext& ctx) {
 
 bool optimizeStringCompareChains(JobContext& ctx) {
     il::Function& fn = ctx.fn;
-    if (fn.blocks.size() < 2) return false;
+    if (fn.blocks.empty()) return false;
     const DefUse defs(fn);
     const Cfg cfg(fn);
     // Do not hoist a StringInternProbe across a ResumePoint of G: resuming
@@ -481,10 +482,17 @@ bool optimizeStringCompareChains(JobContext& ctx) {
     // is not in the point's state operand list (matching runValueWalk).
     std::vector<BlockId> resumed;
     std::vector<uint32_t> blockResumeCount(fn.blocks.size(), 0);
+    std::vector<uint8_t> isModEnv(fn.valueCount, 0);
     for (size_t b = 0; b < fn.blocks.size(); ++b) {
         uint32_t count = 0;
         for (const il::Instruction& inst : fn.blocks[b].instructions) {
             if (inst.op == Op::ResumePoint) ++count;
+            if (inst.op == Op::ModuleEnvGet && inst.result != il::kNoValue && inst.result < isModEnv.size()) {
+                isModEnv[inst.result] = 1;
+            } else if (inst.op == Op::ModuleEnvSet && !inst.operands.empty() &&
+                       inst.operands[0] < isModEnv.size()) {
+                isModEnv[inst.operands[0]] = 1;
+            }
         }
         if (count != 0) {
             resumed.push_back(static_cast<BlockId>(b));
@@ -497,38 +505,74 @@ bool optimizeStringCompareChains(JobContext& ctx) {
         const il::Instruction* d = defs.defInstIs(fn, v, Op::Box);
         return d != nullptr && d->boxType == il::Type::Str && d->operands.empty();
     };
+    auto isModEnvRead = [&](il::ValueId v) -> const il::Instruction* {
+        if (ctx.moduleAlias == nullptr) return nullptr;
+        const il::Instruction* d = defs.defInst(fn, v);
+        if (d == nullptr || (d->op != Op::EnvGet && d->op != Op::EnvGetTdz) || d->envDepth != 0 ||
+            d->operands.empty() || d->operands[0] >= isModEnv.size() || !isModEnv[d->operands[0]]) {
+            return nullptr;
+        }
+        return d;
+    };
+    auto isModInternedStr = [&](il::ValueId v) -> bool {
+        const il::Instruction* d = isModEnvRead(v);
+        return d != nullptr && ctx.moduleAlias->isInternedStringOrUndefSlot(d->envIndex, d->envImmutable);
+    };
+    auto isModIdentityOnly = [&](il::ValueId v) -> bool {
+        const il::Instruction* d = isModEnvRead(v);
+        return d != nullptr && ctx.moduleAlias->isIdentityOnlySlot(d->envIndex, d->envImmutable);
+    };
 
     struct Site {
         BlockId block;
         size_t instIdx;
         uint32_t resumeEpoch;
         uint8_t subjectSlot;
+        bool fromModSlot;
     };
     auto dominatesWithoutResume = [&](const Site& a, const Site& b) -> bool {
         if (a.block == b.block) return a.instIdx <= b.instIdx && a.resumeEpoch == b.resumeEpoch;
         return a.resumeEpoch == blockResumeCount[a.block] && dom.dominates(a.block, b.block);
     };
 
+    bool changed = false;
     std::map<il::ValueId, std::vector<Site>> bySubject;
     for (BlockId b : cfg.rpo()) {
         if (fn.blocks[b].cold) continue;
-        const auto& insts = fn.blocks[b].instructions;
+        auto& insts = fn.blocks[b].instructions;
         uint32_t epoch = 0;
         for (size_t i = 0; i < insts.size(); ++i) {
-            const il::Instruction& inst = insts[i];
+            il::Instruction& inst = insts[i];
             if (inst.op == Op::ResumePoint) {
                 ++epoch;
                 continue;
             }
             if (inst.op != Op::StrictEq || inst.immI32 != 0 || inst.operands.size() != 2) continue;
-            const bool c0 = isBoxStrConst(inst.operands[0]);
-            const bool c1 = isBoxStrConst(inst.operands[1]);
+            const il::ValueId op0 = inst.operands[0];
+            const il::ValueId op1 = inst.operands[1];
+            if (defs.type(op0) != il::Type::Dynamic || defs.type(op1) != il::Type::Dynamic) continue;
+            if (isModIdentityOnly(op0) || isModIdentityOnly(op1)) {
+                inst.immI32 = il::kStrictEqIdentityDispatch;
+                changed = true;
+                continue;
+            }
+            const bool str0 = isBoxStrConst(op0);
+            const bool str1 = isBoxStrConst(op1);
+            const bool mod0 = !str0 && isModInternedStr(op0);
+            const bool mod1 = !str1 && isModInternedStr(op1);
+            const bool c0 = str0 || mod0;
+            const bool c1 = str1 || mod1;
+            if (c0 && c1) {
+                inst.immI32 = il::kStrictEqIdentityDispatch;
+                changed = true;
+                continue;
+            }
             if (c0 == c1) continue;
             const uint8_t subjectSlot = c0 ? 1 : 0;
+            const bool fromModSlot = c0 ? mod0 : mod1;
             const il::ValueId subj = inst.operands[subjectSlot];
-            if (defs.type(subj) != il::Type::Dynamic) continue;
             if (defs.defInstIs(fn, subj, Op::StringInternProbe) != nullptr) continue;
-            bySubject[subj].push_back(Site{b, i, epoch, subjectSlot});
+            bySubject[subj].push_back(Site{b, i, epoch, subjectSlot, fromModSlot});
         }
     }
 
@@ -548,8 +592,20 @@ bool optimizeStringCompareChains(JobContext& ctx) {
     std::vector<PendingProbe> probes;
     std::vector<PendingRewrite> rewrites;
 
+    auto rewriteSingletonModSite = [&](const Site& s) {
+        il::Instruction& inst = fn.blocks[s.block].instructions[s.instIdx];
+        if (s.subjectSlot == 1) std::swap(inst.operands[0], inst.operands[1]);
+        inst.immI32 = il::kStrictEqInternedOrUndefRhs;
+        changed = true;
+    };
+
     for (const auto& [subj, sites] : bySubject) {
-        if (sites.size() < 2) continue;
+        if (sites.size() < 2) {
+            if (sites.size() == 1 && sites[0].fromModSlot) {
+                rewriteSingletonModSite(sites[0]);
+            }
+            continue;
+        }
         std::vector<size_t> root(sites.size(), 0);
         for (size_t k = 0; k < sites.size(); ++k) {
             size_t best = k;
@@ -564,7 +620,12 @@ bool optimizeStringCompareChains(JobContext& ctx) {
         std::map<size_t, std::vector<size_t>> clusters;
         for (size_t k = 0; k < sites.size(); ++k) clusters[root[k]].push_back(k);
         for (const auto& [rootIdx, members] : clusters) {
-            if (members.size() < 2) continue;
+            if (members.size() < 2) {
+                if (members.size() == 1 && sites[members[0]].fromModSlot) {
+                    rewriteSingletonModSite(sites[members[0]]);
+                }
+                continue;
+            }
             const BlockId headBlock = sites[rootIdx].block;
             const size_t firstIdx = sites[rootIdx].instIdx;
             const il::ValueId probeId = newValue(fn);
@@ -576,7 +637,7 @@ bool optimizeStringCompareChains(JobContext& ctx) {
         }
     }
 
-    if (probes.empty()) return false;
+    if (probes.empty()) return changed;
 
     for (const PendingRewrite& rw : rewrites) {
         il::Instruction& inst = fn.blocks[rw.block].instructions[rw.instIdx];

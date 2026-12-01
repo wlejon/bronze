@@ -203,6 +203,24 @@ bool isFreshAllocationSource(const il::Instruction* def, const std::vector<uint8
            freshReturns[canonical[def->calleeIndex]] != 0;
 }
 
+bool isBoxStrLiteral(const il::Instruction* def) {
+    return def != nullptr && def->op == Op::Box && def->boxType == il::Type::Str && def->operands.empty();
+}
+
+bool isIdentityOnlySource(const il::Instruction* def, const std::vector<uint8_t>& freshReturns,
+                          const std::vector<uint32_t>& canonical) {
+    if (def == nullptr) return false;
+    switch (def->op) {
+        case Op::ConstUndefined:
+        case Op::ConstNull:
+        case Op::ConstBool:
+        case Op::CreateFunction:
+            return true;
+        default:
+            return isFreshAllocationSource(def, freshReturns, canonical);
+    }
+}
+
 bool valueEscapesInFunction(const il::Function& fn, ValueId v) {
     for (const il::Block& block : fn.blocks) {
         for (const il::Instruction& inst : block.instructions) {
@@ -279,14 +297,19 @@ ModuleAliasInfo::ModuleAliasInfo(const il::Module& module) {
         if (!changed) break;
     }
 
-    // Pass 2: module-scope env slots written once with a single-use fresh alloc.
+    // Pass 2: module-scope env slots written once with a single-use fresh alloc,
+    // or only ever written with interned string literals / identity-only values.
     size_t moduleEnvSetCount = 0;
+    size_t modFnIdx = numFns;
     for (size_t f = 0; f < numFns; ++f) {
         const il::Function& fn = module.functions[f];
         if (fn.isExternal || fn.isSpeculated()) continue;
         for (const il::Block& block : fn.blocks) {
             for (const il::Instruction& inst : block.instructions) {
-                if (inst.op == Op::ModuleEnvSet) ++moduleEnvSetCount;
+                if (inst.op == Op::ModuleEnvSet) {
+                    ++moduleEnvSetCount;
+                    modFnIdx = f;
+                }
             }
         }
     }
@@ -295,12 +318,24 @@ ModuleAliasInfo::ModuleAliasInfo(const il::Module& module) {
     std::vector<uint32_t> writeCount;
     std::vector<uint8_t> disqualified;
     std::vector<uint8_t> singleFresh;
+    std::vector<uint8_t> hasStrWrite;
+    std::vector<uint8_t> strBadMod;
+    std::vector<uint8_t> strDepthBad;
+    std::vector<uint8_t> hasIdWrite;
+    std::vector<uint8_t> idBadMod;
+    std::vector<uint8_t> idDepthBad;
     auto ensureSlot = [&](uint32_t slot) {
         if (slot >= writeCount.size()) {
             const size_t next = static_cast<size_t>(slot) + 1;
             writeCount.resize(next, 0);
             disqualified.resize(next, 0);
             singleFresh.resize(next, 0);
+            hasStrWrite.resize(next, 0);
+            strBadMod.resize(next, 0);
+            strDepthBad.resize(next, 0);
+            hasIdWrite.resize(next, 0);
+            idBadMod.resize(next, 0);
+            idDepthBad.resize(next, 0);
         }
     };
 
@@ -331,10 +366,71 @@ ModuleAliasInfo::ModuleAliasInfo(const il::Module& module) {
             }
         }
 
+        std::vector<int32_t> envDepthToMod;
+        if (f == modFnIdx) {
+            envDepthToMod.assign(n, -1);
+            for (size_t v = 0; v < n; ++v) {
+                if (isModEnv[v]) envDepthToMod[v] = 0;
+            }
+            for (int round = 0; round < 8; ++round) {
+                bool changed = false;
+                for (const il::Block& block : fn.blocks) {
+                    for (const il::Instruction& inst : block.instructions) {
+                        if (inst.op != Op::EnvCreate || inst.result == kNoValue || inst.result >= n ||
+                            inst.operands.empty() || inst.operands[0] >= n || envDepthToMod[inst.operands[0]] < 0) {
+                            continue;
+                        }
+                        const int32_t nextDepth = envDepthToMod[inst.operands[0]] + 1;
+                        if (envDepthToMod[inst.result] != nextDepth) {
+                            envDepthToMod[inst.result] = nextDepth;
+                            changed = true;
+                        }
+                    }
+                }
+                if (!changed) break;
+            }
+        }
+
         for (const il::Block& block : fn.blocks) {
             for (const il::Instruction& inst : block.instructions) {
                 if (inst.op != Op::EnvSet && inst.op != Op::EnvInitTdz) continue;
                 ensureSlot(inst.envIndex);
+                if (inst.op == Op::EnvSet) {
+                    const il::Instruction* valDef =
+                        (inst.operands.size() >= 2 && inst.operands[1] < n) ? defs[inst.operands[1]] : nullptr;
+                    const bool isUndef = valDef != nullptr && valDef->op == Op::ConstUndefined;
+                    const bool isStr = isBoxStrLiteral(valDef);
+                    const bool isId = isIdentityOnlySource(valDef, freshReturns_, canonical_);
+                    const ValueId base = !inst.operands.empty() ? inst.operands[0] : kNoValue;
+                    const uint32_t slot = inst.envIndex;
+                    if (f == modFnIdx) {
+                        const int32_t d = base < n ? envDepthToMod[base] : -1;
+                        if (d >= 0) {
+                            if (static_cast<uint32_t>(d) == inst.envDepth) {
+                                if (isStr) hasStrWrite[slot] = 1;
+                                else if (!isUndef) strBadMod[slot] = 1;
+                                if (isId) hasIdWrite[slot] = 1;
+                                else idBadMod[slot] = 1;
+                            }
+                        } else {
+                            if (!isStr && !isUndef) strBadMod[slot] = 1;
+                            if (!isId) idBadMod[slot] = 1;
+                        }
+                    } else {
+                        if (inst.envDepth == 0 && base < n && isModEnv[base]) {
+                            if (isStr) hasStrWrite[slot] = 1;
+                            else if (!isUndef) strBadMod[slot] = 1;
+                            if (isId) hasIdWrite[slot] = 1;
+                            else idBadMod[slot] = 1;
+                        } else if (inst.envDepth == 0 && base < n && defs[base] != nullptr &&
+                                   defs[base]->op == Op::EnvCreate) {
+                            // Local env write inside `f`: cannot reach `ModuleEnv`.
+                        } else {
+                            if (!isStr && !isUndef) strDepthBad[slot] = 1;
+                            if (!isId) idDepthBad[slot] = 1;
+                        }
+                    }
+                }
                 if (inst.envDepth > 0) {
                     disqualified[inst.envIndex] = 1;
                     continue;
@@ -362,11 +458,21 @@ ModuleAliasInfo::ModuleAliasInfo(const il::Module& module) {
     }
 
     distinctSlots_.assign(writeCount.size(), 0);
+    strModSlots_.assign(writeCount.size(), 0);
+    idModSlots_.assign(writeCount.size(), 0);
     for (size_t idx = 0; idx < writeCount.size(); ++idx) {
         if (writeCount[idx] == 1 && singleFresh[idx] && !disqualified[idx]) {
             distinctSlots_[idx] = 1;
         }
+        if (hasStrWrite[idx] && !strBadMod[idx]) {
+            strModSlots_[idx] = 1;
+        }
+        if (hasIdWrite[idx] && !idBadMod[idx]) {
+            idModSlots_[idx] = 1;
+        }
     }
+    strDepthBad_ = std::move(strDepthBad);
+    idDepthBad_ = std::move(idDepthBad);
 }
 
 bool ModuleAliasInfo::isDistinctSlot(uint32_t envIndex) const {
@@ -376,6 +482,18 @@ bool ModuleAliasInfo::isDistinctSlot(uint32_t envIndex) const {
 bool ModuleAliasInfo::returnsFreshAlloc(uint32_t calleeIndex) const {
     if (calleeIndex >= canonical_.size()) return false;
     return freshReturns_[canonical_[calleeIndex]] != 0;
+}
+
+bool ModuleAliasInfo::isInternedStringOrUndefSlot(uint32_t envIndex, bool readIsImmutable) const {
+    if (envIndex >= strModSlots_.size() || !strModSlots_[envIndex]) return false;
+    if (readIsImmutable) return true;
+    return envIndex < strDepthBad_.size() && !strDepthBad_[envIndex];
+}
+
+bool ModuleAliasInfo::isIdentityOnlySlot(uint32_t envIndex, bool readIsImmutable) const {
+    if (envIndex >= idModSlots_.size() || !idModSlots_[envIndex]) return false;
+    if (readIsImmutable) return true;
+    return envIndex < idDepthBad_.size() && !idDepthBad_[envIndex];
 }
 
 AliasInfo::AliasInfo(const il::Function& fn, const DomTree* dom, const ModuleAliasInfo* moduleAlias)

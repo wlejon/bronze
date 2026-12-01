@@ -96,20 +96,28 @@ struct Access {
 };
 
 // Module-wide alias facts computed once before runRedundancyModule:
-// which functions always return a fresh allocation, and which module-scope
+// which functions always return a fresh allocation, which module-scope
 // env slots (envDepth == 0 of the single ModuleEnvSet record) are initialized
-// once from a single-use fresh allocation and never written elsewhere.
+// once from a single-use fresh allocation and never written elsewhere, and
+// which module-scope env slots only ever hold interned string literals or
+// identity-only values (`undefined`, `null`, `bool`, functions, fresh allocs).
 class ModuleAliasInfo {
 public:
     explicit ModuleAliasInfo(const il::Module& module);
 
     bool isDistinctSlot(uint32_t envIndex) const;
     bool returnsFreshAlloc(uint32_t calleeIndex) const;
+    bool isInternedStringOrUndefSlot(uint32_t envIndex, bool readIsImmutable) const;
+    bool isIdentityOnlySlot(uint32_t envIndex, bool readIsImmutable) const;
 
 private:
     std::vector<uint8_t> distinctSlots_;
     std::vector<uint8_t> freshReturns_;
     std::vector<uint32_t> canonical_;
+    std::vector<uint8_t> strModSlots_;
+    std::vector<uint8_t> strDepthBad_;
+    std::vector<uint8_t> idModSlots_;
+    std::vector<uint8_t> idDepthBad_;
 };
 
 // Which values are fresh non-escaping allocations, and which hold an i32

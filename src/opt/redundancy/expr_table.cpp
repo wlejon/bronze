@@ -24,11 +24,12 @@ bool isCommutative(const il::Instruction& inst) {
             return inst.type != il::Type::Dynamic;
         case Op::CmpEq:
         case Op::CmpNe:
-        case Op::StrictEq:
         case Op::PtrEq:
         case Op::AddWouldOvf:
         case Op::MulWouldOvf:
             return true;
+        case Op::StrictEq:
+            return inst.immI32 <= il::kStrictEqIdentityDispatch;
         default:
             return false;
     }

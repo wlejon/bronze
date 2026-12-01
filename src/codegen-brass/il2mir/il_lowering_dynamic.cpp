@@ -74,17 +74,17 @@ Value* build_strings_differ(Builder& b, Value* s0, Value* s1) {
                       b.build_and(b.build_and(both_hashed, no_builder), hash_differ));
 }
 
-Value* lower_interned_string_strict_eq(Builder& b, Value* other, Value* lit) {
+Value* lower_interned_string_strict_eq(Builder& b, Value* other, Value* lit, bool lit_is_string) {
     constexpr uint64_t kStringTagBits = uint64_t{BRONZE_ABI_TAG_STRING} << BRONZE_ABI_VALUE_TAG_SHIFT;
     constexpr int64_t kPayloadLimit = int64_t{1} << BRONZE_ABI_VALUE_TAG_SHIFT;
     BasicBlock* cur = b.current_block();
     const std::string prefix = "iseq_" + std::to_string(cur->parent()->next_block_id());
     BasicBlock* differ = b.append_block(prefix + "_differ");
     BasicBlock* str_chk = b.append_block(prefix + "_strchk");
-    BasicBlock* str_slow = b.append_block(prefix + "_slow");
+    BasicBlock* str_slow = lit_is_string ? b.append_block(prefix + "_slow") : nullptr;
     BasicBlock* call_helper = b.append_block(prefix + "_helper");
     BasicBlock* merge = b.append_block(prefix + "_merge");
-    str_slow->set_cold();
+    if (str_slow) str_slow->set_cold();
     call_helper->set_cold();
     Value* result = b.add_block_param(merge, Type::i32());
 
@@ -100,11 +100,13 @@ Value* lower_interned_string_strict_eq(Builder& b, Value* other, Value* lit) {
     Value* is_interned =
         b.build_ne(b.build_and(h0, b.build_iconst_i32(static_cast<int32_t>(BRONZE_ABI_STRING_INTERNED_BIT << 16))),
                    b.build_iconst_i32(0));
-    b.build_br_if(is_interned, merge, {b.build_iconst_i32(0)}, str_slow, {});
+    b.build_br_if(is_interned, merge, {b.build_iconst_i32(0)}, str_slow ? str_slow : call_helper, {});
 
-    b.position_at_end(str_slow);
-    Value* s_lit = b.build_xor(lit, b.build_iconst_i64(static_cast<int64_t>(kStringTagBits)));
-    b.build_br_if(build_strings_differ(b, s_other, s_lit), merge, {b.build_iconst_i32(0)}, call_helper, {});
+    if (str_slow) {
+        b.position_at_end(str_slow);
+        Value* s_lit = b.build_xor(lit, b.build_iconst_i64(static_cast<int64_t>(kStringTagBits)));
+        b.build_br_if(build_strings_differ(b, s_other, s_lit), merge, {b.build_iconst_i32(0)}, call_helper, {});
+    }
 
     b.position_at_end(call_helper);
     b.build_br(merge, {b.build_and(b.build_call("bronze_strict_eq", Type::i32(), {other, lit}),
@@ -395,16 +397,14 @@ Value* lower_string_intern_probe(Builder& b, Value* v) {
     BasicBlock* cur = b.current_block();
     const std::string prefix = "iprobe_" + std::to_string(cur->parent()->next_block_id());
     BasicBlock* bb_str = b.append_block(prefix + "_str");
-    BasicBlock* bb_notstr = b.append_block(prefix + "_notstr");
     BasicBlock* bb_slow = b.append_block(prefix + "_slow");
     BasicBlock* bb_merge = b.append_block(prefix + "_merge");
-    bb_notstr->set_cold();
     bb_slow->set_cold();
     Value* result = b.add_block_param(bb_merge, Type::i64());
 
     b.position_at_end(cur);
     Value* s = b.build_xor(v, b.build_iconst_i64(static_cast<int64_t>(kStringTagBits)));
-    b.build_br_if(b.build_ult(s, b.build_iconst_i64(kPayloadLimit)), bb_str, {}, bb_notstr, {});
+    b.build_br_if(b.build_ult(s, b.build_iconst_i64(kPayloadLimit)), bb_str, {}, bb_merge, {v});
 
     b.position_at_end(bb_str);
     Value* h0 = b.build_load(Type::i32(), s, 0);
@@ -412,9 +412,6 @@ Value* lower_string_intern_probe(Builder& b, Value* v) {
         b.build_ne(b.build_and(h0, b.build_iconst_i32(static_cast<int32_t>(BRONZE_ABI_STRING_INTERNED_BIT << 16))),
                    b.build_iconst_i32(0));
     b.build_br_if(is_interned, bb_merge, {v}, bb_slow, {});
-
-    b.position_at_end(bb_notstr);
-    b.build_br(bb_merge, {b.build_iconst_i64(static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS))});
 
     b.position_at_end(bb_slow);
     b.build_br(bb_merge, {b.build_call("bronze_find_interned_string", Type::i64(), {v})});

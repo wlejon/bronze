@@ -852,7 +852,9 @@ enum class Op : uint8_t {
     IsPlainFunction,
     // a: dynamic = string.intern_probe %v. Read-only lookup returning an
     // arena-interned string content-equal to %v when %v is a string whose text
-    // is already in the arena's intern table, else `undefined`. Pure, total.
+    // is already in the arena's intern table, BRONZE_ABI_HOLE_BITS when %v is a
+    // non-interned string absent from the intern table, and %v unchanged when
+    // %v is not a string. Pure, total.
     StringInternProbe,
 };
 
@@ -877,6 +879,10 @@ inline constexpr int32_t kToStrKeepNumber = 1;
 // The flag on `strict.eq`'s immI32 indicating both string sides are canonicalized
 // (interned literal vs string.intern_probe result), so bit equality suffices.
 inline constexpr int32_t kStrictEqIdentityDispatch = 1;
+// The flag on `strict.eq`'s immI32 indicating operand 1 is guaranteed to be
+// either `undefined` or an interned string (never a Number, BigInt, or
+// non-interned string), so fast bit/tag checks suffice without NaN/Number paths.
+inline constexpr int32_t kStrictEqInternedOrUndefRhs = 2;
 
 // The last op, for the serializer's range check.
 inline constexpr Op kLastOp = Op::StringInternProbe;

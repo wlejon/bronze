@@ -36,8 +36,9 @@ Value* lower_dynamic_to_numeric(PropertyLoweringHelper& prop, Builder& b, Value*
 // `arms`: the instruction's slow arm (il_property.h slow_branch), the
 // helper's call here and in lower_dynamic_truthy.
 Value* lower_dynamic_strict_eq(Builder& b, Value* op0, Value* op1, PropertyLoweringHelper* arms = nullptr);
-// Fast strict equality when one operand is a known arena-interned literal.
-Value* lower_interned_string_strict_eq(Builder& b, Value* other, Value* lit);
+// Fast strict equality when one operand is a known arena-interned literal
+// (or when `lit_is_string` is false, either `undefined` or an interned string).
+Value* lower_interned_string_strict_eq(Builder& b, Value* other, Value* lit, bool lit_is_string = true);
 // ToBoolean of a dynamic (i64) value as an i32 0/1, inline for every operand
 // whose answer is its bits.
 Value* lower_dynamic_truthy(Builder& b, Value* v, PropertyLoweringHelper* arms = nullptr);
@@ -63,7 +64,9 @@ bool is_nullish_constant(const Value* v);
 // to hold different text, as an i32.
 Value* build_strings_differ(Builder& b, Value* s0, Value* s1);
 // Read-only intern probe: returns an arena-interned string equal to `v` if `v`
-// is an interned string or matches one in the arena table, else `undefined`.
+// is an interned string or matches one in the arena table, BRONZE_ABI_HOLE_BITS
+// if `v` is an uninterned string not in the arena table, or `v` unchanged if
+// `v` is not a string.
 Value* lower_string_intern_probe(Builder& b, Value* v);
 
 } // namespace il2mir
