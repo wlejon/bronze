@@ -446,6 +446,69 @@ TEST_CASE("a call result compared, tested for nullish or read, and instanceof on
     }
 }
 
+TEST_CASE("typeof, null, booleans under === and Array.isArray answer as JS does") {
+    auto rep = check::proveSourceEquiv(
+        "export function tb(a, b) { return typeof (a < b) === 'boolean' ? 1 : 2; }\n"
+        "export function to(a) { const o = {x: a}; return typeof o === 'object' ? 1 : 2; }\n"
+        "export function nu(a) { return null === undefined ? 1 : 2; }\n"
+        "export function lnu(a) { return null == undefined ? 1 : 2; }\n"
+        "export function bt(a) { return true === 1 ? 1 : 2; }\n"
+        "export function phi(a) { const v = a ? null : undefined; return v === null ? 1 : 2; }\n"
+        "export function tn(a) { return typeof null; }\n"
+        "export function ia(a) { const o = [a]; return Array.isArray(o) ? 1 : 2; }\n"
+        "export function ib(a, b) { return (a < b) === true ? 1 : 2; }\n"
+        "export function rn(a) { return a ? null : undefined; }\n",
+        "export function tb(a, b) { return 1; }\n"
+        "export function to(a) { return 1; }\n"
+        "export function nu(a) { return 1; }\n"
+        "export function lnu(a) { return 1; }\n"
+        "export function bt(a) { return 1; }\n"
+        "export function phi(a) { return 1; }\n"
+        "export function tn(a) { return 'undefined'; }\n"
+        "export function ia(a) { return 1; }\n"
+        "export function ib(a, b) { return a < b ? 1 : 2; }\n"
+        "export function rn(a) { return undefined; }\n");
+    for (const char* n : {"tb", "to", "lnu", "ia", "ib"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    // null is not undefined under ===, nor returned; true is not 1; typeof
+    // null is 'object'.
+    for (const char* n : {"nu", "bt", "phi", "tn", "rn"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Counterexample, n, ": ", f->detail);
+    }
+    // A parameter is a number or an object: `typeof a` in a switch, kept in
+    // a variable, or tested, the same whichever way it is asked; and not
+    // known to be either.
+    auto given = check::proveSourceEquiv(
+        "export function s1(a) { switch (typeof a) { case 'number': return 1; case 'object': return 2; default: return 3; } }\n"
+        "export function s2(a) { const t = typeof a; return t === 'object' ? 1 : 0; }\n"
+        "export function s3(a) { return typeof a === 'object' ? 1 : 0; }\n"
+        "export function s4(a) { const t = typeof a; return t === 'object' ? 1 : 0; }\n"
+        "export function s5(a) { return typeof a; }\n"
+        "export function s6(a) { return typeof a === 'number' ? 1 : 0; }\n",
+        "export function s1(a) { return typeof a === 'number' ? 1 : (typeof a === 'object' ? 2 : 3); }\n"
+        "export function s2(a) { return typeof a === 'object' ? 1 : 0; }\n"
+        "export function s3(a) { return typeof a !== 'number' ? 1 : 0; }\n"
+        "export function s4(a) { return typeof a === 'number' ? 1 : 0; }\n"
+        "export function s5(a) { return 'number'; }\n"
+        "export function s6(a) { return typeof a === 'object' ? 0 : 1; }\n");
+    for (const char* n : {"s1", "s2", "s3", "s6"}) {
+        const auto* f = equivOf(given, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    for (const char* n : {"s4", "s5"}) {
+        const auto* f = equivOf(given, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("what a function does before it throws is compared") {
     auto rep = check::proveSourceEquiv(
         "export function w(o, t) { if (t < 0) { o.x = 1; throw 0; } return t; }\n"

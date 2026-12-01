@@ -316,10 +316,6 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
             return true;
         }
     }
-    if (globalName == "Array" && method == "isArray") {
-        outVal = floatMode ? makeF64ConstNode(ctx, 1.0) : one64;
-        return true;
-    }
     return false;
 }
 
@@ -328,6 +324,38 @@ bool SymbolicIlBuilder::tryEvalGlobalCall(const std::string& gName,
                                           const il::Instruction& inst,
                                           SymState& state,
                                           std::string& outErr) {
+    if (gName == "Array" && method == "isArray") {
+        // An array the function made, or one it was given and uses as one,
+        // is; a number, a boolean, undefined, null, a string or a function
+        // is not. Of any other object it is not known.
+        const il::ValueId a = inst.operands.empty() ? il::kNoValue : inst.operands.back();
+        const std::string path = a == il::kNoValue ? std::string() : state.heap.resolveObjPath(state.heap.lookupObjPath(a));
+        bool yes = false, no = a == il::kNoValue;
+        if (!no && isOpaqueResult(toBV64(getVal(state, a)))) {
+            // A call's result: the same answer for the same value.
+            state.values[inst.result] = ctx_.make_ite(ctx_.make_uf("isArray", {toBV64(getVal(state, a))}, 1),
+                                                      floatMode_ ? f64One_ : one64_, zero64_);
+            setKind(state, inst.result, kindConst(kKindBool));
+            return true;
+        }
+        if (!no) {
+            if (state.arrayValues.count(a) || state.heap.arrayPaths.count(path) || heapTable_.isArrayRoot(path)) yes = true;
+            else if (state.funcRefs.count(a) || state.heap.isStringValue(a) || heapTable_.isStringRoot(path) ||
+                     (path.empty() && a != state.receiverId)) no = true;
+        }
+        if (!yes && !no) {
+            // A value given to the function: the same answer for where it
+            // came from.
+            state.values[inst.result] = ctx_.make_ite(
+                ctx_.make_uf("isArray", {ctx_.make_const(hashStringLiteral(path), 64)}, 1),
+                floatMode_ ? f64One_ : one64_, zero64_);
+            setKind(state, inst.result, kindConst(kKindBool));
+            return true;
+        }
+        state.values[inst.result] = yes ? (floatMode_ ? f64One_ : one64_) : zero64_;
+        setKind(state, inst.result, kindConst(kKindBool));
+        return true;
+    }
     std::vector<BVNodeId> opVals;
     for (il::ValueId opId : inst.operands) opVals.push_back(toBV64(getVal(state, opId)));
     BVNodeId gOut = zero64_;

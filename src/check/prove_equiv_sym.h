@@ -31,7 +31,8 @@ inline constexpr uint32_t kMaxModuleInitVisits = 24000;
 // recorded is a number, and kNoKind marks an outcome that set none.
 inline constexpr uint64_t kKindNumber = 0;
 inline constexpr uint64_t kKindBool = 1;
-inline constexpr uint64_t kKindNullish = 2;
+inline constexpr uint64_t kKindNullish = 2;  // undefined
+inline constexpr uint64_t kKindNull = 3;     // null: nullish too, but not `=== undefined`
 inline constexpr uint32_t kKindWidth = 2;
 inline constexpr brass::verify::BVNodeId kNoKind = UINT32_MAX;
 
@@ -148,6 +149,11 @@ private:
     brass::verify::BVNodeId toSInt32In64(brass::verify::BVNodeId node);
     brass::verify::BVNodeId kindConst(uint64_t kind) const;
     brass::verify::BVNodeId kindOf(const SymState& st, il::ValueId v) const;
+    // kindOf, where a value known nullish with no kind of its own (a missing
+    // argument or field) is undefined.
+    brass::verify::BVNodeId effKind(const SymState& st, il::ValueId v) const;
+    // 1-bit: `kind` is undefined or null.
+    brass::verify::BVNodeId nullishKind(brass::verify::BVNodeId kind);
     void setKind(SymState& st, il::ValueId v, brass::verify::BVNodeId kind) const;
     brass::verify::BVNodeId returnKindOf(const SymEvalOutcome& out) const;
     brass::verify::BVNodeId mergeKinds(brass::verify::BVNodeId cond,

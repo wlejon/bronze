@@ -282,6 +282,15 @@ BVNodeId SymbolicIlBuilder::kindOf(const SymState& st, il::ValueId v) const {
     return it == st.valueKind.end() ? kindConst(kKindNumber) : it->second;
 }
 
+BVNodeId SymbolicIlBuilder::effKind(const SymState& st, il::ValueId v) const {
+    const BVNodeId k = kindOf(st, v);
+    return (st.undefValues.count(v) && k == kindConst(kKindNumber)) ? kindConst(kKindNullish) : k;
+}
+
+BVNodeId SymbolicIlBuilder::nullishKind(BVNodeId kind) {
+    return ctx_.make_binary(BVOp::Ugt, kind, kindConst(kKindBool), 1);
+}
+
 void SymbolicIlBuilder::setKind(SymState& st, il::ValueId v, BVNodeId kind) const {
     if (kind == kindConst(kKindNumber)) st.valueKind.erase(v);
     else st.valueKind[v] = kind;
@@ -665,13 +674,23 @@ bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& stat
     };
     auto operandKey = [&](il::ValueId op, std::vector<BVNodeId>& key) {
         key.push_back(toBV64(getVal(state, op)));
-        key.push_back(state.undefValues.count(op) ? kindConst(kKindNullish) : kindOf(state, op));
+        key.push_back(effKind(state, op));
     };
     switch (inst.op) {
         case Op::IsNullish:
             if (inst.operands.size() != 1) return false;
-            setBool(ctx_.make_binary(BVOp::Eq, kindOf(state, inst.operands[0]), kindConst(kKindNullish), 1));
+            setBool(nullishKind(kindOf(state, inst.operands[0])));
             return true;
+        case Op::TypeOfIs: {
+            // Whether its type is the one named: a function of the value
+            // (its kind alone does not tell an object from a number).
+            if (inst.operands.size() != 1) return false;
+            std::vector<BVNodeId> key;
+            operandKey(inst.operands[0], key);
+            key.push_back(ctx_.make_const(static_cast<uint64_t>(inst.immI32), 64));
+            setBool(ctx_.make_uf("typeof", key, 1));
+            return true;
+        }
         case Op::StrictEq: case Op::LooseEq: case Op::CmpEq: case Op::CmpNe:
         case Op::CmpLt: case Op::CmpGt: case Op::CmpLe: case Op::CmpGe:
         case Op::RelLt: case Op::RelGt: case Op::RelLe: case Op::RelGe: {
@@ -713,8 +732,7 @@ bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& stat
 void SymbolicIlBuilder::evalInstanceOfUnknown(const il::Instruction& inst, SymState& state) {
     std::vector<BVNodeId> key{state.heap.world != 0 ? state.heap.world : heapTable_.worldStart(),
                               toBV64(getVal(state, inst.operands[0])),
-                              state.undefValues.count(inst.operands[0]) ? kindConst(kKindNullish)
-                                                                        : kindOf(state, inst.operands[0])};
+                              effKind(state, inst.operands[0])};
     // The class by name: a global's, or the module function's (its index is
     // not the same in two versions).
     const il::ValueId rhs = inst.operands[1];
@@ -810,7 +828,7 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
             continue;
         }
         key.push_back(v);
-        key.push_back(state.undefValues.count(op) ? kindConst(kKindNullish) : kindOf(state, op));
+        key.push_back(effKind(state, op));
         if (!path.empty()) passed.insert(heap.resolveObjPath(path));
     }
     if (pure) {

@@ -342,6 +342,8 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                     } else if (a.kind == CVal::Kind::Undefined || b.kind == CVal::Kind::Undefined ||
                                a.kind == CVal::Kind::Null || b.kind == CVal::Kind::Null) {
                         eq = false;
+                    } else if (inst.op != Op::LooseEq && a.kind != b.kind) {
+                        eq = false;  // `true === 1` is false; `==` converts
                     } else if (a.kind == CVal::Kind::String && b.kind == CVal::Kind::String) {
                         eq = (a.str == b.str);
                     } else if (a.kind == CVal::Kind::Object && b.kind == CVal::Kind::Object) {

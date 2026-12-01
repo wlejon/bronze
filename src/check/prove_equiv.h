@@ -61,6 +61,9 @@ struct FunctionEquivResult {
     // The counterexample's objects that are one object, each group by name
     // ({"this", "v"}, {"this.p", "a"}). Empty when every object is its own.
     std::vector<std::vector<std::string>> sameObjects;
+    // Under `changedOnly`: the function's own IL is the same in both
+    // versions, and it was compared because a function it calls changed.
+    bool calleeChangedOnly = false;
 };
 
 struct ProveEquivReport {

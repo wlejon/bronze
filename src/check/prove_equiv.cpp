@@ -3,6 +3,7 @@
 #include "check/il_interp.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -84,8 +85,9 @@ bool ilFunctionsIdentical(const il::Module& modA, const il::Function& a,
         for (size_t ii = 0; ii < ba.instructions.size(); ++ii) {
             const auto& ia = ba.instructions[ii];
             const auto& ib = bb.instructions[ii];
+            // The constant's bits: NaN is not equal to itself.
             if (ia.op != ib.op || ia.result != ib.result || ia.operands != ib.operands ||
-                ia.immI32 != ib.immI32 || ia.immF64 != ib.immF64 ||
+                ia.immI32 != ib.immI32 || std::bit_cast<uint64_t>(ia.immF64) != std::bit_cast<uint64_t>(ib.immF64) ||
                 ia.target.block != ib.target.block || ia.elseTarget.block != ib.elseTarget.block) {
                 return false;
             }
@@ -302,6 +304,7 @@ std::string ProveEquivReport::renderText() const {
             const size_t at = f.detail.find(" (calls outside the module");
             if (at != std::string::npos) os << f.detail.substr(at);
         }
+        if (f.calleeChangedOnly) os << " [its own code is the same: a function it calls changed]";
         os << "\n";
     }
     if (!unchanged.empty()) {
@@ -326,6 +329,7 @@ std::string ProveEquivReport::renderJson() const {
         os << "{\"name\":\"" << jsonEscape(f.name) << "\","
            << "\"status\":\"" << equivStatusTag(f.status) << "\","
            << "\"detail\":\"" << jsonEscape(f.detail) << "\"";
+        if (f.calleeChangedOnly) os << ",\"calleeChangedOnly\":true";
         if (f.status == EquivStatus::Bounded || f.bounds.hasBounds()) {
             os << ",\"bounds\":{"
                << "\"loopTripCount\":" << f.bounds.maxLoopIterations << ","
@@ -1355,6 +1359,11 @@ ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
         std::set<std::pair<uint32_t, uint32_t>> assumed;
         return changedOnly && sameFunctionDeep(oldMod, indexOf(oldMod, o), newMod, indexOf(newMod, n), assumed);
     };
+    auto compare = [&](const il::Function& o, const il::Function& n) {
+        FunctionEquivResult r = compareIlFunctionPair(oldMod, o, newMod, n);
+        r.calleeChangedOnly = changedOnly && ilFunctionsIdentical(oldMod, o, newMod, n);
+        report.functions.push_back(std::move(r));
+    };
 
     if (!fnFilter.empty()) {
         const il::Function* oldFn = nullptr;
@@ -1384,7 +1393,7 @@ ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
             report.unchanged.push_back(effectiveFnName(*oldFn));
             return report;
         }
-        report.functions.push_back(compareIlFunctionPair(oldMod, *oldFn, newMod, *newFn));
+        compare(*oldFn, *newFn);
         return report;
     }
 
@@ -1424,7 +1433,7 @@ ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
                 if (unchanged(o, n)) {
                     report.unchanged.push_back(effectiveFnName(o));
                 } else {
-                    report.functions.push_back(compareIlFunctionPair(oldMod, o, newMod, n));
+                    compare(o, n);
                 }
                 pairUnder(oi, ni);
             }
@@ -1458,7 +1467,7 @@ ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
         if (unchanged(o, n)) {
             report.unchanged.push_back(name);
         } else {
-            report.functions.push_back(compareIlFunctionPair(oldMod, o, newMod, n));
+            compare(o, n);
         }
     }
 
