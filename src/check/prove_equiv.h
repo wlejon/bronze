@@ -155,7 +155,10 @@ bool evalIlFunctionSymbolic(brass::verify::BVContext& ctx,
                             const std::map<std::string, std::string>* seedAliases = nullptr,
                             // Each parameter's kind node (number, undefined,
                             // null); null or a short vector leaves the rest numbers.
-                            const std::vector<brass::verify::BVNodeId>* argKinds = nullptr);
+                            const std::vector<brass::verify::BVNodeId>* argKinds = nullptr,
+                            // With argKinds: where an undefined parameter is
+                            // used for its value (SymbolicIlBuilder::undefUse).
+                            brass::verify::BVNodeId* outUndefUse = nullptr);
 
 // Symbolically compares a single pair of IL functions via Brass bitvector SMT.
 FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,

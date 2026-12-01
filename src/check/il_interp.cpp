@@ -52,13 +52,21 @@ CVal ConcreteVM::getProp(const CVal& recv, const std::string& key) {
 void ConcreteVM::setProp(const CVal& recv, const std::string& key, const CVal& val) {
     if (recv.objId == 0 || recv.objId >= heap.size()) return;
     auto& obj = heap[recv.objId];
+    // An object module init made outlives the call: its writes are kept.
+    const bool moduleObj = !inModuleInit && recv.objId < moduleObjLimit && obj.rootPath.rfind("__local_", 0) == 0;
+    const std::string recName = moduleObj ? "__mod_" + std::to_string(recv.objId) : obj.rootPath;
+    if (moduleObj && !recordedInitial.count(recName + "." + key)) {
+        auto pIt = obj.props.find(key);
+        recordedInitial[recName + "." + key] = pIt == obj.props.end() ? 0 : pIt->second.i64;
+    }
     obj.props[key] = val;
-    if (!obj.rootPath.empty() && obj.rootPath.rfind("__local_", 0) != 0 && obj.rootPath.rfind("__fn_", 0) != 0) {
-        recordedWrites[obj.rootPath + "." + key] = val.i64;
+    if (moduleObj ||
+        (!obj.rootPath.empty() && obj.rootPath.rfind("__local_", 0) != 0 && obj.rootPath.rfind("__fn_", 0) != 0)) {
+        recordedWrites[recName + "." + key] = val.i64;
         if (val.kind == CVal::Kind::Bool || val.kind == CVal::Kind::Undefined || val.kind == CVal::Kind::Null) {
-            recordedKinds[obj.rootPath + "." + key] = static_cast<uint8_t>(val.kind);
+            recordedKinds[recName + "." + key] = static_cast<uint8_t>(val.kind);
         } else {
-            recordedKinds.erase(obj.rootPath + "." + key);
+            recordedKinds.erase(recName + "." + key);
         }
     }
     if (key == "length") {
@@ -501,6 +509,7 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                     res.completed = true;
                     res.threw = true;
                     res.finalHeapWrites = recordedWrites;  // made before the throw
+                    res.initialValues = recordedInitial;
                     res.finalHeapKinds = recordedKinds;
                     return res;
                 case Op::Jump:
@@ -531,6 +540,7 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                     res.returnNum = r.num;
                     res.returnI64 = r.i64;
                     res.finalHeapWrites = recordedWrites;
+                    res.initialValues = recordedInitial;
                     res.finalHeapKinds = recordedKinds;
                     if (!outRetVal && r.objId > 0 && r.objId < heap.size() &&
                         heap[r.objId].rootPath.rfind("__local_", 0) == 0) {
@@ -588,6 +598,8 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
             vm.stepsLeft = savedSteps;
             vm.recordedWrites.clear();
             vm.recordedKinds.clear();
+            vm.moduleObjLimit = static_cast<uint32_t>(vm.heap.size());
+            vm.recordedInitial.clear();
             break;
         }
     }
@@ -831,6 +843,10 @@ bool verifyCounterexampleWithReplay(const il::Module& oldMod,
     // value in the other: the counterexample's value for it, else 0.
     {
         auto initialOf = [&](const std::string& path) -> int64_t {
+            // A field of an object module init made: what it held then.
+            for (const InterpResult* r : {&oldRun, &newRun}) {
+                if (auto it = r->initialValues.find(path); it != r->initialValues.end()) return it->second;
+            }
             for (size_t i = 0; i < res.paramNames.size() && i < res.counterexampleArgs.size(); ++i) {
                 if (res.paramNames[i] != path) continue;
                 if (!floatBitArgs) return res.counterexampleArgs[i];
@@ -858,7 +874,9 @@ bool verifyCounterexampleWithReplay(const il::Module& oldMod,
         res.counterexampleArgs.clear();
         return false;
     }
-    if (res.oldReturnValue == res.newReturnValue) {
+    // The prover's bits for an undefined argument's arithmetic are not JS's.
+    const bool kindedArg = std::any_of(res.argKinds.begin(), res.argKinds.end(), [](uint8_t k) { return k >= 2; });
+    if (res.oldReturnValue == res.newReturnValue || kindedArg) {
         res.oldReturnValue = replayOld;
         res.newReturnValue = replayNew;
     }

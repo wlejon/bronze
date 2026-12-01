@@ -83,6 +83,12 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     continue;
                 }
             }
+            if (inst.op == Op::StringInternProbe && inst.operands.size() == 1 && state.typeofOf.count(inst.operands[0])) {
+                state.typeofOf[inst.result] = state.typeofOf[inst.operands[0]];
+                state.values[inst.result] = zero64_;
+                continue;
+            }
+            noteUndefUses(inst, state);
             if (evalOnOpaque(inst, state)) continue;
             if (std::string why = opaqueUseRefusal(inst, state); !why.empty()) {
                 return {false, std::move(why), false, zero64_, {}, {}, zero1_, zero1_};
@@ -152,6 +158,15 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                             state.hashedStrings.insert(inst.result);
                         }
                         if (inst.op == Op::Box) setKind(state, inst.result, kindOf(state, src));
+                        // To a boolean: undefined and null are false, whatever
+                        // bits a parameter that may be one holds.
+                        if (inst.op == Op::Unbox && inst.type == il::Type::Bool) {
+                            const BVNodeId n = nullishKind(kindOf(state, src));
+                            if (n != zero1_ && n != one1_) {
+                                state.values[inst.result] =
+                                    ctx_.make_ite(n, zero64_, toBV64(toBool1(state.values[inst.result])));
+                            }
+                        }
                     } else if (inst.op == Op::Box && inst.keyIndex < mod_.keyConstants.size()) {
                         evalBoxStringLiteral(mod_.keyConstants[inst.keyIndex], inst.result, state);
                     } else {
@@ -161,109 +176,17 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 }
                 case Op::TypeOf:
                 case Op::TypeOfIs: {
-                    // A function, a string or an object is known by what
-                    // the value is; anything else by its kind, which may
-                    // differ by path (`a ? null : 1`).
-                    std::string tag;
-                    BVNodeId kind = kindConst(kKindNumber);
-                    if (!inst.operands.empty()) {
-                        il::ValueId op0 = inst.operands[0];
-                        BVNodeId v0 = toBV64(getVal(state, op0));
-                        bool isFnTok = (v0 < ctx_.nodes().size() && ctx_.nodes()[v0].op == BVOp::Const &&
-                                        (ctx_.nodes()[v0].imm >> 48) == 0x00F0u);
-                        const std::string path = state.heap.lookupObjPath(op0);
-                        kind = effKind(state, op0);
-                        if (state.funcRefs.count(op0) || isFnTok || heapTable_.isCallbackRoot(path)) tag = "function";
-                        else if (state.heap.isStringValue(op0) || heapTable_.isStringRoot(path)) tag = "string";
-                        else if (kind == kindConst(kKindNumber) &&
-                                 (path.rfind("__local_", 0) == 0 || state.arrayValues.count(op0) ||
-                                  op0 == state.receiverId || state.heap.arrayPaths.count(state.heap.resolveObjPath(path)) ||
-                                  heapTable_.isArrayRoot(state.heap.resolveObjPath(path)))) tag = "object";
-                        else if (!path.empty() &&
-                                 (kind == kindConst(kKindNumber) ||
-                                  (op0 >= fn.firstSourceParam() && op0 < fn.firstSourceParam() + fn.callerParamCount() &&
-                                   inlineDepth == 0 && inst.op == Op::TypeOfIs))) {
-                            // A value given to the function (a parameter, a
-                            // field of one): an object if it is used as one,
-                            // which may come later, else a number. Which is
-                            // a function of where it came from; its other
-                            // types (a function not yet called) are each an
-                            // unknown test of their own. A parameter is
-                            // undefined or null only by its kind (a field
-                            // may be missing: that is unknown too).
-                            const std::string resolved = state.heap.resolveObjPath(path);
-                            const BVNodeId where = ctx_.make_const(hashStringLiteral(resolved), 64);
-                            const BVNodeId isObj = ctx_.make_uf("typeof:object", {where}, 1);
-                            if (inst.op == Op::TypeOfIs) {
-                                const bool isRoot = resolved.find('.') == std::string::npos;
-                                auto kindIs = [&](uint64_t k) {
-                                    for (uint64_t c = 0; c < 4; ++c) {
-                                        if (kind == kindConst(c)) return c == k ? one1_ : zero1_;
-                                    }
-                                    return ctx_.make_binary(BVOp::Eq, kind, kindConst(k), 1);
-                                };
-                                auto both = [&](BVNodeId a, BVNodeId b) {
-                                    return a == zero1_ || b == zero1_ ? zero1_ : a == one1_ ? b : b == one1_ ? a
-                                                                    : ctx_.make_binary(BVOp::And, a, b, 1);
-                                };
-                                const BVNodeId isNum = kindIs(kKindNumber);
-                                BVNodeId hit;
-                                if (inst.immI32 == il::kTypeOfObject) {
-                                    const BVNodeId obj = both(isNum, isObj), nul = kindIs(kKindNull);
-                                    hit = nul == zero1_ ? obj : ctx_.make_binary(BVOp::Or, obj, nul, 1);
-                                } else if (inst.immI32 == il::kTypeOfNumber) {
-                                    hit = both(isNum, ctx_.make_binary(BVOp::Xor, isObj, one1_, 1));
-                                } else if (inst.immI32 == il::kTypeOfUndefined && isRoot) {
-                                    hit = kindIs(kKindNullish);
-                                } else {
-                                    hit = both(isNum, ctx_.make_uf("typeof", {where, ctx_.make_const(static_cast<uint64_t>(inst.immI32), 64)}, 1));
-                                }
-                                state.values[inst.result] = ctx_.make_ite(hit, floatMode_ ? f64One_ : one64_, zero64_);
-                                break;
-                            }
-                            // "object" or "number": six characters either way.
-                            BoundedSeq seq;
-                            seq.isString = true;
-                            seq.len = ctx_.make_const(6, 64);
-                            std::vector<BVNodeId> chars;
-                            for (size_t i = 0; i < 6; ++i) {
-                                seq.elems[i] = ctx_.make_ite(isObj, ctx_.make_const(static_cast<unsigned char>("object"[i]), 64),
-                                                             ctx_.make_const(static_cast<unsigned char>("number"[i]), 64));
-                                chars.push_back(seq.elems[i]);
-                            }
-                            storeBoundedSeqToNewLocal(state, inst.result, seq);
-                            state.arrayValues[inst.result] = std::move(chars);
-                            break;
-                        }
-                    }
-                    static const char* const kNames[] = {"undefined", "object", "boolean", "number",
-                                                         "string", "symbol", "bigint", "function"};
-                    // What the kind says each kind's typeof is.
-                    auto isTag = [&](const char* name) -> BVNodeId {
-                        if (!tag.empty()) return tag == name ? one1_ : zero1_;
-                        const std::string n = name;
-                        auto kindIs = [&](uint64_t k) { return ctx_.make_binary(BVOp::Eq, kind, kindConst(k), 1); };
-                        if (n == "number") return kindIs(kKindNumber);
-                        if (n == "boolean") return kindIs(kKindBool);
-                        if (n == "undefined") return kindIs(kKindNullish);
-                        if (n == "object") return kindIs(kKindNull);
-                        return zero1_;
-                    };
-                    if (inst.op == Op::TypeOfIs) {
-                        const BVNodeId hit = (inst.immI32 >= 0 && inst.immI32 < il::kTypeOfNone) ? isTag(kNames[inst.immI32]) : zero1_;
-                        state.values[inst.result] = ctx_.make_ite(hit, floatMode_ ? f64One_ : one64_, zero64_);
+                    // `typeof a` only compared with strings: each comparison
+                    // is the `typeof.is` test of that string (so a switch on
+                    // it is the tests an if chain makes).
+                    if (inst.op == Op::TypeOf && !inst.operands.empty() && typeofOnlyCompared(fn, inst.result)) {
+                        state.typeofOf[inst.result] = inst.operands[0];
+                        state.values[inst.result] = zero64_;
                         break;
                     }
-                    if (tag.empty()) {
-                        for (const char* n : {"number", "boolean", "undefined", "object"}) {
-                            const BVNodeId h = isTag(n);
-                            if (h == one1_) { tag = n; break; }
-                        }
+                    if (std::string why = evalTypeOfInst(fn, inst, state, inlineDepth); !why.empty()) {
+                        return {false, std::move(why), false, zero64_, {}, {}, zero1_, zero1_};
                     }
-                    if (tag.empty()) {
-                        return {false, "typeof a value whose type differs by path", false, zero64_, {}, {}, zero1_, zero1_};
-                    }
-                    evalBoxStringLiteral(tag, inst.result, state);
                     break;
                 }
                 case Op::IsObject: {
@@ -722,6 +645,34 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 case Op::CmpNe: {
                     bool isEq = (inst.op != Op::CmpNe);
                     BVNodeId tVal = floatMode_ ? f64One_ : one64_;
+                    // `typeof a` compared with a string: typeof.is of it.
+                    if (inst.operands.size() == 2 &&
+                        (state.typeofOf.count(inst.operands[0]) || state.typeofOf.count(inst.operands[1]))) {
+                        const bool lhs = state.typeofOf.count(inst.operands[0]) > 0;
+                        const il::ValueId of = state.typeofOf[inst.operands[lhs ? 0 : 1]];
+                        const std::string* lit = stringLiteralOf(fn, inst.operands[lhs ? 1 : 0]);
+                        static const char* const kNames[] = {"undefined", "object", "boolean", "number",
+                                                             "string", "symbol", "bigint", "function"};
+                        int32_t tagIdx = -1;
+                        for (int32_t t = 0; lit && t < il::kTypeOfNone; ++t) {
+                            if (*lit == kNames[t]) tagIdx = t;
+                        }
+                        if (tagIdx < 0) {   // no typeof is that string
+                            state.values[inst.result] = isEq ? zero64_ : tVal;
+                            break;
+                        }
+                        il::Instruction is = inst;
+                        is.op = Op::TypeOfIs;
+                        is.operands = {of};
+                        is.immI32 = tagIdx;
+                        if (std::string why = evalTypeOfInst(fn, is, state, inlineDepth); !why.empty()) {
+                            return {false, std::move(why), false, zero64_, {}, {}, zero1_, zero1_};
+                        }
+                        if (!isEq) {
+                            state.values[inst.result] = ctx_.make_ite(toBool1(state.values[inst.result]), zero64_, tVal);
+                        }
+                        break;
+                    }
                     // Over kinds: undefined and null are equal to each
                     // other only under `==`, and `===` also tells a boolean
                     // from the number it is held as.
@@ -1099,7 +1050,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     break;
                 }
                 case Op::Throw:
-                    return {true, {}, true, zero64_, std::move(state.heap), {}, one1_, zero1_};
+                    return {true, {}, true, zero64_, leftHeap(state), {}, one1_, zero1_};
                 case Op::Jump:
                     if (!checkBackedgeLimit(blockId, inst.target.block, state)) {
                         return {true, "loop unroll bound reached", false, zero64_, {}, {}, zero1_, one1_};
@@ -1135,6 +1086,10 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         break;
                     }
                     SymState trueState = state;
+                    if (trackUndefUse_) {
+                        trueState.pathCond = conj(state.pathCond, condNode);
+                        state.pathCond = conj(state.pathCond, ctx_.make_binary(BVOp::Xor, condNode, one1_, 1));
+                    }
                     trueState.heap.unifyBranchAlias(heapTable_, inst.operands[0], condNode, true);
                     applyEdgeArgsInPlace(fn, inst.target, trueState);
                     SymEvalOutcome trueOut;
@@ -1218,7 +1173,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         const std::vector<BVNodeId> args = ctx_.uf_args(ret);
                         retKind = ctx_.make_uf("kind:" + sym.substr(7), args, kKindWidth);
                     }
-                    return {true, {}, true, ret, std::move(state.heap), std::move(retPath), pathThrew, pathExc,
+                    return {true, {}, true, ret, leftHeap(state), std::move(retPath), pathThrew, pathExc,
                             retFnRef, retFnEnv, retCtor, std::move(retGlob), std::move(retArr), retKind};
                 }
                 default:
@@ -1237,6 +1192,147 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
             return {false, "block terminated without Ret/Jump/Branch", false, zero64_, {}, {}, zero1_, zero1_};
         }
     }
+}
+
+const std::string* SymbolicIlBuilder::stringLiteralOf(const il::Function& fn, il::ValueId v) const {
+    for (const auto& b : fn.blocks) {
+        for (const auto& i : b.instructions) {
+            if (i.result != v) continue;
+            if (i.op == il::Op::Box && i.operands.empty() && i.keyIndex < mod_.keyConstants.size()) {
+                return &mod_.keyConstants[i.keyIndex];
+            }
+            return nullptr;
+        }
+    }
+    return nullptr;
+}
+
+bool SymbolicIlBuilder::typeofOnlyCompared(const il::Function& fn, il::ValueId v) const {
+    using Op = il::Op;
+    bool any = false;
+    for (const auto& b : fn.blocks) {
+        for (const auto& i : b.instructions) {
+            for (il::ValueId u : i.target.args) if (u == v) return false;
+            for (il::ValueId u : i.elseTarget.args) if (u == v) return false;
+            bool uses = false;
+            for (il::ValueId u : i.operands) uses = uses || u == v;
+            if (!uses) continue;
+            any = true;
+            if (i.op == Op::StringInternProbe) {
+                if (!typeofOnlyCompared(fn, i.result)) return false;
+                continue;
+            }
+            const bool eq = i.op == Op::CmpEq || i.op == Op::StrictEq || i.op == Op::LooseEq || i.op == Op::CmpNe;
+            if (!eq || i.operands.size() != 2) return false;
+            const il::ValueId other = i.operands[0] == v ? i.operands[1] : i.operands[0];
+            if (!stringLiteralOf(fn, other)) return false;
+        }
+    }
+    return any;
+}
+
+std::string SymbolicIlBuilder::evalTypeOfInst(const il::Function& fn, const il::Instruction& inst,
+                                              SymState& state, uint32_t inlineDepth) {
+    using Op = il::Op;
+    // A function, a string or an object is known by what the value is;
+    // anything else by its kind, which may differ by path (`a ? null : 1`).
+    std::string tag;
+    BVNodeId kind = kindConst(kKindNumber);
+    if (!inst.operands.empty()) {
+        il::ValueId op0 = inst.operands[0];
+        BVNodeId v0 = toBV64(getVal(state, op0));
+        bool isFnTok = (v0 < ctx_.nodes().size() && ctx_.nodes()[v0].op == BVOp::Const &&
+                        (ctx_.nodes()[v0].imm >> 48) == 0x00F0u);
+        const std::string path = state.heap.lookupObjPath(op0);
+        kind = effKind(state, op0);
+        if (state.funcRefs.count(op0) || isFnTok || heapTable_.isCallbackRoot(path)) tag = "function";
+        else if (state.heap.isStringValue(op0) || heapTable_.isStringRoot(path)) tag = "string";
+        else if (kind == kindConst(kKindNumber) &&
+                 (path.rfind("__local_", 0) == 0 || state.arrayValues.count(op0) ||
+                  op0 == state.receiverId || state.heap.arrayPaths.count(state.heap.resolveObjPath(path)) ||
+                  heapTable_.isArrayRoot(state.heap.resolveObjPath(path)))) tag = "object";
+        else if (!path.empty() &&
+                 (kind == kindConst(kKindNumber) ||
+                  (op0 >= fn.firstSourceParam() && op0 < fn.firstSourceParam() + fn.callerParamCount() &&
+                   inlineDepth == 0 && inst.op == Op::TypeOfIs))) {
+            // A value given to the function (a parameter, a field of one):
+            // an object if it is used as one, which may come later, else a
+            // number. Which is a function of where it came from; its other
+            // types (a function not yet called) are each an unknown test of
+            // their own. A parameter is undefined or null only by its kind
+            // (a field may be missing: that is unknown too).
+            const std::string resolved = state.heap.resolveObjPath(path);
+            const BVNodeId where = ctx_.make_const(hashStringLiteral(resolved), 64);
+            const BVNodeId isObj = ctx_.make_uf("typeof:object", {where}, 1);
+            if (inst.op == Op::TypeOfIs) {
+                const bool isRoot = resolved.find('.') == std::string::npos;
+                auto kindIs = [&](uint64_t k) {
+                    for (uint64_t c = 0; c < 4; ++c) {
+                        if (kind == kindConst(c)) return c == k ? one1_ : zero1_;
+                    }
+                    return ctx_.make_binary(BVOp::Eq, kind, kindConst(k), 1);
+                };
+                auto both = [&](BVNodeId a, BVNodeId b) {
+                    return a == zero1_ || b == zero1_ ? zero1_ : a == one1_ ? b : b == one1_ ? a
+                                                    : ctx_.make_binary(BVOp::And, a, b, 1);
+                };
+                const BVNodeId isNum = kindIs(kKindNumber);
+                BVNodeId hit;
+                if (inst.immI32 == il::kTypeOfObject) {
+                    const BVNodeId obj = both(isNum, isObj), nul = kindIs(kKindNull);
+                    hit = nul == zero1_ ? obj : ctx_.make_binary(BVOp::Or, obj, nul, 1);
+                } else if (inst.immI32 == il::kTypeOfNumber) {
+                    hit = both(isNum, ctx_.make_binary(BVOp::Xor, isObj, one1_, 1));
+                } else if (inst.immI32 == il::kTypeOfUndefined && isRoot) {
+                    hit = kindIs(kKindNullish);
+                } else {
+                    hit = both(isNum, ctx_.make_uf("typeof", {where, ctx_.make_const(static_cast<uint64_t>(inst.immI32), 64)}, 1));
+                }
+                state.values[inst.result] = ctx_.make_ite(hit, floatMode_ ? f64One_ : one64_, zero64_);
+                return {};
+            }
+            // "object" or "number": six characters either way.
+            BoundedSeq seq;
+            seq.isString = true;
+            seq.len = ctx_.make_const(6, 64);
+            std::vector<BVNodeId> chars;
+            for (size_t i = 0; i < 6; ++i) {
+                seq.elems[i] = ctx_.make_ite(isObj, ctx_.make_const(static_cast<unsigned char>("object"[i]), 64),
+                                             ctx_.make_const(static_cast<unsigned char>("number"[i]), 64));
+                chars.push_back(seq.elems[i]);
+            }
+            storeBoundedSeqToNewLocal(state, inst.result, seq);
+            state.arrayValues[inst.result] = std::move(chars);
+            return {};
+        }
+    }
+    static const char* const kNames[] = {"undefined", "object", "boolean", "number",
+                                         "string", "symbol", "bigint", "function"};
+    // What the kind says each kind's typeof is.
+    auto isTag = [&](const char* name) -> BVNodeId {
+        if (!tag.empty()) return tag == name ? one1_ : zero1_;
+        const std::string n = name;
+        auto kindIs = [&](uint64_t k) { return ctx_.make_binary(BVOp::Eq, kind, kindConst(k), 1); };
+        if (n == "number") return kindIs(kKindNumber);
+        if (n == "boolean") return kindIs(kKindBool);
+        if (n == "undefined") return kindIs(kKindNullish);
+        if (n == "object") return kindIs(kKindNull);
+        return zero1_;
+    };
+    if (inst.op == Op::TypeOfIs) {
+        const BVNodeId hit = (inst.immI32 >= 0 && inst.immI32 < il::kTypeOfNone) ? isTag(kNames[inst.immI32]) : zero1_;
+        state.values[inst.result] = ctx_.make_ite(hit, floatMode_ ? f64One_ : one64_, zero64_);
+        return {};
+    }
+    if (tag.empty()) {
+        for (const char* n : {"number", "boolean", "undefined", "object"}) {
+            const BVNodeId h = isTag(n);
+            if (h == one1_) { tag = n; break; }
+        }
+    }
+    if (tag.empty()) return "typeof a value whose type differs by path";
+    evalBoxStringLiteral(tag, inst.result, state);
+    return {};
 }
 
 }  // namespace bronze::check

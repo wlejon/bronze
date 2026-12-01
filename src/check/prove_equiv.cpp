@@ -605,14 +605,18 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
 
     BVNodeId oldKind = 0;
     BVNodeId newKind = 0;
+    BVNodeId oldUndefUse = 0;
+    BVNodeId newUndefUse = 0;
     bool oldOk = evalIlFunctionSymbolic(ctx, oldMod, oldFn, argNodes, strictJs32Bitwise,
                                         &oldRetNode, &oldReason, &heapTable, &oldFinalHeap,
                                         &oldHitUnroll, &oldThrewNode, &oldExceededNode, &oldBounds,
-                                        &oldKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr);
+                                        &oldKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr,
+                                        &oldUndefUse);
     bool newOk = evalIlFunctionSymbolic(ctx, newMod, newFn, argNodes, strictJs32Bitwise,
                                         &newRetNode, &newReason, &heapTable, &newFinalHeap,
                                         &newHitUnroll, &newThrewNode, &newExceededNode, &newBounds,
-                                        &newKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr);
+                                        &newKind, argRootPaths, seeds, kindedParams ? &argKindNodes : nullptr,
+                                        &newUndefUse);
     if (objs) {
         objs->receivers = heapTable.receivers();
         objs->written = heapTable.written();
@@ -762,6 +766,16 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         callsNote += ")";
     }
     auto finalizeNoCounterexample = [&](std::string unbDetail) -> FunctionEquivResult {
+        // As integers an undefined parameter's bits are any int32: a proof
+        // holds only where none is used for its value (NaN in JS).
+        BVNodeId undefUse = oldUndefUse == 0 ? newUndefUse
+                          : newUndefUse == 0 ? oldUndefUse : ctx.make_binary(BVOp::Or, oldUndefUse, newUndefUse, 1);
+        if (kindedParams && !floatMode && undefUse != 0 &&
+            brass::verify::solve_nonzero(ctx, applyDomainConstraints(undefUse)).status != SolveOutcome::Unsat) {
+            res.status = EquivStatus::Unknown;
+            res.detail = "an undefined parameter may be used for its value (NaN in JS)";
+            return res;
+        }
         unbDetail += callsNote;
         if (!isBounded) {
             res.status = EquivStatus::Equivalent;
@@ -831,6 +845,20 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         BVNodeId nw = newFinalHeap.world != 0 ? newFinalHeap.world : heapTable.worldStart();
         BVNodeId worldDiff = ctx.make_binary(BVOp::Ne, ow, nw, 1);
         heapMismatch = heapMismatch == 0 ? worldDiff : ctx.make_binary(BVOp::Or, heapMismatch, worldDiff);
+    }
+    // An object the module made is told apart from the others by how its
+    // init holds it; where the versions' inits differ in that, a write to
+    // one may be to a different object in each.
+    if (heapTable.moduleObjectsDiffer()) {
+        for (const auto* h : {&oldFinalHeap, &newFinalHeap}) {
+            for (const auto& [p, v] : h->writes) {
+                if (heapTable.isModuleObjectPath(p)) {
+                    res.status = EquivStatus::Unknown;
+                    res.detail = "writes an object the module made, which the versions make differently";
+                    return res;
+                }
+            }
+        }
     }
 
     if (oldRetNode == newRetNode && oldKind == newKind && heapMismatch == 0 &&
@@ -1103,13 +1131,10 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
     FunctionEquivResult k = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise, domainMin,
                                                        domainMax, nullptr, nullptr, false, &kinded);
     if (k.status == EquivStatus::Counterexample) return k;
-    // A difference there that only calls outside the module (or an array or
-    // unknown test) stand between it and a replay is not ruled out: the
-    // proof holds for numbers only. One the replay does not show is.
-    const bool mayDiffer = k.status == EquivStatus::Unknown &&
-                           (k.detail.rfind("not proven: the versions may differ", 0) == 0 ||
-                            k.detail == "unproven under abstract array/UF theory");
-    if (mayDiffer && (res.status == EquivStatus::Equivalent || res.status == EquivStatus::Bounded)) {
+    // The pair is proven only if it is where those parameters are undefined
+    // or null too: otherwise it is proven for numbers, and undecided.
+    const bool provenToo = k.status == EquivStatus::Equivalent || k.status == EquivStatus::Bounded;
+    if (!provenToo && (res.status == EquivStatus::Equivalent || res.status == EquivStatus::Bounded)) {
         std::string names;
         for (size_t i = 0; i < kinded.size(); ++i) {
             if (!kinded[i]) continue;
@@ -1118,9 +1143,9 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
         }
         res.status = EquivStatus::Unknown;
         res.bounds = {};
-        res.detail = "proven for numbers; where " + names + " is undefined or null " +
-                     (k.detail[0] == 'n' ? k.detail.substr(std::string("not proven: ").size())
-                                         : std::string("it is unproven under abstract array/UF theory"));
+        const std::string np = "not proven: ";
+        res.detail = "proven for numbers; where " + names + " is undefined or null, " +
+                     (k.detail.rfind(np, 0) == 0 ? k.detail.substr(np.size()) : k.detail);
     }
     return res;
 }

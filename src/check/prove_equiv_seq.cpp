@@ -878,11 +878,13 @@ bool evalIlFunctionSymbolic(brass::verify::BVContext& ctx,
                             brass::verify::BVNodeId* outRetKind,
                             const std::vector<std::string>* argRootPaths,
                             const std::map<std::string, std::string>* seedAliases,
-                            const std::vector<brass::verify::BVNodeId>* argKinds) {
+                            const std::vector<brass::verify::BVNodeId>* argKinds,
+                            brass::verify::BVNodeId* outUndefUse) {
     SymbolicIlBuilder builder(ctx, mod, strictJs32Bitwise, sharedHeapTable);
     if (seedAliases) builder.setSeedAliases(*seedAliases);
     auto out = builder.evalFunction(fn, argNodes, 0, nullptr, "this", argRootPaths, 0, nullptr, false,
                                     UINT32_MAX, nullptr, nullptr, argKinds);
+    if (outUndefUse) *outUndefUse = builder.undefUse();
     if (outHitLoopUnrollBound) *outHitLoopUnrollBound = builder.hitLoopUnrollBound();
     if (outBounds) *outBounds = builder.boundsUsed();
     if (!out.supported || !out.hasReturn) {
@@ -890,6 +892,7 @@ bool evalIlFunctionSymbolic(brass::verify::BVContext& ctx,
         return false;
     }
     if (outRetNode) *outRetNode = out.returnVal;
+    builder.dropUnchangedModuleFields(out.finalHeap);
     if (outFinalHeap) *outFinalHeap = std::move(out.finalHeap);
     if (outThrewNode) *outThrewNode = (out.threwNode != 0) ? out.threwNode : ctx.make_const(0, 1);
     if (outExceededBoundNode) *outExceededBoundNode = (out.exceededBoundNode != 0) ? out.exceededBoundNode : ctx.make_const(0, 1);

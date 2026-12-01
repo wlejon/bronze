@@ -116,6 +116,7 @@ bool SymbolicIlBuilder::tryMergeLocalDiamond(const il::Function& fn,
     if (joinBlk == il::kNoBlock) return false;
 
     SymState tState = state;
+    if (trackUndefUse_) tState.pathCond = conj(state.pathCond, condNode);
     tState.heap.unifyBranchAlias(heapTable_, branchInst.operands[0], condNode, true);
     applyEdgeArgsInPlace(fn, branchInst.target, tState);
     SymState tStop;
@@ -123,6 +124,7 @@ bool SymbolicIlBuilder::tryMergeLocalDiamond(const il::Function& fn,
     if (!tOut.supported || !tOut.hasReturn) return false;
 
     SymState fState = state;
+    if (trackUndefUse_) fState.pathCond = conj(state.pathCond, ctx_.make_binary(BVOp::Xor, condNode, one1_, 1));
     fState.heap.unifyBranchAlias(heapTable_, branchInst.operands[0], condNode, false);
     applyEdgeArgsInPlace(fn, branchInst.elseTarget, fState);
     SymState fStop;
@@ -153,8 +155,8 @@ bool SymbolicIlBuilder::tryMergeLocalDiamond(const il::Function& fn,
         BVNodeId tv = toBV64(rawTv);
         BVNodeId fv = toBV64(getVal(fStop, vid));
         state.values[vid] = (tv == fv) ? tv : ctx_.make_ite(condNode, tv, fv);
-        BVNodeId tk = kindOf(tStop, vid);
-        BVNodeId fk = kindOf(fStop, vid);
+        BVNodeId tk = effKind(tStop, vid);   // undefined on one side only is a kind
+        BVNodeId fk = effKind(fStop, vid);
         setKind(state, vid, mergeKinds(condNode, tk, fk));
         if (tStop.undefValues.count(vid) && fStop.undefValues.count(vid)) {
             state.undefValues.insert(vid);
@@ -167,9 +169,11 @@ bool SymbolicIlBuilder::tryMergeLocalDiamond(const il::Function& fn,
         BVNodeId tv = toBV64(getVal(tStop, vid));
         BVNodeId fv = toBV64(rawFv);
         state.values[vid] = (tv == fv) ? tv : ctx_.make_ite(condNode, tv, fv);
-        BVNodeId tk = kindOf(tStop, vid);
-        BVNodeId fk = kindOf(fStop, vid);
+        BVNodeId tk = effKind(tStop, vid);   // undefined on one side only is a kind
+        BVNodeId fk = effKind(fStop, vid);
         setKind(state, vid, mergeKinds(condNode, tk, fk));
+        if (tStop.undefValues.count(vid) && fStop.undefValues.count(vid)) state.undefValues.insert(vid);
+        else state.undefValues.erase(vid);
     }
 
     outJoinBlk = joinBlk;

@@ -49,7 +49,8 @@ struct CVal {
     uint32_t envId = 0;
     std::string globalName;
 
-    static CVal makeUndef() { CVal v; v.kind = Kind::Undefined; return v; }
+    // Arithmetic on undefined is NaN.
+    static CVal makeUndef() { CVal v; v.kind = Kind::Undefined; v.num = std::numeric_limits<double>::quiet_NaN(); return v; }
     static CVal makeNull() { CVal v; v.kind = Kind::Null; return v; }
     static CVal makeBool(bool b) { CVal v; v.kind = Kind::Bool; v.num = b ? 1.0 : 0.0; v.i64 = b ? 1 : 0; return v; }
     static CVal makeI64(int64_t x) { CVal v; v.kind = Kind::Number; v.i64 = x; v.num = static_cast<double>(x); return v; }
@@ -113,6 +114,10 @@ struct ConcreteVM {
     std::map<std::string, int64_t> recordedWrites;
     // A written field's kind where it is a boolean, undefined or null.
     std::map<std::string, uint8_t> recordedKinds;
+    // Objects below this id module init made: written as `__mod_<id>`, with
+    // what each field held before the first write.
+    uint32_t moduleObjLimit = 0;
+    std::map<std::string, int64_t> recordedInitial;
 
     explicit ConcreteVM(const il::Module& m, uint32_t maxSteps) : mod(m), stepsLeft(maxSteps) {
         heap.push_back({"__null", {}, {}, {}, UINT32_MAX});

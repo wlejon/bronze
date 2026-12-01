@@ -21,6 +21,8 @@ struct InterpResult {
     int64_t returnI64 = 0;
     std::string returnStr;
     std::map<std::string, int64_t> finalHeapWrites;
+    // What a field of an object module init made held before the call.
+    std::map<std::string, int64_t> initialValues;
     // A written field's kind where it is a boolean, undefined or null.
     std::map<std::string, uint8_t> finalHeapKinds;
     std::string failReason;

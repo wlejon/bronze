@@ -77,6 +77,14 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
     }
     initState.isConstructCall = isConstructCall;
     initState.threwCond = zero1_;
+    if (callerEnvState) initState.pathCond = callerEnvState->pathCond;
+    if (inlineDepth == 0 && argKinds) {
+        for (BVNodeId k : *argKinds) {
+            if (k == kindConst(kKindNumber)) continue;
+            trackUndefUse_ = true;
+            argKindNodes_.insert(k);
+        }
+    }
     if (callerHeap) {
         initState.heap.writes = callerHeap->writes;
         initState.heap.writeKinds = callerHeap->writeKinds;
@@ -160,6 +168,147 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
     return out;
 }
 
+BVNodeId SymbolicIlBuilder::conj(BVNodeId pc, BVNodeId c) {
+    if (pc == 0 || pc == one1_) return c;
+    if (c == one1_) return pc;
+    return ctx_.make_binary(BVOp::And, pc, c, 1);
+}
+
+void SymbolicIlBuilder::noteThrow(SymState& st, BVNodeId threw, const SymbolicHeapState& heapAt) {
+    if (threw == 0 || threw == zero1_) return;
+    const bool before = st.threwCond != 0 && st.threwCond != zero1_;
+    // Only what is compared where both throw: the fields of objects that
+    // outlive the call. The calls outside made (the world) are not kept: the
+    // world is a chain over every call, so the last tells a difference
+    // before the throw as well (a later write can hide an earlier one).
+    SymbolicHeapState at = heapAt;
+    for (auto it = at.writes.begin(); it != at.writes.end();) {
+        it = heapTable_.comparedPath(it->first) ? std::next(it) : at.writes.erase(it);
+    }
+    for (auto it = at.writeKinds.begin(); it != at.writeKinds.end();) {
+        it = heapTable_.comparedPath(it->first) ? std::next(it) : at.writeKinds.erase(it);
+    }
+    if (!st.throwHeap) {
+        st.throwHeap = std::make_shared<const SymbolicHeapState>(std::move(at));
+    } else if (at.writes != st.throwHeap->writes || at.writeKinds != st.throwHeap->writeKinds) {
+        // Where it had thrown already, that throw's heap stands.
+        const BVNodeId fresh = before ? ctx_.make_binary(BVOp::And, threw,
+                                                         ctx_.make_binary(BVOp::Xor, st.threwCond, one1_, 1), 1)
+                                      : threw;
+        st.throwHeap = std::make_shared<const SymbolicHeapState>(
+            SymbolicHeapState::mergeBranches(heapTable_, fresh, at, *st.throwHeap));
+    }
+    st.threwCond = before ? ctx_.make_binary(BVOp::Or, st.threwCond, threw, 1) : threw;
+}
+
+SymbolicHeapState SymbolicIlBuilder::leftHeap(SymState& st) {
+    if (!st.throwHeap || st.threwCond == 0 || st.threwCond == zero1_) return std::move(st.heap);
+    // The compared fields as the throw left them where it threw; the rest
+    // (the function's own objects) are the path's own.
+    SymbolicHeapState cur = st.heap;
+    for (auto it = cur.writes.begin(); it != cur.writes.end();) {
+        it = heapTable_.comparedPath(it->first) ? std::next(it) : cur.writes.erase(it);
+    }
+    for (auto it = cur.writeKinds.begin(); it != cur.writeKinds.end();) {
+        it = heapTable_.comparedPath(it->first) ? std::next(it) : cur.writeKinds.erase(it);
+    }
+    SymbolicHeapState out = std::move(st.heap);
+    if (cur.writes == st.throwHeap->writes && cur.writeKinds == st.throwHeap->writeKinds) {
+        return out;
+    }
+    SymbolicHeapState merged = st.threwCond == one1_
+                                   ? *st.throwHeap
+                                   : SymbolicHeapState::mergeBranches(heapTable_, st.threwCond, *st.throwHeap, cur);
+    for (const auto& [p, v] : cur.writes) {
+        if (!merged.writes.count(p)) out.writes.erase(p);
+    }
+    for (const auto& [p, v] : merged.writes) out.writes[p] = v;
+    for (const auto& [p, v] : cur.writeKinds) {
+        if (!merged.writeKinds.count(p)) out.writeKinds.erase(p);
+    }
+    for (const auto& [p, v] : merged.writeKinds) out.writeKinds[p] = v;
+    for (const auto& l : merged.escapedLocals) out.escapedLocals.insert(l);
+    return out;
+}
+
+void SymbolicIlBuilder::dropUnchangedModuleFields(SymbolicHeapState& h) const {
+    for (auto it = h.writes.begin(); it != h.writes.end();) {
+        const std::string& p = it->first;
+        auto iIt = moduleInitFields_.find(p);
+        if (iIt == moduleInitFields_.end() || iIt->second != it->second) { ++it; continue; }
+        auto kIt = h.writeKinds.find(p);
+        auto ikIt = moduleInitFieldKinds_.find(p);
+        const bool sameKind = (kIt == h.writeKinds.end()) == (ikIt == moduleInitFieldKinds_.end()) &&
+                              (kIt == h.writeKinds.end() || kIt->second == ikIt->second);
+        if (!sameKind) { ++it; continue; }
+        if (kIt != h.writeKinds.end()) h.writeKinds.erase(kIt);
+        it = h.writes.erase(it);
+    }
+}
+
+bool SymbolicIlBuilder::dependsOnArgKind(BVNodeId n, int depth) {
+    if (argKindNodes_.count(n)) return true;
+    if (n == 0 || n >= ctx_.nodes().size() || depth > 64) return false;
+    if (auto it = dependsOnArgKind_.find(n); it != dependsOnArgKind_.end()) return it->second;
+    const brass::verify::BVNode node = ctx_.nodes()[n];
+    bool dep = false;
+    // A UF's arguments are not its operands: a call's result kind is its own.
+    if (node.op != BVOp::Const && node.op != BVOp::Var) {
+        for (BVNodeId c : {node.a, node.b, node.c}) {
+            if (c != 0 && c != n && dependsOnArgKind(c, depth + 1)) { dep = true; break; }
+        }
+    }
+    dependsOnArgKind_[n] = dep;
+    return dep;
+}
+
+void SymbolicIlBuilder::noteUndefUses(const il::Instruction& inst, const SymState& st) {
+    if (!trackUndefUse_ || inst.operands.empty()) return;
+    using Op = il::Op;
+    // A kind known here is checked as it always was; only one that depends
+    // on what a parameter is can be undefined unbeknown.
+    auto note = [&](il::ValueId v) {
+        const BVNodeId k = kindOf(st, v);
+        for (uint64_t c = 0; c < 4; ++c) {
+            if (k == kindConst(c)) return;
+        }
+        // Only a parameter's kind: a call outside the module's result has its
+        // own rules (what it is used for is refused where its type matters).
+        if (!dependsOnArgKind(k)) return;
+        // Not on a path that has thrown (a throw is a condition, not a fork).
+        BVNodeId pc = st.pathCond;
+        if (st.threwCond != 0 && st.threwCond != zero1_) pc = conj(pc, ctx_.make_binary(BVOp::Xor, st.threwCond, one1_, 1));
+        const BVNodeId u = conj(pc, ctx_.make_binary(BVOp::Eq, k, kindConst(kKindNullish), 1));
+        undefUse_ = undefUse_ == 0 ? u : ctx_.make_binary(BVOp::Or, undefUse_, u, 1);
+    };
+    // Uses that keep or test what the value is, not its number: equality
+    // and kind tests, returning, storing, passing it on (a callee's own
+    // uses are checked as it runs; one outside the module sees its kind).
+    switch (inst.op) {
+        case Op::CmpEq: case Op::StrictEq: case Op::LooseEq: case Op::CmpNe:
+        case Op::IsNullish: case Op::TypeOf: case Op::TypeOfIs:
+        case Op::Ret: case Op::Jump: case Op::Throw: case Op::Box:
+        case Op::ObjectLiteral: case Op::ArrayLiteral:
+        case Op::EnvSet:
+        case Op::Call: case Op::MethodCall: case Op::DynamicCall: case Op::Construct:
+            return;
+        case Op::Unbox:         // to a boolean: its kind is consulted
+            if (inst.type == il::Type::Bool) return;
+            for (il::ValueId v : inst.operands) note(v);
+            return;
+        case Op::PropSet:       // the receiver is read, the value kept
+        case Op::ArrayAppend:
+            note(inst.operands[0]);
+            return;
+        case Op::ElemSet:       // the receiver and the index are read
+            for (size_t i = 0; i < 2 && i < inst.operands.size(); ++i) note(inst.operands[i]);
+            return;
+        default:
+            for (il::ValueId v : inst.operands) note(v);
+            return;
+    }
+}
+
 std::string SymbolicIlBuilder::envPath(uint64_t key) const {
     const uint32_t id = static_cast<uint32_t>(key >> 32);
     return std::string(id >= topEnvFloor_ ? "__local_env" : "__env") + std::to_string(id) + "." +
@@ -224,6 +373,7 @@ void SymbolicIlBuilder::initModuleState() {
     uint32_t firstSrc = static_cast<uint32_t>(entryFn->firstSourceParam());
     for (uint32_t i = 0; i < firstSrc; ++i) initSt.values[i] = zero64_;
     initSt.heap.initFunctionHeap(heapTable_, *entryFn, initSt.values, "__module_this", nullptr);
+    initSt.heap.madeByModuleInit = true;
     auto out = evalBlockPath(*entryFn, 0, std::move(initSt), 0, 0);
     if (out.supported) {
         moduleState_.heap.writes = std::move(out.finalHeap.writes);
@@ -232,6 +382,27 @@ void SymbolicIlBuilder::initModuleState() {
         moduleState_.heap.propFuncEnvs = std::move(out.finalHeap.propFuncEnvs);
         moduleState_.heap.propGlobalRefs = std::move(out.finalHeap.propGlobalRefs);
         moduleState_.heap.localObjCounter = out.finalHeap.localObjCounter;
+        // Which variable and field holds each object it made.
+        std::vector<std::string> held;
+        for (const auto& [slot, path] : out.finalHeap.envObjPaths) {
+            if (path.rfind("__mod_", 0) == 0) held.push_back("e" + std::to_string(slot) + "=" + path);
+        }
+        for (const auto& [from, to] : out.finalHeap.propObjAliases) {
+            if (to.rfind("__mod_", 0) == 0) held.push_back("f" + from + "=" + to);
+        }
+        std::sort(held.begin(), held.end());
+        std::string sig;
+        for (const auto& h : held) sig += h + ";";
+        heapTable_.noteModuleObjects(out.finalHeap.localObjCounter, sig);
+    } else {
+        // What it made is not known: nothing it made is told apart.
+        heapTable_.noteModuleObjects(0, "?");
+    }
+    for (const auto& [p, v] : moduleState_.heap.writes) {
+        if (p.rfind("__mod_", 0) != 0) continue;
+        moduleInitFields_[p] = v;
+        auto kIt = moduleState_.heap.writeKinds.find(p);
+        if (kIt != moduleState_.heap.writeKinds.end()) moduleInitFieldKinds_[p] = kIt->second;
     }
     inModuleInit_ = false;
     totalVisits_ = savedVisits;
@@ -512,25 +683,16 @@ SymEvalOutcome SymbolicIlBuilder::invokeCallee(const il::Function& callee,
                 false, zero64_, {}, {}, zero1_};
     }
     BVNodeId calleeThrew = (sub.threwNode != 0) ? sub.threwNode : zero1_;
+    // What the callee left (where it threw, as at its throw) is what the
+    // caller has from here, and where it threw, what the caller leaves.
+    state.heap.writes = std::move(sub.finalHeap.writes);
+    state.heap.writeKinds = std::move(sub.finalHeap.writeKinds);
+    state.heap.world = sub.finalHeap.world;
+    state.heap.escapedLocals = std::move(sub.finalHeap.escapedLocals);
+    if (calleeThrew != zero1_) noteThrow(state, calleeThrew, state.heap);
     if (calleeThrew < ctx_.nodes().size() && ctx_.nodes()[calleeThrew].op == BVOp::Const &&
         ctx_.nodes()[calleeThrew].imm != 0) {
-        return {true, {}, true, zero64_, std::move(state.heap), {}, one1_};
-    }
-    if (calleeThrew != zero1_) {
-        state.threwCond = (state.threwCond == 0 || state.threwCond == zero1_)
-                              ? calleeThrew
-                              : ctx_.make_binary(BVOp::Or, state.threwCond, calleeThrew);
-        SymbolicHeapState merged = SymbolicHeapState::mergeBranches(
-            heapTable_, calleeThrew, state.heap, sub.finalHeap);
-        state.heap.writes = std::move(merged.writes);
-        state.heap.writeKinds = std::move(merged.writeKinds);
-        state.heap.world = merged.world;
-        state.heap.escapedLocals = std::move(merged.escapedLocals);
-    } else {
-        state.heap.writes = std::move(sub.finalHeap.writes);
-        state.heap.writeKinds = std::move(sub.finalHeap.writeKinds);
-        state.heap.world = sub.finalHeap.world;
-        state.heap.escapedLocals = std::move(sub.finalHeap.escapedLocals);
+        return {true, {}, true, zero64_, leftHeap(state), {}, one1_};
     }
     if (sub.exceededBoundNode != 0 && sub.exceededBoundNode != zero1_) {
         state.exceededCond = (state.exceededCond == 0 || state.exceededCond == zero1_)
@@ -841,11 +1003,12 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
                                                  const std::vector<il::ValueId>& operands,
                                                  SymState& state,
                                                  const std::string& refusal,
-                                                 bool pure) {
+                                                 bool pure,
+                                                 bool hostMethod) {
     auto refuse = [&](std::string why) {
         return SymEvalOutcome{false, std::move(why), false, zero64_, {}, {}, zero1_};
     };
-    if (!heapTable_.opaqueCalls() || inModuleInit_ || heapTable_.moduleDefines(method) ||
+    if (!heapTable_.opaqueCalls() || inModuleInit_ || (!hostMethod && heapTable_.moduleDefines(method)) ||
         heapTable_.anySymbolicArrays() || !state.heap.symArrays.empty()) {
         return refuse(refusal);
     }
@@ -933,8 +1096,6 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
     const BVNodeId result = ctx_.make_uf("result:" + name, {after}, 64);
     const BVNodeId kind = ctx_.make_uf("kind:" + name, {after}, kKindWidth);
     const BVNodeId threw = ctx_.make_uf("throws:" + name, {after}, 1);
-    state.threwCond = (state.threwCond == 0 || state.threwCond == zero1_)
-                          ? threw : ctx_.make_binary(BVOp::Or, state.threwCond, threw, 1);
 
     // After it, what it could reach is unknown (SymbolicHeapState::world).
     for (auto it = heap.writes.begin(); it != heap.writes.end();) {
@@ -961,6 +1122,7 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
     heap.escapedLocals = std::move(escaped);
     heap.world = after;
     heapTable_.noteOpaqueCall(name);
+    noteThrow(state, threw, heap);   // what it did before it threw is in the world
     if (inst.result != il::kNoValue) {
         state.values[inst.result] = result;
         state.valueKind[inst.result] = kind;
@@ -1009,10 +1171,23 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
         }
     }
     std::string recvPath = state.heap.lookupObjPath(inst.operands[0]);
-    const il::Function* callee = (inst.directTarget != il::Instruction::kNoDirectTarget &&
-                                  inst.directTarget < mod_.functions.size())
-                                     ? &mod_.functions[inst.directTarget]
-                                     : findMethodCalleeInModule(mod_, state.heap, recvPath, method);
+    const il::Function* callee = nullptr;
+    if (inst.directTarget != il::Instruction::kNoDirectTarget && inst.directTarget < mod_.functions.size()) {
+        callee = &mod_.functions[inst.directTarget];
+    } else if (state.globalRefs.count(inst.operands[0])) {
+        // A host object's method is the module's only where the module put
+        // it there: `__bro_native.window.f()` is not the module's `f`.
+        for (const std::string& base : {recvPath, state.globalRefs[inst.operands[0]]}) {
+            if (base.empty()) continue;
+            auto pIt = state.heap.propFuncRefs.find(base + "." + method);
+            if (pIt != state.heap.propFuncRefs.end() && pIt->second < mod_.functions.size()) {
+                callee = &mod_.functions[pIt->second];
+                break;
+            }
+        }
+    } else {
+        callee = findMethodCalleeInModule(mod_, state.heap, recvPath, method);
+    }
     if (callee && !callee->isExternal) {
         if (recvPath.empty() && callee->needsThis && !inModuleInit_ && !state.globalRefs.count(inst.operands[0])) {
             // Its `this` would be the caller's: the receiver is not one the
@@ -1032,7 +1207,86 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
     }
     const std::string recvName = state.globalRefs.count(inst.operands[0]) ? state.globalRefs[inst.operands[0]] : "";
     return evalOpaqueCall(inst, recvName + "." + method, method, il::kNoValue, inst.operands, state,
-                          "unsupported method call: " + method);
+                          "unsupported method call: " + method, false,
+                          !recvName.empty() && hostOwnsMethod(recvName, method));
+}
+
+bool SymbolicIlBuilder::hostOwnsMethod(const std::string& gPath, const std::string& method) {
+    using il::Op;
+    if (!hostRootsScanned_) {
+        hostRootsScanned_ = true;
+        auto keyOf = [&](const il::Instruction& in) -> const std::string* {
+            return in.keyIndex < mod_.keyConstants.size() ? &mod_.keyConstants[in.keyIndex] : nullptr;
+        };
+        auto isGlobalObject = [](const std::string& r) {
+            return r == "globalThis" || r == "window" || r == "self" || r == "global";
+        };
+        for (const il::Function& f : mod_.functions) {
+            // The dotted path from a global each value is read along.
+            std::unordered_map<il::ValueId, std::string> pathOf;
+            // Values first (a block's value may be used in a block before it).
+            for (const auto& bb : f.blocks) {
+                for (const auto& in : bb.instructions) {
+                    if ((in.op == Op::GlobalGet || in.op == Op::ResolveName) && keyOf(in)) {
+                        pathOf[in.result] = *keyOf(in);
+                    }
+                }
+            }
+            for (bool grew = true; grew;) {
+                grew = false;
+                for (const auto& bb : f.blocks) {
+                    for (const auto& in : bb.instructions) {
+                        if (in.operands.empty() || pathOf.count(in.result)) continue;
+                        auto pIt = pathOf.find(in.operands[0]);
+                        if (pIt == pathOf.end()) continue;
+                        if (in.op == Op::PropGet && keyOf(in)) {
+                            pathOf[in.result] = pIt->second + "." + *keyOf(in);
+                            grew = true;
+                        } else if (in.op == Op::Box || in.op == Op::Unbox) {
+                            pathOf[in.result] = pIt->second;
+                            grew = true;
+                        }
+                    }
+                }
+            }
+            for (const auto& bb : f.blocks) {
+                for (const auto& in : bb.instructions) {
+                    for (size_t i = 0; i < in.operands.size(); ++i) {
+                        auto pIt = pathOf.find(in.operands[i]);
+                        if (pIt == pathOf.end()) continue;
+                        const std::string& path = pIt->second;
+                        switch (in.op) {
+                            case Op::PropGet: case Op::Box: case Op::Unbox:
+                            case Op::StrictEq: case Op::LooseEq: case Op::CmpEq: case Op::CmpNe:
+                            case Op::IsNullish: case Op::TypeOf: case Op::TypeOfIs:
+                                continue;   // read, not kept
+                            case Op::MethodCall:
+                                if (i == 0) continue;   // the receiver: a host call on it
+                                break;
+                            case Op::PropSet:
+                            case Op::DefineOwnAttr:
+                                if (i == 0 && keyOf(in)) {
+                                    const std::string& k = *keyOf(in);
+                                    taintedGlobalPaths_.insert(isGlobalObject(path) ? k : path + "." + k);
+                                    continue;
+                                }
+                                break;
+                            default:
+                                break;
+                        }
+                        // Given away: what is under it may be the module's.
+                        taintedGlobalPaths_.insert(path);
+                    }
+                }
+            }
+        }
+    }
+    // Under a path given away or set: `p.m` for p, or any path below it.
+    const std::string full = gPath + "." + method;
+    for (size_t dot = full.find('.'); ; dot = full.find('.', dot + 1)) {
+        if (taintedGlobalPaths_.count(full.substr(0, dot))) return false;
+        if (dot == std::string::npos) return true;
+    }
 }
 
 namespace {
@@ -1109,6 +1363,7 @@ SymEvalOutcome SymbolicIlBuilder::evalDynamicCallOp(const il::Instruction& inst,
                     BVNodeId mergedVal = zero64_;
                     BVNodeId mergedKind = kindConst(kKindNumber);
                     SymbolicHeapState mergedHeap = state.heap;
+                    std::shared_ptr<const SymbolicHeapState> mergedThrow = state.throwHeap;
                     for (const auto& arm : arms) {
                         if (arm.calleeIdx >= mod_.functions.size() || mod_.functions[arm.calleeIdx].isExternal) {
                             return {false, "external dynamic callee", false, zero64_, {}, {}, zero1_};
@@ -1122,16 +1377,20 @@ SymEvalOutcome SymbolicIlBuilder::evalDynamicCallOp(const il::Instruction& inst,
                             mergedKind = mergeKinds(arm.cond, kindOf(armState, inst.result), mergedKind);
                         }
                         mergedHeap = SymbolicHeapState::mergeBranches(heapTable_, arm.cond, armState.heap, mergedHeap);
+                        if (armState.throwHeap && armState.throwHeap != state.throwHeap) {
+                            mergedThrow = !mergedThrow ? armState.throwHeap
+                                                       : std::make_shared<const SymbolicHeapState>(SymbolicHeapState::mergeBranches(
+                                                             heapTable_, arm.cond, *armState.throwHeap, *mergedThrow));
+                        }
                         if (armState.threwCond != 0 && armState.threwCond != zero1_) {
                             BVNodeId armThrow = ctx_.make_binary(BVOp::And, arm.cond, armState.threwCond, 1);
                             state.threwCond = (state.threwCond == 0 || state.threwCond == zero1_)
                                                   ? armThrow : ctx_.make_binary(BVOp::Or, state.threwCond, armThrow, 1);
                         }
                     }
-                    if (invalidCond != 0) {
-                        state.threwCond = (state.threwCond == 0 || state.threwCond == zero1_)
-                                              ? invalidCond : ctx_.make_binary(BVOp::Or, state.threwCond, invalidCond, 1);
-                    }
+                    state.throwHeap = mergedThrow;
+                    // Not a function: it throws before the call, as the heap is.
+                    if (invalidCond != 0) noteThrow(state, invalidCond, state.heap);
                     state.heap.writes = std::move(mergedHeap.writes);
                     state.heap.writeKinds = std::move(mergedHeap.writeKinds);
                     if (mergedHeap.world != state.heap.world) {

@@ -74,6 +74,16 @@ public:
     // by such a name is the module's own function, not one outside it.
     void addModuleNames(const il::Module& mod);
     bool moduleDefines(const std::string& method) const;
+    // The objects module init made (`__local_<n>`, n below the count): they
+    // outlive a call, so what a function leaves in them is compared. Each
+    // version's init is noted with how its variables and fields hold them;
+    // where the versions differ in that, which object is which is not known.
+    void noteModuleObjects(uint32_t count, const std::string& signature);
+    bool isModuleObjectPath(const std::string& path) const;
+    // Whether what a function leaves at `path` is compared: a field of an
+    // object outliving the call (not one the function made).
+    bool comparedPath(const std::string& path) const;
+    bool moduleObjectsDiffer() const { return moduleObjectsDiffer_; }
     void noteOpaqueCall(const std::string& name) { opaqueCallNames_.insert(name); }
     const std::set<std::string>& opaqueCallNames() const { return opaqueCallNames_; }
     bool anySymbolicArrays() const { return !symArrayVars_.empty(); }
@@ -197,6 +207,10 @@ public:
 
 private:
     bool opaqueCalls_ = false;
+    uint32_t moduleObjCount_ = 0;
+    bool moduleObjNoted_ = false;
+    bool moduleObjectsDiffer_ = false;
+    std::string moduleObjSignature_;
     std::vector<std::pair<std::string, std::string>> moduleNames_;
     std::set<std::string> opaqueCallNames_;
     brass::verify::BVNodeId worldStart_ = 0;
@@ -269,6 +283,8 @@ struct SymbolicHeapState {
     std::map<std::string, std::string> propGlobalRefs;
     std::unordered_map<std::string, brass::verify::BVNodeId> symArrays;
     uint32_t localObjCounter = 0;
+    // Objects made now are module init's (`__mod_<n>`): they outlive a call.
+    bool madeByModuleInit = false;
     // The world after the calls outside the module made so far (0: none;
     // see SymbolicHeapTable::opaqueCalls), and the objects the function
     // allocated that such a call can reach.

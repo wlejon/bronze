@@ -4,6 +4,7 @@
 #include "check/prove_equiv_heap.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -77,7 +78,15 @@ struct SymState {
     // its sloppy-mode `is.object this` holds. il::kNoValue for none.
     il::ValueId receiverId = il::kNoValue;
     brass::verify::BVNodeId threwCond = 0;
+    // The heap as it was where a path that threw (threwCond) threw: what
+    // runs after on the others does not change what a throw leaves.
+    std::shared_ptr<const SymbolicHeapState> throwHeap;
     brass::verify::BVNodeId exceededCond = 0;
+    // The branches taken to here (0: none), as far as kept: what the check
+    // of an undefined parameter's uses (undefUse) is under.
+    brass::verify::BVNodeId pathCond = 0;
+    // `typeof x` results only compared with strings: the x each is of.
+    std::unordered_map<il::ValueId, il::ValueId> typeofOf;
     SymbolicHeapState heap;
 };
 
@@ -125,6 +134,14 @@ public:
     // `arg_0`): seeded into the top-level frame's heap aliases.
     void setSeedAliases(const std::map<std::string, std::string>& seeds) { seedAliases_ = seeds; }
     bool hitLoopUnrollBound() const { return hitLoopUnrollBound_; }
+    // Where a parameter whose kind is given may be undefined: when, on the
+    // paths taken, it is used for its value (arithmetic, a comparison of
+    // order, truthiness, a field read), where JS has NaN or a TypeError and
+    // the bits are any int32. 0 when never.
+    brass::verify::BVNodeId undefUse() const { return undefUse_; }
+    // A final heap without the fields of module init's objects the function
+    // left as init did: what it changes in them is compared, not what init did.
+    void dropUnchangedModuleFields(SymbolicHeapState& h) const;
     ProofBounds boundsUsed() const { return {maxLoopBoundUsed_, maxArrayBoundUsed_, maxStringBoundUsed_}; }
 
 private:
@@ -151,6 +168,26 @@ private:
     // below it (the module's, or one it was handed a closure over) outlives
     // the call, and is compared in what each version leaves.
     uint32_t topEnvFloor_ = 0;
+    bool trackUndefUse_ = false;
+    // The kinds of the parameters that may be undefined, and whether a kind
+    // node depends on one (a kind from a call outside the module does not).
+    std::unordered_set<brass::verify::BVNodeId> argKindNodes_;
+    std::unordered_map<brass::verify::BVNodeId, bool> dependsOnArgKind_;
+    bool dependsOnArgKind(brass::verify::BVNodeId n, int depth = 0);
+    brass::verify::BVNodeId undefUse_ = 0;
+    void noteUndefUses(const il::Instruction& inst, const SymState& st);
+    // `typeof` / `typeof.is` of inst.operands[0] into inst.result; why not, or "".
+    std::string evalTypeOfInst(const il::Function& fn, const il::Instruction& inst, SymState& state,
+                               uint32_t inlineDepth);
+    // The string a value is boxed from (`box.str k`), else null.
+    const std::string* stringLiteralOf(const il::Function& fn, il::ValueId v) const;
+    // Whether every use of v is a comparison with such a string.
+    bool typeofOnlyCompared(const il::Function& fn, il::ValueId v) const;
+    brass::verify::BVNodeId conj(brass::verify::BVNodeId pc, brass::verify::BVNodeId c);
+    // A throw where `threw` holds (and none before), leaving heapAt.
+    void noteThrow(SymState& st, brass::verify::BVNodeId threw, const SymbolicHeapState& heapAt);
+    // The heap a frame leaves: as at the throw where it threw.
+    SymbolicHeapState leftHeap(SymState& st);
     // Where a variable's value is kept in the heap: `__env<scope>.<slot>`,
     // `__local_env…` for a scope the call made.
     std::string envPath(uint64_t key) const;
@@ -220,7 +257,17 @@ private:
                                   const std::vector<il::ValueId>& operands,
                                   SymState& state,
                                   const std::string& refusal,
-                                  bool pure = false);  // a builtin of its arguments alone
+                                  bool pure = false,  // a builtin of its arguments alone
+                                  bool hostMethod = false);  // not the module's function of its name
+    // Whether `gPath.method` can only be the host's: the module never gives
+    // the global gPath is rooted at to anything (a call, a field, a return)
+    // nor sets `method` on an object rooted there, so no function of the
+    // module can have been put where the call finds it.
+    bool hostOwnsMethod(const std::string& gPath, const std::string& method);
+    bool hostRootsScanned_ = false;
+    std::map<std::string, brass::verify::BVNodeId> moduleInitFields_;
+    std::map<std::string, brass::verify::BVNodeId> moduleInitFieldKinds_;
+    std::unordered_set<std::string> taintedGlobalPaths_;
     // Whether `n` is (on some path) the result of a call outside the module:
     // a value of no known type, which only a few operations may use.
     bool isOpaqueResult(brass::verify::BVNodeId n, int depth = 0) const;

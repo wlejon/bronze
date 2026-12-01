@@ -1,5 +1,7 @@
 #include "check/prove_equiv_heap.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -138,6 +140,24 @@ void SymbolicHeapTable::addModuleNames(const il::Module& mod) {
         if (f.isExternal || f.isEntryPoint || f.name == "main") continue;
         moduleNames_.emplace_back(f.name, f.displayName);
     }
+}
+
+void SymbolicHeapTable::noteModuleObjects(uint32_t count, const std::string& signature) {
+    if (!moduleObjNoted_) {
+        moduleObjNoted_ = true;
+        moduleObjSignature_ = signature;
+    } else if (signature != moduleObjSignature_ || count != moduleObjCount_) {
+        moduleObjectsDiffer_ = true;
+    }
+    moduleObjCount_ = std::max(moduleObjCount_, count);
+}
+
+bool SymbolicHeapTable::isModuleObjectPath(const std::string& path) const {
+    return path.rfind("__mod_", 0) == 0;
+}
+
+bool SymbolicHeapTable::comparedPath(const std::string& path) const {
+    return !isLocalRootPath(path) || isModuleObjectPath(path);
 }
 
 bool SymbolicHeapTable::moduleDefines(const std::string& method) const {
@@ -516,7 +536,7 @@ void SymbolicHeapState::propagateEnvGet(uint64_t envKey, il::ValueId dst) {
 }
 
 BVNodeId SymbolicHeapState::createLocalObject(SymbolicHeapTable& table, il::ValueId resultId) {
-    std::string path = "__local_" + std::to_string(localObjCounter++);
+    std::string path = (madeByModuleInit ? "__mod_" : "__local_") + std::to_string(localObjCounter++);
     if (resultId != il::kNoValue) {
         objPaths[resultId] = path;
     }
@@ -1012,7 +1032,7 @@ BVNodeId SymbolicHeapState::buildHeapMismatchCond(SymbolicHeapTable& table,
     std::set<std::string> namedPaths;
 
     for (const auto& [p, v] : oldHeap.writes) {
-        if (isLocalRootPath(p)) continue;
+        if (isLocalRootPath(p) && !table.isModuleObjectPath(p)) continue;
         std::string base;
         BVNodeId idx = 0;
         if (parseSymbolicIdxPath(p, base, idx)) {
@@ -1022,7 +1042,7 @@ BVNodeId SymbolicHeapState::buildHeapMismatchCond(SymbolicHeapTable& table,
         }
     }
     for (const auto& [p, v] : newHeap.writes) {
-        if (isLocalRootPath(p)) continue;
+        if (isLocalRootPath(p) && !table.isModuleObjectPath(p)) continue;
         std::string base;
         BVNodeId idx = 0;
         if (parseSymbolicIdxPath(p, base, idx)) {

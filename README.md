@@ -115,12 +115,21 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   is unknown after it. `x instanceof C` on an object not the module's own
   is an uninterpreted test of x, C and the calls before it. A proof that rests on such calls
   names them; a function passing one a function, or a name the module
-  defines, is undecided. Where an integer result could pass 2^53 the pair is
+  defines, is undecided. A method of a host global (`__bro_native.x.f()`)
+  is the host's, not the module's `f`, unless the module hands an object
+  on that path to something (a call, a field, a return) or sets `f` on it,
+  when it is undecided as any call by a name the module defines. Where an integer result could pass 2^53 the pair is
   compared over doubles, as JS computes them (int32 arguments, any double in
   a field), so `x * x + y * y` is decided and a reassociated sum that rounds
   differently is a counterexample. Where both versions throw, what each
   wrote and the calls outside it made before the throw are compared (what
-  is thrown is not). Functions are paired by place: a top-level function
+  is thrown is not), and a throw from a call is one: what the caller writes
+  after the call, on the paths where it did not throw, does not change what
+  the throw left. An object module init made (`const st = {}`) outlives a
+  call, and what a function changes in it is compared (not what init put
+  there), the object known by the variable or field that holds it; where
+  the versions' inits hold their objects differently (made in another
+  order), a function writing one is undecided. Functions are paired by place: a top-level function
   with a top-level one of its name, a function's inner functions with those
   of the function it is paired with. Same-named siblings, such as a module's
   anonymous callbacks, are aligned in source order on those left unchanged,
@@ -140,9 +149,14 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   `typeof a` is not taken to be `'number'`. An argument keeps its type into a
 call (`g(true)` is not `g(1)`). A parameter either version tests for
 undefined or null (`== null`, `=== undefined`, `??`, `typeof`) is also
-tried as each: a difference the replay, given it, confirms is a
-counterexample (`dt = undefined`), and one that only calls outside the
-module stand between leaves the pair undecided (proven for numbers only).
+tried as each, and the pair is proven only if it is proven so too: a
+difference the replay, given it, confirms is a counterexample
+(`dt = undefined`); otherwise (calls outside the module stand between, or
+the parameter may be used for its value where it is undefined: `x + 1` is
+NaN in JS, any integer in the proof) the pair is undecided, "proven for
+numbers". Undefined and null are false (`x || 5`), `typeof x` compared
+with a string asks what x is, and what follows a throw on undefined does
+not see it.
 `--changed` compares only the
   functions whose IL, or that of a module function they call, differs,
   and marks those whose own IL is the same.

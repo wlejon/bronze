@@ -598,7 +598,13 @@ TEST_CASE("an argument keeps its kind into a call, and a parameter tested for un
         "export function d2(x) { return x == null ? 1 : x + 1; }\n"
         "export function d4(x, y) { return (x ?? 3) + y; }\n"
         "export function d5(x) { return typeof x === 'undefined' ? 7 : x; }\n"
-        "export function d6(x) { return x == null ? 1 : x + 1; }\n",
+        "export function d6(x) { return x == null ? 1 : x + 1; }\n"
+        "export function u(a) { const t = typeof a; return typeof a === 'undefined' ? 9 : (t === 'object' ? 1 : 0); }\n"
+        "export function n1(x) { return x === undefined ? x + 1 : 0; }\n"
+        "export function n2(x) { return x === undefined ? (x | 0) + 1 : 0; }\n"
+        "export function m1(x) { if (x === null) return -1; return x * 2; }\n"
+        "export function t1(x) { return (x ?? 0) || 5; }\n"
+        "export function t2(x) { if (x === undefined) throw 0; return x | 0; }\n",
         "function g(a) { return a === 1; }\n"
         "export function f1() { return g(1); }\n"
         "export function f3(x) { return g(x > 2 ? 1 : 0); }\n"
@@ -609,18 +615,36 @@ TEST_CASE("an argument keeps its kind into a call, and a parameter tested for un
         "export function d2(x) { return x === null || x === undefined ? 1 : 1 + x; }\n"
         "export function d4(x, y) { return (x === null || x === undefined ? 3 : x) + y; }\n"
         "export function d5(x) { return x === undefined ? 7 : x; }\n"
-        "export function d6(x) { return x === undefined ? 1 : x + 1; }\n");
-    for (const char* n : {"f1", "f3", "step", "c1", "c3", "c5"}) {
+        "export function d6(x) { return x === undefined ? 1 : x + 1; }\n"
+        "export function u(a) { const t = typeof a; return t === 'object' ? 1 : 0; }\n"
+        "export function n1(x) { return x === undefined ? x + 2 : 0; }\n"
+        "export function n2(x) { return x === undefined ? (x | 0) + 2 : 0; }\n"
+        "export function m1(x) { if (x === null) return -1; return x + x; }\n"
+        "export function t1(x) { return x || 5; }\n"
+        "export function t2(x) { if (x === undefined) throw 0; return x >> 0; }\n");
+    for (const char* n : {"f1", "f3", "step", "c1", "c3", "c5", "u", "n2"}) {
         const auto* f = equivOf(rep, n);
         REQUIRE(f);
         CHECK_MESSAGE(f->status == check::EquivStatus::Counterexample, n, ": ", f->detail);
     }
-    // null + 1 is 1, so d6 is the same at null too.
-    for (const char* n : {"d2", "d4", "d5", "d6"}) {
+    // null + 1 is 1, so d6 is the same at null too; undefined and null are
+    // false (t1); what follows a throw on undefined never sees it (t2).
+    for (const char* n : {"d2", "d4", "d5", "d6", "t1", "t2"}) {
         const auto* f = equivOf(rep, n);
         REQUIRE(f);
         CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
     }
+    // NaN either way at undefined: no counterexample. And as integers an
+    // undefined's arithmetic is not proven (any int32 is not NaN).
+    for (const char* n : {"n1", "m1"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Unknown, n, ": ", f->detail);
+    }
+    const auto* n2 = equivOf(rep, "n2");
+    REQUIRE(n2);
+    CHECK(n2->oldReturnValue == 1);
+    CHECK(n2->newReturnValue == 2);
     const auto* step = equivOf(rep, "step");
     REQUIRE(step);
     REQUIRE(step->argKinds.size() == 1);
@@ -633,6 +657,78 @@ TEST_CASE("an argument keeps its kind into a call, and a parameter tested for un
     CHECK(c1->argKinds[0] == 3);
     CHECK(c1->oldReturnKind == 3);
     CHECK(rep.renderText().find("x = null) -> old = null, new = 0") != std::string::npos);
+}
+
+TEST_CASE("a host object's method is not the module's function of its name") {
+    auto rep = check::proveSourceEquiv(
+        "export function reg(a, cb) { if (typeof cb !== 'function') throw 0; return host.api.reg(a); }\n",
+        "export function reg(a, cb) { if (typeof cb !== 'function') throw 0; return host.api.reg(a, a > 0); }\n");
+    const auto* f = equivOf(rep, "reg");
+    REQUIRE(f);
+    CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, f->detail);
+    CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, f->detail);
+    CHECK(f->detail.find("host.api.reg") != std::string::npos);
+
+    // The same call taken as the host's: the module never gives `host`
+    // anything, so its `reg` cannot be there.
+    auto same = check::proveSourceEquiv(
+        "export function reg(a) { return host.api.reg(a | 0); }\n",
+        "export function reg(a) { return host.api.reg(a >> 0); }\n");
+    const auto* s = equivOf(same, "reg");
+    REQUIRE(s);
+    CHECK_MESSAGE(s->status == check::EquivStatus::Equivalent, s->detail);
+
+    // A module that hands `host` to a call may have put its `reg` there.
+    auto given = check::proveSourceEquiv(
+        "export function reg(a) { return host.api.reg(a | 0); }\nexport function put() { install(host, reg); }\n",
+        "export function reg(a) { return host.api.reg(a >> 0); }\nexport function put() { install(host, reg); }\n");
+    const auto* g = equivOf(given, "reg");
+    REQUIRE(g);
+    CHECK_MESSAGE(g->status == check::EquivStatus::Unknown, g->detail);
+}
+
+TEST_CASE("what a function leaves in an object the module made is compared") {
+    auto rep = check::proveSourceEquiv(
+        "export const st = { a: 0, b: 0 };\n"
+        "function chk(x) { if (x > 5) throw 1; return x; }\n"
+        "export function q1(x) { st.b = 1; return x; }\n"
+        "export function q3(x) { st.b = 1; if (x > 5) throw 1; return x; }\n"
+        "export function w(x) { st.a = 1; chk(x); st.a = 2; return 0; }\n"
+        "export function same(x) { st.b = x + 1; return x; }\n",
+        "export const st = { a: 0, b: 0 };\n"
+        "function chk(x) { if (x > 5) throw 1; return x; }\n"
+        "export function q1(x) { st.b = 2; return x; }\n"
+        "export function q3(x) { if (x > 5) throw 1; st.b = 1; return x; }\n"
+        "export function w(x) { st.a = 3; chk(x); st.a = 2; return 0; }\n"
+        "export function same(x) { st.b = 1 + x; return x; }\n");
+    // w: where chk throws, st.a is 1 in one and 3 in the other; what runs
+    // after the call on the paths that did not throw does not hide it.
+    for (const char* n : {"q1", "q3", "w"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Counterexample, n, ": ", f->detail);
+    }
+    const auto* same = equivOf(rep, "same");
+    REQUIRE(same);
+    CHECK_MESSAGE(same->status == check::EquivStatus::Equivalent, same->detail);
+
+    // Made in another order: which object is which is not known.
+    auto swapped = check::proveSourceEquiv(
+        "export const a = { v: 0 };\nexport const b = { v: 0 };\nexport function f() { a.v = 1; return 0; }\n",
+        "export const b = { v: 0 };\nexport const a = { v: 0 };\nexport function f() { a.v = 1; return 0; }\n");
+    const auto* f = equivOf(swapped, "f");
+    REQUIRE(f);
+    CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, f->detail);
+
+    // A function's own object is not one the module made, however many
+    // each version's init made.
+    auto more = check::proveSourceEquiv(
+        "export const a = { v: 0 };\nexport function f(x) { const d = { v: x }; d.v = x + 1; return d.v; }\n",
+        "export const a = { v: 0 };\nexport const b = { v: 0 };\nexport const c = { v: 0 };\n"
+        "export function f(x) { const d = { v: x }; d.v = 1 + x; return d.v; }\n");
+    const auto* m = equivOf(more, "f");
+    REQUIRE(m);
+    CHECK_MESSAGE(m->status == check::EquivStatus::Equivalent, m->detail);
 }
 
 TEST_CASE("what a function does before it throws is compared") {
