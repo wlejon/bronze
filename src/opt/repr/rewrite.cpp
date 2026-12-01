@@ -150,7 +150,11 @@ size_t removeDeadInstructions(il::Function& fn) {
                 if (inst.result == kNoValue || il::isTerminator(inst.op) || !defs.unused(inst.result)) {
                     return false;
                 }
-                return il::effectsOf(inst).removableIfUnused;
+                if (!il::effectsOf(inst).removableIfUnused) return false;
+                if ((inst.op == il::Op::Box || inst.op == il::Op::I32ToF64) && inst.operands.size() == 1) {
+                    fn.noteReplaced(inst.result, inst.operands[0]);
+                }
+                return true;
             });
             round += static_cast<size_t>(insts.end() - end);
             insts.erase(end, insts.end());

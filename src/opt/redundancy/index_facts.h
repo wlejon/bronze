@@ -64,6 +64,8 @@ public:
     bool nonNegative(ValueId v) const { return v < nonNeg_.size() && nonNeg_[v] != 0; }
     // The facts that hold on entry to `b` because of its less-than edge.
     std::vector<Fact> onEntry(BlockId b) const;
+    // Upper limits `n` such that `0 <= x < n` dominates `b`.
+    std::vector<ValueId> limitsAt(BlockId b, ValueId x) const;
 
 private:
     // x < n holds on entry to `block` and in what it dominates.

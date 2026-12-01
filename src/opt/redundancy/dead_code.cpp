@@ -184,7 +184,12 @@ bool sweepDeadValues(JobContext& ctx) {
         const size_t before = insts.size();
         insts.erase(std::remove_if(insts.begin(), insts.end(),
                                    [&](const il::Instruction& inst) {
-                                       return !isRoot(inst) && (inst.result >= n || !live[inst.result]);
+                                       if (isRoot(inst) || (inst.result < n && live[inst.result])) return false;
+                                       if ((inst.op == il::Op::Box || inst.op == il::Op::I32ToF64) &&
+                                           inst.operands.size() == 1) {
+                                           ctx.noteReplaced(inst.result, inst.operands[0]);
+                                       }
+                                       return true;
                                    }),
                     insts.end());
         ctx.stats.deadInstructions += before - insts.size();

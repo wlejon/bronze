@@ -139,6 +139,9 @@ void Sinker::copyToUses(BlockId b, size_t i, const std::vector<UseSite>& uses) {
         }
         rewrites_.emplace_back(u, copy);
     }
+    if ((box.op == Op::Box || box.op == Op::I32ToF64) && box.operands.size() == 1) {
+        fn_.noteReplaced(box.result, box.operands[0]);
+    }
     edits_.remove(b, i);
 }
 

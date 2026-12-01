@@ -137,6 +137,7 @@ std::optional<bool> FactEnv::known(FactKind kind, ValueId v, int64_t imm, ValueI
         if (f.kind != kind) continue;
         switch (kind) {
             case FactKind::InBounds:
+            case FactKind::Le:
                 if (f.value == v && f.other == other) return f.holds;
                 continue;
             case FactKind::PtrEq:
@@ -222,6 +223,106 @@ bool FactEnv::constInBounds(ValueId length, int32_t maxIndex) const {
         const Fact& f = facts_[i];
         if (!alive_[i] || f.kind != FactKind::ConstBound || !f.holds || f.value != length) continue;
         if (f.imm >= maxIndex) return true;
+    }
+    return false;
+}
+
+std::vector<ValueId> FactEnv::inBoundsLimits(ValueId v) const {
+    std::vector<ValueId> out;
+    const auto it = byValue_.find(v);
+    if (it == byValue_.end()) return out;
+    for (const uint32_t i : it->second) {
+        const Fact& f = facts_[i];
+        if (!alive_[i] || !f.holds || f.value != v || f.other == kNoValue) continue;
+        if (f.kind != FactKind::InBounds && !(f.kind == FactKind::InRange && rangeLo(f.imm) == 0)) continue;
+        if (std::find(out.begin(), out.end(), f.other) == out.end()) out.push_back(f.other);
+    }
+    return out;
+}
+
+std::optional<int32_t> FactEnv::constUpperBound(
+    ValueId v, const std::function<const il::Instruction*(ValueId)>& defOf) const {
+    std::optional<int32_t> best;
+    auto checkLen = [&](ValueId length, int32_t adjust) {
+        if (length == kNoValue) return;
+        const il::Instruction* k = defOf(length);
+        if (k == nullptr || k->op != il::Op::ConstI32 || k->immI32 <= 0) return;
+        const int64_t bound = static_cast<int64_t>(k->immI32) - 1 + adjust;
+        if (bound < 0 || bound > INT32_MAX) return;
+        const auto b32 = static_cast<int32_t>(bound);
+        if (!best || b32 < *best) best = b32;
+    };
+    if (const auto it = byValue_.find(v); it != byValue_.end()) {
+        for (const uint32_t i : it->second) {
+            const Fact& f = facts_[i];
+            if (!alive_[i] || !f.holds || f.value != v) continue;
+            if (f.kind == FactKind::InBounds ||
+                (f.kind == FactKind::InRange && rangeLo(f.imm) <= 0 && rangeHi(f.imm) >= 0)) {
+                checkLen(f.other, 0);
+            }
+        }
+    }
+    const auto [base, c] = offsetForm(v, defOf);
+    if (base != v) {
+        if (const auto it = byValue_.find(base); it != byValue_.end()) {
+            for (const uint32_t i : it->second) {
+                const Fact& f = facts_[i];
+                if (!alive_[i] || !f.holds || f.value != base || f.kind != FactKind::InRange) continue;
+                if (rangeLo(f.imm) <= c && c <= rangeHi(f.imm)) checkLen(f.other, 0);
+            }
+        }
+    }
+    return best;
+}
+
+bool FactEnv::isNonNeg(ValueId v, const std::function<const il::Instruction*(ValueId)>& defOf) const {
+    if (known(FactKind::NonNeg, v) == true) return true;
+    const il::Instruction* d = defOf(v);
+    return d != nullptr && d->op == il::Op::ConstI32 && d->immI32 >= 0;
+}
+
+bool FactEnv::affineSpanFits(ValueId base, ValueId limit, ValueId len,
+                             const std::function<const il::Instruction*(ValueId)>& defOf) const {
+    if (!isNonNeg(base, defOf)) return false;
+    const auto it = byValue_.find(limit);
+    if (it == byValue_.end()) return false;
+    for (const uint32_t i : it->second) {
+        const Fact& f = facts_[i];
+        if (!alive_[i] || !f.holds || f.kind != FactKind::Le || f.value != limit || f.other == kNoValue) continue;
+        const il::Instruction* avail = defOf(f.other);
+        if (avail == nullptr || avail->op != il::Op::Sub || avail->type != il::Type::I32 ||
+            avail->operands.size() != 2 || avail->operands[1] != base) {
+            continue;
+        }
+        const ValueId candLen = avail->operands[0];
+        if (len != kNoValue && candLen != len) continue;
+        if (known(FactKind::Le, base, 0, candLen) == true) return true;
+    }
+    return false;
+}
+
+bool FactEnv::affineSubSpanFits(ValueId base, ValueId inv, ValueId limit, ValueId len,
+                                const std::function<const il::Instruction*(ValueId)>& defOf) const {
+    if (known(FactKind::NoOvf, base, 1, inv) != true) return false;
+    const auto it = byValue_.find(limit);
+    if (it == byValue_.end()) return false;
+    for (const uint32_t i : it->second) {
+        const Fact& f = facts_[i];
+        if (!alive_[i] || !f.holds || f.kind != FactKind::Le || f.value != limit || f.other == kNoValue) continue;
+        const il::Instruction* avail = defOf(f.other);
+        if (avail == nullptr || avail->op != il::Op::Sub || avail->type != il::Type::I32 ||
+            avail->operands.size() != 2) {
+            continue;
+        }
+        const ValueId candLen = avail->operands[0];
+        const ValueId base2 = avail->operands[1];
+        if (len != kNoValue && candLen != len) continue;
+        const il::Instruction* b2d = defOf(base2);
+        if (b2d == nullptr || b2d->op != il::Op::Sub || b2d->type != il::Type::I32 ||
+            b2d->operands.size() != 2 || b2d->operands[0] != base || b2d->operands[1] != inv) {
+            continue;
+        }
+        if (isNonNeg(base2, defOf) && known(FactKind::Le, base2, 0, candLen) == true) return true;
     }
     return false;
 }

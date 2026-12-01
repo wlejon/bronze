@@ -220,12 +220,30 @@ std::pair<ValueId, int32_t> offsetOf(const ValueView& values, ValueId v) {
     return offsetForm(v, [&](ValueId x) { return values.def(x); });
 }
 
+template <typename DefOf>
+bool affineSubCheck(const FactEnv& facts, const il::Instruction& addInst, ValueId inv, ValueId len,
+                    const DefOf& defOf) {
+    for (int side = 0; side < 2; ++side) {
+        const ValueId i = addInst.operands[side];
+        const ValueId base = addInst.operands[1 - side];
+        for (ValueId limit : facts.inBoundsLimits(i)) {
+            if ((facts.known(FactKind::NoOvf, base, 0, i) == true ||
+                 facts.affineSpanFits(base, limit, kNoValue, defOf)) &&
+                facts.affineSubSpanFits(base, inv, limit, len, defOf)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // `in.bounds x, n, +span`: a test of the same x and n answers a plain one; an
 // InRange fact about x's base answers any whose offsets it covers; a non-negative
 // bounded index is answered by a dominating ConstBound fact on n.
 std::optional<bool> inBoundsTest(const il::Instruction& inst, const FactEnv& facts, const ValueView& values) {
     const ValueId x = inst.operands[0];
     const ValueId n = inst.operands[1];
+    auto defOf = [&](ValueId v) { return values.def(v); };
     if (inst.immI32 == 0) {
         if (const auto k = facts.known(FactKind::InBounds, x, 0, n)) return k;
     }
@@ -233,10 +251,31 @@ std::optional<bool> inBoundsTest(const il::Instruction& inst, const FactEnv& fac
     if (static_cast<int64_t>(c) + inst.immI32 <= INT32_MAX && facts.inRange(base, n, c, c + inst.immI32)) {
         return true;
     }
-    if (const std::optional<int32_t> upper = constNonNegUpperBound(values, x)) {
+    std::optional<int32_t> upper = constNonNegUpperBound(values, x);
+    if (!upper) upper = facts.constUpperBound(x, defOf);
+    if (upper) {
         const int64_t need = static_cast<int64_t>(*upper) + inst.immI32;
         if (need >= 0 && need <= INT32_MAX && facts.constInBounds(n, static_cast<int32_t>(need))) {
             return true;
+        }
+    }
+    if (inst.immI32 == 0) {
+        const il::Instruction* dx = values.def(x);
+        if (dx != nullptr && dx->type == Type::I32 && dx->operands.size() == 2) {
+            if (dx->op == Op::Add) {
+                for (int side = 0; side < 2; ++side) {
+                    const ValueId i = dx->operands[side];
+                    const ValueId addBase = dx->operands[1 - side];
+                    for (ValueId limit : facts.inBoundsLimits(i)) {
+                        if (facts.affineSpanFits(addBase, limit, n, defOf)) return true;
+                    }
+                }
+            } else if (dx->op == Op::Sub) {
+                const il::Instruction* dt = values.def(dx->operands[0]);
+                if (dt != nullptr && dt->op == Op::Add && dt->type == Type::I32 && dt->operands.size() == 2) {
+                    if (affineSubCheck(facts, *dt, dx->operands[1], n, defOf)) return true;
+                }
+            }
         }
     }
     return std::nullopt;
@@ -248,10 +287,30 @@ std::optional<bool> inBoundsTest(const il::Instruction& inst, const FactEnv& fac
 // increment of a loop index under its i < n (index_facts.h).
 std::optional<bool> addOverflowTest(const il::Instruction& inst, const FactEnv& facts, const ValueView& values) {
     if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 0, inst.operands[1])) return !*k;
+    auto defOf = [&](ValueId v) { return values.def(v); };
     for (int side = 0; side < 2; ++side) {
         const il::Instruction* k = values.defIs(inst.operands[side], Op::ConstI32);
         if (k == nullptr || k->immI32 < 0) continue;
-        if (facts.sumFits(inst.operands[1 - side], k->immI32)) return false;
+        const auto [base, c] = offsetOf(values, inst.operands[1 - side]);
+        const int64_t off = static_cast<int64_t>(c) + k->immI32;
+        if (off <= INT32_MAX && facts.sumFits(base, static_cast<int32_t>(off))) return false;
+    }
+    for (int side = 0; side < 2; ++side) {
+        const ValueId i = inst.operands[side];
+        const ValueId base = inst.operands[1 - side];
+        for (ValueId limit : facts.inBoundsLimits(i)) {
+            if (facts.affineSpanFits(base, limit, kNoValue, defOf)) return false;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<bool> subOverflowTest(const il::Instruction& inst, const FactEnv& facts, const ValueView& values) {
+    if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 1, inst.operands[1])) return !*k;
+    const il::Instruction* dt = values.def(inst.operands[0]);
+    if (dt != nullptr && dt->op == Op::Add && dt->type == Type::I32 && dt->operands.size() == 2) {
+        auto defOf = [&](ValueId v) { return values.def(v); };
+        if (affineSubCheck(facts, *dt, inst.operands[1], kNoValue, defOf)) return false;
     }
     return std::nullopt;
 }
@@ -349,8 +408,7 @@ std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& 
             return addOverflowTest(inst, facts, values);
         case Op::SubWouldOvf:
             if (inst.operands.size() != 2) return std::nullopt;
-            if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 1, inst.operands[1])) return !*k;
-            return std::nullopt;
+            return subOverflowTest(inst, facts, values);
         case Op::MulWouldOvf:
             if (inst.operands.size() != 2) return std::nullopt;
             if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 2, inst.operands[1])) return !*k;

@@ -20,6 +20,7 @@
 // another type than G's answers nullopt, which keeps the guard in the loop.
 
 #include <algorithm>
+#include <tuple>
 
 #include "opt/core/cfg.h"
 #include "opt/core/loops.h"
@@ -114,6 +115,40 @@ const il::Instruction* findPoint(const il::Function& g, uint32_t id, uint32_t ki
     return nullptr;
 }
 
+std::optional<ValueId> convertForExit(ValueId mine, il::Type have, il::Type want, ValueId& nextSynth,
+                                      std::vector<il::Instruction>& exitCode,
+                                      std::vector<std::tuple<ValueId, il::Type, ValueId>>& cache) {
+    if (have == want) return mine;
+    for (const auto& [src, dstTy, res] : cache) {
+        if (src == mine && dstTy == want) return res;
+    }
+    if (want == il::Type::Dynamic &&
+        (have == il::Type::I32 || have == il::Type::F64 || have == il::Type::Bool || have == il::Type::Str)) {
+        il::Instruction bx;
+        bx.op = il::Op::Box;
+        bx.type = il::Type::Dynamic;
+        bx.boxType = have;
+        bx.result = nextSynth++;
+        bx.operands = {mine};
+        const ValueId id = bx.result;
+        exitCode.push_back(std::move(bx));
+        cache.emplace_back(mine, want, id);
+        return id;
+    }
+    if (want == il::Type::F64 && have == il::Type::I32) {
+        il::Instruction cvt;
+        cvt.op = il::Op::I32ToF64;
+        cvt.type = il::Type::F64;
+        cvt.result = nextSynth++;
+        cvt.operands = {mine};
+        const ValueId id = cvt.result;
+        exitCode.push_back(std::move(cvt));
+        cache.emplace_back(mine, want, id);
+        return id;
+    }
+    return std::nullopt;
+}
+
 // A loop of an inlined callee (speculate.h): answered from S's
 // inlinedLoopEntries.
 std::optional<LoopEntryResume> inlinedLoopEntry(const il::Module& module, const il::Function& s, BlockId header,
@@ -139,6 +174,11 @@ std::optional<LoopEntryResume> inlinedLoopEntry(const il::Module& module, const 
     const Availability avail(s, preheader);
     const std::vector<il::Type> sTypes = valueTypes(s);
     std::vector<ValueId> own;
+    ValueId nextSynth = s.valueCount;
+    for (const il::Instruction& code : found->exit) {
+        if (code.result != il::kNoValue) nextSynth = std::max(nextSynth, code.result + 1);
+    }
+    std::vector<std::tuple<ValueId, il::Type, ValueId>> convCache;
     LoopEntryResume out;
     for (const il::Instruction& code : found->exit) {
         il::Instruction inst = code;
@@ -171,8 +211,10 @@ std::optional<LoopEntryResume> inlinedLoopEntry(const il::Module& module, const 
             } else if (inst.op == il::Op::Box) {
                 want = inst.boxType;
             }
-            if (sTypes[mine] != want) return std::nullopt;
-            v = mine;
+            const std::optional<ValueId> conv =
+                convertForExit(mine, sTypes[mine], want, nextSynth, out.exitCode, convCache);
+            if (!conv) return std::nullopt;
+            v = *conv;
         }
         if (inst.result != il::kNoValue) own.push_back(inst.result);
         if (inst.op == il::Op::Leave) {
@@ -229,6 +271,8 @@ std::optional<LoopEntryResume> loopEntryResume(const il::Module& module, const i
 
     LoopEntryResume out;
     out.resumeId = static_cast<uint32_t>(point.immI32);
+    ValueId nextSynth = s.valueCount;
+    std::vector<std::tuple<ValueId, il::Type, ValueId>> convCache;
     for (const ValueId v : point.operands) {
         // A header parameter S still has: its value on entry is what the
         // preheader passes it. Anything else, a header parameter a pass found
@@ -241,8 +285,11 @@ std::optional<LoopEntryResume> loopEntryResume(const il::Module& module, const i
             if (it != sHeader.params.end()) mine = entry->target.args[static_cast<size_t>(it - sHeader.params.begin())];
         }
         if (!avail.atPreheaderEnd(mine)) return std::nullopt;
-        if (mine >= sTypes.size() || v >= gTypes.size() || sTypes[mine] != gTypes[v]) return std::nullopt;
-        out.stateInS.push_back(mine);
+        if (mine >= sTypes.size() || v >= gTypes.size()) return std::nullopt;
+        const std::optional<ValueId> conv =
+            convertForExit(mine, sTypes[mine], gTypes[v], nextSynth, out.exitCode, convCache);
+        if (!conv) return std::nullopt;
+        out.stateInS.push_back(*conv);
     }
     return out;
 }

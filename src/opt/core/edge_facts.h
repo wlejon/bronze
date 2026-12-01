@@ -61,6 +61,8 @@ enum class FactKind : uint8_t {
     PtrEq,       // ptr value == ptr other (a `ptr.eq` that is not a shape test)
     String,      // value is a string primitive (`typeof.is value, string`)
     NoOvf,       // i32 op (imm: 0=Add, 1=Sub, 2=Mul) on (value, other) does not overflow i32 (nor -0 for Mul)
+    NonNeg,      // i32 value >= 0
+    Le,          // i32 value <= i32 other
 };
 
 const char* factKindName(FactKind kind);
@@ -72,22 +74,30 @@ inline int64_t packRange(int32_t lo, int32_t hi) {
 inline int32_t rangeLo(int64_t imm) { return static_cast<int32_t>(static_cast<uint32_t>(imm)); }
 inline int32_t rangeHi(int64_t imm) { return static_cast<int32_t>(static_cast<uint64_t>(imm) >> 32); }
 
-// `v` as base + c: the i32 `add` of a non-negative `const.i32` c (either
-// side) is (the other operand, c); anything else is (v, 0). The add wraps, so
-// this is v's value only where something proved base + c in range.
+// `v` as base + c: unwraps up to 16 chained i32 `add`s with non-negative
+// `const.i32` operands (either side) accumulating `total <= INT32_MAX`.
 // `defOf(v)` is v's defining instruction or null.
 template <typename DefOf>
 std::pair<ValueId, int32_t> offsetForm(ValueId v, const DefOf& defOf) {
-    const il::Instruction* d = defOf(v);
-    if (d != nullptr && d->op == il::Op::Add && d->type == il::Type::I32 && d->operands.size() == 2) {
+    ValueId cur = v;
+    int64_t total = 0;
+    for (int depth = 0; depth < 16; ++depth) {
+        const il::Instruction* d = defOf(cur);
+        if (d == nullptr || d->op != il::Op::Add || d->type != il::Type::I32 || d->operands.size() != 2) break;
+        bool matched = false;
         for (int side = 0; side < 2; ++side) {
             const il::Instruction* k = defOf(d->operands[side]);
-            if (k != nullptr && k->op == il::Op::ConstI32 && k->immI32 >= 0) {
-                return {d->operands[1 - side], k->immI32};
+            if (k != nullptr && k->op == il::Op::ConstI32 && k->immI32 >= 0 &&
+                total + k->immI32 <= INT32_MAX) {
+                total += k->immI32;
+                cur = d->operands[1 - side];
+                matched = true;
+                break;
             }
         }
+        if (!matched) break;
     }
-    return {v, 0};
+    return {cur, static_cast<int32_t>(total)};
 }
 
 struct Fact {

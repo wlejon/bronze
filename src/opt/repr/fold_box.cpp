@@ -136,6 +136,7 @@ void BoxFolder::replaceBy(BlockId b, size_t i, ValueId by) {
     assert(inst.result != kNoValue && by != inst.result);
     assert(defs_.type(by) == inst.type);
     repl_[inst.result] = by;
+    fn_.noteReplaced(inst.result, by);
     edits_.remove(b, i);
     changed_ = true;
 }

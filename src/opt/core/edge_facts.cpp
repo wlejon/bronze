@@ -29,6 +29,8 @@ const char* factKindName(FactKind kind) {
         case FactKind::PtrEq: return "ptr-eq";
         case FactKind::String: return "string";
         case FactKind::NoOvf: return "no-ovf";
+        case FactKind::NonNeg: return "non-neg";
+        case FactKind::Le: return "le";
     }
     return "?";
 }
@@ -139,6 +141,12 @@ public:
                     out.push_back(Fact{FactKind::NoOvf, !truth, d->operands[0], d->operands[1], kind, {}});
                 }
                 return;
+            case il::Op::CmpLt:
+            case il::Op::CmpLe:
+            case il::Op::CmpGt:
+            case il::Op::CmpGe:
+                cmpFacts(*d, truth, out);
+                return;
             default:
                 return;
         }
@@ -146,6 +154,34 @@ public:
 
 private:
     using Loc = il::Loc;
+
+    void cmpFacts(const il::Instruction& d, bool truth, std::vector<Fact>& out) const {
+        if (d.operands.size() != 2) return;
+        const ValueId l = d.operands[0];
+        const ValueId r = d.operands[1];
+        if (defs_.type(l) != il::Type::I32 || defs_.type(r) != il::Type::I32) return;
+        const bool lLeR = (truth && (d.op == il::Op::CmpLe || d.op == il::Op::CmpLt)) ||
+                          (!truth && (d.op == il::Op::CmpGt || d.op == il::Op::CmpGe));
+        const ValueId a = lLeR ? l : r;
+        const ValueId b = lLeR ? r : l;
+        out.push_back(Fact{FactKind::Le, true, a, b, 0, {}});
+        if (const il::Instruction* kc = defs_.defInstIs(fn_, a, il::Op::ConstI32);
+            kc != nullptr && kc->immI32 >= 0) {
+            out.push_back(Fact{FactKind::NonNeg, true, b, kNoValue, 0, {}});
+        }
+        if ((d.op == il::Op::CmpLt && truth) || (d.op == il::Op::CmpGe && !truth)) {
+            if (const il::Instruction* kc = defs_.defInstIs(fn_, l, il::Op::ConstI32);
+                kc != nullptr && kc->immI32 >= -1) {
+                out.push_back(Fact{FactKind::NonNeg, true, r, kNoValue, 0, {}});
+            }
+        }
+        if ((d.op == il::Op::CmpGt && truth) || (d.op == il::Op::CmpLe && !truth)) {
+            if (const il::Instruction* kc = defs_.defInstIs(fn_, r, il::Op::ConstI32);
+                kc != nullptr && kc->immI32 >= -1) {
+                out.push_back(Fact{FactKind::NonNeg, true, l, kNoValue, 0, {}});
+            }
+        }
+    }
 
     // Whether the instruction defining `tested` sits in the branch's block
     // (or in an earlier block with no write of `deps` along any path to the

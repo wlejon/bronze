@@ -414,6 +414,12 @@ struct Function {
         std::vector<Instruction> exit;
     };
     std::vector<InlinedLoopEntry> inlinedLoopEntries;
+    std::vector<ValueId> replacedBy;
+    void noteReplaced(ValueId from, ValueId to) {
+        if (from == to || from == kNoValue || to == kNoValue) return;
+        if (replacedBy.size() <= from) replacedBy.resize(from + 1, kNoValue);
+        replacedBy[from] = to;
+    }
     std::vector<Block> blocks;
     uint32_t valueCount = 0;  // number of ValueIds in use (params first)
 };

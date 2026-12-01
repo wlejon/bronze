@@ -92,6 +92,7 @@ struct FunctionMirror {
     // Not written: the optimizer's alone, empty before and after it
     // (opt/pipeline pipeline.cpp).
     std::vector<Function::InlinedLoopEntry> inlinedLoopEntries;
+    std::vector<ValueId> replacedBy;
     std::vector<Block> blocks;
     uint32_t valueCount;
 };

@@ -2,6 +2,8 @@
 
 #include "opt/redundancy/index_facts.h"
 
+#include <algorithm>
+
 namespace bronze::opt::redundancy {
 
 namespace {
@@ -154,6 +156,19 @@ std::vector<Fact> IndexFacts::onEntry(BlockId b) const {
     if (!nonNegative(lt.x)) return {};
     return {Fact{FactKind::InBounds, true, lt.x, lt.n, 0, {}},
             Fact{FactKind::InRange, true, lt.x, lt.n, packRange(0, 0), {}}};
+}
+
+std::vector<ValueId> IndexFacts::limitsAt(BlockId b, ValueId x) const {
+    std::vector<ValueId> out;
+    if (!nonNegative(x)) return out;
+    for (BlockId a = b; a != kNoBlock && a < lessThanOf_.size(); a = dom_.idom(a)) {
+        const int32_t i = lessThanOf_[a];
+        if (i >= 0 && lessThan_[static_cast<size_t>(i)].x == x) {
+            const ValueId n = lessThan_[static_cast<size_t>(i)].n;
+            if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(n);
+        }
+    }
+    return out;
 }
 
 }  // namespace bronze::opt::redundancy

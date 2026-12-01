@@ -201,7 +201,7 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
     redundancy.threads = options.threads;
     // runRedundancyModule fills namedResumeIds per G from the surviving
     // leaves; without a speculated function there is no resume point to drop.
-    redundancy.removeUnnamedResumePoints = true;
+    redundancy.removeUnnamedResumePoints = !anySpeculated;
     if (anySpeculated) redundancy.preheaderResume = loopEntryResumes(module);
     result.redundancy = runRedundancyModule(module, redundancy);
     timer.mark("redundancy");
@@ -211,11 +211,17 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
     }
     timer.mark("verify");
 
-    if (anySpeculated) result.repr = selectRepresentationsModule(module, redundancy);
+    if (anySpeculated) {
+        redundancy.removeUnnamedResumePoints = true;
+        result.repr = selectRepresentationsModule(module, redundancy);
+    }
     timer.mark("repr");
     // The inlined loops' entries served the two redundancy runs; nothing after
     // asks for them.
-    for (il::Function& fn : module.functions) fn.inlinedLoopEntries = {};
+    for (il::Function& fn : module.functions) {
+        fn.inlinedLoopEntries = {};
+        fn.replacedBy = {};
+    }
 
     if (!verified(module, options, "after representation selection")) result.ok = false;
     timer.mark("verify");

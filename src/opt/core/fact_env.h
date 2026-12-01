@@ -100,6 +100,17 @@ public:
     // Whether non-negative constant index `maxIndex` is known < length.
     bool constInBounds(ValueId length, int32_t maxIndex) const;
 
+    // Distinct upper limits `other` from live holding `InBounds` / `InRange(lo == 0)` facts on `v`.
+    std::vector<ValueId> inBoundsLimits(ValueId v) const;
+    // Tightest non-negative upper bound on `v` implied by an `InBounds` / `InRange` against a `ConstI32` length.
+    std::optional<int32_t> constUpperBound(
+        ValueId v, const std::function<const il::Instruction*(ValueId)>& defOf) const;
+    bool isNonNeg(ValueId v, const std::function<const il::Instruction*(ValueId)>& defOf) const;
+    bool affineSpanFits(ValueId base, ValueId limit, ValueId len,
+                        const std::function<const il::Instruction*(ValueId)>& defOf) const;
+    bool affineSubSpanFits(ValueId base, ValueId inv, ValueId limit, ValueId len,
+                           const std::function<const il::Instruction*(ValueId)>& defOf) const;
+
     // Every live fact, oldest first (for dumps and tests).
     std::vector<Fact> live() const;
 
