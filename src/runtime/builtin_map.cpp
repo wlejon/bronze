@@ -369,6 +369,28 @@ Value rtNewMapWithShape(Shape* shape, bool isSet) {
     return Value::fromObject(MapHeader::create(rtHeap(), rtArena(), shape, kind.brand));
 }
 
+bool rtTryFastConstructCollection(Value fnVal, uint32_t argc, const uint64_t* argvBits,
+                                  uint64_t& outBits) {
+    if (argc > 1) return false;
+    if (argc == 1) {
+        const Value arg(argvBits[0]);
+        if (!arg.isUndefined() && !arg.isNull()) return false;
+    }
+    const uint64_t bits = fnVal.rawBits();
+    const CollectionIntrinsics* kind = nullptr;
+    if (bits == g_set.ctor.rawBits() && g_set.instanceShape != nullptr) {
+        kind = &g_set;
+    } else if (bits == g_map.ctor.rawBits() && g_map.instanceShape != nullptr) {
+        kind = &g_map;
+    } else {
+        return false;
+    }
+    outBits = Value::fromObject(
+                  MapHeader::create(rtHeap(), rtArena(), kind->instanceShape, kind->brand))
+                  .rawBits();
+    return true;
+}
+
 Value rtMapConstructor(const std::string& name) {
     if (name != "Map" && name != "Set") return Value::fromUndefined();
     ensureCollectionIntrinsics();

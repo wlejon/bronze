@@ -612,12 +612,15 @@ uint64_t bronze_construct(uint64_t fnBits, uint32_t argc, const uint64_t* argvBi
         if (lenArg.isNumber()) {
             const double len = lenArg.asNumber();
             if (len >= 0.0 && len <= kDirectArrayLength && std::floor(len) == len) {
-                Rooted<Value> ctor{fnVal};
-                Rooted<Value> self{rtAllocateNativeBaseInstance(NativeBase::Array, ctor)};
-                if (len > 0.0) ArrayHeader::setLength(rtHeap(), self, static_cast<uint32_t>(len));
-                return self.get().rawBits();
+                const auto n = static_cast<uint32_t>(len);
+                ArrayHeader* arr = ArrayHeader::create(rtHeap(), n);
+                arr->length = n;
+                return Value::fromObject(arr).rawBits();
             }
         }
+    }
+    if (uint64_t fastColl; rtTryFastConstructCollection(fnVal, argc, argvBits, fastColl)) {
+        return fastColl;
     }
     NewTargetScope targetScope(fnVal);
 
@@ -974,40 +977,8 @@ uint64_t bronze_derived_return_error() {
     return rtThrowTypeError("Derived constructors may only return object or undefined").rawBits();
 }
 
-// 13.2.8.4 GetTemplateObject, minus the lookup: the SITE's cache cell is
-// handed in, and generated code has already found it cold (llvm_ops.cpp's
-// `template.cached` and the branch over it). So this builds, freezes and
-// FILLS the cell, and every later call through that site reads it without
-// entering here at all — which is what makes `` t`x` `` hand its tag the same
-// frozen object every time, as the specification requires and a memoizing tag
-// depends on.
-//
-// The cell is one of the module's registered Value cells, so the collector
-// forwards it in place and the object it names stays alive for the program's
-// life. That is the specification's own lifetime — a template object is never
-// collected while its site can still be reached — rather than a leak.
-uint64_t bronze_template_object(uint64_t cookedBits, uint64_t rawBits, uint64_t* cell) {
-    recordHelperCall("bronze_template_object");
-    Rooted<Value> cooked{Value(cookedBits)};
-    Rooted<Value> raw{Value(rawBits)};
-    if (raw.get().isObject()) {
-        rtFreezeObject(raw.get());
-    }
-    if (cooked.get().isObject()) {
-        Rooted<Value> keyRaw(Value::fromString(StringHeader::createFromUTF8(rtHeap(), "raw")));
-        ObjectHeader* props = cooked.get().asObject<ArrayHeader>()->object();
-        props->setProp(rtHeap(), rtArena(), keyRaw, raw, /*ic=*/nullptr, /*enumerable=*/false,
-                       /*defineOwn=*/true);
-        rtFreezeObject(cooked.get());
-    }
-    if (cell) {
-        *cell = cooked.get().rawBits();
-        // The one store into a template cell: a young template object goes on
-        // the module's remembered set (root_remset.h).
-        rtNoteRootCellWrite(cell);
-    }
-    return cooked.get().rawBits();
-}
+// Derived constructor validation returns above. `bronze_template_object` lives in
+// `rt_concat.cpp` to keep both files well under 1,000 lines.
 
 }  // extern "C"
 

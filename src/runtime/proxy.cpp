@@ -550,9 +550,72 @@ Value argumentsArrayFromRooted(const RootedBlock& incoming) {
     return arr.get();
 }
 
+bool proxyHandlerApplyAbsent(ObjectHeader* hObj) {
+    if (hObj->shape == nullptr || hObj->shape->isDictionary()) return false;
+    const uint64_t epoch = protoMutationEpoch();
+    static thread_local const Shape* t_applyShape = nullptr;
+    static thread_local uint64_t t_applyEpoch = 0;
+    static thread_local bool t_applyAbsent = false;
+    if (hObj->shape == t_applyShape && epoch == t_applyEpoch) return t_applyAbsent;
+
+    const Shape* const startShape = hObj->shape;
+    const PropertyKey applyKey = PropertyKey::forString(internedTrapKey("apply"));
+    const Shape* sh = startShape;
+    for (int step = 0; step < 16; ++step) {
+        if (sh == nullptr || sh->isDictionary() || sh->uncacheable) return false;
+        PropertyInfo info;
+        if (sh->lookupProperty(applyKey, info)) {
+            t_applyShape = startShape;
+            t_applyEpoch = epoch;
+            t_applyAbsent = false;
+            return false;
+        }
+        const Value proto = sh->root ? sh->root->prototype : Value::fromNull();
+        if (proto.isNull() || proto.isUndefined()) {
+            t_applyShape = startShape;
+            t_applyEpoch = epoch;
+            t_applyAbsent = true;
+            return true;
+        }
+        if (!proto.isObject() || proto.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) {
+            return false;
+        }
+        sh = proto.asObject<ObjectHeader>()->shape;
+    }
+    return false;
+}
+
 }  // namespace
 
 uint64_t rtProxyCall(Value proxyVal, Value thisArg, uint32_t argc, const uint64_t* argv) {
+    const auto* proxy = proxyVal.asObject<ProxyHeader>();
+    if (proxy->callable.asBool() && proxy->handler.isObject() && proxy->target.isObject() &&
+        proxy->handler.asObject<HeapObjectHeader>()->flags == HeapKind::Plain &&
+        proxyHandlerApplyAbsent(proxy->handler.asObject<ObjectHeader>())) {
+        const Value targetVal = proxy->target;
+        if (targetVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+            const auto* fnHdr = targetVal.asObject<FunctionHeader>();
+            const bool isJs = !fnHdr->isNativeCode() ||
+                              rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code));
+            if ((fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
+                rtEntersWithoutScope(fnHdr) &&
+                (isJs ? (fnHdr->arity <= 8) : (fnHdr->arity == 0 || argc >= fnHdr->arity))) {
+                if (isJs && argc < fnHdr->arity) {
+                    uint64_t stackArgs[8];
+                    const uint64_t undefBits = Value::fromUndefined().rawBits();
+                    for (uint32_t i = 0; i < argc; ++i) stackArgs[i] = argv[i];
+                    for (uint32_t i = argc; i < fnHdr->arity; ++i) stackArgs[i] = undefBits;
+                    return rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg.rawBits(),
+                                     fnHdr->arity, stackArgs);
+                }
+                return isJs ? rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg.rawBits(),
+                                        argc, argv)
+                            : fnHdr->code(fnHdr->env_record.rawBits(), thisArg.rawBits(), argc,
+                                          argv);
+            }
+        }
+        return bronze_dynamic_call(targetVal.rawBits(), thisArg.rawBits(), argc, argv);
+    }
     Rooted<Value> thisRoot{thisArg};
     // 13.3.6.2 step 5 asks IsCallable before [[Call]]: a proxy over a plain
     // object HAS no [[Call]] (10.5.14 step 7 installs it only for a callable

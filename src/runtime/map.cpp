@@ -3,7 +3,9 @@
 
 #include <cmath>
 #include <cstring>
+#include <new>
 
+#include "abi/bronze_abi.h"
 #include "runtime/bigint.h"
 #include "runtime/fatal.h"
 #include "runtime/object.h"
@@ -263,7 +265,30 @@ uint32_t MapHeader::capacity() const noexcept {
     return static_cast<uint32_t>((hdr->size - sizeof(HeapObjectHeader)) / (sizeof(Value) * 2));
 }
 
+static_assert(sizeof(MapHeader) == BRONZE_ABI_PLAIN_OBJECT_BYTES + CollectionSlot::kCount * sizeof(Value),
+              "MapHeader layout mismatch");
+
 MapHeader* MapHeader::create(Heap& heap, NonMovingArena& arena, Shape* shape, Value brand) {
+    if (shape != nullptr && shape->inline_slots == ObjectHeader::kInlineSlots) {
+        if (HeapObjectHeader* raw = heap.tryAllocate(
+                sizeof(MapHeader) - sizeof(HeapObjectHeader), Tag::Object, GcLayout::Cell)) {
+            raw->flags = HeapKind::Plain;
+            auto* map = reinterpret_cast<MapHeader*>(raw);
+            map->object.shape = shape;
+            new (&map->object.overflow) HeapValue(Value::fromUndefined());
+            for (uint32_t i = 0; i < ObjectHeader::kInlineSlots; ++i) {
+                new (&map->inlineSlots[i]) HeapValue(Value::fromUndefined());
+            }
+            new (&map->brand) HeapValue(brand);
+            new (&map->entries) HeapValue(Value::fromUndefined());
+            new (&map->index) HeapValue(Value::fromUndefined());
+            new (&map->liveCount) HeapValue(Value::fromDouble(0.0));
+            new (&map->usedCount) HeapValue(Value::fromDouble(0.0));
+            new (&map->indexEpoch) HeapValue(Value(kInvalidIndexBits));
+            new (&map->indexAnchor) HeapValue(Value(kInvalidIndexBits));
+            return map;
+        }
+    }
     // An ordinary object with the table's fields as internal slots — the one
     // allocation that gives the object a shape (so a [[Prototype]]) AND the
     // slots the property path can never address (object.h says why they sit

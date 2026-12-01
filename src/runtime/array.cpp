@@ -90,6 +90,7 @@ ArrayHeader* ArrayHeader::create(Heap& heap, uint32_t initial_capacity) {
 }
 
 void ArrayHeader::setLength(Heap& heap, Rooted<Value>& self, uint32_t newLength) {
+    bool grew = false;
     {
         ArrayHeader* arr = self.get().asObject<ArrayHeader>();
         if (newLength <= arr->length) {
@@ -98,12 +99,16 @@ void ArrayHeader::setLength(Heap& heap, Rooted<Value>& self, uint32_t newLength)
         }
         if (arr->head_offset + newLength > arr->capacity) {
             setCapacity(heap, self, newLength);
+            grew = true;
         }
     }
     // `setCapacity` allocates, so the header is re-derived through the root.
     ArrayHeader* arr = self.get().asObject<ArrayHeader>();
-    HeapValue* slots = arr->elementsData();
-    for (uint32_t i = arr->length; i < newLength; ++i) slots[i] = Value::fromHole();
+    if (!grew) {
+        Value* raw = reinterpret_cast<Value*>(arr->elementsData());
+        const Value hole = Value::fromHole();
+        for (uint32_t i = arr->length; i < newLength; ++i) raw[i] = hole;
+    }
     arr->length = newLength;
 }
 

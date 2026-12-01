@@ -503,6 +503,8 @@ bool rtIsSetKind(Value v);
 Value rtNewMap();
 Value rtNewSet();
 Value rtNewMapWithShape(class Shape* shape, bool isSet);
+bool rtTryFastConstructCollection(Value fnVal, uint32_t argc, const uint64_t* argvBits,
+                                  uint64_t& outBits);
 // Is `fn` the intrinsic default iterator method of a Map (%Map.prototype.entries%,
 // 24.1.3.12) or of a Set (%Set.prototype.values%, 24.2.3.11)? What for-of asks
 // before stepping a collection's entry table directly instead of running the

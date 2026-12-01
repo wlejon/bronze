@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace bronze::runtime {
@@ -45,6 +46,7 @@ struct Registry {
     // prototype name: rebuilt when tombstones accumulate or an entry drops.
     std::unordered_map<std::string, std::vector<size_t>> byLastKey;
     std::unordered_map<std::string, std::vector<size_t>> byProto;
+    std::unordered_set<const Shape*> notedRoots;
 };
 
 thread_local Registry t_cells;
@@ -162,8 +164,10 @@ void rtShapeCellsNoteShape(const Shape* shape) {
     // before its prototype has the `constructor` its name is read from; its
     // first child asks again for it.
     if (shape->parent != nullptr && shape->root != nullptr && shape->root != shape) {
-        rtShapeCellsNoteShape(shape->root);
-        if (r.pending.empty()) return;
+        if (r.notedRoots.insert(shape->root).second) {
+            rtShapeCellsNoteShape(shape->root);
+            if (r.pending.empty()) return;
+        }
     }
     std::string last;
     if (shape->parent != nullptr) {
@@ -175,6 +179,19 @@ void rtShapeCellsNoteShape(const Shape* shape) {
     }
     const auto it = r.byLastKey.find(last);
     if (it == r.byLastKey.end() || it->second.empty()) return;
+    uint32_t depth = 0;
+    for (const Shape* n = shape; n->parent != nullptr; n = n->parent) ++depth;
+    bool candidate = false;
+    for (size_t idx : it->second) {
+        const PendingCell& p = r.pending[idx];
+        if (p.cell == nullptr) continue;
+        if (!p.parsedValid ||
+            (p.parsed.inlineSlots == shape->inline_slots && p.parsed.keys.size() == depth)) {
+            candidate = true;
+            break;
+        }
+    }
+    if (!candidate) return;
     std::unordered_map<const Shape*, std::string> protoNames;
     const std::string name = typeFeedbackShapeName(shape, protoNames);
     std::vector<size_t>& indices = it->second;
@@ -365,5 +382,6 @@ extern "C" void bronze_register_shape_cells(uint64_t* cells, const uint8_t* keys
             r.pending.push_back({&cells[i], std::move(names[i]), epoch, std::move(parsed[i]), open[i]});
         }
     }
+    r.notedRoots.clear();
     reindex(r);
 }
