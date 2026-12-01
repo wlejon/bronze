@@ -115,7 +115,7 @@ static bool is_translator_data_symbol(std::string_view sym) {
 // (runtime_symbols.hpp), so no engine binds it to a call stub. A function
 // the module defines under the prefix (the sort merge stub, whose address
 // the runtime is handed) is code, not a table.
-static void declare_data_symbols(Module& mod, size_t threads) {
+static void declare_data_symbols(Module& mod, size_t threads, bool local_data) {
     // Each function scanned on its own (the scan only reads the module), the
     // symbols declared in module order.
     const std::vector<Function*>& fns = mod.functions();
@@ -141,7 +141,10 @@ static void declare_data_symbols(Module& mod, size_t threads) {
         }
     });
     for (const auto& syms : per) {
-        for (std::string_view sym : syms) mod.add_symbol_role(sym, SymbolRole::Data);
+        for (std::string_view sym : syms) {
+            mod.add_symbol_role(sym, SymbolRole::Data);
+            if (local_data) mod.add_symbol_role(sym, SymbolRole::LocalData);
+        }
     }
 }
 
@@ -527,7 +530,8 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
     }
 
     ltimer.mark("lower fns");
-    declare_data_symbols(*mod, options_.build_threads);
+    const bool local_data = !options_.in_process && !options_.companion;
+    declare_data_symbols(*mod, options_.build_threads, local_data);
     // A lazy body is not there for the scan to see, and declaring its data
     // symbols when it is built would change the module's declarations while
     // other threads read them: every table a function other than the entry
@@ -537,7 +541,9 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
                                  "__bronze_fn_slots", "__bronze_ic_table", "__bronze_module_slot",
                                  "__bronze_shape_cells", "__bronze_literal_shapes", "__bronze_proto_cells",
                                  "__bronze_member_cells", "__bronze_elem_cells", "__bronze_deopt_counts"}) {
-            mod->add_symbol_role(module_sym(base), SymbolRole::Data);
+            const std::string sym = module_sym(base);
+            mod->add_symbol_role(sym, SymbolRole::Data);
+            if (local_data) mod->add_symbol_role(sym, SymbolRole::LocalData);
         }
     }
     if (bronze::support::timingsEnabled()) {
