@@ -34,6 +34,8 @@ struct ProofCertificateReport {
     // prover's own sentence), so an undecided proof says what stopped it.
     std::string equivalenceDetail;
     std::string roundTripDetail;
+    // A counterexample was found (a function of no inputs has one with no args).
+    bool hasCounterexample = false;
     std::vector<int64_t> counterexampleArgs;
     int64_t expectedOutput = 0;
     int64_t actualOutput = 0;
@@ -43,6 +45,8 @@ struct ProofCertificateReport {
     // The counterexample's aliasing (FunctionEquivResult::sameObjectAs): per
     // parameter, "this" or the other parameter it is, or "".
     std::vector<std::string> counterexampleSameObjectAs;
+    // FunctionEquivResult::sameObjects: the counterexample's objects that are one.
+    std::vector<std::vector<std::string>> counterexampleSameObjects;
     // What each counterexampleArgs value is: a parameter's name, or a field
     // path such as "this.n" or "v.x" (the equivalence's; empty for a round trip).
     std::vector<std::string> counterexampleParams;

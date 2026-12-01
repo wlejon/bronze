@@ -863,8 +863,10 @@ bool evalIlFunctionSymbolic(brass::verify::BVContext& ctx,
                             brass::verify::BVNodeId* outExceededBoundNode,
                             ProofBounds* outBounds,
                             brass::verify::BVNodeId* outRetKind,
-                            const std::vector<std::string>* argRootPaths) {
+                            const std::vector<std::string>* argRootPaths,
+                            const std::map<std::string, std::string>* seedAliases) {
     SymbolicIlBuilder builder(ctx, mod, strictJs32Bitwise, sharedHeapTable);
+    if (seedAliases) builder.setSeedAliases(*seedAliases);
     auto out = builder.evalFunction(fn, argNodes, 0, nullptr, "this", argRootPaths);
     if (outHitLoopUnrollBound) *outHitLoopUnrollBound = builder.hitLoopUnrollBound();
     if (outBounds) *outBounds = builder.boundsUsed();

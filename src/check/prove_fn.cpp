@@ -139,12 +139,14 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
         rep.equivalent = (eq.status == EquivStatus::Equivalent);
         rep.equivalenceDetail = eq.detail.empty() ? eqErr : eq.detail;
         if (eq.status == EquivStatus::Counterexample) {
+            rep.hasCounterexample = true;
             rep.counterexampleArgs = eq.counterexampleArgs;
             rep.expectedOutput = eq.expectedOutput;
             rep.actualOutput = eq.actualOutput;
             rep.counterexampleFloats = eq.floatValues;
             if (!eq.functions.empty()) {
                 rep.counterexampleSameObjectAs = eq.functions.front().sameObjectAs;
+                rep.counterexampleSameObjects = eq.functions.front().sameObjects;
                 rep.counterexampleParams = eq.functions.front().paramNames;
             }
         }
@@ -173,6 +175,7 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
         rep.roundTripProven = (rt.status == EquivStatus::Equivalent);
         rep.roundTripDetail = rt.detail.empty() ? rtErr : rt.detail;
         if (rt.status == EquivStatus::Counterexample) {
+            rep.hasCounterexample = true;
             rep.counterexampleArgs = rt.counterexampleArgs;
             rep.expectedOutput = rt.expectedOutput;
             rep.actualOutput = rt.actualOutput;

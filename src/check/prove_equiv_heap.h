@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -127,7 +128,21 @@ public:
     const std::vector<std::string>& varPaths() const { return varPaths_; }
     const std::vector<brass::verify::BVNodeId>& varNodes() const { return varNodes_; }
 
+    // The objects a run used: each path read or written through (`this`,
+    // `arg_0`, `this.p`, ...), and those it wrote a field of. The objects
+    // whose aliasing compareIlFunctionPair enumerates.
+    void noteReceiver(const std::string& path) { receivers_.insert(path); }
+    void noteWritten(const std::string& path) { written_.insert(path); }
+    const std::set<std::string>& receivers() const { return receivers_; }
+    const std::set<std::string>& written() const { return written_; }
+    // Two paths a run compared with === / !== (their identities).
+    void noteCompared(const std::string& a, const std::string& b) { compared_.insert({std::min(a, b), std::max(a, b)}); }
+    const std::set<std::pair<std::string, std::string>>& compared() const { return compared_; }
+
 private:
+    std::set<std::string> receivers_;
+    std::set<std::string> written_;
+    std::set<std::pair<std::string, std::string>> compared_;
     struct AliasedRootPair {
         std::string rootA;
         std::string rootB;

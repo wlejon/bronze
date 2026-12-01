@@ -610,6 +610,11 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     BVOp cmpOp = floatMode_ ? (isEq ? BVOp::FEq : BVOp::FNe) : (isEq ? BVOp::Eq : BVOp::Ne);
                     state.values[inst.result] = toBV64(ctx_.make_binary(cmpOp, a, b, 1));
                     state.heap.recordObjComparison(inst.result, inst.operands[0], inst.operands[1], isEq);
+                    {
+                        const std::string lp = state.heap.lookupObjPath(inst.operands[0]);
+                        const std::string rp = state.heap.lookupObjPath(inst.operands[1]);
+                        if (!lp.empty() && !rp.empty() && lp != rp) heapTable_.noteCompared(lp, rp);
+                    }
                     break;
                 }
                 case Op::CmpLt: case Op::RelLt: case Op::CmpLe: case Op::RelLe:

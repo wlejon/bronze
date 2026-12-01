@@ -562,7 +562,8 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
                                    const std::vector<int64_t>& argValues,
                                    uint32_t maxSteps,
                                    bool floatBitArgs,
-                                   const std::vector<std::string>* argRootPaths) {
+                                   const std::vector<std::string>* argRootPaths,
+                                   const std::map<std::string, std::string>* seedAliases) {
     ConcreteVM vm(mod, maxSteps);
     for (const auto& f : mod.functions) {
         if (!f.isExternal && (f.isEntryPoint || f.name == "main") && !f.blocks.empty()) {
@@ -611,16 +612,70 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
         callArgs[i] = decodeArgVal((i < argValues.size()) ? argValues[i] : 0);
         callArgs[i].objId = oid;
     }
-    // An aliased parameter is the object of the root it names: the same
-    // value (the receiver itself) and the same fields.
+    // The aliasing the prover ran under: the object at a path (made on the
+    // way), a parameter that is another object, a field that is one.
+    auto objVal = [&](uint32_t oid) {
+        return oid == thisObjId ? thisVal
+                                : CVal::makeObj(oid, static_cast<int64_t>(0x00B1000000000000ULL + oid));
+    };
+    auto ensureObj = [&](const std::string& path) -> uint32_t {
+        size_t dot = path.find('.');
+        auto rIt = rootObjs.find(path.substr(0, dot));
+        if (rIt == rootObjs.end()) return 0;
+        uint32_t cur = rIt->second;
+        while (dot != std::string::npos) {
+            const size_t next = path.find('.', dot + 1);
+            const std::string seg = path.substr(dot + 1, next == std::string::npos ? std::string::npos : next - dot - 1);
+            auto pIt = vm.heap[cur].props.find(seg);
+            if (pIt != vm.heap[cur].props.end() && pIt->second.objId > 0) {
+                cur = pIt->second.objId;
+            } else {
+                const uint32_t sub = vm.allocObj(vm.heap[cur].rootPath + "." + seg);
+                vm.heap[cur].props[seg] = objVal(sub);
+                cur = sub;
+            }
+            dot = next;
+        }
+        return cur;
+    };
     if (argRootPaths) {
         for (uint32_t i = 0; i < srcCount && i < argRootPaths->size(); ++i) {
             const std::string& p = (*argRootPaths)[i];
             if (p.empty()) continue;
-            auto it = rootObjs.find(p);
-            if (it == rootObjs.end()) continue;
-            callArgs[i] = (p == "this") ? thisVal : callArgs[std::stoul(p.substr(4))];
-            rootObjs["arg_" + std::to_string(i)] = it->second;
+            const uint32_t oid = ensureObj(p);
+            if (oid == 0) continue;
+            callArgs[i] = objVal(oid);
+            rootObjs["arg_" + std::to_string(i)] = oid;
+        }
+    }
+    if (seedAliases) {
+        // Shallower paths first: a deeper one is reached through them.
+        std::vector<std::pair<std::string, std::string>> seeds(seedAliases->begin(), seedAliases->end());
+        std::stable_sort(seeds.begin(), seeds.end(), [](const auto& a, const auto& b) {
+            return std::count(a.first.begin(), a.first.end(), '.') < std::count(b.first.begin(), b.first.end(), '.');
+        });
+        for (const auto& [from, to] : seeds) {
+            const uint32_t target = ensureObj(to);
+            const size_t dot = from.rfind('.');
+            if (target == 0 || dot == std::string::npos) continue;
+            const uint32_t parent = ensureObj(from.substr(0, dot));
+            if (parent == 0) continue;
+            vm.heap[parent].props[from.substr(dot + 1)] = objVal(target);
+        }
+    }
+    // A parameter that is its own object in an aliasing (the rest of its group
+    // are it) is an object value, as the prover's token.
+    if (argRootPaths || seedAliases) {
+        for (uint32_t i = 0; i < srcCount; ++i) {
+            const std::string own = "arg_" + std::to_string(i);
+            bool grouped = argRootPaths && i < argRootPaths->size() && !(*argRootPaths)[i].empty();
+            if (argRootPaths) {
+                for (const std::string& p : *argRootPaths) grouped = grouped || p == own;
+            }
+            if (seedAliases) {
+                for (const auto& [from, to] : *seedAliases) grouped = grouped || to == own;
+            }
+            if (grouped && callArgs[i].kind != CVal::Kind::Object) callArgs[i] = objVal(rootObjs[own]);
         }
     }
 
@@ -707,12 +762,13 @@ bool verifyCounterexampleWithReplay(const il::Module& oldMod,
                                     const il::Function& newFn,
                                     FunctionEquivResult& res,
                                     bool floatBitArgs,
-                                    const std::vector<std::string>* argRootPaths) {
+                                    const std::vector<std::string>* argRootPaths,
+                                    const std::map<std::string, std::string>* seedAliases) {
     if (res.status != EquivStatus::Counterexample) return true;
     InterpResult oldRun = runIlFunctionConcrete(oldMod, oldFn, res.paramNames, res.counterexampleArgs, 50000,
-                                                floatBitArgs, argRootPaths);
+                                                floatBitArgs, argRootPaths, seedAliases);
     InterpResult newRun = runIlFunctionConcrete(newMod, newFn, res.paramNames, res.counterexampleArgs, 50000,
-                                                floatBitArgs, argRootPaths);
+                                                floatBitArgs, argRootPaths, seedAliases);
     if (!oldRun.completed || !newRun.completed) {
         if (oldRun.failReason == "step limit exceeded" || newRun.failReason == "step limit exceeded") {
             return true;

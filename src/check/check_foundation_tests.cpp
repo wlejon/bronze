@@ -125,6 +125,62 @@ TEST_CASE("this: every aliasing of the receiver and object parameters is checked
     CHECK(rep.renderText().find("v = this") != std::string::npos);
 }
 
+TEST_CASE("this: identity, fields that are objects, and the least aliasing are checked") {
+    auto rep = check::proveSourceEquiv(
+        "function ident(v) { return v === this ? 1 : 0; }\n"
+        "function nested(v) { this.p.x = 1; v.x = 2; return this.p.x; }\n"
+        "function pq() { this.p.x = 1; this.q.x = 2; return this.p.x; }\n"
+        "function cyc() { this.p.x = 1; this.x = 2; return this.p.x; }\n"
+        "function bc(a, b, c) { a.y = 5; b.x = 1; c.x = 2; return b.x; }\n"
+        "function ro3(a, b, c) { return a.x + b.x + c.x; }\n"
+        "function pqOk() { this.p.x = 1; this.q.y = 2; return this.p.x; }\n"
+        "function mx2(a, b) { return Math.max(a, b) + Math.min(a, b); }\n"
+        "function elem(a, i, j) { a[i].x = 1; a[j].x = 2; return a[i].x; }",
+        "function ident(v) { return 0; }\n"
+        "function nested(v) { this.p.x = 1; v.x = 2; return 1; }\n"
+        "function pq() { this.p.x = 1; this.q.x = 2; return 1; }\n"
+        "function cyc() { this.p.x = 1; this.x = 2; return 1; }\n"
+        "function bc(a, b, c) { a.y = 5; b.x = 1; c.x = 2; return 1; }\n"
+        "function ro3(a, b, c) { return c.x + b.x + a.x; }\n"
+        "function pqOk() { this.p.x = 1; this.q.y = 2; return 1; }\n"
+        "function mx2(a, b) { return a + b; }\n"
+        "function elem(a, i, j) { a[i].x = 1; a[j].x = 2; return 1; }");
+    auto get = [&](const char* n) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        return f;
+    };
+    auto groups = [](const check::FunctionEquivResult* f) {
+        std::string s;
+        for (const auto& g : f->sameObjects) {
+            s += "[";
+            for (const auto& m : g) s += m + ",";
+            s += "]";
+        }
+        return s;
+    };
+    // v === this is a question of identity: v is this in one aliasing.
+    CHECK(get("ident")->status == check::EquivStatus::Counterexample);
+    CHECK(groups(get("ident")) == "[this,v,]");
+    // v may be the object in this.p.
+    CHECK(get("nested")->status == check::EquivStatus::Counterexample);
+    CHECK(groups(get("nested")) == "[v,this.p,]");
+    REQUIRE(get("nested")->sameObjectAs.size() == 1);
+    CHECK(get("nested")->sameObjectAs[0] == "this.p");
+    CHECK(groups(get("pq")) == "[this.p,this.q,]");
+    CHECK(groups(get("cyc")) == "[this,this.p,]");
+    // The least aliasing that differs: b and c, not all three.
+    CHECK(groups(get("bc")) == "[b,c,]");
+    CHECK(get("ro3")->status == check::EquivStatus::Equivalent);
+    CHECK(get("pqOk")->status == check::EquivStatus::Equivalent);
+    // Numbers passed to a builtin are not objects.
+    CHECK(get("mx2")->status == check::EquivStatus::Equivalent);
+    // a[i] and a[j] may be one object: not decided.
+    CHECK(get("elem")->status == check::EquivStatus::Unknown);
+    CHECK(rep.renderText().find("nested: COUNTEREXAMPLE (v = this.p) with v and this.p the same object") !=
+          std::string::npos);
+}
+
 TEST_CASE("this: a class's methods call its own methods, not a builtin of the same name") {
     const char* oldSrc =
         "class V {\n"

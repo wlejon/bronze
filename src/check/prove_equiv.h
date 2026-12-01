@@ -3,6 +3,7 @@
 #include <climits>
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -57,6 +58,9 @@ struct FunctionEquivResult {
     // ("this" or another parameter's name), or "" for its own. Empty when no
     // two objects are the same.
     std::vector<std::string> sameObjectAs;
+    // The counterexample's objects that are one object, each group by name
+    // ({"this", "v"}, {"this.p", "a"}). Empty when every object is its own.
+    std::vector<std::vector<std::string>> sameObjects;
 };
 
 struct ProveEquivReport {
@@ -128,7 +132,11 @@ bool evalIlFunctionSymbolic(brass::verify::BVContext& ctx,
                             // under ("this" for one that is the receiver, another
                             // parameter's "arg_<j>" for one aliasing it); null or
                             // an empty entry is the parameter's own "arg_<i>".
-                            const std::vector<std::string>* argRootPaths = nullptr);
+                            const std::vector<std::string>* argRootPaths = nullptr,
+                            // Field paths that are another object from the
+                            // start ("this.p" -> "arg_0"; a path to itself
+                            // makes the field's value that object's token).
+                            const std::map<std::string, std::string>* seedAliases = nullptr);
 
 // Symbolically compares a single pair of IL functions via Brass bitvector SMT.
 FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,

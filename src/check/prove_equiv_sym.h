@@ -108,6 +108,9 @@ public:
                                 const std::vector<uint32_t>* callerArgCtors = nullptr,
                                 SymState* callerEnvState = nullptr);
 
+    // Object paths that are another object from the start (`this.p` is
+    // `arg_0`): seeded into the top-level frame's heap aliases.
+    void setSeedAliases(const std::map<std::string, std::string>& seeds) { seedAliases_ = seeds; }
     bool hitLoopUnrollBound() const { return hitLoopUnrollBound_; }
     ProofBounds boundsUsed() const { return {maxLoopBoundUsed_, maxArrayBoundUsed_, maxStringBoundUsed_}; }
 
@@ -126,6 +129,7 @@ private:
     brass::verify::BVNodeId allOnes64_ = 0;
     uint32_t totalVisits_ = 0;
     bool hitLoopUnrollBound_ = false;
+    std::map<std::string, std::string> seedAliases_;
     uint32_t maxLoopBoundUsed_ = 0;
     uint32_t maxArrayBoundUsed_ = 0;
     uint32_t maxStringBoundUsed_ = 0;

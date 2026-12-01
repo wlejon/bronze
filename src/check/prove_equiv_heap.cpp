@@ -462,6 +462,7 @@ bool SymbolicHeapState::evalPropGet(SymbolicHeapTable& table,
     auto it = objPaths.find(recvId);
     if (it == objPaths.end() || key.empty()) return false;
     std::string recvBase = resolveObjPath(it->second);
+    table.noteReceiver(recvBase);
     std::string path = recvBase + "." + key;
     if (resultId != il::kNoValue) {
         objPaths[resultId] = resolveObjPath(path);
@@ -534,6 +535,8 @@ bool SymbolicHeapState::evalPropSet(SymbolicHeapTable& table,
     auto it = objPaths.find(recvId);
     if (it == objPaths.end() || key.empty()) return false;
     std::string recvBase = resolveObjPath(it->second);
+    table.noteReceiver(recvBase);
+    table.noteWritten(recvBase);
     std::string path = recvBase + "." + key;
     writes[path] = valNode;
     if (key == "length") {
@@ -584,6 +587,7 @@ bool SymbolicHeapState::evalElemGet(SymbolicHeapTable& table,
         auto it = objPaths.find(recvId);
         if (it != objPaths.end()) {
             std::string base = resolveObjPath(it->second);
+            table.noteReceiver(base);
             if (table.hasSymbolicArray(base)) {
                 auto saIt = symArrays.find(base);
                 BVNodeId curArr = (saIt != symArrays.end()) ? saIt->second : table.getSymbolicArrayVar(base);
@@ -681,6 +685,8 @@ bool SymbolicHeapState::evalElemSet(SymbolicHeapTable& table,
         auto it = objPaths.find(recvId);
         if (it != objPaths.end()) {
             std::string base = resolveObjPath(it->second);
+            table.noteReceiver(base);
+            table.noteWritten(base);
             if (table.hasSymbolicArray(base)) {
                 auto saIt = symArrays.find(base);
                 BVNodeId curArr = (saIt != symArrays.end()) ? saIt->second : table.getSymbolicArrayVar(base);

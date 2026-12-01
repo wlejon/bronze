@@ -83,6 +83,8 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
         initState.heap.propGlobalRefs = callerHeap->propGlobalRefs;
         initState.heap.refinedIntervals = callerHeap->refinedIntervals;
         initState.heap.localObjCounter = callerHeap->localObjCounter;
+    } else if (inlineDepth == 0) {
+        for (const auto& [from, to] : seedAliases_) initState.heap.propObjAliases[from] = to;
     }
 
     uint32_t fnIdx = UINT32_MAX;

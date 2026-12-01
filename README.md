@@ -97,9 +97,13 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
 - `bronze prove-equiv <a.js> <b.js> --fn <name>`: bitvector equivalence check
   of each pair of same-named functions (int32 or float inputs, bounded loops),
   comparing return values and what each leaves in its object parameters and
-  `this`, under every aliasing of those objects (`v` is `this`, `a` is `b`),
-  and reporting a counterexample confirmed by a concrete replay when they
-  differ. A class's methods are inlined where `this.m()` calls one.
+  `this`, under every aliasing of its objects (the receiver, parameters used
+  as objects or compared with one, and object fields such as `this.p`: `v`
+  is `this`, `a` is `b`, `v` is `this.p`), and reporting a counterexample,
+  confirmed by a concrete replay, that names the fewest objects that are
+  one. A class's methods are inlined where `this.m()` calls one, `this`
+  taken as an instance of the class as declared (a subclass overriding `m`
+  is not considered).
 
 ## The CLI
 
