@@ -86,6 +86,7 @@ std::optional<bool> isI32Test(const FactEnv& facts, DefTag def, const ValueView&
     if (values.defIs(x, Op::I32ToF64) != nullptr) return true;
     if (const il::Instruction* bx = values.defIs(x, Op::Box);
         bx != nullptr && bx->boxType == Type::F64 && bx->operands.size() == 1) {
+        if (values.defIs(bx->operands[0], Op::I32ToF64) != nullptr) return true;
         if (const auto k = facts.known(FactKind::I32, bx->operands[0])) return k;
     }
     if (const il::Instruction* u = values.defIs(x, Op::UnboxF64);
@@ -246,6 +247,7 @@ std::optional<bool> inBoundsTest(const il::Instruction& inst, const FactEnv& fac
 // hi + 1 says the sum is an int32 (FactEnv::sumFits). The hi + 1 is the
 // increment of a loop index under its i < n (index_facts.h).
 std::optional<bool> addOverflowTest(const il::Instruction& inst, const FactEnv& facts, const ValueView& values) {
+    if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 0, inst.operands[1])) return !*k;
     for (int side = 0; side < 2; ++side) {
         const il::Instruction* k = values.defIs(inst.operands[side], Op::ConstI32);
         if (k == nullptr || k->immI32 < 0) continue;
@@ -345,6 +347,14 @@ std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& 
         case Op::AddWouldOvf:
             if (inst.operands.size() != 2) return std::nullopt;
             return addOverflowTest(inst, facts, values);
+        case Op::SubWouldOvf:
+            if (inst.operands.size() != 2) return std::nullopt;
+            if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 1, inst.operands[1])) return !*k;
+            return std::nullopt;
+        case Op::MulWouldOvf:
+            if (inst.operands.size() != 2) return std::nullopt;
+            if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 2, inst.operands[1])) return !*k;
+            return std::nullopt;
         case Op::PtrEq:
             if (inst.operands.size() != 2) return std::nullopt;
             return ptrEqTest(inst, facts, exprs, values);

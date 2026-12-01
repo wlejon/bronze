@@ -144,6 +144,13 @@ std::optional<bool> FactEnv::known(FactKind kind, ValueId v, int64_t imm, ValueI
                     return f.holds;
                 }
                 continue;
+            case FactKind::NoOvf:
+                if (f.imm == imm &&
+                    ((f.value == v && f.other == other) ||
+                     (imm != 1 && f.value == other && f.other == v))) {
+                    return f.holds;
+                }
+                continue;
             default:
                 break;
         }

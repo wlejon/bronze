@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <utility>
 
 #include "abi/bronze_abi_layout.h"
@@ -257,6 +258,50 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
                 inst.boxType = il::Type::Void;
                 ++ctx_.stats.identitiesFolded;
                 changed_ = true;
+            }
+        }
+    }
+
+    if (inst.result != kNoValue && inst.type == il::Type::F64 && inst.operands.size() == 2 &&
+        (inst.op == Op::Add || inst.op == Op::Sub || inst.op == Op::Mul)) {
+        auto i32Arg = [&](ValueId v) -> ValueId {
+            if (const il::Instruction* d = values_.defIs(v, Op::I32ToF64);
+                d != nullptr && d->operands.size() == 1 && defs_.type(d->operands[0]) == il::Type::I32) {
+                return d->operands[0];
+            }
+            if (const il::Instruction* c = values_.defIs(v, Op::ConstF64)) {
+                const double d = c->immF64;
+                if (std::isfinite(d) && !(d == 0.0 && std::signbit(d)) &&
+                    d >= -2147483648.0 && d <= 2147483647.0 &&
+                    static_cast<double>(static_cast<int32_t>(d)) == d) {
+                    il::Instruction k;
+                    k.op = Op::ConstI32;
+                    k.type = il::Type::I32;
+                    k.immI32 = static_cast<int32_t>(d);
+                    return exprs_.lookup(exprKeyOf(k)).value;
+                }
+            }
+            return kNoValue;
+        };
+        const ValueId ia = i32Arg(inst.operands[0]);
+        const ValueId ib = i32Arg(inst.operands[1]);
+        if (ia != kNoValue && ib != kNoValue) {
+            const int64_t kind = inst.op == Op::Add ? 0 : inst.op == Op::Sub ? 1 : 2;
+            if (facts_.known(FactKind::NoOvf, ia, kind, ib) == true) {
+                il::Instruction probe;
+                probe.op = inst.op;
+                probe.type = il::Type::I32;
+                probe.operands = {ia, ib};
+                const Available foundI32 = exprs_.lookup(exprKeyOf(probe));
+                if (foundI32.value != kNoValue && defs_.type(foundI32.value) == il::Type::I32) {
+                    inst.op = Op::I32ToF64;
+                    inst.boxType = il::Type::Void;
+                    inst.operands = {foundI32.value};
+                    ++ctx_.stats.identitiesFolded;
+                    changed_ = true;
+                } else {
+                    facts_.add(Fact{FactKind::I32, true, inst.result, kNoValue, 0, {}});
+                }
             }
         }
     }

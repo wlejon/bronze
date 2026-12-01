@@ -114,9 +114,10 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
     for (ValueId v = 0; v < fn.params.size(); ++v) types[v] = fn.params[v].type;
 
     // The indices of the planned element accesses, closed backward through
-    // block-parameter incoming edges and int-planned index arithmetic so
-    // loop-carried index offsets (e.g. `uvsOffset *= s; uvsOffset += s`) stay
-    // int32 instead of being demoted to doubles.
+    // block-parameter incoming edges and int-planned index arithmetic
+    // subexpressions (e.g. `a[i + j - 1]`, `a[i * stride + j]`) so
+    // loop-carried index offsets and nested index intermediates stay int32
+    // instead of being demoted to doubles.
     std::unordered_set<ValueId> indices;
     std::vector<ValueId> indexWork;
     auto pushIndex = [&](ValueId id) {
@@ -150,7 +151,14 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         }
         for (ValueId opd : dInst.operands) {
             const auto opDef = defs.find(opd);
-            if (opDef != defs.end() && opDef->second.index == UINT32_MAX) pushIndex(opd);
+            if (opDef == defs.end()) continue;
+            if (opDef->second.index == UINT32_MAX) {
+                pushIndex(opd);
+            } else if (const auto opPlan = planAt.find(at(opDef->second.block, opDef->second.index));
+                       opPlan != planAt.end() && plan.sites[opPlan->second].kind == SiteKind::Arith &&
+                       plan.sites[opPlan->second].form == ArithForm::Int) {
+                pushIndex(opd);
+            }
         }
     }
 

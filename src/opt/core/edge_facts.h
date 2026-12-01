@@ -60,6 +60,7 @@ enum class FactKind : uint8_t {
     ConstBound,
     PtrEq,       // ptr value == ptr other (a `ptr.eq` that is not a shape test)
     String,      // value is a string primitive (`typeof.is value, string`)
+    NoOvf,       // i32 op (imm: 0=Add, 1=Sub, 2=Mul) on (value, other) does not overflow i32 (nor -0 for Mul)
 };
 
 const char* factKindName(FactKind kind);

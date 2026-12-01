@@ -28,6 +28,7 @@ const char* factKindName(FactKind kind) {
         case FactKind::ConstBound: return "const-bound";
         case FactKind::PtrEq: return "ptr-eq";
         case FactKind::String: return "string";
+        case FactKind::NoOvf: return "no-ovf";
     }
     return "?";
 }
@@ -127,6 +128,16 @@ public:
             case il::Op::CmpEq:
             case il::Op::CmpNe:
                 if (depth < kMaxNegationDepth) negation(*d, truth, depth, out);
+                return;
+            case il::Op::AddWouldOvf:
+            case il::Op::SubWouldOvf:
+            case il::Op::MulWouldOvf:
+                if (d->operands.size() == 2) {
+                    const int64_t kind = d->op == il::Op::AddWouldOvf ? 0
+                                       : d->op == il::Op::SubWouldOvf ? 1
+                                                                      : 2;
+                    out.push_back(Fact{FactKind::NoOvf, !truth, d->operands[0], d->operands[1], kind, {}});
+                }
                 return;
             default:
                 return;
