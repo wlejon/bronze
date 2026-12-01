@@ -245,6 +245,9 @@ struct SitePlan {
     bool defineWrite = false;
     // MethodSlot whose receiver shape has a bare root (`#0`, class/function statics).
     bool bareReceiver = false;
+    // ArithForm::Int Add/Sub proven to feed only a non-deopting modular
+    // TypedStore or bitwise op, so the overflow guard can be omitted.
+    bool modularWrap = false;
 };
 
 struct FunctionPlan {

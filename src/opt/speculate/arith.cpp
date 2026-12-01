@@ -414,7 +414,8 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
             if (asInts) {
                 const bool modularSkipOvf =
                     (site.op == il::Op::Add || site.op == il::Op::Sub) &&
-                    isSingleDirectModularBitwiseUser(ctx.generic, plan.block, plan.index, site.result);
+                    (plan.modularWrap ||
+                     isSingleDirectModularBitwiseUser(ctx.generic, plan.block, plan.index, site.result));
                 if (!modularSkipOvf) {
                     const il::Op test = site.op == il::Op::Add   ? il::Op::AddWouldOvf
                                       : site.op == il::Op::Sub   ? il::Op::SubWouldOvf

@@ -39,6 +39,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "abi/bronze_abi.h"
+#include "il/effects.h"
 #include "opt/core/cfg.h"
 #include "opt/core/loops.h"
 #include "opt/speculate/evidence.h"
@@ -62,6 +64,40 @@ bool demotable(il::Op op) {
 
 bool isRelCompare(il::Op op) {
     return op == il::Op::RelLt || op == il::Op::RelGt || op == il::Op::RelLe || op == il::Op::RelGe;
+}
+
+bool isIntTypedReadKind(int32_t kind) {
+    return kind != kDenseArray &&
+           kind != BRONZE_ABI_TA_KIND_FLOAT32 &&
+           kind != BRONZE_ABI_TA_KIND_FLOAT64 &&
+           kind != BRONZE_ABI_TA_KIND_UINT32;
+}
+
+bool isModularTypedStoreKind(int32_t kind) {
+    return kind != kDenseArray &&
+           kind != BRONZE_ABI_TA_KIND_FLOAT32 &&
+           kind != BRONZE_ABI_TA_KIND_FLOAT64 &&
+           kind != BRONZE_ABI_TA_KIND_UINT8CLAMPED;
+}
+
+bool isSideEffectFreeInst(const il::Instruction& inst) {
+    const il::Effects fx = il::effectsOf(inst);
+    return !fx.callsUnknown && fx.writes.empty() && !fx.throws && !fx.barrier;
+}
+
+std::vector<uint32_t> computeUseCounts(const il::Function& fn, size_t maxValueId) {
+    std::vector<uint32_t> counts(maxValueId, 0);
+    auto bump = [&](ValueId v) {
+        if (v < counts.size()) ++counts[v];
+    };
+    for (const il::Block& block : fn.blocks) {
+        for (const il::Instruction& inst : block.instructions) {
+            for (ValueId op : inst.operands) bump(op);
+            for (ValueId arg : inst.target.args) bump(arg);
+            for (ValueId arg : inst.elseTarget.args) bump(arg);
+        }
+    }
+    return counts;
 }
 
 bool int32Constant(double d) {
@@ -178,6 +214,13 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         if (p.kind == SiteKind::ArrayLength || p.kind == SiteKind::TypedLength || p.kind == SiteKind::StringLength) {
             return true;
         }
+        if (p.kind == SiteKind::ElemRead) {
+            return isIntTypedReadKind(p.viewKind) &&
+                   (p.otherViewKind == kDenseArray || isIntTypedReadKind(p.otherViewKind));
+        }
+        if (p.kind == SiteKind::MathCall) {
+            return static_cast<il::Intrinsic>(p.intrinsic) == il::Intrinsic::MathImul;
+        }
         if (p.kind != SiteKind::Arith) return false;
         const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
         if (p.form == ArithForm::Bits) return inst.op != il::Op::UShr;
@@ -233,30 +276,323 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         return anyIntOperand;
     };
 
-    for (ValueId v : values) source[v] = true;
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (ValueId v : values) {
-            if (!source[v] || evaluate(v)) continue;
-            source[v] = false;
-            changed = true;
+    ValueId maxValueId = 0;
+    for (ValueId v : values) maxValueId = std::max(maxValueId, v + 1);
+    for (ValueId v = 0; v < fn.params.size(); ++v) maxValueId = std::max(maxValueId, v + 1);
+    const std::vector<uint32_t> useCount = computeUseCounts(fn, maxValueId);
+
+    std::unordered_map<BlockId, std::vector<size_t>> sitesInBlock;
+    for (size_t s = 0; s < plan.sites.size(); ++s) sitesInBlock[plan.sites[s].block].push_back(s);
+
+    auto isPlannedSideEffectFree = [&](BlockId b, uint32_t idx, const il::Instruction& inst) -> bool {
+        if (isSideEffectFreeInst(inst)) return true;
+        const auto pIt = planAt.find(at(b, idx));
+        if (pIt == planAt.end()) return false;
+        switch (plan.sites[pIt->second].kind) {
+            case SiteKind::Arith:
+            case SiteKind::PropRead:
+            case SiteKind::PropSlotRead:
+            case SiteKind::ArrayLength:
+            case SiteKind::TypedLength:
+            case SiteKind::StringLength:
+                return true;
+            default:
+                return false;
         }
+    };
+
+    auto sameTypedArrayRef = [&](BlockId pred, ValueId arrA, ValueId arrB) -> bool {
+        if (arrA == arrB) return true;
+        const auto defA = defs.find(arrA);
+        const auto defB = defs.find(arrB);
+        if (defA == defs.end() || defB == defs.end()) return false;
+        if (defA->second.block != pred || defB->second.block != pred) return false;
+        if (defA->second.index == UINT32_MAX || defB->second.index == UINT32_MAX) return false;
+        const uint32_t idxA = defA->second.index;
+        const uint32_t idxB = defB->second.index;
+        const auto& predInsts = fn.blocks[pred].instructions;
+        const il::Instruction& instA = predInsts[idxA];
+        const il::Instruction& instB = predInsts[idxB];
+        if (instA.op != il::Op::PropGet || instB.op != il::Op::PropGet) return false;
+        if (instA.operands.size() != 1 || instB.operands.size() != 1) return false;
+        if (instA.operands[0] != instB.operands[0] || instA.keyIndex != instB.keyIndex) return false;
+        const auto planA = planAt.find(at(pred, idxA));
+        const auto planB = planAt.find(at(pred, idxB));
+        if (planA == planAt.end() || planB == planAt.end()) return false;
+        const SiteKind kA = plan.sites[planA->second].kind;
+        const SiteKind kB = plan.sites[planB->second].kind;
+        if ((kA != SiteKind::PropRead && kA != SiteKind::PropSlotRead) ||
+            (kB != SiteKind::PropRead && kB != SiteKind::PropSlotRead)) {
+            return false;
+        }
+        const uint32_t lo = std::min(idxA, idxB);
+        const uint32_t hi = std::max(idxA, idxB);
+        for (uint32_t k = lo + 1; k < hi; ++k) {
+            if (isPlannedSideEffectFree(pred, k, predInsts[k])) continue;
+            const auto kPlan = planAt.find(at(pred, k));
+            if (kPlan != planAt.end() && plan.sites[kPlan->second].kind == SiteKind::ElemRead) continue;
+            return false;
+        }
+        return true;
+    };
+
+    auto isShortDiamondArm = [&](BlockId arm, BlockId& predOut, BlockId& joinOut, BlockId& otherOut,
+                                 uint32_t& armArgIdxOut, ValueId armVal) -> bool {
+        const auto& armPreds = cfg.preds(arm);
+        if (armPreds.size() != 1) return false;
+        const BlockId pred = armPreds[0];
+        if (pred >= fn.blocks.size()) return false;
+        const auto& predInsts = fn.blocks[pred].instructions;
+        if (predInsts.empty()) return false;
+        const il::Instruction& predTerm = predInsts.back();
+        if (predTerm.op != il::Op::Branch) return false;
+        const BlockId tBlk = predTerm.target.block;
+        const BlockId fBlk = predTerm.elseTarget.block;
+        if (tBlk == fBlk || (tBlk != arm && fBlk != arm)) return false;
+        const BlockId other = (tBlk == arm) ? fBlk : tBlk;
+
+        const auto& armInsts = fn.blocks[arm].instructions;
+        if (armInsts.empty()) return false;
+        const il::Instruction& armTerm = armInsts.back();
+        if (armTerm.op != il::Op::Jump) return false;
+        const BlockId join = armTerm.target.block;
+        if (join == il::kNoBlock || join >= fn.blocks.size() || join == arm || join == pred) return false;
+        if (armInsts.size() - 1 > 8) return false;
+        for (size_t i = 0; i + 1 < armInsts.size(); ++i) {
+            if (!isPlannedSideEffectFree(arm, static_cast<uint32_t>(i), armInsts[i])) return false;
+        }
+
+        if (other != join) {
+            if (other >= fn.blocks.size() || cfg.preds(other).size() != 1) return false;
+            const auto& otherInsts = fn.blocks[other].instructions;
+            if (otherInsts.empty() || otherInsts.back().op != il::Op::Jump || otherInsts.back().target.block != join) {
+                return false;
+            }
+            if (otherInsts.size() - 1 > 8) return false;
+            for (size_t i = 0; i + 1 < otherInsts.size(); ++i) {
+                if (!isPlannedSideEffectFree(other, static_cast<uint32_t>(i), otherInsts[i])) return false;
+            }
+        }
+
+        uint32_t argIdx = UINT32_MAX;
+        if (armVal != il::kNoValue) {
+            for (size_t i = 0; i < armTerm.target.args.size(); ++i) {
+                if (armTerm.target.args[i] == armVal) {
+                    if (argIdx != UINT32_MAX) return false;
+                    argIdx = static_cast<uint32_t>(i);
+                }
+            }
+        }
+        predOut = pred;
+        joinOut = join;
+        otherOut = other;
+        armArgIdxOut = argIdx;
+        return true;
+    };
+
+    auto predBranchIntCompareUses = [&](BlockId pred, ValueId v) -> bool {
+        if (pred >= fn.blocks.size()) return false;
+        const auto& predInsts = fn.blocks[pred].instructions;
+        if (predInsts.empty() || predInsts.back().op != il::Op::Branch || predInsts.back().operands.empty()) {
+            return false;
+        }
+        const ValueId cond = predInsts.back().operands[0];
+        const auto cDef = defs.find(cond);
+        if (cDef == defs.end() || cDef->second.block != pred || cDef->second.index == UINT32_MAX) return false;
+        const il::Instruction& cInst = predInsts[cDef->second.index];
+        if (!isRelCompare(cInst.op)) return false;
+        const auto cPlanIt = planAt.find(at(pred, cDef->second.index));
+        if (cPlanIt == planAt.end()) return false;
+        const SitePlan& cp = plan.sites[cPlanIt->second];
+        if (cp.kind != SiteKind::Arith || cp.form != ArithForm::Int) return false;
+        for (ValueId op : cInst.operands) {
+            if (op == v) return true;
+        }
+        return false;
+    };
+
+    auto canWrapDiamondToTypedStore = [&](const il::Instruction& inst, BlockId pred, BlockId join, BlockId other,
+                                          uint32_t argIdx) -> bool {
+        if ((inst.op != il::Op::Add && inst.op != il::Op::Sub) || inst.result == il::kNoValue) return false;
+        if (argIdx == UINT32_MAX || inst.result >= useCount.size() || useCount[inst.result] != 1) return false;
+        const auto& joinPreds = cfg.preds(join);
+        if (joinPreds.size() != 2) return false;
+        const BlockId otherJoinPred = (other == join) ? pred : other;
+        if (!(joinPreds[0] == otherJoinPred || joinPreds[1] == otherJoinPred)) return false;
+        if (argIdx >= fn.blocks[join].params.size()) return false;
+        const ValueId joinParam = fn.blocks[join].params[argIdx].id;
+        if (joinParam >= useCount.size() || useCount[joinParam] != 1) return false;
+        for (ValueId in : incoming[joinParam]) {
+            if (in == inst.result) continue;
+            if (types[in] != il::Type::I32 && !(types[in] == il::Type::Dynamic && isSource(in))) return false;
+        }
+        const auto& joinInsts = fn.blocks[join].instructions;
+        uint32_t wIdx = UINT32_MAX;
+        for (uint32_t k = 0; k < joinInsts.size(); ++k) {
+            const il::Instruction& jInst = joinInsts[k];
+            if (jInst.op == il::Op::ElemSet && jInst.operands.size() >= 3 && jInst.operands[2] == joinParam) {
+                wIdx = k;
+                break;
+            }
+            if (!isPlannedSideEffectFree(join, k, jInst)) return false;
+        }
+        if (wIdx == UINT32_MAX) return false;
+        const auto wIt = planAt.find(at(join, wIdx));
+        if (wIt == planAt.end()) return false;
+        const SitePlan& wPlan = plan.sites[wIt->second];
+        if (wPlan.kind != SiteKind::ElemWrite || !isModularTypedStoreKind(wPlan.viewKind) ||
+            wPlan.otherViewKind != kDenseArray || wPlan.constIndex != kNoConstIndex) {
+            return false;
+        }
+        const ValueId arr = joinInsts[wIdx].operands[0];
+        const ValueId idx = joinInsts[wIdx].operands[1];
+        const auto& predInsts = fn.blocks[pred].instructions;
+        for (size_t r = predInsts.size() - 1; r-- > 0;) {
+            const il::Instruction& pInst = predInsts[r];
+            const uint32_t rIdx = static_cast<uint32_t>(r);
+            if (pInst.op == il::Op::ElemGet && pInst.operands.size() >= 2 &&
+                sameTypedArrayRef(pred, pInst.operands[0], arr) && pInst.operands[1] == idx) {
+                const auto rIt = planAt.find(at(pred, rIdx));
+                if (rIt != planAt.end()) {
+                    const SitePlan& rPlan = plan.sites[rIt->second];
+                    if (rPlan.kind == SiteKind::ElemRead && rPlan.viewKind == wPlan.viewKind &&
+                        rPlan.otherViewKind == kDenseArray && rPlan.constIndex == kNoConstIndex) {
+                        return true;
+                    }
+                }
+            }
+            if (!isPlannedSideEffectFree(pred, rIdx, pInst)) return false;
+        }
+        return false;
+    };
+
+    auto keepDiamondModularIntOp = [&](const SitePlan& p, const il::Instruction& inst, BlockId& predOut,
+                                       BlockId& joinOut, BlockId& otherOut, uint32_t& argIdxOut) -> bool {
+        if (inst.op != il::Op::Add && inst.op != il::Op::Sub) return false;
+        if (!isShortDiamondArm(p.block, predOut, joinOut, otherOut, argIdxOut, inst.result)) return false;
+        if (!canWrapDiamondToTypedStore(inst, predOut, joinOut, otherOut, argIdxOut)) return false;
+        const uint32_t loopIdx = p.block < fn.blocks.size() ? loops.innermost(p.block) : kNoLoop;
+        for (ValueId v : inst.operands) {
+            if (types[v] != il::Type::Dynamic || isSource(v)) continue;
+            if (loopIdx == kNoLoop || !isLoopInvariantBound(v, loopIdx) || !predBranchIntCompareUses(predOut, v)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto runFixpoint = [&] {
+        for (ValueId v : values) source[v] = true;
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (ValueId v : values) {
+                if (!source[v] || evaluate(v)) continue;
+                source[v] = false;
+                changed = true;
+            }
+            for (SitePlan& p : plan.sites) {
+                if (p.kind != SiteKind::Arith || p.form != ArithForm::Int) continue;
+                const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
+                if (!demotable(inst.op)) continue;
+                if (inst.result != il::kNoValue && indices.count(inst.result) != 0 &&
+                    (inst.op == il::Op::Add || inst.op == il::Op::Sub || inst.op == il::Op::Mul ||
+                     inst.op == il::Op::NumericStep)) {
+                    continue;
+                }
+                if (keepLoopBoundedIntCompare(p, inst)) continue;
+                BlockId dPred = il::kNoBlock, dJoin = il::kNoBlock, dOther = il::kNoBlock;
+                uint32_t dArgIdx = UINT32_MAX;
+                if (keepDiamondModularIntOp(p, inst, dPred, dJoin, dOther, dArgIdx)) continue;
+                for (ValueId v : inst.operands) {
+                    if (types[v] != il::Type::Dynamic || isSource(v)) continue;
+                    p.form = ArithForm::Double;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    };
+    runFixpoint();
+
+    auto demotePredCompareIfSingleUse = [&](BlockId pred) {
+        const auto& predInsts = fn.blocks[pred].instructions;
+        const il::Instruction& br = predInsts.back();
+        if (br.operands.empty()) return false;
+        const ValueId cond = br.operands[0];
+        if (cond >= useCount.size() || useCount[cond] != 1) return false;
+        const auto cDef = defs.find(cond);
+        if (cDef == defs.end() || cDef->second.block != pred || cDef->second.index == UINT32_MAX) return false;
+        const il::Instruction& cInst = predInsts[cDef->second.index];
+        if (!isRelCompare(cInst.op)) return false;
+        const auto cPlanIt = planAt.find(at(pred, cDef->second.index));
+        if (cPlanIt == planAt.end()) return false;
+        SitePlan& cp = plan.sites[cPlanIt->second];
+        if (cp.kind == SiteKind::Arith && cp.form == ArithForm::Int) {
+            cp.form = ArithForm::Double;
+            return true;
+        }
+        return false;
+    };
+
+    bool demotedAny = false;
+    for (SitePlan& p : plan.sites) {
+        if (p.kind != SiteKind::Arith || p.form != ArithForm::Int) continue;
+        const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
+        if (inst.op != il::Op::Add && inst.op != il::Op::Sub && inst.op != il::Op::Mul) continue;
+        BlockId pred = il::kNoBlock, join = il::kNoBlock, other = il::kNoBlock;
+        uint32_t argIdx = UINT32_MAX;
+        if (!isShortDiamondArm(p.block, pred, join, other, argIdx, inst.result)) continue;
+        if (keepDiamondModularIntOp(p, inst, pred, join, other, argIdx)) {
+            p.modularWrap = true;
+            continue;
+        }
+        p.form = ArithForm::Double;
+        demotedAny = true;
+        demotePredCompareIfSingleUse(pred);
+    }
+
+    auto armHasDoubleArith = [&](BlockId blk, BlockId join) {
+        if (blk == join) return false;
+        const auto it = sitesInBlock.find(blk);
+        if (it == sitesInBlock.end()) return false;
+        for (size_t s : it->second) {
+            if (plan.sites[s].kind == SiteKind::Arith && plan.sites[s].form == ArithForm::Double) return true;
+        }
+        return false;
+    };
+
+    for (SitePlan& cp : plan.sites) {
+        if (cp.kind != SiteKind::Arith || cp.form != ArithForm::Int) continue;
+        const il::Instruction& cInst = fn.blocks[cp.block].instructions[cp.index];
+        if (!isRelCompare(cInst.op) || cInst.result >= useCount.size() || useCount[cInst.result] != 1) continue;
+        const auto& predInsts = fn.blocks[cp.block].instructions;
+        if (predInsts.empty()) continue;
+        const il::Instruction& br = predInsts.back();
+        if (br.op != il::Op::Branch || br.operands.empty() || br.operands[0] != cInst.result) continue;
+        const BlockId tBlk = br.target.block;
+        const BlockId fBlk = br.elseTarget.block;
+        BlockId pred = il::kNoBlock, join = il::kNoBlock, other = il::kNoBlock;
+        uint32_t argIdx = UINT32_MAX;
+        if (!isShortDiamondArm(tBlk, pred, join, other, argIdx, il::kNoValue) &&
+            !isShortDiamondArm(fBlk, pred, join, other, argIdx, il::kNoValue)) {
+            continue;
+        }
+        if (pred != cp.block) continue;
+        if (armHasDoubleArith(tBlk, join) || armHasDoubleArith(fBlk, join)) {
+            cp.form = ArithForm::Double;
+            demotedAny = true;
+        }
+    }
+
+    if (demotedAny) {
+        for (SitePlan& p : plan.sites) p.modularWrap = false;
+        runFixpoint();
         for (SitePlan& p : plan.sites) {
             if (p.kind != SiteKind::Arith || p.form != ArithForm::Int) continue;
             const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
-            if (!demotable(inst.op)) continue;
-            if (inst.result != il::kNoValue && indices.count(inst.result) != 0 &&
-                (inst.op == il::Op::Add || inst.op == il::Op::Sub || inst.op == il::Op::Mul ||
-                 inst.op == il::Op::NumericStep)) {
-                continue;
-            }
-            if (keepLoopBoundedIntCompare(p, inst)) continue;
-            for (ValueId v : inst.operands) {
-                if (types[v] != il::Type::Dynamic || isSource(v)) continue;
-                p.form = ArithForm::Double;
-                changed = true;
-                break;
-            }
+            BlockId pred = il::kNoBlock, join = il::kNoBlock, other = il::kNoBlock;
+            uint32_t argIdx = UINT32_MAX;
+            if (keepDiamondModularIntOp(p, inst, pred, join, other, argIdx)) p.modularWrap = true;
         }
     }
 }
