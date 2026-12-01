@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -28,6 +29,8 @@ namespace {
 // A counterexample value as JS would print it: a double's bits as that
 // double (shortest round-trip form), else the integer.
 std::string cexValueText(int64_t v, bool isFloat) {
+    // An object token (prove_equiv_heap getObjectToken): the value is an object.
+    if ((static_cast<uint64_t>(v) >> 48) == 0x00B1u) return "object";
     if (!isFloat) return std::to_string(v);
     double d;
     std::memcpy(&d, &v, sizeof d);
@@ -275,6 +278,10 @@ std::string ProveEquivReport::renderText() const {
             for (size_t i = 0; i < f.counterexampleArgs.size(); ++i) {
                 if (i > 0) os << ", ";
                 std::string pname = (i < f.paramNames.size()) ? f.paramNames[i] : ("arg_" + std::to_string(i));
+                if (i < f.sameObjectAs.size() && !f.sameObjectAs[i].empty()) {
+                    os << pname << " = " << f.sameObjectAs[i];
+                    continue;
+                }
                 os << pname << " = " << cexValueText(f.counterexampleArgs[i], f.floatValues);
             }
             os << ") -> old = " << (f.oldThrows ? std::string("throws") : cexValueText(f.oldReturnValue, f.floatValues))
@@ -316,7 +323,16 @@ std::string ProveEquivReport::renderJson() const {
             os << "],\"oldReturn\":" << cexJson(f.oldReturnValue, f.floatValues)
                << ",\"newReturn\":" << cexJson(f.newReturnValue, f.floatValues)
                << ",\"oldThrows\":" << (f.oldThrows ? "true" : "false")
-               << ",\"newThrows\":" << (f.newThrows ? "true" : "false") << "}";
+               << ",\"newThrows\":" << (f.newThrows ? "true" : "false");
+            if (!f.sameObjectAs.empty()) {
+                os << ",\"sameObjectAs\":[";
+                for (size_t j = 0; j < f.sameObjectAs.size(); ++j) {
+                    if (j > 0) os << ",";
+                    os << "\"" << jsonEscape(f.sameObjectAs[j]) << "\"";
+                }
+                os << "]";
+            }
+            os << "}";
         }
         os << "}";
     }
@@ -324,13 +340,18 @@ std::string ProveEquivReport::renderJson() const {
     return os.str();
 }
 
-FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
-                                          const il::Function& oldFn,
-                                          const il::Module& newMod,
-                                          const il::Function& newFn,
-                                          bool strictJs32Bitwise,
-                                          int32_t domainMin,
-                                          int32_t domainMax) {
+namespace {
+
+// One aliasing of the object roots: argRootPaths says which root each
+// parameter's fields live under (compareIlFunctionPair enumerates them).
+FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
+                                               const il::Function& oldFn,
+                                               const il::Module& newMod,
+                                               const il::Function& newFn,
+                                               bool strictJs32Bitwise,
+                                               int32_t domainMin,
+                                               int32_t domainMax,
+                                               const std::vector<std::string>* argRootPaths) {
     using brass::verify::BVContext;
     using brass::verify::BVNodeId;
     using brass::verify::BVOp;
@@ -394,15 +415,21 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
     bool oldOk = evalIlFunctionSymbolic(ctx, oldMod, oldFn, argNodes, strictJs32Bitwise,
                                         &oldRetNode, &oldReason, &heapTable, &oldFinalHeap,
                                         &oldHitUnroll, &oldThrewNode, &oldExceededNode, &oldBounds,
-                                        &oldKind);
+                                        &oldKind, argRootPaths);
     bool newOk = evalIlFunctionSymbolic(ctx, newMod, newFn, argNodes, strictJs32Bitwise,
                                         &newRetNode, &newReason, &heapTable, &newFinalHeap,
                                         &newHitUnroll, &newThrewNode, &newExceededNode, &newBounds,
-                                        &newKind);
+                                        &newKind, argRootPaths);
 
+    bool aliased = false;
+    if (argRootPaths) {
+        for (const std::string& p : *argRootPaths) aliased = aliased || !p.empty();
+    }
     if (!oldOk || !newOk || oldHitUnroll || newHitUnroll) {
-        auto indRes = compareIlLoopFunctionPairInductive(
-            oldMod, oldFn, newMod, newFn, strictJs32Bitwise, domainMin, domainMax);
+        // The inductive proof has no aliasing of its own: only the unaliased run takes it.
+        auto indRes = aliased ? FunctionEquivResult{}
+                              : compareIlLoopFunctionPairInductive(
+                                    oldMod, oldFn, newMod, newFn, strictJs32Bitwise, domainMin, domainMax);
         if (indRes.status != EquivStatus::Unknown) {
             return indRes;
         }
@@ -646,13 +673,186 @@ FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
         if (res.detail.empty()) {
             res.detail = "counterexample found where old and new return values diverge";
         }
-        verifyCounterexampleWithReplay(oldMod, oldFn, newMod, newFn, res, floatMode);
+        verifyCounterexampleWithReplay(oldMod, oldFn, newMod, newFn, res, floatMode, argRootPaths);
         return res;
     }
 
     res.status = EquivStatus::Unknown;
     res.detail = "solver returned UNKNOWN (unsupported non-linear op or resource bound)";
     return res;
+}
+
+// The object roots of fn: its receiver (kReceiverRoot) when it reads `this`,
+// and each source parameter that reaches, through block arguments, an object
+// operand (a property or element read or write) or a call's argument (the
+// callee may read or write its fields).
+constexpr int32_t kReceiverRoot = -1;
+
+void collectObjectRoots(const il::Function& fn, std::set<int32_t>& roots) {
+    using il::Op;
+    std::unordered_map<il::ValueId, std::set<int32_t>> origin;
+    const uint32_t firstSrc = static_cast<uint32_t>(fn.firstSourceParam());
+    if (fn.needsThis && !fn.params.empty()) {
+        origin[static_cast<il::ValueId>(fn.needsEnv ? 1 : 0)].insert(kReceiverRoot);
+    }
+    for (uint32_t i = firstSrc; i < fn.params.size(); ++i) {
+        origin[static_cast<il::ValueId>(i)].insert(static_cast<int32_t>(i - firstSrc));
+    }
+    std::unordered_map<il::BlockId, const il::Block*> byId;
+    for (const auto& b : fn.blocks) byId[b.id] = &b;
+    auto flow = [&](const il::BlockTarget& t, bool& changed) {
+        auto it = byId.find(t.block);
+        if (it == byId.end()) return;
+        const auto& params = it->second->params;
+        for (size_t k = 0; k < t.args.size() && k < params.size(); ++k) {
+            auto src = origin.find(t.args[k]);
+            if (src == origin.end()) continue;
+            auto& dst = origin[params[k].id];
+            const size_t before = dst.size();
+            dst.insert(src->second.begin(), src->second.end());
+            changed = changed || dst.size() != before;
+        }
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& b : fn.blocks) {
+            for (const auto& inst : b.instructions) {
+                if (inst.target.block != il::kNoBlock) flow(inst.target, changed);
+                if (inst.elseTarget.block != il::kNoBlock) flow(inst.elseTarget, changed);
+            }
+        }
+    }
+    auto use = [&](il::ValueId v) {
+        auto it = origin.find(v);
+        if (it != origin.end()) roots.insert(it->second.begin(), it->second.end());
+    };
+    for (const auto& b : fn.blocks) {
+        for (const auto& inst : b.instructions) {
+            if (inst.operands.empty()) continue;
+            switch (inst.op) {
+                case Op::PropGet:
+                case Op::PropSet:
+                case Op::ElemGet:
+                case Op::ElemSet:
+                    use(inst.operands[0]);
+                    break;
+                case Op::Call:
+                case Op::DynamicCall:
+                case Op::MethodCall:
+                case Op::SuperCall:
+                    for (il::ValueId v : inst.operands) use(v);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+// Each way the object roots of the pair (the receiver and the parameters
+// used as objects) can be one object is compared: a write through one root is
+// seen through every root it aliases. The pair is equivalent when every
+// aliasing is; the first aliasing with a counterexample, or that cannot be
+// decided, is the answer.
+FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,
+                                          const il::Function& oldFn,
+                                          const il::Module& newMod,
+                                          const il::Function& newFn,
+                                          bool strictJs32Bitwise,
+                                          int32_t domainMin,
+                                          int32_t domainMax) {
+    FunctionEquivResult base = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
+                                                          domainMin, domainMax, nullptr);
+    if (base.status != EquivStatus::Equivalent && base.status != EquivStatus::ProvenEquivalent &&
+        base.status != EquivStatus::Bounded) {
+        return base;
+    }
+    std::set<int32_t> rootSet;
+    collectObjectRoots(oldFn, rootSet);
+    collectObjectRoots(newFn, rootSet);
+    const std::vector<int32_t> roots(rootSet.begin(), rootSet.end());
+    if (roots.size() < 2) return base;
+    constexpr size_t kMaxRoots = 5;   // 52 aliasings
+    auto rootName = [&](int32_t r) {
+        if (r == kReceiverRoot) return std::string("this");
+        return static_cast<size_t>(r) < base.paramNames.size() ? base.paramNames[r] : "arg_" + std::to_string(r);
+    };
+    if (roots.size() > kMaxRoots) {
+        base.status = EquivStatus::Unknown;
+        base.detail = "equivalent with no two of its " + std::to_string(roots.size()) +
+                      " objects the same; their aliasing (more than " + std::to_string(kMaxRoots) +
+                      ") is not checked";
+        return base;
+    }
+    size_t numSrc = 0;
+    for (int32_t r : roots) {
+        if (r >= 0) numSrc = std::max(numSrc, static_cast<size_t>(r) + 1);
+    }
+    // Restricted growth strings, all together (all 0) to all apart (0, 1, 2,
+    // ...): block[i] is root i's group, at most one past block[0..i-1]'s largest.
+    const size_t k = roots.size();
+    std::vector<size_t> block(k, 0);
+    bool anyBounded = base.status == EquivStatus::Bounded;
+    auto advance = [&]() {
+        for (size_t i = k; i-- > 1;) {
+            size_t mx = 0;
+            for (size_t j = 0; j < i; ++j) mx = std::max(mx, block[j]);
+            if (block[i] <= mx) {
+                ++block[i];
+                for (size_t j = i + 1; j < k; ++j) block[j] = 0;
+                return true;
+            }
+        }
+        return false;
+    };
+    for (bool more = true; more; more = advance()) {
+        // All apart was `base`.
+        std::set<size_t> distinct(block.begin(), block.end());
+        if (distinct.size() == k) continue;
+
+        std::vector<std::string> paths(numSrc);
+        std::string together;
+        for (size_t g : distinct) {
+            std::vector<int32_t> members;
+            for (size_t m = 0; m < k; ++m) {
+                if (block[m] == g) members.push_back(roots[m]);
+            }
+            if (members.size() < 2) continue;
+            // The group's root: the receiver if it is in it, else its first parameter.
+            const int32_t rep = members[0];
+            const std::string repPath = rep == kReceiverRoot ? "this" : "arg_" + std::to_string(rep);
+            for (int32_t m : members) {
+                if (m >= 0 && m != rep) paths[m] = repPath;
+            }
+            if (!together.empty()) together += "; ";
+            for (size_t m = 0; m < members.size(); ++m) {
+                together += (m ? " and " : "") + rootName(members[m]);
+            }
+        }
+        FunctionEquivResult r = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
+                                                           domainMin, domainMax, &paths);
+        if (r.status == EquivStatus::Bounded) {
+            anyBounded = true;
+            continue;
+        }
+        if (r.status == EquivStatus::Equivalent || r.status == EquivStatus::ProvenEquivalent) continue;
+        r.detail = "with " + together + " the same object: " + r.detail;
+        if (r.status == EquivStatus::Counterexample) {
+            r.sameObjectAs.assign(numSrc, std::string());
+            for (size_t j = 0; j < numSrc; ++j) {
+                if (paths[j].empty()) continue;
+                r.sameObjectAs[j] = paths[j] == "this" ? "this" : rootName(std::stoi(paths[j].substr(4)));
+            }
+        }
+        return r;
+    }
+    if (anyBounded && base.status != EquivStatus::Bounded) {
+        base.status = EquivStatus::Bounded;
+    }
+    base.detail += " (each aliasing of " + std::to_string(k) + " objects checked)";
+    return base;
 }
 
 ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
@@ -939,6 +1139,24 @@ EquivReport proveRoundTripSource(std::string_view source, std::string_view encod
     }
     SolveOutcome satRes = brass::verify::solve_nonzero(ctx, badCond);
     if (satRes.status == SolveOutcome::Unsat) {
+        // Excluding the x encode throws on leaves nothing to refute when it
+        // throws on every x: the round trip was never run, not proven.
+        BVNodeId encOk = ctx.make_unary(BVOp::Not, encThrew);
+        if (domainMin > INT32_MIN) {
+            encOk = ctx.make_binary(BVOp::And, encOk,
+                ctx.make_binary(BVOp::Sge, xNode, ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(domainMin)), 64)));
+        }
+        if (domainMax < INT32_MAX) {
+            encOk = ctx.make_binary(BVOp::And, encOk,
+                ctx.make_binary(BVOp::Sle, xNode, ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(domainMax)), 64)));
+        }
+        if (brass::verify::solve_nonzero(ctx, encOk).status == SolveOutcome::Unsat) {
+            rep.status = EquivStatus::Unknown;
+            rep.detail = "encode throws on every x in the domain: the round trip is never run";
+            FunctionEquivResult fnRes{rep.fnName, {"x"}, EquivStatus::Unknown, {}, 0, 0, rep.detail};
+            rep.functions.push_back(std::move(fnRes));
+            return rep;
+        }
         rep.status = EquivStatus::ProvenEquivalent;
         rep.detail = "proven decode(encode(x)) === x across all symbolic inputs in domain";
         FunctionEquivResult fnRes{rep.fnName, {"x"}, EquivStatus::ProvenEquivalent, {}, 0, 0, rep.detail};

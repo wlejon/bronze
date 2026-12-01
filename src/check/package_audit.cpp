@@ -504,22 +504,31 @@ AuditPropertyCheck checkRoundTripPair(const il::Module& mod,
     BVNodeId eExc = (encExc != 0) ? encExc : zero1;
     BVNodeId dExc = (decExc != 0) ? decExc : zero1;
 
-    BVNodeId badCond = ctx.make_binary(BVOp::Or, dThrew, ctx.make_binary(BVOp::Ne, decRet, xNode, 1), 1);
-    badCond = ctx.make_binary(BVOp::And, badCond, ctx.make_unary(BVOp::Not, eThrew, 1), 1);
-    badCond = ctx.make_binary(BVOp::And, badCond, ctx.make_unary(BVOp::Not, ctx.make_binary(BVOp::Or, eExc, dExc, 1), 1), 1);
+    // The x the round trip is run on: encode does not throw, neither side
+    // leaves the model, inside the domain.
+    BVNodeId runs = ctx.make_unary(BVOp::Not, eThrew, 1);
+    runs = ctx.make_binary(BVOp::And, runs, ctx.make_unary(BVOp::Not, ctx.make_binary(BVOp::Or, eExc, dExc, 1), 1), 1);
     BVNodeId seqCond = heapTable.buildBoundedSeqConstraintCond();
-    if (seqCond != 0) badCond = ctx.make_binary(BVOp::And, badCond, seqCond, 1);
-
+    if (seqCond != 0) runs = ctx.make_binary(BVOp::And, runs, seqCond, 1);
     if (dMin > INT32_MIN) {
         BVNodeId minN = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(dMin)), 64);
-        badCond = ctx.make_binary(BVOp::And, badCond, ctx.make_binary(BVOp::Sge, xNode, minN, 1), 1);
+        runs = ctx.make_binary(BVOp::And, runs, ctx.make_binary(BVOp::Sge, xNode, minN, 1), 1);
     }
     if (dMax < INT32_MAX) {
         BVNodeId maxN = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(dMax)), 64);
-        badCond = ctx.make_binary(BVOp::And, badCond, ctx.make_binary(BVOp::Sle, xNode, maxN, 1), 1);
+        runs = ctx.make_binary(BVOp::And, runs, ctx.make_binary(BVOp::Sle, xNode, maxN, 1), 1);
     }
+    BVNodeId badCond = ctx.make_binary(BVOp::Or, dThrew, ctx.make_binary(BVOp::Ne, decRet, xNode, 1), 1);
+    badCond = ctx.make_binary(BVOp::And, badCond, runs, 1);
 
     SolveOutcome sat = brass::verify::solve_nonzero(ctx, badCond);
+    if (sat.status == SolveOutcome::Unsat && brass::verify::solve_nonzero(ctx, runs).status == SolveOutcome::Unsat) {
+        // Nothing to refute because no x runs it (encode throws on all of
+        // them): never run, not proven.
+        chk.status = EquivStatus::Unknown;
+        chk.detail = "encode throws on every x in the domain: the round trip is never run";
+        return chk;
+    }
     if (sat.status == SolveOutcome::Unsat) {
         chk.status = isBounded ? EquivStatus::Bounded : EquivStatus::Equivalent;
         chk.detail = "proven round-trip identity across symbolic domain";

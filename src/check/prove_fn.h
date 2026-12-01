@@ -40,6 +40,12 @@ struct ProofCertificateReport {
     // The counterexample's arguments and outputs are the bits of IEEE-754
     // doubles (the functions were compared over floats), not integers.
     bool counterexampleFloats = false;
+    // The counterexample's aliasing (FunctionEquivResult::sameObjectAs): per
+    // parameter, "this" or the other parameter it is, or "".
+    std::vector<std::string> counterexampleSameObjectAs;
+    // What each counterexampleArgs value is: a parameter's name, or a field
+    // path such as "this.n" or "v.x" (the equivalence's; empty for a round trip).
+    std::vector<std::string> counterexampleParams;
     std::vector<std::string> hazards;
     std::vector<std::string> lockstepHazards;
     std::vector<SynthesizedTestCase> synthesizedTests;

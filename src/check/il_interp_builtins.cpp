@@ -66,6 +66,21 @@ bool ConcreteVM::evalMethodCall(const il::Instruction& inst,
     std::vector<CVal> mArgs;
     for (size_t k = 1; k < opVals.size(); ++k) mArgs.push_back(opVals[k]);
 
+    // As the prover: an instance of a class of this module calls its class's
+    // method, before any builtin of the same name.
+    if (recv.objId > 0 && recv.objId < heap.size() && heap[recv.objId].ctorIdx != UINT32_MAX) {
+        if (const il::Function* cm = classMethodOf(mod, heap[recv.objId].ctorIdx, m)) {
+            CVal subRet;
+            auto sub = evalFn(*cm, mArgs, recv, 0, depth + 1, false, &subRet);
+            if (!sub.completed || sub.threw) {
+                res = sub;
+                return false;
+            }
+            outVal = subRet;
+            return true;
+        }
+    }
+
     if (recv.globalName == "Math" && evalMathMethodConcrete(m, mArgs, outVal)) {
         return true;
     }

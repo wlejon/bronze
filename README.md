@@ -95,8 +95,11 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   with `--deterministic`, a replay audit: wall clock, unseeded random,
   `for..in` order, outer state).
 - `bronze prove-equiv <a.js> <b.js> --fn <name>`: bitvector equivalence check
-  for straight-line integer JS functions, reporting a concrete counterexample
-  when outputs differ.
+  of each pair of same-named functions (int32 or float inputs, bounded loops),
+  comparing return values and what each leaves in its object parameters and
+  `this`, under every aliasing of those objects (`v` is `this`, `a` is `b`),
+  and reporting a counterexample confirmed by a concrete replay when they
+  differ. A class's methods are inlined where `this.m()` calls one.
 
 ## The CLI
 

@@ -156,6 +156,19 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     evalBoxStringLiteral(tag, inst.result, state);
                     break;
                 }
+                case Op::IsObject: {
+                    // The receiver is an object (a method is called on one;
+                    // a primitive receiver is not modelled), as is an object
+                    // the function allocated. Anything else is not known.
+                    const il::ValueId op0 = inst.operands.empty() ? il::kNoValue : inst.operands[0];
+                    const bool isRecv = op0 != il::kNoValue && op0 == state.receiverId;
+                    const bool isLocal = op0 != il::kNoValue && state.heap.lookupObjPath(op0).rfind("__local_", 0) == 0;
+                    if (!isRecv && !isLocal) {
+                        return {false, "unsupported IL operation: is.object", false, zero64_, {}, {}, zero1_};
+                    }
+                    state.values[inst.result] = one64_;
+                    break;
+                }
                 case Op::GetNewTarget:
                     if (state.isConstructCall) {
                         state.values[inst.result] = one64_;

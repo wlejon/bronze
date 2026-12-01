@@ -50,6 +50,127 @@ TEST_CASE("Float counterexample values are flagged as doubles") {
     CHECK(pr.renderText().find(std::to_string(rep.counterexampleArgs[0])) == std::string::npos);
 }
 
+// An encode that throws on every x leaves the round trip unrun, not proven
+// (bro.net.sync's spawn throws off a host, and despawn returns undefined).
+TEST_CASE("Round trip with an encode that always throws is not proven") {
+    auto vac = check::proveRoundTripSource(
+        "function enc(x) { throw new Error('host-only'); }\n"
+        "function dec(y) { return undefined; }",
+        "enc", "dec", INT32_MIN, INT32_MAX, nullptr);
+    CHECK_FALSE(vac.isEquivalent());
+    CHECK(vac.detail.find("never run") != std::string::npos);
+
+    auto ok = check::proveRoundTripSource(
+        "function enc(x) { if (x < 0) throw new Error('neg'); return x ^ 5; }\n"
+        "function dec(y) { return y ^ 5; }",
+        "enc", "dec", INT32_MIN, INT32_MAX, nullptr);
+    CHECK(ok.isEquivalent());
+}
+
+namespace {
+const check::FunctionEquivResult* equivOf(const check::ProveEquivReport& rep, const std::string& name) {
+    for (const auto& f : rep.functions) {
+        if (f.name == name) return &f;
+    }
+    return nullptr;
+}
+}  // namespace
+
+TEST_CASE("this: fields of the receiver are inputs and post-state") {
+    auto rep = check::proveSourceEquiv(
+        "function half() { return this.n / 2; }\n"
+        "function dbl() { return this.n * 2; }\n"
+        "function addTo(v) { this.x = this.x + v.x; this.y = this.y + v.y; return this; }",
+        "function half() { return this.n * 0.5; }\n"
+        "function dbl() { return this.n * 3; }\n"
+        "function addTo(v) { this.y = this.y + v.y; this.x = this.x + v.x; return this; }");
+    const auto* half = equivOf(rep, "half");
+    const auto* dbl = equivOf(rep, "dbl");
+    const auto* addTo = equivOf(rep, "addTo");
+    REQUIRE(half);
+    REQUIRE(dbl);
+    REQUIRE(addTo);
+    CHECK(half->status == check::EquivStatus::Equivalent);
+    CHECK(dbl->status == check::EquivStatus::Counterexample);
+    CHECK(addTo->status == check::EquivStatus::Equivalent);
+}
+
+TEST_CASE("this: every aliasing of the receiver and object parameters is checked") {
+    auto rep = check::proveSourceEquiv(
+        "function setGet(v) { this.x = 1; v.x = 2; return this.x; }\n"
+        "function twoArgs(a, b) { a.x = 1; b.x = 2; return a.x; }\n"
+        "function order(a, b) { a.x = 1; b.x = 2; }\n"
+        "function readOnly(a, b) { return a.x + b.x; }",
+        "function setGet(v) { this.x = 1; v.x = 2; return 1; }\n"
+        "function twoArgs(a, b) { a.x = 1; b.x = 2; return 1; }\n"
+        "function order(a, b) { b.x = 2; a.x = 1; }\n"
+        "function readOnly(a, b) { return b.x + a.x; }");
+    const auto* setGet = equivOf(rep, "setGet");
+    const auto* twoArgs = equivOf(rep, "twoArgs");
+    const auto* order = equivOf(rep, "order");
+    const auto* readOnly = equivOf(rep, "readOnly");
+    REQUIRE(setGet);
+    REQUIRE(twoArgs);
+    REQUIRE(order);
+    REQUIRE(readOnly);
+    // Each differs only when two of its objects are one.
+    CHECK(setGet->status == check::EquivStatus::Counterexample);
+    REQUIRE(setGet->sameObjectAs.size() == 1);
+    CHECK(setGet->sameObjectAs[0] == "this");
+    CHECK(twoArgs->status == check::EquivStatus::Counterexample);
+    REQUIRE(twoArgs->sameObjectAs.size() == 2);
+    CHECK(twoArgs->sameObjectAs[1] == "a");
+    CHECK(order->status == check::EquivStatus::Counterexample);
+    CHECK(readOnly->status == check::EquivStatus::Equivalent);
+    CHECK(rep.renderText().find("v = this") != std::string::npos);
+}
+
+TEST_CASE("this: a class's methods call its own methods, not a builtin of the same name") {
+    const char* oldSrc =
+        "class V {\n"
+        "  constructor(x, y) { this.x = x; this.y = y; }\n"
+        "  set(x, y) { this.x = x; this.y = y; return this; }\n"
+        "  neg() { return this.set(-this.x, -this.y); }\n"
+        "  get sum() { return this.x + this.y; }\n"
+        "  sumTwice() { return this.sum * 2; }\n"
+        "  swapFrom(v) { this.x = v.y; this.y = v.x; return this; }\n"
+        "}\n";
+    auto same = check::proveSourceEquiv(oldSrc,
+        "class V {\n"
+        "  constructor(x, y) { this.x = x; this.y = y; }\n"
+        "  set(x, y) { this.y = y; this.x = x; return this; }\n"
+        "  neg() { this.x = -this.x; this.y = -this.y; return this; }\n"
+        "  get sum() { return this.y + this.x; }\n"
+        "  sumTwice() { return this.sum + this.sum; }\n"
+        "  swapFrom(v) { this.x = v.y; this.y = v.x; return this; }\n"
+        "}\n");
+    for (const char* n : {"V.set", "V.neg", "V.sumTwice", "V.swapFrom"}) {
+        const auto* f = equivOf(same, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+
+    auto diff = check::proveSourceEquiv(oldSrc,
+        "class V {\n"
+        "  constructor(x, y) { this.x = x; this.y = y; }\n"
+        "  set(x, y) { this.x = x; this.y = y; return this; }\n"
+        "  neg() { this.x = -this.x; return this; }\n"
+        "  get sum() { return this.x + this.y; }\n"
+        "  sumTwice() { return this.sum * 2; }\n"
+        "  swapFrom(v) { const a = v.x, b = v.y; this.x = b; this.y = a; return this; }\n"
+        "}\n");
+    const auto* neg = equivOf(diff, "V.neg");
+    const auto* swapFrom = equivOf(diff, "V.swapFrom");
+    REQUIRE(neg);
+    REQUIRE(swapFrom);
+    // neg leaves this.y: a post-state field only the old one writes.
+    CHECK(neg->status == check::EquivStatus::Counterexample);
+    // swapFrom differs only when v is this.
+    CHECK(swapFrom->status == check::EquivStatus::Counterexample);
+    REQUIRE(swapFrom->sameObjectAs.size() == 1);
+    CHECK(swapFrom->sameObjectAs[0] == "this");
+}
+
 TEST_CASE("EUF Congruence across Math Transcendentals in proveSourceEquivalent") {
     auto rep1 = check::proveSourceEquivalent(
         "function f(x, y) { return Math.sin(x + y) + Math.cos(x); }",

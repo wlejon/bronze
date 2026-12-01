@@ -143,6 +143,10 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
             rep.expectedOutput = eq.expectedOutput;
             rep.actualOutput = eq.actualOutput;
             rep.counterexampleFloats = eq.floatValues;
+            if (!eq.functions.empty()) {
+                rep.counterexampleSameObjectAs = eq.functions.front().sameObjectAs;
+                rep.counterexampleParams = eq.functions.front().paramNames;
+            }
         }
     }
 

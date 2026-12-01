@@ -114,6 +114,7 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
 
     if (fn.needsThis) {
         il::ValueId thisParamId = static_cast<il::ValueId>(fn.needsEnv ? 1 : 0);
+        initState.receiverId = thisParamId;
         if (isConstructCall && fnIdx != UINT32_MAX) {
             initState.ctorOf[thisParamId] = fnIdx;
         } else if (callerThisCtor != UINT32_MAX) {
@@ -378,6 +379,35 @@ const il::Function* findMethodCalleeInModule(const il::Module& mod,
     return nullptr;
 }
 
+namespace {
+const std::string& fnDisplayName(const il::Function& f) {
+    return !f.displayName.empty() ? f.displayName : f.name;
+}
+}  // namespace
+
+uint32_t ownerCtorOf(const il::Module& mod, const il::Function& fn) {
+    const std::string& dn = fnDisplayName(fn);
+    const auto dot = dn.find('.');
+    if (dot == std::string::npos || dot == 0) return UINT32_MAX;
+    const std::string cls = dn.substr(0, dot);
+    for (size_t ci = 0; ci < mod.functions.size(); ++ci) {
+        const auto& cf = mod.functions[ci];
+        if (!cf.isExternal && !cf.isEntryPoint && (cf.name == cls || cf.displayName == cls)) {
+            return static_cast<uint32_t>(ci);
+        }
+    }
+    return UINT32_MAX;
+}
+
+const il::Function* classMethodOf(const il::Module& mod, uint32_t ctorIdx, const std::string& method) {
+    if (ctorIdx >= mod.functions.size()) return nullptr;
+    const std::string want = fnDisplayName(mod.functions[ctorIdx]) + "." + method;
+    for (const auto& f : mod.functions) {
+        if (!f.isExternal && !f.blocks.empty() && fnDisplayName(f) == want) return &f;
+    }
+    return nullptr;
+}
+
 SymEvalOutcome SymbolicIlBuilder::invokeCallee(const il::Function& callee,
                                                const il::Instruction& inst,
                                                size_t startOp,
@@ -555,6 +585,13 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
         return {false, "unsupported dynamic method call", false, zero64_, {}, {}, zero1_};
     }
     const std::string& method = mod_.keyConstants[inst.keyIndex];
+    // An instance of a class of this module calls its class's method, before
+    // any builtin of the same name (`set` is TypedArray's too).
+    if (auto cIt = state.ctorOf.find(inst.operands[0]); cIt != state.ctorOf.end()) {
+        if (const il::Function* m = classMethodOf(mod_, cIt->second, method)) {
+            return invokeCallee(*m, inst, 1, state.heap.lookupObjPath(inst.operands[0]), 0, inlineDepth, state);
+        }
+    }
     if (state.globalRefs.count(inst.operands[0])) {
         std::string gErr;
         if (tryEvalGlobalCall(state.globalRefs[inst.operands[0]], method, inst, state, gErr)) {

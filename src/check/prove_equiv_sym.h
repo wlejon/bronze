@@ -63,6 +63,9 @@ struct SymState {
     bool symbolicLoopActive = false;
     uint32_t nextEnvId = 1;
     bool isConstructCall = false;
+    // This frame's receiver (`this`): a method is called on an object, so
+    // its sloppy-mode `is.object this` holds. il::kNoValue for none.
+    il::ValueId receiverId = il::kNoValue;
     brass::verify::BVNodeId threwCond = 0;
     brass::verify::BVNodeId exceededCond = 0;
     SymbolicHeapState heap;

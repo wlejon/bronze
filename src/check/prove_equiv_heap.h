@@ -309,6 +309,15 @@ const il::Function* findMethodCalleeInModule(const il::Module& mod,
                                              const std::string& recvPath,
                                              const std::string& method);
 
+// The class (constructor function index) whose method fn is, from its
+// `Cls.method` name, or UINT32_MAX.
+uint32_t ownerCtorOf(const il::Module& mod, const il::Function& fn);
+
+// The method `method` of the class whose constructor is mod.functions[ctorIdx]
+// (the function named `Cls.method`), or null. An instance's methods are its
+// class's as declared: a subclass overriding one is not modelled.
+const il::Function* classMethodOf(const il::Module& mod, uint32_t ctorIdx, const std::string& method);
+
 // Evaluates `Math.*`, `Number.*`, `String.*`, `Object.*`, and `Array.*` global
 // method calls, returning true if handled (or if an explicit error was set in
 // `*outErr`).

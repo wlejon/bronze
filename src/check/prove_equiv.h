@@ -53,6 +53,10 @@ struct FunctionEquivResult {
     // The arguments and return values are the bits of IEEE-754 doubles (the
     // functions were compared over floats), not integers.
     bool floatValues = false;
+    // The counterexample's aliasing: per parameter, the object it is
+    // ("this" or another parameter's name), or "" for its own. Empty when no
+    // two objects are the same.
+    std::vector<std::string> sameObjectAs;
 };
 
 struct ProveEquivReport {
@@ -119,7 +123,12 @@ bool evalIlFunctionSymbolic(brass::verify::BVContext& ctx,
                             brass::verify::BVNodeId* outThrewNode = nullptr,
                             brass::verify::BVNodeId* outExceededBoundNode = nullptr,
                             ProofBounds* outBounds = nullptr,
-                            brass::verify::BVNodeId* outRetKind = nullptr);
+                            brass::verify::BVNodeId* outRetKind = nullptr,
+                            // The heap root each source parameter's fields live
+                            // under ("this" for one that is the receiver, another
+                            // parameter's "arg_<j>" for one aliasing it); null or
+                            // an empty entry is the parameter's own "arg_<i>".
+                            const std::vector<std::string>* argRootPaths = nullptr);
 
 // Symbolically compares a single pair of IL functions via Brass bitvector SMT.
 FunctionEquivResult compareIlFunctionPair(const il::Module& oldMod,

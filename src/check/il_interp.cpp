@@ -124,6 +124,13 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                 case Op::ConstBool: vals[inst.result] = CVal::makeBool(inst.immI32 != 0); break;
                 case Op::ConstNull: vals[inst.result] = CVal::makeNull(); break;
                 case Op::ConstUndefined: vals[inst.result] = CVal::makeUndef(); break;
+                case Op::IsObject: {
+                    // As the symbolic side: an object or function value (the
+                    // receiver, an allocated object) is one.
+                    CVal v = opV(0);
+                    vals[inst.result] = CVal::makeBool(v.kind == CVal::Kind::Object || v.kind == CVal::Kind::Function);
+                    break;
+                }
                 case Op::IsNullish: {
                     CVal v = opV(0);
                     vals[inst.result] = CVal::makeBool(v.kind == CVal::Kind::Undefined || v.kind == CVal::Kind::Null);
@@ -554,7 +561,8 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
                                    const std::vector<std::string>& paramNames,
                                    const std::vector<int64_t>& argValues,
                                    uint32_t maxSteps,
-                                   bool floatBitArgs) {
+                                   bool floatBitArgs,
+                                   const std::vector<std::string>* argRootPaths) {
     ConcreteVM vm(mod, maxSteps);
     for (const auto& f : mod.functions) {
         if (!f.isExternal && (f.isEntryPoint || f.name == "main") && !f.blocks.empty()) {
@@ -574,8 +582,10 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
         if (&mod.functions[fi] == &fn) { fnIdx = static_cast<uint32_t>(fi); break; }
     }
     uint32_t thisObjId = vm.allocObj("this");
-    if (fn.needsThis && vm.moduleCtorIdx != UINT32_MAX && fnIdx != vm.moduleCtorIdx) {
-        vm.heap[thisObjId].ctorIdx = vm.moduleCtorIdx;
+    // The receiver is an instance of the method's class, as on the symbolic side.
+    const uint32_t ownerCtor = ownerCtorOf(mod, fn) != UINT32_MAX ? ownerCtorOf(mod, fn) : vm.moduleCtorIdx;
+    if (fn.needsThis && ownerCtor != UINT32_MAX && fnIdx != ownerCtor) {
+        vm.heap[thisObjId].ctorIdx = ownerCtor;
     }
     CVal thisVal = CVal::makeObj(thisObjId, static_cast<int64_t>(0x00B1000000000001ULL));
     auto decodeArgVal = [&](int64_t raw) -> CVal {
@@ -600,6 +610,18 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
         rootObjs[rName] = oid;
         callArgs[i] = decodeArgVal((i < argValues.size()) ? argValues[i] : 0);
         callArgs[i].objId = oid;
+    }
+    // An aliased parameter is the object of the root it names: the same
+    // value (the receiver itself) and the same fields.
+    if (argRootPaths) {
+        for (uint32_t i = 0; i < srcCount && i < argRootPaths->size(); ++i) {
+            const std::string& p = (*argRootPaths)[i];
+            if (p.empty()) continue;
+            auto it = rootObjs.find(p);
+            if (it == rootObjs.end()) continue;
+            callArgs[i] = (p == "this") ? thisVal : callArgs[std::stoul(p.substr(4))];
+            rootObjs["arg_" + std::to_string(i)] = it->second;
+        }
     }
 
     for (size_t i = srcCount; i < paramNames.size() && i < argValues.size(); ++i) {
@@ -684,10 +706,13 @@ bool verifyCounterexampleWithReplay(const il::Module& oldMod,
                                     const il::Module& newMod,
                                     const il::Function& newFn,
                                     FunctionEquivResult& res,
-                                    bool floatBitArgs) {
+                                    bool floatBitArgs,
+                                    const std::vector<std::string>* argRootPaths) {
     if (res.status != EquivStatus::Counterexample) return true;
-    InterpResult oldRun = runIlFunctionConcrete(oldMod, oldFn, res.paramNames, res.counterexampleArgs, 50000, floatBitArgs);
-    InterpResult newRun = runIlFunctionConcrete(newMod, newFn, res.paramNames, res.counterexampleArgs, 50000, floatBitArgs);
+    InterpResult oldRun = runIlFunctionConcrete(oldMod, oldFn, res.paramNames, res.counterexampleArgs, 50000,
+                                                floatBitArgs, argRootPaths);
+    InterpResult newRun = runIlFunctionConcrete(newMod, newFn, res.paramNames, res.counterexampleArgs, 50000,
+                                                floatBitArgs, argRootPaths);
     if (!oldRun.completed || !newRun.completed) {
         if (oldRun.failReason == "step limit exceeded" || newRun.failReason == "step limit exceeded") {
             return true;
@@ -696,6 +721,29 @@ bool verifyCounterexampleWithReplay(const il::Module& oldMod,
         res.detail = "prover/replay mismatch";
         res.counterexampleArgs.clear();
         return false;
+    }
+    // A field one run wrote and the other left alone still holds its initial
+    // value in the other: the counterexample's value for it, else 0.
+    {
+        auto initialOf = [&](const std::string& path) -> int64_t {
+            for (size_t i = 0; i < res.paramNames.size() && i < res.counterexampleArgs.size(); ++i) {
+                if (res.paramNames[i] != path) continue;
+                if (!floatBitArgs) return res.counterexampleArgs[i];
+                double d = 0.0;   // recorded as the write is (CVal::makeF64's i64)
+                std::memcpy(&d, &res.counterexampleArgs[i], sizeof d);
+                return CVal::makeF64(d).i64;
+            }
+            return 0;
+        };
+        auto fill = [&](const InterpResult& from, InterpResult& to) {
+            for (const auto& [k, v] : from.finalHeapWrites) {
+                (void)v;
+                if (k.rfind("__ret.", 0) == 0 || to.finalHeapWrites.count(k)) continue;
+                to.finalHeapWrites[k] = initialOf(k);
+            }
+        };
+        fill(oldRun, newRun);
+        fill(newRun, oldRun);
     }
     int64_t replayOld = res.oldReturnValue;
     int64_t replayNew = res.newReturnValue;

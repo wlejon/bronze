@@ -31,7 +31,11 @@ InterpResult runIlFunctionConcrete(const il::Module& mod,
                                    const std::vector<std::string>& paramNames,
                                    const std::vector<int64_t>& argValues,
                                    uint32_t maxSteps = 50000,
-                                   bool floatBitArgs = false);
+                                   bool floatBitArgs = false,
+                                   // As evalIlFunctionSymbolic's: a non-empty
+                                   // entry makes that parameter the same object
+                                   // as the root it names ("this" or "arg_<j>").
+                                   const std::vector<std::string>* argRootPaths = nullptr);
 
 // Returns true if two completed concrete executions diverge in exception behavior,
 // return value, or mutated post-state heap properties.
@@ -49,6 +53,7 @@ bool verifyCounterexampleWithReplay(const il::Module& oldMod,
                                     const il::Module& newMod,
                                     const il::Function& newFn,
                                     FunctionEquivResult& res,
-                                    bool floatBitArgs = false);
+                                    bool floatBitArgs = false,
+                                    const std::vector<std::string>* argRootPaths = nullptr);
 
 }  // namespace bronze::check
