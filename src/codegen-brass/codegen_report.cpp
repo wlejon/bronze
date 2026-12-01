@@ -70,6 +70,7 @@ void printBronzeCodegenStats(const brass::object::ObjectFile& obj, const il::Mod
     Totals specTot, coldTot;
     std::vector<Entry> specEntries;
     for (const auto& cfi : obj.functions) {
+        if (!cfi.cold_parent.empty()) continue;
         il::Function::Heat heat = il::Function::Heat::Unknown;
         uint64_t entries = 0;
         std::string kind = classifyCopy(ilMod, fnOfName, cfi.name, heat, entries);

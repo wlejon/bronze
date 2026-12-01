@@ -26,6 +26,7 @@
 #include <brass/target/host_cpu.hpp>
 #include <brass/target/target.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -286,31 +287,91 @@ void emitNativeImportThunks(brass::Module& mod, const il::Module& module,
 void renameEntrySymbol(brass::object::ObjectFile& obj, const std::string& entrySymbol) {
     if (entrySymbol.empty() || entrySymbol == "main") return;
 
-    if (auto* sym = obj.find_symbol("main")) {
-        sym->name = entrySymbol;
-    }
-    for (auto& cfi : obj.functions) {
-        if (cfi.name == "main") {
-            cfi.name = entrySymbol;
+    auto rename = [&](const std::string& from, const std::string& to) {
+        if (auto* sym = obj.find_symbol(from)) {
+            sym->name = to;
         }
-    }
-    for (auto& dt : obj.debug_tables) {
-        if (dt.function_name() == "main") {
-            dt.set_function_name(entrySymbol);
+        for (auto& cfi : obj.functions) {
+            if (cfi.name == from) cfi.name = to;
+            if (cfi.cold_parent == from) cfi.cold_parent = to;
         }
-    }
-    for (auto& fn : obj.stack_maps.functions()) {
-        if (fn.function_name == "main") {
-            fn.function_name = entrySymbol;
+        for (auto& dt : obj.debug_tables) {
+            if (dt.function_name() == from) dt.set_function_name(to);
         }
-    }
-    for (auto& sec : obj.sections) {
-        for (auto& reloc : sec.relocations) {
-            if (reloc.symbol_name == "main") {
-                reloc.symbol_name = entrySymbol;
+        for (auto& fn : obj.stack_maps.functions()) {
+            if (fn.function_name == from) fn.function_name = to;
+        }
+        for (auto& sec : obj.sections) {
+            for (auto& reloc : sec.relocations) {
+                if (reloc.symbol_name == from) reloc.symbol_name = to;
             }
         }
+    };
+    rename("main", entrySymbol);
+    rename("main.cold", entrySymbol + ".cold");
+    rename("main.hot", entrySymbol + ".hot");
+}
+
+brass::object::FunctionPlacement buildFunctionPlacement(
+    const il::Module& module,
+    const std::vector<std::string>& uniqueNames,
+    const brass::Module& mirMod,
+    const std::string& entrySymbol) {
+    brass::object::FunctionPlacement placement;
+    struct HotEntry {
+        uint64_t entries = 0;
+        bool spec = false;
+        std::string name;
+    };
+    std::vector<HotEntry> hotEntries;
+    std::unordered_set<std::string_view> coldMirNames;
+
+    const size_t n = std::min(module.functions.size(), uniqueNames.size());
+    std::vector<uint8_t> superseded(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+        const il::Function& fn = module.functions[i];
+        const std::string& mirName = (uniqueNames[i] == "main" && !entrySymbol.empty() && entrySymbol != "main")
+                                         ? entrySymbol
+                                         : uniqueNames[i];
+        if (!mirMod.get_function(mirName)) continue;
+        if (fn.isSpeculated() && fn.speculatedFrom < n) superseded[fn.speculatedFrom] = 1;
+        if (fn.isOptimistic() && fn.fallback < n) superseded[fn.fallback] = 1;
     }
+
+    for (size_t i = 0; i < n; ++i) {
+        const il::Function& fn = module.functions[i];
+        const std::string& mirName = (uniqueNames[i] == "main" && !entrySymbol.empty() && entrySymbol != "main")
+                                         ? entrySymbol
+                                         : uniqueNames[i];
+        const brass::Function* mirFn = mirMod.get_function(mirName);
+        if (!mirFn) continue;
+        if (superseded[i] || mirFn->is_cold() || fn.heat == il::Function::Heat::Never) {
+            coldMirNames.insert(mirFn->name());
+            continue;
+        }
+        const bool isSpec = fn.isOptimistic() || fn.isSpeculated();
+        if (isSpec || fn.heat == il::Function::Heat::Hot || fn.harvestEntries > 0) {
+            hotEntries.push_back(HotEntry{fn.harvestEntries, isSpec, mirName});
+        }
+    }
+
+    std::stable_sort(hotEntries.begin(), hotEntries.end(), [](const HotEntry& a, const HotEntry& b) {
+        if (a.entries != b.entries) return a.entries > b.entries;
+        return a.spec && !b.spec;
+    });
+    placement.hot.reserve(hotEntries.size());
+    for (HotEntry& e : hotEntries) placement.hot.push_back(std::move(e.name));
+
+    constexpr std::string_view kTwinSuffix = "__twin";
+    for (const brass::Function* mirFn : mirMod.functions()) {
+        if (!mirFn) continue;
+        const std::string_view name = mirFn->name();
+        const bool isTwin = name.size() > kTwinSuffix.size() && name.ends_with(kTwinSuffix);
+        if (mirFn->is_cold() || isTwin || coldMirNames.count(name)) {
+            placement.cold.emplace_back(name);
+        }
+    }
+    return placement;
 }
 
 } // namespace
@@ -691,6 +752,12 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
     compiler.set_sched_options(schedOpts);
     compiler.set_enable_trace_layout(optimize);
     compiler.set_enable_mir_opts(optimize);
+    compiler.set_enable_cold_splitting(optimize && target.is_x64());
+    if (optimize) {
+        brass::object::FunctionPlacement placement =
+            buildFunctionPlacement(module, uniqueNames, *mirMod, entrySymbol_);
+        if (!placement.empty()) compiler.set_placement(std::move(placement));
+    }
     // A program built for this machine may use what its CPU has, as the
     // vector width above does: three-operand AVX scalar arithmetic. Built
     // for another target it keeps the SSE2 baseline.

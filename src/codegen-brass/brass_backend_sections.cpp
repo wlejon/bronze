@@ -485,12 +485,16 @@ void emitPcTablesAndCodeRanges(
         roSec.emit32(itDt != debugTableMap.end() ? static_cast<uint32_t>(itDt->second->line_entries().size()) : 0);
         // A resume twin is the function it finishes: the frame a stack walk
         // passes over at the twin's caller, as it does the speculated
-        // function's.
-        const bool twin = isResumeTwinName(cfi.name);
+        // function's. A cold split tail belongs to the same descriptor and
+        // inherits its twin/stub classification from `cold_parent`.
+        const std::string_view logicalName =
+            cfi.cold_parent.empty() ? std::string_view(cfi.name) : std::string_view(cfi.cold_parent);
+        const bool twin = isResumeTwinName(logicalName);
         // An interpreted function's stub is no frame of its own: the frame
         // is the companion's code it calls (cold_companion.h).
-        auto itDesc = stubs.count(cfi.name) ? fnToDesc.end()
-                                            : fnToDesc.find(twin ? twinFunctionName(cfi.name) : cfi.name);
+        const bool isStub = stubs.count(cfi.name) || stubs.count(std::string(logicalName));
+        auto itDesc = isStub ? fnToDesc.end()
+                             : fnToDesc.find(twin ? twinFunctionName(logicalName) : std::string(logicalName));
         emitPointer(roSec, itDesc != fnToDesc.end() ? itDesc->second : "");
         auto itPc = fnToPcTable.find(cfi.name);
         emitPointer(roSec, itPc != fnToPcTable.end() ? itPc->second : "");

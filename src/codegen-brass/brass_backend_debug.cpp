@@ -75,7 +75,11 @@ void translateDebugLocations(
     }
 
     for (auto& dt : obj.debug_tables) {
-        auto it = fnMap.find(dt.function_name());
+        auto itCfi = cfiMap.find(dt.function_name());
+        const std::string& logicalName = (itCfi != cfiMap.end() && !itCfi->second->cold_parent.empty())
+                                             ? itCfi->second->cold_parent
+                                             : dt.function_name();
+        auto it = fnMap.find(logicalName);
         if (it == fnMap.end()) continue;
         size_t fnIdx = it->second;
         const auto& fn = module.functions[fnIdx];
@@ -93,7 +97,6 @@ void translateDebugLocations(
         dt.set_decl_file(fileId);
         dt.set_decl_line(declLine);
 
-        auto itCfi = cfiMap.find(dt.function_name());
         if (itCfi != cfiMap.end()) {
             if (dt.code_size() == 0 && itCfi->second->text_size > 0) {
                 dt.set_code_size(static_cast<uint32_t>(itCfi->second->text_size));

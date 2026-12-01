@@ -92,17 +92,19 @@ void printSizeReport(const brass::object::ObjectFile& obj, const il::Module& mod
     for (const auto& cfi : obj.functions) {
         Fn f;
         f.name = cfi.name;
-        std::string base = cfi.name;
+        const bool isSplit = !cfi.cold_parent.empty();
+        std::string base = isSplit ? cfi.cold_parent : cfi.name;
         const bool twin = base.size() > kTwinSuffix.size() && base.ends_with(kTwinSuffix);
         if (twin) base.resize(base.size() - kTwinSuffix.size());
         auto it = fnOfName.find(base);
         if (it == fnOfName.end()) {
-            f.kind = "thunk";
+            f.kind = isSplit ? "cold split" : "thunk";
         } else {
             const il::Function& fn = module.functions[it->second];
             f.heat = fn.heat;
             f.entries = fn.harvestEntries;
-            if (twin) f.kind = "G twin";
+            if (isSplit) f.kind = "cold split";
+            else if (twin) f.kind = "G twin";
             else if (fn.isOptimistic()) f.kind = "S+ $opt";
             else if (fn.isSpeculated()) f.kind = "S $spec";
             else if (fn.isEntryPoint || base.starts_with("main")) f.kind = "main/seg";
