@@ -159,6 +159,7 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
         const std::optional<int32_t> slot = shape ? ownSlot(*shape, key) : std::nullopt;
         if (slot) {
             plan.kind = SiteKind::MethodSlot;
+            plan.bareReceiver = shape->inlineSlots == 0;
             plan.shapes.push_back(ShapeSlot{ownShape, *slot});
             return plan;
         }

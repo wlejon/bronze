@@ -99,6 +99,9 @@ ExprKey loadKey(il::Op loadOp, il::Type type, const Location& where) {
         case Place::ModuleEnv:
         case Place::None:
             break;
+        case Place::MemberCell:
+            inst.immI32 = static_cast<int32_t>(where.a);
+            break;
     }
     return exprKeyOf(inst);
 }

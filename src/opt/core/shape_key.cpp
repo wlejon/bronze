@@ -42,25 +42,31 @@ std::optional<ShapeName> parseShapeName(std::string_view name) {
         if (digits.size() > 3) return std::nullopt;
         uint32_t n = 0;
         for (char c : digits) n = n * 10 + static_cast<uint32_t>(c - '0');
-        if (n == 0 || n > BRONZE_ABI_OBJ_OVERFLOW_SLOT) return std::nullopt;
+        if (n > BRONZE_ABI_OBJ_OVERFLOW_SLOT) return std::nullopt;
         out.inlineSlots = n;
         proto = head.substr(0, hash);
     }
     out.prototype = std::string(proto);
+    // Only bare roots over `null` (`null#0`, e.g. non-extends classes and
+    // arrays) have a unique prototype name; `Function#0` collides across all
+    // base classes because `protoName` maps every Function to `"Function"`.
+    if (out.inlineSlots == 0 && out.prototype != "null") return std::nullopt;
 
     if (body == "dict") return std::nullopt;
     if (body.empty()) return out;  // `{}`: a shape with no own keys
     for (size_t at = 0; at <= body.size();) {
         const size_t comma = std::min(body.find(',', at), body.size());
         std::string_view key = body.substr(at, comma - at);
-        if (!key.empty() && key.front() == '&') return std::nullopt;
-        const bool readOnly = !key.empty() && key.front() == '!';
+        const bool isAccessor = !key.empty() && key.front() == '&';
+        if (isAccessor) key.remove_prefix(1);
+        const bool readOnly = !isAccessor && !key.empty() && key.front() == '!';
         if (readOnly) key.remove_prefix(1);
         // A double slot is always a writable data property's.
-        const bool number = !readOnly && !key.empty() && key.front() == '%';
+        const bool number = !isAccessor && !readOnly && !key.empty() && key.front() == '%';
         if (number) key.remove_prefix(1);
         if (key.empty() || key == "@@symbol") return std::nullopt;
         out.keys.emplace_back(key);
+        out.accessor.push_back(isAccessor);
         out.readOnly.push_back(readOnly);
         out.number.push_back(number);
         at = comma + 1;
@@ -74,8 +80,9 @@ std::string shapeNameWithKeys(const ShapeName& shape, size_t keyCount) {
     name += "{";
     for (size_t k = 0; k < keyCount && k < shape.keys.size(); ++k) {
         if (k != 0) name += ",";
-        if (shape.readOnly[k]) name += "!";
-        if (shape.number[k]) name += "%";
+        if (shape.accessor[k]) name += "&";
+        else if (shape.readOnly[k]) name += "!";
+        else if (shape.number[k]) name += "%";
         name += shape.keys[k];
     }
     name += "}";
@@ -83,18 +90,24 @@ std::string shapeNameWithKeys(const ShapeName& shape, size_t keyCount) {
 }
 
 std::optional<int32_t> ownSlot(const ShapeName& shape, std::string_view key) {
-    std::optional<size_t> position;
+    // On a bare FunctionHeader shape (#0), `prototype` lives in the header and
+    // is handled ahead of own statics (`rt_prop_function.cpp`).
+    if (shape.inlineSlots == 0 && key == "prototype") return std::nullopt;
+    std::optional<uint32_t> slotFound;
+    uint32_t next = 0;
     for (size_t k = 0; k < shape.keys.size(); ++k) {
+        const uint32_t width = shape.accessor[k] ? 2u : 1u;
+        const uint32_t slot = (next < BRONZE_ABI_OBJ_OVERFLOW_SLOT && next + width > shape.inlineSlots)
+                                  ? BRONZE_ABI_OBJ_OVERFLOW_SLOT
+                                  : next;
+        next = slot + width;
         if (shape.keys[k] != key) continue;
-        if (position) return std::nullopt;  // twice: the name is ambiguous
-        position = k;
+        if (shape.accessor[k]) return std::nullopt;
+        if (slotFound) return std::nullopt;  // twice: the name is ambiguous
+        slotFound = slot;
     }
-    if (!position) return std::nullopt;
-    const size_t k = *position;
-    const size_t n = shape.inlineSlots;
-    const size_t slot = k < n ? k : BRONZE_ABI_OBJ_OVERFLOW_SLOT + (k - n);
-    if (slot > static_cast<size_t>(INT32_MAX)) return std::nullopt;
-    return static_cast<int32_t>(slot);
+    if (!slotFound || *slotFound > static_cast<uint32_t>(INT32_MAX)) return std::nullopt;
+    return static_cast<int32_t>(*slotFound);
 }
 
 std::optional<int32_t> writableSlot(const ShapeName& shape, std::string_view key) {

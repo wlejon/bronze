@@ -114,20 +114,26 @@ bool eligible(const Shape* shape) {
     }
     // A read-only data property is one slot like any other: its name spells
     // it `!k` (type_feedback.cpp shapeText), and compiled code stores only
-    // into the keys its name spells writable. A double slot is spelled `%k`,
-    // and compiled code reads a Number there and stores only a Number.
+    // into the keys its name spells writable. An accessor is spelled `&k` (two
+    // slots wide). A double slot is spelled `%k`, and compiled code reads a
+    // Number there and stores only a Number.
     for (const Shape* n = shape; n != nullptr && n->parent != nullptr; n = n->parent) {
-        if (n->accessor || n->repr == SlotRepr::Object || !n->key.isString()) return false;
+        if (n->repr == SlotRepr::Object || !n->key.isString()) return false;
+        if (!n->accessor) {
+            const StringHeader* ks = n->key.string();
+            if (ks->getLength() > 0 && ks->charAt(0) == '&') return false;
+        }
     }
     return true;
 }
 
-// Whether a data transition adds the key a name spells: `!k` when it is not
-// writable, `%k` when its slot is a double one, `k` for a boxed writable one.
+// Whether a transition adds the key a name spells: `&k` when it is an
+// accessor, `!k` when it is not writable, `%k` when its slot is a double one,
+// `k` for a boxed writable one.
 bool keyIs(const ShapeTransition& t, const std::string& spelled) {
     const StringHeader* s = t.key.string();
     if (s == nullptr) return false;
-    const char mark = !t.writable ? '!' : t.repr == SlotRepr::Double ? '%' : '\0';
+    const char mark = t.accessor ? '&' : !t.writable ? '!' : t.repr == SlotRepr::Double ? '%' : '\0';
     if (mark == '\0') return rtUtf8Chars(s) == spelled;
     return !spelled.empty() && spelled.front() == mark && rtUtf8Chars(s) == std::string_view(spelled).substr(1);
 }
@@ -137,7 +143,7 @@ bool keyIs(const ShapeTransition& t, const std::string& spelled) {
 const Shape* descend(const Shape* from, const std::vector<std::string>& keys, size_t at) {
     if (at == keys.size()) return eligible(from) ? from : nullptr;
     for (const ShapeTransition& t : from->transitions) {
-        if (t.accessor || t.repr == SlotRepr::Object || !keyIs(t, keys[at])) continue;
+        if (t.repr == SlotRepr::Object || !keyIs(t, keys[at])) continue;
         if (const Shape* found = descend(t.next_shape, keys, at + 1)) return found;
     }
     return nullptr;
@@ -164,7 +170,8 @@ void rtShapeCellsNoteShape(const Shape* shape) {
         const StringHeader* s = shape->key.string();
         if (s == nullptr) return;
         // Spelled as the name spells it (type_feedback.cpp shapeText).
-        last = (!shape->writable ? "!" : shape->repr == SlotRepr::Double ? "%" : "") + rtUtf8Chars(s);
+        last = (shape->accessor ? "&" : !shape->writable ? "!" : shape->repr == SlotRepr::Double ? "%" : "") +
+               rtUtf8Chars(s);
     }
     const auto it = r.byLastKey.find(last);
     if (it == r.byLastKey.end() || it->second.empty()) return;
@@ -220,7 +227,7 @@ void rtShapeCellsWarmPendingChildren(Shape* root) {
     for (const ParsedName& target : targets) {
         Shape* cur = root;
         for (const std::string& spelled : target.keys) {
-            if (spelled.empty() || spelled[0] == '!') {
+            if (spelled.empty() || spelled[0] == '!' || spelled[0] == '&') {
                 cur = nullptr;
                 break;
             }

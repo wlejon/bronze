@@ -83,6 +83,7 @@ il::Loc naturalLoc(Place place) {
         case Place::ModuleEnv: return il::Loc::ModuleEnv;
         case Place::Shape: return il::Loc::Shapes;
         case Place::Array: return il::Loc::ArrayLen;
+        case Place::MemberCell: return il::Loc::MemberCells;
         case Place::None: break;
     }
     return il::Loc::Heap;
@@ -146,6 +147,12 @@ Location placeOf(const il::Instruction& inst) {
             at.place = Place::Shape;
             at.base = inst.result;
             return at;
+        case Op::MemberCell:
+        case Op::MemberClosure:
+        case Op::MemberPublish:
+            at.place = Place::MemberCell;
+            at.a = inst.immI32;
+            return at;
         default:
             return at;
     }
@@ -195,6 +202,8 @@ bool placesMayMeet(const Location& x, const Location& y, const AliasInfo& alias,
         case Place::Shape:
         case Place::Array:
             return alias.mayAlias(x.base, y.base, facts);
+        case Place::MemberCell:
+            return x.a == y.a;
         case Place::None:
             break;
     }
@@ -724,6 +733,8 @@ bool sameLocation(const Location& x, const Location& y, const AliasInfo& alias) 
         case Place::Shape:
         case Place::Array:
             return x.base == y.base;
+        case Place::MemberCell:
+            return x.a == y.a;
         case Place::None:
             break;
     }

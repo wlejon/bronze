@@ -62,6 +62,9 @@ enum class Loc : uint16_t {
     // array_index_hazard: everything that writes everything writes this, whereas
     // monotonic `array.push` and growing `elem.store` only write `ArrayLen`.
     ArrayShrink = 1u << 14,
+    // Monotonic module `member.cell` / `member.closure` fills via `member.publish`,
+    // distinct from `Protos` which tracks `protoMutationEpoch` and prototype chain mutations.
+    MemberCells = 1u << 15,
 };
 
 class LocSet {
@@ -86,7 +89,7 @@ public:
     constexpr bool operator==(const LocSet&) const = default;
 
 private:
-    static constexpr uint16_t kAllBits = (1u << 15) - 1;
+    static constexpr uint16_t kAllBits = 0xFFFFu;
     explicit constexpr LocSet(uint16_t bits) : bits_(bits) {}
     uint16_t bits_ = 0;
 };

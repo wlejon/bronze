@@ -162,9 +162,16 @@ static void pushRootShape(Shape* root) {
     rtShapeCellsNoteShape(root);
 }
 
+static thread_local Shape* g_arrayShape = nullptr;
+static thread_local Shape* g_functionShape = nullptr;
+static thread_local Shape* g_proxyShape = nullptr;
+static thread_local Shape* g_namespaceShape = nullptr;
+
 void rtForEachRootShape(const std::function<void(Shape*)>& fn) {
     for (Shape* root : g_rootShapes) fn(root);
     for (Shape* root : g_userPrototypeShapes) fn(root);
+    if (g_functionShape != nullptr) fn(g_functionShape);
+    if (g_arrayShape != nullptr) fn(g_arrayShape);
 }
 
 Shape* rtNewRootShape(Value proto, uint32_t inlineSlots) {
@@ -312,10 +319,6 @@ Shape* rtCurrentPlainObjectShape() {
 // ordinary array's and an ordinary function's (bare roots over null, which
 // need no registration: null is no reference), and the SENTINELS of the kinds
 // no cache may record (Shape::uncacheable).
-static thread_local Shape* g_arrayShape = nullptr;
-static thread_local Shape* g_functionShape = nullptr;
-static thread_local Shape* g_proxyShape = nullptr;
-static thread_local Shape* g_namespaceShape = nullptr;
 
 Shape* rtArrayShape() {
     if (!g_arrayShape) {

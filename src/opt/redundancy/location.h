@@ -79,6 +79,7 @@ enum class Place : uint8_t {
     ModuleEnv,  // the module scope's record pointer
     Shape,      // the shape word of object `base`
     Array,      // the header words of array `base`: length, kind, element block
+    MemberCell, // module member cell / closure slot `a`
 };
 
 struct Location {

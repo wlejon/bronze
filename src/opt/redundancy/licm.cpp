@@ -60,6 +60,7 @@
 #include "opt/core/uses.h"
 #include "opt/redundancy/jobs.h"
 #include "opt/redundancy/licence.h"
+#include "opt/redundancy/licm_internal.h"
 #include "opt/redundancy/location.h"
 
 namespace bronze::opt::redundancy {
@@ -80,33 +81,6 @@ struct Analyses {
     AliasInfo alias;
 };
 
-// One step of a loop's plan, applied in order at the end of the preheader
-// chain.
-struct Step {
-    enum class Kind : uint8_t { Move, Guard, ParamGuard };
-    enum class WarmFill : uint8_t { None, MemberCell, ProtoCell };
-    Kind kind = Kind::Move;
-    // The instruction to move (Move), or the guard's block (Guard), as the
-    // plan's snapshot numbers them.
-    BlockId block = kNoBlock;
-    uint32_t index = 0;
-    // Guard / ParamGuard.
-    ValueId cond = kNoValue;
-    bool exitOnTrue = false;
-    LeaveTarget target;
-    // The cache fills the guard's own exit made before leaving, copied to the
-    // hoisted exit (cacheFills).
-    std::vector<il::Instruction> fills;
-    WarmFill warmKind = WarmFill::None;
-    int32_t warmCell = 0;
-    ValueId warmShape = kNoValue;
-    // ParamGuard only: loop header parameter index, loop-entry argument, and
-    // whether to guard `is.i32` / unbox to i32 vs `is.number` / unbox to f64.
-    uint32_t paramIndex = 0;
-    ValueId initValue = kNoValue;
-    bool wantI32 = false;
-};
-
 bool isInt32Double(double d) {
     return std::isfinite(d) && (d != 0.0 || !std::signbit(d)) && d >= -2147483648.0 && d <= 2147483647.0 &&
            static_cast<double>(static_cast<int32_t>(d)) == d;
@@ -117,16 +91,6 @@ struct LoopFacts {
     std::vector<std::optional<Licence>> licences;  // by the guarded instruction's result
     std::vector<Fact> atPreheaderEnd;
 };
-
-bool endsInLeave(const il::Block& block) {
-    return !block.instructions.empty() && block.instructions.back().op == Op::Leave;
-}
-
-// The CACHE FILLS of a guard's exit: `proto.publish` and `member.publish`,
-// which ask the runtime to fill the cell the guard tested (il_op.h) and run
-// no user code. Without them the cell is never filled and the guard fails
-// for good, so a hoisted guard's exit makes them too.
-bool isCacheFill(Op op) { return op == Op::ProtoPublish || op == Op::MemberPublish; }
 
 // Gives every loop a preheader where one can be made. Each new block changes
 // the CFG, so the loops are found afresh after each.
@@ -196,6 +160,7 @@ private:
     bool invariant(ValueId v) const;
     bool canHoist(BlockId b, size_t instIdx, const il::Instruction& inst);
     bool canHoistMonotonicDenseGuard(BlockId b, size_t instIdx, const il::Instruction& inst);
+    bool canHoistSelfWarmMemberCell(BlockId b, size_t instIdx, const il::Instruction& inst);
     bool dominatesLatches(BlockId b) const;
     std::optional<Step> guardStep(BlockId b);
     bool latchMatches(ValueId v, ValueId paramId, bool wantI32) const;
@@ -302,7 +267,57 @@ bool LoopPlanner::canHoist(BlockId b, size_t instIdx, const il::Instruction& ins
     }
     const FactEnv* shapeFacts = loopWrites_.allLocs().has(il::Loc::Shapes) ? nullptr : &preheaderFacts_;
     if (!e.reads.empty() && loopWrites_.kills(readOf(inst, e), a_.alias, shapeFacts)) {
+        if (inst.op == Op::MemberCell) return canHoistSelfWarmMemberCell(b, instIdx, inst);
         return canHoistMonotonicDenseGuard(b, instIdx, inst);
+    }
+    return true;
+}
+
+bool LoopPlanner::canHoistSelfWarmMemberCell(BlockId b, size_t /*instIdx*/, const il::Instruction& inst) {
+    if (inst.op != Op::MemberCell || fn_.blocks[b].cold) return false;
+    if (loopWrites_.allLocs().has(il::Loc::Protos)) return false;
+    if (!dominatesLatches(b)) return false;
+
+    const auto& insts = fn_.blocks[b].instructions;
+    if (insts.empty()) return false;
+    const il::Instruction& term = insts.back();
+    if (term.op != Op::Branch || term.operands.size() != 1) return false;
+
+    const UseSite* cmpUse = nullptr;
+    for (const UseSite& u : a_.defs.uses(inst.result)) {
+        if (!loop_.contains(u.block)) continue;
+        if (cmpUse != nullptr) return false;
+        cmpUse = &u;
+    }
+    if (cmpUse == nullptr || cmpUse->kind != UseSite::Kind::Operand || cmpUse->block != b) return false;
+    const il::Instruction& cmp = insts[cmpUse->inst];
+    if (cmp.op != Op::PtrEq || cmp.operands.size() != 2 || cmp.result == kNoValue) return false;
+    const ValueId shapeId = cmp.operands[0] == inst.result ? cmp.operands[1] : cmp.operands[0];
+    if (!invariant(shapeId)) return false;
+
+    const UseSite* brUse = nullptr;
+    for (const UseSite& u : a_.defs.uses(cmp.result)) {
+        if (!loop_.contains(u.block)) continue;
+        if (brUse != nullptr) return false;
+        brUse = &u;
+    }
+    if (brUse == nullptr || brUse->kind != UseSite::Kind::Operand || brUse->block != b ||
+        brUse->inst + 1 != insts.size() || term.operands[0] != cmp.result) {
+        return false;
+    }
+
+    const BlockId thenBlock = term.target.block;
+    const BlockId elseBlock = term.elseTarget.block;
+    const auto match = matchSelfWarmMemberBlock(
+        fn_, a_.defs, loop_, b, thenBlock, elseBlock, [this](ValueId v) { return invariant(v); });
+    if (!match || match->cellIdx != inst.immI32) return false;
+    if (!resumeTarget(match->optimistic)) return false;
+
+    for (BlockId lb : loop_.blocks) {
+        if (lb == elseBlock) continue;
+        for (const il::Instruction& li : fn_.blocks[lb].instructions) {
+            if (li.op == Op::MemberPublish && li.immI32 == inst.immI32) return false;
+        }
     }
     return true;
 }
@@ -352,6 +367,9 @@ std::optional<Step> LoopPlanner::guardStep(BlockId b) {
     if (!invariant(cond) || !dominatesLatches(b)) return std::nullopt;
     std::vector<il::Instruction> fills;
     bool optimistic = false;
+    Step::WarmFill warmKind = Step::WarmFill::None;
+    int32_t warmCell = 0;
+    ValueId warmShape = kNoValue;
     if (fromLeaveExit) {
         const il::Block& exitBlock = fn_.blocks[exitOnTrue ? thenBlock : elseBlock];
         // The exit's cache fills go with the guard, so their operands must be
@@ -364,6 +382,21 @@ std::optional<Step> LoopPlanner::guardStep(BlockId b) {
             fills.push_back(inst);
         }
         optimistic = exitBlock.instructions.back().keyIndex == il::kResumeOptimistic;
+    } else if (!exitOnTrue) {
+        if (auto match = matchSelfWarmMemberBlock(
+                fn_, a_.defs, loop_, b, thenBlock, elseBlock, [this](ValueId v) { return invariant(v); })) {
+            optimistic = match->optimistic;
+            fills = std::move(match->fills);
+            warmKind = Step::WarmFill::MemberCell;
+            warmCell = match->cellIdx;
+            warmShape = match->shapeId;
+        }
+    }
+    if (!fromLeaveExit && warmKind == Step::WarmFill::None) {
+        const il::Block& coldBlock = fn_.blocks[exitOnTrue ? thenBlock : elseBlock];
+        for (const il::Instruction& ci : coldBlock.instructions) {
+            if (isCacheFill(ci.op)) return std::nullopt;
+        }
     }
     const std::optional<LeaveTarget>& target = resumeTarget(optimistic);
     if (!target) return std::nullopt;
@@ -381,6 +414,9 @@ std::optional<Step> LoopPlanner::guardStep(BlockId b) {
     step.exitOnTrue = exitOnTrue;
     step.target = *target;
     step.fills = std::move(fills);
+    step.warmKind = warmKind;
+    step.warmCell = warmCell;
+    step.warmShape = warmShape;
     if (fromLeaveExit && !step.fills.empty() && !step.exitOnTrue) {
         if (const il::Instruction* cd = a_.defs.defInst(fn_, cond)) {
             if (cd->op == Op::ProtoCell) {
@@ -750,214 +786,13 @@ void LoopPlanner::planParamGuards(std::vector<Step>& steps) {
     }
 }
 
-void insertBeforeTerminator(il::Function& fn, BlockId b, il::Instruction inst) {
-    auto& insts = fn.blocks[b].instructions;
-    assert(!insts.empty() && il::isTerminator(insts.back().op));
-    insts.insert(insts.end() - 1, std::move(inst));
-}
-
-// Ends block `tail` (which ends in a jump to the loop header) with the
-// hoisted guard instead, and answers the new end of the preheader chain.
-BlockId hoistGuard(il::Function& fn, BlockId tail, const Step& step, const std::vector<BlockId>& loopBlocks,
-                   ValueId* warmCondOut = nullptr) {
-    assert(fn.isSpeculated());
-    const BlockId handler = fn.blocks[tail].handler;
-    const bool cold = fn.blocks[tail].cold;
-    il::Instruction jump = std::move(fn.blocks[tail].instructions.back());
-    fn.blocks[tail].instructions.pop_back();
-    assert(jump.op == Op::Jump);
-
-    // newBlock invalidates references into fn.blocks: ids only from here.
-    const BlockId cont = newBlock(fn).id;
-    fn.blocks[cont].handler = handler;
-    fn.blocks[cont].cold = cold;
-    fn.blocks[cont].instructions.push_back(std::move(jump));
-
-    const BlockId exit = newBlock(fn).id;
-    fn.blocks[exit].handler = handler;
-    fn.blocks[exit].cold = true;
-    if (step.warmKind != Step::WarmFill::None && !step.exitOnTrue) {
-        const BlockId coldFill = newBlock(fn).id;
-        fn.blocks[coldFill].handler = handler;
-        fn.blocks[coldFill].cold = true;
-        for (const il::Instruction& fill : step.fills) fn.blocks[coldFill].instructions.push_back(fill);
-
-        const BlockId ready = newBlock(fn).id;
-        fn.blocks[ready].handler = handler;
-        fn.blocks[ready].cold = cold;
-
-        il::Instruction fillJump;
-        fillJump.op = Op::Jump;
-        fillJump.target.block = ready;
-        fn.blocks[coldFill].instructions.push_back(std::move(fillJump));
-
-        ValueId ok2 = kNoValue;
-        if (step.warmKind == Step::WarmFill::MemberCell) {
-            const ValueId c2 = newValue(fn);
-            il::Instruction cellInst;
-            cellInst.op = Op::MemberCell;
-            cellInst.type = il::Type::Ptr;
-            cellInst.result = c2;
-            cellInst.immI32 = step.warmCell;
-            fn.blocks[ready].instructions.push_back(std::move(cellInst));
-
-            ok2 = newValue(fn);
-            il::Instruction eqInst;
-            eqInst.op = Op::PtrEq;
-            eqInst.type = il::Type::Bool;
-            eqInst.result = ok2;
-            eqInst.operands = {step.warmShape, c2};
-            fn.blocks[ready].instructions.push_back(std::move(eqInst));
-        } else {
-            ok2 = newValue(fn);
-            il::Instruction pcInst;
-            pcInst.op = Op::ProtoCell;
-            pcInst.type = il::Type::Bool;
-            pcInst.result = ok2;
-            pcInst.immI32 = step.warmCell;
-            fn.blocks[ready].instructions.push_back(std::move(pcInst));
-        }
-        il::Instruction recheck;
-        recheck.op = Op::Branch;
-        recheck.operands = {ok2};
-        recheck.target.block = cont;
-        recheck.elseTarget.block = exit;
-        fn.blocks[ready].instructions.push_back(std::move(recheck));
-
-        for (BlockId lb : loopBlocks) {
-            for (il::Instruction& inst : fn.blocks[lb].instructions) {
-                for (ValueId& v : inst.operands) {
-                    if (v == step.cond) v = ok2;
-                }
-                for (ValueId& v : inst.target.args) {
-                    if (v == step.cond) v = ok2;
-                }
-                for (ValueId& v : inst.elseTarget.args) {
-                    if (v == step.cond) v = ok2;
-                }
-            }
-        }
-        if (warmCondOut != nullptr) *warmCondOut = ok2;
-
-        std::vector<ValueId> state = step.target.buildState(fn, exit);
-        il::Instruction leave;
-        leave.op = Op::Leave;
-        leave.calleeIndex = fn.speculatedFrom;
-        leave.immI32 = static_cast<int32_t>(step.target.resumeId);
-        leave.keyIndex = step.target.kind;
-        leave.operands = std::move(state);
-        fn.blocks[exit].instructions.push_back(std::move(leave));
-
-        il::Instruction br;
-        br.op = Op::Branch;
-        br.operands = {step.cond};
-        br.target.block = ready;
-        br.elseTarget.block = coldFill;
-        fn.blocks[tail].instructions.push_back(std::move(br));
-        return cont;
-    }
-    for (const il::Instruction& fill : step.fills) fn.blocks[exit].instructions.push_back(fill);
-    std::vector<ValueId> state = step.target.buildState(fn, exit);
-    il::Instruction leave;
-    leave.op = Op::Leave;
-    leave.calleeIndex = fn.speculatedFrom;
-    leave.immI32 = static_cast<int32_t>(step.target.resumeId);
-    leave.keyIndex = step.target.kind;
-    leave.operands = std::move(state);
-    fn.blocks[exit].instructions.push_back(std::move(leave));
-
-    il::Instruction br;
-    br.op = Op::Branch;
-    br.operands = {step.cond};
-    br.target.block = step.exitOnTrue ? exit : cont;
-    br.elseTarget.block = step.exitOnTrue ? cont : exit;
-    fn.blocks[tail].instructions.push_back(std::move(br));
-    return cont;
-}
-
-// Applies a plan made against the function as it stood. Moves copy out of the
-// loop's blocks, which the chain never is, so the plan's indices stay valid
-// until the originals are erased at the end.
-bool applyPlan(JobContext& ctx, BlockId preheader, const std::vector<BlockId>& loopBlocks,
-               std::vector<Step> steps) {
-    il::Function& fn = ctx.fn;
-    if (steps.empty()) return false;
-    std::vector<std::vector<uint8_t>> moved(fn.blocks.size());
-    BlockId tail = preheader;
-    for (size_t si = 0; si < steps.size(); ++si) {
-        const Step& step = steps[si];
-        if (step.kind == Step::Kind::Guard) {
-            ValueId warmCond = kNoValue;
-            tail = hoistGuard(fn, tail, step, loopBlocks, &warmCond);
-            if (warmCond != kNoValue) {
-                for (size_t sj = si + 1; sj < steps.size(); ++sj) {
-                    if (steps[sj].cond == step.cond) steps[sj].cond = warmCond;
-                }
-            }
-            ++ctx.stats.guardsHoisted;
-            continue;
-        }
-        if (step.kind == Step::Kind::ParamGuard) {
-            const ValueId cond = newValue(fn);
-            il::Instruction test;
-            test.op = step.wantI32 ? Op::IsI32 : Op::IsNumber;
-            test.type = il::Type::Bool;
-            test.result = cond;
-            test.operands = {step.initValue};
-            insertBeforeTerminator(fn, tail, std::move(test));
-
-            Step guardStep = step;
-            guardStep.cond = cond;
-            tail = hoistGuard(fn, tail, guardStep, loopBlocks);
-
-            const ValueId unboxed = newValue(fn);
-            il::Instruction unbox;
-            unbox.op = step.wantI32 ? Op::UnboxI32 : Op::UnboxF64;
-            unbox.type = step.wantI32 ? il::Type::I32 : il::Type::F64;
-            unbox.result = unboxed;
-            unbox.operands = {step.initValue};
-            insertBeforeTerminator(fn, tail, std::move(unbox));
-
-            const ValueId reboxed = newValue(fn);
-            il::Instruction box;
-            box.op = Op::Box;
-            box.type = il::Type::Dynamic;
-            box.boxType = unbox.type;
-            box.result = reboxed;
-            box.operands = {unboxed};
-            insertBeforeTerminator(fn, tail, std::move(box));
-
-            fn.blocks[tail].instructions.back().target.args[step.paramIndex] = reboxed;
-            ++ctx.stats.guardsHoisted;
-            continue;
-        }
-        assert(step.block != tail);
-        auto& marks = moved[step.block];
-        if (marks.empty()) marks.assign(fn.blocks[step.block].instructions.size(), 0);
-        marks[step.index] = 1;
-        insertBeforeTerminator(fn, tail, fn.blocks[step.block].instructions[step.index]);
-        ++ctx.stats.hoisted;
-    }
-    for (size_t b = 0; b < moved.size(); ++b) {
-        if (moved[b].empty()) continue;
-        auto& insts = fn.blocks[b].instructions;
-        std::vector<il::Instruction> kept;
-        kept.reserve(insts.size());
-        for (size_t i = 0; i < insts.size(); ++i) {
-            if (!moved[b][i]) kept.push_back(std::move(insts[i]));
-        }
-        insts = std::move(kept);
-    }
-    return true;
-}
-
 bool hoistLoop(JobContext& ctx, const Analyses& a, uint32_t loopIndex) {
     const Loop& loop = a.loops.loop(loopIndex);
     const BlockId preheader = a.loops.preheader(a.cfg, loopIndex);
     if (preheader == kNoBlock || loopHasBarrier(ctx.fn, loop)) return false;
     LoopFacts facts = gatherFacts(ctx.module, ctx.fn, a, loop, preheader);
     LoopPlanner planner(ctx, a, loopIndex, preheader, std::move(facts));
-    return applyPlan(ctx, preheader, loop.blocks, planner.plan());
+    return applyLicmPlan(ctx, preheader, loop.blocks, planner.plan());
 }
 
 // The next loop to do: the deepest not yet done, lowest header first.

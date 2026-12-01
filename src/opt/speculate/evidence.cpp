@@ -439,7 +439,7 @@ std::optional<SitePlan> planPropAdd(const std::string& toName, const std::string
     if (!slot || *slot >= static_cast<int32_t>(to->inlineSlots) || *slot >= BRONZE_ABI_OBJ_OVERFLOW_SLOT) {
         return std::nullopt;
     }
-    if (to->readOnly.back()) return std::nullopt;
+    if (to->accessor.back() || to->readOnly.back()) return std::nullopt;
     const std::string fromName = shapeNameWithKeys(*to, to->keys.size() - 1);
     SitePlan plan;
     plan.kind = SiteKind::PropAdd;

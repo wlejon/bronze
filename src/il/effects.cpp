@@ -335,7 +335,7 @@ Effects rawEffects(const Instruction& inst) {
 
         // ---- the speculation forms (il_op.h) ----------------------------
         case Op::ShapeCell:
-            return reading(Loc::Protos);
+            return reading(Loc::Shapes);
         case Op::PtrEq:
         case Op::ShapeIn:
         case Op::IsObject:
@@ -426,7 +426,7 @@ Effects rawEffects(const Instruction& inst) {
         }
         case Op::MemberCell:
         case Op::MemberClosure:
-            return reading(Loc::Protos);
+            return reading(Loc::Protos | Loc::MemberCells);
         // A shape's own keys never change; its chain's answer is good for an
         // epoch, which a write to `Protos` may end. The cache it fills is the
         // runtime's, read by nothing else.
@@ -440,7 +440,7 @@ Effects rawEffects(const Instruction& inst) {
         case Op::MemberPublish: {
             Effects e;
             e.reads = Loc::Protos | Loc::Shapes | Loc::Slots;
-            e.writes = Loc::Protos;
+            e.writes = Loc::MemberCells;
             return e;
         }
         // Runs the rest of a generic function: any user code at all. Listed

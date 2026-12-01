@@ -345,7 +345,13 @@ void foldProperty(Site& site, const uint64_t* words) {
             continue;
         }
         const char* form = way->isAbsent() ? "absent" : way->isStoreFilled() ? "store" : "own";
-        site.facts.insert(Fact{form, shapeName(way->cached_shape), {}, {}});
+        // A `used_as_prototype` shape is private (`Shape::markObjectAsPrototype`),
+        // so `shape_cells.cpp` never fills a cell for it; mark own/store ways as
+        // `*proto*` so speculation does not build a permanently-empty shape cell.
+        const std::string receiver =
+            (!way->isAbsent() && way->cached_shape->used_as_prototype) ? std::string("*proto*")
+                                                                       : shapeName(way->cached_shape);
+        site.facts.insert(Fact{form, receiver, {}, {}});
     }
     if (used == BRONZE_ABI_IC_WAYS) site.full = true;
     // A write uses ways 0..2 (`BRONZE_ABI_IC_SET_WAYS`), leaving way 3's
@@ -381,14 +387,16 @@ void foldMethodWay(Site& site, uint64_t shapeWord, uint64_t codeWord, uint64_t a
         site.facts.insert(Fact{"native", word, "native:" + word, {}});
         return;
     }
-    const std::string& receiver = shapeName(reinterpret_cast<const Shape*>(shapeWord));
+    const auto* sh = reinterpret_cast<const Shape*>(shapeWord);
     if (slotForm) {
+        const std::string receiver = sh->used_as_prototype ? std::string("*proto*") : shapeName(sh);
         site.facts.insert(Fact{"slot", receiver,
                                codeWord != 0 ? calleeOf(reinterpret_cast<const void*>(codeWord))
                                              : std::string("*other*"),
                                {}});
         return;
     }
+    const std::string& receiver = shapeName(sh);
     site.facts.insert(Fact{"direct", receiver, calleeOf(reinterpret_cast<const void*>(codeWord)), {}});
 }
 

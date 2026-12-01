@@ -243,6 +243,8 @@ struct SitePlan {
     bool absentFirst = false;
     // PropAdd of a kWriteDefine prop.set (class fields, object literals).
     bool defineWrite = false;
+    // MethodSlot whose receiver shape has a bare root (`#0`, class/function statics).
+    bool bareReceiver = false;
 };
 
 struct FunctionPlan {

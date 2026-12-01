@@ -86,6 +86,17 @@ void rewriteMethodCall(RewriteContext& ctx, const SitePlan& plan) {
         assert(plan.shapes.size() == 1);
         guardShape(b, receiver, plan.shapes.front().key);
         const ValueId method = b.emit(il::Op::SlotLoad, il::Type::Dynamic, {receiver}, plan.shapes.front().slot);
+        if (ctx.optimistic && plan.bareReceiver) {
+            b.guardTo(emitCodeIs(b, method, plan.callee), true, b.exitBeforeOptimistic());
+            if (site.result != il::kNoValue) {
+                emitDirectCall(b, plan.callee, method, receiver, args);
+            } else {
+                (void)emitDirectCallValue(b, plan.callee, method, receiver, args);
+            }
+            b.finish();
+            ++ctx.stats.methodCalls;
+            return;
+        }
         const BlockId direct = b.newBlock();
         const BlockId other = b.newBlock();
         const BlockId join = b.newBlock();
