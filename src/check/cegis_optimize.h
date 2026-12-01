@@ -15,6 +15,7 @@ struct CounterexampleInfo {
     std::vector<int64_t> args;
     int64_t expectedOutput = 0;
     int64_t actualOutput = 0;
+    bool floatValues = false;   // args and outputs are doubles' bits (EquivReport::floatValues)
 };
 
 struct OptimizeOptions {

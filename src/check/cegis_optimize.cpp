@@ -204,6 +204,7 @@ OptimizeResult optimizeJsFunction(std::string_view refSource, const OptimizeOpti
             cex.args = eq.counterexampleArgs;
             cex.expectedOutput = eq.expectedOutput;
             cex.actualOutput = eq.actualOutput;
+            cex.floatValues = eq.floatValues;
             result.counterexampleHistory.push_back(cex);
 
             if (opts.proposeCandidate && round < opts.maxRounds) {
