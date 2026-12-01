@@ -50,6 +50,8 @@ struct SymState {
     std::unordered_map<uint64_t, std::vector<brass::verify::BVNodeId>> envArrays;
     std::unordered_map<il::ValueId, uint32_t> envIds;
     std::unordered_map<uint32_t, uint32_t> envParent;
+    // The scope each env of this run is: the function and its env.create.
+    std::unordered_map<uint32_t, std::pair<uint32_t, il::ValueId>> envOrigin;
     std::unordered_map<il::ValueId, uint32_t> funcRefs;
     std::unordered_map<il::ValueId, uint32_t> funcEnvs;
     std::unordered_map<uint64_t, uint32_t> envFuncRefs;
@@ -245,6 +247,13 @@ private:
         size_t setPos;
     };
     std::map<std::tuple<uint32_t, il::ValueId, uint32_t>, SlotFunction> slotFunctions_;
+    // Slots set once in the module, by the function whose scope they are:
+    // no other function sets them.
+    std::set<std::tuple<uint32_t, il::ValueId, uint32_t>> slotsSetOnceByMaker_;
+    // Builds creatorHops_, creatorScopes_, slotFunctions_ and
+    // slotsSetOnceByMaker_ (once).
+    void buildScopeTables();
+    std::unordered_map<const il::Function*, uint32_t> fnIndex_;   // a function of mod_ → its index
     std::set<uint32_t> funcReferenced_;   // func.ref'd: made other than by create.func
     std::map<uint32_t, std::unique_ptr<opt::DomTree>> makerDoms_;
     std::map<uint32_t, std::unique_ptr<opt::Cfg>> makerCfgs_;

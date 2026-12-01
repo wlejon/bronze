@@ -641,6 +641,40 @@ bool SymbolicIlBuilder::madeAfterSet(uint32_t c, uint32_t a, const SlotFunction&
 }
 
 uint32_t SymbolicIlBuilder::foreignEnvChain(SymState& st, uint32_t fnIdx, int guard) {
+    buildScopeTables();
+    auto fresh = [&](uint32_t parent) {
+        const uint32_t id = st.nextEnvId++;
+        st.envParent[id] = parent;
+        foreignEnvs_.insert(id);
+        return id;
+    };
+    auto it = creatorHops_.find(fnIdx);
+    if (guard > 8 || it == creatorHops_.end() || it->second.second == UINT32_MAX) {
+        // Where its scopes end is not known: every one of them is foreign.
+        const uint32_t id = fresh(0);
+        st.envParent[id] = id;
+        return id;
+    }
+    const auto [creator, h] = it->second;
+    uint32_t outer;
+    if (st.funcCapturedEnvs.count(creator)) {
+        outer = st.funcCapturedEnvs[creator];
+    } else if (creator < mod_.functions.size() && !mod_.functions[creator].isEntryPoint &&
+               mod_.functions[creator].needsEnv) {
+        outer = foreignEnvChain(st, creator, guard + 1);
+    } else {
+        outer = fresh(0);   // past the maker's scopes: not known
+        st.envParent[outer] = outer;
+    }
+    const auto& scopes = creatorScopes_[fnIdx];   // innermost first
+    for (uint32_t k = 0; k < h; ++k) {
+        outer = fresh(outer);
+        if (scopes.size() == h) foreignScope_[outer] = {creator, scopes[h - 1 - k]};
+    }
+    return outer;
+}
+
+void SymbolicIlBuilder::buildScopeTables() {
     using Op = il::Op;
     if (!creatorHopsBuilt_) {
         creatorHopsBuilt_ = true;
@@ -734,6 +768,7 @@ uint32_t SymbolicIlBuilder::foreignEnvChain(SymState& st, uint32_t fnIdx, int gu
         funcReferenced_ = std::move(referenced);
         for (const auto& [key, n] : sets) {
             if (n != 1 || killedSlots.count(std::get<2>(key)) || !setTo.count(key)) continue;
+            slotsSetOnceByMaker_.insert(key);
             const auto& def = defs[std::get<0>(key)];
             auto d = def.find(setTo[key]);
             if (d == def.end() || d->second->op != Op::CreateFunction || d->second->operands.empty()) continue;
@@ -741,36 +776,6 @@ uint32_t SymbolicIlBuilder::foreignEnvChain(SymState& st, uint32_t fnIdx, int gu
                                    setAt[key].second};
         }
     }
-    auto fresh = [&](uint32_t parent) {
-        const uint32_t id = st.nextEnvId++;
-        st.envParent[id] = parent;
-        foreignEnvs_.insert(id);
-        return id;
-    };
-    auto it = creatorHops_.find(fnIdx);
-    if (guard > 8 || it == creatorHops_.end() || it->second.second == UINT32_MAX) {
-        // Where its scopes end is not known: every one of them is foreign.
-        const uint32_t id = fresh(0);
-        st.envParent[id] = id;
-        return id;
-    }
-    const auto [creator, h] = it->second;
-    uint32_t outer;
-    if (st.funcCapturedEnvs.count(creator)) {
-        outer = st.funcCapturedEnvs[creator];
-    } else if (creator < mod_.functions.size() && !mod_.functions[creator].isEntryPoint &&
-               mod_.functions[creator].needsEnv) {
-        outer = foreignEnvChain(st, creator, guard + 1);
-    } else {
-        outer = fresh(0);   // past the maker's scopes: not known
-        st.envParent[outer] = outer;
-    }
-    const auto& scopes = creatorScopes_[fnIdx];   // innermost first
-    for (uint32_t k = 0; k < h; ++k) {
-        outer = fresh(outer);
-        if (scopes.size() == h) foreignScope_[outer] = {creator, scopes[h - 1 - k]};
-    }
-    return outer;
 }
 
 uint64_t SymbolicIlBuilder::resolveEnvSlotKey(const SymState& st,
@@ -1901,6 +1906,18 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
         for (const auto& [k, v] : state.envArrays) keys.push_back(k);
         for (const auto& [k, v] : state.envGlobalRefs) keys.push_back(k);
         for (uint64_t k : state.envUndef) keys.push_back(k);
+        // (Not one set once, by the function whose scope it is: no other
+        // function sets it, so it holds what it did.)
+        buildScopeTables();
+        auto fixedSlot = [&](uint64_t k) {
+            const uint32_t id = static_cast<uint32_t>(k >> 32);
+            std::pair<uint32_t, il::ValueId> origin{UINT32_MAX, il::kNoValue};
+            if (auto o = state.envOrigin.find(id); o != state.envOrigin.end()) origin = o->second;
+            else if (auto f = foreignScope_.find(id); f != foreignScope_.end()) origin = f->second;
+            if (origin.first == UINT32_MAX) return false;
+            return slotsSetOnceByMaker_.count({origin.first, origin.second, static_cast<uint32_t>(k & 0xFFFFFFFFu)}) > 0;
+        };
+        keys.erase(std::remove_if(keys.begin(), keys.end(), fixedSlot), keys.end());
         for (uint64_t k : keys) {
             const BVNodeId slot = ctx_.make_const(k, 64);
             state.envSlots[k] = ctx_.make_uf("env:after", {after, slot}, 64);
@@ -1916,8 +1933,21 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
             heap.writeKinds.erase(p);
         }
         for (auto it = heap.writes.begin(); it != heap.writes.end();) {
-            const bool env = it->first.rfind("__env", 0) == 0 || it->first.rfind("__local_env", 0) == 0;
-            if (env) heap.writeKinds.erase(it->first);
+            const std::string& p = it->first;
+            const size_t pre = p.rfind("__env", 0) == 0 ? 5 : p.rfind("__local_env", 0) == 0 ? 11 : 0;
+            bool env = pre != 0;
+            if (env) {
+                // "__env<id>.<slot>": one no other function sets is kept.
+                const size_t dot = p.find('.', pre);
+                if (dot != std::string::npos && dot + 1 < p.size() && dot - pre < 10 && p.size() - dot < 11 &&
+                    p.find_first_not_of("0123456789", dot + 1) == std::string::npos &&
+                    dot > pre && p.find_first_not_of("0123456789", pre) == dot) {
+                    const uint64_t id = std::stoull(p.substr(pre, dot - pre));
+                    const uint64_t slot = std::stoull(p.substr(dot + 1));
+                    if (fixedSlot((id << 32) | slot)) env = false;
+                }
+            }
+            if (env) heap.writeKinds.erase(p);
             it = env ? heap.writes.erase(it) : std::next(it);
         }
         capturedEpoch_ = after;

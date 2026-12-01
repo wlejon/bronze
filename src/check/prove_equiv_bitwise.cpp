@@ -1008,6 +1008,14 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     uint32_t newId = (inModuleInit_ && state.nextEnvId == 1) ? 0 : state.nextEnvId++;
                     if (newId != 0) state.envParent[newId] = parentId;
                     state.envIds[inst.result] = newId;
+                    if (newId != 0) {
+                        if (fnIndex_.empty()) {
+                            for (uint32_t i = 0; i < mod_.functions.size(); ++i) fnIndex_[&mod_.functions[i]] = i;
+                        }
+                        if (auto fi = fnIndex_.find(&fn); fi != fnIndex_.end()) {
+                            state.envOrigin[newId] = {fi->second, inst.result};
+                        }
+                    }
                     if (!inModuleInit_) {
                         // A fresh scope: nothing of one a callee numbered alike.
                         const std::string pre = envPath(static_cast<uint64_t>(newId) << 32);
@@ -1132,7 +1140,13 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         }
                         // After a call outside ran a function that may set it,
                         // it is what that left (another input).
-                        const BVNodeId epoch = capturedEpoch_ != 0 ? capturedEpoch_ : zero64_;
+                        // (One set once, by its maker, holds what it did.)
+                        bool fixed = false;
+                        if (auto fs = foreignScope_.find(envId); fs != foreignScope_.end()) {
+                            fixed = slotsSetOnceByMaker_.count(
+                                        {fs->second.first, fs->second.second, static_cast<uint32_t>(key & 0xFFFFFFFFu)}) > 0;
+                        }
+                        const BVNodeId epoch = (capturedEpoch_ != 0 && !fixed) ? capturedEpoch_ : zero64_;
                         state.values[inst.result] = ctx_.make_uf("captured", {site, epoch}, 64);
                         // Where it came from: that read (of that binding then).
                         capturedSite_[state.values[inst.result]] = state.values[inst.result];
