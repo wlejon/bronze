@@ -374,8 +374,15 @@ void build_super_get_stub(Function* fn) {
     Value* proto = b.add_block_param(entry, Type::i64());
     Value* key = b.add_block_param(entry, Type::i32());
     Value* this_val = b.add_block_param(entry, Type::i64());
+    Value* cell = b.add_block_param(entry, Type::i64());
     BasicBlock* object = b.append_block("sg_object");
+    BasicBlock* shape_chk = b.append_block("sg_shape");
+    BasicBlock* cell_chk = b.append_block("sg_cell");
     BasicBlock* probe = b.append_block("sg_probe");
+    BasicBlock* mega_hit = b.append_block("sg_mega_hit");
+    Value* mega_word = b.add_block_param(mega_hit, Type::i64());
+    Value* mega_epoch = b.add_block_param(mega_hit, Type::i64());
+    BasicBlock* cell_latch = b.append_block("sg_latch");
     BasicBlock* hit = b.append_block("sg_hit");
     Value* word = b.add_block_param(hit, Type::i64());
     Value* epoch = b.add_block_param(hit, Type::i64());
@@ -384,6 +391,10 @@ void build_super_get_stub(Function* fn) {
     BasicBlock* walkable = b.append_block("sg_walk");
     BasicBlock* holder_bb = b.append_block("sg_holder");
     Value* holder = b.add_block_param(holder_bb, Type::i64());
+    BasicBlock* stale = b.append_block("sg_stale");
+    stale->set_cold();
+    BasicBlock* stale_clear = b.append_block("sg_stale_clear");
+    stale_clear->set_cold();
     BasicBlock* helper = b.append_block("sg_helper");
     helper->set_cold();
 
@@ -391,11 +402,28 @@ void build_super_get_stub(Function* fn) {
     Value* ptr = b.build_xor(proto, imm(b, static_cast<int64_t>(kObjectTagBits)));
     b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), object, helper);
     b.position_at_end(object);
-    b.build_br_if(b.build_eq(b.build_load(Type::i32(), ptr, 0), b.build_iconst_i32(kPlainHeaderLow)), probe, helper);
+    b.build_br_if(b.build_eq(b.build_load(Type::i32(), ptr, 0), b.build_iconst_i32(kPlainHeaderLow)), shape_chk, helper);
+
+    b.position_at_end(shape_chk);
+    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    b.build_br_if(b.build_ne(cell, imm(b, 0)), cell_chk, probe);
+
+    b.position_at_end(cell_chk);
+    Value* cell_hit = b.build_eq(b.build_load(Type::i64(), cell, 0), shape);
+    b.build_br_if(cell_hit, hit,
+                  {b.build_load(Type::i64(), cell, 8), b.build_load(Type::i64(), cell, 16)}, probe, {});
 
     b.position_at_end(probe);
-    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
-    emit_mega_prop_probe(b, shape, b.build_zext_i64(key), hit, helper);
+    emit_mega_prop_probe(b, shape, b.build_zext_i64(key), mega_hit, helper);
+
+    b.position_at_end(mega_hit);
+    b.build_br_if(b.build_ne(cell, imm(b, 0)), cell_latch, {}, hit, {mega_word, mega_epoch});
+
+    b.position_at_end(cell_latch);
+    b.build_store(Type::i64(), cell, 0, shape);
+    b.build_store(Type::i64(), cell, 8, mega_word);
+    b.build_store(Type::i64(), cell, 16, mega_epoch);
+    b.build_br(hit, {mega_word, mega_epoch});
 
     b.position_at_end(hit);
     Value* depth = b.build_lshr(word, imm(b, 32));
@@ -412,7 +440,14 @@ void build_super_get_stub(Function* fn) {
     // Non-accessor chain entries have depth in 1..8 and hold while proto epoch matches.
     Value* depth_ok = b.build_ult(b.build_sub(depth, imm(b, 1)), imm(b, 8));
     Value* epoch_ok = b.build_eq(epoch, b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
-    b.build_br_if(b.build_and(depth_ok, epoch_ok), walkable, helper);
+    b.build_br_if(b.build_and(depth_ok, epoch_ok), walkable, stale);
+
+    b.position_at_end(stale);
+    b.build_br_if(b.build_ne(cell, imm(b, 0)), stale_clear, helper);
+
+    b.position_at_end(stale_clear);
+    b.build_store(Type::i64(), cell, 0, imm(b, 0));
+    b.build_br(helper);
 
     b.position_at_end(walkable);
     emit_walk_to_holder(b, shape, depth, holder_bb);

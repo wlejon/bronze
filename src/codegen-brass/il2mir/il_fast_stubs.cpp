@@ -27,7 +27,8 @@ constexpr uint64_t kPtrTagSpan = uint64_t{4} << 48;  // Tags 0xFFF9..0xFFFC (Obj
 constexpr int64_t kPayloadLimit = int64_t{1} << 48;
 constexpr int32_t kPlainHeaderLow = (BRONZE_ABI_OBJ_FLAGS_PLAIN << 16) | BRONZE_ABI_TAG_OBJECT;
 constexpr int32_t kArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
-constexpr uint64_t kStableIndexBits = 0xC000000000000000ULL;
+constexpr uint64_t kIndexEpochMask = 0x0000FFFFFFFFFFFFULL;
+constexpr uint64_t kStableIndexBits = 0x0000FFFFFFFFFFFFULL;
 constexpr int64_t kCollectionSlotsBytes = 56;
 constexpr int32_t kMapHeaderBytes = BRONZE_ABI_PLAIN_OBJECT_BYTES + static_cast<int32_t>(kCollectionSlotsBytes);
 constexpr int32_t kMapHeaderLiveOffset = BRONZE_ABI_MAP_HEADER_INDEX_OFFSET + 8;
@@ -317,13 +318,14 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
     b.build_br_if(b.build_ne(ep_ptr, imm64(b, 0)), bb_reloc_cmp, bb_slow);
 
     b.position_at_end(bb_reloc_cmp);
-    Value* cur_epoch_bits = b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(b.build_load(Type::i64(), ep_ptr, 0)));
+    Value* cur_epoch_bits =
+        b.build_and(b.build_load(Type::i64(), ep_ptr, 0), imm64(b, static_cast<int64_t>(kIndexEpochMask)));
     Value* epoch_eq = b.build_eq(idx_epoch, cur_epoch_bits);
     b.build_br_if(epoch_eq, bb_anchor, bb_slow);
 
     b.position_at_end(bb_anchor);
     Value* idx_anchor = b.build_load(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_INDEX_ANCHOR_OFFSET);
-    Value* anchor_ok = b.build_eq(idx_anchor, b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(ptr)));
+    Value* anchor_ok = b.build_eq(idx_anchor, ptr);
     Value* idx_bytes = b.build_sub(b.build_load(Type::i32(), idx_ptr, BRONZE_ABI_HDR_SIZE_OFFSET),
                                    imm32(b, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES)));
     Value* bucket_count = b.build_lshr(idx_bytes, imm32(b, 2));
@@ -499,7 +501,8 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
     b.build_br_if(b.build_ne(ins_ep_ptr, imm64(b, 0)), bb_ins_write_epoch, bb_slow);
 
     b.position_at_end(bb_ins_write_epoch);
-    Value* ins_cur_ep = b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(b.build_load(Type::i64(), ins_ep_ptr, 0)));
+    Value* ins_cur_ep =
+        b.build_and(b.build_load(Type::i64(), ins_ep_ptr, 0), imm64(b, static_cast<int64_t>(kIndexEpochMask)));
     b.build_store(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_INDEX_EPOCH_OFFSET, ins_cur_ep);
     b.build_br(bb_ins_commit);
 
@@ -593,12 +596,13 @@ void build_private_stub(Function* fn, bool is_set) {
     b.build_br_if(b.build_ne(ep_ptr, imm64(b, 0)), bb_reloc_cmp, bb_slow);
 
     b.position_at_end(bb_reloc_cmp);
-    Value* cur_epoch_bits = b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(b.build_load(Type::i64(), ep_ptr, 0)));
+    Value* cur_epoch_bits =
+        b.build_and(b.build_load(Type::i64(), ep_ptr, 0), imm64(b, static_cast<int64_t>(kIndexEpochMask)));
     b.build_br_if(b.build_eq(idx_epoch, cur_epoch_bits), bb_anchor, bb_slow);
 
     b.position_at_end(bb_anchor);
     Value* idx_anchor = b.build_load(Type::i64(), tptr, BRONZE_ABI_MAP_HEADER_INDEX_ANCHOR_OFFSET);
-    Value* anchor_ok = b.build_eq(idx_anchor, b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(tptr)));
+    Value* anchor_ok = b.build_eq(idx_anchor, tptr);
     Value* idx_bytes = b.build_sub(b.build_load(Type::i32(), idx_ptr, BRONZE_ABI_HDR_SIZE_OFFSET),
                                    imm32(b, static_cast<int32_t>(BRONZE_ABI_HDR_BYTES)));
     Value* bucket_count = b.build_lshr(idx_bytes, imm32(b, 2));

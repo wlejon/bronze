@@ -25,6 +25,23 @@ namespace {
 alignas(64) thread_local ElemCacheEntry g_elemCache[kElemCacheEntries];
 alignas(64) thread_local ElemSetCacheEntry g_elemSetCache[kElemSetCacheEntries];
 
+static_assert(kElemCacheEntries % 64 == 0 && kElemSetCacheEntries % 64 == 0,
+              "elem ident bitmaps require multiples of 64");
+constinit thread_local uint64_t g_elemReadIdentBits[kElemCacheEntries / 64]{};
+constinit thread_local uint64_t g_elemSetIdentBits[kElemSetCacheEntries / 64]{};
+
+inline void markReadIdent(const ElemCacheEntry* entry) noexcept {
+    if (entry->key_ident == 0) return;
+    const size_t idx = static_cast<size_t>(entry - g_elemCache);
+    g_elemReadIdentBits[idx >> 6] |= (uint64_t{1} << (idx & 63));
+}
+
+inline void markSetIdent(const ElemSetCacheEntry* entry) noexcept {
+    if (entry->key_ident == 0) return;
+    const size_t idx = static_cast<size_t>(entry - g_elemSetCache);
+    g_elemSetIdentBits[idx >> 6] |= (uint64_t{1} << (idx & 63));
+}
+
 // Everything generated code assumes about the table's shape, asserted beside
 // the table rather than beside the constants: a layout fact is only true where
 // the type is, and a probe that reads the wrong offset does not fail loudly —
@@ -181,16 +198,40 @@ void elemCacheSweepIdent(uintptr_t lo, uintptr_t hi) noexcept {
     // which is invariant (2) of the inline guard. The payload mask, not a
     // tag check, because the word is either 0 (payload 0, outside any live
     // range) or a string Value this thread latched.
-    for (ElemCacheEntry& e : g_elemCache) {
-        const uintptr_t target =
-            static_cast<uintptr_t>(e.key_ident & BRONZE_ABI_VALUE_PAYLOAD_MASK);
-        if (target >= lo && target < hi) e.key_ident = 0;
+    if (lo == 0 && hi == UINTPTR_MAX) {
+        for (ElemCacheEntry& e : g_elemCache) e.key_ident = 0;
+        for (ElemSetCacheEntry& e : g_elemSetCache) e.key_ident = 0;
+        std::memset(g_elemReadIdentBits, 0, sizeof(g_elemReadIdentBits));
+        std::memset(g_elemSetIdentBits, 0, sizeof(g_elemSetIdentBits));
+        return;
     }
-    for (ElemSetCacheEntry& e : g_elemSetCache) {
-        const uintptr_t target =
-            static_cast<uintptr_t>(e.key_ident & BRONZE_ABI_VALUE_PAYLOAD_MASK);
-        if (target >= lo && target < hi) e.key_ident = 0;
-    }
+    const auto sweepTable = [lo, hi](auto* entries, uint64_t* bitmap, size_t words) noexcept {
+        for (size_t w = 0; w < words; ++w) {
+            uint64_t bits = bitmap[w];
+            if (bits == 0) continue;
+            uint64_t remaining = bits;
+            while (bits != 0) {
+                const unsigned b = static_cast<unsigned>(std::countr_zero(bits));
+                bits &= bits - 1;
+                auto& e = entries[(w << 6) | b];
+                if (e.key_ident == 0) {
+                    remaining &= ~(uint64_t{1} << b);
+                    continue;
+                }
+                const uintptr_t target =
+                    static_cast<uintptr_t>(e.key_ident & BRONZE_ABI_VALUE_PAYLOAD_MASK);
+                if (target >= lo && target < hi) {
+                    e.key_ident = 0;
+                }
+                // Both cleared young idents and immortal arena strings leave the
+                // movable-ident sweep bitmap; only a new Heap's full wipe clears all.
+                remaining &= ~(uint64_t{1} << b);
+            }
+            bitmap[w] = remaining;
+        }
+    };
+    sweepTable(g_elemCache, g_elemReadIdentBits, kElemCacheEntries / 64);
+    sweepTable(g_elemSetCache, g_elemSetIdentBits, kElemSetCacheEntries / 64);
 }
 
 ElemProbe elemCacheProbe(Value objVal, Value key) {
@@ -266,10 +307,13 @@ ElemProbe elemCacheProbe(Value objVal, Value key) {
     // A pair the stub has answered from beside its bucket often enough takes
     // the bucket, and the pair that held it goes beside.
     if (found != &g_elemCache[bucket] && found->beside_hits >= BRONZE_ABI_ELEM_BESIDE_PROMOTE) {
-        std::swap(g_elemCache[bucket], *found);
-        found->beside_hits = 0;
+        ElemCacheEntry* displaced = found;
+        std::swap(g_elemCache[bucket], *displaced);
+        displaced->beside_hits = 0;
+        markReadIdent(displaced);
         found = &g_elemCache[bucket];
         found->beside_hits = 0;
+        markReadIdent(found);
     }
     ElemCacheEntry& e = *found;
     probe.entry = found;
@@ -283,6 +327,7 @@ ElemProbe elemCacheProbe(Value objVal, Value key) {
     // answer for themselves on the next probe.
     if (kind == ElemKeyKind::String) {
         e.key_ident = key.rawBits();
+        markReadIdent(&e);
     }
 
     // From here the questions are exactly the property path's, asked of its
@@ -409,6 +454,7 @@ void install(const ElemProbe& probe, StringHeader* liveKey, const InlineCache& f
     if (probe.entry->kind != ElemKeyKind::Empty && !same_pair && home(*probe.entry) == index) {
         g_elemCache[index ^ 1] = *probe.entry;
         g_elemCache[index ^ 1].beside_hits = 0;
+        markReadIdent(&g_elemCache[index ^ 1]);
     }
     probe.entry->ic = filled;
     probe.entry->witness = probe.witness;
@@ -426,6 +472,7 @@ void install(const ElemProbe& probe, StringHeader* liveKey, const InlineCache& f
         probe.kind == ElemKeyKind::String
             ? Value::fromString(liveKey).rawBits()
             : 0;
+    markReadIdent(probe.entry);
 }
 
 }  // namespace
@@ -472,6 +519,7 @@ ElemSetCacheEntry* elemSetCacheEntryFor(Value objVal, Value key) {
     if (keyMatches(e, kind, witness, key)) {
         if (kind == ElemKeyKind::String) {
             e.key_ident = key.rawBits();
+            markSetIdent(&e);
         }
         return &e;
     }
@@ -511,6 +559,7 @@ ElemSetCacheEntry* elemSetCacheEntryFor(Value objVal, Value key) {
     e.kind = kind;
     e.key = interned;
     e.key_ident = kind == ElemKeyKind::String ? key.rawBits() : 0;
+    markSetIdent(&e);
     return &e;
 }
 

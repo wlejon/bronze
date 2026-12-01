@@ -69,23 +69,12 @@ struct MapHeader {
     // re-derived exactly whenever the table is reindexed or regrown.
     HeapValue liveCount;
     HeapValue usedCount;   // double: entry slots handed out, tombstones included
-    // double: `Heap::relocation_epoch()` when `index` was last built, or -2
-    // when no key it hashes by address could move then (map.cpp,
-    // kStableIndex). An object key hashes by ADDRESS and the collector moves
-    // young objects, so a relocation invalidates a young key's bucket.
-    // Rebuilding lazily on the next lookup is what keeps that from being a
-    // correctness bug rather than a cost; a map whose keys are all old is
-    // never rebuilt for it.
+    // raw 48-bit tag-0 word: `Heap::relocation_epoch() & kIndexEpochMask` when
+    // `index` was last built, or `kStableIndexBits` when no key it hashes by
+    // address could move then (map_probe.h). Tag 0 keeps GC from tracing it.
     HeapValue indexEpoch;
-    // double: this map's OWN address when `index` was last built, as an
-    // independent witness that nothing has moved. It is here because the
-    // epoch, however carefully placed, is a number some future collector
-    // could forget to touch — and this one it cannot forget: to relocate any
-    // object a collector must trace from the roots, a live map is on that
-    // trace, and moving the map changes this. Neither check subsumes the
-    // other (an epoch catches a map that happened to land back on its old
-    // address; the anchor catches a collector that bypassed the epoch), so
-    // the index is valid only when BOTH agree.
+    // raw tag-0 pointer: this map's OWN address when `index` was last built, as
+    // an independent witness that nothing has moved.
     HeapValue indexAnchor;
 
     // A fresh, empty table on an object of `shape` — which decides its

@@ -162,9 +162,10 @@ bool lower_call_instruction(
             Value* proto = ensure_type(get_opd(0), Type::i64());
             Value* this_val = ensure_type(get_opd(1), Type::i64());
             Value* kidx = lowering ? lowering->get_key_id(b, inst_ast.index) : b.build_iconst_i32(inst_ast.index);
+            Value* cell = lowering ? lowering->prop_lowering().elem_cell(b) : nullptr;
             res_val = lowering
                           ? b.build_call(lowering->prop_lowering().stub_sym(kSuperGetStub), Type::i64(),
-                                         {proto, kidx, this_val})
+                                         {proto, kidx, this_val, cell ? cell : b.build_iconst_i64(0)})
                           : b.build_call("bronze_super_get", Type::i64(), {proto, kidx, this_val});
             break;
         }

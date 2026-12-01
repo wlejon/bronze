@@ -12,7 +12,9 @@
 
 namespace bronze {
 
-using map_probe::kStableIndex;
+using map_probe::kIndexEpochMask;
+using map_probe::kInvalidIndexBits;
+using map_probe::kStableIndexBits;
 using map_probe::mix64;
 
 namespace {
@@ -69,12 +71,10 @@ bool keyMayMove(const Heap& heap, Value key) noexcept {
     return (key.isObject() || key.isSymbol()) && heap.is_movable(key.asObject());
 }
 
-// The map's current address, as a double. Heap pointers are below 2^47
-// (heap.cpp reserves in the low range and refuses anything else), so the
-// conversion is exact and the comparison is not an approximation.
-double selfAddress(Rooted<Value>& self) noexcept {
-    return static_cast<double>(
-        reinterpret_cast<uintptr_t>(self.get().asObject<HeapObjectHeader>()));
+// The map's current address, as a raw tag-0 Value (virtual addresses are
+// strictly below 2^47, so top 16 bits are zero and ignored by GC).
+Value selfAnchor(const MapHeader* map) noexcept {
+    return Value(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(map)));
 }
 
 uint32_t* bucketsOf(MapHeader* map) noexcept {
@@ -107,8 +107,8 @@ void reindex(Heap& heap, Rooted<Value>& self) {
     const uint32_t used = map->used();
     if (used == 0) {
         map->liveCount = Value::fromDouble(0.0);
-        map->indexEpoch = Value::fromDouble(kStableIndex);
-        map->indexAnchor = Value::fromDouble(selfAddress(self));
+        map->indexEpoch = Value(kStableIndexBits);
+        map->indexAnchor = selfAnchor(map);
         return;
     }
     const Value* entries = static_cast<const MapHeader*>(map)->entryData();
@@ -127,14 +127,14 @@ void reindex(Heap& heap, Rooted<Value>& self) {
     // without touching the count, so the count is re-derived whenever the
     // entries are walked anyway.
     map->liveCount = Value::fromDouble(static_cast<double>(live));
-    map->indexEpoch = Value::fromDouble(movable ? static_cast<double>(heap.relocation_epoch()) : kStableIndex);
-    map->indexAnchor = Value::fromDouble(selfAddress(self));
+    map->indexEpoch = Value(movable ? (heap.relocation_epoch() & kIndexEpochMask) : kStableIndexBits);
+    map->indexAnchor = selfAnchor(map);
 }
 
 // The epoch half of the index's validity test (the anchor is the other).
 bool epochCurrent(const Heap& heap, const MapHeader* map) noexcept {
-    const double epoch = map->indexEpoch.asNumber();
-    return epoch == kStableIndex || epoch == static_cast<double>(heap.relocation_epoch());
+    const uint64_t epoch = map->indexEpoch.rawBits();
+    return epoch == kStableIndexBits || epoch == (heap.relocation_epoch() & kIndexEpochMask);
 }
 
 // The index is valid only while no hashed key has moved, for the reason
@@ -146,7 +146,7 @@ bool epochCurrent(const Heap& heap, const MapHeader* map) noexcept {
 bool ensureIndex(Heap& heap, Rooted<Value>& self) {
     auto* map = self.get().asObject<MapHeader>();
     if (map->index.isPointer() && epochCurrent(heap, map) &&
-        map->indexAnchor.asNumber() == selfAddress(self)) {
+        map->indexAnchor.rawBits() == reinterpret_cast<uintptr_t>(map)) {
         return false;
     }
     reindex(heap, self);
@@ -278,8 +278,8 @@ MapHeader* MapHeader::create(Heap& heap, NonMovingArena& arena, Shape* shape, Va
     map->index = Value::fromUndefined();
     map->liveCount = Value::fromDouble(0.0);
     map->usedCount = Value::fromDouble(0.0);
-    map->indexEpoch = Value::fromDouble(-1.0);
-    map->indexAnchor = Value::fromDouble(-1.0);
+    map->indexEpoch = Value(kInvalidIndexBits);
+    map->indexAnchor = Value(kInvalidIndexBits);
     return map;
 }
 
@@ -340,9 +340,9 @@ void MapHeader::setAfterFastMiss(Heap& heap, Rooted<Value>& self, Rooted<Value>&
         map->usedCount = Value::fromDouble(1.0);
         map->liveCount = Value::fromDouble(1.0);
         normKey = key.get().rawBits() == 0x8000000000000000ULL ? Value::fromDouble(0.0) : key.get();
-        map->indexEpoch = Value::fromDouble(
-            keyMayMove(heap, normKey) ? static_cast<double>(heap.relocation_epoch()) : kStableIndex);
-        map->indexAnchor = Value::fromDouble(selfAddress(self));
+        map->indexEpoch = Value(
+            keyMayMove(heap, normKey) ? (heap.relocation_epoch() & kIndexEpochMask) : kStableIndexBits);
+        map->indexAnchor = selfAnchor(map);
         idxBlk->payload<uint32_t>()[mapHashKey(normKey) & (capBuckets - 1)] = 1;
         return;
     }
@@ -363,8 +363,8 @@ void MapHeader::setAfterFastMiss(Heap& heap, Rooted<Value>& self, Rooted<Value>&
     map->entryData()[slot * 2 + 1] = val.get();
     map->usedCount = Value::fromDouble(static_cast<double>(slot + 1));
     map->liveCount = Value::fromDouble(static_cast<double>(map->liveSize() + 1));
-    if (map->indexEpoch.asNumber() == kStableIndex && keyMayMove(heap, normKey)) {
-        map->indexEpoch = Value::fromDouble(static_cast<double>(heap.relocation_epoch()));
+    if (map->indexEpoch.rawBits() == kStableIndexBits && keyMayMove(heap, normKey)) {
+        map->indexEpoch = Value(heap.relocation_epoch() & kIndexEpochMask);
     }
 
     uint32_t* buckets = bucketsOf(map);
@@ -408,8 +408,8 @@ void MapHeader::clear(Rooted<Value>& self) {
     }
     map->liveCount = Value::fromDouble(0.0);
     map->usedCount = Value::fromDouble(0.0);
-    map->indexEpoch = Value::fromDouble(-1.0);
-    map->indexAnchor = Value::fromDouble(-1.0);
+    map->indexEpoch = Value(kInvalidIndexBits);
+    map->indexAnchor = Value(kInvalidIndexBits);
 }
 
 }  // namespace bronze

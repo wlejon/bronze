@@ -228,6 +228,8 @@ Value rtNewIteratorObject(IteratorProto kind) {
     return Value::fromObject(obj);
 }
 
+Shape* rtIteratorObjectShape(IteratorProto kind) { return iteratorObjectShape(kind); }
+
 bool rtIsIteratorObject(Value v, IteratorProto kind) {
     if (!v.isObject()) return false;
     HeapObjectHeader* hdr = v.asObject<HeapObjectHeader>();

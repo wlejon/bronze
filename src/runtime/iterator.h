@@ -214,6 +214,7 @@ enum : uint32_t { Kind, Iterated, NextMethod, Fn, Counter, Inner, InnerNext, Sta
 // %GeneratorPrototype%, so the object comes back with its slots to fill and no
 // own property at all.
 Value rtNewIteratorObject(IteratorProto kind);
+Shape* rtIteratorObjectShape(IteratorProto kind);
 
 // The brand. Both halves are needed: a prototype alone can be forged with
 // `Object.create(Object.getPrototypeOf(m.keys()))`, and that object was not

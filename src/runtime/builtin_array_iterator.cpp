@@ -24,6 +24,7 @@
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
 #include "runtime/iterator.h"
+#include "runtime/iterator_internal.h"
 #include "runtime/object.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
@@ -97,10 +98,28 @@ uint64_t makeArrayIterator(uint64_t thisBits, uint32_t kind, const char* method)
                                 " called on null or undefined")
             .rawBits();
     }
-    Rooted<Value> it{rtNewIteratorObject(IteratorProto::Array)};
     Rooted<Value> nextFn{rtNativeFunction(arrayIterNext, 0, "next", 0)};
-    Rooted<Value> nk{rtMakeString("next")};
-    it.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), nk, nextFn);
+    struct ArrayIterNextShape {
+        Shape* base = nullptr;
+        Shape* withNext = nullptr;
+        uint32_t nextSlot = 0;
+    };
+    constinit thread_local ArrayIterNextShape g_arrayIterShape;
+    Shape* baseShape = rtIteratorObjectShape(IteratorProto::Array);
+    if (g_arrayIterShape.base != baseShape) {
+        uint32_t slot = 0;
+        Shape* withNext = baseShape->addPropertyKey(
+            rtArena(), PropertyKey::forString(keyNext()), slot, /*is_enumerable=*/true,
+            /*is_accessor=*/false, /*is_writable=*/true, /*is_configurable=*/true,
+            SlotRepr::Boxed);
+        g_arrayIterShape = {baseShape, withNext, slot};
+    }
+    static_assert(ObjectHeader::kInlineSlots >= 1, "ArrayIterator's next property slot is inline");
+    ObjectHeader* obj = ObjectHeader::createWithInternalSlots(
+        rtHeap(), rtArena(), g_arrayIterShape.withNext, ArrayIteratorSlot::kCount);
+    obj->header.flags = BRONZE_ABI_OBJ_FLAGS_PLAIN;
+    obj->setSlot(g_arrayIterShape.nextSlot, nextFn.get());
+    Rooted<Value> it{Value::fromObject(obj)};
     writeSlot(it, ArrayIteratorSlot::IteratedArrayLike, self.get());
     writeSlot(it, ArrayIteratorSlot::NextIndex, Value::fromDouble(0.0));
     writeSlot(it, ArrayIteratorSlot::Kind, Value::fromDouble(static_cast<double>(kind)));

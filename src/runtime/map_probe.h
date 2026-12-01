@@ -28,10 +28,11 @@ namespace map_probe {
 
 // `indexEpoch` when no key the index hashes by address can move: every such
 // key is old, and an old object never moves, so no collection invalidates the
-// index. Inserting a movable key sets the real epoch.
-constexpr double kStableIndex = -2.0;
-constexpr uint64_t kStableIndexBits = std::bit_cast<uint64_t>(kStableIndex);
-static_assert(kStableIndexBits == 0xC000000000000000ULL);
+// index. Inserting a movable key sets the real relocation epoch (masked to 48
+// bits as a raw tag-0 Value so GC never treats it as a pointer).
+constexpr uint64_t kIndexEpochMask = 0x0000FFFFFFFFFFFFULL;
+constexpr uint64_t kStableIndexBits = 0x0000FFFFFFFFFFFFULL;
+constexpr uint64_t kInvalidIndexBits = 0ULL;
 
 // splitmix64's finalizer: cheap, and it moves every input bit into the low
 // ones, which is what a power-of-two bucket mask reads.
@@ -64,17 +65,16 @@ inline uint32_t hashKeyForProbe(Value key, bool& byValue) noexcept {
 
 // The index's bucket table and mask when ensureIndex would keep it as it is
 // (index present, epoch unmoved, anchor unmoved), else nullptr. The index is
-// an object-tagged block or undefined. Epochs and heap addresses are below
-// 2^63, so converting them as signed gives the doubles the index stored.
+// an object-tagged block or undefined. Epochs and low-address heap pointers
+// live in the low 48 bits as raw tag-0 words (ignored by GC).
 inline uint32_t* usableBucketsMut(const Heap& heap, MapHeader* map, uint32_t& mask) noexcept {
     const Value index = map->index;
     if (!index.isObject()) return nullptr;
-    if (map->indexEpoch.rawBits() != kStableIndexBits &&
-        map->indexEpoch.asNumber() != static_cast<double>(static_cast<int64_t>(heap.relocation_epoch()))) {
+    const uint64_t ep = map->indexEpoch.rawBits();
+    if (ep != kStableIndexBits && ep != (heap.relocation_epoch() & kIndexEpochMask)) {
         return nullptr;
     }
-    if (map->indexAnchor.asNumber() !=
-        static_cast<double>(static_cast<int64_t>(reinterpret_cast<uintptr_t>(map)))) {
+    if (map->indexAnchor.rawBits() != reinterpret_cast<uintptr_t>(map)) {
         return nullptr;
     }
     auto* hdr = index.asObject<HeapObjectHeader>();
@@ -156,7 +156,7 @@ inline bool setFast(Heap& heap, MapHeader* map, Value key, Value val) noexcept {
     if (map->indexEpoch.rawBits() == kStableIndexBits &&
         (kIdentity || key.isObject() || key.isSymbol()) &&
         heap.is_movable(key.asObject())) {
-        map->indexEpoch = Value::fromDouble(static_cast<double>(heap.relocation_epoch()));
+        map->indexEpoch = Value(heap.relocation_epoch() & kIndexEpochMask);
     }
     buckets[b] = used + 1;
     return true;

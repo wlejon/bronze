@@ -26,7 +26,8 @@ inline std::vector<uint32_t> elemCellSites(const il::Module& module) {
     for (const il::Function& fn : module.functions) {
         for (const il::Block& block : fn.blocks) {
             for (const il::Instruction& inst : block.instructions) {
-                if ((inst.op == il::Op::ElemGet || inst.op == il::Op::InstanceOf) &&
+                if ((inst.op == il::Op::ElemGet || inst.op == il::Op::InstanceOf ||
+                     inst.op == il::Op::SuperGet) &&
                     inst.slowSite != il::Instruction::kNoSlowSite) {
                     sites.push_back(inst.slowSite);
                 }
