@@ -481,6 +481,14 @@ void makeF64Constant(il::Instruction& inst, double value) {
 
 FoldOutcome foldInstruction(il::Instruction& inst, const ValueView& values) {
     if (inst.result == kNoValue) return none();
+    // A closure's captured environment is fixed when `create.func` builds it.
+    if (inst.op == Op::FnEnv && inst.operands.size() == 1) {
+        if (const il::Instruction* d = values.defIs(inst.operands[0], Op::CreateFunction);
+            d != nullptr && !d->operands.empty() && values.type(d->operands[0]) == inst.type) {
+            return identity(d->operands[0]);
+        }
+        return none();
+    }
     // A Dynamic arithmetic op is ToPrimitive and user code: never folded.
     if (inst.type == Type::Dynamic) return none();
     FoldOutcome out;

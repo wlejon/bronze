@@ -15,13 +15,18 @@
 //   1. A read of an initialized immutable binding (`env.get` with
 //      `envImmutable`) is killed by nothing: the slot is never written again.
 //   2. A write whose LocSet does not meet the read's LocSet kills nothing.
-//   3. If either side has no place, it kills (the LocSets met).
+//   3. If either side has no place, it kills (the LocSets met), unless the read
+//      is of a fresh unescaped object (`objectPlace`) or a depth-0 slot of a
+//      local unescaped env record (`isLocalUnescapedEnv`), which an unknown
+//      or unplaced write cannot reach.
 //   4. Both have places of the same kind:
 //        slot     same slot number AND the two objects may alias;
 //        element  the arrays may alias AND the indices are not two
 //                 different constants;
 //        env      same slot index AND NOT (same record value at different
-//                 depths, which are different records of one chain);
+//                 depths, which are different records of one chain); a
+//                 depth-0 access to a local unescaped env only meets another
+//                 depth-0 access to the same SSA value;
 //        module   always (one location).
 //        array    the arrays may alias (the header words of one array:
 //                 its length, kind and element block pointer);
@@ -135,6 +140,7 @@ public:
     bool mayAlias(ValueId a, ValueId b, const FactEnv* facts = nullptr) const;
     bool mayAlias(ValueId a, ValueId b) const;
     bool isFreshUnescaped(ValueId v) const { return v < fresh_.size() && fresh_[v] != 0; }
+    bool isLocalUnescapedEnv(ValueId v) const { return v < localEnv_.size() && localEnv_[v] != 0; }
     std::optional<int32_t> constI32(ValueId v) const;
 
 private:
@@ -143,6 +149,7 @@ private:
 
     const DomTree* dom_ = nullptr;
     std::vector<uint8_t> fresh_;
+    std::vector<uint8_t> localEnv_;
     std::vector<uint8_t> alloc_;
     std::vector<uint32_t> moduleSlot_;
     // Each value's defining block and position in it (-1 for a block

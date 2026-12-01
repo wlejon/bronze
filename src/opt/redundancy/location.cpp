@@ -181,7 +181,15 @@ bool placesMayMeet(const Location& x, const Location& y, const AliasInfo& alias,
             // Different slot numbers are different memory in any record; one
             // record value at two depths names two records of one chain.
             if (x.b != y.b) return false;
-            return !(x.base == y.base && x.a != y.a);
+            if (x.base == y.base && x.a != y.a) return false;
+            // A local unescaped env record has no child records and no aliases,
+            // so a depth-0 access to it can only meet another depth-0 access to
+            // the exact same SSA value.
+            if ((x.a == 0 && alias.isLocalUnescapedEnv(x.base)) ||
+                (y.a == 0 && alias.isLocalUnescapedEnv(y.base))) {
+                return x.base == y.base && x.a == 0 && y.a == 0;
+            }
+            return true;
         case Place::ModuleEnv:
             return true;
         case Place::Shape:
@@ -500,12 +508,14 @@ AliasInfo::AliasInfo(const il::Function& fn, const DomTree* dom, const ModuleAli
     : dom_(dom) {
     const size_t n = fn.valueCount;
     fresh_.assign(n, 0);
+    localEnv_.assign(n, 0);
     alloc_.assign(n, 0);
     moduleSlot_.assign(n, kNoModuleSlot);
     defBlock_.assign(n, kNoBlock);
     defPos_.assign(n, -1);
     isConst_.assign(n, 0);
     constValue_.assign(n, 0);
+    std::vector<uint8_t> fnUnescaped(n, 0);
     std::vector<uint8_t> isModEnv(n, 0);
     for (const il::Block& block : fn.blocks) {
         for (const il::Instruction& inst : block.instructions) {
@@ -532,6 +542,11 @@ AliasInfo::AliasInfo(const il::Function& fn, const DomTree* dom, const ModuleAli
                 fresh_[inst.result] = 1;
                 alloc_[inst.result] = 1;
             }
+            if (inst.op == Op::CreateFunction) {
+                fnUnescaped[inst.result] = 1;
+            } else if (inst.op == Op::EnvCreate) {
+                localEnv_[inst.result] = 1;
+            }
             if ((inst.op == Op::EnvGet || inst.op == Op::EnvGetTdz) && inst.envDepth == 0 &&
                 !inst.operands.empty() && inst.operands[0] < n && isModEnv[inst.operands[0]] &&
                 moduleAlias != nullptr && moduleAlias->isDistinctSlot(inst.envIndex)) {
@@ -543,17 +558,66 @@ AliasInfo::AliasInfo(const il::Function& fn, const DomTree* dom, const ModuleAli
             }
         }
     }
-    // Any capturing use disqualifies an allocation, wherever it is.
+    auto nonCapturingFnUse = [](Op op) {
+        switch (op) {
+            case Op::Leave:
+            case Op::ResumeCall:
+            case Op::FnCodeIs:
+            case Op::FnNativeIs:
+            case Op::IsPlainFunction:
+            case Op::IsObject:
+            case Op::TypeOfIs:
+                return true;
+            default:
+                return false;
+        }
+    };
+    // Any capturing use disqualifies an allocation or closure, wherever it is.
     auto escape = [&](ValueId v) {
         if (v < n) fresh_[v] = 0;
+    };
+    auto escapeFn = [&](ValueId v) {
+        if (v < n) fnUnescaped[v] = 0;
+    };
+    for (const il::Block& block : fn.blocks) {
+        for (const il::Instruction& inst : block.instructions) {
+            const bool keepFn = nonCapturingFnUse(inst.op);
+            for (size_t i = 0; i < inst.operands.size(); ++i) {
+                if (!nonCapturingUse(inst, i)) escape(inst.operands[i]);
+                if (!keepFn) escapeFn(inst.operands[i]);
+            }
+            for (ValueId v : inst.target.args) {
+                escape(v);
+                escapeFn(v);
+            }
+            for (ValueId v : inst.elseTarget.args) {
+                escape(v);
+                escapeFn(v);
+            }
+        }
+    }
+    // Now that `fnUnescaped` is finalized, mark any `EnvCreate` that escapes
+    // directly or via an escaping closure or child `EnvCreate`.
+    auto nonCapturingEnvUse = [&](const il::Instruction& inst, size_t i) {
+        if ((inst.op == Op::EnvGet || inst.op == Op::EnvGetTdz || inst.op == Op::EnvSet ||
+             inst.op == Op::EnvInitTdz) &&
+            i == 0) {
+            return true;
+        }
+        if (inst.op == Op::Leave || inst.op == Op::ResumeCall) return true;
+        return inst.op == Op::CreateFunction && i == 0 && inst.result != kNoValue && inst.result < n &&
+               fnUnescaped[inst.result] != 0;
+    };
+    auto escapeEnv = [&](ValueId v) {
+        if (v < n) localEnv_[v] = 0;
     };
     for (const il::Block& block : fn.blocks) {
         for (const il::Instruction& inst : block.instructions) {
             for (size_t i = 0; i < inst.operands.size(); ++i) {
-                if (!nonCapturingUse(inst, i)) escape(inst.operands[i]);
+                if (!nonCapturingEnvUse(inst, i)) escapeEnv(inst.operands[i]);
             }
-            for (ValueId v : inst.target.args) escape(v);
-            for (ValueId v : inst.elseTarget.args) escape(v);
+            for (ValueId v : inst.target.args) escapeEnv(v);
+            for (ValueId v : inst.elseTarget.args) escapeEnv(v);
         }
     }
 }
@@ -621,6 +685,18 @@ Access writeOf(const il::Instruction& inst, const il::Effects& effects) {
 
 bool writeKillsRead(const Access& write, const Access& read, const AliasInfo& alias, const FactEnv* facts) {
     if (read.immutable && write.where.place != Place::Env) return false;
+    // A write without a place (including `callsUnknown`) cannot reach a fresh
+    // unescaped object's own fields/elements or depth-0 slots of a local
+    // unescaped env record.
+    if (write.where.place == Place::None) {
+        if (objectPlace(read.where.place) && alias.isFreshUnescaped(read.where.base)) {
+            return false;
+        }
+        if (read.where.place == Place::Env && read.where.a == 0 &&
+            alias.isLocalUnescapedEnv(read.where.base)) {
+            return false;
+        }
+    }
     return mayOverlap(write, read, alias, facts);
 }
 
