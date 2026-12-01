@@ -910,6 +910,47 @@ TEST_CASE("what a function given to a call outside reads, a field after a call, 
     }
 }
 
+TEST_CASE("a field of an object a closure's maker holds is read as a parameter's, never set") {
+    const char* oldSrc =
+        "export function make(D) {\n"
+        "  function s1(x) { return D.t + x; }\n"
+        "  function s2(x) { const a = D.u; return a * 2; }\n"
+        "  function s3(x) { return D.t === undefined ? 0 : 1; }\n"
+        "  function d1(x) { return D.t + x; }\n"
+        "  function d2(o) { o.t = 5; return D.t; }\n"
+        "  function d3(x) { return D.t; }\n"
+        "  function d4(x) { const a = D.t; host.f(D); return a; }\n"
+        "  function d5(x) { D.t = x; return 1; }\n"
+        "  return { s1, s2, s3, d1, d2, d3, d4, d5 };\n"
+        "}\n"
+        "export function install(g) { const A = ['a', 'b']; g.f = (s) => { let n = 0; for (let i = 0; i < A.length; i++) n += s[i]; return n; }; }\n";
+    const char* newSrc =
+        "export function make(D) {\n"
+        "  function s1(x) { return x + D.t; }\n"
+        "  function s2(x) { return D.u + D.u; }\n"
+        "  function s3(x) { return D.t !== undefined ? 1 : 0; }\n"
+        "  function d1(x) { return D.t + x + 1; }\n"
+        "  function d2(o) { const r = D.t; o.t = 5; return r; }\n"
+        "  function d3(x) { return D ? D.t : 0; }\n"
+        "  function d4(x) { host.f(D); return D.t; }\n"
+        "  function d5(x) { D.t = x + 1; return 1; }\n"
+        "  return { s1, s2, s3, d1, d2, d3, d4, d5 };\n"
+        "}\n"
+        "export function install(g) { const A = ['a', 'b', 'c']; g.f = (s) => { let n = 0; for (let i = 0; i < A.length; i++) n += s[i]; return n; }; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"s1", "s2", "s3"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    for (const char* n : {"d1", "d2", "d3", "d4", "d5", "make", "install"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("a function handing on a closure is compared in what the closure's scopes hold") {
     const char* oldSrc =
         "export function mk(x) { const k = 1; return () => k; }\n"

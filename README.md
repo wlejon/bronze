@@ -160,7 +160,9 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   another function, compared on its own, reads its maker's variables as
   inputs, as parameters are: each is the binding of its name that many
   scopes out, the same in both versions, so the pair is compared for every
-  value they share (a closure setting one is undecided); a function its
+  value they share (a closure setting one is undecided), and a field of an
+  object one holds is read as a parameter's is (setting one, or reading one
+  after the function set a field of another object, is undecided); a function its
   maker keeps in a variable set once, before the closure reading it is made
   (`const f = () => ...`), is that function. The maker, where such a
   closure leaves it (returned, stored, given to a call), is compared in what

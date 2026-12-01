@@ -319,6 +319,25 @@ void SymbolicIlBuilder::exposeClosureScopes(SymState& st, BVNodeId ret, uint32_t
     }
 }
 
+bool SymbolicIlBuilder::isCapturedPath(SymState& st, const std::string& path) {
+    if (path.empty()) return false;
+    return st.heap.resolveObjPath(path).rfind("__cap_", 0) == 0;
+}
+
+std::string SymbolicIlBuilder::capturedReadRefusal(SymState& st, il::ValueId recv) {
+    if (!isCapturedPath(st, st.heap.lookupObjPath(recv))) return {};
+    for (const auto& [k, v] : st.heap.writes) {
+        (void)v;
+        if (k.rfind("__cap_", 0) == 0) {
+            return "a field of an object a variable of the function that made this one holds is read after one is set";
+        }
+        if (k.rfind("__env", 0) == 0 || k.rfind("__closure", 0) == 0 || !heapTable_.comparedPath(k)) continue;
+        return "a field of an object a variable of the function that made this one holds is read after a field of "
+               "another object is set (they may be one object)";
+    }
+    return {};
+}
+
 SymbolicHeapState SymbolicIlBuilder::leftHeap(SymState& st) {
     if (!st.throwHeap || st.threwCond == 0 || st.threwCond == zero1_) return std::move(st.heap);
     // The compared fields as the throw left them where it threw; the rest

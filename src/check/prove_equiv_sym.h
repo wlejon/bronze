@@ -196,6 +196,12 @@ private:
     // Where a function made over a scope of this (top-level) run leaves it,
     // what the run's variables hold is written as compared fields.
     void exposeClosureScopes(SymState& st, brass::verify::BVNodeId ret, uint32_t retFnEnv);
+    // An object a captured input holds (a variable of the function that made
+    // this one): its path, and why a read of a field of `recv` (if it is
+    // one) is refused: after a field of another object is set (they may be
+    // one object), or after one of its own is.
+    bool isCapturedPath(SymState& st, const std::string& path);
+    std::string capturedReadRefusal(SymState& st, il::ValueId recv);
     // Where a variable's value is kept in the heap: `__env<scope>.<slot>`,
     // `__local_env…` for a scope the call made.
     std::string envPath(uint64_t key) const;

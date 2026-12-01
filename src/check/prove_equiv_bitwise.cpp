@@ -356,6 +356,9 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                             }
                         }
                     }
+                    if (std::string why = capturedReadRefusal(state, inst.operands[0]); !why.empty()) {
+                        return {false, std::move(why), false, zero64_, {}, {}, zero1_};
+                    }
                     BVNodeId propVal = zero64_;
                     bool isUndefProp = false;
                     if (!state.heap.evalPropGet(heapTable_, inst.operands[0], key, inst.result, propVal, &isUndefProp)) {
@@ -395,6 +398,10 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     const std::string& key = mod_.keyConstants[inst.keyIndex];
                     BVNodeId valNode = toBV64(getVal(state, inst.operands[1]));
                     std::string rPath = state.heap.lookupObjPath(inst.operands[0]);
+                    if (isCapturedPath(state, rPath)) {
+                        return {false, "a field of an object a variable of the function that made this one holds is set",
+                                false, zero64_, {}, {}, zero1_};
+                    }
                     if (!rPath.empty() && state.funcRefs.count(inst.operands[1])) {
                         uint32_t mFn = state.funcRefs[inst.operands[1]];
                         state.heap.propFuncRefs[rPath + "." + key] = mFn;
@@ -823,6 +830,9 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     break;
                 case Op::ElemGet: {
                     if (inst.operands.size() < 2) return {false, "malformed ElemGet", false, zero64_, {}, {}, zero1_};
+                    if (std::string why = capturedReadRefusal(state, inst.operands[0]); !why.empty()) {
+                        return {false, std::move(why), false, zero64_, {}, {}, zero1_};
+                    }
                     BVNodeId idx = toBV64(getVal(state, inst.operands[1]));
                     if (state.heap.isStringValue(inst.operands[1])) {
                         BoundedSeq sSeq;
@@ -893,6 +903,10 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 }
                 case Op::ElemSet: {
                     if (inst.operands.size() < 3) return {false, "malformed ElemSet", false, zero64_, {}, {}, zero1_};
+                    if (isCapturedPath(state, state.heap.lookupObjPath(inst.operands[0]))) {
+                        return {false, "an element of an object a variable of the function that made this one holds is set",
+                                false, zero64_, {}, {}, zero1_};
+                    }
                     BVNodeId idxNode = toBV64(getVal(state, inst.operands[1]));
                     BVNodeId valNode = toBV64(getVal(state, inst.operands[2]));
                     auto arrIt = state.arrayValues.find(inst.operands[0]);
@@ -1121,7 +1135,11 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         // Where it came from: that read (of that binding then).
                         capturedSite_[state.values[inst.result]] = state.values[inst.result];
                         state.valueKind[inst.result] = ctx_.make_uf("kind:captured", {site, epoch}, kKindWidth);
-                        state.heap.objPaths.erase(inst.result);
+                        // Used as an object, it is one of its own, read as a
+                        // parameter's (its fields are not set here: below).
+                        state.heap.objPaths[inst.result] =
+                            "__cap_" + std::to_string(fd->second) + "_" + name +
+                            (epoch != zero64_ ? "_e" + std::to_string(epoch) : std::string());
                         state.undefValues.erase(inst.result);
                         break;
                     }
