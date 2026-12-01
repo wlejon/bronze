@@ -474,6 +474,7 @@ bool makesStrings(const il::Module& mod, const il::Function& fn) {
 }
 
 bool coneUnknownsAreTypeofTests(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root);
+bool coneHasUf(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root, std::string_view name);
 
 // Where a comparison of one pair gathers the functions whose values reach
 // what it compares (FunctionEquivResult::functionValues).
@@ -960,7 +961,10 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         if (!replayDecides && brass::verify::cone_has_arrays_or_uf(ctx, badCond)) {
             res.status = EquivStatus::Unknown;
             res.detail = callsNote.empty()
-                             ? "unproven under abstract array/UF theory"
+                             ? (coneHasUf(ctx, badCond, "isstr")
+                                    ? "not proven: where a value given to the function is a string it is compared "
+                                      "with, the versions may differ (its strings are not modelled)"
+                                    : "unproven under abstract array/UF theory")
                              : "not proven: the versions may differ in, or through, their calls outside the module" +
                                    callsNote.substr(callsNote.find(':'), callsNote.size() - 1 - callsNote.find(':'));
             return res;
@@ -1057,6 +1061,18 @@ bool isInputObjectPath(const std::string& p) {
 // Whether the only unknown functions under `root` are typeof tests of what a
 // value given to the function is (no arrays, no calls outside the module):
 // a replay, which knows what each argument is, decides those.
+bool coneHasUf(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root, std::string_view name) {
+    if (root == 0 || root >= ctx.nodes().size()) return false;
+    std::vector<brass::verify::BVNodeId> cone;
+    std::vector<uint32_t> vars;
+    ctx.compute_cone(root, cone, vars);
+    for (brass::verify::BVNodeId id : cone) {
+        const brass::verify::BVNode& n = ctx.nodes()[id];
+        if (n.op == brass::verify::BVOp::UF && ctx.uf_symbol_name(n.imm) == name) return true;
+    }
+    return false;
+}
+
 bool coneUnknownsAreTypeofTests(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root) {
     using brass::verify::BVOp;
     const auto& nodes = ctx.nodes();

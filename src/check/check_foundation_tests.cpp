@@ -773,6 +773,77 @@ TEST_CASE("a method's parameter is not taken for an instance of a class of its m
     }
 }
 
+TEST_CASE("a parameter or a field of one compared with a string may be that string") {
+    const char* oldSrc =
+        "export function d1(o) { const t = o.type; return t === 'p3' ? host.x(o) : host.y(o); }\n"
+        "export function d2(o) { return o.type === 'p3' ? 1 : 2; }\n"
+        "export function d3(o) { return o === 'p3' ? 1 : 2; }\n"
+        "export function d4(o) { const t = o.type; return t == 'p3' ? 1 : 2; }\n"
+        "export function d5(o) { return o !== 'a' ? 1 : 2; }\n"
+        "export function s1(o) { return o.type === 'a' ? 1 : 2; }\n"
+        "export function s2(o) { return o === 'a' || o === 'b' ? 1 : 2; }\n"
+        "export function s3(o) { return o === 'a' && o === 'b' ? 1 : 2; }\n";
+    const char* newSrc =
+        "export function d1(o) { const t = o.type; return t === 'p3' || t === 'p' ? host.x(o) : host.y(o); }\n"
+        "export function d2(o) { return o.type === 'p3' || o.type === 'p' ? 1 : 2; }\n"
+        "export function d3(o) { return o === 'p3' || o === 'p' ? 1 : 2; }\n"
+        "export function d4(o) { const t = o.type; return t == 'p3' || t == 'p' ? 1 : 2; }\n"
+        "export function d5(o) { return 1; }\n"
+        "export function s1(o) { const t = o.type; return t !== 'a' ? 2 : 1; }\n"
+        "export function s2(o) { return o === 'b' || o === 'a' ? 1 : 2; }\n"
+        "export function s3(o) { return 2; }\n";   // one string at most
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"d1", "d2", "d3", "d4", "d5"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    for (const char* n : {"s1", "s2", "s3"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+}
+
+TEST_CASE("a function a call outside reaches is compared as that function") {
+    const char* oldSrc =
+        "(function () {\n"
+        "    const wl = {};\n"
+        "    wl.f = function f(x) { return x + 1; };\n"
+        "    globalThis.g = function g(x) { host.h(x); return x; };\n"
+        "    globalThis.k = function k(x) { wl.q = function q() { return 1; }; host.h(x); return x; };\n"
+        "    bro.vision = wl;\n"
+        "})();\n";
+    const char* newSrc =
+        "(function () {\n"
+        "    const wl = {};\n"
+        "    wl.f = function f(x) { return x + 2; };\n"
+        "    globalThis.g = function g(x) { host.h(x); return x; };\n"
+        "    globalThis.k = function k(x) { wl.q = function q() { return 2; }; host.h(x); return x; };\n"
+        "    bro.vision = wl;\n"
+        "})();\n";
+    const char* sameSrc =
+        "(function () {\n"
+        "    const wl = {};\n"
+        "    wl.f = function f(x) { return x + 1; };\n"
+        "    globalThis.g = function g(x) { const y = x; host.h(y); return y; };\n"
+        "    globalThis.k = function k(x) { wl.q = function q() { return 1; }; host.h(x); return x; };\n"
+        "    bro.vision = wl;\n"
+        "})();\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"g", "k"}) {   // host.h reaches the changed f (and q)
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    auto same = check::proveSourceEquiv(sameSrc, oldSrc);
+    const auto* g = equivOf(same, "g");
+    REQUIRE(g);
+    CHECK_MESSAGE(g->status == check::EquivStatus::Equivalent, g->detail);
+}
+
 TEST_CASE("a field set, deleted or read at an index, or a method called, of a call outside's result is outside") {
     const char* oldSrc =
         "const mod = { n: 1 };\n"

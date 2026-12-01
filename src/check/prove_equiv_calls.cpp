@@ -1392,9 +1392,9 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
     }
     for (const auto& [k, v] : heap.writes) {
         if (!reachable(k)) continue;
-        if (isFunctionToken(ctx_, v)) {
-            return refuse("a function stored where " + name + " (outside the module) reaches it is not modelled");
-        }
+        // A function stored there is in the key as its token, which
+        // collectFunctionValues finds: the pair is then proven only where that
+        // function is the same in both versions or proven too.
         key.push_back(ctx_.make_const(hashStringLiteral(k), 64));
         key.push_back(v);
     }

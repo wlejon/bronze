@@ -674,6 +674,32 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         }
                         break;
                     }
+                    // A value given to the function (a parameter, a field of
+                    // one) compared with a string: it may be that string.
+                    // Which string it is is one unknown of where it came
+                    // from, so it is one string at most (`t === 'a' || t ===
+                    // 'b'` is not `t === 'a'`) and the same at every read.
+                    if (inst.operands.size() == 2) {
+                        const bool litL = stringLiteralOf(fn, inst.operands[0]) != nullptr;
+                        const std::string* lit = stringLiteralOf(fn, inst.operands[litL ? 0 : 1]);
+                        const il::ValueId other = inst.operands[litL ? 1 : 0];
+                        if (lit && !stringLiteralOf(fn, other)) {
+                            if (const BVNodeId where = givenValueSite(fn, state, other, inlineDepth); where != 0) {
+                                const BVNodeId k = effKind(state, other);
+                                BVNodeId hit = ctx_.make_binary(
+                                    BVOp::And, ctx_.make_uf("isstr", {where}, 1),
+                                    ctx_.make_binary(BVOp::Eq, ctx_.make_uf("strid", {where}, 64),
+                                                     ctx_.make_const(hashStringLiteral(*lit), 64), 1), 1);
+                                if (k != kindConst(kKindNumber)) {
+                                    hit = ctx_.make_binary(BVOp::And, hit,
+                                                           ctx_.make_binary(BVOp::Eq, k, kindConst(kKindNumber), 1), 1);
+                                }
+                                state.values[inst.result] = ctx_.make_ite(
+                                    isEq ? hit : ctx_.make_binary(BVOp::Xor, hit, one1_, 1), tVal, zero64_);
+                                break;
+                            }
+                        }
+                    }
                     // Over kinds: undefined and null are equal to each
                     // other only under `==`, and `===` also tells a boolean
                     // from the number it is held as.
@@ -1230,6 +1256,39 @@ bool SymbolicIlBuilder::typeofOnlyCompared(const il::Function& fn, il::ValueId v
         }
     }
     return any;
+}
+
+BVNodeId SymbolicIlBuilder::givenValueSite(const il::Function& fn, const SymState& state, il::ValueId v,
+                                           uint32_t inlineDepth) {
+    // What evalTypeOfInst takes for a value given to the function: one with a
+    // path that is not the function's own object, an array, a string, a
+    // function or a call outside's result. Its site is that path.
+    if (state.heap.isStringValue(v) || state.funcRefs.count(v) || state.arrayValues.count(v) ||
+        state.globalRefs.count(v) || v == state.receiverId) {
+        return 0;
+    }
+    const BVNodeId val = toBV64(getVal(state, v));
+    if (isOpaqueResult(val)) return 0;
+    if (val < ctx_.nodes().size() && ctx_.nodes()[val].op == BVOp::Const && (ctx_.nodes()[val].imm >> 48) == 0x00F0u) {
+        return 0;   // a function
+    }
+    std::string path = state.heap.lookupObjPath(v);
+    if (path.empty()) {
+        if (inlineDepth == 0 && v >= fn.firstSourceParam() && v < fn.firstSourceParam() + fn.callerParamCount()) {
+            path = "arg_" + std::to_string(v - fn.firstSourceParam());
+        } else {
+            return 0;
+        }
+    }
+    const std::string resolved = state.heap.resolveObjPath(path);
+    if (path.rfind("__local_", 0) == 0 || resolved.rfind("__local_", 0) == 0 ||
+        state.heap.arrayPaths.count(resolved) || heapTable_.isArrayRoot(resolved) ||
+        heapTable_.isStringRoot(path) || heapTable_.isCallbackRoot(path)) {
+        return 0;
+    }
+    const std::string root = resolved.substr(0, resolved.find('.'));
+    if (root != "this" && root.rfind("arg_", 0) != 0) return 0;   // a module's value is its own
+    return ctx_.make_const(hashStringLiteral("given:" + resolved), 64);
 }
 
 std::string SymbolicIlBuilder::evalTypeOfInst(const il::Function& fn, const il::Instruction& inst,

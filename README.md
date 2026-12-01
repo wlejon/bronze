@@ -160,7 +160,10 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   value is: a parameter, or a field of one, is a number or an object (an
   object if used as one), the same one in both versions, so `switch
   (typeof a)` and `typeof a === 'number'` are decided alike and
-  `typeof a` is not taken to be `'number'`. An argument keeps its type into a
+  `typeof a` is not taken to be `'number'`; one compared with a string
+  (`o.type === 'mesh'`) may be that string, one string at most and the same
+  at every read, so `t === 'a' || t === 'b'` is not `t === 'a'` (undecided:
+  its strings are not modelled further). An argument keeps its type into a
 call (`g(true)` is not `g(1)`). A parameter either version tests for
 undefined or null (`== null`, `=== undefined`, `??`, `typeof`) is also
 tried as each, and the pair is proven only if it is proven so too: a

@@ -177,6 +177,10 @@ private:
     brass::verify::BVNodeId undefUse_ = 0;
     void noteUndefUses(const il::Instruction& inst, const SymState& st);
     // `typeof` / `typeof.is` of inst.operands[0] into inst.result; why not, or "".
+    // Where a value given to the function (a parameter, a field of one) came
+    // from, as a constant naming it; 0 for any other value.
+    brass::verify::BVNodeId givenValueSite(const il::Function& fn, const SymState& state, il::ValueId v,
+                                           uint32_t inlineDepth);
     std::string evalTypeOfInst(const il::Function& fn, const il::Instruction& inst, SymState& state,
                                uint32_t inlineDepth);
     // The string a value is boxed from (`box.str k`), else null.
