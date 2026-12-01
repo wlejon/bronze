@@ -922,6 +922,14 @@ bool SymbolicIlBuilder::isOpaqueResult(BVNodeId n, int depth) const {
     return false;
 }
 
+bool SymbolicIlBuilder::isOnlyOpaqueResult(BVNodeId n, int depth) const {
+    if (n >= ctx_.nodes().size() || depth > 8) return false;
+    const brass::verify::BVNode nd = ctx_.nodes()[n];
+    if (nd.op == BVOp::UF) return ctx_.uf_symbol_name(nd.imm).rfind("result:", 0) == 0;
+    if (nd.op == BVOp::Ite) return isOnlyOpaqueResult(nd.b, depth + 1) && isOnlyOpaqueResult(nd.c, depth + 1);
+    return false;
+}
+
 bool SymbolicIlBuilder::anyOpaqueOperand(const il::Instruction& inst, size_t from, const SymState& state) const {
     if (!heapTable_.opaqueCalls()) return false;
     for (size_t k = from; k < inst.operands.size(); ++k) {
@@ -933,9 +941,60 @@ bool SymbolicIlBuilder::anyOpaqueOperand(const il::Instruction& inst, size_t fro
 
 bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& state) {
     using Op = il::Op;
-    if (!heapTable_.opaqueCalls() || inModuleInit_ || inst.result == il::kNoValue || !anyOpaqueOperand(inst, 0, state)) {
-        return false;
+    if (!heapTable_.opaqueCalls() || inModuleInit_ || !anyOpaqueOperand(inst, 0, state)) return false;
+    if ((inst.op == Op::PropSet || inst.op == Op::PropDelete) && !inst.operands.empty() &&
+        isOnlyOpaqueResult(toBV64(getVal(state, inst.operands[0])))) {
+        // A field of an object from outside set or deleted: a change outside,
+        // as a call outside makes, which throws where it is undefined or null
+        // (or a setter, or a frozen object, throws). What is stored is a
+        // number, a string or such a result: not the module's own object or
+        // function, which the change would hand outside.
+        const std::string key =
+            inst.keyIndex < mod_.keyConstants.size() ? mod_.keyConstants[inst.keyIndex] : std::string();
+        if (key.empty()) return false;
+        const BVNodeId world = state.heap.world != 0 ? state.heap.world : heapTable_.worldStart();
+        const il::ValueId recv = inst.operands[0];
+        std::vector<BVNodeId> args{world, toBV64(getVal(state, recv)), ctx_.make_const(hashStringLiteral(key), 64)};
+        if (inst.op == Op::PropSet) {
+            if (inst.operands.size() < 2) return false;
+            const il::ValueId val = inst.operands[1];
+            const BVNodeId v = toBV64(getVal(state, val));
+            if (!isOnlyOpaqueResult(v)) {
+                if (state.funcRefs.count(val) || isFunctionToken(ctx_, v) || state.arrayValues.count(val)) return false;
+                if (state.heap.isStringValue(val)) {
+                    BoundedSeq seq;
+                    loadBoundedSeq(state, val, /*asString=*/true, seq);
+                    args.push_back(seq.len);
+                    for (size_t i = 0; i < kMaxBoundedSeqLen; ++i) args.push_back(seq.elems[i]);
+                } else if (!state.heap.lookupObjPath(val).empty()) {
+                    return false;
+                } else {
+                    args.push_back(v);
+                    args.push_back(effKind(state, val));
+                }
+            } else {
+                args.push_back(v);
+                args.push_back(effKind(state, val));
+            }
+        }
+        const std::string name = inst.op == Op::PropSet ? "set ." + key : "delete ." + key;
+        const BVNodeId after = ctx_.make_uf("call:" + name, args, 64);
+        noteThrow(state,
+                  ctx_.make_binary(BVOp::Or, nullishKind(kindOf(state, recv)),
+                                   ctx_.make_uf("throws:" + name, {after}, 1), 1),
+                  state.heap);
+        state.heap.world = after;
+        heapTable_.noteOpaqueCall(name);
+        if (inst.result != il::kNoValue) {   // delete's: whether it went
+            setKind(state, inst.result, kindConst(kKindBool));
+            state.values[inst.result] =
+                ctx_.make_ite(ctx_.make_uf("bool:" + name, {after}, 1), floatMode_ ? f64One_ : one64_, zero64_);
+            state.heap.objPaths.erase(inst.result);
+            state.undefValues.erase(inst.result);
+        }
+        return true;
     }
+    if (inst.result == il::kNoValue) return false;
     auto setBool = [&](BVNodeId b1) {
         state.values[inst.result] = ctx_.make_ite(b1, floatMode_ ? f64One_ : one64_, zero64_);
         setKind(state, inst.result, kindConst(kKindBool));
@@ -985,8 +1044,37 @@ bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& stat
             setBool(ctx_.make_uf(name, a, 1));
             return true;
         }
+        case Op::IsPlainArray: {
+            // Whether it is an array is fixed when it is made: Array.isArray's
+            // test of the value, the same one tryEvalGlobalCall makes.
+            if (inst.operands.size() != 1 || !isOnlyOpaqueResult(toBV64(getVal(state, inst.operands[0])))) return false;
+            setBool(ctx_.make_uf("isArray", {toBV64(getVal(state, inst.operands[0]))}, 1));
+            return true;
+        }
+        case Op::ElemGet: {
+            // r[i] for a number i: a field read as r.x is.
+            if (inst.operands.size() != 2 || !isOnlyOpaqueResult(toBV64(getVal(state, inst.operands[0])))) return false;
+            const il::ValueId idx = inst.operands[1];
+            const BVNodeId iv = toBV64(getVal(state, idx));
+            if (isOpaqueResult(iv) || state.funcRefs.count(idx) || isFunctionToken(ctx_, iv) ||
+                state.heap.isStringValue(idx) || !state.heap.lookupObjPath(idx).empty() || state.arrayValues.count(idx)) {
+                return false;
+            }
+            std::vector<BVNodeId> args{state.heap.world != 0 ? state.heap.world : heapTable_.worldStart(),
+                                       toBV64(getVal(state, inst.operands[0])), iv, effKind(state, idx)};
+            const BVNodeId site = ctx_.make_uf("call:elem", args, 64);
+            noteThrow(state,
+                      ctx_.make_binary(BVOp::Or, nullishKind(kindOf(state, inst.operands[0])),
+                                       ctx_.make_uf("throws:elem", {site}, 1), 1),
+                      state.heap);
+            state.values[inst.result] = ctx_.make_uf("result:elem", {site}, 64);
+            state.valueKind[inst.result] = ctx_.make_uf("kind:elem", {site}, kKindWidth);
+            state.heap.objPaths.erase(inst.result);
+            state.undefValues.erase(inst.result);
+            return true;
+        }
         case Op::PropGet: {
-            if (inst.operands.empty() || !isOpaqueResult(toBV64(getVal(state, inst.operands[0])))) return false;
+            if (inst.operands.empty() || !isOnlyOpaqueResult(toBV64(getVal(state, inst.operands[0])))) return false;
             const std::string key =
                 inst.keyIndex < mod_.keyConstants.size() ? mod_.keyConstants[inst.keyIndex] : std::string();
             if (key.empty()) return false;
@@ -1200,6 +1288,8 @@ std::string SymbolicIlBuilder::opaqueUseRefusal(const il::Instruction& inst, con
                 break;
             case Op::MethodCall: case Op::Construct:
                 if (k >= 1) continue;
+                // A method of an object from outside: a call outside.
+                if (inst.op == Op::MethodCall && isOnlyOpaqueResult(it->second)) continue;
                 break;
             case Op::DynamicCall:
                 if (k >= 2) continue;
@@ -1373,6 +1463,17 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
     if (state.globalRefs.count(inst.operands[0])) {
         const std::string gName = state.globalRefs[inst.operands[0]];
         if (opaqueArg) {
+            if (gName == "Array" && method == "isArray" && inst.operands.size() == 2 &&
+                isOnlyOpaqueResult(toBV64(getVal(state, inst.operands[1])))) {
+                // Fixed when the value was made: the test is.plain_array makes.
+                state.values[inst.result] = ctx_.make_ite(
+                    ctx_.make_uf("isArray", {toBV64(getVal(state, inst.operands[1]))}, 1),
+                    floatMode_ ? f64One_ : one64_, zero64_);
+                setKind(state, inst.result, kindConst(kKindBool));
+                state.heap.objPaths.erase(inst.result);
+                state.undefValues.erase(inst.result);
+                return {true, {}, false, zero64_, {}, {}, zero1_};
+            }
             if (isReadingBuiltin(gName, method)) {
                 std::vector<il::ValueId> ops(inst.operands.begin() + 1, inst.operands.end());
                 if (evalOpaqueRead(inst, "builtin:" + gName + "." + method, ops, state,
@@ -1400,6 +1501,12 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
                 return {true, {}, false, zero64_, {}, {}, zero1_};
             }
         }
+    }
+    // A method of an object from outside is the object's, whatever its name
+    // (`r.slice()` is not a string's or an array's of the module).
+    if (heapTable_.opaqueCalls() && isOnlyOpaqueResult(toBV64(getVal(state, inst.operands[0])))) {
+        return evalOpaqueCall(inst, "." + method, method, il::kNoValue, inst.operands, state,
+                              "unsupported method call: " + method, false, true);
     }
     SymEvalOutcome seqOut;
     if (!(opaqueArg && state.globalRefs.count(inst.operands[0]))) {

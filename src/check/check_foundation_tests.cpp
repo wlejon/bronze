@@ -773,6 +773,45 @@ TEST_CASE("a method's parameter is not taken for an instance of a class of its m
     }
 }
 
+TEST_CASE("a field set, deleted or read at an index, or a method called, of a call outside's result is outside") {
+    const char* oldSrc =
+        "const mod = { n: 1 };\n"
+        "export function s1(x) { const r = host.f(x); return r.slice(1); }\n"
+        "export function s2(x) { const r = host.f(x); r.w = x * 2; return 1; }\n"
+        "export function s3(x) { const r = host.f(x); delete r.w; return 2; }\n"
+        "export function s4(x) { const r = host.f(x); return Array.isArray(r) ? r[0] : r; }\n"
+        "export function d1(x) { const r = host.f(x); r.w = x * 1; host.g(); return 1; }\n"
+        "export function d2(x) { const r = host.f(x); r.w = 1; return 1; }\n"
+        "export function d3(x) { const r = host.f(x); r.o = mod; return 1; }\n"
+        "export function d4(x) { const r = host.f(x); const v = r[0]; host.g(); return v; }\n"
+        "export function d5(x) { const r = x > 0 ? host.f(x) : mod; r.w = 3; return mod.w; }\n"
+        "export function d6(x) { const r = host.f(x); return r.slice(1); }\n";
+    const char* newSrc =
+        "const mod = { n: 1 };\n"
+        "export function s1(x) { const r = host.f(x); const t = r.slice(1); return t; }\n"
+        "export function s2(x) { const r = host.f(x); r.w = x + x; return 1; }\n"
+        "export function s3(x) { const r = host.f(x); delete r.w; return 2; }\n"
+        "export function s4(x) { const r = host.f(x); if (Array.isArray(r)) return r[0]; return r; }\n"
+        "export function d1(x) { const r = host.f(x); host.g(); r.w = x * 1; return 1; }\n"   // order
+        "export function d2(x) { const r = host.f(x); return 1; }\n"                          // r.w = 1 throws for null
+        "export function d3(x) { const r = host.f(x); r.o = { n: 1 }; return 1; }\n"           // another object
+        "export function d4(x) { const r = host.f(x); host.g(); return r[0]; }\n"
+        "export function d5(x) { const r = x > 0 ? host.f(x) : mod; r.w = 3; return undefined; }\n"  // mod.w is 3 at x <= 0
+        "export function d6(x) { const r = host.f(x); return r.slice(2); }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"s1", "s2", "s3", "s4"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    for (const char* n : {"d1", "d2", "d3", "d4", "d5", "d6"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("a builtin given a call outside's result reads it when it is called, and may throw") {
     auto rep = check::proveSourceEquiv(
         "export function s1(x) { const r = host.f(x); return Math.floor(r) + 1; }\n"

@@ -271,6 +271,9 @@ private:
     // Whether `n` is (on some path) the result of a call outside the module:
     // a value of no known type, which only a few operations may use.
     bool isOpaqueResult(brass::verify::BVNodeId n, int depth = 0) const;
+    // Such a result on every path (not one of the module's objects on some):
+    // what is done to it is done outside.
+    bool isOnlyOpaqueResult(brass::verify::BVNodeId n, int depth = 0) const;
     bool anyOpaqueOperand(const il::Instruction& inst, size_t from, const SymState& state) const;
     // A comparison, a nullish test or a field read on such a result, made an
     // uninterpreted value of its operands (`== null` exactly: its kind is
