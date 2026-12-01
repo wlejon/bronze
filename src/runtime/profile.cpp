@@ -1,5 +1,6 @@
 
 #include "runtime/profile.h"
+#include "runtime/runtime_profile_umbrella.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -55,13 +56,21 @@ struct AutoProfileInit {
 
 }  // namespace
 
+void enableProfile() {
+    static bool s_atexitRegistered = false;
+    g_profileEnabled = true;
+    if (!s_atexitRegistered) {
+        s_atexitRegistered = true;
+        std::atexit(dumpProfileReport);
+    }
+}
+
 void initProfile() {
     if (s_initialized) return;
     s_initialized = true;
     const char* env = std::getenv("BRONZE_PROFILE");
-    if (env && std::strcmp(env, "1") == 0) {
-        g_profileEnabled = true;
-        std::atexit(dumpProfileReport);
+    if ((env && std::strcmp(env, "1") == 0) || runtimeProfileEnabled()) {
+        enableProfile();
     }
 }
 
@@ -70,6 +79,14 @@ void profileRecordHelper(const char* helperName) {
     auto& h = g_helpers[helperName];
     h.name = helperName;
     h.totalCount++;
+    if (runtimeProfileEnabled()) {
+        char callerBuf[160];
+        if (findCurrentJsCaller(callerBuf, sizeof(callerBuf))) {
+            if (h.subSites.size() < 256 || h.subSites.count(callerBuf)) {
+                h.subSites[callerBuf]++;
+            }
+        }
+    }
 }
 
 void profileRecordProp(const char* helperName, uint32_t keyIndex, const void* icSite) {

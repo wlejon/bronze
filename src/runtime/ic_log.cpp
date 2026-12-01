@@ -1,4 +1,5 @@
 #include "runtime/ic_log.h"
+#include "runtime/runtime_profile_umbrella.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -305,13 +306,21 @@ struct AutoIcLogInit {
 
 }  // namespace
 
+void enableIcLog() {
+    static bool s_atexitRegistered = false;
+    g_icLogEnabled = true;
+    if (!s_atexitRegistered) {
+        s_atexitRegistered = true;
+        std::atexit(dumpIcLogReport);
+    }
+}
+
 void initIcLog() {
     if (s_initialized) return;
     s_initialized = true;
     const char* env = std::getenv("BRONZE_IC_LOG");
-    if (env && std::strcmp(env, "1") == 0) {
-        g_icLogEnabled = true;
-        std::atexit(dumpIcLogReport);
+    if ((env && std::strcmp(env, "1") == 0) || runtimeProfileEnabled()) {
+        enableIcLog();
     }
 }
 

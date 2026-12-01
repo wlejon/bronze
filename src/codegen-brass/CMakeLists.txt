@@ -23,6 +23,8 @@ add_library(bronze_codegen_brass STATIC
     brass_backend.cpp
     brass_backend_debug.cpp
     brass_backend_sections.cpp
+    codegen_report.cpp
+    mir_extract.cpp
     size_report.cpp
     brass_symbol_registration.cpp
     brass_tiered_engine.cpp

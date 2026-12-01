@@ -15,6 +15,7 @@
 #include "il/print.h"
 #include "il/verifier.h"
 #include "opt/core/uses.h"
+#include "opt/pipeline/unproven_guards.h"
 #include "support/timings.h"
 
 namespace bronze::opt {
@@ -218,6 +219,9 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
 
     if (!verified(module, options, "after representation selection")) result.ok = false;
     timer.mark("verify");
+    if (options.reportUnprovenGuards) {
+        result.unprovenGuardsReport = analyzeUnprovenGuards(module, options);
+    }
     return result;
 }
 

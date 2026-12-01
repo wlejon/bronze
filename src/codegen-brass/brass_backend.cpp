@@ -5,6 +5,7 @@
 #include "codegen-brass/deopt_sites.h"
 #include "codegen-brass/elem_cells.h"
 #include "codegen-brass/il_to_brass_ast.h"
+#include "codegen-brass/mir_extract.h"
 #include "codegen-brass/native_mir_fusion.h"
 #include "codegen-brass/size_report.h"
 
@@ -380,7 +381,8 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     il2mir::TranslatorOptions options;
     setOptimizationOptions(options, optimize);
     options.run_alias_analysis = optimize;
-    options.enable_tlab = true;
+    options.enable_tlab = !profileRuntime_;
+    options.profile_runtime = profileRuntime_;
     // The TLS block rides in a callee-saved register (bronze_abi_tls.h): the
     // entry loads it, the runtime's rtEnterJs trampoline loads it for every
     // other way in, and generated code reads the allocation window and the
@@ -622,6 +624,29 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
     if (!mirMod) {
         return std::nullopt;
     }
+    if (!inspect_.extractMirPattern.empty()) {
+        std::string extractedMir;
+        std::vector<std::string> matchedNames;
+        std::string extErr;
+        if (!codegen::extractMirFunctions(*mirMod, inspect_.extractMirPattern, extractedMir, matchedNames,
+                                          &extErr)) {
+            diags.error(Span{}, std::move(extErr));
+            return std::nullopt;
+        }
+        if (inspect_.extractMirOutPath.empty() || inspect_.extractMirOutPath == "-") {
+            std::fputs(extractedMir.c_str(), stderr);
+        } else {
+            std::FILE* f = std::fopen(inspect_.extractMirOutPath.c_str(), "wb");
+            if (!f) {
+                diags.error(Span{}, "cannot write extracted MIR to '" + inspect_.extractMirOutPath + "'");
+                return std::nullopt;
+            }
+            std::fwrite(extractedMir.data(), 1, extractedMir.size(), f);
+            std::fclose(f);
+            std::fprintf(stderr, "extracted %zu MIR function(s) to %s\n", matchedNames.size(),
+                         inspect_.extractMirOutPath.c_str());
+        }
+    }
     timer.mark("mir");
 
     const size_t globalCacheCount = globalReadKeys.size();
@@ -674,8 +699,24 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
     // the module-wide `__brass_stack_maps` blob would be a second copy.
     compiler.set_emit_stack_map_symbol(false);
     compiler.set_threads(buildThreads_);
+    if (!inspect_.fnFilter.empty() && (inspect_.dumpMir || inspect_.dumpLir)) {
+        brass::codegen::FunctionDumpOptions dopts;
+        dopts.fn_filter = inspect_.fnFilter;
+        dopts.dump_mir = inspect_.dumpMir;
+        dopts.dump_lir_isel = inspect_.dumpLir;
+        dopts.dump_lir_ra = inspect_.dumpLir;
+        dopts.dump_lir_final = inspect_.dumpLir;
+        compiler.set_dump_options(std::move(dopts));
+    }
     brass::object::ObjectFile obj = compiler.compile(*mirMod);
     mirMod.reset();
+    if (!obj.dump_output.empty()) {
+        std::fputs(obj.dump_output.c_str(), stderr);
+        std::fflush(stderr);
+    }
+    if (inspect_.codegenStats) {
+        codegen::printBronzeCodegenStats(obj, module, uniqueNames, stderr);
+    }
     timer.mark("brass compile");
 
     renameEntrySymbol(obj, entrySymbol_);

@@ -1,0 +1,34 @@
+# Curated fast smoke test tier for inner-loop Bronze iteration (`ctest -L fast`).
+# Covers arithmetic/i32/f64, closures, arrays/typed arrays/push/holes/sort,
+# classes/collections, exceptions/finally, generators, async/await, GC,
+# ICs/megamorphic, inlining, LICM/bounds widening, module literals, regex,
+# and recent Waves 50/51/65 regressions.
+tiers_01_arithmetic
+tiers_02_bitwise
+tiers_08_newton_sqrt
+tiers_09_closures
+tiers_14_array_loop
+tiers_20_mat4_mul
+tiers_23_objects_basic
+tiers_24_shapes_polymorphic
+tiers_25_try_catch_basic
+tiers_27_generator_fibonacci
+tiers_28_async_chain
+tiers_29_generational_churn
+array_hole_proven_run
+array_push_spec
+array_sort_compiled_merge
+class_extends_collection
+closure_loop
+exception_finally_invoke
+gc_copy_order_graph
+ic_fast_split
+ic_hot_megamorphic
+inline_guarded_concat
+loop_invariant_truth
+module_literal_inline
+regexp_unicode_case_folding
+spec_bounds_widen_partway
+wave50_class_fields_slotkeys_bind
+wave51_collection_set_shape_cells_headroom
+wave65_mod_const_string_switch

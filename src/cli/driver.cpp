@@ -21,11 +21,14 @@
 #include "check/static_checker.h"
 #include "check/synth_tests.h"
 #include "cli/driver_helpers.h"
+#include "cli/inspect_cmd.h"
 #include "cli/link.h"
 #include "cli/run.h"
+#include "cli/tfb_inspect.h"
 #include "cli/usage.h"
 #include "codegen/backend.h"
 #include "codegen-brass/brass_backend.h"
+#include "codegen-brass/codegen_report.h"
 #include "il/il.h"
 #include "il/print.h"
 #include "lex/lexer.h"
@@ -81,12 +84,16 @@ bool loadNativeManifest(const std::string& manifestPath, const std::string& nati
 // backend, for every command that compiles or shows a kept module. False
 // with `diags` holding why when the IL failed verification.
 bool runOptimizer(il::Module& module, const std::optional<spec::TypeProfile>& profile, bool optStats,
-                  DiagnosticSink& diags, size_t threads = 0) {
+                  DiagnosticSink& diags, size_t threads = 0,
+                  bool reportUnprovenGuards = false, const std::string& reportFnFilter = {}) {
     opt::OptimizeOptions options;
     options.diags = &diags;
     options.threads = threads;
+    options.reportUnprovenGuards = reportUnprovenGuards;
+    options.reportFnFilter = reportFnFilter;
     const opt::OptimizeResult result = opt::optimizeModule(module, profile ? &*profile : nullptr, options);
     if (optStats) std::fputs(opt::formatOptimizeStats(result).c_str(), stderr);
+    if (!result.unprovenGuardsReport.empty()) std::fputs(result.unprovenGuardsReport.c_str(), stderr);
     return result.ok;
 }
 
@@ -168,7 +175,8 @@ int runIl(const std::string& sourcePath, std::string* outString,
           const std::string& importMapPath,
           const std::string& nativeManifestPath,
           const std::string& nativeLibPath,
-          const std::string& feedbackInPath, bool printLowered, bool optStats) {
+          const std::string& feedbackInPath, bool printLowered, bool optStats,
+          const IlExtraOptions& extra) {
     // The manifests are read before any compilation happens: an unreadable file
     // or a bad line is a fact about the INVOCATION, and burying it after a
     // long compile would report it as late as possible for no reason.
@@ -245,7 +253,8 @@ int runIl(const std::string& sourcePath, std::string* outString,
 
     // The optimised module is the debugging view (what the backend is given);
     // `--lowered` shows lowering's output before the pipeline runs.
-    if (!printLowered && !runOptimizer(*ilModule, feedbackProfile, optStats, diags)) {
+    if (!printLowered && !runOptimizer(*ilModule, feedbackProfile, optStats, diags, 0,
+                                       extra.reportUnprovenGuards, extra.fnFilter)) {
         std::string msg = diags.render(sources);
         if (outString) *outString = msg;
         else std::fputs(msg.c_str(), stderr);
@@ -255,7 +264,7 @@ int runIl(const std::string& sourcePath, std::string* outString,
     reportWarnings(diags, sources);
     inferred.reset();
     astModule.reset();
-    std::string printed = il::print(*ilModule);
+    std::string printed = extra.fnFilter.empty() ? il::print(*ilModule) : il::printFiltered(*ilModule, extra.fnFilter);
     if (outString) {
         *outString = printed;
     } else {
@@ -273,7 +282,8 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
              const std::string& nativeLibPath, const std::string& entryResolvesAs,
              const std::string& targetName, bool publishModules, bool emitDebugInfo,
              const std::string& feedbackInPath,
-             const std::string& harvestOutPath, size_t buildThreads, bool optStats) {
+             const std::string& harvestOutPath, size_t buildThreads, bool optStats,
+             const BuildExtraOptions& extra) {
     // Two output kinds, named on one command line: a fact about the
     // INVOCATION, so it is refused here, before anything is read or compiled,
     // and it names both flags rather than silently letting one win.
@@ -406,7 +416,8 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
 
     inferred.reset();
     astModule.reset();
-    const bool optimized = runOptimizer(*ilModule, feedbackProfile, optStats, diags, buildThreads);
+    const bool optimized = runOptimizer(*ilModule, feedbackProfile, optStats, diags, buildThreads,
+                                        extra.reportUnprovenGuards, extra.fnFilter);
     feedbackProfile.reset();
     timer.mark("optimize");
     if (!optimized) {
@@ -431,6 +442,8 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
     // — and neither linkExecutable nor the bronze_rt.lib search runs, because
     // linking is the one step that belongs to the HOST's toolchain when the
     // object is destined for embedding.
+    codegen::CodegenInspectOptions inspectOpts{extra.fnFilter, extra.dumpMir, extra.dumpLir, extra.dumpAsm,
+                                               extra.codegenStats, extra.extractMirPattern, extra.extractMirOutPath};
     if (emitObj) {
         BrassBackend objBackend;
         if (!entrySymbol.empty()) objBackend.setEntrySymbol(entrySymbol);
@@ -440,6 +453,8 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
         objBackend.setEmitDebugInfo(emitDebugInfo);
         objBackend.setDirectJsCalls(true);
         objBackend.setBuildThreads(buildThreads);
+        objBackend.setProfileRuntime(extra.profileRuntime);
+        objBackend.setInspectOptions(inspectOpts);
         const bool emittedObj = objBackend.emitObject(*ilModule, outputPath, diags);
         timer.mark("codegen");
         timer.total();
@@ -448,6 +463,13 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
             if (errOut) *errOut = msg;
             else std::fputs(msg.c_str(), stderr);
             return 1;
+        }
+        if (extra.dumpAsm && !extra.fnFilter.empty()) {
+            std::vector<std::string> syms;
+            for (const std::string& n : computeUniqueFunctionNames(*ilModule)) {
+                if (n.find(extra.fnFilter) != std::string::npos) syms.push_back(n);
+            }
+            codegen::dumpMatchedAsm(outputPath, syms, stderr);
         }
         return 0;
     }
@@ -463,6 +485,8 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
     backend.setEmitDebugInfo(emitDebugInfo);
     backend.setDirectJsCalls(true);
     backend.setBuildThreads(buildThreads);
+    backend.setProfileRuntime(extra.profileRuntime);
+    backend.setInspectOptions(inspectOpts);
     std::optional<brass::object::ObjectFile> obj = backend.buildObjectFile(*ilModule, diags);
     ilModule.reset();
     timer.mark("codegen");
@@ -483,6 +507,14 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
         if (errOut) *errOut = msg;
         else std::fputs(msg.c_str(), stderr);
         return 1;
+    }
+    if (extra.dumpAsm && !extra.fnFilter.empty()) {
+        std::vector<std::string> syms;
+        for (const auto& f : obj->functions) {
+            if (f.name.find(extra.fnFilter) != std::string::npos) syms.push_back(f.name);
+        }
+        std::string elfPath = emitShared ? outputPath : std::filesystem::path(outputPath).replace_extension(".so").string();
+        codegen::dumpMatchedAsm(elfPath, syms, stderr);
     }
 
     return 0;
@@ -505,8 +537,10 @@ static int runEval(std::string_view code, bool emitDebugInfo = false) {
 
 static int runFileInJit(const std::string& filePath, const std::vector<std::string>& hostGlobals,
                         bool emitDebugInfo, const std::optional<std::string>& classic,
-                        const std::vector<std::string>& scriptArgs) {
-    if (s_runFileInJitFn) return s_runFileInJitFn(filePath, hostGlobals, emitDebugInfo, classic, scriptArgs);
+                        const std::vector<std::string>& scriptArgs, bool profileRuntime) {
+    if (profileRuntime) return s_runFileInJitFn ? s_runFileInJitFn(filePath, hostGlobals, emitDebugInfo, classic, scriptArgs, true)
+                                                : fail("error: run not supported in this build\n");
+    if (s_runFileInJitFn) return s_runFileInJitFn(filePath, hostGlobals, emitDebugInfo, classic, scriptArgs, false);
     return fail("error: run not supported in this build\n");
 }
 
@@ -564,6 +598,7 @@ int runDriver(int argc, char** argv) {
         std::string hostGlobalsPath;
         std::optional<std::string> classic;
         bool emitDebugInfo = false;
+        bool profileRuntime = false;
         std::vector<std::string> scriptArgs;
         for (int i = 2; i < argc; ++i) {
             std::string_view arg = argv[i];
@@ -576,6 +611,8 @@ int runDriver(int argc, char** argv) {
                 // the script (`Bronze.args`) unless they are bronze run flags.
                 if (arg == "-g" || arg == "--debug") {
                     emitDebugInfo = true;
+                } else if (arg == "--profile-runtime") {
+                    profileRuntime = true;
                 } else if (arg == "--classic") {
                     classic = std::string();
                 } else if (arg.rfind("--classic=", 0) == 0) {
@@ -590,6 +627,8 @@ int runDriver(int argc, char** argv) {
             }
             if (arg == "-g" || arg == "--debug") {
                 emitDebugInfo = true;
+            } else if (arg == "--profile-runtime") {
+                profileRuntime = true;
             } else if (arg == "--classic") {
                 classic = std::string();
             } else if (arg.rfind("--classic=", 0) == 0) {
@@ -618,7 +657,7 @@ int runDriver(int argc, char** argv) {
             }
         }
         if (!hasBronze) hostGlobals.push_back("Bronze");
-        return runFileInJit(sourcePath, hostGlobals, emitDebugInfo, classic, scriptArgs);
+        return runFileInJit(sourcePath, hostGlobals, emitDebugInfo, classic, scriptArgs, profileRuntime);
     }
 
 
@@ -647,6 +686,8 @@ int runDriver(int argc, char** argv) {
 
     if (command == "prove-equiv") return dispatchProveEquivArgs(argc, argv);
     if (command == "synth-tests") return dispatchSynthTestsArgs(argc, argv);
+    if (command == "tfb-inspect") return dispatchTfbInspectArgs(argc, argv);
+    if (command == "inspect") return dispatchInspectArgs(argc, argv);
     if (command == "optimize") return check::runOptimizeCli(argc, argv);
     if (command == "audit") return check::runAuditCli(argc, argv);
 
@@ -706,6 +747,7 @@ int runDriver(int argc, char** argv) {
         std::string feedbackInPath;
         bool printLowered = false;
         bool optStats = false;
+        IlExtraOptions ilExtra;
         std::string flagErr;
         for (int i = 2; i < argc; ++i) {
             std::string arg = argv[i];
@@ -713,6 +755,10 @@ int runDriver(int argc, char** argv) {
                 printLowered = true;
             } else if (arg == "--opt-stats") {
                 optStats = true;
+            } else if (arg == "--report-unproven-guards") {
+                ilExtra.reportUnprovenGuards = true;
+            } else if (takeFlagValue(arg, "--fn", i, argc, argv, ilExtra.fnFilter, flagErr)) {
+                if (!flagErr.empty()) return fail(flagErr);
             } else if (arg == "--host-globals") {
                 if (i + 1 < argc) {
                     hostGlobalsPath = argv[++i];
@@ -766,7 +812,7 @@ int runDriver(int argc, char** argv) {
         }
         return runIl(sourcePath, nullptr, hostGlobalsPath, moduleRoots, importMapPath,
                      nativeManifestPath, {}, feedbackInPath,
-                     printLowered, optStats);
+                     printLowered, optStats, ilExtra);
     }
 
     if (command == "build") {
@@ -790,11 +836,28 @@ int runDriver(int argc, char** argv) {
         std::string harvestOutPath;
         std::string jobsText;
         std::string flagErr;
+        BuildExtraOptions buildExtra;
 
         for (int i = 2; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "-g" || arg == "--debug") {
                 emitDebugInfo = true;
+            } else if (arg == "--dump-mir") {
+                buildExtra.dumpMir = true;
+            } else if (arg == "--dump-lir") {
+                buildExtra.dumpLir = true;
+            } else if (arg == "--dump-asm") {
+                buildExtra.dumpAsm = true;
+            } else if (arg == "--codegen-stats") {
+                buildExtra.codegenStats = true;
+            } else if (arg == "--report-unproven-guards") {
+                buildExtra.reportUnprovenGuards = true;
+            } else if (arg == "--profile-runtime") {
+                buildExtra.profileRuntime = true;
+            } else if (takeFlagValue(arg, "--fn", i, argc, argv, buildExtra.fnFilter, flagErr) ||
+                       takeFlagValue(arg, "--extract-mir", i, argc, argv, buildExtra.extractMirPattern, flagErr) ||
+                       takeFlagValue(arg, "--extract-mir-out", i, argc, argv, buildExtra.extractMirOutPath, flagErr)) {
+                if (!flagErr.empty()) return fail(flagErr);
             } else if (arg == "--target") {
                 if (i + 1 < argc) {
                     targetName = argv[++i];
@@ -902,7 +965,7 @@ int runDriver(int argc, char** argv) {
                         emitShared, retainFnSource, importMapPath,
                         nativeManifestPath, {}, {},
                         targetName, publishModules, emitDebugInfo,
-                        feedbackInPath, harvestOutPath, buildThreads, optStats);
+                        feedbackInPath, harvestOutPath, buildThreads, optStats, buildExtra);
     }
 
     return fail(kUsage);

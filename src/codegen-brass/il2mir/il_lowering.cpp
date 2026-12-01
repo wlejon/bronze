@@ -425,6 +425,9 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
             if (fn_name == "main") {
                 Value* tls = b.build_call("bronze_tls_enter", Type::i64(), {});
                 b.build_pinned_tls_write(tls);
+                if (options_.profile_runtime) {
+                    b.build_call("bronze_enable_runtime_profile", Type::void_type(), {});
+                }
             } else if (fn_ast.is_coroutine_body()) {
                 Value* tls = b.build_call("bronze_tls_block_addr", Type::i64(), {});
                 b.build_pinned_tls_write(tls);

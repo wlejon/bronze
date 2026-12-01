@@ -17,12 +17,12 @@ using RunEvalFn = int (*)(std::string_view, bool);
 // for one script).
 using RunFileInJitFn = int (*)(const std::string&, const std::vector<std::string>&,
                               bool, const std::optional<std::string>&,
-                              const std::vector<std::string>&);
+                              const std::vector<std::string>&, bool);
 
 void registerRunHooks(RunEvalFn evalFn, RunFileInJitFn fileFn);
 int runEvalReal(std::string_view code, bool emitDebugInfo = false);
 int runFileInJitReal(const std::string& filePath, const std::vector<std::string>& hostGlobals,
                      bool emitDebugInfo, const std::optional<std::string>& classic,
-                     const std::vector<std::string>& scriptArgs = {});
+                     const std::vector<std::string>& scriptArgs = {}, bool profileRuntime = false);
 
 }  // namespace bronze::cli

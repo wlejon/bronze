@@ -128,6 +128,7 @@ struct TranslatorOptions {
     bool enable_loop_tile = true;
     size_t tile_size = 16;
     bool enable_tlab = false;
+    bool profile_runtime = false;
     bool dump_ic_stats = false;
     bool enable_wbe = true;
     bool dump_wbe_stats = false;

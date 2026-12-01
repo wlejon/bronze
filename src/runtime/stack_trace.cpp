@@ -696,6 +696,27 @@ void bronze_install_stack(Value errorObj, Value skipFn) {
         /*writable=*/true, /*configurable=*/true);
 }
 
+bool findCurrentJsCaller(char* outBuf, size_t outSize) {
+    if (!outBuf || outSize == 0) return false;
+#if defined(BRASS_NATIVE_UNWIND)
+    brass::UnwindRowCacheScope row_cache;
+    brass::NativeUnwindFrame cur;
+    bool have = brass::brass_capture_frame(cur, 1);
+    for (int step = 0; have && step < 8; ++step) {
+        if (cur.sp < 0x1000 || cur.ip < 0x1000) break;
+        void* call_pc = reinterpret_cast<void*>(cur.ip - 1);
+        CodeSite site;
+        if (!brass::brass_native_frame_deoptimized(cur.ip) && find_code_site(call_pc, site) && site.desc) {
+            const char* fn = (site.desc->name && site.desc->name[0]) ? site.desc->name : "(anon)";
+            std::snprintf(outBuf, outSize, "@%s:%u", fn, site.line);
+            return true;
+        }
+        have = brass::brass_unwind_step(cur);
+    }
+#endif
+    return false;
+}
+
 }  // namespace bronze::runtime
 
 extern "C" void bronze_register_code_ranges(const void* ranges, uint32_t count) {

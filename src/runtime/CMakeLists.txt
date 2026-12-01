@@ -15,6 +15,7 @@ bronze_add_module(runtime
         ${_bronze_enter_js_source}
         profile.cpp
         ic_log.cpp
+        runtime_profile_umbrella.cpp
         symbolize.cpp
         sampler.cpp
         stack_sampling.cpp

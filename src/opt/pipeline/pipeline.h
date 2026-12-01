@@ -59,6 +59,10 @@ struct OptimizeOptions {
     // Threads the per-function steps may use (0: the machine's); the
     // module they leave does not depend on it.
     size_t threads = 0;
+    // Post-optimization diagnostic reporting surviving guards/checks in hot loops.
+    bool reportUnprovenGuards = false;
+    std::string reportFnFilter;
+    uint32_t reportTopN = 30;
 };
 
 struct OptimizeResult {
@@ -73,6 +77,7 @@ struct OptimizeResult {
     RedundancyStats redundancy;
     // Step 4, its closing redundancy run in `repr.redundancy`.
     ReprStats repr;
+    std::string unprovenGuardsReport;
 
     // The profile read is this module's: its harvest was taken from a build
     // that numbered its sites as this one does, or it speculated a function.

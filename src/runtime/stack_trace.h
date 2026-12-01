@@ -41,4 +41,8 @@ bool outer_code_site(CodeSite& site);
 std::string bronze_format_stack_trace(Value errorObj, Value skipFn = Value::fromUndefined());
 void bronze_install_stack(Value errorObj, Value skipFn = Value::fromUndefined());
 
+// Walks up to a few native frames to name the innermost compiled JS caller
+// (`@fnName:line`) for runtime profiling without JS heap allocations.
+bool findCurrentJsCaller(char* outBuf, size_t outSize);
+
 }  // namespace bronze::runtime

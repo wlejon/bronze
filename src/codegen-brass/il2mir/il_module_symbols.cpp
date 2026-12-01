@@ -63,6 +63,7 @@ void register_all_module_external_symbols(Module* mod, const std::string& entry_
         "bronze_dynamic_bitnot",
         "sin", "cos", "sqrt", "fabs", "floor", "ceil", "trunc", "brass_sin_f64", "brass_cos_f64",
         "brass_sincos_f64", "bronze_math_random_f64",
+        "bronze_enable_runtime_profile",
     };
     for (const char* sym : kSymbols) {
         mod->add_external_symbol(sym);

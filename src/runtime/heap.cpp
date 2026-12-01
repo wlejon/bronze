@@ -17,6 +17,7 @@
 #include "runtime/gc.h"
 #include "runtime/heap_trace.h"
 #include "runtime/key_list.h"
+#include "runtime/runtime_profile_umbrella.h"
 #include "runtime/stack_locals.h"
 #include "runtime/tls_block.h"
 
@@ -109,6 +110,7 @@ bool envIsOn(const char* name) {
 // pause totals and maxima, and bytes allocated.
 struct GcLog {
     bool enabled{false};
+    bool atexitRegistered{false};
     const brass::gc::Heap* heap{nullptr};
     std::chrono::steady_clock::time_point start;
 };
@@ -264,13 +266,24 @@ Heap::Heap() : gc_(std::make_unique<brass::gc::Heap>(bronzeHeapConfig())) {
         runtime::elemCacheSweepIdent(0, UINTPTR_MAX);
     }
 
-    if (envIsOne("BRONZE_GC_LOG") && !g_gcLog.enabled) {
-        g_gcLog.enabled = true;
+    if (!g_gcLog.heap) {
         g_gcLog.heap = gc_.get();
         g_gcLog.start = std::chrono::steady_clock::now();
+    }
+    if (envIsOne("BRONZE_GC_LOG") || bronze::runtime::runtimeProfileEnabled()) {
+        bronze::runtime::armGcLogReport();
+    }
+}
+
+namespace runtime {
+void armGcLogReport() {
+    g_gcLog.enabled = true;
+    if (!g_gcLog.atexitRegistered) {
+        g_gcLog.atexitRegistered = true;
         std::atexit(dumpGcLog);
     }
 }
+}  // namespace runtime
 
 Heap::~Heap() {
     if (bound_) {
@@ -285,7 +298,10 @@ Heap::~Heap() {
         for (uint32_t i = 0; i < 4; ++i) tls->collection_brands[i] = 0;
         if (brass::gc::Heap::current() == gc_.get()) brass::gc::Heap::set_current(nullptr);
     }
-    if (g_gcLog.heap == gc_.get()) g_gcLog.enabled = false;
+    if (g_gcLog.heap == gc_.get()) {
+        g_gcLog.enabled = false;
+        g_gcLog.heap = nullptr;
+    }
     gc_detail::BarrierHeaps& barrier = gc_detail::t_barrierHeaps;
     for (uint32_t i = 0; i < barrier.count; ++i) {
         if (barrier.heaps[i] != gc_.get()) continue;

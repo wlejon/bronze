@@ -75,12 +75,27 @@ const envJobs = parseInt(Bronze.getenv('BRONZE_TEST_JOBS') || '', 10);
 const defaultJobs = (envJobs > 0 ? envJobs : Math.min(Bronze.cpuCount(), 12));
 const jobs = Math.max(1, parseInt(takeOption('--jobs', String(defaultJobs)), 10) || defaultJobs);
 const work = Bronze.path.resolve(takeOption('--work', Bronze.path.join(Bronze.fs.tempDir(), 'bronze-oracle')));
+const manifestPath = takeOption('--manifest', '');
 const filters = rawArgs.slice();
 
 const casesDir = Bronze.path.join(oracleDir, 'cases');
 const caseModes = modes.filter(m => m !== 'threejs' && m !== 'pixi');
 const runThreeJs = modes.includes('threejs');
 const runPixi = modes.includes('pixi');
+
+let manifestCases = null;
+if (manifestPath) {
+  if (!Bronze.fs.isFile(manifestPath)) {
+    console.error('manifest not found: ' + manifestPath);
+    Bronze.exit(2);
+  }
+  manifestCases = new Set(
+    splitLines(Bronze.fs.readText(manifestPath))
+      .map(s => s.trim())
+      .filter(s => s && !s.startsWith('#'))
+      .map(s => (s.endsWith('.js') ? s.slice(0, -3) : s))
+  );
+}
 
 let names = [];
 if (caseModes.length > 0) {
@@ -90,12 +105,23 @@ if (caseModes.length > 0) {
     .filter(f => f.endsWith('.js') && expectedSet.has(f.slice(0, -3) + '.expected'))
     .map(f => f.slice(0, -3))
     .sort();
-  const unmatched = filters.filter(f => !every.some(n => n.includes(f)));
+  if (manifestCases) {
+    const missing = [];
+    for (const c of manifestCases) {
+      if (!every.includes(c)) missing.push(c);
+    }
+    if (missing.length > 0) {
+      console.error('manifest cases missing from ' + casesDir + ': ' + missing.join(', '));
+      Bronze.exit(2);
+    }
+  }
+  const pool = manifestCases ? every.filter(n => manifestCases.has(n)) : every;
+  const unmatched = filters.filter(f => !pool.some(n => n.includes(f)));
   if (unmatched.length > 0) {
     console.log('no case under ' + casesDir + ' has a name containing: ' + unmatched.join(', '));
     Bronze.exit(2);
   }
-  names = filters.length === 0 ? every : every.filter(n => filters.some(f => n.includes(f)));
+  names = filters.length === 0 ? pool : pool.filter(n => filters.some(f => n.includes(f)));
 }
 
 // ---- Async process scheduler over Bronze.spawn + Bronze.waitAny -------------

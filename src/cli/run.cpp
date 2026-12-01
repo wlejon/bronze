@@ -10,6 +10,7 @@
 #include "host/cli_sys.h"
 #include "runtime/exception.h"
 #include "runtime/gc.h"
+#include "runtime/runtime_profile_umbrella.h"
 #include "runtime/sampler.h"
 
 namespace bronze::cli {
@@ -42,8 +43,9 @@ int runEvalReal(std::string_view code, bool emitDebugInfo) {
 
 int runFileInJitReal(const std::string& filePath, const std::vector<std::string>& hostGlobals,
                      bool emitDebugInfo, const std::optional<std::string>& classic,
-                     const std::vector<std::string>& scriptArgs) {
+                     const std::vector<std::string>& scriptArgs, bool profileRuntime) {
     embed::setupIo();
+    if (profileRuntime) runtime::enableRuntimeProfile();
     // This thread runs the program's JIT-compiled JS: the same note the
     // standalone main and the embed entry make, so BRONZE_SAMPLE=1 profiles
     // a `bronze run` exactly as it profiles a built program. A no-op unless

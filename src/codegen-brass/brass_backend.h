@@ -7,6 +7,7 @@
 #include <brass/object/macho_writer.hpp>
 #include <brass/object/object_writer.hpp>
 #include "codegen/backend.h"
+#include "codegen-brass/codegen_report.h"
 
 namespace brass {
 struct PassPipelineOptions;
@@ -106,6 +107,10 @@ public:
     // object's bytes are the same at any count.
     void setBuildThreads(size_t threads) { buildThreads_ = threads; }
     size_t buildThreads() const { return buildThreads_; }
+    void setInspectOptions(codegen::CodegenInspectOptions opts) { inspect_ = std::move(opts); }
+    const codegen::CodegenInspectOptions& inspectOptions() const { return inspect_; }
+    void setProfileRuntime(bool on) { profileRuntime_ = on; }
+    bool profileRuntime() const { return profileRuntime_; }
     // A build made to be harvested whose harvest a host names at load
     // (eval::buildModule: an app's AOT module, whose profile is written
     // beside it) rather than through il::Module::harvestOutPath: it keeps
@@ -174,6 +179,8 @@ private:
     // The image buildObjectFile is building: its interpreted functions
     // (il2mir::TranslatorOptions::interpreted), empty for none.
     std::vector<uint32_t> interpreted_;
+    codegen::CodegenInspectOptions inspect_;
+    bool profileRuntime_ = false;
 };
 
 // Per IL function, the name it is compiled under ("main" for the entry).

@@ -7,6 +7,23 @@
 
 namespace bronze::cli {
 
+struct IlExtraOptions {
+    std::string fnFilter;
+    bool reportUnprovenGuards = false;
+};
+
+struct BuildExtraOptions {
+    std::string fnFilter;
+    bool dumpMir = false;
+    bool dumpLir = false;
+    bool dumpAsm = false;
+    std::string extractMirPattern;
+    std::string extractMirOutPath;
+    bool codegenStats = false;
+    bool reportUnprovenGuards = false;
+    bool profileRuntime = false;
+};
+
 int runTypes(const std::string& sourcePath, std::string* outString = nullptr,
              const std::vector<modules::ModuleRoot>& moduleRoots = {},
              const std::string& importMapPath = {});
@@ -54,7 +71,8 @@ int runIl(const std::string& sourcePath, std::string* outString = nullptr,
           // the backend is given.
           bool printLowered = false,
           // `--opt-stats`: the pipeline's counts on stderr.
-          bool optStats = false);
+          bool optStats = false,
+          const IlExtraOptions& extra = {});
 // `nativeManifestPath` is `--native-manifest`: the JSON embed::writeNativeManifest
 // printed from a host's registry (or a directory of them), naming the JS paths
 // the program may call as direct native calls and their C signatures
@@ -132,7 +150,8 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath,
              // hardware thread. The output does not depend on it.
              size_t buildThreads = 0,
              // `--opt-stats`: the optimiser pipeline's counts on stderr.
-             bool optStats = false);
+             bool optStats = false,
+             const BuildExtraOptions& extra = {});
 int runDriver(int argc, char** argv);
 
 }  // namespace bronze::cli

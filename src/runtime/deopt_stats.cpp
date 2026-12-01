@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
+#include "runtime/runtime_profile_umbrella.h"
 
 namespace {
 
@@ -98,20 +99,34 @@ void report() {
 
 }  // namespace
 
+namespace bronze::runtime {
+
+void armDeoptStatsReport() {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    if (!s.armed) {
+        s.armed = true;
+        std::atexit(report);
+    }
+}
+
+}  // namespace bronze::runtime
+
 extern "C" void bronze_register_deopt_counts(uint64_t* counts, const char* text, uint32_t generics, uint32_t sites,
                                              uint64_t retireAfter, uint64_t optimisticAfter) {
+    if (counts == nullptr || text == nullptr) return;
+    {
+        State& s = state();
+        std::lock_guard<std::mutex> lock(s.mu);
+        // A module instance registered again (its init ran twice) replaces itself.
+        std::erase_if(s.tables, [counts](const Table& t) { return t.counts == counts; });
+        s.tables.push_back({counts, text, generics, sites, retireAfter, optimisticAfter});
+    }
     static const bool wanted = [] {
         const char* v = std::getenv("BRONZE_DEOPT_STATS");
         return v != nullptr && std::strcmp(v, "1") == 0;
     }();
-    if (!wanted || counts == nullptr || text == nullptr) return;
-    State& s = state();
-    std::lock_guard<std::mutex> lock(s.mu);
-    // A module instance registered again (its init ran twice) replaces itself.
-    std::erase_if(s.tables, [counts](const Table& t) { return t.counts == counts; });
-    s.tables.push_back({counts, text, generics, sites, retireAfter, optimisticAfter});
-    if (!s.armed) {
-        s.armed = true;
-        std::atexit(report);
+    if (wanted || bronze::runtime::runtimeProfileEnabled()) {
+        bronze::runtime::armDeoptStatsReport();
     }
 }

@@ -279,6 +279,15 @@ if(BRONZE_IS_TOP_LEVEL)
                 --cases-dir "${CMAKE_CURRENT_SOURCE_DIR}/tests/oracle"
                 --modes pixi)
     set_tests_properties(oracle_pixi PROPERTIES LABELS "pixi")
+
+    add_test(NAME oracle_fast
+        COMMAND "${_bronze_oracle_exe}"
+                --bronze $<TARGET_FILE:bronze>
+                --cases-dir "${CMAKE_CURRENT_SOURCE_DIR}/tests/oracle"
+                --modes run,aot,profile,switch
+                --manifest "${CMAKE_CURRENT_SOURCE_DIR}/tests/oracle/fast_manifest.txt"
+                --work "${CMAKE_BINARY_DIR}/oracle/work-fast")
+    set_tests_properties(oracle_fast PROPERTIES LABELS "fast")
 endif()
 
 

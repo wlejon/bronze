@@ -29,10 +29,14 @@ static std::string formatBlockTarget(const BlockTarget& target) {
     return out;
 }
 
-std::string print(const Module& module, const std::vector<std::string>& fnNames) {
+static std::string printImpl(const Module& module, const std::vector<std::string>& fnNames,
+                             std::string_view fnFilter) {
     auto getFnName = [&](size_t idx) -> std::string {
         if (idx < fnNames.size() && !fnNames[idx].empty()) return fnNames[idx];
         return idx < module.functions.size() ? module.functions[idx].name : "?";
+    };
+    auto matchesFilter = [&](size_t idx) -> bool {
+        return fnFilter.empty() || getFnName(idx).find(fnFilter) != std::string::npos;
     };
     std::string out = "module " + module.name + "\n";
     // The native import table and the declarations that reach it, before any
@@ -62,7 +66,7 @@ std::string print(const Module& module, const std::vector<std::string>& fnNames)
     }
     for (size_t fnIdx = 0; fnIdx < module.functions.size(); ++fnIdx) {
         const auto& fn = module.functions[fnIdx];
-        if (!fn.isExternal) continue;
+        if (!fn.isExternal || !matchesFilter(fnIdx)) continue;
         out += "extern func " + getFnName(fnIdx) + "(";
         for (size_t i = 0; i < fn.params.size(); ++i) {
             if (i > 0) out += ", ";
@@ -72,7 +76,7 @@ std::string print(const Module& module, const std::vector<std::string>& fnNames)
     }
     for (size_t fnIdx = 0; fnIdx < module.functions.size(); ++fnIdx) {
         const auto& fn = module.functions[fnIdx];
-        if (fn.blocks.empty()) continue;
+        if (fn.blocks.empty() || !matchesFilter(fnIdx)) continue;
         out += "\nfunc " + getFnName(fnIdx) + "(";
         for (size_t i = 0; i < fn.params.size(); ++i) {
             if (i > 0) out += ", ";
@@ -820,6 +824,15 @@ std::string print(const Module& module, const std::vector<std::string>& fnNames)
         out += "}\n";
     }
     return out;
+}
+
+std::string print(const Module& module, const std::vector<std::string>& fnNames) {
+    return printImpl(module, fnNames, {});
+}
+
+std::string printFiltered(const Module& module, std::string_view fnPattern,
+                          const std::vector<std::string>& fnNames) {
+    return printImpl(module, fnNames, fnPattern);
 }
 
 }  // namespace bronze::il
