@@ -878,7 +878,7 @@ static uint64_t elemGetHelperBody(uint64_t objBits, uint64_t idxBits) {
                     } else if (sh->prototypeValue().isNull()) {
                         return BRONZE_ABI_UNDEFINED_BITS;
                     }
-                } else if (sh->prototypeValue().isNull()) {
+                } else {
                     PropertyInfo info;
                     if (sh->lookupProperty(PropertyKey::forString(strKey), info)) {
                         if (!info.accessor) {
@@ -889,13 +889,36 @@ static uint64_t elemGetHelperBody(uint64_t objBits, uint64_t idxBits) {
                             }
                             return plainObj->getSlot(info.slot).rawBits();
                         }
-                    } else if (!strKey->isArena()) {
+                    } else if (sh->prototypeValue().isNull() && !strKey->isArena()) {
                         return BRONZE_ABI_UNDEFINED_BITS;
                     }
                 }
             }
         } else if (plainHdr->flags == HeapKind::Function) {
             return rtFunctionMember(objVal, Value(idxBits).asString<StringHeader>(), /*site=*/nullptr);
+        }
+    }
+    if (objVal.isObject() && Value(idxBits).isNumber()) {
+        HeapObjectHeader* plainHdr = objVal.asObject<HeapObjectHeader>();
+        if (plainHdr->flags == HeapKind::Plain) {
+            auto* plainObj = reinterpret_cast<ObjectHeader*>(plainHdr);
+            Shape* sh = plainObj->shape;
+            if (sh && sh->isDictionary() && plainObj->internalSlotCount() == 0) {
+                const double d = Value(idxBits).asNumber();
+                if (d >= 0.0 && d < 1024.0) {
+                    const uint32_t u = static_cast<uint32_t>(d);
+                    if (static_cast<double>(u) == d) {
+                        if (const Value small = rtSmallIntString(u); small.isString()) {
+                            if (const DictEntry* de = sh->dict->find(
+                                    PropertyKey::forString(small.asString<StringHeader>()))) {
+                                if (!de->accessor) return plainObj->getSlot(de->slot).rawBits();
+                            } else if (sh->prototypeValue().isNull()) {
+                                return BRONZE_ABI_UNDEFINED_BITS;
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     {

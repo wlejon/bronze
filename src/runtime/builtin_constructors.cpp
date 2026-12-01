@@ -265,6 +265,17 @@ uint64_t stringConstructor(uint64_t, uint64_t, uint32_t argc, const uint64_t* ar
     return rtToStringValue(value).rawBits();
 }
 
+static inline uint16_t fastToUint16(double n) {
+    if (n >= 0.0 && n < 65536.0) return static_cast<uint16_t>(n);
+    if (n > -2147483648.0 && n < 2147483648.0) {
+        return static_cast<uint16_t>(static_cast<int32_t>(n));
+    }
+    if (std::isnan(n) || std::isinf(n)) return 0;
+    const double wrapped = std::fmod(std::trunc(n), 65536.0);
+    return static_cast<uint16_t>(
+        static_cast<int32_t>(wrapped < 0 ? wrapped + 65536.0 : wrapped));
+}
+
 // 22.1.2.1. Each argument is ToUint16, so `String.fromCharCode(65, 66)` is
 // "AB" and a value outside the range wraps rather than being clamped or
 // rejected — the truncation ECMA-262 7.1.7 specifies.
@@ -272,12 +283,12 @@ uint64_t stringFromCharCode(uint64_t, uint64_t, uint32_t argc, const uint64_t* a
     if (argc == 0) return Value::fromString(StringHeader::emptyInArena(rtArena())).rawBits();
     if (argc == 1 && Value(argv[0]).isNumber()) {
         const double n = Value(argv[0]).asNumber();
-        uint16_t code = 0;
-        if (!std::isnan(n) && !std::isinf(n)) {
-            const double wrapped = std::fmod(std::trunc(n), 65536.0);
-            code = static_cast<uint16_t>(
-                static_cast<int32_t>(wrapped < 0 ? wrapped + 65536.0 : wrapped));
+        if (n >= 0.0 && n < 256.0) {
+            return Value::fromString(
+                       StringHeader::latin1CharInArena(rtArena(), static_cast<uint8_t>(n)))
+                .rawBits();
         }
+        const uint16_t code = fastToUint16(n);
         if (code <= 0xFF) {
             return Value::fromString(
                        StringHeader::latin1CharInArena(rtArena(), static_cast<uint8_t>(code)))
@@ -285,21 +296,44 @@ uint64_t stringFromCharCode(uint64_t, uint64_t, uint32_t argc, const uint64_t* a
         }
         return Value::fromString(StringHeader::createUTF16(rtHeap(), &code, 1)).rawBits();
     }
+    if (argc >= 2 && argc <= 64) {
+        uint16_t units[64];
+        bool allNumbers = true;
+        bool allLatin1 = true;
+        for (uint32_t i = 0; i < argc; ++i) {
+            const Value v(argv[i]);
+            if (!v.isNumber()) {
+                allNumbers = false;
+                break;
+            }
+            const uint16_t u = fastToUint16(v.asNumber());
+            units[i] = u;
+            if (u > 0xFF) allLatin1 = false;
+        }
+        if (allNumbers) {
+            if (allLatin1) {
+                if (HeapObjectHeader* h = rtHeap().tryAllocateLeafUninitialized(
+                        2 * sizeof(uint32_t) + static_cast<size_t>(argc) + 1, Tag::String)) {
+                    auto* out = reinterpret_cast<StringHeader*>(h);
+                    out->header.flags = 0;
+                    out->length = argc;
+                    out->flags = 0;
+                    char* text = out->latin1Data();
+                    for (uint32_t i = 0; i < argc; ++i) text[i] = static_cast<char>(units[i]);
+                    text[argc] = '\0';
+                    return Value::fromString(out).rawBits();
+                }
+            }
+            return rtStringFromUnits(units, argc).rawBits();
+        }
+    }
     RootedArgs args(argc, argv);
     std::vector<uint16_t> units;
     units.reserve(args.count());
     for (uint32_t i = 0; i < args.count(); ++i) {
-        const double n = rtToNumber(args[i]);
         // ToUint16 (7.1.7): NaN and the infinities are 0, everything else
         // truncates towards zero and takes the low sixteen bits.
-        if (std::isnan(n) || std::isinf(n)) {
-            units.push_back(0);
-            continue;
-        }
-        const double truncated = std::trunc(n);
-        const double wrapped = std::fmod(truncated, 65536.0);
-        units.push_back(static_cast<uint16_t>(
-            static_cast<int32_t>(wrapped < 0 ? wrapped + 65536.0 : wrapped)));
+        units.push_back(fastToUint16(rtToNumber(args[i])));
     }
     return rtStringFromUnits(units).rawBits();
 }

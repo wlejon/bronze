@@ -39,12 +39,14 @@
 #include "runtime/native_base.h"
 #include "runtime/object.h"
 #include "runtime/proxy.h"
+#include "runtime/realm.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
 #include "runtime/rt_receivers.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/selfhost.h"
 #include "runtime/string.h"
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
@@ -59,6 +61,52 @@ static uint64_t reflectApply(uint64_t, uint64_t, uint32_t argc, const uint64_t* 
     Value target(argv[0]);
     Value thisArg(argv[1]);
     Value argsList(argv[2]);
+    if (target.isObject() && target.asObject<HeapObjectHeader>()->flags == HeapKind::Function &&
+        argsList.isObject() && argsList.asObject<HeapObjectHeader>()->flags == HeapKind::Array &&
+        !rtArrayChainHoldsIndex(argsList)) {
+        const auto* fnHdr = target.asObject<FunctionHeader>();
+        const auto* arr = argsList.asObject<ArrayHeader>();
+        const uint32_t count = arr->length;
+        const bool isJs =
+            !fnHdr->isNativeCode() || rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code));
+        if ((fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
+            rtEntersWithoutScope(fnHdr) &&
+            (isJs ? (fnHdr->arity <= 16) : (fnHdr->arity == 0 || count >= fnHdr->arity))) {
+            if (count == 0) {
+                uint64_t stackArgs[16];
+                uint32_t callArgc = 0;
+                if (isJs && fnHdr->arity > 0) {
+                    const uint64_t undefBits = Value::fromUndefined().rawBits();
+                    for (uint32_t i = 0; i < fnHdr->arity; ++i) stackArgs[i] = undefBits;
+                    callArgc = fnHdr->arity;
+                }
+                return isJs ? rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg.rawBits(),
+                                        callArgc, callArgc > 0 ? stackArgs : nullptr)
+                            : fnHdr->code(fnHdr->env_record.rawBits(), thisArg.rawBits(), 0,
+                                          nullptr);
+            }
+            if (count <= 16 && arr->elements.isPointer() && arr->head_offset <= arr->capacity &&
+                count <= arr->capacity - arr->head_offset) {
+                uint64_t stackArgs[16];
+                const Value* src = arr->elementsData();
+                const uint64_t holeBits = Value::fromHole().rawBits();
+                const uint64_t undefBits = Value::fromUndefined().rawBits();
+                for (uint32_t i = 0; i < count; ++i) {
+                    const uint64_t bits = src[i].rawBits();
+                    stackArgs[i] = bits == holeBits ? undefBits : bits;
+                }
+                uint32_t callArgc = count;
+                if (isJs && count < fnHdr->arity) {
+                    for (uint32_t i = count; i < fnHdr->arity; ++i) stackArgs[i] = undefBits;
+                    callArgc = fnHdr->arity;
+                }
+                return isJs ? rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg.rawBits(),
+                                        callArgc, stackArgs)
+                            : fnHdr->code(fnHdr->env_record.rawBits(), thisArg.rawBits(), count,
+                                          stackArgs);
+            }
+        }
+    }
     // 28.1.1 step 1 is IsCallable, which a proxy over a function satisfies
     // (10.5.14): the call below then reaches its `apply` trap.
     if (!rtIsCallableValue(target)) {

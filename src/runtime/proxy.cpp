@@ -17,6 +17,7 @@
 // before any later step uses a result.
 
 #include <cstring>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -550,39 +551,85 @@ Value argumentsArrayFromRooted(const RootedBlock& incoming) {
     return arr.get();
 }
 
-bool proxyHandlerApplyAbsent(ObjectHeader* hObj) {
-    if (hObj->shape == nullptr || hObj->shape->isDictionary()) return false;
+enum class ApplyLookup : uint8_t { Slow, Absent, OwnSlot };
+
+ApplyLookup proxyHandlerApplyLookup(ObjectHeader* hObj, uint32_t& outSlot) {
+    if (hObj->shape == nullptr || hObj->shape->isDictionary()) return ApplyLookup::Slow;
     const uint64_t epoch = protoMutationEpoch();
     static thread_local const Shape* t_applyShape = nullptr;
     static thread_local uint64_t t_applyEpoch = 0;
-    static thread_local bool t_applyAbsent = false;
-    if (hObj->shape == t_applyShape && epoch == t_applyEpoch) return t_applyAbsent;
+    static thread_local ApplyLookup t_applyState = ApplyLookup::Slow;
+    static thread_local uint32_t t_applySlot = 0;
+    if (hObj->shape == t_applyShape && epoch == t_applyEpoch) {
+        outSlot = t_applySlot;
+        return t_applyState;
+    }
 
     const Shape* const startShape = hObj->shape;
     const PropertyKey applyKey = PropertyKey::forString(internedTrapKey("apply"));
+    PropertyInfo ownInfo;
+    if (startShape->lookupProperty(applyKey, ownInfo)) {
+        const ApplyLookup state =
+            ownInfo.accessor ? ApplyLookup::Slow : ApplyLookup::OwnSlot;
+        t_applyShape = startShape;
+        t_applyEpoch = epoch;
+        t_applyState = state;
+        t_applySlot = ownInfo.slot;
+        outSlot = ownInfo.slot;
+        return state;
+    }
     const Shape* sh = startShape;
     for (int step = 0; step < 16; ++step) {
-        if (sh == nullptr || sh->isDictionary() || sh->uncacheable) return false;
-        PropertyInfo info;
-        if (sh->lookupProperty(applyKey, info)) {
-            t_applyShape = startShape;
-            t_applyEpoch = epoch;
-            t_applyAbsent = false;
-            return false;
+        if (sh == nullptr || sh->isDictionary() || sh->uncacheable) return ApplyLookup::Slow;
+        if (step > 0) {
+            PropertyInfo info;
+            if (sh->lookupProperty(applyKey, info)) {
+                t_applyShape = startShape;
+                t_applyEpoch = epoch;
+                t_applyState = ApplyLookup::Slow;
+                t_applySlot = 0;
+                return ApplyLookup::Slow;
+            }
         }
         const Value proto = sh->root ? sh->root->prototype : Value::fromNull();
         if (proto.isNull() || proto.isUndefined()) {
             t_applyShape = startShape;
             t_applyEpoch = epoch;
-            t_applyAbsent = true;
-            return true;
+            t_applyState = ApplyLookup::Absent;
+            t_applySlot = 0;
+            return ApplyLookup::Absent;
         }
         if (!proto.isObject() || proto.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) {
-            return false;
+            return ApplyLookup::Slow;
         }
         sh = proto.asObject<ObjectHeader>()->shape;
     }
-    return false;
+    return ApplyLookup::Slow;
+}
+
+uint64_t forwardProxyTargetCall(Value targetVal, Value thisArg, uint32_t argc,
+                                const uint64_t* argv) {
+    if (targetVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+        const auto* fnHdr = targetVal.asObject<FunctionHeader>();
+        const bool isJs = !fnHdr->isNativeCode() ||
+                          rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code));
+        if ((fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
+            rtEntersWithoutScope(fnHdr) &&
+            (isJs ? (fnHdr->arity <= 8) : (fnHdr->arity == 0 || argc >= fnHdr->arity))) {
+            if (isJs && argc < fnHdr->arity) {
+                uint64_t stackArgs[8];
+                const uint64_t undefBits = Value::fromUndefined().rawBits();
+                for (uint32_t i = 0; i < argc; ++i) stackArgs[i] = argv[i];
+                for (uint32_t i = argc; i < fnHdr->arity; ++i) stackArgs[i] = undefBits;
+                return rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg.rawBits(),
+                                 fnHdr->arity, stackArgs);
+            }
+            return isJs ? rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg.rawBits(),
+                                    argc, argv)
+                        : fnHdr->code(fnHdr->env_record.rawBits(), thisArg.rawBits(), argc, argv);
+        }
+    }
+    return bronze_dynamic_call(targetVal.rawBits(), thisArg.rawBits(), argc, argv);
 }
 
 }  // namespace
@@ -590,31 +637,71 @@ bool proxyHandlerApplyAbsent(ObjectHeader* hObj) {
 uint64_t rtProxyCall(Value proxyVal, Value thisArg, uint32_t argc, const uint64_t* argv) {
     const auto* proxy = proxyVal.asObject<ProxyHeader>();
     if (proxy->callable.asBool() && proxy->handler.isObject() && proxy->target.isObject() &&
-        proxy->handler.asObject<HeapObjectHeader>()->flags == HeapKind::Plain &&
-        proxyHandlerApplyAbsent(proxy->handler.asObject<ObjectHeader>())) {
-        const Value targetVal = proxy->target;
-        if (targetVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-            const auto* fnHdr = targetVal.asObject<FunctionHeader>();
-            const bool isJs = !fnHdr->isNativeCode() ||
-                              rtIsSelfHostedCode(reinterpret_cast<const void*>(fnHdr->code));
-            if ((fnHdr->realmSlot() == 0 || fnHdr->realmSlot() == rtCurrentRealmSlot()) &&
-                rtEntersWithoutScope(fnHdr) &&
-                (isJs ? (fnHdr->arity <= 8) : (fnHdr->arity == 0 || argc >= fnHdr->arity))) {
-                if (isJs && argc < fnHdr->arity) {
-                    uint64_t stackArgs[8];
-                    const uint64_t undefBits = Value::fromUndefined().rawBits();
-                    for (uint32_t i = 0; i < argc; ++i) stackArgs[i] = argv[i];
-                    for (uint32_t i = argc; i < fnHdr->arity; ++i) stackArgs[i] = undefBits;
-                    return rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg.rawBits(),
-                                     fnHdr->arity, stackArgs);
+        proxy->handler.asObject<HeapObjectHeader>()->flags == HeapKind::Plain) {
+        ObjectHeader* handlerObj = proxy->handler.asObject<ObjectHeader>();
+        uint32_t ownSlot = 0;
+        const ApplyLookup lookup = proxyHandlerApplyLookup(handlerObj, ownSlot);
+        if (lookup == ApplyLookup::Absent) {
+            return forwardProxyTargetCall(proxy->target, thisArg, argc, argv);
+        }
+        if (lookup == ApplyLookup::OwnSlot) {
+            const Value trap = handlerObj->getSlot(ownSlot);
+            if (trap.isUndefined() || trap.isNull()) {
+                return forwardProxyTargetCall(proxy->target, thisArg, argc, argv);
+            }
+            if (argc <= 16 && trap.isObject() &&
+                trap.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+                const auto* trapFn = trap.asObject<FunctionHeader>();
+                const bool isJs = !trapFn->isNativeCode() ||
+                                  rtIsSelfHostedCode(reinterpret_cast<const void*>(trapFn->code));
+                if ((trapFn->realmSlot() == 0 || trapFn->realmSlot() == rtCurrentRealmSlot()) &&
+                    rtEntersWithoutScope(trapFn) &&
+                    (isJs ? (trapFn->arity <= 8) : (trapFn->arity == 0 || 3 >= trapFn->arity))) {
+                    Heap& heap = rtHeap();
+                    Shape* const arrShape = rtArrayShape();
+                    HeapObjectHeader* blkRaw =
+                        argc > 0 ? heap.tryAllocate(argc * sizeof(Value), Tag::Object, GcLayout::Cell)
+                                 : nullptr;
+                    if (blkRaw != nullptr) blkRaw->flags = HeapKind::ValueBlock;
+                    HeapObjectHeader* arrRaw =
+                        (argc == 0 || blkRaw != nullptr)
+                            ? heap.tryAllocate(sizeof(ArrayHeader) - sizeof(HeapObjectHeader),
+                                               Tag::Object, GcLayout::Cell)
+                            : nullptr;
+                    if (arrRaw != nullptr) {
+                        arrRaw->flags = HeapKind::Array;
+                        auto* arr = reinterpret_cast<ArrayHeader*>(arrRaw);
+                        arr->shape = arrShape;
+                        new (&arr->overflow) HeapValue(Value::fromUndefined());
+                        arr->length = argc;
+                        arr->capacity = argc;
+                        arr->head_offset = 0;
+                        arr->reserved = 0;
+                        if (argc > 0) {
+                            Value* dst = blkRaw->payload<Value>();
+                            for (uint32_t i = 0; i < argc; ++i) dst[i] = Value(argv[i]);
+                            new (&arr->elements) HeapValue(Value::fromObject(blkRaw));
+                        } else {
+                            new (&arr->elements) HeapValue(Value::fromUndefined());
+                        }
+                        uint64_t trapArgs[8];
+                        trapArgs[0] = proxy->target.rawBits();
+                        trapArgs[1] = thisArg.rawBits();
+                        trapArgs[2] = Value::fromObject(arr).rawBits();
+                        const uint32_t callArgc =
+                            (isJs && trapFn->arity > 3) ? trapFn->arity : 3u;
+                        if (callArgc > 3) {
+                            const uint64_t undefBits = Value::fromUndefined().rawBits();
+                            for (uint32_t i = 3; i < callArgc; ++i) trapArgs[i] = undefBits;
+                        }
+                        return isJs ? rtEnterJs(trapFn->code, trapFn->env_record.rawBits(),
+                                                proxy->handler.rawBits(), callArgc, trapArgs)
+                                    : trapFn->code(trapFn->env_record.rawBits(),
+                                                   proxy->handler.rawBits(), 3, trapArgs);
+                    }
                 }
-                return isJs ? rtEnterJs(fnHdr->code, fnHdr->env_record.rawBits(), thisArg.rawBits(),
-                                        argc, argv)
-                            : fnHdr->code(fnHdr->env_record.rawBits(), thisArg.rawBits(), argc,
-                                          argv);
             }
         }
-        return bronze_dynamic_call(targetVal.rawBits(), thisArg.rawBits(), argc, argv);
     }
     Rooted<Value> thisRoot{thisArg};
     // 13.3.6.2 step 5 asks IsCallable before [[Call]]: a proxy over a plain
