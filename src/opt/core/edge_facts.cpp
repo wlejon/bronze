@@ -41,8 +41,8 @@ constexpr int kMaxNegationDepth = 4;
 
 class Deriver {
 public:
-    Deriver(const il::Function& fn, const DefUse& defs, BlockId branchBlock)
-        : fn_(fn), defs_(defs), branchBlock_(branchBlock) {}
+    Deriver(const il::Function& fn, const DefUse& defs, BlockId branchBlock, const Cfg* cfg)
+        : fn_(fn), defs_(defs), branchBlock_(branchBlock), cfg_(cfg) {}
 
     void derive(ValueId cond, bool truth, int depth, std::vector<Fact>& out) const {
         out.push_back(Fact{FactKind::BoolValue, true, cond, kNoValue, truth ? 1 : 0, {}});
@@ -148,13 +148,61 @@ private:
     using Loc = il::Loc;
 
     // Whether the instruction defining `tested` sits in the branch's block
-    // with no write of `deps` between it and the terminator.
+    // (or in an earlier block with no write of `deps` along any path to the
+    // terminator).
     bool freshAtBranch(ValueId tested, il::LocSet deps) const {
         const DefSite& site = defs_.def(tested);
-        if (site.kind != DefSite::Kind::Instruction || site.block != branchBlock_) return false;
-        const auto& insts = fn_.blocks[branchBlock_].instructions;
-        for (size_t i = site.index + 1; i + 1 < insts.size(); ++i) {
-            if (il::effectsOf(insts[i]).writes.intersects(deps)) return false;
+        if (site.kind != DefSite::Kind::Instruction) return false;
+        const auto& brInsts = fn_.blocks[branchBlock_].instructions;
+        if (site.block == branchBlock_) {
+            for (size_t i = site.index + 1; i + 1 < brInsts.size(); ++i) {
+                if (il::effectsOf(brInsts[i]).writes.intersects(deps)) return false;
+            }
+            return true;
+        }
+        if (cfg_ == nullptr || cfg_->inEdges(branchBlock_).empty()) return false;
+        const auto& defInsts = fn_.blocks[site.block].instructions;
+        for (size_t i = site.index + 1; i < defInsts.size(); ++i) {
+            if (il::effectsOf(defInsts[i]).writes.intersects(deps)) return false;
+        }
+        for (size_t i = 0; i + 1 < brInsts.size(); ++i) {
+            if (il::effectsOf(brInsts[i]).writes.intersects(deps)) return false;
+        }
+        BlockId seen[64];
+        size_t seenCount = 0;
+        std::vector<BlockId> work;
+        for (const Edge& e : cfg_->inEdges(branchBlock_)) {
+            if (!cfg_->reachable(e.from)) continue;
+            if (e.from == site.block) {
+                if (e.kind == EdgeKind::Throw) return false;
+                continue;
+            }
+            work.push_back(e.from);
+        }
+        while (!work.empty()) {
+            const BlockId u = work.back();
+            work.pop_back();
+            bool dup = false;
+            for (size_t i = 0; i < seenCount; ++i) {
+                if (seen[i] == u) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+            if (u == 0 || cfg_->inEdges(u).empty() || seenCount >= 64) return false;
+            seen[seenCount++] = u;
+            for (const il::Instruction& inst : fn_.blocks[u].instructions) {
+                if (il::effectsOf(inst).writes.intersects(deps)) return false;
+            }
+            for (const Edge& e : cfg_->inEdges(u)) {
+                if (!cfg_->reachable(e.from)) continue;
+                if (e.from == site.block) {
+                    if (e.kind == EdgeKind::Throw) return false;
+                    continue;
+                }
+                work.push_back(e.from);
+            }
         }
         return true;
     }
@@ -253,11 +301,12 @@ private:
     const il::Function& fn_;
     const DefUse& defs_;
     BlockId branchBlock_;
+    const Cfg* cfg_;
 };
 
 }  // namespace
 
-EdgeFacts branchFacts(const il::Function& fn, const DefUse& defs, BlockId b) {
+EdgeFacts branchFacts(const il::Function& fn, const DefUse& defs, BlockId b, const Cfg* cfg) {
     EdgeFacts facts;
     const il::Block& block = fn.blocks[b];
     if (block.instructions.empty()) return facts;
@@ -266,7 +315,7 @@ EdgeFacts branchFacts(const il::Function& fn, const DefUse& defs, BlockId b) {
     // A `br` whose two arms reach the same block proves nothing on either;
     // the verifier refuses it, and this does not rely on that.
     if (term.target.block == term.elseTarget.block) return facts;
-    const Deriver deriver(fn, defs, b);
+    const Deriver deriver(fn, defs, b, cfg);
     deriver.derive(term.operands[0], true, 0, facts.onTrue);
     deriver.derive(term.operands[0], false, 0, facts.onFalse);
     return facts;
@@ -275,7 +324,7 @@ EdgeFacts branchFacts(const il::Function& fn, const DefUse& defs, BlockId b) {
 std::vector<Fact> entryFacts(const il::Function& fn, const Cfg& cfg, const DefUse& defs, BlockId b) {
     const std::optional<Edge> edge = cfg.uniqueInEdge(b);
     if (!edge || (edge->kind != EdgeKind::BranchThen && edge->kind != EdgeKind::BranchElse)) return {};
-    EdgeFacts facts = branchFacts(fn, defs, edge->from);
+    EdgeFacts facts = branchFacts(fn, defs, edge->from, &cfg);
     return edge->kind == EdgeKind::BranchThen ? std::move(facts.onTrue) : std::move(facts.onFalse);
 }
 

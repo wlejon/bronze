@@ -38,6 +38,7 @@ enum class LicenceKind : uint8_t {
     FnConstructs, // the subject passed `fn.constructs` (`fn.instance_shape`)
     Array,        // the subject is an Array (`array.length`)
     TypedArray,   // the subject is a typed array (`typed.length`)
+    TypedLoad,    // typed array of kind `imm` at in-bounds index (`typed.load`)
     String,       // the subject is a string primitive (`string.length`)
 };
 
@@ -53,6 +54,10 @@ struct Licence {
     // places the slot as the read needs, so the read is legal wherever the
     // subject is known to be one of them.
     std::vector<uint32_t> cells;
+    ValueId aux = kNoValue;        // TypedLoad: `typed.length` ValueId
+    ValueId index = kNoValue;      // TypedLoad: dynamic index ValueId (if not constant)
+    ValueId rangeBase = kNoValue;  // TypedLoad: offsetForm base of `index`
+    int32_t indexConst = -1;       // TypedLoad: non-negative constant index, or offsetForm offset when index != kNoValue
 };
 
 // The licence `inst` holds under `facts` at its position, or nullopt when the

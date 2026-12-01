@@ -404,7 +404,7 @@ std::optional<Step> LoopPlanner::guardStep(BlockId b) {
     // From here on the preheader chain is past this guard: its fast edge's
     // facts hold there. They were derived at the guard's own block, about
     // invariant values whose tests move with them.
-    const EdgeFacts edge = branchFacts(fn_, a_.defs, b);
+    const EdgeFacts edge = branchFacts(fn_, a_.defs, b, &a_.cfg);
     preheaderFacts_.addAll(exitOnTrue ? edge.onFalse : edge.onTrue);
 
     Step step;

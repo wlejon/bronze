@@ -43,7 +43,8 @@ std::optional<ProtoChain> protoChainAtShape(const il::Module& module, const il::
 std::optional<Licence> licenceAt(const il::Module& module, const il::Function& fn, const DefUse& defs,
                                  const il::Instruction& inst, const FactEnv& facts) {
     if (inst.result == kNoValue ||
-        inst.operands.size() != (inst.op == il::Op::StringCharCodeAt ? 2u : 1u)) {
+        inst.operands.size() !=
+            (inst.op == il::Op::StringCharCodeAt || inst.op == il::Op::TypedLoad ? 2u : 1u)) {
         return std::nullopt;
     }
     const ValueId x = inst.operands[0];
@@ -105,6 +106,35 @@ std::optional<Licence> licenceAt(const il::Module& module, const il::Function& f
         case il::Op::TypedLength:
             if (!facts.isTypedArray(x)) return std::nullopt;
             return Licence{LicenceKind::TypedArray, x, 0, {}};
+        case il::Op::TypedLoad: {
+            if (!facts.isTypedArrayKind(x, inst.immI32)) return std::nullopt;
+            const ValueId idx = inst.operands[1];
+            const il::Instruction* constIdx = defs.defInstIs(fn, idx, il::Op::ConstI32);
+            const bool isConst = constIdx != nullptr && constIdx->immI32 >= 0;
+            std::pair<ValueId, int32_t> off{kNoValue, 0};
+            if (!isConst) {
+                off = offsetForm(idx, [&](ValueId v) { return defs.defInst(fn, v); });
+            }
+            for (const UseSite& u : defs.uses(x)) {
+                if (u.kind != UseSite::Kind::Operand) continue;
+                const il::Instruction& ui = fn.blocks[u.block].instructions[u.inst];
+                if (ui.op != il::Op::TypedLength || ui.operands.size() != 1 || ui.operands[0] != x ||
+                    ui.result == kNoValue) {
+                    continue;
+                }
+                const ValueId len = ui.result;
+                if (isConst) {
+                    if (facts.constInBounds(len, constIdx->immI32)) {
+                        return Licence{LicenceKind::TypedLoad, x, inst.immI32, il::Loc::Views, {}, len, kNoValue,
+                                       kNoValue, constIdx->immI32};
+                    }
+                } else if (facts.inBounds(idx, len) || facts.inRange(off.first, len, off.second, off.second)) {
+                    return Licence{LicenceKind::TypedLoad, x, inst.immI32, il::Loc::Views, {}, len, idx, off.first,
+                                   off.second};
+                }
+            }
+            return std::nullopt;
+        }
         // A string primitive stays a string; `typeof.is string` is a value fact.
         case il::Op::StringLength:
         case il::Op::StringCharCodeAt:
@@ -134,6 +164,14 @@ bool licenceHolds(const Licence& licence, const FactEnv& facts) {
             return facts.isArray(licence.subject);
         case LicenceKind::TypedArray:
             return facts.isTypedArray(licence.subject);
+        case LicenceKind::TypedLoad:
+            if (!facts.isTypedArrayKind(licence.subject, static_cast<int32_t>(licence.imm))) return false;
+            if (licence.index == kNoValue) {
+                return licence.indexConst >= 0 && facts.constInBounds(licence.aux, licence.indexConst);
+            }
+            return facts.inBounds(licence.index, licence.aux) ||
+                   (licence.rangeBase != kNoValue &&
+                    facts.inRange(licence.rangeBase, licence.aux, licence.indexConst, licence.indexConst));
         case LicenceKind::String:
             return facts.isString(licence.subject);
     }

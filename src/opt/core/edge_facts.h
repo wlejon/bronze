@@ -113,7 +113,7 @@ struct EdgeFacts {
 // The facts each edge of block `b`'s terminating `br` proves. Empty when the
 // block does not end in a `br`. Always includes the condition's own value
 // (BoolValue) on each edge.
-EdgeFacts branchFacts(const il::Function& fn, const DefUse& defs, BlockId b);
+EdgeFacts branchFacts(const il::Function& fn, const DefUse& defs, BlockId b, const Cfg* cfg = nullptr);
 
 // The facts that hold on ENTRY to `b` because of the edge into it: the
 // branch facts of that edge when `b` has exactly one incoming edge and it is

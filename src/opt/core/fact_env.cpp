@@ -328,6 +328,17 @@ bool FactEnv::isTypedArray(ValueId v) const {
     return newestHolding(facts_, alive_, it->second, v, FactKind::TypedArray) != nullptr;
 }
 
+bool FactEnv::isTypedArrayKind(ValueId v, int32_t kind) const {
+    const auto it = byValue_.find(v);
+    if (it == byValue_.end()) return false;
+    for (auto r = it->second.rbegin(); r != it->second.rend(); ++r) {
+        const Fact& f = facts_[*r];
+        if (!alive_[*r] || f.value != v || f.kind != FactKind::TypedArray || !f.holds) continue;
+        if ((static_cast<int32_t>(f.imm) & ~il::kTypedArrayPristineLength) == kind) return true;
+    }
+    return false;
+}
+
 std::vector<Fact> FactEnv::live() const {
     std::vector<Fact> out;
     for (size_t i = 0; i < facts_.size(); ++i) {

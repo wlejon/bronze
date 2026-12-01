@@ -58,6 +58,15 @@ BlockId forcedSuccessor(const il::Function& fn, BlockId b) {
     return thenLeaves ? term.elseTarget.block : term.target.block;
 }
 
+template <typename DefOf>
+std::pair<ValueId, int32_t> boundsForm(ValueId v, const DefOf& defOf) {
+    const il::Instruction* k = defOf(v);
+    if (k != nullptr && k->op == Op::ConstI32 && k->immI32 >= 0) {
+        return {kNoValue, k->immI32};
+    }
+    return offsetForm(v, defOf);
+}
+
 }  // namespace
 
 bool runBoundsWidening(JobContext& ctx) {
@@ -76,7 +85,7 @@ bool runBoundsWidening(JobContext& ctx) {
             if (inst.op == Op::InBounds && inst.result == cond && inst.operands.size() == 2) head = &inst;
         }
         if (head == nullptr || forcedSuccessor(fn, b) == kNoBlock) continue;
-        const auto [base, c0] = offsetForm(head->operands[0], defOf);
+        const auto [base, c0] = boundsForm(head->operands[0], defOf);
         const ValueId length = head->operands[1];
         int64_t hi = static_cast<int64_t>(c0) + head->immI32;
 
@@ -85,8 +94,8 @@ bool runBoundsWidening(JobContext& ctx) {
         for (size_t steps = 0; at != kNoBlock && steps < kMaxChainBlocks && seen.insert(at).second; ++steps) {
             for (const il::Instruction& inst : fn.blocks[at].instructions) {
                 if (inst.op != Op::InBounds || inst.operands.size() != 2 || inst.operands[1] != length) continue;
-                const auto [otherBase, c] = offsetForm(inst.operands[0], defOf);
-                if (otherBase != base || c < c0) continue;
+                const auto [otherBase, c] = boundsForm(inst.operands[0], defOf);
+                if (otherBase != base || (base != kNoValue && c < c0)) continue;
                 hi = std::max(hi, static_cast<int64_t>(c) + inst.immI32);
             }
             at = forcedSuccessor(fn, at);
