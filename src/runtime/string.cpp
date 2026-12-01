@@ -1,5 +1,6 @@
 #include "runtime/string.h"
 
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -317,7 +318,34 @@ uint64_t hashNarrow(const uint8_t* bytes, uint32_t length) noexcept {
     }
     if (length != 0) {
         uint64_t word = 0;
-        std::memcpy(&word, bytes, length);
+        if constexpr (std::endian::native == std::endian::little) {
+            if (length >= 4) {
+                uint32_t lo = 0;
+                std::memcpy(&lo, bytes, 4);
+                word = lo;
+                bytes += 4;
+                length -= 4;
+                uint32_t hi = 0;
+                if (length >= 2) {
+                    uint16_t h16 = 0;
+                    std::memcpy(&h16, bytes, 2);
+                    hi = h16;
+                    if (length == 3) hi |= static_cast<uint32_t>(bytes[2]) << 16;
+                } else if (length == 1) {
+                    hi = bytes[0];
+                }
+                word |= static_cast<uint64_t>(hi) << 32;
+            } else if (length >= 2) {
+                uint16_t lo16 = 0;
+                std::memcpy(&lo16, bytes, 2);
+                word = lo16;
+                if (length == 3) word |= static_cast<uint64_t>(bytes[2]) << 16;
+            } else {
+                word = bytes[0];
+            }
+        } else {
+            std::memcpy(&word, bytes, length);
+        }
         h = hashStep(h, word);
     }
     return h;

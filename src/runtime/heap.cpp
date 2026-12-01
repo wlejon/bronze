@@ -148,7 +148,7 @@ brass::gc::HeapConfig bronzeHeapConfig() {
     config.min_full_threshold_bytes = size_t{96} << 20;
     config.minor_copy_budget_bytes = size_t{8} << 20;
     config.min_eden_limit_bytes = size_t{16} << 20;
-    config.minor_threads = 4;
+    config.minor_threads = 8;
     config.reference_tags = {static_cast<uint16_t>(Tag::Object), static_cast<uint16_t>(Tag::String),
                              static_cast<uint16_t>(Tag::Symbol), static_cast<uint16_t>(Tag::BigInt)};
     config.read_environment = true;
