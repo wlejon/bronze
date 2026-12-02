@@ -58,6 +58,9 @@ struct ProofCertificateReport {
     // FunctionEquivResult::argKinds: per argument, 2 undefined, 3 null (its
     // counterexampleArgs value unused); empty or 0 a number.
     std::vector<uint8_t> counterexampleArgKinds;
+    // EquivReport::callsDiffer: the versions make different calls outside on
+    // the counterexample's arguments (expectedOutput / actualOutput unused).
+    std::string counterexampleCallsDiffer;
     std::vector<std::string> hazards;
     std::vector<std::string> lockstepHazards;
     std::vector<SynthesizedTestCase> synthesizedTests;

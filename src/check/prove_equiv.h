@@ -21,7 +21,7 @@ namespace bronze::check {
 enum class EquivStatus : uint8_t {
     Equivalent,      // Mathematically proven equivalent over all symbolic inputs
     Bounded,         // Proven equivalent for all inputs up to stated bounds
-    Counterexample,  // Concrete input assignment found where return values diverge
+    Counterexample,  // Concrete input assignment found where results, or calls outside, diverge
     Unknown,         // Unbounded loop, external side effect, or solver resource limit
 
     ProvenEquivalent = Equivalent,
@@ -48,6 +48,10 @@ struct FunctionEquivResult {
     int64_t oldReturnValue = 0;
     int64_t newReturnValue = 0;
     std::string detail;
+    // A counterexample where the versions make different calls outside the
+    // module (on those arguments, whatever the calls return): what differs
+    // ("old calls f where new calls g"). Rendered instead of the results.
+    std::string callsDiffer;
     bool oldThrows = false;
     bool newThrows = false;
     ProofBounds bounds;
@@ -105,6 +109,9 @@ struct EquivReport {
     int64_t expectedOutput = 0;
     int64_t actualOutput = 0;
     bool floatValues = false;   // as FunctionEquivResult::floatValues
+    // As FunctionEquivResult::callsDiffer: the counterexample is in the calls
+    // outside the versions make, not in expectedOutput / actualOutput.
+    std::string callsDiffer;
     int64_t encodedIntermediate = 0;
     std::string detail;
     ProofBounds bounds;

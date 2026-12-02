@@ -304,6 +304,10 @@ TEST_CASE("calls outside the module: the same calls on the same state are the sa
         if (f.name[0] == 'p') {
             CHECK_MESSAGE(f.status == check::EquivStatus::Equivalent, f.name, ": ", f.detail);
             CHECK_MESSAGE(f.detail.find("calls outside the module") != std::string::npos, f.name, ": ", f.detail);
+        } else if (f.name == "nOrder" || f.name == "nDropped" || f.name == "nTwice") {
+            // Different calls outside, whatever they return: told apart.
+            CHECK_MESSAGE(f.status == check::EquivStatus::Counterexample, f.name, ": ", f.detail);
+            CHECK_MESSAGE(!f.callsDiffer.empty(), f.name, ": ", f.detail);
         } else {
             CHECK_MESSAGE(f.status == check::EquivStatus::Unknown, f.name, ": ", f.detail);
         }
@@ -1012,6 +1016,95 @@ TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex 
         {"export function g(c, x) { const o = {k: 1}; const s = host.f(x); return host.g(c ? s : o); }\n",
          "export function g(c, x) { const o = {k: 2}; const s = host.f(x); return host.g(c ? s : o); }\n", "g", false},
     };
+    {
+        // The same calls, whose keys differ only in what they may reach (a
+        // module array changed): not told apart, so not a counterexample.
+        auto r = check::proveSourceEquiv(
+            "const A = [1, 2];\nexport function g(x) { const s = host.f(x); host.h(s); return s[0] + 1; }\n",
+            "const A = [1, 3];\nexport function g(x) { const s = host.f(x); host.h(s); return s[0] + 1; }\n");
+        const auto* f = equivOf(r, "g");
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Unknown, f->detail);
+        // Init's calls differ, the function's do not: not told apart by them.
+        auto r2 = check::proveSourceEquiv("host.a();\nexport function g(x) { return host.f(x); }\n",
+                                          "host.a(); host.b();\nexport function g(x) { return host.f(x); }\n");
+        const auto* f2 = equivOf(r2, "g");
+        REQUIRE(f2);
+        CHECK_MESSAGE(f2->status != check::EquivStatus::Counterexample, f2->detail);
+        CHECK_MESSAGE(f2->status != check::EquivStatus::Equivalent, f2->detail);
+        // Only a builtin's call differs: no host sees it.
+        auto r3 = check::proveSourceEquiv(
+            "export function g(o) { const r = new FinalizationRegistry(() => 0); o.h(); return 0; }\n",
+            "export function g(o) { o.h(); return 0; }\n");
+        const auto* f3 = equivOf(r3, "g");
+        REQUIRE(f3);
+        CHECK_MESSAGE(f3->status != check::EquivStatus::Counterexample, f3->detail);
+        // A builtin that may call the host back as it runs: not told apart.
+        auto r4 = check::proveSourceEquiv("export function g(o, x) { Float64Array.from(o.v); o.h(); return 0; }\n",
+                                          "export function g(o, x) { o.h(); return 0; }\n");
+        const auto* f4 = equivOf(r4, "g");
+        REQUIRE(f4);
+        CHECK_MESSAGE(f4->status != check::EquivStatus::Counterexample, f4->detail);
+        // Told apart where the arguments make one call and not the other: x = 7.
+        auto r5 = check::proveSourceEquiv("export function g(o, x) { if (x === 7) o.h(); return 0; }\n",
+                                          "export function g(o, x) { return 0; }\n");
+        const auto* f5 = equivOf(r5, "g");
+        REQUIRE(f5);
+        CHECK_MESSAGE(f5->status == check::EquivStatus::Counterexample, f5->detail);
+        REQUIRE(f5->counterexampleArgs.size() >= 2);
+        CHECK(f5->counterexampleArgs[1] == 7);
+        CHECK(f5->callsDiffer == "old calls .h where new makes no more calls outside the module");
+        CHECK(r5.renderJson().find("\"callsDiffer\"") != std::string::npos);
+        // Spelled another way, the same function (window.host.f, o["h"],
+        // f.call(o)): never told apart by the name.
+        auto r6 = check::proveSourceEquiv(
+            "export function a(x) { host.f(x); return 0; }\nexport function b(o) { o.h(); return 0; }\n"
+            "export function c(o) { o.h(); return 0; }\n",
+            "export function a(x) { window.host.f(x); return 0; }\nexport function b(o) { o[\"h\"](); return 0; }\n"
+            "export function c(o) { const f = o.h; f.call(o); return 0; }\n");
+        for (const auto& f : r6.functions) CHECK_MESSAGE(f.status != check::EquivStatus::Counterexample, f.name, ": ", f.detail);
+        // A scope a function init runs makes (an IIFE's) is its own, not the
+        // module's: its `R` is not the module's `lib`, slot for slot.
+        const char* iifeOld =
+            "const lib = (function () { const R = ['a', 'b', 'c'];\n"
+            "  function m() { return R[2] === 'c' ? 1 : 2; }\n"
+            "  function g(t) { const o = {}; for (const r of R.slice(1)) o[r] = t[r] + 1; return o; }\n"
+            "  return { g, m }; })();\nexport function h(t) { return lib.g(t); }\n";
+        const char* iifeNew =
+            "const lib = (function () { const R = ['a', 'b', 'd'];\n"
+            "  function m() { return R[2] === 'c' ? 1 : 2; }\n"
+            "  function g(t) { const o = {}; for (const r of R.slice(1)) o[r] = t[r] + 1; return o; }\n"
+            "  return { g, m }; })();\nexport function h(t) { return lib.g(t); }\n";
+        auto r8 = check::proveSourceEquiv(iifeOld, iifeNew);
+        for (const auto& f : r8.functions) {
+            CHECK_MESSAGE(f.status != check::EquivStatus::Equivalent, f.name, ": ", f.detail);
+            CHECK_MESSAGE(f.status != check::EquivStatus::Bounded, f.name, ": ", f.detail);
+        }
+        const auto* m8 = equivOf(r8, "m");
+        REQUIRE(m8);
+        CHECK_MESSAGE(m8->status == check::EquivStatus::Counterexample, m8->detail);
+        auto r8s = check::proveSourceEquiv(iifeOld, iifeOld);
+        for (const auto& f : r8s.functions) {
+            CHECK_MESSAGE(f.status == check::EquivStatus::Equivalent, f.name, ": ", f.detail);
+        }
+        // A store at a key known at run time into the object returned.
+        auto r9 = check::proveSourceEquiv("export function g(k) { const o = {}; o[k] = 1; return o; }\n",
+                                          "export function g(k) { const o = {}; o[k] = 2; return o; }\n");
+        const auto* f9 = equivOf(r9, "g");
+        REQUIRE(f9);
+        CHECK_MESSAGE(f9->status != check::EquivStatus::Equivalent, f9->detail);
+        auto r10 = check::proveSourceEquiv("export function g(k) { const o = {}; o[k] = 1; return o; }\n",
+                                           "export function g(k) { const o = {}; o[k] = 1; return o; }\n");
+        const auto* f10 = equivOf(r10, "g");
+        REQUIRE(f10);
+        CHECK_MESSAGE(f10->status == check::EquivStatus::Equivalent, f10->detail);
+        // A call whose taking depends on what another call returned: no answer.
+        auto r7 = check::proveSourceEquiv("export function g(o) { if (o.g()) o.h(); return 0; }\n",
+                                          "export function g(o) { o.g(); return 0; }\n");
+        const auto* f7 = equivOf(r7, "g");
+        REQUIRE(f7);
+        CHECK_MESSAGE(f7->status == check::EquivStatus::Unknown, f7->detail);
+    }
     for (const Pair& p : ops) {
         auto r = check::proveSourceEquiv(p.oldSrc, p.newSrc);
         const auto* f = equivOf(r, p.fn);

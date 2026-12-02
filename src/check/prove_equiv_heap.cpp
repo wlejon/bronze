@@ -21,7 +21,7 @@ bool isLocalRootPath(const std::string& path) {
 }
 
 bool isSyntheticNoInitialVarPath(const std::string& path) {
-    return isLocalRootPath(path) || path.rfind("__ret.", 0) == 0 || path == "__ret";
+    return isLocalRootPath(path) || path.rfind("__ret.", 0) == 0 || path.rfind("__ret[", 0) == 0 || path == "__ret";
 }
 
 bool parseSymbolicIdxPath(const std::string& path, std::string& outBase, BVNodeId& outIdxNode) {
@@ -204,6 +204,9 @@ std::string SymbolicHeapState::rootOfPath(const std::string& p) {
 bool SymbolicHeapState::fieldAfterCalls(const SymbolicHeapTable& table, const std::string& path) const {
     if (world == 0) return false;
     const std::string root = rootOfPath(path);
+    // An argument's (or `this`'s) field before the function's first call
+    // outside: the caller's (readWorld), whatever init's calls did.
+    if (startWorld != 0 && world == startWorld && (root == "this" || root.rfind("arg_", 0) == 0)) return false;
     if (isLocalRootPath(root) && !escapedLocals.count(root)) return false;
     const size_t dot = path.rfind('.');
     const std::string base = dot == std::string::npos ? path : path.substr(0, dot);

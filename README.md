@@ -131,7 +131,19 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   object of it each call (`Array.from`, `JSON.parse`, `Object.keys`) is a
   call outside, its result its own. Every field such a call can reach is
   unknown after it. `x instanceof C` on an object not the module's own
-  is an uninterpreted test of x, C and the calls before it. A proof that rests on such calls
+  is an uninterpreted test of x, C and the calls before it. Where on some
+  arguments the versions make different calls outside whatever those calls
+  return (one calls `f` where the other calls `g`, or no more), the way
+  each takes decided by the arguments alone, the calls before it the same
+  function given the same values, the pair has a counterexample, not
+  replayed, in those calls ("old calls .h where new makes no more calls
+  outside the module", `callsDiffer` in the JSON in place of the results):
+  a host whose calls return and throw nothing tells them apart. A call is
+  named by its path, `globalThis.`/`window.` dropped; one named otherwise
+  (`o["h"]()`, `f.call(o)`, an operation on a value from outside), or a
+  builtin's that may call back as it runs (`Float64Array.from(v)`), leaves
+  it undecided, and a builtin's that cannot (`new WeakRef(o)`, or one given
+  nothing) is not one of the calls compared. A proof that rests on such calls
   names them; a function passing one a function, or a name the module
   defines, is undecided. A method of a host global (`__bro_native.x.f()`)
   is the host's, not the module's `f`, unless the module hands an object

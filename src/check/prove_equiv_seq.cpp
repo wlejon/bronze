@@ -2,6 +2,7 @@
 #include "check/big_stack.h"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 
 namespace bronze::check {
@@ -833,6 +834,27 @@ void SymbolicIlBuilder::canonicalizeSeqReturn(il::ValueId retOpId,
         };
         std::map<std::string, BVNodeId> extraWrites;
         std::string prefix = resolved + ".";
+        // What it holds at a key known only at run time (`o[k] = v`): the
+        // returned object's too. An object there is not followed into (its
+        // token could be the same in both versions while what it holds is
+        // not): a value no other run has, so the pair is not proven.
+        const std::string symPrefix = resolved + "[@";
+        // Its elements held as an array term (a store at an unknown index
+        // into one read by index): the same term in both, or not proven.
+        if (auto sa = state.heap.symArrays.find(resolved); sa != state.heap.symArrays.end()) {
+            extraWrites["__ret.__elements"] =
+                ctx_.make_uf("ret:elements:" + std::to_string(sa->second), {}, 64);
+        }
+        for (const auto& [wPath, wVal] : state.heap.writes) {
+            if (wPath.rfind(symPrefix, 0) != 0) continue;
+            if (isObjTokenExpr(isObjTokenExpr, wVal)) {
+                static std::atomic<uint64_t> unique{0};
+                extraWrites["__ret" + wPath.substr(resolved.size())] =
+                    ctx_.make_uf("ret:object-at-unknown-key:" + std::to_string(unique.fetch_add(1)), {wVal}, 64);
+            } else {
+                extraWrites["__ret" + wPath.substr(resolved.size())] = wVal;
+            }
+        }
         for (const auto& [wPath, wVal] : state.heap.writes) {
             if (wPath.rfind(prefix, 0) != 0) continue;
             std::string suffix = wPath.substr(prefix.size());

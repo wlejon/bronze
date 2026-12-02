@@ -571,7 +571,8 @@ CegisSuperoptResult superoptimizeJsFunction(std::string_view fnSource,
     };
 
     auto recordCounterexample = [&](const std::string& expr, const EquivReport& eqReport) -> bool {
-        if (!eqReport.hasCounterexample()) return false;
+        // (One in the calls outside has no output for the bank to check.)
+        if (!eqReport.hasCounterexample() || !eqReport.callsDiffer.empty()) return false;
         std::vector<int32_t> cexVec;
         for (int64_t v : eqReport.counterexampleArgs) {
             cexVec.push_back(static_cast<int32_t>(v));

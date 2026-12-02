@@ -2,6 +2,7 @@
 #include "check/prove_equiv_heap.h"
 #include "check/il_interp.h"
 #include "check/prove_equiv_sym.h"
+#include "check/big_stack.h"
 
 #include <algorithm>
 #include <bit>
@@ -306,8 +307,12 @@ std::string ProveEquivReport::renderText() const {
                 if (kind == 3) return std::string("null");
                 return cexValueText(v, f.floatValues);
             };
-            os << " -> old = " << retText(f.oldThrows, f.oldReturnKind, f.oldReturnValue)
-               << ", new = " << retText(f.newThrows, f.newReturnKind, f.newReturnValue);
+            if (!f.callsDiffer.empty()) {
+                os << " -> " << f.callsDiffer;
+            } else {
+                os << " -> old = " << retText(f.oldThrows, f.oldReturnKind, f.oldReturnValue)
+                   << ", new = " << retText(f.newThrows, f.newReturnKind, f.newReturnValue);
+            }
         } else if (f.status == EquivStatus::Unknown && !f.detail.empty()) {
             os << " (" << f.detail << ")";
         } else if (f.status == EquivStatus::Equivalent) {
@@ -369,10 +374,16 @@ std::string ProveEquivReport::renderJson() const {
                     os << (j ? "," : "") << (k == 2 ? "\"undefined\"" : k == 3 ? "\"null\"" : "\"number\"");
                 }
             }
-            os << "],\"oldReturn\":" << cexJson(f.oldReturnValue, f.floatValues)
-               << ",\"newReturn\":" << cexJson(f.newReturnValue, f.floatValues)
-               << ",\"oldThrows\":" << (f.oldThrows ? "true" : "false")
-               << ",\"newThrows\":" << (f.newThrows ? "true" : "false");
+            os << "]";
+            if (!f.callsDiffer.empty()) {
+                // What tells them apart is their calls, not what they return.
+                os << ",\"callsDiffer\":\"" << jsonEscape(f.callsDiffer) << "\"";
+            } else {
+                os << ",\"oldReturn\":" << cexJson(f.oldReturnValue, f.floatValues)
+                   << ",\"newReturn\":" << cexJson(f.newReturnValue, f.floatValues)
+                   << ",\"oldThrows\":" << (f.oldThrows ? "true" : "false")
+                   << ",\"newThrows\":" << (f.newThrows ? "true" : "false");
+            }
             auto kindTag = [](uint8_t k) { return k == 1 ? "boolean" : k == 2 ? "undefined" : k == 3 ? "null" : "number"; };
             if (f.oldReturnKind != 0 || f.newReturnKind != 0) {
                 os << ",\"oldReturnKind\":\"" << kindTag(f.oldReturnKind) << "\",\"newReturnKind\":\""
@@ -508,6 +519,224 @@ void nullTestedFieldKeys(const il::Module& mod, std::set<std::string>& out) {
     }
 }
 bool coneHasUf(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root, std::string_view name);
+
+// The most terms a comparison's condition may have for the solver to be asked.
+constexpr size_t kMaxSolveCone = 500000;
+
+// The solver on a stack of its own: lowering arrays and UFs recurses as deep
+// as a term (a module's objects compared after a call outside nest tens of
+// thousands deep).
+static brass::verify::SolveOutcome solveDeep(const brass::verify::BVContext& ctx, brass::verify::BVNodeId cond) {
+    brass::verify::SolveOutcome out;
+    runOnStack(kSymbolicEvalStack, [&] { out = brass::verify::solve_nonzero(ctx, cond); });
+    return out;
+}
+
+// Whether, on the arguments `model` gives, the versions make different calls
+// outside the module whatever those calls return: each version's calls in
+// order (SymbolicHeapState::world, a chain of `call:` UFs, each keyed by the
+// world before it), the way taken at each branch decided by the arguments
+// alone (one decided by what a call returned: no answer). Where both make the
+// same calls, given the same (the same term, or the same number), up to one
+// where they call different functions, or one makes a call the other does
+// not, they differ: a host whose calls return and throw nothing tells them
+// apart. `out` says how.
+bool callsDivergeUnder(const brass::verify::BVContext& ctx, brass::verify::BVNodeId oldW,
+                       brass::verify::BVNodeId newW, brass::verify::BVNodeId start,
+                       brass::verify::BVNodeId oldStart, brass::verify::BVNodeId newStart,
+                       // Each version's "went past a bound" node (the calls
+                       // past it are not in its world, so on those arguments
+                       // neither may), then its "threw" node: each decided by
+                       // the arguments alone. 0 for none.
+                       const std::vector<brass::verify::BVNodeId>& notExceeded,
+                       const std::vector<brass::verify::BVNodeId>& decided,
+                       // Each version's results (return, kind, threw, what it
+                       // left in the heap): a call they hold must be one its
+                       // world has, or the world is not all its calls.
+                       const std::vector<brass::verify::BVNodeId>& oldOut,
+                       const std::vector<brass::verify::BVNodeId>& newOut,
+                       const std::vector<uint64_t>& model, std::string& out) {
+    using brass::verify::BVNodeId;
+    using brass::verify::BVOp;
+    const auto& nodes = ctx.nodes();
+    std::vector<uint64_t> vals;
+    ctx.evaluate_all(model, vals);
+    // What a call returned (or an array) reaches: not decided by the arguments.
+    // Whether a call threw is decided, for the host taken: one whose calls
+    // throw nothing (a `throws:` UF evaluates to 0, as evaluate_all gives
+    // every UF but Math's).
+    std::vector<uint8_t> tainted(nodes.size(), 0);
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const auto& n = nodes[i];
+        if (n.op == BVOp::UF && ctx.uf_symbol_name(n.imm).rfind("throws:", 0) == 0) {
+            if (vals[i] != 0) return false;
+        } else if (n.op == BVOp::Var) {
+            // The caller's choice: an argument (its kind), or a field the
+            // receiver or a parameter starts with. Any other (a module
+            // variable or field init left unknown, a global's) is the host's
+            // through what init's calls returned: not the model's to pick.
+            const std::string& vn = n.imm < ctx.vars().size() ? ctx.vars()[n.imm].name : std::string();
+            auto rooted = [&](const std::string& p) {
+                return p == "this" || p.rfind("this.", 0) == 0 || p.rfind("this[", 0) == 0 || p.rfind("arg_", 0) == 0;
+            };
+            const bool callers = vn.rfind("arg_", 0) == 0 || vn.rfind("kind_", 0) == 0 ||
+                                 (vn.rfind("heap:", 0) == 0 && rooted(vn.substr(5)));
+            tainted[i] = callers ? 0 : 1;
+        } else if (n.op == BVOp::UF || n.op == BVOp::ArrayVar || n.op == BVOp::Select || n.op == BVOp::Store) {
+            tainted[i] = 1;
+        } else if (n.op != BVOp::Var && n.op != BVOp::Const) {
+            auto t = [&](BVNodeId c) { return c < i && tainted[c]; };
+            tainted[i] = t(n.a) || t(n.b) || t(n.c);
+        }
+    }
+    for (BVNodeId e : notExceeded) {
+        if (e != 0 && (e >= nodes.size() || tainted[e] || (vals[e] & 1))) return false;
+    }
+    for (BVNodeId d : decided) {
+        if (d != 0 && (d >= nodes.size() || tainted[d])) return false;
+    }
+    // A call's name, as one host function: `globalThis.host.f` is `host.f`.
+    // Empty where the name may not say which function it is: an operation
+    // taken as a call (`(PropGet)`, of a value of no known type), a computed
+    // key (`o["h"]()` is `.h`'s call under another name), `f.call(o)`.
+    auto callName = [&](BVNodeId c) -> std::string {
+        std::string nm(ctx.uf_symbol_name(nodes[c].imm).substr(5));
+        const bool isNew = nm.rfind("new ", 0) == 0;
+        std::string rest = isNew ? nm.substr(4) : nm;
+        for (bool again = true; again;) {
+            again = false;
+            for (const char* g : {"globalThis.", "window.", "self.", "global."}) {
+                if (rest.rfind(g, 0) == 0) { rest = rest.substr(std::strlen(g)); again = true; }
+            }
+        }
+        if (rest.empty() || rest[0] == '(' || rest.find_first_of("[]()") != std::string::npos) return "";
+        for (const char* m : {".call", ".apply", ".bind"}) {
+            const size_t l = std::strlen(m);
+            if (rest.size() >= l && rest.compare(rest.size() - l, l, m) == 0) return "";
+        }
+        return (isNew ? "new " : "") + rest;
+    };
+    // (Each walks back to where its function began: module init's calls
+    // before it are not the function's.)
+    auto walk = [&](BVNodeId w, BVNodeId own, std::vector<BVNodeId>& calls, BVNodeId& base) {
+        for (int guard = 0; guard < 100000; ++guard) {
+            if (w == 0 || w == start || (own != 0 && w == own)) { base = start; break; }
+            if (w >= nodes.size()) return false;
+            const auto& n = nodes[w];
+            if (n.op == BVOp::Ite) {
+                if (n.a >= nodes.size() || tainted[n.a]) return false;
+                w = (vals[n.a] & 1) ? n.b : n.c;
+                continue;
+            }
+            if (n.op == BVOp::UF && ctx.uf_symbol_name(n.imm).rfind("call:", 0) == 0 && !ctx.uf_args(w).empty()) {
+                // A builtin's own call is no host's to see, so not one of the
+                // calls compared, where it calls nothing back as it runs:
+                // given nothing, or a constructor that takes what it is
+                // given without calling it (new FinalizationRegistry(cb)).
+                // Any other (Float64Array.from(v) iterates v, which may be
+                // the host's): no answer.
+                std::string nm = callName(w);
+                if (nm.empty()) return false;
+                const bool isNew = nm.rfind("new ", 0) == 0;
+                if (isNew) nm = nm.substr(4);
+                const std::string root = nm.substr(0, nm.find_first_of(".[("));
+                if (!isBuiltinGlobalName(root) && root != "FinalizationRegistry") {
+                    calls.push_back(w);
+                } else {
+                    const bool inert = isNew && (root == "FinalizationRegistry" || root == "WeakRef") && nm == root;
+                    if (!inert && ctx.uf_args(w).size() > 1) return false;
+                }
+                w = ctx.uf_args(w)[0];
+                continue;
+            }
+            base = w;
+            break;
+        }
+        std::reverse(calls.begin(), calls.end());
+        return true;
+    };
+    std::vector<BVNodeId> oc, nc;
+    BVNodeId ob = 0, nb = 0;
+    if (!walk(oldW, oldStart, oc, ob) || !walk(newW, newStart, nc, nb) || ob != nb) return false;
+    // The calls each world holds (every way, through each call's world):
+    // the function's, and from where it began back, module init's.
+    auto isCall = [&](BVNodeId c) {
+        return nodes[c].op == BVOp::UF && ctx.uf_symbol_name(nodes[c].imm).rfind("call:", 0) == 0;
+    };
+    auto worldCalls = [&](std::vector<BVNodeId> stk, std::set<BVNodeId>& calls) {
+        std::set<BVNodeId> seen;
+        while (!stk.empty()) {
+            const BVNodeId w = stk.back();
+            stk.pop_back();
+            if (w == 0 || w >= nodes.size() || !seen.insert(w).second) continue;
+            const auto& n = nodes[w];
+            if (n.op == BVOp::Ite) {
+                stk.push_back(n.b);
+                stk.push_back(n.c);
+            } else if (isCall(w) && !ctx.uf_args(w).empty()) {
+                calls.insert(w);
+                stk.push_back(ctx.uf_args(w)[0]);
+            }
+        }
+    };
+    // Every call a version's results hold is one of those: otherwise its
+    // world is not all the calls it made, and which it made is not known.
+    auto accounted = [&](BVNodeId w, BVNodeId own, const std::vector<BVNodeId>& outs) {
+        std::set<BVNodeId> calls;
+        worldCalls({w, own, start}, calls);
+        std::vector<BVNodeId> stk(outs.begin(), outs.end());
+        std::vector<uint8_t> seen(nodes.size(), 0);
+        while (!stk.empty()) {
+            const BVNodeId v = stk.back();
+            stk.pop_back();
+            if (v == 0 || v >= nodes.size() || seen[v]) continue;
+            seen[v] = 1;
+            const auto& n = nodes[v];
+            if (n.op == BVOp::UF) {
+                // (An object init made of a builtin, `new Map()`, the n-th of
+                // its kind, keyed by its number and no world: a value, no
+                // call a host sees.)
+                const bool builtinObject = [&] {
+                    if (!isCall(v) || ctx.uf_args(v).empty() || nodes[ctx.uf_args(v)[0]].op != BVOp::Const) return false;
+                    std::string nm(ctx.uf_symbol_name(nodes[v].imm).substr(5));
+                    if (nm.rfind("new ", 0) == 0) nm = nm.substr(4);
+                    return isBuiltinGlobalName(nm.substr(0, nm.find_first_of(".[(")));
+                }();
+                if (isCall(v) && !builtinObject && !calls.count(v)) return false;
+                for (BVNodeId a : ctx.uf_args(v)) stk.push_back(a);
+            } else if (n.op != BVOp::Var && n.op != BVOp::Const) {
+                stk.push_back(n.a);
+                stk.push_back(n.b);
+                stk.push_back(n.c);
+            }
+        }
+        return true;
+    };
+    if (!accounted(oldW, oldStart, oldOut) || !accounted(newW, newStart, newOut)) return false;
+    auto name = [&](BVNodeId c) { return callName(c); };
+    for (size_t i = 0;; ++i) {
+        if (i == oc.size() || i == nc.size()) {
+            if (oc.size() == nc.size()) return false;
+            out = i == oc.size() ? "new calls " + name(nc[i]) + " where old makes no more calls outside the module"
+                                 : "old calls " + name(oc[i]) + " where new makes no more calls outside the module";
+            return true;
+        }
+        if (name(oc[i]) != name(nc[i])) {
+            out = "old calls " + name(oc[i]) + " where new calls " + name(nc[i]);
+            return true;
+        }
+        const auto& oa = ctx.uf_args(oc[i]);
+        const auto& na = ctx.uf_args(nc[i]);
+        if (oa.size() != na.size()) return false;
+        for (size_t k = 1; k < oa.size(); ++k) {
+            if (oa[k] == na[k]) continue;
+            // (A key holds what the call may reach, not only what it is
+            // given: keys that differ do not show it is given different
+            // values, so the calls up to here must be the same.)
+            if (tainted[oa[k]] || tainted[na[k]] || vals[oa[k]] != vals[na[k]]) return false;
+        }
+    }
+}
 
 // Where a comparison of one pair gathers the functions whose values reach
 // what it compares (FunctionEquivResult::functionValues).
@@ -856,7 +1085,7 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         BVNodeId undefUse = oldUndefUse == 0 ? newUndefUse
                           : newUndefUse == 0 ? oldUndefUse : ctx.make_binary(BVOp::Or, oldUndefUse, newUndefUse, 1);
         if (kindedParams && !floatMode && undefUse != 0 &&
-            brass::verify::solve_nonzero(ctx, applyDomainConstraints(undefUse)).status != SolveOutcome::Unsat) {
+            solveDeep(ctx, applyDomainConstraints(undefUse)).status != SolveOutcome::Unsat) {
             res.status = EquivStatus::Unknown;
             res.detail = "an undefined parameter may be used for its value (NaN in JS)";
             return res;
@@ -869,7 +1098,7 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         }
         if (oExc != nExc) {
             BVNodeId excDiff = applyDomainConstraints(ctx.make_binary(BVOp::Ne, oExc, nExc));
-            SolveOutcome excSat = brass::verify::solve_nonzero(ctx, excDiff);
+            SolveOutcome excSat = solveDeep(ctx, excDiff);
             if (excSat.status == SolveOutcome::Sat) {
                 const size_t totalVars = heapBase + heapTable.varNodes().size();
                 std::vector<uint64_t> candModel = excSat.model;
@@ -910,7 +1139,7 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
             }
         }
         BVNodeId inBoundsCond = applyDomainConstraints(neitherExceeded);
-        if (brass::verify::solve_nonzero(ctx, inBoundsCond).status != SolveOutcome::Sat) {
+        if (solveDeep(ctx, inBoundsCond).status != SolveOutcome::Sat) {
             res.status = EquivStatus::Unknown;
             res.detail = "loop minimum trip count exceeds bounded unroll limit";
             return res;
@@ -1009,7 +1238,22 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     }
     badCond = applyDomainConstraints(badCond);
 
-    SolveOutcome satRes = brass::verify::solve_nonzero(ctx, badCond);
+    {
+        // A comparison too large to decide (a call outside in a loop leaves
+        // every field it can reach unknown, each a term of all before it):
+        // no answer, rather than minutes of theory lowering, or a stack
+        // its recursion runs out of.
+        std::vector<BVNodeId> coneNodes;
+        std::vector<uint32_t> coneVars;
+        ctx.compute_cone(badCond, coneNodes, coneVars);
+        if (coneNodes.size() > kMaxSolveCone) {
+            res.status = EquivStatus::Unknown;
+            res.detail = "not proven: the comparison is too large to decide (" + std::to_string(coneNodes.size()) +
+                         " terms)" + callsNote;
+            return res;
+        }
+    }
+    SolveOutcome satRes = solveDeep(ctx, badCond);
 
     if (satRes.status == SolveOutcome::Unsat) {
         return finalizeNoCounterexample(
@@ -1017,10 +1261,48 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     }
 
     if (satRes.status == SolveOutcome::Sat) {
+        // What a version's run gave: its result, and what it changed in the
+        // heap (not a field module init left, which holds init's calls).
+        auto ownResults = [&](const SymbolicHeapState& h, std::vector<BVNodeId> o) {
+            for (const auto& [key, v] : h.writes) {
+                if (h.initWrites) {
+                    auto it = h.initWrites->find(key);
+                    if (it != h.initWrites->end() && it->second == v) continue;
+                }
+                o.push_back(v);
+            }
+            return o;
+        };
         // Looking for a counterexample with parameters that may be undefined
         // or null, the replay decides typeof tests of them.
         const bool replayDecides = kindedParams && callsNote.empty() && coneUnknownsAreTypeofTests(ctx, badCond);
         if (!replayDecides && brass::verify::cone_has_arrays_or_uf(ctx, badCond)) {
+            std::string differ;
+            if (!callsNote.empty() && oldW != newW &&
+                callsDivergeUnder(ctx, oldW, newW, heapTable.worldStart(), oldFinalHeap.startWorld,
+                                  newFinalHeap.startWorld, {oldExceededNode, newExceededNode},
+                                  {oldThrewNode, newThrewNode},
+                                  ownResults(oldFinalHeap, {oldRetNode, oldKind, oldThrewNode}),
+                                  ownResults(newFinalHeap, {newRetNode, newKind, newThrewNode}),
+                                  satRes.model, differ)) {
+                std::vector<uint64_t> m = satRes.model;
+                const size_t totalVars = heapBase + heapTable.varNodes().size();
+                if (m.size() < totalVars) m.resize(totalVars, 0);
+                res.status = EquivStatus::Counterexample;
+                res.callsDiffer = differ;
+                res.detail = "the versions make different calls outside the module: " + differ;
+                res.counterexampleArgs.resize(numParams, 0);
+                for (uint32_t i = 0; i < numParams; ++i) res.counterexampleArgs[i] = argOfModel(m, i);
+                res.argKinds = kindsOfModel(m);
+                // The fields that decided the way taken (`this.id = 0`).
+                for (size_t i = 0; i < heapTable.varNodes().size(); ++i) {
+                    res.paramNames.push_back(heapTable.varPaths()[i]);
+                    res.counterexampleArgs.push_back(
+                        floatMode ? static_cast<int64_t>(m[heapBase + i])
+                                  : static_cast<int64_t>(static_cast<int32_t>(m[heapBase + i])));
+                }
+                return res;
+            }
             res.status = EquivStatus::Unknown;
             res.detail = callsNote.empty()
                              ? (coneHasUf(ctx, badCond, "isstr")
@@ -1950,6 +2232,7 @@ EquivReport proveSourceEquivalent(std::string_view oldSrc, std::string_view newS
         rep.expectedOutput = fnRes.oldReturnValue;
         rep.actualOutput = fnRes.newReturnValue;
         rep.floatValues = fnRes.floatValues;
+        rep.callsDiffer = fnRes.callsDiffer;
         rep.functions.push_back(std::move(fnRes));
     };
 

@@ -1124,7 +1124,11 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 case Op::EnvCreate: {
                     uint32_t parentId = (!inst.operands.empty() && state.envIds.count(inst.operands[0]))
                                             ? state.envIds[inst.operands[0]] : 0;
-                    uint32_t newId = (inModuleInit_ && state.nextEnvId == 1) ? 0 : state.nextEnvId++;
+                    // Env 0 is the module's: the scope the entry makes, not
+                    // one a function it runs makes (an IIFE's would read as
+                    // the module's, slot for slot).
+                    uint32_t newId = (inModuleInit_ && state.nextEnvId == 1 && fn.isEntryPoint && inlineDepth == 0)
+                                         ? 0 : state.nextEnvId++;
                     if (newId != 0) state.envParent[newId] = parentId;
                     state.envIds[inst.result] = newId;
                     if (newId != 0 || inModuleInit_) {   // (0: the module's, init's)

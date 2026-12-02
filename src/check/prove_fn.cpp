@@ -214,6 +214,7 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
             rep.expectedOutput = eq.expectedOutput;
             rep.actualOutput = eq.actualOutput;
             rep.counterexampleFloats = eq.floatValues;
+            rep.counterexampleCallsDiffer = eq.callsDiffer;
             if (!eq.functions.empty()) {
                 rep.counterexampleSameObjectAs = eq.functions.front().sameObjectAs;
                 rep.counterexampleSameObjects = eq.functions.front().sameObjects;

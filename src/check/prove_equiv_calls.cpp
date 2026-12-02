@@ -101,6 +101,9 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
         initState.heap.propGlobalRefs = callerHeap->propGlobalRefs;
         initState.heap.refinedIntervals = callerHeap->refinedIntervals;
         initState.heap.localObjCounter = callerHeap->localObjCounter;
+        // What a function init runs makes (an IIFE's arrays) is init's too,
+        // the module's: not a local of the function compared later.
+        initState.heap.madeByModuleInit = callerHeap->madeByModuleInit;
         initState.heap.world = callerHeap->world;
         initState.heap.startWorld = callerHeap->startWorld;
         initState.heap.escapedLocals = callerHeap->escapedLocals;
