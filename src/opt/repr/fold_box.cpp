@@ -41,6 +41,7 @@
 // table, which no dead-code pass may delete, though on a Number it does
 // nothing.
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <optional>
@@ -79,6 +80,31 @@ bool isUShrInt32(const il::Function& fn, const DefUse& defs, ValueId v) {
     return false;
 }
 
+std::vector<uint8_t> exitOnlyBlocks(const il::Function& fn, const Cfg& cfg) {
+    std::vector<uint8_t> exit(fn.blocks.size(), 0);
+    const std::vector<BlockId>& rpo = cfg.rpo();
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (auto it = rpo.rbegin(); it != rpo.rend(); ++it) {
+            const BlockId b = *it;
+            if (exit[b]) continue;
+            const il::Block& block = fn.blocks[b];
+            if (block.instructions.empty()) continue;
+            const il::Instruction& term = block.instructions.back();
+            bool now = term.op == Op::Leave;
+            if (!now && block.cold && (term.op == Op::Jump || term.op == Op::Branch)) {
+                const auto& s = cfg.succs(b);
+                now = !s.empty() && std::all_of(s.begin(), s.end(), [&](BlockId succ) { return exit[succ] != 0; });
+            }
+            if (now) {
+                exit[b] = 1;
+                changed = true;
+            }
+        }
+    }
+    return exit;
+}
+
 class BoxFolder {
 public:
     explicit BoxFolder(PhaseContext& ctx)
@@ -109,6 +135,7 @@ private:
     ValueId asExactInt32(BlockId b, size_t i, const BoxSource& s, bool& isConst);
     bool foldUint32LoadToInt32(ValueId f64Load);
     bool isStringIndexInBounds(BlockId b, ValueId str, ValueId idx) const;
+    bool foldMethodApplyArrayLiteral(BlockId b, size_t i);
 
     PhaseContext& ctx_;
     il::Function& fn_;
@@ -116,6 +143,7 @@ private:
     const Cfg* cfg_ = nullptr;
     const DomTree* dom_ = nullptr;
     const redundancy::IndexFacts* indexFacts_ = nullptr;
+    std::vector<uint8_t> exit_;
     std::vector<ValueId> repl_;
     EditPlan edits_;
     bool changed_ = false;
@@ -128,6 +156,7 @@ bool BoxFolder::run() {
     cfg_ = &cfg;
     dom_ = &dom;
     indexFacts_ = &indexFacts;
+    exit_ = exitOnlyBlocks(fn_, cfg);
     // Reverse postorder: a box is seen before the uses it dominates, so a
     // chain of identities resolves in one walk. Back-edge uses are fixed by
     // the replaceAllUses below.
@@ -138,9 +167,72 @@ bool BoxFolder::run() {
     cfg_ = nullptr;
     dom_ = nullptr;
     indexFacts_ = nullptr;
+    exit_.clear();
     if (!changed_) return false;
     replaceAllUses(fn_, repl_);
     edits_.apply(fn_);
+    return true;
+}
+
+bool BoxFolder::foldMethodApplyArrayLiteral(BlockId b, size_t i) {
+    il::Instruction& inst = fn_.blocks[b].instructions[i];
+    if (inst.type != Type::Dynamic || inst.operands.size() != 3) return false;
+    if (inst.keyIndex >= ctx_.module.keyConstants.size() ||
+        ctx_.module.keyConstants[inst.keyIndex] != "apply") {
+        return false;
+    }
+    const ValueId recv = inst.operands[0];
+    const ValueId thisArg = inst.operands[1];
+    const ValueId argArr = inst.operands[2];
+    if (recv >= defs_.valueCount() || thisArg >= defs_.valueCount() || argArr >= defs_.valueCount()) return false;
+    if (defs_.type(recv) != Type::Dynamic || defs_.type(thisArg) != Type::Dynamic ||
+        defs_.type(argArr) != Type::Dynamic) {
+        return false;
+    }
+    const il::Instruction* arr = defs_.defInstIs(fn_, argArr, Op::ArrayLiteral);
+    if (arr == nullptr || arr->operands.size() > 16) return false;
+    for (ValueId elem : arr->operands) {
+        const ValueId re = resolve(elem);
+        if (re >= defs_.valueCount() || defs_.type(re) != Type::Dynamic) return false;
+    }
+    bool sawSelf = false;
+    for (const UseSite& u : defs_.uses(argArr)) {
+        if (!cfg_->reachable(u.block)) continue;
+        if (u.kind == UseSite::Kind::Operand && u.block == b && u.inst == i && u.slot == 2) {
+            if (sawSelf) return false;
+            sawSelf = true;
+            continue;
+        }
+        if (u.block < exit_.size() && exit_[u.block] != 0 && u.kind == UseSite::Kind::Operand) {
+            const il::Instruction& eu = fn_.blocks[u.block].instructions[u.inst];
+            if (eu.op == Op::Leave || eu.op == Op::ResumeCall) continue;
+        }
+        return false;
+    }
+    if (!sawSelf) return false;
+
+    il::Instruction cF64;
+    cF64.op = Op::ConstF64;
+    cF64.type = Type::F64;
+    cF64.result = newValue(fn_);
+    cF64.immF64 = static_cast<double>(arr->operands.size());
+    cF64.span = inst.span;
+    const ValueId cntF64 = cF64.result;
+    edits_.insertBefore(b, i, std::move(cF64));
+    il::Instruction cBox = makeBox(fn_, cntF64, Type::F64, inst.span);
+    const ValueId cntBox = cBox.result;
+    edits_.insertBefore(b, i, std::move(cBox));
+
+    inst.op = Op::ApplyArgs;
+    std::vector<ValueId> newOps;
+    newOps.reserve(3 + arr->operands.size());
+    newOps.push_back(recv);
+    newOps.push_back(thisArg);
+    newOps.push_back(cntBox);
+    for (ValueId elem : arr->operands) newOps.push_back(resolve(elem));
+    inst.operands = std::move(newOps);
+    ++ctx_.stats.conversionsFolded;
+    changed_ = true;
     return true;
 }
 
@@ -371,6 +463,9 @@ void BoxFolder::visit(BlockId b, size_t i) {
                 ++ctx_.stats.conversionsFolded;
                 changed_ = true;
             }
+            return;
+        case Op::MethodCall:
+            foldMethodApplyArrayLiteral(b, i);
             return;
         default:
             return;

@@ -155,6 +155,7 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
     // loop-carried index offsets and nested index intermediates stay int32
     // instead of being demoted to doubles.
     std::unordered_set<ValueId> indices;
+    std::unordered_set<ValueId> directElemIndices;
     std::vector<ValueId> indexWork;
     auto pushIndex = [&](ValueId id) {
         if (id != il::kNoValue && indices.insert(id).second) indexWork.push_back(id);
@@ -163,6 +164,7 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         if (p.kind != SiteKind::ElemRead && p.kind != SiteKind::ElemWrite) continue;
         const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
         if ((inst.op == il::Op::ElemGet || inst.op == il::Op::ElemSet) && inst.operands.size() >= 2) {
+            directElemIndices.insert(inst.operands[1]);
             pushIndex(inst.operands[1]);
         }
     }
@@ -570,6 +572,93 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         return true;
     };
 
+    auto keepDiamondIndexOp = [&](const SitePlan& p, const il::Instruction& inst) -> bool {
+        if ((inst.op != il::Op::Add && inst.op != il::Op::Sub) || inst.result == il::kNoValue ||
+            inst.operands.size() != 2) {
+            return false;
+        }
+        BlockId pred = il::kNoBlock, join = il::kNoBlock, other = il::kNoBlock;
+        uint32_t argIdx = UINT32_MAX;
+        if (!isShortDiamondArm(p.block, pred, join, other, argIdx, inst.result)) return false;
+        if (cfg.preds(join).size() != 2 || argIdx >= fn.blocks[join].params.size()) return false;
+        const ValueId joinParam = fn.blocks[join].params[argIdx].id;
+        if (directElemIndices.count(joinParam) == 0) return false;
+        for (ValueId in : incoming[joinParam]) {
+            if (in == inst.result) continue;
+            if (in == inst.operands[0] || in == inst.operands[1]) continue;
+            if (types[in] != il::Type::I32 && !(types[in] == il::Type::Dynamic && isSource(in))) return false;
+        }
+        bool anySourceOp = false;
+        for (ValueId v : inst.operands) {
+            if (types[v] == il::Type::I32 || (types[v] == il::Type::Dynamic && isSource(v))) {
+                anySourceOp = true;
+            } else if (types[v] != il::Type::Dynamic || !predBranchIntCompareUses(pred, v)) {
+                return false;
+            }
+        }
+        return anySourceOp;
+    };
+
+    auto keepDiamondIndexCompare = [&](const SitePlan& cp, const il::Instruction& cInst) -> bool {
+        if (!isRelCompare(cInst.op) || cInst.operands.size() != 2 || cInst.result == il::kNoValue ||
+            cInst.result >= useCount.size() || useCount[cInst.result] != 1) {
+            return false;
+        }
+        const BlockId pred = cp.block;
+        const auto& predInsts = fn.blocks[pred].instructions;
+        if (predInsts.empty()) return false;
+        const il::Instruction& br = predInsts.back();
+        if (br.op != il::Op::Branch || br.operands.empty() || br.operands[0] != cInst.result) return false;
+        ValueId dynX = il::kNoValue;
+        for (ValueId v : cInst.operands) {
+            if (types[v] == il::Type::I32 || (types[v] == il::Type::Dynamic && isSource(v))) continue;
+            if (types[v] != il::Type::Dynamic || dynX != il::kNoValue) return false;
+            dynX = v;
+        }
+        if (dynX == il::kNoValue) return false;
+        for (BlockId arm : {br.target.block, br.elseTarget.block}) {
+            BlockId dPred = il::kNoBlock, join = il::kNoBlock, other = il::kNoBlock;
+            uint32_t unusedIdx = UINT32_MAX;
+            if (!isShortDiamondArm(arm, dPred, join, other, unusedIdx, il::kNoValue)) continue;
+            if (dPred != pred || cfg.preds(join).size() != 2) continue;
+            const il::Instruction& armTerm = fn.blocks[arm].instructions.back();
+            const auto& jParams = fn.blocks[join].params;
+            for (size_t a = 0; a < armTerm.target.args.size() && a < jParams.size(); ++a) {
+                const ValueId joinParam = jParams[a].id;
+                if (directElemIndices.count(joinParam) == 0) continue;
+                const ValueId armVal = armTerm.target.args[a];
+                const auto aDef = defs.find(armVal);
+                if (aDef == defs.end() || aDef->second.block != arm || aDef->second.index == UINT32_MAX) continue;
+                const il::Instruction& aInst = fn.blocks[arm].instructions[aDef->second.index];
+                if ((aInst.op != il::Op::Add && aInst.op != il::Op::Sub) || aInst.operands.size() != 2) continue;
+                const auto aPlanIt = planAt.find(at(arm, aDef->second.index));
+                if (aPlanIt == planAt.end() || plan.sites[aPlanIt->second].kind != SiteKind::Arith ||
+                    plan.sites[aPlanIt->second].form != ArithForm::Int) {
+                    continue;
+                }
+                const ValueId o0 = aInst.operands[0];
+                const ValueId o1 = aInst.operands[1];
+                ValueId otherOp = il::kNoValue;
+                if (o0 == dynX) otherOp = o1;
+                else if (o1 == dynX) otherOp = o0;
+                else continue;
+                if (types[otherOp] != il::Type::I32 && !(types[otherOp] == il::Type::Dynamic && isSource(otherOp))) {
+                    continue;
+                }
+                bool incomingOk = true;
+                for (ValueId in : incoming[joinParam]) {
+                    if (in == armVal || in == dynX) continue;
+                    if (types[in] != il::Type::I32 && !(types[in] == il::Type::Dynamic && isSource(in))) {
+                        incomingOk = false;
+                        break;
+                    }
+                }
+                if (incomingOk) return true;
+            }
+        }
+        return false;
+    };
+
     auto runFixpoint = [&] {
         for (ValueId v : values) {
             source[v] = true;
@@ -619,6 +708,7 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
                     continue;
                 }
                 if (keepLoopBoundedIntCompare(p, inst)) continue;
+                if (keepDiamondIndexCompare(p, inst)) continue;
                 BlockId dPred = il::kNoBlock, dJoin = il::kNoBlock, dOther = il::kNoBlock;
                 uint32_t dArgIdx = UINT32_MAX;
                 if (keepDiamondModularIntOp(p, inst, dPred, dJoin, dOther, dArgIdx)) continue;
@@ -665,6 +755,7 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
             p.modularWrap = true;
             continue;
         }
+        if (keepDiamondIndexOp(p, inst)) continue;
         p.form = ArithForm::Double;
         demotedAny = true;
         demotePredCompareIfSingleUse(pred);
