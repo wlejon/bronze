@@ -19,6 +19,7 @@
 // Deliberately no more than that: stores across blocks need post-dominance
 // and the exits of S make almost every path observable.
 
+#include <algorithm>
 #include <bit>
 #include <vector>
 
@@ -126,6 +127,189 @@ bool eliminateDeadAllocations(JobContext& ctx, const AliasInfo& alias) {
     return true;
 }
 
+std::vector<uint8_t> exitOnlyBlocks(const il::Function& fn, const Cfg& cfg) {
+    std::vector<uint8_t> exit(fn.blocks.size(), 0);
+    const std::vector<BlockId>& rpo = cfg.rpo();
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (auto it = rpo.rbegin(); it != rpo.rend(); ++it) {
+            const BlockId b = *it;
+            if (exit[b]) continue;
+            const il::Block& block = fn.blocks[b];
+            if (block.instructions.empty()) continue;
+            const il::Instruction& term = block.instructions.back();
+            bool now = term.op == il::Op::Leave;
+            if (!now && block.cold && (term.op == il::Op::Jump || term.op == il::Op::Branch)) {
+                const auto& s = cfg.succs(b);
+                now = !s.empty() && std::all_of(s.begin(), s.end(), [&](BlockId succ) { return exit[succ] != 0; });
+            }
+            if (now) {
+                exit[b] = 1;
+                changed = true;
+            }
+        }
+    }
+    return exit;
+}
+
+// Guard-exit dead-store sinking for speculated functions: when a pure SlotStore
+// `S` is overwritten by a later same-location store along a single-entry chain
+// whose only side branches are single-predecessor exit-only (`Leave`) blocks,
+// sink `S` into each crossed cold exit block and remove `S` from the hot path.
+bool sinkGuardedOverwrittenSlotStores(JobContext& ctx) {
+    il::Function& fn = ctx.fn;
+    if (!fn.isSpeculated() || fn.blocks.empty()) return false;
+    const Cfg cfg(fn);
+    const DomTree dom(cfg);
+    const DefUse defs(fn);
+    const AliasInfo alias(fn, &dom, ctx.moduleAlias);
+    const std::vector<uint8_t> exit = exitOnlyBlocks(fn, cfg);
+
+    std::vector<std::vector<uint8_t>> removeStore(fn.blocks.size());
+    std::vector<std::vector<il::Instruction>> prependToExit(fn.blocks.size());
+    bool anySunk = false;
+    FactEnv facts;
+
+    walkWithFacts(fn, cfg, dom, defs, facts, [&](BlockId b0, FactEnv& env) {
+        if (exit[b0]) return;
+        const auto& insts0 = fn.blocks[b0].instructions;
+        for (size_t i0 = 0; i0 < insts0.size(); ++i0) {
+            const il::Instruction& sInst = insts0[i0];
+            if (sInst.op == il::Op::SlotStore && sInst.result == kNoValue && sInst.operands.size() == 2) {
+                const il::Effects se = il::effectsOf(sInst);
+                if (!se.throws && !se.callsUnknown && !se.observableOrder && !se.barrier && !se.allocates &&
+                    !se.collects) {
+                    const Access store = writeOf(sInst, se);
+                    if (store.where.place == Place::Slot && std::popcount(store.locs.bits()) == 1) {
+                        FactScope lookahead(env);
+                        env.stepOver(sInst);
+                        BlockId curB = b0;
+                        size_t startIdx = i0 + 1;
+                        std::vector<BlockId> preBranchBlocks;
+                        std::vector<BlockId> crossedExits;
+                        bool sunk = false;
+                        constexpr uint32_t kMaxHops = 12;
+                        for (uint32_t hop = 0; hop <= kMaxHops; ++hop) {
+                            const auto& curInsts = fn.blocks[curB].instructions;
+                            bool aborted = false;
+                            for (size_t j = startIdx; j < curInsts.size(); ++j) {
+                                const il::Instruction& next = curInsts[j];
+                                if (il::isTerminator(next.op)) break;
+                                const il::Effects e = il::effectsOf(next);
+                                if (e.throws || e.barrier || e.callsUnknown) {
+                                    aborted = true;
+                                    break;
+                                }
+                                if (mayOverlap(store, readOf(next, e), alias, &env)) {
+                                    aborted = true;
+                                    break;
+                                }
+                                const Access w = writeOf(next, e);
+                                if (w.where.place != Place::None && sameLocation(w.where, store.where, alias)) {
+                                    if (!crossedExits.empty()) {
+                                        bool exitsClosed = true;
+                                        for (BlockId ex : crossedExits) {
+                                            if (!fn.blocks[ex].params.empty()) {
+                                                exitsClosed = false;
+                                                break;
+                                            }
+                                            for (BlockId pred : cfg.preds(ex)) {
+                                                if (std::find(preBranchBlocks.begin(), preBranchBlocks.end(), pred) ==
+                                                    preBranchBlocks.end()) {
+                                                    exitsClosed = false;
+                                                    break;
+                                                }
+                                            }
+                                            if (!exitsClosed) break;
+                                        }
+                                        sunk = exitsClosed;
+                                    }
+                                    aborted = true;
+                                    break;
+                                }
+                                if (!e.writes.empty() && mayOverlap(store, w, alias, &env)) {
+                                    aborted = true;
+                                    break;
+                                }
+                                env.stepOver(next);
+                            }
+                            if (aborted || hop == kMaxHops || curInsts.empty()) break;
+                            const il::Instruction& term = curInsts.back();
+                            if (term.op == il::Op::Jump) {
+                                const BlockId nextB = term.target.block;
+                                if (nextB == kNoBlock || nextB == b0 || nextB >= fn.blocks.size() || exit[nextB] ||
+                                    cfg.inEdges(nextB).size() != 1) {
+                                    break;
+                                }
+                                env.addAll(entryFacts(fn, cfg, defs, nextB));
+                                curB = nextB;
+                                startIdx = 0;
+                            } else if (term.op == il::Op::Branch) {
+                                const BlockId tB = term.target.block;
+                                const BlockId fB = term.elseTarget.block;
+                                if (tB == kNoBlock || fB == kNoBlock || tB == fB || tB >= fn.blocks.size() ||
+                                    fB >= fn.blocks.size()) {
+                                    break;
+                                }
+                                const bool tExit = exit[tB] != 0;
+                                const bool fExit = exit[fB] != 0;
+                                if (tExit == fExit) break;
+                                const BlockId hotB = tExit ? fB : tB;
+                                const BlockId coldB = tExit ? tB : fB;
+                                if (hotB == b0 || cfg.inEdges(hotB).size() != 1) break;
+                                preBranchBlocks.push_back(curB);
+                                if (std::find(crossedExits.begin(), crossedExits.end(), coldB) == crossedExits.end()) {
+                                    crossedExits.push_back(coldB);
+                                }
+                                env.addAll(entryFacts(fn, cfg, defs, hotB));
+                                curB = hotB;
+                                startIdx = 0;
+                            } else {
+                                break;
+                            }
+                        }
+                        if (sunk) {
+                            if (removeStore[b0].empty()) removeStore[b0].assign(insts0.size(), 0);
+                            removeStore[b0][i0] = 1;
+                            for (BlockId ex : crossedExits) prependToExit[ex].push_back(sInst);
+                            anySunk = true;
+                        }
+                    }
+                }
+            }
+            env.stepOver(sInst);
+        }
+    });
+
+    if (!anySunk) return false;
+    for (size_t b = 0; b < fn.blocks.size(); ++b) {
+        if (!removeStore[b].empty()) {
+            auto& insts = fn.blocks[b].instructions;
+            std::vector<il::Instruction> kept;
+            kept.reserve(insts.size());
+            for (size_t i = 0; i < insts.size(); ++i) {
+                if (removeStore[b][i]) {
+                    ++ctx.stats.deadStores;
+                } else {
+                    kept.push_back(std::move(insts[i]));
+                }
+            }
+            insts = std::move(kept);
+        }
+    }
+    for (size_t ex = 0; ex < fn.blocks.size(); ++ex) {
+        if (!prependToExit[ex].empty()) {
+            auto& insts = fn.blocks[ex].instructions;
+            std::vector<il::Instruction> merged;
+            merged.reserve(prependToExit[ex].size() + insts.size());
+            for (auto& s : prependToExit[ex]) merged.push_back(std::move(s));
+            for (auto& inst : insts) merged.push_back(std::move(inst));
+            insts = std::move(merged);
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 bool runDeadStores(JobContext& ctx) {
@@ -177,7 +361,14 @@ bool runDeadStores(JobContext& ctx) {
             changed = true;
         }
     }
-    changed |= eliminateDeadAllocations(ctx, alias);
+    const bool sunk = sinkGuardedOverwrittenSlotStores(ctx);
+    changed |= sunk;
+    if (sunk) {
+        const AliasInfo freshAlias(fn, nullptr, ctx.moduleAlias);
+        changed |= eliminateDeadAllocations(ctx, freshAlias);
+    } else {
+        changed |= eliminateDeadAllocations(ctx, alias);
+    }
     return changed;
 }
 

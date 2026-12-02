@@ -112,12 +112,14 @@ public:
     explicit ModuleAliasInfo(const il::Module& module);
 
     bool isDistinctSlot(uint32_t envIndex) const;
+    bool isHeapUnescapedSlot(uint32_t envIndex) const;
     bool returnsFreshAlloc(uint32_t calleeIndex) const;
     bool isInternedStringOrUndefSlot(uint32_t envIndex, bool readIsImmutable) const;
     bool isIdentityOnlySlot(uint32_t envIndex, bool readIsImmutable) const;
 
 private:
     std::vector<uint8_t> distinctSlots_;
+    std::vector<uint8_t> heapUnescapedSlots_;
     std::vector<uint8_t> freshReturns_;
     std::vector<uint32_t> canonical_;
     std::vector<uint8_t> strModSlots_;
@@ -153,6 +155,8 @@ private:
     std::vector<uint8_t> localEnv_;
     std::vector<uint8_t> alloc_;
     std::vector<uint32_t> moduleSlot_;
+    std::vector<uint8_t> heapUnescapedModSlot_;
+    std::vector<uint8_t> fromHeapLoad_;
     // Each value's defining block and position in it (-1 for a block
     // parameter; function parameters have block kNoBlock: before everything).
     std::vector<BlockId> defBlock_;

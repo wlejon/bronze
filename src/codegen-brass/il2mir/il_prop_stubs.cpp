@@ -253,7 +253,7 @@ void build_elem_get_stub(Function* fn) {
     BasicBlock* hit_fast = b.append_block("eg_hit_fast");
     Value* at = b.add_block_param(hit_fast, Type::i64());
     BasicBlock* hit_inline = b.append_block("eg_hit_inline");
-    BasicBlock* hit_slow = b.append_block("eg_hit_slow");
+    BasicBlock* hit_ext = b.append_block("eg_hit_ext");
     BasicBlock* hit_shaped = b.append_block("eg_hit_shaped");
     BasicBlock* hit_dict = b.append_block("eg_hit_dict");
     BasicBlock* dict_read = b.append_block("eg_dict_read");
@@ -411,12 +411,12 @@ void build_elem_get_stub(Function* fn) {
 
     b.position_at_end(hit_fast);
     Value* word = b.build_load(Type::i64(), at, BRONZE_ABI_ELEM_IC_OFFSET + BRONZE_ABI_IC_SLOT_OFFSET);
-    b.build_br_if(b.build_ult(word, imm(b, kBronzeObjOverflowSlot)), hit_inline, hit_slow);
+    b.build_br_if(b.build_ult(word, imm(b, kBronzeObjOverflowSlot)), hit_inline, hit_ext);
 
     b.position_at_end(hit_inline);
     b.build_ret(b.build_load_indexed(Type::i64(), ptr, word, 8, kBronzeObjSlotsOffset));
 
-    b.position_at_end(hit_slow);
+    b.position_at_end(hit_ext);
     Value* epoch = b.build_load(Type::i64(), at, BRONZE_ABI_ELEM_IC_OFFSET + BRONZE_ABI_IC_EPOCH_OFFSET);
     Value* dict = b.build_load(Type::i64(), shape, BRONZE_ABI_SHAPE_DICT_OFFSET);
     b.build_br_if(b.build_eq(dict, imm(b, 0)), hit_shaped, hit_dict);
