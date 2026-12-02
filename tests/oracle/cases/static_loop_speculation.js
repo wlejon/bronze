@@ -138,3 +138,74 @@ function aliasSubarrayLoop(n, finalFlag) {
   return sum;
 }
 console.log("alias=" + aliasSubarrayLoop(32, true) + "," + aliasSubarrayLoop(32, false));
+
+// 7. Non-loop wrapper propagating TypedArray arg + lazy state-object TypedArray phi (fflate dflt pattern)
+function lazyKernel(src, st) {
+  var prev = st.p || new U16Alias(64);
+  var sum = 0;
+  for (var i = 0; i < src.length; i++) {
+    prev[i & 63] = (prev[i & 63] + src[i]) & 65535;
+    sum = (sum + prev[i & 63]) | 0;
+  }
+  st.p = prev;
+  return sum;
+}
+function nonLoopEntry(len) {
+  var input = new U8Alias(len);
+  for (var i = 0; i < len; i++) input[i] = (i * 7 + 3) & 255;
+  var st = {};
+  return lazyKernel(input, st) + lazyKernel(input, st);
+}
+function pureWrapper(src) {
+  return lazyKernel(src, {});
+}
+function runWrapper() {
+  var b = new U8Alias(32);
+  for (var i = 0; i < 32; i++) b[i] = i + 1;
+  return pureWrapper(b) + nonLoopEntry(48);
+}
+console.log("wrap=" + runWrapper());
+
+// 8. TransformVec2-style small helper called inside loop
+function xformVec(out, xf, v) {
+  var nx = xf.q.c * v.x - xf.q.s * v.y + xf.p.x;
+  var ny = xf.q.s * v.x + xf.q.c * v.y + xf.p.y;
+  out.x = nx;
+  out.y = ny;
+  return out;
+}
+function runXform(n) {
+  var xf = { p: { x: 1.5, y: -2.0 }, q: { c: 0.8, s: 0.6 } };
+  var v = { x: 1.0, y: 0.5 };
+  var out = { x: 0.0, y: 0.0 };
+  var sum = 0;
+  for (var i = 0; i < n; i++) {
+    xformVec(out, xf, v);
+    v.x = out.x * 0.5;
+    v.y = out.y * 0.5;
+    sum += out.x + out.y;
+  }
+  return Math.round(sum * 1000);
+}
+console.log("xform=" + runXform(25));
+
+// 9. Local closure capturing TypedArray + int shifts from outer env (fflate dflt/hsh pattern)
+function closureHashKernel(dat, mask, s1, s2) {
+  var hsh = function(i) {
+    return (dat[i] ^ (dat[i + 1] << s1) ^ (dat[i + 2] << s2)) & mask;
+  };
+  var acc = 0;
+  for (var i = 0; i + 2 < dat.length; i++) {
+    acc = (acc + hsh(i)) | 0;
+  }
+  return acc;
+}
+function closureHashWrap1(src) {
+  return closureHashKernel(src, 255, 3, 6);
+}
+function closureHashWrap2(n) {
+  var b = new U8Alias(n);
+  for (var i = 0; i < n; i++) b[i] = (i * 19 + 5) & 255;
+  return closureHashWrap1(b);
+}
+console.log("chash=" + closureHashWrap2(64));

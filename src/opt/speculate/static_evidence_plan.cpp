@@ -155,7 +155,69 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
         return kNoViewKind;
     };
 
+    struct LocalEnvFact {
+        uint32_t writes = 0;
+        int32_t viewKind = kNoViewKind;
+        bool viewConflict = false;
+        bool isArray = false;
+        bool arrayConflict = false;
+        uint32_t callee = kNoFunction;
+        bool calleeConflict = false;
+        uint8_t valTag = TagUnknown;
+        bool tagConflict = false;
+    };
+    std::unordered_map<uint64_t, LocalEnvFact> localEnvSlots;
     for (int round = 0; round < 4; ++round) {
+        localEnvSlots.clear();
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (inst.op != il::Op::EnvSet || inst.envDepth != 0 || inst.operands.size() < 2) continue;
+                const ValueId env = inst.operands[0];
+                const ValueId val = inst.operands[1];
+                if (env >= n || val >= n || defs[env] == nullptr || defs[env]->op != il::Op::EnvCreate) continue;
+                const uint64_t lkey = (uint64_t{env} << 32) | inst.envIndex;
+                LocalEnvFact& lf = localEnvSlots[lkey];
+                const il::Instruction* vd = defs[val];
+                if (vd != nullptr && (vd->op == il::Op::ConstUndefined || vd->op == il::Op::ConstNull)) {
+                    continue;
+                }
+                ++lf.writes;
+                if (out.viewKind[val] >= 0) {
+                    if (lf.viewKind == kNoViewKind && !lf.viewConflict) lf.viewKind = out.viewKind[val];
+                    else if (lf.viewKind != out.viewKind[val]) {
+                        lf.viewKind = kNoViewKind;
+                        lf.viewConflict = true;
+                    }
+                } else {
+                    lf.viewKind = kNoViewKind;
+                    lf.viewConflict = true;
+                }
+                if (out.isDenseArray[val]) {
+                    if (!lf.arrayConflict) lf.isArray = true;
+                } else {
+                    lf.isArray = false;
+                    lf.arrayConflict = true;
+                }
+                if (out.knownCallee[val] != kNoFunction) {
+                    if (lf.callee == kNoFunction && !lf.calleeConflict) lf.callee = out.knownCallee[val];
+                    else if (lf.callee != out.knownCallee[val]) {
+                        lf.callee = kNoFunction;
+                        lf.calleeConflict = true;
+                    }
+                } else {
+                    lf.callee = kNoFunction;
+                    lf.calleeConflict = true;
+                }
+                const uint8_t vt = out.valTag[val];
+                if ((vt == TagProvenInt || vt == TagProvenDouble) && !lf.tagConflict) {
+                    if (lf.valTag == TagUnknown) lf.valTag = vt;
+                    else if (lf.valTag != vt) lf.valTag = TagProvenDouble;
+                } else {
+                    lf.valTag = TagUnknown;
+                    lf.tagConflict = true;
+                }
+            }
+        }
         for (const il::Block& b : fn.blocks) {
             for (const il::BlockParam& bp : b.params) {
                 if (bp.id >= n) continue;
@@ -163,7 +225,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                 if (it == phiIn.end() || it->second.empty()) continue;
 
                 int32_t vk = kNoViewKind;
-                bool vkBad = false;
+                bool vkHardConflict = false;
                 bool arrAll = true;
                 bool anyIn = false;
                 bool anyNonNum = false;
@@ -175,9 +237,17 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                     anyIn = true;
                     if (out.viewKind[src] >= 0) {
                         if (vk == kNoViewKind) vk = out.viewKind[src];
-                        else if (vk != out.viewKind[src]) vkBad = true;
+                        else if (vk != out.viewKind[src]) vkHardConflict = true;
                     } else {
-                        vkBad = true;
+                        const il::Instruction* sd = defs[src];
+                        const bool isNonViewVal =
+                            out.isDenseArray[src] || out.isString[src] ||
+                            out.valTag[src] == TagProvenInt || out.valTag[src] == TagProvenDouble ||
+                            (sd != nullptr &&
+                             (sd->op == il::Op::ObjectLiteral || sd->op == il::Op::CreateObject ||
+                              sd->op == il::Op::CreateThis || sd->op == il::Op::CreateFunction ||
+                              sd->op == il::Op::FunctionRef || sd->op == il::Op::ConstBool));
+                        if (isNonViewVal) vkHardConflict = true;
                     }
                     if (!out.isDenseArray[src]) arrAll = false;
                     if (out.mayBeNonNumeric[src]) anyMayBeNonNum = true;
@@ -187,7 +257,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                     if (!isNumericOrLikely(st)) allNum = false;
                 }
                 if (anyIn) {
-                    if (vk >= 0 && !vkBad) out.viewKind[bp.id] = vk;
+                    if (vk >= 0 && !vkHardConflict) out.viewKind[bp.id] = vk;
                     if (arrAll) out.isDenseArray[bp.id] = 1;
                     if (anyMayBeNonNum) out.mayBeNonNumeric[bp.id] = 1;
                     if (anyNonNum) setTag(bp.id, TagNonNumeric);
@@ -291,6 +361,46 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                     setTag(r, sf.numTagMask == kTagInt ? TagProvenInt : TagProvenDouble);
                                 }
                             }
+                        } else if (!inst.operands.empty() && inst.envDepth == 0 && inst.operands[0] < n &&
+                                   defs[inst.operands[0]] != nullptr &&
+                                   defs[inst.operands[0]]->op == il::Op::EnvCreate) {
+                            const uint64_t lkey = (uint64_t{inst.operands[0]} << 32) | inst.envIndex;
+                            auto it = localEnvSlots.find(lkey);
+                            if (it != localEnvSlots.end() && it->second.writes > 0) {
+                                const LocalEnvFact& lf = it->second;
+                                if (lf.writes == 1 && lf.callee != kNoFunction) {
+                                    out.knownCallee[r] = lf.callee;
+                                    setTag(r, TagNonNumeric);
+                                }
+                                if (lf.viewKind >= 0 && !lf.viewConflict) {
+                                    out.viewKind[r] = lf.viewKind;
+                                    setTag(r, TagNonNumeric);
+                                }
+                                if (lf.isArray && !lf.arrayConflict) {
+                                    out.isDenseArray[r] = 1;
+                                    setTag(r, TagNonNumeric);
+                                }
+                                if (!lf.tagConflict && (lf.valTag == TagProvenInt || lf.valTag == TagProvenDouble) &&
+                                    !out.hasBigInt) {
+                                    setTag(r, lf.valTag);
+                                }
+                            }
+                        } else if (!inst.operands.empty() && inst.envDepth == 0 && fn.needsEnv &&
+                                   !fn.blocks.empty() && !fn.blocks[0].params.empty() &&
+                                   inst.operands[0] == fn.blocks[0].params[0].id) {
+                            const uint64_t ckey = (uint64_t{fnIndex} << 32) | inst.envIndex;
+                            auto it = closureEnvFacts_.find(ckey);
+                            if (it != closureEnvFacts_.end() && it->second.binds > 0) {
+                                if (it->second.viewKind >= 0 && !it->second.viewConflict) {
+                                    out.viewKind[r] = it->second.viewKind;
+                                    setTag(r, TagNonNumeric);
+                                } else if (!it->second.tagConflict &&
+                                           (it->second.valTag == TagProvenInt ||
+                                            it->second.valTag == TagProvenDouble) &&
+                                           !out.hasBigInt) {
+                                    setTag(r, it->second.valTag);
+                                }
+                            }
                         }
                         break;
                     case il::Op::PropGet:
@@ -309,7 +419,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                     } else if (it->second.isArray && !it->second.arrayConflict) {
                                         out.isDenseArray[r] = 1;
                                         setTag(r, TagNonNumeric);
-                                    } else if (!it->second.nonNum && it->second.numTagMask != 0 &&
+                                    } else if (!it->second.sawKnownNonNum && it->second.numTagMask != 0 &&
                                                !out.hasBigInt) {
                                         setTag(r, TagLikelyNum);
                                     }
@@ -611,15 +721,16 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
     }
     auto it = propFacts_.find(inst.keyIndex);
     if (it == propFacts_.end() || it->second.slotConflict || it->second.protoOrAccessor ||
-        it->second.ownSlots.empty()) {
+        it->second.slotCounts.empty()) {
         return std::nullopt;
     }
     SitePlan plan;
     plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
     plan.block = block;
     plan.index = index;
-    for (int32_t slot : it->second.ownSlots) {
-        plan.shapes.push_back(ShapeSlot{std::string(), slot, false});
+    const size_t maxSlots = facts.isHelper ? 2u : 3u;
+    for (size_t i = 0; i < it->second.slotCounts.size() && i < maxSlots; ++i) {
+        plan.shapes.push_back(ShapeSlot{std::string(), it->second.slotCounts[i].first, false});
     }
     return plan;
 }

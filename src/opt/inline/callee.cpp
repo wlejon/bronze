@@ -64,7 +64,7 @@ bool hasLeaves(const il::Function& fn) {
 uint32_t bodySize(const il::Function& fn) {
     uint32_t size = 0;
     for (const il::Block& block : fn.blocks) {
-        if (!isExitBlock(block)) size += static_cast<uint32_t>(block.instructions.size());
+        if (!isExitBlock(block) && !block.cold) size += static_cast<uint32_t>(block.instructions.size());
     }
     return size;
 }

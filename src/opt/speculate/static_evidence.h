@@ -101,7 +101,8 @@ private:
         bool protoOrAccessor = false;
         uint8_t numTagMask = 0;  // kTagInt / kTagDouble
         bool nonNum = false;
-        std::vector<int32_t> ownSlots;
+        bool sawKnownNonNum = false;
+        std::vector<std::pair<int32_t, uint32_t>> slotCounts;  // (physicalSlot, count) sorted desc
         bool slotConflict = false;
     };
 
@@ -112,6 +113,14 @@ private:
         bool isArray = false;
         bool arrayConflict = false;
         bool sawNonNumeric = false;
+    };
+
+    struct ClosureEnvSlotFact {
+        uint32_t binds = 0;
+        int32_t viewKind = kNoViewKind;
+        bool viewConflict = false;
+        uint8_t valTag = TagUnknown;
+        bool tagConflict = false;
     };
 
     int32_t typedArrayKindForName(const std::string& name) const;
@@ -127,7 +136,8 @@ private:
     std::vector<uint8_t> fnHasBigInt_;
     std::vector<uint8_t> eligible_;
     std::vector<uint8_t> isHelper_;
-    std::unordered_map<uint64_t, ArgFact> paramFacts_;  // (fn << 32) | paramIdx
+    std::unordered_map<uint64_t, ArgFact> paramFacts_;              // (fn << 32) | paramIdx
+    std::unordered_map<uint64_t, ClosureEnvSlotFact> closureEnvFacts_;  // (calleeFn << 32) | envSlot
 };
 
 }  // namespace bronze::opt::speculate
