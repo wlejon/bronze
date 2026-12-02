@@ -392,7 +392,10 @@ std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& 
             return either(facts.known(FactKind::TypedArray, x, inst.immI32),
                           knownNotObject(facts, def, x) ? std::optional<bool>(false) : std::nullopt);
         case Op::IsArray:
-            if (facts.isArray(x)) return true;
+            if (facts.isArray(x) || values.defIs(x, Op::ArrayLiteral) != nullptr ||
+                values.defIs(x, Op::CreateArray) != nullptr) {
+                return true;
+            }
             return either(facts.known(FactKind::Array, x),
                           knownNotObject(facts, def, x) ? std::optional<bool>(false) : std::nullopt);
         case Op::FnCodeIs:

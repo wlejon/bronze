@@ -96,6 +96,8 @@ private:
     void forwardStore(const il::Instruction& inst, const Access& write);
     // A fresh literal's values answer the reads of its slots and elements.
     void forwardLiteral(const il::Instruction& inst);
+    // Whether `x` is a fresh unescaped `ArrayLiteral` whose every use is read-only.
+    const il::Instruction* readOnlyFreshArrayLit(ValueId x) const;
     // Marks `start`, and what only it reaches, dead once every edge into it is.
     void markDead(BlockId start);
 
@@ -194,6 +196,31 @@ void ValueWalk::markDead(BlockId start) {
     }
 }
 
+const il::Instruction* ValueWalk::readOnlyFreshArrayLit(ValueId x) const {
+    const il::Instruction* lit = values_.defIs(x, Op::ArrayLiteral);
+    if (lit == nullptr || !alias_.isFreshUnescaped(x)) return nullptr;
+    for (const UseSite& u : defs_.uses(x)) {
+        if (u.kind != UseSite::Kind::Operand) return nullptr;
+        const il::Instruction& ui = fn_.blocks[u.block].instructions[u.inst];
+        switch (ui.op) {
+            case Op::ElemLoad:
+            case Op::ArrayLength:
+                if (u.slot != 0) return nullptr;
+                break;
+            case Op::IsDenseArray:
+            case Op::IsPlainArray:
+            case Op::IsArray:
+            case Op::IsObject:
+            case Op::Leave:
+            case Op::ResumeCall:
+                break;
+            default:
+                return nullptr;
+        }
+    }
+    return lit;
+}
+
 void ValueWalk::visitInstruction(BlockId b, size_t i) {
     il::Instruction& inst = fn_.blocks[b].instructions[i];
     resolveUses(inst);
@@ -236,6 +263,42 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
         makeBoolConstant(inst, *owns);
         ++ctx_.stats.testsFolded;
         changed_ = true;
+    } else if (inst.op == Op::ArrayLength && inst.result != kNoValue && inst.type == il::Type::I32 &&
+               inst.operands.size() == 1) {
+        if (const il::Instruction* lit = readOnlyFreshArrayLit(inst.operands[0])) {
+            inst.op = Op::ConstI32;
+            inst.operands.clear();
+            inst.immI32 = static_cast<int32_t>(lit->operands.size());
+            ++ctx_.stats.constantsFolded;
+            changed_ = true;
+        }
+    } else if (inst.op == Op::IsPlainArray && inst.result != kNoValue && inst.type == il::Type::Bool &&
+               inst.operands.size() == 1 && readOnlyFreshArrayLit(inst.operands[0]) != nullptr) {
+        makeBoolConstant(inst, true);
+        ++ctx_.stats.testsFolded;
+        changed_ = true;
+    } else if (inst.op == Op::IsDenseArray && inst.result != kNoValue && inst.type == il::Type::Bool &&
+               inst.operands.size() == 1 && facts_.hasAnyDenseArray()) {
+        if (const il::Instruction* lit = readOnlyFreshArrayLit(inst.operands[0])) {
+            const bool dyn = (inst.immI32 & il::kDenseDynamic) != 0;
+            const int32_t maxIdx = inst.immI32 & il::kDenseIndexMask;
+            const bool boundOk = dyn || maxIdx < static_cast<int32_t>(lit->operands.size());
+            bool numsOk = (inst.immI32 & il::kDenseNumbers) == 0;
+            if (boundOk && !numsOk) {
+                numsOk = true;
+                for (ValueId opd : lit->operands) {
+                    if (!knownNumber(facts_, values_, opd)) {
+                        numsOk = false;
+                        break;
+                    }
+                }
+            }
+            if (boundOk && numsOk) {
+                makeBoolConstant(inst, true);
+                ++ctx_.stats.testsFolded;
+                changed_ = true;
+            }
+        }
     } else if (inst.op == Op::IsI32 && inst.type == il::Type::Bool && inst.operands.size() == 1 &&
                defs_.type(inst.operands[0]) == il::Type::F64 &&
                values_.defIs(inst.operands[0], Op::StringCharCodeAt) != nullptr) {
@@ -393,9 +456,31 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
     facts_.stepOver(inst);
 }
 
+namespace {
+void canonicalElemPlace(Location& where, const AliasInfo& alias) {
+    if (where.place == Place::Elem && where.index != kNoValue) {
+        if (const std::optional<int32_t> ci = alias.constI32(where.index); ci && *ci >= 0) {
+            where.index = kNoValue;
+            where.a = *ci;
+        }
+    }
+}
+
+ExprKey canonicalExprKey(const il::Instruction& inst, const AliasInfo& alias) {
+    ExprKey key = exprKeyOf(inst);
+    if (inst.op == Op::ElemLoad && inst.operands.size() == 2) {
+        if (const std::optional<int32_t> ci = alias.constI32(inst.operands[1]); ci && *ci >= 0) {
+            key.operands = {inst.operands[0]};
+            key.keyIndex = static_cast<uint32_t>(*ci);
+        }
+    }
+    return key;
+}
+}  // namespace
+
 bool ValueWalk::lookupAndRecord(BlockId b, size_t i, const il::Effects& e) {
     const il::Instruction& inst = fn_.blocks[b].instructions[i];
-    const ExprKey key = exprKeyOf(inst);
+    const ExprKey key = canonicalExprKey(inst, alias_);
     const Available found = exprs_.lookup(key);
     if (found.value != kNoValue && found.value != inst.result && defs_.type(found.value) == inst.type) {
         replace(b, i, found.value);
@@ -408,7 +493,8 @@ bool ValueWalk::lookupAndRecord(BlockId b, size_t i, const il::Effects& e) {
         }
         return true;
     }
-    const Access read = readOf(inst, e);
+    Access read = readOf(inst, e);
+    canonicalElemPlace(read.where, alias_);
     exprs_.add(key, inst.result, read);
     // A checked env read that returned also answers the plain read of the
     // slot. (The converse does not hold: a plain read may have seen the
@@ -420,8 +506,9 @@ bool ValueWalk::lookupAndRecord(BlockId b, size_t i, const il::Effects& e) {
 }
 
 void ValueWalk::recordWrite(const il::Instruction& inst, const il::Effects& e) {
-    const Access write = writeOf(inst, e);
+    Access write = writeOf(inst, e);
     if (write.empty()) return;
+    canonicalElemPlace(write.where, alias_);
     exprs_.kill(write, alias_, &facts_);
     forwardStore(inst, write);
 }
@@ -511,16 +598,11 @@ void ValueWalk::forwardLiteral(const il::Instruction& inst) {
     }
     if (inst.op != Op::ArrayLiteral) return;
     for (uint32_t i = 0; i < inst.operands.size(); ++i) {
-        il::Instruction c;
-        c.op = Op::ConstI32;
-        c.type = il::Type::I32;
-        c.immI32 = static_cast<int32_t>(i);
-        const ValueId index = exprs_.lookup(exprKeyOf(c)).value;
-        if (index == kNoValue) continue;
         Location where;
         where.place = Place::Elem;
         where.base = inst.result;
-        where.index = index;
+        where.index = kNoValue;
+        where.a = static_cast<int64_t>(i);
         Access read;
         read.locs = il::Loc::Elements;
         read.where = where;

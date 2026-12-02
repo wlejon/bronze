@@ -80,6 +80,8 @@ public:
     // A dense-array fact covering index `index`: `is.dense_array v, k` held
     // for some k >= index.
     bool isDenseArray(ValueId v, int32_t index = 0) const;
+    // Whether any live holding `is.dense_array` fact proves the array-index hazard is clear.
+    bool hasAnyDenseArray() const { return liveDenseHolding_ > 0; }
     // An Array: `is.array`, dense or plain.
     bool isArray(ValueId v) const;
     // Whether a holding `is.typed_array` fact (of any kind) is known of `v`.
@@ -130,6 +132,7 @@ private:
     std::unordered_map<ValueId, std::vector<uint32_t>> byValue_;
     std::vector<LogEntry> log_;
     std::vector<size_t> scopes_;
+    uint32_t liveDenseHolding_ = 0;
 };
 
 // The union of the writes of every instruction in each block.

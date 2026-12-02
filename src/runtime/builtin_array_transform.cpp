@@ -372,9 +372,135 @@ bool appendPrimitive(JoinBuffer& out, Value v) {
     return false;
 }
 
+// Zero-rooting single-allocation fast path for `Array.prototype.join` when
+// `this` is a dense pristine Array of String/null/undefined/hole elements and
+// the separator is absent, undefined, or a String. Returns true and writes
+// `outBits` on hit; returns false without allocating or mutating anything.
+bool tryFastStringArrayJoin(Value selfVal, uint32_t argc, const uint64_t* argv, uint64_t& outBits) {
+    if (!isArray(selfVal)) return false;
+    const bool comma = argc == 0 || Value(argv[0]).isUndefined();
+    const StringHeader* sepHdr = nullptr;
+    if (!comma) {
+        const Value sepVal(argv[0]);
+        if (!sepVal.isString()) return false;
+        sepHdr = sepVal.asString<StringHeader>();
+    }
+    if (rtArrayChainHoldsIndex(selfVal)) return false;
+    const auto* arr = selfVal.asObject<ArrayHeader>();
+    const uint32_t len = arr->length;
+    if (len == 0) {
+        outBits = Value::fromString(StringHeader::emptyInArena(rtArena())).rawBits();
+        return true;
+    }
+    if (len == 1) {
+        const Value e0 = arr->getElem(0);
+        if (e0.isString()) {
+            outBits = e0.rawBits();
+            return true;
+        }
+        if (e0.isNull() || e0.isUndefined() || e0.isHole()) {
+            outBits = Value::fromString(StringHeader::emptyInArena(rtArena())).rawBits();
+            return true;
+        }
+        return false;
+    }
+
+    const uint32_t sepLen = comma ? 1u : sepHdr->getLength();
+    bool allLatin1 = comma || sepHdr->isLatin1();
+    uint64_t totalLen = static_cast<uint64_t>(len - 1u) * sepLen;
+    for (uint32_t i = 0; i < len; ++i) {
+        const Value v = arr->getElem(i);
+        if (v.isString()) {
+            const auto* s = v.asString<StringHeader>();
+            totalLen += s->getLength();
+            if (allLatin1 && !s->isLatin1()) allLatin1 = false;
+        } else if (v.isNull() || v.isUndefined() || v.isHole()) {
+            // joins as empty string
+        } else {
+            return false;
+        }
+    }
+    if (totalLen > 0x0FFFFFFFu) return false;
+    if (totalLen == 0) {
+        outBits = Value::fromString(StringHeader::emptyInArena(rtArena())).rawBits();
+        return true;
+    }
+
+    const auto outLen = static_cast<uint32_t>(totalLen);
+    if (allLatin1) {
+        char stackBuf[1024];
+        std::string heapBuf;
+        char* dst = stackBuf;
+        if (outLen > sizeof(stackBuf)) {
+            heapBuf.resize(outLen);
+            dst = heapBuf.data();
+        }
+        char* p = dst;
+        const char* sepData = comma ? nullptr : sepHdr->latin1Data();
+        for (uint32_t i = 0; i < len; ++i) {
+            if (i > 0 && sepLen > 0) {
+                if (comma) {
+                    *p++ = ',';
+                } else {
+                    std::memcpy(p, sepData, sepLen);
+                    p += sepLen;
+                }
+            }
+            const Value v = arr->getElem(i);
+            if (v.isString()) {
+                const auto* s = v.asString<StringHeader>();
+                const uint32_t sl = s->getLength();
+                if (sl > 0) {
+                    std::memcpy(p, s->latin1Data(), sl);
+                    p += sl;
+                }
+            }
+        }
+        if (outLen == 1) {
+            outBits = Value::fromString(StringHeader::latin1CharInArena(rtArena(), static_cast<uint8_t>(dst[0]))).rawBits();
+        } else {
+            outBits = Value::fromString(StringHeader::createLatin1(rtHeap(), dst, outLen)).rawBits();
+        }
+        return true;
+    }
+
+    uint16_t stackU16[512];
+    std::vector<uint16_t> heapU16;
+    uint16_t* dst = stackU16;
+    if (outLen > 512) {
+        heapU16.resize(outLen);
+        dst = heapU16.data();
+    }
+    uint16_t* p = dst;
+    auto copyStr = [&](const StringHeader* s) {
+        const uint32_t sl = s->getLength();
+        if (sl == 0) return;
+        if (s->isLatin1()) {
+            const char* d = s->latin1Data();
+            for (uint32_t k = 0; k < sl; ++k) *p++ = static_cast<unsigned char>(d[k]);
+        } else {
+            std::memcpy(p, s->utf16Data(), static_cast<size_t>(sl) * 2);
+            p += sl;
+        }
+    };
+    for (uint32_t i = 0; i < len; ++i) {
+        if (i > 0 && sepLen > 0) {
+            if (comma) *p++ = u',';
+            else copyStr(sepHdr);
+        }
+        const Value v = arr->getElem(i);
+        if (v.isString()) copyStr(v.asString<StringHeader>());
+    }
+    outBits = Value::fromString(StringHeader::createUTF16(rtHeap(), dst, outLen)).rawBits();
+    return true;
+}
+
 }  // namespace
 
 uint64_t arrayJoin(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    if (uint64_t fastBits = 0; tryFastStringArrayJoin(Value(thisBits), argc, argv, fastBits)) {
+        return fastBits;
+    }
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "join")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();

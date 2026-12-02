@@ -181,9 +181,9 @@ bool placesMayMeet(const Location& x, const Location& y, const AliasInfo& alias,
             return x.a == y.a && alias.mayAlias(x.base, y.base, facts);
         case Place::Elem: {
             if (!alias.mayAlias(x.base, y.base, facts)) return false;
-            if (x.index == y.index) return true;
-            const std::optional<int32_t> cx = alias.constI32(x.index);
-            const std::optional<int32_t> cy = alias.constI32(y.index);
+            if (x.index != kNoValue && x.index == y.index) return true;
+            const auto cx = x.index == kNoValue ? std::optional<int32_t>(static_cast<int32_t>(x.a)) : alias.constI32(x.index);
+            const auto cy = y.index == kNoValue ? std::optional<int32_t>(static_cast<int32_t>(y.a)) : alias.constI32(y.index);
             return !(cx && cy && *cx != *cy);
         }
         case Place::Env:
@@ -882,9 +882,9 @@ bool sameLocation(const Location& x, const Location& y, const AliasInfo& alias) 
             return x.base == y.base && x.a == y.a;
         case Place::Elem: {
             if (x.base != y.base) return false;
-            if (x.index == y.index) return true;
-            const std::optional<int32_t> cx = alias.constI32(x.index);
-            const std::optional<int32_t> cy = alias.constI32(y.index);
+            if (x.index != kNoValue && x.index == y.index) return true;
+            const auto cx = x.index == kNoValue ? std::optional<int32_t>(static_cast<int32_t>(x.a)) : alias.constI32(x.index);
+            const auto cy = y.index == kNoValue ? std::optional<int32_t>(static_cast<int32_t>(y.a)) : alias.constI32(y.index);
             return cx && cy && *cx == *cy;
         }
         case Place::Env:

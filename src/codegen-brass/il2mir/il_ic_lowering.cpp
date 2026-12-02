@@ -182,6 +182,41 @@ Value* PropertyLoweringHelper::lower_length_get(Builder& b, Value* obj, uint32_t
     return result;
 }
 
+Value* PropertyLoweringHelper::lower_prototype_get(Builder& b, Value* obj, uint32_t key_index, const IcSite& site) {
+    BasicBlock* cur = b.current_block();
+    const std::string prefix = "proto_" + std::to_string(cur->parent()->next_block_id());
+    BasicBlock* bb_obj = b.append_block(prefix + "_obj");
+    BasicBlock* bb_fn = b.append_block(prefix + "_fn");
+    BasicBlock* bb_proto = b.append_block(prefix + "_proto");
+    BasicBlock* bb_other = b.append_block(prefix + "_other");
+    BasicBlock* bb_merge = b.append_block(prefix + "_merge");
+    Value* result = b.add_block_param(bb_merge, Type::i64());
+    constexpr int32_t kFnLow = (BRONZE_ABI_OBJ_FLAGS_FUNCTION << 16) | BRONZE_ABI_TAG_OBJECT;
+    constexpr int32_t kFlagsMask = BRONZE_ABI_FN_FLAG_NATIVE | BRONZE_ABI_FN_FLAG_PROTOTYPE;
+
+    b.position_at_end(cur);
+    Value* ptr = object_address(b, obj);
+    b.build_br_if(is_object_address(b, ptr), bb_obj, bb_other);
+
+    b.position_at_end(bb_obj);
+    Value* header = b.build_load(Type::i32(), ptr, 0);
+    b.build_br_if(b.build_eq(header, b.build_iconst_i32(kFnLow)), bb_fn, bb_other);
+
+    b.position_at_end(bb_fn);
+    Value* flagsWord = b.build_load(Type::i32(), ptr, BRONZE_ABI_FN_FLAGS_WORD_OFFSET);
+    Value* masked = b.build_and(flagsWord, b.build_iconst_i32(kFlagsMask));
+    b.build_br_if(b.build_eq(masked, b.build_iconst_i32(BRONZE_ABI_FN_FLAG_PROTOTYPE)), bb_proto, bb_other);
+
+    b.position_at_end(bb_proto);
+    Value* protoVal = b.build_load(Type::i64(), ptr, BRONZE_ABI_FN_PROTOTYPE_OFFSET);
+    b.build_br_if(is_object_address(b, object_address(b, protoVal)), bb_merge, {protoVal}, bb_other, {});
+
+    b.position_at_end(bb_other);
+    b.build_br(bb_merge, {lower_prop_get_mono(b, obj, key_index, site)});
+    b.position_at_end(bb_merge);
+    return result;
+}
+
 void PropertyLoweringHelper::count_shape_turn(Builder& b, Value* obj, const IcSite& site) {
     if (!site || !shape_turn_fn_ || slow_sites_.size() != 1) return;
     // Zero for a receiver that is no object: the harvest reads the word as a

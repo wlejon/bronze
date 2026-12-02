@@ -383,6 +383,10 @@ void foldMethodWay(Site& site, uint64_t shapeWord, uint64_t codeWord, uint64_t a
                 site.facts.insert(Fact{"native", word, std::move(named), {}});
                 return;
             }
+            if (!named.empty() && named != "*other*") {
+                site.facts.insert(Fact{"direct", word, std::move(named), {}});
+                return;
+            }
         }
         site.facts.insert(Fact{"native", word, "native:" + word, {}});
         return;

@@ -58,6 +58,11 @@ bool length_key(const IlLowering* lowering, uint32_t key_index) {
     return key_index < keys.size() && keys[key_index] == "length";
 }
 
+bool prototype_key(const IlLowering* lowering, uint32_t key_index) {
+    const auto& keys = lowering->options().key_constants;
+    return key_index < keys.size() && keys[key_index] == "prototype";
+}
+
 }  // namespace
 
 bool lower_property_instruction(
@@ -95,6 +100,8 @@ bool lower_property_instruction(
             const bool cold = prop_lowering.cold_code();
             if (site && length_key(lowering, inst_ast.index) && !cold) {
                 res_val = prop_lowering.lower_length_get(b, obj_val, inst_ast.index, site);
+            } else if (site && prototype_key(lowering, inst_ast.index) && !cold) {
+                res_val = prop_lowering.lower_prototype_get(b, obj_val, inst_ast.index, site);
             } else if (site && inst_ast.index != PropertyLoweringHelper::kNoKey && !cold) {
                 res_val = prop_lowering.lower_prop_get_mono(b, obj_val, inst_ast.index, site);
             } else {

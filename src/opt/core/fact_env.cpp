@@ -18,7 +18,13 @@ void FactEnv::pop() {
         log_.pop_back();
         if (!entry.added) {
             alive_[entry.fact] = 1;
+            const Fact& f = facts_[entry.fact];
+            if (f.kind == FactKind::DenseArray && f.holds) ++liveDenseHolding_;
             continue;
+        }
+        if (alive_[entry.fact]) {
+            const Fact& f = facts_[entry.fact];
+            if (f.kind == FactKind::DenseArray && f.holds) --liveDenseHolding_;
         }
         unindexFact(entry.fact);
         if (!dependent_.empty() && dependent_.back() == entry.fact) dependent_.pop_back();
@@ -51,6 +57,7 @@ void FactEnv::add(const Fact& fact) {
     facts_.push_back(fact);
     alive_.push_back(1);
     if (!fact.dependsOn.empty()) dependent_.push_back(i);
+    if (fact.kind == FactKind::DenseArray && fact.holds) ++liveDenseHolding_;
     indexFact(i);
     log_.push_back(LogEntry{i, true});
 }
@@ -64,6 +71,7 @@ void FactEnv::killLocs(il::LocSet writes) {
     for (uint32_t i : dependent_) {
         if (alive_[i] && facts_[i].dependsOn.intersects(writes)) {
             alive_[i] = 0;
+            if (facts_[i].kind == FactKind::DenseArray && facts_[i].holds) --liveDenseHolding_;
             log_.push_back(LogEntry{i, false});
         }
     }
