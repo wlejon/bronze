@@ -147,7 +147,12 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   call, and what a function changes in it is compared (not what init put
   there), the object known by the variable or field that holds it; where
   the versions' inits hold their objects differently (made in another
-  order), a function writing one is undecided. Functions are paired by place: a top-level function
+  order), a function writing one is undecided. One a function returns is
+  compared in what it, and the module's objects it reaches, hold. Module
+  init is followed through `forEach` of an array it knows, given one of its
+  functions, and a regular expression literal is an object of its source
+  and flags; a variable of the module that init, stopped short of its end,
+  did not reach is undecided (not 0). Functions are paired by place: a top-level function
   with a top-level one of its name, a function's inner functions with those
   of the function it is paired with. Same-named siblings, such as a module's
   anonymous callbacks, are aligned in source order on those left unchanged,

@@ -253,6 +253,9 @@ private:
     // Builds creatorHops_, creatorScopes_, slotFunctions_ and
     // slotsSetOnceByMaker_ (once).
     void buildScopeTables();
+    // Module init was not followed to its end (a limit, an unsupported step,
+    // or no entry): a module variable it did not reach is not known.
+    bool moduleInitPartial_ = false;
     std::unordered_map<const il::Function*, uint32_t> fnIndex_;   // a function of mod_ → its index
     std::set<uint32_t> funcReferenced_;   // func.ref'd: made other than by create.func
     std::map<uint32_t, std::unique_ptr<opt::DomTree>> makerDoms_;

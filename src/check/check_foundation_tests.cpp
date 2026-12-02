@@ -910,6 +910,49 @@ TEST_CASE("what a function given to a call outside reads, a field after a call, 
     }
 }
 
+TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex literals are followed, a returned module object is compared in its fields") {
+    const char* oldSrc =
+        "const RE = /\\s+/g;\n"
+        "const L = ['a', 'b'];\n"
+        "let n = 0;\n"
+        "L.forEach((v) => { n = n + 1; });\n"
+        "const O = { a: 1 };\n"
+        "export function g(x) { return n; }\n"
+        "export function h(x) { return RE; }\n"
+        "export function o(x) { return O; }\n"
+        "export function same(x) { return O; }\n";
+    const char* newSrc =
+        "const RE = /\\s*/g;\n"
+        "const L = ['a', 'b', 'c'];\n"
+        "let n = 0;\n"
+        "L.forEach((v) => { n = n + 1; });\n"
+        "const O = { a: 2 };\n"
+        "export function g(x) { return n; }\n"
+        "export function h(x) { return RE; }\n"
+        "export function o(x) { return O; }\n"
+        "export function same(x) { return O; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"g", "h", "o", "same"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    auto same = check::proveSourceEquiv(oldSrc, oldSrc);
+    for (const char* n : {"g", "h", "o"}) {
+        const auto* f = equivOf(same, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+    // Init stopped short (a call it cannot follow): what it did not reach is not known.
+    const char* stopOld = "const a = host.f(); const K = 3;\nexport function k(x) { return K; }\n";
+    const char* stopNew = "const a = host.f(); const K = 4;\nexport function k(x) { return K; }\n";
+    auto stop = check::proveSourceEquiv(stopOld, stopNew);
+    const auto* k = equivOf(stop, "k");
+    REQUIRE(k);
+    CHECK_MESSAGE(k->status != check::EquivStatus::Equivalent, k->detail);
+}
+
 TEST_CASE("the same function is proven where one version's run learns a parameter is a string") {
     const char* src =
         "export function r5(rank) { return rank || 'x'; }\n"

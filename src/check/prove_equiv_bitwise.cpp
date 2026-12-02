@@ -44,6 +44,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
         }
         if (++totalVisits_ > maxVisits) {
             if (inModuleInit_) {
+                moduleInitPartial_ = true;
                 saveModuleInitSnapshot(state);
                 return {true, {}, true, zero64_, std::move(state.heap), {}, zero1_, zero1_};
             }
@@ -51,6 +52,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
         }
         if (steps > maxSteps) {
             if (inModuleInit_) {
+                moduleInitPartial_ = true;
                 saveModuleInitSnapshot(state);
                 return {true, {}, true, zero64_, std::move(state.heap), {}, zero1_, zero1_};
             }
@@ -1082,6 +1084,15 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 case Op::EnvGetTdz: {
                     uint64_t key = resolveEnvSlotKey(state, inst.operands.empty() ? 0 : inst.operands[0],
                                                      inst.envDepth, inst.envIndex);
+                    // A variable of the module that its init, not followed to
+                    // its end, did not reach: what it holds is not known (not 0).
+                    if (moduleInitPartial_ && !inModuleInit_ && (key >> 32) == 0 && !state.envSlots.count(key) &&
+                        !state.envFuncRefs.count(key) && !state.envGlobalRefs.count(key) &&
+                        !state.envArrays.count(key) && !state.envUndef.count(key) &&
+                        !state.heap.writes.count(envPath(key))) {
+                        return {false, "a variable of the module that its init (not followed to its end) did not reach",
+                                false, zero64_, {}, {}, zero1_, zero1_};
+                    }
                     if (foreignEnvs_.count(static_cast<uint32_t>(key >> 32)) && !state.envSlots.count(key) &&
                         !state.envFuncRefs.count(key) && !state.envGlobalRefs.count(key) &&
                         !state.envArrays.count(key) && !state.heap.writes.count(envPath(key)) &&
@@ -1129,7 +1140,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         auto fd = foreignDepth_.find(envId);
                         const std::string name =
                             inst.keyIndex < mod_.keyConstants.size() ? mod_.keyConstants[inst.keyIndex] : std::string();
-                        if (fd == foreignDepth_.end() || name.empty()) {
+                        if (fd == foreignDepth_.end() || fd->second == UINT32_MAX || name.empty()) {
                             return {false, "a variable of the function that made this one is not modelled", false,
                                     zero64_, {}, {}, zero1_, zero1_};
                         }

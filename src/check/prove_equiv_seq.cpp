@@ -859,6 +859,46 @@ void SymbolicIlBuilder::canonicalizeSeqReturn(il::ValueId retOpId,
         }
         retPath = "__ret";
         ret = heapTable_.getObjectToken("__ret");
+        return;
+    }
+    // An object module init made: it is itself (the same one each call), and
+    // what it holds, and the module's objects it reaches hold, is what the
+    // caller reads: their fields are compared too.
+    if (resolved.rfind("__mod_", 0) == 0 && resolved.find_first_of(".[") == std::string::npos) {
+        std::set<std::string> seen{resolved};
+        std::vector<std::string> work{resolved};
+        std::map<std::string, BVNodeId> extra;
+        auto tokensIn = [&](auto& self, BVNodeId nid, int depth, std::vector<std::string>& out) -> void {
+            if (nid >= ctx_.nodes().size() || depth > 8) return;
+            const auto& nd = ctx_.nodes()[nid];
+            if (nd.op == BVOp::Const && (nd.imm >> 48) == 0x00B1u) out.push_back(heapTable_.pathOfToken(nid));
+            if (nd.op == BVOp::Ite) {
+                self(self, nd.b, depth + 1, out);
+                self(self, nd.c, depth + 1, out);
+            }
+        };
+        while (!work.empty()) {
+            const std::string obj = work.back();
+            work.pop_back();
+            const std::string prefix = obj + ".";
+            for (const auto& [wPath, wVal] : state.heap.writes) {
+                if (wPath.rfind(prefix, 0) != 0) continue;
+                extra["__retmod:" + wPath] = wVal;
+                std::vector<std::string> paths;
+                tokensIn(tokensIn, wVal, 0, paths);
+                for (const std::string& p : paths) {
+                    const std::string root = SymbolicHeapState::rootOfPath(p);
+                    if (root.rfind("__mod_", 0) == 0 && seen.insert(root).second) work.push_back(root);
+                }
+            }
+            for (const auto& [from, to] : state.heap.propObjAliases) {
+                if (from.rfind(prefix, 0) != 0) continue;
+                const std::string root = SymbolicHeapState::rootOfPath(to);
+                extra["__retmod:" + from] = heapTable_.getObjectToken(root);
+                if (root.rfind("__mod_", 0) == 0 && seen.insert(root).second) work.push_back(root);
+            }
+        }
+        for (const auto& [k, v] : extra) state.heap.writes[k] = v;
     }
 }
 

@@ -50,7 +50,8 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
                                                SymState* callerEnvState,
                                                const std::vector<BVNodeId>* argKinds) {
     if (fn.blocks.empty() || fn.isExternal) {
-        return {false, "external or empty function", false, zero64_, {}, {}, zero1_};
+        return {false, "external or empty function" + (fn.name.empty() ? std::string() : " (" + fn.name + ")"), false,
+                zero64_, {}, {}, zero1_};
     }
     if (inlineDepth > kMaxInlineDepth) {
         return {false, "call recursion depth exceeded", false, zero64_, {}, {}, zero1_};
@@ -129,8 +130,17 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
             // Made by another function: its variables are that function's.
             uint32_t id = foreignEnvChain(initState, fnIdx);
             initState.envIds[0] = id;
+            // A scope is an input only where the function that makes it is
+            // compared itself (it has a body of its own and is not the
+            // module's entry): else what it holds is not known, not shared.
             for (uint32_t d = 0; foreignEnvs_.count(id) && !foreignDepth_.count(id); ++d) {
-                foreignDepth_[id] = d;
+                auto sc = foreignScope_.find(id);
+                bool backed = sc != foreignScope_.end() && sc->second.first < mod_.functions.size();
+                if (backed) {
+                    const il::Function& maker = mod_.functions[sc->second.first];
+                    backed = !maker.isExternal && !maker.blocks.empty() && !maker.isEntryPoint && maker.name != "main";
+                }
+                foreignDepth_[id] = backed ? d : UINT32_MAX;
                 id = initState.envParent[id];
             }
         } else {
@@ -507,7 +517,10 @@ void SymbolicIlBuilder::initModuleState() {
             break;
         }
     }
-    if (!entryFn || entryFn->blocks.empty()) return;
+    if (!entryFn || entryFn->blocks.empty()) {
+        moduleInitPartial_ = true;
+        return;
+    }
     inModuleInit_ = true;
     uint32_t savedVisits = totalVisits_;
     bool savedHit = hitLoopUnrollBound_;
@@ -542,7 +555,9 @@ void SymbolicIlBuilder::initModuleState() {
     } else {
         // What it made is not known: nothing it made is told apart.
         heapTable_.noteModuleObjects(0, "?");
+        moduleInitPartial_ = true;
     }
+    if (!out.hasReturn) moduleInitPartial_ = true;
     moduleState_.heap.initWrites = std::make_shared<const std::map<std::string, BVNodeId>>(
         moduleState_.heap.writes.begin(), moduleState_.heap.writes.end());
     for (const auto& [p, v] : moduleState_.heap.writes) {
@@ -1982,6 +1997,84 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
             return invokeCallee(*m, inst, 1, state.heap.lookupObjPath(inst.operands[0]), 0, inlineDepth, state);
         }
     }
+    // `forEach` of an array whose elements are known, given a function of the
+    // module: that function called on each element in turn (element, index,
+    // array), as the specification's loop does.
+    // The elements: kept by value, or written where it is (its length a
+    // number known here).
+    auto knownElems = [&](il::ValueId v, std::vector<BVNodeId>& out) {
+        if (state.heap.isStringValue(v)) return false;
+        if (auto a = state.arrayValues.find(v); a != state.arrayValues.end()) {
+            out = a->second;
+            return out.size() <= 64;
+        }
+        const std::string p = state.heap.lookupObjPath(v);
+        if (p.empty()) return false;
+        const std::string rp = state.heap.resolveObjPath(p);
+        if (state.heap.isStringPath(rp)) return false;
+        auto len = state.heap.writes.find(rp + ".length");
+        if (len == state.heap.writes.end() || len->second >= ctx_.nodes().size() ||
+            ctx_.nodes()[len->second].op != BVOp::Const || ctx_.nodes()[len->second].imm > 64) {
+            return false;
+        }
+        out.clear();
+        for (uint64_t i = 0; i < ctx_.nodes()[len->second].imm; ++i) {
+            auto e = state.heap.writes.find(rp + "." + std::to_string(i));
+            if (e == state.heap.writes.end()) return false;
+            out.push_back(e->second);
+        }
+        return true;
+    };
+    std::vector<BVNodeId> eachElems;
+    if (method == "forEach" && inst.operands.size() == 2 && state.funcRefs.count(inst.operands[1]) &&
+        state.funcRefs[inst.operands[1]] < mod_.functions.size() && knownElems(inst.operands[0], eachElems)) {
+        const il::ValueId recv = inst.operands[0];
+        const il::ValueId cb = inst.operands[1];
+        const std::vector<BVNodeId> elems = eachElems;
+        const il::Function& callee = mod_.functions[state.funcRefs[cb]];
+        const uint32_t cbEnv = state.funcEnvs.count(cb) ? state.funcEnvs[cb] : 0;
+        const il::ValueId elemId = 0xFFFFFF00u, idxId = 0xFFFFFF01u;
+        auto clear = [&]() {
+            for (il::ValueId v : {elemId, idxId}) {
+                state.values.erase(v);
+                state.valueKind.erase(v);
+                state.heap.objPaths.erase(v);
+                state.undefValues.erase(v);
+                state.arrayValues.erase(v);
+            }
+        };
+        for (size_t i = 0; i < elems.size(); ++i) {
+            state.values[elemId] = elems[i];
+            state.values[idxId] = ctx_.make_const(i, 64);
+            const std::string rp = state.heap.lookupObjPath(recv);
+            if (!rp.empty()) {
+                if (auto a = state.heap.propObjAliases.find(state.heap.resolveObjPath(rp) + "." + std::to_string(i));
+                    a != state.heap.propObjAliases.end()) {
+                    state.heap.objPaths[elemId] = a->second;
+                }
+            }
+            il::Instruction call = inst;
+            call.result = il::kNoValue;
+            call.operands = {cb, elemId, idxId, recv};
+            SymEvalOutcome out = invokeCallee(callee, call, 1, "", cbEnv, inlineDepth, state, false, false);
+            clear();
+            if (!out.supported) return out;
+            if (out.hasReturn) return out;   // it threw
+            // (Each element is read when reached: one it changed is not the
+            // one taken above.)
+            std::vector<BVNodeId> nowElems;
+            if (!knownElems(recv, nowElems) || nowElems != elems) {
+                return {false, "a function given to forEach changes the array it runs over", false, zero64_, {}, {},
+                        zero1_};
+            }
+        }
+        if (inst.result != il::kNoValue) {
+            state.values[inst.result] = zero64_;
+            setKind(state, inst.result, kindConst(kKindNullish));
+            state.undefValues.insert(inst.result);
+        }
+        return {true, {}, false, zero64_, {}, {}, zero1_};
+    }
     // A builtin given the result of a call outside the module would take
     // it for a number (or a string): its type is not known.
     const bool opaqueArg = anyOpaqueOperand(inst, 1, state);
@@ -2336,6 +2429,22 @@ SymEvalOutcome SymbolicIlBuilder::evalDirectCallOp(const il::Instruction& inst,
         return {false, "invalid callee index", false, zero64_, {}, {}, zero1_};
     }
     const il::Function& callee = mod_.functions[inst.calleeIndex];
+    // A regular expression literal: a fresh object, told by its source and
+    // flags (what a call given it may read).
+    if (callee.isExternal && callee.name == "bronze_regexp_literal" && inst.operands.size() == 2 &&
+        state.heap.isStringValue(inst.operands[0]) && state.heap.isStringValue(inst.operands[1])) {
+        const BVNodeId src = toBV64(getVal(state, inst.operands[0]));
+        const BVNodeId flags = toBV64(getVal(state, inst.operands[1]));
+        const BVNodeId tok = state.heap.createLocalObject(heapTable_, inst.result);
+        const std::string p = state.heap.lookupObjPath(inst.result);
+        if (inst.result != il::kNoValue && !p.empty()) {
+            state.heap.writes[p + ".source"] = src;
+            state.heap.writes[p + ".flags"] = flags;
+            state.values[inst.result] = tok;
+            state.undefValues.erase(inst.result);
+            return {true, {}, false, zero64_, {}, {}, zero1_};
+        }
+    }
     uint32_t calleeEnvId = 0;
     if (callee.needsEnv && !inst.operands.empty()) {
         uint32_t cur = state.envIds.count(inst.operands[0]) ? state.envIds[inst.operands[0]] : 0;
