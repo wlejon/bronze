@@ -62,21 +62,43 @@ bool reusable(const il::Instruction& inst, const il::Effects& e) {
 
 class ValueWalk {
 public:
-    ValueWalk(JobContext& ctx, const Cfg& cfg, const DefUse& defs, const AliasInfo& alias, FactEnv& facts,
-              ExprTable& exprs, const IndexFacts& index)
+    ValueWalk(JobContext& ctx, const Cfg& cfg, const DomTree& dom, const DefUse& defs,
+              const AliasInfo& alias, FactEnv& facts, ExprTable& exprs, const IndexFacts& index,
+              const std::vector<uint32_t>& blockResumeCount, bool hasResumes)
         : ctx_(ctx),
           fn_(ctx.fn),
           cfg_(cfg),
+          dom_(dom),
           defs_(defs),
           values_(ctx.fn, defs),
           alias_(alias),
           facts_(facts),
           exprs_(exprs),
           index_(index),
+          blockResumeCount_(blockResumeCount),
+          hasResumes_(hasResumes),
           repl_(ctx.fn.valueCount, kNoValue),
           dead_(ctx.fn.blocks.size()),
           folded_(ctx.fn.blocks.size(), -1),
-          deadBlock_(ctx.fn.blocks.size(), 0) {}
+          deadBlock_(ctx.fn.blocks.size(), 0) {
+        if (hasResumes_) {
+            defSite_.resize(fn_.valueCount);
+            for (size_t b = 0; b < fn_.blocks.size(); ++b) {
+                const auto bid = static_cast<BlockId>(b);
+                for (const il::BlockParam& p : fn_.blocks[b].params) {
+                    if (p.id < defSite_.size()) defSite_[p.id] = {bid, 0};
+                }
+                uint32_t epoch = 0;
+                for (const il::Instruction& inst : fn_.blocks[b].instructions) {
+                    if (inst.op == Op::ResumePoint) {
+                        ++epoch;
+                    } else if (inst.result != kNoValue && inst.result < defSite_.size()) {
+                        defSite_[inst.result] = {bid, epoch};
+                    }
+                }
+            }
+        }
+    }
 
     void visitBlock(BlockId b);
     bool apply();
@@ -85,6 +107,12 @@ public:
     bool edgeDead(BlockId from, BlockId to) const;
 
 private:
+    struct DefSite {
+        BlockId block = kNoBlock;
+        uint32_t epoch = 0;
+    };
+
+    bool availableAt(BlockId b, ValueId v, const il::Instruction& inst) const;
     ValueId resolve(ValueId v) const;
     void resolveUses(il::Instruction& inst);
     void visitTerminator(BlockId b, const il::Instruction& inst);
@@ -104,12 +132,17 @@ private:
     JobContext& ctx_;
     il::Function& fn_;
     const Cfg& cfg_;
+    const DomTree& dom_;
     const DefUse& defs_;
     ValueView values_;
     const AliasInfo& alias_;
     FactEnv& facts_;
     ExprTable& exprs_;
     const IndexFacts& index_;
+    const std::vector<uint32_t>& blockResumeCount_;
+    bool hasResumes_ = false;
+    std::vector<DefSite> defSite_;
+    uint32_t currentEpoch_ = 0;
     std::vector<ValueId> repl_;
     std::vector<std::vector<uint8_t>> dead_;
     std::vector<std::pair<BlockId, bool>> branchFolds_;
@@ -117,6 +150,19 @@ private:
     std::vector<uint8_t> deadBlock_;
     bool changed_ = false;
 };
+
+bool ValueWalk::availableAt(BlockId b, ValueId v, const il::Instruction& inst) const {
+    if (!hasResumes_) return true;
+    if (std::find(inst.operands.begin(), inst.operands.end(), v) != inst.operands.end()) {
+        return true;
+    }
+    if (v >= defSite_.size()) return false;
+    const DefSite ds = defSite_[v];
+    if (ds.block == kNoBlock) return false;
+    if (ds.block == b) return ds.epoch == currentEpoch_;
+    return currentEpoch_ == 0 && ds.epoch == blockResumeCount_[ds.block] &&
+           dom_.dominates(ds.block, b);
+}
 
 ValueId ValueWalk::resolve(ValueId v) const {
     // Replacements always point at an EARLIER value (one whose definition
@@ -149,6 +195,7 @@ void ValueWalk::replace(BlockId b, size_t i, ValueId by) {
 }
 
 void ValueWalk::visitBlock(BlockId b) {
+    currentEpoch_ = 0;
     // What `x < n` proves of a non-negative index (index_facts.h): scoped,
     // like the edge's own facts, to b's subtree. Named by the values standing
     // for x and n now, which the tests' resolved operands are.
@@ -231,23 +278,26 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
     }
     if (il::effectsOf(inst).barrier) {
         // A resume point: G's code after it is entered with only its state.
+        if (inst.op == Op::ResumePoint) ++currentEpoch_;
         exprs_.hideAll();
         facts_.stepOver(inst);
         return;
     }
 
-    if (const ValueId answer = knownConstructResult(inst, facts_, values_); answer != kNoValue) {
+    if (const ValueId answer = knownConstructResult(inst, facts_, values_);
+        answer != kNoValue && availableAt(b, answer, inst)) {
         replace(b, i, answer);
         ++ctx_.stats.identitiesFolded;
         return;
     }
-    if (const ValueId answer = knownPatternCheckResult(inst, facts_, values_); answer != kNoValue) {
+    if (const ValueId answer = knownPatternCheckResult(inst, facts_, values_);
+        answer != kNoValue && availableAt(b, answer, inst)) {
         replace(b, i, answer);
         ++ctx_.stats.identitiesFolded;
         return;
     }
     const FoldOutcome folded = foldInstruction(inst, values_);
-    if (folded.kind == FoldOutcome::Kind::Identity) {
+    if (folded.kind == FoldOutcome::Kind::Identity && availableAt(b, folded.value, inst)) {
         replace(b, i, folded.value);
         ++ctx_.stats.identitiesFolded;
         return;
@@ -323,7 +373,8 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
                 ++ctx_.stats.identitiesFolded;
                 changed_ = true;
             } else if (const il::Instruction* u = values_.defIs(op, Op::UnboxF64);
-                       u != nullptr && u->operands.size() == 1 && facts_.isI32(u->operands[0])) {
+                       u != nullptr && u->operands.size() == 1 && facts_.isI32(u->operands[0]) &&
+                       availableAt(b, u->operands[0], inst)) {
                 inst.op = Op::UnboxI32;
                 inst.operands[0] = u->operands[0];
                 inst.boxType = il::Type::Void;
@@ -661,12 +712,15 @@ bool runValueWalk(JobContext& ctx) {
     // its state, and G's points need no state but the one they were made
     // with.
     std::vector<BlockId> resumed;
+    std::vector<uint32_t> blockResumeCount(fn.blocks.size(), 0);
     for (size_t b = 0; b < fn.blocks.size(); ++b) {
+        uint32_t count = 0;
         for (const il::Instruction& inst : fn.blocks[b].instructions) {
-            if (inst.op == Op::ResumePoint) {
-                resumed.push_back(static_cast<BlockId>(b));
-                break;
-            }
+            if (inst.op == Op::ResumePoint) ++count;
+        }
+        if (count != 0) {
+            resumed.push_back(static_cast<BlockId>(b));
+            blockResumeCount[b] = count;
         }
     }
     const DomTree dom(cfg, resumed);
@@ -675,7 +729,7 @@ bool runValueWalk(JobContext& ctx) {
     const IndexFacts index(fn, cfg, dom, defs);
     FactEnv facts;
     ExprTable exprs;
-    ValueWalk walk(ctx, cfg, defs, alias, facts, exprs, index);
+    ValueWalk walk(ctx, cfg, dom, defs, alias, facts, exprs, index, blockResumeCount, !resumed.empty());
     walkDominatorTree(
         fn, cfg, dom, defs, alias, facts, exprs, [&](BlockId b) { walk.visitBlock(b); },
         [&](BlockId from, BlockId to) { return walk.edgeDead(from, to); });
