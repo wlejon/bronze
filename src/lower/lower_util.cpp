@@ -197,6 +197,9 @@ bool Lowerer::isProvidedGlobal(const std::string& name) const {
            name == "TextEncoder" || name == "TextDecoder" || name == "btoa" || name == "atob" ||
            name == "queueMicrotask" || name == "DOMException" || name == "AbortController" ||
            name == "AbortSignal" || name == "structuredClone" || name == "ReadableStream" ||
+           name == "URL" || name == "URLSearchParams" || name == "Event" ||
+           name == "CustomEvent" || name == "EventTarget" || name == "Headers" ||
+           name == "crypto" ||
            // The linker's two module-registry intrinsics
            // (runtime/module_registry.h). No program writes either name — the
            // `__bronze_` prefix is the compiler's, like the synthetic entry

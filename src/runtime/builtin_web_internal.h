@@ -35,6 +35,20 @@ struct WebBuiltins {
     Value readableStreamProto = Value::fromUndefined();
     Value readableStreamDefaultControllerProto = Value::fromUndefined();
     Value readableStreamDefaultReaderProto = Value::fromUndefined();
+    Value urlSearchParamsCtor = Value::fromUndefined();
+    Value urlSearchParamsProto = Value::fromUndefined();
+    Value urlCtor = Value::fromUndefined();
+    Value urlProto = Value::fromUndefined();
+    Value eventCtor = Value::fromUndefined();
+    Value eventProto = Value::fromUndefined();
+    Value customEventCtor = Value::fromUndefined();
+    Value customEventProto = Value::fromUndefined();
+    Value eventTargetCtor = Value::fromUndefined();
+    Value eventTargetProto = Value::fromUndefined();
+    Value headersCtor = Value::fromUndefined();
+    Value headersProto = Value::fromUndefined();
+    Value cryptoObj = Value::fromUndefined();
+    Value webPairIterProto = Value::fromUndefined();
 };
 
 WebBuiltins& webBuiltins();
@@ -44,6 +58,13 @@ Value getHiddenProp(Rooted<Value>& obj, const char* name);
 void setProtoMethod(Rooted<Value>& proto, const char* name, bronze_fn_code code, uint32_t arity,
                     uint32_t length);
 void setProtoGetter(Rooted<Value>& proto, const char* name, bronze_fn_code getterCode);
+void setProtoAccessor(Rooted<Value>& proto, const char* name, bronze_fn_code getterCode,
+                      bronze_fn_code setterCode);
+void setProtoSymbolMethod(Rooted<Value>& proto, Value sym, bronze_fn_code code, uint32_t arity,
+                          const char* name, uint32_t length);
+void setCtorStaticMethod(Rooted<Value>& ctor, const char* name, bronze_fn_code code,
+                         uint32_t arity, uint32_t length);
+Value makeWebArrayIterator(Rooted<Value>& itemsArray);
 void buildWebClass(const char* name, bronze_fn_code ctorCode, uint32_t ctorLength,
                    Value& ctorSlot, Value& protoSlot, Value parentProto = Value::fromUndefined());
 Value makeDomException(const char* message, const char* name);
@@ -56,8 +77,16 @@ Value makeUint8Array(const uint8_t* data, size_t len);
 Value makeArrayBuffer(const uint8_t* data, size_t len);
 bool readInternalBytes(Rooted<Value>& obj, std::vector<uint8_t>& out);
 
+Value createHeadersFromInit(Value initVal);
+Value createLinkedUrlSearchParams(Rooted<Value>& linkedUrl, std::string_view initialQuery);
+void resetLinkedUrlSearchParams(Rooted<Value>& usp, std::string_view query);
+void syncUrlSearchFromParams(Rooted<Value>& urlObj, std::string_view serializedQuery);
 void initBlobAndResponseBuiltins();
 void initAbortAndCloneBuiltins();
 void initStreamsBuiltins();
+void initUrlParamsBuiltin();
+void initUrlBuiltins();
+void initEventBuiltins();
+void initCryptoAndHeadersBuiltins();
 
 }  // namespace bronze::runtime::web_detail

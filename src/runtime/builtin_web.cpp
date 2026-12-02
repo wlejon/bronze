@@ -9,9 +9,11 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
+#include "runtime/array.h"
 #include "runtime/exception.h"
 #include "runtime/fn.h"
 #include "runtime/gc.h"
+#include "runtime/iterator.h"
 #include "runtime/microtask.h"
 #include "runtime/object.h"
 #include "runtime/promise.h"
@@ -25,6 +27,7 @@
 #include "runtime/shape.h"
 #include "runtime/stack_trace.h"
 #include "runtime/string.h"
+#include "runtime/symbol.h"
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
 
@@ -63,6 +66,20 @@ void ensureWebRoots() {
         visit(g_web.readableStreamProto);
         visit(g_web.readableStreamDefaultControllerProto);
         visit(g_web.readableStreamDefaultReaderProto);
+        visit(g_web.urlSearchParamsCtor);
+        visit(g_web.urlSearchParamsProto);
+        visit(g_web.urlCtor);
+        visit(g_web.urlProto);
+        visit(g_web.eventCtor);
+        visit(g_web.eventProto);
+        visit(g_web.customEventCtor);
+        visit(g_web.customEventProto);
+        visit(g_web.eventTargetCtor);
+        visit(g_web.eventTargetProto);
+        visit(g_web.headersCtor);
+        visit(g_web.headersProto);
+        visit(g_web.cryptoObj);
+        visit(g_web.webPairIterProto);
     });
 }
 
@@ -460,6 +477,9 @@ void ensureWebBuiltins() {
     initBlobAndResponseBuiltins();
     initAbortAndCloneBuiltins();
     initStreamsBuiltins();
+    initUrlBuiltins();
+    initEventBuiltins();
+    initCryptoAndHeadersBuiltins();
 }
 
 }  // namespace
@@ -503,6 +523,86 @@ void setProtoGetter(Rooted<Value>& proto, const char* name, bronze_fn_code gette
     Rooted<Value> setter{Value::fromUndefined()};
     ObjectHeader::defineAccessor(rtHeap(), rtArena(), proto, key, getter, setter,
                                  /*enumerable=*/true, /*configurable=*/true);
+}
+
+void setProtoAccessor(Rooted<Value>& proto, const char* name, bronze_fn_code getterCode,
+                      bronze_fn_code setterCode) {
+    Rooted<Value> key{rtMakeString(name)};
+    std::string getterName = std::string("get ") + name;
+    std::string setterName = std::string("set ") + name;
+    Rooted<Value> getter{rtNativeFunction(getterCode, 0, getterName.c_str(), 0)};
+    Rooted<Value> setter{rtNativeFunction(setterCode, 1, setterName.c_str(), 1)};
+    ObjectHeader::defineAccessor(rtHeap(), rtArena(), proto, key, getter, setter,
+                                 /*enumerable=*/true, /*configurable=*/true);
+}
+
+void setProtoSymbolMethod(Rooted<Value>& proto, Value sym, bronze_fn_code code, uint32_t arity,
+                          const char* name, uint32_t length) {
+    Rooted<Value> key{sym};
+    Rooted<Value> fn{rtNativeFunction(code, arity, name, length)};
+    proto.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, fn, /*ic=*/nullptr,
+                                                  /*enumerable=*/false, /*defineOwn=*/true);
+}
+
+void setCtorStaticMethod(Rooted<Value>& ctor, const char* name, bronze_fn_code code,
+                         uint32_t arity, uint32_t length) {
+    rtEnsureFunctionProperties(ctor);
+    Rooted<Value> key{rtMakeString(name)};
+    Rooted<Value> fn{rtNativeFunction(code, arity, name, length)};
+    ctor.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, fn, /*ic=*/nullptr,
+                                                 /*enumerable=*/false, /*defineOwn=*/true,
+                                                 /*receiver=*/nullptr, /*refused=*/nullptr,
+                                                 /*writable=*/true, /*configurable=*/true);
+}
+
+namespace {
+
+constexpr double kBrandWebArrIter = 9007199254740930.0;
+
+uint64_t webArrIterNext(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    if (!self.get().isObject() ||
+        self.get().asObject<HeapObjectHeader>()->flags != HeapKind::Plain ||
+        self.get().asObject<ObjectHeader>()->internalSlotCount() != 3 ||
+        self.get().asObject<ObjectHeader>()->internalSlot(0).rawBits() !=
+            Value::fromDouble(kBrandWebArrIter).rawBits()) {
+        return rtThrowTypeError("Iterator.prototype.next called on incompatible receiver")
+            .rawBits();
+    }
+    Rooted<Value> arrVal{self.get().asObject<ObjectHeader>()->internalSlot(1)};
+    const double idxD = self.get().asObject<ObjectHeader>()->internalSlot(2).asNumber();
+    const uint32_t idx = static_cast<uint32_t>(idxD);
+    if (!arrVal.get().isObject() ||
+        arrVal.get().asObject<HeapObjectHeader>()->flags != HeapKind::Array ||
+        idx >= arrVal.get().asObject<ArrayHeader>()->length) {
+        Rooted<Value> undef{Value::fromUndefined()};
+        return rtCreateIterResult(undef, true).rawBits();
+    }
+    Rooted<Value> item{arrVal.get().asObject<ArrayHeader>()->getElem(idx)};
+    self.get().asObject<ObjectHeader>()->setInternalSlot(2, Value::fromDouble(idxD + 1.0));
+    return rtCreateIterResult(item, false).rawBits();
+}
+
+}  // namespace
+
+Value makeWebArrayIterator(Rooted<Value>& itemsArray) {
+    auto& w = webBuiltins();
+    if (!w.webPairIterProto.isObject()) {
+        Rooted<Value> parent{rtIteratorSharedPrototype()};
+        ObjectHeader* protoObj =
+            ObjectHeader::create(rtHeap(), rtArena(), rtNewRootShape(parent.get()));
+        protoObj->header.flags = HeapKind::Plain;
+        Rooted<Value> proto{Value::fromObject(protoObj)};
+        setProtoMethod(proto, "next", webArrIterNext, 0, 0);
+        w.webPairIterProto = proto.get();
+    }
+    ObjectHeader* it = ObjectHeader::createWithInternalSlots(
+        rtHeap(), rtArena(), rtNewRootShape(w.webPairIterProto), 3);
+    it->header.flags = HeapKind::Plain;
+    it->setInternalSlot(0, Value::fromDouble(kBrandWebArrIter));
+    it->setInternalSlot(1, itemsArray.get());
+    it->setInternalSlot(2, Value::fromDouble(0.0));
+    return Value::fromObject(it);
 }
 
 Value makeDomException(const char* message, const char* name) {
@@ -673,6 +773,13 @@ Value rtWebBuiltin(const std::string& name) {
     if (name == "AbortController") { web_detail::ensureWebBuiltins(); return webBuiltins().abortControllerCtor; }
     if (name == "structuredClone") { web_detail::ensureWebBuiltins(); return webBuiltins().structuredCloneFn; }
     if (name == "ReadableStream") { web_detail::ensureWebBuiltins(); return webBuiltins().readableStreamCtor; }
+    if (name == "URLSearchParams") { web_detail::ensureWebBuiltins(); return webBuiltins().urlSearchParamsCtor; }
+    if (name == "URL") { web_detail::ensureWebBuiltins(); return webBuiltins().urlCtor; }
+    if (name == "Event") { web_detail::ensureWebBuiltins(); return webBuiltins().eventCtor; }
+    if (name == "CustomEvent") { web_detail::ensureWebBuiltins(); return webBuiltins().customEventCtor; }
+    if (name == "EventTarget") { web_detail::ensureWebBuiltins(); return webBuiltins().eventTargetCtor; }
+    if (name == "Headers") { web_detail::ensureWebBuiltins(); return webBuiltins().headersCtor; }
+    if (name == "crypto") { web_detail::ensureWebBuiltins(); return webBuiltins().cryptoObj; }
     return Value::fromUndefined();
 }
 

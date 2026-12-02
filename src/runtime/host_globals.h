@@ -116,7 +116,9 @@ inline bool rtHostShadowsBuiltin(const std::string& name) {
            name == "Response" || name == "TextEncoder" || name == "TextDecoder" ||
            name == "btoa" || name == "atob" || name == "queueMicrotask" ||
            name == "DOMException" || name == "AbortController" || name == "AbortSignal" ||
-           name == "structuredClone" || name == "ReadableStream";
+           name == "structuredClone" || name == "ReadableStream" || name == "URL" ||
+           name == "URLSearchParams" || name == "Event" || name == "CustomEvent" ||
+           name == "EventTarget" || name == "Headers" || name == "crypto";
 }
 
 // ---- CreateDynamicFunction, delegated ---------------------------------------

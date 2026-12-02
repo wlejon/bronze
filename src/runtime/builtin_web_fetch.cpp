@@ -13,9 +13,11 @@
 #include "runtime/iterator.h"
 #include "runtime/object.h"
 #include "runtime/promise.h"
+#include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
+#include "runtime/rt_receivers.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
@@ -168,7 +170,7 @@ uint64_t blobText(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
 }
 
 void initResponseFields(Rooted<Value>& self, const std::vector<uint8_t>& bytes, int status,
-                        const std::string& statusText) {
+                        const std::string& statusText, Rooted<Value>& headersVal) {
     Rooted<Value> backing{makeUint8Array(bytes.data(), bytes.size())};
     Rooted<Value> statusVal{Value::fromDouble(static_cast<double>(status))};
     Rooted<Value> stVal{rtMakeString(statusText)};
@@ -179,9 +181,11 @@ void initResponseFields(Rooted<Value>& self, const std::vector<uint8_t>& bytes, 
     setOwnProp(self, "statusText", stVal, /*enumerable=*/true);
     setOwnProp(self, "ok", okVal, /*enumerable=*/true);
     setOwnProp(self, "bodyUsed", usedVal, /*enumerable=*/true);
+    setOwnProp(self, "headers", headersVal, /*enumerable=*/true);
 }
 
-void parseResponseInit(Rooted<Value>& initVal, int& status, std::string& statusText) {
+void parseResponseInit(Rooted<Value>& initVal, int& status, std::string& statusText,
+                       Rooted<Value>& headersInit) {
     if (!initVal.get().isObject()) return;
     Rooted<Value> sk{rtMakeString("status")};
     Rooted<Value> sv{Value(bronze_elem_get(initVal.get().rawBits(), sk.get().rawBits()))};
@@ -197,6 +201,8 @@ void parseResponseInit(Rooted<Value>& initVal, int& status, std::string& statusT
         Rooted<Value> s{rtValueToString(stv.get())};
         statusText = rtUtf8Chars(s.get().asString<StringHeader>());
     }
+    Rooted<Value> hk{rtMakeString("headers")};
+    headersInit.set(Value(bronze_elem_get(initVal.get().rawBits(), hk.get().rawBits())));
 }
 
 uint64_t responseCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
@@ -220,11 +226,13 @@ uint64_t responseCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint
     }
     int status = 200;
     std::string statusText;
+    Rooted<Value> headersInit{Value::fromUndefined()};
     if (argc > 1 && args[1].isObject()) {
         Rooted<Value> initVal{args[1]};
-        parseResponseInit(initVal, status, statusText);
+        parseResponseInit(initVal, status, statusText, headersInit);
     }
-    initResponseFields(self, bytes, status, statusText);
+    Rooted<Value> headersVal{createHeadersFromInit(headersInit.get())};
+    initResponseFields(self, bytes, status, statusText, headersVal);
     return self.get().rawBits();
 }
 
@@ -239,15 +247,37 @@ uint64_t responseStaticJson(uint64_t, uint64_t, uint32_t argc, const uint64_t* a
     appendUtf8FromString(jsonVal.get().asString<StringHeader>(), bytes);
     int status = 200;
     std::string statusText;
+    Rooted<Value> headersInit{Value::fromUndefined()};
     if (argc > 1 && args[1].isObject()) {
         Rooted<Value> initVal{args[1]};
-        parseResponseInit(initVal, status, statusText);
+        parseResponseInit(initVal, status, statusText, headersInit);
+    }
+    Rooted<Value> headersVal{createHeadersFromInit(headersInit.get())};
+    {
+        Rooted<Value> hasKey{rtMakeString("has")};
+        Rooted<Value> ctKey{rtMakeString("content-type")};
+        RootedBlock hasArgs(1);
+        hasArgs.set(0, ctKey.get());
+        Value hasFn(bronze_elem_get(headersVal.get().rawBits(), hasKey.get().rawBits()));
+        if (rtIsCallableValue(hasFn) &&
+            bronze_truthy(bronze_dynamic_call(hasFn.rawBits(), headersVal.get().rawBits(), 1,
+                                              hasArgs.data())) == 0) {
+            Rooted<Value> setKey{rtMakeString("set")};
+            Rooted<Value> setFn{Value(bronze_elem_get(headersVal.get().rawBits(), setKey.get().rawBits()))};
+            RootedBlock setArgs(2);
+            setArgs.set(0, ctKey.get());
+            setArgs.set(1, rtMakeString("application/json"));
+            if (rtIsCallableValue(setFn.get())) {
+                bronze_dynamic_call(setFn.get().rawBits(), headersVal.get().rawBits(), 2,
+                                    setArgs.data());
+            }
+        }
     }
     ObjectHeader* inst = ObjectHeader::create(
         rtHeap(), rtArena(), webBuiltins().responseCtor.asObject<FunctionHeader>()->instance_shape);
     inst->header.flags = HeapKind::Plain;
     Rooted<Value> self{Value::fromObject(inst)};
-    initResponseFields(self, bytes, status, statusText);
+    initResponseFields(self, bytes, status, statusText, headersVal);
     return self.get().rawBits();
 }
 

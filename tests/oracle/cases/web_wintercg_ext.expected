@@ -1,0 +1,19 @@
+url1 https://user:p%20w@example.com/a/c/d?b=2&a=hello+world&b=3#top https://example.com https: user p%20w example.com  /a/c/d ?b=2&a=hello+world&b=3 #top
+sp1 hello world 2 2|3 3
+sp2 ?a=hello+world&b=9&c=x+y a=hello+world&b=9&c=x+y true false
+sp3 true
+sp4 ?a=hello+world&c=x+y 2
+sp5 1 2 k=1,m=2
+rel https://example.org:8080/api/v2?q=test https://example.org:8080 example.org:8080 8080
+canParse true false true
+parse true https://a.test/z null
+badUrl true
+spInit x=1&y=2 p:alpha,q:beta
+ev1 true true true true l1:ping:true:2|obj:42|once|l1:ping:true:2|obj:99
+ev2 false true passive:false|active:true
+evSig 1
+hdr1 text/plain foo, bar true a=1|b=2
+hdr2 false only set-cookie=a=1;set-cookie=b=2;x-custom=only
+respHdr true yes application/json
+badHdr true
+crypto true true true true true TypeMismatchError QuotaExceededError

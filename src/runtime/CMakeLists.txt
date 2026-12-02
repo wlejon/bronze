@@ -68,6 +68,10 @@ bronze_add_module(runtime
         builtin_web_fetch.cpp
         builtin_web_abort.cpp
         builtin_web_streams.cpp
+        builtin_web_url.cpp
+        builtin_web_url_params.cpp
+        builtin_web_events.cpp
+        builtin_web_crypto_headers.cpp
         builtin_generator.cpp
         builtin_async_generator.cpp
         microtask.cpp
