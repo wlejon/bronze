@@ -185,6 +185,76 @@ void emitDfaMatchAtFunction(brass::codegen::GrammarBuilder& gb, std::string_view
     b.build_ret(gb.const_i64(0));
 }
 
+// Emits `regex_dfa_match_exact` into `mod` for end-anchored (`$`) patterns.
+// Steps the DFA across `[start_pos, length)` and returns 1 iff the state at
+// `length` accepts, 0 on dead/non-accepting state, or -1 on non-ASCII (>= 128).
+void emitDfaMatchExactFunction(brass::codegen::GrammarBuilder& gb, std::string_view name) {
+    using namespace brass;
+    Builder& b = gb.builder();
+    Module* mod = b.current_module();
+    Function* fn = mod->create_function(
+        name, Type::i64(),
+        {Type::ptr(), Type::ptr(), Type::i32(), Type::ptr(), Type::i64(), Type::i64()});
+    b.set_function(fn);
+
+    BasicBlock* entry = b.append_block("entry");
+    b.position_at_end(entry);
+    Value* trans_table = b.add_block_param(entry, Type::ptr());
+    Value* accept_table = b.add_block_param(entry, Type::ptr());
+    Value* start_state = b.add_block_param(entry, Type::i32());
+    Value* units_ptr = b.add_block_param(entry, Type::ptr());
+    Value* length = b.add_block_param(entry, Type::i64());
+    Value* start_pos = b.add_block_param(entry, Type::i64());
+
+    BasicBlock* early_no_match_bb = b.create_block("early_no_match");
+    BasicBlock* loop_head_bb = b.create_block("loop_head");
+    BasicBlock* check_char_bb = b.create_block("check_char");
+    BasicBlock* step_dfa_bb = b.create_block("step_dfa");
+    BasicBlock* non_ascii_bb = b.create_block("non_ascii_bailout");
+    BasicBlock* check_eof_bb = b.create_block("check_eof");
+
+    Value* state_neg = b.build_slt(start_state, gb.const_i32(0));
+    Value* pos_oob = b.build_sgt(start_pos, length);
+    b.build_br_if(b.build_or(state_neg, pos_oob), early_no_match_bb, {}, loop_head_bb, {start_pos, start_state});
+
+    fn->append_block(early_no_match_bb);
+    b.position_at_end(early_no_match_bb);
+    b.build_ret(gb.const_i64(0));
+
+    fn->append_block(loop_head_bb);
+    b.position_at_end(loop_head_bb);
+    Value* cur_pos = b.add_block_param(loop_head_bb, Type::i64());
+    Value* cur_state = b.add_block_param(loop_head_bb, Type::i32());
+    Value* has_more = b.build_slt(cur_pos, length);
+    b.build_br_if(has_more, check_char_bb, {}, check_eof_bb, {cur_state});
+
+    fn->append_block(check_char_bb);
+    b.position_at_end(check_char_bb);
+    Value* u32_masked = emitLoadUtf16Unit(gb, units_ptr, cur_pos);
+    Value* is_non_ascii = b.build_uge(u32_masked, gb.const_i32(128));
+    b.build_br_if(is_non_ascii, non_ascii_bb, step_dfa_bb);
+
+    fn->append_block(non_ascii_bb);
+    b.position_at_end(non_ascii_bb);
+    b.build_ret(gb.const_i64(-1));
+
+    fn->append_block(step_dfa_bb);
+    b.position_at_end(step_dfa_bb);
+    Value* ascii_byte = b.build_and(u32_masked, gb.const_i32(0x7F));
+    Value* next_state = gb.dfa_table_step(trans_table, cur_state, ascii_byte);
+    Value* is_dead = b.build_slt(next_state, gb.const_i32(0));
+    Value* next_pos = b.build_add(cur_pos, gb.const_i64(1));
+    b.build_br_if(is_dead, early_no_match_bb, {}, loop_head_bb, {next_pos, next_state});
+
+    fn->append_block(check_eof_bb);
+    b.position_at_end(check_eof_bb);
+    Value* final_state = b.add_block_param(check_eof_bb, Type::i32());
+    Value* final_state_64 = b.build_sext_i64(final_state);
+    Value* acc_val = gb.load_i32_indexed(accept_table, final_state_64, 4, 0);
+    Value* is_acc = b.build_sgt(acc_val, gb.const_i32(0));
+    b.build_ret(b.build_select(is_acc, gb.const_i64(1), gb.const_i64(0)));
+}
+
 // Emits `regex_dfa_search` into `mod` using `brass::codegen::GrammarBuilder`.
 // Scans start positions `at` in `[from_pos, length]` in native machine code!
 void emitDfaSearchFunction(brass::codegen::GrammarBuilder& gb, std::string_view name) {
@@ -334,8 +404,10 @@ struct SharedRegexJitKernels {
     std::unique_ptr<brass::Module> mod;
     std::unique_ptr<brass::codegen::KernelJit> jit;
     brass::codegen::KernelFunction match_at_kf;
+    brass::codegen::KernelFunction match_exact_kf;
     brass::codegen::KernelFunction search_kf;
     RegexDfaMatchAtFn match_at_fn = nullptr;
+    RegexDfaMatchExactFn match_exact_fn = nullptr;
     RegexDfaSearchFn search_fn = nullptr;
 
     SharedRegexJitKernels() {
@@ -352,8 +424,10 @@ struct SharedRegexJitKernels {
         jit = std::make_unique<brass::codegen::KernelJit>(kopts);
 
         match_at_kf = jit->compile(*mod, "regex_dfa_match_at");
+        match_exact_kf = jit->compile(*mod, "regex_dfa_match_exact");
         search_kf = jit->compile(*mod, "regex_dfa_search");
         match_at_fn = match_at_kf.as<RegexDfaMatchAtFn>();
+        match_exact_fn = match_exact_kf.as<RegexDfaMatchExactFn>();
         search_fn = search_kf.as<RegexDfaSearchFn>();
     }
 };
@@ -438,8 +512,9 @@ std::unique_ptr<brass::Module> RegexJitPlan::buildMirModule(const int32_t* trans
     gb.build_dfa_scan_string_function("regex_dfa_scan_bytes", 1);
     emitDfaUtf16StepFunction(gb, "regex_dfa_utf16_step");
 
-    // 4. Emit the UTF-16 `matchAt` and `search` DFA kernels
+    // 4. Emit the UTF-16 `matchAt`, `matchExact`, and `search` DFA kernels
     emitDfaMatchAtFunction(gb, "regex_dfa_match_at");
+    emitDfaMatchExactFunction(gb, "regex_dfa_match_exact");
     emitDfaSearchFunction(gb, "regex_dfa_search");
 
     for (brass::Function* fn : mod->functions()) {
@@ -467,7 +542,8 @@ std::unique_ptr<RegexJitPlan> RegexJitPlan::tryCompile(const Pattern& pattern) {
 
     jit_dfa::NfaCompiler nfa_compiler(pattern.flags);
     bool anchors_at_start = false;
-    if (!nfa_compiler.compileRoot(*pattern.root, anchors_at_start)) return nullptr;
+    bool anchors_at_end = false;
+    if (!nfa_compiler.compileRoot(*pattern.root, anchors_at_start, anchors_at_end)) return nullptr;
 
     auto plan = std::make_unique<RegexJitPlan>();
     if (pattern.groupCount > 0) {
@@ -475,10 +551,11 @@ std::unique_ptr<RegexJitPlan> RegexJitPlan::tryCompile(const Pattern& pattern) {
             *pattern.root, pattern.groupCount, plan->fixed_captures_);
     }
     plan->anchors_at_start_ = anchors_at_start;
+    plan->anchors_at_end_ = anchors_at_end;
     plan->stats_.nfa_states = static_cast<uint32_t>(nfa_compiler.insts().size());
 
     plan->transition_table_.assign(256, -1);
-    jit_dfa::DfaBuilder dfa_builder(nfa_compiler.insts());
+    jit_dfa::DfaBuilder dfa_builder(nfa_compiler.insts(), anchors_at_end);
     if (!dfa_builder.build(nfa_compiler.startState(), plan->transition_table_, plan->accept_table_,
                            plan->start_state_, plan->num_dfa_states_)) {
         return nullptr;
@@ -505,8 +582,23 @@ bool RegexJitPlan::tryMatchAt(UnitsView input, size_t at, MatchResult& out, Exec
         return true;
     }
 
-    int64_t match_end = -1;
     const uint16_t* raw_units = input.empty() ? nullptr : reinterpret_cast<const uint16_t*>(input.data());
+    if (anchors_at_end_) {
+        if (!k->match_exact_fn) return false;
+        const int64_t rc = k->match_exact_fn(
+            transition_table_.data(), accept_table_.data(), start_state_,
+            raw_units, static_cast<int64_t>(input.size()), static_cast<int64_t>(at));
+        if (rc < 0) return false;
+        if (rc == 0) {
+            status = ExecStatus::NoMatch;
+            return true;
+        }
+        fillJitCaptures(static_cast<int64_t>(at), static_cast<int64_t>(input.size()), fixed_captures_, out);
+        status = ExecStatus::Match;
+        return true;
+    }
+
+    int64_t match_end = -1;
     const int64_t rc = k->match_at_fn(
         transition_table_.data(), accept_table_.data(), start_state_,
         raw_units, static_cast<int64_t>(input.size()), static_cast<int64_t>(at), &match_end);
@@ -534,6 +626,24 @@ bool RegexJitPlan::trySearch(UnitsView input, size_t from, MatchResult& out, Exe
             return true;
         }
         return tryMatchAt(input, 0, out, status);
+    }
+    if (anchors_at_end_) {
+        if (!k->match_exact_fn) return false;
+        const uint16_t* raw_units = input.empty() ? nullptr : reinterpret_cast<const uint16_t*>(input.data());
+        const int64_t len = static_cast<int64_t>(input.size());
+        for (size_t at = from; at <= input.size(); ++at) {
+            const int64_t rc = k->match_exact_fn(
+                transition_table_.data(), accept_table_.data(), start_state_,
+                raw_units, len, static_cast<int64_t>(at));
+            if (rc < 0) return false;
+            if (rc == 1) {
+                fillJitCaptures(static_cast<int64_t>(at), len, fixed_captures_, out);
+                status = ExecStatus::Match;
+                return true;
+            }
+        }
+        status = ExecStatus::NoMatch;
+        return true;
     }
 
     int64_t match_start = -1;

@@ -179,13 +179,17 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
 std::optional<SitePlan> Evidence::planIntrinsic(const spec::HarvestSite& h, size_t argc, BlockId block,
                                                 uint32_t index) const {
     std::string name;
+    bool anyFunctionReceiver = false;
     for (const spec::HarvestWay& way : h.ways) {
-        if (way.receiver == "function") return std::nullopt;
+        if (way.receiver == "function") anyFunctionReceiver = true;
         if (!name.empty() && way.callee != name) return std::nullopt;
         name = way.callee;
     }
     const int32_t intrinsic = intrinsicNamed(name, argc);
     if (intrinsic < 0) return std::nullopt;
+    if (anyFunctionReceiver && !il::isBoolIntrinsic(static_cast<il::Intrinsic>(intrinsic))) {
+        return std::nullopt;
+    }
     return mathCallPlan(intrinsic, block, index);
 }
 

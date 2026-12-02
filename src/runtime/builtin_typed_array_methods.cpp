@@ -333,9 +333,94 @@ uint64_t taSlice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* arg
     return out.get().rawBits();
 }
 
+namespace {
+
+void fillConvertedSlice(TypedArrayHeader* view, uint32_t start, uint32_t end, bool big, uint64_t bits, double value) {
+    if (start >= end || !view->buffer.isObject() || view->buffer.asObject<ArrayBufferHeader>()->isDetached() ||
+        view->isOutOfBounds()) {
+        return;
+    }
+    if (big) {
+        view->setRawBits64(start, bits);
+    } else {
+        view->set(start, value);
+    }
+    const uint32_t count = end - start;
+    if (count <= 1) return;
+    uint8_t* const base = view->bytes();
+    const uint32_t bpe = view->bytesPerElement();
+    if (bpe == 1) {
+        std::memset(base + start, base[start], count);
+    } else if (bpe == 2) {
+        uint16_t raw = 0;
+        std::memcpy(&raw, base + static_cast<size_t>(start) * 2, 2);
+        if ((raw & 0xFFu) == (raw >> 8)) {
+            std::memset(base + static_cast<size_t>(start) * 2, static_cast<int>(raw & 0xFFu),
+                        static_cast<size_t>(count) * 2);
+        } else {
+            uint8_t* p = base + static_cast<size_t>(start + 1) * 2;
+            for (uint32_t i = 1; i < count; ++i, p += 2) std::memcpy(p, &raw, 2);
+        }
+    } else if (bpe == 4) {
+        uint32_t raw = 0;
+        std::memcpy(&raw, base + static_cast<size_t>(start) * 4, 4);
+        if (raw == 0) {
+            std::memset(base + static_cast<size_t>(start) * 4, 0, static_cast<size_t>(count) * 4);
+        } else {
+            uint8_t* p = base + static_cast<size_t>(start + 1) * 4;
+            for (uint32_t i = 1; i < count; ++i, p += 4) std::memcpy(p, &raw, 4);
+        }
+    } else if (bpe == 8) {
+        uint64_t raw = 0;
+        std::memcpy(&raw, base + static_cast<size_t>(start) * 8, 8);
+        if (raw == 0) {
+            std::memset(base + static_cast<size_t>(start) * 8, 0, static_cast<size_t>(count) * 8);
+        } else {
+            uint8_t* p = base + static_cast<size_t>(start + 1) * 8;
+            for (uint32_t i = 1; i < count; ++i, p += 8) std::memcpy(p, &raw, 8);
+        }
+    } else {
+        for (uint32_t i = start + 1; i < end; ++i) {
+            if (big) {
+                view->setRawBits64(i, bits);
+            } else {
+                view->set(i, value);
+            }
+        }
+    }
+}
+
+uint32_t clampRelativeNum(double rel, uint32_t len) noexcept {
+    const double n = toInteger(rel);
+    if (n < 0.0) return static_cast<uint32_t>(std::max(static_cast<double>(len) + n, 0.0));
+    return static_cast<uint32_t>(std::min(n, static_cast<double>(len)));
+}
+
+}  // namespace
+
 uint64_t taFill(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    const Value selfRaw(thisBits);
+    if (usableView(selfRaw)) {
+        auto* view = selfRaw.asObject<TypedArrayHeader>();
+        if (!isBigIntElementKind(view->elementKind()) &&
+            (argc == 0 || Value(argv[0]).isNumber()) &&
+            (argc < 2 || Value(argv[1]).isUndefined() || Value(argv[1]).isNumber()) &&
+            (argc < 3 || Value(argv[2]).isUndefined() || Value(argv[2]).isNumber())) {
+            const double value = argc > 0 ? Value(argv[0]).asNumber() : std::numeric_limits<double>::quiet_NaN();
+            const uint32_t len = view->length;
+            const uint32_t start = (argc >= 2 && !Value(argv[1]).isUndefined())
+                                       ? clampRelativeNum(Value(argv[1]).asNumber(), len)
+                                       : 0u;
+            const uint32_t end = (argc >= 3 && !Value(argv[2]).isUndefined())
+                                     ? clampRelativeNum(Value(argv[2]).asNumber(), len)
+                                     : len;
+            fillConvertedSlice(view, start, end, /*big=*/false, 0, value);
+            return thisBits;
+        }
+    }
+
     RootedArgs args(argc, argv);
-    Rooted<Value> self{Value(thisBits)};
+    Rooted<Value> self{selfRaw};
     if (!requireTypedArray(self.get(), "fill")) return Value::fromUndefined().rawBits();
 
     // 23.2.3.8 step 2: the VALUE converts first — ToBigInt for a BigInt view
@@ -361,11 +446,7 @@ uint64_t taFill(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv
     // re-read.
     auto* view = self.get().asObject<TypedArrayHeader>();
     end = std::min(end, view->length);
-    if (big) {
-        for (uint32_t i = start; i < end; ++i) view->setRawBits64(i, bits);
-    } else {
-        for (uint32_t i = start; i < end; ++i) view->set(i, value);
-    }
+    fillConvertedSlice(view, start, end, big, bits, value);
     return self.get().rawBits();
 }
 

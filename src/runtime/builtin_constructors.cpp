@@ -859,6 +859,14 @@ bool rtInstallGlobalConstructorStatics(Rooted<Value>& ctor) {
 // 23.1.2.2. The question is about the KIND of the object, not about anything a
 // program can install, which is why it is a flags test and not a property read.
 extern "C" uint64_t bronze_array_is_array(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    if (argc == 0) return Value::fromBool(false).rawBits();
+    const Value arg(argv[0]);
+    if (!arg.isObject()) return Value::fromBool(false).rawBits();
+    const uint16_t flags = arg.asObject<HeapObjectHeader>()->flags;
+    if (flags == HeapKind::Array) return Value::fromBool(true).rawBits();
+    if (flags != HeapKind::Proxy && arg.rawBits() != rtArrayPrototypeObjectIfBuilt().rawBits()) {
+        return Value::fromBool(false).rawBits();
+    }
     RootedArgs args(argc, argv);
     // 7.2.2 IsArray, which sees through a proxy to its target and throws for a
     // revoked one — and which answers by identity for `Array.prototype`, an

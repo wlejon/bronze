@@ -140,15 +140,24 @@ class NfaCompiler {
 public:
     explicit NfaCompiler(const Flags& flags) : flags_(flags) {}
 
-    bool compileRoot(const Node& root, bool& out_anchors_at_start) {
+    bool compileRoot(const Node& root, bool& out_anchors_at_start, bool& out_anchors_at_end) {
         out_anchors_at_start = false;
+        out_anchors_at_end = false;
         const Node* body = &root;
-        std::vector<const Node*> seq_terms;
+        while (body->kind == NodeKind::Group && body->children.size() == 1) {
+            body = body->children[0].get();
+        }
 
-        // Support leading `^` (when !multiline) at the start of a top-level Sequence.
-        if (root.kind == NodeKind::Assertion) {
-            if (root.assertion == AssertionKind::Start && !flags_.multiline) {
+        // Support standalone `^` or `$` (when !multiline).
+        if (body->kind == NodeKind::Assertion) {
+            if (body->assertion == AssertionKind::Start && !flags_.multiline) {
                 out_anchors_at_start = true;
+                emitMatch();
+                start_nfa_ = 0;
+                return true;
+            }
+            if (body->assertion == AssertionKind::End && !flags_.multiline) {
+                out_anchors_at_end = true;
                 emitMatch();
                 start_nfa_ = 0;
                 return true;
@@ -156,19 +165,27 @@ public:
             return false;
         }
 
-        if (root.kind == NodeKind::Sequence && !root.children.empty()) {
-            const Node& first = *root.children[0];
-            if (first.kind == NodeKind::Assertion &&
-                first.assertion == AssertionKind::Start &&
-                !flags_.multiline) {
+        // Support leading `^` and/or trailing `$` (when !multiline) on a top-level Sequence.
+        if (body->kind == NodeKind::Sequence && !body->children.empty()) {
+            size_t lo = 0;
+            size_t hi = body->children.size();
+            while (lo < hi && !flags_.multiline &&
+                   body->children[lo]->kind == NodeKind::Assertion &&
+                   body->children[lo]->assertion == AssertionKind::Start) {
                 out_anchors_at_start = true;
-                for (size_t i = 1; i < root.children.size(); ++i) {
-                    seq_terms.push_back(root.children[i].get());
-                }
+                ++lo;
+            }
+            while (lo < hi && !flags_.multiline &&
+                   body->children[hi - 1]->kind == NodeKind::Assertion &&
+                   body->children[hi - 1]->assertion == AssertionKind::End) {
+                out_anchors_at_end = true;
+                --hi;
+            }
+            if (out_anchors_at_start || out_anchors_at_end) {
                 const uint32_t match_id = emitMatch();
                 uint32_t next = match_id;
-                for (size_t i = seq_terms.size(); i-- > 0;) {
-                    next = compileNode(*seq_terms[i], next);
+                for (size_t i = hi; i-- > lo;) {
+                    next = compileNode(*body->children[i], next);
                     if (next == kInvalid) return false;
                 }
                 start_nfa_ = next;
@@ -324,8 +341,8 @@ struct DfaStateKeyHash {
 
 class DfaBuilder {
 public:
-    explicit DfaBuilder(const std::vector<NfaInst>& insts)
-        : insts_(insts), visited_(insts.size(), 0) {}
+    explicit DfaBuilder(const std::vector<NfaInst>& insts, bool anchors_at_end = false)
+        : insts_(insts), visited_(insts.size(), 0), anchors_at_end_(anchors_at_end) {}
 
     bool build(
         uint32_t start_nfa,
@@ -357,7 +374,7 @@ public:
             int32_t acc = 0;
             for (size_t idx = 0; idx < cur_list.size(); ++idx) {
                 if (insts_[cur_list[idx]].kind == NfaInst::Kind::Match) {
-                    acc = (idx == 0) ? 2 : 1;
+                    acc = (!anchors_at_end_ && idx == 0) ? 2 : 1;
                     break;
                 }
             }
@@ -378,9 +395,11 @@ public:
                 for (uint32_t id : cur_list) {
                     const NfaInst& in = insts_[id];
                     if (in.kind == NfaInst::Kind::Match) {
-                        // Lower-priority threads after Match were already pruned during closure,
-                        // and any thread that reaches Match does not consume more bytes.
-                        break;
+                        // Lower-priority threads after Match were pruned when !anchors_at_end_;
+                        // with `$`, a Match only succeeds at end-of-input, so keep advancing
+                        // lower-priority ByteSet branches (e.g. `^(?:in|instanceof)$`).
+                        if (!anchors_at_end_) break;
+                        continue;
                     }
                     if (in.kind == NfaInst::Kind::ByteSet && in.mask.test(b)) {
                         next_roots.push_back(in.out0);
@@ -415,6 +434,7 @@ public:
 private:
     const std::vector<NfaInst>& insts_;
     std::vector<uint32_t> visited_;
+    bool anchors_at_end_ = false;
     uint32_t gen_ = 0;
     std::vector<std::vector<uint32_t>> states_;
     std::unordered_map<DfaStateKey, int32_t, DfaStateKeyHash> state_map_;
@@ -441,8 +461,9 @@ private:
                     out.push_back(id);
                     // Priority cut: in PikeVM/backtracking semantics, once a higher-priority
                     // path reaches Match at the current index, all lower-priority paths at the
-                    // same index are shadowed and can never win.
-                    return;
+                    // same index are shadowed — except under `$`, where Match only fires at EOF.
+                    if (!anchors_at_end_) return;
+                    break;
                 case NfaInst::Kind::ByteSet:
                     out.push_back(id);
                     break;

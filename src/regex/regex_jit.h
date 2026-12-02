@@ -36,6 +36,27 @@ using RegexDfaMatchAtFn = int64_t (*)(
     int64_t start_pos,
     int64_t* out_match_end);
 
+// Signature of the compiled native end-anchored exact-suffix DFA kernel:
+//   int64_t regex_dfa_match_exact(
+//       const int32_t* transition_table,
+//       const int32_t* accept_table,
+//       int32_t start_state,
+//       const uint16_t* units,
+//       int64_t length,
+//       int64_t start_pos);
+//
+// Returns:
+//   1 if the DFA accepts after consuming every unit in `[start_pos, length)`,
+//   0 if no match reaches `length`,
+//  -1 if a non-ASCII code unit (>= 128) is encountered.
+using RegexDfaMatchExactFn = int64_t (*)(
+    const int32_t* transition_table,
+    const int32_t* accept_table,
+    int32_t start_state,
+    const uint16_t* units,
+    int64_t length,
+    int64_t start_pos);
+
 // Signature of the compiled native full-string DFA search kernel:
 //   int64_t regex_dfa_search(
 //       const int32_t* transition_table,
@@ -87,14 +108,15 @@ struct FixedCaptureSpec {
 // for a regular expression without backreferences or lookarounds.
 class RegexJitPlan {
 public:
-    static constexpr uint32_t kMaxNfaStates = 256;
-    static constexpr uint32_t kMaxDfaStates = 128;
+    static constexpr uint32_t kMaxNfaStates = 512;
+    static constexpr uint32_t kMaxDfaStates = 512;
 
     RegexJitPlan() = default;
 
     bool isSupported() const noexcept { return supported_; }
     bool requiresCaptureExtraction() const noexcept { return requires_capture_extraction_; }
     bool anchorsAtStart() const noexcept { return anchors_at_start_; }
+    bool anchorsAtEnd() const noexcept { return anchors_at_end_; }
     int32_t startState() const noexcept { return start_state_; }
     int32_t numDfaStates() const noexcept { return num_dfa_states_; }
 
@@ -141,6 +163,7 @@ private:
     bool supported_ = false;
     bool requires_capture_extraction_ = false;
     bool anchors_at_start_ = false;
+    bool anchors_at_end_ = false;
     int32_t start_state_ = 0;
     int32_t num_dfa_states_ = 0;
     // Flat [num_dfa_states_ * 256] transition table: state * 256 + byte -> next_state (-1 if dead).
