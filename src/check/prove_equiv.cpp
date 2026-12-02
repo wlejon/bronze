@@ -1218,7 +1218,13 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     if (heapTable.moduleObjectsDiffer()) {
         for (const auto* h : {&oldFinalHeap, &newFinalHeap}) {
             for (const auto& [p, v] : h->writes) {
-                if (heapTable.isModuleObjectPath(p)) {
+                // (Not one it left as init or a call outside left it: no
+                // store of its own, whichever object that is.)
+                // (Nor a character of a string: a string is a value, never
+                // stored into.)
+                const std::string strBase = p.substr(0, p.rfind('.') == std::string::npos ? p.size() : p.rfind('.'));
+                if (h->isStringPath(strBase) || heapTable.isStringRoot(strBase)) continue;
+                if (heapTable.isModuleObjectPath(p) && !h->leftAsFound.count(p)) {
                     res.status = EquivStatus::Unknown;
                     res.detail = "writes an object the module made, which the versions make differently";
                     return res;

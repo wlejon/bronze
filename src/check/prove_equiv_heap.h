@@ -313,6 +313,10 @@ struct SymbolicHeapState {
     // left): one that makes no call outside ends in it.
     brass::verify::BVNodeId startWorld = 0;
     std::set<std::string> escapedLocals;
+    // Fields of objects module init made that the function itself did not
+    // store to: each holds, on every path, what init left there or what a
+    // call outside left (SymbolicIlBuilder::dropUnchangedModuleFields).
+    std::set<std::string> leftAsFound;
 
     // Whether an unwritten field at `path` may have been changed by a call
     // outside the module: some call was made, and the object is not one the

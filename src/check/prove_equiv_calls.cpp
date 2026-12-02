@@ -398,6 +398,35 @@ void SymbolicIlBuilder::dropUnchangedModuleFields(SymbolicHeapState& h) const {
         if (kIt != h.writeKinds.end()) h.writeKinds.erase(kIt);
         it = h.writes.erase(it);
     }
+    // What is left of the module's objects: init's value on some paths and a
+    // call's on others (a join), never one the function stored.
+    for (const auto& [p, v] : h.writes) {
+        if (p.rfind("__mod_", 0) != 0) continue;
+        const auto iIt = moduleInitFields_.find(p);
+        const BVNodeId initV = iIt == moduleInitFields_.end() ? 0 : iIt->second;
+        auto found = [&](auto& self, BVNodeId n, int depth) -> bool {
+            if (n == 0 || n >= ctx_.nodes().size() || depth > 32) return false;
+            if (initV != 0 && n == initV) return true;
+            const brass::verify::BVNode nd = ctx_.nodes()[n];
+            if (nd.op == BVOp::SExt) return self(self, nd.a, depth + 1);
+            if (nd.op == BVOp::Ite) return self(self, nd.b, depth + 1) && self(self, nd.c, depth + 1);
+            if (nd.op == BVOp::UF)
+                return ctx_.uf_symbol_name(nd.imm) == "field:" + p && ctx_.uf_args(n).size() == 1;
+            return false;
+        };
+        if (!found(found, v, 0)) continue;
+        const auto ikIt = moduleInitFieldKinds_.find(p);
+        const BVNodeId initK = ikIt == moduleInitFieldKinds_.end() ? kindConst(kKindNumber) : ikIt->second;
+        auto kindFound = [&](auto& self, BVNodeId n, int depth) -> bool {
+            if (n == initK || n == kindConst(kKindNumber)) return true;
+            if (n == 0 || n >= ctx_.nodes().size() || depth > 32) return false;
+            const brass::verify::BVNode nd = ctx_.nodes()[n];
+            return nd.op == BVOp::Ite && self(self, nd.b, depth + 1) && self(self, nd.c, depth + 1);
+        };
+        const auto kIt = h.writeKinds.find(p);
+        if (kIt != h.writeKinds.end() && !kindFound(kindFound, kIt->second, 0)) continue;
+        h.leftAsFound.insert(p);
+    }
 }
 
 bool SymbolicIlBuilder::dependsOnArgKind(BVNodeId n, int depth) {

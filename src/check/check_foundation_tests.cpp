@@ -836,6 +836,29 @@ TEST_CASE("an element written at an unknown index is what a read of any index it
     }
 }
 
+TEST_CASE("where the inits make their objects differently, only a store of the function's own to one is refused") {
+    // vision_wildlife.js squareInput: a call outside on one path only left
+    // `wl.DEFAULTS` joined with what init put there; a string init made has
+    // its characters among the writes. Neither is a store of the function's.
+    const char* oldSrc =
+        "const cfg = { a: 1 }; globalThis.cfg = cfg;\n"
+        "export function left(x) { if (x > 0) globalThis.poke(); return 1; }\n"
+        "export function stored(x) { cfg.a = x; return 1; }\n";
+    const char* newSrc =
+        "const extra = { z: 0 }; globalThis.extra = extra;\n"
+        "const cfg = { a: 1 }; globalThis.cfg = cfg;\n"
+        "export function left(x) { if (x > 0) globalThis.poke(); return 1; }\n"
+        "export function stored(x) { cfg.a = x; return 1; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    const auto* left = equivOf(rep, "left");
+    REQUIRE(left);
+    CHECK_MESSAGE(left->detail.find("make differently") == std::string::npos, "left: ", left->detail);
+    const auto* stored = equivOf(rep, "stored");
+    REQUIRE(stored);
+    CHECK_MESSAGE(stored->status != check::EquivStatus::Equivalent, "stored: ", stored->detail);
+    CHECK_MESSAGE(stored->status != check::EquivStatus::Bounded, "stored: ", stored->detail);
+}
+
 TEST_CASE("a product that may pass 2^53 is compared over doubles where the strings made meet no +") {
     // vision_wildlife.js squareInput: `side * side * 4` with a string literal
     // in the function ('area'); no `+` a string could reach.
