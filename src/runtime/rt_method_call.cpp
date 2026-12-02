@@ -357,6 +357,9 @@ bool latchFunctionStaticsMethodIc(uint64_t* icEntry, Value fnRecvVal, Value call
     // than to a lookup that agreed with it a moment ago.
     if (box->getSlot(probe.cached_slot).rawBits() != calleeVal.rawBits()) return false;
 
+    if (box->shape->isDictionary()) {
+        box->shape->dict->was_read_cached = true;
+    }
     const uint64_t shapeWord = reinterpret_cast<uint64_t>(box->shape);
     const uint64_t codeWord =
         (calleeVal.isObject() &&

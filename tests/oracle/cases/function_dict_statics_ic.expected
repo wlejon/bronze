@@ -1,0 +1,7 @@
+lazy: 10,20,30,40 3
+hot1: 1031000
+mutated: 295
+redefined: 255
+deleted: undefined
+sub: 10 10
+many: 8560

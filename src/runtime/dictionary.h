@@ -159,7 +159,7 @@ public:
     // structural change so stale ICs miss cleanly.
     bool was_read_cached{false};
     uint8_t read_cache_reshapes{0};
-    static constexpr uint8_t kMaxReadCacheReshapes = 8;
+    static constexpr uint8_t kMaxReadCacheReshapes = 32;
 
     const DictEntry* find(PropertyKey name) const noexcept;
     DictEntry* find(PropertyKey name) noexcept;

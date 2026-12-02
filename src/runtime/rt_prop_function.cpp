@@ -82,11 +82,15 @@ namespace bronze::runtime {
 // a function whose entry a site holds: a key that shape has is one the
 // constructor holds itself, and an own static answers ahead of its table.)
 bool rtStaticsCacheable(Value fnVal, const ObjectHeader* self) noexcept {
-    if (self == nullptr || self->shape == nullptr || !self->shape->readCacheable()) return false;
+    if (self == nullptr || self->shape == nullptr || !self->shape->receiverReadCacheable()) return false;
     // Refuse only constructors whose `kCtors` row answers static members or
     // unimplemented-member diagnostics ahead of their own statics (`Array`,
     // `String`, `Proxy`). `Number`, `Boolean`, `Object`, typed-array
     // constructors and user classes keep their statics in their own slots.
+    // Mutable non-prototype dictionary statics (e.g. lazy `shadow()` getters
+    // redefined via `Object.defineProperty`) are cacheable via
+    // `receiverReadCacheable()` + `Dictionary::was_read_cached`, detaching to a
+    // fresh shape shell on any subsequent structural mutation.
     if (rtIntrinsicConstructorHasTableStatics(fnVal)) return false;
     return true;
 }
@@ -272,6 +276,9 @@ void installStaticsCacheEntry(Value fnVal, InlineCacheSite* site, ObjectHeader* 
     if (depth > 0 && !rtStaticsArmServes(fnVal)) return;
     const uint32_t word = depth == 0 ? 0u : (depth | BRONZE_ABI_IC_DEPTH_STATICS_FLAG);
     if (InlineCache* into = site->slotForInstall(propsObj->shape)) {
+        if (propsObj->shape->isDictionary()) {
+            propsObj->shape->dict->was_read_cached = true;
+        }
         if (found.accessor) {
             into->fillAccessor(propsObj->shape, found.slot, word);
         } else {
@@ -384,6 +391,9 @@ uint64_t functionMemberImpl(Value objVal, const std::string* optKeyStr, StringHe
             // can collect: `propsObj` and `own` are both dead after it, and the
             // entry is about the shape they name now.
             installStaticsCacheEntry(recv.get(), site, propsObj, own, 0);
+            if (!own.accessor) {
+                return propsObj->getSlot(own.slot).rawBits();
+            }
             Rooted<Value> key(Value::fromString(keyHeader));
             return propsObj->getProp(rtHeap(), key, /*ic=*/nullptr, recv.slot_ptr()).rawBits();
         }
