@@ -7,6 +7,7 @@
 #include "codegen-brass/elem_cells.h"
 #include "codegen-brass/il2mir/il_abi.h"
 #include "il/feedback_site.h"
+#include "support/parallel.h"
 #include "support/source.h"
 
 #include <brass/gc/stack_map.hpp>
@@ -409,40 +410,61 @@ void emitPcTablesAndCodeRanges(
     };
     std::unordered_map<std::string, std::string> fnToPcTable;
     std::unordered_map<std::string, std::pair<std::string, uint32_t>> fnToInlineFrames;
-    for (const auto& cfi : obj.functions) {
+    struct EncodedPcEntry {
+        bool hasTable = false;
+        std::vector<uint8_t> encoded;
+        std::vector<InlineFrameTable::Frame> frames;
+    };
+    const size_t fnCount = obj.functions.size();
+    std::vector<EncodedPcEntry> pcResults(fnCount);
+    auto encodePcFor = [&](size_t idx) {
+        const auto& cfi = obj.functions[idx];
         auto itDt = debugTableMap.find(cfi.name);
-        if (itDt != debugTableMap.end() && !itDt->second->line_entries().empty()) {
-            const auto& entries = itDt->second->line_entries();
-            InlineFrameTable frames(obj.debug_context, fnToDesc);
-            std::vector<bronze_pc_entry> pcs;
-            pcs.reserve(entries.size());
-            for (const auto& le : entries) {
-                brass::DebugLoc loc = le.loc;
-                const uint32_t frame = frames.frameOf(loc);
-                pcs.push_back({static_cast<uint32_t>(le.code_offset), loc.line, loc.column, fileIndex(loc.file_id),
-                               frame});
+        if (itDt == debugTableMap.end() || itDt->second->line_entries().empty()) return;
+        const auto& entries = itDt->second->line_entries();
+        InlineFrameTable frames(obj.debug_context, fnToDesc);
+        std::vector<bronze_pc_entry> pcs;
+        pcs.reserve(entries.size());
+        for (const auto& le : entries) {
+            brass::DebugLoc loc = le.loc;
+            const uint32_t frame = frames.frameOf(loc);
+            pcs.push_back({static_cast<uint32_t>(le.code_offset), loc.line, loc.column, fileIndex(loc.file_id),
+                           frame});
+        }
+        pcResults[idx].hasTable = true;
+        pcResults[idx].encoded = pctable::encode(std::move(pcs));
+        pcResults[idx].frames = frames.frames();
+    };
+    if (fnCount >= 64) {
+        std::vector<size_t> order(fnCount);
+        for (size_t i = 0; i < fnCount; ++i) order[i] = i;
+        parallelForEach(order, threadsForWork(0, fnCount, fnCount, 64), encodePcFor);
+    } else {
+        for (size_t i = 0; i < fnCount; ++i) encodePcFor(i);
+    }
+    for (size_t idx = 0; idx < fnCount; ++idx) {
+        if (!pcResults[idx].hasTable) continue;
+        const auto& cfi = obj.functions[idx];
+        const auto& encoded = pcResults[idx].encoded;
+        const size_t pcOff = roSec.data.size();
+        roSec.emit_bytes(encoded);
+        std::string pcSym = moduleSymbolName(entrySymbol, "__bronze_pc_table_" + cfi.name);
+        fnToPcTable[cfi.name] = pcSym;
+        defineSymbol(obj, std::move(pcSym), roIdx, pcOff, encoded.size(), SymbolBinding::Local);
+        if (!pcResults[idx].frames.empty()) {
+            roSec.align_to(8);
+            const size_t inlOff = roSec.data.size();
+            for (const auto& f : pcResults[idx].frames) {
+                emitPointer(roSec, f.desc);
+                roSec.emit32(f.call.line);
+                roSec.emit32(f.call.column);
+                roSec.emit32(fileIndex(f.call.file_id));
+                roSec.emit32(f.parent);
             }
-            const std::vector<uint8_t> encoded = pctable::encode(std::move(pcs));
-            const size_t pcOff = roSec.data.size();
-            roSec.emit_bytes(encoded);
-            std::string pcSym = moduleSymbolName(entrySymbol, "__bronze_pc_table_" + cfi.name);
-            fnToPcTable[cfi.name] = pcSym;
-            defineSymbol(obj, std::move(pcSym), roIdx, pcOff, encoded.size(), SymbolBinding::Local);
-            if (!frames.frames().empty()) {
-                roSec.align_to(8);
-                const size_t inlOff = roSec.data.size();
-                for (const auto& f : frames.frames()) {
-                    emitPointer(roSec, f.desc);
-                    roSec.emit32(f.call.line);
-                    roSec.emit32(f.call.column);
-                    roSec.emit32(fileIndex(f.call.file_id));
-                    roSec.emit32(f.parent);
-                }
-                std::string inlSym = moduleSymbolName(entrySymbol, "__bronze_inline_frames_" + cfi.name);
-                defineSymbol(obj, inlSym, roIdx, inlOff, frames.frames().size() * sizeof(bronze_inline_frame),
-                             SymbolBinding::Local);
-                fnToInlineFrames[cfi.name] = {std::move(inlSym), static_cast<uint32_t>(frames.frames().size())};
-            }
+            std::string inlSym = moduleSymbolName(entrySymbol, "__bronze_inline_frames_" + cfi.name);
+            defineSymbol(obj, inlSym, roIdx, inlOff, pcResults[idx].frames.size() * sizeof(bronze_inline_frame),
+                         SymbolBinding::Local);
+            fnToInlineFrames[cfi.name] = {std::move(inlSym), static_cast<uint32_t>(pcResults[idx].frames.size())};
         }
     }
     timer.mark("pc tables");
@@ -450,11 +472,27 @@ void emitPcTablesAndCodeRanges(
     // Each function's stack map, encoded on its own (bronze_code_range::
     // stack_map), so a loaded image registers exactly the functions it holds.
     std::unordered_map<std::string, std::pair<std::string, size_t>> fnToStackMap;
-    for (const auto& fnMap : obj.stack_maps.functions()) {
-        if (fnMap.records.empty()) continue;
+    const auto& stackMapFns = obj.stack_maps.functions();
+    const size_t smCount = stackMapFns.size();
+    std::vector<std::vector<uint8_t>> encodedStackMaps(smCount);
+    auto encodeStackMapFor = [&](size_t idx) {
+        const auto& fnMap = stackMapFns[idx];
+        if (fnMap.records.empty()) return;
         brass::ModuleStackMap one;
         one.add_function(fnMap);
-        const std::vector<uint8_t> bytes = brass::encode_stack_maps(one);
+        encodedStackMaps[idx] = brass::encode_stack_maps(one);
+    };
+    if (smCount >= 64) {
+        std::vector<size_t> order(smCount);
+        for (size_t i = 0; i < smCount; ++i) order[i] = i;
+        parallelForEach(order, threadsForWork(0, smCount, smCount, 64), encodeStackMapFor);
+    } else {
+        for (size_t i = 0; i < smCount; ++i) encodeStackMapFor(i);
+    }
+    for (size_t idx = 0; idx < smCount; ++idx) {
+        if (encodedStackMaps[idx].empty()) continue;
+        const auto& fnMap = stackMapFns[idx];
+        const auto& bytes = encodedStackMaps[idx];
         roSec.align_to(8);
         const size_t mapOff = roSec.data.size();
         roSec.emit_bytes(bytes);

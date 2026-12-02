@@ -21,6 +21,9 @@ struct Evidence::SiteRefs {
     std::vector<const il::Instruction*> defs;
     // Per block parameter, the one value its edges pass (kNoValue otherwise).
     std::vector<ValueId> incoming;
+    // Non-owning pointer to per-function StaticEvidence::FunctionFacts while
+    // Evidence::plan runs (stack-local so Evidence::plan is thread-safe).
+    const void* staticFacts = nullptr;
 
     SiteRefs(const il::Module& /*module*/, const il::Function& fn)
         : types(valueTypes(fn)), defs(fn.valueCount, nullptr) {

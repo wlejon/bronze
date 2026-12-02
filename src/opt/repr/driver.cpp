@@ -12,6 +12,7 @@
 #include "opt/repr/phases.h"
 #include "opt/repr/repr.h"
 #include "opt/repr/rewrite.h"
+#include "support/parallel.h"
 
 namespace bronze::opt {
 
@@ -79,22 +80,50 @@ bool selectRepresentations(il::Module& module, il::Function& fn, ReprStats* stat
 
 ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOptions& cleanup) {
     ReprStats stats;
-    // Indices, not iterators: nothing here adds functions, but nothing below
-    // should have to know that.
+    std::vector<size_t> specFns;
+    std::vector<size_t> weights;
+    size_t totalWeight = 0;
     for (size_t i = 0; i < module.functions.size(); ++i) {
-        il::Function& fn = module.functions[i];
-        if (fn.isSpeculated()) selectRepresentations(module, fn, &stats);
+        const il::Function& fn = module.functions[i];
+        if (!fn.isSpeculated() || fn.isExternal || fn.blocks.empty()) continue;
+        size_t w = 0;
+        for (const il::Block& b : fn.blocks) w += b.instructions.size();
+        specFns.push_back(i);
+        weights.push_back(w);
+        totalWeight += w;
+    }
+    const size_t n = specFns.size();
+    const size_t threads = threadsForWork(cleanup.threads, n, totalWeight, 256);
+    if (threads <= 1) {
+        for (size_t fnIdx : specFns) selectRepresentations(module, module.functions[fnIdx], &stats);
+    } else {
+        std::vector<ReprStats> each(n);
+        const std::vector<size_t> order = heaviestFirst(weights);
+        parallelForEach(order, threads, [&](size_t slot) {
+            selectRepresentations(module, module.functions[specFns[slot]], &each[slot]);
+        });
+        for (const ReprStats& s : each) stats.add(s);
     }
     stats.redundancy.add(runRedundancyModule(module, cleanup));
-    for (size_t i = 0; i < module.functions.size(); ++i) {
-        il::Function& fn = module.functions[i];
-        if (!fn.isSpeculated() || fn.isExternal || fn.blocks.empty()) continue;
-        repr::PhaseContext ctx{module, fn, stats};
-        bool changed = repr::sinkAllocations(ctx);
-        changed |= repr::sinkBoxes(ctx);
-        if (changed) {
-            stats.deadRemoved += repr::removeDeadInstructions(fn);
+    if (threads <= 1) {
+        for (size_t fnIdx : specFns) {
+            il::Function& fn = module.functions[fnIdx];
+            repr::PhaseContext ctx{module, fn, stats};
+            bool changed = repr::sinkAllocations(ctx);
+            changed |= repr::sinkBoxes(ctx);
+            if (changed) stats.deadRemoved += repr::removeDeadInstructions(fn);
         }
+    } else {
+        std::vector<ReprStats> each(n);
+        const std::vector<size_t> order = heaviestFirst(weights);
+        parallelForEach(order, threads, [&](size_t slot) {
+            il::Function& fn = module.functions[specFns[slot]];
+            repr::PhaseContext ctx{module, fn, each[slot]};
+            bool changed = repr::sinkAllocations(ctx);
+            changed |= repr::sinkBoxes(ctx);
+            if (changed) each[slot].deadRemoved += repr::removeDeadInstructions(fn);
+        });
+        for (const ReprStats& s : each) stats.add(s);
     }
     return stats;
 }

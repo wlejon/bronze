@@ -376,11 +376,17 @@ brass::object::FunctionPlacement buildFunctionPlacement(
 
 } // namespace
 
+BrassBackend::BrassBackend() {
+    if (const char* env = std::getenv("BRONZE_VERIFY_MIR"); env != nullptr && env[0] == '1' && env[1] == '\0') {
+        verifyLowered_ = true;
+    }
+}
+
 void BrassBackend::setOptimizationOptions(il2mir::TranslatorOptions& options, bool optimize) const {
     options.enable_optimizations = optimize;
     options.enable_inlining = optimize;
     options.inline_leaf_only = true;
-    options.enable_parallel_loops = optimize;
+    options.enable_parallel_loops = false;
     options.parallel_threshold = 1000;
     options.enable_sroa = true;
     options.enable_gvn = true;
@@ -621,7 +627,7 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     brass::DiagnosticReporter reporter;
     std::vector<uint32_t> globalReadKeys;
     mtimer.mark("options");
-    auto ast = codegen::lowerToBrassAst(module, uniqueNames, &globalReadKeys, deferred);
+    auto ast = codegen::lowerToBrassAst(module, uniqueNames, &globalReadKeys, deferred, buildThreads_);
     if (companion_) globalReadKeys = companion_->globalReadKeys;
     ast.global_read_keys = globalReadKeys;
     mtimer.mark("brass ast");

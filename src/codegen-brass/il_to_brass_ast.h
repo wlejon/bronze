@@ -25,7 +25,8 @@ il2mir::BronzeModuleAST lowerToBrassAst(
     const il::Module& module,
     const std::vector<std::string>& uniqueNames,
     std::vector<uint32_t>* globalReadKeys = nullptr,
-    const DeferredBodies* deferred = nullptr
+    const DeferredBodies* deferred = nullptr,
+    size_t buildThreads = 0
 );
 
 // One function as lowerToBrassAst converts it: `fn` is module function

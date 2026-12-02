@@ -30,6 +30,7 @@
 #include "opt/speculate/optimistic.h"
 #include "opt/speculate/policy.h"
 #include "opt/speculate/sites.h"
+#include "support/parallel.h"
 
 namespace bronze::opt::speculate {
 
@@ -123,17 +124,27 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
             il::Function& fn = module.functions[f];
             fn.heat = evidence.heat(f, fn.harvestEntries);
         }
-        for (uint32_t f = 0; f < lowered; ++f) {
-            ++stats.functionsConsidered;
-            std::optional<FunctionPlan> plan = evidence.plan(f);
-            if (!plan) continue;
-            if (plan->sites.empty()) continue;
-            plan->neverEntered = evidence.neverEnteredBlocks(f);
-            plans.push_back(std::move(*plan));
+        std::vector<std::optional<FunctionPlan>> rawPlans(lowered);
+        stats.functionsConsidered += lowered;
+        auto planOne = [&](size_t f) {
+            const auto fi = static_cast<uint32_t>(f);
+            std::optional<FunctionPlan> plan = evidence.plan(fi);
+            if (plan && !plan->sites.empty()) {
+                plan->neverEntered = evidence.neverEnteredBlocks(fi);
+                rawPlans[f] = std::move(plan);
+            }
+            unentered[f] = evidence.unenteredBlocks(fi);
+        };
+        if (lowered >= 64) {
+            std::vector<size_t> order(lowered);
+            for (size_t f = 0; f < lowered; ++f) order[f] = f;
+            parallelForEach(order, threadsForWork(0, lowered, lowered, 64), planOne);
+        } else {
+            for (size_t f = 0; f < lowered; ++f) planOne(f);
         }
-        // Blocks the run never entered go after the main line (and the
-        // inliner stays out of them), in G and so in every copy of it.
-        for (uint32_t f = 0; f < lowered; ++f) unentered[f] = evidence.unenteredBlocks(f);
+        for (uint32_t f = 0; f < lowered; ++f) {
+            if (rawPlans[f]) plans.push_back(std::move(*rawPlans[f]));
+        }
     }
     for (uint32_t f = 0; f < lowered; ++f) {
         for (BlockId b : unentered[f]) {

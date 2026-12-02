@@ -351,7 +351,8 @@ private:
     // collection_call.cpp.
     std::optional<SitePlan> planCollection(const spec::HarvestSite& h, const std::string& key, size_t argc,
                                            BlockId block, uint32_t index) const;
-    std::optional<SitePlan> planLength(const il::Instruction& inst, BlockId block, uint32_t index) const;
+    std::optional<SitePlan> planLength(const il::Instruction& inst, const SiteRefs& refs,
+                                       BlockId block, uint32_t index) const;
 
     const spec::HarvestSite* harvested(uint32_t icIndex) const;
     bool slowRan(uint32_t slowIndex) const;
@@ -377,7 +378,6 @@ private:
     mutable bool namesBuilt_ = false;
     mutable std::unordered_map<std::string, uint32_t> harvestNames_;
     std::unique_ptr<StaticEvidence> static_;
-    mutable const void* staticFacts_ = nullptr;
 };
 
 }  // namespace bronze::opt::speculate

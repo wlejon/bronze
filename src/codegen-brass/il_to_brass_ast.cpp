@@ -2,6 +2,7 @@
 #include "abi/bronze_abi.h"
 #include "codegen-brass/il2mir/il_abi.h"
 #include "il/feedback_site.h"
+#include "support/parallel.h"
 #include "support/source.h"
 
 #include <algorithm>
@@ -663,7 +664,8 @@ il2mir::BronzeModuleAST lowerToBrassAst(
     const il::Module& module,
     const std::vector<std::string>& uniqueNames,
     std::vector<uint32_t>* globalReadKeys,
-    const DeferredBodies* deferred
+    const DeferredBodies* deferred,
+    size_t buildThreads
 ) {
     il2mir::BronzeModuleAST ast;
     ast.name = !module.name.empty() ? module.name : (!module.sourceFiles.empty() ? module.sourceFiles[0] : "");
@@ -680,16 +682,11 @@ il2mir::BronzeModuleAST lowerToBrassAst(
     const LowerContext ctx{module, uniqueNames, lineTables};
 
     // Functions convert independently (the conversion reads the module and
-    // writes only its own function), so a large program's are split across
-    // threads: a page of ten thousand functions spent ~50 ms here on one
-    // thread, most of it allocating instructions. The read keys are sorted
-    // and made unique below, so the order the chunks report them in is moot.
+    // writes only its own function), so modules with >= 64 functions split
+    // across the bounded worker pool. Read keys are sorted and deduplicated
+    // below, keeping output byte-identical at any thread count.
     const size_t count = module.functions.size();
-    size_t threads = 1;
-    if (count >= 2048) {
-        threads = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), 8);
-        threads = std::min(threads, count / 1024);
-    }
+    const size_t threads = count >= 64 ? threadsForWork(buildThreads, count, count, 64) : 1;
     std::vector<std::vector<uint32_t>> chunkKeys(threads);
     auto convertRange = [&](size_t chunk) {
         const size_t begin = count * chunk / threads;
@@ -702,11 +699,9 @@ il2mir::BronzeModuleAST lowerToBrassAst(
     if (threads == 1) {
         convertRange(0);
     } else {
-        std::vector<std::thread> workers;
-        workers.reserve(threads - 1);
-        for (size_t t = 1; t < threads; ++t) workers.emplace_back(convertRange, t);
-        convertRange(0);
-        for (std::thread& w : workers) w.join();
+        std::vector<size_t> chunks(threads);
+        for (size_t t = 0; t < threads; ++t) chunks[t] = t;
+        parallelForEach(chunks, threads, convertRange);
     }
     if (globalReadKeys) {
         for (const auto& keys : chunkKeys) globalReadKeys->insert(globalReadKeys->end(), keys.begin(), keys.end());

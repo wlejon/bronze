@@ -154,8 +154,8 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
         plan.callee = calleeByHarvestName(callees.front());
         plan.calleesOpen = anySlot;
         if (anySlot && h->ways.size() == 1) ownShape = h->ways.front().receiver;
-    } else if (static_ != nullptr && staticFacts_ != nullptr) {
-        return static_->planMethod(inst, *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_), block,
+    } else if (static_ != nullptr && refs.staticFacts != nullptr) {
+        return static_->planMethod(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts), block,
                                    index);
     } else {
         return std::nullopt;
@@ -232,8 +232,8 @@ std::optional<SitePlan> Evidence::planConstruct(const il::Instruction& inst, con
     for (ValueId v : inst.operands) {
         if (refs.type(v) != il::Type::Dynamic) return std::nullopt;
     }
-    if (static_ != nullptr && staticFacts_ != nullptr) {
-        return static_->planConstruct(inst, *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_), block,
+    if (static_ != nullptr && refs.staticFacts != nullptr) {
+        return static_->planConstruct(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts), block,
                                       index);
     }
     const uint32_t callee = harvestedCallee(inst);
@@ -270,8 +270,8 @@ std::optional<SitePlan> Evidence::planCall(uint32_t fn, const il::Instruction& i
     for (ValueId v : inst.operands) {
         if (refs.type(v) != il::Type::Dynamic) return std::nullopt;
     }
-    if (static_ != nullptr && staticFacts_ != nullptr) {
-        return static_->planCall(inst, *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_), block, index);
+    if (static_ != nullptr && refs.staticFacts != nullptr) {
+        return static_->planCall(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts), block, index);
     }
     // A Math function held in a variable (`const cos = Math.cos`).
     if (const std::string* name = harvestedCalleeName(inst)) {

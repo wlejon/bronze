@@ -38,7 +38,7 @@ constexpr brass::Type brassTypeOf(il::Type t) noexcept {
 
 class BrassBackend : public Backend {
 public:
-    BrassBackend() = default;
+    BrassBackend();
     ~BrassBackend() override = default;
 
     const char* name() const override { return "brass"; }
@@ -161,7 +161,11 @@ private:
     bool emitDebugInfo_ = false;
     bool registerFnSources_ = true;
     bool perThreadModuleData_ = true;
+#ifdef NDEBUG
+    bool verifyLowered_ = false;
+#else
     bool verifyLowered_ = true;
+#endif
     bool lazyBodies_ = false;
     bool directCallees_ = false;
     bool harvestEvidence_ = false;

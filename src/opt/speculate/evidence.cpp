@@ -58,6 +58,9 @@ Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, c
         for (uint32_t f = 0; f < module.functions.size(); ++f) {
             if (counted(f)) totalWork_ += work(f);
         }
+        // Build eagerly before parallel Evidence::plan() calls so Evidence has
+        // zero mutable state during concurrent planning.
+        buildCalleeNames();
     }
     if (options.minEntries != 0) minEntries_ = options.minEntries;
     if (harvest_ == nullptr && options.staticFallback && profile.harvest() == nullptr) {
@@ -143,15 +146,11 @@ std::optional<FunctionPlan> Evidence::plan(uint32_t fnIndex) const {
     if (!functionMaySpeculate(fn)) return std::nullopt;
     if (!isHot(fnIndex)) return std::nullopt;
     std::optional<StaticEvidence::FunctionFacts> staticFactsStorage;
+    SiteRefs refs(module_, fn);
     if (static_ != nullptr) {
         staticFactsStorage = static_->analyzeFunction(fnIndex);
-        staticFacts_ = &*staticFactsStorage;
+        refs.staticFacts = &*staticFactsStorage;
     }
-    struct ResetStaticFacts {
-        const void*& ptr;
-        ~ResetStaticFacts() { ptr = nullptr; }
-    } resetStatic{staticFacts_};
-    const SiteRefs refs(module_, fn);
     FunctionPlan out;
     out.function = fnIndex;
     for (BlockId b = 0; b < fn.blocks.size(); ++b) {
@@ -206,7 +205,7 @@ std::optional<SitePlan> Evidence::planSite(uint32_t fnIndex, BlockId block, uint
     switch (inst.op) {
         case il::Op::PropGet:
             if (key != nullptr && *key == "length") {
-                plan = planLength(inst, block, index);
+                plan = planLength(inst, refs, block, index);
             } else if (key != nullptr && indexKey(*key)) {
                 plan = planElem(inst, refs, block, index);
             } else {
@@ -307,8 +306,8 @@ std::optional<SitePlan> Evidence::planPropRead(uint32_t /*fn*/, const il::Instru
             names.push_back(way.receiver);
         }
     } else {
-        if (static_ != nullptr && staticFacts_ != nullptr) {
-            return static_->planPropSlot(inst, *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_),
+        if (static_ != nullptr && refs.staticFacts != nullptr) {
+            return static_->planPropSlot(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts),
                                          false, block, index);
         }
         return std::nullopt;
@@ -418,8 +417,8 @@ std::optional<SitePlan> Evidence::planPropWrite(uint32_t /*fn*/, const il::Instr
         }
         if (sample) return planSlotKeyed(SiteKind::PropSlotWrite, names, key, block, index);
     } else {
-        if (!isDefine && static_ != nullptr && staticFacts_ != nullptr) {
-            return static_->planPropSlot(inst, *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_),
+        if (!isDefine && static_ != nullptr && refs.staticFacts != nullptr) {
+            return static_->planPropSlot(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts),
                                          true, block, index);
         }
         return std::nullopt;
@@ -486,9 +485,9 @@ std::optional<SitePlan> planPropAdd(const std::string& toName, const std::string
 // its type.
 std::optional<SitePlan> Evidence::planArith(uint32_t fn, const il::Instruction& inst, const SiteRefs& refs,
                                             BlockId block, uint32_t index) const {
-    if (static_ != nullptr && staticFacts_ != nullptr) {
+    if (static_ != nullptr && refs.staticFacts != nullptr) {
         return static_->planArith(module_.functions[fn], inst,
-                                  *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_), block, index);
+                                  *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts), block, index);
     }
     const ArmEvidence arms = armEvidence(inst);
     if (inst.op == il::Op::LooseEq && inst.operands.size() == 2 &&
@@ -594,9 +593,9 @@ Evidence::ArmEvidence Evidence::armEvidence(const il::Instruction& inst) const {
 // (a prop.get / prop.set) is the same access at a constant index.
 std::optional<SitePlan> Evidence::planElem(const il::Instruction& inst, const SiteRefs& refs, BlockId block,
                                            uint32_t index) const {
-    if (static_ != nullptr && staticFacts_ != nullptr) {
+    if (static_ != nullptr && refs.staticFacts != nullptr) {
         return static_->planElem(module_.functions[0], inst,
-                                 *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_), block, index);
+                                 *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts), block, index);
     }
     const uint32_t site = inst.slowSite;
     if (site == il::Instruction::kNoSlowSite || !slowArmed(site)) return std::nullopt;
@@ -669,9 +668,10 @@ std::optional<SitePlan> Evidence::planElem(const il::Instruction& inst, const Si
 // `x.length` the harvested build answered solely from an Array header,
 // pristine TypedArray header, or String header, with no other receiver
 // reaching the cache (the slow arm, a filled way, a shape turn).
-std::optional<SitePlan> Evidence::planLength(const il::Instruction& inst, BlockId block, uint32_t index) const {
-    if (static_ != nullptr && staticFacts_ != nullptr) {
-        return static_->planLength(inst, *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_), block,
+std::optional<SitePlan> Evidence::planLength(const il::Instruction& inst, const SiteRefs& refs,
+                                             BlockId block, uint32_t index) const {
+    if (static_ != nullptr && refs.staticFacts != nullptr) {
+        return static_->planLength(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts), block,
                                    index);
     }
     const uint32_t site = inst.slowSite;
