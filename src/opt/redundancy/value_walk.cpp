@@ -236,6 +236,14 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
         makeBoolConstant(inst, *owns);
         ++ctx_.stats.testsFolded;
         changed_ = true;
+    } else if (inst.op == Op::IsI32 && inst.type == il::Type::Bool && inst.operands.size() == 1 &&
+               defs_.type(inst.operands[0]) == il::Type::F64 &&
+               values_.defIs(inst.operands[0], Op::StringCharCodeAt) != nullptr) {
+        const ValueId cc = inst.operands[0];
+        inst.op = Op::CmpEq;
+        inst.operands = {cc, cc};
+        ++ctx_.stats.testsFolded;
+        changed_ = true;
     }
 
     if (inst.op == Op::ToInt32 && inst.type == il::Type::I32 && inst.operands.size() == 1) {

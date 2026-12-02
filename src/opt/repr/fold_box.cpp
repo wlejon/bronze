@@ -50,6 +50,7 @@
 #include "opt/core/cfg.h"
 #include "opt/core/uses.h"
 #include "opt/redundancy/fold.h"
+#include "opt/redundancy/index_facts.h"
 #include "opt/repr/encoding.h"
 #include "opt/repr/phases.h"
 #include "opt/repr/rewrite.h"
@@ -107,10 +108,14 @@ private:
     ValueId asF64(BlockId b, size_t i, const BoxSource& s);
     ValueId asExactInt32(BlockId b, size_t i, const BoxSource& s, bool& isConst);
     bool foldUint32LoadToInt32(ValueId f64Load);
+    bool isStringIndexInBounds(BlockId b, ValueId str, ValueId idx) const;
 
     PhaseContext& ctx_;
     il::Function& fn_;
     const DefUse defs_;
+    const Cfg* cfg_ = nullptr;
+    const DomTree* dom_ = nullptr;
+    const redundancy::IndexFacts* indexFacts_ = nullptr;
     std::vector<ValueId> repl_;
     EditPlan edits_;
     bool changed_ = false;
@@ -118,6 +123,11 @@ private:
 
 bool BoxFolder::run() {
     const Cfg cfg(fn_);
+    const DomTree dom(cfg);
+    const redundancy::IndexFacts indexFacts(fn_, cfg, dom, defs_);
+    cfg_ = &cfg;
+    dom_ = &dom;
+    indexFacts_ = &indexFacts;
     // Reverse postorder: a box is seen before the uses it dominates, so a
     // chain of identities resolves in one walk. Back-edge uses are fixed by
     // the replaceAllUses below.
@@ -125,10 +135,37 @@ bool BoxFolder::run() {
         const size_t n = fn_.blocks[b].instructions.size();
         for (size_t i = 0; i < n; ++i) visit(b, i);
     }
+    cfg_ = nullptr;
+    dom_ = nullptr;
+    indexFacts_ = nullptr;
     if (!changed_) return false;
     replaceAllUses(fn_, repl_);
     edits_.apply(fn_);
     return true;
+}
+
+bool BoxFolder::isStringIndexInBounds(BlockId b, ValueId str, ValueId idx) const {
+    if (defs_.type(idx) != Type::I32 || cfg_ == nullptr || dom_ == nullptr || indexFacts_ == nullptr) return false;
+    auto isLenOfStr = [&](ValueId n) -> bool {
+        const il::Instruction* sl = defs_.defInstIs(fn_, n, Op::StringLength);
+        return sl != nullptr && sl->operands.size() == 1 && resolve(sl->operands[0]) == str;
+    };
+    for (ValueId lim : indexFacts_->limitsAt(b, idx)) {
+        if (isLenOfStr(lim)) return true;
+    }
+    for (BlockId a = b; a != kNoBlock && a < fn_.blocks.size(); a = dom_->idom(a)) {
+        if (cfg_->inEdges(a).size() != 1) continue;
+        const Edge& e = cfg_->inEdges(a)[0];
+        if (e.kind != EdgeKind::BranchThen) continue;
+        const il::Instruction& term = fn_.blocks[e.from].instructions.back();
+        if (term.op != Op::Branch || term.operands.empty() || term.target.block == term.elseTarget.block) continue;
+        const il::Instruction* ib = defs_.defInstIs(fn_, term.operands[0], Op::InBounds);
+        if (ib != nullptr && ib->operands.size() == 2 && resolve(ib->operands[0]) == idx &&
+            isLenOfStr(ib->operands[1])) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void BoxFolder::replaceBy(BlockId b, size_t i, ValueId by) {
@@ -318,6 +355,21 @@ void BoxFolder::visit(BlockId b, size_t i) {
                     ++ctx_.stats.conversionsFolded;
                     changed_ = true;
                 }
+            }
+            if (inst.type == Type::F64 && inst.operands.size() == 2 &&
+                defs_.type(inst.operands[1]) == Type::I32 &&
+                isStringIndexInBounds(b, inst.operands[0], inst.operands[1])) {
+                const ValueId narrow = newValue(fn_);
+                il::Instruction ccaI32;
+                ccaI32.op = Op::StringCharCodeAt;
+                ccaI32.type = Type::I32;
+                ccaI32.result = narrow;
+                ccaI32.operands = inst.operands;
+                ccaI32.span = inst.span;
+                edits_.insertBefore(b, i, std::move(ccaI32));
+                rewriteInPlace(inst, Op::I32ToF64, {narrow});
+                ++ctx_.stats.conversionsFolded;
+                changed_ = true;
             }
             return;
         default:

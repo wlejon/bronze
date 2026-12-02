@@ -607,10 +607,11 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             res_val = non_trapping_header(b.build_load(Type::i32(), text, BRONZE_ABI_STRING_LENGTH_OFFSET));
             return true;
         }
-        // f64 = string.char_code_at %s, %i: bounds-checked UTF-16 code unit
+        // f64|i32 = string.char_code_at %s, %i: bounds-checked UTF-16 code unit
         // with inline flat-Latin-1 fast path and cold View/UTF-16/OOB blocks.
         case BronzeOp::StringCharCodeAt: {
             if (!need(2)) return false;
+            const bool want_i32 = inst.result_type == BronzeType::I32;
             BasicBlock* cur = b.current_block();
             Value* text = b.build_and(bits(0), iconst64(b, kPayloadMask));
             Value* idx64 = nullptr;
@@ -641,7 +642,12 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             bb_special_utf16->set_cold();
             bb_special_latin1->set_cold();
             Value* base_param = b.add_block_param(bb_have_base, Type::i64());
-            Value* merged_res = b.add_block_param(bb_merge, Type::f64());
+            Value* merged_res = b.add_block_param(bb_merge, want_i32 ? Type::i32() : Type::f64());
+
+            auto finish_unit = [&](Value* unit) -> Value* {
+                Value* z64 = b.build_zext_i64(unit);
+                return want_i32 ? b.build_trunc_i32(z64) : b.build_sitofp_f64_i64(z64);
+            };
 
             b.position_at_end(cur);
             b.build_br_if(b.build_ult(idx64, b.build_zext_i64(len)), bb_in, {}, bb_oob, {});
@@ -657,10 +663,12 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
 
             b.position_at_end(bb_latin1);
             Value* ch = b.build_load(Type::i8(), b.build_add(text, idx64), BRONZE_ABI_STRING_DATA_OFFSET);
-            b.build_br(bb_merge, {b.build_sitofp_f64_i64(b.build_zext_i64(ch))});
+            b.build_br(bb_merge, {finish_unit(ch)});
 
             b.position_at_end(bb_oob);
-            b.build_br(bb_merge, {b.build_bitcast_f64_i64(iconst64(b, BRONZE_ABI_CANONICAL_NAN_BITS))});
+            b.build_br(bb_merge,
+                       {want_i32 ? b.build_iconst_i32(0)
+                                 : b.build_bitcast_f64_i64(iconst64(b, BRONZE_ABI_CANONICAL_NAN_BITS))});
 
             b.position_at_end(bb_special);
             b.build_br_if(b.build_ne(view_bit, b.build_iconst_i32(0)), bb_view, {}, bb_have_base, {text});
@@ -677,11 +685,11 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             b.position_at_end(bb_special_utf16);
             Value* u16 = b.build_load(Type::i16(), b.build_add(base_param, b.build_shl(idx64, iconst64(b, 1))),
                                       BRONZE_ABI_STRING_DATA_OFFSET);
-            b.build_br(bb_merge, {b.build_sitofp_f64_i64(b.build_zext_i64(u16))});
+            b.build_br(bb_merge, {finish_unit(u16)});
 
             b.position_at_end(bb_special_latin1);
             Value* u8 = b.build_load(Type::i8(), b.build_add(base_param, idx64), BRONZE_ABI_STRING_DATA_OFFSET);
-            b.build_br(bb_merge, {b.build_sitofp_f64_i64(b.build_zext_i64(u8))});
+            b.build_br(bb_merge, {finish_unit(u8)});
 
             b.position_at_end(bb_merge);
             res_val = merged_res;

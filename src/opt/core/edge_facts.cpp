@@ -129,6 +129,14 @@ public:
                 return;
             case il::Op::CmpEq:
             case il::Op::CmpNe:
+                if (d->operands.size() == 2 &&
+                    ((d->op == il::Op::CmpEq && truth) || (d->op == il::Op::CmpNe && !truth))) {
+                    for (ValueId op : d->operands) {
+                        if (defs_.type(op) == il::Type::F64 && isCharCodeAt(op)) {
+                            out.push_back(Fact{FactKind::I32, true, op, kNoValue, 0, {}});
+                        }
+                    }
+                }
                 if (depth < kMaxNegationDepth) negation(*d, truth, depth, out);
                 return;
             case il::Op::AddWouldOvf:
@@ -155,10 +163,18 @@ public:
 private:
     using Loc = il::Loc;
 
+    bool isCharCodeAt(ValueId v) const {
+        return defs_.defInstIs(fn_, v, il::Op::StringCharCodeAt) != nullptr;
+    }
+
     void cmpFacts(const il::Instruction& d, bool truth, std::vector<Fact>& out) const {
         if (d.operands.size() != 2) return;
         const ValueId l = d.operands[0];
         const ValueId r = d.operands[1];
+        if (truth && defs_.type(l) == il::Type::F64 && defs_.type(r) == il::Type::F64) {
+            if (isCharCodeAt(l)) out.push_back(Fact{FactKind::I32, true, l, kNoValue, 0, {}});
+            if (isCharCodeAt(r)) out.push_back(Fact{FactKind::I32, true, r, kNoValue, 0, {}});
+        }
         if (defs_.type(l) != il::Type::I32 || defs_.type(r) != il::Type::I32) return;
         const bool lLeR = (truth && (d.op == il::Op::CmpLe || d.op == il::Op::CmpLt)) ||
                           (!truth && (d.op == il::Op::CmpGt || d.op == il::Op::CmpGe));
