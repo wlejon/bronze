@@ -1,4 +1,5 @@
 #include "check/prove_equiv_sym.h"
+#include "check/big_stack.h"
 
 #include <algorithm>
 #include <limits>
@@ -349,7 +350,7 @@ SymEvalOutcome SymbolicIlBuilder::evalCallSpreadOp(const il::Instruction& inst,
         return {true, {}, false, zero64_, {}, {}, zero1_};
     }
     if (inModuleInit_) {
-        initSkipped("unsupported spread call");
+        initSkipped(state, "unsupported spread call");
         initGuessInto(state, inst.result);
         return {true, {}, false, zero64_, {}, {}, zero1_};
     }
@@ -903,6 +904,25 @@ void SymbolicIlBuilder::canonicalizeSeqReturn(il::ValueId retOpId,
     }
 }
 
+static bool evalIlFunctionSymbolicHere(brass::verify::BVContext& ctx,
+                                       const il::Module& mod,
+                                       const il::Function& fn,
+                                       const std::vector<brass::verify::BVNodeId>& argNodes,
+                                       bool strictJs32Bitwise,
+                                       brass::verify::BVNodeId* outRetNode,
+                                       std::string* outReason,
+                                       SymbolicHeapTable* sharedHeapTable,
+                                       SymbolicHeapState* outFinalHeap,
+                                       bool* outHitLoopUnrollBound,
+                                       brass::verify::BVNodeId* outThrewNode,
+                                       brass::verify::BVNodeId* outExceededBoundNode,
+                                       ProofBounds* outBounds,
+                                       brass::verify::BVNodeId* outRetKind,
+                                       const std::vector<std::string>* argRootPaths,
+                                       const std::map<std::string, std::string>* seedAliases,
+                                       const std::vector<brass::verify::BVNodeId>* argKinds,
+                                       brass::verify::BVNodeId* outUndefUse);
+
 bool evalIlFunctionSymbolic(brass::verify::BVContext& ctx,
                             const il::Module& mod,
                             const il::Function& fn,
@@ -921,6 +941,36 @@ bool evalIlFunctionSymbolic(brass::verify::BVContext& ctx,
                             const std::map<std::string, std::string>* seedAliases,
                             const std::vector<brass::verify::BVNodeId>* argKinds,
                             brass::verify::BVNodeId* outUndefUse) {
+    // On a stack of its own: each path it follows is a call (see
+    // kMaxPathNesting), deeper than a caller's thread may hold.
+    bool result = false;
+    runOnStack(kSymbolicEvalStack, [&] {
+        result = evalIlFunctionSymbolicHere(ctx, mod, fn, argNodes, strictJs32Bitwise, outRetNode, outReason,
+                                            sharedHeapTable, outFinalHeap, outHitLoopUnrollBound, outThrewNode,
+                                            outExceededBoundNode, outBounds, outRetKind, argRootPaths, seedAliases,
+                                            argKinds, outUndefUse);
+    });
+    return result;
+}
+
+bool evalIlFunctionSymbolicHere(brass::verify::BVContext& ctx,
+                                const il::Module& mod,
+                                const il::Function& fn,
+                                const std::vector<brass::verify::BVNodeId>& argNodes,
+                                bool strictJs32Bitwise,
+                                brass::verify::BVNodeId* outRetNode,
+                                std::string* outReason,
+                                SymbolicHeapTable* sharedHeapTable,
+                                SymbolicHeapState* outFinalHeap,
+                                bool* outHitLoopUnrollBound,
+                                brass::verify::BVNodeId* outThrewNode,
+                                brass::verify::BVNodeId* outExceededBoundNode,
+                                ProofBounds* outBounds,
+                                brass::verify::BVNodeId* outRetKind,
+                                const std::vector<std::string>* argRootPaths,
+                                const std::map<std::string, std::string>* seedAliases,
+                                const std::vector<brass::verify::BVNodeId>* argKinds,
+                                brass::verify::BVNodeId* outUndefUse) {
     SymbolicIlBuilder builder(ctx, mod, strictJs32Bitwise, sharedHeapTable);
     if (seedAliases) builder.setSeedAliases(*seedAliases);
     auto out = builder.evalFunction(fn, argNodes, 0, nullptr, "this", argRootPaths, 0, nullptr, false,

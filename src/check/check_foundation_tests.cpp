@@ -969,9 +969,46 @@ TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex 
         {"const O = {a: 1}; const r = /a/; O.a = 'x'.split(r).length;\nexport function g(x) { return O.a; }\n",
          "const O = {a: 1}; const r = /a/; O.a = 'xax'.split(r).length;\nexport function g(x) { return O.a; }\n", "g",
          false},
+        // (a constant set after a skipped call, from what that call set)
+        {"let n = 1; function bump(a) { n = a; } bump(...[5]); const K = n + 1;\nexport function g(x) { return K; }\n",
+         "let n = 1; function bump(a) { n = a; } bump(...[6]); const K = n + 1;\nexport function g(x) { return K; }\n",
+         "g", false},
         {"const N = 7; let m = 1; const f = [][0]; m = f ? f() : 2;\nexport function g(x) { return N; }\n",
          "const N = 8; let m = 1; const f = [][0]; m = f ? f() : 2;\nexport function g(x) { return N; }\n", "g", true},
     };
+    // A global the module set is read as it set it (never one fixed value in
+    // both); a frozen object's fields read as they were set; a parameter's
+    // field at entry is the caller's, whatever init's calls did.
+    const Pair globals[] = {
+        {"globalThis.foo = 5;\nexport function g(a) { return foo; }\n",
+         "globalThis.foo = 6;\nexport function g(a) { return foo; }\n", "g", false},
+        {"bro.x = 5;\nexport function g(a) { return bro.x; }\n", "bro.x = 6;\nexport function g(a) { return bro.x; }\n",
+         "g", false},
+        {"host.y = [5];\nexport function g(a) { return host.y[0]; }\n",
+         "host.y = [6];\nexport function g(a) { return host.y[0]; }\n", "g", false},
+        {"const ns = bro.ns; ns.v = 5;\nexport function g(a) { return bro.ns.v; }\n",
+         "const ns = bro.ns; ns.v = 6;\nexport function g(a) { return bro.ns.v; }\n", "g", false},
+        {"const X = Object.freeze({a: 1});\nexport function g(x) { return X.a; }\n",
+         "const X = Object.freeze({a: 2});\nexport function g(x) { return X.a; }\n", "g", false},
+    };
+    for (const Pair& p : globals) {
+        auto r = check::proveSourceEquiv(p.oldSrc, p.newSrc);
+        const auto* f = equivOf(r, p.fn);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, p.oldSrc, " -> ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, p.oldSrc, " -> ", f->detail);
+        auto same = check::proveSourceEquiv(p.oldSrc, p.oldSrc);
+        const auto* s = equivOf(same, p.fn);
+        REQUIRE(s);
+        CHECK_MESSAGE(s->status == check::EquivStatus::Equivalent, p.oldSrc, " (itself) -> ", s->detail);
+    }
+    {
+        auto r = check::proveSourceEquiv("host.f(1);\nexport function g(o) { return o.a; }\n",
+                                         "host.f(2);\nexport function g(o) { return o.a; }\n");
+        const auto* f = equivOf(r, "g");
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, f->detail);
+    }
     for (const Pair& p : pairs) {
         auto r = check::proveSourceEquiv(p.oldSrc, p.newSrc);
         const auto* f = equivOf(r, p.fn);

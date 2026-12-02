@@ -4,8 +4,11 @@
 #include "check/prove_equiv_heap.h"
 #include "opt/core/cfg.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,8 +29,13 @@ inline constexpr uint32_t kMaxTotalBlockVisits = 16384;
 inline constexpr uint32_t kMaxInlineDepth = 6;
 inline constexpr uint32_t kMaxModuleInitSteps = 12000;
 inline constexpr uint32_t kMaxModuleInitVisits = 24000;
-// How deeply evalBlockPath's calls (one per path followed on) nest.
+// How deeply evalBlockPath's calls (one per path followed on) nest, and the
+// stack a symbolic evaluation runs on (a level takes about 7.5 KB in a
+// release build on arm64, a few times that in a debug one; the stack is
+// reserved, not committed). Deeper costs minutes on a long module init and
+// leaves its terms past what the solver decides.
 inline constexpr uint32_t kMaxPathNesting = 600;
+inline constexpr std::size_t kSymbolicEvalStack = std::size_t(64) << 20;
 
 // A value's JS kind where the bit-vector alone cannot tell: `true`, `1` and
 // (for `undefined` / `null`) `0` share one bit-vector each, yet differ under
@@ -277,18 +285,34 @@ private:
     }
     // Init went past what it could not follow (a field it could not set, a
     // call it could not make): what it leaves is not known (see initModuleState).
-    void initSkipped(const std::string& why) {
+    void initSkipped(const SymState& st, const std::string& why) {
         moduleInitPartial_ = true;
         if (moduleInitStop_.empty()) moduleInitStop_ = why;
+        if (!initSetBeforeSkip_) {
+            // The variables set by then: one set once after it may have been
+            // set from what it changed.
+            std::set<uint64_t> set;
+            for (const auto& [k, v] : st.envSlots) set.insert(k);
+            for (const auto& [k, v] : st.envFuncRefs) set.insert(k);
+            for (const auto& [k, v] : st.envArrays) set.insert(k);
+            for (const auto& [k, v] : st.envGlobalRefs) set.insert(k);
+            for (uint64_t k : st.envUndef) set.insert(k);
+            for (const auto& [k, p] : st.heap.envObjPaths) set.insert(k);
+            initSetBeforeSkip_ = std::move(set);
+        }
     }
+    std::optional<std::set<uint64_t>> initSetBeforeSkip_;
     // Init stopped where it was (a limit, an operation it refuses): not even
     // a variable it sets once is known to hold what it will.
     bool initHalted_ = false;
     uint32_t pathNesting_ = 0;   // evalBlockPath calls now open
     // Objects (paths) init changed in a way not followed, and which of their
     // names ("*": any): an accessor Object.defineProperty made, a prototype
-    // set, an object frozen. A function touching one of those is not decided.
+    // set. A function touching one of those is not decided.
     std::map<std::string, std::set<std::string>> initChangedNames_;
+    // Objects init froze, sealed or made not extensible: reads are as before,
+    // a set, a delete or a builtin given one is not decided.
+    std::set<std::string> initFrozen_;
     std::map<std::string, uint32_t> initDefs_;   // how many each has had
     bool touchesInitChanged(const SymState& st, const il::Instruction& inst) const;
     // The characters of a string whose every one is known.
@@ -369,6 +393,14 @@ private:
                                   const std::string& refusal,
                                   bool pure = false,  // a builtin of its arguments alone
                                   bool hostMethod = false);  // not the module's function of its name
+    // A set of a field of an object from outside (`bro.mesh.Mesh = Mesh`,
+    // `globalThis.X = x`; not a builtin's): a call outside, given the value
+    // (and the index), named for where it sets. False where not followed.
+    bool setOutside(const il::Instruction& inst, const std::string& gPath, const std::string& key,
+                    const std::vector<il::ValueId>& given, SymState& state);
+    // The value of a global read (`foo`, `bro.x`) where calls or sets outside
+    // were made before: the world's, not one fixed value (a builtin's stays).
+    void globalValueInWorld(SymState& state, il::ValueId result, const std::string& path);
     // Whether `gPath.method` can only be the host's: the module never gives
     // the global gPath is rooted at to anything (a call, a field, a return)
     // nor sets `method` on an object rooted there, so no function of the

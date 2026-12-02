@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace bronze::check {
@@ -430,7 +431,56 @@ SymEvalOutcome SymbolicIlBuilder::evalGlobalGetOp(const il::Instruction& inst, S
     }
     state.heap.objPaths[inst.result] = gPath;
     state.values[inst.result] = gTok;
+    if (state.funcRefs.count(inst.result)) return {};
+    globalValueInWorld(state, inst.result, gName);
+    // `foo` where the module set `globalThis.foo` (or such): what it set.
+    for (const char* g : {"globalThis", "window", "self", "global"}) {
+        const std::string base = std::string("__fn_") + g;
+        if (gName.empty() || gName == g || !state.heap.writtenUnder(base, gName)) continue;
+        const il::ValueId tmp = std::numeric_limits<il::ValueId>::max() - 1;
+        state.heap.objPaths[tmp] = base;
+        BVNodeId v = zero64_;
+        bool undef = false;
+        const bool ok = state.heap.evalPropGet(heapTable_, tmp, gName, inst.result, v, &undef);
+        if (ok) {
+            if (auto f = state.heap.propFuncRefs.find(base + "." + gName); f != state.heap.propFuncRefs.end()) {
+                state.funcRefs[inst.result] = f->second;
+                if (auto e = state.heap.propFuncEnvs.find(base + "." + gName); e != state.heap.propFuncEnvs.end())
+                    state.funcEnvs[inst.result] = e->second;
+            }
+            state.values[inst.result] = v;
+            state.valueKind.erase(inst.result);
+            if (undef) state.undefValues.insert(inst.result);
+            loadKind(state, tmp, gName, inst.result);
+        }
+        state.heap.objPaths.erase(tmp);
+        if (!ok) {
+            if (inModuleInit_) {
+                initSkipped(state, "a read of a global the module set: " + gName);
+                initGuessInto(state, inst.result);
+                return {};
+            }
+            return {false, "a read of a global the module set: " + gName, false, zero64_, {}, {}, zero1_};
+        }
+        break;
+    }
     return {};
+}
+
+void SymbolicIlBuilder::globalValueInWorld(SymState& state, il::ValueId result, const std::string& path) {
+    // A global the module set a field of outside (setOutside), after a call
+    // or set outside: what the host holds there then. (Other globals are the
+    // host's, taken to stay as they are.)
+    const BVNodeId w = state.heap.world;
+    if (w == 0 || w == heapTable_.worldStart() || result == il::kNoValue) return;
+    std::string where = path;
+    for (const char* g : {"globalThis.", "window.", "self.", "global."}) {
+        if (where.rfind(g, 0) == 0) where = where.substr(std::strlen(g));
+    }
+    const std::string first = where.substr(0, where.find('.'));
+    if (first.empty() || !heapTable_.globalSetOutside(first)) return;
+    state.values[result] = ctx_.make_uf("global:" + where, {w}, 64);
+    state.valueKind[result] = ctx_.make_uf("globalkind:" + where, {w}, kKindWidth);
 }
 
 }  // namespace bronze::check

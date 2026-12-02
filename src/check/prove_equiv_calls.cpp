@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -586,6 +587,7 @@ void SymbolicIlBuilder::initModuleState() {
         buildScopeTables();
         auto setOnce = [&](uint64_t k) {
             if (initHalted_) return false;
+            if (initSetBeforeSkip_ && !initSetBeforeSkip_->count(k)) return false;
             const uint32_t id = static_cast<uint32_t>(k >> 32);
             std::pair<uint32_t, il::ValueId> origin{UINT32_MAX, il::kNoValue};
             if (auto o = ms.envOrigin.find(id); o != ms.envOrigin.end()) origin = o->second;
@@ -1372,6 +1374,41 @@ bool isBuiltinRoot(const std::string& g) {
 
 }  // namespace
 
+bool isBuiltinGlobalName(const std::string& g) { return isBuiltinRoot(g); }
+
+bool SymbolicIlBuilder::setOutside(const il::Instruction& inst, const std::string& gPath, const std::string& key,
+                                   const std::vector<il::ValueId>& given, SymState& state) {
+    if (gPath.empty()) return false;
+    // Where it sets, past `globalThis.` (or such): not a builtin, which the
+    // prover takes to be as the language makes it.
+    std::string where = gPath + "." + key;
+    for (bool again = true; again;) {
+        again = false;
+        for (const char* g : {"globalThis.", "window.", "self.", "global."}) {
+            if (where.rfind(g, 0) == 0) {
+                where = where.substr(std::strlen(g));
+                again = true;
+            }
+        }
+    }
+    const std::string first = where.substr(0, where.find_first_of(".["));
+    if (first.empty() || isBuiltinRoot(first) || first == "undefined" || first == "NaN" || first == "Infinity") {
+        return false;
+    }
+    // (Followed or not, what is read of it after is not one fixed value: where
+    // not followed, init stops short and the world is its own.)
+    heapTable_.noteGlobalSetOutside(first);
+    if (!heapTable_.opaqueCalls()) return false;
+    il::Instruction set = inst;
+    set.result = il::kNoValue;
+    SymState probe = state;
+    const SymEvalOutcome out =
+        evalOpaqueCall(set, "set " + where, key, il::kNoValue, given, probe, "a set outside the module", false, true);
+    if (!out.supported) return false;
+    state = std::move(probe);
+    return true;
+}
+
 bool SymbolicIlBuilder::knownString(const SymState& st, il::ValueId v, std::string& out) const {
     if (!st.heap.isStringValue(v)) return false;
     auto isConst = [&](BVNodeId c) { return c < ctx_.nodes().size() && ctx_.nodes()[c].op == BVOp::Const; };
@@ -1438,8 +1475,40 @@ bool SymbolicIlBuilder::touchesInitChanged(const SymState& st, const il::Instruc
         }
         return false;
     };
+    // Frozen (sealed, not extensible): what changes it is not followed.
+    auto frozen = [&](il::ValueId v) {
+        if (initFrozen_.empty()) return false;
+        std::string p = st.heap.lookupObjPath(v);
+        if (!p.empty()) p = st.heap.resolveObjPath(p);
+        else if (auto g = st.globalRefs.find(v); g != st.globalRefs.end()) p = g->second;
+        return !p.empty() && initFrozen_.count(p) > 0;
+    };
     const std::string key =
         inst.keyIndex < mod_.keyConstants.size() ? mod_.keyConstants[inst.keyIndex] : std::string();
+    switch (inst.op) {
+        case Op::PropSet: case Op::PropDelete: case Op::ElemSet: case Op::ElemDelete:
+        case Op::ForInKeys: case Op::ObjectRest:   // (its keys hold the record of the freeze)
+            if (!inst.operands.empty() && frozen(inst.operands[0])) return true;
+            break;
+        case Op::MethodCall: case Op::MethodCallSpread: {
+            static const std::set<std::string> kMutators = {"push", "pop", "shift", "unshift", "splice", "sort",
+                                                            "reverse", "fill", "copyWithin"};
+            if (inst.operands.empty()) break;
+            if (kMutators.count(key) && frozen(inst.operands[0])) return true;
+            auto g = st.globalRefs.find(inst.operands[0]);
+            if (g == st.globalRefs.end() || !isBuiltinRoot(g->second)) break;
+            if (inModuleInit_ && g->second == "Object" &&
+                (key == "freeze" || key == "seal" || key == "preventExtensions")) {
+                break;
+            }
+            for (size_t k = 1; k < inst.operands.size(); ++k)
+                if (frozen(inst.operands[k])) return true;
+            break;
+        }
+        default:
+            break;
+    }
+    if (initChangedNames_.empty()) return false;
     switch (inst.op) {
         case Op::In:
             return inst.operands.size() >= 2 && changed(inst.operands[1], "");
@@ -2378,8 +2447,22 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
                 return c < ctx_.nodes().size() && ctx_.nodes()[c].op == BVOp::Const && ctx_.nodes()[c].imm == 1;
             };
             bool recorded = !target.empty() && target.find('[') == std::string::npos;
-            std::string changedName;   // the one name changed ("*": any)
+            std::string changedName;   // the one name changed ("*": any; none: frozen)
             std::map<std::string, BVNodeId> rec;
+            // Each returns the object it was given.
+            auto returnTarget = [&] {
+                const il::ValueId r = inst.result;
+                if (r == il::kNoValue) return;
+                state.values[r] = getVal(state, inst.operands[1]);
+                if (auto p = state.heap.objPaths.find(inst.operands[1]); p != state.heap.objPaths.end())
+                    state.heap.objPaths[r] = p->second;
+                if (auto g = state.globalRefs.find(inst.operands[1]); g != state.globalRefs.end())
+                    state.globalRefs[r] = g->second;
+                if (auto a = state.arrayValues.find(inst.operands[1]); a != state.arrayValues.end())
+                    state.arrayValues[r] = a->second;
+                if (auto k = state.valueKind.find(inst.operands[1]); k != state.valueKind.end())
+                    state.valueKind[r] = k->second;
+            };
             if (recorded && method == "defineProperty") {
                 std::string name;
                 std::string desc = inst.operands.size() >= 4 ? state.heap.lookupObjPath(inst.operands[3]) : "";
@@ -2401,7 +2484,7 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
                 const std::string at = target + "." + name;
                 if (recorded && rec.size() == 5 && rec.count("value") && isTrue(rec["writable"]) &&
                     isTrue(rec["enumerable"]) && isTrue(rec["configurable"]) &&
-                    !initChangedNames_[target].count("*")) {
+                    !initChangedNames_[target].count("*") && !initFrozen_.count(target)) {
                     const std::string from = desc + ".value";
                     auto& h = state.heap;
                     h.writes[at] = rec["value"];
@@ -2418,7 +2501,7 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
                     if (h.stringPaths.count(from)) h.stringPaths.insert(at);
                     initChangedNames_[target].erase(name);   // (no longer an accessor)
                     if (initChangedNames_[target].empty()) initChangedNames_.erase(target);
-                    initGuessInto(state, inst.result);
+                    returnTarget();
                     return {true, {}, false, zero64_, {}, {}, zero1_};
                 }
                 changedName = name;
@@ -2428,15 +2511,15 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
                 changedName = "*";
             } else if (recorded && method != "defineProperties") {
                 rec["sealed"] = ctx_.make_const(hashStringLiteral(method), 64);
-                changedName = "*";
+                initFrozen_.insert(target);
             } else {
                 recorded = false;
             }
             if (recorded) {
-                initChangedNames_[target].insert(changedName);
+                if (!changedName.empty()) initChangedNames_[target].insert(changedName);
                 const std::string at = target + ".__init_def" + std::to_string(initDefs_[target]++);
                 for (const auto& [f, v] : rec) state.heap.writes[at + "." + f] = v;
-                initGuessInto(state, inst.result);
+                returnTarget();
                 return {true, {}, false, zero64_, {}, {}, zero1_};
             }
         }
@@ -2454,7 +2537,7 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
                 return out;
             }
         }
-        initSkipped("unsupported method call: " + method);
+        initSkipped(state, "unsupported method call: " + method);
         initGuessInto(state, inst.result);
         return {true, {}, false, zero64_, {}, {}, zero1_};
     }
@@ -2697,7 +2780,7 @@ SymEvalOutcome SymbolicIlBuilder::evalDynamicCallOp(const il::Instruction& inst,
         }
     }
     if (inModuleInit_) {
-        initSkipped("a call of a function value it could not follow");
+        initSkipped(state, "a call of a function value it could not follow");
         initGuessInto(state, inst.result);
         return {true, {}, false, zero64_, {}, {}, zero1_};
     }

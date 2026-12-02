@@ -92,6 +92,11 @@ public:
     bool moduleObjectsDiffer() const { return moduleObjectsDiffer_; }
     void noteOpaqueCall(const std::string& name) { opaqueCallNames_.insert(name); }
     const std::set<std::string>& opaqueCallNames() const { return opaqueCallNames_; }
+    // The globals (first name, past `globalThis.`) a version set a field of
+    // as a call outside (SymbolicIlBuilder::setOutside): what is read of them
+    // after is the world's.
+    void noteGlobalSetOutside(const std::string& name) { globalsSetOutside_.insert(name); }
+    bool globalSetOutside(const std::string& name) const { return globalsSetOutside_.count(name) > 0; }
     bool anySymbolicArrays() const { return !symArrayVars_.empty(); }
     // The world before any call (a marker; a heap with no calls has world 0).
     brass::verify::BVNodeId worldStart();
@@ -222,6 +227,7 @@ private:
     std::string moduleObjSignature_;
     std::vector<std::pair<std::string, std::string>> moduleNames_;
     std::set<std::string> opaqueCallNames_;
+    std::set<std::string> globalsSetOutside_;
     brass::verify::BVNodeId worldStart_ = 0;
     std::vector<brass::verify::BVNodeId> havocValues_;
     std::vector<brass::verify::BVNodeId> havocLens_;
@@ -313,6 +319,13 @@ struct SymbolicHeapState {
     // function allocated and kept to itself, nor a string (strings are not
     // changed).
     bool fieldAfterCalls(const SymbolicHeapTable& table, const std::string& path) const;
+    // The world a read of `path` is made in: for an argument's or `this`'s
+    // field, where the function has made no call outside yet, the start (what
+    // the caller hands in is its input, whatever module init's calls did).
+    brass::verify::BVNodeId readWorld(SymbolicHeapTable& table, const std::string& path) const;
+    // Whether anything was set at `base.key` (or under it), or at an index
+    // of `base` not known.
+    bool writtenUnder(const std::string& base, const std::string& key) const;
     // Whether a field object read from `path` is not known after a call
     // (one may have put another object there).
     bool objectAfterCalls(const SymbolicHeapTable& table, const std::string& path) const;
@@ -533,6 +546,8 @@ bool evalFloatBinaryOpSymbolic(brass::verify::BVContext& ctx,
                                brass::verify::BVNodeId& outVal,
                                std::string* outReason = nullptr);
 
+// A global of the language's (Math, Object, globalThis, ...).
+bool isBuiltinGlobalName(const std::string& g);
 bool tryEvalGlobalPropGetSymbolic(brass::verify::BVContext& ctx,
                                   const std::string& globalName,
                                   const std::string& key,

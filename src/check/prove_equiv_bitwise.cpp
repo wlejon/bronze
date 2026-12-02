@@ -112,7 +112,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 continue;
             }
             noteUndefUses(inst, state);
-            if (!initChangedNames_.empty() && touchesInitChanged(state, inst)) {
+            if ((!initChangedNames_.empty() || !initFrozen_.empty()) && touchesInitChanged(state, inst)) {
                 // An object init changed in a way not followed: in init, a
                 // read of it is this version's own and a set of it skipped;
                 // after, not decided.
@@ -122,7 +122,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 }
                 if (inst.op != Op::PropGet && inst.op != Op::ElemGet && inst.op != Op::In &&
                     inst.op != Op::ForInKeys && inst.op != Op::ObjectRest) {
-                    initSkipped("a set or call of an object it changed with Object.defineProperty (or such)");
+                    initSkipped(state, "a set or call of an object it changed with Object.defineProperty (or such)");
                 }
                 initGuessInto(state, inst.result);
                 continue;
@@ -355,6 +355,14 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         break;
                     }
                     auto gIt = state.globalRefs.find(inst.operands[0]);
+                    // A field of a global the module set (or under it): read
+                    // as any object's.
+                    if (gIt != state.globalRefs.end()) {
+                        std::string gp = state.heap.lookupObjPath(inst.operands[0]);
+                        if (!gp.empty() && state.heap.writtenUnder(state.heap.resolveObjPath(gp), key)) {
+                            gIt = state.globalRefs.end();
+                        }
+                    }
                     if (gIt != state.globalRefs.end()) {
                         BVNodeId gVal = zero64_;
                         bool isMethodRef = false;
@@ -365,6 +373,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         if (isMethodRef) {
                             state.globalRefs[inst.result] = gIt->second + "." + key;
                             state.values[inst.result] = one64_;
+                            globalValueInWorld(state, inst.result, gIt->second + "." + key);
                         } else {
                             state.values[inst.result] = gVal;
                         }
@@ -401,7 +410,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     bool isUndefProp = false;
                     if (!state.heap.evalPropGet(heapTable_, inst.operands[0], key, inst.result, propVal, &isUndefProp)) {
                         if (inModuleInit_) {
-                            initSkipped("unsupported PropGet on non-tracked receiver: ." + key);
+                            initSkipped(state, "unsupported PropGet on non-tracked receiver: ." + key);
                             initGuessInto(state, inst.result);
                             break;
                         }
@@ -486,8 +495,12 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         }
                     }
                     if (!state.heap.evalPropSet(heapTable_, inst.operands[0], key, valNode, inst.operands[1])) {
+                        if (auto g = state.globalRefs.find(inst.operands[0]);
+                            g != state.globalRefs.end() && setOutside(inst, g->second, key, {inst.operands[1]}, state)) {
+                            break;
+                        }
                         if (inModuleInit_) {
-                            initSkipped("unsupported PropSet on non-tracked receiver: ." + key);
+                            initSkipped(state, "unsupported PropSet on non-tracked receiver: ." + key);
                             break;
                         }
                         return {false, "unsupported PropSet on non-tracked receiver", false, zero64_, {}, {}, zero1_};
@@ -977,8 +990,13 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         }
                     }
                     if (!state.heap.evalElemSet(heapTable_, inst.operands[0], idxNode, valNode, inst.operands[2])) {
+                        if (auto g = state.globalRefs.find(inst.operands[0]);
+                            g != state.globalRefs.end() &&
+                            setOutside(inst, g->second, "[]", {inst.operands[1], inst.operands[2]}, state)) {
+                            break;
+                        }
                         if (inModuleInit_) {
-                            initSkipped("unsupported ElemSet on non-tracked receiver");
+                            initSkipped(state, "unsupported ElemSet on non-tracked receiver");
                             break;
                         }
                         return {false, "unsupported ElemSet on non-tracked receiver", false, zero64_, {}, {}, zero1_};
@@ -1418,7 +1436,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         }
                     }
                     if (inModuleInit_) {
-                        initSkipped(std::string("unsupported IL operation: ") + il::opName(inst.op));
+                        initSkipped(state, std::string("unsupported IL operation: ") + il::opName(inst.op));
                         initGuessInto(state, inst.result);
                         break;
                     }
