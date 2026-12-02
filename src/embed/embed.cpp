@@ -143,6 +143,12 @@ GlobalValue globalValue(std::string_view name) {
     // compiled read cannot answer differently for a name both can see.
     if (runtime::rtHostShadowsBuiltin(key)) {
         if (runtime::rtHostGlobalLookup(key, out)) return {out, true};
+        // The host's name, overridden (a script assigned it): the global
+        // object's property, never the builtin it shadowed.
+        if (runtime::rtHostGlobalRegistered(key)) {
+            if (runtime::rtGlobalThisOwnLookup(key, out)) return {out, true};
+            return {Value::fromUndefined(), false};
+        }
     }
     if (runtime::rtResolveBuiltinGlobal(key, out)) return {out, true};
     if (runtime::rtHostGlobalLookup(key, out)) return {out, true};
