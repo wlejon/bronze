@@ -182,8 +182,50 @@ public:
     bool isCharCodePath(const std::string& path) const { return charCodePaths_.count(path) > 0; }
     bool usedBoundedStringLen() const { return usedBoundedStringLen_; }
     bool usedBoundedArrayLen() const { return usedBoundedArrayLen_; }
+    void setBoundedUsed(bool arr, bool str) { usedBoundedArrayLen_ = arr; usedBoundedStringLen_ = str; }
 
     brass::verify::BVNodeId buildBoundedSeqConstraintCond();
+    // Every node the bounded string/array model made: the lengths and
+    // characters buildBoundedSeqConstraintCond bounds, and the elements of
+    // roots read as bounded sequences.
+    std::unordered_set<brass::verify::BVNodeId> boundedModelNodes() const;
+    // What module init built from the bounded model (its bound set aside
+    // when init ends): the roots of the objects holding such a term, and
+    // whether its calls were made over one. A function reading one of them
+    // is proven only within the bound (noteInitRead), since a term read can
+    // fold the bounded value away (`n > 9` of an n held at most 8 is false).
+    // (Both versions' inits note theirs into the one table: the union.)
+    void setInitBounded(bool arr, bool str, const std::set<std::string>& roots, bool world) {
+        initBoundedArr_ = initBoundedArr_ || arr;
+        initBoundedStr_ = initBoundedStr_ || str;
+        initBoundedRoots_.insert(roots.begin(), roots.end());
+        initBoundedWorld_ = initBoundedWorld_ || world;
+    }
+    // (An entry naming a module variable, `__env<N>.<slot>`, is that variable
+    // alone; any other is an object's root.)
+    bool initBoundedAt(const std::string& path) const {
+        if (initBoundedRoots_.empty()) return false;
+        size_t cut = path.find_first_of(".[");
+        if (cut != std::string::npos && (path.rfind("__env", 0) == 0 || path.rfind("__local_env", 0) == 0))
+            cut = path.find_first_of(".[", cut + 1);
+        return initBoundedRoots_.count(cut == std::string::npos ? path : path.substr(0, cut)) > 0;
+    }
+    void noteInitRead(const std::string& path) {
+        if (!initBoundedAt(path)) return;
+        usedBoundedArrayLen_ = usedBoundedArrayLen_ || initBoundedArr_;
+        usedBoundedStringLen_ = usedBoundedStringLen_ || initBoundedStr_;
+    }
+    // What a call is given (in its key) is not folded: as its world, it
+    // bounds the pair only where the inits differ.
+    void noteInitKey(const std::string& path) {
+        if (initBoundedAt(path)) initWorldRead_ = true;
+    }
+    // A call made over that world: it bounds the pair where the versions'
+    // inits differ (folded alike in both, the same init's world is one term).
+    void noteInitWorldRead() { initWorldRead_ = initWorldRead_ || initBoundedWorld_; }
+    bool initWorldRead() const { return initWorldRead_; }
+    bool initBoundedArr() const { return initBoundedArr_; }
+    bool initBoundedStr() const { return initBoundedStr_; }
 
     // Returns a deterministic non-zero 64-bit identity token for an object reference
     // (`"this"`, `"arg_0"`, `"__local_0"`, etc.) so `return this;` matches across pairs.
@@ -211,7 +253,10 @@ public:
     // The objects a run used: each path read or written through (`this`,
     // `arg_0`, `this.p`, ...), and those it wrote a field of. The objects
     // whose aliasing compareIlFunctionPair enumerates.
-    void noteReceiver(const std::string& path) { receivers_.insert(path); }
+    void noteReceiver(const std::string& path) {
+        receivers_.insert(path);
+        noteInitRead(path);
+    }
     void noteWritten(const std::string& path) { written_.insert(path); }
     const std::set<std::string>& receivers() const { return receivers_; }
     const std::set<std::string>& written() const { return written_; }
@@ -250,6 +295,11 @@ private:
     std::set<std::string> nullTestedKeys_;
     bool usedBoundedStringLen_ = false;
     bool usedBoundedArrayLen_ = false;
+    bool initBoundedArr_ = false;
+    bool initBoundedStr_ = false;
+    bool initBoundedWorld_ = false;
+    bool initWorldRead_ = false;
+    std::set<std::string> initBoundedRoots_;
     std::unordered_map<std::string, brass::verify::BVNodeId> symArrayVars_;
     std::unordered_map<std::string, brass::verify::BVNodeId> initialVals_;
     std::unordered_map<std::string, brass::verify::BVNodeId> objectTokens_;
@@ -507,6 +557,9 @@ bool functionRequiresFloatMode(const il::Module& mod, const il::Function& fn);
 bool functionUsesStringOps(const il::Module& mod, const il::Function& fn);
 
 uint64_t packConcreteString64(std::string_view s);
+// A global of the host held as `__fn_<name>` (a module function's object is
+// `__fn_<index>`): its fields are the host's, not the function's own.
+bool isHostGlobalPath(const std::string& path);
 // `base[@<idx node>]`: an element written at an index known only at run time.
 bool parseSymbolicIdxPath(const std::string& path, std::string& outBase, brass::verify::BVNodeId& outIdxNode);
 brass::verify::BVNodeId packBoundedStringNode(brass::verify::BVContext& ctx,

@@ -245,17 +245,34 @@ void SymbolicIlBuilder::exposeClosureScopes(SymState& st, BVNodeId ret, uint32_t
     // Does a function made over one of this run's scopes leave it (returned,
     // stored, or given to a call outside)?
     bool escapes = retFnEnv >= topEnvFloor_ && retFnEnv != 0;
+    // One walk over every root (a node is seen once, however many share it),
+    // ended by the first function made over one of this run's scopes.
+    std::unordered_set<BVNodeId> seen;
+    std::vector<BVNodeId> walk;
     auto scan = [&](BVNodeId root) {
         if (escapes || root == 0 || root >= ctx_.nodes().size()) return;
-        std::vector<BVNodeId> cone;
-        std::vector<uint32_t> vars;
-        ctx_.compute_cone(root, cone, vars);
-        for (BVNodeId id : cone) {
-            const brass::verify::BVNode& n = ctx_.nodes()[id];
-            if (n.op != BVOp::Const || (n.imm >> 48) != 0x00F0u) continue;
-            const uint32_t env = static_cast<uint32_t>((n.imm >> 32) & 0xFFFFu);
-            if (env != 0 && env >= topEnvFloor_) escapes = true;
+        walk.push_back(root);
+        while (!walk.empty() && !escapes) {
+            const BVNodeId id = walk.back();
+            walk.pop_back();
+            if (id == 0 || id >= ctx_.nodes().size() || !seen.insert(id).second) continue;
+            const brass::verify::BVNode n = ctx_.nodes()[id];
+            if (n.op == BVOp::Const) {
+                if ((n.imm >> 48) != 0x00F0u) continue;
+                const uint32_t env = static_cast<uint32_t>((n.imm >> 32) & 0xFFFFu);
+                if (env != 0 && env >= topEnvFloor_) escapes = true;
+                continue;
+            }
+            if (n.op == BVOp::Var) continue;
+            if (n.op == BVOp::UF) {
+                for (BVNodeId a : ctx_.uf_args(id)) walk.push_back(a);
+                continue;
+            }
+            walk.push_back(n.a);
+            walk.push_back(n.b);
+            walk.push_back(n.c);
         }
+        walk.clear();
     };
     // (One left in an object of the run's own counts too: the object may be
     // what it returns.)
@@ -563,6 +580,8 @@ void SymbolicIlBuilder::initModuleState() {
     uint32_t savedVisits = totalVisits_;
     bool savedHit = hitLoopUnrollBound_;
     uint32_t savedLoopBound = maxLoopBoundUsed_;
+    const bool savedBoundedArr = heapTable_.usedBoundedArrayLen();
+    const bool savedBoundedStr = heapTable_.usedBoundedStringLen();
     SymState initSt = moduleState_;
     initSt.threwCond = zero1_;
     initSt.exceededCond = zero1_;
@@ -665,11 +684,73 @@ void SymbolicIlBuilder::initModuleState() {
     }
     moduleState_.heap.initWrites = std::make_shared<const std::map<std::string, BVNodeId>>(
         moduleState_.heap.writes.begin(), moduleState_.heap.writes.end());
+    // What init left in its objects and the host's globals: a function that
+    // leaves it so has not changed it (dropUnchangedModuleFields).
     for (const auto& [p, v] : moduleState_.heap.writes) {
-        if (p.rfind("__mod_", 0) != 0) continue;
+        if (p.rfind("__mod_", 0) != 0 && !isHostGlobalPath(p)) continue;
         moduleInitFields_[p] = v;
         auto kIt = moduleState_.heap.writeKinds.find(p);
         if (kIt != moduleState_.heap.writeKinds.end()) moduleInitFieldKinds_[p] = kIt->second;
+    }
+    // Init's own use of the bounded model bounds a function only where the
+    // function reads what init built from it (SymbolicHeapTable::noteInitRead).
+    const bool initArr = heapTable_.usedBoundedArrayLen() && !savedBoundedArr;
+    const bool initStr = heapTable_.usedBoundedStringLen() && !savedBoundedStr;
+    if (initArr || initStr) {
+        const std::unordered_set<BVNodeId> modelled = heapTable_.boundedModelNodes();
+        std::unordered_map<BVNodeId, bool> memo;
+        auto reaches = [&](BVNodeId root) {
+            std::vector<BVNodeId> work{root};
+            std::vector<BVNodeId> visited;
+            bool hit = false;
+            while (!work.empty() && !hit) {
+                const BVNodeId n = work.back();
+                work.pop_back();
+                if (n == 0 || n >= ctx_.nodes().size()) continue;
+                if (auto m = memo.find(n); m != memo.end()) { hit = m->second; continue; }
+                memo[n] = false;
+                visited.push_back(n);
+                if (modelled.count(n)) { hit = true; break; }
+                const brass::verify::BVNode nd = ctx_.nodes()[n];
+                if (nd.op == BVOp::Const || nd.op == BVOp::Var) continue;
+                if (nd.op == BVOp::UF) {
+                    for (BVNodeId a : ctx_.uf_args(n)) work.push_back(a);
+                    continue;
+                }
+                work.push_back(nd.a);
+                work.push_back(nd.b);
+                work.push_back(nd.c);
+            }
+            // (A hit is the root's; the nodes walked on the way are not
+            // known to reach it, so only an unhit walk is remembered.)
+            if (hit) for (BVNodeId v : visited) memo.erase(v);
+            return hit;
+        };
+        std::set<std::string> roots;
+        const SymState& ms = moduleState_;
+        // An object's root; a module variable's own path (`__env<N>.<slot>`).
+        auto rootOf = [](const std::string& p) {
+            if (p.rfind("__env", 0) == 0 || p.rfind("__local_env", 0) == 0) {
+                const size_t d1 = p.find('.');
+                const size_t d2 = d1 == std::string::npos ? d1 : p.find_first_of(".[", d1 + 1);
+                return d2 == std::string::npos ? p : p.substr(0, d2);
+            }
+            return SymbolicHeapState::rootOfPath(p);
+        };
+        for (const auto& [p, v] : ms.heap.writes)
+            if (reaches(v)) roots.insert(rootOf(p));
+        for (const auto& [p, v] : ms.heap.writeKinds)
+            if (reaches(v)) roots.insert(rootOf(p));
+        auto envRoot = [&](uint64_t k) { return envPath(k); };
+        for (const auto& [k, v] : ms.envSlots)
+            if (reaches(v)) roots.insert(envRoot(k));
+        for (const auto& [k, v] : ms.envKinds)
+            if (reaches(v)) roots.insert(envRoot(k));
+        for (const auto& [k, elems] : ms.envArrays)
+            for (BVNodeId e : elems)
+                if (reaches(e)) { roots.insert(envRoot(k)); break; }
+        heapTable_.setInitBounded(initArr, initStr, roots, reaches(ms.heap.world));
+        heapTable_.setBoundedUsed(savedBoundedArr, savedBoundedStr);
     }
     inModuleInit_ = false;
     totalVisits_ = savedVisits;
@@ -1751,6 +1832,7 @@ bool SymbolicIlBuilder::evalOnOpaque(const il::Instruction& inst, SymState& stat
             }
         }
         const std::string name = inst.op == Op::PropSet ? "set ." + key : "delete ." + key;
+        if (!inModuleInit_) heapTable_.noteInitWorldRead();
         const BVNodeId after = ctx_.make_uf("call:" + name, args, 64);
         noteThrow(state,
                   ctx_.make_binary(BVOp::Or, nullishKind(kindOf(state, recv)),
@@ -2265,7 +2347,10 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
         // function is the same in both versions or proven too.
         key.push_back(ctx_.make_const(hashStringLiteral(k), 64));
         key.push_back(v);
+        if (!inModuleInit_) heapTable_.noteInitKey(k);
     }
+    // (A call is made over the world init left.)
+    if (!inModuleInit_) heapTable_.noteInitWorldRead();
 
     const BVNodeId after = ctx_.make_uf("call:" + name, key, 64);
     const BVNodeId result = ctx_.make_uf("result:" + name, {after}, 64);

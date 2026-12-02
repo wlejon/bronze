@@ -16,8 +16,23 @@ using brass::verify::BVOp;
 
 namespace {
 
+// A global of the host (`globalThis`, `Math`, a name the module does not
+// define), held as `__fn_<name>`: not the function's own, as a module
+// function's object (`__fn_<index>`) is. Its fields are the host's.
+}  // namespace
+
+bool isHostGlobalPath(const std::string& path) {
+    if (path.rfind("__fn_", 0) != 0) return false;
+    const size_t end = path.find_first_of(".[", 5);
+    const std::string name = path.substr(5, end == std::string::npos ? std::string::npos : end - 5);
+    return !name.empty() && name.find_first_not_of("0123456789") != std::string::npos;
+}
+
+namespace {
+
 bool isLocalRootPath(const std::string& path) {
-    return path.rfind("__local_", 0) == 0 || path.rfind("__fn_", 0) == 0 || path.rfind("__module_this", 0) == 0;
+    return path.rfind("__local_", 0) == 0 || (path.rfind("__fn_", 0) == 0 && !isHostGlobalPath(path)) ||
+           path.rfind("__module_this", 0) == 0;
 }
 
 bool isSyntheticNoInitialVarPath(const std::string& path) {
@@ -288,6 +303,25 @@ BVNodeId SymbolicHeapTable::buildBoundedSeqConstraintCond() {
         andCond(ctx_.make_binary(BVOp::Sle, v, maxChar64, 1));
     }
     return conj;
+}
+
+std::unordered_set<BVNodeId> SymbolicHeapTable::boundedModelNodes() const {
+    std::unordered_set<BVNodeId> out(havocLens_.begin(), havocLens_.end());
+    out.insert(havocChars_.begin(), havocChars_.end());
+    for (const auto& [p, v] : initialVals_) {
+        if (boundedLenPaths_.count(p) || charCodePaths_.count(p)) { out.insert(v); continue; }
+        const size_t dot = p.rfind('.');
+        if (dot == std::string::npos) continue;
+        const std::string base = p.substr(0, dot);
+        if (stringRoots_.count(base) || arrayRoots_.count(base)) out.insert(v);
+    }
+    // (An integer is sext(var): either may be what a term holds.)
+    std::vector<BVNodeId> inner;
+    for (BVNodeId v : out) {
+        if (v < ctx_.nodes().size() && ctx_.nodes()[v].op == BVOp::SExt) inner.push_back(ctx_.nodes()[v].a);
+    }
+    out.insert(inner.begin(), inner.end());
+    return out;
 }
 
 BVNodeId SymbolicHeapTable::getObjectToken(const std::string& rootPath) {

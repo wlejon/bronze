@@ -802,6 +802,24 @@ struct RunObjects {
     std::set<std::pair<std::string, std::string>> compared;   // identities compared with ===
 };
 
+bool sameFunctionDeep(const il::Module& modA, uint32_t ai, const il::Module& modB, uint32_t bi,
+                      std::set<std::pair<uint32_t, uint32_t>>& assumed);
+
+// Whether the two modules' inits are the same code, all they call too.
+bool sameModuleInit(const il::Module& a, const il::Module& b) {
+    auto entry = [](const il::Module& m) {
+        for (uint32_t i = 0; i < m.functions.size(); ++i) {
+            const auto& f = m.functions[i];
+            if (!f.isExternal && (f.isEntryPoint || f.name == "main")) return i;
+        }
+        return UINT32_MAX;
+    };
+    const uint32_t ea = entry(a), eb = entry(b);
+    if (ea == UINT32_MAX || eb == UINT32_MAX) return ea == eb;
+    std::set<std::pair<uint32_t, uint32_t>> assumed;
+    return sameFunctionDeep(a, ea, b, eb, assumed);
+}
+
 FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
                                                const il::Function& oldFn,
                                                const il::Module& newMod,
@@ -1038,6 +1056,12 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     }
     combinedBounds.maxArrayLength = std::max(oldBounds.maxArrayLength, newBounds.maxArrayLength);
     combinedBounds.maxStringLength = std::max(oldBounds.maxStringLength, newBounds.maxStringLength);
+    // Calls made over a world module init built from the bounded model,
+    // where the inits differ (SymbolicHeapTable::noteInitWorldRead).
+    if (heapTable.initWorldRead() && !sameModuleInit(oldMod, newMod)) {
+        heapTable.setBoundedUsed(heapTable.usedBoundedArrayLen() || heapTable.initBoundedArr(),
+                                 heapTable.usedBoundedStringLen() || heapTable.initBoundedStr());
+    }
     if (heapTable.usedBoundedArrayLen() && combinedBounds.maxArrayLength == 0) {
         combinedBounds.maxArrayLength = static_cast<uint32_t>(kMaxBoundedSeqLen);
     }

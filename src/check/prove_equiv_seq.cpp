@@ -97,6 +97,7 @@ void SymbolicIlBuilder::loadBoundedSeq(SymState& state,
     std::string path = state.heap.lookupObjPath(valId);
     if (!path.empty()) {
         path = state.heap.resolveObjPath(path);
+        if (!inModuleInit_) heapTable_.noteInitRead(path);
         if (!asString && state.heap.fieldAfterCalls(heapTable_, path + ".length")) {
             // An array a call outside the module could have changed.
             outSeq.len = state.heap.getFinalValue(heapTable_, path + ".length");
@@ -106,7 +107,7 @@ void SymbolicIlBuilder::loadBoundedSeq(SymState& state,
             maxArrayBoundUsed_ = static_cast<uint32_t>(kMaxBoundedSeqLen);
             return;
         }
-        bool isLocal = (path.rfind("__local_", 0) == 0 || path.rfind("__fn_", 0) == 0);
+        bool isLocal = (path.rfind("__local_", 0) == 0 || (path.rfind("__fn_", 0) == 0 && !isHostGlobalPath(path)));
         auto lenIt = state.heap.writes.find(path + ".length");
         if (lenIt != state.heap.writes.end()) {
             outSeq.len = lenIt->second;

@@ -836,6 +836,55 @@ TEST_CASE("an element written at an unknown index is what a read of any index it
     }
 }
 
+TEST_CASE("a field of a host global is what the host holds, unknown and the same in both; a write to one is compared") {
+    // `globalThis.count` read as the constant 1 (the value a method
+    // reference was given), so `globalThis.count > 9 ? 1 : 0` was proven
+    // `0`; and `__fn_globalThis` was the function's own object, so a write
+    // to `globalThis.flag` was never compared.
+    const char* oldSrc =
+        "const s = globalThis.label; const n = s.length;\n"
+        "export function far() { return n > 9 ? 1 : 0; }\n"
+        "export function inFn() { return globalThis.count > 9 ? 1 : 0; }\n"
+        "export function sum() { return globalThis.count + 0; }\n"
+        "export function setG(x) { globalThis.flag = x; return 1; }\n"
+        "export function setM(x) { Math.extra = x; return 1; }\n"
+        "export function plain(a) { return a + 1; }\n";
+    const char* newSrc =
+        "const s = globalThis.label; const n = s.length;\n"
+        "export function far() { return 0; }\n"
+        "export function inFn() { return 0; }\n"
+        "export function sum() { return 1; }\n"
+        "export function setG(x) { globalThis.flag = x + 1; return 1; }\n"
+        "export function setM(x) { Math.extra = x + 1; return 1; }\n"
+        "export function plain(a) { return a + 1; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"far", "inFn", "sum", "setG", "setM"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    // Inits that differ only past the bound: the old one's branch folds away
+    // under it, so the worlds the functions' calls are made over are alike.
+    const char* worldOld =
+        "const s = globalThis.label; if (s.length > 9) globalThis.poke(1);\n"
+        "export function g() { globalThis.ext(); return 1; }\n";
+    const char* worldNew =
+        "const s = globalThis.label;\n"
+        "export function g() { globalThis.ext(); return 1; }\n";
+    auto world = check::proveSourceEquiv(worldOld, worldNew);
+    const auto* g = equivOf(world, "g");
+    REQUIRE(g);
+    CHECK_MESSAGE(g->status != check::EquivStatus::Equivalent, "g: ", g->detail);
+
+    auto self = check::proveSourceEquiv(oldSrc, oldSrc);
+    for (const char* n : {"far", "inFn", "sum", "setG", "setM", "plain"}) {
+        const auto* f = equivOf(self, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("where the inits make their objects differently, only a store of the function's own to one is refused") {
     // vision_wildlife.js squareInput: a call outside on one path only left
     // `wl.DEFAULTS` joined with what init put there; a string init made has

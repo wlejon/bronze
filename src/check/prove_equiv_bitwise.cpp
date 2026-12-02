@@ -424,9 +424,16 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                             return {false, gErr, false, zero64_, {}, {}, zero1_};
                         }
                         if (isMethodRef) {
-                            state.globalRefs[inst.result] = gIt->second + "." + key;
-                            state.values[inst.result] = one64_;
-                            globalValueInWorld(state, inst.result, gIt->second + "." + key);
+                            const std::string gPath = gIt->second + "." + key;
+                            state.globalRefs[inst.result] = gPath;
+                            // What the host holds there: the same in both
+                            // versions, but no value known (`globalThis.n > 9`
+                            // was read as 1 > 9).
+                            state.values[inst.result] =
+                                floatMode_ ? ctx_.make_uf("host:" + gPath, {}, 64)
+                                           : ctx_.make_sext(ctx_.make_uf("host:" + gPath, {}, 32), 32);
+                            state.valueKind[inst.result] = ctx_.make_uf("hostkind:" + gPath, {}, kKindWidth);
+                            globalValueInWorld(state, inst.result, gPath);
                         } else {
                             state.values[inst.result] = gVal;
                         }
@@ -1338,6 +1345,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     }
                     auto it = state.envSlots.find(key);
                     BVNodeId ev = (it != state.envSlots.end()) ? it->second : zero64_;
+                    if (!inModuleInit_) heapTable_.noteInitRead(envPath(key));
                     if (auto kIt = state.envKinds.find(key); kIt != state.envKinds.end()) setKind(state, inst.result, kIt->second);
                     bool fromHeap = false;
                     if (!inModuleInit_) {
