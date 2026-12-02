@@ -196,7 +196,13 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         break;
                     }
                     if (std::isnan(inst.immF64) || std::isinf(inst.immF64) || std::trunc(inst.immF64) != inst.immF64) {
-                        if (inModuleInit_) { state.values[inst.result] = initGuess(inst.result); break; }
+                        if (inModuleInit_) {
+                            // Each version's own guess: as doubles it is the
+                            // number (compareIlFunctionPairRoots retries so).
+                            heapTable_.noteInitNeedsFloat();
+                            state.values[inst.result] = initGuess(inst.result);
+                            break;
+                        }
                         return {false, std::isnan(inst.immF64) || std::isinf(inst.immF64)
                                            ? "non-finite floating-point constant"
                                            : "fractional floating-point constant", false, zero64_, {}, {}, zero1_};
@@ -677,7 +683,13 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         uint64_t maxAbsL = maxAbs(lIv.smin, lIv.smax);
                         uint64_t maxAbsR = maxAbs(rIv.smin, rIv.smax);
                         if (maxAbsR > 0 && maxAbsL > (1ULL << 62) / maxAbsR) {
-                            if (inModuleInit_) { state.values[inst.result] = initGuess(inst.result); break; }
+                            if (inModuleInit_) {
+                            // Each version's own guess: as doubles it is the
+                            // number (compareIlFunctionPairRoots retries so).
+                            heapTable_.noteInitNeedsFloat();
+                            state.values[inst.result] = initGuess(inst.result);
+                            break;
+                        }
                             return {false, "integer multiplication can exceed 2^53 safe integer range", false, zero64_, {}, {}, zero1_};
                         }
                         BVNodeId prod = ctx_.make_binary(BVOp::Mul, lhs, rhs);
@@ -690,7 +702,13 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     static constexpr int64_t kMaxSafeAddOperand = (1LL << 52);
                     if (lIv.smin < -kMaxSafeAddOperand || lIv.smax > kMaxSafeAddOperand ||
                         rIv.smin < -kMaxSafeAddOperand || rIv.smax > kMaxSafeAddOperand) {
-                        if (inModuleInit_) { state.values[inst.result] = initGuess(inst.result); break; }
+                        if (inModuleInit_) {
+                            // Each version's own guess: as doubles it is the
+                            // number (compareIlFunctionPairRoots retries so).
+                            heapTable_.noteInitNeedsFloat();
+                            state.values[inst.result] = initGuess(inst.result);
+                            break;
+                        }
                         return {false, "integer addition/subtraction can exceed 2^53 safe integer range", false, zero64_, {}, {}, zero1_};
                     }
                     if (bvOp == BVOp::Add) {

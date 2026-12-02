@@ -1028,6 +1028,20 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         }
         return r;
     }
+    // Module init stopped on a number only a double holds (a fraction): what
+    // it left is each version's own over integers. Compared as doubles, with
+    // the arguments still integers in the domain, as the 2^53 retry is.
+    if (!floatMode && heapTable.initNeedsFloat() && !stringsMayMeetPlus(oldMod, oldFn) &&
+        !stringsMayMeetPlus(newMod, newFn)) {
+        FunctionEquivResult r = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
+                                                           domainMin, domainMax, al, objs, true, kindedParams);
+        if (r.status == EquivStatus::Equivalent || r.status == EquivStatus::Bounded ||
+            r.status == EquivStatus::Counterexample) {
+            if (r.status != EquivStatus::Counterexample)
+                r.detail += " (computed as doubles: module init holds fractions)";
+            return r;
+        }
+    }
     const bool aliased = al != nullptr && al->grouped;
     if (!oldOk || !newOk || oldHitUnroll || newHitUnroll) {
         // The inductive proof has no aliasing of its own: only the unaliased run takes it.

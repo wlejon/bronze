@@ -874,6 +874,25 @@ TEST_CASE("module init's test of a host value merges its arms: what either arm d
           "h");
 }
 
+TEST_CASE("a fraction module init holds is compared as the number it is (as doubles)") {
+    const char* a = "const D = { s: 0.3, n: 2 };\n"
+                    "export function f() { return D.s; }\nexport function g(p) { return p + D.n; }\n";
+    const char* b = "const D = { s: 0.4, n: 2 };\n"
+                    "export function f() { return D.s; }\nexport function g(p) { return p + D.n; }\n";
+    auto self = check::proveSourceEquiv(a, a);
+    for (const char* n : {"f", "g"}) {
+        const auto* r = equivOf(self, n);
+        REQUIRE(r);
+        CHECK_MESSAGE((r->status == check::EquivStatus::Equivalent || r->status == check::EquivStatus::Bounded), n,
+                      ": ", r->detail);
+    }
+    auto diff = check::proveSourceEquiv(a, b);
+    const auto* f = equivOf(diff, "f");
+    REQUIRE(f);
+    CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, "f: ", f->detail);
+    CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, "f: ", f->detail);
+}
+
 TEST_CASE("a typed array made of a length keeps it through calls outside; one over a host's buffer does not") {
     auto fixedRep = check::proveSourceEquiv(
         "const E = new Float64Array(3);\nexport function f() { globalThis.ext(E); return E.length; }\n",

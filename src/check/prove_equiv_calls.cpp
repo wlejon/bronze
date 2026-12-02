@@ -758,6 +758,10 @@ void SymbolicIlBuilder::initModuleState() {
         heapTable_.setInitBounded(initArr, initStr, roots, reaches(ms.heap.world));
         heapTable_.setBoundedUsed(savedBoundedArr, savedBoundedStr);
     }
+    // Init stopped on a number only doubles hold (`petMinBoxScore: 0.3`):
+    // compared as doubles, it may not (proveIlFunctionPair retries so).
+    if (moduleInitPartial_ && !heapTable_.isFloatMode() && moduleInitStop_.find("floating-point") != std::string::npos)
+        heapTable_.noteInitNeedsFloat();
     inModuleInit_ = false;
     totalVisits_ = savedVisits;
     hitLoopUnrollBound_ = savedHit;

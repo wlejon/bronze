@@ -39,6 +39,8 @@ public:
     const brass::verify::BVContext& ctx() const { return ctx_; }
 
     bool isFloatMode() const { return floatMode_; }
+    void noteInitNeedsFloat() { initNeedsFloat_ = true; }
+    bool initNeedsFloat() const { return initNeedsFloat_; }
     void setFloatMode(bool floatMode) { floatMode_ = floatMode; }
 
     int32_t domainMin() const { return domainMin_; }
@@ -296,6 +298,7 @@ private:
     };
     brass::verify::BVContext& ctx_;
     bool floatMode_ = false;
+    bool initNeedsFloat_ = false;
     int32_t domainMin_ = INT32_MIN;
     int32_t domainMax_ = INT32_MAX;
     bool preferStringSeq_ = false;
