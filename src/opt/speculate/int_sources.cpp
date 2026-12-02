@@ -219,7 +219,10 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
                    (p.otherViewKind == kDenseArray || isIntTypedReadKind(p.otherViewKind));
         }
         if (p.kind == SiteKind::MathCall) {
-            return static_cast<il::Intrinsic>(p.intrinsic) == il::Intrinsic::MathImul;
+            const auto intr = static_cast<il::Intrinsic>(p.intrinsic);
+            return intr == il::Intrinsic::MathImul ||
+                   ((intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
+                    p.form == ArithForm::Int);
         }
         if (p.kind != SiteKind::Arith) return false;
         const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
@@ -261,9 +264,7 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
     };
     auto keepLoopBoundedIntCompare = [&](const SitePlan& p, const il::Instruction& inst) -> bool {
         if (!isRelCompare(inst.op) || inst.operands.size() != 2) return false;
-        const uint32_t loopIdx = p.block < loops.loops().size() || p.block < fn.blocks.size()
-                                     ? loops.innermost(p.block)
-                                     : kNoLoop;
+        const uint32_t loopIdx = p.block < fn.blocks.size() ? loops.innermost(p.block) : kNoLoop;
         if (loopIdx == kNoLoop) return false;
         bool anyIntOperand = false;
         for (ValueId v : inst.operands) {
@@ -274,6 +275,94 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
             }
         }
         return anyIntOperand;
+    };
+
+    std::unordered_map<ValueId, bool> strictInt;
+    auto isStrictInt = [&](ValueId v) {
+        if (types[v] == il::Type::I32) return true;
+        auto it = strictInt.find(v);
+        return it != strictInt.end() && it->second;
+    };
+    auto siteIsStrictInt = [&](size_t s) {
+        const SitePlan& p = plan.sites[s];
+        if (p.kind == SiteKind::ArrayLength || p.kind == SiteKind::TypedLength || p.kind == SiteKind::StringLength) {
+            return true;
+        }
+        if (p.kind == SiteKind::ElemRead) {
+            return isIntTypedReadKind(p.viewKind) &&
+                   (p.otherViewKind == kDenseArray || isIntTypedReadKind(p.otherViewKind));
+        }
+        if (p.kind == SiteKind::MathCall) {
+            const auto intr = static_cast<il::Intrinsic>(p.intrinsic);
+            return intr == il::Intrinsic::MathImul ||
+                   ((intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
+                    p.form == ArithForm::Int);
+        }
+        if (p.kind != SiteKind::Arith) return false;
+        const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
+        if (p.form == ArithForm::Bits) return inst.op != il::Op::UShr;
+        if (p.form != ArithForm::Int) return false;
+        return inst.op == il::Op::Add || inst.op == il::Op::Sub || inst.op == il::Op::Mul ||
+               inst.op == il::Op::Mod || inst.op == il::Op::NumericStep;
+    };
+    auto evaluateStrict = [&](ValueId v) -> bool {
+        const il::Type type = types[v];
+        if (type == il::Type::I32) return true;
+        if (type != il::Type::Dynamic) return false;
+        const Def& d = defs.at(v);
+        if (d.index == UINT32_MAX) {
+            const auto inIt = incoming.find(v);
+            if (inIt == incoming.end() || inIt->second.empty()) return false;
+            for (ValueId in : inIt->second) {
+                if (!isStrictInt(in)) return false;
+            }
+            return true;
+        }
+        const il::Instruction& inst = fn.blocks[d.block].instructions[d.index];
+        if (inst.op == il::Op::Box) {
+            if (inst.boxType == il::Type::I32) return true;
+            if (inst.boxType != il::Type::F64 || inst.operands.empty()) return false;
+            auto c = defs.find(inst.operands[0]);
+            if (c == defs.end() || c->second.index == UINT32_MAX) return false;
+            const il::Instruction& k = fn.blocks[c->second.block].instructions[c->second.index];
+            return k.op == il::Op::ConstF64 && int32Constant(k.immF64);
+        }
+        auto p = planAt.find(at(d.block, d.index));
+        if (p == planAt.end()) return false;
+        if (inst.op == il::Op::ToNumeric && plan.sites[p->second].kind == SiteKind::Arith) {
+            return isStrictInt(inst.operands[0]);
+        }
+        return siteIsStrictInt(p->second);
+    };
+
+    std::unordered_map<ValueId, std::vector<size_t>> i32GuardSites;
+    for (size_t s = 0; s < plan.sites.size(); ++s) {
+        const SitePlan& p = plan.sites[s];
+        const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
+        if (p.kind == SiteKind::Arith && p.form == ArithForm::Int) {
+            for (ValueId v : inst.operands) {
+                if (types[v] == il::Type::Dynamic) i32GuardSites[v].push_back(s);
+            }
+        } else if ((p.kind == SiteKind::ElemRead || p.kind == SiteKind::ElemWrite) && p.constIndex == kNoConstIndex) {
+            if ((inst.op == il::Op::ElemGet || inst.op == il::Op::ElemSet) && inst.operands.size() >= 2 &&
+                types[inst.operands[1]] == il::Type::Dynamic) {
+                i32GuardSites[inst.operands[1]].push_back(s);
+            }
+        }
+    }
+    auto domGuardedI32 = [&](ValueId v, BlockId useBlock, uint32_t useIdx) -> bool {
+        const auto it = i32GuardSites.find(v);
+        if (it == i32GuardSites.end()) return false;
+        for (size_t s : it->second) {
+            const SitePlan& g = plan.sites[s];
+            if (g.kind == SiteKind::Arith && g.form != ArithForm::Int) continue;
+            if (g.block == useBlock) {
+                if (g.index < useIdx) return true;
+            } else if (valueReaches(cfg, dom, g.block, useBlock)) {
+                return true;
+            }
+        }
+        return false;
     };
 
     ValueId maxValueId = 0;
@@ -482,15 +571,45 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
     };
 
     auto runFixpoint = [&] {
-        for (ValueId v : values) source[v] = true;
+        for (ValueId v : values) {
+            source[v] = true;
+            strictInt[v] = true;
+        }
         for (bool changed = true; changed;) {
             changed = false;
             for (ValueId v : values) {
-                if (!source[v] || evaluate(v)) continue;
-                source[v] = false;
-                changed = true;
+                if (source[v] && !evaluate(v)) {
+                    source[v] = false;
+                    changed = true;
+                }
+                if (strictInt[v] && !evaluateStrict(v)) {
+                    strictInt[v] = false;
+                    changed = true;
+                }
             }
             for (SitePlan& p : plan.sites) {
+                if (p.kind == SiteKind::MathCall && p.form == ArithForm::Int) {
+                    const auto intr = static_cast<il::Intrinsic>(p.intrinsic);
+                    if (intr != il::Intrinsic::MathMin && intr != il::Intrinsic::MathMax) {
+                        p.form = ArithForm::Double;
+                        changed = true;
+                        continue;
+                    }
+                    const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
+                    const size_t firstArg = (inst.op == il::Op::DynamicCall) ? 2 : 1;
+                    for (size_t ai = firstArg; ai < inst.operands.size(); ++ai) {
+                        const ValueId a = inst.operands[ai];
+                        const bool ok = types[a] == il::Type::I32 ||
+                                        (types[a] == il::Type::Dynamic &&
+                                         (isStrictInt(a) || domGuardedI32(a, p.block, p.index)));
+                        if (!ok) {
+                            p.form = ArithForm::Double;
+                            changed = true;
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 if (p.kind != SiteKind::Arith || p.form != ArithForm::Int) continue;
                 const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
                 if (!demotable(inst.op)) continue;

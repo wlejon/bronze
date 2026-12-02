@@ -48,6 +48,10 @@ SitePlan mathCallPlan(int32_t intrinsic, BlockId block, uint32_t index) {
     plan.block = block;
     plan.index = index;
     plan.intrinsic = intrinsic;
+    const auto intr = static_cast<il::Intrinsic>(intrinsic);
+    plan.form = (intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax)
+                    ? ArithForm::Int
+                    : ArithForm::Double;
     return plan;
 }
 

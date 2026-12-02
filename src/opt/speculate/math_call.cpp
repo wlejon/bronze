@@ -64,8 +64,12 @@ void rewriteMathValueCall(RewriteContext& ctx, GuardBuilder& b, const SitePlan& 
     const std::vector<ValueId> operands = site.operands;
     const ValueId callee = operands[0];
     const std::vector<ValueId> args(operands.begin() + 2, operands.end());
-    const bool imul = static_cast<il::Intrinsic>(plan.intrinsic) == il::Intrinsic::MathImul;
-    const bool dynArg = il::isDynamicArgIntrinsic(static_cast<il::Intrinsic>(plan.intrinsic));
+    const il::Intrinsic intr = static_cast<il::Intrinsic>(plan.intrinsic);
+    const bool imul = intr == il::Intrinsic::MathImul;
+    const bool intMinMax =
+        (intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
+        plan.form == ArithForm::Int;
+    const bool dynArg = il::isDynamicArgIntrinsic(intr);
     const bool hasResult = site.result != il::kNoValue;
 
     const BlockId join = b.newBlock();
@@ -76,21 +80,33 @@ void rewriteMathValueCall(RewriteContext& ctx, GuardBuilder& b, const SitePlan& 
     for (ValueId a : args) {
         ValueId x = a;
         if (!dynArg) {
-            if (b.typeOf(a) == il::Type::Dynamic) {
-                const BlockId next = b.newBlock();
-                b.branch(b.emit(il::Op::IsNumber, il::Type::Bool, {a}), next, {}, generic, {});
-                b.moveTo(next);
-                x = b.emit(il::Op::UnboxF64, il::Type::F64, {a});
-            } else if (b.typeOf(a) == il::Type::I32 && !imul) {
-                x = b.emit(il::Op::I32ToF64, il::Type::F64, {a});
-            }
-            if (imul && b.typeOf(x) != il::Type::I32) {
-                il::Instruction conv;
-                conv.op = il::Op::ToInt32;
-                conv.type = il::Type::I32;
-                conv.boxType = b.typeOf(x);
-                conv.operands = {x};
-                x = b.emitInst(std::move(conv));
+            if (intMinMax) {
+                if (b.typeOf(a) == il::Type::Dynamic) {
+                    const BlockId next = b.newBlock();
+                    b.branch(b.emit(il::Op::IsI32, il::Type::Bool, {a}), next, {}, generic, {});
+                    b.moveTo(next);
+                    x = b.emit(il::Op::UnboxI32, il::Type::I32, {a});
+                } else {
+                    assert(b.typeOf(a) == il::Type::I32);
+                    x = a;
+                }
+            } else {
+                if (b.typeOf(a) == il::Type::Dynamic) {
+                    const BlockId next = b.newBlock();
+                    b.branch(b.emit(il::Op::IsNumber, il::Type::Bool, {a}), next, {}, generic, {});
+                    b.moveTo(next);
+                    x = b.emit(il::Op::UnboxF64, il::Type::F64, {a});
+                } else if (b.typeOf(a) == il::Type::I32 && !imul) {
+                    x = b.emit(il::Op::I32ToF64, il::Type::F64, {a});
+                }
+                if (imul && b.typeOf(x) != il::Type::I32) {
+                    il::Instruction conv;
+                    conv.op = il::Op::ToInt32;
+                    conv.type = il::Type::I32;
+                    conv.boxType = b.typeOf(x);
+                    conv.operands = {x};
+                    x = b.emitInst(std::move(conv));
+                }
             }
         }
         xs.push_back(x);
@@ -99,8 +115,8 @@ void rewriteMathValueCall(RewriteContext& ctx, GuardBuilder& b, const SitePlan& 
     b.branch(b.emit(il::Op::FnNativeIs, il::Type::Bool, {callee}, plan.intrinsic), fast, {}, generic, {});
 
     b.moveTo(fast);
-    const bool boolResult = il::isBoolIntrinsic(static_cast<il::Intrinsic>(plan.intrinsic));
-    const il::Type type = imul ? il::Type::I32 : (boolResult ? il::Type::Bool : il::Type::F64);
+    const bool boolResult = il::isBoolIntrinsic(intr);
+    const il::Type type = (imul || intMinMax) ? il::Type::I32 : (boolResult ? il::Type::Bool : il::Type::F64);
     const ValueId r = b.emit(il::Op::MathFn, type, xs, plan.intrinsic);
     il::Instruction boxed;
     boxed.op = il::Op::Box;
@@ -157,26 +173,40 @@ void rewriteMathCall(RewriteContext& ctx, const SitePlan& plan) {
     const ValueId receiver = site.operands[value ? 1 : 0];
     const std::vector<ValueId> args(site.operands.begin() + (value ? 2 : 1), site.operands.end());
     assert(il::intrinsicInfo(plan.intrinsic) != nullptr && args.size() == il::intrinsicInfo(plan.intrinsic)->arity);
-    const bool imul = static_cast<il::Intrinsic>(plan.intrinsic) == il::Intrinsic::MathImul;
-    const bool dynArg = il::isDynamicArgIntrinsic(static_cast<il::Intrinsic>(plan.intrinsic));
+    const il::Intrinsic intr = static_cast<il::Intrinsic>(plan.intrinsic);
+    const bool imul = intr == il::Intrinsic::MathImul;
+    const bool intMinMax =
+        (intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
+        plan.form == ArithForm::Int;
+    const bool dynArg = il::isDynamicArgIntrinsic(intr);
 
     std::vector<ValueId> xs;
     for (ValueId a : args) {
         ValueId x = a;
         if (!dynArg) {
-            if (b.typeOf(a) == il::Type::Dynamic) {
-                b.guard(b.emit(il::Op::IsNumber, il::Type::Bool, {a}));
-                x = b.emit(il::Op::UnboxF64, il::Type::F64, {a});
-            } else if (b.typeOf(a) == il::Type::I32 && !imul) {
-                x = b.emit(il::Op::I32ToF64, il::Type::F64, {a});
-            }
-            if (imul && b.typeOf(x) != il::Type::I32) {
-                il::Instruction conv;
-                conv.op = il::Op::ToInt32;
-                conv.type = il::Type::I32;
-                conv.boxType = b.typeOf(x);
-                conv.operands = {x};
-                x = b.emitInst(std::move(conv));
+            if (intMinMax) {
+                if (b.typeOf(a) == il::Type::Dynamic) {
+                    b.guard(b.emit(il::Op::IsI32, il::Type::Bool, {a}));
+                    x = b.emit(il::Op::UnboxI32, il::Type::I32, {a});
+                } else {
+                    assert(b.typeOf(a) == il::Type::I32);
+                    x = a;
+                }
+            } else {
+                if (b.typeOf(a) == il::Type::Dynamic) {
+                    b.guard(b.emit(il::Op::IsNumber, il::Type::Bool, {a}));
+                    x = b.emit(il::Op::UnboxF64, il::Type::F64, {a});
+                } else if (b.typeOf(a) == il::Type::I32 && !imul) {
+                    x = b.emit(il::Op::I32ToF64, il::Type::F64, {a});
+                }
+                if (imul && b.typeOf(x) != il::Type::I32) {
+                    il::Instruction conv;
+                    conv.op = il::Op::ToInt32;
+                    conv.type = il::Type::I32;
+                    conv.boxType = b.typeOf(x);
+                    conv.operands = {x};
+                    x = b.emitInst(std::move(conv));
+                }
             }
         }
         xs.push_back(x);
@@ -184,8 +214,8 @@ void rewriteMathCall(RewriteContext& ctx, const SitePlan& plan) {
 
     if (!plan.pinned) testMethod(ctx, b, plan, receiver, args);
 
-    const bool boolResult = il::isBoolIntrinsic(static_cast<il::Intrinsic>(plan.intrinsic));
-    const il::Type type = imul ? il::Type::I32 : (boolResult ? il::Type::Bool : il::Type::F64);
+    const bool boolResult = il::isBoolIntrinsic(intr);
+    const il::Type type = (imul || intMinMax) ? il::Type::I32 : (boolResult ? il::Type::Bool : il::Type::F64);
     const ValueId r = b.emit(il::Op::MathFn, type, xs, plan.intrinsic);
     il::Instruction boxed;
     boxed.op = il::Op::Box;

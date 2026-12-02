@@ -820,6 +820,13 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
         res_val = b.build_mul(ensure_type(opd[0], Type::i32(), b), ensure_type(opd[1], Type::i32(), b));
         return true;
     }
+    if ((inst.imm_i64 == kMin || inst.imm_i64 == kMax) && inst.result_type == BronzeType::I32) {
+        Value* xi = ensure_type(opd[0], Type::i32(), b);
+        Value* yi = ensure_type(opd[1], Type::i32(), b);
+        Value* cond = (inst.imm_i64 == kMin) ? b.build_slt(xi, yi) : b.build_sgt(xi, yi);
+        res_val = b.build_select(cond, xi, yi);
+        return true;
+    }
     Value* x = ensure_type(opd[0], Type::f64(), b);
     Value* y = arity == 2 ? ensure_type(opd[1], Type::f64(), b) : nullptr;
     auto kernel = [&](const char* name) {
