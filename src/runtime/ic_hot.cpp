@@ -58,11 +58,14 @@ thread_local uintptr_t t_maxHi = 0;
 
 // A module instance's METHOD ROWS (bronze_abi_layout.h): its table's range,
 // the rows, and the method sites in the sorted order the rows follow.
+constexpr uint32_t kNoMethodRow = UINT32_MAX;
+
 struct MethodRange {
     uintptr_t lo;
     uintptr_t hi;
     uint64_t* rows;
     std::vector<uint64_t> sites;
+    std::vector<uint32_t> siteToRow;
 };
 
 thread_local std::vector<MethodRange> t_methodRanges;
@@ -101,10 +104,19 @@ void copyMethodRow(const MethodRange& r, uintptr_t at) noexcept {
     const uintptr_t off = at - r.lo;
     if (off % BRONZE_ABI_IC_SITE_SIZE != 0) return;
     const uint64_t site = off / BRONZE_ABI_IC_SITE_SIZE;
-    const auto it = std::lower_bound(r.sites.begin(), r.sites.end(), site);
-    if (it == r.sites.end() || *it != site) return;  // not a method site
+    size_t rowIdx = 0;
+    if (!r.siteToRow.empty()) {
+        if (site >= r.siteToRow.size()) return;
+        const uint32_t mapped = r.siteToRow[static_cast<size_t>(site)];
+        if (mapped == kNoMethodRow) return;
+        rowIdx = mapped;
+    } else {
+        const auto it = std::lower_bound(r.sites.begin(), r.sites.end(), site);
+        if (it == r.sites.end() || *it != site) return;  // not a method site
+        rowIdx = static_cast<size_t>(it - r.sites.begin());
+    }
     const auto* words = reinterpret_cast<const uint64_t*>(at);
-    uint64_t* row = r.rows + static_cast<size_t>(it - r.sites.begin()) * 4;
+    uint64_t* row = r.rows + rowIdx * 4;
     row[0] = words[0];
     row[1] = words[BRONZE_ABI_METHOD_IC_CODE_WORD];
     row[2] = words[BRONZE_ABI_METHOD_IC_ARITY_WORD];
@@ -259,11 +271,17 @@ extern "C" void bronze_register_method_ic_rows(uint64_t* icTable, uint64_t* rows
     using namespace bronze;
     if (!icTable || !rows || !siteIndexes || count == 0) return;
     MethodRange r{reinterpret_cast<uintptr_t>(icTable), 0, rows,
-                  std::vector<uint64_t>(siteIndexes, siteIndexes + count)};
+                  std::vector<uint64_t>(siteIndexes, siteIndexes + count), {}};
     // The list is the lowering's sorted one (il.h methodIcSites); sorted here
     // all the same, since a row's index is its site's rank.
     std::sort(r.sites.begin(), r.sites.end());
     r.hi = r.lo + (r.sites.back() + 1) * BRONZE_ABI_IC_SITE_SIZE;
+    if (r.sites.back() < (1u << 20)) {
+        r.siteToRow.assign(static_cast<size_t>(r.sites.back()) + 1, kNoMethodRow);
+        for (size_t i = 0; i < r.sites.size(); ++i) {
+            r.siteToRow[static_cast<size_t>(r.sites[i])] = static_cast<uint32_t>(i);
+        }
+    }
     std::erase_if(t_methodRanges, [&r](const MethodRange& m) { return m.lo < r.hi && m.hi > r.lo; });
     t_methodLast = 0;
     t_methodRanges.push_back(std::move(r));

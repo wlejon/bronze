@@ -409,29 +409,28 @@ bool latchFunctionStaticsMethodIc(uint64_t* icEntry, Value fnRecvVal, Value call
 // GC discipline: called after the property read, so `thisVal`/`fnVal` must be
 // the RE-DERIVED values from the caller's roots — the read may have collected
 // — and everything here is loads and stores, never an allocation.
-void latchMethodIc(uint64_t* icEntry, Value thisVal, Value fnVal, const InlineCache& probe,
+bool latchMethodIc(uint64_t* icEntry, Value thisVal, Value fnVal, const InlineCache& probe,
                    uint32_t keyIndex) {
-    if (!icEntry) return;
-    if (!fnVal.isObject()) return;
+    if (!icEntry) return false;
+    if (!fnVal.isObject()) return false;
     // Another realm's function is called through bronze_dynamic_call every
     // time, which enters its realm (realm.h, CalleeRealmScope); a cached
     // entry would call its code in the caller's.
     if (fnVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
         const uint32_t slot = fnVal.asObject<FunctionHeader>()->realmSlot();
-        if (slot != 0 && slot != rtCurrentRealmSlot()) return;
+        if (slot != 0 && slot != rtCurrentRealmSlot()) return false;
     }
     if (!thisVal.isObject()) {
-        latchPrimitiveMethodIc(icEntry, thisVal, fnVal, probe);
-        return;
+        return latchPrimitiveMethodIc(icEntry, thisVal, fnVal, probe);
     }
     auto* objHdr = thisVal.asObject<HeapObjectHeader>();
     auto* fnHdr = fnVal.asObject<HeapObjectHeader>();
-    if (fnHdr->flags != HeapKind::Function) return;
+    if (fnHdr->flags != HeapKind::Function) return false;
     auto* fn = reinterpret_cast<FunctionHeader*>(fnHdr);
-    if (!fn->code) return;
+    if (!fn->code) return false;
     // A call of a class constructor throws (bronze_dynamic_call says so), and
     // a DIRECT hit would run its body instead: it is never latched.
-    if (fn->function_flags & BRONZE_ABI_FN_FLAG_CLASS_CTOR) return;
+    if (fn->function_flags & BRONZE_ABI_FN_FLAG_CLASS_CTOR) return false;
     if (objHdr->flags != HeapKind::Plain) {
         // A non-Plain receiver has no shape word of its OWN to guard on, so
         // nothing below this line may run for one. The exotic latch either
@@ -441,11 +440,11 @@ void latchMethodIc(uint64_t* icEntry, Value thisVal, Value fnVal, const InlineCa
         // disjoint by construction (the exotic Function form serves exactly the
         // `kCtors` receivers `rtStaticsCacheable` refuses), so the order is
         // for legibility rather than precedence.
-        if (!latchExoticMethodIc(icEntry, objHdr, fnVal, fn, probe, keyIndex) &&
-            objHdr->flags == HeapKind::Function) {
-            latchFunctionStaticsMethodIc(icEntry, thisVal, fnVal, probe);
+        if (latchExoticMethodIc(icEntry, objHdr, fnVal, fn, probe, keyIndex)) return true;
+        if (objHdr->flags == HeapKind::Function) {
+            return latchFunctionStaticsMethodIc(icEntry, thisVal, fnVal, probe);
         }
-        return;
+        return false;
     }
     auto* obj = reinterpret_cast<ObjectHeader*>(objHdr);
 
@@ -460,7 +459,7 @@ void latchMethodIc(uint64_t* icEntry, Value thisVal, Value fnVal, const InlineCa
     // be latched against its current one.
     if (!probe.isRealShape() || probe.isAccessor() || probe.isAbsent() ||
         probe.cached_shape != obj->shape) {
-        return;
+        return false;
     }
     if (probe.realDepth() == 0) {
         displaceMethodWay0(icEntry, shapeWord);
@@ -470,7 +469,7 @@ void latchMethodIc(uint64_t* icEntry, Value thisVal, Value fnVal, const InlineCa
         icEntry[BRONZE_ABI_METHOD_IC_ENV_WORD] = BRONZE_ABI_UNDEFINED_BITS;
         icEntry[BRONZE_ABI_METHOD_IC_EPOCH_WORD] = 0;
         icEntry[0] = shapeWord;
-        return;
+        return true;
     }
     // On the chain: the DIRECT form, valid while the epoch the probe was filled
     // at is current. An env-free callee (or one whose env is itself — the
@@ -486,6 +485,7 @@ void latchMethodIc(uint64_t* icEntry, Value thisVal, Value fnVal, const InlineCa
         envFree ? BRONZE_ABI_UNDEFINED_BITS : fn->env_record.rawBits();
     icEntry[BRONZE_ABI_METHOD_IC_EPOCH_WORD] = probe.cached_epoch;
     icEntry[0] = shapeWord;
+    return true;
 }
 
 // Every latch, then the env words it may have written: a young env (or a young
@@ -498,19 +498,21 @@ void latchMethodIcAndNote(uint64_t* icEntry, Value thisVal, Value fnVal,
     // the site's ways cannot hold (ic_harvest.h rtIcHarvestNoteUncached), and
     // one that latched is a way the site had, kept past its eviction
     // (rtIcHarvestNoteMethodLatch).
+    bool latched = false;
     if (BRONZE_UNLIKELY(rtIcHarvestArmed()) && icEntry != nullptr) {
         constexpr size_t kWays0 = BRONZE_ABI_METHOD_IC_EPOCH_WORD + 1;
         uint64_t before[kWays0];
         std::memcpy(before, icEntry, sizeof before);
-        latchMethodIc(icEntry, thisVal, fnVal, probe, keyIndex);
-        if (std::memcmp(before, icEntry, sizeof before) == 0) {
+        latched = latchMethodIc(icEntry, thisVal, fnVal, probe, keyIndex);
+        if (!latched || std::memcmp(before, icEntry, sizeof before) == 0) {
             rtIcHarvestNoteUncached(icEntry);
         } else {
             rtIcHarvestNoteMethodLatch(icEntry);
         }
     } else {
-        latchMethodIc(icEntry, thisVal, fnVal, probe, keyIndex);
+        latched = latchMethodIc(icEntry, thisVal, fnVal, probe, keyIndex);
     }
+    if (!latched) return;
     rtNoteMethodIcEnvWords(icEntry);
     // The site's method row (bronze_abi_layout.h, "the METHOD ROWS"), which
     // generated code's way-0 guards read: way 0's guard words as they now are.
