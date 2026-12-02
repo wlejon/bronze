@@ -34,15 +34,12 @@ constexpr uint64_t kIndexEpochMask = 0x0000FFFFFFFFFFFFULL;
 constexpr uint64_t kStableIndexBits = 0x0000FFFFFFFFFFFFULL;
 constexpr uint64_t kInvalidIndexBits = 0ULL;
 
-// splitmix64's finalizer: cheap, and it moves every input bit into the low
-// ones, which is what a power-of-two bucket mask reads.
+// 1-multiply bit mixer: moves every input bit into the low ones that a
+// power-of-two bucket mask reads. Kept in sync with il_fast_stubs.cpp.
 inline uint32_t mix64(uint64_t x) noexcept {
-    x ^= x >> 30;
-    x *= 0xBF58476D1CE4E5B9ULL;
-    x ^= x >> 27;
-    x *= 0x94D049BB133111EBULL;
-    x ^= x >> 31;
-    return static_cast<uint32_t>(x);
+    x ^= x >> 32;
+    x *= 0xD6E8FEB86659FD93ULL;
+    return static_cast<uint32_t>((x >> 32) ^ (x >> 16));
 }
 
 template <bool kIdentity>

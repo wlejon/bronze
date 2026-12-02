@@ -126,9 +126,14 @@ constexpr const char* kFnApplyStub = "__bronze_fn_apply_stub";
 void build_fn_apply_stub(Function* fn);
 
 // (i64 recv, i64 key, i32 op) -> i64: fast inline open-addressed collection
-// probe (Map/Set/WeakMap/WeakSet get/has), falling back to bronze_collection_op.
+// probe (Map/Set get/has), falling back to bronze_collection_op.
 constexpr const char* kCollectionOpStub = "__bronze_collection_op_stub";
 void build_collection_op_stub(Function* fn);
+
+// (i64 recv, i64 key, i32 op) -> i64: fast inline identity-keyed weak
+// collection probe (WeakMap.get / Weak.has), falling back to bronze_collection_op.
+constexpr const char* kWeakCollectionOpStub = "__bronze_weak_collection_op_stub";
+void build_weak_collection_op_stub(Function* fn);
 
 // (i64 recv, i64 key, i64 val, i32 op) -> i64: fast inline open-addressed
 // collection update/insert (Map.set/Set.add/WeakMap.set/WeakSet.add), falling

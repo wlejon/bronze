@@ -851,7 +851,10 @@ bool lower_ops_instruction(
                                        {recv, key, val, b.build_iconst_i32(static_cast<int32_t>(inst_ast.imm_i64))});
                 return true;
             }
-            res_val = b.build_call(lowering->prop_lowering().stub_sym(kCollectionOpStub), Type::i64(),
+            const char* stub = inst_ast.imm_i64 >= BRONZE_ABI_COLLECTION_WEAKMAP_GET
+                ? kWeakCollectionOpStub
+                : kCollectionOpStub;
+            res_val = b.build_call(lowering->prop_lowering().stub_sym(stub), Type::i64(),
                                    {recv, key, b.build_iconst_i32(static_cast<int32_t>(inst_ast.imm_i64))});
             return true;
         }

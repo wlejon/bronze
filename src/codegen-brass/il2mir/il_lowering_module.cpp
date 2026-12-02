@@ -475,6 +475,8 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         const Type coll_params[] = {Type::i64(), Type::i64(), Type::i32()};
         build_collection_op_stub(
             make_stub(module_sym(kCollectionOpStub), Type::i64(), Span<const Type>(coll_params, 3)));
+        build_weak_collection_op_stub(
+            make_stub(module_sym(kWeakCollectionOpStub), Type::i64(), Span<const Type>(coll_params, 3)));
         const Type coll_set_params[] = {Type::i64(), Type::i64(), Type::i64(), Type::i32()};
         build_collection_set_stub(
             make_stub(module_sym(kCollectionSetStub), Type::i64(), Span<const Type>(coll_set_params, 4)));
