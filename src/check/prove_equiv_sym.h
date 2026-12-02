@@ -26,6 +26,8 @@ inline constexpr uint32_t kMaxTotalBlockVisits = 16384;
 inline constexpr uint32_t kMaxInlineDepth = 6;
 inline constexpr uint32_t kMaxModuleInitSteps = 12000;
 inline constexpr uint32_t kMaxModuleInitVisits = 24000;
+// How deeply evalBlockPath's calls (one per path followed on) nest.
+inline constexpr uint32_t kMaxPathNesting = 600;
 
 // A value's JS kind where the bit-vector alone cannot tell: `true`, `1` and
 // (for `undefined` / `null`) `0` share one bit-vector each, yet differ under
@@ -256,6 +258,44 @@ private:
     // Module init was not followed to its end (a limit, an unsupported step,
     // or no entry): a module variable it did not reach is not known.
     bool moduleInitPartial_ = false;
+    std::string moduleInitStop_;   // where it stopped
+    bool initStoppedShort_ = false;   // init ran, and stopped before its end
+    // A value module init could not work out: one of this version's own (no
+    // other run's), so nothing read from it is taken for the other's.
+    std::string initTag_;
+    uint64_t initGuesses_ = 0;
+    brass::verify::BVNodeId initGuess(il::ValueId id) {
+        return ctx_.make_uf(initTag_ + "guess", {ctx_.make_const(id, 64), ctx_.make_const(initGuesses_++, 64)}, 64);
+    }
+    // The same, of any type (its kind this version's own too).
+    void initGuessInto(SymState& st, il::ValueId id) {
+        if (id == il::kNoValue) return;
+        const auto site = ctx_.make_const(initGuesses_++, 64);
+        st.values[id] = ctx_.make_uf(initTag_ + "guess", {ctx_.make_const(id, 64), site}, 64);
+        st.valueKind[id] = ctx_.make_uf(initTag_ + "guesskind", {ctx_.make_const(id, 64), site}, kKindWidth);
+        st.undefValues.erase(id);
+    }
+    // Init went past what it could not follow (a field it could not set, a
+    // call it could not make): what it leaves is not known (see initModuleState).
+    void initSkipped(const std::string& why) {
+        moduleInitPartial_ = true;
+        if (moduleInitStop_.empty()) moduleInitStop_ = why;
+    }
+    // Init stopped where it was (a limit, an operation it refuses): not even
+    // a variable it sets once is known to hold what it will.
+    bool initHalted_ = false;
+    uint32_t pathNesting_ = 0;   // evalBlockPath calls now open
+    // Objects (paths) init changed in a way not followed, and which of their
+    // names ("*": any): an accessor Object.defineProperty made, a prototype
+    // set, an object frozen. A function touching one of those is not decided.
+    std::map<std::string, std::set<std::string>> initChangedNames_;
+    std::map<std::string, uint32_t> initDefs_;   // how many each has had
+    bool touchesInitChanged(const SymState& st, const il::Instruction& inst) const;
+    // The characters of a string whose every one is known.
+    bool knownString(const SymState& st, il::ValueId v, std::string& out) const;
+    // Objects from outside this run made, in order (init's empty collections,
+    // regex literals): the n-th of one version is the n-th of the other.
+    uint64_t freshHostObjects_ = 0;
     std::unordered_map<const il::Function*, uint32_t> fnIndex_;   // a function of mod_ → its index
     std::set<uint32_t> funcReferenced_;   // func.ref'd: made other than by create.func
     std::map<uint32_t, std::unique_ptr<opt::DomTree>> makerDoms_;

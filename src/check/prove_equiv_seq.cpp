@@ -349,7 +349,8 @@ SymEvalOutcome SymbolicIlBuilder::evalCallSpreadOp(const il::Instruction& inst,
         return {true, {}, false, zero64_, {}, {}, zero1_};
     }
     if (inModuleInit_) {
-        if (inst.result != il::kNoValue) state.values[inst.result] = zero64_;
+        initSkipped("unsupported spread call");
+        initGuessInto(state, inst.result);
         return {true, {}, false, zero64_, {}, {}, zero1_};
     }
     return {false, "unsupported spread call", false, zero64_, {}, {}, zero1_};

@@ -19,6 +19,23 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                                                 SymState* outStopState) {
     const uint32_t maxSteps = inModuleInit_ ? kMaxModuleInitSteps : kMaxBlockSteps;
     const uint32_t maxVisits = inModuleInit_ ? kMaxModuleInitVisits : kMaxTotalBlockVisits;
+    // Each path that branches is followed in a call of its own: how deep
+    // those nest is bounded (the stack is).
+    struct NestGuard {
+        uint32_t& d;
+        explicit NestGuard(uint32_t& n) : d(n) { ++d; }
+        ~NestGuard() { --d; }
+    } nest(pathNesting_);
+    if (pathNesting_ > kMaxPathNesting) {
+        if (inModuleInit_) {
+            moduleInitPartial_ = true;
+            if (moduleInitStop_.empty()) moduleInitStop_ = "its nesting limit";
+            initHalted_ = true;
+            saveModuleInitSnapshot(state);
+            return {true, {}, true, zero64_, std::move(state.heap), {}, zero1_, zero1_};
+        }
+        return {false, "symbolic path limit exceeded", false, zero64_, {}, {}, zero1_, zero1_};
+    }
     std::vector<uint8_t> blockInCycle;
     const uint32_t rawLoopBound = inModuleInit_ ? 64u : computeFunctionSymbolicLoopBound(fn, blockInCycle);
     const uint32_t symLoopBound = (inlineDepth > 0 && !inModuleInit_) ? std::min(rawLoopBound, 2u) : rawLoopBound;
@@ -45,6 +62,8 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
         if (++totalVisits_ > maxVisits) {
             if (inModuleInit_) {
                 moduleInitPartial_ = true;
+                if (moduleInitStop_.empty()) moduleInitStop_ = "its path limit";
+                initHalted_ = true;
                 saveModuleInitSnapshot(state);
                 return {true, {}, true, zero64_, std::move(state.heap), {}, zero1_, zero1_};
             }
@@ -53,6 +72,8 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
         if (steps > maxSteps) {
             if (inModuleInit_) {
                 moduleInitPartial_ = true;
+                if (moduleInitStop_.empty()) moduleInitStop_ = "its step limit";
+                initHalted_ = true;
                 saveModuleInitSnapshot(state);
                 return {true, {}, true, zero64_, std::move(state.heap), {}, zero1_, zero1_};
             }
@@ -91,6 +112,21 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                 continue;
             }
             noteUndefUses(inst, state);
+            if (!initChangedNames_.empty() && touchesInitChanged(state, inst)) {
+                // An object init changed in a way not followed: in init, a
+                // read of it is this version's own and a set of it skipped;
+                // after, not decided.
+                if (!inModuleInit_) {
+                    return {false, "an object module init changed with Object.defineProperty (or such) is read or set",
+                            false, zero64_, {}, {}, zero1_, zero1_};
+                }
+                if (inst.op != Op::PropGet && inst.op != Op::ElemGet && inst.op != Op::In &&
+                    inst.op != Op::ForInKeys && inst.op != Op::ObjectRest) {
+                    initSkipped("a set or call of an object it changed with Object.defineProperty (or such)");
+                }
+                initGuessInto(state, inst.result);
+                continue;
+            }
             if (evalOnOpaque(inst, state)) continue;
             if (std::string why = opaqueUseRefusal(inst, state); !why.empty()) {
                 return {false, std::move(why), false, zero64_, {}, {}, zero1_, zero1_};
@@ -107,7 +143,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         break;
                     }
                     if (std::isnan(inst.immF64) || std::isinf(inst.immF64) || std::trunc(inst.immF64) != inst.immF64) {
-                        if (inModuleInit_) { state.values[inst.result] = zero64_; break; }
+                        if (inModuleInit_) { state.values[inst.result] = initGuess(inst.result); break; }
                         return {false, std::isnan(inst.immF64) || std::isinf(inst.immF64)
                                            ? "non-finite floating-point constant"
                                            : "fractional floating-point constant", false, zero64_, {}, {}, zero1_};
@@ -240,7 +276,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         }
                     }
                     if (inModuleInit_) {
-                        state.values[inst.result] = zero64_;
+                        state.values[inst.result] = initGuess(inst.result);
                         break;
                     }
                     if (heapTable_.opaqueCalls() && inst.operands.size() >= 2) {
@@ -364,7 +400,11 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     BVNodeId propVal = zero64_;
                     bool isUndefProp = false;
                     if (!state.heap.evalPropGet(heapTable_, inst.operands[0], key, inst.result, propVal, &isUndefProp)) {
-                        if (inModuleInit_) { state.values[inst.result] = state.heap.createLocalObject(heapTable_, inst.result); break; }
+                        if (inModuleInit_) {
+                            initSkipped("unsupported PropGet on non-tracked receiver: ." + key);
+                            initGuessInto(state, inst.result);
+                            break;
+                        }
                         return {false,
                                 "unsupported PropGet on non-tracked receiver: ." + key +
                                     (inlineDepth > 0 && !fn.name.empty() ? " (in " + fn.name + ")" : std::string()),
@@ -446,7 +486,10 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         }
                     }
                     if (!state.heap.evalPropSet(heapTable_, inst.operands[0], key, valNode, inst.operands[1])) {
-                        if (inModuleInit_) break;
+                        if (inModuleInit_) {
+                            initSkipped("unsupported PropSet on non-tracked receiver: ." + key);
+                            break;
+                        }
                         return {false, "unsupported PropSet on non-tracked receiver", false, zero64_, {}, {}, zero1_};
                     }
                     storeKind(state, inst.operands[0], key, inst.operands[1]);
@@ -536,7 +579,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         uint64_t maxAbsL = maxAbs(lIv.smin, lIv.smax);
                         uint64_t maxAbsR = maxAbs(rIv.smin, rIv.smax);
                         if (maxAbsR > 0 && maxAbsL > (1ULL << 62) / maxAbsR) {
-                            if (inModuleInit_) { state.values[inst.result] = zero64_; break; }
+                            if (inModuleInit_) { state.values[inst.result] = initGuess(inst.result); break; }
                             return {false, "integer multiplication can exceed 2^53 safe integer range", false, zero64_, {}, {}, zero1_};
                         }
                         BVNodeId prod = ctx_.make_binary(BVOp::Mul, lhs, rhs);
@@ -549,7 +592,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     static constexpr int64_t kMaxSafeAddOperand = (1LL << 52);
                     if (lIv.smin < -kMaxSafeAddOperand || lIv.smax > kMaxSafeAddOperand ||
                         rIv.smin < -kMaxSafeAddOperand || rIv.smax > kMaxSafeAddOperand) {
-                        if (inModuleInit_) { state.values[inst.result] = zero64_; break; }
+                        if (inModuleInit_) { state.values[inst.result] = initGuess(inst.result); break; }
                         return {false, "integer addition/subtraction can exceed 2^53 safe integer range", false, zero64_, {}, {}, zero1_};
                     }
                     if (bvOp == BVOp::Add) {
@@ -934,7 +977,10 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         }
                     }
                     if (!state.heap.evalElemSet(heapTable_, inst.operands[0], idxNode, valNode, inst.operands[2])) {
-                        if (inModuleInit_) break;
+                        if (inModuleInit_) {
+                            initSkipped("unsupported ElemSet on non-tracked receiver");
+                            break;
+                        }
                         return {false, "unsupported ElemSet on non-tracked receiver", false, zero64_, {}, {}, zero1_};
                     }
                     if (idxNode < ctx_.nodes().size() && ctx_.nodes()[idxNode].op == BVOp::Const) {
@@ -1010,7 +1056,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     uint32_t newId = (inModuleInit_ && state.nextEnvId == 1) ? 0 : state.nextEnvId++;
                     if (newId != 0) state.envParent[newId] = parentId;
                     state.envIds[inst.result] = newId;
-                    if (newId != 0) {
+                    if (newId != 0 || inModuleInit_) {   // (0: the module's, init's)
                         if (fnIndex_.empty()) {
                             for (uint32_t i = 0; i < mod_.functions.size(); ++i) fnIndex_[&mod_.functions[i]] = i;
                         }
@@ -1086,11 +1132,17 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                                                      inst.envDepth, inst.envIndex);
                     // A variable of the module that its init, not followed to
                     // its end, did not reach: what it holds is not known (not 0).
-                    if (moduleInitPartial_ && !inModuleInit_ && (key >> 32) == 0 && !state.envSlots.count(key) &&
+                    // (Nor one of a scope from outside this run: init may have
+                    // made it, an IIFE's.)
+                    if (moduleInitPartial_ && !inModuleInit_ &&
+                        ((key >> 32) == 0 || (initStoppedShort_ && foreignEnvs_.count(static_cast<uint32_t>(key >> 32)))) &&
+                        !state.envSlots.count(key) &&
                         !state.envFuncRefs.count(key) && !state.envGlobalRefs.count(key) &&
                         !state.envArrays.count(key) && !state.envUndef.count(key) &&
                         !state.heap.writes.count(envPath(key))) {
-                        return {false, "a variable of the module that its init (not followed to its end) did not reach",
+                        return {false,
+                                "a variable of the module that its init (not followed to its end" +
+                                    (moduleInitStop_.empty() ? std::string() : ": " + moduleInitStop_) + ") did not reach",
                                 false, zero64_, {}, {}, zero1_, zero1_};
                     }
                     if (foreignEnvs_.count(static_cast<uint32_t>(key >> 32)) && !state.envSlots.count(key) &&
@@ -1347,10 +1399,27 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                             retFnRef, retFnEnv, retCtor, std::move(retGlob), std::move(retArr), retKind};
                 }
                 default:
-                    if (inModuleInit_) {
-                        if (inst.result != il::kNoValue) {
-                            state.values[inst.result] = state.heap.createLocalObject(heapTable_, inst.result);
+                    if (inModuleInit_ && inst.op == Op::AccessorDef && !inst.operands.empty() &&
+                        inst.keyIndex < mod_.keyConstants.size()) {
+                        // A getter or setter of a class (or literal): that
+                        // name of the object, as an accessor defineProperty
+                        // makes (a function reading it on `this` follows its
+                        // class's getter).
+                        std::string target = state.heap.lookupObjPath(inst.operands[0]);
+                        if (!target.empty()) target = state.heap.resolveObjPath(target);
+                        if (!target.empty() && target.find('[') == std::string::npos) {
+                            const std::string& name = mod_.keyConstants[inst.keyIndex];
+                            initChangedNames_[target].insert(name);
+                            const std::string at = target + ".__init_def" + std::to_string(initDefs_[target]++);
+                            state.heap.writes[at + ".name"] = ctx_.make_const(hashStringLiteral(name), 64);
+                            if (inst.operands.size() >= 2) state.heap.writes[at + ".get"] = toBV64(getVal(state, inst.operands[1]));
+                            if (inst.operands.size() >= 3) state.heap.writes[at + ".set"] = toBV64(getVal(state, inst.operands[2]));
+                            break;
                         }
+                    }
+                    if (inModuleInit_) {
+                        initSkipped(std::string("unsupported IL operation: ") + il::opName(inst.op));
+                        initGuessInto(state, inst.result);
                         break;
                     }
                     return {false, std::string("unsupported IL operation: ") + il::opName(inst.op), false, zero64_, {}, {}, zero1_, zero1_};

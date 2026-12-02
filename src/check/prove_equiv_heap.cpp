@@ -983,19 +983,47 @@ SymbolicHeapState SymbolicHeapState::mergeBranches(SymbolicHeapTable& table,
         }
     }
 
-    std::set<std::string> allPaths;
-    for (const auto& [p, _] : tHeap.writes) allPaths.insert(p);
-    for (const auto& [p, _] : fHeap.writes) allPaths.insert(p);
-
-    merged.writes.clear();
-    merged.writeKinds.clear();
-    for (const std::string& p : allPaths) {
-        BVNodeId tv = tHeap.getFinalValue(table, p);
-        BVNodeId fv = fHeap.getFinalValue(table, p);
-        merged.writes[p] = (tv == fv) ? tv : ctx.make_ite(condNode, tv, fv);
-        if (tHeap.writeKinds.count(p) || fHeap.writeKinds.count(p)) {
-            const BVNodeId tk = tHeap.kindAt(table, p), fk = fHeap.kindAt(table, p);
-            merged.writeKinds[p] = (tk == fk) ? tk : ctx.make_ite(condNode, tk, fk);
+    // Every path either branch wrote: the true branch's value where both
+    // hold the same, else chosen by the condition. (merged starts as the true
+    // branch's; the two maps are walked together, so a path both left alone
+    // since they parted, the common case, is not touched.)
+    auto mergeKind = [&](const std::string& p) {
+        const bool tHas = tHeap.writeKinds.count(p) > 0, fHas = fHeap.writeKinds.count(p) > 0;
+        if (!tHas && !fHas) return;
+        const BVNodeId tk = tHeap.kindAt(table, p), fk = fHeap.kindAt(table, p);
+        merged.writeKinds[p] = (tk == fk) ? tk : ctx.make_ite(condNode, tk, fk);
+    };
+    {
+        auto ti = tHeap.writes.begin(), fi = fHeap.writes.begin();
+        auto mi = merged.writes.begin();
+        while (ti != tHeap.writes.end() || fi != fHeap.writes.end()) {
+            const bool takeT = fi == fHeap.writes.end() || (ti != tHeap.writes.end() && ti->first < fi->first);
+            const bool takeF = ti == tHeap.writes.end() || (fi != fHeap.writes.end() && fi->first < ti->first);
+            if (takeT) {
+                // Only the true branch wrote it.
+                const BVNodeId fv = fHeap.getFinalValue(table, ti->first);
+                if (fv != ti->second) mi->second = ctx.make_ite(condNode, ti->second, fv);
+                mergeKind(ti->first);
+                ++ti;
+                ++mi;
+            } else if (takeF) {
+                // Only the false branch wrote it.
+                const BVNodeId tv = tHeap.getFinalValue(table, fi->first);
+                mi = merged.writes.emplace_hint(mi, fi->first, tv == fi->second ? tv : ctx.make_ite(condNode, tv, fi->second));
+                mergeKind(fi->first);
+                ++fi;
+                ++mi;
+            } else {
+                if (ti->second != fi->second) mi->second = ctx.make_ite(condNode, ti->second, fi->second);
+                if (tHeap.writeKinds.size() + fHeap.writeKinds.size() != 0) mergeKind(ti->first);
+                ++ti;
+                ++fi;
+                ++mi;
+            }
+        }
+        // A kind is kept only for a path written.
+        for (auto k = merged.writeKinds.begin(); k != merged.writeKinds.end();) {
+            k = merged.writes.count(k->first) ? std::next(k) : merged.writeKinds.erase(k);
         }
     }
     for (const auto& [base, ta] : tHeap.symArrays) {

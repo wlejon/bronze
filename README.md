@@ -150,9 +150,21 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   order), a function writing one is undecided. One a function returns is
   compared in what it, and the module's objects it reaches, hold. Module
   init is followed through `forEach` of an array it knows, given one of its
-  functions, and a regular expression literal is an object of its source
-  and flags; a variable of the module that init, stopped short of its end,
-  did not reach is undecided (not 0). Functions are paired by place: a top-level function
+  functions, and through its calls outside the module (a function's first
+  call outside is after them; one making none is not compared in them). A
+  regular expression literal, and an empty `Map`/`Set`/`WeakMap`/`WeakSet`
+  init makes, is an object from outside, the n-th of its kind (a builtin
+  given one is undecided). `Object.defineProperty` of a data field (value,
+  all three flags true) is that field set; of an accessor, or a prototype
+  set or an object frozen, it is kept under the object for the calls
+  outside that reach it, and a function reading or setting that name (or
+  the object's keys) is undecided. A value init cannot work out (a
+  fractional constant in integer mode, a field of an object it does not
+  follow, a call it cannot make) is each version's own, never the same in
+  both; where init went past such a call or set, every variable and field
+  it leaves is each version's own but a variable its function sets once
+  (and no other sets), and where it stopped (a limit, a refusal) that too,
+  and a variable it did not reach is undecided. Functions are paired by place: a top-level function
   with a top-level one of its name, a function's inner functions with those
   of the function it is paired with. Same-named siblings, such as a module's
   anonymous callbacks, are aligned in source order on those left unchanged,

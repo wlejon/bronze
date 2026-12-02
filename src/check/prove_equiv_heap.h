@@ -303,6 +303,9 @@ struct SymbolicHeapState {
     // see SymbolicHeapTable::opaqueCalls), and the objects the function
     // allocated that such a call can reach.
     brass::verify::BVNodeId world = 0;
+    // The world the compared function began in (what module init's calls
+    // left): one that makes no call outside ends in it.
+    brass::verify::BVNodeId startWorld = 0;
     std::set<std::string> escapedLocals;
 
     // Whether an unwritten field at `path` may have been changed by a call

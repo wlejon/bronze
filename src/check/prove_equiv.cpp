@@ -925,9 +925,21 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
     BVNodeId heapMismatch = SymbolicHeapState::buildHeapMismatchCond(
         heapTable, oldFinalHeap, newFinalHeap, &checkedHeapPaths);
     // The calls outside the module made, and what they did, are the same.
-    if (oldFinalHeap.world != newFinalHeap.world) {
-        BVNodeId ow = oldFinalHeap.world != 0 ? oldFinalHeap.world : heapTable.worldStart();
-        BVNodeId nw = newFinalHeap.world != 0 ? newFinalHeap.world : heapTable.worldStart();
+    // (Where a version made none, on a path, it is where it began, which
+    // module init's calls decide: the same "began" in both, there. Inside a
+    // call's key it is what that call saw, and stays.)
+    auto fromStart = [&](auto& self, BVNodeId w, BVNodeId start, int depth) -> BVNodeId {
+        if (w == 0 || w == start) return heapTable.worldStart();
+        if (depth > 32 || w >= ctx.nodes().size()) return w;
+        const auto nd = ctx.nodes()[w];
+        if (nd.op != BVOp::Ite) return w;
+        return ctx.make_ite(nd.a, self(self, nd.b, start, depth + 1), self(self, nd.c, start, depth + 1));
+    };
+    const BVNodeId oldW = fromStart(fromStart, oldFinalHeap.world, oldFinalHeap.startWorld, 0);
+    const BVNodeId newW = fromStart(fromStart, newFinalHeap.world, newFinalHeap.startWorld, 0);
+    if (oldW != newW) {
+        BVNodeId ow = oldW;
+        BVNodeId nw = newW;
         BVNodeId worldDiff = ctx.make_binary(BVOp::Ne, ow, nw, 1);
         heapMismatch = heapMismatch == 0 ? worldDiff : ctx.make_binary(BVOp::Or, heapMismatch, worldDiff);
     }

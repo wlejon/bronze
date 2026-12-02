@@ -944,6 +944,42 @@ TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex 
         REQUIRE(f);
         CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
     }
+    // An empty collection init made is the host's object, its own; init goes on past it.
+    const char* wmOld = "const A = new WeakMap(); const B = new Map(); const K = 3;\n"
+                        "export function f(x) { return A.get(x); }\nexport function k(x) { return K; }\n";
+    const char* wmNew = "const A = new WeakMap(); const B = new Set(); const K = 3;\n"
+                        "export function f(x) { return B.get(x); }\nexport function k(x) { return K; }\n";
+    auto wm = check::proveSourceEquiv(wmOld, wmNew);
+    const auto* wf = equivOf(wm, "f");
+    const auto* wk = equivOf(wm, "k");
+    REQUIRE(wf);
+    REQUIRE(wk);
+    CHECK_MESSAGE(wf->status != check::EquivStatus::Equivalent, wf->detail);
+    CHECK_MESSAGE(wk->status == check::EquivStatus::Equivalent, wk->detail);
+    // What init could not work out is each version's own, never 0 in both: a
+    // fractional constant (integer mode), a variable set from a split given a
+    // regex, one set after a call of a value it cannot follow; a constant set
+    // once stays known.
+    struct Pair { const char* oldSrc; const char* newSrc; const char* fn; bool decided; };
+    const Pair pairs[] = {
+        {"const K = 1.5;\nexport function g(x) { return K > 2 ? 1 : 0; }\n",
+         "const K = 2.5;\nexport function g(x) { return K > 2 ? 1 : 0; }\n", "g", false},
+        {"let n = 1; const r = /a/; n = 'x'.split(r).length;\nexport function g(x) { return n; }\n",
+         "let n = 1; const r = /a/; n = 'xax'.split(r).length;\nexport function g(x) { return n; }\n", "g", false},
+        {"const O = {a: 1}; const r = /a/; O.a = 'x'.split(r).length;\nexport function g(x) { return O.a; }\n",
+         "const O = {a: 1}; const r = /a/; O.a = 'xax'.split(r).length;\nexport function g(x) { return O.a; }\n", "g",
+         false},
+        {"const N = 7; let m = 1; const f = [][0]; m = f ? f() : 2;\nexport function g(x) { return N; }\n",
+         "const N = 8; let m = 1; const f = [][0]; m = f ? f() : 2;\nexport function g(x) { return N; }\n", "g", true},
+    };
+    for (const Pair& p : pairs) {
+        auto r = check::proveSourceEquiv(p.oldSrc, p.newSrc);
+        const auto* f = equivOf(r, p.fn);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, p.oldSrc, " -> ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, p.oldSrc, " -> ", f->detail);
+        if (p.decided) CHECK_MESSAGE(f->status == check::EquivStatus::Counterexample, p.oldSrc, " -> ", f->detail);
+    }
     // Init stopped short (a call it cannot follow): what it did not reach is not known.
     const char* stopOld = "const a = host.f(); const K = 3;\nexport function k(x) { return K; }\n";
     const char* stopNew = "const a = host.f(); const K = 4;\nexport function k(x) { return K; }\n";
