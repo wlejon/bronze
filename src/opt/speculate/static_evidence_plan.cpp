@@ -59,6 +59,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
     out.types = valueTypes(fn);
     out.valTag.assign(n, TagUnknown);
     out.mayBeNonNumeric.assign(n, 0);
+    out.mayBeNonView.assign(n, 0);
     out.viewKind.assign(n, kNoViewKind);
     out.isDenseArray.assign(n, 0);
     out.isString.assign(n, 0);
@@ -93,6 +94,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                 if (it->second.viewKind >= 0 && !it->second.viewConflict) out.viewKind[pid] = it->second.viewKind;
                 if (it->second.isArray && !it->second.arrayConflict) out.isDenseArray[pid] = 1;
                 if (it->second.sawNonNumeric) out.mayBeNonNumeric[pid] = 1;
+                if (it->second.sawNonView) out.mayBeNonView[pid] = 1;
             }
         }
     }
@@ -230,6 +232,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                 bool anyIn = false;
                 bool anyNonNum = false;
                 bool anyMayBeNonNum = false;
+                bool anyMayBeNonView = false;
                 bool allInt = true;
                 bool allNum = true;
                 for (ValueId src : it->second) {
@@ -241,6 +244,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                     } else {
                         const il::Instruction* sd = defs[src];
                         const bool isNonViewVal =
+                            out.mayBeNonView[src] != 0 ||
                             out.isDenseArray[src] || out.isString[src] ||
                             out.valTag[src] == TagProvenInt || out.valTag[src] == TagProvenDouble ||
                             (sd != nullptr &&
@@ -251,6 +255,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                     }
                     if (!out.isDenseArray[src]) arrAll = false;
                     if (out.mayBeNonNumeric[src]) anyMayBeNonNum = true;
+                    if (out.mayBeNonView[src]) anyMayBeNonView = true;
                     const uint8_t st = out.valTag[src];
                     if (st == TagNonNumeric) anyNonNum = true;
                     if (st != TagProvenInt) allInt = false;
@@ -260,6 +265,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                     if (vk >= 0 && !vkHardConflict) out.viewKind[bp.id] = vk;
                     if (arrAll) out.isDenseArray[bp.id] = 1;
                     if (anyMayBeNonNum) out.mayBeNonNumeric[bp.id] = 1;
+                    if (anyMayBeNonView) out.mayBeNonView[bp.id] = 1;
                     if (anyNonNum) setTag(bp.id, TagNonNumeric);
                     else if (allInt) setTag(bp.id, TagProvenInt);
                     else if (allNum) setTag(bp.id, TagProvenDouble);
@@ -330,7 +336,14 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                         setTag(r, TagNonNumeric);
                         if (!inst.operands.empty()) {
                             const int32_t vk = ctorViewKindOf(inst.operands[0]);
-                            if (vk >= 0) out.viewKind[r] = vk;
+                            if (vk >= 0) {
+                                out.viewKind[r] = vk;
+                            } else if (inst.operands[0] < n && defs[inst.operands[0]] != nullptr &&
+                                       defs[inst.operands[0]]->op == il::Op::GlobalGet &&
+                                       defs[inst.operands[0]]->keyIndex < module_.keyConstants.size() &&
+                                       module_.keyConstants[defs[inst.operands[0]]->keyIndex] == "Array") {
+                                out.isDenseArray[r] = 1;
+                            }
                         }
                         break;
                     case il::Op::EnvGet:
@@ -391,6 +404,10 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                             const uint64_t ckey = (uint64_t{fnIndex} << 32) | inst.envIndex;
                             auto it = closureEnvFacts_.find(ckey);
                             if (it != closureEnvFacts_.end() && it->second.binds > 0) {
+                                if (!it->second.calleeConflict && it->second.callee != kNoFunction) {
+                                    out.knownCallee[r] = it->second.callee;
+                                    setTag(r, TagNonNumeric);
+                                }
                                 if (it->second.viewKind >= 0 && !it->second.viewConflict) {
                                     out.viewKind[r] = it->second.viewKind;
                                     setTag(r, TagNonNumeric);
@@ -448,6 +465,9 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                     out.viewKind[r] = vk;
                                     setTag(r, TagNonNumeric);
                                 }
+                            } else if (key == "encode") {
+                                out.viewKind[r] = BRONZE_ABI_TA_KIND_UINT8;
+                                setTag(r, TagNonNumeric);
                             } else if (key == "charCodeAt" && out.isString[recv]) {
                                 setTag(r, TagProvenInt);
                             } else if (key == "fromCharCode") {
@@ -721,17 +741,21 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
     }
     auto it = propFacts_.find(inst.keyIndex);
     if (it == propFacts_.end() || it->second.slotConflict || it->second.protoOrAccessor ||
-        it->second.slotCounts.empty()) {
+        it->second.slotCounts.empty() || it->second.slotCounts.size() > 2) {
         return std::nullopt;
     }
     SitePlan plan;
     plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
     plan.block = block;
     plan.index = index;
-    const size_t maxSlots = facts.isHelper ? 2u : 3u;
-    for (size_t i = 0; i < it->second.slotCounts.size() && i < maxSlots; ++i) {
-        plan.shapes.push_back(ShapeSlot{std::string(), it->second.slotCounts[i].first, false});
+    constexpr int32_t kMaxStaticSlot = static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + 8;
+    for (const auto& [slot, count] : it->second.slotCounts) {
+        (void)count;
+        if (slot < kMaxStaticSlot) {
+            plan.shapes.push_back(ShapeSlot{std::string(), slot, false});
+        }
     }
+    if (plan.shapes.empty()) return std::nullopt;
     return plan;
 }
 

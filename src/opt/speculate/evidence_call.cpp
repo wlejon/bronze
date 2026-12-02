@@ -154,6 +154,9 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
         plan.callee = calleeByHarvestName(callees.front());
         plan.calleesOpen = anySlot;
         if (anySlot && h->ways.size() == 1) ownShape = h->ways.front().receiver;
+    } else if (static_ != nullptr && staticFacts_ != nullptr) {
+        return static_->planMethod(inst, *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_), block,
+                                   index);
     } else {
         return std::nullopt;
     }
@@ -228,6 +231,10 @@ std::optional<SitePlan> Evidence::planConstruct(const il::Instruction& inst, con
     if (inst.operands.empty()) return std::nullopt;
     for (ValueId v : inst.operands) {
         if (refs.type(v) != il::Type::Dynamic) return std::nullopt;
+    }
+    if (static_ != nullptr && staticFacts_ != nullptr) {
+        return static_->planConstruct(inst, *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_), block,
+                                      index);
     }
     const uint32_t callee = harvestedCallee(inst);
     if (callee == kNoFunction || !constructFits(module_, module_.functions[callee], inst.operands.size() - 1)) {

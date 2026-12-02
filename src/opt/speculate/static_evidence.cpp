@@ -14,12 +14,12 @@ namespace bronze::opt::speculate {
 
 namespace {
 
-constexpr uint32_t kMaxStaticFnInsts = 1200;
-constexpr uint32_t kMaxHelperInsts = 128;
-constexpr uint32_t kMaxHelperBlocks = 14;
+constexpr uint32_t kMaxStaticFnInsts = 2800;
+constexpr uint32_t kMaxHelperInsts = 240;
+constexpr uint32_t kMaxHelperBlocks = 24;
 constexpr size_t kMaxKernelFunctions = 64;
-constexpr size_t kMaxHelperFunctions = 64;
-constexpr uint32_t kMaxKernelTotalInsts = 24000;
+constexpr size_t kMaxHelperFunctions = 96;
+constexpr uint32_t kMaxKernelTotalInsts = 32000;
 constexpr int32_t kMaxStaticOverflowSlots = 128;
 
 constexpr uint32_t clampInlineCap(uint32_t raw) {
@@ -62,63 +62,9 @@ void recordSlot(std::vector<std::pair<int32_t, uint32_t>>& slots, bool& conflict
 
 }  // namespace
 
-bool StaticEvidence::isBitwiseOp(il::Op op) {
-    switch (op) {
-        case il::Op::BitAnd: case il::Op::BitOr: case il::Op::BitXor:
-        case il::Op::Shl: case il::Op::Shr: case il::Op::UShr:
-        case il::Op::BitNot: case il::Op::ToInt32:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool StaticEvidence::isStrictNumericOp(il::Op op) {
-    switch (op) {
-        case il::Op::Sub: case il::Op::Mul: case il::Op::Div: case il::Op::Mod:
-        case il::Op::Neg: case il::Op::NumericStep: case il::Op::ToNumeric:
-            return true;
-        default:
-            return isBitwiseOp(op);
-    }
-}
-
-void StaticEvidence::computeModEnvDepths(const il::Function& fn, int32_t entryEnvDepth,
-                                         std::vector<int32_t>& depths) {
-    depths.assign(fn.valueCount, -1);
-    if (fn.needsEnv && !fn.blocks.empty() && !fn.blocks[0].params.empty() && entryEnvDepth >= 0) {
-        const ValueId envParam = fn.blocks[0].params[0].id;
-        if (envParam < depths.size()) depths[envParam] = entryEnvDepth;
-    }
-    for (const il::Block& b : fn.blocks) {
-        for (const il::Instruction& inst : b.instructions) {
-            if (inst.op == il::Op::ModuleEnvGet && inst.result < depths.size()) {
-                depths[inst.result] = 0;
-            } else if (inst.op == il::Op::ModuleEnvSet && !inst.operands.empty() &&
-                       inst.operands[0] < depths.size()) {
-                depths[inst.operands[0]] = 0;
-            }
-        }
-    }
-    for (int round = 0; round < 6; ++round) {
-        bool changed = false;
-        for (const il::Block& b : fn.blocks) {
-            for (const il::Instruction& inst : b.instructions) {
-                if (inst.op == il::Op::EnvCreate && !inst.operands.empty() && inst.result < depths.size()) {
-                    const ValueId parent = inst.operands[0];
-                    if (parent < depths.size() && depths[parent] >= 0 && depths[inst.result] < 0) {
-                        depths[inst.result] = depths[parent] + 1;
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if (!changed) break;
-    }
-}
-
 StaticEvidence::StaticEvidence(const il::Module& module) : module_(module) {
     scanModuleFacts();
+    scanProtoMethods();
     selectEligibleFunctions();
     propagateCallArgFacts();
 }
@@ -249,6 +195,7 @@ void StaticEvidence::scanModuleFacts() {
 
     // 3. Scan every function for module-env writes, property writes, BigInt taint,
     //    and constructor `this.<key> = ...` own-slot positions.
+    std::vector<std::pair<uint32_t, uint32_t>> propViewCopies;  // (dstKey, srcKey)
     for (size_t f = 0; f < numFns; ++f) {
         const il::Function& fn = module_.functions[f];
         if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
@@ -319,6 +266,9 @@ void StaticEvidence::scanModuleFacts() {
                 if (m == "subarray" || m == "slice") {
                     return self(self, d.operands[0], depth + 1);
                 }
+                if (m == "encode") {
+                    return BRONZE_ABI_TA_KIND_UINT8;
+                }
             }
             if ((d.op == il::Op::EnvGet || d.op == il::Op::EnvGetTdz) && !d.operands.empty() &&
                 d.operands[0] < depths.size() && depths[d.operands[0]] >= 0 &&
@@ -365,7 +315,17 @@ void StaticEvidence::scanModuleFacts() {
 
         auto isArrayDef = [&](ValueId v) -> bool {
             if (v >= defs.size() || defs[v] == nullptr) return false;
-            return defs[v]->op == il::Op::ArrayLiteral || defs[v]->op == il::Op::CreateArray;
+            const il::Instruction* d = defs[v];
+            if (d->op == il::Op::ArrayLiteral || d->op == il::Op::CreateArray) return true;
+            if (d->op == il::Op::Construct && !d->operands.empty() && d->operands[0] < defs.size()) {
+                const il::Instruction* c = defs[d->operands[0]];
+                if (c != nullptr && c->op == il::Op::GlobalGet &&
+                    c->keyIndex < module_.keyConstants.size() &&
+                    module_.keyConstants[c->keyIndex] == "Array") {
+                    return true;
+                }
+            }
+            return false;
         };
 
         auto isBigIntDef = [&](ValueId v) -> bool {
@@ -436,14 +396,7 @@ void StaticEvidence::scanModuleFacts() {
             return 0;
         };
 
-        ValueId thisParam = il::kNoValue;
-        if (fn.needsThis && !fn.blocks.empty()) {
-            const size_t thisIdx = static_cast<size_t>(fn.needsEnv);
-            if (thisIdx < fn.blocks[0].params.size()) thisParam = fn.blocks[0].params[thisIdx].id;
-        }
-        std::vector<uint32_t> ctorKeys;
-        const uint32_t ctorInlineCap = clampInlineCap(
-            (fn.fnFlags >> BRONZE_ABI_FN_INLINE_SLOTS_SHIFT) & BRONZE_ABI_FN_INLINE_SLOTS_MASK);
+        scanConstructorOwnSlots(fn, defs);
 
         for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
             const il::Block& b = fn.blocks[bi];
@@ -552,8 +505,13 @@ void StaticEvidence::scanModuleFacts() {
                                 pf.viewConflict = true;
                             }
                         } else if (!isSelfCopy) {
-                            pf.viewKind = kNoViewKind;
-                            pf.viewConflict = true;
+                            if (vd != nullptr && vd->op == il::Op::PropGet &&
+                                vd->keyIndex < module_.keyConstants.size()) {
+                                propViewCopies.emplace_back(inst.keyIndex, vd->keyIndex);
+                            } else if (vd != nullptr) {
+                                pf.viewKind = kNoViewKind;
+                                pf.viewConflict = true;
+                            }
                         }
 
                         if (isArrayDef(val)) {
@@ -572,16 +530,6 @@ void StaticEvidence::scanModuleFacts() {
                         }
                     } else {
                         pf.nonNum = true;
-                        pf.sawKnownNonNum = true;
-                    }
-
-                    if (bi == 0 && thisParam != il::kNoValue && recv == thisParam) {
-                        if (std::find(ctorKeys.begin(), ctorKeys.end(), inst.keyIndex) == ctorKeys.end()) {
-                            const int32_t slot = physicalSlotForOrdinal(
-                                static_cast<uint32_t>(ctorKeys.size()), ctorInlineCap);
-                            ctorKeys.push_back(inst.keyIndex);
-                            recordSlot(pf.slotCounts, pf.slotConflict, slot);
-                        }
                     }
                 } else if (inst.op == il::Op::ObjectLiteral && inst.immI32 >= 0 &&
                            static_cast<size_t>(inst.immI32) < module_.objectLiterals.size()) {
@@ -593,7 +541,6 @@ void StaticEvidence::scanModuleFacts() {
                         const il::Instruction* vd = val < defs.size() ? defs[val] : nullptr;
                         if (vd != nullptr && (vd->op == il::Op::ConstUndefined || vd->op == il::Op::ConstNull)) {
                             pf.nonNum = true;
-                            pf.sawKnownNonNum = true;
                             continue;
                         }
                         const int32_t vk = viewKindOfDef(val);
@@ -622,6 +569,25 @@ void StaticEvidence::scanModuleFacts() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // 3b. Resolve deferred property-to-property view copies (e.g. `state.lencode = state.lendyn`).
+    for (int round = 0; round < 2; ++round) {
+        for (const auto& [dstKey, srcKey] : propViewCopies) {
+            PropFact& dst = propFacts_[dstKey];
+            auto sit = propFacts_.find(srcKey);
+            if (sit != propFacts_.end() && !sit->second.viewConflict && sit->second.viewKind >= 0) {
+                if (dst.viewKind == kNoViewKind && !dst.viewConflict) {
+                    dst.viewKind = sit->second.viewKind;
+                } else if (dst.viewKind != sit->second.viewKind) {
+                    dst.viewKind = kNoViewKind;
+                    dst.viewConflict = true;
+                }
+            } else if (round == 1) {
+                dst.viewKind = kNoViewKind;
+                dst.viewConflict = true;
             }
         }
     }
@@ -706,46 +672,19 @@ void StaticEvidence::selectEligibleFunctions() {
                     ++loopSpecSites;
                 } else if (!fnHasBigInt_[f] && (isStrictNumericOp(inst.op) || inst.op == il::Op::Add)) {
                     ++loopSpecSites;
-                } else if (inst.op == il::Op::Call && inst.calleeIndex < numFns) {
-                    callees.push_back(inst.calleeIndex);
-                    ++loopSpecSites;
-                } else if (inst.op == il::Op::DynamicCall && inst.operands.size() >= 2 &&
-                           inst.operands[0] < defs.size()) {
-                    const il::Instruction* cd = defs[inst.operands[0]];
-                    if (cd != nullptr &&
-                        (cd->op == il::Op::CreateFunction || cd->op == il::Op::FunctionRef) &&
-                        cd->calleeIndex < numFns) {
-                        callees.push_back(cd->calleeIndex);
-                        ++loopSpecSites;
-                    } else if (cd != nullptr && (cd->op == il::Op::EnvGet || cd->op == il::Op::EnvGetTdz) &&
-                               !cd->operands.empty() && cd->operands[0] < depths.size() &&
-                               depths[cd->operands[0]] >= 0 &&
-                               depths[cd->operands[0]] == static_cast<int32_t>(cd->envDepth)) {
-                        auto it = envSlots_.find(cd->envIndex);
-                        if (it != envSlots_.end() && it->second.writes == 1 &&
-                            it->second.callee != kNoFunction) {
-                            callees.push_back(it->second.callee);
-                            ++loopSpecSites;
-                        } else if (it != envSlots_.end() && it->second.writes == 1 &&
-                                   it->second.mathIntrinsic >= 0) {
-                            ++loopSpecSites;
-                        }
-                    }
                 } else if (inst.op == il::Op::PropGet || inst.op == il::Op::PropSet) {
                     auto it = propFacts_.find(inst.keyIndex);
-                    if (it != propFacts_.end() && !it->second.slotConflict &&
-                        !it->second.protoOrAccessor && !it->second.slotCounts.empty()) {
+                    if (it != propFacts_.end() &&
+                        ((!it->second.slotConflict && !it->second.protoOrAccessor &&
+                          !it->second.slotCounts.empty()) ||
+                         (inst.op == il::Op::PropGet && it->second.writes > 0 &&
+                          ((it->second.viewKind >= 0 && !it->second.viewConflict) ||
+                           (it->second.isArray && !it->second.arrayConflict) ||
+                           (!it->second.sawKnownNonNum && it->second.numTagMask != 0 && !fnHasBigInt_[f]))))) {
                         ++loopSpecSites;
                     }
-                } else if (inst.op == il::Op::MethodCall && !inst.operands.empty() &&
-                           inst.operands[0] < defs.size() && inst.keyIndex < module_.keyConstants.size()) {
-                    const il::Instruction* rd = defs[inst.operands[0]];
-                    if (rd != nullptr && rd->op == il::Op::GlobalGet &&
-                        rd->keyIndex < module_.keyConstants.size() &&
-                        pinnedIntrinsicForKey(module_.keyConstants[rd->keyIndex],
-                                              module_.keyConstants[inst.keyIndex]) >= 0) {
-                        ++loopSpecSites;
-                    }
+                } else {
+                    collectCallTargets(inst, defs, depths, callees, loopSpecSites);
                 }
             }
         }
@@ -794,24 +733,10 @@ void StaticEvidence::selectEligibleFunctions() {
                     if (inst.result != il::kNoValue && inst.result < defs.size()) defs[inst.result] = &inst;
                 }
             }
+            uint32_t dummySites = 0;
             for (const il::Block& b : fn.blocks) {
                 for (const il::Instruction& inst : b.instructions) {
-                    if (inst.op == il::Op::Call && inst.calleeIndex < numFns) {
-                        nextQueue.push_back(inst.calleeIndex);
-                    } else if (inst.op == il::Op::DynamicCall && inst.operands.size() >= 2 &&
-                               inst.operands[0] < defs.size()) {
-                        const il::Instruction* cd = defs[inst.operands[0]];
-                        if (cd != nullptr && (cd->op == il::Op::EnvGet || cd->op == il::Op::EnvGetTdz) &&
-                            !cd->operands.empty() && cd->operands[0] < depths.size() &&
-                            depths[cd->operands[0]] >= 0 &&
-                            depths[cd->operands[0]] == static_cast<int32_t>(cd->envDepth)) {
-                            auto it = envSlots_.find(cd->envIndex);
-                            if (it != envSlots_.end() && it->second.writes == 1 &&
-                                it->second.callee != kNoFunction) {
-                                nextQueue.push_back(it->second.callee);
-                            }
-                        }
-                    }
+                    collectCallTargets(inst, defs, depths, nextQueue, dummySites);
                 }
             }
         }
@@ -844,6 +769,15 @@ void StaticEvidence::propagateCallArgFacts() {
                         auto it = envSlots_.find(inst.envIndex);
                         if (it != envSlots_.end() && it->second.writes == 1 &&
                             it->second.callee < numFns && scanCaller[it->second.callee]) {
+                            callsTarget = true;
+                            break;
+                        }
+                    }
+                    if (inst.op == il::Op::MethodCall) {
+                        auto mit = protoMethods_.find(inst.keyIndex);
+                        if (mit != protoMethods_.end() && !mit->second.conflict &&
+                            mit->second.callees.size() == 1 && mit->second.callees[0] < numFns &&
+                            scanCaller[mit->second.callees[0]]) {
                             callsTarget = true;
                             break;
                         }
@@ -913,6 +847,17 @@ void StaticEvidence::propagateCallArgFacts() {
                                 cf.valTag = TagUnknown;
                                 cf.tagConflict = true;
                             }
+                            const uint32_t ck = val < facts.knownCallee.size() ? facts.knownCallee[val] : kNoFunction;
+                            if (ck != kNoFunction) {
+                                if (cf.callee == kNoFunction && !cf.calleeConflict) cf.callee = ck;
+                                else if (cf.callee != ck) {
+                                    cf.callee = kNoFunction;
+                                    cf.calleeConflict = true;
+                                }
+                            } else {
+                                cf.callee = kNoFunction;
+                                cf.calleeConflict = true;
+                            }
                         }
                     }
                 }
@@ -929,6 +874,20 @@ void StaticEvidence::propagateCallArgFacts() {
                                facts.knownCallee[inst.operands[0]] != kNoFunction) {
                         callee = facts.knownCallee[inst.operands[0]];
                         firstArg = 2;
+                    } else if (inst.op == il::Op::Construct && !inst.operands.empty() &&
+                               inst.operands[0] < facts.knownCallee.size() &&
+                               facts.knownCallee[inst.operands[0]] != kNoFunction) {
+                        callee = facts.knownCallee[inst.operands[0]];
+                        firstArg = 1;
+                    } else if (inst.op == il::Op::MethodCall && !inst.operands.empty()) {
+                        auto mit = protoMethods_.find(inst.keyIndex);
+                        if (mit != protoMethods_.end() && !mit->second.conflict &&
+                            mit->second.callees.size() == 1) {
+                            callee = mit->second.callees[0];
+                            firstArg = 1;
+                        } else {
+                            continue;
+                        }
                     } else {
                         continue;
                     }
@@ -966,6 +925,20 @@ void StaticEvidence::propagateCallArgFacts() {
                             (arg < facts.types.size() &&
                              (facts.types[arg] == il::Type::Bool || facts.types[arg] == il::Type::Str));
                         if (argNonNum) af.sawNonNumeric = true;
+                        const il::Instruction* ad = arg < defs.size() ? defs[arg] : nullptr;
+                        const bool argNonView =
+                            (arg < facts.mayBeNonView.size() && facts.mayBeNonView[arg] != 0) ||
+                            (arg < facts.isString.size() && facts.isString[arg] != 0) ||
+                            arr ||
+                            (arg < facts.valTag.size() &&
+                             (facts.valTag[arg] == TagProvenInt || facts.valTag[arg] == TagProvenDouble)) ||
+                            (arg < facts.types.size() &&
+                             (facts.types[arg] == il::Type::Str || facts.types[arg] == il::Type::Bool)) ||
+                            (ad != nullptr &&
+                             (ad->op == il::Op::ObjectLiteral || ad->op == il::Op::CreateObject ||
+                              ad->op == il::Op::CreateThis || ad->op == il::Op::CreateFunction ||
+                              ad->op == il::Op::FunctionRef || ad->op == il::Op::ConstBool));
+                        if (argNonView) af.sawNonView = true;
                     }
                 }
             }

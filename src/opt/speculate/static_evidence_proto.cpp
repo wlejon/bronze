@@ -1,0 +1,560 @@
+#include "opt/speculate/static_evidence.h"
+
+#include <algorithm>
+#include <unordered_set>
+
+#include "abi/bronze_abi.h"
+#include "il/il_op.h"
+#include "opt/core/cfg.h"
+#include "opt/core/loops.h"
+#include "opt/core/shape_key.h"
+#include "opt/speculate/policy.h"
+
+namespace bronze::opt::speculate {
+
+namespace {
+
+constexpr uint32_t kMaxInlinableMethodInsts = 64;
+constexpr int32_t kMaxStaticOverflowSlots = 128;
+
+constexpr uint32_t clampInlineCap(uint32_t raw) {
+    if (raw < BRONZE_ABI_OBJ_INLINE_SLOTS) return BRONZE_ABI_OBJ_INLINE_SLOTS;
+    if (raw > BRONZE_ABI_OBJ_OVERFLOW_SLOT) return BRONZE_ABI_OBJ_OVERFLOW_SLOT;
+    return raw;
+}
+
+constexpr int32_t physicalSlotForOrdinal(uint32_t ordinal, uint32_t inlineCap) {
+    if (ordinal < inlineCap) return static_cast<int32_t>(ordinal);
+    return static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT + (ordinal - inlineCap));
+}
+
+void recordSlot(std::vector<std::pair<int32_t, uint32_t>>& slots, bool& conflict, int32_t slot) {
+    if (conflict) return;
+    if (slot < 0 || slot >= static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + kMaxStaticOverflowSlots) {
+        conflict = true;
+        slots.clear();
+        return;
+    }
+    for (auto& [s, count] : slots) {
+        if (s == slot) {
+            ++count;
+            return;
+        }
+    }
+    if (slots.size() >= 6) {
+        conflict = true;
+        slots.clear();
+        return;
+    }
+    slots.emplace_back(slot, 1u);
+}
+
+uint32_t countFnInsts(const il::Function& fn) {
+    uint32_t n = 0;
+    for (const il::Block& b : fn.blocks) n += static_cast<uint32_t>(b.instructions.size());
+    return n;
+}
+
+bool isThisValue(ValueId v, ValueId thisParam, ValueId effectiveThis) {
+    return v != il::kNoValue && (v == thisParam || v == effectiveThis);
+}
+
+bool blockWritesThisProp(const il::Block& b, ValueId thisParam, ValueId effectiveThis) {
+    for (const il::Instruction& inst : b.instructions) {
+        if (inst.op == il::Op::PropSet && inst.operands.size() >= 2 &&
+            isThisValue(inst.operands[0], thisParam, effectiveThis)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<uint32_t> collectBlockThisKeys(const il::Module& module, const il::Block& b,
+                                           ValueId thisParam, ValueId effectiveThis) {
+    std::vector<uint32_t> keys;
+    for (const il::Instruction& inst : b.instructions) {
+        if (inst.op == il::Op::PropSet && inst.operands.size() >= 2 &&
+            inst.keyIndex < module.keyConstants.size() &&
+            isThisValue(inst.operands[0], thisParam, effectiveThis)) {
+            if (!isNamedKey(module.keyConstants[inst.keyIndex])) continue;
+            if (std::find(keys.begin(), keys.end(), inst.keyIndex) == keys.end()) {
+                keys.push_back(inst.keyIndex);
+            }
+        }
+    }
+    return keys;
+}
+
+bool isEarlyExitBlock(const il::Block& b, ValueId thisParam, ValueId effectiveThis) {
+    if (b.instructions.empty() || blockWritesThisProp(b, thisParam, effectiveThis)) return false;
+    const il::Op term = b.instructions.back().op;
+    return term == il::Op::Ret || term == il::Op::Throw;
+}
+
+}  // namespace
+
+bool StaticEvidence::isBitwiseOp(il::Op op) {
+    switch (op) {
+        case il::Op::BitAnd: case il::Op::BitOr: case il::Op::BitXor:
+        case il::Op::Shl: case il::Op::Shr: case il::Op::UShr:
+        case il::Op::BitNot: case il::Op::ToInt32:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool StaticEvidence::isStrictNumericOp(il::Op op) {
+    switch (op) {
+        case il::Op::Sub: case il::Op::Mul: case il::Op::Div: case il::Op::Mod:
+        case il::Op::Neg: case il::Op::NumericStep: case il::Op::ToNumeric:
+            return true;
+        default:
+            return isBitwiseOp(op);
+    }
+}
+
+void StaticEvidence::computeModEnvDepths(const il::Function& fn, int32_t entryEnvDepth,
+                                         std::vector<int32_t>& depths) {
+    depths.assign(fn.valueCount, -1);
+    if (fn.needsEnv && !fn.blocks.empty() && !fn.blocks[0].params.empty() && entryEnvDepth >= 0) {
+        const ValueId envParam = fn.blocks[0].params[0].id;
+        if (envParam < depths.size()) depths[envParam] = entryEnvDepth;
+    }
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& inst : b.instructions) {
+            if (inst.op == il::Op::ModuleEnvGet && inst.result < depths.size()) {
+                depths[inst.result] = 0;
+            } else if (inst.op == il::Op::ModuleEnvSet && !inst.operands.empty() &&
+                       inst.operands[0] < depths.size()) {
+                depths[inst.operands[0]] = 0;
+            }
+        }
+    }
+    for (int round = 0; round < 6; ++round) {
+        bool changed = false;
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (inst.op == il::Op::EnvCreate && !inst.operands.empty() && inst.result < depths.size()) {
+                    const ValueId parent = inst.operands[0];
+                    if (parent < depths.size() && depths[parent] >= 0 && depths[inst.result] < 0) {
+                        depths[inst.result] = depths[parent] + 1;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if (!changed) break;
+    }
+}
+
+bool StaticEvidence::isBuiltinMethodName(const std::string& name) {
+    static const std::unordered_set<std::string> kBuiltins = {
+        "toString", "valueOf", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
+        "toLocaleString", "constructor",
+        "slice", "push", "pop", "shift", "unshift", "splice", "concat", "join",
+        "map", "filter", "forEach", "reduce", "reduceRight", "some", "every",
+        "find", "findIndex", "sort", "reverse", "flat", "flatMap", "at", "copyWithin",
+        "set", "get", "has", "add", "delete", "clear", "fill", "subarray",
+        "indexOf", "lastIndexOf", "includes", "keys", "values", "entries",
+        "next", "return", "throw", "then", "catch", "finally",
+        "call", "apply", "bind",
+        "charAt", "charCodeAt", "codePointAt", "split", "replace", "replaceAll",
+        "match", "matchAll", "search", "trim", "trimStart", "trimEnd",
+        "startsWith", "endsWith", "substring", "substr", "toLowerCase", "toUpperCase",
+        "padStart", "padEnd", "repeat", "normalize",
+        "exec", "test", "toFixed", "toExponential", "toPrecision",
+    };
+    return kBuiltins.find(name) != kBuiltins.end();
+}
+
+void StaticEvidence::scanConstructorOwnSlots(const il::Function& fn,
+                                             const std::vector<const il::Instruction*>& defs) {
+    if (!fn.needsThis || fn.blocks.empty()) return;
+    const size_t thisIdx = static_cast<size_t>(fn.needsEnv);
+    if (thisIdx >= fn.blocks[0].params.size()) return;
+    const ValueId thisParam = fn.blocks[0].params[thisIdx].id;
+
+    // Detect the sloppy-`this` entry diamond (`lower_function.cpp emitSloppyThis`).
+    ValueId effectiveThis = thisParam;
+    BlockId startBlock = 0;
+    const il::Block& b0 = fn.blocks[0];
+    if (!b0.instructions.empty() && b0.instructions.back().op == il::Op::Branch) {
+        const il::Instruction& br = b0.instructions.back();
+        if (!br.operands.empty() && br.operands[0] < defs.size()) {
+            const il::Instruction* cond = defs[br.operands[0]];
+            if (cond != nullptr && cond->op == il::Op::IsObject && !cond->operands.empty() &&
+                cond->operands[0] == thisParam && br.target.block < fn.blocks.size() &&
+                br.elseTarget.block < fn.blocks.size() && br.target.args.size() == 1 &&
+                br.target.args[0] == thisParam) {
+                const il::Block& bJoin = fn.blocks[br.target.block];
+                const il::Block& bBox = fn.blocks[br.elseTarget.block];
+                if (!bJoin.params.empty() && !bBox.instructions.empty() &&
+                    bBox.instructions.back().op == il::Op::Jump &&
+                    bBox.instructions.back().target.block == br.target.block) {
+                    effectiveThis = bJoin.params[0].id;
+                    startBlock = br.target.block;
+                }
+            }
+        }
+    }
+
+    bool anyThisWrite = false;
+    for (const il::Block& b : fn.blocks) {
+        if (blockWritesThisProp(b, thisParam, effectiveThis)) {
+            anyThisWrite = true;
+            break;
+        }
+    }
+    if (!anyThisWrite) return;
+
+    const uint32_t ctorInlineCap = clampInlineCap(
+        (fn.fnFlags >> BRONZE_ABI_FN_INLINE_SLOTS_SHIFT) & BRONZE_ABI_FN_INLINE_SLOTS_MASK);
+
+    std::optional<Cfg> cfg;
+    std::optional<DomTree> dom;
+    std::optional<LoopForest> loops;
+    auto ensureLoops = [&]() {
+        if (!loops) {
+            cfg.emplace(fn);
+            dom.emplace(*cfg);
+            loops.emplace(*cfg, *dom);
+        }
+    };
+
+    auto loopHasThisPropWrite = [&](const Loop& loop) -> bool {
+        for (BlockId lb : loop.blocks) {
+            if (lb < fn.blocks.size() && blockWritesThisProp(fn.blocks[lb], thisParam, effectiveThis)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    std::vector<uint32_t> ctorKeys;
+    auto recordKey = [&](uint32_t keyIdx) {
+        if (std::find(ctorKeys.begin(), ctorKeys.end(), keyIdx) == ctorKeys.end()) {
+            const int32_t slot = physicalSlotForOrdinal(
+                static_cast<uint32_t>(ctorKeys.size()), ctorInlineCap);
+            ctorKeys.push_back(keyIdx);
+            PropFact& pf = propFacts_[keyIdx];
+            recordSlot(pf.slotCounts, pf.slotConflict, slot);
+        }
+    };
+
+    std::vector<uint8_t> visited(fn.blocks.size(), 0);
+    BlockId cur = startBlock;
+    for (uint32_t steps = 0; steps < 256 && cur < fn.blocks.size() && !visited[cur]; ++steps) {
+        visited[cur] = 1;
+        const il::Block& b = fn.blocks[cur];
+        for (const il::Instruction& inst : b.instructions) {
+            if (inst.op == il::Op::PropSet && inst.operands.size() >= 2 &&
+                inst.keyIndex < module_.keyConstants.size() &&
+                isThisValue(inst.operands[0], thisParam, effectiveThis)) {
+                if (!isNamedKey(module_.keyConstants[inst.keyIndex])) continue;
+                recordKey(inst.keyIndex);
+            }
+        }
+
+        if (b.instructions.empty()) break;
+        const il::Instruction& term = b.instructions.back();
+        if (term.op == il::Op::Jump) {
+            const BlockId next = term.target.block;
+            if (next >= fn.blocks.size() || visited[next]) break;
+            ensureLoops();
+            if (loops->depth(next) == 0) {
+                cur = next;
+                continue;
+            }
+            const uint32_t lpIdx = loops->innermost(next);
+            if (lpIdx == kNoLoop || loopHasThisPropWrite(loops->loop(lpIdx))) break;
+            BlockId uniqueExit = il::kNoBlock;
+            bool multiExit = false;
+            for (BlockId lb : loops->loop(lpIdx).blocks) {
+                for (BlockId succ : cfg->succs(lb)) {
+                    if (loops->depth(succ) != 0) continue;
+                    if (uniqueExit == il::kNoBlock) uniqueExit = succ;
+                    else if (uniqueExit != succ) multiExit = true;
+                }
+            }
+            if (uniqueExit != il::kNoBlock && !multiExit && !visited[uniqueExit]) {
+                cur = uniqueExit;
+                continue;
+            }
+            break;
+        }
+        if (term.op == il::Op::Branch) {
+            const BlockId t1 = term.target.block;
+            const BlockId t2 = term.elseTarget.block;
+            if (t1 >= fn.blocks.size() || t2 >= fn.blocks.size()) break;
+            ensureLoops();
+            const bool e1 = isEarlyExitBlock(fn.blocks[t1], thisParam, effectiveThis);
+            const bool e2 = isEarlyExitBlock(fn.blocks[t2], thisParam, effectiveThis);
+            if (e1 && !e2 && loops->depth(t2) == 0) {
+                cur = t2;
+                continue;
+            }
+            if (e2 && !e1 && loops->depth(t1) == 0) {
+                cur = t1;
+                continue;
+            }
+            if (loops->depth(t1) > 0 && loops->depth(t2) == 0) {
+                const uint32_t lpIdx = loops->innermost(t1);
+                if (lpIdx != kNoLoop && !loopHasThisPropWrite(loops->loop(lpIdx))) {
+                    cur = t2;
+                    continue;
+                }
+            }
+            if (loops->depth(t2) > 0 && loops->depth(t1) == 0) {
+                const uint32_t lpIdx = loops->innermost(t2);
+                if (lpIdx != kNoLoop && !loopHasThisPropWrite(loops->loop(lpIdx))) {
+                    cur = t1;
+                    continue;
+                }
+            }
+            const auto singleJumpTarget = [&](BlockId blk) -> BlockId {
+                const il::Block& bb = fn.blocks[blk];
+                if (!bb.instructions.empty() && bb.instructions.back().op == il::Op::Jump) {
+                    return bb.instructions.back().target.block;
+                }
+                return il::kNoBlock;
+            };
+            const BlockId j1 = singleJumpTarget(t1);
+            const BlockId j2 = singleJumpTarget(t2);
+            if (j1 == t2 && !blockWritesThisProp(fn.blocks[t1], thisParam, effectiveThis) &&
+                loops->depth(t2) == 0) {
+                cur = t2;
+                continue;
+            }
+            if (j2 == t1 && !blockWritesThisProp(fn.blocks[t2], thisParam, effectiveThis) &&
+                loops->depth(t1) == 0) {
+                cur = t1;
+                continue;
+            }
+            // Symmetric 1-hop diamond: both arms jump to `j1` and write the exact
+            // same ordered `this.<key>` sequence (including empty in both arms).
+            if (j1 != il::kNoBlock && j1 == j2 && j1 < fn.blocks.size() && loops->depth(j1) == 0) {
+                const auto k1 = collectBlockThisKeys(module_, fn.blocks[t1], thisParam, effectiveThis);
+                const auto k2 = collectBlockThisKeys(module_, fn.blocks[t2], thisParam, effectiveThis);
+                if (k1 == k2) {
+                    for (uint32_t keyIdx : k1) recordKey(keyIdx);
+                    cur = j1;
+                    continue;
+                }
+            }
+            break;
+        }
+        break;
+    }
+}
+
+void StaticEvidence::scanProtoMethods() {
+    const size_t numFns = module_.functions.size();
+    auto taintKey = [&](uint32_t keyIdx) {
+        if (keyIdx >= module_.keyConstants.size()) return;
+        MethodFact& mf = protoMethods_[keyIdx];
+        mf.conflict = true;
+        mf.callees.clear();
+    };
+    auto recordMethod = [&](uint32_t keyIdx, uint32_t calleeFn) {
+        if (keyIdx >= module_.keyConstants.size() || calleeFn >= numFns) return;
+        const std::string& key = module_.keyConstants[keyIdx];
+        if (!isNamedKey(key) || isBuiltinMethodName(key)) return;
+        MethodFact& mf = protoMethods_[keyIdx];
+        if (mf.conflict) return;
+        if (std::find(mf.callees.begin(), mf.callees.end(), calleeFn) != mf.callees.end()) return;
+        if (!mf.callees.empty()) {
+            mf.conflict = true;
+            mf.callees.clear();
+            return;
+        }
+        mf.callees.push_back(calleeFn);
+    };
+
+    for (size_t f = 0; f < numFns; ++f) {
+        const il::Function& fn = module_.functions[f];
+        if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
+
+        std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
+        std::vector<int32_t> depths;
+        computeModEnvDepths(fn, fnEnvDepthToMod_[f], depths);
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (inst.result != il::kNoValue && inst.result < defs.size()) defs[inst.result] = &inst;
+            }
+        }
+
+        auto calleeOfVal = [&](ValueId v) -> uint32_t {
+            if (v >= defs.size() || defs[v] == nullptr) return kNoFunction;
+            const il::Instruction* d = defs[v];
+            if ((d->op == il::Op::CreateFunction || d->op == il::Op::FunctionRef) &&
+                d->calleeIndex < numFns) {
+                return d->calleeIndex;
+            }
+            if ((d->op == il::Op::EnvGet || d->op == il::Op::EnvGetTdz) && !d->operands.empty() &&
+                d->operands[0] < depths.size() && depths[d->operands[0]] >= 0 &&
+                depths[d->operands[0]] == static_cast<int32_t>(d->envDepth)) {
+                auto it = envSlots_.find(d->envIndex);
+                if (it != envSlots_.end() && it->second.writes == 1 && it->second.callee < numFns) {
+                    return it->second.callee;
+                }
+            }
+            return kNoFunction;
+        };
+
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (inst.op == il::Op::MethodDef && inst.operands.size() >= 2 &&
+                    inst.keyIndex < module_.keyConstants.size()) {
+                    const uint32_t callee = calleeOfVal(inst.operands[1]);
+                    if (callee != kNoFunction) recordMethod(inst.keyIndex, callee);
+                    else taintKey(inst.keyIndex);
+                } else if (inst.op == il::Op::PropSet && inst.operands.size() >= 2 &&
+                           inst.keyIndex < module_.keyConstants.size()) {
+                    const ValueId recv = inst.operands[0];
+                    const ValueId val = inst.operands[1];
+                    const std::string& key = module_.keyConstants[inst.keyIndex];
+                    if (key == "prototype" && val < defs.size() && defs[val] != nullptr &&
+                        defs[val]->op == il::Op::ObjectLiteral && defs[val]->immI32 >= 0 &&
+                        static_cast<size_t>(defs[val]->immI32) < module_.objectLiterals.size()) {
+                        const il::Instruction& litInst = *defs[val];
+                        const auto& keys = module_.objectLiterals[litInst.immI32].keys;
+                        for (size_t k = 0; k < keys.size() && k < litInst.operands.size(); ++k) {
+                            const uint32_t callee = calleeOfVal(litInst.operands[k]);
+                            if (callee != kNoFunction) recordMethod(keys[k], callee);
+                            else taintKey(keys[k]);
+                        }
+                        continue;
+                    }
+                    const uint32_t callee = calleeOfVal(val);
+                    const bool isProtoRecv =
+                        recv < defs.size() && defs[recv] != nullptr && defs[recv]->op == il::Op::PropGet &&
+                        defs[recv]->keyIndex < module_.keyConstants.size() &&
+                        module_.keyConstants[defs[recv]->keyIndex] == "prototype";
+                    const bool isStaticFnRecv = calleeOfVal(recv) != kNoFunction;
+                    if (callee != kNoFunction && (isProtoRecv || isStaticFnRecv)) {
+                        recordMethod(inst.keyIndex, callee);
+                    } else {
+                        taintKey(inst.keyIndex);
+                    }
+                } else if (inst.op == il::Op::ObjectLiteral && inst.immI32 >= 0 &&
+                           static_cast<size_t>(inst.immI32) < module_.objectLiterals.size()) {
+                    const auto& keys = module_.objectLiterals[inst.immI32].keys;
+                    for (size_t k = 0; k < keys.size() && k < inst.operands.size(); ++k) {
+                        const uint32_t callee = calleeOfVal(inst.operands[k]);
+                        if (callee != kNoFunction) recordMethod(keys[k], callee);
+                        else taintKey(keys[k]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+std::optional<SitePlan> StaticEvidence::planMethod(const il::Instruction& inst, const FunctionFacts& facts,
+                                                   BlockId block, uint32_t index) const {
+    if (!facts.isHelper && (block >= facts.inLoop.size() || !facts.inLoop[block])) return std::nullopt;
+    if (inst.operands.empty() || inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
+    for (ValueId v : inst.operands) {
+        if (v >= facts.types.size() || facts.types[v] != il::Type::Dynamic) return std::nullopt;
+    }
+    auto it = protoMethods_.find(inst.keyIndex);
+    if (it == protoMethods_.end() || it->second.conflict || it->second.callees.size() != 1) {
+        return std::nullopt;
+    }
+    const uint32_t target = it->second.callees[0];
+    if (target >= module_.functions.size()) return std::nullopt;
+    const il::Function& calleeFn = module_.functions[target];
+    if (!functionMaySpeculate(calleeFn) || countFnInsts(calleeFn) > kMaxInlinableMethodInsts) {
+        return std::nullopt;
+    }
+    const size_t argc = inst.operands.size() - 1;
+    if (!directCallFits(module_, calleeFn, argc)) return std::nullopt;
+
+    SitePlan plan;
+    plan.kind = SiteKind::MethodProto;
+    plan.block = block;
+    plan.index = index;
+    plan.callee = target;
+    plan.calleesOpen = true;
+    return plan;
+}
+
+std::optional<SitePlan> StaticEvidence::planConstruct(const il::Instruction& inst, const FunctionFacts& facts,
+                                                      BlockId block, uint32_t index) const {
+    if (!facts.isHelper && (block >= facts.inLoop.size() || !facts.inLoop[block])) return std::nullopt;
+    if (inst.operands.empty()) return std::nullopt;
+    for (ValueId v : inst.operands) {
+        if (v >= facts.types.size() || facts.types[v] != il::Type::Dynamic) return std::nullopt;
+    }
+    const ValueId ctor = inst.operands[0];
+    if (ctor >= facts.knownCallee.size() || facts.knownCallee[ctor] == kNoFunction) return std::nullopt;
+    const uint32_t target = facts.knownCallee[ctor];
+    if (target >= module_.functions.size() ||
+        !constructFits(module_, module_.functions[target], inst.operands.size() - 1)) {
+        return std::nullopt;
+    }
+    SitePlan plan;
+    plan.kind = SiteKind::Construct;
+    plan.block = block;
+    plan.index = index;
+    plan.callee = target;
+    return plan;
+}
+
+void StaticEvidence::collectCallTargets(const il::Instruction& inst,
+                                        const std::vector<const il::Instruction*>& defs,
+                                        const std::vector<int32_t>& depths,
+                                        std::vector<uint32_t>& out, uint32_t& specSites) const {
+    const size_t numFns = module_.functions.size();
+    auto resolveDirect = [&](ValueId calleeVal, bool allowMath) {
+        if (calleeVal >= defs.size()) return;
+        const il::Instruction* cd = defs[calleeVal];
+        if (cd == nullptr) return;
+        if ((cd->op == il::Op::CreateFunction || cd->op == il::Op::FunctionRef) &&
+            cd->calleeIndex < numFns) {
+            out.push_back(cd->calleeIndex);
+            ++specSites;
+        } else if ((cd->op == il::Op::EnvGet || cd->op == il::Op::EnvGetTdz) &&
+                   !cd->operands.empty() && cd->operands[0] < depths.size() &&
+                   depths[cd->operands[0]] >= 0 &&
+                   depths[cd->operands[0]] == static_cast<int32_t>(cd->envDepth)) {
+            auto it = envSlots_.find(cd->envIndex);
+            if (it != envSlots_.end() && it->second.writes == 1 && it->second.callee != kNoFunction) {
+                out.push_back(it->second.callee);
+                ++specSites;
+            } else if (allowMath && it != envSlots_.end() && it->second.writes == 1 &&
+                       it->second.mathIntrinsic >= 0) {
+                ++specSites;
+            }
+        }
+    };
+
+    if (inst.op == il::Op::Call && inst.calleeIndex < numFns) {
+        out.push_back(inst.calleeIndex);
+        ++specSites;
+    } else if (inst.op == il::Op::DynamicCall && inst.operands.size() >= 2) {
+        resolveDirect(inst.operands[0], true);
+    } else if (inst.op == il::Op::Construct && !inst.operands.empty()) {
+        resolveDirect(inst.operands[0], false);
+    } else if (inst.op == il::Op::MethodCall && !inst.operands.empty() &&
+               inst.keyIndex < module_.keyConstants.size()) {
+        if (inst.operands[0] < defs.size()) {
+            const il::Instruction* rd = defs[inst.operands[0]];
+            if (rd != nullptr && rd->op == il::Op::GlobalGet &&
+                rd->keyIndex < module_.keyConstants.size() &&
+                pinnedIntrinsicForKey(module_.keyConstants[rd->keyIndex],
+                                      module_.keyConstants[inst.keyIndex]) >= 0) {
+                ++specSites;
+                return;
+            }
+        }
+        auto it = protoMethods_.find(inst.keyIndex);
+        if (it != protoMethods_.end() && !it->second.conflict && it->second.callees.size() == 1) {
+            out.push_back(it->second.callees[0]);
+            ++specSites;
+        }
+    }
+}
+
+}  // namespace bronze::opt::speculate

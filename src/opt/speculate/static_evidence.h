@@ -45,6 +45,7 @@ public:
         std::vector<uint8_t> inLoop;        // by BlockId
         std::vector<uint8_t> valTag;        // by ValueId (ValTag)
         std::vector<uint8_t> mayBeNonNumeric;  // by ValueId (saw non-numeric arg at a call site)
+        std::vector<uint8_t> mayBeNonView;     // by ValueId (saw non-TypedArray concrete arg at a call site)
         std::vector<int32_t> viewKind;      // by ValueId (kNoViewKind or TA kind)
         std::vector<uint8_t> isDenseArray;  // by ValueId
         std::vector<uint8_t> isString;      // by ValueId
@@ -62,16 +63,22 @@ public:
                                        BlockId block, uint32_t index) const;
     std::optional<SitePlan> planCall(const il::Instruction& inst, const FunctionFacts& facts,
                                      BlockId block, uint32_t index) const;
+    std::optional<SitePlan> planMethod(const il::Instruction& inst, const FunctionFacts& facts,
+                                       BlockId block, uint32_t index) const;
+    std::optional<SitePlan> planConstruct(const il::Instruction& inst, const FunctionFacts& facts,
+                                          BlockId block, uint32_t index) const;
     std::optional<SitePlan> planPropSlot(const il::Instruction& inst, const FunctionFacts& facts,
                                          bool write, BlockId block, uint32_t index) const;
 
-    // Shared helpers used across static_evidence.cpp and static_evidence_plan.cpp.
+    // Shared helpers used across static_evidence.cpp, static_evidence_plan.cpp,
+    // and static_evidence_proto.cpp.
     static bool isInt32Constant(double d) {
         return d >= -2147483648.0 && d <= 2147483647.0 &&
                static_cast<double>(static_cast<int32_t>(d)) == d && !(d == 0.0 && std::signbit(d));
     }
     static bool isBitwiseOp(il::Op op);
     static bool isStrictNumericOp(il::Op op);
+    static bool isBuiltinMethodName(const std::string& name);
     static void computeModEnvDepths(const il::Function& fn, int32_t entryEnvDepth, std::vector<int32_t>& depths);
 
 private:
@@ -113,6 +120,7 @@ private:
         bool isArray = false;
         bool arrayConflict = false;
         bool sawNonNumeric = false;
+        bool sawNonView = false;
     };
 
     struct ClosureEnvSlotFact {
@@ -121,11 +129,25 @@ private:
         bool viewConflict = false;
         uint8_t valTag = TagUnknown;
         bool tagConflict = false;
+        uint32_t callee = kNoFunction;
+        bool calleeConflict = false;
+    };
+
+    struct MethodFact {
+        std::vector<uint32_t> callees;  // 1 unique module callee
+        bool conflict = false;
     };
 
     int32_t typedArrayKindForName(const std::string& name) const;
     int32_t pinnedIntrinsicForKey(const std::string& globalName, const std::string& key) const;
     void scanModuleFacts();
+    void scanConstructorOwnSlots(const il::Function& fn,
+                                 const std::vector<const il::Instruction*>& defs);
+    void scanProtoMethods();
+    void collectCallTargets(const il::Instruction& inst,
+                            const std::vector<const il::Instruction*>& defs,
+                            const std::vector<int32_t>& depths,
+                            std::vector<uint32_t>& out, uint32_t& specSites) const;
     void selectEligibleFunctions();
     void propagateCallArgFacts();
 
@@ -133,6 +155,7 @@ private:
     std::vector<int32_t> fnEnvDepthToMod_;
     std::unordered_map<uint32_t, EnvSlotFact> envSlots_;
     std::unordered_map<uint32_t, PropFact> propFacts_;
+    std::unordered_map<uint32_t, MethodFact> protoMethods_;
     std::vector<uint8_t> fnHasBigInt_;
     std::vector<uint8_t> eligible_;
     std::vector<uint8_t> isHelper_;
