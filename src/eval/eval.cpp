@@ -343,12 +343,14 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     config.harvestEvidence = evidence;
 
     if (options.livesForProcess && !evidence && options.moduleHandleOut == nullptr &&
-        !options.moduleRegistry && ilModule->functions.size() <= 2500) {
+        !options.moduleRegistry && ilModule->functions.size() <= 3200) {
+        const size_t nFns = ilModule->functions.size();
         opt::OptimizeOptions optOpts;
         optOpts.verify = false;
         optOpts.diags = &diags;
         optOpts.speculate.staticFallback = true;
-        optOpts.inlining.enabled = false;
+        optOpts.inlining.enabled = (nFns <= 600);
+        optOpts.redundancyOnlySpeculated = (nFns > 600);
         const opt::OptimizeResult optRes = opt::optimizeModule(*ilModule, nullptr, optOpts);
         if (!optRes.ok) return nullptr;
         timer.mark("opt");

@@ -201,6 +201,7 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
     RedundancyOptions redundancy;
     redundancy.maxRounds = options.maxRounds;
     redundancy.hoistLoops = options.hoistLoops;
+    redundancy.onlySpeculated = options.redundancyOnlySpeculated;
     redundancy.threads = options.threads;
     // runRedundancyModule fills namedResumeIds per G from the surviving
     // leaves; without a speculated function there is no resume point to drop.

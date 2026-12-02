@@ -109,6 +109,10 @@ struct RedundancyOptions {
     // would go.
     bool removeUnnamedResumePoints = false;
     std::vector<uint32_t> namedResumeIds;
+    // When true, run full redundancy only on speculated functions and the
+    // generic functions they resume into (skipping unspeculated cold functions
+    // during interactive `bronze run` startup).
+    bool onlySpeculated = false;
     // Threads runRedundancyModule may run functions on (0: the machine's).
     // The pass reads only the function it is given, the module's tables and,
     // for a speculated function, its generic function, which the module walk

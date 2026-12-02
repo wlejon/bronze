@@ -138,6 +138,19 @@ RedundancyStats runRedundancyModule(il::Module& module, const RedundancyOptions&
         runRedundancyWithAlias(module, module.functions[i], options, &moduleAlias, &s);
     });
     const std::map<uint32_t, std::vector<uint32_t>> named = namedResumeIds(module);
+    if (options.onlySpeculated) {
+        std::vector<uint8_t> hasSpec(module.functions.size(), 0);
+        for (uint32_t s : speculated) {
+            const uint32_t g = module.functions[s].speculatedFrom;
+            if (g < hasSpec.size()) hasSpec[g] = 1;
+        }
+        std::vector<uint32_t> resumedGeneric;
+        resumedGeneric.reserve(speculated.size());
+        for (uint32_t i : generic) {
+            if (hasSpec[i] || named.find(i) != named.end()) resumedGeneric.push_back(i);
+        }
+        generic = std::move(resumedGeneric);
+    }
     runAll(generic, [&](uint32_t i, RedundancyStats& s) {
         RedundancyOptions forG = options;
         const auto it = named.find(i);
