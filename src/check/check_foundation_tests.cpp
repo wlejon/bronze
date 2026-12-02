@@ -857,6 +857,28 @@ TEST_CASE("where the inits make their objects differently, only a store of the f
     REQUIRE(stored);
     CHECK_MESSAGE(stored->status != check::EquivStatus::Equivalent, "stored: ", stored->detail);
     CHECK_MESSAGE(stored->status != check::EquivStatus::Bounded, "stored: ", stored->detail);
+
+    // Two objects alike, made in the other order: `__mod_0` is `a` in one
+    // and `b` in the other, and the host holds each where it can tell them.
+    const char* swapOld =
+        "const a = { v: 1 }; const b = { v: 1 };\n"
+        "globalThis.keepA = a; globalThis.keepB = b;\n"
+        "export function branchy(x) { if (x > 0) globalThis.ext(a); return 1; }\n"
+        "export function straight(x) { globalThis.ext(a); return 1; }\n"
+        "export function readBack(x) { if (x > 0) globalThis.ext(); return a.v; }\n";
+    const char* swapNew =
+        "const b = { v: 1 }; const a = { v: 1 };\n"
+        "globalThis.keepA = a; globalThis.keepB = b;\n"
+        "export function branchy(x) { if (x > 0) globalThis.ext(b); return 1; }\n"
+        "export function straight(x) { globalThis.ext(b); return 1; }\n"
+        "export function readBack(x) { if (x > 0) globalThis.ext(); return b.v; }\n";
+    auto swap = check::proveSourceEquiv(swapOld, swapNew);
+    for (const char* n : {"branchy", "straight", "readBack"}) {
+        const auto* f = equivOf(swap, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
 }
 
 TEST_CASE("a product that may pass 2^53 is compared over doubles where the strings made meet no +") {
