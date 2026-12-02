@@ -874,6 +874,33 @@ TEST_CASE("module init's test of a host value merges its arms: what either arm d
           "h");
 }
 
+TEST_CASE("a typed array made of a length keeps it through calls outside; one over a host's buffer does not") {
+    auto fixedRep = check::proveSourceEquiv(
+        "const E = new Float64Array(3);\nexport function f() { globalThis.ext(E); return E.length; }\n",
+        "const E = new Float64Array(3);\nexport function f() { globalThis.ext(E); return 3; }\n");
+    const auto* f = equivOf(fixedRep, "f");
+    REQUIRE(f);
+    CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, "f: ", f->detail);
+    // (A resizable buffer's view tracks its length.)
+    auto bufRep = check::proveSourceEquiv(
+        "const B = new Float64Array(globalThis.buf); const n = B.length;\n"
+        "export function g() { globalThis.ext(B); return B.length; }\n",
+        "const B = new Float64Array(globalThis.buf); const n = B.length;\n"
+        "export function g() { globalThis.ext(B); return n; }\n");
+    // Each side of a branch makes its first object: a typed array on one, an
+    // array (whose length a call may change) on the other.
+    auto sides = check::proveSourceEquiv(
+        "export function h(c) { const a = c ? new Float64Array(2) : [1, 2]; globalThis.ext(a); return a.length; }\n",
+        "export function h(c) { const a = c ? new Float64Array(2) : [1, 2]; globalThis.ext(a); return 2; }\n");
+    const auto* h = equivOf(sides, "h");
+    REQUIRE(h);
+    CHECK_MESSAGE(h->status != check::EquivStatus::Equivalent, "h: ", h->detail);
+    const auto* g = equivOf(bufRep, "g");
+    REQUIRE(g);
+    CHECK_MESSAGE(g->status != check::EquivStatus::Equivalent, "g: ", g->detail);
+    CHECK_MESSAGE(g->status != check::EquivStatus::Bounded, "g: ", g->detail);
+}
+
 TEST_CASE("a function's prototype is its own object, and setting an object's prototype is not nothing") {
     // `A.prototype` was undefined, the same as `B.prototype`.
     auto store = check::proveSourceEquiv(

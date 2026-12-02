@@ -107,6 +107,7 @@ SymEvalOutcome SymbolicIlBuilder::evalFunction(const il::Function& fn,
         initState.heap.world = callerHeap->world;
         initState.heap.startWorld = callerHeap->startWorld;
         initState.heap.escapedLocals = callerHeap->escapedLocals;
+        initState.heap.fixedLength = callerHeap->fixedLength;
     } else if (inlineDepth == 0) {
         for (const auto& [from, to] : seedAliases_) initState.heap.propObjAliases[from] = to;
         initState.heap.startWorld = initState.heap.world;
@@ -597,7 +598,7 @@ void SymbolicIlBuilder::initModuleState() {
         moduleState_.heap.propFuncEnvs = std::move(out.finalHeap.propFuncEnvs);
         moduleState_.heap.propGlobalRefs = std::move(out.finalHeap.propGlobalRefs);
         moduleState_.heap.localObjCounter = out.finalHeap.localObjCounter;
-        // The calls outside it made: a function's first is after them.
+        moduleState_.heap.fixedLength = std::move(out.finalHeap.fixedLength);        // The calls outside it made: a function's first is after them.
         moduleState_.heap.world = out.finalHeap.world;
         // Which variable and field holds each object it made.
         std::vector<std::string> held;
@@ -737,14 +738,10 @@ void SymbolicIlBuilder::initModuleState() {
         };
         std::set<std::string> roots;
         const SymState& ms = moduleState_;
-        // An object's root; a module variable's own path (`__env<N>.<slot>`).
+        // The path written (an element at a computed index: its array's).
         auto rootOf = [](const std::string& p) {
-            if (p.rfind("__env", 0) == 0 || p.rfind("__local_env", 0) == 0) {
-                const size_t d1 = p.find('.');
-                const size_t d2 = d1 == std::string::npos ? d1 : p.find_first_of(".[", d1 + 1);
-                return d2 == std::string::npos ? p : p.substr(0, d2);
-            }
-            return SymbolicHeapState::rootOfPath(p);
+            const size_t sym = p.find("[@");
+            return sym == std::string::npos ? p : p.substr(0, sym);
         };
         for (const auto& [p, v] : ms.heap.writes)
             if (reaches(v)) roots.insert(rootOf(p));
@@ -1351,6 +1348,7 @@ SymEvalOutcome SymbolicIlBuilder::invokeCallee(const il::Function& callee,
     state.heap.writeKinds = std::move(sub.finalHeap.writeKinds);
     state.heap.world = sub.finalHeap.world;
     state.heap.escapedLocals = std::move(sub.finalHeap.escapedLocals);
+    state.heap.fixedLength = std::move(sub.finalHeap.fixedLength);
     if (calleeThrew != zero1_) noteThrow(state, calleeThrew, state.heap);
     if (calleeThrew < ctx_.nodes().size() && ctx_.nodes()[calleeThrew].op == BVOp::Const &&
         ctx_.nodes()[calleeThrew].imm != 0) {
@@ -1483,6 +1481,23 @@ SymEvalOutcome SymbolicIlBuilder::evalConstructOp(const il::Instruction& inst,
                                 ctorEnv, inlineDepth, state, false, true);
         }
     }
+    // A typed array made of nothing, a length or an array literal.
+    bool typed = false;
+    if (ctorIdx == UINT32_MAX && !inst.operands.empty()) {
+        if (auto g = state.globalRefs.find(inst.operands[0]); g != state.globalRefs.end()) {
+            static const std::set<std::string> kTyped = {
+                "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+                "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"};
+            typed = kTyped.count(g->second) > 0;
+        }
+    }
+    if (typed) {
+        const bool fixed =
+            inst.operands.size() < 2 || state.arrayValues.count(inst.operands[1]) ||
+            (state.heap.lookupObjPath(inst.operands[1]).empty() && !state.globalRefs.count(inst.operands[1]) &&
+             !isOpaqueResult(toBV64(getVal(state, inst.operands[1]))) &&
+             effKind(state, inst.operands[1]) == kindConst(kKindNumber));
+        if (fixed) state.heap.fixedLength.insert(state.heap.resolveObjPath(localPath));    }
     if (inst.operands.size() >= 2) {
         il::ValueId arg1 = inst.operands[1];
         auto arrIt = state.arrayValues.find(arg1);
@@ -2366,12 +2381,18 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
     const BVNodeId kind = ctx_.make_uf("kind:" + name, {after}, kKindWidth);
     const BVNodeId threw = ctx_.make_uf("throws:" + name, {after}, 1);
 
-    // After it, what it could reach is unknown (SymbolicHeapState::world).
+    // After it, what it could reach is unknown (SymbolicHeapState::world),
+    // but for a typed array's fixed length.
+    auto fixedLen = [&](const std::string& p) {
+        static const std::string kLen = ".length";
+        return p.size() > kLen.size() && p.compare(p.size() - kLen.size(), kLen.size(), kLen) == 0 &&
+               heap.fixedLength.count(p.substr(0, p.size() - kLen.size())) > 0;
+    };
     for (auto it = heap.writes.begin(); it != heap.writes.end();) {
-        it = reachable(it->first) ? heap.writes.erase(it) : std::next(it);
+        it = reachable(it->first) && !fixedLen(it->first) ? heap.writes.erase(it) : std::next(it);
     }
     for (auto it = heap.writeKinds.begin(); it != heap.writeKinds.end();) {
-        it = reachable(it->first) ? heap.writeKinds.erase(it) : std::next(it);
+        it = reachable(it->first) && !fixedLen(it->first) ? heap.writeKinds.erase(it) : std::next(it);
     }
     for (auto it = heap.propObjAliases.begin(); it != heap.propObjAliases.end();) {
         it = reachable(it->first) ? heap.propObjAliases.erase(it) : std::next(it);

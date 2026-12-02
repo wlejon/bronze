@@ -109,8 +109,7 @@ void SymbolicHeapTable::markStringRoot(const std::string& basePath) {
 void SymbolicHeapTable::markArrayRoot(const std::string& basePath) {
     if (basePath.empty()) return;
     arrayRoots_.insert(basePath);
-    usedBoundedArrayLen_ = true;
-}
+    usedBoundedArrayLen_ = true;}
 
 void SymbolicHeapTable::seedFixedArray(const std::string& basePath,
                                        uint32_t len,
@@ -231,6 +230,10 @@ bool SymbolicHeapState::fieldAfterCalls(const SymbolicHeapTable& table, const st
     if (own && !escapedLocals.count(root)) return false;
     const size_t dot = path.rfind('.');
     const std::string base = dot == std::string::npos ? path : path.substr(0, dot);
+    // A typed array's length, made fixed, no call changes.
+    if (dot != std::string::npos && path.compare(dot, std::string::npos, ".length") == 0 &&
+        fixedLength.count(base))
+        return false;
     return !isStringPath(base) && !table.isStringRoot(base) && base.rfind("__strlit_", 0) != 0;
 }
 
@@ -631,6 +634,7 @@ bool SymbolicHeapState::evalPropGet(SymbolicHeapTable& table,
     if (it == objPaths.end() || key.empty()) return false;
     std::string recvBase = resolveObjPath(it->second);
     table.noteReceiver(recvBase);
+    table.noteInitRead(recvBase + "." + key);   // (before init's taint is set, none)
     std::string path = recvBase + "." + key;
     // A call outside the module may have put another object in the field.
     const bool afterCalls = fieldAfterCalls(table, path);
@@ -800,6 +804,7 @@ bool SymbolicHeapState::evalElemGet(SymbolicHeapTable& table,
         if (it != objPaths.end()) {
             std::string base = resolveObjPath(it->second);
             table.noteReceiver(base);
+            table.noteInitRead(base);   // (every element, and its length)
             if (table.hasSymbolicArray(base)) {
                 auto saIt = symArrays.find(base);
                 BVNodeId curArr = (saIt != symArrays.end()) ? saIt->second : table.getSymbolicArrayVar(base);
@@ -1054,6 +1059,23 @@ SymbolicHeapState SymbolicHeapState::mergeBranches(SymbolicHeapTable& table,
     for (const auto& s : fHeap.stringPaths) merged.stringPaths.insert(s);
     for (const auto& a : fHeap.arrayPaths) merged.arrayPaths.insert(a);
     merged.localObjCounter = std::max(tHeap.localObjCounter, fHeap.localObjCounter);
+    // Fixed where it is on both sides, or where one side made it and the
+    // other made no object of that name (`__local_<n>` counts objects made:
+    // the other side's n-th may be another object).
+    auto madeOnlyBy = [](const std::string& p, const SymbolicHeapState& other) {
+        for (const char* pre : {"__local_", "__mod_"}) {
+            const size_t n = std::strlen(pre);
+            if (p.compare(0, n, pre) != 0 || p.size() == n) continue;
+            if (p.find_first_not_of("0123456789", n) != std::string::npos) return false;
+            return std::stoul(p.substr(n)) >= other.localObjCounter;
+        }
+        return false;
+    };
+    merged.fixedLength.clear();
+    for (const auto& p : tHeap.fixedLength)
+        if (fHeap.fixedLength.count(p) || madeOnlyBy(p, fHeap)) merged.fixedLength.insert(p);
+    for (const auto& p : fHeap.fixedLength)
+        if (madeOnlyBy(p, tHeap)) merged.fixedLength.insert(p);
     for (const auto& l : fHeap.escapedLocals) merged.escapedLocals.insert(l);
     if (tHeap.world != fHeap.world) {
         BVNodeId tw = tHeap.world != 0 ? tHeap.world : table.worldStart();

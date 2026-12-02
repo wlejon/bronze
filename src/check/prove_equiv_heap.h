@@ -201,14 +201,24 @@ public:
         initBoundedRoots_.insert(roots.begin(), roots.end());
         initBoundedWorld_ = initBoundedWorld_ || world;
     }
-    // (An entry naming a module variable, `__env<N>.<slot>`, is that variable
-    // alone; any other is an object's root.)
+    // Whether a read of `path` (a field, a variable, or all under one: an
+    // element at a computed index, a sequence) reads what init built from the
+    // bounded model: one of the paths it wrote so (an element at a computed
+    // index stands for every element of its array), or one under one.
     bool initBoundedAt(const std::string& path) const {
         if (initBoundedRoots_.empty()) return false;
-        size_t cut = path.find_first_of(".[");
-        if (cut != std::string::npos && (path.rfind("__env", 0) == 0 || path.rfind("__local_env", 0) == 0))
-            cut = path.find_first_of(".[", cut + 1);
-        return initBoundedRoots_.count(cut == std::string::npos ? path : path.substr(0, cut)) > 0;
+        // At or under one.
+        for (size_t i = 0; i <= path.size(); ++i) {
+            if (i < path.size() && path[i] != '.' && path[i] != '[') continue;
+            if (initBoundedRoots_.count(path.substr(0, i))) return true;
+        }
+        // One under it.
+        for (const char* sep : {".", "["}) {
+            const std::string pre = path + sep;
+            auto it = initBoundedRoots_.lower_bound(pre);
+            if (it != initBoundedRoots_.end() && it->compare(0, pre.size(), pre) == 0) return true;
+        }
+        return false;
     }
     void noteInitRead(const std::string& path) {
         if (!initBoundedAt(path)) return;
@@ -255,7 +265,6 @@ public:
     // whose aliasing compareIlFunctionPair enumerates.
     void noteReceiver(const std::string& path) {
         receivers_.insert(path);
-        noteInitRead(path);
     }
     void noteWritten(const std::string& path) { written_.insert(path); }
     const std::set<std::string>& receivers() const { return receivers_; }
@@ -367,6 +376,10 @@ struct SymbolicHeapState {
     // store to: each holds, on every path, what init left there or what a
     // call outside left (SymbolicIlBuilder::dropUnchangedModuleFields).
     std::set<std::string> leftAsFound;
+    // Typed arrays this path made of a length or an array (not over a
+    // buffer, which may be resizable): each one's length is what it was made
+    // with, for good, whatever a call outside does.
+    std::set<std::string> fixedLength;
 
     // Whether an unwritten field at `path` may have been changed by a call
     // outside the module: some call was made, and the object is not one the
