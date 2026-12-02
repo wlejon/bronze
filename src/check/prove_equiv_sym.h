@@ -387,6 +387,14 @@ private:
                               uint32_t inlineDepth,
                               SymState& state,
                               il::BlockId& outJoinBlk);
+    bool tryMergeInitDiamond(const il::Function& fn,
+                             il::BlockId curBlkId,
+                             const il::Instruction& branchInst,
+                             brass::verify::BVNodeId condNode,
+                             uint32_t steps,
+                             uint32_t inlineDepth,
+                             SymState& state,
+                             il::BlockId& outJoinBlk);
     // A call outside the module (SymbolicHeapTable::opaqueCalls): `name`
     // keys its functions, `method` is the name a module function would have
     // (a call by a name the module defines is refused with `refusal`), and

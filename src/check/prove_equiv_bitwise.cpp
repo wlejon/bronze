@@ -494,6 +494,10 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                                     (inlineDepth > 0 && !fn.name.empty() ? " (in " + fn.name + ")" : std::string()),
                                 false, zero64_, {}, {}, zero1_};
                     }
+                    // A function's own prototype, where nothing set it: an
+                    // object of that function's (`A.prototype` is not
+                    // `B.prototype`, nor undefined).
+                    bool ownPrototype = false;
                     if (key == "prototype" && state.funcRefs.count(inst.operands[0])) {
                         uint32_t cIdx = state.funcRefs[inst.operands[0]];
                         std::string pPath = state.heap.lookupObjPath(inst.result);
@@ -502,6 +506,11 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                             state.ctorToProto[cIdx] = pPath;
                             state.heap.propFuncRefs[pPath + ".constructor"] = cIdx;
                             state.moduleCtorIdx = cIdx;
+                            if (isUndefProp && !state.heap.writes.count(pPath)) {
+                                propVal = heapTable_.getObjectToken(pPath);
+                                isUndefProp = false;
+                                ownPrototype = true;
+                            }
                         }
                     }
                     if (propVal < ctx_.nodes().size() && ctx_.nodes()[propVal].op == BVOp::Const &&
@@ -512,6 +521,7 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     if (isUndefProp) state.undefValues.insert(inst.result);
                     state.values[inst.result] = propVal;
                     loadKind(state, inst.operands[0], key, inst.result);
+                    if (ownPrototype) setKind(state, inst.result, kindConst(kKindNumber));
                     if (const BVNodeId rk = effKind(state, inst.operands[0]); rk != kindConst(kKindNumber)) {
                         // A field of undefined or null: it throws.
                         if (const BVNodeId n = nullishKind(rk); n != zero1_) noteThrow(state, n, state.heap);

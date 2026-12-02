@@ -836,6 +836,66 @@ TEST_CASE("an element written at an unknown index is what a read of any index it
     }
 }
 
+TEST_CASE("module init's test of a host value merges its arms: what either arm did is still compared") {
+    auto notEq = [](const char* a, const char* b, const char* fn) {
+        auto rep = check::proveSourceEquiv(a, b);
+        const auto* r = equivOf(rep, fn);
+        REQUIRE(r);
+        CHECK_MESSAGE(r->status != check::EquivStatus::Equivalent, fn, ": ", r->detail);
+        CHECK_MESSAGE(r->status != check::EquivStatus::Bounded, fn, ": ", r->detail);
+        auto self = check::proveSourceEquiv(a, a);
+        const auto* s = equivOf(self, fn);
+        REQUIRE(s);
+        CHECK_MESSAGE(s->status == check::EquivStatus::Equivalent, fn, " (self): ", s->detail);
+    };
+    // A variable one arm sets.
+    notEq("let n = 0;\n"
+          "function A() { return 1; }\n"
+          "{ const p = globalThis.AProto; if (p !== undefined) { Object.setPrototypeOf(p, A.prototype); n = 1; } }\n"
+          "export function f() { return n; }\n",
+          "let n = 0;\n"
+          "function A() { return 1; }\n"
+          "{ const p = globalThis.AProto; if (p !== undefined) { Object.setPrototypeOf(p, A.prototype); n = 2; } }\n"
+          "export function f() { return n; }\n",
+          "f");
+    // A call outside one arm makes.
+    notEq("{ const p = globalThis.AProto; if (p !== undefined) globalThis.poke(p); }\n"
+          "export function g() { return globalThis.ext(); }\n",
+          "{ const p = globalThis.AProto; if (p !== undefined) globalThis.other(p); }\n"
+          "export function g() { return globalThis.ext(); }\n",
+          "g");
+    // A prototype one arm sets (the host may read it in any call).
+    notEq("function A() { return 1; }\nfunction B() { return 2; }\n"
+          "{ const p = globalThis.AProto; if (p !== undefined) Object.setPrototypeOf(p, A.prototype); }\n"
+          "export function h() { return globalThis.ext(); }\n",
+          "function A() { return 1; }\nfunction B() { return 2; }\n"
+          "{ const p = globalThis.AProto; if (p !== undefined) Object.setPrototypeOf(p, B.prototype); }\n"
+          "export function h() { return globalThis.ext(); }\n",
+          "h");
+}
+
+TEST_CASE("a function's prototype is its own object, and setting an object's prototype is not nothing") {
+    // `A.prototype` was undefined, the same as `B.prototype`.
+    auto store = check::proveSourceEquiv(
+        "function A() { return 1; }\nfunction B() { return 2; }\nglobalThis.P = A.prototype;\n"
+        "export function k() { return globalThis.ext(); }\n",
+        "function A() { return 1; }\nfunction B() { return 2; }\nglobalThis.P = B.prototype;\n"
+        "export function k() { return globalThis.ext(); }\n");
+    const auto* k = equivOf(store, "k");
+    REQUIRE(k);
+    CHECK_MESSAGE(k->status != check::EquivStatus::Equivalent, "k: ", k->detail);
+    // `Object.setPrototypeOf(o, p)` was taken to change nothing.
+    auto inFn = check::proveSourceEquiv(
+        "function A() { return 1; }\nfunction B() { return 2; }\n"
+        "export function f(o) { Object.setPrototypeOf(o, A.prototype); return 0; }\n",
+        "function A() { return 1; }\nfunction B() { return 2; }\n"
+        "export function f(o) { Object.setPrototypeOf(o, B.prototype); return 0; }\n");
+    const auto* f = equivOf(inFn, "f");
+    REQUIRE(f);
+    CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, "f: ", f->detail);
+    CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, "f: ", f->detail);
+}
+
 TEST_CASE("a field of a host global is what the host holds, unknown and the same in both; a write to one is compared") {
     // `globalThis.count` read as the constant 1 (the value a method
     // reference was given), so `globalThis.count > 9 ? 1 : 0` was proven

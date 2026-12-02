@@ -684,10 +684,19 @@ void SymbolicIlBuilder::initModuleState() {
     }
     moduleState_.heap.initWrites = std::make_shared<const std::map<std::string, BVNodeId>>(
         moduleState_.heap.writes.begin(), moduleState_.heap.writes.end());
-    // What init left in its objects and the host's globals: a function that
-    // leaves it so has not changed it (dropUnchangedModuleFields).
+    // What init left in its objects and the host's (a global, or one a
+    // global holds: what init recorded of `Object.setPrototypeOf(host.P, ..)`):
+    // a function that leaves it so has not changed it
+    // (dropUnchangedModuleFields).
+    auto hostOwned = [](const std::string& p) {
+        if (isHostGlobalPath(p)) return true;
+        static const char* const kOurs[] = {"__local_", "__fn_", "__module_this", "__env", "__ret", "arg_", "this"};
+        for (const char* o : kOurs)
+            if (p.rfind(o, 0) == 0) return false;
+        return true;
+    };
     for (const auto& [p, v] : moduleState_.heap.writes) {
-        if (p.rfind("__mod_", 0) != 0 && !isHostGlobalPath(p)) continue;
+        if (p.rfind("__mod_", 0) != 0 && !hostOwned(p)) continue;
         moduleInitFields_[p] = v;
         auto kIt = moduleState_.heap.writeKinds.find(p);
         if (kIt != moduleState_.heap.writeKinds.end()) moduleInitFieldKinds_[p] = kIt->second;
@@ -2719,8 +2728,7 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
             if (recorded) {
                 if (!changedName.empty()) initChangedNames_[target].insert(changedName);
                 const std::string at = target + ".__init_def" + std::to_string(initDefs_[target]++);
-                for (const auto& [f, v] : rec) state.heap.writes[at + "." + f] = v;
-                returnTarget();
+                for (const auto& [f, v] : rec) state.heap.writes[at + "." + f] = v;                returnTarget();
                 return {true, {}, false, zero64_, {}, {}, zero1_};
             }
         }

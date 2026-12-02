@@ -307,11 +307,6 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
             }
             return true;
         }
-        if (method == "setPrototypeOf" && operands.size() >= 2) {
-            outVal = opVals[1];
-            heap.propagateAlias(operands[1], resultId);
-            return true;
-        }
         if (method == "create") {
             outVal = heap.createLocalObject(heapTable, resultId);
             return true;
