@@ -752,7 +752,10 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
     compiler.set_sched_options(schedOpts);
     compiler.set_enable_trace_layout(optimize);
     compiler.set_enable_mir_opts(optimize);
-    compiler.set_enable_cold_splitting(optimize && target.is_x64());
+    // Not on Windows: a JS exception thrown through split code there is not
+    // caught (the process ends with the C++ exception unhandled, 0xE06D7363),
+    // so the code's .pdata/.xdata do not unwind a split function right yet.
+    compiler.set_enable_cold_splitting(optimize && target.is_x64() && !target.is_windows());
     if (optimize) {
         brass::object::FunctionPlacement placement =
             buildFunctionPlacement(module, uniqueNames, *mirMod, entrySymbol_);
