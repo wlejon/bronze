@@ -114,3 +114,27 @@ function wideLoop(n) {
   return acc;
 }
 console.log("wide=" + wideLoop(20));
+
+// 6. Module-env TypedArray constructor alias + .subarray() + bool-arg helper (fflate pattern)
+var U8Alias = Uint8Array;
+var U16Alias = Uint16Array;
+function writeBitHelper(dst, pos, val) {
+  var o = pos / 8 | 0;
+  dst[o] |= val << (pos & 7);
+}
+function aliasSubarrayLoop(n, finalFlag) {
+  var buf = new U8Alias(n + 8);
+  var view = buf.subarray(4);
+  var freq = new U16Alias(16);
+  var p = 0;
+  writeBitHelper(view, p++, finalFlag);
+  for (var i = 0; i < n; i++) {
+    writeBitHelper(view, p, (i & 3));
+    p += 2;
+    freq[i & 15] += view[i & 7];
+  }
+  var sum = 0;
+  for (var i = 0; i < 16; i++) sum += freq[i];
+  return sum;
+}
+console.log("alias=" + aliasSubarrayLoop(32, true) + "," + aliasSubarrayLoop(32, false));

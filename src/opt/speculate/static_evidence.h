@@ -44,6 +44,7 @@ public:
         std::vector<il::Type> types;        // by ValueId
         std::vector<uint8_t> inLoop;        // by BlockId
         std::vector<uint8_t> valTag;        // by ValueId (ValTag)
+        std::vector<uint8_t> mayBeNonNumeric;  // by ValueId (saw non-numeric arg at a call site)
         std::vector<int32_t> viewKind;      // by ValueId (kNoViewKind or TA kind)
         std::vector<uint8_t> isDenseArray;  // by ValueId
         std::vector<uint8_t> isString;      // by ValueId
@@ -82,6 +83,8 @@ private:
         bool mathConflict = false;
         int32_t viewKind = kNoViewKind;
         bool viewConflict = false;
+        int32_t ctorViewKind = kNoViewKind;
+        bool ctorViewConflict = false;
         bool isArray = false;
         bool arrayConflict = false;
         uint8_t numTagMask = 0;  // kTagInt / kTagDouble
@@ -96,6 +99,8 @@ private:
         bool isArray = false;
         bool arrayConflict = false;
         bool protoOrAccessor = false;
+        uint8_t numTagMask = 0;  // kTagInt / kTagDouble
+        bool nonNum = false;
         std::vector<int32_t> ownSlots;
         bool slotConflict = false;
     };
@@ -106,6 +111,7 @@ private:
         bool viewConflict = false;
         bool isArray = false;
         bool arrayConflict = false;
+        bool sawNonNumeric = false;
     };
 
     int32_t typedArrayKindForName(const std::string& name) const;
