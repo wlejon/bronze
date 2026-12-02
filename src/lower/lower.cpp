@@ -153,7 +153,7 @@ std::optional<il::Module> Lowerer::lower() {
         size_t topLevelBytes = 0;
         for (const ast::Stmt* s : topLevelStmts) topLevelBytes += s->span.end - s->span.begin;
         constexpr size_t kSegmentSourceBytes = 128 * 1024;
-        segmentTopLevel_ = !topLevelAsync && (topLevelBytes >= kSegmentSourceBytes);
+        segmentTopLevel_ = (topLevelBytes >= kSegmentSourceBytes);
         if (support::timingsEnabled()) {
             std::fprintf(stderr, "  segment? stmts=%zu bytes=%zu -> %d\n", topLevelStmts.size(),
                          topLevelBytes, static_cast<int>(segmentTopLevel_));
@@ -266,7 +266,8 @@ std::optional<il::Module> Lowerer::lower() {
             mainFn.returnType = il::Type::Dynamic;
             mainFn.fnFlags |= BRONZE_ABI_FN_FLAG_ASYNC;
             coro_ = CoroContext{.kind = BRONZE_ABI_CORO_ASYNC};
-            const bool ok = lowerStmtList(topLevelStmts, mainFn);
+            const bool ok = segmentTopLevel_ ? lowerTopLevelSegments(topLevelStmts, mainFn)
+                                             : lowerStmtList(topLevelStmts, mainFn);
             if (ok && !currentBlockIsTerminated(mainFn)) {
                 il::Instruction retInst;
                 retInst.op = il::Op::Ret;

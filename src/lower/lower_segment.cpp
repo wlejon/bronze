@@ -1,7 +1,9 @@
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ast/ast.h"
+#include "ast/queries.h"
 #include "lower/lowerer.h"
 
 namespace bronze::lower {
@@ -20,10 +22,51 @@ bool Lowerer::lowerTopLevelSegments(const std::vector<const ast::Stmt*>& topLeve
     // stays noise, small enough that emission partitions balance dozens of
     // them evenly.
     constexpr size_t kSegmentIlInsts = 800;
-    const size_t mainBlockIdx = currentBlockIdx_;
+    size_t mainBlockIdx = currentBlockIdx_;
+    const bool isAsync = coro_.has_value();
+
+    // The reset `main` itself got above, less what stays module-wide:
+    // functionVarNames_ (a `var` nested in any top-level statement is
+    // module-scoped wherever it is written), the env layout, strict mode.
+    auto resetTopLevelFnState = [&](il::Function& targetFn, size_t blockIdx) {
+        varBindings_.clear();
+        varNativeClasses_.clear();
+        activeVarMap_.clear();
+        // A `func.ref` is cached per IL function (lower_expr.cpp: one value
+        // per declaration), and a segment IS a new IL function: a top-level
+        // `function f` mentioned as a value in seg0 and again in seg2
+        // otherwise hands seg2 a value id that names seg0's instruction.
+        functionRefMap_.clear();
+        currentScopeDepth_ = 0;
+        varDeclCounter_ = 0;
+        jumpStack_.clear();
+        scopeHasEnv_.clear();
+        currentBlockIdx_ = blockIdx;
+        currentThisValue_ = il::kNoValue;
+        functionEnvBase_ = 0;
+        functionEnvScope_ = moduleEnvScope_;
+        immutableEnvCache_.clear();
+        // The module record, loaded the way every module function loads it.
+        currentEnvValue_ =
+            moduleEnvScope_ != SIZE_MAX ? emitModuleEnvGet(targetFn) : il::kNoValue;
+        entryEnvValue_ = currentEnvValue_;
+    };
+
     size_t stmtIdx = 0;
     unsigned segNo = 0;
     while (stmtIdx < topLevelStmts.size()) {
+        if (isAsync && ast::containsYield(*topLevelStmts[stmtIdx])) {
+            resetTopLevelFnState(mainFn, mainBlockIdx);
+            if (!lowerStmt(*topLevelStmts[stmtIdx], mainFn)) return false;
+            ++stmtIdx;
+            mainBlockIdx = currentBlockIdx_;
+            if (currentBlockIsTerminated(mainFn)) break;
+            continue;
+        }
+
+        auto savedCoro = std::move(coro_);
+        coro_.reset();
+
         il::Function segFn;
         segFn.name = "main.seg" + std::to_string(segNo++);
         segFn.displayName = "";
@@ -37,36 +80,13 @@ bool Lowerer::lowerTopLevelSegments(const std::vector<const ast::Stmt*>& topLeve
         segFn.isStrict = strictCode_;
         segFn.blocks.push_back(il::Block{.id = 0});
 
-        // The reset `main` itself got above, less what stays module-wide:
-        // functionVarNames_ (a `var` nested in any top-level statement is
-        // module-scoped wherever it is written), the env layout, strict mode.
-        varBindings_.clear();
-        varNativeClasses_.clear();
-        activeVarMap_.clear();
-        // A `func.ref` is cached per IL function (lower_expr.cpp: one value
-        // per declaration), and a segment IS a new IL function: a top-level
-        // `function f` mentioned as a value in seg0 and again in seg2
-        // otherwise hands seg2 a value id that names seg0's instruction —
-        // "use of undefined value" here, "operand is null" from brass. The
-        // JIT path hit it first: its eval transform appends `globalThis.f = f`
-        // for every declaration, so every big enough program tripped it.
-        functionRefMap_.clear();
-        currentScopeDepth_ = 0;
-        varDeclCounter_ = 0;
-        jumpStack_.clear();
-        scopeHasEnv_.clear();
-        currentBlockIdx_ = 0;
-        currentThisValue_ = il::kNoValue;
-        functionEnvBase_ = 0;
-        functionEnvScope_ = moduleEnvScope_;
-        immutableEnvCache_.clear();
-        // The module record, loaded the way every module function loads it.
-        currentEnvValue_ =
-            moduleEnvScope_ != SIZE_MAX ? emitModuleEnvGet(segFn) : il::kNoValue;
-        entryEnvValue_ = currentEnvValue_;
+        resetTopLevelFnState(segFn, 0);
 
-        while (stmtIdx < topLevelStmts.size()) {
-            if (!lowerStmt(*topLevelStmts[stmtIdx], segFn)) return false;
+        while (stmtIdx < topLevelStmts.size() && !(isAsync && ast::containsYield(*topLevelStmts[stmtIdx]))) {
+            if (!lowerStmt(*topLevelStmts[stmtIdx], segFn)) {
+                coro_ = std::move(savedCoro);
+                return false;
+            }
             ++stmtIdx;
             if (currentBlockIsTerminated(segFn)) {
                 stmtIdx = topLevelStmts.size();
@@ -84,6 +104,8 @@ bool Lowerer::lowerTopLevelSegments(const std::vector<const ast::Stmt*>& topLeve
             emitInst(segFn, retInst);
         }
 
+        coro_ = std::move(savedCoro);
+
         // Appended AFTER the closures the segment's own statements appended,
         // so the index is taken here, not before the statements lowered.
         const uint32_t segIndex = static_cast<uint32_t>(ilModule_.functions.size());
@@ -97,6 +119,7 @@ bool Lowerer::lowerTopLevelSegments(const std::vector<const ast::Stmt*>& topLeve
         call.calleeIndex = segIndex;
         emitInst(mainFn, call);
     }
+    currentBlockIdx_ = mainBlockIdx;
     return true;
 }
 

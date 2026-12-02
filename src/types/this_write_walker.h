@@ -6,8 +6,11 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -109,8 +112,15 @@ public:
     // order, whatever the condition did; anything else is a genuine hole.
     void visit(const ast::IfStmt& n) override {
         if (n.condition) n.condition->accept(*this);
-        if (n.elseBody.empty()) {
+        if (n.elseBody.empty() || branchDepth_ != 0) {
+            const bool escBefore = thisEscaped;
             branched([&] { walkList(n.thenBody); });
+            const bool escAfterThen = thisEscaped;
+            if (!n.elseBody.empty()) {
+                thisEscaped = escBefore;
+                branched([&] { walkList(n.elseBody); });
+                thisEscaped = thisEscaped || escAfterThen;
+            }
             return;
         }
         ThisWriteWalker thenArm = arm();
@@ -215,13 +225,31 @@ public:
         // `this.set(...)` / `super.copy(...)`: inline helper methods when possible
         if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.callee.get())) {
             if (isThis(m->object.get()) && !m->isPrivate) {
-                if (methods != nullptr && !inlining.count(m->property)) {
-                    for (const auto& method : *methods) {
-                        if (method.name == m->property && method.fn != nullptr && !method.isStatic) {
-                            inlining.insert(m->property);
-                            walkList(method.fn->body);
-                            inlining.erase(m->property);
-                            break;
+                if (methods != nullptr) {
+                    if (!memo_) {
+                        memo_ = std::make_shared<MethodMemo>();
+                        for (size_t i = 0; i < methods->size(); ++i) {
+                            const auto& mt = (*methods)[i];
+                            if (mt.fn != nullptr && !mt.isStatic) memo_->indexByName.emplace(mt.name, i);
+                        }
+                    }
+                    if (auto itIdx = memo_->indexByName.find(m->property); itIdx != memo_->indexByName.end()) {
+                        const size_t idx = itIdx->second;
+                        if (dfsVisited_ != nullptr) {
+                            if (auto itS = memo_->summaries.find(idx); itS != memo_->summaries.end()) {
+                                applyBranchSummary(itS->second);
+                            } else if (dfsVisited_->insert(idx).second) {
+                                walkList((*methods)[idx].fn->body);
+                            }
+                        } else {
+                            const MethodSummary& sum = getMethodSummary(idx);
+                            if (branchDepth_ > 0 || !writesAnyNewName(sum.lateFields)) {
+                                applyBranchSummary(sum);
+                            } else if (!inlining.count(m->property)) {
+                                inlining.insert(m->property);
+                                walkList((*methods)[idx].fn->body);
+                                inlining.erase(m->property);
+                            }
                         }
                     }
                 }
@@ -247,6 +275,73 @@ public:
     }
 
 private:
+    struct MethodSummary {
+        bool sawUnmodellableWrite = false;
+        bool sawThisReflection = false;
+        bool sawConditionalNewField = false;
+        bool thisEscaped = false;
+        std::vector<std::string> lateFields;
+        std::vector<std::string> accessorNames;
+        std::vector<std::string> calledMethods;
+    };
+    struct MethodMemo {
+        std::unordered_map<std::string, size_t> indexByName;
+        std::unordered_map<size_t, MethodSummary> summaries;
+    };
+    mutable std::shared_ptr<MethodMemo> memo_;
+    std::unordered_set<size_t>* dfsVisited_ = nullptr;
+
+    bool writesAnyNewName(const std::vector<std::string>& fields) const {
+        for (const auto& lf : fields) {
+            if (std::find(names.begin(), names.end(), lf) == names.end()) return true;
+        }
+        return false;
+    }
+
+    const MethodSummary& getMethodSummary(size_t idx) const {
+        if (auto it = memo_->summaries.find(idx); it != memo_->summaries.end()) return it->second;
+        std::unordered_set<size_t> visited;
+        visited.insert(idx);
+        ThisWriteWalker sub;
+        sub.methods = methods;
+        sub.memo_ = memo_;
+        sub.dfsVisited_ = &visited;
+        const auto& mt = (*methods)[idx];
+        sub.branched([&] { sub.walkList(mt.fn->body); });
+        MethodSummary s;
+        s.sawUnmodellableWrite = sub.sawUnmodellableWrite;
+        s.sawThisReflection = sub.sawThisReflection;
+        s.sawConditionalNewField = sub.sawConditionalNewField;
+        s.thisEscaped = sub.thisEscaped;
+        s.lateFields = std::move(sub.lateFields);
+        s.accessorNames = std::move(sub.accessorNames);
+        s.calledMethods.reserve(sub.thisCalls.size());
+        for (const auto& [k, _] : sub.thisCalls) s.calledMethods.push_back(k);
+        auto [insIt, _] = memo_->summaries.emplace(idx, std::move(s));
+        return insIt->second;
+    }
+
+    void applyBranchSummary(const MethodSummary& s) {
+        sawUnmodellableWrite = sawUnmodellableWrite || s.sawUnmodellableWrite;
+        sawThisReflection = sawThisReflection || s.sawThisReflection;
+        sawConditionalNewField = sawConditionalNewField || s.sawConditionalNewField;
+        thisEscaped = thisEscaped || s.thisEscaped;
+        for (const auto& lf : s.lateFields) {
+            if (std::find(names.begin(), names.end(), lf) == names.end() &&
+                std::find(lateFields.begin(), lateFields.end(), lf) == lateFields.end()) {
+                lateFields.push_back(lf);
+            }
+        }
+        for (const auto& acc : s.accessorNames) {
+            if (std::find(accessorNames.begin(), accessorNames.end(), acc) == accessorNames.end()) {
+                accessorNames.push_back(acc);
+            }
+        }
+        for (const auto& cm : s.calledMethods) {
+            thisCalls.emplace(cm, names.size());
+        }
+    }
+
     void recordTarget(const ast::Expr& lhs) {
         if (const auto* m = dynamic_cast<const ast::MemberAccess*>(&lhs)) {
             if (!isThis(m->object.get())) return;
@@ -276,6 +371,7 @@ private:
     ThisWriteWalker arm() const {
         ThisWriteWalker w;
         w.methods = methods;
+        w.memo_ = memo_;
         w.inlining = inlining;
         w.names = names;
         w.writable = writable;
