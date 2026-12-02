@@ -207,7 +207,9 @@ bool SymbolicHeapState::fieldAfterCalls(const SymbolicHeapTable& table, const st
     // An argument's (or `this`'s) field before the function's first call
     // outside: the caller's (readWorld), whatever init's calls did.
     if (startWorld != 0 && world == startWorld && (root == "this" || root.rfind("arg_", 0) == 0)) return false;
-    if (isLocalRootPath(root) && !escapedLocals.count(root)) return false;
+    // (An object module init made is its own until it escapes, as a run's is.)
+    const bool own = isLocalRootPath(root) || (madeByModuleInit && root.rfind("__mod_", 0) == 0);
+    if (own && !escapedLocals.count(root)) return false;
     const size_t dot = path.rfind('.');
     const std::string base = dot == std::string::npos ? path : path.substr(0, dot);
     return !isStringPath(base) && !table.isStringRoot(base) && base.rfind("__strlit_", 0) != 0;

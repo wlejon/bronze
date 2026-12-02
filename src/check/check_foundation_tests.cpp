@@ -751,6 +751,60 @@ TEST_CASE("a function stored where a call outside reaches it, or handed to one, 
     }
 }
 
+TEST_CASE("a function init leaves where the host reaches it may come back from any later call outside") {
+    // listen.js: init (an IIFE) publishes `open`; a call outside `apps` makes
+    // may return it, so `apps` holds only where `open` does. And a function
+    // init gives the host may come back from a later call (`get`).
+    const char* oldSrc =
+        "(function () {\n"
+        "  const ns = {};\n"
+        "  Object.defineProperty(ns, 'open', { value: function open(s) { return host.make(s); } });\n"
+        "  Object.defineProperty(ns, 'apps', { value: function apps() { return { n: host.apps() }; } });\n"
+        "  host.ns = ns;\n"
+        "})();\n"
+        "host.register(function cb(v) { return v + 1; });\n"
+        "export function get(x) { return host.get()(x); }\n";
+    std::string newSrc = oldSrc;
+    newSrc.replace(newSrc.find("return host.make(s)"), 19, "const t = host.make(s); t.k = 1; return t");
+    newSrc.replace(newSrc.find("v + 1"), 5, "v + 2");
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"apps", "get"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+}
+
+TEST_CASE("an object module init makes is no call's to change until it escapes") {
+    // mesh.js: `for (...; i < names.length; ...) ns[names[i]] = ...` writes a
+    // global each time round (a setter: a call outside); `names`, which init
+    // keeps to itself, keeps its length. One stored where the host reaches it,
+    // given to a call, or held by a function given to one may be changed.
+    auto make = [](const char* escape, const char* ret) {
+        return std::string("(function () {\n"
+                           "  const o = { a: 1 };\n  ") + escape + "\n"
+               "  host.f();\n"
+               "  const v = o.a;\n"
+               "  host.g = function g() { return " + ret + "; };\n"
+               "})();\n";
+    };
+    {
+        auto rep = check::proveSourceEquiv(make("", "v"), make("", "1"));
+        const auto* f = equivOf(rep, "g");
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, "kept: ", f->detail);
+    }
+    for (const char* escape : {"host.o = o;", "globalThis.keep = o;", "host.take(o);", "host.cb(() => o);",
+                               "const r = host.box(); r.child = o;"}) {
+        auto rep = check::proveSourceEquiv(make(escape, "v"), make(escape, "1"));
+        const auto* f = equivOf(rep, "g");
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, escape, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, escape, ": ", f->detail);
+    }
+}
+
 TEST_CASE("a method's parameter is not taken for an instance of a class of its module") {
     // scene.js: setBaseColorTexture(src) tests `src instanceof SceneGraph`
     // in a module of two classes; src taken for one hid the branch after it.

@@ -2064,22 +2064,28 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
     }
 
     // What it can reach: every object not the function's own, the function's
-    // own objects it is given, and those reachable from them.
+    // own objects it is given, and those reachable from them. In module init,
+    // what init made is its own the same way: an object it keeps to itself
+    // (`const names = [...]`) is no call's to change until it escapes.
+    // (After init, any of the module's objects may have been handed out.)
+    auto ownRoot = [&](const std::string& root) {
+        return isLocalRoot(root) || (heap.madeByModuleInit && root.rfind("__mod_", 0) == 0);
+    };
     std::set<std::string> escaped = heap.escapedLocals;
     for (const std::string& p : passed) {
         const std::string root = SymbolicHeapState::rootOfPath(p);
-        if (isLocalRoot(root)) escaped.insert(root);
+        if (ownRoot(root)) escaped.insert(root);
     }
     auto reachable = [&](const std::string& path) {
         const std::string root = SymbolicHeapState::rootOfPath(path);
-        return !isLocalRoot(root) || escaped.count(root) > 0;
+        return !ownRoot(root) || escaped.count(root) > 0;
     };
     auto closeOver = [&]() {
         for (bool grew = true; grew;) {
             grew = false;
             auto reach = [&](const std::string& objPath) {
                 const std::string root = SymbolicHeapState::rootOfPath(objPath);
-                if (isLocalRoot(root) && escaped.insert(root).second) grew = true;
+                if (ownRoot(root) && escaped.insert(root).second) grew = true;
             };
             for (const auto& [k, v] : heap.propObjAliases) {
                 if (reachable(k)) reach(v);
@@ -2104,7 +2110,7 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
     };
     for (const auto& [k, v] : heap.writes) {
         const std::string root = SymbolicHeapState::rootOfPath(k);
-        if (!(isLocalRoot(root) && escaped.count(root)) && !underPassed(k)) continue;
+        if (!(ownRoot(root) && escaped.count(root)) && !underPassed(k)) continue;
         std::vector<uint32_t> fns;
         collectFunctionTokens(ctx_, v, fns);
         for (uint32_t f : fns) {
@@ -2129,7 +2135,7 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
                 collectObjectTokens(ctx_, it->second, toks);
                 for (BVNodeId t : toks) {
                     const std::string root = SymbolicHeapState::rootOfPath(heapTable_.pathOfToken(t));
-                    if (isLocalRoot(root)) escaped.insert(root);
+                    if (ownRoot(root)) escaped.insert(root);
                 }
                 key.push_back(it->second);
             }
@@ -2149,7 +2155,7 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
         }
         for (const auto& [k, p] : heap.envObjPaths) {
             const std::string root = SymbolicHeapState::rootOfPath(heap.resolveObjPath(p));
-            if (isLocalRoot(root)) escaped.insert(root);
+            if (ownRoot(root)) escaped.insert(root);
         }
         closeOver();
     }
