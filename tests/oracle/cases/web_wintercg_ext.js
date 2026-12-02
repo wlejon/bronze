@@ -34,6 +34,17 @@ const spSeen = [];
 spObj.forEach((v, k) => spSeen.push(k + ":" + v));
 console.log("spInit", spInit.toString(), spSeen.join(","));
 
+// IDNA punycode + core-js native URL conformance check
+const idnaUrl = new URL("https://\u0442\u0435\u0441\u0442/\u043f\u0443\u0442\u044c#\u0431");
+const cjUrl = new URL("b?a=1&b=2&c=3", "https://a");
+cjUrl.pathname = "c%20d";
+let cjRes = "";
+cjUrl.searchParams.forEach((v, k) => {
+  cjUrl.searchParams.delete("b");
+  cjRes += k + v;
+});
+console.log("idna", idnaUrl.host, idnaUrl.hash, cjUrl.href, cjRes);
+
 // 2. Event, CustomEvent, EventTarget + AbortSignal
 const target = new EventTarget();
 const log = [];

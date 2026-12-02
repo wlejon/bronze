@@ -9,6 +9,7 @@ canParse true false true
 parse true https://a.test/z null
 badUrl true
 spInit x=1&y=2 p:alpha,q:beta
+idna xn--e1aybc #%D0%B1 https://a/c%20d?a=1&c=3 a1c3
 ev1 true true true true l1:ping:true:2|obj:42|once|l1:ping:true:2|obj:99
 ev2 false true passive:false|active:true
 evSig 1

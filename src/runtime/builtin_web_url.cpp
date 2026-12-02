@@ -118,6 +118,117 @@ std::string toLowerAscii(std::string_view s) {
     return out;
 }
 
+// RFC 3492 Punycode encoder for IDNA hostname labels containing non-ASCII UTF-8.
+uint32_t punycodeAdapt(uint32_t delta, uint32_t numPoints, bool firstTime) {
+    delta = firstTime ? (delta / 700u) : (delta >> 1);
+    delta += delta / numPoints;
+    uint32_t k = 0;
+    while (delta > ((36u - 1u) * 26u) / 2u) {
+        delta /= 35u;
+        k += 36u;
+    }
+    return k + (36u * delta) / (delta + 38u);
+}
+
+char punycodeDigit(uint32_t d) {
+    return static_cast<char>(d < 26u ? ('a' + d) : ('0' + (d - 26u)));
+}
+
+std::string punycodeEncodeLabel(std::string_view label) {
+    bool hasNonAscii = false;
+    for (unsigned char c : label) {
+        if (c >= 0x80u) {
+            hasNonAscii = true;
+            break;
+        }
+    }
+    if (!hasNonAscii) return toLowerAscii(label);
+
+    std::vector<uint32_t> cps;
+    for (size_t i = 0; i < label.size();) {
+        const unsigned char b0 = static_cast<unsigned char>(label[i]);
+        uint32_t cp = b0;
+        if (b0 < 0x80u) {
+            if (cp >= 'A' && cp <= 'Z') cp += ('a' - 'A');
+            ++i;
+        } else if ((b0 & 0xE0u) == 0xC0u && i + 1 < label.size()) {
+            cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(label[i + 1]) & 0x3Fu);
+            i += 2;
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < label.size()) {
+            cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(label[i + 1]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(label[i + 2]) & 0x3Fu);
+            i += 3;
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < label.size()) {
+            cp = ((b0 & 0x07u) << 18) | ((static_cast<unsigned char>(label[i + 1]) & 0x3Fu) << 12) |
+                 ((static_cast<unsigned char>(label[i + 2]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(label[i + 3]) & 0x3Fu);
+            i += 4;
+        } else {
+            ++i;
+        }
+        cps.push_back(cp);
+    }
+
+    std::string out = "xn--";
+    uint32_t basic = 0;
+    for (uint32_t cp : cps) {
+        if (cp < 0x80u) {
+            out.push_back(static_cast<char>(cp));
+            ++basic;
+        }
+    }
+    uint32_t h = basic;
+    if (basic > 0) out.push_back('-');
+
+    uint32_t n = 128u;
+    uint32_t delta = 0;
+    uint32_t bias = 72u;
+    while (h < cps.size()) {
+        uint32_t m = 0x110000u;
+        for (uint32_t cp : cps) {
+            if (cp >= n && cp < m) m = cp;
+        }
+        delta += (m - n) * (h + 1u);
+        n = m;
+        for (uint32_t cp : cps) {
+            if (cp < n) {
+                ++delta;
+            } else if (cp == n) {
+                uint32_t q = delta;
+                for (uint32_t k = 36u;; k += 36u) {
+                    const uint32_t t = (k <= bias) ? 1u : (k >= bias + 26u ? 26u : k - bias);
+                    if (q < t) break;
+                    out.push_back(punycodeDigit(t + (q - t) % (36u - t)));
+                    q = (q - t) / (36u - t);
+                }
+                out.push_back(punycodeDigit(q));
+                bias = punycodeAdapt(delta, h + 1u, h == basic);
+                delta = 0;
+                ++h;
+            }
+        }
+        ++delta;
+        ++n;
+    }
+    return out;
+}
+
+std::string encodeHostname(std::string_view host) {
+    if (!host.empty() && host.front() == '[') return toLowerAscii(host);
+    std::string out;
+    size_t i = 0;
+    while (i <= host.size()) {
+        size_t dot = host.find('.', i);
+        const bool last = (dot == std::string_view::npos);
+        std::string_view lbl = last ? host.substr(i) : host.substr(i, dot - i);
+        if (i > 0) out.push_back('.');
+        out += punycodeEncodeLabel(lbl);
+        if (last) break;
+        i = dot + 1;
+    }
+    return out;
+}
+
 std::string normalizePath(std::string_view raw) {
     std::vector<std::string> segs;
     size_t i = 0;
@@ -225,7 +336,7 @@ bool parseAuthority(std::string_view auth, std::string_view scheme, ParsedUrl& o
         std::string normPort = std::to_string(pnum);
         if (normPort != defaultPortForScheme(scheme)) out.port = normPort;
     }
-    out.hostname = toLowerAscii(host);
+    out.hostname = encodeHostname(host);
     return true;
 }
 
@@ -582,7 +693,7 @@ uint64_t urlHostnameSet(uint64_t, uint64_t t, uint32_t argc, const uint64_t* arg
     if (!isUrl(s.get())) return rtThrowTypeError("Illegal invocation").rawBits();
     RootedArgs args{argc, argv};
     if (argc >= 1) {
-        std::string h = toLowerAscii(toStdString(args[0]));
+        std::string h = encodeHostname(toStdString(args[0]));
         if (!h.empty()) setSlot(s, UrlSlot::Hostname, rtMakeString(h));
     }
     return Value::fromUndefined().rawBits();
