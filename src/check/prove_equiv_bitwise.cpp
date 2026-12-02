@@ -1574,6 +1574,42 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                             break;
                         }
                     }
+                    if (inst.op == Op::PatternCheck && inst.operands.size() == 1 && inst.result != il::kNoValue) {
+                        // A destructuring's source (bronze_pattern_check):
+                        // itself, or a TypeError where it is undefined or null.
+                        const il::ValueId src = inst.operands[0];
+                        noteThrow(state, nullishKind(effKind(state, src)), state.heap);
+                        state.values[inst.result] = toBV64(getVal(state, src));
+                        state.heap.propagateAlias(src, inst.result);
+                        if (state.arrayValues.count(src)) state.arrayValues[inst.result] = state.arrayValues[src];
+                        if (state.globalRefs.count(src)) state.globalRefs[inst.result] = state.globalRefs[src];
+                        if (state.undefValues.count(src)) state.undefValues.insert(inst.result);
+                        if (state.heap.isStringValue(src) || state.hashedStrings.count(src))
+                            state.hashedStrings.insert(inst.result);
+                        setKind(state, inst.result, kindOf(state, src));
+                        break;
+                    }
+                    if (!inModuleInit_ && (inst.op == Op::IterOpen || inst.op == Op::IterStep ||
+                                           inst.op == Op::IterValue || inst.op == Op::IterClose)) {
+                        // The iterator protocol (GetIterator, IteratorStep,
+                        // its value, IteratorClose): each a call outside given
+                        // its operands, in order, as `r[k]` on a value from
+                        // outside is. What an iterator does (an array's, a
+                        // generator, a Symbol.iterator a program defined) is
+                        // not followed, so both versions are taken to see the
+                        // same iteration of the same source; a counterexample
+                        // from it is checked by running both, which does not
+                        // follow iteration either, so it stays unknown.
+                        const std::string opKey = il::opName(inst.op);
+                        SymState probe = state;
+                        const SymEvalOutcome out =
+                            evalOpaqueCall(inst, "(" + opKey + ")", opKey, il::kNoValue, inst.operands, probe,
+                                           "unsupported IL operation: " + opKey, false, true);
+                        if (out.supported) {
+                            state = std::move(probe);
+                            break;
+                        }
+                    }
                     if (inModuleInit_) {
                         initSkipped(state, std::string("unsupported IL operation: ") + il::opName(inst.op));
                         initGuessInto(state, inst.result);

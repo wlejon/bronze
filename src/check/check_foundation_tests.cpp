@@ -893,6 +893,32 @@ TEST_CASE("a fraction module init holds is compared as the number it is (as doub
     CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, "f: ", f->detail);
 }
 
+TEST_CASE("a destructuring and a for-of are followed: the same reads are the same, other reads are not") {
+    const char* a = "export function f(box) { const [x, y, w] = box; return x + y * w; }\n"
+                    "export function s(xs) { let t = 0; for (const v of xs) t += v; return t; }\n"
+                    "export function g(o) { const [p] = o; return 1; }\n";
+    auto self = check::proveSourceEquiv(a, a);
+    for (const char* n : {"f", "s", "g"}) {
+        const auto* r = equivOf(self, n);
+        REQUIRE(r);
+        CHECK_MESSAGE((r->status == check::EquivStatus::Equivalent || r->status == check::EquivStatus::Bounded), n,
+                      ": ", r->detail);
+    }
+    // Other elements, and another sum: not the same. (A destructuring left
+    // out is taken as a read of a parameter left out is: a parameter is a
+    // value its reads can be made of.)
+    const char* b = "export function f(box) { const [y, x, w] = box; return x + y * w; }\n"
+                    "export function s(xs) { let t = 0; for (const v of xs) t += 2 * v; return t; }\n"
+                    "export function g(o) { const [p] = o; return 1; }\n";
+    auto diff = check::proveSourceEquiv(a, b);
+    for (const char* n : {"f", "s"}) {
+        const auto* r = equivOf(diff, n);
+        REQUIRE(r);
+        CHECK_MESSAGE(r->status != check::EquivStatus::Equivalent, n, ": ", r->detail);
+        CHECK_MESSAGE(r->status != check::EquivStatus::Bounded, n, ": ", r->detail);
+    }
+}
+
 TEST_CASE("a typed array made of a length keeps it through calls outside; one over a host's buffer does not") {
     auto fixedRep = check::proveSourceEquiv(
         "const E = new Float64Array(3);\nexport function f() { globalThis.ext(E); return E.length; }\n",
