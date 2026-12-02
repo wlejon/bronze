@@ -343,7 +343,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     config.harvestEvidence = evidence;
 
     if (options.livesForProcess && !evidence && options.moduleHandleOut == nullptr &&
-        !options.moduleRegistry && ilModule->functions.size() <= 1000) {
+        !options.moduleRegistry && ilModule->functions.size() <= 2500) {
         opt::OptimizeOptions optOpts;
         optOpts.verify = false;
         optOpts.diags = &diags;
