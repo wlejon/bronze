@@ -1,0 +1,127 @@
+#pragma once
+
+// STATIC EVIDENCE: conservative profile-free speculation for standalone AOT
+// builds (`bronze build` without `--feedback-in` or `--harvest-out`).
+//
+// Only loop-bearing numeric/TypedArray kernels (plus small single-target
+// helpers they call from inside loops, capped per module) are eligible, and
+// every planned site still emits its full sound guards in S so any runtime
+// disagreement leaves cleanly to G or falls back to a cold generic arm.
+
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "il/il.h"
+#include "opt/speculate/evidence.h"
+
+namespace bronze::opt::speculate {
+
+inline constexpr int32_t kNoViewKind = -2;
+
+class StaticEvidence {
+public:
+    explicit StaticEvidence(const il::Module& module);
+
+    bool isEligible(uint32_t fn) const {
+        return fn < eligible_.size() && eligible_[fn] != 0;
+    }
+
+    enum ValTag : uint8_t {
+        TagUnknown = 0,
+        TagProvenInt = 1,
+        TagProvenDouble = 2,
+        TagLikelyNum = 3,
+        TagNonNumeric = 4,
+    };
+
+    struct FunctionFacts {
+        bool hasBigInt = false;
+        bool isHelper = false;
+        std::vector<il::Type> types;        // by ValueId
+        std::vector<uint8_t> inLoop;        // by BlockId
+        std::vector<uint8_t> valTag;        // by ValueId (ValTag)
+        std::vector<int32_t> viewKind;      // by ValueId (kNoViewKind or TA kind)
+        std::vector<uint8_t> isDenseArray;  // by ValueId
+        std::vector<uint8_t> isString;      // by ValueId
+        std::vector<uint32_t> knownCallee;  // by ValueId (kNoFunction or fn idx)
+        std::vector<int32_t> knownMath;     // by ValueId (-1 or il::Intrinsic)
+    };
+
+    FunctionFacts analyzeFunction(uint32_t fnIndex) const;
+
+    std::optional<SitePlan> planArith(const il::Function& fn, const il::Instruction& inst,
+                                      const FunctionFacts& facts, BlockId block, uint32_t index) const;
+    std::optional<SitePlan> planElem(const il::Function& fn, const il::Instruction& inst,
+                                     const FunctionFacts& facts, BlockId block, uint32_t index) const;
+    std::optional<SitePlan> planLength(const il::Instruction& inst, const FunctionFacts& facts,
+                                       BlockId block, uint32_t index) const;
+    std::optional<SitePlan> planCall(const il::Instruction& inst, const FunctionFacts& facts,
+                                     BlockId block, uint32_t index) const;
+    std::optional<SitePlan> planPropSlot(const il::Instruction& inst, const FunctionFacts& facts,
+                                         bool write, BlockId block, uint32_t index) const;
+
+    // Shared helpers used across static_evidence.cpp and static_evidence_plan.cpp.
+    static bool isInt32Constant(double d) {
+        return d >= -2147483648.0 && d <= 2147483647.0 &&
+               static_cast<double>(static_cast<int32_t>(d)) == d && !(d == 0.0 && std::signbit(d));
+    }
+    static bool isBitwiseOp(il::Op op);
+    static bool isStrictNumericOp(il::Op op);
+    static void computeModEnvDepths(const il::Function& fn, int32_t entryEnvDepth, std::vector<int32_t>& depths);
+
+private:
+    struct EnvSlotFact {
+        uint32_t writes = 0;
+        uint32_t callee = kNoFunction;
+        bool calleeConflict = false;
+        int32_t mathIntrinsic = -1;
+        bool mathConflict = false;
+        int32_t viewKind = kNoViewKind;
+        bool viewConflict = false;
+        bool isArray = false;
+        bool arrayConflict = false;
+        uint8_t numTagMask = 0;  // kTagInt / kTagDouble
+        bool nonNum = false;
+        bool isBigInt = false;
+    };
+
+    struct PropFact {
+        uint32_t writes = 0;
+        int32_t viewKind = kNoViewKind;
+        bool viewConflict = false;
+        bool isArray = false;
+        bool arrayConflict = false;
+        bool protoOrAccessor = false;
+        std::vector<int32_t> ownSlots;
+        bool slotConflict = false;
+    };
+
+    struct ArgFact {
+        uint32_t calls = 0;
+        int32_t viewKind = kNoViewKind;
+        bool viewConflict = false;
+        bool isArray = false;
+        bool arrayConflict = false;
+    };
+
+    int32_t typedArrayKindForName(const std::string& name) const;
+    int32_t pinnedIntrinsicForKey(const std::string& globalName, const std::string& key) const;
+    void scanModuleFacts();
+    void selectEligibleFunctions();
+    void propagateCallArgFacts();
+
+    const il::Module& module_;
+    std::vector<int32_t> fnEnvDepthToMod_;
+    std::unordered_map<uint32_t, EnvSlotFact> envSlots_;
+    std::unordered_map<uint32_t, PropFact> propFacts_;
+    std::vector<uint8_t> fnHasBigInt_;
+    std::vector<uint8_t> eligible_;
+    std::vector<uint8_t> isHelper_;
+    std::unordered_map<uint64_t, ArgFact> paramFacts_;  // (fn << 32) | paramIdx
+};
+
+}  // namespace bronze::opt::speculate

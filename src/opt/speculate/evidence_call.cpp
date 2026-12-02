@@ -13,6 +13,7 @@
 #include "opt/speculate/policy.h"
 #include "opt/core/shape_key.h"
 #include "opt/speculate/sites.h"
+#include "opt/speculate/static_evidence.h"
 
 namespace bronze::opt::speculate {
 
@@ -257,6 +258,9 @@ std::optional<SitePlan> Evidence::planCall(uint32_t fn, const il::Instruction& i
     }
     for (ValueId v : inst.operands) {
         if (refs.type(v) != il::Type::Dynamic) return std::nullopt;
+    }
+    if (static_ != nullptr && staticFacts_ != nullptr) {
+        return static_->planCall(inst, *static_cast<const StaticEvidence::FunctionFacts*>(staticFacts_), block, index);
     }
     // A Math function held in a variable (`const cos = Math.cos`).
     if (const std::string* name = harvestedCalleeName(inst)) {

@@ -85,10 +85,12 @@ bool loadNativeManifest(const std::string& manifestPath, const std::string& nati
 // with `diags` holding why when the IL failed verification.
 bool runOptimizer(il::Module& module, const std::optional<spec::TypeProfile>& profile, bool optStats,
                   DiagnosticSink& diags, size_t threads = 0,
-                  bool reportUnprovenGuards = false, const std::string& reportFnFilter = {}) {
+                  bool reportUnprovenGuards = false, const std::string& reportFnFilter = {},
+                  bool staticFallback = false) {
     opt::OptimizeOptions options;
     options.diags = &diags;
     options.threads = threads;
+    options.speculate.staticFallback = staticFallback;
     options.reportUnprovenGuards = reportUnprovenGuards;
     options.reportFnFilter = reportFnFilter;
     const opt::OptimizeResult result = opt::optimizeModule(module, profile ? &*profile : nullptr, options);
@@ -419,8 +421,9 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
 
     inferred.reset();
     astModule.reset();
+    const bool staticFallback = feedbackInPath.empty() && harvestOutPath.empty();
     const bool optimized = runOptimizer(*ilModule, feedbackProfile, optStats, diags, buildThreads,
-                                        extra.reportUnprovenGuards, extra.fnFilter);
+                                        extra.reportUnprovenGuards, extra.fnFilter, staticFallback);
     feedbackProfile.reset();
     timer.mark("optimize");
     if (!optimized) {

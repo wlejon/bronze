@@ -15,6 +15,7 @@
 // only in a function hot enough to matter. Everything else stays generic in S.
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -258,12 +259,15 @@ struct FunctionPlan {
     std::vector<BlockId> neverEntered;
 };
 
+class StaticEvidence;
+
 class Evidence {
 public:
     // Reads the keys and the harvest's identity off `module`, which must be
     // the module as lowering left it. `stats` gets `harvestIgnored`.
     Evidence(const il::Module& module, const spec::TypeProfile& profile, const SpeculateOptions& options,
              SpeculateStats& stats);
+    ~Evidence();
 
     // The decisions for function `fn`, or nullopt when it is not hot, may not
     // be speculated, or has no site with decisive evidence.
@@ -372,6 +376,8 @@ private:
     // Callee name -> function, built on first use (kNoFunction: ambiguous).
     mutable bool namesBuilt_ = false;
     mutable std::unordered_map<std::string, uint32_t> harvestNames_;
+    std::unique_ptr<StaticEvidence> static_;
+    mutable const void* staticFacts_ = nullptr;
 };
 
 }  // namespace bronze::opt::speculate

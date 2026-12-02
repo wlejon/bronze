@@ -153,6 +153,9 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
     if (profile != nullptr) {
         result.profileRead = true;
         result.speculate = speculate::speculateModule(module, *profile, options.speculate);
+    } else if (options.speculate.staticFallback) {
+        const spec::TypeProfile empty;
+        result.speculate = speculate::speculateModule(module, empty, options.speculate);
     }
     timer.mark("speculate");
     const bool anySpeculated = result.speculate.functionsSpeculated != 0;

@@ -1,0 +1,600 @@
+#include "opt/speculate/static_evidence.h"
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+#include "abi/bronze_abi.h"
+#include "il/il_op.h"
+#include "opt/core/cfg.h"
+#include "opt/core/loops.h"
+#include "opt/speculate/context.h"
+#include "opt/speculate/policy.h"
+#include "opt/speculate/sites.h"
+
+namespace bronze::opt::speculate {
+
+namespace {
+
+bool isIntViewKind(int32_t kind) {
+    return kind != kNoViewKind && kind != kDenseArray &&
+           kind != BRONZE_ABI_TA_KIND_FLOAT32 &&
+           kind != BRONZE_ABI_TA_KIND_FLOAT64 &&
+           kind != BRONZE_ABI_TA_KIND_UINT32;
+}
+
+bool isNumericOrLikely(uint8_t t) {
+    return t == StaticEvidence::TagProvenInt || t == StaticEvidence::TagProvenDouble ||
+           t == StaticEvidence::TagLikelyNum;
+}
+
+std::optional<int32_t> staticIndexKey(const std::string& k) {
+    if (k.empty() || k.size() > 10 || (k.size() > 1 && k[0] == '0')) return std::nullopt;
+    int64_t v = 0;
+    for (char c : k) {
+        if (c < '0' || c > '9') return std::nullopt;
+        v = v * 10 + (c - '0');
+    }
+    if (v > INT32_MAX) return std::nullopt;
+    return static_cast<int32_t>(v);
+}
+
+}  // namespace
+
+StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) const {
+    const il::Function& fn = module_.functions[fnIndex];
+    FunctionFacts out;
+    out.hasBigInt = fnIndex < fnHasBigInt_.size() && fnHasBigInt_[fnIndex] != 0;
+    out.isHelper = fnIndex < isHelper_.size() && isHelper_[fnIndex] != 0;
+
+    const Cfg cfg(fn);
+    const DomTree dom(cfg);
+    const LoopForest loops(cfg, dom);
+    out.inLoop.assign(fn.blocks.size(), 0);
+    for (BlockId b = 0; b < fn.blocks.size(); ++b) {
+        if (loops.depth(b) > 0) out.inLoop[b] = 1;
+    }
+
+    const size_t n = fn.valueCount;
+    out.types = valueTypes(fn);
+    out.valTag.assign(n, TagUnknown);
+    out.viewKind.assign(n, kNoViewKind);
+    out.isDenseArray.assign(n, 0);
+    out.isString.assign(n, 0);
+    out.knownCallee.assign(n, kNoFunction);
+    out.knownMath.assign(n, -1);
+
+    std::vector<const il::Instruction*> defs(n, nullptr);
+    std::vector<int32_t> depths;
+    computeModEnvDepths(fn, fnEnvDepthToMod_[fnIndex], depths);
+
+    std::unordered_map<ValueId, std::vector<ValueId>> phiIn;
+    std::unordered_map<BlockId, const il::Block*> byId;
+    for (const il::Block& b : fn.blocks) {
+        byId[b.id] = &b;
+        for (const il::BlockParam& bp : b.params) {
+            if (bp.id >= n) continue;
+            if (bp.type == il::Type::I32) out.valTag[bp.id] = TagProvenInt;
+            else if (bp.type == il::Type::F64) out.valTag[bp.id] = TagProvenDouble;
+            else if (bp.type == il::Type::Str || bp.type == il::Type::Bool) out.valTag[bp.id] = TagNonNumeric;
+        }
+        for (const il::Instruction& inst : b.instructions) {
+            if (inst.result != il::kNoValue && inst.result < n) defs[inst.result] = &inst;
+        }
+    }
+    if (!fn.blocks.empty()) {
+        for (size_t p = 0; p < fn.blocks[0].params.size(); ++p) {
+            const ValueId pid = fn.blocks[0].params[p].id;
+            if (pid >= n) continue;
+            const uint64_t key = (uint64_t{fnIndex} << 32) | static_cast<uint32_t>(p);
+            auto it = paramFacts_.find(key);
+            if (it != paramFacts_.end() && it->second.calls > 0) {
+                if (it->second.viewKind >= 0 && !it->second.viewConflict) out.viewKind[pid] = it->second.viewKind;
+                if (it->second.isArray && !it->second.arrayConflict) out.isDenseArray[pid] = 1;
+            }
+        }
+    }
+    auto addEdges = [&](const il::BlockTarget& t) {
+        auto it = byId.find(t.block);
+        if (it == byId.end()) return;
+        const auto& params = it->second->params;
+        for (size_t i = 0; i < params.size() && i < t.args.size(); ++i) {
+            phiIn[params[i].id].push_back(t.args[i]);
+        }
+    };
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& inst : b.instructions) {
+            addEdges(inst.target);
+            addEdges(inst.elseTarget);
+        }
+    }
+
+    auto setTag = [&](ValueId v, uint8_t t) {
+        if (v >= n) return;
+        if (out.valTag[v] == TagNonNumeric) return;
+        if (t == TagNonNumeric) {
+            out.valTag[v] = TagNonNumeric;
+            return;
+        }
+        if (out.valTag[v] == TagUnknown ||
+            (out.valTag[v] == TagLikelyNum && (t == TagProvenInt || t == TagProvenDouble)) ||
+            (out.valTag[v] == TagProvenInt && t == TagProvenDouble)) {
+            out.valTag[v] = t;
+        }
+    };
+
+    std::vector<uint8_t> strictlyNumericUse(n, 0);
+    if (!out.hasBigInt) {
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (isStrictNumericOp(inst.op)) {
+                    for (ValueId op : inst.operands) {
+                        if (op < n) strictlyNumericUse[op] = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    for (int round = 0; round < 4; ++round) {
+        for (const il::Block& b : fn.blocks) {
+            for (const il::BlockParam& bp : b.params) {
+                if (bp.id >= n) continue;
+                auto it = phiIn.find(bp.id);
+                if (it == phiIn.end() || it->second.empty()) continue;
+
+                int32_t vk = kNoViewKind;
+                bool vkBad = false;
+                bool arrAll = true;
+                bool anyIn = false;
+                bool anyNonNum = false;
+                bool allInt = true;
+                bool allNum = true;
+                for (ValueId src : it->second) {
+                    if (src == bp.id || src >= n) continue;
+                    anyIn = true;
+                    if (out.viewKind[src] >= 0) {
+                        if (vk == kNoViewKind) vk = out.viewKind[src];
+                        else if (vk != out.viewKind[src]) vkBad = true;
+                    } else {
+                        vkBad = true;
+                    }
+                    if (!out.isDenseArray[src]) arrAll = false;
+                    const uint8_t st = out.valTag[src];
+                    if (st == TagNonNumeric) anyNonNum = true;
+                    if (st != TagProvenInt) allInt = false;
+                    if (!isNumericOrLikely(st)) allNum = false;
+                }
+                if (anyIn) {
+                    if (vk >= 0 && !vkBad) out.viewKind[bp.id] = vk;
+                    if (arrAll) out.isDenseArray[bp.id] = 1;
+                    if (anyNonNum) setTag(bp.id, TagNonNumeric);
+                    else if (allInt) setTag(bp.id, TagProvenInt);
+                    else if (allNum) setTag(bp.id, TagProvenDouble);
+                    else if (strictlyNumericUse[bp.id] && out.valTag[bp.id] == TagUnknown) {
+                        setTag(bp.id, TagLikelyNum);
+                    }
+                }
+            }
+
+            for (const il::Instruction& inst : b.instructions) {
+                const ValueId r = inst.result;
+                if (r == il::kNoValue || r >= n) continue;
+
+                switch (inst.op) {
+                    case il::Op::ConstI32:
+                        setTag(r, TagProvenInt);
+                        break;
+                    case il::Op::ConstF64:
+                        setTag(r, isInt32Constant(inst.immF64) ? TagProvenInt : TagProvenDouble);
+                        break;
+                    case il::Op::Box:
+                        if (inst.boxType == il::Type::I32) {
+                            setTag(r, TagProvenInt);
+                        } else if (inst.boxType == il::Type::F64) {
+                            uint8_t t = TagProvenDouble;
+                            if (!inst.operands.empty() && inst.operands[0] < n &&
+                                out.valTag[inst.operands[0]] == TagProvenInt) {
+                                t = TagProvenInt;
+                            }
+                            setTag(r, t);
+                        } else if (inst.boxType == il::Type::Str) {
+                            setTag(r, TagNonNumeric);
+                            out.isString[r] = 1;
+                        } else {
+                            setTag(r, TagNonNumeric);
+                        }
+                        break;
+                    case il::Op::ConstBool:
+                    case il::Op::ConstNull:
+                    case il::Op::ConstUndefined:
+                    case il::Op::ConstBigInt:
+                    case il::Op::ObjectLiteral:
+                    case il::Op::CreateObject:
+                    case il::Op::CreateThis:
+                    case il::Op::ConcatBegin:
+                    case il::Op::ConcatAppend:
+                    case il::Op::ConcatEnd:
+                    case il::Op::ConcatN:
+                        setTag(r, TagNonNumeric);
+                        if (inst.op == il::Op::ConcatEnd || inst.op == il::Op::ConcatN) out.isString[r] = 1;
+                        break;
+                    case il::Op::ArrayLiteral:
+                    case il::Op::CreateArray:
+                        setTag(r, TagNonNumeric);
+                        out.isDenseArray[r] = 1;
+                        break;
+                    case il::Op::CreateFunction:
+                    case il::Op::FunctionRef:
+                        setTag(r, TagNonNumeric);
+                        if (inst.calleeIndex < module_.functions.size()) out.knownCallee[r] = inst.calleeIndex;
+                        break;
+                    case il::Op::Construct:
+                        setTag(r, TagNonNumeric);
+                        if (!inst.operands.empty() && inst.operands[0] < n && defs[inst.operands[0]] != nullptr) {
+                            const il::Instruction* c = defs[inst.operands[0]];
+                            if (c->op == il::Op::GlobalGet && c->keyIndex < module_.keyConstants.size()) {
+                                const int32_t vk = typedArrayKindForName(module_.keyConstants[c->keyIndex]);
+                                if (vk >= 0) out.viewKind[r] = vk;
+                            }
+                        }
+                        break;
+                    case il::Op::EnvGet:
+                    case il::Op::EnvGetTdz:
+                        if (!inst.operands.empty() && inst.operands[0] < depths.size() &&
+                            depths[inst.operands[0]] >= 0 &&
+                            depths[inst.operands[0]] == static_cast<int32_t>(inst.envDepth)) {
+                            auto it = envSlots_.find(inst.envIndex);
+                            if (it != envSlots_.end()) {
+                                const EnvSlotFact& sf = it->second;
+                                if (sf.writes == 1 && sf.callee != kNoFunction) {
+                                    out.knownCallee[r] = sf.callee;
+                                    setTag(r, TagNonNumeric);
+                                }
+                                if (sf.writes == 1 && sf.mathIntrinsic >= 0) {
+                                    out.knownMath[r] = sf.mathIntrinsic;
+                                    setTag(r, TagNonNumeric);
+                                }
+                                if (sf.viewKind >= 0 && !sf.viewConflict) {
+                                    out.viewKind[r] = sf.viewKind;
+                                    setTag(r, TagNonNumeric);
+                                }
+                                if (sf.isArray && !sf.arrayConflict) {
+                                    out.isDenseArray[r] = 1;
+                                    setTag(r, TagNonNumeric);
+                                }
+                                if (!sf.nonNum && !sf.isBigInt && sf.numTagMask != 0) {
+                                    setTag(r, sf.numTagMask == kTagInt ? TagProvenInt : TagProvenDouble);
+                                }
+                            }
+                        }
+                        break;
+                    case il::Op::PropGet:
+                        if (inst.operands.size() == 1 && inst.keyIndex < module_.keyConstants.size()) {
+                            const std::string& key = module_.keyConstants[inst.keyIndex];
+                            const ValueId recv = inst.operands[0];
+                            if (key == "length" && recv < n &&
+                                (out.viewKind[recv] >= 0 || out.isDenseArray[recv] || out.isString[recv])) {
+                                setTag(r, TagProvenInt);
+                            } else {
+                                auto it = propFacts_.find(inst.keyIndex);
+                                if (it != propFacts_.end() && it->second.writes > 0) {
+                                    if (it->second.viewKind >= 0 && !it->second.viewConflict) {
+                                        out.viewKind[r] = it->second.viewKind;
+                                        setTag(r, TagNonNumeric);
+                                    } else if (it->second.isArray && !it->second.arrayConflict) {
+                                        out.isDenseArray[r] = 1;
+                                        setTag(r, TagNonNumeric);
+                                    }
+                                }
+                            }
+                        }
+                        break;
+                    case il::Op::ElemGet:
+                        if (!inst.operands.empty() && inst.operands[0] < n &&
+                            out.viewKind[inst.operands[0]] >= 0) {
+                            setTag(r, isIntViewKind(out.viewKind[inst.operands[0]]) ? TagProvenInt
+                                                                                    : TagProvenDouble);
+                        }
+                        break;
+                    case il::Op::MethodCall:
+                        if (!inst.operands.empty() && inst.operands[0] < n &&
+                            inst.keyIndex < module_.keyConstants.size()) {
+                            const ValueId recv = inst.operands[0];
+                            const std::string& key = module_.keyConstants[inst.keyIndex];
+                            if ((key == "subarray" || key == "slice") && out.viewKind[recv] >= 0) {
+                                out.viewKind[r] = out.viewKind[recv];
+                                setTag(r, TagNonNumeric);
+                            } else if ((key == "from" || key == "of") && defs[recv] != nullptr &&
+                                       defs[recv]->op == il::Op::GlobalGet &&
+                                       defs[recv]->keyIndex < module_.keyConstants.size()) {
+                                const int32_t vk = typedArrayKindForName(module_.keyConstants[defs[recv]->keyIndex]);
+                                if (vk >= 0) {
+                                    out.viewKind[r] = vk;
+                                    setTag(r, TagNonNumeric);
+                                }
+                            } else if (key == "charCodeAt" && out.isString[recv]) {
+                                setTag(r, TagProvenInt);
+                            } else if (key == "fromCharCode") {
+                                setTag(r, TagNonNumeric);
+                                out.isString[r] = 1;
+                            } else if (defs[recv] != nullptr && defs[recv]->op == il::Op::GlobalGet &&
+                                       defs[recv]->keyIndex < module_.keyConstants.size()) {
+                                const int32_t intr =
+                                    pinnedIntrinsicForKey(module_.keyConstants[defs[recv]->keyIndex], key);
+                                if (intr >= 0) {
+                                    setTag(r, static_cast<il::Intrinsic>(intr) == il::Intrinsic::MathImul
+                                                  ? TagProvenInt
+                                                  : TagProvenDouble);
+                                }
+                            }
+                        }
+                        break;
+                    case il::Op::DynamicCall:
+                        if (inst.operands.size() >= 2 && inst.operands[0] < n) {
+                            const ValueId callee = inst.operands[0];
+                            if (out.knownMath[callee] >= 0) {
+                                setTag(r, static_cast<il::Intrinsic>(out.knownMath[callee]) ==
+                                                  il::Intrinsic::MathImul
+                                              ? TagProvenInt
+                                              : TagProvenDouble);
+                            } else if (defs[callee] != nullptr && defs[callee]->op == il::Op::GlobalGet &&
+                                       defs[callee]->keyIndex < module_.keyConstants.size() &&
+                                       module_.keyConstants[defs[callee]->keyIndex] == "String") {
+                                setTag(r, TagNonNumeric);
+                                out.isString[r] = 1;
+                            }
+                        }
+                        break;
+                    default:
+                        if (!out.hasBigInt) {
+                            if (isBitwiseOp(inst.op)) {
+                                setTag(r, inst.op == il::Op::UShr ? TagProvenDouble : TagProvenInt);
+                            } else if (inst.op == il::Op::NumericStep && !inst.operands.empty() &&
+                                       inst.operands[0] < n) {
+                                setTag(r, out.valTag[inst.operands[0]] == TagProvenInt ? TagProvenInt
+                                                                                        : TagProvenDouble);
+                            } else if (inst.op == il::Op::Sub || inst.op == il::Op::Mul ||
+                                       inst.op == il::Op::Div || inst.op == il::Op::Mod ||
+                                       inst.op == il::Op::Neg || inst.op == il::Op::ToNumeric) {
+                                bool allInt = inst.op != il::Op::Div && inst.op != il::Op::Mod &&
+                                              inst.op != il::Op::Neg;
+                                for (ValueId op : inst.operands) {
+                                    if (op >= n || out.valTag[op] != TagProvenInt) allInt = false;
+                                }
+                                setTag(r, allInt ? TagProvenInt : TagProvenDouble);
+                            } else if (inst.op == il::Op::Add && inst.operands.size() == 2 &&
+                                       inst.operands[0] < n && inst.operands[1] < n) {
+                                const uint8_t t0 = out.valTag[inst.operands[0]];
+                                const uint8_t t1 = out.valTag[inst.operands[1]];
+                                if (t0 == TagNonNumeric || t1 == TagNonNumeric) {
+                                    setTag(r, TagNonNumeric);
+                                } else if (t0 == TagProvenInt && t1 == TagProvenInt) {
+                                    setTag(r, TagProvenInt);
+                                } else if (isNumericOrLikely(t0) && isNumericOrLikely(t1)) {
+                                    setTag(r, TagProvenDouble);
+                                }
+                            }
+                        }
+                        break;
+                }
+
+                if (out.valTag[r] == TagUnknown && strictlyNumericUse[r] && !out.hasBigInt) {
+                    setTag(r, TagLikelyNum);
+                }
+            }
+        }
+        if (!out.hasBigInt && !fn.blocks.empty()) {
+            for (const il::BlockParam& bp : fn.blocks[0].params) {
+                if (bp.id < n && bp.type == il::Type::Dynamic &&
+                    out.valTag[bp.id] == TagUnknown && strictlyNumericUse[bp.id]) {
+                    out.valTag[bp.id] = TagLikelyNum;
+                }
+            }
+        }
+    }
+
+    return out;
+}
+
+std::optional<SitePlan> StaticEvidence::planArith(const il::Function& /*fn*/, const il::Instruction& inst,
+                                                  const FunctionFacts& facts, BlockId block,
+                                                  uint32_t index) const {
+    if (facts.hasBigInt || !arithSupported(inst)) return std::nullopt;
+    if (inst.op == il::Op::LooseEq || inst.op == il::Op::Unbox) return std::nullopt;
+
+    std::vector<uint8_t> tags;
+    tags.reserve(inst.operands.size());
+    size_t boxed = 0;
+    bool anyDouble = false;
+
+    for (ValueId v : inst.operands) {
+        if (v >= facts.types.size() || v >= facts.valTag.size()) return std::nullopt;
+        switch (facts.types[v]) {
+            case il::Type::I32: tags.push_back(kTagInt); continue;
+            case il::Type::F64:
+                tags.push_back(kTagDouble);
+                anyDouble = true;
+                continue;
+            case il::Type::Dynamic: break;
+            default: return std::nullopt;
+        }
+        const uint8_t vt = facts.valTag[v];
+        if (vt == TagNonNumeric) return std::nullopt;
+        if (inst.op == il::Op::Add || inst.op == il::Op::RelLt || inst.op == il::Op::RelGt ||
+            inst.op == il::Op::RelLe || inst.op == il::Op::RelGe || inst.op == il::Op::StrictEq) {
+            if (!isNumericOrLikely(vt)) return std::nullopt;
+        } else if (inst.op == il::Op::Unbox) {
+            if (vt != TagProvenInt && vt != TagProvenDouble) return std::nullopt;
+        }
+        ++boxed;
+        const bool wantInt = (vt == TagProvenInt) && inst.op != il::Op::Mod;
+        tags.push_back(wantInt ? kTagInt : kTagDouble);
+        if (!wantInt) anyDouble = true;
+    }
+    if (boxed == 0) return std::nullopt;
+
+    const bool resultDouble = anyDouble || inst.op == il::Op::Div || inst.op == il::Op::Mod;
+    const std::optional<ArithForm> form = chooseArithForm(inst, tags, resultDouble);
+    if (!form) return std::nullopt;
+
+    SitePlan plan;
+    plan.kind = SiteKind::Arith;
+    plan.block = block;
+    plan.index = index;
+    plan.operandTags = std::move(tags);
+    plan.form = *form;
+    return plan;
+}
+
+std::optional<SitePlan> StaticEvidence::planElem(const il::Function& /*fn*/, const il::Instruction& inst,
+                                                 const FunctionFacts& facts, BlockId block,
+                                                 uint32_t index) const {
+    const bool keyed = inst.op == il::Op::ElemGet || inst.op == il::Op::ElemSet;
+    const bool isWrite = inst.op == il::Op::ElemSet || inst.op == il::Op::PropSet;
+    const size_t expectedOps = (keyed ? 2u : 1u) + (isWrite ? 1u : 0u);
+    if (inst.operands.size() != expectedOps) return std::nullopt;
+    for (ValueId v : inst.operands) {
+        if (v >= facts.types.size() || facts.types[v] != il::Type::Dynamic) return std::nullopt;
+    }
+
+    const ValueId recv = inst.operands[0];
+    if (recv >= facts.viewKind.size()) return std::nullopt;
+    const int32_t vk = facts.viewKind[recv];
+    const bool isDense = vk < 0 && facts.isDenseArray[recv] != 0;
+    if (vk < 0 && !isDense) return std::nullopt;
+    if (isDense && isWrite) return std::nullopt;
+
+    SitePlan plan;
+    plan.block = block;
+    plan.index = index;
+    plan.viewKind = vk >= 0 ? vk : kDenseArray;
+
+    if (!keyed) {
+        if (inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
+        const std::optional<int32_t> k = staticIndexKey(module_.keyConstants[inst.keyIndex]);
+        if (!k || (plan.viewKind == kDenseArray && *k > il::kDenseIndexMask)) return std::nullopt;
+        plan.constIndex = *k;
+    }
+
+    if (!isWrite) {
+        if (inst.type != il::Type::Dynamic) return std::nullopt;
+        plan.kind = SiteKind::ElemRead;
+        plan.numbers = false;
+    } else {
+        const int32_t mode = il::writeMode(inst);
+        if (mode != il::kWriteSloppy && mode != il::kWriteStrict) return std::nullopt;
+        const ValueId val = inst.operands.back();
+        if (val < facts.valTag.size() && facts.valTag[val] == TagNonNumeric) return std::nullopt;
+        plan.kind = SiteKind::ElemWrite;
+        plan.grow = false;
+    }
+    return plan;
+}
+
+std::optional<SitePlan> StaticEvidence::planLength(const il::Instruction& inst, const FunctionFacts& facts,
+                                                   BlockId block, uint32_t index) const {
+    if (inst.operands.size() != 1 || inst.type != il::Type::Dynamic) return std::nullopt;
+    const ValueId recv = inst.operands[0];
+    if (recv >= facts.viewKind.size() || recv >= facts.types.size() ||
+        facts.types[recv] != il::Type::Dynamic) {
+        return std::nullopt;
+    }
+    SitePlan plan;
+    plan.block = block;
+    plan.index = index;
+    if (facts.viewKind[recv] >= 0) {
+        plan.kind = SiteKind::TypedLength;
+        return plan;
+    }
+    if (facts.isDenseArray[recv]) {
+        plan.kind = SiteKind::ArrayLength;
+        return plan;
+    }
+    if (facts.isString[recv]) {
+        plan.kind = SiteKind::StringLength;
+        return plan;
+    }
+    return std::nullopt;
+}
+
+std::optional<SitePlan> StaticEvidence::planCall(const il::Instruction& inst, const FunctionFacts& facts,
+                                                 BlockId block, uint32_t index) const {
+    if (inst.operands.size() < 2) return std::nullopt;
+    for (ValueId v : inst.operands) {
+        if (v >= facts.types.size() || facts.types[v] != il::Type::Dynamic) return std::nullopt;
+    }
+    const ValueId callee = inst.operands[0];
+    const size_t argc = inst.operands.size() - 2;
+    if (callee < facts.knownMath.size() && facts.knownMath[callee] >= 0) {
+        const int32_t intr = facts.knownMath[callee];
+        const il::IntrinsicInfo* info = il::intrinsicInfo(intr);
+        if (info != nullptr && info->arity == argc) {
+            SitePlan plan;
+            plan.kind = SiteKind::MathCall;
+            plan.block = block;
+            plan.index = index;
+            plan.intrinsic = intr;
+            bool allInt = true;
+            for (size_t i = 2; i < inst.operands.size(); ++i) {
+                if (inst.operands[i] >= facts.valTag.size() || facts.valTag[inst.operands[i]] != TagProvenInt) {
+                    allInt = false;
+                }
+            }
+            const auto iEnum = static_cast<il::Intrinsic>(intr);
+            plan.form = ((iEnum == il::Intrinsic::MathMin || iEnum == il::Intrinsic::MathMax) && allInt)
+                            ? ArithForm::Int
+                            : ArithForm::Double;
+            plan.pinned = false;
+            return plan;
+        }
+    }
+    if (callee < facts.knownCallee.size() && facts.knownCallee[callee] != kNoFunction) {
+        const uint32_t target = facts.knownCallee[callee];
+        if (target < module_.functions.size() && isEligible(target) &&
+            directCallFits(module_, module_.functions[target], argc)) {
+            SitePlan plan;
+            plan.kind = SiteKind::Call;
+            plan.block = block;
+            plan.index = index;
+            plan.callee = target;
+            return plan;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst, const FunctionFacts& facts,
+                                                     bool write, BlockId block, uint32_t index) const {
+    if (!facts.isHelper && (block >= facts.inLoop.size() || !facts.inLoop[block])) return std::nullopt;
+    if (inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
+    if (write) {
+        const int32_t mode = il::writeMode(inst);
+        if (mode != il::kWriteSloppy && mode != il::kWriteStrict) return std::nullopt;
+        if (inst.operands.size() != 2 || inst.operands[0] >= facts.types.size() ||
+            inst.operands[1] >= facts.types.size() || facts.types[inst.operands[0]] != il::Type::Dynamic ||
+            facts.types[inst.operands[1]] != il::Type::Dynamic) {
+            return std::nullopt;
+        }
+    } else {
+        if (inst.operands.size() != 1 || inst.type != il::Type::Dynamic ||
+            inst.operands[0] >= facts.types.size() || facts.types[inst.operands[0]] != il::Type::Dynamic) {
+            return std::nullopt;
+        }
+    }
+    auto it = propFacts_.find(inst.keyIndex);
+    if (it == propFacts_.end() || it->second.slotConflict || it->second.protoOrAccessor ||
+        it->second.ownSlots.empty()) {
+        return std::nullopt;
+    }
+    SitePlan plan;
+    plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
+    plan.block = block;
+    plan.index = index;
+    for (int32_t slot : it->second.ownSlots) {
+        plan.shapes.push_back(ShapeSlot{std::string(), slot, false});
+    }
+    return plan;
+}
+
+}  // namespace bronze::opt::speculate

@@ -51,6 +51,9 @@ struct SpeculateOptions {
     uint64_t minEntries = 0;
     // The suffix S's IL name gets after G's.
     const char* nameSuffix = "$spec";
+    // When true and no harvest is given, speculate loop-bearing functions and
+    // small single-target helpers they invoke using conservative static facts.
+    bool staticFallback = false;
 };
 
 struct SpeculateStats {

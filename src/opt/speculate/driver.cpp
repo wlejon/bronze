@@ -172,27 +172,30 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
         stats.loopEntryPoints += placeLoopEntries(ctx, plan.sites);
 
         // S+: G again, rewritten optimistically, kept when that made an
-        // optimistic exit (optimistic.h).
-        il::Function optimistic = generic;
-        optimistic.name = module.functions[g].name + kOptimisticSuffix;
-        optimistic.isExported = false;
-        optimistic.isEntryPoint = false;
-        optimistic.speculatedFrom = g;
-        RewriteContext octx{module, g, s, generic, optimistic, resume, cells, entries, valueTypes(optimistic),
-                            stats};
-        octx.optimistic = true;
-        markLoweredDirectCalls(octx);
-        const std::vector<SitePlan> sites = sitesOutsideLeftCode(generic, plan);
-        for (const SitePlan& site : rewriteOrder(sites)) rewriteSite(octx, site);
-        stats.loopEntryPoints += placeLoopEntries(octx, sites, plan.neverEntered);
-        const uint32_t arms = octx.optimisticExits;
-        const uint32_t left = leaveNeverEntered(octx, plan.neverEntered);
-        if (octx.optimisticExits != 0) {
-            optimistic.fallback = s;
-            kept.push_back(std::move(optimistic));
-            ++stats.optimisticCopies;
-            stats.optimisticArms += arms;
-            stats.neverEnteredLeft += left;
+        // optimistic exit (optimistic.h). Skipped under static fallback
+        // (no harvest profile, no never-entered blocks).
+        if (!(options.staticFallback && profile.harvest() == nullptr)) {
+            il::Function optimistic = generic;
+            optimistic.name = module.functions[g].name + kOptimisticSuffix;
+            optimistic.isExported = false;
+            optimistic.isEntryPoint = false;
+            optimistic.speculatedFrom = g;
+            RewriteContext octx{module, g, s, generic, optimistic, resume, cells, entries, valueTypes(optimistic),
+                                stats};
+            octx.optimistic = true;
+            markLoweredDirectCalls(octx);
+            const std::vector<SitePlan> sites = sitesOutsideLeftCode(generic, plan);
+            for (const SitePlan& site : rewriteOrder(sites)) rewriteSite(octx, site);
+            stats.loopEntryPoints += placeLoopEntries(octx, sites, plan.neverEntered);
+            const uint32_t arms = octx.optimisticExits;
+            const uint32_t left = leaveNeverEntered(octx, plan.neverEntered);
+            if (octx.optimisticExits != 0) {
+                optimistic.fallback = s;
+                kept.push_back(std::move(optimistic));
+                ++stats.optimisticCopies;
+                stats.optimisticArms += arms;
+                stats.neverEnteredLeft += left;
+            }
         }
 
         stats.resumePoints += static_cast<uint32_t>(resume.size());
