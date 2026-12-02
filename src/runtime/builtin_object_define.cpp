@@ -34,6 +34,7 @@
 #include "runtime/gc.h"
 #include "runtime/integrity.h"
 #include "runtime/intrinsic_additions.h"
+#include "runtime/rt_replaceable_builtins.h"
 #include "runtime/map.h"
 #include "runtime/object.h"
 #include "runtime/proxy.h"
@@ -296,6 +297,9 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
                     (!hasValue || sameValue(value.get(), live->getSlot(existing->slot)));
         }
         if (!valid) {
+            if (!accessor && hasValue && rtReplaceBuiltinOnWrite(live, name, value.get())) {
+                return true;
+            }
             return refuseDefine(throwOnRefusal, "Cannot redefine property: " + keyText(name));
         }
     }

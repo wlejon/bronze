@@ -11,6 +11,7 @@
 // What is left here is the conversion — tree to JavaScript values, in a shape
 // the collector can survive — plus the reviver, plus the namespace object.
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include "runtime/object.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
+#include "runtime/rt_replaceable_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
 #include "runtime/rt_roots.h"
@@ -252,6 +254,10 @@ Value rtJsonNamespace() {
         // both in `Object.keys(JSON)`.
         obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, val, nullptr,
                                                     /*enumerable=*/false, /*defineOwn=*/true);
+        if (std::strcmp(fn.name, "parse") == 0) {
+            rtRegisterReplaceableBuiltin(obj.get(), "parse", ReplaceableBuiltin::JsonParse,
+                                         val.get());
+        }
     }
     // 25.5.3: `JSON[@@toStringTag]` is the string "JSON", an own property of
     // this object — the same arrangement `Math` has, and the reason

@@ -168,7 +168,7 @@ bool Lowerer::isProvidedGlobal(const std::string& name) const {
            // operation is an ordinary access — the surface is real, the three
            // operations that need a second agent are named refusals.
            name == "SharedArrayBuffer" || name == "Atomics" ||
-           name == "globalThis" || name == "Proxy" || name == "URIError" ||
+           name == "globalThis" || name == "Proxy" || name == "URIError" || name == "EvalError" ||
            name == "Reflect" || name == "Date" || name == "Intl" || name == "encodeURI" ||
            name == "encodeURIComponent" || name == "decodeURI" ||
            name == "decodeURIComponent" ||
@@ -193,7 +193,10 @@ bool Lowerer::isProvidedGlobal(const std::string& name) const {
            // therefore for browser code: three.js picks its clock with
            // `typeof performance === 'undefined' ? Date : performance`, and
            // pixi calls `performance.now()` with no fallback at all.
-           name == "performance" || name == "console" ||
+           name == "performance" || name == "console" || name == "Blob" || name == "Response" ||
+           name == "TextEncoder" || name == "TextDecoder" || name == "btoa" || name == "atob" ||
+           name == "queueMicrotask" || name == "DOMException" || name == "AbortController" ||
+           name == "AbortSignal" || name == "structuredClone" || name == "ReadableStream" ||
            // The linker's two module-registry intrinsics
            // (runtime/module_registry.h). No program writes either name — the
            // `__bronze_` prefix is the compiler's, like the synthetic entry

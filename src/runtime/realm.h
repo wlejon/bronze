@@ -84,7 +84,7 @@ public:
     // What this realm's code assigned to a replaceable builtin
     // (rt_replaceable_builtins.h: `Math.random`, `Date.now`), the hole for
     // none. The builtins are the thread's and frozen; these are the realm's.
-    static constexpr size_t kReplaceableBuiltins = 2;
+    static constexpr size_t kReplaceableBuiltins = 6;
     Value replacedBuiltin(size_t which) const noexcept { return replacedBuiltins_[which]; }
     void setReplacedBuiltin(size_t which, Value v) noexcept { replacedBuiltins_[which] = v; }
 
@@ -160,7 +160,9 @@ private:
     std::vector<std::pair<std::string, HostGlobalMeta>> hostGlobalMeta_;
     std::unordered_set<std::string> hostGlobalNames_;
     bool hostGlobalsSpecial_ = false;
-    Value replacedBuiltins_[kReplaceableBuiltins] = {Value::fromHole(), Value::fromHole()};
+    Value replacedBuiltins_[kReplaceableBuiltins] = {Value::fromHole(), Value::fromHole(),
+                                                     Value::fromHole(), Value::fromHole(),
+                                                     Value::fromHole(), Value::fromHole()};
     std::vector<IntrinsicAddition> intrinsicAdditions_;
     std::vector<const void*> closedIntrinsics_;
     std::vector<GlobalReadEntry> globalReads_;

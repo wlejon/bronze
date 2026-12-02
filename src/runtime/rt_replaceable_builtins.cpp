@@ -1,13 +1,16 @@
 #include "runtime/rt_replaceable_builtins.h"
 
+#include <algorithm>
 #include <cstdint>
 
+#include "runtime/dictionary.h"
 #include "runtime/object.h"
 #include "runtime/property_key.h"
 #include "runtime/realm.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_state.h"
+#include "runtime/shape.h"
 
 namespace bronze::runtime {
 
@@ -50,6 +53,10 @@ struct Accessors {
 const Accessors kAccessors[kCount] = {
     {replaceableGet<0>, replaceableSet<0>, "get random", "set random"},
     {replaceableGet<1>, replaceableSet<1>, "get now", "set now"},
+    {replaceableGet<2>, replaceableSet<2>, "get take", "set take"},
+    {replaceableGet<3>, replaceableSet<3>, "get drop", "set drop"},
+    {replaceableGet<4>, replaceableSet<4>, "get parse", "set parse"},
+    {replaceableGet<5>, replaceableSet<5>, "get try", "set try"},
 };
 
 // The data property becomes the accessor pair, in place (a dictionary entry
@@ -84,6 +91,13 @@ void rtRegisterReplaceableBuiltin(Value holder, const char* name, ReplaceableBui
 
 bool rtReplaceBuiltinOnWrite(ObjectHeader* obj, PropertyKey name, Value val) {
     if (!t_anyRegistered) return false;
+    Realm* realm = rtCurrentRealm();
+    if (realm && obj && obj->shape && obj->shape->isDictionary()) {
+        const auto& closed = realm->closedIntrinsics();
+        if (std::find(closed.begin(), closed.end(), obj->shape->dict) != closed.end()) {
+            return false;
+        }
+    }
     for (size_t w = 0; w < kCount; ++w) {
         Entry& e = t_entries[w];
         if (!e.holder.isObject() || e.holder.asObject<ObjectHeader>() != obj) continue;

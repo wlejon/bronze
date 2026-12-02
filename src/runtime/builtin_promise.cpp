@@ -28,6 +28,7 @@
 #include "runtime/object.h"
 #include "runtime/promise.h"
 #include "runtime/rt_builtins.h"
+#include "runtime/rt_replaceable_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
 #include "runtime/rt_roots.h"
@@ -628,6 +629,10 @@ void ensurePromiseIntrinsics() {
         props.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, val, nullptr,
                                                       /*enumerable=*/false,
                                                       /*defineOwn=*/true);
+        if (std::strcmp(s.name, "try") == 0) {
+            rtRegisterReplaceableBuiltin(props.get(), "try", ReplaceableBuiltin::PromiseTry,
+                                         val.get());
+        }
     }
 
     // 27.2.5.2: the back-pointer, a DEFINITION so it does not write through.

@@ -33,7 +33,14 @@ class PropertyKey;
 // refused, as on any frozen builtin.
 namespace bronze::runtime {
 
-enum class ReplaceableBuiltin : size_t { MathRandom = 0, DateNow = 1 };
+enum class ReplaceableBuiltin : size_t {
+    MathRandom = 0,
+    DateNow = 1,
+    IteratorTake = 2,
+    IteratorDrop = 3,
+    JsonParse = 4,
+    PromiseTry = 5,
+};
 
 // Records `holder[name]` (already defined, as a data property holding
 // `original`) as replaceable. Called once per thread while the holder is

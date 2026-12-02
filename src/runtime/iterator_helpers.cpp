@@ -41,6 +41,7 @@
 #include "runtime/object.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
+#include "runtime/rt_replaceable_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
@@ -733,6 +734,12 @@ void rtInstallIteratorHelpers(Rooted<Value>& proto) {
         {"find", iterator_helpers::iteratorFind, 1, 1},
     };
     rtDefineMethods(proto, methods, std::size(methods));
+    Rooted<Value> takeFn{rtNativeFunction(iteratorTake, 1, "take", 1)};
+    rtRegisterReplaceableBuiltin(proto.get(), "take", ReplaceableBuiltin::IteratorTake,
+                                 takeFn.get());
+    Rooted<Value> dropFn{rtNativeFunction(iteratorDrop, 1, "drop", 1)};
+    rtRegisterReplaceableBuiltin(proto.get(), "drop", ReplaceableBuiltin::IteratorDrop,
+                                 dropFn.get());
 }
 
 void rtInstallIteratorHelperPrototype(Rooted<Value>& proto) {

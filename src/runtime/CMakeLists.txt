@@ -64,6 +64,10 @@ bronze_add_module(runtime
         fn_source.cpp
         builtin_math.cpp
         builtin_performance.cpp
+        builtin_web.cpp
+        builtin_web_fetch.cpp
+        builtin_web_abort.cpp
+        builtin_web_streams.cpp
         builtin_generator.cpp
         builtin_async_generator.cpp
         microtask.cpp

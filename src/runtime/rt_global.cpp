@@ -11,6 +11,7 @@
 #include "abi/bronze_abi.h"
 #include "runtime/atomic_ref.h"
 #include "runtime/bigint.h"
+#include "runtime/builtin_web.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/gc.h"
@@ -129,6 +130,8 @@ bool rtResolveBuiltinGlobal(const std::string& keyStr, Value& out) {
         out = promise;
     } else if (Value numeric = rtGlobalNumericFunction(keyStr); numeric.isObject()) {
         out = numeric;
+    } else if (Value web = rtWebBuiltin(keyStr); web.isObject()) {
+        out = web;
     } else if (Value moduleIntrinsic = rtModuleRegistryIntrinsic(keyStr);
                moduleIntrinsic.isObject()) {
         out = moduleIntrinsic;

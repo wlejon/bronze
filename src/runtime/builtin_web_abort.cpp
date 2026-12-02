@@ -1,0 +1,728 @@
+#include "runtime/builtin_web_internal.h"
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+#include "abi/bronze_abi.h"
+#include "runtime/array.h"
+#include "runtime/exception.h"
+#include "runtime/fn.h"
+#include "runtime/gc.h"
+#include "runtime/iterator.h"
+#include "runtime/key_list.h"
+#include "runtime/map.h"
+#include "runtime/object.h"
+#include "runtime/promise.h"
+#include "runtime/proxy.h"
+#include "runtime/rt_builtins.h"
+#include "runtime/rt_convert.h"
+#include "runtime/rt_property.h"
+#include "runtime/rt_receivers.h"
+#include "runtime/rt_roots.h"
+#include "runtime/rt_state.h"
+#include "runtime/shape.h"
+#include "runtime/string.h"
+#include "runtime/typed_array.h"
+#include "runtime/value.h"
+
+namespace bronze::runtime::web_detail {
+
+namespace {
+
+bool isAbortSignal(Rooted<Value>& v) {
+    return bronze_truthy(getHiddenProp(v, "__bronze_signal").rawBits()) != 0;
+}
+
+Value createAbortSignal() {
+    ObjectHeader* inst = ObjectHeader::create(
+        rtHeap(), rtArena(),
+        webBuiltins().abortSignalCtor.asObject<FunctionHeader>()->instance_shape);
+    inst->header.flags = HeapKind::Plain;
+    Rooted<Value> sig{Value::fromObject(inst)};
+    Rooted<Value> tVal{Value::fromBool(true)};
+    Rooted<Value> fVal{Value::fromBool(false)};
+    Rooted<Value> uVal{Value::fromUndefined()};
+    Rooted<Value> nVal{Value::fromNull()};
+    Rooted<Value> listeners{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
+    Rooted<Value> deps{Value::fromObject(ArrayHeader::create(rtHeap(), 2))};
+    setOwnProp(sig, "__bronze_signal", tVal, /*enumerable=*/false);
+    setOwnProp(sig, "__aborted", fVal, /*enumerable=*/false);
+    setOwnProp(sig, "__reason", uVal, /*enumerable=*/false);
+    setOwnProp(sig, "onabort", nVal, /*enumerable=*/true);
+    setOwnProp(sig, "__listeners", listeners, /*enumerable=*/false);
+    setOwnProp(sig, "__dependents", deps, /*enumerable=*/false);
+    return sig.get();
+}
+
+void removeSignalListener(Rooted<Value>& sig, Rooted<Value>& listener) {
+    Rooted<Value> arrVal{getHiddenProp(sig, "__listeners")};
+    if (!arrVal.get().isObject() ||
+        arrVal.get().asObject<HeapObjectHeader>()->flags != HeapKind::Array) {
+        return;
+    }
+    auto* arr = arrVal.get().asObject<ArrayHeader>();
+    for (uint32_t i = 0; i + 1 < arr->length; i += 2) {
+        if (arr->getElem(i).rawBits() == listener.get().rawBits()) {
+            arr->setElem(rtHeap(), i, Value::fromUndefined());
+            arr->setElem(rtHeap(), i + 1, Value::fromBool(false));
+        }
+    }
+}
+
+uint64_t removeListenerOnAbortClosure(uint64_t envBits, uint64_t, uint32_t, const uint64_t*) {
+    Rooted<Value> env{Value(envBits)};
+    if (!env.get().isObject() || env.get().asObject<HeapObjectHeader>()->flags != HeapKind::Array) {
+        return Value::fromUndefined().rawBits();
+    }
+    Rooted<Value> targetSig{env.get().asObject<ArrayHeader>()->getElem(0)};
+    Rooted<Value> listener{env.get().asObject<ArrayHeader>()->getElem(1)};
+    removeSignalListener(targetSig, listener);
+    return Value::fromUndefined().rawBits();
+}
+
+void appendSignalListener(Rooted<Value>& sig, Rooted<Value>& listener, bool once) {
+    Rooted<Value> arrVal{getHiddenProp(sig, "__listeners")};
+    auto* arr = arrVal.get().asObject<ArrayHeader>();
+    for (uint32_t i = 0; i + 1 < arr->length; i += 2) {
+        if (arr->getElem(i).rawBits() == listener.get().rawBits()) return;
+    }
+    const uint32_t idx = arr->length;
+    arrVal.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, listener);
+    Rooted<Value> onceVal{Value::fromBool(once)};
+    arrVal.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx + 1, onceVal);
+}
+
+void triggerAbort(Rooted<Value>& sig, Rooted<Value>& reasonIn) {
+    if (!isAbortSignal(sig)) return;
+    if (bronze_truthy(getHiddenProp(sig, "__aborted").rawBits()) != 0) return;
+
+    Rooted<Value> reason{reasonIn.get()};
+    if (reason.get().isUndefined()) {
+        reason.set(makeDomException("This operation was aborted", "AbortError"));
+    }
+    Rooted<Value> tVal{Value::fromBool(true)};
+    setOwnProp(sig, "__aborted", tVal, /*enumerable=*/false);
+    setOwnProp(sig, "__reason", reason, /*enumerable=*/false);
+
+    Rooted<Value> oldListeners{getHiddenProp(sig, "__listeners")};
+    Rooted<Value> oldDeps{getHiddenProp(sig, "__dependents")};
+    Rooted<Value> emptyListeners{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
+    Rooted<Value> emptyDeps{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
+    setOwnProp(sig, "__listeners", emptyListeners, /*enumerable=*/false);
+    setOwnProp(sig, "__dependents", emptyDeps, /*enumerable=*/false);
+
+    Rooted<Value> ev{Value(bronze_create_object())};
+    Rooted<Value> typeStr{rtMakeString("abort")};
+    setOwnProp(ev, "type", typeStr, /*enumerable=*/true);
+    setOwnProp(ev, "target", sig, /*enumerable=*/true);
+    setOwnProp(ev, "currentTarget", sig, /*enumerable=*/true);
+
+    Rooted<Value> onabortKey{rtMakeString("onabort")};
+    Rooted<Value> onabortFn{Value(bronze_elem_get(sig.get().rawBits(), onabortKey.get().rawBits()))};
+    if (rtIsCallableValue(onabortFn.get())) {
+        RootedBlock callArgs(1);
+        callArgs.set(0, ev.get());
+        bronze_dynamic_call(onabortFn.get().rawBits(), sig.get().rawBits(), 1, callArgs.data());
+    }
+
+    if (oldListeners.get().isObject() &&
+        oldListeners.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array) {
+        const uint32_t len = oldListeners.get().asObject<ArrayHeader>()->length;
+        for (uint32_t i = 0; i + 1 < len; i += 2) {
+            Rooted<Value> fn{oldListeners.get().asObject<ArrayHeader>()->getElem(i)};
+            if (!rtIsCallableValue(fn.get())) continue;
+            RootedBlock callArgs(1);
+            callArgs.set(0, ev.get());
+            bronze_dynamic_call(fn.get().rawBits(), sig.get().rawBits(), 1, callArgs.data());
+        }
+    }
+
+    if (oldDeps.get().isObject() &&
+        oldDeps.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array) {
+        const uint32_t len = oldDeps.get().asObject<ArrayHeader>()->length;
+        for (uint32_t i = 0; i < len; ++i) {
+            Rooted<Value> dep{oldDeps.get().asObject<ArrayHeader>()->getElem(i)};
+            triggerAbort(dep, reason);
+        }
+    }
+}
+
+uint64_t abortSignalCtorImpl(uint64_t, uint64_t, uint32_t, const uint64_t*) {
+    return rtThrowTypeError("Illegal constructor").rawBits();
+}
+
+uint64_t abortSignalGetAborted(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    if (!isAbortSignal(self)) {
+        return rtThrowTypeError("AbortSignal.prototype.aborted called on incompatible receiver")
+            .rawBits();
+    }
+    return getHiddenProp(self, "__aborted").rawBits();
+}
+
+uint64_t abortSignalGetReason(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    if (!isAbortSignal(self)) {
+        return rtThrowTypeError("AbortSignal.prototype.reason called on incompatible receiver")
+            .rawBits();
+    }
+    return getHiddenProp(self, "__reason").rawBits();
+}
+
+uint64_t abortSignalThrowIfAborted(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    if (!isAbortSignal(self)) {
+        return rtThrowTypeError(
+                   "AbortSignal.prototype.throwIfAborted called on incompatible receiver")
+            .rawBits();
+    }
+    if (bronze_truthy(getHiddenProp(self, "__aborted").rawBits()) != 0) {
+        rtThrow(getHiddenProp(self, "__reason"));
+    }
+    return Value::fromUndefined().rawBits();
+}
+
+uint64_t abortSignalAddEventListener(uint64_t, uint64_t thisBits, uint32_t argc,
+                                     const uint64_t* argv) {
+    Rooted<Value> self{Value(thisBits)};
+    RootedArgs args{argc, argv};
+    if (!isAbortSignal(self)) {
+        return rtThrowTypeError(
+                   "AbortSignal.prototype.addEventListener called on incompatible receiver")
+            .rawBits();
+    }
+    if (argc < 2) return Value::fromUndefined().rawBits();
+    Rooted<Value> typeStr{rtValueToString(args[0])};
+    if (rtUtf8Chars(typeStr.get().asString<StringHeader>()) != "abort") {
+        return Value::fromUndefined().rawBits();
+    }
+    Rooted<Value> listener{args[1]};
+    if (!rtIsCallableValue(listener.get())) return Value::fromUndefined().rawBits();
+    if (bronze_truthy(getHiddenProp(self, "__aborted").rawBits()) != 0) {
+        return Value::fromUndefined().rawBits();
+    }
+
+    bool once = false;
+    if (argc > 2 && args[2].isObject()) {
+        Rooted<Value> opts{args[2]};
+        Rooted<Value> ok{rtMakeString("once")};
+        Value ov = Value(bronze_elem_get(opts.get().rawBits(), ok.get().rawBits()));
+        once = bronze_truthy(ov.rawBits()) != 0;
+
+        Rooted<Value> sk{rtMakeString("signal")};
+        Rooted<Value> optSig{Value(bronze_elem_get(opts.get().rawBits(), sk.get().rawBits()))};
+        if (isAbortSignal(optSig)) {
+            if (bronze_truthy(getHiddenProp(optSig, "__aborted").rawBits()) != 0) {
+                return Value::fromUndefined().rawBits();
+            }
+            Rooted<Value> env{Value::fromObject(ArrayHeader::create(rtHeap(), 2))};
+            env.get().asObject<ArrayHeader>()->setElem(rtHeap(), 0, self);
+            env.get().asObject<ArrayHeader>()->setElem(rtHeap(), 1, listener);
+            Rooted<Value> remover{rtMakeNativeClosure(removeListenerOnAbortClosure, env, 0)};
+            appendSignalListener(optSig, remover, /*once=*/true);
+        }
+    }
+    appendSignalListener(self, listener, once);
+    return Value::fromUndefined().rawBits();
+}
+
+uint64_t abortSignalRemoveEventListener(uint64_t, uint64_t thisBits, uint32_t argc,
+                                        const uint64_t* argv) {
+    Rooted<Value> self{Value(thisBits)};
+    RootedArgs args{argc, argv};
+    if (!isAbortSignal(self)) {
+        return rtThrowTypeError(
+                   "AbortSignal.prototype.removeEventListener called on incompatible receiver")
+            .rawBits();
+    }
+    if (argc < 2) return Value::fromUndefined().rawBits();
+    Rooted<Value> typeStr{rtValueToString(args[0])};
+    if (rtUtf8Chars(typeStr.get().asString<StringHeader>()) != "abort") {
+        return Value::fromUndefined().rawBits();
+    }
+    Rooted<Value> listener{args[1]};
+    removeSignalListener(self, listener);
+    return Value::fromUndefined().rawBits();
+}
+
+uint64_t abortSignalStaticAbort(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args{argc, argv};
+    Rooted<Value> sig{createAbortSignal()};
+    Rooted<Value> reason{argc > 0 ? args[0] : Value::fromUndefined()};
+    triggerAbort(sig, reason);
+    return sig.get().rawBits();
+}
+
+uint64_t abortSignalStaticAny(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args{argc, argv};
+    if (argc == 0) {
+        return rtThrowTypeError("AbortSignal.any requires 1 argument").rawBits();
+    }
+    Rooted<Value> iterable{args[0]};
+    Rooted<Value> inputs{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
+    Rooted<Value> rec{Value(bronze_iter_open(iterable.get().rawBits()))};
+    rtCloseIteratorOnThrow(rec, [&] {
+        while (bronze_iter_step(rec.get().rawBits())) {
+            Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
+            if (!isAbortSignal(item)) {
+                rtThrowTypeError("AbortSignal.any: element is not an AbortSignal");
+            }
+            const uint32_t idx = inputs.get().asObject<ArrayHeader>()->length;
+            inputs.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, item);
+        }
+    });
+
+    Rooted<Value> result{createAbortSignal()};
+    const uint32_t count = inputs.get().asObject<ArrayHeader>()->length;
+    for (uint32_t i = 0; i < count; ++i) {
+        Rooted<Value> src{inputs.get().asObject<ArrayHeader>()->getElem(i)};
+        if (bronze_truthy(getHiddenProp(src, "__aborted").rawBits()) != 0) {
+            Rooted<Value> reason{getHiddenProp(src, "__reason")};
+            triggerAbort(result, reason);
+            return result.get().rawBits();
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        Rooted<Value> src{inputs.get().asObject<ArrayHeader>()->getElem(i)};
+        Rooted<Value> deps{getHiddenProp(src, "__dependents")};
+        const uint32_t idx = deps.get().asObject<ArrayHeader>()->length;
+        deps.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, result);
+    }
+    return result.get().rawBits();
+}
+
+uint64_t abortControllerCtorImpl(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    if (!self.get().isObject() ||
+        self.get().asObject<HeapObjectHeader>()->flags != HeapKind::Plain) {
+        ObjectHeader* inst = ObjectHeader::create(
+            rtHeap(), rtArena(),
+            webBuiltins().abortControllerCtor.asObject<FunctionHeader>()->instance_shape);
+        inst->header.flags = HeapKind::Plain;
+        self.set(Value::fromObject(inst));
+    }
+    Rooted<Value> sig{createAbortSignal()};
+    setOwnProp(self, "__signal", sig, /*enumerable=*/false);
+    return self.get().rawBits();
+}
+
+uint64_t abortControllerGetSignal(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    Rooted<Value> sig{getHiddenProp(self, "__signal")};
+    if (!isAbortSignal(sig)) {
+        return rtThrowTypeError("AbortController.prototype.signal called on incompatible receiver")
+            .rawBits();
+    }
+    return sig.get().rawBits();
+}
+
+uint64_t abortControllerAbort(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    Rooted<Value> self{Value(thisBits)};
+    RootedArgs args{argc, argv};
+    Rooted<Value> sig{getHiddenProp(self, "__signal")};
+    if (!isAbortSignal(sig)) {
+        return rtThrowTypeError("AbortController.prototype.abort called on incompatible receiver")
+            .rawBits();
+    }
+    Rooted<Value> reason{argc > 0 ? args[0] : Value::fromUndefined()};
+    triggerAbort(sig, reason);
+    return Value::fromUndefined().rawBits();
+}
+
+// ---- structuredClone -------------------------------------------------------
+
+[[noreturn]] void throwDataCloneError(const char* msg) {
+    Rooted<Value> ex{makeDomException(msg, "DataCloneError")};
+    rtThrow(ex.get());
+}
+
+bool findSeenClone(Rooted<Value>& seenOrig, Rooted<Value>& seenClone, Value target, Value& out) {
+    const auto* origArr = seenOrig.get().asObject<ArrayHeader>();
+    const uint64_t bits = target.rawBits();
+    for (uint32_t i = 0; i < origArr->length; ++i) {
+        if (origArr->getElem(i).rawBits() == bits) {
+            out = seenClone.get().asObject<ArrayHeader>()->getElem(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+void recordSeenClone(Rooted<Value>& seenOrig, Rooted<Value>& seenClone, Rooted<Value>& orig,
+                     Rooted<Value>& clone) {
+    const uint32_t idx = seenOrig.get().asObject<ArrayHeader>()->length;
+    seenOrig.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, orig);
+    seenClone.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, clone);
+}
+
+Value cloneErrorInstance(Rooted<Value>& src, Rooted<Value>& seenOrig, Rooted<Value>& seenClone);
+
+Value cloneValueRec(Rooted<Value>& v, Rooted<Value>& seenOrig, Rooted<Value>& seenClone) {
+    if (v.get().isSymbol()) throwDataCloneError("Symbol cannot be cloned");
+    if (!v.get().isObject()) return v.get();
+
+    Value cached;
+    if (findSeenClone(seenOrig, seenClone, v.get(), cached)) return cached;
+
+    const uint16_t kind = v.get().asObject<HeapObjectHeader>()->flags;
+    if (kind == HeapKind::Function || kind == HeapKind::Proxy) {
+        throwDataCloneError("Value cannot be cloned");
+    }
+
+    if (kind == ArrayBufferHeader::kFlags) {
+        const auto* buf = v.get().asObject<ArrayBufferHeader>();
+        if (buf->isShared() || buf->isDetached()) {
+            throwDataCloneError("Cannot clone detached or shared ArrayBuffer");
+        }
+        const uint32_t bl = buf->byteLength;
+        Rooted<Value> dst{rtNewArrayBuffer(bl)};
+        if (bl > 0) {
+            std::memcpy(dst.get().asObject<ArrayBufferHeader>()->data(),
+                        v.get().asObject<ArrayBufferHeader>()->data(), bl);
+        }
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        return dst.get();
+    }
+
+    if (kind == TypedArrayHeader::kFlags) {
+        const auto* ta = v.get().asObject<TypedArrayHeader>();
+        if (ta->isOutOfBounds()) throwDataCloneError("Cannot clone out-of-bounds TypedArray");
+        const ElementKind ek = ta->elementKind();
+        const uint32_t byteOff = ta->byteOffset;
+        const uint32_t len = ta->length;
+        const bool tracking = ta->isTracking();
+        Rooted<Value> origBuf{ta->buffer};
+        if (origBuf.get().asObject<ArrayBufferHeader>()->isDetached()) {
+            throwDataCloneError("Cannot clone TypedArray over detached ArrayBuffer");
+        }
+        Rooted<Value> clonedBuf{cloneValueRec(origBuf, seenOrig, seenClone)};
+        Rooted<Value> dst{rtNewTypedArrayOverBuffer(ek, clonedBuf, byteOff, len, tracking)};
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        return dst.get();
+    }
+
+    if (kind == DataViewHeader::kFlags) {
+        const auto* dv = v.get().asObject<DataViewHeader>();
+        if (dv->isOutOfBounds()) throwDataCloneError("Cannot clone out-of-bounds DataView");
+        const uint32_t byteOff = dv->byteOffset;
+        const uint32_t byteLen = dv->isAutoLength() ? DataViewHeader::kAutoByteLength
+                                                    : dv->trackedByteLength();
+        Rooted<Value> origBuf{dv->buffer};
+        Rooted<Value> clonedBuf{cloneValueRec(origBuf, seenOrig, seenClone)};
+        Rooted<Value> dst{rtNewDataView(clonedBuf, byteOff, byteLen)};
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        return dst.get();
+    }
+
+    if (kind == HeapKind::Array) {
+        const uint32_t len = v.get().asObject<ArrayHeader>()->length;
+        Rooted<Value> dst{Value::fromObject(ArrayHeader::create(rtHeap(), len < 64 ? len : 64))};
+        ArrayHeader::setLength(rtHeap(), dst, len);
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        for (uint32_t i = 0; i < len; ++i) {
+            if (!v.get().asObject<ArrayHeader>()->hasElem(i)) continue;
+            Rooted<Value> elem{v.get().asObject<ArrayHeader>()->getElem(i)};
+            Rooted<Value> clonedElem{cloneValueRec(elem, seenOrig, seenClone)};
+            dst.get().asObject<ArrayHeader>()->setElem(rtHeap(), i, clonedElem);
+        }
+        if (!v.get().asObject<ArrayHeader>()->isBare()) {
+            StringKeyList extraKeys =
+                rtOwnStringKeysOrdered(v.get().asObject<ArrayHeader>()->object(),
+                                       /*enumerableOnly=*/true);
+            for (StringHeader* keyHdr : extraKeys) {
+                Rooted<Value> keyVal{rtKeyAsValue(keyHdr)};
+                Rooted<Value> propVal{Value(bronze_elem_get(v.get().rawBits(),
+                                                            keyVal.get().rawBits()))};
+                Rooted<Value> clonedProp{cloneValueRec(propVal, seenOrig, seenClone)};
+                dst.get().asObject<ArrayHeader>()->object()->setProp(
+                    rtHeap(), rtArena(), keyVal, clonedProp, /*ic=*/nullptr,
+                    /*enumerable=*/true, /*defineOwn=*/true);
+            }
+        }
+        return dst.get();
+    }
+
+    if (kind == HeapKind::RegExp) {
+        Rooted<Value> sk{rtMakeString("source")};
+        Rooted<Value> fk{rtMakeString("flags")};
+        Rooted<Value> srcStr{Value(bronze_elem_get(v.get().rawBits(), sk.get().rawBits()))};
+        Rooted<Value> flgVal{Value(bronze_elem_get(v.get().rawBits(), fk.get().rawBits()))};
+        Rooted<Value> flgStr{rtValueToString(flgVal.get())};
+        const std::string flagsUtf8 = rtUtf8Chars(flgStr.get().asString<StringHeader>());
+        Rooted<Value> dst{rtRegExpFromParts(srcStr, flagsUtf8)};
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        return dst.get();
+    }
+
+    if (rtIsDateObject(v.get())) {
+        RootedBlock cargs(1);
+        cargs.set(0, v.get());
+        Rooted<Value> dst{Value(bronze_construct(rtDateConstructor().rawBits(), 1, cargs.data()))};
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        return dst.get();
+    }
+
+    if (rtIsMapKind(v.get())) {
+        Rooted<Value> dst{rtNewMap()};
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        Rooted<Value> snap{Value::fromObject(ArrayHeader::create(rtHeap(), 8))};
+        {
+            const uint32_t used = v.get().asObject<MapHeader>()->used();
+            for (uint32_t i = 0; i < used; ++i) {
+                if (!v.get().asObject<MapHeader>()->liveAt(i)) continue;
+                Rooted<Value> mk{v.get().asObject<MapHeader>()->keyAt(i)};
+                Rooted<Value> mv{v.get().asObject<MapHeader>()->valueAt(i)};
+                const uint32_t base = snap.get().asObject<ArrayHeader>()->length;
+                snap.get().asObject<ArrayHeader>()->setElem(rtHeap(), base, mk);
+                snap.get().asObject<ArrayHeader>()->setElem(rtHeap(), base + 1, mv);
+            }
+        }
+        const uint32_t slen = snap.get().asObject<ArrayHeader>()->length;
+        for (uint32_t i = 0; i + 1 < slen; i += 2) {
+            Rooted<Value> mk{snap.get().asObject<ArrayHeader>()->getElem(i)};
+            Rooted<Value> mv{snap.get().asObject<ArrayHeader>()->getElem(i + 1)};
+            Rooted<Value> ck{cloneValueRec(mk, seenOrig, seenClone)};
+            Rooted<Value> cv{cloneValueRec(mv, seenOrig, seenClone)};
+            MapHeader::set(rtHeap(), dst, ck, cv);
+        }
+        return dst.get();
+    }
+
+    if (rtIsSetKind(v.get())) {
+        Rooted<Value> dst{rtNewSet()};
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        Rooted<Value> snap{Value::fromObject(ArrayHeader::create(rtHeap(), 8))};
+        {
+            const uint32_t used = v.get().asObject<MapHeader>()->used();
+            for (uint32_t i = 0; i < used; ++i) {
+                if (!v.get().asObject<MapHeader>()->liveAt(i)) continue;
+                Rooted<Value> mk{v.get().asObject<MapHeader>()->keyAt(i)};
+                const uint32_t idx = snap.get().asObject<ArrayHeader>()->length;
+                snap.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, mk);
+            }
+        }
+        const uint32_t slen = snap.get().asObject<ArrayHeader>()->length;
+        for (uint32_t i = 0; i < slen; ++i) {
+            Rooted<Value> mk{snap.get().asObject<ArrayHeader>()->getElem(i)};
+            Rooted<Value> ck{cloneValueRec(mk, seenOrig, seenClone)};
+            MapHeader::set(rtHeap(), dst, ck, ck);
+        }
+        return dst.get();
+    }
+
+    if (rtIsWeakMapObject(v.get()) || rtIsWeakSetObject(v.get()) || rtIsPromiseObject(v.get())) {
+        throwDataCloneError("WeakMap, WeakSet, or Promise cannot be cloned");
+    }
+
+    Value prim;
+    if (rtBooleanWrapperData(v.get(), prim)) {
+        Rooted<Value> dst{rtMakeBooleanWrapper(prim.asBool())};
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        return dst.get();
+    }
+    if (rtNumberWrapperData(v.get(), prim)) {
+        Rooted<Value> dst{rtMakeNumberWrapper(prim.asNumber())};
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        return dst.get();
+    }
+    if (rtStringWrapperData(v.get(), prim)) {
+        Rooted<Value> pRoot{prim};
+        Rooted<Value> dst{rtMakeStringWrapper(pRoot)};
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        return dst.get();
+    }
+    if (rtBigIntWrapperData(v.get(), prim)) {
+        Rooted<Value> pRoot{prim};
+        Rooted<Value> dst{rtMakeBigIntWrapper(pRoot)};
+        recordSeenClone(seenOrig, seenClone, v, dst);
+        return dst.get();
+    }
+    if (rtSymbolWrapperData(v.get(), prim)) {
+        throwDataCloneError("Symbol object cannot be cloned");
+    }
+
+    if (rtIsErrorInstance(v.get())) {
+        return cloneErrorInstance(v, seenOrig, seenClone);
+    }
+
+    if (kind != HeapKind::Plain) {
+        throwDataCloneError("Object cannot be cloned");
+    }
+
+    Rooted<Value> dst{Value(bronze_create_object())};
+    recordSeenClone(seenOrig, seenClone, v, dst);
+    StringKeyList keys =
+        rtOwnStringKeysOrdered(v.get().asObject<ObjectHeader>(), /*enumerableOnly=*/true);
+    for (StringHeader* keyHdr : keys) {
+        Rooted<Value> keyVal{rtKeyAsValue(keyHdr)};
+        Rooted<Value> propVal{Value(bronze_elem_get(v.get().rawBits(), keyVal.get().rawBits()))};
+        Rooted<Value> clonedProp{cloneValueRec(propVal, seenOrig, seenClone)};
+        dst.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), keyVal, clonedProp,
+                                                    /*ic=*/nullptr, /*enumerable=*/true,
+                                                    /*defineOwn=*/true);
+    }
+    return dst.get();
+}
+
+Value cloneErrorInstance(Rooted<Value>& src, Rooted<Value>& seenOrig, Rooted<Value>& seenClone) {
+    Rooted<Value> nk{rtMakeString("name")};
+    Rooted<Value> mk{rtMakeString("message")};
+    Rooted<Value> nv{Value(bronze_elem_get(src.get().rawBits(), nk.get().rawBits()))};
+    Rooted<Value> mv{Value(bronze_elem_get(src.get().rawBits(), mk.get().rawBits()))};
+    std::string nameUtf8 = "Error";
+    if (!nv.get().isUndefined()) {
+        Rooted<Value> ns{rtValueToString(nv.get())};
+        nameUtf8 = rtUtf8Chars(ns.get().asString<StringHeader>());
+    }
+    std::string msgUtf8;
+    if (!mv.get().isUndefined()) {
+        Rooted<Value> ms{rtValueToString(mv.get())};
+        msgUtf8 = rtUtf8Chars(ms.get().asString<StringHeader>());
+    }
+
+    Rooted<Value> dst{Value::fromUndefined()};
+    if (bronze_instanceof(src.get().rawBits(), webBuiltins().domExceptionCtor.rawBits()) != 0) {
+        dst.set(makeDomException(msgUtf8.c_str(), nameUtf8.c_str()));
+    } else {
+        ErrorKind ek = ErrorKind::Error;
+        if (nameUtf8 == "TypeError") ek = ErrorKind::TypeError;
+        else if (nameUtf8 == "RangeError") ek = ErrorKind::RangeError;
+        else if (nameUtf8 == "SyntaxError") ek = ErrorKind::SyntaxError;
+        else if (nameUtf8 == "ReferenceError") ek = ErrorKind::ReferenceError;
+        else if (nameUtf8 == "URIError") ek = ErrorKind::URIError;
+        else if (nameUtf8 == "EvalError") ek = ErrorKind::EvalError;
+        dst.set(rtNewErrorValue(ek, msgUtf8));
+    }
+    recordSeenClone(seenOrig, seenClone, src, dst);
+
+    Rooted<Value> sk{rtMakeString("stack")};
+    Rooted<Value> sv{Value(bronze_elem_get(src.get().rawBits(), sk.get().rawBits()))};
+    if (sv.get().isString()) {
+        setOwnProp(dst, "stack", sv, /*enumerable=*/false);
+    }
+    Rooted<Value> ck{rtMakeString("cause")};
+    if (src.get().asObject<ObjectHeader>()->shape) {
+        uint32_t slot = 0;
+        if (src.get().asObject<ObjectHeader>()->shape->lookupProperty(
+                PropertyKey::fromValue(ck.get()), slot)) {
+            Rooted<Value> cv{Value(bronze_elem_get(src.get().rawBits(), ck.get().rawBits()))};
+            Rooted<Value> clonedCause{cloneValueRec(cv, seenOrig, seenClone)};
+            setOwnProp(dst, "cause", clonedCause, /*enumerable=*/false);
+        }
+    }
+    return dst.get();
+}
+
+uint64_t webStructuredClone(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args{argc, argv};
+    Rooted<Value> input{argc > 0 ? args[0] : Value::fromUndefined()};
+    Rooted<Value> transferList{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
+    Rooted<Value> seenOrig{Value::fromObject(ArrayHeader::create(rtHeap(), 8))};
+    Rooted<Value> seenClone{Value::fromObject(ArrayHeader::create(rtHeap(), 8))};
+
+    if (argc > 1 && !args[1].isUndefined() && !args[1].isNull()) {
+        if (!args[1].isObject()) {
+            return rtThrowTypeError("structuredClone options must be an object").rawBits();
+        }
+        Rooted<Value> opts{args[1]};
+        Rooted<Value> tk{rtMakeString("transfer")};
+        Rooted<Value> transferVal{Value(bronze_elem_get(opts.get().rawBits(), tk.get().rawBits()))};
+        if (!transferVal.get().isUndefined()) {
+            Rooted<Value> rec{Value(bronze_iter_open(transferVal.get().rawBits()))};
+            rtCloseIteratorOnThrow(rec, [&] {
+                while (bronze_iter_step(rec.get().rawBits())) {
+                    Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
+                    if (!item.get().isObject() ||
+                        item.get().asObject<HeapObjectHeader>()->flags !=
+                            ArrayBufferHeader::kFlags) {
+                        throwDataCloneError("Transfer list contains non-transferable object");
+                    }
+                    const auto* buf = item.get().asObject<ArrayBufferHeader>();
+                    if (buf->isShared() || buf->isDetached()) {
+                        throwDataCloneError("Cannot transfer detached or shared ArrayBuffer");
+                    }
+                    const auto* tl = transferList.get().asObject<ArrayHeader>();
+                    for (uint32_t i = 0; i < tl->length; ++i) {
+                        if (tl->getElem(i).rawBits() == item.get().rawBits()) {
+                            throwDataCloneError("Duplicate ArrayBuffer in transfer list");
+                        }
+                    }
+                    const uint32_t idx = tl->length;
+                    transferList.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, item);
+                }
+            });
+        }
+    }
+
+    // Pre-allocate destination buffers for transferred ArrayBuffers (without detaching yet,
+    // so TypedArray/DataView metadata can still be read during cloneValueRec and any throw
+    // leaves original buffers undetached).
+    const uint32_t tCount = transferList.get().asObject<ArrayHeader>()->length;
+    for (uint32_t i = 0; i < tCount; ++i) {
+        Rooted<Value> origBuf{transferList.get().asObject<ArrayHeader>()->getElem(i)};
+        const uint32_t bl = origBuf.get().asObject<ArrayBufferHeader>()->byteLength;
+        Rooted<Value> newBuf{rtNewArrayBuffer(bl)};
+        if (bl > 0) {
+            std::memcpy(newBuf.get().asObject<ArrayBufferHeader>()->data(),
+                        origBuf.get().asObject<ArrayBufferHeader>()->data(), bl);
+        }
+        recordSeenClone(seenOrig, seenClone, origBuf, newBuf);
+    }
+
+    Rooted<Value> result{cloneValueRec(input, seenOrig, seenClone)};
+
+    // Detach all transferred buffers now that cloning succeeded.
+    for (uint32_t i = 0; i < tCount; ++i) {
+        Rooted<Value> origBuf{transferList.get().asObject<ArrayHeader>()->getElem(i)};
+        origBuf.get().asObject<ArrayBufferHeader>()->setDetached();
+        closeOrReopenViews(rtHeap(), origBuf);
+    }
+    return result.get().rawBits();
+}
+
+}  // namespace
+
+void initAbortAndCloneBuiltins() {
+    auto& w = webBuiltins();
+    buildWebClass("AbortSignal", abortSignalCtorImpl, 0, w.abortSignalCtor, w.abortSignalProto);
+    {
+        Rooted<Value> proto{w.abortSignalProto};
+        setProtoGetter(proto, "aborted", abortSignalGetAborted);
+        setProtoGetter(proto, "reason", abortSignalGetReason);
+        setProtoMethod(proto, "throwIfAborted", abortSignalThrowIfAborted, 0, 0);
+        setProtoMethod(proto, "addEventListener", abortSignalAddEventListener, 3, 2);
+        setProtoMethod(proto, "removeEventListener", abortSignalRemoveEventListener, 2, 2);
+        w.abortSignalProto = proto.get();
+    }
+    {
+        Rooted<Value> ctorRoot{w.abortSignalCtor};
+        rtEnsureFunctionProperties(ctorRoot);
+        Rooted<Value> abortKey{rtMakeString("abort")};
+        Rooted<Value> abortFn{rtNativeFunction(abortSignalStaticAbort, 1, "abort", 0)};
+        ctorRoot.get().asObject<ObjectHeader>()->setProp(
+            rtHeap(), rtArena(), abortKey, abortFn, /*ic=*/nullptr, /*enumerable=*/false,
+            /*defineOwn=*/true, /*receiver=*/nullptr, /*refused=*/nullptr, /*writable=*/true,
+            /*configurable=*/true);
+        Rooted<Value> anyKey{rtMakeString("any")};
+        Rooted<Value> anyFn{rtNativeFunction(abortSignalStaticAny, 1, "any", 1)};
+        ctorRoot.get().asObject<ObjectHeader>()->setProp(
+            rtHeap(), rtArena(), anyKey, anyFn, /*ic=*/nullptr, /*enumerable=*/false,
+            /*defineOwn=*/true, /*receiver=*/nullptr, /*refused=*/nullptr, /*writable=*/true,
+            /*configurable=*/true);
+        w.abortSignalCtor = ctorRoot.get();
+    }
+
+    buildWebClass("AbortController", abortControllerCtorImpl, 0, w.abortControllerCtor,
+                  w.abortControllerProto);
+    {
+        Rooted<Value> proto{w.abortControllerProto};
+        setProtoGetter(proto, "signal", abortControllerGetSignal);
+        setProtoMethod(proto, "abort", abortControllerAbort, 1, 0);
+        w.abortControllerProto = proto.get();
+    }
+
+    w.structuredCloneFn = rtNativeFunction(webStructuredClone, 2, "structuredClone", 1);
+}
+
+}  // namespace bronze::runtime::web_detail

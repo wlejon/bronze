@@ -77,6 +77,7 @@ enum class ErrorKind {
     // 19.2.6.1.1: what `decodeURI` and its three siblings throw for a
     // malformed escape sequence, and nothing else in the language throws.
     URIError,
+    EvalError,
     AggregateError,
 };
 

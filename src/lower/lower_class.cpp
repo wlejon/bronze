@@ -443,6 +443,49 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     // Static elements, in DEFINITION order: 15.7.14 step 33 walks the element
     // list once, so a static block and a static field initializer written
     // around it run in the order the source wrote them and not in two passes.
+    // Static field initializers evaluate with `this` bound to the constructor
+    // (15.7.14 / 15.7.10), while computed keys evaluate in the outer `this`.
+    const Value boxedCtor = boxValueIfNeeded(*ctorVal, ilFn);
+    if (hasStaticInitializer) {
+        pushSyntheticEnv({"this"}, ilFn);
+        const size_t thisScopeIdx = envScopes_.size() - 1;
+        emitEnvSet(envDepthOf(thisScopeIdx), 0, boxedCtor, ilFn);
+    }
+    struct StaticThisEnvGuard {
+        Lowerer* self;
+        bool active;
+        ~StaticThisEnvGuard() {
+            if (active) self->exitScope();
+        }
+    } staticThisEnvGuard{this, hasStaticInitializer};
+
+    auto evalStaticFieldInit = [&](const ast::Expr& initExpr,
+                                   const std::string& namedAs) -> std::optional<Value> {
+        const il::ValueId savedThis = currentThisValue_;
+        const bool savedArrow = currentFunctionIsArrow_;
+        const bool savedDerived = derivedCtorThis_;
+        const bool savedStrict = strictCode_;
+        struct Restore {
+            Lowerer* self;
+            il::ValueId t;
+            bool a;
+            bool d;
+            bool s;
+            ~Restore() {
+                self->currentThisValue_ = t;
+                self->currentFunctionIsArrow_ = a;
+                self->derivedCtorThis_ = d;
+                self->strictCode_ = s;
+            }
+        } restore{this, savedThis, savedArrow, savedDerived, savedStrict};
+        currentThisValue_ = boxedCtor.id;
+        currentFunctionIsArrow_ = false;
+        derivedCtorThis_ = false;
+        strictCode_ = true;
+        return namedAs.empty() ? lowerExpr(initExpr, ilFn)
+                               : lowerNamedEvaluation(initExpr, namedAs, ilFn);
+    };
+
     for (const auto& m : methods) {
         // `static { ... }` — a body evaluated once with the constructor as its
         // receiver. It is a closure and a call, because that is exactly what it
@@ -462,7 +505,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
         // the class itself.
         if (m.isPrivate()) {
             std::optional<Value> initVal =
-                m.init ? lowerExpr(*m.init, ilFn)
+                m.init ? evalStaticFieldInit(*m.init, std::string())
                        : std::optional<Value>{Value{emitConstUndefined(ilFn), il::Type::Dynamic}};
             if (!initVal) return std::nullopt;
             auto table = emitPrivateSlotRead(privateTableSlot(m.name), span, ilFn);
@@ -481,7 +524,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
             auto keyBoxed = boxValueIfNeeded(*keyOpt, ilFn);
             std::optional<Value> initVal;
             if (m.init) {
-                initVal = lowerExpr(*m.init, ilFn);
+                initVal = evalStaticFieldInit(*m.init, std::string());
             } else {
                 initVal = Value{emitConstUndefined(ilFn), il::Type::Dynamic};
             }
@@ -492,7 +535,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
         } else {
             std::optional<Value> initVal;
             if (m.init) {
-                initVal = lowerNamedEvaluation(*m.init, m.name, ilFn);
+                initVal = evalStaticFieldInit(*m.init, m.name);
             } else {
                 initVal = Value{emitConstUndefined(ilFn), il::Type::Dynamic};
             }

@@ -151,13 +151,15 @@ bool rtRealmSlotDestroyed(uint32_t slot) noexcept {
 static const char* const kGlobalObjectNames[] = {
     "Math", "Object", "Number", "JSON", "Array", "String", "Boolean", "Symbol", "BigInt", "RegExp",
     "Promise", "Map", "Set", "WeakMap", "WeakSet", "Error", "TypeError", "AggregateError",
-    "RangeError", "SyntaxError", "ReferenceError", "URIError", "isNaN", "isFinite", "parseInt",
+    "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError", "isNaN", "isFinite", "parseInt",
     "parseFloat", "ArrayBuffer", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array",
     "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "DataView",
     "Float16Array", "BigInt64Array", "BigUint64Array", "SharedArrayBuffer", "Atomics",
     "Function", "Proxy", "Reflect", "Date", "Intl", "encodeURI", "encodeURIComponent", "decodeURI",
     "decodeURIComponent", "escape", "unescape", "Iterator", "WeakRef", "FinalizationRegistry",
-    "eval", "performance", "console",
+    "eval", "performance", "console", "Blob", "Response", "TextEncoder", "TextDecoder", "btoa",
+    "atob", "queueMicrotask", "DOMException", "AbortController", "AbortSignal", "structuredClone",
+    "ReadableStream",
 };
 
 std::span<const char* const> rtBuiltinGlobalNames() { return kGlobalObjectNames; }

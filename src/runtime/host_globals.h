@@ -112,7 +112,11 @@ LazyGlobalAccessorHook rtLazyGlobalAccessorHook();
 // PluralRules, RelativeTimeFormat, ...). `bronze_global_get` and the embed
 // API's `globalValue` both ask this first, so they cannot answer differently.
 inline bool rtHostShadowsBuiltin(const std::string& name) {
-    return name == "performance" || name == "Intl" || name == "console";
+    return name == "performance" || name == "Intl" || name == "console" || name == "Blob" ||
+           name == "Response" || name == "TextEncoder" || name == "TextDecoder" ||
+           name == "btoa" || name == "atob" || name == "queueMicrotask" ||
+           name == "DOMException" || name == "AbortController" || name == "AbortSignal" ||
+           name == "structuredClone" || name == "ReadableStream";
 }
 
 // ---- CreateDynamicFunction, delegated ---------------------------------------
