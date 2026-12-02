@@ -66,6 +66,20 @@ void ensureWebRoots() {
         visit(g_web.readableStreamProto);
         visit(g_web.readableStreamDefaultControllerProto);
         visit(g_web.readableStreamDefaultReaderProto);
+        visit(g_web.writableStreamCtor);
+        visit(g_web.writableStreamProto);
+        visit(g_web.writableStreamDefaultWriterCtor);
+        visit(g_web.writableStreamDefaultWriterProto);
+        visit(g_web.writableStreamDefaultControllerCtor);
+        visit(g_web.writableStreamDefaultControllerProto);
+        visit(g_web.transformStreamCtor);
+        visit(g_web.transformStreamProto);
+        visit(g_web.transformStreamDefaultControllerCtor);
+        visit(g_web.transformStreamDefaultControllerProto);
+        visit(g_web.compressionStreamCtor);
+        visit(g_web.compressionStreamProto);
+        visit(g_web.decompressionStreamCtor);
+        visit(g_web.decompressionStreamProto);
         visit(g_web.urlSearchParamsCtor);
         visit(g_web.urlSearchParamsProto);
         visit(g_web.urlCtor);
@@ -76,9 +90,22 @@ void ensureWebRoots() {
         visit(g_web.customEventProto);
         visit(g_web.eventTargetCtor);
         visit(g_web.eventTargetProto);
+        visit(g_web.messageEventCtor);
+        visit(g_web.messageEventProto);
+        visit(g_web.messagePortCtor);
+        visit(g_web.messagePortProto);
+        visit(g_web.messageChannelCtor);
+        visit(g_web.messageChannelProto);
         visit(g_web.headersCtor);
         visit(g_web.headersProto);
+        visit(g_web.cryptoCtor);
+        visit(g_web.cryptoProto);
         visit(g_web.cryptoObj);
+        visit(g_web.subtleCryptoCtor);
+        visit(g_web.subtleCryptoProto);
+        visit(g_web.subtleCryptoObj);
+        visit(g_web.cryptoKeyCtor);
+        visit(g_web.cryptoKeyProto);
         visit(g_web.webPairIterProto);
     });
 }
@@ -477,8 +504,13 @@ void ensureWebBuiltins() {
     initBlobAndResponseBuiltins();
     initAbortAndCloneBuiltins();
     initStreamsBuiltins();
+    initWritableBuiltins();
+    initTransformBuiltins();
+    initCompressionBuiltins();
     initUrlBuiltins();
     initEventBuiltins();
+    initMessagingBuiltins();
+    initSubtleCryptoBuiltins();
     initCryptoAndHeadersBuiltins();
 }
 
@@ -773,12 +805,25 @@ Value rtWebBuiltin(const std::string& name) {
     if (name == "AbortController") { web_detail::ensureWebBuiltins(); return webBuiltins().abortControllerCtor; }
     if (name == "structuredClone") { web_detail::ensureWebBuiltins(); return webBuiltins().structuredCloneFn; }
     if (name == "ReadableStream") { web_detail::ensureWebBuiltins(); return webBuiltins().readableStreamCtor; }
+    if (name == "WritableStream") { web_detail::ensureWebBuiltins(); return webBuiltins().writableStreamCtor; }
+    if (name == "WritableStreamDefaultWriter") { web_detail::ensureWebBuiltins(); return webBuiltins().writableStreamDefaultWriterCtor; }
+    if (name == "WritableStreamDefaultController") { web_detail::ensureWebBuiltins(); return webBuiltins().writableStreamDefaultControllerCtor; }
+    if (name == "TransformStream") { web_detail::ensureWebBuiltins(); return webBuiltins().transformStreamCtor; }
+    if (name == "TransformStreamDefaultController") { web_detail::ensureWebBuiltins(); return webBuiltins().transformStreamDefaultControllerCtor; }
+    if (name == "CompressionStream") { web_detail::ensureWebBuiltins(); return webBuiltins().compressionStreamCtor; }
+    if (name == "DecompressionStream") { web_detail::ensureWebBuiltins(); return webBuiltins().decompressionStreamCtor; }
     if (name == "URLSearchParams") { web_detail::ensureWebBuiltins(); return webBuiltins().urlSearchParamsCtor; }
     if (name == "URL") { web_detail::ensureWebBuiltins(); return webBuiltins().urlCtor; }
     if (name == "Event") { web_detail::ensureWebBuiltins(); return webBuiltins().eventCtor; }
     if (name == "CustomEvent") { web_detail::ensureWebBuiltins(); return webBuiltins().customEventCtor; }
     if (name == "EventTarget") { web_detail::ensureWebBuiltins(); return webBuiltins().eventTargetCtor; }
+    if (name == "MessageEvent") { web_detail::ensureWebBuiltins(); return webBuiltins().messageEventCtor; }
+    if (name == "MessagePort") { web_detail::ensureWebBuiltins(); return webBuiltins().messagePortCtor; }
+    if (name == "MessageChannel") { web_detail::ensureWebBuiltins(); return webBuiltins().messageChannelCtor; }
     if (name == "Headers") { web_detail::ensureWebBuiltins(); return webBuiltins().headersCtor; }
+    if (name == "Crypto") { web_detail::ensureWebBuiltins(); return webBuiltins().cryptoCtor; }
+    if (name == "CryptoKey") { web_detail::ensureWebBuiltins(); return webBuiltins().cryptoKeyCtor; }
+    if (name == "SubtleCrypto") { web_detail::ensureWebBuiltins(); return webBuiltins().subtleCryptoCtor; }
     if (name == "crypto") { web_detail::ensureWebBuiltins(); return webBuiltins().cryptoObj; }
     return Value::fromUndefined();
 }

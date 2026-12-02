@@ -35,6 +35,20 @@ struct WebBuiltins {
     Value readableStreamProto = Value::fromUndefined();
     Value readableStreamDefaultControllerProto = Value::fromUndefined();
     Value readableStreamDefaultReaderProto = Value::fromUndefined();
+    Value writableStreamCtor = Value::fromUndefined();
+    Value writableStreamProto = Value::fromUndefined();
+    Value writableStreamDefaultWriterCtor = Value::fromUndefined();
+    Value writableStreamDefaultWriterProto = Value::fromUndefined();
+    Value writableStreamDefaultControllerCtor = Value::fromUndefined();
+    Value writableStreamDefaultControllerProto = Value::fromUndefined();
+    Value transformStreamCtor = Value::fromUndefined();
+    Value transformStreamProto = Value::fromUndefined();
+    Value transformStreamDefaultControllerCtor = Value::fromUndefined();
+    Value transformStreamDefaultControllerProto = Value::fromUndefined();
+    Value compressionStreamCtor = Value::fromUndefined();
+    Value compressionStreamProto = Value::fromUndefined();
+    Value decompressionStreamCtor = Value::fromUndefined();
+    Value decompressionStreamProto = Value::fromUndefined();
     Value urlSearchParamsCtor = Value::fromUndefined();
     Value urlSearchParamsProto = Value::fromUndefined();
     Value urlCtor = Value::fromUndefined();
@@ -45,11 +59,27 @@ struct WebBuiltins {
     Value customEventProto = Value::fromUndefined();
     Value eventTargetCtor = Value::fromUndefined();
     Value eventTargetProto = Value::fromUndefined();
+    Value messageEventCtor = Value::fromUndefined();
+    Value messageEventProto = Value::fromUndefined();
+    Value messagePortCtor = Value::fromUndefined();
+    Value messagePortProto = Value::fromUndefined();
+    Value messageChannelCtor = Value::fromUndefined();
+    Value messageChannelProto = Value::fromUndefined();
     Value headersCtor = Value::fromUndefined();
     Value headersProto = Value::fromUndefined();
+    Value cryptoCtor = Value::fromUndefined();
+    Value cryptoProto = Value::fromUndefined();
     Value cryptoObj = Value::fromUndefined();
+    Value subtleCryptoCtor = Value::fromUndefined();
+    Value subtleCryptoProto = Value::fromUndefined();
+    Value subtleCryptoObj = Value::fromUndefined();
+    Value cryptoKeyCtor = Value::fromUndefined();
+    Value cryptoKeyProto = Value::fromUndefined();
     Value webPairIterProto = Value::fromUndefined();
 };
+
+inline constexpr double kBrandMessageEvent = 9007199254740950.0;
+inline constexpr double kBrandMessagePort = 9007199254740951.0;
 
 WebBuiltins& webBuiltins();
 
@@ -81,12 +111,36 @@ Value createHeadersFromInit(Value initVal);
 Value createLinkedUrlSearchParams(Rooted<Value>& linkedUrl, std::string_view initialQuery);
 void resetLinkedUrlSearchParams(Rooted<Value>& usp, std::string_view query);
 void syncUrlSearchFromParams(Rooted<Value>& urlObj, std::string_view serializedQuery);
+
+bool isReadableStreamValue(Value v) noexcept;
+bool isWritableStreamValue(Value v) noexcept;
+uint64_t rsPipeTo(uint64_t, uint64_t, uint32_t, const uint64_t*);
+uint64_t rsPipeThrough(uint64_t, uint64_t, uint32_t, const uint64_t*);
+Value makeSingleChunkReadableStream(const uint8_t* data, size_t len);
+Value createTransformStreamInstance(Rooted<Value>& transformer, Rooted<Value>& writableStrategy,
+                                    Rooted<Value>& readableStrategy);
+
+bool fillCsprngBytes(uint8_t* dst, size_t len);
+
+bool isMessagePortValue(Value v) noexcept;
+bool isMessagePortNeutered(Value v) noexcept;
+Value createDetachedMessagePort();
+void completeMessagePortTransfer(Rooted<Value>& srcPort, Rooted<Value>& dstPort);
+Value structuredCloneWithTransfer(Rooted<Value>& input, Rooted<Value>& transferVal,
+                                  Value forbidden1, Value forbidden2,
+                                  Rooted<Value>& outTransferredPorts);
+
 void initBlobAndResponseBuiltins();
 void initAbortAndCloneBuiltins();
 void initStreamsBuiltins();
+void initWritableBuiltins();
+void initTransformBuiltins();
+void initCompressionBuiltins();
 void initUrlParamsBuiltin();
 void initUrlBuiltins();
 void initEventBuiltins();
+void initMessagingBuiltins();
 void initCryptoAndHeadersBuiltins();
+void initSubtleCryptoBuiltins();
 
 }  // namespace bronze::runtime::web_detail

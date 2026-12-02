@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
+#include "runtime/array.h"
 #include "runtime/exception.h"
 #include "runtime/fn.h"
 #include "runtime/gc.h"
@@ -169,14 +170,164 @@ uint64_t blobText(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     return makeResolvedTextPromise(bytes).rawBits();
 }
 
-void initResponseFields(Rooted<Value>& self, const std::vector<uint8_t>& bytes, int status,
+uint64_t blobStream(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    std::vector<uint8_t> bytes;
+    if (!readInternalBytes(self, bytes)) {
+        return rtThrowTypeError("Blob.prototype.stream called on incompatible receiver").rawBits();
+    }
+    return makeSingleChunkReadableStream(bytes.data(), bytes.size()).rawBits();
+}
+
+enum class ResponseConsumeMode : uint32_t { Bytes = 0, ArrayBuffer = 1, Text = 2, Json = 3, Blob = 4 };
+
+namespace PumpSlot {
+enum : uint32_t { Reader, Chunks, OutProm, Mode, ContentType, kCount };
+}
+
+Value makeRejectedResponseTypeError(const char* msg) {
+    Rooted<Value> err{rtNewErrorValue(ErrorKind::TypeError, msg)};
+    Rooted<Value> p{rtNewPromise()};
+    rtRejectPromise(p, err);
+    return p.get();
+}
+
+std::string responseContentType(Rooted<Value>& self) {
+    Rooted<Value> hk{rtMakeString("headers")};
+    Rooted<Value> hdrs{Value(bronze_elem_get(self.get().rawBits(), hk.get().rawBits()))};
+    if (!hdrs.get().isObject()) return "";
+    Rooted<Value> gk{rtMakeString("get")};
+    Rooted<Value> gfn{Value(bronze_elem_get(hdrs.get().rawBits(), gk.get().rawBits()))};
+    if (!rtIsCallableValue(gfn.get())) return "";
+    RootedBlock cargs(1);
+    cargs.set(0, rtMakeString("content-type"));
+    Value res(bronze_dynamic_call(gfn.get().rawBits(), hdrs.get().rawBits(), 1, cargs.data()));
+    if (!res.isString()) return "";
+    return rtUtf8Chars(res.asString<StringHeader>());
+}
+
+void settleConsumedBytes(Rooted<Value>& outProm, const std::vector<uint8_t>& bytes,
+                         ResponseConsumeMode mode, const std::string& contentType) {
+    switch (mode) {
+        case ResponseConsumeMode::Bytes: {
+            Rooted<Value> v{makeUint8Array(bytes.data(), bytes.size())};
+            rtResolvePromise(outProm, v);
+            return;
+        }
+        case ResponseConsumeMode::ArrayBuffer: {
+            Rooted<Value> v{makeArrayBuffer(bytes.data(), bytes.size())};
+            rtResolvePromise(outProm, v);
+            return;
+        }
+        case ResponseConsumeMode::Text: {
+            Rooted<Value> v{decodeUtf8ToString(bytes.data(), bytes.size(), /*fatal=*/false,
+                                               /*ignoreBOM=*/false)};
+            rtResolvePromise(outProm, v);
+            return;
+        }
+        case ResponseConsumeMode::Json: {
+            Rooted<Value> strVal{decodeUtf8ToString(bytes.data(), bytes.size(), /*fatal=*/false,
+                                                    /*ignoreBOM=*/false)};
+            const std::string utf8 = rtUtf8Chars(strVal.get().asString<StringHeader>());
+            Value caught;
+            Rooted<Value> parsed{Value::fromUndefined()};
+            if (rtTryCatch([&] { parsed.set(rtJsonParse(utf8)); }, caught)) {
+                Rooted<Value> reason{caught};
+                rtRejectPromise(outProm, reason);
+                return;
+            }
+            rtResolvePromise(outProm, parsed);
+            return;
+        }
+        case ResponseConsumeMode::Blob: {
+            Rooted<Value> v{createBlobInstance(bytes, contentType)};
+            rtResolvePromise(outProm, v);
+            return;
+        }
+    }
+}
+
+void pumpResponseStream(Rooted<Value>& st);
+
+uint64_t onResponseReadFul(uint64_t envBits, uint64_t, uint32_t argc, const uint64_t* argv) {
+    Rooted<Value> st{Value(envBits)};
+    RootedArgs args{argc, argv};
+    Rooted<Value> res{argc > 0 ? args[0] : Value::fromUndefined()};
+    Rooted<Value> dk{rtMakeString("done")};
+    const bool done = bronze_truthy(bronze_elem_get(res.get().rawBits(), dk.get().rawBits())) != 0;
+    Rooted<Value> chunks{st.get().asObject<ObjectHeader>()->internalSlot(PumpSlot::Chunks)};
+    Rooted<Value> outProm{st.get().asObject<ObjectHeader>()->internalSlot(PumpSlot::OutProm)};
+    if (done) {
+        std::vector<uint8_t> bytes;
+        const uint32_t len = chunks.get().asObject<ArrayHeader>()->length;
+        for (uint32_t i = 0; i < len; ++i) {
+            appendBufferSource(chunks.get().asObject<ArrayHeader>()->getElem(i), bytes);
+        }
+        const auto mode = static_cast<ResponseConsumeMode>(
+            static_cast<uint32_t>(
+                st.get().asObject<ObjectHeader>()->internalSlot(PumpSlot::Mode).asNumber()));
+        std::string ct;
+        Value ctVal = st.get().asObject<ObjectHeader>()->internalSlot(PumpSlot::ContentType);
+        if (ctVal.isString()) ct = rtUtf8Chars(ctVal.asString<StringHeader>());
+        settleConsumedBytes(outProm, bytes, mode, ct);
+        return Value::fromUndefined().rawBits();
+    }
+    Rooted<Value> vk{rtMakeString("value")};
+    Rooted<Value> chunk{Value(bronze_elem_get(res.get().rawBits(), vk.get().rawBits()))};
+    std::vector<uint8_t> probe;
+    if (!appendBufferSource(chunk.get(), probe)) {
+        Rooted<Value> reader{st.get().asObject<ObjectHeader>()->internalSlot(PumpSlot::Reader)};
+        Value ignored;
+        rtTryCatch([&] {
+            Rooted<Value> ck{rtMakeString("cancel")};
+            Rooted<Value> cfn{Value(bronze_elem_get(reader.get().rawBits(), ck.get().rawBits()))};
+            if (rtIsCallableValue(cfn.get())) {
+                bronze_dynamic_call(cfn.get().rawBits(), reader.get().rawBits(), 0, nullptr);
+            }
+        }, ignored);
+        Rooted<Value> err{rtNewErrorValue(ErrorKind::TypeError,
+                                          "Response stream chunk must be a Uint8Array/BufferSource")};
+        rtRejectPromise(outProm, err);
+        return Value::fromUndefined().rawBits();
+    }
+    const uint32_t idx = chunks.get().asObject<ArrayHeader>()->length;
+    chunks.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, chunk);
+    pumpResponseStream(st);
+    return Value::fromUndefined().rawBits();
+}
+
+uint64_t onResponseReadRej(uint64_t envBits, uint64_t, uint32_t argc, const uint64_t* argv) {
+    Rooted<Value> st{Value(envBits)};
+    RootedArgs args{argc, argv};
+    Rooted<Value> err{argc > 0 ? args[0] : Value::fromUndefined()};
+    Rooted<Value> outProm{st.get().asObject<ObjectHeader>()->internalSlot(PumpSlot::OutProm)};
+    rtRejectPromise(outProm, err);
+    return Value::fromUndefined().rawBits();
+}
+
+void pumpResponseStream(Rooted<Value>& st) {
+    Rooted<Value> reader{st.get().asObject<ObjectHeader>()->internalSlot(PumpSlot::Reader)};
+    Rooted<Value> rk{rtMakeString("read")};
+    Rooted<Value> rfn{Value(bronze_elem_get(reader.get().rawBits(), rk.get().rawBits()))};
+    Rooted<Value> rp{Value(bronze_dynamic_call(rfn.get().rawBits(), reader.get().rawBits(), 0, nullptr))};
+    Rooted<Value> onFul{rtMakeNativeClosure(onResponseReadFul, st, 1)};
+    Rooted<Value> onRej{rtMakeNativeClosure(onResponseReadRej, st, 1)};
+    Rooted<Value> noCap{Value::fromUndefined()};
+    rtPerformPromiseThen(rp, onFul, onRej, noCap);
+}
+
+void initResponseFields(Rooted<Value>& self, const std::vector<uint8_t>& bytes,
+                        Rooted<Value>& streamVal, bool nullBody, int status,
                         const std::string& statusText, Rooted<Value>& headersVal) {
     Rooted<Value> backing{makeUint8Array(bytes.data(), bytes.size())};
+    Rooted<Value> nullBodyVal{Value::fromBool(nullBody)};
     Rooted<Value> statusVal{Value::fromDouble(static_cast<double>(status))};
     Rooted<Value> stVal{rtMakeString(statusText)};
     Rooted<Value> okVal{Value::fromBool(status >= 200 && status <= 299)};
     Rooted<Value> usedVal{Value::fromBool(false)};
     setOwnProp(self, "__bronze_bytes", backing, /*enumerable=*/false);
+    setOwnProp(self, "__bronze_stream", streamVal, /*enumerable=*/false);
+    setOwnProp(self, "__bronze_null_body", nullBodyVal, /*enumerable=*/false);
     setOwnProp(self, "status", statusVal, /*enumerable=*/true);
     setOwnProp(self, "statusText", stVal, /*enumerable=*/true);
     setOwnProp(self, "ok", okVal, /*enumerable=*/true);
@@ -217,9 +368,14 @@ uint64_t responseCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint
     }
     RootedArgs args{argc, argv};
     std::vector<uint8_t> bytes;
+    Rooted<Value> streamVal{Value::fromUndefined()};
+    bool nullBody = true;
     if (argc > 0 && !args[0].isUndefined() && !args[0].isNull()) {
+        nullBody = false;
         Rooted<Value> body{args[0]};
-        if (!readInternalBytes(body, bytes) && !appendBufferSource(body.get(), bytes)) {
+        if (isReadableStreamValue(body.get())) {
+            streamVal.set(body.get());
+        } else if (!readInternalBytes(body, bytes) && !appendBufferSource(body.get(), bytes)) {
             Rooted<Value> str{rtValueToString(body.get())};
             appendUtf8FromString(str.get().asString<StringHeader>(), bytes);
         }
@@ -232,7 +388,7 @@ uint64_t responseCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint
         parseResponseInit(initVal, status, statusText, headersInit);
     }
     Rooted<Value> headersVal{createHeadersFromInit(headersInit.get())};
-    initResponseFields(self, bytes, status, statusText, headersVal);
+    initResponseFields(self, bytes, streamVal, nullBody, status, statusText, headersVal);
     return self.get().rawBits();
 }
 
@@ -277,67 +433,103 @@ uint64_t responseStaticJson(uint64_t, uint64_t, uint32_t argc, const uint64_t* a
         rtHeap(), rtArena(), webBuiltins().responseCtor.asObject<FunctionHeader>()->instance_shape);
     inst->header.flags = HeapKind::Plain;
     Rooted<Value> self{Value::fromObject(inst)};
-    initResponseFields(self, bytes, status, statusText, headersVal);
+    Rooted<Value> noStream{Value::fromUndefined()};
+    initResponseFields(self, bytes, noStream, /*nullBody=*/false, status, statusText, headersVal);
     return self.get().rawBits();
+}
+
+uint64_t responseGetBody(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    std::vector<uint8_t> bytes;
+    if (!readInternalBytes(self, bytes)) {
+        return rtThrowTypeError("Response.prototype.body called on incompatible receiver").rawBits();
+    }
+    Value nullBody = getHiddenProp(self, "__bronze_null_body");
+    if (bronze_truthy(nullBody.rawBits()) != 0) return Value::fromNull().rawBits();
+    Rooted<Value> streamVal{getHiddenProp(self, "__bronze_stream")};
+    if (isReadableStreamValue(streamVal.get())) return streamVal.get().rawBits();
+    Rooted<Value> rs{makeSingleChunkReadableStream(bytes.data(), bytes.size())};
+    setOwnProp(self, "__bronze_stream", rs, /*enumerable=*/false);
+    return rs.get().rawBits();
+}
+
+uint64_t consumeResponseBody(Rooted<Value>& self, ResponseConsumeMode mode, const char* methodName) {
+    std::vector<uint8_t> bytes;
+    if (!readInternalBytes(self, bytes)) {
+        std::string msg = std::string("Response.prototype.") + methodName +
+                          " called on incompatible receiver";
+        return makeRejectedResponseTypeError(msg.c_str()).rawBits();
+    }
+    Rooted<Value> usedKey{rtMakeString("bodyUsed")};
+    if (bronze_truthy(bronze_elem_get(self.get().rawBits(), usedKey.get().rawBits())) != 0) {
+        return makeRejectedResponseTypeError("Body has already been consumed").rawBits();
+    }
+    Rooted<Value> streamVal{getHiddenProp(self, "__bronze_stream")};
+    if (isReadableStreamValue(streamVal.get())) {
+        Rooted<Value> reader{Value::fromUndefined()};
+        Value caught;
+        if (rtTryCatch([&] {
+                Rooted<Value> gk{rtMakeString("getReader")};
+                Rooted<Value> gfn{
+                    Value(bronze_elem_get(streamVal.get().rawBits(), gk.get().rawBits()))};
+                reader.set(Value(bronze_dynamic_call(gfn.get().rawBits(),
+                                                     streamVal.get().rawBits(), 0, nullptr)));
+            }, caught)) {
+            Rooted<Value> err{caught};
+            Rooted<Value> p{rtNewPromise()};
+            rtRejectPromise(p, err);
+            return p.get().rawBits();
+        }
+        Rooted<Value> used{Value::fromBool(true)};
+        setOwnProp(self, "bodyUsed", used, /*enumerable=*/true);
+
+        ObjectHeader* stObj = ObjectHeader::createWithInternalSlots(
+            rtHeap(), rtArena(), rtNewRootShape(Value::fromNull()), PumpSlot::kCount);
+        stObj->header.flags = HeapKind::Plain;
+        Rooted<Value> st{Value::fromObject(stObj)};
+        Rooted<Value> chunks{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
+        Rooted<Value> outProm{rtNewPromise()};
+        Rooted<Value> ctStr{rtMakeString(responseContentType(self))};
+        st.get().asObject<ObjectHeader>()->setInternalSlot(PumpSlot::Reader, reader.get());
+        st.get().asObject<ObjectHeader>()->setInternalSlot(PumpSlot::Chunks, chunks.get());
+        st.get().asObject<ObjectHeader>()->setInternalSlot(PumpSlot::OutProm, outProm.get());
+        st.get().asObject<ObjectHeader>()->setInternalSlot(
+            PumpSlot::Mode, Value::fromDouble(static_cast<double>(static_cast<uint32_t>(mode))));
+        st.get().asObject<ObjectHeader>()->setInternalSlot(PumpSlot::ContentType, ctStr.get());
+        pumpResponseStream(st);
+        return outProm.get().rawBits();
+    }
+
+    Rooted<Value> used{Value::fromBool(true)};
+    setOwnProp(self, "bodyUsed", used, /*enumerable=*/true);
+    Rooted<Value> outProm{rtNewPromise()};
+    settleConsumedBytes(outProm, bytes, mode, responseContentType(self));
+    return outProm.get().rawBits();
 }
 
 uint64_t responseBytes(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     Rooted<Value> self{Value(thisBits)};
-    std::vector<uint8_t> bytes;
-    if (!readInternalBytes(self, bytes)) {
-        return rtThrowTypeError("Response.prototype.bytes called on incompatible receiver")
-            .rawBits();
-    }
-    Rooted<Value> used{Value::fromBool(true)};
-    setOwnProp(self, "bodyUsed", used, /*enumerable=*/true);
-    return makeResolvedBytesPromise(bytes).rawBits();
+    return consumeResponseBody(self, ResponseConsumeMode::Bytes, "bytes");
 }
 
 uint64_t responseArrayBuffer(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     Rooted<Value> self{Value(thisBits)};
-    std::vector<uint8_t> bytes;
-    if (!readInternalBytes(self, bytes)) {
-        return rtThrowTypeError("Response.prototype.arrayBuffer called on incompatible receiver")
-            .rawBits();
-    }
-    Rooted<Value> used{Value::fromBool(true)};
-    setOwnProp(self, "bodyUsed", used, /*enumerable=*/true);
-    return makeResolvedArrayBufferPromise(bytes).rawBits();
+    return consumeResponseBody(self, ResponseConsumeMode::ArrayBuffer, "arrayBuffer");
 }
 
 uint64_t responseText(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     Rooted<Value> self{Value(thisBits)};
-    std::vector<uint8_t> bytes;
-    if (!readInternalBytes(self, bytes)) {
-        return rtThrowTypeError("Response.prototype.text called on incompatible receiver")
-            .rawBits();
-    }
-    Rooted<Value> used{Value::fromBool(true)};
-    setOwnProp(self, "bodyUsed", used, /*enumerable=*/true);
-    return makeResolvedTextPromise(bytes).rawBits();
+    return consumeResponseBody(self, ResponseConsumeMode::Text, "text");
 }
 
 uint64_t responseJson(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     Rooted<Value> self{Value(thisBits)};
-    std::vector<uint8_t> bytes;
-    if (!readInternalBytes(self, bytes)) {
-        return rtThrowTypeError("Response.prototype.json called on incompatible receiver")
-            .rawBits();
-    }
-    Rooted<Value> used{Value::fromBool(true)};
-    setOwnProp(self, "bodyUsed", used, /*enumerable=*/true);
-    Rooted<Value> strVal{decodeUtf8ToString(bytes.data(), bytes.size(), /*fatal=*/false,
-                                            /*ignoreBOM=*/false)};
-    const std::string utf8 = rtUtf8Chars(strVal.get().asString<StringHeader>());
-    Value caught;
-    Rooted<Value> parsed{Value::fromUndefined()};
-    if (rtTryCatch([&] { parsed.set(rtJsonParse(utf8)); }, caught)) {
-        Rooted<Value> reason{caught};
-        Rooted<Value> prom{rtNewPromise()};
-        rtRejectPromise(prom, reason);
-        return prom.get().rawBits();
-    }
-    return rtPromiseResolveValue(parsed).rawBits();
+    return consumeResponseBody(self, ResponseConsumeMode::Json, "json");
+}
+
+uint64_t responseBlob(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    return consumeResponseBody(self, ResponseConsumeMode::Blob, "blob");
 }
 
 }  // namespace
@@ -351,16 +543,19 @@ void initBlobAndResponseBuiltins() {
         setProtoMethod(proto, "bytes", blobBytes, 0, 0);
         setProtoMethod(proto, "arrayBuffer", blobArrayBuffer, 0, 0);
         setProtoMethod(proto, "text", blobText, 0, 0);
+        setProtoMethod(proto, "stream", blobStream, 0, 0);
         w.blobProto = proto.get();
     }
 
     buildWebClass("Response", responseCtorImpl, 0, w.responseCtor, w.responseProto);
     {
         Rooted<Value> proto{w.responseProto};
+        setProtoGetter(proto, "body", responseGetBody);
         setProtoMethod(proto, "bytes", responseBytes, 0, 0);
         setProtoMethod(proto, "arrayBuffer", responseArrayBuffer, 0, 0);
         setProtoMethod(proto, "text", responseText, 0, 0);
         setProtoMethod(proto, "json", responseJson, 0, 0);
+        setProtoMethod(proto, "blob", responseBlob, 0, 0);
         w.responseProto = proto.get();
     }
     {

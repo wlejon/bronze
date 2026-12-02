@@ -1,0 +1,10 @@
+me_props true true message 42 https://example.test id-7 true 0
+port_illegal true
+ch_types true true true
+ping_pong first 2
+start_order before-start|got:queued|got:done
+ab_transfer 0 4 10,20,30,40
+port_in_event 1 true
+port_transfer_msg through-transferred-port
+sc_port_transfer via-structuredClone
+clone_errs DataCloneError,DataCloneError,DataCloneError,DataCloneError

@@ -65,10 +65,11 @@ inline void setSlot(Rooted<Value>& o, uint32_t s, Value v) noexcept {
 bool isEventValue(Value v) noexcept {
     if (!v.isObject() || v.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return false;
     const auto* o = v.asObject<ObjectHeader>();
-    if (o->internalSlotCount() != EventSlot::kCount) return false;
+    if (o->internalSlotCount() < EventSlot::kCount) return false;
     const uint64_t b = o->internalSlot(0).rawBits();
     return b == Value::fromDouble(kBrandEvent).rawBits() ||
-           b == Value::fromDouble(kBrandCustomEvent).rawBits();
+           b == Value::fromDouble(kBrandCustomEvent).rawBits() ||
+           b == Value::fromDouble(kBrandMessageEvent).rawBits();
 }
 
 bool isCustomEventValue(Value v) noexcept {
@@ -81,8 +82,10 @@ bool isCustomEventValue(Value v) noexcept {
 bool isEventTargetValue(Value v) noexcept {
     if (!v.isObject() || v.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return false;
     const auto* o = v.asObject<ObjectHeader>();
-    return o->internalSlotCount() == TargetSlot::kCount &&
-           o->internalSlot(0).rawBits() == Value::fromDouble(kBrandEventTarget).rawBits();
+    if (o->internalSlotCount() < TargetSlot::kCount) return false;
+    const uint64_t b = o->internalSlot(0).rawBits();
+    return b == Value::fromDouble(kBrandEventTarget).rawBits() ||
+           b == Value::fromDouble(kBrandMessagePort).rawBits();
 }
 
 double nowMs() {

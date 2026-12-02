@@ -851,6 +851,8 @@ uint64_t readableStreamCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, cons
 
 }  // namespace
 
+bool isReadableStreamValue(Value v) noexcept { return isReadableStream(v); }
+
 void initStreamsBuiltins() {
     auto& w = webBuiltins();
     {
@@ -885,6 +887,8 @@ void initStreamsBuiltins() {
         setProtoGetter(proto, "locked", rsGetLocked);
         setProtoMethod(proto, "getReader", rsGetReader, 1, 0);
         setProtoMethod(proto, "cancel", rsCancel, 1, 0);
+        setProtoMethod(proto, "pipeTo", rsPipeTo, 2, 1);
+        setProtoMethod(proto, "pipeThrough", rsPipeThrough, 2, 1);
         setProtoMethod(proto, "values", rsValues, 1, 0);
         Rooted<Value> symKey{Value::fromSymbol(rtSymbolAsyncIterator())};
         Rooted<Value> valuesFn{rtNativeFunction(rsValues, 1, "values", 0)};

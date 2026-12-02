@@ -197,9 +197,14 @@ bool Lowerer::isProvidedGlobal(const std::string& name) const {
            name == "TextEncoder" || name == "TextDecoder" || name == "btoa" || name == "atob" ||
            name == "queueMicrotask" || name == "DOMException" || name == "AbortController" ||
            name == "AbortSignal" || name == "structuredClone" || name == "ReadableStream" ||
-           name == "URL" || name == "URLSearchParams" || name == "Event" ||
-           name == "CustomEvent" || name == "EventTarget" || name == "Headers" ||
-           name == "crypto" ||
+           name == "WritableStream" || name == "WritableStreamDefaultWriter" ||
+           name == "WritableStreamDefaultController" || name == "TransformStream" ||
+           name == "TransformStreamDefaultController" || name == "CompressionStream" ||
+           name == "DecompressionStream" || name == "URL" || name == "URLSearchParams" ||
+           name == "Event" || name == "CustomEvent" || name == "EventTarget" ||
+           name == "MessageEvent" || name == "MessagePort" || name == "MessageChannel" ||
+           name == "Headers" || name == "Crypto" || name == "CryptoKey" ||
+           name == "SubtleCrypto" || name == "crypto" ||
            // The linker's two module-registry intrinsics
            // (runtime/module_registry.h). No program writes either name — the
            // `__bronze_` prefix is the compiler's, like the synthetic entry

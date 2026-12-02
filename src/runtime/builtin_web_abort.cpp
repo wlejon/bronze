@@ -660,6 +660,9 @@ Value cloneValueRec(Rooted<Value>& v, CloneContext& ctx) {
     if (kind != HeapKind::Plain) {
         throwDataCloneError("Object cannot be cloned");
     }
+    if (isMessagePortValue(v.get())) {
+        throwDataCloneError("MessagePort cannot be cloned without being transferred");
+    }
 
     // Fast path: bare Plain object on an ordinary Object.prototype transition
     // shape with all enumerable/writable/configurable non-index data properties.
@@ -778,73 +781,106 @@ uint64_t webStructuredClone(uint64_t, uint64_t, uint32_t argc, const uint64_t* a
         if (input.get().isSymbol()) throwDataCloneError("Symbol cannot be cloned");
         return input.get().rawBits();
     }
-
-    Rooted<Value> transferList{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
-    Rooted<Value> seenOrig{Value::fromObject(ArrayHeader::create(rtHeap(), 8))};
-    Rooted<Value> seenClone{Value::fromObject(ArrayHeader::create(rtHeap(), 8))};
-    CloneContext ctx{seenOrig, seenClone, {}, 0, {}};
-
+    Rooted<Value> transferVal{Value::fromUndefined()};
     if (hasOpts) {
         if (!args[1].isObject()) {
             return rtThrowTypeError("structuredClone options must be an object").rawBits();
         }
         Rooted<Value> opts{args[1]};
         Rooted<Value> tk{rtMakeString("transfer")};
-        Rooted<Value> transferVal{Value(bronze_elem_get(opts.get().rawBits(), tk.get().rawBits()))};
-        if (!transferVal.get().isUndefined()) {
-            Rooted<Value> rec{Value(bronze_iter_open(transferVal.get().rawBits()))};
-            rtCloseIteratorOnThrow(rec, [&] {
-                while (bronze_iter_step(rec.get().rawBits())) {
-                    Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
-                    if (!item.get().isObject() ||
-                        item.get().asObject<HeapObjectHeader>()->flags !=
-                            ArrayBufferHeader::kFlags) {
-                        throwDataCloneError("Transfer list contains non-transferable object");
-                    }
+        transferVal.set(Value(bronze_elem_get(opts.get().rawBits(), tk.get().rawBits())));
+    }
+    Rooted<Value> outPorts{Value::fromUndefined()};
+    return structuredCloneWithTransfer(input, transferVal, Value::fromUndefined(),
+                                       Value::fromUndefined(), outPorts)
+        .rawBits();
+}
+
+}  // namespace
+
+Value structuredCloneWithTransfer(Rooted<Value>& input, Rooted<Value>& transferVal,
+                                  Value forbidden1, Value forbidden2,
+                                  Rooted<Value>& outTransferredPorts) {
+    Rooted<Value> transferList{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
+    Rooted<Value> clonedTargets{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
+    Rooted<Value> seenOrig{Value::fromObject(ArrayHeader::create(rtHeap(), 8))};
+    Rooted<Value> seenClone{Value::fromObject(ArrayHeader::create(rtHeap(), 8))};
+    CloneContext ctx{seenOrig, seenClone, {}, 0, {}};
+
+    if (!transferVal.get().isUndefined()) {
+        Rooted<Value> rec{Value(bronze_iter_open(transferVal.get().rawBits()))};
+        rtCloseIteratorOnThrow(rec, [&] {
+            while (bronze_iter_step(rec.get().rawBits())) {
+                Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
+                const bool isBuf = item.get().isObject() &&
+                                   item.get().asObject<HeapObjectHeader>()->flags ==
+                                       ArrayBufferHeader::kFlags;
+                const bool isPort = isMessagePortValue(item.get());
+                if (!isBuf && !isPort) {
+                    throwDataCloneError("Transfer list contains non-transferable object");
+                }
+                if (isBuf) {
                     const auto* buf = item.get().asObject<ArrayBufferHeader>();
                     if (buf->isShared() || buf->isDetached()) {
                         throwDataCloneError("Cannot transfer detached or shared ArrayBuffer");
                     }
-                    const auto* tl = transferList.get().asObject<ArrayHeader>();
-                    for (uint32_t i = 0; i < tl->length; ++i) {
-                        if (tl->getElem(i).rawBits() == item.get().rawBits()) {
-                            throwDataCloneError("Duplicate ArrayBuffer in transfer list");
-                        }
+                } else {
+                    if (isMessagePortNeutered(item.get())) {
+                        throwDataCloneError("Cannot transfer already neutered MessagePort");
                     }
-                    const uint32_t idx = tl->length;
-                    transferList.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, item);
+                    if (item.get().rawBits() == forbidden1.rawBits() ||
+                        item.get().rawBits() == forbidden2.rawBits()) {
+                        throwDataCloneError("Cannot transfer source or target MessagePort");
+                    }
                 }
-            });
-        }
+                const auto* tl = transferList.get().asObject<ArrayHeader>();
+                for (uint32_t i = 0; i < tl->length; ++i) {
+                    if (tl->getElem(i).rawBits() == item.get().rawBits()) {
+                        throwDataCloneError("Duplicate object in transfer list");
+                    }
+                }
+                const uint32_t idx = tl->length;
+                transferList.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, item);
+            }
+        });
     }
 
-    // Pre-allocate destination buffers for transferred ArrayBuffers (without detaching yet,
-    // so TypedArray/DataView metadata can still be read during cloneValueRec and any throw
-    // leaves original buffers undetached).
     const uint32_t tCount = transferList.get().asObject<ArrayHeader>()->length;
     for (uint32_t i = 0; i < tCount; ++i) {
-        Rooted<Value> origBuf{transferList.get().asObject<ArrayHeader>()->getElem(i)};
-        const uint32_t bl = origBuf.get().asObject<ArrayBufferHeader>()->byteLength;
-        Rooted<Value> newBuf{rtNewArrayBuffer(bl)};
-        if (bl > 0) {
-            std::memcpy(newBuf.get().asObject<ArrayBufferHeader>()->data(),
-                        origBuf.get().asObject<ArrayBufferHeader>()->data(), bl);
+        Rooted<Value> orig{transferList.get().asObject<ArrayHeader>()->getElem(i)};
+        if (isMessagePortValue(orig.get())) {
+            Rooted<Value> newPort{createDetachedMessagePort()};
+            recordSeenClone(ctx, orig, newPort);
+            clonedTargets.get().asObject<ArrayHeader>()->setElem(rtHeap(), i, newPort);
+        } else {
+            const uint32_t bl = orig.get().asObject<ArrayBufferHeader>()->byteLength;
+            Rooted<Value> newBuf{rtNewArrayBuffer(bl)};
+            if (bl > 0) {
+                std::memcpy(newBuf.get().asObject<ArrayBufferHeader>()->data(),
+                            orig.get().asObject<ArrayBufferHeader>()->data(), bl);
+            }
+            recordSeenClone(ctx, orig, newBuf);
+            clonedTargets.get().asObject<ArrayHeader>()->setElem(rtHeap(), i, newBuf);
         }
-        recordSeenClone(ctx, origBuf, newBuf);
     }
 
     Rooted<Value> result{cloneValueRec(input, ctx)};
-
-    // Detach all transferred buffers now that cloning succeeded.
+    Rooted<Value> portsArr{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
     for (uint32_t i = 0; i < tCount; ++i) {
-        Rooted<Value> origBuf{transferList.get().asObject<ArrayHeader>()->getElem(i)};
-        origBuf.get().asObject<ArrayBufferHeader>()->setDetached();
-        closeOrReopenViews(rtHeap(), origBuf);
+        Rooted<Value> orig{transferList.get().asObject<ArrayHeader>()->getElem(i)};
+        Rooted<Value> dst{clonedTargets.get().asObject<ArrayHeader>()->getElem(i)};
+        if (isMessagePortValue(orig.get())) {
+            completeMessagePortTransfer(orig, dst);
+            const uint32_t pi = portsArr.get().asObject<ArrayHeader>()->length;
+            portsArr.get().asObject<ArrayHeader>()->setElem(rtHeap(), pi, dst);
+        } else {
+            orig.get().asObject<ArrayBufferHeader>()->setDetached();
+            closeOrReopenViews(rtHeap(), orig);
+        }
     }
-    return result.get().rawBits();
+    outTransferredPorts.set(portsArr.get());
+    return result.get();
 }
-
-}  // namespace
 
 void initAbortAndCloneBuiltins() {
     auto& w = webBuiltins();

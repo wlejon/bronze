@@ -15,6 +15,9 @@
 #endif
 #include <windows.h>
 #include <bcrypt.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "bcrypt.lib")
+#endif
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -402,39 +405,26 @@ uint64_t headersEntries(uint64_t, uint64_t t, uint32_t, const uint64_t*) {
                               : rtThrowTypeError("Illegal invocation").rawBits();
 }
 
-// ---- Web Crypto (`crypto.getRandomValues` & `crypto.randomUUID`) -----------
+// ---- Web Crypto (`crypto.getRandomValues`, `crypto.randomUUID`, `Crypto`) ---
 
-bool fillCsprngBytes(uint8_t* dst, size_t len) {
-    if (len == 0) return true;
-#if defined(_WIN32)
-    return BCryptGenRandom(nullptr, dst, static_cast<ULONG>(len),
-                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
-#else
-    size_t done = 0;
-#if defined(__linux__)
-    while (done < len) {
-        ssize_t n = getrandom(dst + done, len - done, 0);
-        if (n > 0) {
-            done += static_cast<size_t>(n);
-        } else if (n < 0 && errno == EINTR) {
-            continue;
-        } else {
-            break;
-        }
+constexpr double kBrandCrypto = 9007199254740947.0;
+
+bool isCryptoInstance(Value v) noexcept {
+    if (!v.isObject() || v.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return false;
+    const auto* o = v.asObject<ObjectHeader>();
+    return o->internalSlotCount() == 1 &&
+           o->internalSlot(0).rawBits() == Value::fromDouble(kBrandCrypto).rawBits();
+}
+
+uint64_t cryptoCtorImpl(uint64_t, uint64_t, uint32_t, const uint64_t*) {
+    return rtThrowTypeError("Illegal constructor").rawBits();
+}
+
+uint64_t cryptoGetSubtle(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    if (!isCryptoInstance(Value(thisBits))) {
+        return rtThrowTypeError("Crypto.prototype.subtle: incompatible receiver").rawBits();
     }
-    if (done == len) return true;
-#endif
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd < 0) return false;
-    while (done < len) {
-        ssize_t n = read(fd, dst + done, len - done);
-        if (n > 0) done += static_cast<size_t>(n);
-        else if (n < 0 && errno == EINTR) continue;
-        else break;
-    }
-    close(fd);
-    return done == len;
-#endif
+    return webBuiltins().subtleCryptoObj.rawBits();
 }
 
 bool isIntegerTypedArrayKind(ElementKind kind) {
@@ -504,6 +494,39 @@ uint64_t cryptoRandomUUID(uint64_t, uint64_t, uint32_t, const uint64_t*) {
 
 }  // namespace
 
+bool fillCsprngBytes(uint8_t* dst, size_t len) {
+    if (len == 0) return true;
+#if defined(_WIN32)
+    return BCryptGenRandom(nullptr, dst, static_cast<ULONG>(len),
+                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#else
+    size_t done = 0;
+#if defined(__linux__)
+    while (done < len) {
+        ssize_t n = getrandom(dst + done, len - done, 0);
+        if (n > 0) {
+            done += static_cast<size_t>(n);
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    if (done == len) return true;
+#endif
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return false;
+    while (done < len) {
+        ssize_t n = read(fd, dst + done, len - done);
+        if (n > 0) done += static_cast<size_t>(n);
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
+    }
+    close(fd);
+    return done == len;
+#endif
+}
+
 Value createHeadersFromInit(Value initVal) {
     Rooted<Value> init{initVal};
     Rooted<Value> h{createEmptyHeaders()};
@@ -531,14 +554,19 @@ void initCryptoAndHeadersBuiltins() {
         w.headersProto = proto.get();
     }
 
-    ObjectHeader* cryptoHdr =
-        ObjectHeader::create(rtHeap(), rtArena(), rtNewRootShape(rtObjectPrototype()));
+    buildWebClass("Crypto", cryptoCtorImpl, 0, w.cryptoCtor, w.cryptoProto);
+    {
+        Rooted<Value> proto{w.cryptoProto};
+        setProtoGetter(proto, "subtle", cryptoGetSubtle);
+        setProtoMethod(proto, "getRandomValues", cryptoGetRandomValues, 1, 1);
+        setProtoMethod(proto, "randomUUID", cryptoRandomUUID, 0, 0);
+        w.cryptoProto = proto.get();
+    }
+    ObjectHeader* cryptoHdr = ObjectHeader::createWithInternalSlots(
+        rtHeap(), rtArena(), rtRootShapeForPrototype(w.cryptoProto), 1);
     cryptoHdr->header.flags = HeapKind::Plain;
-    Rooted<Value> cryptoVal{Value::fromObject(cryptoHdr)};
-    rtDefineToStringTag(cryptoVal, "Crypto");
-    setProtoMethod(cryptoVal, "getRandomValues", cryptoGetRandomValues, 1, 1);
-    setProtoMethod(cryptoVal, "randomUUID", cryptoRandomUUID, 0, 0);
-    w.cryptoObj = cryptoVal.get();
+    cryptoHdr->setInternalSlot(0, Value::fromDouble(kBrandCrypto));
+    w.cryptoObj = Value::fromObject(cryptoHdr);
 }
 
 }  // namespace bronze::runtime::web_detail

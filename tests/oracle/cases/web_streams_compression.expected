@@ -1,0 +1,21 @@
+ws_locked0 false
+ws_locked1 true ds0 2
+ws_ds_full 0
+ws_ds_after 2
+ws_done a,b true false
+ws_abort stop-now
+pipe_out HELLO WORLD!
+codec_rt gzip true true
+codec_empty gzip 0
+codec_rt deflate true true
+codec_empty deflate 0
+codec_rt deflate-raw true true
+codec_empty deflate-raw 0
+pdfjs_pattern true true
+bad_fmt true
+corrupt_err true
+trunc_err true
+resp_body_rs true false
+resp_blob true 9 text/plain alphabeta
+resp_used_rej true
+resp_null_body true

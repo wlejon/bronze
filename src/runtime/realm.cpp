@@ -159,8 +159,11 @@ static const char* const kGlobalObjectNames[] = {
     "decodeURIComponent", "escape", "unescape", "Iterator", "WeakRef", "FinalizationRegistry",
     "eval", "performance", "console", "Blob", "Response", "TextEncoder", "TextDecoder", "btoa",
     "atob", "queueMicrotask", "DOMException", "AbortController", "AbortSignal", "structuredClone",
-    "ReadableStream", "URL", "URLSearchParams", "Event", "CustomEvent", "EventTarget", "Headers",
-    "crypto",
+    "ReadableStream", "WritableStream", "WritableStreamDefaultWriter",
+    "WritableStreamDefaultController", "TransformStream", "TransformStreamDefaultController",
+    "CompressionStream", "DecompressionStream", "URL", "URLSearchParams", "Event", "CustomEvent",
+    "EventTarget", "MessageEvent", "MessagePort", "MessageChannel", "Headers", "Crypto",
+    "CryptoKey", "SubtleCrypto", "crypto",
 };
 
 std::span<const char* const> rtBuiltinGlobalNames() { return kGlobalObjectNames; }

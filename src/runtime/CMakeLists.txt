@@ -68,10 +68,17 @@ bronze_add_module(runtime
         builtin_web_fetch.cpp
         builtin_web_abort.cpp
         builtin_web_streams.cpp
+        builtin_web_writable.cpp
+        builtin_web_transform.cpp
+        builtin_web_compression.cpp
         builtin_web_url.cpp
         builtin_web_url_params.cpp
         builtin_web_events.cpp
+        builtin_web_messaging.cpp
         builtin_web_crypto_headers.cpp
+        builtin_web_subtle.cpp
+        web_deflate.cpp
+        web_crypto_primitives.cpp
         builtin_generator.cpp
         builtin_async_generator.cpp
         microtask.cpp
@@ -223,4 +230,7 @@ if(DEFINED BRASS_ROOT AND EXISTS "${BRASS_ROOT}/include")
 endif()
 if(TARGET brass)
     target_link_libraries(bronze_runtime PUBLIC brass)
+endif()
+if(WIN32)
+    target_link_libraries(bronze_runtime PUBLIC bcrypt)
 endif()
