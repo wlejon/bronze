@@ -46,7 +46,11 @@ constexpr uint64_t kOsrBackedgeThreshold = 1000;
 // Debug builds) keep it, which is where a translator bug is to be caught.
 // BRONZE_VERIFY_MIR=1 / =0 overrides either way.
 #ifndef BRONZE_VERIFY_MIR_DEFAULT
+#ifdef NDEBUG
+#define BRONZE_VERIFY_MIR_DEFAULT 0
+#else
 #define BRONZE_VERIFY_MIR_DEFAULT 1
+#endif
 #endif
 bool jitVerifiesMir() {
     static const bool on = [] {

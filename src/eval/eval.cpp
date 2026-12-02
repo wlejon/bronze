@@ -28,6 +28,7 @@
 #include "modules/modules.h"
 #include "lower/lower.h"
 #include "lower/native_manifest.h"
+#include "opt/pipeline/pipeline.h"
 #include "parse/parser.h"
 #include "regex/regex_jit.h"
 #include "runtime/exception.h"
@@ -340,6 +341,18 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     // module, or shares across threads, or asks to keep.
     config.livesForProcess = options.moduleHandleOut != nullptr || share || options.livesForProcess;
     config.harvestEvidence = evidence;
+
+    if (options.livesForProcess && !evidence && options.moduleHandleOut == nullptr &&
+        !options.moduleRegistry && ilModule->functions.size() <= 1000) {
+        opt::OptimizeOptions optOpts;
+        optOpts.verify = false;
+        optOpts.diags = &diags;
+        optOpts.speculate.staticFallback = true;
+        optOpts.inlining.enabled = false;
+        const opt::OptimizeResult optRes = opt::optimizeModule(*ilModule, nullptr, optOpts);
+        if (!optRes.ok) return nullptr;
+        timer.mark("opt");
+    }
 
     std::unique_ptr<BrassTieredProgram> compiled = BrassTieredEngine(config).compile(*ilModule, diags);
     if (!compiled) return nullptr;

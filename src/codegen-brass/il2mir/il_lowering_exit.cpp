@@ -125,50 +125,56 @@ bool IlLowering::lower_leave(const BronzeInstruction& inst, Builder& b, Function
     return true;
 }
 
-bool IlLowering::match_twin_state_types(Module& mod) {
-    Builder b(mod);
-    for (Function* fn : mod.functions()) {
-        if (fn == nullptr || fn->is_resume_twin()) continue;
-        b.set_function(fn);
-        for (BasicBlock* bb : fn->blocks()) {
-            if (bb == nullptr) continue;
-            for (Instruction* inst = bb->head(); inst != nullptr; inst = inst->next()) {
-                if (inst->opcode() != Opcode::guard) continue;
-                const Function* twin = fn->guard_exit_stub(*inst);
-                if (twin == nullptr || !twin->is_resume_twin()) continue;
-                const std::vector<Type>* want = twin->twin_state_types(inst->resume_id());
-                auto& state = inst->state_map();
-                if (want == nullptr || want->size() != state.size()) {
+bool IlLowering::match_function_twin_state_types(Function& fn) {
+    if (fn.is_resume_twin() || fn.parent() == nullptr) return true;
+    Builder b(*fn.parent());
+    b.set_function(&fn);
+    for (BasicBlock* bb : fn.blocks()) {
+        if (bb == nullptr) continue;
+        for (Instruction* inst = bb->head(); inst != nullptr; inst = inst->next()) {
+            if (inst->opcode() != Opcode::guard) continue;
+            const Function* twin = fn.guard_exit_stub(*inst);
+            if (twin == nullptr || !twin->is_resume_twin()) continue;
+            const std::vector<Type>* want = twin->twin_state_types(inst->resume_id());
+            auto& state = inst->state_map();
+            if (want == nullptr || want->size() != state.size()) {
+                has_error_ = true;
+                if (diag_) {
+                    diag_->error(SourceLocation("", 0, 0),
+                                 "il2mir: " + std::string(fn.name()) + " leaves to " +
+                                     std::string(twin->name()) + " at resume point " +
+                                     std::to_string(inst->resume_id()) + " with a state it does not read");
+                }
+                return false;
+            }
+            b.position_before(inst);
+            for (size_t i = 0; i < state.size(); ++i) {
+                if (state[i] == nullptr || state[i]->type() == (*want)[i]) continue;
+                Value* w = twin_word(b, state[i], (*want)[i]);
+                if (w == nullptr) {
                     has_error_ = true;
                     if (diag_) {
                         diag_->error(SourceLocation("", 0, 0),
-                                     "il2mir: " + std::string(fn->name()) + " leaves to " +
-                                         std::string(twin->name()) + " at resume point " +
-                                         std::to_string(inst->resume_id()) + " with a state it does not read");
+                                     "il2mir: " + std::string(fn.name()) + " holds state value " +
+                                         std::to_string(i) + " of resume point " +
+                                         std::to_string(inst->resume_id()) + " as " +
+                                         std::string(state[i]->type().name()) + " where " +
+                                         std::string(twin->name()) + " reads " +
+                                         std::string((*want)[i].name()));
                     }
                     return false;
                 }
-                b.position_before(inst);
-                for (size_t i = 0; i < state.size(); ++i) {
-                    if (state[i] == nullptr || state[i]->type() == (*want)[i]) continue;
-                    Value* w = twin_word(b, state[i], (*want)[i]);
-                    if (w == nullptr) {
-                        has_error_ = true;
-                        if (diag_) {
-                            diag_->error(SourceLocation("", 0, 0),
-                                         "il2mir: " + std::string(fn->name()) + " holds state value " +
-                                             std::to_string(i) + " of resume point " +
-                                             std::to_string(inst->resume_id()) + " as " +
-                                             std::string(state[i]->type().name()) + " where " +
-                                             std::string(twin->name()) + " reads " +
-                                             std::string((*want)[i].name()));
-                        }
-                        return false;
-                    }
-                    state[i] = w;
-                }
+                state[i] = w;
             }
         }
+    }
+    return true;
+}
+
+bool IlLowering::match_twin_state_types(Module& mod) {
+    for (Function* fn : mod.functions()) {
+        if (fn == nullptr || fn->is_resume_twin()) continue;
+        if (!match_function_twin_state_types(*fn)) return false;
     }
     return true;
 }

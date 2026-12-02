@@ -113,6 +113,7 @@ bool IlLowering::build_provided_body(Function& fn, LazyBody& lazy) {
     const bool again = lazy.built;
     const bool ok = lazy.wrapper ? lower_wrapper(lazy.index, mod) : lower_body(lazy.index, mod, &fn);
     if (!ok || has_error_) return false;
+    if (!lazy.wrapper && !match_function_twin_state_types(fn)) return false;
     lazy.built = true;
     if (rebuildCheckEnabled()) {
         // The body, without its header line: the entry is renamed after its

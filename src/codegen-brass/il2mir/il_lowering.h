@@ -184,6 +184,7 @@ private:
     // Once the twins exist: each guard into one passes every state value as
     // the twin reads it (a tagged value's bits, a double boxed), converted
     // just ahead of the guard.
+    bool match_function_twin_state_types(Function& fn);
     bool match_twin_state_types(Module& mod);
     // The call just built (the tail of b's block) goes through `callee`'s
     // entry cell when `callee` can retire (il_abi.h entry_cell_name).

@@ -485,7 +485,7 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     }
     // The deopt counters (deopt_sites.h): the twins' exit counts and the
     // speculated functions that can retire (their entry cells).
-    if (!companion_) {
+    if (!companion_ && !inProcess_) {
         const codegen::DeoptSites deopt = codegen::collectDeoptSites(module, uniqueNames);
         options.deopt_generic_count = static_cast<uint32_t>(deopt.generics.size());
         options.deopt_site_count = static_cast<uint32_t>(deopt.sites.size());

@@ -536,12 +536,14 @@ void emitDataSection(ObjectFile& obj, const std::string& entrySymbol, const il::
 
     // The entry cells (deopt_sites.h DeoptSites::retirable): S's address
     // until its G's twin retires it, for every thread at once, as G is what
-    // S computes. A function the image does not hold has no calls left.
+    // S computes. A function the image does not hold has no calls left; a
+    // data-only image (BrassBackend::buildDataImage, obj.functions empty)
+    // resolves S against the tiered pipeline's stubs instead.
     std::unordered_set<std::string> held;
     for (const auto& cfi : obj.functions) held.insert(cfi.name);
     for (const std::string& s : entryCells) {
         const size_t at = dataSec.data.size();
-        emitPointer(dataSec, held.count(s) ? s : std::string());
+        emitPointer(dataSec, (obj.functions.empty() || held.count(s)) ? s : std::string());
         defineSymbol(obj, moduleSymbolName(entrySymbol, il2mir::entry_cell_name(s)), dataIdx, at, 8, SymbolBinding::Local);
     }
 

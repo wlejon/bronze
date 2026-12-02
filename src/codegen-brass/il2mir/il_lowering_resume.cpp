@@ -261,7 +261,7 @@ bool IlLowering::lower_resume_call(const BronzeInstruction& inst, Builder& b, Fu
 // computes what the cell's entry computes, as its guards leave to G. Its
 // calls of a retired S then run S's code and exits, not the retired entry.
 void IlLowering::through_entry_cell(Builder& b, const std::string& callee) {
-    if (options_.companion || options_.deopt_speculated.count(callee) == 0) return;
+    if (options_.companion || options_.in_process || options_.deopt_speculated.count(callee) == 0) return;
     Instruction* call = b.current_block()->tail();
     if (call == nullptr || !call->is_call()) return;
     call->set_extra_symbol(b.current_block()->parent()->parent()->string_pool().intern(module_sym(entry_cell_name(callee))));
