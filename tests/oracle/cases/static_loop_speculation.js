@@ -75,3 +75,42 @@ console.log("str=" + stringConcatLoop(8));
 console.log("num=" + numericThenDeopt(5, 2, 10));
 const obj = { valueOf() { sideEffects++; return 7; } };
 console.log("deopt=" + numericThenDeopt(obj, 1, 3) + " effects=" + sideEffects);
+
+// 5. >10-field ES5 constructor + >10-field object literal exercising overflow & 3-slot chains
+function WideBody(i) {
+  this.f0 = i;
+  this.f1 = i + 1;
+  this.f2 = i + 2;
+  this.f3 = i + 3;
+  this.f4 = i + 4;
+  this.f5 = i + 5;
+  this.f6 = i + 6;
+  this.f7 = i + 7;
+  this.f8 = i + 8;
+  this.f9 = i + 9;
+  this.f10 = i + 10;
+  this.f11 = i + 11;
+}
+
+function wideLoop(n) {
+  const items = [];
+  for (let i = 0; i < n; i++) {
+    if ((i & 1) === 0) {
+      items.push(new WideBody(i));
+    } else {
+      items.push({
+        tag: "lit",
+        f0: i, f1: i + 1, f2: i + 2, f3: i + 3, f4: i + 4, f5: i + 5,
+        f6: i + 6, f7: i + 7, f8: i + 8, f9: i + 9, f10: i + 10, f11: i + 11
+      });
+    }
+  }
+  let acc = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    it.f10 = it.f10 + it.f11;
+    acc += it.f0 + it.f5 + it.f10;
+  }
+  return acc;
+}
+console.log("wide=" + wideLoop(20));

@@ -20,7 +20,18 @@ constexpr uint32_t kMaxHelperBlocks = 12;
 constexpr size_t kMaxKernelFunctions = 48;
 constexpr size_t kMaxHelperFunctions = 48;
 constexpr uint32_t kMaxKernelTotalInsts = 16000;
-constexpr int32_t kMaxStaticPropSlot = 16;
+constexpr int32_t kMaxStaticOverflowSlots = 128;
+
+constexpr uint32_t clampInlineCap(uint32_t raw) {
+    if (raw < BRONZE_ABI_OBJ_INLINE_SLOTS) return BRONZE_ABI_OBJ_INLINE_SLOTS;
+    if (raw > BRONZE_ABI_OBJ_OVERFLOW_SLOT) return BRONZE_ABI_OBJ_OVERFLOW_SLOT;
+    return raw;
+}
+
+constexpr int32_t physicalSlotForOrdinal(uint32_t ordinal, uint32_t inlineCap) {
+    if (ordinal < inlineCap) return static_cast<int32_t>(ordinal);
+    return static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT + (ordinal - inlineCap));
+}
 
 uint32_t countInsts(const il::Function& fn) {
     uint32_t n = 0;
@@ -30,13 +41,13 @@ uint32_t countInsts(const il::Function& fn) {
 
 void recordSlot(std::vector<int32_t>& slots, bool& conflict, int32_t slot) {
     if (conflict) return;
-    if (slot < 0 || slot >= kMaxStaticPropSlot) {
+    if (slot < 0 || slot >= static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + kMaxStaticOverflowSlots) {
         conflict = true;
         slots.clear();
         return;
     }
     if (std::find(slots.begin(), slots.end(), slot) != slots.end()) return;
-    if (slots.size() >= 2) {
+    if (slots.size() >= 3) {
         conflict = true;
         slots.clear();
         return;
@@ -175,12 +186,14 @@ void StaticEvidence::scanModuleFacts() {
 
     // 2. Scan ObjectLiteral templates for own-slot positions.
     for (const il::Module::ObjectLiteral& lit : module_.objectLiterals) {
+        const uint32_t inlineCap = clampInlineCap(lit.inlineSlots);
         for (size_t i = 0; i < lit.keys.size(); ++i) {
             const uint32_t keyIdx = lit.keys[i];
             if (keyIdx >= module_.keyConstants.size()) continue;
             if (!isNamedKey(module_.keyConstants[keyIdx])) continue;
             PropFact& pf = propFacts_[keyIdx];
-            recordSlot(pf.ownSlots, pf.slotConflict, static_cast<int32_t>(i));
+            recordSlot(pf.ownSlots, pf.slotConflict,
+                       physicalSlotForOrdinal(static_cast<uint32_t>(i), inlineCap));
         }
     }
 
@@ -275,6 +288,8 @@ void StaticEvidence::scanModuleFacts() {
             if (thisIdx < fn.blocks[0].params.size()) thisParam = fn.blocks[0].params[thisIdx].id;
         }
         std::vector<uint32_t> ctorKeys;
+        const uint32_t ctorInlineCap = clampInlineCap(
+            (fn.fnFlags >> BRONZE_ABI_FN_INLINE_SLOTS_SHIFT) & BRONZE_ABI_FN_INLINE_SLOTS_MASK);
 
         for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
             const il::Block& b = fn.blocks[bi];
@@ -396,7 +411,8 @@ void StaticEvidence::scanModuleFacts() {
 
                     if (bi == 0 && thisParam != il::kNoValue && recv == thisParam) {
                         if (std::find(ctorKeys.begin(), ctorKeys.end(), inst.keyIndex) == ctorKeys.end()) {
-                            const int32_t slot = static_cast<int32_t>(ctorKeys.size());
+                            const int32_t slot = physicalSlotForOrdinal(
+                                static_cast<uint32_t>(ctorKeys.size()), ctorInlineCap);
                             ctorKeys.push_back(inst.keyIndex);
                             recordSlot(pf.ownSlots, pf.slotConflict, slot);
                         }
@@ -526,6 +542,12 @@ void StaticEvidence::selectEligibleFunctions() {
                                    it->second.mathIntrinsic >= 0) {
                             ++loopSpecSites;
                         }
+                    }
+                } else if (inst.op == il::Op::PropGet || inst.op == il::Op::PropSet) {
+                    auto it = propFacts_.find(inst.keyIndex);
+                    if (it != propFacts_.end() && !it->second.slotConflict &&
+                        !it->second.protoOrAccessor && !it->second.ownSlots.empty()) {
+                        ++loopSpecSites;
                     }
                 } else if (inst.op == il::Op::MethodCall && !inst.operands.empty() &&
                            inst.operands[0] < defs.size() && inst.keyIndex < module_.keyConstants.size()) {

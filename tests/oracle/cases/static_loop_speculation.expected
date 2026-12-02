@@ -4,3 +4,4 @@ big=385
 str=ABCDABCD
 num=80
 deopt=39 effects=3
+wide=1280
