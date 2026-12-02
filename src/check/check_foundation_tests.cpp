@@ -991,6 +991,30 @@ TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex 
         {"const X = Object.freeze({a: 1});\nexport function g(x) { return X.a; }\n",
          "const X = Object.freeze({a: 2});\nexport function g(x) { return X.a; }\n", "g", false},
     };
+    // An operation on a value from outside of no known type is a call outside
+    // named for it: decided by what it is given, never taken as equal where
+    // what it does or is given differs.
+    const Pair ops[] = {
+        {"export function g(x) { const s = host.f(x); return s[0] + 1; }\n",
+         "export function g(x) { const s = host.f(x); return 1 + s[0]; }\n", "g", false},
+        {"export function g(x) { const s = host.f(x); return s[0] + 1; }\n",
+         "export function g(x) { const s = host.f(x); return s[0] + 2; }\n", "g", false},
+        {"const A = [1, 2];\nexport function g(x) { return A[host.i(x)]; }\n",
+         "const A = [1, 3];\nexport function g(x) { return A[host.i(x)]; }\n", "g", false},
+        {"export function g(x) { const s = host.f(x); s[x] = 5; return host.g(s); }\n",
+         "export function g(x) { const s = host.f(x); s[x] = 6; return host.g(s); }\n", "g", false},
+    };
+    for (const Pair& p : ops) {
+        auto r = check::proveSourceEquiv(p.oldSrc, p.newSrc);
+        const auto* f = equivOf(r, p.fn);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, p.oldSrc, " -> ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, p.oldSrc, " -> ", f->detail);
+        auto same = check::proveSourceEquiv(p.oldSrc, p.oldSrc);
+        const auto* s = equivOf(same, p.fn);
+        REQUIRE(s);
+        CHECK_MESSAGE(s->status == check::EquivStatus::Equivalent, p.oldSrc, " (itself) -> ", s->detail);
+    }
     for (const Pair& p : globals) {
         auto r = check::proveSourceEquiv(p.oldSrc, p.newSrc);
         const auto* f = equivOf(r, p.fn);

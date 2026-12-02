@@ -144,6 +144,35 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
             }
             if (evalOnOpaque(inst, state)) continue;
             if (std::string why = opaqueUseRefusal(inst, state); !why.empty()) {
+                // An operation on a value from outside whose type is not
+                // known (`r[k]`, `r + 1`, `x instanceof R`): what it does
+                // depends on that value (a getter, valueOf, a proxy may run),
+                // so it is a call outside given its operands, named for it.
+                bool asCall = false;
+                switch (inst.op) {
+                    case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod:
+                    case Op::ConcatAppend: case Op::ElemGet: case Op::ElemSet: case Op::PropGet:
+                    case Op::PropSet: case Op::InstanceOf: case Op::In: {
+                        std::string opKey = il::opName(inst.op);
+                        if (inst.op == Op::PropGet || inst.op == Op::PropSet) {
+                            if (inst.keyIndex >= mod_.keyConstants.size()) break;
+                            opKey += " ." + mod_.keyConstants[inst.keyIndex];
+                        }
+                        SymState probe = state;
+                        const SymEvalOutcome out = evalOpaqueCall(inst, "(" + opKey + ")", opKey, il::kNoValue,
+                                                                  inst.operands, probe, why, false, true);
+                        if (out.supported) {
+                            state = std::move(probe);
+                            if (inst.op == Op::ElemSet && !inst.operands.empty())
+                                state.arrayValues.erase(inst.operands[0]);
+                            asCall = true;
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+                if (asCall) continue;
                 // In init: what it makes is this version's own, and what it
                 // may do (a getter, a set) is skipped.
                 if (inModuleInit_ && (inst.result != il::kNoValue || inst.op == Op::PropSet ||
