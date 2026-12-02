@@ -973,8 +973,8 @@ TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex 
         {"let n = 1; function bump(a) { n = a; } bump(...[5]); const K = n + 1;\nexport function g(x) { return K; }\n",
          "let n = 1; function bump(a) { n = a; } bump(...[6]); const K = n + 1;\nexport function g(x) { return K; }\n",
          "g", false},
-        {"const N = 7; let m = 1; const f = [][0]; m = f ? f() : 2;\nexport function g(x) { return N; }\n",
-         "const N = 8; let m = 1; const f = [][0]; m = f ? f() : 2;\nexport function g(x) { return N; }\n", "g", true},
+        {"const N = 7; let m = 1; function b(a) { m = a; } b(...[2]);\nexport function g(x) { return N; }\n",
+         "const N = 8; let m = 1; function b(a) { m = a; } b(...[2]);\nexport function g(x) { return N; }\n", "g", true},
     };
     // A global the module set is read as it set it (never one fixed value in
     // both); a frozen object's fields read as they were set; a parameter's

@@ -10,6 +10,21 @@ using brass::verify::BVContext;
 using brass::verify::BVNodeId;
 using brass::verify::BVOp;
 
+namespace {
+// Whether a UF named `name` is under `root`.
+bool coneHasUf(const BVContext& ctx, BVNodeId root, std::string_view name) {
+    if (root == 0 || root >= ctx.nodes().size()) return false;
+    std::vector<BVNodeId> cone;
+    std::vector<uint32_t> vars;
+    ctx.compute_cone(root, cone, vars);
+    for (BVNodeId id : cone) {
+        const auto& n = ctx.nodes()[id];
+        if (n.op == BVOp::UF && ctx.uf_symbol_name(n.imm) == name) return true;
+    }
+    return false;
+}
+}  // namespace
+
 SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                                                 il::BlockId blockId,
                                                 SymState state,
@@ -129,6 +144,15 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
             }
             if (evalOnOpaque(inst, state)) continue;
             if (std::string why = opaqueUseRefusal(inst, state); !why.empty()) {
+                // In init: what it makes is this version's own, and what it
+                // may do (a getter, a set) is skipped.
+                if (inModuleInit_ && (inst.result != il::kNoValue || inst.op == Op::PropSet ||
+                                      inst.op == Op::ElemSet || inst.op == Op::PropDelete ||
+                                      inst.op == Op::ElemDelete)) {
+                    initSkipped(state, why);
+                    initGuessInto(state, inst.result);
+                    continue;
+                }
                 return {false, std::move(why), false, zero64_, {}, {}, zero1_, zero1_};
             }
             switch (inst.op) {
@@ -1316,6 +1340,25 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     }
                     if (blockId < blockInCycle.size() && blockInCycle[blockId]) {
                         state.symbolicLoopActive = true;
+                    }
+                    if (inModuleInit_) {
+                        // A loop init goes round again on a test it cannot
+                        // decide: each time round forks, with no end it knows.
+                        bool again = false;
+                        for (const auto& [h, cnt] : state.loopHeaderVisits) again = again || cnt >= 2;
+                        // Nor one on what it guessed: either way is a guess,
+                        // and following both costs what it cannot pay back.
+                        if (!again && initGuesses_ > 0) {
+                            again = coneHasUf(ctx_, condNode, initTag_ + "guess") ||
+                                    coneHasUf(ctx_, condNode, initTag_ + "guesskind");
+                        }
+                        if (again) {
+                            moduleInitPartial_ = true;
+                            if (moduleInitStop_.empty()) moduleInitStop_ = "a loop on a test it cannot decide";
+                            initHalted_ = true;
+                            saveModuleInitSnapshot(state);
+                            return {true, {}, true, zero64_, std::move(state.heap), {}, zero1_, zero1_};
+                        }
                     }
                     il::BlockId mergedJoin = il::kNoBlock;
                     if (tryMergeLocalDiamond(fn, blockId, inst, condNode, steps, inlineDepth, state, mergedJoin)) {

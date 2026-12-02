@@ -2780,6 +2780,21 @@ SymEvalOutcome SymbolicIlBuilder::evalDynamicCallOp(const il::Instruction& inst,
         }
     }
     if (inModuleInit_) {
+        // A function value from outside: a call outside, as in a function.
+        if (inst.operands.size() >= 2 && heapTable_.opaqueCalls()) {
+            const il::ValueId fnVal = inst.operands[0];
+            if (!state.funcRefs.count(fnVal) && !isFunctionToken(ctx_, toBV64(getVal(state, fnVal)))) {
+                const std::string gName = state.globalRefs.count(fnVal) ? state.globalRefs[fnVal] : "";
+                std::vector<il::ValueId> ops(inst.operands.begin() + 1, inst.operands.end());
+                SymState probe = state;
+                SymEvalOutcome out = evalOpaqueCall(inst, gName + "()", gName, gName.empty() ? fnVal : il::kNoValue,
+                                                    ops, probe, "unsupported IL operation: call.dynamic");
+                if (out.supported) {
+                    state = std::move(probe);
+                    return out;
+                }
+            }
+        }
         initSkipped(state, "a call of a function value it could not follow");
         initGuessInto(state, inst.result);
         return {true, {}, false, zero64_, {}, {}, zero1_};
