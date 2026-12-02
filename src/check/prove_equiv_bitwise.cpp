@@ -467,6 +467,21 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                             initGuessInto(state, inst.result);
                             break;
                         }
+                        // A field of what a call outside may have left in a
+                        // field (`host.g(); b.species.share`): an object the
+                        // host can reach, of no known type, so its read (a
+                        // getter may run) is a call outside given it, as one
+                        // of a call's result is.
+                        if (leftByCall(getVal(state, inst.operands[0]))) {
+                            const std::string opKey = std::string(il::opName(inst.op)) + " ." + key;
+                            SymState probe = state;
+                            const SymEvalOutcome out = evalOpaqueCall(inst, "(" + opKey + ")", opKey, il::kNoValue,
+                                                                      inst.operands, probe, "", false, true);
+                            if (out.supported) {
+                                state = std::move(probe);
+                                break;
+                            }
+                        }
                         return {false,
                                 "unsupported PropGet on non-tracked receiver: ." + key +
                                     (inlineDepth > 0 && !fn.name.empty() ? " (in " + fn.name + ")" : std::string()),

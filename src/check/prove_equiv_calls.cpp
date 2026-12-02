@@ -1596,6 +1596,15 @@ bool SymbolicIlBuilder::isOpaqueResult(BVNodeId n, int depth) const {
     return false;
 }
 
+bool SymbolicIlBuilder::leftByCall(BVNodeId n, int depth) const {
+    if (n >= ctx_.nodes().size() || depth > 8) return false;
+    const brass::verify::BVNode nd = ctx_.nodes()[n];
+    if (nd.op == BVOp::UF) return ctx_.uf_symbol_name(nd.imm).rfind("field:", 0) == 0;
+    if (nd.op == BVOp::Ite) return leftByCall(nd.b, depth + 1) || leftByCall(nd.c, depth + 1);
+    if (nd.op == BVOp::SExt || nd.op == BVOp::ZExt) return leftByCall(nd.a, depth + 1);
+    return false;
+}
+
 bool SymbolicIlBuilder::isOnlyOpaqueResult(BVNodeId n, int depth) const {
     if (n >= ctx_.nodes().size() || depth > 8) return false;
     const brass::verify::BVNode nd = ctx_.nodes()[n];

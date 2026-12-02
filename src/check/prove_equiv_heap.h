@@ -380,6 +380,10 @@ struct SymbolicHeapState {
                      brass::verify::BVNodeId idxNode,
                      brass::verify::BVNodeId valNode,
                      il::ValueId valId = il::kNoValue);
+    // The key (an index or a short string, as a node) of `wPath` where it is
+    // an element or own field of the object at `base`; 0 otherwise.
+    brass::verify::BVNodeId elementKeyNode(SymbolicHeapTable& table, const std::string& base,
+                                           const std::string& wPath) const;
 
     brass::verify::BVNodeId getFinalValue(SymbolicHeapTable& table,
                                           const std::string& path) const;

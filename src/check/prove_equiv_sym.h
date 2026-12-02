@@ -413,6 +413,9 @@ private:
     // Whether `n` is (on some path) the result of a call outside the module:
     // a value of no known type, which only a few operations may use.
     bool isOpaqueResult(brass::verify::BVNodeId n, int depth = 0) const;
+    // Whether `n` is (on some path) a field read after a call outside
+    // (SymbolicHeapTable::havocField): what the host may have left there.
+    bool leftByCall(brass::verify::BVNodeId n, int depth = 0) const;
     // Such a result on every path (not one of the module's objects on some):
     // what is done to it is done outside.
     bool isOnlyOpaqueResult(brass::verify::BVNodeId n, int depth = 0) const;

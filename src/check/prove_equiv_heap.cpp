@@ -693,6 +693,25 @@ bool SymbolicHeapState::evalPropSet(SymbolicHeapTable& table,
     table.noteReceiver(recvBase);
     table.noteWritten(recvBase);
     std::string path = recvBase + "." + key;
+    // An element written at an unknown index that may be this key holds
+    // this value where it is (elementKeyNode).
+    if (key != "length") {
+        BVNodeId keyNode = 0;
+        if (!key.empty() && key.find_first_not_of("0123456789") == std::string::npos && key.size() < 19) {
+            keyNode = ctx.make_const(std::stoull(key), 64);
+        } else if (key.find_first_of(".[") == std::string::npos && key.size() <= kMaxBoundedSeqLen) {
+            keyNode = ctx.make_const(packConcreteString64(key), 64);
+        }
+        if (keyNode != 0) {
+            for (auto& [wPath, wVal] : writes) {
+                std::string wBase;
+                BVNodeId wSymIdx = 0;
+                if (parseSymbolicIdxPath(wPath, wBase, wSymIdx) && resolveObjPath(wBase) == recvBase) {
+                    wVal = ctx.make_ite(ctx.make_binary(BVOp::Eq, wSymIdx, keyNode), valNode, wVal);
+                }
+            }
+        }
+    }
     writes[path] = valNode;
     if (key == "length") {
         BVNodeId zero64 = ctx.make_const(0, 64);
@@ -866,9 +885,37 @@ bool SymbolicHeapState::evalElemSet(SymbolicHeapTable& table,
     }
     auto it = objPaths.find(recvId);
     if (it == objPaths.end()) return false;
+    // Every element written before that this one may be (another unknown
+    // index, a known one, a short key) holds this value where it is: each
+    // entry is its element's value now, so a read takes any that matches.
+    const std::string base = resolveObjPath(it->second);
+    for (auto& [wPath, wVal] : writes) {
+        if (const BVNodeId at = elementKeyNode(table, base, wPath); at != 0 && at != idxNode) {
+            wVal = ctx.make_ite(ctx.make_binary(BVOp::Eq, idxNode, at), valNode, wVal);
+        }
+    }
     std::string symPath = it->second + "[@" + std::to_string(idxNode) + "]";
     writes[symPath] = valNode;
     return true;
+}
+
+BVNodeId SymbolicHeapState::elementKeyNode(SymbolicHeapTable& table, const std::string& base,
+                                           const std::string& wPath) const {
+    BVContext& ctx = table.ctx();
+    std::string wBase;
+    BVNodeId wSymIdx = 0;
+    int64_t wConstIdx = 0;
+    if (parseSymbolicIdxPath(wPath, wBase, wSymIdx)) return resolveObjPath(wBase) == base ? wSymIdx : 0;
+    if (parseConstElemPath(wPath, wBase, wConstIdx)) {
+        return wBase == base ? ctx.make_const(static_cast<uint64_t>(wConstIdx), 64) : 0;
+    }
+    if (wPath.size() > base.size() + 1 && wPath.compare(0, base.size(), base) == 0 && wPath[base.size()] == '.') {
+        const std::string key = wPath.substr(base.size() + 1);
+        if (key != "length" && key.find_first_of(".[") == std::string::npos && key.size() <= kMaxBoundedSeqLen) {
+            return ctx.make_const(packConcreteString64(key), 64);
+        }
+    }
+    return 0;
 }
 
 BVNodeId SymbolicHeapState::getFinalValue(SymbolicHeapTable& table,

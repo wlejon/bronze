@@ -805,6 +805,57 @@ TEST_CASE("an object module init makes is no call's to change until it escapes")
     }
 }
 
+TEST_CASE("an element written at an unknown index is what a read of any index it may be gives") {
+    // `a[0] = 1; a[i] = 2; return a[0]` is 2 where i is 0: the write at the
+    // unknown index was not seen by a later read of a known one (or of the
+    // same unknown one after another), and `return 1` was proven the same.
+    const char* oldSrc =
+        "export function argArr(a, i) { a[0] = 1; a[i] = 2; return a[0]; }\n"
+        "export function localArr(i) { const a = [0, 0, 0]; a[0] = 1; a[i] = 2; return a[0]; }\n"
+        "export function objField(o, i) { o.x = [5, 6]; o.x[0] = 1; o.x[i] = 2; return o.x[0]; }\n"
+        "export function symThenSym(a, i, j) { a[i] = 1; a[j] = 2; return a[i]; }\n"
+        "export function constThenSym(a, i) { a[i] = 1; a[0] = 2; return a[i]; }\n";
+    std::string newSrc = oldSrc;
+    for (const char* r : {"return a[0];", "return o.x[0];", "return a[i];"}) {
+        for (size_t p; (p = newSrc.find(r)) != std::string::npos;) newSrc.replace(p, std::strlen(r), "return 1;");
+    }
+    newSrc.replace(newSrc.find("a[0] = 2; return 1;"), 19, "a[0] = 2; return 0 + 1;");
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"argArr", "localArr", "objField", "symThenSym", "constThenSym"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    // Each against itself: proven.
+    auto self = check::proveSourceEquiv(oldSrc, oldSrc);
+    for (const char* n : {"argArr", "localArr", "objField", "symThenSym", "constThenSym"}) {
+        const auto* f = equivOf(self, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+}
+
+TEST_CASE("a field of what a call outside left in a field is read as a call outside") {
+    // vision_wildlife.js weighBurst: `const s = burst.species; s.share` after
+    // a Map's get: the object in the field is the host's to have replaced.
+    const char* oldSrc =
+        "export function same(b, t) { host.g(); const s = b.species; return s && s.share; }\n"
+        "export function alias(b) { const s0 = b.species; host.g(); s0.x = 1; return b.species.x; }\n";
+    const char* newSrc =
+        "export function same(b, t) { host.g(); const k = t; const s = b.species; return s && s.share; }\n"
+        "export function alias(b) { const s0 = b.species; host.g(); s0.x = 2; return b.species.x; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    const auto* same = equivOf(rep, "same");
+    REQUIRE(same);
+    CHECK_MESSAGE(same->status == check::EquivStatus::Equivalent, "same: ", same->detail);
+    // b.species may still be s0: what was written to it is read.
+    const auto* alias = equivOf(rep, "alias");
+    REQUIRE(alias);
+    CHECK_MESSAGE(alias->status != check::EquivStatus::Equivalent, "alias: ", alias->detail);
+    CHECK_MESSAGE(alias->status != check::EquivStatus::Bounded, "alias: ", alias->detail);
+}
+
 TEST_CASE("a method's parameter is not taken for an instance of a class of its module") {
     // scene.js: setBaseColorTexture(src) tests `src instanceof SceneGraph`
     // in a module of two classes; src taken for one hid the branch after it.
