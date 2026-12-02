@@ -1003,6 +1003,14 @@ TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex 
          "const A = [1, 3];\nexport function g(x) { return A[host.i(x)]; }\n", "g", false},
         {"export function g(x) { const s = host.f(x); s[x] = 5; return host.g(s); }\n",
          "export function g(x) { const s = host.f(x); s[x] = 6; return host.g(s); }\n", "g", false},
+        // (what a local operand holds: by value, and through a merged value)
+        {"export function g(x) { const L = [1, 2]; return L[host.i(x)]; }\n",
+         "export function g(x) { const L = [1, 3]; return L[host.i(x)]; }\n", "g", false},
+        {"export function g(c, x) { const o = {k: 1}; const s = host.f(x); const r = c ? s : o; return r.k; }\n",
+         "export function g(c, x) { const o = {k: 2}; const s = host.f(x); const r = c ? s : o; return r.k; }\n", "g",
+         false},
+        {"export function g(c, x) { const o = {k: 1}; const s = host.f(x); return host.g(c ? s : o); }\n",
+         "export function g(c, x) { const o = {k: 2}; const s = host.f(x); return host.g(c ? s : o); }\n", "g", false},
     };
     for (const Pair& p : ops) {
         auto r = check::proveSourceEquiv(p.oldSrc, p.newSrc);

@@ -2034,6 +2034,14 @@ SymEvalOutcome SymbolicIlBuilder::evalOpaqueCall(const il::Instruction& inst,
         key.push_back(v);
         key.push_back(effKind(state, op));
         if (!path.empty()) passed.insert(heap.resolveObjPath(path));
+        // An object in the value (`c ? s : o`, which has no one path) is
+        // given too.
+        std::vector<BVNodeId> toks;
+        collectObjectTokens(ctx_, v, toks);
+        for (BVNodeId t : toks) {
+            const std::string p = heapTable_.pathOfToken(t);
+            if (!p.empty()) passed.insert(heap.resolveObjPath(p));
+        }
     }
     if (pure) {
         // A value of its arguments alone: it reads and changes nothing else

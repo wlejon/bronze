@@ -1114,20 +1114,11 @@ BVNodeId SymbolicHeapState::buildHeapMismatchCond(SymbolicHeapTable& table,
         }
     }
 
-    // What each version's module init left there and the function left alone
-    // is init's, not the function's (one reading it is compared in what it
-    // read).
-    auto leftAsInit = [&](const SymbolicHeapState& h, const std::string& p) {
-        if (!h.initWrites) return false;
-        auto w = h.writes.find(p);
-        auto i = h.initWrites->find(p);
-        return w != h.writes.end() && i != h.initWrites->end() && w->second == i->second;
-    };
     for (const std::string& p : namedPaths) {
         if (outCheckedPaths) outCheckedPaths->push_back(p);
         BVNodeId oldV = oldHeap.getFinalValue(table, p);
         BVNodeId newV = newHeap.getFinalValue(table, p);
-        if (oldV != newV && !(leftAsInit(oldHeap, p) && leftAsInit(newHeap, p))) {
+        if (oldV != newV) {
             orCond(ctx.make_binary(BVOp::Ne, oldV, newV));
         }
         // `true` left where the other left 1.
