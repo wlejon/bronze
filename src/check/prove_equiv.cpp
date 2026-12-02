@@ -476,13 +476,52 @@ bool makesStrings(const il::Module& mod, uint32_t fi, std::set<uint32_t>& seen) 
     return false;
 }
 
-bool makesStrings(const il::Module& mod, const il::Function& fn) {
-    std::set<uint32_t> seen;
+// Whether it (or a function it may call) has a `+` that may be given a
+// string: one not typed a number, or a concatenation.
+bool plusOnNonNumbers(const il::Module& mod, uint32_t fi, std::set<uint32_t>& seen) {
+    if (fi >= mod.functions.size() || !seen.insert(fi).second) return false;
+    for (const auto& blk : mod.functions[fi].blocks) {
+        for (const auto& inst : blk.instructions) {
+            using Op = il::Op;
+            switch (inst.op) {
+                case Op::ConcatBegin: case Op::ConcatAppend: case Op::ConcatEnd: case Op::ConcatN: case Op::ToStr:
+                    return true;
+                case Op::Add:
+                    if (inst.type != il::Type::I32 && inst.type != il::Type::F64) return true;
+                    break;
+                case Op::Call: case Op::CreateFunction: case Op::FunctionRef:
+                    if (plusOnNonNumbers(mod, inst.calleeIndex, seen)) return true;
+                    break;
+                case Op::MethodCall: case Op::MethodCallSpread:
+                    if (inst.keyIndex < mod.keyConstants.size()) {
+                        for (uint32_t m : methodsNamed(mod, mod.keyConstants[inst.keyIndex])) {
+                            if (plusOnNonNumbers(mod, m, seen)) return true;
+                        }
+                    }
+                    break;
+                default:
+                    break;
+            }
+            if (inst.directTarget != il::Instruction::kNoDirectTarget &&
+                plusOnNonNumbers(mod, inst.directTarget, seen)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Whether a string it makes may reach a `+` (taken over doubles, its
+// encoding would be added as a number).
+bool stringsMayMeetPlus(const il::Module& mod, const il::Function& fn) {
     for (uint32_t i = 0; i < mod.functions.size(); ++i) {
-        if (&mod.functions[i] == &fn) return makesStrings(mod, i, seen);
+        if (&mod.functions[i] != &fn) continue;
+        std::set<uint32_t> seenM, seenP;
+        return makesStrings(mod, i, seenM) && plusOnNonNumbers(mod, i, seenP);
     }
     return true;
 }
+
 
 bool coneUnknownsAreTypeofTests(const brass::verify::BVContext& ctx, brass::verify::BVNodeId root);
 // The keys of fields a module compares with undefined or null (`o.k ===
@@ -958,11 +997,12 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
 
     // An integer that may pass 2^53 is no longer exact as an int64: compare
     // over doubles instead, with the arguments still integers in the domain.
-    // Not where a string is made: an encoding of one reaching `+` unmarked
-    // would be a double there, and a large one absorbs what is added.
+    // Not where a string made may reach a `+` not typed a number: an encoding
+    // of one there unmarked would be a double, and a large one absorbs what
+    // is added (stringsMayMeetPlus).
     if (!floatMode && ((!oldOk && oldReason.find("2^53") != std::string::npos) ||
                        (!newOk && newReason.find("2^53") != std::string::npos)) &&
-        !makesStrings(oldMod, oldFn) && !makesStrings(newMod, newFn)) {
+        !stringsMayMeetPlus(oldMod, oldFn) && !stringsMayMeetPlus(newMod, newFn)) {
         FunctionEquivResult r = compareIlFunctionPairRoots(oldMod, oldFn, newMod, newFn, strictJs32Bitwise,
                                                            domainMin, domainMax, al, objs, true, kindedParams);
         if (r.status == EquivStatus::Equivalent || r.status == EquivStatus::Bounded) {

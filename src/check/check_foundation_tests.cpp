@@ -836,6 +836,29 @@ TEST_CASE("an element written at an unknown index is what a read of any index it
     }
 }
 
+TEST_CASE("a product that may pass 2^53 is compared over doubles where the strings made meet no +") {
+    // vision_wildlife.js squareInput: `side * side * 4` with a string literal
+    // in the function ('area'); no `+` a string could reach.
+    const char* oldSrc =
+        "export function sq(w, h) { const side = Math.min(w, h); const f = side > 8 ? 'area' : 'cubic';\n"
+        "  return { n: side * side * 4, f }; }\n"
+        "export function pick(x) { const s = x > 0 ? 'abc' : 'abd'; return s === 'abc' ? x * x * x * x : 0; }\n"
+        "export function cat(x) { const s = x > 0 ? 'a' : 'b'; return s + x * x * x * x; }\n";
+    const char* newSrc =
+        "export function sq(w, h) { const side = Math.min(w, h); const f = side > 8 ? 'area' : 'cubic';\n"
+        "  return { n: 4 * side * side, f }; }\n"
+        "export function pick(x) { const s = x > 0 ? 'abc' : 'abd'; return s === 'abd' ? x * x * x * x : 0; }\n"
+        "export function cat(x) { const s = x > 0 ? 'a' : 'b'; return s + x * x * x * x * 1; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    const auto* pick = equivOf(rep, "pick");
+    REQUIRE(pick);
+    CHECK_MESSAGE(pick->status != check::EquivStatus::Equivalent, "pick: ", pick->detail);
+    CHECK_MESSAGE(pick->status != check::EquivStatus::Bounded, "pick: ", pick->detail);
+    const auto* sq = equivOf(rep, "sq");
+    REQUIRE(sq);
+    CHECK_MESSAGE(sq->detail.find("2^53") == std::string::npos, "sq: ", sq->detail);
+}
+
 TEST_CASE("a boolean, undefined or null written at an unknown index is that kind wherever a read may meet it") {
     const char* oldSrc =
         "export function symNull(a, i) { a[i] = null; return a[0] === null ? 1 : 0; }\n"
