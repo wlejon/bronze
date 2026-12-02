@@ -2753,7 +2753,8 @@ SymEvalOutcome SymbolicIlBuilder::evalMethodCallOp(const il::Instruction& inst,
             if (recorded) {
                 if (!changedName.empty()) initChangedNames_[target].insert(changedName);
                 const std::string at = target + ".__init_def" + std::to_string(initDefs_[target]++);
-                for (const auto& [f, v] : rec) state.heap.writes[at + "." + f] = v;                returnTarget();
+                for (const auto& [f, v] : rec) state.heap.writes[at + "." + f] = v;
+                returnTarget();
                 return {true, {}, false, zero64_, {}, {}, zero1_};
             }
         }
