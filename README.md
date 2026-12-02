@@ -156,15 +156,26 @@ solving over straight-line JavaScript functions (backed by Brass's `BVSolver`):
   init makes, is an object from outside, the n-th of its kind (a builtin
   given one is undecided). `Object.defineProperty` of a data field (value,
   all three flags true) is that field set; of an accessor, or a prototype
-  set or an object frozen, it is kept under the object for the calls
-  outside that reach it, and a function reading or setting that name (or
-  the object's keys) is undecided. A value init cannot work out (a
-  fractional constant in integer mode, a field of an object it does not
-  follow, a call it cannot make) is each version's own, never the same in
-  both; where init went past such a call or set, every variable and field
-  it leaves is each version's own but a variable its function sets once
-  (and no other sets), and where it stopped (a limit, a refusal) that too,
-  and a variable it did not reach is undecided. Functions are paired by place: a top-level function
+  set, it is kept under the object for the calls outside that reach it,
+  and a function reading or setting that name (or the object's keys) is
+  undecided; `Object.freeze`/`seal`/`preventExtensions` return the object,
+  whose fields read as before, and a set, delete or builtin given it is
+  undecided. A set of a field of a global not the language's
+  (`bro.mesh.Mesh = Mesh`, `globalThis.X = x`, through a variable holding
+  it too) is a call outside given the value, and a read of that global
+  after is the world's; a field the module set on a global it holds reads
+  as set. An operation on a value from outside of no known type (`r[k]`,
+  `r + 1`, `x instanceof R`) is a call outside given its operands. A
+  parameter's (or `this`'s) fields, before the function's first call
+  outside, are the caller's, whatever init's calls did. A value init
+  cannot work out (a fractional constant in integer mode, a field of an
+  object it does not follow, a call it cannot make) is each version's own,
+  never the same in both; where init went past such a call or set, every
+  variable and field it leaves is each version's own but a variable its
+  function sets once (and no other sets) before the first, and where it
+  stopped (a limit, a refusal, a branch on what it could not work out, a
+  loop on a test it cannot decide) that too, and a variable it did not
+  reach is undecided. Functions are paired by place: a top-level function
   with a top-level one of its name, a function's inner functions with those
   of the function it is paired with. Same-named siblings, such as a module's
   anonymous callbacks, are aligned in source order on those left unchanged,
