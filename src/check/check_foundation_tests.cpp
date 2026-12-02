@@ -914,6 +914,16 @@ TEST_CASE("a typed array made of a length keeps it through calls outside; one ov
     const auto* h = equivOf(sides, "h");
     REQUIRE(h);
     CHECK_MESSAGE(h->status != check::EquivStatus::Equivalent, "h: ", h->detail);
+    // One arm makes a typed array, the other nothing; an array made after
+    // the join is another object (its length a call may change).
+    auto after = check::proveSourceEquiv(
+        "export function k(c) { if (c) { globalThis.keep = new Float64Array(2); }\n"
+        "  const a = [1, 2]; globalThis.ext(a); return a.length; }\n",
+        "export function k(c) { if (c) { globalThis.keep = new Float64Array(2); }\n"
+        "  const a = [1, 2]; globalThis.ext(a); return 2; }\n");
+    const auto* k = equivOf(after, "k");
+    REQUIRE(k);
+    CHECK_MESSAGE(k->status != check::EquivStatus::Equivalent, "k: ", k->detail);
     const auto* g = equivOf(bufRep, "g");
     REQUIRE(g);
     CHECK_MESSAGE(g->status != check::EquivStatus::Equivalent, "g: ", g->detail);
