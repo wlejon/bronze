@@ -989,6 +989,16 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                                 k = ctx_.make_ite(ctx_.make_binary(BVOp::Eq, idx, ctx_.make_const(std::stoull(rest), 64), 1),
                                                   it->second, k);
                             }
+                            // Each entry is its element's kind now: an element
+                            // written at an unknown index, then a known one.
+                            k = symbolicKindsAt(state, state.heap.resolveObjPath(eb), idx, k);
+                            for (auto it = state.heap.writeKinds.lower_bound(pre);
+                                 it != state.heap.writeKinds.end() && it->first.compare(0, pre.size(), pre) == 0; ++it) {
+                                const std::string rest = it->first.substr(pre.size());
+                                if (rest.empty() || rest.find_first_not_of("0123456789") != std::string::npos) continue;
+                                k = ctx_.make_ite(ctx_.make_binary(BVOp::Eq, idx, ctx_.make_const(std::stoull(rest), 64), 1),
+                                                  it->second, k);
+                            }
                             setKind(state, inst.result, k);
                         }
                     }
@@ -1073,20 +1083,22 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                         storeKind(state, inst.operands[0], std::to_string(static_cast<int64_t>(ctx_.nodes()[idxNode].imm)),
                                   inst.operands[2]);
                     } else if (const std::string eb = state.heap.lookupObjPath(inst.operands[0]); !eb.empty()) {
-                        if (effKind(state, inst.operands[2]) != kindConst(kKindNumber)) {
-                            return {false, "a boolean, undefined or null stored at an unknown index", false, zero64_,
-                                    {}, {}, zero1_, zero1_};
+                        // Its kind, over every element written before that it
+                        // may be (each entry's kind is its element's now, as
+                        // its value is: SymbolicHeapState::evalElemSet).
+                        const BVNodeId vk = effKind(state, inst.operands[2]);
+                        const std::string rb = state.heap.resolveObjPath(eb);
+                        for (const auto& [wPath, wVal] : state.heap.writes) {
+                            const BVNodeId at = state.heap.elementKeyNode(heapTable_, rb, wPath);
+                            if (at == 0 || at == idxNode) continue;
+                            const BVNodeId was = state.heap.kindAt(heapTable_, wPath);
+                            if (was == vk) continue;
+                            state.heap.writeKinds[wPath] =
+                                ctx_.make_ite(ctx_.make_binary(BVOp::Eq, idxNode, at, 1), vk, was);
                         }
-                        // A number, maybe over an element that was not one.
-                        const std::string pre = state.heap.resolveObjPath(eb) + ".";
-                        for (auto it = state.heap.writeKinds.lower_bound(pre);
-                             it != state.heap.writeKinds.end() && it->first.compare(0, pre.size(), pre) == 0; ++it) {
-                            const std::string rest = it->first.substr(pre.size());
-                            if (rest.empty() || rest.find_first_not_of("0123456789") != std::string::npos) continue;
-                            it->second = ctx_.make_ite(
-                                ctx_.make_binary(BVOp::Eq, idxNode, ctx_.make_const(std::stoull(rest), 64), 1),
-                                kindConst(kKindNumber), it->second);
-                        }
+                        const std::string symKey = eb + "[@" + std::to_string(idxNode) + "]";
+                        if (vk == kindConst(kKindNumber) && !hasSymbolicKinds(state, rb)) state.heap.writeKinds.erase(symKey);
+                        else state.heap.writeKinds[symKey] = vk;
                     }
                     if (inst.result != il::kNoValue) state.values[inst.result] = valNode;
                     break;

@@ -24,6 +24,8 @@ bool isSyntheticNoInitialVarPath(const std::string& path) {
     return isLocalRootPath(path) || path.rfind("__ret.", 0) == 0 || path.rfind("__ret[", 0) == 0 || path == "__ret";
 }
 
+}  // namespace
+
 bool parseSymbolicIdxPath(const std::string& path, std::string& outBase, BVNodeId& outIdxNode) {
     auto lb = path.rfind("[@");
     if (lb == std::string::npos || path.back() != ']') return false;
@@ -36,6 +38,8 @@ bool parseSymbolicIdxPath(const std::string& path, std::string& outBase, BVNodeI
     outIdxNode = static_cast<BVNodeId>(val);
     return true;
 }
+
+namespace {
 
 bool parseConstElemPath(const std::string& path, std::string& outBase, int64_t& outIdx) {
     auto dot = path.rfind('.');
@@ -1194,17 +1198,23 @@ BVNodeId SymbolicHeapState::buildHeapMismatchCond(SymbolicHeapTable& table,
                 if (ow[i].valNode != nw[i].valNode) {
                     orCond(ctx.make_binary(BVOp::Ne, ow[i].valNode, nw[i].valNode));
                 }
+                const BVNodeId ok = oldHeap.kindAt(table, ow[i].fullPath), nk = newHeap.kindAt(table, nw[i].fullPath);
+                if (ok != nk) orCond(ctx.make_binary(BVOp::Ne, ok, nk));
             }
         } else {
             for (const auto& w : ow) {
                 if (outCheckedPaths) outCheckedPaths->push_back(w.fullPath);
                 BVNodeId nv = newHeap.getFinalValue(table, w.fullPath);
                 if (w.valNode != nv) orCond(ctx.make_binary(BVOp::Ne, w.valNode, nv));
+                const BVNodeId ok = oldHeap.kindAt(table, w.fullPath), nk = newHeap.kindAt(table, w.fullPath);
+                if (ok != nk) orCond(ctx.make_binary(BVOp::Ne, ok, nk));
             }
             for (const auto& w : nw) {
                 if (outCheckedPaths) outCheckedPaths->push_back(w.fullPath);
                 BVNodeId ov = oldHeap.getFinalValue(table, w.fullPath);
                 if (ov != w.valNode) orCond(ctx.make_binary(BVOp::Ne, ov, w.valNode));
+                const BVNodeId ok = oldHeap.kindAt(table, w.fullPath), nk = newHeap.kindAt(table, w.fullPath);
+                if (ok != nk) orCond(ctx.make_binary(BVOp::Ne, ok, nk));
             }
         }
     }

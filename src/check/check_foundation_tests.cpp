@@ -836,6 +836,58 @@ TEST_CASE("an element written at an unknown index is what a read of any index it
     }
 }
 
+TEST_CASE("a boolean, undefined or null written at an unknown index is that kind wherever a read may meet it") {
+    const char* oldSrc =
+        "export function symNull(a, i) { a[i] = null; return a[0] === null ? 1 : 0; }\n"
+        "export function symThenConst(a, i) { a[i] = null; a[0] = 0; return a[i] === null ? 1 : 0; }\n"
+        "export function symLeft(a, i) { a[i] = true; return 1; }\n"
+        "export function constThenSym(a, i) { a[0] = null; a[i] = 0; return a[0] === null ? 1 : 0; }\n";
+    const char* newSrc =
+        "export function symNull(a, i) { a[i] = null; return 0; }\n"
+        "export function symThenConst(a, i) { a[i] = null; a[0] = 0; return 1; }\n"
+        "export function symLeft(a, i) { a[i] = 1; return 1; }\n"
+        "export function constThenSym(a, i) { a[0] = null; a[i] = 0; return 1; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"symNull", "symThenConst", "symLeft", "constThenSym"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    auto self = check::proveSourceEquiv(oldSrc, oldSrc);
+    for (const char* n : {"symNull", "symThenConst", "symLeft", "constThenSym"}) {
+        const auto* f = equivOf(self, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+}
+
+TEST_CASE("an object the function makes and returns is compared by what its fields hold, kinds too") {
+    // `{x: null}` and `{x: 0}` returned were proven the same: the value of
+    // null is 0, and the returned object's fields were compared by value.
+    const char* oldSrc =
+        "export function retObj() { const o = { x: null }; return o; }\n"
+        "export function retNested() { const o = { y: { x: true } }; return o; }\n"
+        "export function retKey(k) { const o = {}; o[k] = undefined; return o; }\n";
+    const char* newSrc =
+        "export function retObj() { const o = { x: 0 }; return o; }\n"
+        "export function retNested() { const o = { y: { x: 1 } }; return o; }\n"
+        "export function retKey(k) { const o = {}; o[k] = 0; return o; }\n";
+    auto rep = check::proveSourceEquiv(oldSrc, newSrc);
+    for (const char* n : {"retObj", "retNested", "retKey"}) {
+        const auto* f = equivOf(rep, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);
+        CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, n, ": ", f->detail);
+    }
+    auto self = check::proveSourceEquiv(oldSrc, oldSrc);
+    for (const char* n : {"retObj", "retNested"}) {
+        const auto* f = equivOf(self, n);
+        REQUIRE(f);
+        CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
+    }
+}
+
 TEST_CASE("a field of what a call outside left in a field is read as a call outside") {
     // vision_wildlife.js weighBurst: `const s = burst.species; s.share` after
     // a Map's get: the object in the field is the host's to have replaced.

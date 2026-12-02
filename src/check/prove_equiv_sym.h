@@ -342,6 +342,14 @@ private:
     // `recv`.`key`; and read back into `result`.
     void storeKind(SymState& st, il::ValueId recv, const std::string& key, il::ValueId val);
     void loadKind(SymState& st, il::ValueId recv, const std::string& key, il::ValueId result);
+    void loadKindHere(SymState& st, il::ValueId recv, const std::string& key, il::ValueId result);
+    // Whether an element of the object at `base` was written at an unknown
+    // index with a kind of its own (its `[@idx]` entry in writeKinds).
+    bool hasSymbolicKinds(const SymState& st, const std::string& base) const;
+    // The kind at `idx` of the object at `base`: that of an element written
+    // at an unknown index it is, else `otherwise`.
+    brass::verify::BVNodeId symbolicKindsAt(const SymState& st, const std::string& base,
+                                            brass::verify::BVNodeId idx, brass::verify::BVNodeId otherwise);
     // 1-bit: `kind` is undefined or null.
     brass::verify::BVNodeId nullishKind(brass::verify::BVNodeId kind);
     void setKind(SymState& st, il::ValueId v, brass::verify::BVNodeId kind) const;

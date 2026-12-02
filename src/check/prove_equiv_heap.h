@@ -503,6 +503,8 @@ bool functionRequiresFloatMode(const il::Module& mod, const il::Function& fn);
 bool functionUsesStringOps(const il::Module& mod, const il::Function& fn);
 
 uint64_t packConcreteString64(std::string_view s);
+// `base[@<idx node>]`: an element written at an index known only at run time.
+bool parseSymbolicIdxPath(const std::string& path, std::string& outBase, brass::verify::BVNodeId& outIdxNode);
 brass::verify::BVNodeId packBoundedStringNode(brass::verify::BVContext& ctx,
                                               brass::verify::BVNodeId len,
                                               const brass::verify::BVNodeId elems[kMaxBoundedSeqLen]);

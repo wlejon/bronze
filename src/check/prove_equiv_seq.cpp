@@ -833,6 +833,11 @@ void SymbolicIlBuilder::canonicalizeSeqReturn(il::ValueId retOpId,
             return false;
         };
         std::map<std::string, BVNodeId> extraWrites;
+        // What each holds is compared by its kind too (`null` is not 0).
+        std::map<std::string, BVNodeId> extraKinds;
+        auto kindFrom = [&](const std::string& src, const std::string& dst) {
+            if (auto k = state.heap.writeKinds.find(src); k != state.heap.writeKinds.end()) extraKinds.try_emplace(dst, k->second);
+        };
         std::string prefix = resolved + ".";
         // What it holds at a key known only at run time (`o[k] = v`): the
         // returned object's too. An object there is not followed into (its
@@ -853,6 +858,7 @@ void SymbolicIlBuilder::canonicalizeSeqReturn(il::ValueId retOpId,
                     ctx_.make_uf("ret:object-at-unknown-key:" + std::to_string(unique.fetch_add(1)), {wVal}, 64);
             } else {
                 extraWrites["__ret" + wPath.substr(resolved.size())] = wVal;
+                kindFrom(wPath, "__ret" + wPath.substr(resolved.size()));
             }
         }
         for (const auto& [wPath, wVal] : state.heap.writes) {
@@ -869,18 +875,20 @@ void SymbolicIlBuilder::canonicalizeSeqReturn(il::ValueId retOpId,
                 for (const auto& [swPath, swVal] : state.heap.writes) {
                     if (swPath.rfind(subPrefix, 0) == 0) {
                         extraWrites["__ret." + suffix + "." + swPath.substr(subPrefix.size())] = swVal;
+                        kindFrom(swPath, "__ret." + suffix + "." + swPath.substr(subPrefix.size()));
                     }
                 }
                 extraWrites["__ret." + suffix] = heapTable_.getObjectToken("__ret." + suffix);
             } else if (hasSubWrites || isObjTokenExpr(isObjTokenExpr, wVal)) {
                 extraWrites.try_emplace("__ret." + suffix, heapTable_.getObjectToken("__ret." + suffix));
             } else {
-                extraWrites.try_emplace("__ret." + suffix, wVal);
+                if (extraWrites.try_emplace("__ret." + suffix, wVal).second) kindFrom(wPath, "__ret." + suffix);
             }
         }
         for (const auto& [k, v] : extraWrites) {
             state.heap.writes[k] = v;
         }
+        for (const auto& [k, v] : extraKinds) state.heap.writeKinds[k] = v;
         retPath = "__ret";
         ret = heapTable_.getObjectToken("__ret");
         return;
@@ -908,6 +916,8 @@ void SymbolicIlBuilder::canonicalizeSeqReturn(il::ValueId retOpId,
             for (const auto& [wPath, wVal] : state.heap.writes) {
                 if (wPath.rfind(prefix, 0) != 0) continue;
                 extra["__retmod:" + wPath] = wVal;
+                if (auto k = state.heap.writeKinds.find(wPath); k != state.heap.writeKinds.end())
+                    state.heap.writeKinds["__retmod:" + wPath] = k->second;
                 std::vector<std::string> paths;
                 tokensIn(tokensIn, wVal, 0, paths);
                 for (const std::string& p : paths) {

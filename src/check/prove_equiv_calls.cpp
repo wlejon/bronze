@@ -930,16 +930,77 @@ BVNodeId SymbolicIlBuilder::effKind(const SymState& st, il::ValueId v) const {
     return (st.undefValues.count(v) && k == kindConst(kKindNumber)) ? kindConst(kKindNullish) : k;
 }
 
+bool SymbolicIlBuilder::hasSymbolicKinds(const SymState& st, const std::string& base) const {
+    for (const auto& [p, k] : st.heap.writeKinds) {
+        std::string wBase;
+        BVNodeId idx = 0;
+        if (parseSymbolicIdxPath(p, wBase, idx) && st.heap.resolveObjPath(wBase) == base) return true;
+    }
+    return false;
+}
+
+// `key` as an index node (a number, or a short string packed as a key is),
+// 0 where none can be it.
+static BVNodeId keyAsIndexNode(BVContext& ctx, const std::string& key) {
+    if (key.empty() || key == "length") return 0;
+    if (key.find_first_not_of("0123456789") == std::string::npos && key.size() < 19)
+        return ctx.make_const(std::stoull(key), 64);
+    if (key.find_first_of(".[") == std::string::npos && key.size() <= kMaxBoundedSeqLen)
+        return ctx.make_const(packConcreteString64(key), 64);
+    return 0;
+}
+
 void SymbolicIlBuilder::storeKind(SymState& st, il::ValueId recv, const std::string& key, il::ValueId val) {
     const std::string base = st.heap.lookupObjPath(recv);
     if (base.empty() || key.empty()) return;
-    const std::string path = st.heap.resolveObjPath(base) + "." + key;
+    const std::string rb = st.heap.resolveObjPath(base);
+    const std::string path = rb + "." + key;
     const BVNodeId k = val == il::kNoValue ? kindConst(kKindNumber) : effKind(st, val);
+    // Elements written at an unknown index with a kind of their own: one
+    // that may be this key is of this kind where it is, and this key's kind
+    // is kept even where a number's (no entry would read as theirs).
+    if (hasSymbolicKinds(st, rb)) {
+        if (const BVNodeId at = keyAsIndexNode(ctx_, key); at != 0) {
+            for (auto& [p, wk] : st.heap.writeKinds) {
+                std::string wBase;
+                BVNodeId idx = 0;
+                if (parseSymbolicIdxPath(p, wBase, idx) && st.heap.resolveObjPath(wBase) == rb && wk != k)
+                    wk = ctx_.make_ite(ctx_.make_binary(BVOp::Eq, idx, at, 1), k, wk);
+            }
+        }
+        st.heap.writeKinds[path] = k;
+        return;
+    }
     if (k == kindConst(kKindNumber)) st.heap.writeKinds.erase(path);
     else st.heap.writeKinds[path] = k;
 }
 
+BVNodeId SymbolicIlBuilder::symbolicKindsAt(const SymState& st, const std::string& base, BVNodeId idx,
+                                            BVNodeId otherwise) {
+    BVNodeId k = otherwise;
+    for (const auto& [p, wk] : st.heap.writeKinds) {
+        std::string wBase;
+        BVNodeId at = 0;
+        if (parseSymbolicIdxPath(p, wBase, at) && st.heap.resolveObjPath(wBase) == base)
+            k = ctx_.make_ite(ctx_.make_binary(BVOp::Eq, idx, at, 1), wk, k);
+    }
+    return k;
+}
+
 void SymbolicIlBuilder::loadKind(SymState& st, il::ValueId recv, const std::string& key, il::ValueId result) {
+    loadKindHere(st, recv, key, result);
+    // An element not written at this key, that one written at an unknown
+    // index may be: its kind where it is.
+    const std::string base = st.heap.lookupObjPath(recv);
+    if (base.empty() || key.empty() || result == il::kNoValue) return;
+    const std::string rb = st.heap.resolveObjPath(base);
+    const std::string path = rb + "." + key;
+    if (st.heap.writeKinds.count(path) || st.heap.writes.count(path) || !hasSymbolicKinds(st, rb)) return;
+    if (const BVNodeId at = keyAsIndexNode(ctx_, key); at != 0)
+        setKind(st, result, symbolicKindsAt(st, rb, at, effKind(st, result)));
+}
+
+void SymbolicIlBuilder::loadKindHere(SymState& st, il::ValueId recv, const std::string& key, il::ValueId result) {
     const std::string base = st.heap.lookupObjPath(recv);
     if (base.empty() || key.empty() || result == il::kNoValue) return;
     const std::string path = st.heap.resolveObjPath(base) + "." + key;
