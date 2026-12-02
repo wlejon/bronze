@@ -3,6 +3,8 @@ console.log(ee instanceof EvalError, ee instanceof Error, ee.name, ee.message, S
 
 const de = new DOMException("aborted", "AbortError");
 console.log(de instanceof DOMException, de instanceof Error, de.name, de.message, de.code, "stack" in de);
+console.log("de_codes", DOMException.INDEX_SIZE_ERR, DOMException.NOT_FOUND_ERR, DOMException.DATA_CLONE_ERR,
+            de.ABORT_ERR, DOMException.prototype.INUSE_ATTRIBUTE_ERR);
 
 console.log(btoa("hello world"), atob("aGVsbG8gd29ybGQ="));
 let btoaErr = false;

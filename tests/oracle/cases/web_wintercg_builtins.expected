@@ -1,5 +1,6 @@
 true true EvalError bad eval EvalError: bad eval
 true true AbortError aborted 20 true
+de_codes 1 8 25 20 10
 aGVsbG8gd29ybGQ= hello world
 btoaErr true
 utf-8 7 65,195,169,240,159,152,128 Aé😀
