@@ -47,6 +47,9 @@ struct Fact {
     bool operator<(const Fact& o) const {
         return std::tie(form, receiver, callee, setter) < std::tie(o.form, o.receiver, o.callee, o.setter);
     }
+    bool operator==(const Fact& o) const {
+        return std::tie(form, receiver, callee, setter) == std::tie(o.form, o.receiver, o.callee, o.setter);
+    }
 };
 
 struct Site {
@@ -321,6 +324,18 @@ std::pair<std::string, std::string> accessorHalves(const InlineCache& way) {
 // paths fill (object.h InlineCache).
 void foldProperty(Site& site, const uint64_t* words) {
     uint32_t used = 0;
+    std::pair<const Shape*, Fact> localFacts[BRONZE_ABI_IC_WAYS];
+    uint32_t localCount = 0;
+    auto addFact = [&](const Shape* sh, Fact f) {
+        for (uint32_t k = 0; k < localCount; ++k) {
+            if (localFacts[k].first != sh && localFacts[k].second == f) {
+                site.full = true;
+                break;
+            }
+        }
+        localFacts[localCount++] = {sh, f};
+        site.facts.insert(std::move(f));
+    };
     for (uint32_t w = 0; w < BRONZE_ABI_IC_WAYS; ++w) {
         const auto* way = reinterpret_cast<const InlineCache*>(words + w * (BRONZE_ABI_IC_ENTRY_SIZE / 8));
         if (way->cached_shape == nullptr) continue;
@@ -331,7 +346,7 @@ void foldProperty(Site& site, const uint64_t* words) {
         }
         if (way->isAccessor() && !way->isAbsent()) {
             auto [getter, setter] = accessorHalves(*way);
-            site.facts.insert(Fact{"accessor", shapeName(way->cached_shape), std::move(getter), std::move(setter)});
+            addFact(way->cached_shape, Fact{"accessor", shapeName(way->cached_shape), std::move(getter), std::move(setter)});
             continue;
         }
         // A data property above the receiver names where the way found it:
@@ -339,9 +354,9 @@ void foldProperty(Site& site, const uint64_t* words) {
         // function receiver's statics chain, which no member cell reads).
         if (!way->isAbsent() && way->realDepth() != 0) {
             const bool place = !way->isStatics();
-            site.facts.insert(Fact{"proto", shapeName(way->cached_shape),
-                                   place ? std::to_string(way->realDepth()) : std::string(),
-                                   place ? std::to_string(way->cached_slot) : std::string()});
+            addFact(way->cached_shape, Fact{"proto", shapeName(way->cached_shape),
+                                            place ? std::to_string(way->realDepth()) : std::string(),
+                                            place ? std::to_string(way->cached_slot) : std::string()});
             continue;
         }
         const char* form = way->isAbsent() ? "absent" : way->isStoreFilled() ? "store" : "own";
@@ -356,7 +371,7 @@ void foldProperty(Site& site, const uint64_t* words) {
         } else {
             receiver = shapeName(way->cached_shape);
         }
-        site.facts.insert(Fact{form, std::move(receiver), {}, {}});
+        addFact(way->cached_shape, Fact{form, std::move(receiver), {}, {}});
     }
     if (used == BRONZE_ABI_IC_WAYS) site.full = true;
     // A write uses ways 0..2 (`BRONZE_ABI_IC_SET_WAYS`), leaving way 3's

@@ -36,7 +36,7 @@ void build_setter_call_stub(Function* fn);
 // (i64 recv, i32 key, i32 argc, ptr argv, ptr site) -> i64, behind
 // bronze_call_method: a method site's way 1 and the megamorphic table.
 constexpr const char* kMethodCallStub = "__bronze_method_call_stub";
-void build_method_call_stub(Function* fn);
+void build_method_call_stub(Function* fn, bool cache_evidence = false);
 
 // (i64 obj, i64 key, i64 cell) -> i64: a computed read whose site cell
 // (elem_cells.h) did not answer it inline: the cell's prototype and

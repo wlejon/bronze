@@ -470,7 +470,8 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         mod->add_symbol_role(bigint_cmp_sym, SymbolRole::NoCollect);
         const Type method_params[] = {Type::i64(), Type::i32(), Type::i32(), Type::ptr(), Type::ptr()};
         build_method_call_stub(
-            make_stub(module_sym(kMethodCallStub), Type::i64(), Span<const Type>(method_params, 5)));
+            make_stub(module_sym(kMethodCallStub), Type::i64(), Span<const Type>(method_params, 5)),
+            options_.cache_evidence);
         const Type apply_params[] = {Type::i64(), Type::i64(), Type::i64()};
         build_fn_apply_stub(
             make_stub(module_sym(kFnApplyStub), Type::i64(), Span<const Type>(apply_params, 3)));

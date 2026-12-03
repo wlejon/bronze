@@ -56,7 +56,7 @@ void mega_probe(Builder& b, Value* site, int last_way, Value* shape, Value* key,
 
 }  // namespace
 
-void build_method_call_stub(Function* fn) {
+void build_method_call_stub(Function* fn, bool cache_evidence) {
     Builder b(*fn->parent());
     b.set_function(fn);
     BasicBlock* entry = b.append_block("entry");
@@ -71,14 +71,6 @@ void build_method_call_stub(Function* fn) {
     BasicBlock* direct = b.append_block("mc_direct");
     BasicBlock* way1_slot = b.append_block("mc_way1_slot");
     BasicBlock* gate = b.append_block("mc_mega_gate");
-    BasicBlock* hit = b.append_block("mc_mega_hit");
-    Value* word = b.add_block_param(hit, Type::i64());
-    Value* epoch = b.add_block_param(hit, Type::i64());
-    BasicBlock* chain = b.append_block("mc_chain");
-    BasicBlock* holder_bb = b.append_block("mc_holder");
-    Value* holder = b.add_block_param(holder_bb, Type::i64());
-    BasicBlock* counted = b.append_block("mc_counted");
-    Value* counted_fn = b.add_block_param(counted, Type::i64());
     BasicBlock* call = b.append_block("mc_call");
     Value* callee = b.add_block_param(call, Type::i64());
     BasicBlock* helper = b.append_block("mc_helper");
@@ -220,39 +212,55 @@ void build_method_call_stub(Function* fn) {
     }
 
     // A full site: way 1 holds a shape (a latch fills way 0 and moves the
-    // resident to way 1).
+    // resident to way 1). During a harvest build (`cache_evidence`), bypass
+    // the megamorphic table so every distinct off-way receiver reaches
+    // `bronze_call_method` -> `rtIcHarvestNoteMethodLatch`.
     b.position_at_end(gate);
-    static_assert(BRONZE_ABI_METHOD_IC_WAY1_SHAPE_WORD * 8 == 2 * BRONZE_ABI_IC_ENTRY_SIZE,
-                  "way 1's shape word is where a property site's way 2 shape is");
-    mega_probe(b, site, 2, shape, b.build_zext_i64(key), hit, helper);
+    if (cache_evidence) {
+        b.build_br(helper);
+    } else {
+        BasicBlock* hit = b.append_block("mc_mega_hit");
+        Value* word = b.add_block_param(hit, Type::i64());
+        Value* epoch = b.add_block_param(hit, Type::i64());
+        BasicBlock* chain = b.append_block("mc_chain");
+        BasicBlock* holder_bb = b.append_block("mc_holder");
+        Value* holder = b.add_block_param(holder_bb, Type::i64());
+        BasicBlock* counted = b.append_block("mc_counted");
+        Value* counted_fn = b.add_block_param(counted, Type::i64());
 
-    b.position_at_end(hit);
-    {
-        BasicBlock* own = b.append_block("mc_own");
+        b.position_at_end(gate);
+        static_assert(BRONZE_ABI_METHOD_IC_WAY1_SHAPE_WORD * 8 == 2 * BRONZE_ABI_IC_ENTRY_SIZE,
+                      "way 1's shape word is where a property site's way 2 shape is");
+        mega_probe(b, site, 2, shape, b.build_zext_i64(key), hit, helper);
+
         b.position_at_end(hit);
-        Value* depth = b.build_lshr(word, imm(b, 32));
-        b.build_br_if(b.build_eq(depth, imm(b, 0)), own, chain);
-        b.position_at_end(own);
-        b.build_br(counted, {PropertyLoweringHelper::load_slot_at(b, ptr, word)});
-        b.position_at_end(chain);
-        BasicBlock* walk = b.append_block("mc_walk");
-        b.position_at_end(chain);
-        Value* walkable = b.build_ult(b.build_sub(depth, imm(b, 1)), imm(b, kMaxWalk));
-        Value* current = b.build_eq(epoch, b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
-        b.build_br_if(b.build_and(walkable, current), walk, helper);
-        b.position_at_end(walk);
-        emit_walk_to_holder(b, shape, depth, holder_bb);
-    }
-    b.position_at_end(holder_bb);
-    b.build_br(counted, {PropertyLoweringHelper::load_slot_at(b, holder, b.build_and(word, imm(b, 0xFFFFFFFFLL)))});
+        {
+            BasicBlock* own = b.append_block("mc_own");
+            b.position_at_end(hit);
+            Value* depth = b.build_lshr(word, imm(b, 32));
+            b.build_br_if(b.build_eq(depth, imm(b, 0)), own, chain);
+            b.position_at_end(own);
+            b.build_br(counted, {PropertyLoweringHelper::load_slot_at(b, ptr, word)});
+            b.position_at_end(chain);
+            BasicBlock* walk = b.append_block("mc_walk");
+            b.position_at_end(chain);
+            Value* walkable = b.build_ult(b.build_sub(depth, imm(b, 1)), imm(b, kMaxWalk));
+            Value* current = b.build_eq(epoch, b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
+            b.build_br_if(b.build_and(walkable, current), walk, helper);
+            b.position_at_end(walk);
+            emit_walk_to_holder(b, shape, depth, holder_bb);
+        }
+        b.position_at_end(holder_bb);
+        b.build_br(counted, {PropertyLoweringHelper::load_slot_at(b, holder, b.build_and(word, imm(b, 0xFFFFFFFFLL)))});
 
-    b.position_at_end(counted);
-    {
-        constexpr int32_t kCountOff = BRONZE_ABI_METHOD_IC_MEGA_COUNT_WORD * 8;
-        Value* count = b.build_add(b.build_load(Type::i64(), site, kCountOff), imm(b, 1));
-        b.build_store(Type::i64(), site, kCountOff, count);
-        Value* relatch = b.build_eq(b.build_and(count, imm(b, BRONZE_ABI_METHOD_IC_MEGA_RELATCH - 1)), imm(b, 0));
-        b.build_br_if(relatch, helper, {}, call, {counted_fn});
+        b.position_at_end(counted);
+        {
+            constexpr int32_t kCountOff = BRONZE_ABI_METHOD_IC_MEGA_COUNT_WORD * 8;
+            Value* count = b.build_add(b.build_load(Type::i64(), site, kCountOff), imm(b, 1));
+            b.build_store(Type::i64(), site, kCountOff, count);
+            Value* relatch = b.build_eq(b.build_and(count, imm(b, BRONZE_ABI_METHOD_IC_MEGA_RELATCH - 1)), imm(b, 0));
+            b.build_br_if(relatch, helper, {}, call, {counted_fn});
+        }
     }
 
     b.position_at_end(call);
