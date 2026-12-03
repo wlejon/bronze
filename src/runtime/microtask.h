@@ -75,6 +75,17 @@ struct JobContextHooks {
 void rtSetJobContextHooks(const JobContextHooks& hooks);
 const JobContextHooks* rtJobContextHooks();  // null with none installed
 
+// The embedder's TASK queue (embed.h setHostTaskPoster), per thread. bronze
+// has no event loop; a host that has one takes the jobs HTML makes tasks,
+// which run after the microtask checkpoint rather than inside it — a
+// MessagePort's message (builtin_web_messaging.cpp). `job` is a function of
+// no arguments; the poster roots it and calls it once, from its loop. False
+// with no poster installed, and the caller then runs the job as a microtask
+// (a batch program's drain is its whole loop).
+using HostTaskPoster = bool (*)(Value job);
+void rtSetHostTaskPoster(HostTaskPoster poster);
+bool rtPostHostTask(Value job);
+
 // Test accessors: the queue's depth and the registry's population, so a unit
 // test can pin "one await of a settled promise is ONE job" and the
 // parked/unparked transitions without capturing stderr.

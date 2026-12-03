@@ -10,6 +10,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <memory>
 
 #include "abi/bronze_abi.h"
 #include "embed/embed.h"
@@ -57,6 +59,27 @@ void rejectionTrampoline(uint32_t op, Value promise, Value reason) {
 void setPromiseRejectionHook(PromiseRejectionHook hook) {
     t_rejectionHook = hook;
     runtime::rtSetRejectionHook(hook != nullptr ? &rejectionTrampoline : nullptr);
+}
+
+namespace {
+thread_local std::function<void(std::function<void()>)> t_hostTaskPoster;
+
+bool hostTaskTrampoline(Value job) {
+    if (!t_hostTaskPoster) return false;
+    auto held = std::make_shared<Persistent>(job);
+    t_hostTaskPoster([held] {
+        // The job reports its own listeners' throws (dispatchEvent does);
+        // one out of the job itself has nowhere better to go than the log.
+        CallResult r = call(held->get(), undefined(), {});
+        if (r.thrown) std::fprintf(stderr, "bronze: a host task threw\n");
+    });
+    return true;
+}
+}  // namespace
+
+void setHostTaskPoster(std::function<void(std::function<void()>)> post) {
+    t_hostTaskPoster = std::move(post);
+    runtime::rtSetHostTaskPoster(t_hostTaskPoster ? &hostTaskTrampoline : nullptr);
 }
 
 void setJobContextHooks(JobContextCapture capture, JobContextSwitch enter, JobContextSwitch leave) {

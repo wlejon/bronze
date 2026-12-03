@@ -245,6 +245,14 @@ void rtUnparkRejection(Value promise) {
 void rtSetRejectionHook(RejectionHook hook) { g_rejectionHook = hook; }
 
 namespace {
+thread_local HostTaskPoster g_hostTaskPoster = nullptr;
+}  // namespace
+
+void rtSetHostTaskPoster(HostTaskPoster poster) { g_hostTaskPoster = poster; }
+
+bool rtPostHostTask(Value job) { return g_hostTaskPoster != nullptr && g_hostTaskPoster(job); }
+
+namespace {
 thread_local JobContextHooks g_jobContext;
 thread_local bool g_jobContextOn = false;
 }  // namespace

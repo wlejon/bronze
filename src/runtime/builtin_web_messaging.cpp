@@ -304,6 +304,9 @@ void schedulePortDrain(Rooted<Value>& port) {
     }
     setSlot(port, PortSlot::DrainScheduled, Value::fromBool(true));
     Rooted<Value> job{rtMakeNativeClosure(drainPortTask, port, 0)};
+    // A posted message is a task (HTML 9.4.3): after the microtasks queued
+    // with it. Without a host loop to take the task, a microtask.
+    if (rtPostHostTask(job.get())) return;
     rtEnqueueReactionJob(job.get(), Value::fromUndefined(), Value::fromUndefined(), false);
 }
 

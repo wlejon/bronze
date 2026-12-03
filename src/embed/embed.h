@@ -264,6 +264,15 @@ using JobContextSwitch = void (*)(uint64_t context);
 BRONZE_EMBED_API void setJobContextHooks(JobContextCapture capture, JobContextSwitch enter,
                                          JobContextSwitch leave);
 
+// Install (or, with an empty function, remove) the calling thread's TASK
+// queue. bronze has no event loop: the jobs HTML makes tasks rather than
+// microtasks — a MessagePort's message — go to `post`, which queues the task
+// it is handed on the host's loop and runs it once, after the microtask
+// checkpoint. The task holds what it runs in a Persistent, so the host may
+// keep it across collections. With none installed, those jobs run as
+// microtasks.
+BRONZE_EMBED_API void setHostTaskPoster(std::function<void(std::function<void()>)> post);
+
 // ---- module unload / hot swap ----------------------------------------------
 //
 // A module's entry registers the module's own root spans (its global cache,
