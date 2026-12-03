@@ -538,8 +538,11 @@ void rtDefineHostGlobalOnRealm(Realm* r, const std::string& name, Value value, b
             }
             // A read-only property, or one becoming read-only, is redefined
             // from scratch for the same reason: setProp keeps the attributes
-            // of a property it finds.
-            if (has && (own.accessor || !own.writable || readOnly)) {
+            // of a property it finds. So is a non-enumerable one: the
+            // builtin's binding of a name the host provides instead
+            // (`setTimeout`), which would otherwise keep the builtin's
+            // non-enumerable attribute.
+            if (has && (own.accessor || !own.writable || readOnly || !own.enumerable)) {
                 bronze_elem_delete(glob.get().rawBits(), key.get().rawBits(), /*strict=*/false);
             }
         }
