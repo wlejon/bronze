@@ -1,0 +1,2 @@
+listeners: a,b,c:true returned=true
+abort: onabort,listener threw=false aborted=true

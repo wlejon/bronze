@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 #include "abi/bronze_abi.h"
@@ -420,6 +421,23 @@ uint64_t eventTargetDispatch(uint64_t, uint64_t t, uint32_t argc, const uint64_t
     return dispatchStamped(self, ev, noHandler);
 }
 
+// Calls one listener or handler. What it throws is reported, as an uncaught
+// exception is, and the dispatch goes on to the next: a listener's exception
+// never reaches dispatchEvent's caller or keeps the listeners after it from
+// running.
+void callListener(Value fn, Value thisVal, RootedBlock& callArgs) {
+    Value caught;
+    const bool threw = rtTryCatch(
+        [&] { bronze_dynamic_call(fn.rawBits(), thisVal.rawBits(), 1, callArgs.data()); }, caught);
+    if (threw) {
+        Rooted<Value> thrown{caught};
+        const std::string text = rtUncaughtText(thrown.get());
+        std::fflush(stdout);
+        std::fprintf(stderr, "%s in an event listener\n", text.c_str());
+        std::fflush(stderr);
+    }
+}
+
 uint64_t dispatchStamped(Rooted<Value>& self, Rooted<Value>& ev, Rooted<Value>& handler) {
     const std::string evType =
         rtUtf8Chars(getSlot(ev, EventSlot::Type).asString<StringHeader>());
@@ -432,7 +450,7 @@ uint64_t dispatchStamped(Rooted<Value>& self, Rooted<Value>& ev, Rooted<Value>& 
     if (rtIsCallableValue(handler.get())) {
         RootedBlock callArgs(1);
         callArgs.set(0, ev.get());
-        bronze_dynamic_call(handler.get().rawBits(), self.get().rawBits(), 1, callArgs.data());
+        callListener(handler.get(), self.get(), callArgs);
     }
 
     // Snapshot matching listeners (cb, capture, once, passive)
@@ -484,13 +502,11 @@ uint64_t dispatchStamped(Rooted<Value>& self, Rooted<Value>& ev, Rooted<Value>& 
         RootedBlock callArgs(1);
         callArgs.set(0, ev.get());
         if (rtIsCallableValue(cb.get())) {
-            bronze_dynamic_call(cb.get().rawBits(), self.get().rawBits(), 1, callArgs.data());
+            callListener(cb.get(), self.get(), callArgs);
         } else if (cb.get().isObject()) {
             Rooted<Value> hk{rtMakeString("handleEvent")};
             Rooted<Value> hf{Value(bronze_elem_get(cb.get().rawBits(), hk.get().rawBits()))};
-            if (rtIsCallableValue(hf.get())) {
-                bronze_dynamic_call(hf.get().rawBits(), cb.get().rawBits(), 1, callArgs.data());
-            }
+            if (rtIsCallableValue(hf.get())) callListener(hf.get(), cb.get(), callArgs);
         }
         setSlot(ev, EventSlot::InPassive, Value::fromBool(false));
     }
