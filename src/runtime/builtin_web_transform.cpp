@@ -102,7 +102,7 @@ Value callMethod1(Rooted<Value>& obj, const char* name, Rooted<Value>& a0) {
 // ---- TransformStream & TransformStreamDefaultController ---------------------
 
 uint64_t tsCtrlCtorImpl(uint64_t, uint64_t, uint32_t, const uint64_t*) {
-    return rtThrowTypeError("Illegal constructor").rawBits();
+    return webIllegalConstructor("TransformStreamDefaultController");
 }
 
 uint64_t tsCtrlGetDesiredSize(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {

@@ -317,7 +317,7 @@ void startPort(Rooted<Value>& port) {
 }
 
 uint64_t portCtorImpl(uint64_t, uint64_t, uint32_t, const uint64_t*) {
-    return rtThrowTypeError("Illegal constructor").rawBits();
+    return webIllegalConstructor("MessagePort");
 }
 
 uint64_t portStart(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {

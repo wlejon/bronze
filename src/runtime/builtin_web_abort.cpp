@@ -128,7 +128,7 @@ void triggerAbort(Rooted<Value>& sig, Rooted<Value>& reasonIn) {
 }
 
 uint64_t abortSignalCtorImpl(uint64_t, uint64_t, uint32_t, const uint64_t*) {
-    return rtThrowTypeError("Illegal constructor").rawBits();
+    return webIllegalConstructor("AbortSignal");
 }
 
 uint64_t abortSignalGetAborted(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {

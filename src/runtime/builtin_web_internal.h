@@ -6,7 +6,9 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
+#include "runtime/exception.h"
 #include "runtime/gc.h"
+#include "runtime/profile.h"
 #include "runtime/shape.h"
 #include "runtime/string.h"
 #include "runtime/value.h"
@@ -122,6 +124,18 @@ Shape* subclassShapeOr(uint64_t thisBits, Value baseCtor);
 void buildWebClass(const char* name, bronze_fn_code ctorCode, uint32_t ctorLength,
                    Value& ctorSlot, Value& protoSlot, Value parentProto = Value::fromUndefined());
 Value makeDomException(const char* message, const char* name);
+
+// The body of a constructor a program may not call (AbortSignal, Crypto,
+// MessagePort, the stream controllers): throws "Illegal constructor". Each
+// class's body passes its own name, which is what keeps it a code pointer of
+// its own: natives are interned by code pointer, and MSVC's `/OPT:ICF` folds
+// identical bodies into one address, which made MessagePort, Crypto and
+// AbortSignal one function object (builtin_function.cpp says the same of
+// %Function.prototype%).
+inline uint64_t webIllegalConstructor(const char* className) {
+    recordHelperCall(className);
+    return rtThrowTypeError("Illegal constructor").rawBits();
+}
 
 bool isEventTargetObj(Value v) noexcept;
 void initEventTargetSlots(Rooted<Value>& obj, double brand);

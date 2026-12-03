@@ -417,7 +417,7 @@ bool isCryptoInstance(Value v) noexcept {
 }
 
 uint64_t cryptoCtorImpl(uint64_t, uint64_t, uint32_t, const uint64_t*) {
-    return rtThrowTypeError("Illegal constructor").rawBits();
+    return webIllegalConstructor("Crypto");
 }
 
 uint64_t cryptoGetSubtle(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {

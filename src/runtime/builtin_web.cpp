@@ -14,7 +14,9 @@
 #include "runtime/fn.h"
 #include "runtime/gc.h"
 #include "runtime/iterator.h"
+#include "runtime/fatal.h"
 #include "runtime/microtask.h"
+#include "runtime/native_fn_memo.h"
 #include "runtime/object.h"
 #include "runtime/promise.h"
 #include "runtime/proxy.h"
@@ -680,6 +682,16 @@ Value makeDomException(const char* message, const char* name) {
 
 void buildWebClass(const char* name, bronze_fn_code ctorCode, uint32_t ctorLength,
                    Value& ctorSlot, Value& protoSlot, Value parentProto) {
+    // A class's constructor is no alias of anything, so its code pointer is
+    // interned here first. Already interned means the linker folded its body
+    // into another native's (`/OPT:ICF`), and the class would BE that
+    // function object: give the body something of its own
+    // (webIllegalConstructor).
+    if (rtFunctionSingletonIndexOf(ctorCode) != UINT32_MAX) {
+        fatal((std::string("internal: the constructor of ") + name +
+               " shares its code with an interned native (identical bodies folded)")
+                  .c_str());
+    }
     Rooted<Value> ctor{rtNativeFunction(ctorCode, ctorLength, name, ctorLength)};
     Rooted<Value> parent{parentProto.isObject() ? parentProto : rtObjectPrototype()};
     ObjectHeader* protoObj =

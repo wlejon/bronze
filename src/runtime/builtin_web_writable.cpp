@@ -384,7 +384,7 @@ Value wsAbortInternal(Rooted<Value>& stream, Rooted<Value>& reason) {
 // ---- WritableStreamDefaultController methods --------------------------------
 
 uint64_t wsCtrlCtorImpl(uint64_t, uint64_t, uint32_t, const uint64_t*) {
-    return rtThrowTypeError("Illegal constructor").rawBits();
+    return webIllegalConstructor("WritableStreamDefaultController");
 }
 
 uint64_t wsCtrlGetSignal(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
