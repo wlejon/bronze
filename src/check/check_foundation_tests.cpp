@@ -1478,7 +1478,8 @@ TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex 
             "export function c(o) { o.h(); return 0; }\n",
             "export function a(x) { window.host.f(x); return 0; }\nexport function b(o) { o[\"h\"](); return 0; }\n"
             "export function c(o) { const f = o.h; f.call(o); return 0; }\n");
-        for (const auto& f : r6.functions) CHECK_MESSAGE(f.status != check::EquivStatus::Counterexample, f.name, ": ", f.detail);
+        for (const auto& fn6 : r6.functions)
+            CHECK_MESSAGE(fn6.status != check::EquivStatus::Counterexample, fn6.name, ": ", fn6.detail);
         // A scope a function init runs makes (an IIFE's) is its own, not the
         // module's: its `R` is not the module's `lib`, slot for slot.
         const char* iifeOld =
@@ -1492,16 +1493,16 @@ TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex 
             "  function g(t) { const o = {}; for (const r of R.slice(1)) o[r] = t[r] + 1; return o; }\n"
             "  return { g, m }; })();\nexport function h(t) { return lib.g(t); }\n";
         auto r8 = check::proveSourceEquiv(iifeOld, iifeNew);
-        for (const auto& f : r8.functions) {
-            CHECK_MESSAGE(f.status != check::EquivStatus::Equivalent, f.name, ": ", f.detail);
-            CHECK_MESSAGE(f.status != check::EquivStatus::Bounded, f.name, ": ", f.detail);
+        for (const auto& fn8 : r8.functions) {
+            CHECK_MESSAGE(fn8.status != check::EquivStatus::Equivalent, fn8.name, ": ", fn8.detail);
+            CHECK_MESSAGE(fn8.status != check::EquivStatus::Bounded, fn8.name, ": ", fn8.detail);
         }
         const auto* m8 = equivOf(r8, "m");
         REQUIRE(m8);
         CHECK_MESSAGE(m8->status == check::EquivStatus::Counterexample, m8->detail);
         auto r8s = check::proveSourceEquiv(iifeOld, iifeOld);
-        for (const auto& f : r8s.functions) {
-            CHECK_MESSAGE(f.status == check::EquivStatus::Equivalent, f.name, ": ", f.detail);
+        for (const auto& fn8 : r8s.functions) {
+            CHECK_MESSAGE(fn8.status == check::EquivStatus::Equivalent, fn8.name, ": ", fn8.detail);
         }
         // A store at a key known at run time into the object returned.
         auto r9 = check::proveSourceEquiv("export function g(k) { const o = {}; o[k] = 1; return o; }\n",
@@ -1527,8 +1528,8 @@ TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex 
         REQUIRE(f);
         CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, p.oldSrc, " -> ", f->detail);
         CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, p.oldSrc, " -> ", f->detail);
-        auto same = check::proveSourceEquiv(p.oldSrc, p.oldSrc);
-        const auto* s = equivOf(same, p.fn);
+        auto itself = check::proveSourceEquiv(p.oldSrc, p.oldSrc);
+        const auto* s = equivOf(itself, p.fn);
         REQUIRE(s);
         CHECK_MESSAGE(s->status == check::EquivStatus::Equivalent, p.oldSrc, " (itself) -> ", s->detail);
     }
@@ -1538,8 +1539,8 @@ TEST_CASE("module init: a variable it did not reach is not 0, forEach and regex 
         REQUIRE(f);
         CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, p.oldSrc, " -> ", f->detail);
         CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, p.oldSrc, " -> ", f->detail);
-        auto same = check::proveSourceEquiv(p.oldSrc, p.oldSrc);
-        const auto* s = equivOf(same, p.fn);
+        auto itself = check::proveSourceEquiv(p.oldSrc, p.oldSrc);
+        const auto* s = equivOf(itself, p.fn);
         REQUIRE(s);
         CHECK_MESSAGE(s->status == check::EquivStatus::Equivalent, p.oldSrc, " (itself) -> ", s->detail);
     }
