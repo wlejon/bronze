@@ -354,7 +354,7 @@ void fillConvertedSlice(TypedArrayHeader* view, uint32_t start, uint32_t end, bo
     } else if (bpe == 2) {
         uint16_t raw = 0;
         std::memcpy(&raw, base + static_cast<size_t>(start) * 2, 2);
-        if ((raw & 0xFFu) == (raw >> 8)) {
+        if ((raw & 0xFFu) == static_cast<unsigned>(raw >> 8)) {
             std::memset(base + static_cast<size_t>(start) * 2, static_cast<int>(raw & 0xFFu),
                         static_cast<size_t>(count) * 2);
         } else {
