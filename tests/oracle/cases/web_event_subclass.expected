@@ -1,0 +1,5 @@
+event Tagged true true go true go:t:7
+deeper Twice true again:t:7
+custom Detailed true 3 true
+target Bus true 2
+plain Event true
