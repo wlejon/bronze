@@ -193,7 +193,9 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
                     ++tableAnswers;
                     ic = mega;
                 } else {
-                    tableAnswers = 0;
+                    // Keep non-zero so ic_harvest.cpp still observes mega-table
+                    // overflow after relatching while resetting below RELATCH.
+                    tableAnswers = 1;
                     if (plainOrProtoObj) missShape = shape;
                 }
             } else if (plainOrProtoObj) {

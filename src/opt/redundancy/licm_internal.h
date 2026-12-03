@@ -17,7 +17,7 @@ namespace bronze::opt::redundancy {
 
 // One step of a loop's LICM plan, applied in order at the preheader's end.
 struct Step {
-    enum class Kind : uint8_t { Move, Guard, ParamGuard };
+    enum class Kind : uint8_t { Move, Guard, WarmMember, ParamGuard };
     enum class WarmFill : uint8_t { None, MemberCell, ProtoCell };
     Kind kind = Kind::Move;
     // The instruction to move (Move), or the guard's block (Guard).
@@ -32,6 +32,9 @@ struct Step {
     WarmFill warmKind = WarmFill::None;
     int32_t warmCell = 0;
     ValueId warmShape = kNoValue;
+    // WarmMember only: loop branch blocks whose condition becomes the preheader's
+    // warmed member-cell result.
+    std::vector<BlockId> memberBlocks;
     // ParamGuard only: loop header parameter index, loop-entry argument, and
     // whether to guard `is.i32` / unbox to i32 vs `is.number` / unbox to f64.
     uint32_t paramIndex = 0;
@@ -53,7 +56,12 @@ void insertBeforeTerminator(il::Function& fn, BlockId b, il::Instruction inst);
 std::optional<SelfWarmMemberMatch> matchSelfWarmMemberBlock(const il::Function& fn, const DefUse& defs,
                                                             const Loop& loop, BlockId b, BlockId thenBlock,
                                                             BlockId elseBlock,
-                                                            const std::function<bool(ValueId)>& invariant);
+                                                            const std::function<bool(ValueId)>& invariant,
+                                                            bool requireLeave = true);
+
+void planWarmMemberSteps(const il::Function& fn, const DefUse& defs, const Loop& loop,
+                         const std::vector<BlockId>& rpoBlocks, uint32_t loopIndex, const LoopForest& loops,
+                         const std::function<bool(ValueId)>& invariant, std::vector<Step>& steps);
 
 BlockId hoistGuard(il::Function& fn, BlockId tail, const Step& step, const std::vector<BlockId>& loopBlocks,
                    ValueId* warmCondOut = nullptr);

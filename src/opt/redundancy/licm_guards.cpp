@@ -3,6 +3,7 @@
 #include "opt/redundancy/licm_internal.h"
 
 #include <cassert>
+#include <utility>
 
 #include "il/effects.h"
 #include "opt/core/cfg_edit.h"
@@ -26,7 +27,8 @@ void insertBeforeTerminator(il::Function& fn, BlockId b, il::Instruction inst) {
 std::optional<SelfWarmMemberMatch> matchSelfWarmMemberBlock(const il::Function& fn, const DefUse& defs,
                                                             const Loop& loop, BlockId b, BlockId thenBlock,
                                                             BlockId elseBlock,
-                                                            const std::function<bool(ValueId)>& invariant) {
+                                                            const std::function<bool(ValueId)>& invariant,
+                                                            bool requireLeave) {
     if (fn.blocks[b].cold || fn.blocks[thenBlock].cold) return std::nullopt;
     if (!loop.contains(elseBlock) || !fn.blocks[elseBlock].cold) return std::nullopt;
     const auto& branch = fn.blocks[b].instructions.back();
@@ -52,7 +54,8 @@ std::optional<SelfWarmMemberMatch> matchSelfWarmMemberBlock(const il::Function& 
     const il::Instruction& coldTerm = cold.instructions.back();
     if (coldTerm.op != Op::Branch || coldTerm.operands.size() != 1) return std::nullopt;
     if (coldTerm.target.block != thenBlock || !coldTerm.target.args.empty()) return std::nullopt;
-    if (!endsInLeave(fn.blocks[coldTerm.elseTarget.block])) return std::nullopt;
+    const bool leaves = endsInLeave(fn.blocks[coldTerm.elseTarget.block]);
+    if (requireLeave && !leaves) return std::nullopt;
 
     std::vector<il::Instruction> fills;
     bool hasOwnPublish = false;
@@ -83,9 +86,144 @@ std::optional<SelfWarmMemberMatch> matchSelfWarmMemberBlock(const il::Function& 
     SelfWarmMemberMatch match;
     match.cellIdx = cellIdx;
     match.shapeId = shapeId;
-    match.optimistic = fn.blocks[coldTerm.elseTarget.block].instructions.back().keyIndex == il::kResumeOptimistic;
+    match.optimistic = leaves && fn.blocks[coldTerm.elseTarget.block].instructions.back().keyIndex == il::kResumeOptimistic;
     match.fills = std::move(fills);
     return match;
+}
+
+void planWarmMemberSteps(const il::Function& fn, const DefUse& defs, const Loop& loop,
+                         const std::vector<BlockId>& rpoBlocks, uint32_t loopIndex, const LoopForest& loops,
+                         const std::function<bool(ValueId)>& invariant, std::vector<Step>& steps) {
+    std::vector<BlockId> guardedBlocks;
+    std::vector<std::pair<int32_t, ValueId>> guardedCells;
+    for (const Step& s : steps) {
+        if (s.kind != Step::Kind::Guard) continue;
+        guardedBlocks.push_back(s.block);
+        if (s.warmKind == Step::WarmFill::MemberCell) {
+            guardedCells.emplace_back(s.warmCell, s.warmShape);
+        }
+    }
+
+    auto hasBlock = [&](BlockId b) {
+        return std::find(guardedBlocks.begin(), guardedBlocks.end(), b) != guardedBlocks.end();
+    };
+    auto hasGuardedCell = [&](int32_t cell, ValueId shape) {
+        return std::find(guardedCells.begin(), guardedCells.end(), std::pair<int32_t, ValueId>{cell, shape}) !=
+               guardedCells.end();
+    };
+
+    const size_t firstWarm = steps.size();
+    for (BlockId b : rpoBlocks) {
+        if (!loop.contains(b) || loops.innermost(b) != loopIndex) continue;
+        if (hasBlock(b)) continue;
+        const auto& insts = fn.blocks[b].instructions;
+        if (insts.empty()) continue;
+        const il::Instruction& term = insts.back();
+        if (term.op != Op::Branch || term.operands.empty()) continue;
+        const BlockId thenBlock = term.target.block;
+        const BlockId elseBlock = term.elseTarget.block;
+        if (thenBlock == elseBlock) continue;
+
+        auto match = matchSelfWarmMemberBlock(fn, defs, loop, b, thenBlock, elseBlock, invariant,
+                                              /*requireLeave=*/false);
+        if (!match || hasGuardedCell(match->cellIdx, match->shapeId)) continue;
+
+        Step* existing = nullptr;
+        for (size_t i = firstWarm; i < steps.size(); ++i) {
+            if (steps[i].kind == Step::Kind::WarmMember && steps[i].warmCell == match->cellIdx &&
+                steps[i].warmShape == match->shapeId) {
+                existing = &steps[i];
+                break;
+            }
+        }
+        if (existing != nullptr) {
+            existing->memberBlocks.push_back(b);
+            continue;
+        }
+
+        Step step;
+        step.kind = Step::Kind::WarmMember;
+        step.warmKind = Step::WarmFill::MemberCell;
+        step.warmCell = match->cellIdx;
+        step.warmShape = match->shapeId;
+        step.fills = std::move(match->fills);
+        step.memberBlocks.push_back(b);
+        steps.push_back(std::move(step));
+    }
+}
+
+static BlockId hoistWarmMember(il::Function& fn, BlockId tail, const Step& step) {
+    const BlockId handler = fn.blocks[tail].handler;
+    const bool cold = fn.blocks[tail].cold;
+    il::Instruction jump = std::move(fn.blocks[tail].instructions.back());
+    fn.blocks[tail].instructions.pop_back();
+    assert(jump.op == Op::Jump);
+
+    const ValueId c0 = newValue(fn);
+    il::Instruction cell0;
+    cell0.op = Op::MemberCell;
+    cell0.type = il::Type::Ptr;
+    cell0.result = c0;
+    cell0.immI32 = step.warmCell;
+    fn.blocks[tail].instructions.push_back(std::move(cell0));
+
+    const ValueId ok0 = newValue(fn);
+    il::Instruction eq0;
+    eq0.op = Op::PtrEq;
+    eq0.type = il::Type::Bool;
+    eq0.result = ok0;
+    eq0.operands = {step.warmShape, c0};
+    fn.blocks[tail].instructions.push_back(std::move(eq0));
+
+    // newBlock invalidates references into fn.blocks: ids only from here.
+    const ValueId okParam = newValue(fn);
+    const BlockId cont = newBlock(fn).id;
+    fn.blocks[cont].handler = handler;
+    fn.blocks[cont].cold = cold;
+    fn.blocks[cont].params.push_back(il::BlockParam{okParam, il::Type::Bool});
+    fn.blocks[cont].instructions.push_back(std::move(jump));
+
+    const BlockId coldFill = newBlock(fn).id;
+    fn.blocks[coldFill].handler = handler;
+    fn.blocks[coldFill].cold = true;
+    for (const il::Instruction& fill : step.fills) fn.blocks[coldFill].instructions.push_back(fill);
+
+    const ValueId c1 = newValue(fn);
+    il::Instruction cell1;
+    cell1.op = Op::MemberCell;
+    cell1.type = il::Type::Ptr;
+    cell1.result = c1;
+    cell1.immI32 = step.warmCell;
+    fn.blocks[coldFill].instructions.push_back(std::move(cell1));
+
+    const ValueId ok1 = newValue(fn);
+    il::Instruction eq1;
+    eq1.op = Op::PtrEq;
+    eq1.type = il::Type::Bool;
+    eq1.result = ok1;
+    eq1.operands = {step.warmShape, c1};
+    fn.blocks[coldFill].instructions.push_back(std::move(eq1));
+
+    il::Instruction fillJump;
+    fillJump.op = Op::Jump;
+    fillJump.target.block = cont;
+    fillJump.target.args = {ok1};
+    fn.blocks[coldFill].instructions.push_back(std::move(fillJump));
+
+    il::Instruction br;
+    br.op = Op::Branch;
+    br.operands = {ok0};
+    br.target.block = cont;
+    br.target.args = {ok0};
+    br.elseTarget.block = coldFill;
+    fn.blocks[tail].instructions.push_back(std::move(br));
+
+    for (BlockId mb : step.memberBlocks) {
+        auto& term = fn.blocks[mb].instructions.back();
+        assert(term.op == Op::Branch && !term.operands.empty());
+        term.operands[0] = okParam;
+    }
+    return cont;
 }
 
 // Ends block `tail` (which ends in a jump to the loop header) with the
@@ -224,6 +362,11 @@ bool applyLicmPlan(JobContext& ctx, BlockId preheader, const std::vector<BlockId
                 }
             }
             ++ctx.stats.guardsHoisted;
+            continue;
+        }
+        if (step.kind == Step::Kind::WarmMember) {
+            tail = hoistWarmMember(fn, tail, step);
+            ++ctx.stats.hoisted;
             continue;
         }
         if (step.kind == Step::Kind::ParamGuard) {

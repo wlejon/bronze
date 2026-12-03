@@ -316,13 +316,6 @@ bool LoopPlanner::canHoistSelfWarmMemberCell(BlockId b, size_t /*instIdx*/, cons
         fn_, a_.defs, loop_, b, thenBlock, elseBlock, [this](ValueId v) { return invariant(v); });
     if (!match || match->cellIdx != inst.immI32) return false;
     if (!resumeTarget(match->optimistic)) return false;
-
-    for (BlockId lb : loop_.blocks) {
-        if (lb == elseBlock) continue;
-        for (const il::Instruction& li : fn_.blocks[lb].instructions) {
-            if (li.op == Op::MemberPublish && li.immI32 == inst.immI32) return false;
-        }
-    }
     return true;
 }
 
@@ -460,6 +453,10 @@ std::vector<Step> LoopPlanner::plan() {
         if (!insts.empty()) {
             if (std::optional<Step> guard = guardStep(b)) steps.push_back(std::move(*guard));
         }
+    }
+    if (!loopWrites_.allLocs().has(il::Loc::Protos)) {
+        planWarmMemberSteps(fn_, a_.defs, loop_, a_.cfg.rpo(), loopIndex_, a_.loops,
+                            [this](ValueId v) { return invariant(v); }, steps);
     }
     planParamGuards(steps);
     return steps;
