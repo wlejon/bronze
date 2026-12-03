@@ -47,6 +47,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
     out.hasBigInt = fnIndex < fnHasBigInt_.size() && fnHasBigInt_[fnIndex] != 0;
     out.isHelper = fnIndex < isHelper_.size() && isHelper_[fnIndex] != 0;
     out.calledInLoop = fnIndex < calledInLoop_.size() && calledInLoop_[fnIndex] != 0;
+    out.blockCount = static_cast<uint32_t>(fn.blocks.size());
 
     const Cfg cfg(fn);
     const DomTree dom(cfg);
@@ -807,7 +808,9 @@ std::optional<SitePlan> StaticEvidence::planCall(const il::Instruction& inst, co
 
 std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst, const FunctionFacts& facts,
                                                      bool write, BlockId block, uint32_t index) const {
-    if (!facts.isHelper && !facts.calledInLoop &&
+    if (compactForJit_ && facts.blockCount > 96) return std::nullopt;
+    const bool allowCalledInLoop = !compactForJit_ && facts.calledInLoop;
+    if (!facts.isHelper && !allowCalledInLoop &&
         (block >= facts.inLoop.size() || !facts.inLoop[block])) {
         return std::nullopt;
     }
@@ -835,10 +838,11 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
     plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
     plan.block = block;
     plan.index = index;
-    constexpr int32_t kMaxStaticSlot = static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + 34;
+    const int32_t maxStaticSlot =
+        static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
     for (const auto& [slot, count] : it->second.slotCounts) {
         (void)count;
-        if (slot < 0 || slot >= kMaxStaticSlot) return std::nullopt;
+        if (slot < 0 || slot >= maxStaticSlot) return std::nullopt;
         plan.shapes.push_back(ShapeSlot{std::string(), slot, false});
     }
     if (plan.shapes.empty()) return std::nullopt;

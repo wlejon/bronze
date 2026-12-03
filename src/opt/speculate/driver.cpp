@@ -183,10 +183,10 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
         stats.loopEntryPoints += placeLoopEntries(ctx, plan.sites);
 
         // S+: G again, rewritten optimistically, kept when that made an
-        // optimistic exit (optimistic.h). Enabled for staticFallback as well
-        // so `PropSlotRead`/`PropSlotWrite` misses exit cleanly to S rather
-        // than merging a `LocSet::all()` generic arm into every join.
-        {
+        // optimistic exit (optimistic.h). Skipped under compactStaticForJit
+        // (standalone tiered JIT with no harvest) so live background compiles
+        // avoid cloning and compiling duplicate S+ bodies.
+        if (!(options.compactStaticForJit && profile.harvest() == nullptr)) {
             il::Function optimistic = generic;
             optimistic.name = module.functions[g].name + kOptimisticSuffix;
             optimistic.isExported = false;

@@ -351,6 +351,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
         optOpts.verify = false;
         optOpts.diags = &diags;
         optOpts.speculate.staticFallback = true;
+        optOpts.speculate.compactStaticForJit = true;
         optOpts.inlining.enabled = (nFns <= 600);
         optOpts.redundancyOnlySpeculated = (nFns > 600);
         const opt::OptimizeResult optRes = opt::optimizeModule(*ilModule, nullptr, optOpts);

@@ -102,7 +102,7 @@ constexpr uint32_t kSmallCallee = 24;
 constexpr uint32_t kSelfCallee = 64;           // direct self-recursion cap
 constexpr uint32_t kSelfHotCallee = 96;        // direct self-recursion cap when hot
 constexpr uint32_t kLargeCallee = 120;         // depth == 0, multi-site, non-hot
-constexpr uint32_t kHotCallee = 320;           // depth == 0, multi-site, hot
+constexpr uint32_t kHotCallee = 240;           // depth == 0, multi-site, hot
 constexpr uint32_t kHighFanoutSites = 8;       // callee called from >= 8 sites
 constexpr uint32_t kHighFanoutCallee = 110;    // depth == 0 cap for high-fanout callees
 constexpr uint32_t kSingleSiteCallee = 300;    // depth == 0, single call site, non-hot

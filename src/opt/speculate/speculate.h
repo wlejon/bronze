@@ -56,6 +56,10 @@ struct SpeculateOptions {
     bool staticFallback = false;
     // Optional cap on static fallback kernel functions (0 = default cap).
     uint32_t maxStaticKernels = 0;
+    // When true under staticFallback (standalone tiered JIT), keep PropSlot
+    // diamonds compact (loop/helper-only, lower slot cap) and skip redundant
+    // S+ cloning so live background Tier-2/OSR compiles stay fast.
+    bool compactStaticForJit = false;
 };
 
 struct SpeculateStats {

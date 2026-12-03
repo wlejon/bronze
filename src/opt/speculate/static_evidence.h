@@ -24,7 +24,8 @@ inline constexpr int32_t kNoViewKind = -2;
 
 class StaticEvidence {
 public:
-    explicit StaticEvidence(const il::Module& module, uint32_t maxKernels = 0);
+    explicit StaticEvidence(const il::Module& module, uint32_t maxKernels = 0,
+                            bool compactForJit = false);
 
     bool isEligible(uint32_t fn) const {
         return fn < eligible_.size() && eligible_[fn] != 0;
@@ -42,6 +43,7 @@ public:
         bool hasBigInt = false;
         bool isHelper = false;
         bool calledInLoop = false;
+        uint32_t blockCount = 0;
         std::vector<il::Type> types;        // by ValueId
         std::vector<uint8_t> inLoop;        // by BlockId
         std::vector<uint8_t> valTag;        // by ValueId (ValTag)
@@ -158,6 +160,7 @@ private:
 
     const il::Module& module_;
     uint32_t maxKernels_ = 0;
+    bool compactForJit_ = false;
     std::vector<int32_t> fnEnvDepthToMod_;
     std::unordered_map<uint32_t, EnvSlotFact> envSlots_;
     std::unordered_map<uint32_t, PropFact> propFacts_;

@@ -64,7 +64,8 @@ Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, c
     }
     if (options.minEntries != 0) minEntries_ = options.minEntries;
     if (harvest_ == nullptr && options.staticFallback && profile.harvest() == nullptr) {
-        static_ = std::make_unique<StaticEvidence>(module_, options.maxStaticKernels);
+        static_ = std::make_unique<StaticEvidence>(module_, options.maxStaticKernels,
+                                                   options.compactStaticForJit);
     }
 }
 

@@ -62,8 +62,8 @@ void recordSlot(std::vector<std::pair<int32_t, uint32_t>>& slots, bool& conflict
 
 }  // namespace
 
-StaticEvidence::StaticEvidence(const il::Module& module, uint32_t maxKernels)
-    : module_(module), maxKernels_(maxKernels) {
+StaticEvidence::StaticEvidence(const il::Module& module, uint32_t maxKernels, bool compactForJit)
+    : module_(module), maxKernels_(maxKernels), compactForJit_(compactForJit) {
     scanModuleFacts();
     scanProtoMethods();
     scanConstructorsAndReturns();
@@ -642,7 +642,8 @@ void StaticEvidence::selectEligibleFunctions() {
         const il::Function& fn = module_.functions[f];
         if (!functionMaySpeculate(fn)) continue;
         if ((fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) continue;
-        if (countInsts(fn) > kMaxStaticFnInsts) continue;
+        const uint32_t maxFnInsts = compactForJit_ ? 2800u : kMaxStaticFnInsts;
+        if (countInsts(fn) > maxFnInsts) continue;
 
         const Cfg cfg(fn);
         const DomTree dom(cfg);
