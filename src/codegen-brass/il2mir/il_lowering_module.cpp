@@ -442,6 +442,8 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         const Type cell_params[] = {Type::i64(), Type::i64(), Type::i64()};
         build_elem_cell_stub(
             make_stub(module_sym(kElemCellStub), Type::i64(), Span<const Type>(cell_params, 3)));
+        build_has_prop_stub(
+            make_stub(module_sym(kHasPropCellStub), Type::i32(), Span<const Type>(cell_params, 3)));
         build_elem_get_stub(
             make_stub(module_sym(kElemGetStub), Type::i64(), Span<const Type>(cell_params, 2)));
         const Type io_walk_params[] = {Type::i64(), Type::i64(), Type::i64()};

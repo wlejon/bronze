@@ -146,6 +146,7 @@ bronze_add_module(runtime
         rt_global.cpp
         rt_reflect.cpp
         rt_instanceof.cpp
+        rt_has_property.cpp
         rt_operator.cpp
         rt_numeric.cpp
         rt_key.cpp

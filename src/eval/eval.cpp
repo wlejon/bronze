@@ -317,7 +317,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     compileLock.unlock();
     support::PhaseTimer timer(evalTimingsEnabled(), 2);
     const bool standaloneJit = options.livesForProcess && options.moduleHandleOut == nullptr &&
-                               !options.moduleRegistry && !options.publishTopLevel;
+                               !options.moduleRegistry && !options.classicScript;
     if (!ilModule) {
         ilModule = detail::lowerProgram(*astModule, options, in, resName, diags, sources,
                                         /*aheadOfTime=*/evidence || standaloneJit);

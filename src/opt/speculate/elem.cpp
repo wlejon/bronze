@@ -233,6 +233,52 @@ void rewriteElem(RewriteContext& ctx, const SitePlan& plan) {
 
     if (plan.kind == SiteKind::ElemRead) {
         assert(site.type == il::Type::Dynamic);
+        if (plan.mixedArrayView) {
+            const ValueId x = indexValue(b, plan, index);
+            const il::Type vType = typedValueType(plan.viewKind);
+            const BlockId viewBlk = b.newBlock();
+            const BlockId arrBlk = b.newBlock();
+            const BlockId join = b.newBlock();
+            const ValueId joined = b.addParam(join, il::Type::F64);
+            const ValueId isTyped = b.emit(il::Op::IsTypedArray, il::Type::Bool, {array}, plan.viewKind);
+            b.branch(isTyped, viewBlk, {}, arrBlk, {});
+
+            b.moveTo(viewBlk);
+            const ValueId vlen = b.emit(il::Op::TypedLength, il::Type::I32, {array});
+            b.guard(b.emit(il::Op::InBounds, il::Type::Bool, {x, vlen}));
+            const ValueId tv = b.emit(il::Op::TypedLoad, vType, {array, x}, plan.viewKind);
+            const ValueId tf64 =
+                vType == il::Type::F64 ? tv : b.emit(il::Op::I32ToF64, il::Type::F64, {tv});
+            b.jump(join, {tf64});
+
+            b.moveTo(arrBlk);
+            const bool constant = plan.constIndex != kNoConstIndex;
+            b.guard(b.emit(il::Op::IsDenseArray, il::Type::Bool, {array},
+                           (constant ? plan.constBound : il::kDenseDynamic) | il::kDenseNumbers));
+            if (!constant) {
+                const ValueId alen = b.emit(il::Op::ArrayLength, il::Type::I32, {array});
+                b.guard(b.emit(il::Op::InBounds, il::Type::Bool, {x, alen}));
+            }
+            il::Instruction load;
+            load.op = il::Op::ElemLoad;
+            load.type = il::Type::Dynamic;
+            load.operands = {array, x};
+            load.immI32 = il::kElemLoadNumber;
+            const ValueId av = b.emitInst(std::move(load));
+            const ValueId af64 = b.emit(il::Op::UnboxF64, il::Type::F64, {av});
+            b.jump(join, {af64});
+
+            b.moveTo(join);
+            il::Instruction boxed;
+            boxed.op = il::Op::Box;
+            boxed.type = il::Type::Dynamic;
+            boxed.boxType = il::Type::F64;
+            boxed.operands = {joined};
+            b.emitResult(std::move(boxed));
+            b.finish();
+            ++ctx.stats.elementReads;
+            return;
+        }
         if (typed) {
             const il::Type type = typedValueType(plan.viewKind);
             ValueId v = il::kNoValue;

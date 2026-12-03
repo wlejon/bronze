@@ -318,6 +318,21 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
         makeBoolConstant(inst, *owns);
         ++ctx_.stats.testsFolded;
         changed_ = true;
+    } else if (inst.op == Op::ElemLoad && inst.result != kNoValue && inst.type == il::Type::Dynamic &&
+               inst.operands.size() == 2) {
+        if (const il::Instruction* lit = readOnlyFreshArrayLit(inst.operands[0])) {
+            const il::Instruction* idxInst = values_.defIs(inst.operands[1], Op::ConstI32);
+            if (idxInst != nullptr && idxInst->immI32 >= 0 &&
+                static_cast<size_t>(idxInst->immI32) < lit->operands.size()) {
+                const ValueId elem = resolve(lit->operands[static_cast<size_t>(idxInst->immI32)]);
+                const bool numberOk = (inst.immI32 & il::kElemLoadNumber) == 0 || knownNumber(facts_, values_, elem);
+                if (numberOk && defs_.type(elem) == il::Type::Dynamic && availableAt(b, elem, inst)) {
+                    replace(b, i, elem);
+                    ++ctx_.stats.identitiesFolded;
+                    return;
+                }
+            }
+        }
     } else if (inst.op == Op::ArrayLength && inst.result != kNoValue && inst.type == il::Type::I32 &&
                inst.operands.size() == 1) {
         if (const il::Instruction* lit = readOnlyFreshArrayLit(inst.operands[0])) {
@@ -333,24 +348,44 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
         ++ctx_.stats.testsFolded;
         changed_ = true;
     } else if (inst.op == Op::IsDenseArray && inst.result != kNoValue && inst.type == il::Type::Bool &&
-               inst.operands.size() == 1 && facts_.hasAnyDenseArray()) {
+               inst.operands.size() == 1) {
         if (const il::Instruction* lit = readOnlyFreshArrayLit(inst.operands[0])) {
             const bool dyn = (inst.immI32 & il::kDenseDynamic) != 0;
             const int32_t maxIdx = inst.immI32 & il::kDenseIndexMask;
-            const bool boundOk = dyn || maxIdx < static_cast<int32_t>(lit->operands.size());
+            const bool boundOk = (dyn && facts_.hasAnyDenseArray()) ||
+                                 (!dyn && maxIdx < static_cast<int32_t>(lit->operands.size()));
             bool numsOk = (inst.immI32 & il::kDenseNumbers) == 0;
+            ValueId singleUnknown = kNoValue;
+            bool oneUnknown = false;
             if (boundOk && !numsOk) {
                 numsOk = true;
+                bool multiUnknown = false;
                 for (ValueId opd : lit->operands) {
-                    if (!knownNumber(facts_, values_, opd)) {
+                    const ValueId r = resolve(opd);
+                    if (!knownNumber(facts_, values_, r)) {
                         numsOk = false;
-                        break;
+                        if (singleUnknown == kNoValue) {
+                            singleUnknown = r;
+                        } else if (singleUnknown != r) {
+                            multiUnknown = true;
+                            break;
+                        }
                     }
                 }
+                oneUnknown = !numsOk && !multiUnknown && !dyn && lit->operands.size() <= 16 &&
+                             singleUnknown != kNoValue && defs_.type(singleUnknown) == il::Type::Dynamic &&
+                             availableAt(b, singleUnknown, inst);
             }
             if (boundOk && numsOk) {
                 makeBoolConstant(inst, true);
                 ++ctx_.stats.testsFolded;
+                changed_ = true;
+            } else if (oneUnknown) {
+                inst.op = Op::IsNumber;
+                inst.operands = {singleUnknown};
+                inst.immI32 = 0;
+                inst.boxType = il::Type::Void;
+                ++ctx_.stats.identitiesFolded;
                 changed_ = true;
             }
         }

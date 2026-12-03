@@ -220,6 +220,9 @@ struct SitePlan {
     // A typed site that met two element kinds: the other one (tested after
     // `viewKind`), or kDenseArray.
     int32_t otherViewKind = kDenseArray;
+    // An ElemRead that met both dense NUMBERS Arrays and a single TypedArray
+    // element kind (`viewKind`): dispatches `is.typed_array` vs `is.dense_array`.
+    bool mixedArrayView = false;
     int32_t constIndex = kNoConstIndex;
     // A dense constant-index access: the largest constant index planned for
     // the same receiver, which its dense-array test covers.

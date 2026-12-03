@@ -1,0 +1,5 @@
+mixed_sroa: 4826250
+array_lit: 128250 1x6
+proto_clone: 44100
+in_op: 11700 true,true,false,true true,false,true,false true,true,false,3
+instanceof: 7000 9

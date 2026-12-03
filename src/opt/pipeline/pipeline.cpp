@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -225,6 +226,26 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
     for (il::Function& fn : module.functions) {
         fn.inlinedLoopEntries = {};
         fn.replacedBy = {};
+    }
+    // Give every inlined/duplicated site-cell instruction in speculated copies
+    // its own dedicated cell so distinct inlined call sites (e.g. `getArg(o, k)`
+    // across 4 keys) do not thrash a single shared cell.
+    if (anySpeculated) {
+        std::unordered_set<uint32_t> seenCellSites;
+        for (il::Function& fn : module.functions) {
+            for (il::Block& block : fn.blocks) {
+                for (il::Instruction& inst : block.instructions) {
+                    if ((inst.op == il::Op::In || inst.op == il::Op::ElemGet ||
+                         inst.op == il::Op::InstanceOf || inst.op == il::Op::SuperGet) &&
+                        inst.slowSite != il::Instruction::kNoSlowSite) {
+                        if (!seenCellSites.insert(inst.slowSite).second && fn.isSpeculated()) {
+                            inst.slowSite = module.slowSiteCount;
+                            module.slowSiteCount += il::kSlowSiteArms;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (!verified(module, options, "after representation selection")) result.ok = false;

@@ -62,7 +62,7 @@ void rewritePropSlot(RewriteContext& ctx, const SitePlan& plan) {
     const ValueId object = site.operands[0];
 
     const BlockId join = b.newBlock();
-    const BlockId other = b.genericArm(join, {}, /*mayLeave=*/true);
+    const BlockId other = b.genericArm(join, {}, /*mayLeave=*/false);
     if (!write) b.resultParam(join);
 
     const BlockId tests = b.newBlock();

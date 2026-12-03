@@ -178,6 +178,9 @@ public:
     // `key in obj` (i32): an Array's present element below its length is
     // true inline, everything else bronze_has_property's.
     Value* lower_has_elem(Builder& b, Value* obj, Value* key);
+    // `obj instanceof ctor` (i32): inline site-cell memo + TLS mega_instanceof
+    // probe in hot code, falling back to __bronze_instanceof_stub on miss.
+    Value* lower_instanceof(Builder& b, Value* obj, Value* ctor);
     // `a.push(...v)` / `a.pop()` on an Array at the bare array shape with room
     // (il_elem_lowering.cpp); anything else branches to `miss`. The result
     // is the call's. `known_number`: values are Numbers (array.push with

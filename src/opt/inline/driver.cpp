@@ -326,6 +326,14 @@ std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<
                               InlineStats& stats) {
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
         if (a.loopDepth != b.loopDepth) return a.loopDepth > b.loopDepth;
+        const bool aSmall = a.size <= kSmallCallee;
+        const bool bSmall = b.size <= kSmallCallee;
+        if (aSmall != bSmall) return aSmall;
+        if (!aSmall && a.count && b.count && (*a.count > 0 || *b.count > 0)) {
+            const unsigned __int128 lhs = static_cast<unsigned __int128>(*a.count) * b.size;
+            const unsigned __int128 rhs = static_cast<unsigned __int128>(*b.count) * a.size;
+            if (lhs != rhs) return lhs > rhs;
+        }
         if (a.size != b.size) return a.size < b.size;
         if (a.block != b.block) return a.block < b.block;
         return a.index < b.index;
@@ -336,6 +344,8 @@ std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<
     const uint32_t budget = budgetOf(kMinGrowth);
     const uint32_t hotBudget = budgetOf(kHotGrowth);
     const uint32_t callerCanon = canonicalFn(module, c);
+    const bool callerInlinable =
+        callerCanon < callSites.size() && callSites[callerCanon] > 0 && callerSize <= kHotCallee;
     uint32_t size = callerSize;
     std::vector<Candidate> chosen;
     for (const Candidate& cand : candidates) {
@@ -343,7 +353,9 @@ std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<
         const bool hot = cand.count && total != 0 && *cand.count * kHotShare >= total;
         const bool neverRan = cand.count && *cand.count == 0;
         const bool rare = cand.size <= kSmallRareCallee ? cand.veryRare : cand.rare;
-        if (!small && !hot && !neverRan && rare) {
+        const bool blockHotRare = callerInlinable && cand.loopDepth == 0 && cand.size > kSmallRareCallee &&
+                                  cand.rare && size + cand.size > kHotCallee;
+        if (!small && (!hot || blockHotRare) && !neverRan && rare) {
             ++stats.refusedRare;
             trace(module, c, size, cand, "rare");
             continue;

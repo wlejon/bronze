@@ -348,7 +348,7 @@ cache::Digest programKey(std::string_view processMaterial, const EvalOptions& op
     k.field(options.classicScript ? "classic:" + options.classicScriptMarker : "unit");
     k.field(options.publishTopLevel ? "publish-top" : "own-top");
     if (options.livesForProcess && options.moduleHandleOut == nullptr && !options.moduleRegistry &&
-        !options.publishTopLevel) {
+        !options.classicScript) {
         k.field("standalone-jit-aot-lower");
     }
     for (const auto& ext : modOpts.extraExtensions) k.field("ext:" + ext);

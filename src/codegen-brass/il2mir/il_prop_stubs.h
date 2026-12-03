@@ -44,6 +44,11 @@ void build_method_call_stub(Function* fn);
 constexpr const char* kElemCellStub = "__bronze_elem_cell_stub";
 void build_elem_cell_stub(Function* fn);
 
+// (i64 key, i64 obj, i64 cell) -> i32: `key in obj` whose inline way-0 site
+// cell missed: tests way-1 of the cell, then delegates to bronze_has_property_cell.
+constexpr const char* kHasPropCellStub = "__bronze_has_prop_stub";
+void build_has_prop_stub(Function* fn);
+
 // (i64 obj, i64 ctor, i64 cell) -> i32: an `instanceof` with a site cell
 // (elem_cells.h): the cell's answer or mega_instanceof hit, else walk_sym.
 constexpr const char* kInstanceofStub = "__bronze_instanceof_stub";

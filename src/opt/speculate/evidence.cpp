@@ -188,12 +188,12 @@ void Evidence::shareConstBounds(const il::Function& fn, FunctionPlan& plan) cons
     std::unordered_map<ValueId, int32_t> bound;
     auto receiver = [&](const SitePlan& p) { return fn.blocks[p.block].instructions[p.index].operands[0]; };
     for (const SitePlan& p : plan.sites) {
-        if (p.grow || p.constIndex == kNoConstIndex || p.viewKind != kDenseArray) continue;
+        if (p.grow || p.constIndex == kNoConstIndex || (p.viewKind != kDenseArray && !p.mixedArrayView)) continue;
         int32_t& k = bound.try_emplace(receiver(p), p.constIndex).first->second;
         k = std::max(k, p.constIndex);
     }
     for (SitePlan& p : plan.sites) {
-        if (!p.grow && p.constIndex != kNoConstIndex && p.viewKind == kDenseArray) {
+        if (!p.grow && p.constIndex != kNoConstIndex && (p.viewKind == kDenseArray || p.mixedArrayView)) {
             p.constBound = bound.at(receiver(p));
         }
     }
@@ -297,7 +297,15 @@ std::optional<SitePlan> Evidence::planPropRead(uint32_t /*fn*/, const il::Instru
         if (h->ways.front().form == "absent") return std::nullopt;
         // More receivers than the ways held, or some no way could: what the
         // ways show is a sample, so the site tests slots, not shapes.
-        if (h->full || h->uncached > kMaxUncachedReceivers) {
+        // Own ways on a `used_as_prototype` shape (`*proto*:<shape>`) cannot
+        // fill a ShapeCell, so route them to slot-keyed reads (`shape.has_own`)
+        // which work on prototype shapes too.
+        const auto hasProtoOwn = [&] {
+            return std::any_of(h->ways.begin(), h->ways.end(), [](const spec::HarvestWay& w) {
+                return w.form == "own" && w.receiver.rfind("*proto*:", 0) == 0;
+            });
+        };
+        if (h->full || h->uncached > kMaxUncachedReceivers || hasProtoOwn()) {
             for (const spec::HarvestWay& way : h->ways) {
                 if (way.form == "own") names.push_back(way.receiver);
             }
@@ -357,7 +365,9 @@ std::optional<SitePlan> Evidence::planSlotKeyed(SiteKind kind, const std::vector
     // whose shape lacks the key as needed is one more receiver the generic arm
     // answers.
     for (const std::string& name : names) {
-        const std::optional<ShapeName> shape = parseShapeName(name);
+        const std::string stripped =
+            (kind == SiteKind::PropSlotRead && name.rfind("*proto*:", 0) == 0) ? name.substr(8) : name;
+        const std::optional<ShapeName> shape = parseShapeName(stripped);
         if (!shape) continue;
         const std::optional<int32_t> slot =
             kind == SiteKind::PropSlotWrite ? writableSlot(*shape, key) : ownSlot(*shape, key);
@@ -608,6 +618,35 @@ std::optional<SitePlan> Evidence::planElem(const il::Instruction& inst, const Si
     const uint64_t views = slowCount(site + kElemArmView);
     const bool isWrite = inst.op == il::Op::ElemSet || inst.op == il::Op::PropSet;
     if (grow && (!isWrite || views != 0)) return std::nullopt;
+    if (array && views != 0 && !grow && !isWrite) {
+        // Mixed dense NUMBERS Array + single TypedArray kind read: because
+        // kElemArmKindBit0 shares kElemArmNoNumbers's slot, n0 == 0 proves both
+        // code bit 0 == 0 (Float32/Int32/Uint16/Uint8) and every Array held Numbers.
+        const uint64_t n0 = slowCount(site + kElemArmKindBit0);
+        const uint64_t n1 = slowCount(site + kElemArmKindBit1);
+        const uint64_t n2 = slowCount(site + kElemArmKindBit2);
+        if (n0 != 0 || (n1 != 0 && n1 != views) || (n2 != 0 && n2 != views)) return std::nullopt;
+        const uint32_t code = (n1 == views ? 2u : 0u) | (n2 == views ? 4u : 0u);
+        SitePlan plan;
+        plan.kind = SiteKind::ElemRead;
+        plan.block = block;
+        plan.index = index;
+        plan.mixedArrayView = true;
+        plan.viewKind = kElemViewKinds[code];
+        plan.numbers = true;
+        const bool keyed = inst.op == il::Op::ElemGet;
+        if (!keyed) {
+            const std::optional<int32_t> k = indexKey(module_.keyConstants[inst.keyIndex]);
+            if (!k || *k > il::kDenseIndexMask) return std::nullopt;
+            plan.constIndex = *k;
+        }
+        const size_t operands = keyed ? 2u : 1u;
+        if (inst.operands.size() != operands || inst.type != il::Type::Dynamic) return std::nullopt;
+        for (ValueId v : inst.operands) {
+            if (refs.type(v) != il::Type::Dynamic) return std::nullopt;
+        }
+        return plan;
+    }
     if ((array || grow) == (views != 0)) return std::nullopt;
 
     SitePlan plan;

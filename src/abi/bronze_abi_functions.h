@@ -40,6 +40,7 @@
     /* IsArray (7.2.2) of a proxy, the case Array.isArray does not answer inline. */ \
     X(bronze_rt_is_array,         BRONZE_ABI_BOOL, (BRONZE_ABI_U64)) \
     X(bronze_has_property,        BRONZE_ABI_BOOL, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_has_property_cell,   BRONZE_ABI_BOOL, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_MU64)) \
     X(bronze_to_int32,            BRONZE_ABI_I32,  (BRONZE_ABI_U64)) \
     X(bronze_to_int32_f64,        BRONZE_ABI_I32,  (BRONZE_ABI_F64)) \
     X(bronze_to_uint8_clamp_f64,  BRONZE_ABI_I32,  (BRONZE_ABI_F64)) \

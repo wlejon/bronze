@@ -892,14 +892,7 @@ bool lower_ops_instruction(
         case BronzeOp::InstanceOf: {
             Value* op0 = lowering->ensure_type(get_opd(0), Type::i64(), b);
             Value* op1 = lowering->ensure_type(get_opd(1), Type::i64(), b);
-            // A site with a cell (elem_cells.h) asks the module's stub, which
-            // answers a plain receiver the cell has seen without a call.
-            if (Value* cell = lowering->prop_lowering().elem_cell(b)) {
-                res_val = b.build_call(lowering->prop_lowering().stub_sym(kInstanceofStub), Type::i32(), {op0, op1, cell});
-            } else {
-                res_val = b.build_call("bronze_instanceof", Type::i32(), {op0, op1});
-                res_val = b.build_and(res_val, b.build_iconst_i32(1));
-            }
+            res_val = lowering->prop_lowering().lower_instanceof(b, op0, op1);
             if (lowering) lowering->note_boolean(res_val);
             return true;
         }

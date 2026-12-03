@@ -317,52 +317,6 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
     return result;
 }
 
-// `key in obj`: an index an Array holds as an own element (below its length,
-// no hole) is own whatever the chain, so HasProperty is true; past the length,
-// a hole, any other receiver or key ask bronze_has_property.
-Value* PropertyLoweringHelper::lower_has_elem(Builder& b, Value* obj, Value* key) {
-    const ElemIndex ei = elem_index(b, key);
-    BasicBlock* cur = b.current_block();
-    const std::string prefix = "has_elem_" + std::to_string(cur->parent()->next_block_id());
-    BasicBlock* bb_obj = b.append_block(prefix + "_obj");
-    BasicBlock* bb_arr = b.append_block(prefix + "_arr");
-    BasicBlock* bb_load = b.append_block(prefix + "_load");
-    BasicBlock* bb_slow = b.append_block(prefix + "_slow");
-    BasicBlock* bb_merge = b.append_block(prefix + "_merge");
-    Value* result = b.add_block_param(bb_merge, Type::i32());
-    bb_slow->set_cold();
-
-    b.position_at_end(cur);
-    Value* ptr = object_address(b, obj);
-    Value* is_obj = is_object_address(b, ptr);
-    b.build_br_if(ei.ok ? b.build_and(is_obj, ei.ok) : is_obj, bb_obj, bb_slow);
-
-    b.position_at_end(bb_obj);
-    Value* header = b.build_load(Type::i32(), ptr, 0);
-    b.build_br_if(b.build_eq(header, b.build_iconst_i32(kArrayHeaderLow)), bb_arr, bb_slow);
-
-    b.position_at_end(bb_arr);
-    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
-    Value* is_bare = b.build_eq(shape, tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
-    Value* mask = b.build_select(is_bare, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF),
-                                 tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF));
-    Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
-    Value* has_elems = b.build_eq(b.build_and(elems, mask), iconst(b, kObjectTagBits));
-    Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
-    b.build_br_if(b.build_and(has_elems, b.build_ult(ei.idx, len)), bb_load, bb_slow);
-
-    b.position_at_end(bb_load);
-    Value* elem = array_element_load(b, array_elements(b, ptr), b.build_zext_i64(ei.idx));
-    b.build_br_if(b.build_eq(elem, iconst(b, BRONZE_ABI_HOLE_BITS)), bb_slow, {}, bb_merge, {b.build_iconst_i32(1)});
-
-    b.position_at_end(bb_slow);
-    Value* answer = b.build_call("bronze_has_property", Type::i32(), {boxed_elem_key(b, key), obj});
-    b.build_br(bb_merge, {b.build_and(answer, b.build_iconst_i32(1))});
-
-    b.position_at_end(bb_merge);
-    return result;
-}
-
 // A write: an Array's element below its length stored inline, or one
 // appended at its length within its capacity, at the bare array shape (no
 // named property, no integrity level) with no index hazard; a typed array's

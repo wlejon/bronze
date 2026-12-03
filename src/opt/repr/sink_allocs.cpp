@@ -243,14 +243,30 @@ bool isShapeTestOp(Op op) {
     return op == Op::PtrEq || op == Op::ShapeIn || op == Op::ShapeHasOwn;
 }
 
-bool isKnownNumberValue(const il::Function& fn, const DefUse& defs, ValueId v) {
+bool isKnownNumberValue(const il::Function& fn, const DefUse& defs, const DomTree& dom, BlockId atBlock, ValueId v) {
     const il::Type t = defs.type(v);
     if (t == il::Type::F64 || t == il::Type::I32) return true;
     const DefSite d = defs.def(v);
-    if (d.kind != DefSite::Kind::Instruction) return false;
-    const il::Instruction& inst = fn.blocks[d.block].instructions[d.index];
-    if (inst.op == Op::Box && (inst.boxType == il::Type::F64 || inst.boxType == il::Type::I32)) return true;
-    if (inst.op == Op::ElemLoad && (inst.immI32 & il::kElemLoadNumber) != 0) return true;
+    if (d.kind == DefSite::Kind::Instruction) {
+        const il::Instruction& inst = fn.blocks[d.block].instructions[d.index];
+        if (inst.op == Op::Box && (inst.boxType == il::Type::F64 || inst.boxType == il::Type::I32)) return true;
+        if (inst.op == Op::ElemLoad && (inst.immI32 & il::kElemLoadNumber) != 0) return true;
+        if (inst.op == Op::SlotLoad && inst.boxType == il::Type::F64) return true;
+    }
+    for (BlockId b = dom.idom(atBlock); b != kNoBlock && b != atBlock; b = dom.idom(b)) {
+        const auto& insts = fn.blocks[b].instructions;
+        if (insts.size() < 2) continue;
+        const il::Instruction& term = insts.back();
+        if (term.op != Op::Branch || term.operands.size() != 1) continue;
+        if (!dom.dominates(term.target.block, atBlock) || term.target.block == term.elseTarget.block) continue;
+        const ValueId cond = term.operands[0];
+        for (const il::Instruction& inst : insts) {
+            if (inst.result == cond && (inst.op == Op::IsNumber || inst.op == Op::IsI32) &&
+                inst.operands.size() == 1 && inst.operands[0] == v) {
+                return true;
+            }
+        }
+    }
     return false;
 }
 
@@ -292,6 +308,8 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
 
     std::vector<FoldBranch> folds;
     std::vector<uint8_t> markBlock(fn.blocks.size(), 0);
+    std::vector<ValueId> elemRepl(fn.valueCount, kNoValue);
+    bool anyElemRepl = false;
 
     auto collectGuardBranches = [&](ValueId cond, std::vector<FoldBranch>& localFolds) -> bool {
         for (const UseSite& cu : defs.uses(cond)) {
@@ -319,21 +337,24 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
             if (v == kNoValue || v >= fn.valueCount || !alias.isFreshUnescaped(v)) continue;
 
             std::vector<FoldBranch> localFolds;
+            std::vector<std::pair<ValueId, ValueId>> localElemRepl;
             bool ok = true;
             if (allocInst.op == Op::ArrayLiteral) {
                 bool allNumberOperands = true;
                 for (ValueId opd : allocInst.operands) {
-                    if (!isKnownNumberValue(fn, defs, opd)) {
+                    if (!isKnownNumberValue(fn, defs, dom, b, opd)) {
                         allNumberOperands = false;
                         break;
                     }
                 }
                 bool allNumberStores = true;
+                bool hasAnyStore = false;
                 for (const UseSite& u : defs.uses(v)) {
                     if (!cfg.reachable(u.block) || exit[u.block]) continue;
                     const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
+                    if (isPrivateStore(uInst)) hasAnyStore = true;
                     if (uInst.op == Op::ElemStore && (uInst.immI32 & il::kStoreNumber) == 0) {
-                        if (uInst.operands.size() < 3 || !isKnownNumberValue(fn, defs, uInst.operands[2])) {
+                        if (uInst.operands.size() < 3 || !isKnownNumberValue(fn, defs, dom, u.block, uInst.operands[2])) {
                             allNumberStores = false;
                         }
                     }
@@ -346,6 +367,24 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
                     }
                     const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
                     if (isPrivateStore(uInst)) continue;
+                    if (!hasAnyStore && uInst.op == Op::ElemLoad && uInst.result != kNoValue &&
+                        uInst.type == il::Type::Dynamic && uInst.operands.size() == 2) {
+                        const DefSite idxDef = defs.def(uInst.operands[1]);
+                        if (idxDef.kind == DefSite::Kind::Instruction) {
+                            const il::Instruction& idxInst = fn.blocks[idxDef.block].instructions[idxDef.index];
+                            if (idxInst.op == Op::ConstI32 && idxInst.immI32 >= 0 &&
+                                static_cast<size_t>(idxInst.immI32) < allocInst.operands.size()) {
+                                const ValueId elem = allocInst.operands[static_cast<size_t>(idxInst.immI32)];
+                                const bool numsOk = (uInst.immI32 & il::kElemLoadNumber) == 0 ||
+                                                    isKnownNumberValue(fn, defs, dom, u.block, elem);
+                                if (numsOk && defs.type(elem) == il::Type::Dynamic &&
+                                    valueReaches(cfg, dom, b, u.block)) {
+                                    localElemRepl.emplace_back(uInst.result, elem);
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     if ((uInst.op == Op::IsPlainArray || uInst.op == Op::IsArray) && uInst.result != kNoValue) {
                         if (!collectGuardBranches(uInst.result, localFolds)) {
                             ok = false;
@@ -359,7 +398,8 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
                         const bool boundOk = dyn || maxIdx < static_cast<int32_t>(allocInst.operands.size());
                         const bool numsOk = (uInst.immI32 & il::kDenseNumbers) == 0 ||
                                             (allNumberOperands && allNumberStores);
-                        if (!boundOk || !numsOk || !hasDominatingDenseProof(fn, dom, exit, u.block, v) ||
+                        if (!boundOk || !numsOk ||
+                            ((hasAnyStore || dyn) && !hasDominatingDenseProof(fn, dom, exit, u.block, v)) ||
                             !collectGuardBranches(uInst.result, localFolds)) {
                             ok = false;
                             break;
@@ -403,17 +443,29 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
                     if (!ok) break;
                 }
             }
-            if (!ok || localFolds.empty()) continue;
+            if (!ok || (localFolds.empty() && localElemRepl.empty())) continue;
             for (const FoldBranch& f : localFolds) {
                 if (!markBlock[f.block]) {
                     markBlock[f.block] = 1;
                     folds.push_back(f);
                 }
             }
+            for (const auto& [fromV, toV] : localElemRepl) {
+                if (fromV < elemRepl.size() && elemRepl[fromV] == kNoValue) {
+                    elemRepl[fromV] = toV;
+                    anyElemRepl = true;
+                }
+            }
         }
     }
 
-    if (folds.empty()) return false;
+    if (folds.empty() && !anyElemRepl) return false;
+    if (anyElemRepl) {
+        for (ValueId& r : elemRepl) {
+            while (r != kNoValue && r < elemRepl.size() && elemRepl[r] != kNoValue) r = elemRepl[r];
+        }
+        replaceAllUses(fn, elemRepl);
+    }
     for (const FoldBranch& f : folds) {
         il::Instruction& term = fn.blocks[f.block].instructions.back();
         assert(term.op == Op::Branch);

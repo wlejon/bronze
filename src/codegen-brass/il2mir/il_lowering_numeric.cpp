@@ -140,6 +140,10 @@ Value* lower_dynamic_arith(PropertyLoweringHelper& prop, Builder& b, BronzeOp op
         BasicBlock* generic_slow = b.append_block(prefix + "_gen");
         BasicBlock* merge = b.append_block(prefix + "_merge");
         Value* result = b.add_block_param(merge, Type::i64());
+        slow->set_cold();
+        str_both->set_cold();
+        str_chk1->set_cold();
+        str_cat->set_cold();
         generic_slow->set_cold();
 
         b.position_at_end(cur);
