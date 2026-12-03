@@ -326,7 +326,9 @@ uint64_t uint8ToHex(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
         out[i * 2] = kHex[b >> 4];
         out[i * 2 + 1] = kHex[b & 0x0F];
     }
-    return Value::fromString(StringHeader::createLatin1(rtHeap(), out.data(), out.size())).rawBits();
+    return Value::fromString(
+               StringHeader::createLatin1(rtHeap(), out.data(), static_cast<uint32_t>(out.size())))
+        .rawBits();
 }
 
 uint64_t uint8ToBase64(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
@@ -372,7 +374,9 @@ uint64_t uint8ToBase64(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
         out.push_back(tbl[(v >> 6) & 63]);
         if (!opts.omitPadding) out.push_back('=');
     }
-    return Value::fromString(StringHeader::createLatin1(rtHeap(), out.data(), out.size())).rawBits();
+    return Value::fromString(
+               StringHeader::createLatin1(rtHeap(), out.data(), static_cast<uint32_t>(out.size())))
+        .rawBits();
 }
 
 uint64_t uint8FromHex(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {

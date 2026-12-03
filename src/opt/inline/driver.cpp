@@ -245,6 +245,22 @@ struct Candidate {
     bool veryRare = false;          // made on fewer than one in kSmallRareShare of the caller's entries
 };
 
+// count * size exactly, as a 96-bit (hi, lo) pair that compares in order:
+// the ranking's weight per unit of size cross-multiplied, which overflows 64
+// bits for a hot call. Portable where `unsigned __int128` is not (MSVC).
+struct Wide {
+    uint64_t hi;
+    uint64_t lo;
+    bool operator!=(const Wide& o) const { return hi != o.hi || lo != o.lo; }
+    bool operator>(const Wide& o) const { return hi != o.hi ? hi > o.hi : lo > o.lo; }
+};
+Wide mulWide(uint64_t x, uint32_t y) {
+    const uint64_t low = (x & 0xFFFFFFFFu) * y;
+    const uint64_t high = (x >> 32) * y;
+    const uint64_t lo = (high << 32) + low;
+    return {(high >> 32) + (lo < low ? 1u : 0u), lo};
+}
+
 // The calls of `caller` (module function `c`) that may take their callee's
 // body, with what the ranking needs.
 std::vector<Candidate> candidatesOf(const il::Module& module, const il::Function& caller,
@@ -330,8 +346,8 @@ std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<
         const bool bSmall = b.size <= kSmallCallee;
         if (aSmall != bSmall) return aSmall;
         if (!aSmall && a.count && b.count && (*a.count > 0 || *b.count > 0)) {
-            const unsigned __int128 lhs = static_cast<unsigned __int128>(*a.count) * b.size;
-            const unsigned __int128 rhs = static_cast<unsigned __int128>(*b.count) * a.size;
+            const Wide lhs = mulWide(*a.count, b.size);
+            const Wide rhs = mulWide(*b.count, a.size);
             if (lhs != rhs) return lhs > rhs;
         }
         if (a.size != b.size) return a.size < b.size;
