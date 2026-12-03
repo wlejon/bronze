@@ -320,7 +320,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
                                !options.moduleRegistry && !options.classicScript;
     if (!ilModule) {
         ilModule = detail::lowerProgram(*astModule, options, in, resName, diags, sources,
-                                        /*aheadOfTime=*/evidence || standaloneJit);
+                                        /*aheadOfTime=*/evidence);
         if (!ilModule) return nullptr;
 
         if (store && store->deps && !store->deps->usedCustomLoader) {
@@ -345,15 +345,14 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     config.livesForProcess = options.moduleHandleOut != nullptr || share || options.livesForProcess;
     config.harvestEvidence = evidence;
 
-    if (standaloneJit && !evidence && ilModule->functions.size() <= 8000) {
+    if (standaloneJit && !evidence && ilModule->functions.size() <= 3200) {
         const size_t nFns = ilModule->functions.size();
         opt::OptimizeOptions optOpts;
         optOpts.verify = false;
         optOpts.diags = &diags;
         optOpts.speculate.staticFallback = true;
-        optOpts.speculate.maxStaticKernels = (nFns > 3200) ? 16 : 24;
-        optOpts.inlining.enabled = (nFns <= 3200);
-        optOpts.redundancyOnlySpeculated = (nFns > 300);
+        optOpts.inlining.enabled = (nFns <= 600);
+        optOpts.redundancyOnlySpeculated = (nFns > 600);
         const opt::OptimizeResult optRes = opt::optimizeModule(*ilModule, nullptr, optOpts);
         if (!optRes.ok) return nullptr;
         timer.mark("opt");
