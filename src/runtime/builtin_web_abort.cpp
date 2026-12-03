@@ -210,14 +210,7 @@ uint64_t abortSignalStaticAny(uint64_t, uint64_t, uint32_t argc, const uint64_t*
 
 uint64_t abortControllerCtorImpl(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     Rooted<Value> self{Value(thisBits)};
-    Shape* instShape = webBuiltins().abortControllerCtor.asObject<FunctionHeader>()->instance_shape;
-    if (self.get().isObject() &&
-        self.get().asObject<HeapObjectHeader>()->flags == HeapKind::Plain &&
-        self.get().asObject<ObjectHeader>()->shape != nullptr &&
-        self.get().asObject<ObjectHeader>()->shape->root != nullptr) {
-        instShape = rtRootShapeForPrototype(
-            self.get().asObject<ObjectHeader>()->shape->root->prototype);
-    }
+    Shape* instShape = subclassShapeOr(thisBits, webBuiltins().abortControllerCtor);
     ObjectHeader* inst = ObjectHeader::createWithInternalSlots(
         rtHeap(), rtArena(), instShape, ControllerSlot::kCount);
     inst->header.flags = HeapKind::Plain;

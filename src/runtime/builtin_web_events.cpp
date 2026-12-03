@@ -6,6 +6,7 @@
 
 #include "abi/bronze_abi.h"
 #include "runtime/array.h"
+#include "runtime/builtin_object.h"
 #include "runtime/exception.h"
 #include "runtime/fn.h"
 #include "runtime/gc.h"
@@ -502,6 +503,31 @@ bool dispatchEventOnTarget(Rooted<Value>& target, Rooted<Value>& ev) {
     args.set(0, ev.get());
     const uint64_t res = eventTargetDispatch(0, target.get().rawBits(), 1, args.data());
     return bronze_truthy(res) != 0;
+}
+
+// For the builtins whose instances come from a shared creator (URL, Headers,
+// the Writable / Transform / Compression streams), which cannot take a shape
+// from subclassShapeOr: `super()` takes the object the base's body returns as
+// `this`, so a subclass instance must be given NewTarget's prototype after it
+// is built (10.1.14 GetPrototypeFromConstructor), or `new (class extends
+// URL)()` is a plain URL. The receiver the derived construction allocated
+// carries that prototype; a receiver that is no instance of `ctor` (a plain
+// call, `URL.call({})`) leaves the instance as it is.
+void webAdoptSubclassPrototype(Value ctor, Rooted<Value>& receiver, Rooted<Value>& instance) {
+    const Shape* own = ctor.asObject<FunctionHeader>()->instance_shape;
+    const Value r = receiver.get();
+    if (!instance.get().isObject() || !r.isObject() ||
+        r.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) {
+        return;
+    }
+    const Shape* rs = r.asObject<ObjectHeader>()->shape;
+    if (rs == nullptr) return;
+    Rooted<Value> proto{rs->prototypeValue()};
+    if (!proto.get().isObject() || (own && proto.get().rawBits() == own->prototypeValue().rawBits())) {
+        return;
+    }
+    if (!rtOrdinaryHasInstance(ctor, receiver.get())) return;
+    rtObjectSetPrototypeOfOrdinary(instance, proto);
 }
 
 void initEventBuiltins() {

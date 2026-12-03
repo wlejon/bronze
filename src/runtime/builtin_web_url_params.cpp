@@ -460,7 +460,8 @@ void resetLinkedUrlSearchParams(Rooted<Value>& usp, std::string_view query) {
 
 void initUrlParamsBuiltin() {
     auto& w = webBuiltins();
-    buildWebClass("URLSearchParams", uspCtorImpl, 0, w.urlSearchParamsCtor, w.urlSearchParamsProto);
+    buildWebClass("URLSearchParams", webSubclassable<uspCtorImpl, &WebBuiltins::urlSearchParamsCtor>,
+                  0, w.urlSearchParamsCtor, w.urlSearchParamsProto);
     Rooted<Value> proto{w.urlSearchParamsProto};
     setProtoMethod(proto, "append", uspAppend, 2, 2);
     setProtoMethod(proto, "delete", uspDelete, 2, 1);

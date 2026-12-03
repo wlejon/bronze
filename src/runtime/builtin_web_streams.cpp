@@ -738,14 +738,7 @@ uint64_t rsValues(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* ar
 
 uint64_t readableStreamCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     Rooted<Value> self{Value(thisBits)};
-    Shape* instShape = webBuiltins().readableStreamCtor.asObject<FunctionHeader>()->instance_shape;
-    if (self.get().isObject() &&
-        self.get().asObject<HeapObjectHeader>()->flags == HeapKind::Plain &&
-        self.get().asObject<ObjectHeader>()->shape != nullptr &&
-        self.get().asObject<ObjectHeader>()->shape->root != nullptr) {
-        instShape = rtRootShapeForPrototype(
-            self.get().asObject<ObjectHeader>()->shape->root->prototype);
-    }
+    Shape* instShape = subclassShapeOr(thisBits, webBuiltins().readableStreamCtor);
     ObjectHeader* inst = ObjectHeader::createWithInternalSlots(
         rtHeap(), rtArena(), instShape, StreamSlot::kCount);
     inst->header.flags = HeapKind::Plain;

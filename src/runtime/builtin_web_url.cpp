@@ -801,7 +801,8 @@ void syncUrlSearchFromParams(Rooted<Value>& urlObj, std::string_view serializedQ
 void initUrlBuiltins() {
     initUrlParamsBuiltin();
     auto& w = webBuiltins();
-    buildWebClass("URL", urlCtorImpl, 1, w.urlCtor, w.urlProto);
+    buildWebClass("URL", webSubclassable<urlCtorImpl, &WebBuiltins::urlCtor>, 1, w.urlCtor,
+                  w.urlProto);
     {
         Rooted<Value> proto{w.urlProto};
         setProtoAccessor(proto, "href", urlHrefGet, urlHrefSet);

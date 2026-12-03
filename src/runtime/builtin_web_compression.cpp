@@ -256,8 +256,9 @@ uint64_t dsGetWritable(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
 
 void initCompressionBuiltins() {
     auto& w = webBuiltins();
-    buildWebClass("CompressionStream", compressionStreamCtorImpl, 1, w.compressionStreamCtor,
-                  w.compressionStreamProto);
+    buildWebClass("CompressionStream",
+                  webSubclassable<compressionStreamCtorImpl, &WebBuiltins::compressionStreamCtor>, 1,
+                  w.compressionStreamCtor, w.compressionStreamProto);
     {
         Rooted<Value> proto{w.compressionStreamProto};
         setProtoGetter(proto, "readable", csGetReadable);
@@ -265,8 +266,9 @@ void initCompressionBuiltins() {
         w.compressionStreamProto = proto.get();
     }
 
-    buildWebClass("DecompressionStream", decompressionStreamCtorImpl, 1, w.decompressionStreamCtor,
-                  w.decompressionStreamProto);
+    buildWebClass("DecompressionStream",
+                  webSubclassable<decompressionStreamCtorImpl, &WebBuiltins::decompressionStreamCtor>,
+                  1, w.decompressionStreamCtor, w.decompressionStreamProto);
     {
         Rooted<Value> proto{w.decompressionStreamProto};
         setProtoGetter(proto, "readable", dsGetReadable);

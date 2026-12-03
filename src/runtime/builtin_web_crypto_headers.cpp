@@ -536,7 +536,8 @@ Value createHeadersFromInit(Value initVal) {
 
 void initCryptoAndHeadersBuiltins() {
     auto& w = webBuiltins();
-    buildWebClass("Headers", headersCtorImpl, 0, w.headersCtor, w.headersProto);
+    buildWebClass("Headers", webSubclassable<headersCtorImpl, &WebBuiltins::headersCtor>, 0,
+                  w.headersCtor, w.headersProto);
     {
         Rooted<Value> proto{w.headersProto};
         setProtoMethod(proto, "append", headersAppend, 2, 2);

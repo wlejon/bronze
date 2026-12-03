@@ -800,7 +800,8 @@ void initWritableBuiltins() {
         w.writableStreamDefaultWriterProto = proto.get();
     }
 
-    buildWebClass("WritableStream", wsCtorImpl, 0, w.writableStreamCtor, w.writableStreamProto);
+    buildWebClass("WritableStream", webSubclassable<wsCtorImpl, &WebBuiltins::writableStreamCtor>, 0,
+                  w.writableStreamCtor, w.writableStreamProto);
     {
         Rooted<Value> proto{w.writableStreamProto};
         setProtoGetter(proto, "locked", wsGetLocked);

@@ -162,6 +162,22 @@ Value importSubtleKdfKey(const std::string& fmt, const std::string& algUp, bool 
                          const std::vector<std::string>& usages, const std::vector<uint8_t>& raw);
 void installSubtleKdfMethods(Rooted<Value>& proto);
 
+// subclassShapeOr for a constructor whose instance is built by a shared
+// creator (URL, Headers, the streams), which takes no shape: the finished
+// instance is given the subclass's prototype through [[SetPrototypeOf]]
+// (builtin_web_events.cpp). ALLOCATES.
+void webAdoptSubclassPrototype(Value ctor, Rooted<Value>& receiver, Rooted<Value>& instance);
+
+// A constructor body whose instance comes from a shared creator, made
+// subclassable: registered as `webSubclassable<urlCtorImpl, &WebBuiltins::urlCtor>`.
+template <bronze_fn_code Body, Value WebBuiltins::*Ctor>
+uint64_t webSubclassable(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    Rooted<Value> receiver{Value(thisBits)};
+    Rooted<Value> instance{Value(Body(env, thisBits, argc, argv))};
+    webAdoptSubclassPrototype(webBuiltins().*Ctor, receiver, instance);
+    return instance.get().rawBits();
+}
+
 void encodeCodePointUtf8(uint32_t cp, std::vector<uint8_t>& out);
 void appendUtf8FromString(const StringHeader* s, std::vector<uint8_t>& out);
 Value decodeUtf8ToString(const uint8_t* data, size_t len, bool fatal, bool ignoreBOM);

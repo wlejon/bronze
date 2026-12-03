@@ -687,7 +687,8 @@ void initTransformBuiltins() {
         w.transformStreamDefaultControllerProto = proto.get();
     }
 
-    buildWebClass("TransformStream", tsCtorImpl, 0, w.transformStreamCtor, w.transformStreamProto);
+    buildWebClass("TransformStream", webSubclassable<tsCtorImpl, &WebBuiltins::transformStreamCtor>,
+                  0, w.transformStreamCtor, w.transformStreamProto);
     {
         Rooted<Value> proto{w.transformStreamProto};
         setProtoGetter(proto, "readable", tsGetReadable);
