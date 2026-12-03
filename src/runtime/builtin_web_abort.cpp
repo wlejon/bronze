@@ -109,13 +109,7 @@ void triggerAbort(Rooted<Value>& sig, Rooted<Value>& reasonIn) {
 
     Rooted<Value> onabortKey{rtMakeString("onabort")};
     Rooted<Value> onabortFn{Value(bronze_elem_get(sig.get().rawBits(), onabortKey.get().rawBits()))};
-    if (rtIsCallableValue(onabortFn.get())) {
-        RootedBlock callArgs(1);
-        callArgs.set(0, ev.get());
-        bronze_dynamic_call(onabortFn.get().rawBits(), sig.get().rawBits(), 1, callArgs.data());
-    }
-
-    dispatchEventOnTarget(sig, ev);
+    dispatchEventOnTarget(sig, ev, onabortFn.get());
 
     if (oldDeps.get().isObject() &&
         oldDeps.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array) {

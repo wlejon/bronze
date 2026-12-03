@@ -139,7 +139,10 @@ inline uint64_t webIllegalConstructor(const char* className) {
 
 bool isEventTargetObj(Value v) noexcept;
 void initEventTargetSlots(Rooted<Value>& obj, double brand);
-bool dispatchEventOnTarget(Rooted<Value>& target, Rooted<Value>& ev);
+// Dispatch `ev` at `target`. `handler`, the target's on<type> attribute when
+// callable, runs first, as a listener: with the event's target, currentTarget
+// and phase already set.
+bool dispatchEventOnTarget(Rooted<Value>& target, Rooted<Value>& ev, Value handler = Value::fromUndefined());
 Value createMessageEventInstance(Rooted<Value>& typeStr, Rooted<Value>& dataVal,
                                  Rooted<Value>& originStr, Rooted<Value>& lastEventIdStr,
                                  Rooted<Value>& sourceVal, Rooted<Value>& portsArr, bool bubbles,

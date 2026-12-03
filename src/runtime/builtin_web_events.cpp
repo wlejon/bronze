@@ -406,6 +406,8 @@ uint64_t eventTargetRemove(uint64_t, uint64_t t, uint32_t argc, const uint64_t* 
     return Value::fromUndefined().rawBits();
 }
 
+uint64_t dispatchStamped(Rooted<Value>& self, Rooted<Value>& ev, Rooted<Value>& handler);
+
 uint64_t eventTargetDispatch(uint64_t, uint64_t t, uint32_t argc, const uint64_t* argv) {
     Rooted<Value> self{Value(t)};
     if (!isEventTargetValue(self.get())) return rtThrowTypeError("Illegal invocation").rawBits();
@@ -414,6 +416,11 @@ uint64_t eventTargetDispatch(uint64_t, uint64_t t, uint32_t argc, const uint64_t
         return rtThrowTypeError("dispatchEvent argument must be an Event").rawBits();
     }
     Rooted<Value> ev{args[0]};
+    Rooted<Value> noHandler{Value::fromUndefined()};
+    return dispatchStamped(self, ev, noHandler);
+}
+
+uint64_t dispatchStamped(Rooted<Value>& self, Rooted<Value>& ev, Rooted<Value>& handler) {
     const std::string evType =
         rtUtf8Chars(getSlot(ev, EventSlot::Type).asString<StringHeader>());
     setSlot(ev, EventSlot::Target, self.get());
@@ -421,6 +428,12 @@ uint64_t eventTargetDispatch(uint64_t, uint64_t t, uint32_t argc, const uint64_t
     setSlot(ev, EventSlot::EventPhase, Value::fromDouble(2.0));  // AT_TARGET
     setSlot(ev, EventSlot::StopProp, Value::fromBool(false));
     setSlot(ev, EventSlot::StopImmediate, Value::fromBool(false));
+
+    if (rtIsCallableValue(handler.get())) {
+        RootedBlock callArgs(1);
+        callArgs.set(0, ev.get());
+        bronze_dynamic_call(handler.get().rawBits(), self.get().rawBits(), 1, callArgs.data());
+    }
 
     // Snapshot matching listeners (cb, capture, once, passive)
     Rooted<Value> snap{Value::fromObject(ArrayHeader::create(rtHeap(), 8))};
@@ -498,11 +511,9 @@ void initEventTargetSlots(Rooted<Value>& obj, double brand) {
     setSlot(obj, TargetSlot::Listeners, list.get());
 }
 
-bool dispatchEventOnTarget(Rooted<Value>& target, Rooted<Value>& ev) {
-    RootedBlock args(1);
-    args.set(0, ev.get());
-    const uint64_t res = eventTargetDispatch(0, target.get().rawBits(), 1, args.data());
-    return bronze_truthy(res) != 0;
+bool dispatchEventOnTarget(Rooted<Value>& target, Rooted<Value>& ev, Value handler) {
+    Rooted<Value> h{handler};
+    return bronze_truthy(dispatchStamped(target, ev, h)) != 0;
 }
 
 // For the builtins whose instances come from a shared creator (URL, Headers,

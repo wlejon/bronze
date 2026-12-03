@@ -191,12 +191,7 @@ uint64_t bcDeliverThunk(uint64_t envBits, uint64_t, uint32_t, const uint64_t*) {
     Rooted<Value> ev{createMessageEventInstance(typeStr, dataVal, originStr, lastIdStr, sourceVal,
                                                 portsArr, false, false, false)};
     Rooted<Value> handler{target.get().asObject<ObjectHeader>()->internalSlot(BcSlot::OnMessage)};
-    if (rtIsCallableValue(handler.get())) {
-        RootedBlock callArgs(1);
-        callArgs.set(0, ev.get());
-        bronze_dynamic_call(handler.get().rawBits(), target.get().rawBits(), 1, callArgs.data());
-    }
-    dispatchEventOnTarget(target, ev);
+    dispatchEventOnTarget(target, ev, handler.get());
     return Value::fromUndefined().rawBits();
 }
 

@@ -31,6 +31,7 @@
     const ac = new AbortController();
     const sig = ac.signal;
     const log = [];
+    sig.onabort = (e) => log.push("onabort:" + (e.target === sig) + ":" + (e.currentTarget === sig) + ":" + e.eventPhase);
     sig.addEventListener("abort", (e) => log.push("abort:" + e.type + ":" + (e.target === sig)));
     sig.addEventListener("custom", (e) => log.push("custom:" + e.type), { once: true });
     sig.dispatchEvent(new Event("custom"));
@@ -46,7 +47,7 @@ async function testBroadcast() {
     const ch3 = new BroadcastChannel("room-b");
     const recv = [];
     ch1.addEventListener("message", (e) => recv.push("ch1:" + e.data.v));
-    ch2.onmessage = (e) => recv.push("ch2:" + e.data.v);
+    ch2.onmessage = (e) => recv.push("ch2:" + e.data.v + ":" + (e.target === ch2) + ":" + e.eventPhase);
     ch3.addEventListener("message", (e) => recv.push("ch3:" + e.data.v));
 
     const payload = { v: 123 };
