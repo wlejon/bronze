@@ -172,17 +172,17 @@ if(MSVC)
     # cost can only ever be attributed to "the nearest export before here",
     # and the exports are the API surface, not the helpers that do the work.
     # /Zi is a debug-INFORMATION switch: it does not change what the optimizer
-    # emits. /DEBUG does change the LINKER's defaults, silently turning off the
-    # two /OPT folds, so both are named back on and the module stays
-    # byte-for-byte the one that ships. Same reasoning as the shared-module
-    # link in src/cli/link.cpp.
+    # emits. /DEBUG does change the LINKER's defaults, silently turning off
+    # /OPT:REF, so it is named back on. Identical-code folding stays off in
+    # every configuration (bronze_module.cmake says why): natives are
+    # interned by code pointer, and a fold makes two builtins one object.
     target_compile_options(bronze_runtime_shared PRIVATE
         $<$<CONFIG:Release,MinSizeRel>:/Z7>)
     target_link_options(bronze_runtime_shared PRIVATE
         /FORCE:MULTIPLE
+        /OPT:NOICF
         $<$<CONFIG:Release,MinSizeRel>:/DEBUG>
-        $<$<CONFIG:Release,MinSizeRel>:/OPT:REF>
-        $<$<CONFIG:Release,MinSizeRel>:/OPT:ICF>)
+        $<$<CONFIG:Release,MinSizeRel>:/OPT:REF>)
 else()
     target_compile_options(bronze_runtime_shared PRIVATE
         -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-trigraphs

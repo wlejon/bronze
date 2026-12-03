@@ -30,6 +30,12 @@ function(bronze_add_module name)
         # not a blanket C4996 disable. Target-wide because a per-file #define
         # placed after the first include is silently too late.
         target_compile_definitions(bronze_${name} PRIVATE _CRT_SECURE_NO_WARNINGS)
+        # Whatever links bronze links without identical-code folding: natives
+        # are interned by code pointer, so two builtins whose bodies compile
+        # to the same bytes, folded into one address, would be one function
+        # object (MessagePort was Crypto). INTERFACE, so the executable or DLL
+        # a host links bronze into gets it too.
+        target_link_options(bronze_${name} INTERFACE /OPT:NOICF)
     else()
         target_compile_options(bronze_${name} PRIVATE
             -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-trigraphs -fno-omit-frame-pointer
