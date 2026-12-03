@@ -73,7 +73,7 @@ bool calleeInlinable(const il::Module& module, const il::Function& fn) {
     if (fn.isExternal || fn.blocks.empty() || fn.isEntryPoint) return false;
     if ((fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) return false;
     if (!il::functionEntersDirectly(module, fn)) return false;
-    if (fn.needsArguments) return false;
+    if (fn.needsArguments && !(fn.argumentsIsList && fn.argumentsIsCount)) return false;
     for (const il::Block& block : fn.blocks) {
         for (const il::Instruction& inst : block.instructions) {
             switch (inst.op) {

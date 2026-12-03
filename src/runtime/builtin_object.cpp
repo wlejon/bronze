@@ -506,6 +506,10 @@ constexpr size_t kObjectUnimplementedCount = 0;
 
 thread_local Value g_objectNamespace = Value::fromUndefined();
 thread_local Value g_objectPrototype = Value::fromUndefined();
+thread_local Shape* g_objectPristineShape = nullptr;
+thread_local uint32_t g_objectKeysSlot = UINT32_MAX;
+thread_local Value g_objectKeysFn = Value::fromUndefined();
+thread_local StringHeader* g_objectKeysName = nullptr;
 
 // Both intrinsics, built together.
 //
@@ -574,6 +578,19 @@ void ensureObjectIntrinsics() {
         Rooted<Value> val{rtNativeFunction(fn.code, fn.arity, fn.name, fn.length)};
         ns.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, val);
     }
+    {
+        ObjectHeader* nsObj = ns.get().asObject<ObjectHeader>();
+        g_objectPristineShape = nsObj->shape;
+        g_objectKeysName = StringHeader::createFromUTF8InArena(rtArena(), "keys");
+        PropertyInfo keysInfo;
+        if (g_objectPristineShape &&
+            g_objectPristineShape->lookupProperty(PropertyKey::forString(g_objectKeysName), keysInfo) &&
+            !keysInfo.accessor) {
+            g_objectKeysSlot = keysInfo.slot;
+            g_objectKeysFn = nsObj->getSlot(keysInfo.slot);
+            rtHeap().add_permanent_root(&g_objectKeysFn);
+        }
+    }
     // The prototype's own members come from builtin_object_proto.cpp, which owns
     // every function whose subject is `this` rather than an argument. They are
     // installed from here because 20.1.2.1 and 20.1.3.1 make these two objects
@@ -604,6 +621,24 @@ uint64_t rtObjectGetOwnPropertySymbols(uint64_t a, uint64_t b, uint32_t argc,
 Value rtObjectNamespace() {
     ensureObjectIntrinsics();
     return g_objectNamespace;
+}
+
+bool rtObjectKeysIsPristine(Value ctorVal) {
+    if (!g_objectNamespace.isObject() || ctorVal.rawBits() != g_objectNamespace.rawBits()) {
+        return false;
+    }
+    if (!g_objectKeysFn.isObject()) return false;
+    const auto* obj = ctorVal.asObject<ObjectHeader>();
+    if (!obj->shape) return false;
+    if (obj->shape == g_objectPristineShape && g_objectKeysSlot != UINT32_MAX) {
+        return obj->getSlot(g_objectKeysSlot).rawBits() == g_objectKeysFn.rawBits();
+    }
+    if (!g_objectKeysName) return false;
+    PropertyInfo info;
+    if (!obj->shape->lookupProperty(PropertyKey::forString(g_objectKeysName), info) || info.accessor) {
+        return false;
+    }
+    return obj->getSlot(info.slot).rawBits() == g_objectKeysFn.rawBits();
 }
 
 Value rtObjectPrototype() {

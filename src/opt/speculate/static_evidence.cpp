@@ -14,12 +14,12 @@ namespace bronze::opt::speculate {
 
 namespace {
 
-constexpr uint32_t kMaxStaticFnInsts = 2800;
+constexpr uint32_t kMaxStaticFnInsts = 3200;
 constexpr uint32_t kMaxHelperInsts = 240;
-constexpr uint32_t kMaxHelperBlocks = 24;
-constexpr size_t kMaxKernelFunctions = 64;
-constexpr size_t kMaxHelperFunctions = 96;
-constexpr uint32_t kMaxKernelTotalInsts = 32000;
+constexpr uint32_t kMaxHelperBlocks = 40;
+constexpr size_t kMaxKernelFunctions = 128;
+constexpr size_t kMaxHelperFunctions = 128;
+constexpr uint32_t kMaxKernelTotalInsts = 48000;
 constexpr int32_t kMaxStaticOverflowSlots = 128;
 
 constexpr uint32_t clampInlineCap(uint32_t raw) {
@@ -62,9 +62,11 @@ void recordSlot(std::vector<std::pair<int32_t, uint32_t>>& slots, bool& conflict
 
 }  // namespace
 
-StaticEvidence::StaticEvidence(const il::Module& module) : module_(module) {
+StaticEvidence::StaticEvidence(const il::Module& module, uint32_t maxKernels)
+    : module_(module), maxKernels_(maxKernels) {
     scanModuleFacts();
     scanProtoMethods();
+    scanConstructorsAndReturns();
     selectEligibleFunctions();
     propagateCallArgFacts();
 }
@@ -263,7 +265,7 @@ void StaticEvidence::scanModuleFacts() {
                 if (m == "from" || m == "of") {
                     return ctorViewKindOf(d.operands[0]);
                 }
-                if (m == "subarray" || m == "slice") {
+                if (m == "subarray" || m == "slice" || m == "fill") {
                     return self(self, d.operands[0], depth + 1);
                 }
                 if (m == "encode") {
@@ -395,8 +397,6 @@ void StaticEvidence::scanModuleFacts() {
             }
             return 0;
         };
-
-        scanConstructorOwnSlots(fn, defs);
 
         for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
             const il::Block& b = fn.blocks[bi];
@@ -629,6 +629,7 @@ void StaticEvidence::selectEligibleFunctions() {
     const size_t numFns = module_.functions.size();
     eligible_.assign(numFns, 0);
     isHelper_.assign(numFns, 0);
+    calledInLoop_.assign(numFns, 0);
 
     struct Candidate {
         uint32_t fn = 0;
@@ -663,11 +664,17 @@ void StaticEvidence::selectEligibleFunctions() {
 
         for (BlockId b = 0; b < fn.blocks.size(); ++b) {
             const uint32_t depth = loops.depth(b);
-            if (depth == 0 || !mayPlaceResumePoint(fn, b)) continue;
-            maxDepth = std::max(maxDepth, depth);
+            if (depth == 0) continue;
+            const bool canSpecBlock = mayPlaceResumePoint(fn, b);
+            if (canSpecBlock) maxDepth = std::max(maxDepth, depth);
             const auto& insts = fn.blocks[b].instructions;
             for (uint32_t i = 0; i + 1 < insts.size(); ++i) {
                 const il::Instruction& inst = insts[i];
+                if (!canSpecBlock) {
+                    uint32_t dummySites = 0;
+                    collectCallTargets(inst, defs, depths, callees, dummySites);
+                    continue;
+                }
                 if (inst.op == il::Op::ElemGet || inst.op == il::Op::ElemSet) {
                     ++loopSpecSites;
                 } else if (!fnHasBigInt_[f] && (isStrictNumericOp(inst.op) || inst.op == il::Op::Add)) {
@@ -688,6 +695,9 @@ void StaticEvidence::selectEligibleFunctions() {
                 }
             }
         }
+        for (uint32_t c : callees) {
+            if (c < numFns) calledInLoop_[c] = 1;
+        }
         if (loopSpecSites < 2) continue;
         kernels.push_back(Candidate{f, maxDepth * 16 + loopSpecSites, std::move(callees)});
     }
@@ -696,11 +706,12 @@ void StaticEvidence::selectEligibleFunctions() {
         return a.score > b.score;
     });
 
+    const size_t kernelCap = maxKernels_ != 0 ? static_cast<size_t>(maxKernels_) : kMaxKernelFunctions;
     size_t selectedKernels = 0;
     uint32_t totalInsts = 0;
     std::vector<uint32_t> helperQueue;
     for (const Candidate& c : kernels) {
-        if (selectedKernels >= kMaxKernelFunctions || totalInsts >= kMaxKernelTotalInsts) break;
+        if (selectedKernels >= kernelCap || totalInsts >= kMaxKernelTotalInsts) break;
         if (eligible_[c.fn]) continue;
         const uint32_t fnInsts = countInsts(module_.functions[c.fn]);
         if (totalInsts > 0 && totalInsts + fnInsts > kMaxKernelTotalInsts) continue;
@@ -708,6 +719,9 @@ void StaticEvidence::selectEligibleFunctions() {
         ++selectedKernels;
         totalInsts += fnInsts;
         for (uint32_t callee : c.loopCallees) helperQueue.push_back(callee);
+    }
+    for (uint32_t f = 0; f < numFns; ++f) {
+        if (calledInLoop_[f] && !eligible_[f]) helperQueue.push_back(f);
     }
 
     size_t selectedHelpers = 0;
@@ -741,210 +755,6 @@ void StaticEvidence::selectEligibleFunctions() {
             }
         }
         helperQueue = std::move(nextQueue);
-    }
-}
-
-void StaticEvidence::propagateCallArgFacts() {
-    const size_t numFns = module_.functions.size();
-    std::vector<uint8_t> scanCaller(numFns, 0);
-    for (uint32_t f = 0; f < numFns; ++f) {
-        if (eligible_[f]) scanCaller[f] = 1;
-    }
-    for (int hop = 0; hop < 2; ++hop) {
-        std::vector<uint8_t> nextScan = scanCaller;
-        for (uint32_t f = 0; f < numFns; ++f) {
-            if (scanCaller[f]) continue;
-            const il::Function& fn = module_.functions[f];
-            if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty() || countInsts(fn) > kMaxStaticFnInsts) continue;
-            bool callsTarget = false;
-            for (const il::Block& b : fn.blocks) {
-                for (const il::Instruction& inst : b.instructions) {
-                    if ((inst.op == il::Op::Call || inst.op == il::Op::CreateFunction ||
-                         inst.op == il::Op::FunctionRef) &&
-                        inst.calleeIndex < numFns && scanCaller[inst.calleeIndex]) {
-                        callsTarget = true;
-                        break;
-                    }
-                    if (inst.op == il::Op::EnvGet || inst.op == il::Op::EnvGetTdz) {
-                        auto it = envSlots_.find(inst.envIndex);
-                        if (it != envSlots_.end() && it->second.writes == 1 &&
-                            it->second.callee < numFns && scanCaller[it->second.callee]) {
-                            callsTarget = true;
-                            break;
-                        }
-                    }
-                    if (inst.op == il::Op::MethodCall) {
-                        auto mit = protoMethods_.find(inst.keyIndex);
-                        if (mit != protoMethods_.end() && !mit->second.conflict &&
-                            mit->second.callees.size() == 1 && mit->second.callees[0] < numFns &&
-                            scanCaller[mit->second.callees[0]]) {
-                            callsTarget = true;
-                            break;
-                        }
-                    }
-                }
-                if (callsTarget) break;
-            }
-            if (callsTarget) nextScan[f] = 1;
-        }
-        scanCaller = std::move(nextScan);
-    }
-
-    for (int round = 0; round < 3; ++round) {
-        std::unordered_map<uint64_t, ArgFact> nextFacts;
-        std::unordered_map<uint64_t, ClosureEnvSlotFact> nextClosureEnv;
-        for (uint32_t f = 0; f < numFns; ++f) {
-            if (!scanCaller[f]) continue;
-            const il::Function& fn = module_.functions[f];
-            const FunctionFacts facts = analyzeFunction(f);
-            std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
-            std::vector<std::pair<uint32_t, ValueId>> childClosures;
-            for (const il::Block& b : fn.blocks) {
-                for (const il::Instruction& inst : b.instructions) {
-                    if (inst.result != il::kNoValue && inst.result < defs.size()) defs[inst.result] = &inst;
-                    if (inst.op == il::Op::CreateFunction && inst.calleeIndex < numFns &&
-                        eligible_[inst.calleeIndex] && !inst.operands.empty() &&
-                        inst.operands[0] < fn.valueCount) {
-                        childClosures.emplace_back(inst.calleeIndex, inst.operands[0]);
-                    }
-                }
-            }
-            if (!childClosures.empty()) {
-                for (const auto& [childFn, envVal] : childClosures) {
-                    if (defs[envVal] == nullptr || defs[envVal]->op != il::Op::EnvCreate) continue;
-                    for (const il::Block& b : fn.blocks) {
-                        for (const il::Instruction& inst : b.instructions) {
-                            if (inst.op != il::Op::EnvSet || inst.envDepth != 0 ||
-                                inst.operands.size() < 2 || inst.operands[0] != envVal) {
-                                continue;
-                            }
-                            const ValueId val = inst.operands[1];
-                            const il::Instruction* vd = val < defs.size() ? defs[val] : nullptr;
-                            if (vd != nullptr &&
-                                (vd->op == il::Op::ConstUndefined || vd->op == il::Op::ConstNull)) {
-                                continue;
-                            }
-                            const uint64_t ckey = (uint64_t{childFn} << 32) | inst.envIndex;
-                            ClosureEnvSlotFact& cf = nextClosureEnv[ckey];
-                            ++cf.binds;
-                            const int32_t vk = val < facts.viewKind.size() ? facts.viewKind[val] : kNoViewKind;
-                            if (vk >= 0) {
-                                if (cf.viewKind == kNoViewKind && !cf.viewConflict) cf.viewKind = vk;
-                                else if (cf.viewKind != vk) {
-                                    cf.viewKind = kNoViewKind;
-                                    cf.viewConflict = true;
-                                }
-                            } else {
-                                cf.viewKind = kNoViewKind;
-                                cf.viewConflict = true;
-                            }
-                            const uint8_t vt =
-                                val < facts.valTag.size() ? facts.valTag[val] : static_cast<uint8_t>(TagUnknown);
-                            if ((vt == TagProvenInt || vt == TagProvenDouble) && !cf.tagConflict) {
-                                if (cf.valTag == TagUnknown) cf.valTag = vt;
-                                else if (cf.valTag != vt) cf.valTag = TagProvenDouble;
-                            } else {
-                                cf.valTag = TagUnknown;
-                                cf.tagConflict = true;
-                            }
-                            const uint32_t ck = val < facts.knownCallee.size() ? facts.knownCallee[val] : kNoFunction;
-                            if (ck != kNoFunction) {
-                                if (cf.callee == kNoFunction && !cf.calleeConflict) cf.callee = ck;
-                                else if (cf.callee != ck) {
-                                    cf.callee = kNoFunction;
-                                    cf.calleeConflict = true;
-                                }
-                            } else {
-                                cf.callee = kNoFunction;
-                                cf.calleeConflict = true;
-                            }
-                        }
-                    }
-                }
-            }
-            for (const il::Block& b : fn.blocks) {
-                for (const il::Instruction& inst : b.instructions) {
-                    uint32_t callee = kNoFunction;
-                    size_t firstArg = 0;
-                    if (inst.op == il::Op::Call && inst.calleeIndex < numFns) {
-                        callee = inst.calleeIndex;
-                        firstArg = module_.functions[callee].firstSourceParam();
-                    } else if (inst.op == il::Op::DynamicCall && inst.operands.size() >= 2 &&
-                               inst.operands[0] < facts.knownCallee.size() &&
-                               facts.knownCallee[inst.operands[0]] != kNoFunction) {
-                        callee = facts.knownCallee[inst.operands[0]];
-                        firstArg = 2;
-                    } else if (inst.op == il::Op::Construct && !inst.operands.empty() &&
-                               inst.operands[0] < facts.knownCallee.size() &&
-                               facts.knownCallee[inst.operands[0]] != kNoFunction) {
-                        callee = facts.knownCallee[inst.operands[0]];
-                        firstArg = 1;
-                    } else if (inst.op == il::Op::MethodCall && !inst.operands.empty()) {
-                        auto mit = protoMethods_.find(inst.keyIndex);
-                        if (mit != protoMethods_.end() && !mit->second.conflict &&
-                            mit->second.callees.size() == 1) {
-                            callee = mit->second.callees[0];
-                            firstArg = 1;
-                        } else {
-                            continue;
-                        }
-                    } else {
-                        continue;
-                    }
-                    if (callee >= numFns || !scanCaller[callee]) continue;
-                    const il::Function& cf = module_.functions[callee];
-                    const size_t dstBase = cf.firstSourceParam();
-                    for (size_t a = firstArg; a < inst.operands.size(); ++a) {
-                        const size_t pIdx = dstBase + (a - firstArg);
-                        if (cf.blocks.empty() || pIdx >= cf.blocks[0].params.size()) break;
-                        const ValueId arg = inst.operands[a];
-                        const uint64_t key = (uint64_t{callee} << 32) | static_cast<uint32_t>(pIdx);
-                        ArgFact& af = nextFacts[key];
-                        ++af.calls;
-                        const int32_t vk = arg < facts.viewKind.size() ? facts.viewKind[arg] : kNoViewKind;
-                        if (vk >= 0) {
-                            if (af.viewKind == kNoViewKind && !af.viewConflict) af.viewKind = vk;
-                            else if (af.viewKind != vk) {
-                                af.viewKind = kNoViewKind;
-                                af.viewConflict = true;
-                            }
-                        } else {
-                            af.viewKind = kNoViewKind;
-                            af.viewConflict = true;
-                        }
-                        const bool arr = arg < facts.isDenseArray.size() && facts.isDenseArray[arg] != 0;
-                        if (arr) {
-                            if (!af.arrayConflict) af.isArray = true;
-                        } else {
-                            af.isArray = false;
-                            af.arrayConflict = true;
-                        }
-                        const bool argNonNum =
-                            (arg < facts.valTag.size() && facts.valTag[arg] == TagNonNumeric) ||
-                            (arg < facts.mayBeNonNumeric.size() && facts.mayBeNonNumeric[arg] != 0) ||
-                            (arg < facts.types.size() &&
-                             (facts.types[arg] == il::Type::Bool || facts.types[arg] == il::Type::Str));
-                        if (argNonNum) af.sawNonNumeric = true;
-                        const il::Instruction* ad = arg < defs.size() ? defs[arg] : nullptr;
-                        const bool argNonView =
-                            (arg < facts.mayBeNonView.size() && facts.mayBeNonView[arg] != 0) ||
-                            (arg < facts.isString.size() && facts.isString[arg] != 0) ||
-                            arr ||
-                            (arg < facts.valTag.size() &&
-                             (facts.valTag[arg] == TagProvenInt || facts.valTag[arg] == TagProvenDouble)) ||
-                            (arg < facts.types.size() &&
-                             (facts.types[arg] == il::Type::Str || facts.types[arg] == il::Type::Bool)) ||
-                            (ad != nullptr &&
-                             (ad->op == il::Op::ObjectLiteral || ad->op == il::Op::CreateObject ||
-                              ad->op == il::Op::CreateThis || ad->op == il::Op::CreateFunction ||
-                              ad->op == il::Op::FunctionRef || ad->op == il::Op::ConstBool));
-                        if (argNonView) af.sawNonView = true;
-                    }
-                }
-            }
-        }
-        paramFacts_ = std::move(nextFacts);
-        closureEnvFacts_ = std::move(nextClosureEnv);
     }
 }
 

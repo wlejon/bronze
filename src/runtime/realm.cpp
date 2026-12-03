@@ -157,13 +157,16 @@ static const char* const kGlobalObjectNames[] = {
     "Float16Array", "BigInt64Array", "BigUint64Array", "SharedArrayBuffer", "Atomics",
     "Function", "Proxy", "Reflect", "Date", "Intl", "encodeURI", "encodeURIComponent", "decodeURI",
     "decodeURIComponent", "escape", "unescape", "Iterator", "WeakRef", "FinalizationRegistry",
-    "eval", "performance", "console", "Blob", "Response", "TextEncoder", "TextDecoder", "btoa",
-    "atob", "queueMicrotask", "DOMException", "AbortController", "AbortSignal", "structuredClone",
-    "ReadableStream", "WritableStream", "WritableStreamDefaultWriter",
-    "WritableStreamDefaultController", "TransformStream", "TransformStreamDefaultController",
-    "CompressionStream", "DecompressionStream", "URL", "URLSearchParams", "Event", "CustomEvent",
-    "EventTarget", "MessageEvent", "MessagePort", "MessageChannel", "Headers", "Crypto",
-    "CryptoKey", "SubtleCrypto", "crypto",
+    "eval", "performance", "console", "Blob", "File", "FormData", "Request", "Response",
+    "TextEncoder", "TextDecoder", "TextEncoderStream", "TextDecoderStream", "btoa", "atob",
+    "queueMicrotask", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "DOMException",
+    "AbortController", "AbortSignal", "structuredClone", "ReadableStream",
+    "ReadableStreamDefaultReader", "ReadableStreamDefaultController", "WritableStream",
+    "WritableStreamDefaultWriter", "WritableStreamDefaultController", "TransformStream",
+    "TransformStreamDefaultController", "CompressionStream", "DecompressionStream", "URL",
+    "URLSearchParams", "Event", "CustomEvent", "EventTarget", "MessageEvent", "MessagePort",
+    "MessageChannel", "BroadcastChannel", "Headers", "Crypto", "CryptoKey", "SubtleCrypto",
+    "crypto",
 };
 
 std::span<const char* const> rtBuiltinGlobalNames() { return kGlobalObjectNames; }

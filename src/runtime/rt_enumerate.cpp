@@ -513,6 +513,7 @@ void rtVisitForInArrayRoots(const Heap::RootVisitor& visit) {
     for (auto& slot : t_arrayCache.slots) visit(slot.array);
     visit(t_forInFresh);
     for (uint32_t i = 0; i < t_forInPoolCount; ++i) visit(t_forInPool[i]);
+    rtVisitObjectKeysCacheRoots(visit);
 }
 
 void rtResetForInArrayCache() {
@@ -520,6 +521,7 @@ void rtResetForInArrayCache() {
     t_forInFresh = Value::fromUndefined();
     for (Value& pooled : t_forInPool) pooled = Value::fromUndefined();
     t_forInPoolCount = 0;
+    rtResetObjectKeysCache();
 }
 
 namespace {

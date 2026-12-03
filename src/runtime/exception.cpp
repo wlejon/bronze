@@ -17,6 +17,7 @@
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
 #include "runtime/gc.h"
+#include "runtime/map.h"
 #include "runtime/object.h"
 #include "runtime/host_globals.h"
 #include "runtime/rt_builtins.h"
@@ -89,7 +90,9 @@ Value newErrorInstance(ErrorClass& cls) {
     ObjectHeader* instance = ObjectHeader::create(
         rtHeap(), rtArena(), cls.constructor.asObject<FunctionHeader>()->instance_shape);
     instance->header.flags = HeapKind::Plain;
-    return Value::fromObject(instance);
+    Rooted<Value> out{Value::fromObject(instance)};
+    rtMarkErrorData(out);
+    return out.get();
 }
 
 // 20.5.1.1 step 4 is CreateNonEnumerableDataPropertyOrThrow: `message` must
@@ -160,6 +163,8 @@ uint64_t errorCtorImpl(ErrorKind kind, uint64_t thisBits, uint32_t argc, const u
     if (!self.get().isObject() ||
         self.get().asObject<HeapObjectHeader>()->flags != HeapKind::Plain) {
         self.set(newErrorInstance(classFor(kind)));
+    } else {
+        rtMarkErrorData(self);
     }
     RootedArgs args{argc, argv};
     // Step 3: an absent or `undefined` message leaves `message` off the
@@ -209,6 +214,8 @@ uint64_t errorCtorAggregateError(uint64_t, uint64_t thisBits, uint32_t argc,
     if (!self.get().isObject() ||
         self.get().asObject<HeapObjectHeader>()->flags != HeapKind::Plain) {
         self.set(newErrorInstance(classFor(ErrorKind::AggregateError)));
+    } else {
+        rtMarkErrorData(self);
     }
     RootedArgs args{argc, argv};
     if (!args[1].isUndefined()) {
@@ -278,6 +285,11 @@ uint64_t errorCaptureStackTrace(uint64_t, uint64_t, uint32_t argc, const uint64_
     Value skipFn = argc >= 2 ? args[1] : Value::fromUndefined();
     bronze_install_stack(args[0], skipFn);
     return Value::fromUndefined().rawBits();
+}
+
+uint64_t errorIsError(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    if (argc == 0) return Value::fromBool(false).rawBits();
+    return Value::fromBool(rtHasErrorData(Value(argv[0]))).rawBits();
 }
 
 void ensureErrorClasses() {
@@ -372,6 +384,14 @@ void ensureErrorClasses() {
         Rooted<Value> capFn{rtNativeSingleton(errorCaptureStackTrace, 0, "captureStackTrace", 2)};
         props.get().asObject<ObjectHeader>()->setProp(
             rtHeap(), rtArena(), capKey, capFn,
+            /*ic=*/nullptr, /*enumerable=*/false, /*defineOwn=*/true,
+            /*receiver=*/nullptr, /*refused=*/nullptr,
+            /*writable=*/true, /*configurable=*/true);
+
+        Rooted<Value> isErrKey{rtMakeString("isError")};
+        Rooted<Value> isErrFn{rtNativeSingleton(errorIsError, 1, "isError", 1)};
+        props.get().asObject<ObjectHeader>()->setProp(
+            rtHeap(), rtArena(), isErrKey, isErrFn,
             /*ic=*/nullptr, /*enumerable=*/false, /*defineOwn=*/true,
             /*receiver=*/nullptr, /*refused=*/nullptr,
             /*writable=*/true, /*configurable=*/true);
@@ -483,6 +503,33 @@ Value rtNewErrorValue(ErrorKind kind, const std::string& message) {
     }
     bronze_install_stack(self.get());
     return self.get();
+}
+
+namespace {
+
+thread_local Value g_errorDataSet = Value::fromUndefined();
+
+Value ensureErrorDataSet() {
+    if (!g_errorDataSet.isObject()) {
+        g_errorDataSet = rtNewWeakSet();
+        rtHeap().add_permanent_root(&g_errorDataSet);
+    }
+    return g_errorDataSet;
+}
+
+}  // namespace
+
+void rtMarkErrorData(Rooted<Value>& obj) {
+    if (!obj.get().isObject()) return;
+    Rooted<Value> set{ensureErrorDataSet()};
+    MapHeader::set(rtHeap(), set, obj, obj);
+}
+
+bool rtHasErrorData(Value v) {
+    if (!v.isObject() || !g_errorDataSet.isObject()) return false;
+    Rooted<Value> set{g_errorDataSet};
+    Rooted<Value> key{v};
+    return MapHeader::find(rtHeap(), set, key) != UINT32_MAX;
 }
 
 bool rtIsErrorInstance(Value v) {

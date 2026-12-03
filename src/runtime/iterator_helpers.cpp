@@ -789,6 +789,10 @@ Value rtIteratorConstructor(const std::string& name) {
     Rooted<Value> from{rtNativeFunction(iteratorFrom, 1, "from", 1)};
     props.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, from, nullptr,
                                                   /*enumerable=*/false, /*defineOwn=*/true);
+    Rooted<Value> concatKey{rtMakeString("concat")};
+    Rooted<Value> concatFn{rtNativeFunction(iterator_helpers::iteratorConcat, 0, "concat", 0)};
+    props.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), concatKey, concatFn, nullptr,
+                                                  /*enumerable=*/false, /*defineOwn=*/true);
     g_iteratorCtor = fn.get();
     return g_iteratorCtor;
 }

@@ -247,8 +247,13 @@ const il::Instruction* ValueWalk::readOnlyFreshArrayLit(ValueId x) const {
     const il::Instruction* lit = values_.defIs(x, Op::ArrayLiteral);
     if (lit == nullptr || !alias_.isFreshUnescaped(x)) return nullptr;
     for (const UseSite& u : defs_.uses(x)) {
+        const il::Block& ub = fn_.blocks[u.block];
+        if (!ub.instructions.empty() && ub.instructions.back().op == Op::Leave &&
+            ub.handler == il::kNoBlock) {
+            continue;
+        }
         if (u.kind != UseSite::Kind::Operand) return nullptr;
-        const il::Instruction& ui = fn_.blocks[u.block].instructions[u.inst];
+        const il::Instruction& ui = ub.instructions[u.inst];
         switch (ui.op) {
             case Op::ElemLoad:
             case Op::ArrayLength:

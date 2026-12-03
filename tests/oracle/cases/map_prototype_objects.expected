@@ -1,5 +1,5 @@
 true true true
-clear,constructor,delete,entries,forEach,get,has,keys,set,size,values
+clear,constructor,delete,entries,forEach,get,getOrInsert,getOrInsertComputed,has,keys,set,size,values
 [object Map] [object Map]
 value:string w:false e:false c:false Map
 get:get size/set:undefined w:undefined e:false c:false value:function w:false e:false c:false value:function w:false e:false c:false
@@ -46,7 +46,7 @@ true true
 custom 1,a 1,a
 3,2,1 1,2,3
 true true false true
-constructor,delete,get,has,set [object WeakMap] value:string w:false e:false c:false
+constructor,delete,get,getOrInsert,getOrInsertComputed,has,set [object WeakMap] value:string w:false e:false c:false
 1 2 set WeakMap 0 length,name,prototype
 1 false false false false
 true true add,constructor,delete,has [object WeakSet]

@@ -956,6 +956,8 @@ inline constexpr int32_t kHasOwnNumber = 2;
 inline constexpr int32_t kHasOwnSlotShift = 2;
 // `resume.point`'s keyIndex (see there): an optimistic point.
 inline constexpr uint32_t kResumeOptimistic = 1;
+// `forin.keys`'s immI32: `for (const k of Object.keys(obj))` own-key snapshot.
+inline constexpr int32_t kForInOwnKeysForOf = 1;
 
 const char* opName(Op op);
 bool isTerminator(Op op);

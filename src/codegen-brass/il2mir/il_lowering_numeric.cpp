@@ -124,9 +124,61 @@ Value* inline_to_int32(Builder& b, Value* f) {
 }
 
 // `+ - * /` (`bronze_dynamic_*`): two Numbers compute as f64 and box the
-// result, NaN canonicalized.
+// result, NaN canonicalized. For `+` in non-cold code, two Strings with an
+// empty side return the other side inline (zero call, zero allocation), and
+// two non-empty Strings call `bronze_string_concat` directly.
 Value* lower_dynamic_arith(PropertyLoweringHelper& prop, Builder& b, BronzeOp op, Value* op0, Value* op1,
                            const char* helper) {
+    if (op == BronzeOp::Add && !prop.cold_code()) {
+        BasicBlock* cur = b.current_block();
+        const std::string prefix = "num_" + std::to_string(cur->parent()->next_block_id());
+        BasicBlock* fast = b.append_block(prefix + "_fast");
+        BasicBlock* slow = b.append_block(prefix + "_slow");
+        BasicBlock* str_both = b.append_block(prefix + "_str");
+        BasicBlock* str_chk1 = b.append_block(prefix + "_str1");
+        BasicBlock* str_cat = b.append_block(prefix + "_cat");
+        BasicBlock* generic_slow = b.append_block(prefix + "_gen");
+        BasicBlock* merge = b.append_block(prefix + "_merge");
+        Value* result = b.add_block_param(merge, Type::i64());
+        generic_slow->set_cold();
+
+        b.position_at_end(cur);
+        b.build_br_if(both_numbers(b, op0, op1), fast, slow);
+
+        b.position_at_end(slow);
+        prop.slow_arm(b);
+        constexpr uint64_t kStringTagBits = uint64_t{BRONZE_ABI_TAG_STRING} << 48;
+        constexpr int64_t kPayloadLimit = int64_t{1} << 48;
+        Value* s0 = b.build_xor(op0, iconst64(b, kStringTagBits));
+        Value* s1 = b.build_xor(op1, iconst64(b, kStringTagBits));
+        Value* both_str = b.build_and(b.build_ult(s0, iconst64(b, kPayloadLimit)),
+                                      b.build_ult(s1, iconst64(b, kPayloadLimit)));
+        b.build_br_if(both_str, str_both, generic_slow);
+
+        b.position_at_end(str_both);
+        Value* len0 = b.build_load(Type::i32(), s0, BRONZE_ABI_STRING_LENGTH_OFFSET);
+        b.build_br_if(b.build_eq(len0, b.build_iconst_i32(0)), merge, {op1}, str_chk1, {});
+
+        b.position_at_end(str_chk1);
+        Value* len1 = b.build_load(Type::i32(), s1, BRONZE_ABI_STRING_LENGTH_OFFSET);
+        b.build_br_if(b.build_eq(len1, b.build_iconst_i32(0)), merge, {op0}, str_cat, {});
+
+        b.position_at_end(str_cat);
+        b.build_br(merge, {b.build_call("bronze_string_concat", Type::i64(), {op0, op1})});
+
+        b.position_at_end(generic_slow);
+        b.build_br(merge, {b.build_call(helper, Type::i64(), {op0, op1})});
+
+        b.position_at_end(fast);
+        mark_operand_kinds(prop, b, prefix, {op0, op1});
+        Value* f0 = b.build_bitcast_f64_i64(op0);
+        Value* f1 = b.build_bitcast_f64_i64(op1);
+        Value* f = b.build_add(f0, f1);
+        mark_result_kind(prop, b, prefix, f);
+        b.build_br(merge, {box_f64_bits(b, f)});
+        b.position_at_end(merge);
+        return result;
+    }
     const Arms a = open_arms(prop, b, "num", both_numbers(b, op0, op1), helper, {op0, op1});
     mark_operand_kinds(prop, b, a.prefix, {op0, op1});
     Value* f0 = b.build_bitcast_f64_i64(op0);

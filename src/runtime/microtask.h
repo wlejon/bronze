@@ -33,6 +33,8 @@ void rtEnqueueReactionJob(Value handler, Value capability, Value argument, bool 
 void rtEnqueueThenableJob(Value promise, Value thenable, Value thenFn);
 
 bool rtMicrotasksPending();
+bool rtWebTimersPending();
+void rtRunDueWebTimers();
 
 // Run jobs in FIFO order until none remain — jobs enqueued by jobs included —
 // then report every still-parked rejection. Idempotent when the queue is

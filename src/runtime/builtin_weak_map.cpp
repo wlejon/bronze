@@ -28,6 +28,7 @@
 
 #include "abi/bronze_abi.h"
 #include "runtime/exception.h"
+#include "runtime/proxy.h"
 #include "runtime/fn.h"
 #include "runtime/map.h"
 #include "runtime/map_probe.h"
@@ -256,9 +257,60 @@ uint64_t weakSetConstructor(uint64_t, uint64_t thisBits, uint32_t argc, const ui
     return buildWeakCollection(receiver, arg, /*isWeakSet=*/true);
 }
 
+uint64_t weakMapGetOrInsert(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    Rooted<Value> self{Value(thisBits)};
+    if (!MapHeader::hasBrand(self.get(), g_weakMap.brand)) {
+        return rtThrowTypeError("Method WeakMap.prototype.getOrInsert called on an incompatible receiver")
+            .rawBits();
+    }
+    if (!rtCanBeHeldWeakly(args[0])) {
+        return rtThrowTypeError("Invalid value used as weak map key").rawBits();
+    }
+    Rooted<Value> key{args[0]};
+    const uint32_t slot = MapHeader::find(rtHeap(), self, key);
+    if (slot != UINT32_MAX) {
+        return self.get().asObject<MapHeader>()->valueAt(slot).rawBits();
+    }
+    Rooted<Value> val{args[1]};
+    MapHeader::set(rtHeap(), self, key, val);
+    return val.get().rawBits();
+}
+
+uint64_t weakMapGetOrInsertComputed(uint64_t, uint64_t thisBits, uint32_t argc,
+                                    const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    Rooted<Value> self{Value(thisBits)};
+    if (!MapHeader::hasBrand(self.get(), g_weakMap.brand)) {
+        return rtThrowTypeError(
+                   "Method WeakMap.prototype.getOrInsertComputed called on an incompatible receiver")
+            .rawBits();
+    }
+    if (!rtCanBeHeldWeakly(args[0])) {
+        return rtThrowTypeError("Invalid value used as weak map key").rawBits();
+    }
+    Rooted<Value> cb{args[1]};
+    if (!rtIsCallableValue(cb.get())) {
+        return rtThrowTypeError("WeakMap.prototype.getOrInsertComputed callback is not a function")
+            .rawBits();
+    }
+    Rooted<Value> key{args[0]};
+    const uint32_t slot = MapHeader::find(rtHeap(), self, key);
+    if (slot != UINT32_MAX) {
+        return self.get().asObject<MapHeader>()->valueAt(slot).rawBits();
+    }
+    const uint64_t callArg[1] = {key.get().rawBits()};
+    Rooted<Value> computed{Value(
+        bronze_dynamic_call(cb.get().rawBits(), Value::fromUndefined().rawBits(), 1, callArg))};
+    MapHeader::set(rtHeap(), self, key, computed);
+    return computed.get().rawBits();
+}
+
 // In INSTALL order, hot members last (builtin_map.cpp says why): `get` and
 // `set` off a WeakMap are three.js's per-object-per-frame reads.
 const NativeMethod kWeakMapMethods[] = {
+    {"getOrInsert", weakMapGetOrInsert, 2, 2},
+    {"getOrInsertComputed", weakMapGetOrInsertComputed, 2, 2},
     {"delete", weakMapDelete, 1, 1},
     {"has", weakMapHas, 1, 1},
     {"set", weakMapSet, 2, 2},

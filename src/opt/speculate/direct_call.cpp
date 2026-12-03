@@ -80,6 +80,10 @@ ValueId directCall(GuardBuilder& b, uint32_t callee, ValueId calleeValue, ValueI
         call.callEnvHops = 0;
     }
     if (f.needsThis) call.operands.push_back(thisValue);
+    if (f.needsArguments) {
+        assert(f.argumentsIsList && f.argumentsIsCount && args.size() <= f.callerParamCount());
+        call.operands.push_back(b.box(b.constF64(static_cast<double>(args.size()))));
+    }
     const size_t fixed = f.callerParamCount();
     ValueId undefined = il::kNoValue;
     for (size_t i = 0; i < fixed; ++i) {

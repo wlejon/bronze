@@ -179,7 +179,14 @@ uint64_t blobStream(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     return makeSingleChunkReadableStream(bytes.data(), bytes.size()).rawBits();
 }
 
-enum class ResponseConsumeMode : uint32_t { Bytes = 0, ArrayBuffer = 1, Text = 2, Json = 3, Blob = 4 };
+enum class ResponseConsumeMode : uint32_t {
+    Bytes = 0,
+    ArrayBuffer = 1,
+    Text = 2,
+    Json = 3,
+    Blob = 4,
+    FormData = 5,
+};
 
 namespace PumpSlot {
 enum : uint32_t { Reader, Chunks, OutProm, Mode, ContentType, kCount };
@@ -242,6 +249,17 @@ void settleConsumedBytes(Rooted<Value>& outProm, const std::vector<uint8_t>& byt
         case ResponseConsumeMode::Blob: {
             Rooted<Value> v{createBlobInstance(bytes, contentType)};
             rtResolvePromise(outProm, v);
+            return;
+        }
+        case ResponseConsumeMode::FormData: {
+            Rooted<Value> fd{Value::fromUndefined()};
+            if (!parseFormDataBytes(bytes, contentType, fd)) {
+                Rooted<Value> err{rtNewErrorValue(
+                    ErrorKind::TypeError, "Response.prototype.formData: could not parse body")};
+                rtRejectPromise(outProm, err);
+                return;
+            }
+            rtResolvePromise(outProm, fd);
             return;
         }
     }
@@ -318,19 +336,26 @@ void pumpResponseStream(Rooted<Value>& st) {
 
 void initResponseFields(Rooted<Value>& self, const std::vector<uint8_t>& bytes,
                         Rooted<Value>& streamVal, bool nullBody, int status,
-                        const std::string& statusText, Rooted<Value>& headersVal) {
+                        const std::string& statusText, Rooted<Value>& headersVal,
+                        const char* typeStr = "default", const char* urlStr = "") {
     Rooted<Value> backing{makeUint8Array(bytes.data(), bytes.size())};
     Rooted<Value> nullBodyVal{Value::fromBool(nullBody)};
     Rooted<Value> statusVal{Value::fromDouble(static_cast<double>(status))};
     Rooted<Value> stVal{rtMakeString(statusText)};
     Rooted<Value> okVal{Value::fromBool(status >= 200 && status <= 299)};
     Rooted<Value> usedVal{Value::fromBool(false)};
+    Rooted<Value> respTypeVal{rtMakeString(typeStr)};
+    Rooted<Value> respUrlVal{rtMakeString(urlStr)};
+    Rooted<Value> redirVal{Value::fromBool(false)};
     setOwnProp(self, "__bronze_bytes", backing, /*enumerable=*/false);
     setOwnProp(self, "__bronze_stream", streamVal, /*enumerable=*/false);
     setOwnProp(self, "__bronze_null_body", nullBodyVal, /*enumerable=*/false);
     setOwnProp(self, "status", statusVal, /*enumerable=*/true);
     setOwnProp(self, "statusText", stVal, /*enumerable=*/true);
     setOwnProp(self, "ok", okVal, /*enumerable=*/true);
+    setOwnProp(self, "type", respTypeVal, /*enumerable=*/true);
+    setOwnProp(self, "url", respUrlVal, /*enumerable=*/true);
+    setOwnProp(self, "redirected", redirVal, /*enumerable=*/true);
     setOwnProp(self, "bodyUsed", usedVal, /*enumerable=*/true);
     setOwnProp(self, "headers", headersVal, /*enumerable=*/true);
 }
@@ -368,6 +393,7 @@ uint64_t responseCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint
     }
     RootedArgs args{argc, argv};
     std::vector<uint8_t> bytes;
+    std::string autoContentType;
     Rooted<Value> streamVal{Value::fromUndefined()};
     bool nullBody = true;
     if (argc > 0 && !args[0].isUndefined() && !args[0].isNull()) {
@@ -375,6 +401,8 @@ uint64_t responseCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint
         Rooted<Value> body{args[0]};
         if (isReadableStreamValue(body.get())) {
             streamVal.set(body.get());
+        } else if (isFormDataObject(body.get())) {
+            serializeFormDataBody(body, bytes, autoContentType);
         } else if (!readInternalBytes(body, bytes) && !appendBufferSource(body.get(), bytes)) {
             Rooted<Value> str{rtValueToString(body.get())};
             appendUtf8FromString(str.get().asString<StringHeader>(), bytes);
@@ -388,6 +416,27 @@ uint64_t responseCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint
         parseResponseInit(initVal, status, statusText, headersInit);
     }
     Rooted<Value> headersVal{createHeadersFromInit(headersInit.get())};
+    if (!autoContentType.empty()) {
+        Rooted<Value> hasKey{rtMakeString("has")};
+        Rooted<Value> ctKey{rtMakeString("content-type")};
+        RootedBlock hasArgs(1);
+        hasArgs.set(0, ctKey.get());
+        Value hasFn(bronze_elem_get(headersVal.get().rawBits(), hasKey.get().rawBits()));
+        if (rtIsCallableValue(hasFn) &&
+            bronze_truthy(bronze_dynamic_call(hasFn.rawBits(), headersVal.get().rawBits(), 1,
+                                              hasArgs.data())) == 0) {
+            Rooted<Value> setKey{rtMakeString("set")};
+            Rooted<Value> setFn{
+                Value(bronze_elem_get(headersVal.get().rawBits(), setKey.get().rawBits()))};
+            RootedBlock setArgs(2);
+            setArgs.set(0, ctKey.get());
+            setArgs.set(1, rtMakeString(autoContentType));
+            if (rtIsCallableValue(setFn.get())) {
+                bronze_dynamic_call(setFn.get().rawBits(), headersVal.get().rawBits(), 2,
+                                    setArgs.data());
+            }
+        }
+    }
     initResponseFields(self, bytes, streamVal, nullBody, status, statusText, headersVal);
     return self.get().rawBits();
 }
@@ -532,7 +581,119 @@ uint64_t responseBlob(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     return consumeResponseBody(self, ResponseConsumeMode::Blob, "blob");
 }
 
+uint64_t responseFormData(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    return consumeResponseBody(self, ResponseConsumeMode::FormData, "formData");
+}
+
+uint64_t responseClone(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    std::vector<uint8_t> bytes;
+    if (!readInternalBytes(self, bytes)) {
+        return rtThrowTypeError("Response.prototype.clone called on incompatible receiver")
+            .rawBits();
+    }
+    Rooted<Value> usedKey{rtMakeString("bodyUsed")};
+    if (bronze_truthy(bronze_elem_get(self.get().rawBits(), usedKey.get().rawBits())) != 0) {
+        return rtThrowTypeError("Response body is already used").rawBits();
+    }
+    const bool nullBody = bronze_truthy(getHiddenProp(self, "__bronze_null_body").rawBits()) != 0;
+    Rooted<Value> streamVal{getHiddenProp(self, "__bronze_stream")};
+    Rooted<Value> clonedStream{Value::fromUndefined()};
+    if (isReadableStreamValue(streamVal.get())) {
+        Rooted<Value> teeKey{rtMakeString("tee")};
+        Rooted<Value> teeFn{Value(bronze_elem_get(streamVal.get().rawBits(), teeKey.get().rawBits()))};
+        if (!rtIsCallableValue(teeFn.get())) {
+            return rtThrowTypeError("Cannot clone stream-backed Response").rawBits();
+        }
+        Rooted<Value> pair{Value(bronze_dynamic_call(teeFn.get().rawBits(),
+                                                     streamVal.get().rawBits(), 0, nullptr))};
+        Rooted<Value> b0{pair.get().asObject<ArrayHeader>()->getElem(0)};
+        Rooted<Value> b1{pair.get().asObject<ArrayHeader>()->getElem(1)};
+        setOwnProp(self, "__bronze_stream", b0, /*enumerable=*/false);
+        clonedStream.set(b1.get());
+    }
+    Rooted<Value> sk{rtMakeString("status")};
+    const int status = static_cast<int>(
+        rtToNumber(Value(bronze_elem_get(self.get().rawBits(), sk.get().rawBits()))));
+    Rooted<Value> stk{rtMakeString("statusText")};
+    Rooted<Value> stv{rtValueToString(
+        Value(bronze_elem_get(self.get().rawBits(), stk.get().rawBits())))};
+    Rooted<Value> tk{rtMakeString("type")};
+    Rooted<Value> tv{rtValueToString(
+        Value(bronze_elem_get(self.get().rawBits(), tk.get().rawBits())))};
+    Rooted<Value> uk{rtMakeString("url")};
+    Rooted<Value> uv{rtValueToString(
+        Value(bronze_elem_get(self.get().rawBits(), uk.get().rawBits())))};
+    Rooted<Value> hk{rtMakeString("headers")};
+    Rooted<Value> srcHeaders{Value(bronze_elem_get(self.get().rawBits(), hk.get().rawBits()))};
+    Rooted<Value> clonedHeaders{createHeadersFromInit(srcHeaders.get())};
+    ObjectHeader* inst = ObjectHeader::create(
+        rtHeap(), rtArena(), webBuiltins().responseCtor.asObject<FunctionHeader>()->instance_shape);
+    inst->header.flags = HeapKind::Plain;
+    Rooted<Value> copy{Value::fromObject(inst)};
+    initResponseFields(copy, bytes, clonedStream, nullBody, status,
+                       rtUtf8Chars(stv.get().asString<StringHeader>()), clonedHeaders,
+                       rtUtf8Chars(tv.get().asString<StringHeader>()).c_str(),
+                       rtUtf8Chars(uv.get().asString<StringHeader>()).c_str());
+    return copy.get().rawBits();
+}
+
+uint64_t responseStaticError(uint64_t, uint64_t, uint32_t, const uint64_t*) {
+    ObjectHeader* inst = ObjectHeader::create(
+        rtHeap(), rtArena(), webBuiltins().responseCtor.asObject<FunctionHeader>()->instance_shape);
+    inst->header.flags = HeapKind::Plain;
+    Rooted<Value> self{Value::fromObject(inst)};
+    Rooted<Value> headersVal{createHeadersFromInit(Value::fromUndefined())};
+    Rooted<Value> noStream{Value::fromUndefined()};
+    std::vector<uint8_t> empty;
+    initResponseFields(self, empty, noStream, /*nullBody=*/true, 0, "", headersVal, "error", "");
+    return self.get().rawBits();
+}
+
+uint64_t responseStaticRedirect(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args{argc, argv};
+    if (argc < 1) return rtThrowTypeError("Response.redirect requires url argument").rawBits();
+    Rooted<Value> urlStr{rtValueToString(args[0])};
+    RootedBlock urlArgs(1);
+    urlArgs.set(0, urlStr.get());
+    Rooted<Value> parsedUrl{
+        Value(bronze_construct(webBuiltins().urlCtor.rawBits(), 1, urlArgs.data()))};
+    Rooted<Value> hrefKey{rtMakeString("href")};
+    Rooted<Value> hrefVal{
+        rtValueToString(Value(bronze_elem_get(parsedUrl.get().rawBits(), hrefKey.get().rawBits())))};
+    int status = 302;
+    if (argc >= 2 && !args[1].isUndefined()) {
+        const double d = rtToNumber(args[1]);
+        status = std::isfinite(d) ? static_cast<int>(std::trunc(d)) : -1;
+    }
+    if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
+        return rtThrowRangeError("Response.redirect: invalid redirect status code").rawBits();
+    }
+    Rooted<Value> headersVal{createHeadersFromInit(Value::fromUndefined())};
+    Rooted<Value> setKey{rtMakeString("set")};
+    Rooted<Value> setFn{Value(bronze_elem_get(headersVal.get().rawBits(), setKey.get().rawBits()))};
+    if (rtIsCallableValue(setFn.get())) {
+        RootedBlock setArgs(2);
+        setArgs.set(0, rtMakeString("location"));
+        setArgs.set(1, hrefVal.get());
+        bronze_dynamic_call(setFn.get().rawBits(), headersVal.get().rawBits(), 2, setArgs.data());
+    }
+    ObjectHeader* inst = ObjectHeader::create(
+        rtHeap(), rtArena(), webBuiltins().responseCtor.asObject<FunctionHeader>()->instance_shape);
+    inst->header.flags = HeapKind::Plain;
+    Rooted<Value> self{Value::fromObject(inst)};
+    Rooted<Value> noStream{Value::fromUndefined()};
+    std::vector<uint8_t> empty;
+    initResponseFields(self, empty, noStream, /*nullBody=*/true, status, "", headersVal);
+    return self.get().rawBits();
+}
+
 }  // namespace
+
+Value createBlobInstanceWithBytes(const std::vector<uint8_t>& bytes, const std::string& type) {
+    return createBlobInstance(bytes, type);
+}
 
 void initBlobAndResponseBuiltins() {
     auto& w = webBuiltins();
@@ -556,17 +717,15 @@ void initBlobAndResponseBuiltins() {
         setProtoMethod(proto, "text", responseText, 0, 0);
         setProtoMethod(proto, "json", responseJson, 0, 0);
         setProtoMethod(proto, "blob", responseBlob, 0, 0);
+        setProtoMethod(proto, "formData", responseFormData, 0, 0);
+        setProtoMethod(proto, "clone", responseClone, 0, 0);
         w.responseProto = proto.get();
     }
     {
         Rooted<Value> ctorRoot{w.responseCtor};
-        rtEnsureFunctionProperties(ctorRoot);
-        Rooted<Value> jsonKey{rtMakeString("json")};
-        Rooted<Value> jsonFn{rtNativeFunction(responseStaticJson, 2, "json", 1)};
-        ctorRoot.get().asObject<ObjectHeader>()->setProp(
-            rtHeap(), rtArena(), jsonKey, jsonFn, /*ic=*/nullptr, /*enumerable=*/false,
-            /*defineOwn=*/true, /*receiver=*/nullptr, /*refused=*/nullptr, /*writable=*/true,
-            /*configurable=*/true);
+        setCtorStaticMethod(ctorRoot, "json", responseStaticJson, 2, 1);
+        setCtorStaticMethod(ctorRoot, "error", responseStaticError, 0, 0);
+        setCtorStaticMethod(ctorRoot, "redirect", responseStaticRedirect, 2, 1);
         w.responseCtor = ctorRoot.get();
     }
 }

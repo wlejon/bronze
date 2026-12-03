@@ -47,6 +47,10 @@ void ensureWebRoots() {
         visit(g_web.btoaFn);
         visit(g_web.atobFn);
         visit(g_web.queueMicrotaskFn);
+        visit(g_web.setTimeoutFn);
+        visit(g_web.clearTimeoutFn);
+        visit(g_web.setIntervalFn);
+        visit(g_web.clearIntervalFn);
         visit(g_web.domExceptionCtor);
         visit(g_web.domExceptionProto);
         visit(g_web.textEncoderCtor);
@@ -55,6 +59,12 @@ void ensureWebRoots() {
         visit(g_web.textDecoderProto);
         visit(g_web.blobCtor);
         visit(g_web.blobProto);
+        visit(g_web.fileCtor);
+        visit(g_web.fileProto);
+        visit(g_web.formDataCtor);
+        visit(g_web.formDataProto);
+        visit(g_web.requestCtor);
+        visit(g_web.requestProto);
         visit(g_web.responseCtor);
         visit(g_web.responseProto);
         visit(g_web.abortSignalCtor);
@@ -64,8 +74,14 @@ void ensureWebRoots() {
         visit(g_web.structuredCloneFn);
         visit(g_web.readableStreamCtor);
         visit(g_web.readableStreamProto);
+        visit(g_web.readableStreamDefaultControllerCtor);
         visit(g_web.readableStreamDefaultControllerProto);
+        visit(g_web.readableStreamDefaultReaderCtor);
         visit(g_web.readableStreamDefaultReaderProto);
+        visit(g_web.textEncoderStreamCtor);
+        visit(g_web.textEncoderStreamProto);
+        visit(g_web.textDecoderStreamCtor);
+        visit(g_web.textDecoderStreamProto);
         visit(g_web.writableStreamCtor);
         visit(g_web.writableStreamProto);
         visit(g_web.writableStreamDefaultWriterCtor);
@@ -96,6 +112,8 @@ void ensureWebRoots() {
         visit(g_web.messagePortProto);
         visit(g_web.messageChannelCtor);
         visit(g_web.messageChannelProto);
+        visit(g_web.broadcastChannelCtor);
+        visit(g_web.broadcastChannelProto);
         visit(g_web.headersCtor);
         visit(g_web.headersProto);
         visit(g_web.cryptoCtor);
@@ -289,6 +307,7 @@ uint64_t domExceptionCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const 
     setOwnProp(self, "name", nameVal, /*enumerable=*/false);
     setOwnProp(self, "message", msgVal, /*enumerable=*/false);
     setOwnProp(self, "code", codeVal, /*enumerable=*/false);
+    rtMarkErrorData(self);
     bronze_install_stack(self.get());
     return self.get().rawBits();
 }
@@ -501,17 +520,21 @@ void ensureWebBuiltins() {
         g_web.textDecoderProto = proto.get();
     }
 
+    initEventBuiltins();
     initBlobAndResponseBuiltins();
+    initFileAndFormDataBuiltins();
     initAbortAndCloneBuiltins();
+    initTimerAndBroadcastBuiltins();
     initStreamsBuiltins();
+    initStreamsExtBuiltins();
     initWritableBuiltins();
     initTransformBuiltins();
     initCompressionBuiltins();
     initUrlBuiltins();
-    initEventBuiltins();
     initMessagingBuiltins();
     initSubtleCryptoBuiltins();
     initCryptoAndHeadersBuiltins();
+    initRequestBuiltins();
 }
 
 }  // namespace
@@ -635,6 +658,17 @@ Value makeWebArrayIterator(Rooted<Value>& itemsArray) {
     it->setInternalSlot(1, itemsArray.get());
     it->setInternalSlot(2, Value::fromDouble(0.0));
     return Value::fromObject(it);
+}
+
+Shape* subclassShapeOr(uint64_t thisBits, Value baseCtor) {
+    Shape* def = baseCtor.asObject<FunctionHeader>()->instance_shape;
+    Value self(thisBits);
+    if (self.isObject() && self.asObject<HeapObjectHeader>()->flags == HeapKind::Plain &&
+        self.asObject<ObjectHeader>()->shape != nullptr &&
+        self.asObject<ObjectHeader>()->shape->root != nullptr) {
+        return rtDefaultRootShapeForPrototype(self.asObject<ObjectHeader>()->shape->root->prototype);
+    }
+    return def;
 }
 
 Value makeDomException(const char* message, const char* name) {
@@ -796,15 +830,26 @@ Value rtWebBuiltin(const std::string& name) {
     if (name == "btoa") { web_detail::ensureWebBuiltins(); return webBuiltins().btoaFn; }
     if (name == "atob") { web_detail::ensureWebBuiltins(); return webBuiltins().atobFn; }
     if (name == "queueMicrotask") { web_detail::ensureWebBuiltins(); return webBuiltins().queueMicrotaskFn; }
+    if (name == "setTimeout") { web_detail::ensureWebBuiltins(); return webBuiltins().setTimeoutFn; }
+    if (name == "clearTimeout") { web_detail::ensureWebBuiltins(); return webBuiltins().clearTimeoutFn; }
+    if (name == "setInterval") { web_detail::ensureWebBuiltins(); return webBuiltins().setIntervalFn; }
+    if (name == "clearInterval") { web_detail::ensureWebBuiltins(); return webBuiltins().clearIntervalFn; }
     if (name == "DOMException") { web_detail::ensureWebBuiltins(); return webBuiltins().domExceptionCtor; }
     if (name == "TextEncoder") { web_detail::ensureWebBuiltins(); return webBuiltins().textEncoderCtor; }
     if (name == "TextDecoder") { web_detail::ensureWebBuiltins(); return webBuiltins().textDecoderCtor; }
+    if (name == "TextEncoderStream") { web_detail::ensureWebBuiltins(); return webBuiltins().textEncoderStreamCtor; }
+    if (name == "TextDecoderStream") { web_detail::ensureWebBuiltins(); return webBuiltins().textDecoderStreamCtor; }
     if (name == "Blob") { web_detail::ensureWebBuiltins(); return webBuiltins().blobCtor; }
+    if (name == "File") { web_detail::ensureWebBuiltins(); return webBuiltins().fileCtor; }
+    if (name == "FormData") { web_detail::ensureWebBuiltins(); return webBuiltins().formDataCtor; }
+    if (name == "Request") { web_detail::ensureWebBuiltins(); return webBuiltins().requestCtor; }
     if (name == "Response") { web_detail::ensureWebBuiltins(); return webBuiltins().responseCtor; }
     if (name == "AbortSignal") { web_detail::ensureWebBuiltins(); return webBuiltins().abortSignalCtor; }
     if (name == "AbortController") { web_detail::ensureWebBuiltins(); return webBuiltins().abortControllerCtor; }
     if (name == "structuredClone") { web_detail::ensureWebBuiltins(); return webBuiltins().structuredCloneFn; }
     if (name == "ReadableStream") { web_detail::ensureWebBuiltins(); return webBuiltins().readableStreamCtor; }
+    if (name == "ReadableStreamDefaultReader") { web_detail::ensureWebBuiltins(); return webBuiltins().readableStreamDefaultReaderCtor; }
+    if (name == "ReadableStreamDefaultController") { web_detail::ensureWebBuiltins(); return webBuiltins().readableStreamDefaultControllerCtor; }
     if (name == "WritableStream") { web_detail::ensureWebBuiltins(); return webBuiltins().writableStreamCtor; }
     if (name == "WritableStreamDefaultWriter") { web_detail::ensureWebBuiltins(); return webBuiltins().writableStreamDefaultWriterCtor; }
     if (name == "WritableStreamDefaultController") { web_detail::ensureWebBuiltins(); return webBuiltins().writableStreamDefaultControllerCtor; }
@@ -820,6 +865,7 @@ Value rtWebBuiltin(const std::string& name) {
     if (name == "MessageEvent") { web_detail::ensureWebBuiltins(); return webBuiltins().messageEventCtor; }
     if (name == "MessagePort") { web_detail::ensureWebBuiltins(); return webBuiltins().messagePortCtor; }
     if (name == "MessageChannel") { web_detail::ensureWebBuiltins(); return webBuiltins().messageChannelCtor; }
+    if (name == "BroadcastChannel") { web_detail::ensureWebBuiltins(); return webBuiltins().broadcastChannelCtor; }
     if (name == "Headers") { web_detail::ensureWebBuiltins(); return webBuiltins().headersCtor; }
     if (name == "Crypto") { web_detail::ensureWebBuiltins(); return webBuiltins().cryptoCtor; }
     if (name == "CryptoKey") { web_detail::ensureWebBuiltins(); return webBuiltins().cryptoKeyCtor; }

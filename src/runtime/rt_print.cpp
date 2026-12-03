@@ -8,9 +8,11 @@
 // and a stream held in a variable is a piece of state that a future early
 // return could leave pointing at the wrong file.
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 
 #include "abi/bronze_abi.h"
 #include "runtime/array.h"
@@ -277,12 +279,63 @@ uint64_t consoleErrorFn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv)
     return Value::fromUndefined().rawBits();
 }
 
+thread_local std::unordered_map<std::string, std::chrono::steady_clock::time_point> g_consoleTimers;
+
+std::string consoleTimerLabel(uint32_t argc, const uint64_t* argv) {
+    if (argc == 0 || Value(argv[0]).isUndefined()) return "default";
+    Rooted<Value> s{rtValueToString(Value(argv[0]))};
+    return rtUtf8Chars(s.get().asString<StringHeader>());
+}
+
+uint64_t consoleTimeFn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    const std::string label = consoleTimerLabel(argc, argv);
+    if (g_consoleTimers.find(label) != g_consoleTimers.end()) {
+        std::fprintf(stderr, "Warning: Timer '%s' already exists\n", label.c_str());
+        return Value::fromUndefined().rawBits();
+    }
+    g_consoleTimers.emplace(label, std::chrono::steady_clock::now());
+    return Value::fromUndefined().rawBits();
+}
+
+uint64_t consoleTimeLogOrEnd(uint32_t argc, const uint64_t* argv, bool endTimer) {
+    RootedArgs args(argc, argv);
+    const std::string label = consoleTimerLabel(argc, argv);
+    auto it = g_consoleTimers.find(label);
+    if (it == g_consoleTimers.end()) {
+        std::fprintf(stderr, "Warning: No such label '%s' for console.%s()\n", label.c_str(),
+                     endTimer ? "timeEnd" : "timeLog");
+        return Value::fromUndefined().rawBits();
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - it->second).count();
+    if (endTimer) g_consoleTimers.erase(it);
+    if (!endTimer && argc > 1) {
+        std::fprintf(stdout, "%s: %.3fms ", label.c_str(), ms);
+        bronze_print_values(argc - 1, argv + 1);
+    } else {
+        std::fprintf(stdout, "%s: %.3fms\n", label.c_str(), ms);
+    }
+    return Value::fromUndefined().rawBits();
+}
+
+uint64_t consoleTimeEndFn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    return consoleTimeLogOrEnd(argc, argv, /*endTimer=*/true);
+}
+
+uint64_t consoleTimeLogFn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    return consoleTimeLogOrEnd(argc, argv, /*endTimer=*/false);
+}
+
 const NativeMethod kConsoleMethods[] = {
     {"log", consoleLogFn, 0, 0},
     {"info", consoleInfoFn, 0, 0},
     {"debug", consoleDebugFn, 0, 0},
     {"warn", consoleWarnFn, 0, 0},
     {"error", consoleErrorFn, 0, 0},
+    {"time", consoleTimeFn, 0, 0},
+    {"timeEnd", consoleTimeEndFn, 0, 0},
+    {"timeLog", consoleTimeLogFn, 0, 0},
 };
 
 thread_local Value g_consoleObject = Value::fromUndefined();

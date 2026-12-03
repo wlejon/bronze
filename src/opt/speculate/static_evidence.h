@@ -24,7 +24,7 @@ inline constexpr int32_t kNoViewKind = -2;
 
 class StaticEvidence {
 public:
-    explicit StaticEvidence(const il::Module& module);
+    explicit StaticEvidence(const il::Module& module, uint32_t maxKernels = 0);
 
     bool isEligible(uint32_t fn) const {
         return fn < eligible_.size() && eligible_[fn] != 0;
@@ -41,6 +41,7 @@ public:
     struct FunctionFacts {
         bool hasBigInt = false;
         bool isHelper = false;
+        bool calledInLoop = false;
         std::vector<il::Type> types;        // by ValueId
         std::vector<uint8_t> inLoop;        // by BlockId
         std::vector<uint8_t> valTag;        // by ValueId (ValTag)
@@ -51,6 +52,7 @@ public:
         std::vector<uint8_t> isString;      // by ValueId
         std::vector<uint32_t> knownCallee;  // by ValueId (kNoFunction or fn idx)
         std::vector<int32_t> knownMath;     // by ValueId (-1 or il::Intrinsic)
+        std::vector<uint32_t> fromCall;     // by ValueId (kNoFunction or callee fn idx)
     };
 
     FunctionFacts analyzeFunction(uint32_t fnIndex) const;
@@ -143,7 +145,10 @@ private:
     void scanModuleFacts();
     void scanConstructorOwnSlots(const il::Function& fn,
                                  const std::vector<const il::Instruction*>& defs);
+    void scanObjectCreateFactories(const il::Function& fn,
+                                   const std::vector<const il::Instruction*>& defs);
     void scanProtoMethods();
+    void scanConstructorsAndReturns();
     void collectCallTargets(const il::Instruction& inst,
                             const std::vector<const il::Instruction*>& defs,
                             const std::vector<int32_t>& depths,
@@ -152,6 +157,7 @@ private:
     void propagateCallArgFacts();
 
     const il::Module& module_;
+    uint32_t maxKernels_ = 0;
     std::vector<int32_t> fnEnvDepthToMod_;
     std::unordered_map<uint32_t, EnvSlotFact> envSlots_;
     std::unordered_map<uint32_t, PropFact> propFacts_;
@@ -159,6 +165,10 @@ private:
     std::vector<uint8_t> fnHasBigInt_;
     std::vector<uint8_t> eligible_;
     std::vector<uint8_t> isHelper_;
+    std::vector<uint8_t> calledInLoop_;
+    std::vector<int32_t> fnReturnViewKind_;
+    std::unordered_map<uint64_t, int32_t> fnReturnObjFieldViews_;     // (fn << 32) | keyIdx
+    std::unordered_map<uint64_t, uint32_t> fnReturnObjFieldMethods_;  // (fn << 32) | keyIdx
     std::unordered_map<uint64_t, ArgFact> paramFacts_;              // (fn << 32) | paramIdx
     std::unordered_map<uint64_t, ClosureEnvSlotFact> closureEnvFacts_;  // (calleeFn << 32) | envSlot
 };

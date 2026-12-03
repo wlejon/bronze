@@ -366,6 +366,9 @@ void buildView(ElementKind kind, bronze_fn_code code) {
     // the walk `MyArr.of` is found by (runtime/native_base.h).
     ctor.get().asObject<FunctionHeader>()->shape = rtBareRootShapeForPrototype(g_family.ctor);
     defineData(ctor, bpeKey, bpe, /*writable=*/false, /*configurable=*/false);
+    if (kind == ElementKind::Uint8) {
+        rtInstallUint8ArrayBase64Hex(ctor, proto);
+    }
     // Marked as a prototype's shape would be, though nothing inherits from it
     // yet: the mark is what makes a mutation of the statics — a `@@species` a
     // program defines on `Uint8Array` itself — bump the epoch that

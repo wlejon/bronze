@@ -34,4 +34,11 @@ bool aesGcmDecrypt(const uint8_t* key, size_t keyLen, const uint8_t* iv, size_t 
                    const uint8_t* aad, size_t aadLen, const uint8_t* cipherWithTag,
                    size_t cipherWithTagLen, size_t tagBytes, std::vector<uint8_t>& out);
 
+// PBKDF2-HMAC (RFC 8018) and HKDF (RFC 5869).
+bool pbkdf2Hmac(CryptoHashAlg alg, const uint8_t* password, size_t passwordLen, const uint8_t* salt,
+                size_t saltLen, uint32_t iterations, size_t dkLen, std::vector<uint8_t>& out);
+bool hkdfDerive(CryptoHashAlg alg, const uint8_t* ikm, size_t ikmLen, const uint8_t* salt,
+                size_t saltLen, const uint8_t* info, size_t infoLen, size_t okmLen,
+                std::vector<uint8_t>& out);
+
 }  // namespace bronze::runtime::web_detail

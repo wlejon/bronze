@@ -1,0 +1,5 @@
+event-sub: true true ping true true 42 0 1 2 3
+initEvent: pong false false
+sig-et: true true bye custom:custom|abort:abort:true
+bc: true room-a ch2:123 InvalidStateError
+timers: timeout:3+4|iv:1|iv:2|iv:3|to-abort:true:TimeoutError

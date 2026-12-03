@@ -125,6 +125,8 @@ Value rtNewErrorValue(ErrorKind kind, const std::string& message);
 // a header flag keeps error instances on the inline property fast path, which
 // only believes flags == HeapKind::Plain.
 bool rtIsErrorInstance(Value v);
+void rtMarkErrorData(Rooted<Value>& obj);
+bool rtHasErrorData(Value v);
 
 // `Name: message` into `out`, or just `Name` when the message is empty. bronze
 // has no stack to print, which is a deliberate divergence from node.

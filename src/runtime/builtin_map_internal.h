@@ -44,6 +44,8 @@ Value rtMakeMapIterator(Rooted<Value>& map, uint32_t kind);
 // why that matters). `Set.prototype.keys` is `Set.prototype.values`, so there
 // is no Set keys body.
 uint64_t rtMapGetBody(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
+uint64_t rtMapGetOrInsertBody(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
+uint64_t rtMapGetOrInsertComputedBody(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
 uint64_t rtMapSetBody(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
 uint64_t rtMapHasBody(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
 uint64_t rtMapDeleteBody(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);

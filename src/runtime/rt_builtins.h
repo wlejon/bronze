@@ -167,6 +167,7 @@ const char* rtArrayNativeName(const void* code);
 // refusal, because a mark buffer needs a host bronze does not have.
 Value rtPerformanceNamespace();
 Value rtConsoleNamespace();
+void rtInstallUint8ArrayBase64Hex(Rooted<Value>& ctor, Rooted<Value>& proto);
 
 // The `Atomics` namespace object (ECMA-262 25.4), built once on first use like
 // `Math`. Each of the receiver-gated `*CheckMissingMember` refusals below answers
@@ -182,6 +183,7 @@ bool rtMathCheckMissingMember(Value obj, const std::string& key);
 bool rtPerformanceCheckMissingMember(Value obj, const std::string& key);
 
 Value rtObjectNamespace();
+bool rtObjectKeysIsPristine(Value ctorVal);
 bool rtObjectCheckMissingMember(Value obj, const std::string& key);
 
 // `Object.prototype`: the intrinsic every plain object's chain ends at, and a

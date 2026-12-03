@@ -439,9 +439,52 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
 bool Lowerer::lowerForOfStmt(const ast::ForOfStmt* forOf, il::Function& ilFn) {
     const std::string label = takePendingLabel();
     enterScope();
-    auto iterOpt = lowerExpr(*forOf->iterable, ilFn);
-    if (!iterOpt) return false;
-    const Value iterVal = boxValueIfNeeded(*iterOpt, ilFn);
+    Value iterVal{il::kNoValue, il::Type::Dynamic};
+    // `for (const k of Object.keys(obj))` with unshadowed `Object`: emit a
+    // non-escaping own-keys snapshot (`forin.keys.own`), which caches a bare
+    // key array per tree shape when `Object.keys` and plain array iteration
+    // are pristine, and falls back to `Object.keys(obj)` otherwise.
+    bool loweredObjectKeys = false;
+    if (!forOf->isAwait) {
+        if (const auto* call = dynamic_cast<const ast::Call*>(forOf->iterable.get());
+            call && !call->optional && call->args.size() == 1 &&
+            dynamic_cast<const ast::SpreadElement*>(call->args[0].get()) == nullptr) {
+            if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(call->callee.get());
+                mem && !mem->optional && mem->property == "keys") {
+                if (const auto* base = dynamic_cast<const ast::Ident*>(mem->object.get());
+                    base && base->name == "Object" && !activeVarMap_.contains("Object") &&
+                    !functionIndices_.contains("Object") && !hostGlobals_.contains("Object") &&
+                    isProvidedGlobal("Object")) {
+                    uint32_t depth = 0;
+                    uint32_t index = 0;
+                    if (currentEnvValue_ == il::kNoValue ||
+                        !findEnclosingEnvVar("Object", depth, index)) {
+                        auto ctorOpt = lowerExpr(*mem->object, ilFn);
+                        if (!ctorOpt) return false;
+                        const Value ctorVal = boxValueIfNeeded(*ctorOpt, ilFn);
+                        auto argOpt = lowerExpr(*call->args[0], ilFn);
+                        if (!argOpt) return false;
+                        const Value argVal = boxValueIfNeeded(*argOpt, ilFn);
+                        const il::ValueId keysVal = ilFn.valueCount++;
+                        il::Instruction keysInst;
+                        keysInst.op = il::Op::ForInKeys;
+                        keysInst.type = il::Type::Dynamic;
+                        keysInst.result = keysVal;
+                        keysInst.immI32 = il::kForInOwnKeysForOf;
+                        keysInst.operands = {argVal.id, ctorVal.id};
+                        emitInst(ilFn, keysInst);
+                        iterVal = Value{keysVal, il::Type::Dynamic};
+                        loweredObjectKeys = true;
+                    }
+                }
+            }
+        }
+    }
+    if (!loweredObjectKeys) {
+        auto iterOpt = lowerExpr(*forOf->iterable, ilFn);
+        if (!iterOpt) return false;
+        iterVal = boxValueIfNeeded(*iterOpt, ilFn);
+    }
     pendingLabel_ = label;
     if (!lowerIteratorLoop(*forOf, iterVal, forOf->name, forOf->pattern.get(), forOf->isConst,
                            forOf->isLet, forOf->body, ilFn, forOf->isAwait)) {

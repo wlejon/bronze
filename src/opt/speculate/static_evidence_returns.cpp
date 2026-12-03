@@ -1,0 +1,417 @@
+#include "opt/speculate/static_evidence.h"
+
+#include <algorithm>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "abi/bronze_abi.h"
+#include "il/il_op.h"
+
+namespace bronze::opt::speculate {
+
+void StaticEvidence::scanConstructorsAndReturns() {
+    const size_t numFns = module_.functions.size();
+
+    // 1. Identify functions that may act as constructors (class constructors,
+    //    `new` targets, or functions whose `.prototype` is read/written) and
+    //    exclude methods installed on prototypes or object literals.
+    std::vector<uint8_t> mayBeConstructor(numFns, 0);
+    std::vector<uint8_t> installedAsMethod(numFns, 0);
+    for (size_t f = 0; f < numFns; ++f) {
+        const il::Function& fn = module_.functions[f];
+        if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
+        if ((fn.fnFlags & BRONZE_ABI_FN_FLAG_CLASS_CTOR) != 0) {
+            mayBeConstructor[f] = 1;
+        }
+        std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
+        std::vector<int32_t> depths;
+        computeModEnvDepths(fn, fnEnvDepthToMod_[f], depths);
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (inst.result != il::kNoValue && inst.result < defs.size()) {
+                    defs[inst.result] = &inst;
+                }
+            }
+        }
+        auto resolveFn = [&](ValueId v) -> uint32_t {
+            if (v >= defs.size() || defs[v] == nullptr) return kNoFunction;
+            const il::Instruction* d = defs[v];
+            if ((d->op == il::Op::CreateFunction || d->op == il::Op::FunctionRef) &&
+                d->calleeIndex < numFns) {
+                return d->calleeIndex;
+            }
+            if ((d->op == il::Op::EnvGet || d->op == il::Op::EnvGetTdz) && !d->operands.empty() &&
+                d->operands[0] < depths.size() && depths[d->operands[0]] >= 0 &&
+                depths[d->operands[0]] == static_cast<int32_t>(d->envDepth)) {
+                auto it = envSlots_.find(d->envIndex);
+                if (it != envSlots_.end() && !it->second.calleeConflict &&
+                    it->second.callee < numFns) {
+                    return it->second.callee;
+                }
+            }
+            return kNoFunction;
+        };
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (inst.op == il::Op::Construct && !inst.operands.empty()) {
+                    const uint32_t c = resolveFn(inst.operands[0]);
+                    if (c < numFns) mayBeConstructor[c] = 1;
+                } else if ((inst.op == il::Op::PropGet || inst.op == il::Op::PropSet) &&
+                           !inst.operands.empty() && inst.keyIndex < module_.keyConstants.size() &&
+                           module_.keyConstants[inst.keyIndex] == "prototype") {
+                    const uint32_t c = resolveFn(inst.operands[0]);
+                    if (c < numFns) mayBeConstructor[c] = 1;
+                } else if ((inst.op == il::Op::MethodDef || inst.op == il::Op::AccessorDef) &&
+                           inst.operands.size() >= 2) {
+                    const uint32_t m = resolveFn(inst.operands[1]);
+                    if (m < numFns) installedAsMethod[m] = 1;
+                } else if (inst.op == il::Op::PropSet && inst.operands.size() >= 2 &&
+                           inst.operands[0] < defs.size() && defs[inst.operands[0]] != nullptr &&
+                           defs[inst.operands[0]]->op == il::Op::PropGet &&
+                           defs[inst.operands[0]]->keyIndex < module_.keyConstants.size() &&
+                           module_.keyConstants[defs[inst.operands[0]]->keyIndex] == "prototype") {
+                    const uint32_t m = resolveFn(inst.operands[1]);
+                    if (m < numFns) installedAsMethod[m] = 1;
+                }
+            }
+        }
+    }
+
+    for (size_t f = 0; f < numFns; ++f) {
+        const il::Function& fn = module_.functions[f];
+        if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
+        std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (inst.result != il::kNoValue && inst.result < defs.size()) {
+                    defs[inst.result] = &inst;
+                }
+            }
+        }
+        if (mayBeConstructor[f] &&
+            (!installedAsMethod[f] || (fn.fnFlags & BRONZE_ABI_FN_FLAG_CLASS_CTOR) != 0)) {
+            scanConstructorOwnSlots(fn, defs);
+        }
+        scanObjectCreateFactories(fn, defs);
+    }
+
+    for (auto& [keyIdx, pf] : propFacts_) {
+        std::sort(pf.slotCounts.begin(), pf.slotCounts.end(), [](const auto& a, const auto& b) {
+            if (a.second != b.second) return a.second > b.second;
+            return a.first < b.first;
+        });
+    }
+
+    // 2. Two-pass bottom-up return-view analysis:
+    //    - `fnReturnViewKind_[f]`: uniform TypedArray kind returned by `f`
+    //    - `fnReturnObjFieldViews_[(f<<32)|key]`: field view kinds on a single
+    //      returned ObjectLiteral (e.g. `freb` in fflate)
+    //    - `fnReturnObjFieldMethods_[(f<<32)|key]`: closure-factory methods on
+    //      a single returned ObjectLiteral (e.g. `adler().p`)
+    fnReturnViewKind_.assign(numFns, kNoViewKind);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (size_t f = 0; f < numFns; ++f) {
+            const il::Function& fn = module_.functions[f];
+            if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty() || fn.isGenerator ||
+                fn.isCoroutineBody()) {
+                continue;
+            }
+            const FunctionFacts facts = analyzeFunction(static_cast<uint32_t>(f));
+            std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
+            std::vector<ValueId> returns;
+            for (const il::Block& b : fn.blocks) {
+                for (const il::Instruction& inst : b.instructions) {
+                    if (inst.result != il::kNoValue && inst.result < defs.size()) {
+                        defs[inst.result] = &inst;
+                    }
+                    if (inst.op == il::Op::Ret && inst.operands.size() == 1) {
+                        returns.push_back(inst.operands[0]);
+                    }
+                }
+            }
+            if (returns.empty()) continue;
+
+            int32_t uniformVk = kNoViewKind;
+            bool ok = true;
+            for (ValueId rv : returns) {
+                const int32_t vk = rv < facts.viewKind.size() ? facts.viewKind[rv] : kNoViewKind;
+                if (vk < 0) {
+                    ok = false;
+                    break;
+                }
+                if (uniformVk == kNoViewKind) uniformVk = vk;
+                else if (uniformVk != vk) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok && uniformVk >= 0) {
+                fnReturnViewKind_[f] = uniformVk;
+            }
+
+            if (returns.size() == 1 && returns[0] < defs.size() && defs[returns[0]] != nullptr &&
+                defs[returns[0]]->op == il::Op::ObjectLiteral && defs[returns[0]]->immI32 >= 0 &&
+                static_cast<size_t>(defs[returns[0]]->immI32) < module_.objectLiterals.size()) {
+                const il::Instruction& lit = *defs[returns[0]];
+                const auto& keys = module_.objectLiterals[lit.immI32].keys;
+                for (size_t k = 0; k < keys.size() && k < lit.operands.size(); ++k) {
+                    const ValueId fv = lit.operands[k];
+                    const uint64_t fkey = (uint64_t{f} << 32) | keys[k];
+                    if (fv < facts.viewKind.size() && facts.viewKind[fv] >= 0) {
+                        fnReturnObjFieldViews_[fkey] = facts.viewKind[fv];
+                    }
+                    if (fv < facts.knownCallee.size() && facts.knownCallee[fv] < numFns) {
+                        fnReturnObjFieldMethods_[fkey] = facts.knownCallee[fv];
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Back-propagate discovered return views into module-env slots initialized
+    //    from calls (e.g. `const flrm = hMap(...)` in fflate).
+    for (size_t f = 0; f < numFns; ++f) {
+        const il::Function& fn = module_.functions[f];
+        if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
+        std::vector<int32_t> depths;
+        computeModEnvDepths(fn, fnEnvDepthToMod_[f], depths);
+        const FunctionFacts facts = analyzeFunction(static_cast<uint32_t>(f));
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (inst.op != il::Op::EnvSet || inst.operands.size() < 2) continue;
+                if (inst.operands[0] >= depths.size() || depths[inst.operands[0]] < 0 ||
+                    depths[inst.operands[0]] != static_cast<int32_t>(inst.envDepth)) {
+                    continue;
+                }
+                auto it = envSlots_.find(inst.envIndex);
+                if (it == envSlots_.end() || it->second.writes != 1 || it->second.viewKind >= 0) continue;
+                const ValueId val = inst.operands[1];
+                if (val < facts.viewKind.size() && facts.viewKind[val] >= 0) {
+                    it->second.viewKind = facts.viewKind[val];
+                    it->second.viewConflict = false;
+                }
+            }
+        }
+    }
+}
+
+void StaticEvidence::propagateCallArgFacts() {
+    const size_t numFns = module_.functions.size();
+    std::vector<uint8_t> scanCaller(numFns, 0);
+    for (size_t f = 0; f < numFns; ++f) {
+        const il::Function& fn = module_.functions[f];
+        if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
+        if (eligible_[f] || (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) scanCaller[f] = 1;
+    }
+    // Also scan every eligible function's callers (including closure-factory
+    // methods) so argument TypedArrays and closure env bindings reach kernels.
+    for (size_t f = 0; f < numFns; ++f) {
+        if (scanCaller[f]) continue;
+        const il::Function& fn = module_.functions[f];
+        if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
+        std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
+        std::vector<int32_t> depths;
+        computeModEnvDepths(fn, fnEnvDepthToMod_[f], depths);
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (inst.result != il::kNoValue && inst.result < defs.size()) defs[inst.result] = &inst;
+            }
+        }
+        bool callsEligible = false;
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& inst : b.instructions) {
+                if (inst.op == il::Op::CreateFunction && inst.calleeIndex < numFns &&
+                    eligible_[inst.calleeIndex]) {
+                    callsEligible = true;
+                    break;
+                }
+                std::vector<uint32_t> targets;
+                uint32_t dummy = 0;
+                collectCallTargets(inst, defs, depths, targets, dummy);
+                for (uint32_t t : targets) {
+                    if (t < numFns && eligible_[t]) {
+                        callsEligible = true;
+                        break;
+                    }
+                }
+                if (callsEligible) break;
+            }
+            if (callsEligible) break;
+        }
+        if (callsEligible) scanCaller[f] = 1;
+    }
+
+    for (int round = 0; round < 3; ++round) {
+        std::unordered_map<uint64_t, ArgFact> nextFacts;
+        std::unordered_map<uint64_t, ClosureEnvSlotFact> nextClosureEnv;
+        for (size_t f = 0; f < numFns; ++f) {
+            if (!scanCaller[f]) continue;
+            const il::Function& fn = module_.functions[f];
+            const FunctionFacts facts = analyzeFunction(static_cast<uint32_t>(f));
+            std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
+            for (const il::Block& b : fn.blocks) {
+                for (const il::Instruction& inst : b.instructions) {
+                    if (inst.result != il::kNoValue && inst.result < defs.size()) defs[inst.result] = &inst;
+                }
+            }
+            for (const il::Block& b : fn.blocks) {
+                for (const il::Instruction& cInst : b.instructions) {
+                    if (cInst.op != il::Op::CreateFunction || cInst.operands.empty() ||
+                        cInst.calleeIndex >= numFns || !eligible_[cInst.calleeIndex]) {
+                        continue;
+                    }
+                    const uint32_t childFn = cInst.calleeIndex;
+                    const ValueId envVal = cInst.operands[0];
+                    if (envVal >= defs.size() || defs[envVal] == nullptr ||
+                        defs[envVal]->op != il::Op::EnvCreate) {
+                        continue;
+                    }
+                    for (const il::Block& sb : fn.blocks) {
+                        for (const il::Instruction& inst : sb.instructions) {
+                            if (inst.op != il::Op::EnvSet || inst.envDepth != 0 ||
+                                inst.operands.size() < 2 || inst.operands[0] != envVal) {
+                                continue;
+                            }
+                            const ValueId val = inst.operands[1];
+                            const il::Instruction* vd = val < defs.size() ? defs[val] : nullptr;
+                            if (vd != nullptr &&
+                                (vd->op == il::Op::ConstUndefined || vd->op == il::Op::ConstNull)) {
+                                continue;
+                            }
+                            const uint64_t ckey = (uint64_t{childFn} << 32) | inst.envIndex;
+                            ClosureEnvSlotFact& cf = nextClosureEnv[ckey];
+                            ++cf.binds;
+                            const int32_t vk = val < facts.viewKind.size() ? facts.viewKind[val] : kNoViewKind;
+                            if (vk >= 0) {
+                                if (cf.viewKind == kNoViewKind && !cf.viewConflict) cf.viewKind = vk;
+                                else if (cf.viewKind != vk) {
+                                    cf.viewKind = kNoViewKind;
+                                    cf.viewConflict = true;
+                                }
+                            } else {
+                                cf.viewKind = kNoViewKind;
+                                cf.viewConflict = true;
+                            }
+                            const uint8_t vt =
+                                val < facts.valTag.size() ? facts.valTag[val] : static_cast<uint8_t>(TagUnknown);
+                            if ((vt == TagProvenInt || vt == TagProvenDouble) && !cf.tagConflict) {
+                                if (cf.valTag == TagUnknown) cf.valTag = vt;
+                                else if (cf.valTag != vt) cf.valTag = TagProvenDouble;
+                            } else {
+                                cf.valTag = TagUnknown;
+                                cf.tagConflict = true;
+                            }
+                            const uint32_t ck = val < facts.knownCallee.size() ? facts.knownCallee[val] : kNoFunction;
+                            if (ck != kNoFunction) {
+                                if (cf.callee == kNoFunction && !cf.calleeConflict) cf.callee = ck;
+                                else if (cf.callee != ck) {
+                                    cf.callee = kNoFunction;
+                                    cf.calleeConflict = true;
+                                }
+                            } else {
+                                cf.callee = kNoFunction;
+                                cf.calleeConflict = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for (const il::Block& b : fn.blocks) {
+                for (const il::Instruction& inst : b.instructions) {
+                    uint32_t callee = kNoFunction;
+                    size_t firstArg = 0;
+                    if (inst.op == il::Op::Call && inst.calleeIndex < numFns) {
+                        callee = inst.calleeIndex;
+                        firstArg = module_.functions[callee].firstSourceParam();
+                    } else if (inst.op == il::Op::DynamicCall && inst.operands.size() >= 2 &&
+                               inst.operands[0] < facts.knownCallee.size() &&
+                               facts.knownCallee[inst.operands[0]] != kNoFunction) {
+                        callee = facts.knownCallee[inst.operands[0]];
+                        firstArg = 2;
+                    } else if (inst.op == il::Op::Construct && !inst.operands.empty() &&
+                               inst.operands[0] < facts.knownCallee.size() &&
+                               facts.knownCallee[inst.operands[0]] != kNoFunction) {
+                        callee = facts.knownCallee[inst.operands[0]];
+                        firstArg = 1;
+                    } else if (inst.op == il::Op::MethodCall && !inst.operands.empty()) {
+                        const ValueId recv = inst.operands[0];
+                        if (recv < facts.fromCall.size() && facts.fromCall[recv] < numFns) {
+                            const uint64_t fkey = (uint64_t{facts.fromCall[recv]} << 32) | inst.keyIndex;
+                            auto oit = fnReturnObjFieldMethods_.find(fkey);
+                            if (oit != fnReturnObjFieldMethods_.end() && oit->second < numFns) {
+                                callee = oit->second;
+                                firstArg = 1;
+                            }
+                        }
+                        if (callee == kNoFunction) {
+                            auto mit = protoMethods_.find(inst.keyIndex);
+                            if (mit != protoMethods_.end() && !mit->second.conflict &&
+                                mit->second.callees.size() == 1) {
+                                callee = mit->second.callees[0];
+                                firstArg = 1;
+                            } else {
+                                continue;
+                            }
+                        }
+                    } else {
+                        continue;
+                    }
+                    if (callee >= numFns || !scanCaller[callee]) continue;
+                    const il::Function& cf = module_.functions[callee];
+                    const size_t dstBase = cf.firstSourceParam();
+                    for (size_t a = firstArg; a < inst.operands.size(); ++a) {
+                        const size_t pIdx = dstBase + (a - firstArg);
+                        if (cf.blocks.empty() || pIdx >= cf.blocks[0].params.size()) break;
+                        const ValueId arg = inst.operands[a];
+                        const uint64_t key = (uint64_t{callee} << 32) | static_cast<uint32_t>(pIdx);
+                        ArgFact& af = nextFacts[key];
+                        ++af.calls;
+                        const int32_t vk = arg < facts.viewKind.size() ? facts.viewKind[arg] : kNoViewKind;
+                        if (vk >= 0) {
+                            if (af.viewKind == kNoViewKind && !af.viewConflict) af.viewKind = vk;
+                            else if (af.viewKind != vk) {
+                                af.viewKind = kNoViewKind;
+                                af.viewConflict = true;
+                            }
+                        } else {
+                            af.viewKind = kNoViewKind;
+                            af.viewConflict = true;
+                        }
+                        const bool arr = arg < facts.isDenseArray.size() && facts.isDenseArray[arg] != 0;
+                        if (arr) {
+                            if (!af.arrayConflict) af.isArray = true;
+                        } else {
+                            af.isArray = false;
+                            af.arrayConflict = true;
+                        }
+                        const bool argNonNum =
+                            (arg < facts.valTag.size() && facts.valTag[arg] == TagNonNumeric) ||
+                            (arg < facts.mayBeNonNumeric.size() && facts.mayBeNonNumeric[arg] != 0) ||
+                            (arg < facts.types.size() &&
+                             (facts.types[arg] == il::Type::Bool || facts.types[arg] == il::Type::Str));
+                        if (argNonNum) af.sawNonNumeric = true;
+                        const il::Instruction* ad = arg < defs.size() ? defs[arg] : nullptr;
+                        const bool argNonView =
+                            (arg < facts.mayBeNonView.size() && facts.mayBeNonView[arg] != 0) ||
+                            (arg < facts.isString.size() && facts.isString[arg] != 0) ||
+                            arr ||
+                            (arg < facts.valTag.size() &&
+                             (facts.valTag[arg] == TagProvenInt || facts.valTag[arg] == TagProvenDouble)) ||
+                            (arg < facts.types.size() &&
+                             (facts.types[arg] == il::Type::Str || facts.types[arg] == il::Type::Bool)) ||
+                            (ad != nullptr &&
+                             (ad->op == il::Op::ObjectLiteral || ad->op == il::Op::CreateObject ||
+                              ad->op == il::Op::CreateThis || ad->op == il::Op::CreateFunction ||
+                              ad->op == il::Op::FunctionRef || ad->op == il::Op::ConstBool));
+                        if (argNonView) af.sawNonView = true;
+                    }
+                }
+            }
+        }
+        paramFacts_ = std::move(nextFacts);
+        closureEnvFacts_ = std::move(nextClosureEnv);
+    }
+}
+
+}  // namespace bronze::opt::speculate

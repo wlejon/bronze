@@ -196,7 +196,9 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
             if (baseIdent->name == "console" && !hostGlobals_.contains("console")) {
                 consoleStream = ast::consoleStreamOf("console." + mem->property);
                 consoleName = "console." + mem->property;
-                if (consoleStream == ast::ConsoleStream::None) {
+                if (consoleStream == ast::ConsoleStream::None &&
+                    mem->property != "time" && mem->property != "timeEnd" &&
+                    mem->property != "timeLog") {
                     warnUnresolved(consoleName, call->span);
                     return emitReferenceError(consoleName, call->span, ilFn);
                 }

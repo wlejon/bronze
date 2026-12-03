@@ -478,6 +478,14 @@ static std::string printImpl(const Module& module, const std::vector<std::string
                         out += "coro.mode";
                         break;
                     case Op::ForInKeys:
+                        if (inst.immI32 != 0 && inst.operands.size() >= 2) {
+                            out += "forin.keys.own %" + std::to_string(inst.operands[0]) + ", %" +
+                                   std::to_string(inst.operands[1]);
+                        } else {
+                            out += std::string(opName(inst.op)) + " %" +
+                                   std::to_string(inst.operands.empty() ? 0 : inst.operands[0]);
+                        }
+                        break;
                     case Op::IterOpen:
                     case Op::AsyncIterOpen:
                     case Op::AsyncIterNext:

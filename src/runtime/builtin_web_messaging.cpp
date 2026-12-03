@@ -124,11 +124,11 @@ double nowMs() {
 
 Value createMessageEventObj(Rooted<Value>& typeStr, Rooted<Value>& dataVal,
                             Rooted<Value>& originStr, Rooted<Value>& lastEventIdStr,
-                            Rooted<Value>& sourceVal, Rooted<Value>& portsArr,
-                            bool bubbles, bool cancelable, bool composed) {
-    ObjectHeader* inst = ObjectHeader::createWithInternalSlots(
-        rtHeap(), rtArena(), rtRootShapeForPrototype(webBuiltins().messageEventProto),
-        MsgEventSlot::kCount);
+                            Rooted<Value>& sourceVal, Rooted<Value>& portsArr, bool bubbles,
+                            bool cancelable, bool composed, Shape* customShape = nullptr) {
+    Shape* shape = customShape ? customShape : rtRootShapeForPrototype(webBuiltins().messageEventProto);
+    ObjectHeader* inst =
+        ObjectHeader::createWithInternalSlots(rtHeap(), rtArena(), shape, MsgEventSlot::kCount);
     inst->header.flags = HeapKind::Plain;
     Rooted<Value> ev{Value::fromObject(inst)};
     setSlot(ev, MsgEventSlot::Brand, Value::fromDouble(kBrandMessageEvent));
@@ -153,11 +153,12 @@ Value createMessageEventObj(Rooted<Value>& typeStr, Rooted<Value>& dataVal,
     return ev.get();
 }
 
-uint64_t messageEventCtorImpl(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+uint64_t messageEventCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args{argc, argv};
     if (argc < 1) {
         return rtThrowTypeError("MessageEvent constructor requires type argument").rawBits();
     }
+    Shape* shape = subclassShapeOr(thisBits, webBuiltins().messageEventCtor);
     Rooted<Value> typeStr{rtValueToString(args[0])};
     Rooted<Value> dataVal{Value::fromNull()};
     Rooted<Value> originStr{rtMakeString("")};
@@ -216,7 +217,7 @@ uint64_t messageEventCtorImpl(uint64_t, uint64_t, uint32_t argc, const uint64_t*
         }
     }
     return createMessageEventObj(typeStr, dataVal, originStr, lastEventIdStr, sourceVal, portsArr,
-                                 bubbles, cancelable, composed)
+                                 bubbles, cancelable, composed, shape)
         .rawBits();
 }
 
@@ -510,6 +511,14 @@ uint64_t channelGetPort2(uint64_t, uint64_t t, uint32_t, const uint64_t*) {
 }  // namespace
 
 bool isMessagePortValue(Value v) noexcept { return isPort(v); }
+
+Value createMessageEventInstance(Rooted<Value>& typeStr, Rooted<Value>& dataVal,
+                                 Rooted<Value>& originStr, Rooted<Value>& lastEventIdStr,
+                                 Rooted<Value>& sourceVal, Rooted<Value>& portsArr, bool bubbles,
+                                 bool cancelable, bool composed) {
+    return createMessageEventObj(typeStr, dataVal, originStr, lastEventIdStr, sourceVal, portsArr,
+                                 bubbles, cancelable, composed);
+}
 
 bool isMessagePortNeutered(Value v) noexcept {
     if (!isPort(v)) return false;

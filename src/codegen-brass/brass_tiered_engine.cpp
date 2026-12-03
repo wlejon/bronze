@@ -75,6 +75,11 @@ brass::runtime::TieringConfig defaultTieringConfig() {
     // ready.
     config.enable_background_compile = true;
     config.enable_background_tier1 = true;
+    // Keep cold 1-shot callees in Fast Tier-0 until warm instead of flooding
+    // background Tier-1/Tier-2 compiles on first call or cloning uninlinable
+    // callees into tiny wrapper Tier-2 jobs.
+    config.native_call_requests_tier1 = false;
+    config.invocation_tier1_threshold = 24;
     // A failed guard of brass's own tier-2 code finishes its call in Tier 0
     // (a loop in it interpreted to the end), and code whose guards failed
     // twice is dropped rather than paying three more.

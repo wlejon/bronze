@@ -1,0 +1,7 @@
+file: true true greet.txt 11 text/plain 1700000000000 hello world hello
+fd: true bob a,b true greet.txt
+fd-iter: user=bob;tag=a;tag=b;doc=greet.txt
+resp-static: error 0 false 301 https://example.com/dest
+resp-fd: bob a,b greet.txt hello world bob
+resp-urlenc: 1,3 two words
+req: POST https://example.com/api 1 true false true true {"ok":true} true

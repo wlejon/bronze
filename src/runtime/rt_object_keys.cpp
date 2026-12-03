@@ -26,6 +26,7 @@
 #include "runtime/rt_receivers.h"
 #include "runtime/rt_state.h"
 #include "runtime/string.h"
+#include "runtime/tls_block.h"
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
 
@@ -306,6 +307,88 @@ uint64_t bronze_object_keys(uint64_t objBits) {
     }
 
     return out.get().rawBits();
+}
+
+}  // extern "C"
+
+namespace {
+
+struct OwnKeysCache {
+    static constexpr size_t kSize = 256;
+    static constexpr size_t kMask = kSize - 1;
+    struct Slot {
+        const Shape* shape = nullptr;
+        Value array = Value::fromUndefined();
+    };
+    Slot slots[kSize];
+
+    static size_t indexOf(const Shape* shape) noexcept {
+        const uintptr_t p = reinterpret_cast<uintptr_t>(shape);
+        return ((p >> 4) ^ (p >> 12)) & kMask;
+    }
+};
+
+thread_local OwnKeysCache t_ownKeysCache;
+
+}  // namespace
+
+void rtVisitObjectKeysCacheRoots(const Heap::RootVisitor& visit) {
+    for (auto& slot : t_ownKeysCache.slots) visit(slot.array);
+}
+
+void rtResetObjectKeysCache() {
+    for (auto& slot : t_ownKeysCache.slots) slot = OwnKeysCache::Slot{};
+}
+
+extern "C" {
+
+// `for (const k of Object.keys(obj))` snapshot: when `Object.keys` and plain
+// array iteration are pristine, the loop reads keys directly by index and never
+// exposes the array to user code, so bare plain objects at a tree shape share a
+// cached bare `ArrayHeader*` per `Shape*` (tree shapes are immortal and
+// immutable, so own enumerable string keys depend on `Shape*` alone).
+uint64_t bronze_object_keys_for_of(uint64_t objBits, uint64_t objCtorBits) {
+    recordHelperCall("bronze_object_keys_for_of");
+    if (!rtObjectKeysIsPristine(Value(objCtorBits))) {
+        Rooted<Value> ctorRoot{Value(objCtorBits)};
+        Rooted<Value> argRoot{Value(objBits)};
+        Rooted<Value> keyName{rtMakeString("keys")};
+        Rooted<Value> fn{Value(bronze_elem_get(ctorRoot.get().rawBits(), keyName.get().rawBits()))};
+        const uint64_t a[1] = {argRoot.get().rawBits()};
+        return bronze_dynamic_call(fn.get().rawBits(), ctorRoot.get().rawBits(), 1, a);
+    }
+    const bronze_tls_block* tls = rtTls();
+    const Value v(objBits);
+    if (tls && tls->array_shape != 0 && tls->bare_array_elems_tag_mask != 0 && v.isObject() &&
+        v.asObject<HeapObjectHeader>()->flags == BRONZE_ABI_OBJ_FLAGS_PLAIN) {
+        const auto* obj = v.asObject<ObjectHeader>();
+        if (obj->isBarePlain() && obj->shape && !obj->shape->isDictionary()) {
+            const Shape* shape = obj->shape;
+            OwnKeysCache::Slot& cached = t_ownKeysCache.slots[OwnKeysCache::indexOf(shape)];
+            if (cached.shape == shape && cached.array.isObject() &&
+                cached.array.asObject<ObjectHeader>()->shape ==
+                    reinterpret_cast<Shape*>(tls->array_shape)) {
+                return cached.array.rawBits();
+            }
+            if (const std::vector<StringHeader*>* keys = rtShapeEnumerableStringKeys(shape)) {
+                const uint32_t n = static_cast<uint32_t>(keys->size());
+                ArrayHeader* arr = ArrayHeader::create(rtHeap(), n ? n : 4);
+                if (n > 0) {
+                    auto* dst = reinterpret_cast<Value*>(arr->elementsData());
+                    arr->length = n;
+                    const StringHeader* const* kp = keys->data();
+                    for (uint32_t i = 0; i < n; ++i) dst[i] = rtKeyAsValue(kp[i]);
+                }
+                const Value arrVal = Value::fromObject(arr);
+                if (arr->shape == reinterpret_cast<Shape*>(tls->array_shape)) {
+                    cached.shape = shape;
+                    cached.array = arrVal;
+                }
+                return arrVal.rawBits();
+            }
+        }
+    }
+    return bronze_object_keys(objBits);
 }
 
 }  // extern "C"

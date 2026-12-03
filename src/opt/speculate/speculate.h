@@ -54,6 +54,8 @@ struct SpeculateOptions {
     // When true and no harvest is given, speculate loop-bearing functions and
     // small single-target helpers they invoke using conservative static facts.
     bool staticFallback = false;
+    // Optional cap on static fallback kernel functions (0 = default cap).
+    uint32_t maxStaticKernels = 0;
 };
 
 struct SpeculateStats {

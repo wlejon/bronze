@@ -77,7 +77,7 @@ bool runPass(ModuleContext& mod, const ModuleSplit& split, bool record) {
     mod.nestedCells.clear();
     for (uint32_t i = 0; i < mod.functions.size(); ++i) {
         FunctionInfo& fn = mod.functions[i];
-        if (!record && !mod.auditSettled && !fn.reached) continue;
+        if (!fn.reached && (!record || !fn.decl->isExported)) continue;
         std::vector<const ast::Stmt*> body;
         body.reserve(fn.decl->body.size());
         for (const auto& s : fn.decl->body) body.push_back(s.get());

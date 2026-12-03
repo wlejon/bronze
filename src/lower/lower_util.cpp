@@ -193,18 +193,22 @@ bool Lowerer::isProvidedGlobal(const std::string& name) const {
            // therefore for browser code: three.js picks its clock with
            // `typeof performance === 'undefined' ? Date : performance`, and
            // pixi calls `performance.now()` with no fallback at all.
-           name == "performance" || name == "console" || name == "Blob" || name == "Response" ||
-           name == "TextEncoder" || name == "TextDecoder" || name == "btoa" || name == "atob" ||
-           name == "queueMicrotask" || name == "DOMException" || name == "AbortController" ||
-           name == "AbortSignal" || name == "structuredClone" || name == "ReadableStream" ||
-           name == "WritableStream" || name == "WritableStreamDefaultWriter" ||
-           name == "WritableStreamDefaultController" || name == "TransformStream" ||
-           name == "TransformStreamDefaultController" || name == "CompressionStream" ||
-           name == "DecompressionStream" || name == "URL" || name == "URLSearchParams" ||
-           name == "Event" || name == "CustomEvent" || name == "EventTarget" ||
-           name == "MessageEvent" || name == "MessagePort" || name == "MessageChannel" ||
-           name == "Headers" || name == "Crypto" || name == "CryptoKey" ||
-           name == "SubtleCrypto" || name == "crypto" ||
+           name == "performance" || name == "console" || name == "Blob" || name == "File" ||
+           name == "FormData" || name == "Request" || name == "Response" ||
+           name == "TextEncoder" || name == "TextDecoder" || name == "TextEncoderStream" ||
+           name == "TextDecoderStream" || name == "btoa" || name == "atob" ||
+           name == "queueMicrotask" || name == "setTimeout" || name == "clearTimeout" ||
+           name == "setInterval" || name == "clearInterval" || name == "DOMException" ||
+           name == "AbortController" || name == "AbortSignal" || name == "structuredClone" ||
+           name == "ReadableStream" || name == "ReadableStreamDefaultReader" ||
+           name == "ReadableStreamDefaultController" || name == "WritableStream" ||
+           name == "WritableStreamDefaultWriter" || name == "WritableStreamDefaultController" ||
+           name == "TransformStream" || name == "TransformStreamDefaultController" ||
+           name == "CompressionStream" || name == "DecompressionStream" || name == "URL" ||
+           name == "URLSearchParams" || name == "Event" || name == "CustomEvent" ||
+           name == "EventTarget" || name == "MessageEvent" || name == "MessagePort" ||
+           name == "MessageChannel" || name == "BroadcastChannel" || name == "Headers" ||
+           name == "Crypto" || name == "CryptoKey" || name == "SubtleCrypto" || name == "crypto" ||
            // The linker's two module-registry intrinsics
            // (runtime/module_registry.h). No program writes either name — the
            // `__bronze_` prefix is the compiler's, like the synthetic entry

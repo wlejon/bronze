@@ -1,0 +1,5 @@
+pbkdf2-bits: 632c2812e46d4604102ba7618e9d6d7d2f8128f6266b4a03264d2a0460b7dcb3
+pbkdf2-aes: AES-GCM 256 secret-msg
+hkdf-rfc5869: 3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865
+hkdf-hmac: HMAC true efa06aca04ed70f992a47ea471cfacf4aca5ad4380bd574b6f8b580de545f8e6
+kdf-errs: SyntaxError OperationError

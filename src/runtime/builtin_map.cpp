@@ -201,6 +201,8 @@ uint64_t setSizeGetter(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
 // `has`; `add`, `has` — are listed LAST and found first. The names every
 // program reads once (`forEach`, `entries`) sit at the far end.
 const NativeMethod kMapMethods[] = {
+    {"getOrInsert", rtMapGetOrInsertBody, 2, 2},
+    {"getOrInsertComputed", rtMapGetOrInsertComputedBody, 2, 2},
     {"forEach", rtMapForEachBody, 1, 1}, {"entries", rtMapEntriesBody, 0, 0},
     {"keys", rtMapKeysBody, 0, 0},       {"values", rtMapValuesBody, 0, 0},
     {"clear", rtMapClearBody, 0, 0},     {"delete", rtMapDeleteBody, 1, 1},

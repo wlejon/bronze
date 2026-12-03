@@ -40,7 +40,7 @@ std::vector<uint8_t> exitOnlyBlocks(const il::Function& fn, const Cfg& cfg) {
             const il::Block& block = fn.blocks[b];
             if (block.instructions.empty()) continue;
             const il::Instruction& term = block.instructions.back();
-            bool now = term.op == Op::Leave;
+            bool now = term.op == Op::Leave && block.handler == il::kNoBlock;
             if (!now && block.cold && (term.op == Op::Jump || term.op == Op::Branch)) {
                 const auto& s = cfg.succs(b);
                 now = !s.empty() && std::all_of(s.begin(), s.end(), [&](BlockId succ) { return exit[succ] != 0; });
@@ -243,6 +243,41 @@ bool isShapeTestOp(Op op) {
     return op == Op::PtrEq || op == Op::ShapeIn || op == Op::ShapeHasOwn;
 }
 
+bool isKnownNumberValue(const il::Function& fn, const DefUse& defs, ValueId v) {
+    const il::Type t = defs.type(v);
+    if (t == il::Type::F64 || t == il::Type::I32) return true;
+    const DefSite d = defs.def(v);
+    if (d.kind != DefSite::Kind::Instruction) return false;
+    const il::Instruction& inst = fn.blocks[d.block].instructions[d.index];
+    if (inst.op == Op::Box && (inst.boxType == il::Type::F64 || inst.boxType == il::Type::I32)) return true;
+    if (inst.op == Op::ElemLoad && (inst.immI32 & il::kElemLoadNumber) != 0) return true;
+    return false;
+}
+
+// True when some dominating `is.dense_array` on a different receiver has
+// already succeeded along all paths to `useBlock` (proving array_index_hazard == 0).
+bool hasDominatingDenseProof(const il::Function& fn, const DomTree& dom, const std::vector<uint8_t>& exit,
+                             BlockId useBlock, ValueId excludeArr) {
+    for (BlockId b = dom.idom(useBlock); b != kNoBlock && b != useBlock; b = dom.idom(b)) {
+        const auto& insts = fn.blocks[b].instructions;
+        if (insts.size() < 2) continue;
+        const il::Instruction& term = insts.back();
+        if (term.op != Op::Branch || term.operands.size() != 1) continue;
+        const bool thenOk = term.target.block < exit.size() && !exit[term.target.block] &&
+                            dom.dominates(term.target.block, useBlock);
+        const bool elseExit = term.elseTarget.block < exit.size() && exit[term.elseTarget.block] != 0;
+        if (!thenOk || !elseExit) continue;
+        const ValueId cond = term.operands[0];
+        for (const il::Instruction& inst : insts) {
+            if (inst.result == cond && inst.op == Op::IsDenseArray &&
+                inst.operands.size() == 1 && inst.operands[0] != excludeArr) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
     struct FoldBranch {
         BlockId block = kNoBlock;
@@ -258,65 +293,115 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
     std::vector<FoldBranch> folds;
     std::vector<uint8_t> markBlock(fn.blocks.size(), 0);
 
+    auto collectGuardBranches = [&](ValueId cond, std::vector<FoldBranch>& localFolds) -> bool {
+        for (const UseSite& cu : defs.uses(cond)) {
+            if (!cfg.reachable(cu.block)) continue;
+            const auto& cInsts = fn.blocks[cu.block].instructions;
+            if (exit[cu.block] || cu.kind != UseSite::Kind::Operand || cu.slot != 0 ||
+                cu.inst + 1 != cInsts.size()) {
+                return false;
+            }
+            const il::Instruction& br = cInsts[cu.inst];
+            if (br.op != Op::Branch || br.operands.size() != 1 || br.operands[0] != cond) return false;
+            const bool thenExit = br.target.block < exit.size() && exit[br.target.block] != 0;
+            const bool elseExit = br.elseTarget.block < exit.size() && exit[br.elseTarget.block] != 0;
+            if (thenExit == elseExit) return false;
+            localFolds.push_back(FoldBranch{cu.block, !thenExit});
+        }
+        return true;
+    };
+
     for (BlockId b : cfg.rpo()) {
         if (exit[b]) continue;
         for (const il::Instruction& allocInst : fn.blocks[b].instructions) {
-            if (allocInst.op != Op::ObjectLiteral) continue;
+            if (allocInst.op != Op::ObjectLiteral && allocInst.op != Op::ArrayLiteral) continue;
             const ValueId v = allocInst.result;
             if (v == kNoValue || v >= fn.valueCount || !alias.isFreshUnescaped(v)) continue;
 
             std::vector<FoldBranch> localFolds;
             bool ok = true;
-            for (const UseSite& u : defs.uses(v)) {
-                if (!cfg.reachable(u.block) || exit[u.block]) continue;
-                if (u.kind != UseSite::Kind::Operand || u.slot != 0) {
-                    ok = false;
-                    break;
+            if (allocInst.op == Op::ArrayLiteral) {
+                bool allNumberOperands = true;
+                for (ValueId opd : allocInst.operands) {
+                    if (!isKnownNumberValue(fn, defs, opd)) {
+                        allNumberOperands = false;
+                        break;
+                    }
                 }
-                const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
-                if (isPrivateStore(uInst)) continue;
-                if (uInst.op != Op::LoadShape || uInst.result == kNoValue) {
-                    ok = false;
-                    break;
+                bool allNumberStores = true;
+                for (const UseSite& u : defs.uses(v)) {
+                    if (!cfg.reachable(u.block) || exit[u.block]) continue;
+                    const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
+                    if (uInst.op == Op::ElemStore && (uInst.immI32 & il::kStoreNumber) == 0) {
+                        if (uInst.operands.size() < 3 || !isKnownNumberValue(fn, defs, uInst.operands[2])) {
+                            allNumberStores = false;
+                        }
+                    }
                 }
-                const ValueId sh = uInst.result;
-                for (const UseSite& su : defs.uses(sh)) {
-                    if (!cfg.reachable(su.block)) continue;
-                    if (exit[su.block] || su.kind != UseSite::Kind::Operand) {
+                for (const UseSite& u : defs.uses(v)) {
+                    if (!cfg.reachable(u.block) || exit[u.block]) continue;
+                    if (u.kind != UseSite::Kind::Operand || u.slot != 0) {
                         ok = false;
                         break;
                     }
-                    const il::Instruction& suInst = fn.blocks[su.block].instructions[su.inst];
-                    if (!isShapeTestOp(suInst.op) || suInst.result == kNoValue ||
-                        (suInst.op != Op::PtrEq && su.slot != 0)) {
+                    const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
+                    if (isPrivateStore(uInst)) continue;
+                    if ((uInst.op == Op::IsPlainArray || uInst.op == Op::IsArray) && uInst.result != kNoValue) {
+                        if (!collectGuardBranches(uInst.result, localFolds)) {
+                            ok = false;
+                            break;
+                        }
+                        continue;
+                    }
+                    if (uInst.op == Op::IsDenseArray && uInst.result != kNoValue) {
+                        const bool dyn = (uInst.immI32 & il::kDenseDynamic) != 0;
+                        const int32_t maxIdx = uInst.immI32 & il::kDenseIndexMask;
+                        const bool boundOk = dyn || maxIdx < static_cast<int32_t>(allocInst.operands.size());
+                        const bool numsOk = (uInst.immI32 & il::kDenseNumbers) == 0 ||
+                                            (allNumberOperands && allNumberStores);
+                        if (!boundOk || !numsOk || !hasDominatingDenseProof(fn, dom, exit, u.block, v) ||
+                            !collectGuardBranches(uInst.result, localFolds)) {
+                            ok = false;
+                            break;
+                        }
+                        continue;
+                    }
+                    ok = false;
+                    break;
+                }
+            } else {
+                for (const UseSite& u : defs.uses(v)) {
+                    if (!cfg.reachable(u.block) || exit[u.block]) continue;
+                    if (u.kind != UseSite::Kind::Operand || u.slot != 0) {
                         ok = false;
                         break;
                     }
-                    const ValueId cond = suInst.result;
-                    for (const UseSite& cu : defs.uses(cond)) {
-                        if (!cfg.reachable(cu.block)) continue;
-                        const auto& cInsts = fn.blocks[cu.block].instructions;
-                        if (exit[cu.block] || cu.kind != UseSite::Kind::Operand || cu.slot != 0 ||
-                            cu.inst + 1 != cInsts.size()) {
+                    const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
+                    if (isPrivateStore(uInst)) continue;
+                    if (uInst.op != Op::LoadShape || uInst.result == kNoValue) {
+                        ok = false;
+                        break;
+                    }
+                    const ValueId sh = uInst.result;
+                    for (const UseSite& su : defs.uses(sh)) {
+                        if (!cfg.reachable(su.block)) continue;
+                        if (exit[su.block] || su.kind != UseSite::Kind::Operand) {
                             ok = false;
                             break;
                         }
-                        const il::Instruction& br = cInsts[cu.inst];
-                        if (br.op != Op::Branch || br.operands.size() != 1 || br.operands[0] != cond) {
+                        const il::Instruction& suInst = fn.blocks[su.block].instructions[su.inst];
+                        if (!isShapeTestOp(suInst.op) || suInst.result == kNoValue ||
+                            (suInst.op != Op::PtrEq && su.slot != 0)) {
                             ok = false;
                             break;
                         }
-                        const bool thenExit = br.target.block < exit.size() && exit[br.target.block] != 0;
-                        const bool elseExit = br.elseTarget.block < exit.size() && exit[br.elseTarget.block] != 0;
-                        if (thenExit == elseExit) {
+                        if (!collectGuardBranches(suInst.result, localFolds)) {
                             ok = false;
                             break;
                         }
-                        localFolds.push_back(FoldBranch{cu.block, !thenExit});
                     }
                     if (!ok) break;
                 }
-                if (!ok) break;
             }
             if (!ok || localFolds.empty()) continue;
             for (const FoldBranch& f : localFolds) {

@@ -853,6 +853,13 @@ uint64_t readableStreamCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, cons
 
 bool isReadableStreamValue(Value v) noexcept { return isReadableStream(v); }
 
+Value createStreamReaderForStream(Rooted<Value>& stream) {
+    if (!isReadableStream(stream)) {
+        return rtThrowTypeError("ReadableStreamDefaultReader requires a ReadableStream");
+    }
+    return acquireDefaultReader(stream);
+}
+
 void initStreamsBuiltins() {
     auto& w = webBuiltins();
     {

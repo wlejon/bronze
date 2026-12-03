@@ -115,7 +115,7 @@ const FunctionHeader* resolvedMember(ObjectHeader* obj, PropertyKey key, Member 
     PropertyInfo info;
     // An own property — data or accessor — is what [[Get]] finds first.
     if (obj->shape->lookupProperty(key, info)) return nullptr;
-    if (!obj->chainIsCacheable()) return nullptr;
+    if (!obj->chainIsCacheable(/*allowStableReceiverDict=*/true)) return nullptr;
     ObjectHeader* cur = obj;
     for (uint32_t depth = 1; depth <= ObjectHeader::kMaxPrototypeDepth; ++depth) {
         const Value proto = cur->shape->prototypeValue();
@@ -145,7 +145,7 @@ const FunctionHeader* resolvedMember(ObjectHeader* obj, PropertyKey key, Member 
 bool resolvesAbsent(ObjectHeader* obj, PropertyKey key) {
     PropertyInfo info;
     if (obj->shape->lookupProperty(key, info)) return false;
-    if (!obj->chainIsCacheable()) return false;
+    if (!obj->chainIsCacheable(/*allowStableReceiverDict=*/true)) return false;
     ObjectHeader* cur = obj;
     for (uint32_t depth = 1; depth <= ObjectHeader::kMaxPrototypeDepth; ++depth) {
         const Value proto = cur->shape->prototypeValue();
@@ -174,7 +174,7 @@ bool resolvesData(ObjectHeader* obj, PropertyKey key, uint32_t depth, uint32_t s
     PropertyInfo info;
     if (depth == 0 || depth > ObjectHeader::kMaxPrototypeDepth) return false;
     if (obj->shape->lookupProperty(key, info)) return false;
-    if (!obj->chainIsCacheable()) return false;
+    if (!obj->chainIsCacheable(/*allowStableReceiverDict=*/true)) return false;
     ObjectHeader* cur = obj;
     for (uint32_t d = 1; d <= depth; ++d) {
         const Value proto = cur->shape->prototypeValue();
@@ -324,14 +324,23 @@ void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* c
     StringHeader* key = rtKeyHeader(keyIndex);
     if (key == nullptr || !objVal.isObject() || objVal.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return;
     auto* obj = objVal.asObject<ObjectHeader>();
-    if (obj->shape == nullptr || !obj->shape->readCacheable()) return;
+    if (obj->shape == nullptr || !obj->shape->receiverReadCacheable()) return;
     const uint64_t shapeWord = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(obj->shape));
     for (uint32_t i = 0; group != nullptr && i < groupSize; ++i) {
         if (group[3 * i] == shapeWord && group[3 * i + 1] == epoch) return;
     }
+    const auto noteDictCached = [&]() {
+        if (obj->shape->isDictionary() && obj->shape->dict != nullptr &&
+            obj->shape->dict->level == IntegrityLevel::Open) {
+            obj->shape->dict->was_read_cached = true;
+        }
+    };
     uint64_t published = kRefused;
     if (kind == 3) {
-        if (resolvesAbsent(obj, PropertyKey::forString(key))) published = shapeWord;
+        if (resolvesAbsent(obj, PropertyKey::forString(key))) {
+            published = shapeWord;
+            noteDictCached();
+        }
         publish(cell, published, epoch);
         return;
     }
@@ -341,6 +350,7 @@ void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* c
         if (resolvesData(obj, PropertyKey::forString(key), place >> BRONZE_ABI_MEMBER_DATA_SLOT_BITS,
                          place & slotMask)) {
             published = shapeWord;
+            noteDictCached();
         }
         publish(cell, published, epoch);
         return;
@@ -352,6 +362,7 @@ void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* c
         (want == Member::Method ? !(fn->function_flags & BRONZE_ABI_FN_FLAG_CLASS_CTOR) : rtEntersWithoutScope(fn))) {
         published = shapeWord;
         closureBits = Value::fromObject(const_cast<FunctionHeader*>(fn)).rawBits();
+        noteDictCached();
     }
     publish(cell, published, epoch, closureBits);
 }

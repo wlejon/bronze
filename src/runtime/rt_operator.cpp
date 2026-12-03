@@ -708,10 +708,60 @@ bool bronze_is_callable(uint64_t bits) { return rtIsCallableValue(Value(bits)); 
 
 static bool hasPropertyWalk(uint64_t keyBits, uint64_t objBits);
 
+namespace {
+struct HasPropMemoEntry {
+    const Shape* shape{nullptr};
+    const StringHeader* key{nullptr};
+    uint64_t epoch{0};
+    bool result{false};
+};
+constexpr uint32_t kHasPropMemoSize = 256;
+thread_local HasPropMemoEntry t_hasPropMemo[kHasPropMemoSize];
+}  // namespace
+
 bool bronze_has_property(uint64_t keyBits, uint64_t objBits) {
     recordHelperCall("bronze_has_property");
-    Rooted<Value> objRoot{Value(objBits)};
-    Rooted<Value> keyRoot{Value(keyBits)};
+    // Fast zero-rooting path for string key in plain object without intrinsic
+    // additions: immortal string keys (string literals / arena keys) hit a
+    // direct-mapped (shape, key, protoEpoch) memo in ~5 instructions.
+    const Value keyVal(keyBits);
+    const Value objVal(objBits);
+    if (objVal.isObject() && keyVal.isString() &&
+        objVal.asObject<HeapObjectHeader>()->flags == HeapKind::Plain &&
+        !rtIntrinsicAdditionsAny()) {
+        auto* obj = objVal.asObject<ObjectHeader>();
+        const Shape* shape = obj->shape;
+        auto* str = keyVal.asString<StringHeader>();
+        if (shape != nullptr && !shape->isDictionary() && !shape->uncacheable) {
+            const PropertyKey pkey = PropertyKey::forString(str);
+            const uint64_t ep = protoMutationEpoch();
+            if (pkey.immortal()) {
+                const uint32_t idx = static_cast<uint32_t>(
+                    ((reinterpret_cast<uintptr_t>(shape) >> 4) ^ (reinterpret_cast<uintptr_t>(str) >> 4)) &
+                    (kHasPropMemoSize - 1u));
+                HasPropMemoEntry& slot = t_hasPropMemo[idx];
+                if (slot.shape == shape && slot.key == str && slot.epoch == ep) {
+                    return slot.result;
+                }
+                if (obj->chainIsCacheable()) {
+                    if (Value data; !rtStringWrapperData(objVal, data)) {
+                        const bool ans = plainObjectHas(obj, pkey);
+                        slot.shape = shape;
+                        slot.key = str;
+                        slot.epoch = ep;
+                        slot.result = ans;
+                        return ans;
+                    }
+                }
+            } else if (obj->chainIsCacheable()) {
+                if (Value data; !rtStringWrapperData(objVal, data)) {
+                    return plainObjectHas(obj, pkey);
+                }
+            }
+        }
+    }
+    Rooted<Value> objRoot{objVal};
+    Rooted<Value> keyRoot{keyVal};
     if (hasPropertyWalk(keyBits, objBits)) return true;
     if (!rtIntrinsicAdditionsAny()) return false;
     // Found nowhere: a realm's addition to a frozen intrinsic on the chain

@@ -342,9 +342,128 @@ void StaticEvidence::scanConstructorOwnSlots(const il::Function& fn,
                     continue;
                 }
             }
+            // Bounded acyclic `if / else if / else` DAG constructor merge
+            // (<= 8 blocks, e.g. Vec2, Mat22, Rot in planck_physics): if every
+            // path through the DAG ends at `Ret` or one shared merge block and
+            // introduces the exact same ordered new `this.<key>` list, record
+            // those keys and continue at the merge (or finish on `Ret`).
+            {
+                std::vector<std::vector<uint32_t>> pathKeys;
+                BlockId commonMerge = il::kNoBlock;
+                bool mergeConflict = false;
+                bool dagOk = true;
+                uint32_t dagVisited = 0;
+                auto walkDag = [&](auto&& self, BlockId blk, std::vector<uint32_t> acc,
+                                   uint32_t depth, uint32_t seenMask) -> void {
+                    if (!dagOk) return;
+                    if (depth > 8 || ++dagVisited > 24 || blk >= fn.blocks.size() ||
+                        loops->depth(blk) != 0) {
+                        dagOk = false;
+                        return;
+                    }
+                    const auto bk = collectBlockThisKeys(module_, fn.blocks[blk], thisParam, effectiveThis);
+                    for (uint32_t k : bk) {
+                        if (std::find(ctorKeys.begin(), ctorKeys.end(), k) == ctorKeys.end() &&
+                            std::find(acc.begin(), acc.end(), k) == acc.end()) {
+                            acc.push_back(k);
+                        }
+                    }
+                    const il::Block& bb = fn.blocks[blk];
+                    if (bb.instructions.empty()) {
+                        dagOk = false;
+                        return;
+                    }
+                    const il::Instruction& t = bb.instructions.back();
+                    if (t.op == il::Op::Ret || t.op == il::Op::Throw) {
+                        if (t.op == il::Op::Ret) {
+                            if (commonMerge != il::kNoBlock) mergeConflict = true;
+                            pathKeys.push_back(std::move(acc));
+                        }
+                        return;
+                    }
+                    if (t.op == il::Op::Jump) {
+                        const BlockId nxt = t.target.block;
+                        if (nxt >= fn.blocks.size() || loops->depth(nxt) != 0) {
+                            dagOk = false;
+                            return;
+                        }
+                        // Stop at a shared merge target with >= 2 predecessors.
+                        if (cfg->preds(nxt).size() >= 2) {
+                            if (commonMerge == il::kNoBlock) commonMerge = nxt;
+                            else if (commonMerge != nxt) mergeConflict = true;
+                            pathKeys.push_back(std::move(acc));
+                            return;
+                        }
+                        self(self, nxt, std::move(acc), depth + 1, seenMask);
+                        return;
+                    }
+                    if (t.op == il::Op::Branch) {
+                        self(self, t.target.block, acc, depth + 1, seenMask);
+                        self(self, t.elseTarget.block, std::move(acc), depth + 1, seenMask);
+                        return;
+                    }
+                    dagOk = false;
+                };
+                walkDag(walkDag, t1, {}, 1, 0);
+                walkDag(walkDag, t2, {}, 1, 0);
+                if (dagOk && !mergeConflict && !pathKeys.empty()) {
+                    bool allSame = true;
+                    for (size_t pi = 1; pi < pathKeys.size(); ++pi) {
+                        if (pathKeys[pi] != pathKeys[0]) {
+                            allSame = false;
+                            break;
+                        }
+                    }
+                    if (allSame) {
+                        for (uint32_t keyIdx : pathKeys[0]) recordKey(keyIdx);
+                        if (commonMerge != il::kNoBlock && !visited[commonMerge]) {
+                            cur = commonMerge;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
             break;
         }
         break;
+    }
+}
+
+void StaticEvidence::scanObjectCreateFactories(const il::Function& fn,
+                                               const std::vector<const il::Instruction*>& defs) {
+    for (const il::Block& b : fn.blocks) {
+        for (size_t i = 0; i < b.instructions.size(); ++i) {
+            const il::Instruction& inst = b.instructions[i];
+            if (inst.op != il::Op::MethodCall || inst.result == il::kNoValue ||
+                inst.operands.empty() || inst.keyIndex >= module_.keyConstants.size() ||
+                module_.keyConstants[inst.keyIndex] != "create") {
+                continue;
+            }
+            const ValueId recv = inst.operands[0];
+            if (recv >= defs.size() || defs[recv] == nullptr ||
+                defs[recv]->op != il::Op::GlobalGet ||
+                defs[recv]->keyIndex >= module_.keyConstants.size() ||
+                module_.keyConstants[defs[recv]->keyIndex] != "Object") {
+                continue;
+            }
+            const ValueId obj = inst.result;
+            std::vector<uint32_t> keys;
+            for (size_t j = i + 1; j < b.instructions.size(); ++j) {
+                const il::Instruction& w = b.instructions[j];
+                if (w.op == il::Op::PropSet && w.operands.size() >= 2 && w.operands[0] == obj &&
+                    w.keyIndex < module_.keyConstants.size() &&
+                    isNamedKey(module_.keyConstants[w.keyIndex])) {
+                    if (std::find(keys.begin(), keys.end(), w.keyIndex) == keys.end()) {
+                        const int32_t slot = physicalSlotForOrdinal(
+                            static_cast<uint32_t>(keys.size()), BRONZE_ABI_OBJ_INLINE_SLOTS);
+                        keys.push_back(w.keyIndex);
+                        PropFact& pf = propFacts_[w.keyIndex];
+                        recordSlot(pf.slotCounts, pf.slotConflict, slot);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -453,7 +572,10 @@ void StaticEvidence::scanProtoMethods() {
 
 std::optional<SitePlan> StaticEvidence::planMethod(const il::Instruction& inst, const FunctionFacts& facts,
                                                    BlockId block, uint32_t index) const {
-    if (!facts.isHelper && (block >= facts.inLoop.size() || !facts.inLoop[block])) return std::nullopt;
+    if (!facts.isHelper && !facts.calledInLoop &&
+        (block >= facts.inLoop.size() || !facts.inLoop[block])) {
+        return std::nullopt;
+    }
     if (inst.operands.empty() || inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
     for (ValueId v : inst.operands) {
         if (v >= facts.types.size() || facts.types[v] != il::Type::Dynamic) return std::nullopt;
@@ -465,7 +587,8 @@ std::optional<SitePlan> StaticEvidence::planMethod(const il::Instruction& inst, 
     const uint32_t target = it->second.callees[0];
     if (target >= module_.functions.size()) return std::nullopt;
     const il::Function& calleeFn = module_.functions[target];
-    if (!functionMaySpeculate(calleeFn) || countFnInsts(calleeFn) > kMaxInlinableMethodInsts) {
+    if (!functionMaySpeculate(calleeFn) ||
+        (countFnInsts(calleeFn) > kMaxInlinableMethodInsts && !isEligible(target))) {
         return std::nullopt;
     }
     const size_t argc = inst.operands.size() - 1;

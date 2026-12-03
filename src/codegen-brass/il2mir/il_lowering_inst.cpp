@@ -307,7 +307,12 @@ bool IlLowering::lower_instruction(
 
         case BronzeOp::ForInKeys: {
             Value* obj = ensure_type(get_opd(0), Type::i64(), b);
-            res_val = b.build_call("bronze_for_in_keys", Type::i64(), {obj});
+            if (inst_ast.imm_i64 != 0 && inst_ast.operands.size() >= 2) {
+                Value* ctor = ensure_type(get_opd(1), Type::i64(), b);
+                res_val = b.build_call("bronze_object_keys_for_of", Type::i64(), {obj, ctor});
+            } else {
+                res_val = b.build_call("bronze_for_in_keys", Type::i64(), {obj});
+            }
             break;
         }
 

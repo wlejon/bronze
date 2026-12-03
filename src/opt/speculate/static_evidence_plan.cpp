@@ -46,6 +46,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
     FunctionFacts out;
     out.hasBigInt = fnIndex < fnHasBigInt_.size() && fnHasBigInt_[fnIndex] != 0;
     out.isHelper = fnIndex < isHelper_.size() && isHelper_[fnIndex] != 0;
+    out.calledInLoop = fnIndex < calledInLoop_.size() && calledInLoop_[fnIndex] != 0;
 
     const Cfg cfg(fn);
     const DomTree dom(cfg);
@@ -65,6 +66,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
     out.isString.assign(n, 0);
     out.knownCallee.assign(n, kNoFunction);
     out.knownMath.assign(n, -1);
+    out.fromCall.assign(n, kNoFunction);
 
     std::vector<const il::Instruction*> defs(n, nullptr);
     std::vector<int32_t> depths;
@@ -128,6 +130,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
     };
 
     std::vector<uint8_t> strictlyNumericUse(n, 0);
+    std::vector<uint8_t> usedAsElemIndex(n, 0);
     if (!out.hasBigInt) {
         for (const il::Block& b : fn.blocks) {
             for (const il::Instruction& inst : b.instructions) {
@@ -135,6 +138,10 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                     for (ValueId op : inst.operands) {
                         if (op < n) strictlyNumericUse[op] = 1;
                     }
+                }
+                if ((inst.op == il::Op::ElemGet || inst.op == il::Op::ElemSet) &&
+                    inst.operands.size() >= 2 && inst.operands[1] < n) {
+                    usedAsElemIndex[inst.operands[1]] = 1;
                 }
             }
         }
@@ -181,6 +188,13 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                 LocalEnvFact& lf = localEnvSlots[lkey];
                 const il::Instruction* vd = defs[val];
                 if (vd != nullptr && (vd->op == il::Op::ConstUndefined || vd->op == il::Op::ConstNull)) {
+                    continue;
+                }
+                // Safe optional-param capture in entry block (e.g. `if (!buf) buf = new Uint8Array(...)`):
+                // ignore an initial untyped param store when the param never observed a non-view arg.
+                if (b.id == 0 && vd == nullptr && !fn.blocks.empty() &&
+                    val < fn.blocks[0].params.size() && out.viewKind[val] == kNoViewKind &&
+                    !out.mayBeNonView[val]) {
                     continue;
                 }
                 ++lf.writes;
@@ -268,7 +282,37 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                     if (anyMayBeNonView) out.mayBeNonView[bp.id] = 1;
                     if (anyNonNum) setTag(bp.id, TagNonNumeric);
                     else if (allInt) setTag(bp.id, TagProvenInt);
-                    else if (allNum) setTag(bp.id, TagProvenDouble);
+                    else if (!out.hasBigInt && usedAsElemIndex[bp.id] && !out.mayBeNonNumeric[bp.id] &&
+                             b.id < out.inLoop.size() && out.inLoop[b.id] &&
+                             out.valTag[bp.id] != TagProvenDouble) {
+                        // Promote loop-carried TypedArray/Array index PHIs whose incoming
+                        // values are ProvenInt or int-stepped from this PHI.
+                        bool idxIntOk = true;
+                        bool sawSeedInt = false;
+                        for (ValueId src : it->second) {
+                            if (src == bp.id || src >= n) continue;
+                            if (out.valTag[src] == TagProvenInt) {
+                                sawSeedInt = true;
+                                continue;
+                            }
+                            const il::Instruction* sd = defs[src];
+                            const bool isIntStep =
+                                sd != nullptr &&
+                                (sd->op == il::Op::NumericStep || sd->op == il::Op::Add || sd->op == il::Op::Sub) &&
+                                !sd->operands.empty() && sd->operands[0] == bp.id &&
+                                (sd->operands.size() < 2 ||
+                                 (sd->operands[1] < n && out.valTag[sd->operands[1]] == TagProvenInt));
+                            if (!isIntStep) {
+                                idxIntOk = false;
+                                break;
+                            }
+                        }
+                        if (idxIntOk && sawSeedInt) setTag(bp.id, TagProvenInt);
+                        else if (allNum) setTag(bp.id, TagProvenDouble);
+                        else if (strictlyNumericUse[bp.id] && out.valTag[bp.id] == TagUnknown) {
+                            setTag(bp.id, TagLikelyNum);
+                        }
+                    } else if (allNum) setTag(bp.id, TagProvenDouble);
                     else if (strictlyNumericUse[bp.id] && !out.mayBeNonNumeric[bp.id] &&
                              out.valTag[bp.id] == TagUnknown) {
                         setTag(bp.id, TagLikelyNum);
@@ -427,6 +471,28 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                             if (key == "length" && recv < n &&
                                 (out.viewKind[recv] >= 0 || out.isDenseArray[recv] || out.isString[recv])) {
                                 setTag(r, TagProvenInt);
+                            } else if (recv < n && out.fromCall[recv] < module_.functions.size()) {
+                                const uint64_t fkey =
+                                    (uint64_t{out.fromCall[recv]} << 32) | inst.keyIndex;
+                                auto fit = fnReturnObjFieldViews_.find(fkey);
+                                if (fit != fnReturnObjFieldViews_.end() && fit->second >= 0) {
+                                    out.viewKind[r] = fit->second;
+                                    setTag(r, TagNonNumeric);
+                                } else {
+                                    auto it = propFacts_.find(inst.keyIndex);
+                                    if (it != propFacts_.end() && it->second.writes > 0) {
+                                        if (it->second.viewKind >= 0 && !it->second.viewConflict) {
+                                            out.viewKind[r] = it->second.viewKind;
+                                            setTag(r, TagNonNumeric);
+                                        } else if (it->second.isArray && !it->second.arrayConflict) {
+                                            out.isDenseArray[r] = 1;
+                                            setTag(r, TagNonNumeric);
+                                        } else if (!it->second.sawKnownNonNum && it->second.numTagMask != 0 &&
+                                                   !out.hasBigInt) {
+                                            setTag(r, TagLikelyNum);
+                                        }
+                                    }
+                                }
                             } else {
                                 auto it = propFacts_.find(inst.keyIndex);
                                 if (it != propFacts_.end() && it->second.writes > 0) {
@@ -456,7 +522,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                             inst.keyIndex < module_.keyConstants.size()) {
                             const ValueId recv = inst.operands[0];
                             const std::string& key = module_.keyConstants[inst.keyIndex];
-                            if ((key == "subarray" || key == "slice") && out.viewKind[recv] >= 0) {
+                            if ((key == "subarray" || key == "slice" || key == "fill") && out.viewKind[recv] >= 0) {
                                 out.viewKind[r] = out.viewKind[recv];
                                 setTag(r, TagNonNumeric);
                             } else if (key == "from" || key == "of") {
@@ -485,9 +551,27 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                             }
                         }
                         break;
+                    case il::Op::Call:
+                        if (inst.calleeIndex < module_.functions.size()) {
+                            out.fromCall[r] = inst.calleeIndex;
+                            if (inst.calleeIndex < fnReturnViewKind_.size() &&
+                                fnReturnViewKind_[inst.calleeIndex] >= 0) {
+                                out.viewKind[r] = fnReturnViewKind_[inst.calleeIndex];
+                                setTag(r, TagNonNumeric);
+                            }
+                        }
+                        break;
                     case il::Op::DynamicCall:
                         if (inst.operands.size() >= 2 && inst.operands[0] < n) {
                             const ValueId callee = inst.operands[0];
+                            if (out.knownCallee[callee] < module_.functions.size()) {
+                                const uint32_t tgt = out.knownCallee[callee];
+                                out.fromCall[r] = tgt;
+                                if (tgt < fnReturnViewKind_.size() && fnReturnViewKind_[tgt] >= 0) {
+                                    out.viewKind[r] = fnReturnViewKind_[tgt];
+                                    setTag(r, TagNonNumeric);
+                                }
+                            }
                             if (out.knownMath[callee] >= 0) {
                                 setTag(r, static_cast<il::Intrinsic>(out.knownMath[callee]) ==
                                                   il::Intrinsic::MathImul
@@ -723,7 +807,10 @@ std::optional<SitePlan> StaticEvidence::planCall(const il::Instruction& inst, co
 
 std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst, const FunctionFacts& facts,
                                                      bool write, BlockId block, uint32_t index) const {
-    if (!facts.isHelper && (block >= facts.inLoop.size() || !facts.inLoop[block])) return std::nullopt;
+    if (!facts.isHelper && !facts.calledInLoop &&
+        (block >= facts.inLoop.size() || !facts.inLoop[block])) {
+        return std::nullopt;
+    }
     if (inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
     if (write) {
         const int32_t mode = il::writeMode(inst);
@@ -748,12 +835,11 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
     plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
     plan.block = block;
     plan.index = index;
-    constexpr int32_t kMaxStaticSlot = static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + 8;
+    constexpr int32_t kMaxStaticSlot = static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + 34;
     for (const auto& [slot, count] : it->second.slotCounts) {
         (void)count;
-        if (slot < kMaxStaticSlot) {
-            plan.shapes.push_back(ShapeSlot{std::string(), slot, false});
-        }
+        if (slot < 0 || slot >= kMaxStaticSlot) return std::nullopt;
+        plan.shapes.push_back(ShapeSlot{std::string(), slot, false});
     }
     if (plan.shapes.empty()) return std::nullopt;
     return plan;

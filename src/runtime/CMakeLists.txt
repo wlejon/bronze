@@ -59,6 +59,8 @@ bronze_add_module(runtime
         builtin_typed_array_construct.cpp
         builtin_typed_array_methods.cpp
         builtin_typed_array_iteration.cpp
+        builtin_uint8array_base64.cpp
+        iterator_concat.cpp
         builtin_data_view.cpp
         fn.cpp
         fn_source.cpp
@@ -66,8 +68,12 @@ bronze_add_module(runtime
         builtin_performance.cpp
         builtin_web.cpp
         builtin_web_fetch.cpp
+        builtin_web_formdata.cpp
+        builtin_web_request.cpp
         builtin_web_abort.cpp
+        builtin_web_timers.cpp
         builtin_web_streams.cpp
+        builtin_web_streams_ext.cpp
         builtin_web_writable.cpp
         builtin_web_transform.cpp
         builtin_web_compression.cpp
@@ -77,6 +83,7 @@ bronze_add_module(runtime
         builtin_web_messaging.cpp
         builtin_web_crypto_headers.cpp
         builtin_web_subtle.cpp
+        builtin_web_subtle_kdf.cpp
         web_deflate.cpp
         web_crypto_primitives.cpp
         builtin_generator.cpp

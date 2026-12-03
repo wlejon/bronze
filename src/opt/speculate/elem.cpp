@@ -163,6 +163,62 @@ bool storesDouble(int32_t kind) {
            kind == BRONZE_ABI_TA_KIND_UINT8CLAMPED;
 }
 
+const il::Instruction* findDefIn(const il::Function& fn, ValueId v) {
+    if (v == il::kNoValue) return nullptr;
+    for (const il::Block& blk : fn.blocks) {
+        for (const il::Instruction& inst : blk.instructions) {
+            if (inst.result == v) return &inst;
+        }
+    }
+    return nullptr;
+}
+
+// Convert a value being stored into a TypedArray to an f64 matching ToNumber(v)
+// for Numbers and Booleans without deopting on boolean literals or flags
+// (e.g. `this.opaque[i] = false` on a Uint8Array).
+ValueId unboxTypedStoreF64(GuardBuilder& b, ValueId value) {
+    const il::Type ty = b.typeOf(value);
+    if (ty == il::Type::F64) return value;
+    if (ty == il::Type::I32) return b.emit(il::Op::I32ToF64, il::Type::F64, {value});
+    const auto boolToF64 = [&](ValueId boolVal) -> ValueId {
+        if (const il::Instruction* bd = findDefIn(b.context().speculated, boolVal);
+            bd != nullptr && bd->op == il::Op::ConstBool) {
+            return b.constF64(bd->immI32 != 0 ? 1.0 : 0.0);
+        }
+        const BlockId tBlk = b.newBlock();
+        const BlockId fBlk = b.newBlock();
+        const BlockId join = b.newBlock();
+        const ValueId res = b.addParam(join, il::Type::F64);
+        b.branch(boolVal, tBlk, {}, fBlk, {});
+        b.moveTo(tBlk);
+        b.jump(join, {b.constF64(1.0)});
+        b.moveTo(fBlk);
+        b.jump(join, {b.constF64(0.0)});
+        b.moveTo(join);
+        return res;
+    };
+    if (ty == il::Type::Bool) return boolToF64(value);
+    if (const il::Instruction* def = findDefIn(b.context().speculated, value);
+        def != nullptr && def->op == il::Op::Box && def->boxType == il::Type::Bool && def->operands.size() == 1) {
+        return boolToF64(def->operands[0]);
+    }
+    const ValueId isNum = b.emit(il::Op::IsNumber, il::Type::Bool, {value});
+    const BlockId numBlk = b.newBlock();
+    const BlockId otherBlk = b.newBlock();
+    const BlockId join = b.newBlock();
+    b.context().speculated.blocks[otherBlk].cold = true;
+    const ValueId res = b.addParam(join, il::Type::F64);
+    b.branch(isNum, numBlk, {}, otherBlk, {});
+    b.moveTo(numBlk);
+    b.jump(join, {b.emit(il::Op::UnboxF64, il::Type::F64, {value})});
+    b.moveTo(otherBlk);
+    b.guard(b.emit(il::Op::TypeOfIs, il::Type::Bool, {value}, static_cast<int32_t>(il::kTypeOfBoolean)));
+    const ValueId unb = b.emit(il::Op::Unbox, il::Type::Bool, {value});
+    b.jump(join, {boolToF64(unb)});
+    b.moveTo(join);
+    return res;
+}
+
 }  // namespace
 
 void rewriteElem(RewriteContext& ctx, const SitePlan& plan) {
@@ -232,12 +288,11 @@ void rewriteElem(RewriteContext& ctx, const SitePlan& plan) {
         };
         if (plan.otherViewKind == kDenseArray) {
             const ValueId x = guardTyped(b, plan, array, index);
-            b.guard(b.emit(il::Op::IsNumber, il::Type::Bool, {value}));
-            store(x, b.emit(il::Op::UnboxF64, il::Type::F64, {value}), plan.viewKind);
+            const ValueId f = unboxTypedStoreF64(b, value);
+            store(x, f, plan.viewKind);
         } else {
             const ValueId x = indexValue(b, plan, index);
-            b.guard(b.emit(il::Op::IsNumber, il::Type::Bool, {value}));
-            const ValueId f = b.emit(il::Op::UnboxF64, il::Type::F64, {value});
+            const ValueId f = unboxTypedStoreF64(b, value);
             perKind(b, plan, array, x, il::Type::Void, [&](int32_t kind) { return store(x, f, kind); });
         }
     } else if (plan.grow) {

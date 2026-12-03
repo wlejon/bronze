@@ -157,7 +157,8 @@ void rtDrainMicrotasks() {
     // in the same drain for an object the main script deref'd.
     rtClearKeptObjects();
     rtDrainAsyncAtomicsWaiters();
-    while (!g_queue.empty() || rtHasReadyAsyncAtomicsWaiters() || rtFinalizationCleanupPending()) {
+    while (!g_queue.empty() || rtHasReadyAsyncAtomicsWaiters() || rtFinalizationCleanupPending() ||
+           rtWebTimersPending()) {
         // A FinalizationRegistry cleanup job is a HOST job (26.2.1.2's caller is
         // the host, not the language), so it runs at a checkpoint the microtask
         // queue has already reached quiescence at — a cleanup callback must
@@ -167,8 +168,13 @@ void rtDrainMicrotasks() {
         if (g_queue.empty()) {
             rtDrainAsyncAtomicsWaiters();
             if (!g_queue.empty()) continue;
-            if (!rtFinalizationCleanupPending()) break;
-            rtRunFinalizationCleanupJob();
+            if (rtFinalizationCleanupPending()) {
+                rtRunFinalizationCleanupJob();
+                rtClearKeptObjects();
+                continue;
+            }
+            if (!rtWebTimersPending()) break;
+            rtRunDueWebTimers();
             rtClearKeptObjects();
             continue;
         }

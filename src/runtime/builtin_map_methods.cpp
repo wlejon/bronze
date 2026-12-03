@@ -199,6 +199,49 @@ uint64_t rtMapEntriesBody(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*
 
 // ---- Set.prototype (24.2.3) ---------------------------------------------------
 
+uint64_t rtMapGetOrInsertBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    Rooted<Value> self{Value(thisBits)};
+    if (!rtRequireCollection(self.get(), false, "getOrInsert")) {
+        return Value::fromUndefined().rawBits();
+    }
+    Rooted<Value> key{args[0]};
+    if (key.get().rawBits() == 0x8000000000000000ULL) key.set(Value::fromDouble(0.0));
+    const uint32_t slot = MapHeader::find(rtHeap(), self, key);
+    if (slot != UINT32_MAX) {
+        return self.get().asObject<MapHeader>()->valueAt(slot).rawBits();
+    }
+    Rooted<Value> val{args[1]};
+    MapHeader::set(rtHeap(), self, key, val);
+    return val.get().rawBits();
+}
+
+uint64_t rtMapGetOrInsertComputedBody(uint64_t, uint64_t thisBits, uint32_t argc,
+                                      const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    Rooted<Value> self{Value(thisBits)};
+    if (!rtRequireCollection(self.get(), false, "getOrInsertComputed")) {
+        return Value::fromUndefined().rawBits();
+    }
+    Rooted<Value> cb{args[1]};
+    if (!rtIsCallableValue(cb.get())) {
+        return rtThrowTypeError("Map.prototype.getOrInsertComputed callback is not a function")
+            .rawBits();
+    }
+    Rooted<Value> key{args[0]};
+    if (key.get().rawBits() == 0x8000000000000000ULL) key.set(Value::fromDouble(0.0));
+    const uint32_t slot = MapHeader::find(rtHeap(), self, key);
+    if (slot != UINT32_MAX) {
+        return self.get().asObject<MapHeader>()->valueAt(slot).rawBits();
+    }
+    const uint64_t callArg[1] = {key.get().rawBits()};
+    Rooted<Value> computed{Value(
+        bronze_dynamic_call(cb.get().rawBits(), Value::fromUndefined().rawBits(), 1, callArg))};
+    // Spec: set overwrites even if callback mutated the map for `key`, and returns `computed`.
+    MapHeader::set(rtHeap(), self, key, computed);
+    return computed.get().rawBits();
+}
+
 uint64_t rtSetAddBody(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     bool triedFast = false;
     if (argc >= 1 && rtIsSetKind(Value(thisBits))) {

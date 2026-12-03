@@ -140,6 +140,33 @@ void rewriteMethodCall(RewriteContext& ctx, const SitePlan& plan) {
         call.operands.insert(call.operands.end(), args.begin(), args.end());
         return call;
     };
+    std::vector<uint32_t> callees = plan.callees;
+    if (callees.empty()) callees.push_back(plan.callee);
+
+    // Single-callee leaving path: guard directly to `exit` and emit the call
+    // straight into the cursor with no single-predecessor `join` block or
+    // `resultParam`, so an unescaped fresh array/object returned by an inlined
+    // callee is not marked escaped by a Jump edge argument.
+    if (callees.size() == 1 && (!plan.calleesOpen || ctx.optimistic)) {
+        il::Instruction call = rest();
+        const ValueId restResult = call.result;
+        std::vector<il::Instruction> work;
+        work.push_back(std::move(call));
+        const BlockId exit = (plan.calleesOpen && ctx.optimistic)
+                                 ? b.exitAfterOptimistic(std::move(work), restResult)
+                                 : b.exitAfter(std::move(work), restResult);
+        b.guardTo(emitCodeIs(b, method, callees[0]), true, exit);
+        ++ctx.stats.guards;
+        if (site.result != il::kNoValue) {
+            emitDirectCall(b, callees[0], method, receiver, args);
+        } else {
+            (void)emitDirectCallValue(b, callees[0], method, receiver, args);
+        }
+        b.finish();
+        ++ctx.stats.methodCalls;
+        return;
+    }
+
     const BlockId join = b.newBlock();
     if (site.result != il::kNoValue) b.resultParam(join);
     BlockId exit = il::kNoBlock;
@@ -163,8 +190,6 @@ void rewriteMethodCall(RewriteContext& ctx, const SitePlan& plan) {
 
     // One identity test per arm, in the harvest's order, the last one's
     // failure going to `exit`; each arm a direct call into the join.
-    std::vector<uint32_t> callees = plan.callees;
-    if (callees.empty()) callees.push_back(plan.callee);
     for (size_t k = 0; k < callees.size(); ++k) {
         const BlockId arm = b.newBlock();
         const bool last = k + 1 == callees.size();

@@ -32,11 +32,11 @@ namespace bronze::runtime::web_detail {
 
 namespace {
 
-constexpr double kBrandAbortSignal = 9007199254740905.0;
 constexpr double kBrandAbortController = 9007199254740906.0;
 
+// Slots 0..1 MUST match TargetSlot in builtin_web_events.cpp identically.
 namespace SignalSlot {
-enum : uint32_t { Brand, Aborted, Reason, Listeners, Dependents, kCount };
+enum : uint32_t { Brand = 0, Listeners = 1, Aborted = 2, Reason = 3, Dependents = 4, kCount = 5 };
 }
 
 namespace ControllerSlot {
@@ -78,53 +78,13 @@ Value createAbortSignal() {
     inst->header.flags = HeapKind::Plain;
     Rooted<Value> sig{Value::fromObject(inst)};
     Rooted<Value> nVal{Value::fromNull()};
-    Rooted<Value> listeners{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
     Rooted<Value> deps{Value::fromObject(ArrayHeader::create(rtHeap(), 2))};
-    setSlotVal(sig, SignalSlot::Brand, Value::fromDouble(kBrandAbortSignal));
+    initEventTargetSlots(sig, kBrandAbortSignal);
     setSlotVal(sig, SignalSlot::Aborted, Value::fromBool(false));
     setSlotVal(sig, SignalSlot::Reason, Value::fromUndefined());
-    setSlotVal(sig, SignalSlot::Listeners, listeners.get());
     setSlotVal(sig, SignalSlot::Dependents, deps.get());
     setOwnProp(sig, "onabort", nVal, /*enumerable=*/true);
     return sig.get();
-}
-
-void removeSignalListener(Rooted<Value>& sig, Rooted<Value>& listener) {
-    Rooted<Value> arrVal{getSlotVal(sig, SignalSlot::Listeners)};
-    if (!arrVal.get().isObject() ||
-        arrVal.get().asObject<HeapObjectHeader>()->flags != HeapKind::Array) {
-        return;
-    }
-    auto* arr = arrVal.get().asObject<ArrayHeader>();
-    for (uint32_t i = 0; i + 1 < arr->length; i += 2) {
-        if (arr->getElem(i).rawBits() == listener.get().rawBits()) {
-            arr->setElem(rtHeap(), i, Value::fromUndefined());
-            arr->setElem(rtHeap(), i + 1, Value::fromBool(false));
-        }
-    }
-}
-
-uint64_t removeListenerOnAbortClosure(uint64_t envBits, uint64_t, uint32_t, const uint64_t*) {
-    Rooted<Value> env{Value(envBits)};
-    if (!env.get().isObject() || env.get().asObject<HeapObjectHeader>()->flags != HeapKind::Array) {
-        return Value::fromUndefined().rawBits();
-    }
-    Rooted<Value> targetSig{env.get().asObject<ArrayHeader>()->getElem(0)};
-    Rooted<Value> listener{env.get().asObject<ArrayHeader>()->getElem(1)};
-    removeSignalListener(targetSig, listener);
-    return Value::fromUndefined().rawBits();
-}
-
-void appendSignalListener(Rooted<Value>& sig, Rooted<Value>& listener, bool once) {
-    Rooted<Value> arrVal{getSlotVal(sig, SignalSlot::Listeners)};
-    auto* arr = arrVal.get().asObject<ArrayHeader>();
-    for (uint32_t i = 0; i + 1 < arr->length; i += 2) {
-        if (arr->getElem(i).rawBits() == listener.get().rawBits()) return;
-    }
-    const uint32_t idx = arr->length;
-    arrVal.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, listener);
-    Rooted<Value> onceVal{Value::fromBool(once)};
-    arrVal.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx + 1, onceVal);
 }
 
 void triggerAbort(Rooted<Value>& sig, Rooted<Value>& reasonIn) {
@@ -138,18 +98,14 @@ void triggerAbort(Rooted<Value>& sig, Rooted<Value>& reasonIn) {
     setSlotVal(sig, SignalSlot::Aborted, Value::fromBool(true));
     setSlotVal(sig, SignalSlot::Reason, reason.get());
 
-    Rooted<Value> oldListeners{getSlotVal(sig, SignalSlot::Listeners)};
     Rooted<Value> oldDeps{getSlotVal(sig, SignalSlot::Dependents)};
-    Rooted<Value> emptyListeners{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
     Rooted<Value> emptyDeps{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
-    setSlotVal(sig, SignalSlot::Listeners, emptyListeners.get());
     setSlotVal(sig, SignalSlot::Dependents, emptyDeps.get());
 
-    Rooted<Value> ev{Value(bronze_create_object())};
-    Rooted<Value> typeStr{rtMakeString("abort")};
-    setOwnProp(ev, "type", typeStr, /*enumerable=*/true);
-    setOwnProp(ev, "target", sig, /*enumerable=*/true);
-    setOwnProp(ev, "currentTarget", sig, /*enumerable=*/true);
+    RootedBlock evArgs(1);
+    evArgs.set(0, rtMakeString("abort"));
+    Rooted<Value> ev{
+        Value(bronze_construct(webBuiltins().eventCtor.rawBits(), 1, evArgs.data()))};
 
     Rooted<Value> onabortKey{rtMakeString("onabort")};
     Rooted<Value> onabortFn{Value(bronze_elem_get(sig.get().rawBits(), onabortKey.get().rawBits()))};
@@ -159,17 +115,7 @@ void triggerAbort(Rooted<Value>& sig, Rooted<Value>& reasonIn) {
         bronze_dynamic_call(onabortFn.get().rawBits(), sig.get().rawBits(), 1, callArgs.data());
     }
 
-    if (oldListeners.get().isObject() &&
-        oldListeners.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array) {
-        const uint32_t len = oldListeners.get().asObject<ArrayHeader>()->length;
-        for (uint32_t i = 0; i + 1 < len; i += 2) {
-            Rooted<Value> fn{oldListeners.get().asObject<ArrayHeader>()->getElem(i)};
-            if (!rtIsCallableValue(fn.get())) continue;
-            RootedBlock callArgs(1);
-            callArgs.set(0, ev.get());
-            bronze_dynamic_call(fn.get().rawBits(), sig.get().rawBits(), 1, callArgs.data());
-        }
-    }
+    dispatchEventOnTarget(sig, ev);
 
     if (oldDeps.get().isObject() &&
         oldDeps.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array) {
@@ -213,69 +159,6 @@ uint64_t abortSignalThrowIfAborted(uint64_t, uint64_t thisBits, uint32_t, const 
     if (bronze_truthy(getSlotVal(self, SignalSlot::Aborted).rawBits()) != 0) {
         rtThrow(getSlotVal(self, SignalSlot::Reason));
     }
-    return Value::fromUndefined().rawBits();
-}
-
-uint64_t abortSignalAddEventListener(uint64_t, uint64_t thisBits, uint32_t argc,
-                                     const uint64_t* argv) {
-    Rooted<Value> self{Value(thisBits)};
-    RootedArgs args{argc, argv};
-    if (!isAbortSignal(self)) {
-        return rtThrowTypeError(
-                   "AbortSignal.prototype.addEventListener called on incompatible receiver")
-            .rawBits();
-    }
-    if (argc < 2) return Value::fromUndefined().rawBits();
-    Rooted<Value> typeStr{rtValueToString(args[0])};
-    if (rtUtf8Chars(typeStr.get().asString<StringHeader>()) != "abort") {
-        return Value::fromUndefined().rawBits();
-    }
-    Rooted<Value> listener{args[1]};
-    if (!rtIsCallableValue(listener.get())) return Value::fromUndefined().rawBits();
-    if (bronze_truthy(getSlotVal(self, SignalSlot::Aborted).rawBits()) != 0) {
-        return Value::fromUndefined().rawBits();
-    }
-
-    bool once = false;
-    if (argc > 2 && args[2].isObject()) {
-        Rooted<Value> opts{args[2]};
-        Rooted<Value> ok{rtMakeString("once")};
-        Value ov = Value(bronze_elem_get(opts.get().rawBits(), ok.get().rawBits()));
-        once = bronze_truthy(ov.rawBits()) != 0;
-
-        Rooted<Value> sk{rtMakeString("signal")};
-        Rooted<Value> optSig{Value(bronze_elem_get(opts.get().rawBits(), sk.get().rawBits()))};
-        if (isAbortSignal(optSig)) {
-            if (bronze_truthy(getSlotVal(optSig, SignalSlot::Aborted).rawBits()) != 0) {
-                return Value::fromUndefined().rawBits();
-            }
-            Rooted<Value> env{Value::fromObject(ArrayHeader::create(rtHeap(), 2))};
-            env.get().asObject<ArrayHeader>()->setElem(rtHeap(), 0, self);
-            env.get().asObject<ArrayHeader>()->setElem(rtHeap(), 1, listener);
-            Rooted<Value> remover{rtMakeNativeClosure(removeListenerOnAbortClosure, env, 0)};
-            appendSignalListener(optSig, remover, /*once=*/true);
-        }
-    }
-    appendSignalListener(self, listener, once);
-    return Value::fromUndefined().rawBits();
-}
-
-uint64_t abortSignalRemoveEventListener(uint64_t, uint64_t thisBits, uint32_t argc,
-                                        const uint64_t* argv) {
-    Rooted<Value> self{Value(thisBits)};
-    RootedArgs args{argc, argv};
-    if (!isAbortSignal(self)) {
-        return rtThrowTypeError(
-                   "AbortSignal.prototype.removeEventListener called on incompatible receiver")
-            .rawBits();
-    }
-    if (argc < 2) return Value::fromUndefined().rawBits();
-    Rooted<Value> typeStr{rtValueToString(args[0])};
-    if (rtUtf8Chars(typeStr.get().asString<StringHeader>()) != "abort") {
-        return Value::fromUndefined().rawBits();
-    }
-    Rooted<Value> listener{args[1]};
-    removeSignalListener(self, listener);
     return Value::fromUndefined().rawBits();
 }
 
@@ -882,16 +765,23 @@ Value structuredCloneWithTransfer(Rooted<Value>& input, Rooted<Value>& transferV
     return result.get();
 }
 
+Value createAbortSignalInstance() { return createAbortSignal(); }
+
+void abortSignalTrigger(Rooted<Value>& sig, Rooted<Value>& reasonIn) {
+    triggerAbort(sig, reasonIn);
+}
+
+bool isAbortSignalValue(Value v) noexcept { return isAbortSignal(v); }
+
 void initAbortAndCloneBuiltins() {
     auto& w = webBuiltins();
-    buildWebClass("AbortSignal", abortSignalCtorImpl, 0, w.abortSignalCtor, w.abortSignalProto);
+    buildWebClass("AbortSignal", abortSignalCtorImpl, 0, w.abortSignalCtor, w.abortSignalProto,
+                  w.eventTargetProto);
     {
         Rooted<Value> proto{w.abortSignalProto};
         setProtoGetter(proto, "aborted", abortSignalGetAborted);
         setProtoGetter(proto, "reason", abortSignalGetReason);
         setProtoMethod(proto, "throwIfAborted", abortSignalThrowIfAborted, 0, 0);
-        setProtoMethod(proto, "addEventListener", abortSignalAddEventListener, 3, 2);
-        setProtoMethod(proto, "removeEventListener", abortSignalRemoveEventListener, 2, 2);
         w.abortSignalProto = proto.get();
     }
     {

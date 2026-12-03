@@ -85,7 +85,9 @@ bool isEventTargetValue(Value v) noexcept {
     if (o->internalSlotCount() < TargetSlot::kCount) return false;
     const uint64_t b = o->internalSlot(0).rawBits();
     return b == Value::fromDouble(kBrandEventTarget).rawBits() ||
-           b == Value::fromDouble(kBrandMessagePort).rawBits();
+           b == Value::fromDouble(kBrandMessagePort).rawBits() ||
+           b == Value::fromDouble(kBrandAbortSignal).rawBits() ||
+           b == Value::fromDouble(kBrandBroadcastChannel).rawBits();
 }
 
 double nowMs() {
@@ -136,23 +138,23 @@ Value createEventObj(Shape* shape, double brand, Rooted<Value>& typeStr, Rooted<
     return self.get();
 }
 
-uint64_t eventCtorImpl(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+uint64_t eventCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args{argc, argv};
     if (argc < 1) return rtThrowTypeError("Event constructor requires type argument").rawBits();
     Rooted<Value> typeStr{rtValueToString(args[0])};
     Rooted<Value> initVal{argc >= 2 ? args[1] : Value::fromUndefined()};
-    Shape* shape = webBuiltins().eventCtor.asObject<FunctionHeader>()->instance_shape;
+    Shape* shape = subclassShapeOr(thisBits, webBuiltins().eventCtor);
     return createEventObj(shape, kBrandEvent, typeStr, initVal, false).rawBits();
 }
 
-uint64_t customEventCtorImpl(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+uint64_t customEventCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args{argc, argv};
     if (argc < 1) {
         return rtThrowTypeError("CustomEvent constructor requires type argument").rawBits();
     }
     Rooted<Value> typeStr{rtValueToString(args[0])};
     Rooted<Value> initVal{argc >= 2 ? args[1] : Value::fromUndefined()};
-    Shape* shape = webBuiltins().customEventCtor.asObject<FunctionHeader>()->instance_shape;
+    Shape* shape = subclassShapeOr(thisBits, webBuiltins().customEventCtor);
     return createEventObj(shape, kBrandCustomEvent, typeStr, initVal, true).rawBits();
 }
 
@@ -222,6 +224,27 @@ uint64_t eventComposedPath(uint64_t, uint64_t t, uint32_t, const uint64_t*) {
     return arr.get().rawBits();
 }
 
+uint64_t eventInitEvent(uint64_t, uint64_t t, uint32_t argc, const uint64_t* argv) {
+    Rooted<Value> s{Value(t)};
+    if (!isEventValue(s.get())) return rtThrowTypeError("Illegal invocation").rawBits();
+    RootedArgs args{argc, argv};
+    if (argc < 1) return rtThrowTypeError("Event.prototype.initEvent requires type").rawBits();
+    if (getSlot(s, EventSlot::EventPhase).asNumber() != 0.0) {
+        return Value::fromUndefined().rawBits();
+    }
+    Rooted<Value> typeStr{rtValueToString(args[0])};
+    const bool bubbles = argc >= 2 && bronze_truthy(args[1].rawBits()) != 0;
+    const bool cancelable = argc >= 3 && bronze_truthy(args[2].rawBits()) != 0;
+    setSlot(s, EventSlot::Type, typeStr.get());
+    setSlot(s, EventSlot::Bubbles, Value::fromBool(bubbles));
+    setSlot(s, EventSlot::Cancelable, Value::fromBool(cancelable));
+    setSlot(s, EventSlot::StopProp, Value::fromBool(false));
+    setSlot(s, EventSlot::StopImmediate, Value::fromBool(false));
+    setSlot(s, EventSlot::DefaultPrevented, Value::fromBool(false));
+    setSlot(s, EventSlot::Target, Value::fromNull());
+    return Value::fromUndefined().rawBits();
+}
+
 // ---- EventTarget -----------------------------------------------------------
 
 bool isValidListener(Value cb) {
@@ -268,13 +291,7 @@ uint64_t eventTargetAbortCleanup(uint64_t envBits, uint64_t, uint32_t, const uin
 
 uint64_t eventTargetCtorImpl(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     // Support subclasses (`class MyBus extends EventTarget`) by checking `this`.
-    Rooted<Value> self{Value(thisBits)};
-    Shape* shape = webBuiltins().eventTargetCtor.asObject<FunctionHeader>()->instance_shape;
-    if (self.get().isObject() &&
-        self.get().asObject<HeapObjectHeader>()->flags == HeapKind::Plain &&
-        self.get().asObject<ObjectHeader>()->shape != nullptr) {
-        shape = self.get().asObject<ObjectHeader>()->shape;
-    }
+    Shape* shape = subclassShapeOr(thisBits, webBuiltins().eventTargetCtor);
     ObjectHeader* inst =
         ObjectHeader::createWithInternalSlots(rtHeap(), rtArena(), shape, TargetSlot::kCount);
     inst->header.flags = HeapKind::Plain;
@@ -472,10 +489,27 @@ uint64_t eventTargetDispatch(uint64_t, uint64_t t, uint32_t argc, const uint64_t
 
 }  // namespace
 
+bool isEventTargetObj(Value v) noexcept { return isEventTargetValue(v); }
+
+void initEventTargetSlots(Rooted<Value>& obj, double brand) {
+    Rooted<Value> list{Value::fromObject(ArrayHeader::create(rtHeap(), 10))};
+    setSlot(obj, TargetSlot::Brand, Value::fromDouble(brand));
+    setSlot(obj, TargetSlot::Listeners, list.get());
+}
+
+bool dispatchEventOnTarget(Rooted<Value>& target, Rooted<Value>& ev) {
+    RootedBlock args(1);
+    args.set(0, ev.get());
+    const uint64_t res = eventTargetDispatch(0, target.get().rawBits(), 1, args.data());
+    return bronze_truthy(res) != 0;
+}
+
 void initEventBuiltins() {
     auto& w = webBuiltins();
     buildWebClass("Event", eventCtorImpl, 1, w.eventCtor, w.eventProto);
     {
+        Rooted<Value> ctor{w.eventCtor};
+        rtEnsureFunctionProperties(ctor);
         Rooted<Value> proto{w.eventProto};
         setProtoGetter(proto, "type", eventTypeGet);
         setProtoGetter(proto, "target", eventTargetGet);
@@ -491,6 +525,19 @@ void initEventBuiltins() {
         setProtoMethod(proto, "stopPropagation", eventStopPropagation, 0, 0);
         setProtoMethod(proto, "stopImmediatePropagation", eventStopImmediatePropagation, 0, 0);
         setProtoMethod(proto, "composedPath", eventComposedPath, 0, 0);
+        setProtoMethod(proto, "initEvent", eventInitEvent, 3, 1);
+        static constexpr std::pair<const char*, double> kPhases[] = {
+            {"NONE", 0.0},
+            {"CAPTURING_PHASE", 1.0},
+            {"AT_TARGET", 2.0},
+            {"BUBBLING_PHASE", 3.0},
+        };
+        for (const auto& [name, val] : kPhases) {
+            Rooted<Value> v{Value::fromDouble(val)};
+            setOwnProp(ctor, name, v, /*enumerable=*/true);
+            setOwnProp(proto, name, v, /*enumerable=*/true);
+        }
+        w.eventCtor = ctor.get();
         w.eventProto = proto.get();
     }
 

@@ -147,6 +147,8 @@ void rtVisitArrayMethodRoots(const Heap::RootVisitor& visit);
 // (a table must never hold another heap's arrays).
 void rtVisitForInArrayRoots(const Heap::RootVisitor& visit);
 void rtResetForInArrayCache();
+void rtVisitObjectKeysCacheRoots(const Heap::RootVisitor& visit);
+void rtResetObjectKeysCache();
 // Every module global-read cell of this thread back to a hole, so the next
 // read of each resolves again: a program wrote a builtin's binding on the
 // global object (rtNoteGlobalObjectWrite).

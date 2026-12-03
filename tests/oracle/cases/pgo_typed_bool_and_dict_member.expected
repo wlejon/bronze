@@ -1,0 +1,9 @@
+tile: 1,0,0,0,0,0,0,0 1,0,1,0
+dict_fetch: 20267
+clone_churn: 45150
+in_memo: 26100
+str_cat: a!bcdabcd!ab
+counted_args: 83000
+proto_dict: 1530
+mat_util: 5500
+obj_keys_for_of: 7600 patched_2

@@ -214,6 +214,12 @@ private:
 // The writes of each block's instructions.
 std::vector<WriteSet> blockWriteSets(const il::Function& fn);
 
+// Whether operand `slot` of `inst` uses its value without capturing it, and
+// whether `op` constructs a fresh heap allocation. Shared by AliasInfo and
+// ModuleAliasInfo.
+bool nonCapturingUse(const il::Instruction& inst, size_t slot);
+bool isAllocation(il::Op op);
+
 // What every path from `from` (exclusive) to `to` (inclusive when a path
 // loops back through it) writes, for `from` dominating `to`: the precise
 // counterpart of opt::writesBetween, walked the same way.

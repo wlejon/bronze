@@ -538,6 +538,10 @@ uint64_t subtleImportKey(uint64_t, uint64_t thisBits, uint32_t argc, const uint6
             return rtPromiseResolveValue(key);
         }
 
+        if (algUp == "PBKDF2" || algUp == "HKDF") {
+            return importSubtleKdfKey(fmt, algUp, extractable, usages, raw);
+        }
+
         return rejectDom("Unsupported importKey algorithm", "NotSupportedError");
     });
 }
@@ -754,6 +758,40 @@ uint64_t subtleDecrypt(uint64_t, uint64_t t, uint32_t c, const uint64_t* v) {
 
 }  // namespace
 
+bool isSubtleCryptoValue(Value v) noexcept { return isSubtle(v); }
+bool isCryptoKeyValue(Value v) noexcept { return isCryptoKey(v); }
+Value subtleRejectTypeError(const char* msg) { return rejectTypeError(msg); }
+Value subtleRejectDom(const char* msg, const char* domName) { return rejectDom(msg, domName); }
+bool subtleExtractAlgName(Value algVal, std::string& upperOut) {
+    return extractAlgName(algVal, upperOut);
+}
+bool subtleParseHashAlg(Value v, CryptoHashAlg& algOut, const char*& canonName) {
+    return parseHashAlg(v, algOut, canonName);
+}
+bool subtleReadUsagesList(Value usagesVal, std::vector<std::string>& out) {
+    return readUsagesList(usagesVal, out);
+}
+bool subtleUsagesAllowed(const std::vector<std::string>& usages, const char* const* allowed,
+                         size_t allowedCount) {
+    return usagesAllowed(usages, allowed, allowedCount);
+}
+bool subtleKeyHasUsage(Rooted<Value>& key, const char* usage) { return keyHasUsage(key, usage); }
+std::string subtleKeyAlgName(Rooted<Value>& key) { return keyAlgName(key); }
+bool subtleReadKeyRawBytes(Rooted<Value>& key, std::vector<uint8_t>& out) {
+    return readKeyRawBytes(key, out);
+}
+Value subtleMakeCryptoKeyObj(bool extractable, Rooted<Value>& algObj,
+                             const std::vector<std::string>& usages, const uint8_t* raw,
+                             size_t rawLen) {
+    return makeCryptoKeyObj(extractable, algObj, usages, raw, rawLen);
+}
+Value subtleMakeHmacKeyAlgObj(const char* hashName, size_t bitLen) {
+    return makeHmacKeyAlgObj(hashName, bitLen);
+}
+Value subtleMakeAesKeyAlgObj(const char* aesName, size_t bitLen) {
+    return makeAesKeyAlgObj(aesName, bitLen);
+}
+
 void initSubtleCryptoBuiltins() {
     auto& w = webBuiltins();
     buildWebClass("CryptoKey", cryptoKeyCtorImpl, 0, w.cryptoKeyCtor, w.cryptoKeyProto);
@@ -777,6 +815,7 @@ void initSubtleCryptoBuiltins() {
         setProtoMethod(proto, "verify", subtleVerify, 4, 4);
         setProtoMethod(proto, "encrypt", subtleEncrypt, 3, 3);
         setProtoMethod(proto, "decrypt", subtleDecrypt, 3, 3);
+        installSubtleKdfMethods(proto);
         w.subtleCryptoProto = proto.get();
     }
 

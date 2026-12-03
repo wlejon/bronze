@@ -404,12 +404,13 @@ public:
     }
 
     // Receiver-side IC caching (read / absent): also admits mutable dictionaries
-    // not used as prototypes, within `kMaxReadCacheReshapes` detachments so
-    // any structural change (add/delete/redefine/setPrototype) retires the old
-    // shape pointer and leaves prototype chains and for-in caches untouched.
+    // (including prototype objects), within `kMaxReadCacheReshapes` detachments
+    // so any structural change (add/delete/redefine/setPrototype) detaches to a
+    // fresh shape pointer (preserving `used_as_prototype` and bumping the
+    // prototype epoch) and retires every IC entry that cached the old shape.
     bool receiverReadCacheable() const noexcept {
         return readCacheable() ||
-               (!used_as_prototype && !uncacheable &&
+               (!uncacheable &&
                 dict->read_cache_reshapes < Dictionary::kMaxReadCacheReshapes);
     }
 

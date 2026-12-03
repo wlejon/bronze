@@ -93,5 +93,6 @@ uint64_t iteratorForEach(uint64_t env, uint64_t thisBits, uint32_t argc, const u
 uint64_t iteratorSome(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
 uint64_t iteratorEvery(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
 uint64_t iteratorFind(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
+uint64_t iteratorConcat(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
 
 }  // namespace bronze::runtime::iterator_helpers

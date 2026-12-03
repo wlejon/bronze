@@ -564,4 +564,74 @@ bool aesGcmDecrypt(const uint8_t* key, size_t keyLen, const uint8_t* iv, size_t 
     return true;
 }
 
+bool pbkdf2Hmac(CryptoHashAlg alg, const uint8_t* password, size_t passwordLen, const uint8_t* salt,
+                size_t saltLen, uint32_t iterations, size_t dkLen, std::vector<uint8_t>& out) {
+    if (iterations == 0) return false;
+    out.clear();
+    if (dkLen == 0) return true;
+    const size_t hLen = hashDigestSize(alg);
+    if (hLen == 0) return false;
+    const size_t blocks = (dkLen + hLen - 1) / hLen;
+    if (blocks > 0xFFFFFFFFull) return false;
+
+    out.reserve(dkLen);
+    std::vector<uint8_t> saltBlock(saltLen + 4);
+    if (saltLen > 0) std::memcpy(saltBlock.data(), salt, saltLen);
+
+    for (uint32_t blockIdx = 1; blockIdx <= static_cast<uint32_t>(blocks); ++blockIdx) {
+        saltBlock[saltLen + 0] = static_cast<uint8_t>((blockIdx >> 24) & 0xFFu);
+        saltBlock[saltLen + 1] = static_cast<uint8_t>((blockIdx >> 16) & 0xFFu);
+        saltBlock[saltLen + 2] = static_cast<uint8_t>((blockIdx >> 8) & 0xFFu);
+        saltBlock[saltLen + 3] = static_cast<uint8_t>(blockIdx & 0xFFu);
+
+        std::vector<uint8_t> u =
+            computeHmac(alg, password, passwordLen, saltBlock.data(), saltBlock.size());
+        std::vector<uint8_t> t = u;
+        for (uint32_t it = 1; it < iterations; ++it) {
+            u = computeHmac(alg, password, passwordLen, u.data(), u.size());
+            for (size_t j = 0; j < hLen; ++j) t[j] ^= u[j];
+        }
+        const size_t take = std::min(hLen, dkLen - out.size());
+        out.insert(out.end(), t.begin(), t.begin() + static_cast<std::ptrdiff_t>(take));
+    }
+    return true;
+}
+
+bool hkdfDerive(CryptoHashAlg alg, const uint8_t* ikm, size_t ikmLen, const uint8_t* salt,
+                size_t saltLen, const uint8_t* info, size_t infoLen, size_t okmLen,
+                std::vector<uint8_t>& out) {
+    const size_t hLen = hashDigestSize(alg);
+    if (hLen == 0) return false;
+    const size_t maxOkm = 255u * hLen;
+    if (okmLen > maxOkm) return false;
+    out.clear();
+    if (okmLen == 0) return true;
+
+    std::vector<uint8_t> zeroSalt;
+    const uint8_t* extractKey = salt;
+    size_t extractKeyLen = saltLen;
+    if (extractKeyLen == 0) {
+        zeroSalt.assign(hLen, 0u);
+        extractKey = zeroSalt.data();
+        extractKeyLen = hLen;
+    }
+    const std::vector<uint8_t> prk = computeHmac(alg, extractKey, extractKeyLen, ikm, ikmLen);
+
+    out.reserve(okmLen);
+    std::vector<uint8_t> tPrev;
+    std::vector<uint8_t> buf;
+    const size_t n = (okmLen + hLen - 1) / hLen;
+    for (size_t i = 1; i <= n; ++i) {
+        buf.clear();
+        buf.reserve(tPrev.size() + infoLen + 1);
+        buf.insert(buf.end(), tPrev.begin(), tPrev.end());
+        if (infoLen > 0) buf.insert(buf.end(), info, info + infoLen);
+        buf.push_back(static_cast<uint8_t>(i));
+        tPrev = computeHmac(alg, prk.data(), prk.size(), buf.data(), buf.size());
+        const size_t take = std::min(hLen, okmLen - out.size());
+        out.insert(out.end(), tPrev.begin(), tPrev.begin() + static_cast<std::ptrdiff_t>(take));
+    }
+    return true;
+}
+
 }  // namespace bronze::runtime::web_detail

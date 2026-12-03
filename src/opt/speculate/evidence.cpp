@@ -64,7 +64,7 @@ Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, c
     }
     if (options.minEntries != 0) minEntries_ = options.minEntries;
     if (harvest_ == nullptr && options.staticFallback && profile.harvest() == nullptr) {
-        static_ = std::make_unique<StaticEvidence>(module_);
+        static_ = std::make_unique<StaticEvidence>(module_, options.maxStaticKernels);
     }
 }
 
@@ -112,10 +112,12 @@ bool Evidence::isHot(uint32_t fn) const {
     const uint64_t entries = slowCount(f.entrySlowSite);
     if (entries == 0) return false;
     if (entries >= minEntries_) return true;
-    // Entered a few times: a step of the run (start-up, a load), hot only as
-    // a loop that is a share of the run's work...
+    // Entered a few times: a step of the run (start-up, a load), hot when its
+    // own loops ran at least kMinSiteRunsForHot iterations (absolute loop work),
+    // or >= 1024 iterations covering a share of totalWork_.
     const uint64_t loops = slowCount(f.entrySlowSite + il::kLoopCountOffset);
-    if (loops >= kMinSiteRunsForHot && loops * kLoopShareDen >= totalWork_) return true;
+    if (loops >= kMinSiteRunsForHot) return true;
+    if (loops >= 1024 && loops * kLoopShareDen >= totalWork_) return true;
     // ...or one whose callees take the work: a call of it ran often.
     for (const il::Block& block : f.blocks) {
         for (const il::Instruction& inst : block.instructions) {
@@ -138,7 +140,8 @@ il::Function::Heat Evidence::heat(uint32_t fn, uint64_t& entries) const {
     if (isCounted) entries = slowCount(module_.functions[fn].entrySlowSite);
     if (isHot(fn)) return Heat::Hot;
     if (!isCounted) return Heat::Unknown;
-    return entries == 0 ? Heat::Never : Heat::Entered;
+    if (entries == 0) return Heat::Never;
+    return work(fn) >= minEntries_ ? Heat::Unknown : Heat::Entered;
 }
 
 std::optional<FunctionPlan> Evidence::plan(uint32_t fnIndex) const {

@@ -113,17 +113,21 @@ LazyGlobalAccessorHook rtLazyGlobalAccessorHook();
 // API's `globalValue` both ask this first, so they cannot answer differently.
 inline bool rtHostShadowsBuiltin(const std::string& name) {
     return name == "performance" || name == "Intl" || name == "console" || name == "Blob" ||
-           name == "Response" || name == "TextEncoder" || name == "TextDecoder" ||
-           name == "btoa" || name == "atob" || name == "queueMicrotask" ||
-           name == "DOMException" || name == "AbortController" || name == "AbortSignal" ||
-           name == "structuredClone" || name == "ReadableStream" || name == "WritableStream" ||
+           name == "File" || name == "FormData" || name == "Request" || name == "Response" ||
+           name == "TextEncoder" || name == "TextDecoder" || name == "TextEncoderStream" ||
+           name == "TextDecoderStream" || name == "btoa" || name == "atob" ||
+           name == "queueMicrotask" || name == "setTimeout" || name == "clearTimeout" ||
+           name == "setInterval" || name == "clearInterval" || name == "DOMException" ||
+           name == "AbortController" || name == "AbortSignal" || name == "structuredClone" ||
+           name == "ReadableStream" || name == "ReadableStreamDefaultReader" ||
+           name == "ReadableStreamDefaultController" || name == "WritableStream" ||
            name == "WritableStreamDefaultWriter" || name == "WritableStreamDefaultController" ||
            name == "TransformStream" || name == "TransformStreamDefaultController" ||
            name == "CompressionStream" || name == "DecompressionStream" || name == "URL" ||
            name == "URLSearchParams" || name == "Event" || name == "CustomEvent" ||
            name == "EventTarget" || name == "MessageEvent" || name == "MessagePort" ||
-           name == "MessageChannel" || name == "Headers" || name == "Crypto" ||
-           name == "CryptoKey" || name == "SubtleCrypto" || name == "crypto";
+           name == "MessageChannel" || name == "BroadcastChannel" || name == "Headers" ||
+           name == "Crypto" || name == "CryptoKey" || name == "SubtleCrypto" || name == "crypto";
 }
 
 // ---- CreateDynamicFunction, delegated ---------------------------------------

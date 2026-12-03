@@ -1,0 +1,4 @@
+tee: true a,b,c a,b,c
+from: 10,20,30 x,y
+enc-hex: 486920f09f9a8021
+dec: utf-8 utf-8 Hi 🚀! 6

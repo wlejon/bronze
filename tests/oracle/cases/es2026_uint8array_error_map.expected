@@ -1,0 +1,16 @@
+b64: SGVsbG8h+/8= b64url: SGVsbG8h-_8 hex: 48656c6c6f21fbff
+rt-b64: 48656c6c6f21fbff rt-url: 48656c6c6f21fbff rt-hex: 48656c6c6f21fbff
+ws: 48656c6c6f
+stop-partial: 48656c
+strict-err: true odd-hex-err: true
+setB64: 4 3 48656c00
+setHex: 6 3 deadbe
+partialB64: true 323632ffff
+isError: true true true true true false false false false
+map-existing: undefined undefined
+map-missing: 99 99
+map-comp: undefined computed! 1 computed!
+wm: preset inserted preset object 1
+concat: 2,4,20,40,60,80
+concat-empty: 0
+console-time: function function function
