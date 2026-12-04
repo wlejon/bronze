@@ -29,6 +29,8 @@
 
 namespace bronze::embed {
 
+static_assert(kMaxArrayBufferBytes == kMaxByteLength, "the embed cap is the runtime's");
+
 TypedArrayInfo typedArrayInfo(Value v) {
     if (!v.isObject()) return {};
     auto* hdr = v.asObject<HeapObjectHeader>();

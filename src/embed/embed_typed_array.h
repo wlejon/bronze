@@ -58,6 +58,12 @@ struct ArrayBufferInfo {
 // one, and exposing it would be surface without a caller.
 BRONZE_EMBED_API ArrayBufferInfo arrayBufferInfo(Value v);
 
+// The largest ArrayBuffer there can be, in bytes (2 GiB less 64). A longer
+// one is a RangeError from every constructor below, so a host whose result
+// is an ArrayBuffer refuses a request for more up front, rather than doing
+// the work and failing when the bytes arrive.
+inline constexpr size_t kMaxArrayBufferBytes = 0x7FFFFFC0u;
+
 // Allocate a fresh zero-filled ArrayBuffer of `byteLength` bytes. ALLOCATES.
 BRONZE_EMBED_API Value createArrayBuffer(size_t byteLength);
 
