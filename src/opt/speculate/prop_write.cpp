@@ -116,7 +116,14 @@ void rewritePropAdd(RewriteContext& ctx, const SitePlan& plan) {
         publish.immI32 = c;
         std::vector<il::Instruction> work;
         work.push_back(std::move(publish));
-        b.guardTo(b.emit(il::Op::ProtoCell, il::Type::Bool, {}, c), true, b.exitBeforeWith(std::move(work)));
+        BlockId protoMiss = il::kNoBlock;
+        if (ctx.optimistic || ctx.hasOptimisticTwin) {
+            if (join == il::kNoBlock) join = b.newBlock();
+            protoMiss = b.genericArm(join, std::move(work), /*mayLeave=*/true);
+        } else {
+            protoMiss = b.exitBeforeWith(std::move(work));
+        }
+        b.guardTo(b.emit(il::Op::ProtoCell, il::Type::Bool, {}, c), true, protoMiss);
 
         il::Instruction store;
         store.op = il::Op::SlotStore;
@@ -149,8 +156,10 @@ void rewritePropAdd(RewriteContext& ctx, const SitePlan& plan) {
     b.context().speculated.blocks[stores].cold = true;
     b.branch(emitShapeIs(b, shape, from.key), adds, {}, stored, {});
     b.moveTo(stored);
+    const BlockId addMiss =
+        (ctx.optimistic || ctx.hasOptimisticTwin) ? b.genericArm(join, {}, /*mayLeave=*/true) : b.exitBefore();
     b.branch(emitShapeIs(b, b.emit(il::Op::LoadShape, il::Type::Ptr, {object}), to.key), stores, {},
-             b.exitBefore(), {});
+             addMiss, {});
     b.moveTo(stores);
     emitSlotStore(b, object, value, to.slot, number, join);
     b.jump(join);
@@ -167,7 +176,10 @@ void rewritePropAdd(RewriteContext& ctx, const SitePlan& plan) {
     publish.immI32 = c;
     std::vector<il::Instruction> work;
     work.push_back(std::move(publish));
-    b.guardTo(b.emit(il::Op::ProtoCell, il::Type::Bool, {}, c), true, b.exitBeforeWith(std::move(work)));
+    const BlockId protoMiss = (ctx.optimistic || ctx.hasOptimisticTwin)
+                                  ? b.genericArm(join, std::move(work), /*mayLeave=*/true)
+                                  : b.exitBeforeWith(std::move(work));
+    b.guardTo(b.emit(il::Op::ProtoCell, il::Type::Bool, {}, c), true, protoMiss);
 
     il::Instruction store;
     store.op = il::Op::SlotStore;

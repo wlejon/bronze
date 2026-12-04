@@ -62,6 +62,7 @@ IlLowering::IlLowering(TranslatorOptions options, DiagnosticReporter* diag)
     prop_lowering_.set_inline_sets(true);
     prop_lowering_.set_in_process(options_.in_process);
     prop_lowering_.set_inline_elem_fast_paths(options_.inline_elem_fast_paths);
+    prop_lowering_.set_use_module_stubs(!options_.companion && !options_.skip_module_stubs);
     if (options.count_slow_sites && options.slow_site_count != 0) {
         prop_lowering_.set_slow_count_fn([this](Builder& b, uint32_t index) {
             // Lowering may run on several threads.

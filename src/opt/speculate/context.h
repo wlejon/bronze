@@ -79,6 +79,9 @@ struct RewriteContext {
     // True when rewriting conservative S alongside an optimistic copy S+:
     // shape misses in S fall back in place instead of retiring S to G.
     bool hasOptimisticTwin = false;
+    // True only when an actual optimistic S+ copy is being built beside S
+    // (false for live Tier-2 conservative which has no S+ copy).
+    bool hasOptimisticCopy = false;
     uint32_t optimisticExits = 0;
     // A fresh inline-cache index for a generic read a rewrite adds (the
     // method call's callee fetch): appended past the module's count, never

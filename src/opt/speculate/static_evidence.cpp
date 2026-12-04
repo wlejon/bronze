@@ -482,14 +482,13 @@ void StaticEvidence::scanModuleFacts() {
                     if (!isNamedKey(key)) continue;
                     PropFact& pf = propFacts_[inst.keyIndex];
                     ++pf.writes;
-                    const ValueId recv = inst.operands[0];
                     const ValueId val = inst.operands[1];
 
-                    if (recv < defs.size() && defs[recv] != nullptr && defs[recv]->op == il::Op::PropGet &&
-                        defs[recv]->keyIndex < module_.keyConstants.size() &&
-                        module_.keyConstants[defs[recv]->keyIndex] == "prototype") {
-                        pf.protoOrAccessor = true;
-                    }
+                    // Plain data defaults on `Foo.prototype.x = val` do not
+                    // poison `ShapeHasOwn` (which dynamically checks that `x`
+                    // is an own data slot on the receiver, falling back to the
+                    // generic IC for inherited reads/writes). Only accessor
+                    // definitions (`DefineAccessor`) set `protoOrAccessor`.
 
                     const il::Instruction* vd = val < defs.size() ? defs[val] : nullptr;
                     const bool isNullishVal =
@@ -643,12 +642,14 @@ void StaticEvidence::selectEligibleFunctions() {
         if (!functionMaySpeculate(fn)) continue;
         if ((fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) continue;
         const uint32_t maxFnInsts = compactForJit_ ? 2800u : kMaxStaticFnInsts;
-        if (countInsts(fn) > maxFnInsts) continue;
+        const uint32_t fnInstCount = countInsts(fn);
+        if (fnInstCount > maxFnInsts) continue;
 
         const Cfg cfg(fn);
         const DomTree dom(cfg);
         const LoopForest loops(cfg, dom);
-        if (loops.loops().empty()) continue;
+        const bool hasLoops = !loops.loops().empty();
+        if (!hasLoops && (compactForJit_ || fnInstCount < 20 || fnInstCount > 400)) continue;
 
         std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
         std::vector<int32_t> depths;
@@ -665,7 +666,7 @@ void StaticEvidence::selectEligibleFunctions() {
 
         for (BlockId b = 0; b < fn.blocks.size(); ++b) {
             const uint32_t depth = loops.depth(b);
-            if (depth == 0) continue;
+            if (hasLoops && depth == 0) continue;
             const bool canSpecBlock = mayPlaceResumePoint(fn, b);
             if (canSpecBlock) maxDepth = std::max(maxDepth, depth);
             const auto& insts = fn.blocks[b].instructions;
@@ -696,11 +697,17 @@ void StaticEvidence::selectEligibleFunctions() {
                 }
             }
         }
-        for (uint32_t c : callees) {
-            if (c < numFns) calledInLoop_[c] = 1;
+        if (hasLoops) {
+            for (uint32_t c : callees) {
+                if (c < numFns) calledInLoop_[c] = 1;
+            }
+            if (loopSpecSites < 2) continue;
+            kernels.push_back(Candidate{f, maxDepth * 16 + loopSpecSites, std::move(callees)});
+        } else {
+            if (loopSpecSites < 4) continue;
+            isHelper_[f] = 1;
+            kernels.push_back(Candidate{f, loopSpecSites, {}});
         }
-        if (loopSpecSites < 2) continue;
-        kernels.push_back(Candidate{f, maxDepth * 16 + loopSpecSites, std::move(callees)});
     }
 
     std::stable_sort(kernels.begin(), kernels.end(), [](const Candidate& a, const Candidate& b) {

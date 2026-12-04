@@ -77,11 +77,18 @@ il::Op compareFor(il::Op op) {
     }
 }
 
-// The int32 a Dynamic or I32 operand holds, guarded.
-ValueId asInt(GuardBuilder& b, ValueId v) {
+// The int32 a Dynamic or I32 operand holds, guarded. When `optimisticExit` is
+// set (rewriting S+ with an f64 conservative S fallback), an int32 miss exits
+// optimistically to step S+ down to S instead of retiring S to boxed G.
+ValueId asInt(GuardBuilder& b, ValueId v, bool optimisticExit = false) {
     if (b.typeOf(v) == il::Type::I32) return v;
     assert(b.typeOf(v) == il::Type::Dynamic);
-    b.guard(b.emit(il::Op::IsI32, il::Type::Bool, {v}));
+    const ValueId ok = b.emit(il::Op::IsI32, il::Type::Bool, {v});
+    if (optimisticExit) {
+        b.guardTo(ok, true, b.exitBeforeOptimistic());
+    } else {
+        b.guard(ok);
+    }
     return b.emit(il::Op::UnboxI32, il::Type::I32, {v});
 }
 
@@ -390,7 +397,11 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
         return;
     }
 
-    const bool asInts = plan.form == ArithForm::Int;
+    // When rewriting conservative S alongside an optimistic S+ copy, lower
+    // ArithForm::Int as unboxed f64 (`IsNumber`): S+ stays pure i32 and steps
+    // down to f64 S after 8 misses if unseen inputs pass fractional values.
+    const bool asInts = plan.form == ArithForm::Int && !(!ctx.optimistic && ctx.hasOptimisticCopy);
+    const bool optIntGuard = asInts && ctx.optimistic;
     const bool keepIntOperands =
         !asInts && (site.op == il::Op::Add || site.op == il::Op::Sub) &&
         feedsModularBitwise(ctx.generic, plan.block, plan.index, site.result);
@@ -399,7 +410,7 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
     for (size_t k = 0; k < site.operands.size(); ++k) {
         const ValueId v = site.operands[k];
         if (asInts) {
-            xs.push_back(asInt(b, v));
+            xs.push_back(asInt(b, v, optIntGuard));
         } else if (keepIntOperands && k < plan.operandTags.size() && plan.operandTags[k] == kTagInt &&
                    b.typeOf(v) == il::Type::Dynamic) {
             xs.push_back(b.emit(il::Op::I32ToF64, il::Type::F64, {asInt(b, v)}));
@@ -408,6 +419,14 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
         }
     }
     const il::Type num = asInts ? il::Type::I32 : il::Type::F64;
+
+    auto guardInt = [&](ValueId cond, bool passWhen = true) {
+        if (optIntGuard) {
+            b.guardTo(cond, passWhen, b.exitBeforeOptimistic());
+        } else {
+            b.guard(cond, passWhen);
+        }
+    };
 
     switch (site.op) {
         case il::Op::Add: case il::Op::Sub: case il::Op::Mul:
@@ -420,15 +439,15 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
                     const il::Op test = site.op == il::Op::Add   ? il::Op::AddWouldOvf
                                       : site.op == il::Op::Sub   ? il::Op::SubWouldOvf
                                                                  : il::Op::MulWouldOvf;
-                    b.guard(b.emit(test, il::Type::Bool, {xs[0], xs[1]}), false);
+                    guardInt(b.emit(test, il::Type::Bool, {xs[0], xs[1]}), false);
                 }
             }
             boxResult(b, b.emit(site.op, num, {xs[0], xs[1]}));
             break;
         case il::Op::Mod:
             if (asInts) {
-                b.guard(b.emit(il::Op::CmpGe, il::Type::Bool, {xs[0], b.constI32(0)}));
-                b.guard(b.emit(il::Op::CmpGt, il::Type::Bool, {xs[1], b.constI32(0)}));
+                guardInt(b.emit(il::Op::CmpGe, il::Type::Bool, {xs[0], b.constI32(0)}));
+                guardInt(b.emit(il::Op::CmpGt, il::Type::Bool, {xs[1], b.constI32(0)}));
             }
             boxResult(b, b.emit(il::Op::Mod, num, {xs[0], xs[1]}));
             break;
@@ -445,7 +464,7 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
             assert(step == 1 || step == -1);
             if (asInts) {
                 const ValueId one = b.constI32(step);
-                b.guard(b.emit(il::Op::AddWouldOvf, il::Type::Bool, {xs[0], one}), false);
+                guardInt(b.emit(il::Op::AddWouldOvf, il::Type::Bool, {xs[0], one}), false);
                 boxResult(b, b.emit(il::Op::Add, il::Type::I32, {xs[0], one}));
             } else {
                 boxResult(b, b.emit(il::Op::Add, il::Type::F64, {xs[0], b.constF64(step)}));

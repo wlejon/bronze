@@ -104,6 +104,7 @@ Companion* build(const ColdLink& link) {
     config.enable_background_tier1 = true;
     config.deopt_threshold = 2;
     config.native_call_requests_tier1 = false;
+    config.invocation_tier1_threshold = 15;
     pipeline.initialize(config);
     registerBronzeMultiTierSymbols(pipeline);
     pipeline.set_tier2_passes(backend.tierUpPasses());

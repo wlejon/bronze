@@ -199,6 +199,23 @@ void StaticEvidence::scanConstructorOwnSlots(const il::Function& fn,
         }
     }
 
+    // Skip constructors that delegate initialization through `super(...)` or
+    // `Base.call(this, ...)` / `Base.apply(this, ...)` before setting own
+    // properties: their own slots start after the base class's slot count, so
+    // recording them from slot 0 would pollute `propFacts_` with wrong slots.
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& inst : b.instructions) {
+            if (inst.op == il::Op::SuperCall) return;
+            if (inst.op == il::Op::MethodCall && inst.operands.size() >= 2 &&
+                inst.keyIndex < module_.keyConstants.size() &&
+                (module_.keyConstants[inst.keyIndex] == "call" ||
+                 module_.keyConstants[inst.keyIndex] == "apply") &&
+                isThisValue(inst.operands[1], thisParam, effectiveThis)) {
+                return;
+            }
+        }
+    }
+
     bool anyThisWrite = false;
     for (const il::Block& b : fn.blocks) {
         if (blockWritesThisProp(b, thisParam, effectiveThis)) {
@@ -553,7 +570,7 @@ void StaticEvidence::scanProtoMethods() {
                     const bool isStaticFnRecv = calleeOfVal(recv) != kNoFunction;
                     if (callee != kNoFunction && (isProtoRecv || isStaticFnRecv)) {
                         recordMethod(inst.keyIndex, callee);
-                    } else {
+                    } else if (isProtoRecv || isStaticFnRecv) {
                         taintKey(inst.keyIndex);
                     }
                 } else if (inst.op == il::Op::ObjectLiteral && inst.immI32 >= 0 &&

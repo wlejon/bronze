@@ -71,6 +71,9 @@ Value* PropertyLoweringHelper::runtime_key(Builder& b, uint32_t key_index) {
 
 Value* PropertyLoweringHelper::lower_prop_get(Builder& b, Value* obj, uint32_t key_index, const IcSite& site) {
     Value* entry = site ? site_ptr(b, site) : b.build_iconst_i64(0);
+    if (site && use_module_stubs_) {
+        return b.build_call(stub_sym(kPropGetStub), Type::i64(), {obj, runtime_key(b, key_index), entry});
+    }
     return b.build_call("bronze_prop_get", Type::i64(), {obj, runtime_key(b, key_index), entry});
 }
 
@@ -437,6 +440,11 @@ void PropertyLoweringHelper::lower_prop_set(Builder& b, Value* obj, uint32_t key
         // site's own, which only bronze_prop_define fills. An array
         // literal's element misses the same way (il.h kWriteLiteralElement).
         b.build_call("bronze_prop_define", Type::void_type(), {obj, runtime_key(b, key_index), val, entry});
+        return;
+    }
+    if (ic_entry != nullptr && use_module_stubs_) {
+        b.build_call(stub_sym(kPropSetStub), Type::void_type(),
+                     {obj, runtime_key(b, key_index), val, entry, b.build_iconst_i32(static_cast<int32_t>(imm))});
         return;
     }
     Value* strict_val = b.build_iconst_i32(imm != 0 ? 1 : 0);

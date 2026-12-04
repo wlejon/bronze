@@ -85,8 +85,12 @@ namespace bronze::runtime {
 namespace {
 
 // Not a legal shape address (shapes come from the arena 8-aligned), so the
-// guard needs no extra test to treat a refusal as a miss.
-constexpr uint64_t kRefused = 1;
+// guard needs no extra test to treat a refusal as a miss. Refusals step
+// through odd values 1 -> 3 -> 5 -> 7 (`kRefusedSticky`) within one epoch so
+// up to 4 unseen shapes still let a late-arriving trained shape publish, after
+// which MemberPublish skips the runtime call until the epoch bumps.
+constexpr uint64_t kRefusedBase = 1;
+constexpr uint64_t kRefusedSticky = 7;
 
 // The cells that name a shape now. A pointer, deleted when they are
 // forgotten: the thread's teardown forgets them from another thread_local's
@@ -99,7 +103,7 @@ void publish(uint64_t* cell, uint64_t word, uint64_t epoch, uint64_t closureBits
     cell[1] = epoch;
     cell[2] = closureBits;
     if (closureBits != 0) gcShadeEdge(Value(closureBits));
-    if (word != kRefused) {
+    if (word > kRefusedSticky) {
         if (t_published == nullptr) t_published = new std::vector<uint64_t*>;
         t_published->push_back(cell);
     }
@@ -317,14 +321,22 @@ void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* c
     recordHelperCall("bronze_member_cell_publish");
     if (cell == nullptr || kind > 4) return;
     const uint64_t epoch = protoMutationEpoch();
-    // A shape at this epoch stays; a refusal is asked again, as another
-    // receiver may resolve differently.
-    if (cell[1] == epoch && cell[0] != kRefused && cell[0] != 0) return;
+    // A shape or sticky refusal at this epoch stays; early refusals (1, 3, 5)
+    // still retry so a late-arriving trained shape can publish.
+    if (cell[1] == epoch && cell[0] >= kRefusedSticky) return;
+    const uint64_t nextRefused =
+        (cell[1] == epoch && (cell[0] & 1u) != 0 && cell[0] < kRefusedSticky) ? (cell[0] + 2u) : kRefusedBase;
     Value objVal(objBits);
     StringHeader* key = rtKeyHeader(keyIndex);
-    if (key == nullptr || !objVal.isObject() || objVal.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return;
+    if (key == nullptr || !objVal.isObject() || objVal.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) {
+        publish(cell, nextRefused, epoch);
+        return;
+    }
     auto* obj = objVal.asObject<ObjectHeader>();
-    if (obj->shape == nullptr || !obj->shape->receiverReadCacheable()) return;
+    if (obj->shape == nullptr || !obj->shape->receiverReadCacheable()) {
+        publish(cell, nextRefused, epoch);
+        return;
+    }
     const uint64_t shapeWord = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(obj->shape));
     for (uint32_t i = 0; group != nullptr && i < groupSize; ++i) {
         if (group[3 * i] == shapeWord && group[3 * i + 1] == epoch) return;
@@ -335,7 +347,7 @@ void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* c
             obj->shape->dict->was_read_cached = true;
         }
     };
-    uint64_t published = kRefused;
+    uint64_t published = nextRefused;
     if (kind == 3) {
         if (resolvesAbsent(obj, PropertyKey::forString(key))) {
             published = shapeWord;

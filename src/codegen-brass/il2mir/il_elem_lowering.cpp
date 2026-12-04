@@ -172,15 +172,25 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
     const bool inline_str = !in_process_ || inline_elem_fast_paths_;
     const bool inline_view = !arm_mark_fn_;
     BasicBlock* bb_not_obj = inline_str ? b.append_block(prefix + "_notobj") : nullptr;
+    BasicBlock* bb_obj_idx = (bb_not_obj && ei.ok) ? b.append_block(prefix + "_objidx") : nullptr;
     BasicBlock* bb_slow = b.append_block(prefix + "_slow");
     BasicBlock* bb_merge = b.append_block(prefix + "_merge");
     Value* result = b.add_block_param(bb_merge, Type::i64());
+    if (bb_not_obj) bb_not_obj->set_cold();
     bb_slow->set_cold();
 
     b.position_at_end(cur);
     Value* ptr = object_address(b, obj);
     Value* is_obj = is_object_address(b, ptr);
-    b.build_br_if(ei.ok ? b.build_and(is_obj, ei.ok) : is_obj, bb_obj, bb_not_obj ? bb_not_obj : bb_slow);
+    if (bb_obj_idx) {
+        // Test `is_obj` before `ei.ok` so `plainObj[stringKey]` goes straight
+        // to `bb_slow` (`elem_cell`) instead of detouring through string indexing.
+        b.build_br_if(is_obj, bb_obj_idx, bb_not_obj);
+        b.position_at_end(bb_obj_idx);
+        b.build_br_if(ei.ok, bb_obj, bb_slow);
+    } else {
+        b.build_br_if(ei.ok ? b.build_and(is_obj, ei.ok) : is_obj, bb_obj, bb_not_obj ? bb_not_obj : bb_slow);
+    }
 
     if (bb_not_obj) {
         b.position_at_end(bb_not_obj);

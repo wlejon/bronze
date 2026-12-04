@@ -831,7 +831,7 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
     }
     auto it = propFacts_.find(inst.keyIndex);
     if (it == propFacts_.end() || it->second.slotConflict || it->second.protoOrAccessor ||
-        it->second.slotCounts.empty() || it->second.slotCounts.size() > 2) {
+        it->second.slotCounts.empty() || it->second.slotCounts.size() > 6) {
         return std::nullopt;
     }
     SitePlan plan;
@@ -840,7 +840,18 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
     plan.index = index;
     const int32_t maxStaticSlot =
         static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
-    for (const auto& [slot, count] : it->second.slotCounts) {
+    std::vector<std::pair<int32_t, uint32_t>> ranked(it->second.slotCounts.begin(), it->second.slotCounts.end());
+    std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+        return a.second != b.second ? a.second > b.second : a.first < b.first;
+    });
+    if (ranked.size() > 2) {
+        uint64_t total = 0;
+        for (const auto& [_, c] : ranked) total += c;
+        const uint64_t top2 = static_cast<uint64_t>(ranked[0].second) + ranked[1].second;
+        if (total == 0 || top2 * 4 < total * 3) return std::nullopt;
+        ranked.resize(2);
+    }
+    for (const auto& [slot, count] : ranked) {
         (void)count;
         if (slot < 0 || slot >= maxStaticSlot) return std::nullopt;
         plan.shapes.push_back(ShapeSlot{std::string(), slot, false});

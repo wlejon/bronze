@@ -47,8 +47,18 @@ void rewriteConstruct(RewriteContext& ctx, const SitePlan& plan) {
     const std::vector<ValueId> args(site.operands.begin() + 1, site.operands.end());
     assert(constructFits(ctx.module, ctx.module.functions[plan.callee], args.size()));
 
-    b.guard(emitCodeIs(b, ctor, plan.callee));
-    b.guard(b.emit(il::Op::FnConstructs, il::Type::Bool, {ctor}));
+    const bool useSoftMiss = ctx.optimistic || ctx.hasOptimisticTwin;
+    BlockId join = il::kNoBlock;
+    if (useSoftMiss) {
+        join = b.newBlock();
+        if (site.result != il::kNoValue) b.resultParam(join);
+        const BlockId miss = b.genericArm(join, {}, /*mayLeave=*/true);
+        b.guardTo(emitCodeIs(b, ctor, plan.callee), true, miss);
+        b.guardTo(b.emit(il::Op::FnConstructs, il::Type::Bool, {ctor}), true, miss);
+    } else {
+        b.guard(emitCodeIs(b, ctor, plan.callee));
+        b.guard(b.emit(il::Op::FnConstructs, il::Type::Bool, {ctor}));
+    }
     const ValueId shape = b.emit(il::Op::FnInstanceShape, il::Type::Ptr, {ctor});
     // The instance is the construct's allocation: it keeps the construct's
     // slow site, which says whether the site is pretenured
@@ -61,7 +71,15 @@ void rewriteConstruct(RewriteContext& ctx, const SitePlan& plan) {
     create.span = site.span;
     const ValueId self = b.emitInst(std::move(create));
     const ValueId returned = emitDirectCallValue(b, plan.callee, ctor, self, args);
-    if (site.result != il::kNoValue) {
+    if (useSoftMiss) {
+        if (site.result != il::kNoValue) {
+            const ValueId r = b.emit(il::Op::ConstructResult, il::Type::Dynamic, {returned, self});
+            b.jump(join, {r});
+        } else {
+            b.jump(join);
+        }
+        b.moveTo(join);
+    } else if (site.result != il::kNoValue) {
         il::Instruction result;
         result.op = il::Op::ConstructResult;
         result.type = il::Type::Dynamic;

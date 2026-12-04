@@ -185,6 +185,7 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
         RewriteContext ctx{module, g, s, generic, speculated, resume, cells, entries, valueTypes(speculated),
                            stats};
         ctx.hasOptimisticTwin = buildOptimistic || options.liveTier2Conservative;
+        ctx.hasOptimisticCopy = buildOptimistic;
         markLoweredDirectCalls(ctx);
         for (const SitePlan& site : rewriteOrder(plan.sites)) rewriteSite(ctx, site);
         stats.loopEntryPoints += placeLoopEntries(ctx, plan.sites);

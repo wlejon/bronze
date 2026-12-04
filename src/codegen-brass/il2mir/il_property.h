@@ -171,6 +171,8 @@ public:
     [[nodiscard]] bool in_process() const noexcept { return in_process_; }
     void set_inline_elem_fast_paths(bool on) noexcept { inline_elem_fast_paths_ = on; }
     [[nodiscard]] bool inline_elem_fast_paths() const noexcept { return inline_elem_fast_paths_; }
+    void set_use_module_stubs(bool on) noexcept { use_module_stubs_ = on; }
+    [[nodiscard]] bool use_module_stubs() const noexcept { return use_module_stubs_; }
 
     // `o[i]` read and written (il_elem_lowering.cpp): an Array's element and
     // a typed array's inline or through the module's view stubs, the
@@ -279,6 +281,7 @@ private:
     bool cold_code_ = false;
     bool in_process_ = false;
     bool inline_elem_fast_paths_ = false;
+    bool use_module_stubs_ = true;
     std::string key_map_sym_ = "__bronze_key_map";
     std::string ic_table_sym_ = "__bronze_ic_table";
     uint32_t ic_site_count_ = 0;

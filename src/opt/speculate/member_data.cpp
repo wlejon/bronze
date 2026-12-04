@@ -106,7 +106,9 @@ void rewriteMemberData(RewriteContext& ctx, const SitePlan& plan) {
     const BlockId warm = selfWarm ? b.newBlock() : il::kNoBlock;
     if (selfWarm) b.context().speculated.blocks[warm].cold = true;
     const BlockId exit = selfWarm ? warm
-                         : exitOnMiss ? b.exitBefore()
+                         : exitOnMiss ? ((ctx.optimistic || ctx.hasOptimisticTwin)
+                                             ? b.genericArm(join, {}, /*mayLeave=*/true)
+                                             : b.exitBefore())
                                       : b.genericArm(join, std::move(publish));
     b.resultParam(join);
 
@@ -144,7 +146,8 @@ void rewriteMemberData(RewriteContext& ctx, const SitePlan& plan) {
         b.moveTo(warm);
         for (il::Instruction& ask : publish) b.emitInst(std::move(ask));
         const ValueId shape2 = b.emit(il::Op::LoadShape, il::Type::Ptr, {receiver});
-        const BlockId realExit = b.exitBefore();
+        const BlockId realExit =
+            (ctx.optimistic || ctx.hasOptimisticTwin) ? b.genericArm(join, {}, /*mayLeave=*/true) : b.exitBefore();
         for (size_t m = 0; m < members.size(); ++m) {
             const uint32_t k = members[m];
             const uint64_t armKey = (uint64_t{1} << 40) | plan.callees[k];

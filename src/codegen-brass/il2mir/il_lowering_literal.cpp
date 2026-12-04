@@ -378,7 +378,7 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
             Value* cell_epoch =
                 with_alias_class(b.build_load(Type::i64(), cell, 8), kRuntimeWordAliasClass);
             Value* cur_epoch = b.build_load(Type::i64(), tls_block(b), BRONZE_TLS_PROTO_EPOCH_OFF);
-            Value* already_filled = b.build_and(b.build_ugt(cell_shape, b.build_iconst_i64(1)),
+            Value* already_filled = b.build_and(b.build_ugt(cell_shape, b.build_iconst_i64(6)),
                                                 b.build_eq(cell_epoch, cur_epoch));
             b.build_br_if(already_filled, bb_done, bb_call);
             b.position_at_end(bb_call);

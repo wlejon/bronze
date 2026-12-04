@@ -1,10 +1,6 @@
-// Compact inline Uint8Array and Latin-1 string element fast paths for AOT
-// builds (extracted from il_elem_lowering.cpp to keep both units compact and
-// well under 1,000 lines).
-//
-// Only the dominant 2-block `Uint8Array` (and `Uint8ClampedArray` reads) fast
-// path is inlined in AOT so MIR block counts stay small; less common TypedArray
-// kinds delegate directly to `__bronze_view_{get,set}_stub`.
+// Compact inline TypedArray (Uint8/Uint8Clamped/Float32/Float64) and Latin-1
+// string element fast paths (extracted from il_elem_lowering.cpp to keep both
+// units compact and well under 1,000 lines).
 
 #include "il_abi.h"
 #include "il_lowering_ops.h"
@@ -33,24 +29,51 @@ Value* boxed_key(Builder& b, Value* index) {
 void PropertyLoweringHelper::lower_view_get_fast(Builder& b, Value* obj, Value* ptr, Value* idx32, Value* index,
                                                  BasicBlock* bb_merge, const std::string& prefix) {
     BasicBlock* at = b.current_block();
+    BasicBlock* bb_in = b.append_block(prefix + "_vin");
     BasicBlock* bb_u8 = b.append_block(prefix + "_u8");
+    BasicBlock* bb_not_u8 = b.append_block(prefix + "_nu8");
+    BasicBlock* bb_f32 = b.append_block(prefix + "_f32");
+    BasicBlock* bb_not_f32 = b.append_block(prefix + "_nf32");
+    BasicBlock* bb_f64 = b.append_block(prefix + "_f64");
     BasicBlock* stub = b.append_block(prefix + "_vstub");
     stub->set_cold();
 
     b.position_at_end(at);
-    Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET),
-                                   kTypedArrayHeaderAliasClass);
     Value* vlen = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_LENGTH_OFFSET),
                                    kTypedArrayHeaderAliasClass);
+    b.build_br_if(b.build_ult(idx32, vlen), bb_in, stub);
+
+    b.position_at_end(bb_in);
+    Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET),
+                                   kTypedArrayHeaderAliasClass);
+    Value* data = view_data(b, ptr);
+    Value* idx64 = b.build_zext_i64(idx32);
     Value* is_u8 = b.build_or(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_UINT8)),
                               b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_UINT8CLAMPED)));
-    b.build_br_if(b.build_and(is_u8, b.build_ult(idx32, vlen)), bb_u8, stub);
+    b.build_br_if(is_u8, bb_u8, bb_not_u8);
 
     b.position_at_end(bb_u8);
     {
-        Value* data = view_data(b, ptr);
-        Value* v = view_element_load(b, data, b.build_zext_i64(idx32), BRONZE_ABI_TA_KIND_UINT8);
+        Value* v = view_element_load(b, data, idx64, BRONZE_ABI_TA_KIND_UINT8);
         b.build_br(bb_merge, {b.build_bitcast_i64_f64(b.build_sitofp_f64_i32(v))});
+    }
+
+    b.position_at_end(bb_not_u8);
+    b.build_br_if(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_FLOAT32)), bb_f32, bb_not_f32);
+
+    b.position_at_end(bb_f32);
+    {
+        Value* v = view_element_load(b, data, idx64, BRONZE_ABI_TA_KIND_FLOAT32);
+        b.build_br(bb_merge, {box_f64_bits(b, v)});
+    }
+
+    b.position_at_end(bb_not_f32);
+    b.build_br_if(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_FLOAT64)), bb_f64, stub);
+
+    b.position_at_end(bb_f64);
+    {
+        Value* v = view_element_load(b, data, idx64, BRONZE_ABI_TA_KIND_FLOAT64);
+        b.build_br(bb_merge, {box_f64_bits(b, v)});
     }
 
     b.position_at_end(stub);
@@ -61,28 +84,53 @@ void PropertyLoweringHelper::lower_view_set_fast(Builder& b, Value* obj, Value* 
                                                  Value* val, uint32_t strict, BasicBlock* bb_done,
                                                  const std::string& prefix) {
     BasicBlock* at = b.current_block();
+    BasicBlock* bb_in = b.append_block(prefix + "_vin");
     BasicBlock* bb_u8 = b.append_block(prefix + "_u8");
+    BasicBlock* bb_not_u8 = b.append_block(prefix + "_nu8");
+    BasicBlock* bb_f32 = b.append_block(prefix + "_f32");
+    BasicBlock* bb_not_f32 = b.append_block(prefix + "_nf32");
+    BasicBlock* bb_f64 = b.append_block(prefix + "_f64");
     BasicBlock* stub = b.append_block(prefix + "_vstub");
     stub->set_cold();
 
     b.position_at_end(at);
-    Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET),
-                                   kTypedArrayHeaderAliasClass);
     Value* vlen = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_LENGTH_OFFSET),
                                    kTypedArrayHeaderAliasClass);
     Value* number = b.build_ule(val, iconst(b, kBronzeNumberMaxBits));
+    b.build_br_if(b.build_and(b.build_ult(idx32, vlen), number), bb_in, stub);
+
+    b.position_at_end(bb_in);
+    Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET),
+                                   kTypedArrayHeaderAliasClass);
+    Value* data = view_data(b, ptr);
+    Value* idx64 = b.build_zext_i64(idx32);
     Value* in_range = b.build_ult(b.build_and(val, iconst(b, 0x7FFFFFFFFFFFFFFFULL)),
                                   iconst(b, 0x43E0000000000000ULL));
-    Value* ok = b.build_and(b.build_and(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_UINT8)),
-                                        b.build_ult(idx32, vlen)),
-                            b.build_and(number, in_range));
-    b.build_br_if(ok, bb_u8, stub);
+    b.build_br_if(b.build_and(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_UINT8)), in_range),
+                  bb_u8, bb_not_u8);
 
     b.position_at_end(bb_u8);
     {
-        Value* data = view_data(b, ptr);
         Value* iv = b.build_trunc_i32(b.build_fptosi_i64(b.build_bitcast_f64_i64(val)));
-        view_element_store(b, data, b.build_zext_i64(idx32), BRONZE_ABI_TA_KIND_UINT8, iv);
+        view_element_store(b, data, idx64, BRONZE_ABI_TA_KIND_UINT8, iv);
+        b.build_br(bb_done);
+    }
+
+    b.position_at_end(bb_not_u8);
+    b.build_br_if(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_FLOAT32)), bb_f32, bb_not_f32);
+
+    b.position_at_end(bb_f32);
+    {
+        view_element_store(b, data, idx64, BRONZE_ABI_TA_KIND_FLOAT32, b.build_bitcast_f64_i64(val));
+        b.build_br(bb_done);
+    }
+
+    b.position_at_end(bb_not_f32);
+    b.build_br_if(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_FLOAT64)), bb_f64, stub);
+
+    b.position_at_end(bb_f64);
+    {
+        view_element_store(b, data, idx64, BRONZE_ABI_TA_KIND_FLOAT64, b.build_bitcast_f64_i64(val));
         b.build_br(bb_done);
     }
 
@@ -102,6 +150,10 @@ void PropertyLoweringHelper::lower_string_elem_get_fast(Builder& b, Value* obj, 
     BasicBlock* bb_latin1 = b.append_block(prefix + "_sl1");
     BasicBlock* bb_view = b.append_block(prefix + "_sview");
     BasicBlock* bb_flat = b.append_block(prefix + "_sflat");
+    bb_s->set_cold();
+    bb_latin1->set_cold();
+    bb_view->set_cold();
+    bb_flat->set_cold();
     Value* data_str = b.add_block_param(bb_flat, Type::i64());
 
     b.position_at_end(at);

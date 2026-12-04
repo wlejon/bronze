@@ -29,6 +29,22 @@ void rewritePlainCall(RewriteContext& ctx, const SitePlan& plan) {
     const ValueId thisValue = site.operands[1];
     const std::vector<ValueId> args(site.operands.begin() + 2, site.operands.end());
 
+    if (ctx.optimistic || ctx.hasOptimisticTwin) {
+        const bool hasResult = site.result != il::kNoValue;
+        const BlockId join = b.newBlock();
+        if (hasResult) b.resultParam(join);
+        const BlockId fast = b.newBlock();
+        b.branch(emitCodeIs(b, callee, plan.callee), fast, {}, b.genericArm(join, {}, /*mayLeave=*/true), {});
+        b.moveTo(fast);
+        const ValueId r = emitDirectCallValue(b, plan.callee, callee, thisValue, args);
+        if (hasResult) b.jump(join, {r});
+        else b.jump(join);
+        b.moveTo(join);
+        b.finish();
+        ++ctx.stats.plainCalls;
+        return;
+    }
+
     b.guard(emitCodeIs(b, callee, plan.callee));
     emitDirectCall(b, plan.callee, callee, thisValue, args);
     b.finish();
