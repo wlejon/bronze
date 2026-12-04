@@ -29,4 +29,10 @@ namespace bronze::types {
 std::optional<InferenceResult> inferModule(const ast::Module& module, DiagnosticSink& diags,
                                            const std::vector<std::string>* hostGlobals = nullptr);
 
+// Syntactic-only subset of `inferModule` that populates the two tables
+// `Lowerer` actually reads (`classLayouts` and `moduleLiterals`) without
+// running the multi-round interprocedural flow fixpoint.
+InferenceResult inferForLowering(const ast::Module& module,
+                                 const std::vector<std::string>* hostGlobals = nullptr);
+
 }  // namespace bronze::types

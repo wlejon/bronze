@@ -30,6 +30,7 @@ Lowerer::Lowerer(const ast::Module& astModule, DiagnosticSink& diags,
 }
 
 std::optional<il::Module> Lowerer::lower() {
+    ast::QueryCacheScope queryCache;
     ilModule_.name = astModule_.name;
     if (selfHost_ && !planSelfHostBuiltins()) return std::nullopt;
     for (const auto& [marker, strict] : astModule_.scriptStrictness) scriptStrictAt_[marker] = strict;

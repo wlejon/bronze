@@ -878,4 +878,54 @@ std::optional<InferenceResult> inferModule(const ast::Module& module, Diagnostic
     return result;
 }
 
+InferenceResult inferForLowering(const ast::Module& module,
+                                 const std::vector<std::string>* hostGlobals) {
+    InferenceResult result;
+    result.moduleName = module.name;
+
+    bool hostOverridesMath = false;
+    if (hostGlobals != nullptr) {
+        for (const auto& g : *hostGlobals) {
+            if (g == "Math") {
+                hostOverridesMath = true;
+                break;
+            }
+        }
+    }
+    bool mathBoundInModule = false;
+    if (!hostOverridesMath) {
+        for (const auto& name : ast::getScopeDeclarations(module.body)) {
+            if (name == "Math") {
+                mathBoundInModule = true;
+                break;
+            }
+        }
+        if (!mathBoundInModule) {
+            for (const auto& name : ast::getHoistedVarDeclarations(module.body)) {
+                if (name == "Math") {
+                    mathBoundInModule = true;
+                    break;
+                }
+            }
+        }
+        if (!mathBoundInModule) {
+            for (const auto& stmt : module.body) {
+                if (const auto* imp = dynamic_cast<const ast::ImportDecl*>(stmt.get())) {
+                    for (const auto& spec : imp->specifiers) {
+                        if (spec.local == "Math") {
+                            mathBoundInModule = true;
+                            break;
+                        }
+                    }
+                    if (mathBoundInModule) break;
+                }
+            }
+        }
+    }
+    result.classLayouts.setMathPristine(!hostOverridesMath && !mathBoundInModule);
+    result.classLayouts.build(module, result.shapes);
+    result.moduleLiterals.scan(module);
+    return result;
+}
+
 }  // namespace bronze::types

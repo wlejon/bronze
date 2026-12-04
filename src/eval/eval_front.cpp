@@ -393,9 +393,8 @@ std::unique_ptr<il::Module> lowerProgram(ast::Module& astModule, const EvalOptio
     auto temporarilyExported = prepareEvalAstForInference(astModule, resName);
     const std::vector<std::string>& hostGlobals = in.hostGlobals;
 
-    std::optional<types::InferenceResult> inferred =
-        types::inferModule(astModule, diags, hostGlobals.empty() ? nullptr : &hostGlobals);
-    if (diags.hasErrors() || !inferred) return nullptr;
+    types::InferenceResult inferred =
+        types::inferForLowering(astModule, hostGlobals.empty() ? nullptr : &hostGlobals);
     exportEvalDeclarations(astModule, temporarilyExported, resName, options.publishTopLevel);
     timer.mark("infer");
     reportProgress(options, "infer", 0.60);
@@ -410,9 +409,9 @@ std::unique_ptr<il::Module> lowerProgram(ast::Module& astModule, const EvalOptio
         aot.hostGlobals = &hostGlobals;
         aot.nativeManifest = in.nativeManifest ? &*in.nativeManifest : nullptr;
         aot.selfHostLibrary = selfhost::library();
-        lowered = lower::lowerAheadOfTime(astModule, diags, &*inferred, &sources, aot);
+        lowered = lower::lowerAheadOfTime(astModule, diags, &inferred, &sources, aot);
     } else {
-        lowered = lower::lowerModule(astModule, diags, &*inferred,
+        lowered = lower::lowerModule(astModule, diags, &inferred,
                                      hostGlobals.empty() ? nullptr : &hostGlobals, &sources,
                                      in.nativeManifest ? &*in.nativeManifest : nullptr);
     }

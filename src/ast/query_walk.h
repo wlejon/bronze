@@ -10,6 +10,7 @@
 // definition across the units that share them.
 
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -17,6 +18,28 @@
 #include "ast/queries.h"
 
 namespace bronze::ast::detail {
+
+struct QueryCache {
+    struct FreeKey {
+        const std::vector<StmtPtr>* body = nullptr;
+        const std::vector<Param>* params = nullptr;
+        std::string ownName;
+        bool operator==(const FreeKey&) const = default;
+    };
+    struct FreeKeyHash {
+        size_t operator()(const FreeKey& k) const noexcept {
+            size_t h = std::hash<const void*>{}(k.body);
+            h ^= std::hash<const void*>{}(k.params) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            h ^= std::hash<std::string>{}(k.ownName) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+    std::unordered_map<const std::vector<StmtPtr>*, std::vector<std::string>> scopeDecls;
+    std::unordered_map<const std::vector<StmtPtr>*, std::vector<std::string>> hoistedVars;
+    std::unordered_map<FreeKey, std::vector<std::string>, FreeKeyHash> freeNames;
+};
+
+QueryCache* activeQueryCache() noexcept;
 
 // A pattern's key expressions and defaults are ordinary expressions that run
 // where the pattern does, so every walk over a scope has to reach them. The
@@ -509,6 +532,27 @@ public:
     // the outermost scope of the walk, so a default like `(a, b = a)` binds.
     void walkFunction(const std::vector<StmtPtr>& body, const std::vector<Param>* params,
                       const std::string& ownName = {}) {
+        if (!skipCalleeNames) {
+            if (QueryCache* cache = activeQueryCache()) {
+                QueryCache::FreeKey key{&body, params, ownName};
+                auto it = cache->freeNames.find(key);
+                if (it != cache->freeNames.end()) {
+                    for (const std::string& name : it->second) mention(name);
+                    return;
+                }
+                FreeNameVisitor sub;
+                sub.walkFunctionUncached(body, params, ownName);
+                std::vector<std::string> vec(sub.names.begin(), sub.names.end());
+                auto [ins, _] = cache->freeNames.emplace(std::move(key), std::move(vec));
+                for (const std::string& name : ins->second) mention(name);
+                return;
+            }
+        }
+        walkFunctionUncached(body, params, ownName);
+    }
+
+    void walkFunctionUncached(const std::vector<StmtPtr>& body, const std::vector<Param>* params,
+                              const std::string& ownName = {}) {
         std::unordered_set<std::string> scope;
         if (params) {
             for (const auto& p : *params) {

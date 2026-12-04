@@ -364,6 +364,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     std::shared_ptr<const il::Module> sharedIl(ilModule.release());
     config.sharedIlModule = sharedIl;
 
+    support::PhaseTimer codegenTimer(detail::evalTimingsEnabled(), 1);
     std::unique_ptr<BrassTieredProgram> compiled = BrassTieredEngine(config).compile(*sharedIl, diags);
     if (!compiled) return nullptr;
     if (config.enableLiveTier2Spec && !config.perThreadModuleData) {
@@ -375,7 +376,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
             if (!brass::runtime::process_exiting()) p->stopBackgroundCompilation();
             delete p;
         });
-    timer.mark("codegen");
+    codegenTimer.mark("codegen");
     if (evidence) {
         res.harvestIdentity = program->icIdentity();
         res.harvestOutPath = options.harvestOutPath;

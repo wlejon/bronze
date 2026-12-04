@@ -295,7 +295,8 @@ std::string calleeOf(const void* code) {
 // at run time). `*other*` for a half that is no function, an accessor own on
 // the receiver (depth 0: no member above it), a function receiver's statics
 // chain, or a holder with no accessor at the slot.
-std::pair<std::string, std::string> accessorHalves(const InlineCache& way) {
+std::pair<std::string, std::string> accessorHalves(
+    const InlineCache& way, const std::function<std::string(const void*)>& resolve = {}) {
     const std::pair<std::string, std::string> none{"*other*", "*other*"};
     const uint32_t depth = way.realDepth();
     if (depth == 0 || way.isStatics() || depth > ObjectHeader::kMaxPrototypeDepth) return none;
@@ -313,9 +314,10 @@ std::pair<std::string, std::string> accessorHalves(const InlineCache& way) {
         node = node->parent;
     }
     if (node == nullptr || node == node->root) return none;
-    auto name = [](Value half) -> std::string {
+    auto name = [&](Value half) -> std::string {
         if (!half.isObject() || half.asObject<HeapObjectHeader>()->flags != HeapKind::Function) return "*other*";
-        return calleeOf(reinterpret_cast<const void*>(half.asObject<FunctionHeader>()->code));
+        const void* code = reinterpret_cast<const void*>(half.asObject<FunctionHeader>()->code);
+        return resolve ? resolve(code) : calleeOf(code);
     };
     // The setter is the slot after the getter (accessor.cpp).
     return {name(holder->getSlot(way.cached_slot)), name(holder->getSlot(way.cached_slot + 1))};
@@ -323,7 +325,8 @@ std::pair<std::string, std::string> accessorHalves(const InlineCache& way) {
 
 // A property site: its ways, one fact each, in the forms the read and write
 // paths fill (object.h InlineCache).
-void foldProperty(Site& site, const uint64_t* words) {
+void foldProperty(Site& site, const uint64_t* words,
+                  const std::function<std::string(const void*)>& resolve = {}) {
     uint32_t used = 0;
     std::pair<const Shape*, Fact> localFacts[BRONZE_ABI_IC_WAYS];
     uint32_t localCount = 0;
@@ -346,7 +349,7 @@ void foldProperty(Site& site, const uint64_t* words) {
             continue;
         }
         if (way->isAccessor() && !way->isAbsent()) {
-            auto [getter, setter] = accessorHalves(*way);
+            auto [getter, setter] = accessorHalves(*way, resolve);
             addFact(way->cached_shape, Fact{"accessor", shapeName(way->cached_shape), std::move(getter), std::move(setter)});
             continue;
         }
@@ -385,7 +388,8 @@ void foldProperty(Site& site, const uint64_t* words) {
 
 // One way of a method site (bronze_abi_layout.h, "the METHOD-CALL site"):
 // `shapeWord`, `codeWord`, `arityWord` are its words 0, 1, 2 (or 6, 7, 8).
-void foldMethodWay(Site& site, uint64_t shapeWord, uint64_t codeWord, uint64_t arityWord) {
+void foldMethodWay(Site& site, uint64_t shapeWord, uint64_t codeWord, uint64_t arityWord,
+                   const std::function<std::string(const void*)>& resolve = {}) {
     if (shapeWord == 0) return;
     const bool slotForm = (arityWord >> BRONZE_ABI_METHOD_IC_SLOT_SHIFT) != 0;
     if (shapeWord & BRONZE_ABI_METHOD_IC_EXOTIC_BIT) {
@@ -399,7 +403,8 @@ void foldMethodWay(Site& site, uint64_t shapeWord, uint64_t codeWord, uint64_t a
         }
         const std::string word = typeFeedbackKindWord(static_cast<uint16_t>(kind));
         if (kind == HeapKind::Function && codeWord != 0) {
-            std::string named = calleeOf(reinterpret_cast<const void*>(codeWord));
+            const void* code = reinterpret_cast<const void*>(codeWord);
+            std::string named = resolve ? resolve(code) : calleeOf(code);
             if (named.rfind("intrinsic:", 0) == 0) {
                 site.facts.insert(Fact{"native", word, std::move(named), {}});
                 return;
@@ -415,8 +420,9 @@ void foldMethodWay(Site& site, uint64_t shapeWord, uint64_t codeWord, uint64_t a
     const auto* sh = reinterpret_cast<const Shape*>(shapeWord);
     if (slotForm) {
         const std::string receiver = sh->used_as_prototype ? std::string("*proto*") : shapeName(sh);
+        const void* code = reinterpret_cast<const void*>(codeWord);
         site.facts.insert(Fact{"slot", receiver,
-                               codeWord != 0 ? calleeOf(reinterpret_cast<const void*>(codeWord))
+                               codeWord != 0 ? (resolve ? resolve(code) : calleeOf(code))
                                              : std::string("*other*"),
                                {}});
         return;
@@ -806,32 +812,38 @@ LiveHarvestSnapshot rtIcHarvestSnapshotLive(
     Module m;
     m.digest = digest;
     m.sites = static_cast<uint32_t>(moduleIcSites);
-    m.slowSites = moduleSlowSites;
+    // Keep `m.slowSites = 0` so `textOf(m)` does not hex-format the full
+    // module's slow-armed bitmap on the mutator thread; store the sparse
+    // slow-site evidence for `slowRanges` directly on `out`.
+    m.slowSites = 0;
     if (moduleSlowSites != 0) {
         const uint64_t* counts = icTable - moduleSlowSites;
         const size_t armedWords = (moduleSlowSites + 63) / 64;
         const uint64_t* armed = counts - armedWords;
-        m.slowArmed.assign(armed, armed + armedWords);
         for (const auto& [lo, hi] : slowRanges) {
             const uint32_t end = std::min(hi, moduleSlowSites);
             for (uint32_t i = lo; i < end; ++i) {
+                if ((armed[i / 64] & (uint64_t{1} << (i % 64))) != 0) {
+                    out.armedSites.push_back(i);
+                }
                 const uint64_t word = counts[i];
                 if ((word >> 62) == 3) {
-                    m.callees[i] = resolveCallee(reinterpret_cast<const void*>(word & BRONZE_ABI_VALUE_PAYLOAD_MASK));
+                    out.slowCallees.emplace_back(
+                        i, resolveCallee(reinterpret_cast<const void*>(word & BRONZE_ABI_VALUE_PAYLOAD_MASK)));
                     continue;
                 }
                 if ((word >> 63) != 0) {
                     const auto* sh = reinterpret_cast<const Shape*>(word & ~(uint64_t{1} << 63));
                     if (sh != nullptr) noteShapeChain(sh);
-                    m.last[i] = sh != nullptr ? shapeName(sh) : std::string("*other*");
+                    out.slowLast.emplace_back(i, sh != nullptr ? shapeName(sh) : std::string("*other*"));
                     continue;
                 }
-                if (word != 0) m.slow[i] = word;
+                if (word != 0) out.slowCounts.emplace_back(i, word);
             }
         }
         if (forceHotEntrySlowSite < moduleSlowSites) {
-            m.slowArmed[forceHotEntrySlowSite / 64] |= uint64_t{1} << (forceHotEntrySlowSite % 64);
-            m.slow[forceHotEntrySlowSite] = std::max(m.slow[forceHotEntrySlowSite], uint64_t{1000});
+            out.armedSites.push_back(forceHotEntrySlowSite);
+            out.slowCounts.emplace_back(forceHotEntrySlowSite, uint64_t{1000});
         }
     }
 
@@ -839,6 +851,7 @@ LiveHarvestSnapshot rtIcHarvestSnapshotLive(
     const auto isMethod = [&](uint64_t i) {
         return std::binary_search(methodSites.begin(), methodSites.end(), i);
     };
+    const std::function<std::string(const void*)> resolveFn = resolveCallee;
     for (const auto& [lo, hi] : icRanges) {
         const uint64_t end = std::min<uint64_t>(hi, moduleIcSites);
         for (uint64_t i = lo; i < end; ++i) {
@@ -859,7 +872,7 @@ LiveHarvestSnapshot rtIcHarvestSnapshotLive(
                         site.facts.insert(Fact{slotForm ? "slot" : "direct", receiver,
                                                resolveCallee(reinterpret_cast<const void*>(codeW)), {}});
                     } else {
-                        foldMethodWay(site, shW, codeW, arW);
+                        foldMethodWay(site, shW, codeW, arW, resolveFn);
                     }
                 };
                 addMethod(words[0], words[BRONZE_ABI_METHOD_IC_CODE_WORD], words[BRONZE_ABI_METHOD_IC_ARITY_WORD]);
@@ -872,7 +885,7 @@ LiveHarvestSnapshot rtIcHarvestSnapshotLive(
                         noteShapeChain(way->cached_shape);
                     }
                 }
-                foldProperty(site, words);
+                foldProperty(site, words, resolveFn);
             }
         }
     }

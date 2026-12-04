@@ -77,11 +77,11 @@ brass::runtime::TieringConfig defaultTieringConfig(bool liveTier2Spec) {
     config.enable_background_tier1 = true;
     // With live-IC Tier-2 specialization, avoid compiling one-shot cold setup
     // functions on first native call, compile warm functions at 15 calls, and
-    // promote genuinely hot functions at 1500 calls.
+    // promote genuinely hot functions at 1000 calls.
     if (liveTier2Spec) {
         config.native_call_requests_tier1 = false;
         config.invocation_tier1_threshold = 15;
-        config.invocation_tier2_threshold = 1500;
+        config.invocation_tier2_threshold = 1000;
     }
     // A failed guard of brass's own tier-2 code finishes its call in Tier 0
     // (a loop in it interpreted to the end), and code whose guards failed
@@ -221,7 +221,8 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     backend.setLazyBodies(true);
     if (config_.sharedIlModule) backend.setDeferredIlModule(config_.sharedIlModule);
     backend.setHarvestEvidence(config_.harvestEvidence);
-    const uint32_t extraIcSites = (config_.enableLiveTier2Spec && !perThreadData) ? 4096u : 0u;
+    const bool liveSpec = config_.enableLiveTier2Spec && !perThreadData;
+    const uint32_t extraIcSites = liveSpec ? 4096u : 0u;
     if (extraIcSites != 0) backend.setExtraIcSites(extraIcSites);
 
     bool hasEscapable = false;

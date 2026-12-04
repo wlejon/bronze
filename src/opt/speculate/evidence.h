@@ -388,6 +388,7 @@ private:
     const std::unordered_map<std::string, uint32_t>* precomputedCalleeByName_ = nullptr;
     mutable bool namesBuilt_ = false;
     mutable std::unordered_map<std::string, uint32_t> harvestNames_;
+    bool liveTier2Conservative_ = false;
     std::unique_ptr<StaticEvidence> static_;
 };
 

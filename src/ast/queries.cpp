@@ -21,6 +21,24 @@ namespace bronze::ast {
 using namespace detail;
 
 namespace {
+thread_local QueryCache* t_activeQueryCache = nullptr;
+}  // namespace
+
+namespace detail {
+QueryCache* activeQueryCache() noexcept { return t_activeQueryCache; }
+}  // namespace detail
+
+QueryCacheScope::QueryCacheScope()
+    : prev_(t_activeQueryCache), owned_(new detail::QueryCache()) {
+    t_activeQueryCache = static_cast<detail::QueryCache*>(owned_);
+}
+
+QueryCacheScope::~QueryCacheScope() {
+    t_activeQueryCache = static_cast<detail::QueryCache*>(prev_);
+    delete static_cast<detail::QueryCache*>(owned_);
+}
+
+namespace {
 
 // Finds `this` in a function body, stopping at any nested function: each binds
 // its own receiver. Reuses CaptureVisitor's traversal shape, which already

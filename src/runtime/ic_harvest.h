@@ -106,6 +106,13 @@ std::string rtIcHarvestText(const void* identity);
 struct LiveHarvestSnapshot {
     std::string text;
     std::unordered_map<std::string, const Shape*> shapes;
+    // Sparse slow-site evidence populated directly from live `__bronze_slow_counts`
+    // and its armed bitmap for the requested `slowRanges`, avoiding O(moduleSlowSites)
+    // hex serialization on the mutator thread.
+    std::vector<uint32_t> armedSites;
+    std::vector<std::pair<uint32_t, uint64_t>> slowCounts;
+    std::vector<std::pair<uint32_t, std::string>> slowLast;
+    std::vector<std::pair<uint32_t, std::string>> slowCallees;
 };
 LiveHarvestSnapshot rtIcHarvestSnapshotLive(
     const uint64_t* icTable, uint64_t moduleIcSites, uint32_t moduleSlowSites, uint64_t digest,

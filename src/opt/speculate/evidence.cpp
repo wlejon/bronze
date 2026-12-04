@@ -63,6 +63,7 @@ Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, c
         buildCalleeNames();
     }
     if (options.minEntries != 0) minEntries_ = options.minEntries;
+    liveTier2Conservative_ = options.liveTier2Conservative;
     if (options.staticFallback && (harvest_ != nullptr || profile.harvest() == nullptr)) {
         static_ = std::make_unique<StaticEvidence>(module_, options.maxStaticKernels,
                                                    options.compactStaticForJit);
@@ -167,15 +168,17 @@ std::optional<FunctionPlan> Evidence::plan(uint32_t fnIndex) const {
         staticFactsStorage = static_->analyzeFunction(fnIndex);
         refs.staticFacts = &*staticFactsStorage;
     } else if (harvest_ != nullptr && static_ != nullptr) {
-        bool hasNeverRan = false;
-        for (const il::Block& blk : fn.blocks) {
-            for (const il::Instruction& inst : blk.instructions) {
-                if (neverRan(inst)) {
-                    hasNeverRan = true;
-                    break;
+        bool hasNeverRan = liveTier2Conservative_;
+        if (!hasNeverRan) {
+            for (const il::Block& blk : fn.blocks) {
+                for (const il::Instruction& inst : blk.instructions) {
+                    if (neverRan(inst)) {
+                        hasNeverRan = true;
+                        break;
+                    }
                 }
+                if (hasNeverRan) break;
             }
-            if (hasNeverRan) break;
         }
         if (hasNeverRan) {
             staticFactsStorage = static_->analyzeFunction(fnIndex);
@@ -269,7 +272,8 @@ std::optional<SitePlan> Evidence::planSite(uint32_t fnIndex, BlockId block, uint
             if (arithSupported(inst)) plan = planArith(fnIndex, inst, refs, block, index);
             break;
     }
-    if (!plan && refs.unenteredStaticFacts != nullptr && static_ != nullptr && neverRan(inst)) {
+    if (!plan && refs.unenteredStaticFacts != nullptr && static_ != nullptr &&
+        (liveTier2Conservative_ || neverRan(inst))) {
         const auto& ufacts = *static_cast<const StaticEvidence::FunctionFacts*>(refs.unenteredStaticFacts);
         switch (inst.op) {
             case il::Op::PropGet:
@@ -296,7 +300,9 @@ std::optional<SitePlan> Evidence::planSite(uint32_t fnIndex, BlockId block, uint
                 plan = static_->planCall(inst, ufacts, block, index);
                 break;
             case il::Op::MethodCall:
-                plan = static_->planMethod(inst, ufacts, block, index);
+                if (harvested(inst.icIndex) == nullptr) {
+                    plan = static_->planMethod(inst, ufacts, block, index);
+                }
                 break;
             default:
                 if (arithSupported(inst)) plan = static_->planArith(fn, inst, ufacts, block, index);

@@ -267,7 +267,7 @@ int runIl(const std::string& sourcePath, std::string* outString,
     }
 
     reportWarnings(diags, sources);
-    inferred.reset();
+    inferred = {};
     astModule.reset();
     std::string printed = extra.fnFilter.empty() ? il::print(*ilModule) : il::printFiltered(*ilModule, extra.fnFilter);
     if (outString) {
@@ -381,15 +381,9 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
         return 1;
     }
 
-    std::optional<types::InferenceResult> inferred =
-        types::inferModule(*astModule, diags, hostGlobals.empty() ? nullptr : &hostGlobals);
+    types::InferenceResult inferred =
+        types::inferForLowering(*astModule, hostGlobals.empty() ? nullptr : &hostGlobals);
     timer.mark("infer");
-    if (diags.hasErrors() || !inferred) {
-        std::string msg = diags.render(sources);
-        if (errOut) *errOut = msg;
-        else std::fputs(msg.c_str(), stderr);
-        return 1;
-    }
 
     // Read before the compile, like every manifest: a bad profile is a fact
     // about the invocation. The optimiser's speculation step consumes it.
@@ -404,7 +398,7 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
     aot.hostGlobals = &hostGlobals;
     aot.nativeManifest = nativeManifest ? &*nativeManifest : nullptr;
     aot.selfHostLibrary = selfhost::library();
-    auto ilModule = lower::lowerAheadOfTime(*astModule, diags, &*inferred, &sources, aot);
+    auto ilModule = lower::lowerAheadOfTime(*astModule, diags, &inferred, &sources, aot);
     timer.mark("lower");
     if (diags.hasErrors() || !ilModule) {
         std::string msg = diags.render(sources);
@@ -419,7 +413,7 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
         ilModule->harvestOutPath = ec ? harvestOutPath : abs.string();
     }
 
-    inferred.reset();
+    inferred = {};
     astModule.reset();
     const bool staticFallback = harvestOutPath.empty();
     const bool optimized = runOptimizer(*ilModule, feedbackProfile, optStats, diags, buildThreads,

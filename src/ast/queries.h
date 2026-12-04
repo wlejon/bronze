@@ -298,4 +298,19 @@ YieldForms yieldFormsIn(const std::vector<const Stmt*>& stmts);
 // refuses async generators), so no phrase has to cover that.
 const char* yieldFormName(YieldForms forms);
 
+// RAII thread-local memoization scope for read-only AST scope/free-name queries
+// during lowering over an immutable AST. Turns O(N * nesting_depth) repeated
+// subtree traversals (such as namespace IIFEs) into O(N).
+class QueryCacheScope {
+public:
+    QueryCacheScope();
+    ~QueryCacheScope();
+    QueryCacheScope(const QueryCacheScope&) = delete;
+    QueryCacheScope& operator=(const QueryCacheScope&) = delete;
+
+private:
+    void* prev_ = nullptr;
+    void* owned_ = nullptr;
+};
+
 }  // namespace bronze::ast

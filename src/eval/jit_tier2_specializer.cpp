@@ -40,11 +40,18 @@ namespace bronze::eval {
 
 namespace {
 
-constexpr size_t kMaxRootBlocks = 80;
-constexpr size_t kMaxRootInsts = 600;
-constexpr size_t kMaxInlineCalleeBlocks = 16;
-constexpr size_t kMaxInlineCallees = 8;
-constexpr size_t kMaxExtraDecls = 16;
+constexpr size_t kMaxRootBlocks = 120;
+constexpr size_t kMaxRootInsts = 900;
+constexpr size_t kMaxInlineCalleeBlocks = 32;
+constexpr size_t kMaxInlineCalleeInsts = 160;
+constexpr size_t kMaxInlineCallees = 16;
+constexpr size_t kMaxExtraDecls = 32;
+
+size_t fnInstCount(const il::Function& fn) {
+    size_t n = 0;
+    for (const il::Block& blk : fn.blocks) n += blk.instructions.size();
+    return n;
+}
 
 bool hasDisqualifyingOp(const il::Function& fn) {
     for (const il::Block& blk : fn.blocks) {
@@ -134,6 +141,7 @@ struct Tier2Resources {
 
 struct LiveSnapshot {
     uint32_t rootIdx = 0;
+    size_t rootInsts = 0;
     bool staticOnly = false;
     std::vector<uint32_t> selected;
     std::vector<uint32_t> extraDecls;
@@ -146,6 +154,7 @@ struct SpecializerState {
     std::unordered_map<std::string, uint32_t> nameToIdx;
     std::string entrySymbol;
     const uint64_t* icTable = nullptr;
+    bool hasSlowCounts = false;
     uint64_t baseDigest = 0;
     std::vector<uint64_t> methodSites;
     std::vector<uint32_t> baseMethodIcSites;
@@ -168,56 +177,53 @@ struct SpecializerState {
             rootFn.blocks.size() > kMaxRootBlocks || hasDisqualifyingOp(rootFn)) {
             return {};
         }
-        size_t rootInsts = 0;
-        for (const il::Block& blk : rootFn.blocks) {
-            rootInsts += blk.instructions.size();
-            if (rootInsts > kMaxRootInsts) return {};
-        }
+        const size_t rootInsts = fnInstCount(rootFn);
+        if (rootInsts > kMaxRootInsts) return {};
 
-        // Select root + up to kMaxInlineCallees small direct callees for inlining.
         std::vector<uint32_t> selected;
         selected.push_back(rootIdx);
         std::unordered_set<uint32_t> seen{rootIdx};
-        for (const il::Block& blk : rootFn.blocks) {
-            for (const il::Instruction& inst : blk.instructions) {
-                if (selected.size() >= 1 + kMaxInlineCallees) break;
-                if (inst.op != il::Op::Call) continue;
-                const uint32_t ci = inst.calleeIndex;
-                if (ci >= baseIl->functions.size() || !seen.insert(ci).second) continue;
-                const il::Function& cfn = baseIl->functions[ci];
-                if (cfn.isExternal || cfn.blocks.empty() || cfn.isCoroutineBody() ||
-                    cfn.isEntryPoint || cfn.blocks.size() > kMaxInlineCalleeBlocks ||
-                    hasDisqualifyingOp(cfn)) {
-                    continue;
-                }
+        std::vector<uint32_t> extraDecls;
+
+        auto isInlineEligible = [&](uint32_t ci) -> bool {
+            if (ci >= baseIl->functions.size()) return false;
+            const il::Function& cfn = baseIl->functions[ci];
+            return !cfn.isExternal && !cfn.blocks.empty() && !cfn.isCoroutineBody() &&
+                   !cfn.isEntryPoint &&
+                   cfn.blocks.size() <= kMaxInlineCalleeBlocks &&
+                   fnInstCount(cfn) <= kMaxInlineCalleeInsts && !hasDisqualifyingOp(cfn);
+        };
+        auto considerCallee = [&](uint32_t ci, std::vector<uint32_t>& nextFrontier) {
+            if (ci >= baseIl->functions.size() || !seen.insert(ci).second) return;
+            if (selected.size() < 1 + kMaxInlineCallees && isInlineEligible(ci)) {
                 selected.push_back(ci);
+                nextFrontier.push_back(ci);
+            } else if (extraDecls.size() < kMaxExtraDecls) {
+                extraDecls.push_back(ci);
             }
-            if (selected.size() >= 1 + kMaxInlineCallees) break;
-        }
-
-        // OsrCoordinator enqueues Tier-2 from a CompilePool worker thread, where
-        // JS heap / thread-local IC state must not be touched: fall back to pure
-        // StaticEvidence specialization on the worker (zero JS-heap/TLS access).
-        if (std::this_thread::get_id() != mutatorThreadId) {
-            LiveSnapshot snap;
-            snap.rootIdx = rootIdx;
-            snap.staticOnly = true;
-            snap.selected = std::move(selected);
-            return std::make_any<LiveSnapshot>(std::move(snap));
-        }
-
-        std::vector<std::pair<uint32_t, uint32_t>> icRanges;
-        for (uint32_t fi : selected) {
-            const il::Function& fn = baseIl->functions[fi];
-            for (const il::Block& blk : fn.blocks) {
-                for (const il::Instruction& inst : blk.instructions) {
-                    if (inst.icIndex < baseIl->icSiteCount) {
-                        icRanges.emplace_back(inst.icIndex, inst.icIndex + 1);
+        };
+        auto scanDirectCalls = [&](const std::vector<uint32_t>& fns, std::vector<uint32_t>& nextFrontier) {
+            for (uint32_t fi : fns) {
+                for (const il::Block& blk : baseIl->functions[fi].blocks) {
+                    for (const il::Instruction& inst : blk.instructions) {
+                        if (inst.op == il::Op::Call) considerCallee(inst.calleeIndex, nextFrontier);
                     }
                 }
             }
+        };
+
+        // Fallback when called off the mutator thread: static-only 1-hop slice.
+        if (std::this_thread::get_id() != mutatorThreadId) {
+            std::vector<uint32_t> dummy;
+            scanDirectCalls(selected, dummy);
+            LiveSnapshot snap;
+            snap.rootIdx = rootIdx;
+            snap.rootInsts = rootInsts;
+            snap.staticOnly = true;
+            snap.selected = std::move(selected);
+            snap.extraDecls = std::move(extraDecls);
+            return std::make_any<LiveSnapshot>(std::move(snap));
         }
-        icRanges = mergeRanges(std::move(icRanges));
 
         auto extraCalleeName = [this](const void* code) -> std::string {
             std::string nm = dispatchTable->function_name_at(code);
@@ -230,16 +236,47 @@ struct SpecializerState {
             return {};
         };
 
-        LiveSnapshot snap;
-        snap.rootIdx = rootIdx;
-        if (!icRanges.empty()) {
-            snap.live = runtime::rtIcHarvestSnapshotLive(
-                icTable, baseIl->icSiteCount, /*moduleSlowSites=*/0, baseDigest,
-                methodSites, icRanges, /*slowRanges=*/{}, UINT32_MAX, extraCalleeName);
-            // Pull live IC `@jit:<name>` method/closure targets into `selected`
-            // (if small enough to inline) or `extraDecls` (for direct call
-            // devirtualization via `FnCodeIs` + `Call`).
-            const std::string& txt = snap.live.text;
+        auto collectRanges = [&](const std::vector<uint32_t>& fns,
+                                 std::vector<std::pair<uint32_t, uint32_t>>& icRanges,
+                                 std::vector<std::pair<uint32_t, uint32_t>>& slowRanges) {
+            for (uint32_t fi : fns) {
+                const il::Function& fn = baseIl->functions[fi];
+                if (hasSlowCounts && fn.entrySlowSite < baseIl->slowSiteCount) {
+                    slowRanges.emplace_back(fn.entrySlowSite, fn.entrySlowSite + il::kFunctionSlowSites);
+                }
+                for (const il::Block& blk : fn.blocks) {
+                    for (const il::Instruction& inst : blk.instructions) {
+                        if (inst.icIndex < baseIl->icSiteCount) {
+                            icRanges.emplace_back(inst.icIndex, inst.icIndex + 1);
+                        }
+                        if (hasSlowCounts && inst.slowSite < baseIl->slowSiteCount) {
+                            slowRanges.emplace_back(inst.slowSite, inst.slowSite + il::kSlowSiteArms);
+                        }
+                    }
+                }
+            }
+        };
+        auto harvestFor = [&](const std::vector<uint32_t>& fns) -> runtime::LiveHarvestSnapshot {
+            std::vector<std::pair<uint32_t, uint32_t>> icRanges;
+            std::vector<std::pair<uint32_t, uint32_t>> slowRanges;
+            collectRanges(fns, icRanges, slowRanges);
+            icRanges = mergeRanges(std::move(icRanges));
+            slowRanges = mergeRanges(std::move(slowRanges));
+            if (icRanges.empty() && slowRanges.empty()) return {};
+            const uint32_t slowN = hasSlowCounts ? baseIl->slowSiteCount : 0u;
+            const uint32_t hotSite = hasSlowCounts ? rootFn.entrySlowSite : UINT32_MAX;
+            return runtime::rtIcHarvestSnapshotLive(icTable, baseIl->icSiteCount, slowN, baseDigest,
+                                                    methodSites, icRanges, slowRanges, hotSite,
+                                                    extraCalleeName);
+        };
+        auto scanJitTargets = [&](const runtime::LiveHarvestSnapshot& live,
+                                  std::vector<uint32_t>& nextFrontier) {
+            auto pullName = [&](std::string_view nm) {
+                if (auto nit = nameToIdx.find(std::string(nm)); nit != nameToIdx.end()) {
+                    considerCallee(nit->second, nextFrontier);
+                }
+            };
+            const std::string& txt = live.text;
             size_t pos = 0;
             while ((pos = txt.find("@jit:", pos)) != std::string::npos) {
                 pos += 5;
@@ -252,29 +289,37 @@ struct SpecializerState {
                     }
                     ++end;
                 }
-                if (end > pos) {
-                    auto nit = nameToIdx.find(txt.substr(pos, end - pos));
-                    if (nit != nameToIdx.end()) {
-                        const uint32_t ci = nit->second;
-                        if (seen.insert(ci).second && ci < baseIl->functions.size()) {
-                            const il::Function& cfn = baseIl->functions[ci];
-                            if (!cfn.isExternal && !cfn.blocks.empty() && !cfn.isCoroutineBody() &&
-                                !cfn.isEntryPoint && !hasDisqualifyingOp(cfn) &&
-                                cfn.blocks.size() <= kMaxInlineCalleeBlocks &&
-                                selected.size() < 1 + kMaxInlineCallees) {
-                                selected.push_back(ci);
-                            } else if (snap.extraDecls.size() < kMaxExtraDecls) {
-                                snap.extraDecls.push_back(ci);
-                            }
-                        }
-                    }
-                }
+                if (end > pos) pullName(std::string_view(txt.data() + pos, end - pos));
                 pos = end;
             }
-        } else {
+            for (const auto& [_, cname] : live.slowCallees) {
+                if (cname.rfind("@jit:", 0) == 0) pullName(std::string_view(cname).substr(5));
+            }
+        };
+
+        // 2-round BFS discovering direct + IC/slow-site devirtualized callees.
+        std::vector<uint32_t> frontier = selected;
+        runtime::LiveHarvestSnapshot latest;
+        for (int hop = 0; hop < 2 && !frontier.empty(); ++hop) {
+            std::vector<uint32_t> nextFrontier;
+            scanDirectCalls(frontier, nextFrontier);
+            latest = harvestFor(selected);
+            scanJitTargets(latest, nextFrontier);
+            frontier = std::move(nextFrontier);
+        }
+        // Final snapshot covering root + all discovered 1st- and 2nd-hop callees.
+        if (selected.size() > 1) latest = harvestFor(selected);
+
+        LiveSnapshot snap;
+        snap.rootIdx = rootIdx;
+        snap.rootInsts = rootInsts;
+        snap.selected = std::move(selected);
+        snap.extraDecls = std::move(extraDecls);
+        snap.live = std::move(latest);
+        if (snap.live.text.empty() && snap.live.slowCounts.empty() &&
+            snap.live.slowLast.empty() && snap.live.slowCallees.empty()) {
             snap.staticOnly = true;
         }
-        snap.selected = std::move(selected);
         return std::make_any<LiveSnapshot>(std::move(snap));
     }
 
@@ -388,11 +433,30 @@ struct SpecializerState {
                 spec::Harvest h = *profile->harvest();
                 h.digest = il::icLayoutDigest(slice);
                 h.slowSites = slice.slowSiteCount;
-                h.slowArmed.assign((static_cast<size_t>(slice.slowSiteCount) + 63) / 64, ~uint64_t{0});
+                h.slowArmed.assign((static_cast<size_t>(slice.slowSiteCount) + 63) / 64, 0);
                 h.slow.clear();
+                h.last.clear();
+                h.callees.clear();
+                for (uint32_t site : snap->live.armedSites) {
+                    if (site < slice.slowSiteCount) {
+                        h.slowArmed[site / 64] |= uint64_t{1} << (site % 64);
+                    }
+                }
+                for (const auto& [site, cnt] : snap->live.slowCounts) {
+                    if (site < slice.slowSiteCount) h.slow[site] = std::max(h.slow[site], cnt);
+                }
+                for (const auto& [site, nm] : snap->live.slowLast) {
+                    if (site < slice.slowSiteCount) h.last[site] = nm;
+                }
+                for (const auto& [site, nm] : snap->live.slowCallees) {
+                    if (site < slice.slowSiteCount) h.callees[site] = nm;
+                }
                 for (size_t si = 0; si < numSelectedInSlice; ++si) {
                     const uint32_t es = slice.functions[si].entrySlowSite;
-                    if (es < slice.slowSiteCount) h.slow[es] = 1000;
+                    if (es < slice.slowSiteCount) {
+                        h.slowArmed[es / 64] |= uint64_t{1} << (es % 64);
+                        h.slow[es] = std::max(h.slow[es], uint64_t{1000});
+                    }
                 }
                 profile->setHarvest(std::move(h));
             } else {
@@ -406,7 +470,7 @@ struct SpecializerState {
         optOpts.speculate.compactStaticForJit = true;
         optOpts.speculate.liveTier2Conservative = true;
         optOpts.speculate.precomputedCalleeByName = &localCalleeByName;
-        optOpts.inlining.enabled = (numSelectedInSlice > 1);
+        optOpts.inlining.enabled = (numSelectedInSlice > 1 && snap->rootInsts <= 1000);
         optOpts.redundancyOnlySpeculated = true;
         optOpts.threads = 1;
         const opt::OptimizeResult optRes =
@@ -780,6 +844,8 @@ void installLiveTier2Specializer(BrassTieredProgram& program,
     state->baseIl = std::move(baseIl);
     state->entrySymbol = entrySymbol;
     state->icTable = icTable;
+    state->hasSlowCounts =
+        program.symbolAddress(codegen::moduleSymbolName(entrySymbol, "__bronze_slow_counts")) != nullptr;
     state->baseDigest = il::icLayoutDigest(*state->baseIl);
     state->dispatchTable = &program.dispatchTable();
     state->mutatorThreadId = std::this_thread::get_id();
