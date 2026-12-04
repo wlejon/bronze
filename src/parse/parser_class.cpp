@@ -293,7 +293,15 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
             // The `super` of a static block is the class's, exactly as a
             // static method's is: the block is class code, not a nested
             // function written inside it.
+            const bool savedAsync = inAsyncBody_;
+            const bool savedGen = inGeneratorBody_;
+            inAsyncBody_ = false;
+            inGeneratorBody_ = false;
+            ++functionDepth_;
             fn->body = parseBlock();
+            --functionDepth_;
+            inGeneratorBody_ = savedGen;
+            inAsyncBody_ = savedAsync;
             if (diags_.hasErrors()) {
                 ok = false;
                 break;

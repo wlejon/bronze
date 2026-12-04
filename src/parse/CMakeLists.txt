@@ -1,6 +1,7 @@
 bronze_add_module(parse
     SOURCES
         parser_stmt.cpp
+        parser_using_for.cpp
         parser_expr.cpp
         parser_literal.cpp
         parser_func.cpp

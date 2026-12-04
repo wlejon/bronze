@@ -1,0 +1,11 @@
+block: body:a:null:undefined:d,dispose:d,dispose:a outer=42
+return: xy in-f,dispose:y,dispose:x
+suppressed: true err-first true err-second err-body before-throw,dispose:second,dispose:first
+bad-prim: true dispose:ok
+bad-obj: true dispose:ok2
+for-init: iter:0:for-head,iter:1:for-head,dispose:for-head
+for-of-break: body:i0,dispose:i0,body:i1,dispose:i1,iter-return
+for-of-throw: boom body:t0,dispose:t0
+contextual: 16 12
+top-level-end: object
+top-level-disposed

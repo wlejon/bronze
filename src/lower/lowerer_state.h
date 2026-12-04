@@ -66,6 +66,8 @@ enum class CleanupKind {
     Finally,
     IteratorClose,
     AsyncIteratorClose,
+    DisposeSync,
+    DisposeAsync,
 };
 
 struct CleanupFrame {

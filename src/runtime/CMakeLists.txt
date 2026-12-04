@@ -82,6 +82,7 @@ bronze_add_module(runtime
         builtin_web_urlpattern.cpp
         builtin_web_queuing.cpp
         builtin_disposable.cpp
+        rt_dispose_scope.cpp
         builtin_web_events.cpp
         builtin_web_messaging.cpp
         builtin_web_crypto_headers.cpp

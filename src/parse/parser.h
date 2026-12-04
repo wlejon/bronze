@@ -156,6 +156,8 @@ private:
     // namespace be declared. Cleared by parseStatement the way
     // atModuleTopLevel_ is, so a nested block sees false.
     bool atNamespaceTopLevel_ = false;
+    bool inSingleStatement_ = false;
+    bool inSwitchClause_ = false;
     ast::Module* currentModule_ = nullptr;
     bool inConditionalThen_ = false;
     bool lastFunctionWasOverload_ = false;
@@ -252,6 +254,9 @@ private:
     // where the declaration is followed by the header's own semicolon and ASI
     // must not apply.
     bool parseVarDecl(std::vector<ast::StmtPtr>& out, bool isStatement = true);
+    bool isUsingDeclStart(bool inForHead = false) const;
+    bool isAwaitUsingDeclStart(bool inForHead = false) const;
+    bool parseUsingDecl(std::vector<ast::StmtPtr>& out, bool isAwait, bool isStatement = true);
     ast::StmtPtr parseReturn();
     ast::StmtPtr parseIf();
     ast::StmtPtr parseWhile();
@@ -270,6 +275,8 @@ private:
         bool isConst = false;
         bool isLet = false;
         bool isVar = false;
+        bool isUsing = false;
+        bool isAwaitUsing = false;
         std::string name;
         ast::PatternPtr pattern;
     };

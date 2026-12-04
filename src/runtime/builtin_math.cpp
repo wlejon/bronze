@@ -267,7 +267,7 @@ uint64_t mathRandom(uint64_t, uint64_t, uint32_t, const uint64_t*) {
 uint64_t mathSumPrecise(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> items{args[0]};
-    if (!items.get().isObject()) {
+    if (items.get().isNull() || items.get().isUndefined()) {
         return rtThrowTypeError("Math.sumPrecise requires an iterable object").rawBits();
     }
     Rooted<Value> rec{Value(bronze_iter_open(items.get().rawBits()))};

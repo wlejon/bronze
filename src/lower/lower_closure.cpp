@@ -244,6 +244,8 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     // across the same boundary.
     auto outerCleanupStack = cleanupStack_;
     cleanupStack_.clear();
+    auto outerDisposeStack = disposeScopeStack_;
+    disposeScopeStack_.clear();
     auto outerHandler = currentHandler_;
     currentHandler_ = il::kNoBlock;
     auto outerEntryEnvValue = entryEnvValue_;
@@ -301,6 +303,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     capturedNames_ = std::move(outerCaptured);
     memoryNames_ = std::move(outerMemoryNames);
     cleanupStack_ = std::move(outerCleanupStack);
+    disposeScopeStack_ = std::move(outerDisposeStack);
     currentHandler_ = outerHandler;
     currentEnvValue_ = outerEnvValue;
     entryEnvValue_ = outerEntryEnvValue;

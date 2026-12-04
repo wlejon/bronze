@@ -326,6 +326,8 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         res->span = v->span;
         res->isConst = v->isConst;
         res->isVar = v->isVar;
+        res->isUsing = v->isUsing;
+        res->isAwaitUsing = v->isAwaitUsing;
         res->name = v->name;
         if (v->pattern) res->pattern = clonePattern(*v->pattern, origins);
         res->typeAnnotation = v->typeAnnotation;
@@ -426,6 +428,8 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         res->isLet = fo->isLet;
         res->isVar = fo->isVar;
         res->isAwait = fo->isAwait;
+        res->isUsing = fo->isUsing;
+        res->isAwaitUsing = fo->isAwaitUsing;
         if (fo->iterable) res->iterable = cloneExpr(*fo->iterable, origins);
         for (const auto& s : fo->body) res->body.push_back(cloneStmt(*s, origins));
         return res;

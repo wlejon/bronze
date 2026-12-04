@@ -120,6 +120,10 @@ const char* opName(Op op) {
         case Op::AsyncIterOpen: return "async_iter.open";
         case Op::AsyncIterNext: return "async_iter.next";
         case Op::AsyncIterClose: return "async_iter.close";
+        case Op::DisposeOpen: return "dispose.open";
+        case Op::DisposeAdd: return "dispose.add";
+        case Op::DisposeSync: return "dispose.sync";
+        case Op::DisposeAsync: return "dispose.async";
         case Op::IterStep: return "iter.step";
         case Op::IterValue: return "iter.value";
         case Op::IterClose: return "iter.close";

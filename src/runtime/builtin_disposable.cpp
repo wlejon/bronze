@@ -31,9 +31,10 @@ constexpr double kBrandDisposableStack = 9007199254740970.0;
 constexpr double kBrandAsyncDisposableStack = 9007199254740971.0;
 
 // Disposal entry kind stored in `Kinds` parallel array.
-constexpr double kKindUse = 0.0;    // method.call(value)
-constexpr double kKindAdopt = 1.0;  // onDispose(value)
-constexpr double kKindDefer = 2.0;  // onDispose()
+constexpr double kKindUse = 0.0;             // method.call(value)
+constexpr double kKindAdopt = 1.0;           // onDispose(value)
+constexpr double kKindDefer = 2.0;           // onDispose()
+constexpr double kKindUseSyncFallback = 3.0; // sync [Symbol.dispose].call(value), ignore return value
 
 namespace DsSlot {
 enum : uint32_t { Brand = 0, Disposed = 1, Values = 2, Callbacks = 3, Kinds = 4, kCount = 5 };
@@ -339,6 +340,11 @@ void stepAsyncDispose(Rooted<Value>& env) {
                 [&] {
                     if (kind == kKindUse) {
                         result.set(Value(bronze_dynamic_call(cb.get().rawBits(), v.get().rawBits(), 0, nullptr)));
+                    } else if (kind == kKindUseSyncFallback) {
+                        // ES2026 27.1.3.2 CreateDisposableResource sync fallback:
+                        // invoke [Symbol.dispose]() and resolve to undefined.
+                        (void)bronze_dynamic_call(cb.get().rawBits(), v.get().rawBits(), 0, nullptr);
+                        result.set(Value::fromUndefined());
                     } else if (kind == kKindAdopt) {
                         const uint64_t arg = v.get().rawBits();
                         result.set(Value(bronze_dynamic_call(cb.get().rawBits(),
@@ -413,15 +419,17 @@ uint64_t adsUse(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv
     }
     Rooted<Value> asyncSym{Value::fromSymbol(rtSymbolAsyncDispose())};
     Rooted<Value> method{Value(bronze_elem_get(val.get().rawBits(), asyncSym.get().rawBits()))};
+    double kind = kKindUse;
     if (method.get().isUndefined() || method.get().isNull()) {
         Rooted<Value> syncSym{Value::fromSymbol(rtSymbolDispose())};
         method.set(Value(bronze_elem_get(val.get().rawBits(), syncSym.get().rawBits())));
+        kind = kKindUseSyncFallback;
     }
     if (!rtIsCallableValue(method.get())) {
         return rtThrowTypeError("AsyncDisposableStack.prototype.use: value has no disposable method")
             .rawBits();
     }
-    pushDisposer(self, val, method, kKindUse);
+    pushDisposer(self, val, method, kind);
     return val.get().rawBits();
 }
 

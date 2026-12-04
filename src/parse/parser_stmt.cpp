@@ -203,7 +203,10 @@ std::vector<StmtPtr> Parser::parseBlockOrSingleStmt() {
         return parseBlock();
     }
     std::vector<StmtPtr> res;
+    const bool savedSingle = inSingleStatement_;
+    inSingleStatement_ = true;
     parseStatement(res);
+    inSingleStatement_ = savedSingle;
     return res;
 }
 
@@ -222,6 +225,10 @@ bool Parser::parseStatement(std::vector<StmtPtr>& out) {
     atModuleTopLevel_ = false;
     const bool atNamespaceTop = atNamespaceTopLevel_;
     atNamespaceTopLevel_ = false;
+    const bool inSingle = inSingleStatement_;
+    inSingleStatement_ = false;
+    const bool inSwitch = inSwitchClause_;
+    inSwitchClause_ = false;
     // ECMA-262 14.4: `;` on its own is the EmptyStatement, which evaluates to
     // empty and does nothing. It contributes no node — there is nothing for a
     // node to say — which is why this appends to a list instead of returning
@@ -301,6 +308,20 @@ bool Parser::parseStatement(std::vector<StmtPtr>& out) {
     }
     if (check(TokenKind::KwConst) || check(TokenKind::KwLet) || check(TokenKind::KwVar)) {
         return parseVarDecl(out);
+    }
+    if (isAwaitUsingDeclStart() || isUsingDeclStart()) {
+        const bool isAwaitUsing = isAwaitUsingDeclStart();
+        if (inSingle) {
+            error(isAwaitUsing ? "'await using' declaration is not allowed in a single-statement context"
+                               : "'using' declaration is not allowed in a single-statement context");
+            return false;
+        }
+        if (inSwitch) {
+            error(isAwaitUsing ? "'await using' declaration is not allowed directly in a switch case clause"
+                               : "'using' declaration is not allowed directly in a switch case clause");
+            return false;
+        }
+        return parseUsingDecl(out, isAwaitUsing, /*isStatement=*/true);
     }
     if (check(TokenKind::KwReturn)) return one(out, parseReturn());
     if (check(TokenKind::KwIf)) return one(out, parseIf());
@@ -496,315 +517,6 @@ StmtPtr Parser::parseDoWhile() {
     return stmt;
 }
 
-// The binding target shared by `for-in` and `for-of`: optionally one declaration
-// keyword (or none if assigning existing bindings), then a name or a pattern,
-// then the type annotation bronze reads and discards (a hint types nothing).
-bool Parser::parseForBindingHead(ForBindingHead& head, bool hasDecl) {
-    if (hasDecl) {
-        head.isConst = check(TokenKind::KwConst);
-        head.isLet = check(TokenKind::KwLet);
-        head.isVar = check(TokenKind::KwVar);
-        advance();  // const / let / var
-    } else {
-        head.isConst = false;
-        head.isLet = false;
-        head.isVar = false;
-    }
-    if (check(TokenKind::LBracket) || check(TokenKind::LBrace)) {
-        head.pattern = parsePattern();
-        if (!head.pattern) return false;
-    } else {
-        const Token* name = expect(TokenKind::Identifier, "loop variable name");
-        if (!name) return false;
-        if (!checkStrictBindingName(name->text, name->span, "loop variable")) return false;
-        head.name = std::string(name->text);
-    }
-    if (check(TokenKind::Colon)) {
-        advance();
-        parseTypeAnnotation();
-    }
-    return true;
-}
-
-StmtPtr Parser::parseFor() {
-    const Token& kw = advance();
-    // `for await (const x of y)` — async iteration (ECMA-262 14.7.5), which
-    bool isAwait = false;
-    if (check(TokenKind::Identifier) && peek().text == "await") {
-        advance();
-        isAwait = true;
-    }
-    if (!expect(TokenKind::LParen, "'(' after 'for'")) return nullptr;
-
-    const bool hasDecl =
-        check(TokenKind::KwConst) || check(TokenKind::KwLet) || check(TokenKind::KwVar);
-    if (!hasDecl && isAssignmentForHead()) return parseForAssignmentHead(kw, isAwait);
-    const bool hasTarget =
-        hasDecl || check(TokenKind::Identifier) || check(TokenKind::KwOf) || check(TokenKind::LBracket) || check(TokenKind::LBrace);
-    if (hasTarget) {
-        // What comes after the binding TARGET decides which of the three
-        // `for` statements this is, and a target can be a pattern of
-        // unbounded length — `for (const [k, v] of pairs)` — so the lookahead
-        // has to skip a whole group rather than a fixed token count.
-        const size_t lookahead = skipBindingTarget(hasDecl ? 1 : 0);
-        if (peek(lookahead).kind == TokenKind::KwIn) {
-            if (isAwait) {
-                error("'for await' can only be used with 'of' loops");
-                return nullptr;
-            }
-            ForBindingHead head;
-            if (!parseForBindingHead(head, hasDecl)) return nullptr;
-            auto stmt = std::make_unique<ForInStmt>();
-            stmt->span = kw.span;
-            stmt->isConst = head.isConst;
-            stmt->isLet = head.isLet;
-            stmt->isVar = head.isVar;
-            stmt->name = std::move(head.name);
-            stmt->pattern = std::move(head.pattern);
-            if (!expect(TokenKind::KwIn, "'in' in a for-in header")) return nullptr;
-            stmt->object = parseExpr();
-            if (!stmt->object) return nullptr;
-            if (!expect(TokenKind::RParen, "')' after the enumerated object")) return nullptr;
-            stmt->body = parseBlockOrSingleStmt();
-            return stmt;
-        }
-        if (peek(lookahead).kind == TokenKind::KwOf) {
-            ForBindingHead head;
-            if (!parseForBindingHead(head, hasDecl)) return nullptr;
-            auto stmt = std::make_unique<ForOfStmt>();
-            stmt->span = kw.span;
-            stmt->isConst = head.isConst;
-            stmt->isLet = head.isLet;
-            stmt->isVar = head.isVar;
-            stmt->isAwait = isAwait;
-            stmt->name = std::move(head.name);
-            stmt->pattern = std::move(head.pattern);
-            if (!expect(TokenKind::KwOf, "'of' in a for-of header")) return nullptr;
-            stmt->iterable = parseExpr();
-            if (!stmt->iterable) return nullptr;
-            if (!expect(TokenKind::RParen, "')' after the iterable")) return nullptr;
-            stmt->body = parseBlockOrSingleStmt();
-            return stmt;
-        }
-    }
-
-    if (isAwait) {
-        error("'for await' can only be used with 'of' loops");
-        return nullptr;
-    }
-
-    auto stmt = std::make_unique<ForStmt>();
-    stmt->span = kw.span;
-
-    if (!check(TokenKind::Semicolon)) {
-        if (check(TokenKind::KwConst) || check(TokenKind::KwLet) || check(TokenKind::KwVar)) {
-            // The header takes a whole BindingList: `for (let i = 0, j = n;
-            // ...)` declares both in the loop's own scope.
-            if (!parseVarDecl(stmt->init, /*isStatement=*/false)) return nullptr;
-        } else {
-            auto e = parseExpr();
-            if (!e) return nullptr;
-            expect(TokenKind::Semicolon, "';' after for init");
-            auto es = std::make_unique<ExprStmt>();
-            es->span = e->span;
-            es->expr = std::move(e);
-            stmt->init.push_back(std::move(es));
-        }
-    } else {
-        advance();
-    }
-
-    if (!check(TokenKind::Semicolon)) {
-        stmt->condition = parseExpr();
-    }
-    expect(TokenKind::Semicolon, "';' after for condition");
-
-    if (!check(TokenKind::RParen)) {
-        stmt->update = parseExpr();
-    }
-    expect(TokenKind::RParen, "')' after for header");
-
-    stmt->body = parseBlockOrSingleStmt();
-    return stmt;
-}
-
-// A token scan, not a trial parse: a trial parse of `for (a.b; ...)` would
-// leave its diagnostics behind. At bracket depth zero a LeftHandSideExpression
-// is names, `this`/`super`, `.` links (anything right after a `.` is a
-// property name) and bracketed groups — `[...]`, `(...)`, `{...}` — so the
-// first depth-zero token outside that set decides: `in` or `of` makes this an
-// assignment head, anything else (`;`, `=`, an operator, the closing `)`) an
-// ordinary `for`. A lone name is left to the existing name path.
-bool Parser::isAssignmentForHead() const {
-    size_t depth = 0;
-    bool afterDot = false;
-    for (size_t i = 0;; ++i) {
-        const Token& t = peek(i);
-        if (t.kind == TokenKind::EndOfFile) return false;
-        if (depth > 0) {
-            if (t.kind == TokenKind::LParen || t.kind == TokenKind::LBracket ||
-                t.kind == TokenKind::LBrace) {
-                ++depth;
-            } else if (t.kind == TokenKind::RParen || t.kind == TokenKind::RBracket ||
-                       t.kind == TokenKind::RBrace) {
-                --depth;
-            }
-            continue;
-        }
-        if (afterDot) {
-            afterDot = false;
-            continue;
-        }
-        switch (t.kind) {
-            case TokenKind::KwOf:
-                // `of` at the very start is a name (`for (of of xs)`).
-                if (i == 0) continue;
-                return i > 1;
-            case TokenKind::KwIn:
-                return i > 1;
-            case TokenKind::LParen:
-            case TokenKind::LBracket:
-            case TokenKind::LBrace:
-                ++depth;
-                continue;
-            case TokenKind::Dot:
-                afterDot = true;
-                continue;
-            case TokenKind::Identifier:
-            case TokenKind::KwThis:
-            case TokenKind::KwSuper:
-                continue;
-            default:
-                return false;
-        }
-    }
-}
-
-namespace {
-
-bool patternHasMemberTarget(const BindingPattern& pattern) {
-    for (const auto& elem : pattern.elements) {
-        if (elem.target) return true;
-        if (elem.pattern && patternHasMemberTarget(*elem.pattern)) return true;
-    }
-    return false;
-}
-
-}  // namespace
-
-// `for (LHS of xs) body` with a property reference anywhere in LHS becomes
-//
-//     for (const <t> of xs) { LHS = <t>; { body } }
-//
-// which is 14.7.5.7 ForIn/OfBodyEvaluation for lhsKind assignment step for
-// step: each iteration takes the next value, THEN evaluates the target
-// reference (or runs the destructuring assignment) and puts the value, then
-// runs the body. The body keeps a block of its own so a `let o` in it cannot
-// put the head's `o` in its TDZ. Everything downstream — scoping, the module
-// rename, yield lifting, inference, lowering — then sees only forms it already
-// handles, which is why this is a rewrite and not a fourth kind of head.
-//
-// A head whose pattern binds names only keeps the pattern form it had, and a
-// head that is neither a name, a property reference nor a pattern is the early
-// error 14.7.5.1 makes of it.
-StmtPtr Parser::parseForAssignmentHead(const Token& kw, bool isAwait) {
-    ExprPtr lhs = parseUnaryPostfix();
-    if (!lhs) return nullptr;
-    const bool isIn = check(TokenKind::KwIn);
-    if (isIn && isAwait) {
-        error("'for await' can only be used with 'of' loops");
-        return nullptr;
-    }
-    advance();  // in / of
-
-    PatternPtr pattern;
-    ExprPtr memberTarget;
-    std::string assignedName;
-    if (auto* ident = dynamic_cast<Ident*>(lhs.get())) {
-        // `for ((x) of xs)`: a parenthesized name is still a name.
-        assignedName = ident->name;
-    } else if (dynamic_cast<ArrayLit*>(lhs.get()) || dynamic_cast<ObjectLit*>(lhs.get())) {
-        pattern = patternFromLiteral(std::move(lhs));
-        if (!pattern) return nullptr;
-    } else if (auto* mem = dynamic_cast<MemberAccess*>(lhs.get()); mem && !mem->optional) {
-        memberTarget = std::move(lhs);
-    } else if (auto* idx = dynamic_cast<IndexAccess*>(lhs.get()); idx && !idx->optional) {
-        memberTarget = std::move(lhs);
-    } else {
-        diags_.error(lhs->span,
-                     "the left side of a for-in or for-of loop must be a name, a property "
-                     "reference or a pattern (ECMA-262 14.7.5.1)");
-        return nullptr;
-    }
-
-    ExprPtr source = parseExpr();
-    if (!source) return nullptr;
-    if (!expect(TokenKind::RParen, isIn ? "')' after the enumerated object"
-                                        : "')' after the iterable")) {
-        return nullptr;
-    }
-    std::vector<StmtPtr> body = parseBlockOrSingleStmt();
-    if (diags_.hasErrors()) return nullptr;
-
-    std::string name;
-    if (memberTarget || (pattern && patternHasMemberTarget(*pattern))) {
-        const size_t ordinal = forHeadOrdinal_++;
-        name = "forhead." +
-               (fileId_ == 0 ? std::to_string(ordinal)
-                             : std::to_string(fileId_) + "." + std::to_string(ordinal));
-        const Span span = memberTarget ? memberTarget->span : pattern->span;
-        auto value = std::make_unique<Ident>();
-        value->span = span;
-        value->name = name;
-        ExprPtr assign;
-        if (memberTarget) {
-            auto bin = std::make_unique<Binary>();
-            bin->span = span;
-            bin->op = BinaryOp::Assign;
-            bin->lhs = std::move(memberTarget);
-            bin->rhs = std::move(value);
-            assign = std::move(bin);
-        } else {
-            auto da = std::make_unique<DestructuringAssign>();
-            da->span = span;
-            da->pattern = std::move(pattern);
-            da->value = std::move(value);
-            assign = std::move(da);
-        }
-        auto assignStmt = std::make_unique<ExprStmt>();
-        assignStmt->span = span;
-        assignStmt->expr = std::move(assign);
-        auto block = std::make_unique<BlockStmt>();
-        block->span = kw.span;
-        block->stmts = std::move(body);
-        body.clear();
-        body.push_back(std::move(assignStmt));
-        body.push_back(std::move(block));
-    }
-
-    const bool declares = !name.empty();
-    if (!declares && !assignedName.empty()) name = std::move(assignedName);
-    if (isIn) {
-        auto stmt = std::make_unique<ForInStmt>();
-        stmt->span = kw.span;
-        stmt->isConst = declares;
-        stmt->name = std::move(name);
-        stmt->pattern = std::move(pattern);
-        stmt->object = std::move(source);
-        stmt->body = std::move(body);
-        return stmt;
-    }
-    auto stmt = std::make_unique<ForOfStmt>();
-    stmt->span = kw.span;
-    stmt->isConst = declares;
-    stmt->isAwait = isAwait;
-    stmt->name = std::move(name);
-    stmt->pattern = std::move(pattern);
-    stmt->iterable = std::move(source);
-    stmt->body = std::move(body);
-    return stmt;
-}
-
 StmtPtr Parser::parseBreak() {
     const Token& kw = advance();
     auto stmt = std::make_unique<BreakStmt>();
@@ -877,6 +589,7 @@ StmtPtr Parser::parseSwitch() {
         while (!check(TokenKind::KwCase) && !check(TokenKind::KwDefault) &&
                !check(TokenKind::RBrace) && !check(TokenKind::EndOfFile) &&
                !diags_.hasErrors()) {
+            inSwitchClause_ = true;
             if (!parseStatement(clause.body)) return nullptr;
         }
         clause.span.end = peek().span.begin;
@@ -898,7 +611,7 @@ StmtPtr Parser::parseLabeled() {
     // and for a reason worth restating: the label would name a jump target
     // into the middle of a binding's initialization.
     if (check(TokenKind::KwConst) || check(TokenKind::KwLet) || check(TokenKind::KwClass) ||
-        check(TokenKind::KwFunction)) {
+        check(TokenKind::KwFunction) || isUsingDeclStart() || isAwaitUsingDeclStart()) {
         error("a label may not front a declaration");
         return nullptr;
     }

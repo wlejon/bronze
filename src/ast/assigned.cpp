@@ -7,6 +7,24 @@
 namespace bronze::ast {
 namespace {
 
+bool hasDirectUsingDecl(const std::vector<StmtPtr>& stmts) {
+    for (const auto& s : stmts) {
+        if (const auto* v = dynamic_cast<const VarDecl*>(s.get())) {
+            if (v->isUsing || v->isAwaitUsing) return true;
+        }
+    }
+    return false;
+}
+
+bool hasDirectUsingDecl(const std::vector<const Stmt*>& stmts) {
+    for (const auto* s : stmts) {
+        if (const auto* v = dynamic_cast<const VarDecl*>(s)) {
+            if (v->isUsing || v->isAwaitUsing) return true;
+        }
+    }
+    return false;
+}
+
 // Both queries below are the same walk. `onlyInsideTry` is what separates them:
 // the sizing question ("what does this loop write?") wants every name, and the
 // memory question ("what cannot live in SSA?") wants only the ones a handler
@@ -161,9 +179,12 @@ public:
     }
 
     void visit(const BlockStmt& b) override {
+        const bool hasUsing = hasDirectUsingDecl(b.stmts);
+        if (hasUsing) ++tryDepth_;
         ShadowGuard lexical(*this);
         if (deep_) lexical.add(getLexicalDeclarations(b.stmts));
         for (const auto& s : b.stmts) s->accept(*this);
+        if (hasUsing) --tryDepth_;
     }
 
     void visit(const VarDecl& v) override {
@@ -221,6 +242,8 @@ public:
     }
 
     void visit(const ForStmt& f) override {
+        const bool hasUsing = hasDirectUsingDecl(f.init);
+        if (hasUsing) ++tryDepth_;
         ShadowGuard initLex(*this);
         if (deep_) initLex.add(getLexicalDeclarations(f.init));
         for (const auto& s : f.init) s->accept(*this);
@@ -233,6 +256,7 @@ public:
             for (const auto& s : f.body) s->accept(*this);
         }
         --loopDepth_;
+        if (hasUsing) --tryDepth_;
     }
 
     void visit(const BreakStmt&) override {}
@@ -289,6 +313,8 @@ public:
     }
     void visit(const ForOfStmt& f) override {
         if (f.iterable) f.iterable->accept(*this);
+        const bool hasUsing = f.isUsing || f.isAwaitUsing || hasDirectUsingDecl(f.body);
+        if (hasUsing) ++tryDepth_;
         ++loopDepth_;
         recordLoopHead(f.name, f.pattern.get(), f.isConst, f.isLet, f.isVar);
         ShadowGuard headLex(*this);
@@ -303,6 +329,7 @@ public:
             for (const auto& s : f.body) s->accept(*this);
         }
         --loopDepth_;
+        if (hasUsing) --tryDepth_;
     }
     // All three parts run where the statement is written, and the catch
     // parameter is a binding this statement introduces — so every name it
@@ -459,7 +486,7 @@ std::unordered_set<std::string> getAssignedNames(const std::vector<StmtPtr>& stm
 }
 
 std::unordered_set<std::string> getTryAssignedNames(const std::vector<StmtPtr>& stmts) {
-    AssignedVisitor v{/*onlyInsideTry=*/true};
+    AssignedVisitor v{/*onlyInsideTry=*/!hasDirectUsingDecl(stmts)};
     for (const auto& s : stmts) {
         if (s) s->accept(v);
     }
@@ -467,7 +494,7 @@ std::unordered_set<std::string> getTryAssignedNames(const std::vector<StmtPtr>& 
 }
 
 std::unordered_set<std::string> getTryAssignedNames(const std::vector<const Stmt*>& stmts) {
-    AssignedVisitor v{/*onlyInsideTry=*/true};
+    AssignedVisitor v{/*onlyInsideTry=*/!hasDirectUsingDecl(stmts)};
     for (const auto* s : stmts) {
         if (s) s->accept(v);
     }

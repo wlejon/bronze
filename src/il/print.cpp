@@ -513,6 +513,17 @@ static std::string printImpl(const Module& module, const std::vector<std::string
                                std::to_string(inst.operands.empty() ? 0 : inst.operands[0]) + ", " +
                                (inst.immI32 == 0 ? "abrupt" : "suppress");
                         break;
+                    case Op::DisposeOpen:
+                        out += "dispose.open";
+                        break;
+                    case Op::DisposeAdd:
+                    case Op::DisposeSync:
+                    case Op::DisposeAsync:
+                        out += std::string(opName(inst.op)) + " %" +
+                               std::to_string(inst.operands.size() > 0 ? inst.operands[0] : 0) + ", %" +
+                               std::to_string(inst.operands.size() > 1 ? inst.operands[1] : 0) + ", " +
+                               std::to_string(inst.immI32);
+                        break;
                     case Op::ClassExtend:
                     case Op::ArrayAppend:
                     case Op::ArraySpread:

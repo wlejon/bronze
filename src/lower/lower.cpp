@@ -153,8 +153,15 @@ std::optional<il::Module> Lowerer::lower() {
     {
         size_t topLevelBytes = 0;
         for (const ast::Stmt* s : topLevelStmts) topLevelBytes += s->span.end - s->span.begin;
+        bool hasTopLevelUsing = false;
+        for (const ast::Stmt* s : topLevelStmts) {
+            if (const auto* v = dynamic_cast<const ast::VarDecl*>(s); v && (v->isUsing || v->isAwaitUsing)) {
+                hasTopLevelUsing = true;
+                break;
+            }
+        }
         constexpr size_t kSegmentSourceBytes = 128 * 1024;
-        segmentTopLevel_ = (topLevelBytes >= kSegmentSourceBytes);
+        segmentTopLevel_ = (topLevelBytes >= kSegmentSourceBytes) && !hasTopLevelUsing;
         if (support::timingsEnabled()) {
             std::fprintf(stderr, "  segment? stmts=%zu bytes=%zu -> %d\n", topLevelStmts.size(),
                          topLevelBytes, static_cast<int>(segmentTopLevel_));

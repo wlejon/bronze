@@ -340,7 +340,12 @@ public:
         emit(")");
     }
     void visit(const VarDecl& n) override {
-        std::string head = std::string("(") + (n.isConst ? "const " : n.isVar ? "var " : "let ") +
+        const char* kw = n.isAwaitUsing ? "await using "
+                         : n.isUsing    ? "using "
+                         : n.isConst    ? "const "
+                         : n.isVar      ? "var "
+                                        : "let ";
+        std::string head = std::string("(") + kw +
                            (n.pattern ? std::string("<pattern>") : n.name);
         if (n.typeAnnotation) head += ": " + printType(*n.typeAnnotation);
         emit(head);

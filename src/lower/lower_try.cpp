@@ -185,6 +185,14 @@ bool Lowerer::runCleanups(size_t downTo, il::Function& ilFn) {
                           frame.kind == CleanupKind::AsyncIteratorClose, frame.noRecordIf);
             continue;
         }
+        if (frame.kind == CleanupKind::DisposeSync || frame.kind == CleanupKind::DisposeAsync) {
+            const il::BlockId savedHandler = currentHandler_;
+            openBlockUnderHandler(frame.outerHandler, ilFn);
+            emitDisposeExit(frame.iterRecord, frame.kind == CleanupKind::DisposeAsync,
+                            emitConstUndefined(ilFn), /*hasErr=*/false, ilFn);
+            currentHandler_ = savedHandler;
+            continue;
+        }
         // Truncated below this entry while its body runs, so a `break` inside
         // a `finally` does not run that same `finally` again on its way out.
         auto saved = cleanupStack_;

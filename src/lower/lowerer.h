@@ -476,6 +476,7 @@ private:
     bool lowerWhileStmt(const ast::WhileStmt* whileStmt, il::Function& ilFn);
     bool lowerDoWhileStmt(const ast::DoWhileStmt* doWhileStmt, il::Function& ilFn);
     bool lowerForStmt(const ast::ForStmt* forStmt, il::Function& ilFn);
+    bool lowerForStmtBody(const ast::ForStmt* forStmt, const std::string& label, il::Function& ilFn);
     bool lowerBreakStmt(const ast::BreakStmt* breakStmt, il::Function& ilFn);
     bool emitJumpCrossingFinallys(size_t targetIndex, bool toExit, il::Function& ilFn);
     bool lowerContinueStmt(const ast::ContinueStmt* continueStmt, il::Function& ilFn);
@@ -514,6 +515,17 @@ private:
                        il::ValueId noRecordIf = il::kNoValue);
     bool lowerFinallyBody(const ast::TryStmt& stmt, il::Function& ilFn);
     void openBlockUnderHandler(il::BlockId handler, il::Function& ilFn);
+
+    // --- lower_using.cpp: ES2026 `using` and `await using` disposal scopes ---
+    std::vector<il::ValueId> disposeScopeStack_;
+    il::ValueId emitDisposeOpen(il::Function& ilFn);
+    void emitDisposeAdd(il::ValueId scope, Value val, bool isAsync, il::Function& ilFn);
+    void emitDisposeExit(il::ValueId scope, bool isAsync, il::ValueId errVal, bool hasErr,
+                         il::Function& ilFn);
+    bool lowerStmtListWithDispose(const std::vector<const ast::Stmt*>& stmts, bool isAsync,
+                                  il::Function& ilFn);
+    bool lowerForStmtWithDispose(const ast::ForStmt* forStmt, const std::string& label,
+                                 bool isAsync, il::Function& ilFn);
 
     // --- lower_expr_cond.cpp: conditional expressions ---
     VarStateMap snapshotVarStates() const;

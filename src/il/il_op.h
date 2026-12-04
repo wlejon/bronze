@@ -331,6 +331,10 @@ enum class Op : uint8_t {
     AsyncIterOpen, // a: dynamic = async_iter.open b
     AsyncIterNext, // a: dynamic = async_iter.next %record
     AsyncIterClose, // a: dynamic = async_iter.close %record, <suppress>
+    DisposeOpen,    // a: dynamic = dispose.open
+    DisposeAdd,     // dispose.add %scope, %val, <isAsync>
+    DisposeSync,    // dispose.sync %scope, %err, <hasErr>
+    DisposeAsync,   // a: dynamic = dispose.async %scope, %err, <hasErr>
     // Advances the cursor, stashes what it produced in the record, and
     // answers whether there was anything. Two ops rather than one because
     // an SSA instruction has one result and a step has two answers.

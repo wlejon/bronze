@@ -20,6 +20,10 @@ bool is_coro_il_op(BronzeOp op) {
         case BronzeOp::AsyncIterOpen:
         case BronzeOp::AsyncIterNext:
         case BronzeOp::AsyncIterClose:
+        case BronzeOp::DisposeOpen:
+        case BronzeOp::DisposeAdd:
+        case BronzeOp::DisposeSync:
+        case BronzeOp::DisposeAsync:
             return true;
         default:
             return false;
@@ -154,6 +158,35 @@ bool lower_coro_instruction(
             Value* iter = get_opd(0);
             Value* suppress = b.build_iconst_i32(inst_ast.imm_i64 != 0 ? 1 : 0);
             res_val = b.build_call("bronze_async_iter_close", Type::i64(), {iter, suppress});
+            return true;
+        }
+
+        case BronzeOp::DisposeOpen: {
+            res_val = b.build_call("bronze_dispose_open", Type::i64(), {});
+            return true;
+        }
+
+        case BronzeOp::DisposeAdd: {
+            Value* scope = get_opd(0);
+            Value* val = get_opd(1);
+            Value* is_async = b.build_iconst_i32(inst_ast.imm_i64 != 0 ? 1 : 0);
+            b.build_call("bronze_dispose_add", Type::void_type(), {scope, val, is_async});
+            return true;
+        }
+
+        case BronzeOp::DisposeSync: {
+            Value* scope = get_opd(0);
+            Value* err = get_opd(1);
+            Value* has_err = b.build_iconst_i32(inst_ast.imm_i64 != 0 ? 1 : 0);
+            b.build_call("bronze_dispose_sync", Type::void_type(), {scope, err, has_err});
+            return true;
+        }
+
+        case BronzeOp::DisposeAsync: {
+            Value* scope = get_opd(0);
+            Value* err = get_opd(1);
+            Value* has_err = b.build_iconst_i32(inst_ast.imm_i64 != 0 ? 1 : 0);
+            res_val = b.build_call("bronze_dispose_async", Type::i64(), {scope, err, has_err});
             return true;
         }
 

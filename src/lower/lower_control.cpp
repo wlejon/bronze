@@ -471,6 +471,23 @@ bool Lowerer::lowerDoWhileStmt(const ast::DoWhileStmt* doWhileStmt, il::Function
 
 bool Lowerer::lowerForStmt(const ast::ForStmt* forStmt, il::Function& ilFn) {
     const std::string label = takePendingLabel();
+    bool hasUsing = false;
+    bool anyAsyncUsing = false;
+    for (const auto& s : forStmt->init) {
+        if (const auto* vd = dynamic_cast<const ast::VarDecl*>(s.get());
+            vd && (vd->isUsing || vd->isAwaitUsing)) {
+            hasUsing = true;
+            if (vd->isAwaitUsing) anyAsyncUsing = true;
+        }
+    }
+    if (hasUsing) {
+        return lowerForStmtWithDispose(forStmt, label, anyAsyncUsing, ilFn);
+    }
+    return lowerForStmtBody(forStmt, label, ilFn);
+}
+
+bool Lowerer::lowerForStmtBody(const ast::ForStmt* forStmt, const std::string& label,
+                               il::Function& ilFn) {
     // The header's own scope, and it needs an environment record of its own
     // whenever one of its bindings is env-backed. Entered with `init` so that
     // `getScopeDeclarations` sees the header's declarations: without them the

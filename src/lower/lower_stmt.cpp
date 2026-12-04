@@ -35,6 +35,18 @@ bool Lowerer::lowerStmtList(const std::vector<const ast::Stmt*>& stmts, il::Func
             recordStableFunctionSlot(b.envScopeIndex, b.envSlot, lastClosureFnIndex_);
         }
     }
+    bool hasUsing = false;
+    bool anyAsyncUsing = false;
+    for (const auto* stmt : stmts) {
+        if (const auto* vd = dynamic_cast<const ast::VarDecl*>(stmt);
+            vd && (vd->isUsing || vd->isAwaitUsing)) {
+            hasUsing = true;
+            if (vd->isAwaitUsing) anyAsyncUsing = true;
+        }
+    }
+    if (hasUsing) {
+        return lowerStmtListWithDispose(stmts, anyAsyncUsing, ilFn);
+    }
     for (const auto* stmt : stmts) {
         if (dynamic_cast<const ast::FunctionDecl*>(stmt)) continue;
         // Statements after this list's `return`, `break` or `continue` are
@@ -210,6 +222,12 @@ bool Lowerer::lowerVarDecl(const ast::VarDecl* varDecl, il::Function& ilFn) {
         initNativeClass = initVal->nativeClass;
 
         initId = initVal->id;
+        if (varDecl->isUsing || varDecl->isAwaitUsing) {
+            // ES2026: AddDisposableResource runs AFTER evaluating RHS and BEFORE
+            // initializing the lexical binding (strict TDZ order).
+            emitDisposeAdd(disposeScopeStack_.back(), boxValueIfNeeded(*initVal, ilFn),
+                           varDecl->isAwaitUsing, ilFn);
+        }
     }
 
     bool isInitialized = varDecl->init != nullptr;

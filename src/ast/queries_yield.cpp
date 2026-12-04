@@ -113,6 +113,10 @@ public:
     }
     void visit(const BlockStmt& n) override { walkList(n.stmts); }
     void visit(const VarDecl& n) override {
+        if (n.isAwaitUsing) {
+            found = true;
+            forms = forms | YieldForms::Await;
+        }
         walkPattern(n.pattern.get());
         walk(n.init);
     }
@@ -150,7 +154,7 @@ public:
         walkList(n.body);
     }
     void visit(const ForOfStmt& n) override {
-        if (n.isAwait) {
+        if (n.isAwait || n.isAwaitUsing) {
             found = true;
             forms = forms | YieldForms::Await;
         }

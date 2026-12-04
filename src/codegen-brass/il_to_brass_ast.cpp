@@ -408,6 +408,19 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
             out.op = il2mir::BronzeOp::AsyncIterClose;
             out.imm_i64 = inst.immI32;
             break;
+        case il::Op::DisposeOpen: out.op = il2mir::BronzeOp::DisposeOpen; break;
+        case il::Op::DisposeAdd:
+            out.op = il2mir::BronzeOp::DisposeAdd;
+            out.imm_i64 = inst.immI32;
+            break;
+        case il::Op::DisposeSync:
+            out.op = il2mir::BronzeOp::DisposeSync;
+            out.imm_i64 = inst.immI32;
+            break;
+        case il::Op::DisposeAsync:
+            out.op = il2mir::BronzeOp::DisposeAsync;
+            out.imm_i64 = inst.immI32;
+            break;
         case il::Op::IterStep: out.op = il2mir::BronzeOp::IterStep; break;
         case il::Op::IterValue: out.op = il2mir::BronzeOp::IterValue; break;
         case il::Op::IterClose:
