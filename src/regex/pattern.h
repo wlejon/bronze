@@ -86,6 +86,12 @@ struct Node {
     bool lookaroundNegative = false;  // Lookahead, Lookbehind
     uint32_t captureIndex = 0;        // Group
     uint32_t backreference = 0;       // Backreference
+    std::vector<uint32_t> backreferences;  // Backreference (\k<name> with duplicate names)
+    // Inline modifiers `(?ims-ims:...)` on Group nodes.
+    bool hasModifiers = false;
+    bool modIgnoreCase = false;
+    bool modMultiline = false;
+    bool modDotAll = false;
 
     // Repeat. `max` is kUnbounded for `*`, `+` and `{n,}`.
     uint32_t min = 0;
@@ -123,6 +129,8 @@ public:
     // True when any group has a name, which is what decides whether a match
     // array's `groups` is an object or `undefined` (22.2.7.2 step 8).
     bool hasNamedGroups = false;
+    // True when any `(?ims-ims:...)` modifier group appears in the pattern.
+    bool hasInlineModifiers = false;
     // The units a match can begin with, which lets `search` skip the indices
     // the matcher would refuse (first_units.h).
     FirstUnits firstUnits;

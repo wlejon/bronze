@@ -38,6 +38,7 @@ void rtEnsureFunctionPrototype(Rooted<Value>& fnVal);
 void rtEnsureFunctionProperties(Rooted<Value>& fnVal);
 Value rtGlobalThisObject();
 Value rtReflectNamespace();
+Value rtDisposableConstructor(const std::string& name);
 // `Date` (builtin_date.cpp). The constructor object for the global ladder, its
 // identity for the `extends` refusal, and the two questions the printing paths
 // ask: is this a Date, and what does one print as. The BRAND itself and the

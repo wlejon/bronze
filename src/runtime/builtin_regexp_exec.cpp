@@ -22,6 +22,7 @@
 #include <map>
 #include <string>
 #include <type_traits>
+#include <unordered_set>
 #include <vector>
 
 #include "abi/bronze_abi.h"
@@ -360,6 +361,7 @@ Value buildMatchIndices(const regex::Pattern& pattern, const regex::MatchResult&
     props->rawSetSlot(shapes.idxGroupsSlot, groupsObject.get());
 
     const bool hasNamed = groupsObject.get().isObject();
+    std::unordered_set<std::string> seenGroupNames;
     Rooted<Value> pair;
     for (uint32_t i = 0; i <= groups; ++i) {
         const int64_t from = match.captures[static_cast<size_t>(i) * 2];
@@ -379,8 +381,11 @@ Value buildMatchIndices(const regex::Pattern& pattern, const regex::MatchResult&
         if (!hasNamed || i == 0) continue;
         const std::string& name = regex::groupName(pattern, i);
         if (name.empty()) continue;
-        Rooted<Value> key{rtMakeString(name)};
-        groupsObject.get().asObject<ObjectHeader>()->setProp(heap, arena, key, pair);
+        const bool first = seenGroupNames.insert(name).second;
+        if (first || from != regex::MatchResult::kUnset) {
+            Rooted<Value> key{rtMakeString(name)};
+            groupsObject.get().asObject<ObjectHeader>()->setProp(heap, arena, key, pair);
+        }
     }
     return array.get();
 }
@@ -431,6 +436,7 @@ Value buildMatchArray(const regex::Pattern& pattern, Rooted<Value>& inputStr,
             array.get().asObject<ArrayHeader>()->elementsData()[i] = elem;
         }
     } else {
+        std::unordered_set<std::string> seenGroupNames;
         Rooted<Value> element;
         for (uint32_t i = 0; i <= groups; ++i) {
             const int64_t from = match.captures[static_cast<size_t>(i) * 2];
@@ -445,8 +451,11 @@ Value buildMatchArray(const regex::Pattern& pattern, Rooted<Value>& inputStr,
             if (i == 0) continue;
             const std::string& name = regex::groupName(pattern, i);
             if (name.empty()) continue;
-            Rooted<Value> key{rtMakeString(name)};
-            groupsObject.get().asObject<ObjectHeader>()->setProp(heap, arena, key, element);
+            const bool first = seenGroupNames.insert(name).second;
+            if (first || from != regex::MatchResult::kUnset) {
+                Rooted<Value> key{rtMakeString(name)};
+                groupsObject.get().asObject<ObjectHeader>()->setProp(heap, arena, key, element);
+            }
         }
     }
 

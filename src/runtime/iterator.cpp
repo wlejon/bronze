@@ -15,6 +15,7 @@
 #include "runtime/heap.h"
 #include "runtime/object.h"
 #include "runtime/profile.h"
+#include "runtime/promise.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
@@ -92,6 +93,49 @@ uint64_t asyncIteratorProtoSelf(uint64_t, uint64_t thisBits, uint32_t, const uin
     return thisBits;
 }
 
+uint64_t iteratorProtoDispose(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    Rooted<Value> retKey{rtMakeString("return")};
+    Rooted<Value> retMethod{Value(bronze_elem_get(self.get().rawBits(), retKey.get().rawBits()))};
+    if (!retMethod.get().isUndefined() && !retMethod.get().isNull()) {
+        if (!rtIsCallableValue(retMethod.get())) {
+            return rtThrowTypeError("Iterator.prototype[Symbol.dispose]: return is not a function")
+                .rawBits();
+        }
+        bronze_dynamic_call(retMethod.get().rawBits(), self.get().rawBits(), 0, nullptr);
+    }
+    return Value::fromUndefined().rawBits();
+}
+
+uint64_t asyncDisposeReturnUndefined(uint64_t, uint64_t, uint32_t, const uint64_t*) {
+    return Value::fromUndefined().rawBits();
+}
+
+uint64_t asyncIteratorProtoAsyncDispose(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{Value(thisBits)};
+    Rooted<Value> cap{rtNewPromiseCapabilityForIntrinsic()};
+    const bool ok = rtRejectCapabilityOnThrow(cap, [&] {
+        Rooted<Value> retKey{rtMakeString("return")};
+        Rooted<Value> retMethod{Value(bronze_elem_get(self.get().rawBits(), retKey.get().rawBits()))};
+        if (retMethod.get().isUndefined() || retMethod.get().isNull()) {
+            Rooted<Value> undef{Value::fromUndefined()};
+            rtSettleCapability(cap, undef, /*reject=*/false);
+            return;
+        }
+        if (!rtIsCallableValue(retMethod.get())) {
+            rtThrowTypeError("AsyncIterator.prototype[Symbol.asyncDispose]: return is not a function");
+        }
+        Rooted<Value> res{
+            Value(bronze_dynamic_call(retMethod.get().rawBits(), self.get().rawBits(), 0, nullptr))};
+        Rooted<Value> p{rtPromiseResolveValue(res)};
+        Rooted<Value> onFulfilled{rtNativeFunction(asyncDisposeReturnUndefined, 0, "", 0)};
+        Rooted<Value> onRejected{Value::fromUndefined()};
+        rtPerformPromiseThen(p, onFulfilled, onRejected, cap);
+    });
+    (void)ok;
+    return rtCapabilityPromise(cap.get()).rawBits();
+}
+
 struct ProtoEntry {
     Value proto = Value::fromUndefined();
     Shape* shape = nullptr;
@@ -110,6 +154,12 @@ Value iteratorPrototypeRoot() {
     Rooted<Value> key{rtIteratorKey()};
     Rooted<Value> self{rtNativeFunction(iteratorProtoSelf, 0, "[Symbol.iterator]", 0)};
     obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, self);
+    {
+        Rooted<Value> dispKey{Value::fromSymbol(rtSymbolDispose())};
+        Rooted<Value> dispFn{rtNativeFunction(iteratorProtoDispose, 0, "[Symbol.dispose]", 0)};
+        obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), dispKey, dispFn, nullptr,
+                                                    /*enumerable=*/false, /*defineOwn=*/true);
+    }
     rtInstallIteratorHelpers(obj);
     rtInstallIteratorPrototypeAccessors(obj);
     root = obj.get();
@@ -125,6 +175,13 @@ Value asyncIteratorPrototypeRoot() {
     Rooted<Value> key{rtAsyncIteratorKey()};
     Rooted<Value> self{rtNativeFunction(asyncIteratorProtoSelf, 0, "[Symbol.asyncIterator]", 0)};
     obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, self);
+    {
+        Rooted<Value> dispKey{Value::fromSymbol(rtSymbolAsyncDispose())};
+        Rooted<Value> dispFn{
+            rtNativeFunction(asyncIteratorProtoAsyncDispose, 0, "[Symbol.asyncDispose]", 0)};
+        obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), dispKey, dispFn, nullptr,
+                                                    /*enumerable=*/false, /*defineOwn=*/true);
+    }
     root = obj.get();
     rtHeap().add_permanent_root(&root);
     return root;

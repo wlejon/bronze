@@ -63,6 +63,7 @@ uint64_t errorCtorReferenceError(uint64_t, uint64_t, uint32_t, const uint64_t*);
 uint64_t errorCtorURIError(uint64_t, uint64_t, uint32_t, const uint64_t*);
 uint64_t errorCtorEvalError(uint64_t, uint64_t, uint32_t, const uint64_t*);
 uint64_t errorCtorAggregateError(uint64_t, uint64_t, uint32_t, const uint64_t*);
+uint64_t errorCtorSuppressedError(uint64_t, uint64_t, uint32_t, const uint64_t*);
 
 // Order matters only in that `Error` is first: the other two chain their
 // prototypes to its, so it has to exist before they are built.
@@ -75,6 +76,7 @@ thread_local ErrorClass g_errorClasses[] = {
     {"URIError", ErrorKind::URIError, errorCtorURIError},
     {"EvalError", ErrorKind::EvalError, errorCtorEvalError},
     {"AggregateError", ErrorKind::AggregateError, errorCtorAggregateError},
+    {"SuppressedError", ErrorKind::SuppressedError, errorCtorSuppressedError},
 };
 
 ErrorClass& classFor(ErrorKind kind) {
@@ -244,6 +246,37 @@ uint64_t errorCtorAggregateError(uint64_t, uint64_t thisBits, uint32_t argc,
     return self.get().rawBits();
 }
 
+// Explicit Resource Management: SuppressedError(error, suppressed, message).
+// Defines non-enumerable `error` and `suppressed` data properties and optional
+// `message` (no `cause` options object).
+uint64_t errorCtorSuppressedError(uint64_t, uint64_t thisBits, uint32_t argc,
+                                  const uint64_t* argv) {
+    Rooted<Value> self{Value(thisBits)};
+    if (!self.get().isObject() ||
+        self.get().asObject<HeapObjectHeader>()->flags != HeapKind::Plain) {
+        self.set(newErrorInstance(classFor(ErrorKind::SuppressedError)));
+    } else {
+        rtMarkErrorData(self);
+    }
+    RootedArgs args{argc, argv};
+    if (argc >= 3 && !args[2].isUndefined()) {
+        Rooted<Value> message{rtValueToString(args[2])};
+        setMessage(self, message);
+    }
+    bronze_install_stack(self.get());
+    Rooted<Value> errVal{argc >= 1 ? args[0] : Value::fromUndefined()};
+    Rooted<Value> supVal{argc >= 2 ? args[1] : Value::fromUndefined()};
+    Rooted<Value> errKey{rtMakeString("error")};
+    self.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), errKey, errVal,
+                                                 /*ic=*/nullptr, /*enumerable=*/false,
+                                                 /*defineOwn=*/true);
+    Rooted<Value> supKey{rtMakeString("suppressed")};
+    self.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), supKey, supVal,
+                                                 /*ic=*/nullptr, /*enumerable=*/false,
+                                                 /*defineOwn=*/true);
+    return self.get().rawBits();
+}
+
 // 20.5.3.4 Error.prototype.toString. It exists here because linking
 // `Error.prototype` to `Object.prototype` above would otherwise hand every
 // error `Object.prototype.toString`, and `String(new TypeError("boom"))` would
@@ -299,8 +332,10 @@ void ensureErrorClasses() {
 
     for (ErrorClass& cls : g_errorClasses) {
         // 20.5.1 gives `Error` and each NativeError length 1; 20.5.7.1
-        // gives `AggregateError` 2 (errors, message).
-        const uint32_t length = cls.kind == ErrorKind::AggregateError ? 2 : 1;
+        // gives `AggregateError` 2 (errors, message); SuppressedError has 3.
+        const uint32_t length = cls.kind == ErrorKind::SuppressedError
+                                    ? 3
+                                    : (cls.kind == ErrorKind::AggregateError ? 2 : 1);
         Rooted<Value> ctor{rtNativeFunction(cls.code, 1, cls.name, length)};
         // `Error.prototype` and `TypeError.prototype` must be distinct objects
         // with the second's prototype pointing at the first, which is exactly
@@ -502,6 +537,26 @@ Value rtNewErrorValue(ErrorKind kind, const std::string& message) {
         setMessage(self, msg);
     }
     bronze_install_stack(self.get());
+    return self.get();
+}
+
+Value rtNewSuppressedError(Rooted<Value>& error, Rooted<Value>& suppressed,
+                           const std::string& message) {
+    ensureErrorClasses();
+    Rooted<Value> self{newErrorInstance(classFor(ErrorKind::SuppressedError))};
+    if (!message.empty()) {
+        Rooted<Value> msg{rtMakeString(message)};
+        setMessage(self, msg);
+    }
+    bronze_install_stack(self.get());
+    Rooted<Value> errKey{rtMakeString("error")};
+    self.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), errKey, error,
+                                                 /*ic=*/nullptr, /*enumerable=*/false,
+                                                 /*defineOwn=*/true);
+    Rooted<Value> supKey{rtMakeString("suppressed")};
+    self.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), supKey, suppressed,
+                                                 /*ic=*/nullptr, /*enumerable=*/false,
+                                                 /*defineOwn=*/true);
     return self.get();
 }
 

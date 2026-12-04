@@ -79,6 +79,7 @@ enum class ErrorKind {
     URIError,
     EvalError,
     AggregateError,
+    SuppressedError,
 };
 
 // MSVC warns (C4646) on a noreturn function with a non-void type, which
@@ -118,6 +119,8 @@ Value rtErrorConstructor(const std::string& name);
 // thrown, so `rtThrowError` is the wrong shape — and for the resolve-cycle
 // TypeError, which 27.2.1.3.2 rejects with rather than throws.
 Value rtNewErrorValue(ErrorKind kind, const std::string& message);
+Value rtNewSuppressedError(Rooted<Value>& error, Rooted<Value>& suppressed,
+                           const std::string& message);
 
 // Is this value an Error instance — that is, does `Error.prototype` sit on its
 // prototype chain? Asked by `console.log`, which prints an error as `Name:

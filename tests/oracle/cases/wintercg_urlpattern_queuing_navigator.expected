@@ -1,0 +1,20 @@
+up1 test hit: true
+up1 test miss: false
+up1 id: 42 host: example.com proto: https
+up1 props: https example.com /books/:id false
+up1 tag: [object URLPattern]
+up2 hasRx: true
+up2 hit: true
+up2 miss: false
+up2 groups: v2 999
+up3 with: alice
+up3 without: undefined
+up4 ic: true
+up4 wild: docs/a.txt
+nav typeof: object function
+nav ctor: true
+nav ua ok: true
+nav instanceof: true
+nav illegal ctor: TypeError
+cqs: 4 1 [object CountQueuingStrategy]
+bqs: 1024 16 [object ByteLengthQueuingStrategy]

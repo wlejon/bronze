@@ -1,0 +1,19 @@
+se: true true SuppressedError both failed new-err old-err
+se keys: [] 3
+ds tag: [object DisposableStack] false
+ds sym same: true
+ds returns: 1 null undefined 2
+ds disposed: true defer:3,adopt:2,use:1
+ds after dispose: ReferenceError
+ds moved flags: true false 0
+ds moved ran: moved-1
+ds suppressed: true first-registered second-registered
+iter dispose: true
+pause len: 0
+pause undef: undefined
+pause 4: undefined
+pause bad: TypeError,TypeError,TypeError,TypeError,TypeError
+ads sym same: true
+ads disposed: true defer-4,adopt-x,async-2,sync-1
+ads suppressed: true a-first a-second
+async iter dispose: true

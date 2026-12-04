@@ -79,6 +79,9 @@ bronze_add_module(runtime
         builtin_web_compression.cpp
         builtin_web_url.cpp
         builtin_web_url_params.cpp
+        builtin_web_urlpattern.cpp
+        builtin_web_queuing.cpp
+        builtin_disposable.cpp
         builtin_web_events.cpp
         builtin_web_messaging.cpp
         builtin_web_crypto_headers.cpp

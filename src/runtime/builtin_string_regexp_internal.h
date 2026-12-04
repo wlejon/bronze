@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "abi/bronze_abi.h"
@@ -158,8 +159,8 @@ inline Units substitute(const Units& replacement, const Units& input, size_t mat
                     if (captureNames[g] != name) continue;
                     if (capturePresent[g]) {
                         out.insert(out.end(), captures[g].begin(), captures[g].end());
+                        break;
                     }
-                    break;
                 }
                 continue;
             }
@@ -218,14 +219,18 @@ inline Value callReplacer(Rooted<Value>& fn, const MatchPieces& pieces, const Un
     Rooted<Value> groups;
     if (!pieces.names.empty()) {
         groups.set(Value(bronze_create_object()));
+        std::unordered_set<std::string> seenGroupNames;
         for (size_t g = 0; g < pieces.names.size(); ++g) {
             if (pieces.names[g].empty()) continue;
-            Rooted<Value> key{rtMakeString(pieces.names[g])};
-            Rooted<Value> value{
-                pieces.present[g]
-                    ? stringOfSpan(pieces.captures[g].data(), pieces.captures[g].size())
-                    : Value::fromUndefined()};
-            groups.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, value);
+            const bool first = seenGroupNames.insert(pieces.names[g]).second;
+            if (first || pieces.present[g]) {
+                Rooted<Value> key{rtMakeString(pieces.names[g])};
+                Rooted<Value> value{
+                    pieces.present[g]
+                        ? stringOfSpan(pieces.captures[g].data(), pieces.captures[g].size())
+                        : Value::fromUndefined()};
+                groups.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, value);
+            }
         }
     }
 

@@ -126,6 +126,8 @@ bool rtResolveBuiltinGlobal(const std::string& keyStr, Value& out) {
         out = global;
     } else if (Value ctor = rtErrorConstructor(keyStr); ctor.isObject()) {
         out = ctor;
+    } else if (Value disp = rtDisposableConstructor(keyStr); disp.isObject()) {
+        out = disp;
     } else if (Value promise = rtPromiseConstructor(keyStr); promise.isObject()) {
         out = promise;
     } else if (Value numeric = rtGlobalNumericFunction(keyStr); numeric.isObject()) {

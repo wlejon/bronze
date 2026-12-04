@@ -1,0 +1,12 @@
+btoa ok: aGVsbG8gd29ybGQ= atob ok: hello world
+btoa err: true InvalidCharacterError 5
+atob err1: true InvalidCharacterError 5
+atob err2: true InvalidCharacterError 5
+mark1: phase-start mark 100 0 {"step":1}
+mark2: phase-end 145 done
+meas1: span-marks measure 100 45 {"ok":true}
+meas2: 20 35 42
+meas3: 55 25 null
+meas4: 100 45 null
+perf toJSON: true true true
+mark neg: TypeError

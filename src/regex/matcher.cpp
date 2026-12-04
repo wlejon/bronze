@@ -69,7 +69,7 @@ bool isLineTerminator(uint32_t u) {
 }
 
 struct Cont {
-    enum class Kind : uint8_t { Done, Sequence, Repeat, Capture };
+    enum class Kind : uint8_t { Done, Sequence, Repeat, Capture, RestoreFlags };
 
     Kind kind = Kind::Done;
     const std::vector<NodePtr>* terms = nullptr;  // Sequence
@@ -81,6 +81,9 @@ struct Cont {
     // empty-iteration guard compares against. Capture: where the group opened.
     size_t mark = 0;
     uint32_t captureIndex = 0;  // Capture
+    bool savedIgnoreCase = false;  // RestoreFlags
+    bool savedMultiline = false;   // RestoreFlags
+    bool savedDotAll = false;      // RestoreFlags
     // Sequence, Repeat: the direction the node that parked this continuation
     // was running in. It rides on the Cont rather than being threaded through
     // `runCont` because a continuation is resumed from wherever the match got
@@ -98,6 +101,8 @@ public:
         : pattern_(pattern),
           input_(input),
           ignoreCase_(pattern.flags.ignoreCase),
+          multiline_(pattern.flags.multiline),
+          dotAll_(pattern.flags.dotAll),
           unicode_(pattern.flags.unicodeMode()),
           captureSlots_(static_cast<size_t>(pattern.groupCount + 1) * 2) {
         if (captureSlots_ <= kInlineCaptureSlots) {
@@ -136,6 +141,8 @@ private:
     const Pattern& pattern_;
     UnitsView input_;
     bool ignoreCase_;
+    bool multiline_;
+    bool dotAll_;
     bool unicode_;
     size_t captureSlots_ = 0;
     int64_t* captures_ = nullptr;
@@ -193,7 +200,7 @@ private:
     }
 
     bool dotMatches(uint32_t inputCode) const {
-        return pattern_.flags.dotAll || !isLineTerminator(inputCode);
+        return dotAll_ || !isLineTerminator(inputCode);
     }
 
     bool singleCharMatches(const Node& node, uint32_t inputCode) const {
@@ -238,10 +245,10 @@ private:
         switch (node.assertion) {
             case AssertionKind::Start:
                 if (pos == 0) return true;
-                return pattern_.flags.multiline && isLineTerminator(input_[pos - 1]);
+                return multiline_ && isLineTerminator(input_[pos - 1]);
             case AssertionKind::End:
                 if (pos == input_.size()) return true;
-                return pattern_.flags.multiline && isLineTerminator(input_[pos]);
+                return multiline_ && isLineTerminator(input_[pos]);
             case AssertionKind::WordBoundary:
                 return isWordAt(static_cast<int64_t>(pos) - 1) !=
                        isWordAt(static_cast<int64_t>(pos));
@@ -292,6 +299,19 @@ private:
                 if (runCont(k->next, pos)) return true;
                 captures_[slot] = oldStart;
                 captures_[slot + 1] = oldEnd;
+                return false;
+            }
+            case Cont::Kind::RestoreFlags: {
+                const bool curI = ignoreCase_;
+                const bool curM = multiline_;
+                const bool curS = dotAll_;
+                ignoreCase_ = k->savedIgnoreCase;
+                multiline_ = k->savedMultiline;
+                dotAll_ = k->savedDotAll;
+                if (runCont(k->next, pos)) return true;
+                ignoreCase_ = curI;
+                multiline_ = curM;
+                dotAll_ = curS;
                 return false;
             }
         }
@@ -457,9 +477,23 @@ private:
     // ---- the tree -----------------------------------------------------------
 
     bool matchBackreference(const Node& node, size_t pos, const Cont* k, bool backward) {
-        const size_t slot = static_cast<size_t>(node.backreference) * 2;
-        const int64_t start = captures_[slot];
-        const int64_t end = captures_[slot + 1];
+        int64_t start = MatchResult::kUnset;
+        int64_t end = MatchResult::kUnset;
+        if (!node.backreferences.empty()) {
+            for (uint32_t idx : node.backreferences) {
+                const size_t slot = static_cast<size_t>(idx) * 2;
+                if (captures_[slot] != MatchResult::kUnset &&
+                    captures_[slot + 1] != MatchResult::kUnset) {
+                    start = captures_[slot];
+                    end = captures_[slot + 1];
+                    break;
+                }
+            }
+        } else {
+            const size_t slot = static_cast<size_t>(node.backreference) * 2;
+            start = captures_[slot];
+            end = captures_[slot + 1];
+        }
         // A group that never participated matches the empty string (22.2.2.9
         // BackreferenceMatcher step 2), which is NOT the same as failing:
         // `/(a)?\1b/.test("b")` is true.
@@ -661,6 +695,25 @@ private:
             case NodeKind::Lookbehind:
                 return matchLookaround(node, pos, k);
             case NodeKind::Group: {
+                if (node.hasModifiers) {
+                    const bool oldI = ignoreCase_;
+                    const bool oldM = multiline_;
+                    const bool oldS = dotAll_;
+                    Cont restore;
+                    restore.kind = Cont::Kind::RestoreFlags;
+                    restore.savedIgnoreCase = oldI;
+                    restore.savedMultiline = oldM;
+                    restore.savedDotAll = oldS;
+                    restore.next = k;
+                    ignoreCase_ = node.modIgnoreCase;
+                    multiline_ = node.modMultiline;
+                    dotAll_ = node.modDotAll;
+                    const bool ok = matchNode(*node.children[0], pos, &restore, backward);
+                    ignoreCase_ = oldI;
+                    multiline_ = oldM;
+                    dotAll_ = oldS;
+                    return ok;
+                }
                 if (node.captureIndex == 0) {
                     return matchNode(*node.children[0], pos, k, backward);
                 }

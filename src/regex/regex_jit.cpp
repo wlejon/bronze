@@ -538,7 +538,7 @@ void fillJitCaptures(int64_t matchStart, int64_t matchEnd,
 }  // namespace
 
 std::unique_ptr<RegexJitPlan> RegexJitPlan::tryCompile(const Pattern& pattern) {
-    if (!pattern.root) return nullptr;
+    if (!pattern.root || pattern.hasInlineModifiers) return nullptr;
 
     jit_dfa::NfaCompiler nfa_compiler(pattern.flags);
     bool anchors_at_start = false;

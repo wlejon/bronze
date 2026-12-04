@@ -1,0 +1,14 @@
+dup1: 2026 12 {"year":[0,4],"month":[5,7]}
+dup2: 2025 07 {"year":[3,7],"month":[0,2]}
+dup keys: ["year","month"] ["year","month"]
+dup back: true true false
+dup replace str: 2025-07
+dup replace fn: 2025:07
+bad dups: SyntaxError,SyntaxError,SyntaxError
+mod i: true false true
+mod -i: true false
+mod nested: true false true
+mod m: true false
+mod s: true false
+mod back: true false
+bad mods: SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError

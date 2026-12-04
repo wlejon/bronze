@@ -124,10 +124,13 @@ inline bool rtHostShadowsBuiltin(const std::string& name) {
            name == "WritableStreamDefaultWriter" || name == "WritableStreamDefaultController" ||
            name == "TransformStream" || name == "TransformStreamDefaultController" ||
            name == "CompressionStream" || name == "DecompressionStream" || name == "URL" ||
-           name == "URLSearchParams" || name == "Event" || name == "CustomEvent" ||
-           name == "EventTarget" || name == "MessageEvent" || name == "MessagePort" ||
-           name == "MessageChannel" || name == "BroadcastChannel" || name == "Headers" ||
-           name == "Crypto" || name == "CryptoKey" || name == "SubtleCrypto" || name == "crypto";
+           name == "URLSearchParams" || name == "URLPattern" || name == "Event" ||
+           name == "CustomEvent" || name == "EventTarget" || name == "MessageEvent" ||
+           name == "MessagePort" || name == "MessageChannel" || name == "BroadcastChannel" ||
+           name == "Headers" || name == "Crypto" || name == "CryptoKey" ||
+           name == "SubtleCrypto" || name == "crypto" || name == "Navigator" ||
+           name == "navigator" || name == "CountQueuingStrategy" ||
+           name == "ByteLengthQueuingStrategy";
 }
 
 // ---- CreateDynamicFunction, delegated ---------------------------------------

@@ -17,9 +17,14 @@
 // members of a NON-shared buffer, which stay in builtin_typed_array.cpp. This
 // file owns the divergence between the two surfaces and nothing else.
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <thread>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
 
 #include "abi/bronze_abi.h"
 #include "runtime/atomics_wait.h"
@@ -492,6 +497,31 @@ uint64_t atomicsWaitAsync(uint64_t, uint64_t, uint32_t argc, const uint64_t* arg
     return rtAtomicsWaitAsync(args[0], args[1], args[2], args[3]).rawBits();
 }
 
+// ES2025 Atomics.pause([iterationNumber]): hints a spin-wait loop without
+// throwing unless a non-integral or non-Number argument is passed.
+uint64_t atomicsPause(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    int64_t count = 1;
+    if (argc > 0 && !args[0].isUndefined()) {
+        if (!args[0].isNumber()) {
+            return rtThrowTypeError("Atomics.pause iterationNumber must be an integral Number").rawBits();
+        }
+        const double d = args[0].asNumber();
+        if (!std::isfinite(d) || std::trunc(d) != d) {
+            return rtThrowTypeError("Atomics.pause iterationNumber must be an integral Number").rawBits();
+        }
+        count = static_cast<int64_t>(std::clamp(d, 0.0, 64.0));
+    }
+    for (int64_t i = 0; i < count; ++i) {
+#if defined(__x86_64__) || defined(_M_X64)
+        _mm_pause();
+#else
+        std::this_thread::yield();
+#endif
+    }
+    return Value::fromUndefined().rawBits();
+}
+
 using AtomicsFn = NativeMethod;
 
 const AtomicsFn kAtomicsFunctions[] = {
@@ -508,6 +538,7 @@ const AtomicsFn kAtomicsFunctions[] = {
     {"wait", atomicsWait, 4, 4},
     {"waitAsync", atomicsWaitAsync, 4, 4},
     {"notify", atomicsNotify, 3, 3},
+    {"pause", atomicsPause, 0, 0},
 };
 
 void defineSharedGetter(Rooted<Value>& proto, const char* name, bronze_fn_code code,

@@ -153,14 +153,16 @@ public:
     NodePtr parse(std::string& error);
 
     uint32_t capturesSeen() const { return captureCounter_; }
+    bool hasInlineModifiers() const { return hasInlineModifiers_; }
 
 private:
     UnitsView src_;
-    const Flags& flags_;
+    Flags flags_;
     const GroupInfo& groups_;
     size_t pos_ = 0;
     uint32_t captureCounter_ = 0;
     uint32_t depth_ = 0;
+    bool hasInlineModifiers_ = false;
     std::string error_;
 
     bool atEnd() const { return pos_ >= src_.size(); }

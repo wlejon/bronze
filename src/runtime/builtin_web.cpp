@@ -102,6 +102,15 @@ void ensureWebRoots() {
         visit(g_web.urlSearchParamsProto);
         visit(g_web.urlCtor);
         visit(g_web.urlProto);
+        visit(g_web.urlPatternCtor);
+        visit(g_web.urlPatternProto);
+        visit(g_web.navigatorCtor);
+        visit(g_web.navigatorProto);
+        visit(g_web.navigatorObj);
+        visit(g_web.countQueuingStrategyCtor);
+        visit(g_web.countQueuingStrategyProto);
+        visit(g_web.byteLengthQueuingStrategyCtor);
+        visit(g_web.byteLengthQueuingStrategyProto);
         visit(g_web.eventCtor);
         visit(g_web.eventProto);
         visit(g_web.customEventCtor);
@@ -177,9 +186,9 @@ uint64_t webBtoa(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     bytes.reserve(units.size());
     for (uint16_t u : units) {
         if (u > 0xFFu) {
-            return rtThrowError(ErrorKind::Error,
-                                "InvalidCharacterError: btoa input contains character > U+00FF")
-                .rawBits();
+            return rtThrow(makeDomException(
+                "The string to be encoded contains characters outside of the Latin1 range.",
+                "InvalidCharacterError")).rawBits();
         }
         bytes.push_back(static_cast<uint8_t>(u));
     }
@@ -214,8 +223,9 @@ uint64_t webAtob(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     for (uint16_t u : units) {
         if (u == '\t' || u == '\n' || u == '\f' || u == '\r' || u == ' ') continue;
         if (u > 0x7Fu) {
-            return rtThrowError(ErrorKind::Error, "InvalidCharacterError: invalid base64 input")
-                .rawBits();
+            return rtThrow(makeDomException(
+                "The string to be decoded is not correctly encoded.",
+                "InvalidCharacterError")).rawBits();
         }
         clean.push_back(static_cast<char>(u));
     }
@@ -224,8 +234,9 @@ uint64_t webAtob(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
         if (!clean.empty() && clean.back() == '=') clean.pop_back();
     }
     if (clean.size() % 4 == 1) {
-        return rtThrowError(ErrorKind::Error, "InvalidCharacterError: invalid base64 length")
-            .rawBits();
+        return rtThrow(makeDomException(
+            "The string to be decoded is not correctly encoded.",
+            "InvalidCharacterError")).rawBits();
     }
     std::string out;
     out.reserve((clean.size() * 3) / 4);
@@ -234,8 +245,9 @@ uint64_t webAtob(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     for (char ch : clean) {
         const int v = base64Value(static_cast<uint8_t>(ch));
         if (v < 0) {
-            return rtThrowError(ErrorKind::Error, "InvalidCharacterError: invalid base64 character")
-                .rawBits();
+            return rtThrow(makeDomException(
+                "The string to be decoded is not correctly encoded.",
+                "InvalidCharacterError")).rawBits();
         }
         accum = (accum << 6) | static_cast<uint32_t>(v);
         bits += 6;
@@ -533,6 +545,8 @@ void ensureWebBuiltins() {
     initTransformBuiltins();
     initCompressionBuiltins();
     initUrlBuiltins();
+    initUrlPatternBuiltins();
+    initQueuingAndNavigatorBuiltins();
     initMessagingBuiltins();
     initSubtleCryptoBuiltins();
     initCryptoAndHeadersBuiltins();
@@ -871,6 +885,11 @@ Value rtWebBuiltin(const std::string& name) {
     if (name == "DecompressionStream") { web_detail::ensureWebBuiltins(); return webBuiltins().decompressionStreamCtor; }
     if (name == "URLSearchParams") { web_detail::ensureWebBuiltins(); return webBuiltins().urlSearchParamsCtor; }
     if (name == "URL") { web_detail::ensureWebBuiltins(); return webBuiltins().urlCtor; }
+    if (name == "URLPattern") { web_detail::ensureWebBuiltins(); return webBuiltins().urlPatternCtor; }
+    if (name == "Navigator") { web_detail::ensureWebBuiltins(); return webBuiltins().navigatorCtor; }
+    if (name == "navigator") { web_detail::ensureWebBuiltins(); return webBuiltins().navigatorObj; }
+    if (name == "CountQueuingStrategy") { web_detail::ensureWebBuiltins(); return webBuiltins().countQueuingStrategyCtor; }
+    if (name == "ByteLengthQueuingStrategy") { web_detail::ensureWebBuiltins(); return webBuiltins().byteLengthQueuingStrategyCtor; }
     if (name == "Event") { web_detail::ensureWebBuiltins(); return webBuiltins().eventCtor; }
     if (name == "CustomEvent") { web_detail::ensureWebBuiltins(); return webBuiltins().customEventCtor; }
     if (name == "EventTarget") { web_detail::ensureWebBuiltins(); return webBuiltins().eventTargetCtor; }

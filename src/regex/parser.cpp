@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <string>
+#include <unordered_set>
 
 #include "regex/parser_internal.h"
 #include "regex/pattern.h"
@@ -76,6 +77,65 @@ GroupInfo prescanGroups(UnitsView src, bool unicodeSets) {
     return info;
 }
 
+namespace {
+
+bool validateGroupNames(const Node& node, const std::vector<std::string>& names,
+                        std::unordered_set<std::string>& active,
+                        std::unordered_set<std::string>& declared, std::string& error) {
+    switch (node.kind) {
+        case NodeKind::Group:
+        case NodeKind::Lookahead:
+        case NodeKind::Lookbehind: {
+            if (node.captureIndex != 0 && node.captureIndex <= names.size()) {
+                const std::string& nm = names[node.captureIndex - 1];
+                if (!nm.empty()) {
+                    if (!active.insert(nm).second) {
+                        error = "Duplicate capture group name '" + nm + "'";
+                        return false;
+                    }
+                    declared.insert(nm);
+                }
+            }
+            for (const NodePtr& child : node.children) {
+                if (!validateGroupNames(*child, names, active, declared, error)) return false;
+            }
+            return true;
+        }
+        case NodeKind::Sequence: {
+            for (const NodePtr& child : node.children) {
+                std::unordered_set<std::string> childDeclared;
+                if (!validateGroupNames(*child, names, active, childDeclared, error)) return false;
+                for (const std::string& nm : childDeclared) {
+                    active.insert(nm);
+                    declared.insert(nm);
+                }
+            }
+            return true;
+        }
+        case NodeKind::Alternation: {
+            for (const NodePtr& branch : node.children) {
+                std::unordered_set<std::string> branchActive = active;
+                std::unordered_set<std::string> branchDeclared;
+                if (!validateGroupNames(*branch, names, branchActive, branchDeclared, error)) {
+                    return false;
+                }
+                for (const std::string& nm : branchDeclared) declared.insert(nm);
+            }
+            return true;
+        }
+        case NodeKind::Repeat: {
+            for (const NodePtr& child : node.children) {
+                if (!validateGroupNames(*child, names, active, declared, error)) return false;
+            }
+            return true;
+        }
+        default:
+            return true;
+    }
+}
+
+}  // namespace
+
 NodePtr PatternParser::parse(std::string& error) {
     NodePtr root = parseDisjunction();
     if (!root) {
@@ -87,6 +147,11 @@ NodePtr PatternParser::parse(std::string& error) {
     // from the inside.
     if (pos_ < src_.size()) {
         error = describe("unmatched ')'");
+        return nullptr;
+    }
+    std::unordered_set<std::string> active;
+    std::unordered_set<std::string> declared;
+    if (!validateGroupNames(*root, groups_.names, active, declared, error)) {
         return nullptr;
     }
     return root;
@@ -290,6 +355,8 @@ NodePtr PatternParser::parseGroup() {
     // since a lookbehind does not capture and a named group does.
     NodeKind kind = NodeKind::Group;
     bool negative = false;
+    bool hasModifiers = false;
+    Flags savedFlags = flags_;
 
     if (eat('?')) {
         if (eat(':')) {
@@ -312,6 +379,45 @@ NodePtr PatternParser::parseGroup() {
             name = asciiOf(src_.substr(begin, pos_ - begin));
             if (!eat('>')) return fail("`>` was expected to close a capture group name");
             captureIndex = ++captureCounter_;
+        } else if (peek() == 'i' || peek() == 'm' || peek() == 's' || peek() == '-') {
+            // ES2025 Regular Expression Pattern Modifiers `(?ims-ims:...)`.
+            uint8_t addMask = 0;
+            uint8_t remMask = 0;
+            auto flagBit = [](uint16_t ch) -> uint8_t {
+                if (ch == 'i') return 1u;
+                if (ch == 'm') return 2u;
+                if (ch == 's') return 4u;
+                return 0u;
+            };
+            while (!atEnd() && peek() != '-' && peek() != ':') {
+                const uint8_t bit = flagBit(peek());
+                if (bit == 0) return fail("invalid modifier flag in `(?...:` group");
+                if (addMask & bit) return fail("duplicate modifier flag in `(?...:` group");
+                addMask |= bit;
+                ++pos_;
+            }
+            if (eat('-')) {
+                while (!atEnd() && peek() != ':') {
+                    const uint8_t bit = flagBit(peek());
+                    if (bit == 0) return fail("invalid negative modifier flag in `(?...:` group");
+                    if ((remMask & bit) || (addMask & bit)) {
+                        return fail("duplicate or conflicting modifier flag in `(?...:` group");
+                    }
+                    remMask |= bit;
+                    ++pos_;
+                }
+            }
+            if ((addMask | remMask) == 0 || !eat(':')) {
+                return fail("expected non-empty modifiers followed by `:` in `(?...:` group");
+            }
+            hasModifiers = true;
+            hasInlineModifiers_ = true;
+            if (addMask & 1u) flags_.ignoreCase = true;
+            if (remMask & 1u) flags_.ignoreCase = false;
+            if (addMask & 2u) flags_.multiline = true;
+            if (remMask & 2u) flags_.multiline = false;
+            if (addMask & 4u) flags_.dotAll = true;
+            if (remMask & 4u) flags_.dotAll = false;
         } else {
             return fail("an unsupported group modifier after `(?`");
         }
@@ -319,13 +425,21 @@ NodePtr PatternParser::parseGroup() {
         captureIndex = ++captureCounter_;
     }
 
+    const Flags scopedFlags = flags_;
     NodePtr body = parseDisjunction();
+    flags_ = savedFlags;
     if (!body) return nullptr;
     if (!eat(')')) return fail("`)` was expected to close a group");
 
     NodePtr node = make(kind);
     node->lookaroundNegative = negative;
     node->captureIndex = captureIndex;
+    node->hasModifiers = hasModifiers;
+    if (hasModifiers) {
+        node->modIgnoreCase = scopedFlags.ignoreCase;
+        node->modMultiline = scopedFlags.multiline;
+        node->modDotAll = scopedFlags.dotAll;
+    }
     node->children.push_back(std::move(body));
     return node;
 }
@@ -351,10 +465,14 @@ NodePtr PatternParser::parseAtomEscape() {
         while (!atEnd() && isIdentifierPart(peek())) ++pos_;
         const std::string name = asciiOf(src_.substr(begin, pos_ - begin));
         if (!eat('>')) return fail("`>` was expected to close `\\k<`");
+        std::vector<uint32_t> matches;
         for (size_t i = 0; i < groups_.names.size(); ++i) {
-            if (groups_.names[i] != name) continue;
+            if (groups_.names[i] == name) matches.push_back(static_cast<uint32_t>(i + 1));
+        }
+        if (!matches.empty()) {
             NodePtr node = make(NodeKind::Backreference);
-            node->backreference = static_cast<uint32_t>(i + 1);
+            node->backreference = matches[0];
+            if (matches.size() > 1) node->backreferences = std::move(matches);
             return node;
         }
         return fail("`\\k<" + name + ">` names no capture group in this pattern");
@@ -756,7 +874,9 @@ PatternPtr compile(UnitsView source, const Flags& flags, std::string& error) {
     pattern->hasNamedGroups =
         std::any_of(groups.names.begin(), groups.names.end(),
                     [](const std::string& n) { return !n.empty(); });
-    pattern->firstUnits = computeFirstUnits(*pattern->root, flags);
+    pattern->hasInlineModifiers = parser.hasInlineModifiers();
+    pattern->firstUnits =
+        pattern->hasInlineModifiers ? FirstUnits{} : computeFirstUnits(*pattern->root, flags);
     pattern->jitPlan = RegexJitPlan::tryCompile(*pattern);
     return pattern;
 }
