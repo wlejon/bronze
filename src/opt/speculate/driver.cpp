@@ -130,7 +130,7 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
             const auto fi = static_cast<uint32_t>(f);
             std::optional<FunctionPlan> plan = evidence.plan(fi);
             if (plan && !plan->sites.empty()) {
-                if (!plan->fromStaticFallback) {
+                if (!plan->fromStaticFallback && !options.liveTier2Conservative) {
                     plan->neverEntered = evidence.neverEnteredBlocks(fi, plan->sites);
                 }
                 rawPlans[f] = std::move(plan);
@@ -179,11 +179,12 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
         if (plan.fromStaticFallback) speculated.heat = il::Function::Heat::Unknown;
 
         const bool buildOptimistic =
-            !plan.fromStaticFallback && !(options.compactStaticForJit && profile.harvest() == nullptr);
+            !options.liveTier2Conservative && !plan.fromStaticFallback &&
+            !(options.compactStaticForJit && profile.harvest() == nullptr);
         ResumePoints resume(generic);
         RewriteContext ctx{module, g, s, generic, speculated, resume, cells, entries, valueTypes(speculated),
                            stats};
-        ctx.hasOptimisticTwin = buildOptimistic;
+        ctx.hasOptimisticTwin = buildOptimistic || options.liveTier2Conservative;
         markLoweredDirectCalls(ctx);
         for (const SitePlan& site : rewriteOrder(plan.sites)) rewriteSite(ctx, site);
         stats.loopEntryPoints += placeLoopEntries(ctx, plan.sites);

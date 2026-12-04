@@ -26,6 +26,7 @@
 #include "runtime/rt_convert.h"
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
+#include "runtime/shape_cells.h"
 #include "runtime/shape_naming.h"
 #include "runtime/slot_repr.h"
 
@@ -772,6 +773,111 @@ std::string rtIcHarvestText(const void* identity) {
     measured.doubles = std::move(doubles);
     measured.objects = std::move(objects);
     return textOf(measured);
+}
+
+LiveHarvestSnapshot rtIcHarvestSnapshotLive(
+    const uint64_t* icTable, uint64_t moduleIcSites, uint32_t moduleSlowSites, uint64_t digest,
+    const std::vector<uint64_t>& methodSites,
+    const std::vector<std::pair<uint32_t, uint32_t>>& icRanges,
+    const std::vector<std::pair<uint32_t, uint32_t>>& slowRanges,
+    uint32_t forceHotEntrySlowSite,
+    const std::function<std::string(const void*)>& extraCalleeName) {
+    LiveHarvestSnapshot out;
+    if (icTable == nullptr) return out;
+    rtIcHotFoldLiveRanges();
+
+    auto resolveCallee = [&](const void* code) -> std::string {
+        if (code == nullptr) return "*other*";
+        std::string name = calleeOf(code);
+        if (name == "*other*" && extraCalleeName) {
+            std::string extra = extraCalleeName(code);
+            if (!extra.empty()) return extra;
+        }
+        return name;
+    };
+    auto noteShapeChain = [&](const Shape* sh) {
+        for (const Shape* cur = sh; cur != nullptr; cur = cur->parent) {
+            if (!rtShapeCellEligible(cur)) continue;
+            const std::string& nm = shapeName(cur);
+            if (!nm.empty()) out.shapes.try_emplace(nm, cur);
+        }
+    };
+
+    Module m;
+    m.digest = digest;
+    m.sites = static_cast<uint32_t>(moduleIcSites);
+    m.slowSites = moduleSlowSites;
+    if (moduleSlowSites != 0) {
+        const uint64_t* counts = icTable - moduleSlowSites;
+        const size_t armedWords = (moduleSlowSites + 63) / 64;
+        const uint64_t* armed = counts - armedWords;
+        m.slowArmed.assign(armed, armed + armedWords);
+        for (const auto& [lo, hi] : slowRanges) {
+            const uint32_t end = std::min(hi, moduleSlowSites);
+            for (uint32_t i = lo; i < end; ++i) {
+                const uint64_t word = counts[i];
+                if ((word >> 62) == 3) {
+                    m.callees[i] = resolveCallee(reinterpret_cast<const void*>(word & BRONZE_ABI_VALUE_PAYLOAD_MASK));
+                    continue;
+                }
+                if ((word >> 63) != 0) {
+                    const auto* sh = reinterpret_cast<const Shape*>(word & ~(uint64_t{1} << 63));
+                    if (sh != nullptr) noteShapeChain(sh);
+                    m.last[i] = sh != nullptr ? shapeName(sh) : std::string("*other*");
+                    continue;
+                }
+                if (word != 0) m.slow[i] = word;
+            }
+        }
+        if (forceHotEntrySlowSite < moduleSlowSites) {
+            m.slowArmed[forceHotEntrySlowSite / 64] |= uint64_t{1} << (forceHotEntrySlowSite % 64);
+            m.slow[forceHotEntrySlowSite] = std::max(m.slow[forceHotEntrySlowSite], uint64_t{1000});
+        }
+    }
+
+    constexpr uint64_t kWords = BRONZE_ABI_IC_SITE_SIZE / 8;
+    const auto isMethod = [&](uint64_t i) {
+        return std::binary_search(methodSites.begin(), methodSites.end(), i);
+    };
+    for (const auto& [lo, hi] : icRanges) {
+        const uint64_t end = std::min<uint64_t>(hi, moduleIcSites);
+        for (uint64_t i = lo; i < end; ++i) {
+            const uint64_t* words = icTable + i * kWords;
+            const bool method = isMethod(i);
+            if (words[0] == 0 && (method || words[BRONZE_ABI_IC_SET_MEGA_COUNT_WORD] == 0)) continue;
+            Site& site = m.ics[static_cast<uint32_t>(i)];
+            site.method = method;
+            if (method) {
+                auto addMethod = [&](uint64_t shW, uint64_t codeW, uint64_t arW) {
+                    if (shW == 0) return;
+                    if (!(shW & BRONZE_ABI_METHOD_IC_EXOTIC_BIT)) {
+                        const auto* sh = reinterpret_cast<const Shape*>(shW);
+                        noteShapeChain(sh);
+                        const bool slotForm = (arW >> BRONZE_ABI_METHOD_IC_SLOT_SHIFT) != 0;
+                        const std::string receiver =
+                            (slotForm && sh->used_as_prototype) ? std::string("*proto*") : shapeName(sh);
+                        site.facts.insert(Fact{slotForm ? "slot" : "direct", receiver,
+                                               resolveCallee(reinterpret_cast<const void*>(codeW)), {}});
+                    } else {
+                        foldMethodWay(site, shW, codeW, arW);
+                    }
+                };
+                addMethod(words[0], words[BRONZE_ABI_METHOD_IC_CODE_WORD], words[BRONZE_ABI_METHOD_IC_ARITY_WORD]);
+                addMethod(words[BRONZE_ABI_METHOD_IC_WAY1_SHAPE_WORD], words[BRONZE_ABI_METHOD_IC_WAY1_CODE_WORD],
+                          words[BRONZE_ABI_METHOD_IC_WAY1_ARITY_WORD]);
+            } else {
+                for (uint32_t w = 0; w < BRONZE_ABI_IC_WAYS; ++w) {
+                    const auto* way = reinterpret_cast<const InlineCache*>(words + w * (BRONZE_ABI_IC_ENTRY_SIZE / 8));
+                    if (way->cached_shape != nullptr && !way->isArrayMethod()) {
+                        noteShapeChain(way->cached_shape);
+                    }
+                }
+                foldProperty(site, words);
+            }
+        }
+    }
+    out.text = textOf(m);
+    return out;
 }
 
 }  // namespace bronze::runtime

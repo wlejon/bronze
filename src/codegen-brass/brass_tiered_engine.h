@@ -42,6 +42,11 @@ struct TieredEngineConfig {
     // its MIR counts what an ahead-of-time module made to be harvested
     // counts, and its IC identity names it for the harvest.
     bool harvestEvidence = false;
+    // Optional retained shared IL module for lazy AST body lowering and
+    // live-feedback Tier-2 specialization without cloning the whole IL twice.
+    std::shared_ptr<const il::Module> sharedIlModule;
+    // Enable live in-memory IC + slow-counter Tier-2 specialization when true.
+    bool enableLiveTier2Spec = false;
 };
 
 class BrassTieredProgram {
@@ -100,6 +105,10 @@ public:
     // Drops the optimizations queued for this program and waits out the one
     // being compiled; later tier-ups queue again. For a host about to exit.
     void stopBackgroundCompilation();
+    // Retains an opaque live Tier-2 specializer alive past dispatchTable_ teardown.
+    void setTier2SpecializerOwner(std::shared_ptr<void> owner) { tier2SpecializerOwner_ = std::move(owner); }
+    // Total property IC slots allocated in `__bronze_ic_table` (base + live Tier-2 slack).
+    uint32_t icSiteCapacity() const noexcept { return icSiteCapacity_; }
 
 private:
     friend class BrassTieredEngine;
@@ -115,6 +124,7 @@ private:
     bool perThreadData_ = false;
     bool hasEscapableCode_ = true;
     bool entersDirectly_ = false;
+    uint32_t icSiteCapacity_ = 0;
     std::vector<const void*> codeTokens_;
 
     // Destroyed in reverse: the dispatch table first
@@ -122,6 +132,7 @@ private:
     // image observes), then the MIR module, then the image the code refers to.
     std::unique_ptr<TieredProgramImage> image_;
     std::unique_ptr<brass::Module> mirModule_;
+    std::shared_ptr<void> tier2SpecializerOwner_;
     std::unique_ptr<brass::runtime::FunctionDispatchTable> dispatchTable_;
 };
 

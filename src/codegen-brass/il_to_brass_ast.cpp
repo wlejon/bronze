@@ -655,7 +655,7 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
 
 il2mir::BronzeFunction convertFunction(const il::Function& fn, size_t fnIdx,
                                        const std::vector<std::string>& uniqueNames, const LowerContext& ctx,
-                                       std::vector<uint32_t>* globalReadKeys);
+                                       std::vector<uint32_t>* globalReadKeys, bool skipBody = false);
 
 } // namespace
 
@@ -695,8 +695,9 @@ il2mir::BronzeModuleAST lowerToBrassAst(
         const size_t begin = count * chunk / threads;
         const size_t end = count * (chunk + 1) / threads;
         for (size_t fnIdx = begin; fnIdx < end; ++fnIdx) {
+            const bool skipBody = deferred && fnIdx < deferred->deferred.size() && deferred->deferred[fnIdx] != 0;
             ast.functions[fnIdx] = convertFunction(module.functions[fnIdx], fnIdx, uniqueNames, ctx,
-                                                   globalReadKeys ? &chunkKeys[chunk] : nullptr);
+                                                   globalReadKeys ? &chunkKeys[chunk] : nullptr, skipBody);
         }
     };
     if (threads == 1) {
@@ -739,7 +740,7 @@ namespace {
 
 il2mir::BronzeFunction convertFunction(const il::Function& fn, size_t fnIdx,
                                        const std::vector<std::string>& uniqueNames, const LowerContext& ctx,
-                                       std::vector<uint32_t>* globalReadKeys) {
+                                       std::vector<uint32_t>* globalReadKeys, bool skipBody) {
     {
         il2mir::BronzeFunction bfn;
         bfn.name = (fnIdx < uniqueNames.size() && !uniqueNames[fnIdx].empty())
@@ -782,6 +783,16 @@ il2mir::BronzeFunction convertFunction(const il::Function& fn, size_t fnIdx,
         }
 
         if (fn.blocks.empty()) return bfn;
+        if (skipBody) {
+            if (globalReadKeys) {
+                for (const auto& block : fn.blocks) {
+                    for (const auto& inst : block.instructions) {
+                        if (inst.op == il::Op::GlobalGet) globalReadKeys->push_back(inst.keyIndex);
+                    }
+                }
+            }
+            return bfn;
+        }
 
         bfn.blocks.reserve(fn.blocks.size());
         for (const auto& block : fn.blocks) {

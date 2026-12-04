@@ -385,6 +385,7 @@ private:
     uint64_t minEntries_ = kMinEntries;
     uint64_t totalWork_ = 0;  // the harvest's work, every counted function
     // Callee name -> function, built on first use (kNoFunction: ambiguous).
+    const std::unordered_map<std::string, uint32_t>* precomputedCalleeByName_ = nullptr;
     mutable bool namesBuilt_ = false;
     mutable std::unordered_map<std::string, uint32_t> harvestNames_;
     std::unique_ptr<StaticEvidence> static_;

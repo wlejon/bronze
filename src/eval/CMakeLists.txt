@@ -4,6 +4,7 @@ bronze_add_module(eval
         eval_front.cpp
         classic_script.cpp
         aot_module.cpp
+        jit_tier2_specializer.cpp
         code_cache.cpp
         bronze_c_api.cpp
     DEPS

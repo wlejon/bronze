@@ -56,6 +56,9 @@ struct SectionInputs {
     // Per function, its cell when it is interpreted (il2mir::TranslatorOptions
     // `interpreted`), or null for none: its code is a stub, no frame.
     const std::vector<uint32_t>* interpreted = nullptr;
+    // Extra IC sites reserved after `module.icSiteCount` for live Tier-2
+    // specialization fallback property ICs.
+    uint32_t extraIcSites = 0;
 };
 
 // Appends the bronze-owned sections to `obj`, in place:

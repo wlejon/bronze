@@ -553,7 +553,7 @@ void emitPcTablesAndCodeRanges(
 
 void emitDataSection(ObjectFile& obj, const std::string& entrySymbol, const il::Module& module,
                      size_t globalCacheCount, const std::vector<uint64_t>* slowArmed, size_t deoptWords,
-                     const std::vector<std::string>& entryCells) {
+                     const std::vector<std::string>& entryCells, uint32_t extraIcSites) {
     const std::string dataSecName = ".data";
     Section& dataSec = obj.get_or_create_section(
         dataSecName,
@@ -761,7 +761,7 @@ void emitDataSection(ObjectFile& obj, const std::string& entrySymbol, const il::
     // table's base.
     dataSec.align_to(64);
     const size_t icTableOffset = dataSec.data.size();
-    const size_t icSites = std::max<size_t>(module.icSiteCount, 1);
+    const size_t icSites = std::max<size_t>(static_cast<size_t>(module.icSiteCount) + extraIcSites, 1);
     const size_t icTableBytes = icSites * BRONZE_ABI_IC_SITE_SIZE;
     dataSec.data.resize(icTableOffset + icTableBytes, 0);
     defineSymbol(obj, moduleSymbolName(entrySymbol, "__bronze_ic_table"), dataIdx, icTableOffset,
@@ -916,7 +916,8 @@ void emitBronzeSections(ObjectFile& obj, const brass::Target& target, const Sect
     std::vector<std::string> entryCells;
     for (const uint32_t s : deopt.retirable) entryCells.push_back(in.uniqueNames[s]);
     emitDataSection(obj, entrySymbol, in.module, in.globalCacheCount, in.slowArmed,
-                    deopt.sites.empty() ? 0 : 2 * deopt.generics.size() + deopt.sites.size(), entryCells);
+                    deopt.sites.empty() ? 0 : 2 * deopt.generics.size() + deopt.sites.size(), entryCells,
+                    in.extraIcSites);
     demoteInternalSymbols(obj, entrySymbol);
     timer.mark("data section");
 

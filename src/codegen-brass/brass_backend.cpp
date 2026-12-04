@@ -516,7 +516,8 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     // be harvested (setHarvestEvidence). Which sites it counts goes into the
     // image beside the counters (buildObjectFile, buildDataImage).
     options.count_slow_sites =
-        !codegen::spentHarvest(module) && ((optimize && !inProcess_) || (inProcess_ && harvestEvidence_));
+        !codegen::spentHarvest(module) &&
+        ((optimize && !inProcess_) || (inProcess_ && (harvestEvidence_ || liveTier2Evidence_)));
     options.cache_evidence = options.count_slow_sites && (harvestEvidence_ || !module.harvestOutPath.empty());
     slowArmed_.reset();
     if (options.count_slow_sites && module.slowSiteCount != 0) {
@@ -540,7 +541,7 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     // (brass_backend_sections.cpp) is laid out to exactly this count, so brass
     // may address a site as `table + index * BRONZE_ABI_IC_SITE_SIZE` without
     // a check.
-    options.ic_site_count = module.icSiteCount;
+    options.ic_site_count = companion_ ? module.icSiteCount : (module.icSiteCount + extraIcSites_);
     options.method_ic_sites = companion_ ? companion_->methodIcSites : module.methodIcSites();
     if (companion_) {
         options.interpreted = companion_->interpreted;
@@ -607,10 +608,12 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
 
     // A companion decoded with its bodies deferred reads each when it is
     // first lowered: the IL body from the blob, then its brass AST.
+    // An in-process lazy tiered module with a retained shared IL module does
+    // the same directly from the IL blocks, skipping upfront Bronze AST
+    // construction for functions that never run.
+    codegen::DeferredBodies liveDeferred;
     const codegen::DeferredBodies* deferred =
         companion_ && !companion_->bodies.empty() ? &companion_->deferred : nullptr;
-    // The module and the inputs outlive the MIR module (the resolver's
-    // Companion owns all three), and the bodies are views into the image.
     if (deferred) {
         const il::Module* mod = &module;
         const codegen::ColdCompanionInputs* in = companion_;
@@ -620,6 +623,41 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
             std::string err;
             if (!il::deserializeBlocks(in->bodies[i], fn.blocks, err)) return false;
             out = codegen::lowerFunctionToBrassAst(*mod, fn, i, in->uniqueNames);
+            return true;
+        };
+    } else if (!companion_ && options.lazy_bodies && deferredIlModule_) {
+        const size_t n = module.functions.size();
+        liveDeferred.deferred.assign(n, 0);
+        liveDeferred.createFuncs.resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            const il::Function& fn = module.functions[i];
+            if (fn.isExternal || fn.blocks.empty() || uniqueNames[i] == "main" || fn.isCoroutineBody()) continue;
+            bool eager = false;
+            std::vector<std::pair<uint32_t, uint32_t>> cf;
+            for (const il::Block& blk : fn.blocks) {
+                for (const il::Instruction& inst : blk.instructions) {
+                    if (inst.op == il::Op::CoroStart || inst.op == il::Op::CoroSuspend ||
+                        inst.op == il::Op::ResumePoint) {
+                        eager = true;
+                        break;
+                    }
+                    if (inst.op == il::Op::CreateFunction) {
+                        cf.emplace_back(inst.calleeIndex, static_cast<uint32_t>(inst.immI32));
+                    }
+                }
+                if (eager) break;
+            }
+            if (!eager) {
+                liveDeferred.deferred[i] = 1;
+                liveDeferred.createFuncs[i] = std::move(cf);
+            }
+        }
+        deferred = &liveDeferred;
+        auto ilKeep = deferredIlModule_;
+        auto namesKeep = std::make_shared<std::vector<std::string>>(uniqueNames);
+        options.deferred_body = [ilKeep, namesKeep](size_t i, il2mir::BronzeFunction& out) {
+            if (i >= ilKeep->functions.size()) return false;
+            out = codegen::lowerFunctionToBrassAst(*ilKeep, ilKeep->functions[i], i, *namesKeep);
             return true;
         };
     }
@@ -842,7 +880,7 @@ brass::object::ObjectFile BrassBackend::buildDataImage(const il::Module& module,
     // rest into the loaded image: SlowArmedBits::attach).
     codegen::SectionInputs sectionInputs{module, uniqueNames, entrySymbol_, hostGlobals_,
                                          globalCacheCount, methodIcSites,
-                                         slowArmed_ ? &slowArmed_->words : nullptr};
+                                         slowArmed_ ? &slowArmed_->words : nullptr, nullptr, extraIcSites_};
     codegen::emitBronzeSections(obj, target_, sectionInputs, timer);
     return obj;
 }

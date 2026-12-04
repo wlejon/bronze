@@ -27,7 +27,10 @@
 // heap.
 
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace bronze {
@@ -97,5 +100,19 @@ int rtIcHarvestWriteAll();
 // The harvest of the module `identity` names, in the file format, after
 // folding this thread's live instances. Empty when it is not harvested.
 std::string rtIcHarvestText(const void* identity);
+
+// Non-destructive mutator-thread snapshot of selected IC and slow-site ranges
+// from a live in-process program, for live-feedback Tier-2 specialization.
+struct LiveHarvestSnapshot {
+    std::string text;
+    std::unordered_map<std::string, const Shape*> shapes;
+};
+LiveHarvestSnapshot rtIcHarvestSnapshotLive(
+    const uint64_t* icTable, uint64_t moduleIcSites, uint32_t moduleSlowSites, uint64_t digest,
+    const std::vector<uint64_t>& methodSites,
+    const std::vector<std::pair<uint32_t, uint32_t>>& icRanges,
+    const std::vector<std::pair<uint32_t, uint32_t>>& slowRanges,
+    uint32_t forceHotEntrySlowSite,
+    const std::function<std::string(const void*)>& extraCalleeName = {});
 
 }  // namespace bronze::runtime

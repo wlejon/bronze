@@ -91,6 +91,9 @@ public:
     // need (il2mir::TranslatorOptions::lazy_bodies). Only for a module run
     // unoptimized by brass's tiered pipeline.
     void setLazyBodies(bool on) { lazyBodies_ = on; }
+    // When set alongside lazyBodies_ in process, defers Bronze AST body
+    // construction for non-entry, non-coroutine functions until first use.
+    void setDeferredIlModule(std::shared_ptr<const il::Module> mod) { deferredIlModule_ = std::move(mod); }
     // The image is code for the life of the process (an executable, a shared
     // module, an AOT module image, a JIT program the process retains), so a
     // caller may enter its compiled functions directly (bronze_abi.h,
@@ -122,6 +125,12 @@ public:
     // harvested (eval::EvalOptions::harvestOutPath): every tier runs the
     // counting code, since all of them run the MIR it lowers into.
     void setHarvestEvidence(bool on) { harvestEvidence_ = on; }
+    // Live in-process Tier-2 specialization: count slow arms & entry/loop sites
+    // so hot functions can be specialized from live in-memory feedback.
+    void setLiveTier2Evidence(bool on) { liveTier2Evidence_ = on; }
+    // Reserve extra zeroed IC sites in `__bronze_ic_table` / `__bronze_ic_hot`
+    // for live Tier-2 specialization fallback arms.
+    void setExtraIcSites(uint32_t extra) { extraIcSites_ = extra; }
     // The last buildMirModule's armed bitmap (il2mir::SlowArmedBits), null
     // when its code counts nothing: an in-process image attaches its own
     // words to it once loaded, since lazy bodies arm their sites later.
@@ -169,12 +178,15 @@ private:
     bool lazyBodies_ = false;
     bool directCallees_ = false;
     bool harvestEvidence_ = false;
+    bool liveTier2Evidence_ = false;
+    uint32_t extraIcSites_ = 0;
     size_t buildThreads_ = 0;
     brass::Target target_ = brass::Target::host();
     brass::object::MachOBuildVersion machoVersion_;
     std::vector<std::string> hostGlobals_;
     std::vector<std::string>* emittedPathsOut_ = nullptr;
     bool inProcess_ = false;
+    std::shared_ptr<const il::Module> deferredIlModule_;
     // The slow sites the last buildMirModule's lowering armed with a counter
     // (il2mir::TranslatorOptions `slow_armed`), for buildObjectFile to lay out
     // before the counters; null when it counted none.

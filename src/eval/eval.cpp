@@ -24,6 +24,7 @@
 #include "embed/embed.h"
 #include "eval/code_cache.h"
 #include "eval/eval_internal.h"
+#include "eval/jit_tier2_specializer.h"
 #include "lex/lexer.h"
 #include "modules/modules.h"
 #include "lower/lower.h"
@@ -342,25 +343,32 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     config.perThreadModuleData = share;
     // The programs runProgramAndCollectResult retains: what a host loads as a
     // module, or shares across threads, or asks to keep.
-    config.livesForProcess = options.moduleHandleOut != nullptr || share || options.livesForProcess;
-    config.harvestEvidence = evidence;
-
-    if (standaloneJit && !evidence && ilModule->functions.size() <= 3200) {
-        const size_t nFns = ilModule->functions.size();
+    const bool forceLiveTier2 = std::getenv("BRONZE_FORCE_LIVE_TIER2") != nullptr;
+    const bool smallUpfrontOpt =
+        standaloneJit && !evidence && !forceLiveTier2 && ilModule->functions.size() <= 200;
+    if (smallUpfrontOpt) {
         opt::OptimizeOptions optOpts;
         optOpts.verify = false;
         optOpts.diags = &diags;
         optOpts.speculate.staticFallback = true;
         optOpts.speculate.compactStaticForJit = true;
-        optOpts.inlining.enabled = (nFns <= 600);
-        optOpts.redundancyOnlySpeculated = (nFns > 600);
+        optOpts.inlining.enabled = true;
         const opt::OptimizeResult optRes = opt::optimizeModule(*ilModule, nullptr, optOpts);
         if (!optRes.ok) return nullptr;
         timer.mark("opt");
     }
 
-    std::unique_ptr<BrassTieredProgram> compiled = BrassTieredEngine(config).compile(*ilModule, diags);
+    config.livesForProcess = options.moduleHandleOut != nullptr || share || options.livesForProcess;
+    config.harvestEvidence = evidence;
+    config.enableLiveTier2Spec = standaloneJit && !evidence && !smallUpfrontOpt;
+    std::shared_ptr<const il::Module> sharedIl(ilModule.release());
+    config.sharedIlModule = sharedIl;
+
+    std::unique_ptr<BrassTieredProgram> compiled = BrassTieredEngine(config).compile(*sharedIl, diags);
     if (!compiled) return nullptr;
+    if (config.enableLiveTier2Spec && !config.perThreadModuleData) {
+        installLiveTier2Specializer(*compiled, sharedIl, entrySym);
+    }
     std::shared_ptr<BrassTieredProgram> program(
         compiled.release(), [](BrassTieredProgram* p) {
             if (!p) return;
@@ -379,7 +387,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     // it instead. A compile against a captured manifest may be on a thread
     // with no registry at all: the running thread binds it instead
     // (runCompiledScript).
-    if (!ilModule->nativeImports.empty()) {
+    if (!sharedIl->nativeImports.empty()) {
         if (in.deferNativeBind) {
             res.deferredNativeTable = entrySym + "_native_imports";
         } else {

@@ -64,7 +64,7 @@ bool jitVerifiesMir() {
 
 // The pipeline's configuration: Fast Tier-0 interpreter with background Tier-1
 // and Tier-2 compilation + OSR.
-brass::runtime::TieringConfig defaultTieringConfig() {
+brass::runtime::TieringConfig defaultTieringConfig(bool liveTier2Spec) {
     brass::runtime::TieringConfig config;
     config.set_tier0_interpreter(brass::runtime::Tier0Interpreter::Fast);
     // Optimized code is built off the mutator, on the process's one compile
@@ -75,6 +75,14 @@ brass::runtime::TieringConfig defaultTieringConfig() {
     // ready.
     config.enable_background_compile = true;
     config.enable_background_tier1 = true;
+    // With live-IC Tier-2 specialization, avoid compiling one-shot cold setup
+    // functions on first native call, compile warm functions at 15 calls, and
+    // promote genuinely hot functions at 1500 calls.
+    if (liveTier2Spec) {
+        config.native_call_requests_tier1 = false;
+        config.invocation_tier1_threshold = 15;
+        config.invocation_tier2_threshold = 1500;
+    }
     // A failed guard of brass's own tier-2 code finishes its call in Tier 0
     // (a loop in it interpreted to the end), and code whose guards failed
     // twice is dropped rather than paying three more.
@@ -211,7 +219,10 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     // Build a function's MIR when it first runs, or when a tier-up copies it:
     // a large program's load lowers what its start needs, not every function.
     backend.setLazyBodies(true);
+    if (config_.sharedIlModule) backend.setDeferredIlModule(config_.sharedIlModule);
     backend.setHarvestEvidence(config_.harvestEvidence);
+    const uint32_t extraIcSites = (config_.enableLiveTier2Spec && !perThreadData) ? 4096u : 0u;
+    if (extraIcSites != 0) backend.setExtraIcSites(extraIcSites);
 
     bool hasEscapable = false;
     for (const auto& fn : module.functions) {
@@ -225,6 +236,7 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     prog->perThreadData_ = perThreadData;
     prog->hasEscapableCode_ = hasEscapable;
     prog->entersDirectly_ = entersDirectly;
+    prog->icSiteCapacity_ = module.icSiteCount + extraIcSites;
 
     // The module's writable tables are per thread (bronze_module_instance):
     // one compiled program runs on any number of threads, each with its own
@@ -247,7 +259,7 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     // `ulimit -s`.
     brass::FastInterpreter::set_default_max_call_depth(SIZE_MAX);
     brass::runtime::MultiTierPipeline& pipeline = prog->dispatchTable().pipeline();
-    pipeline.initialize(defaultTieringConfig());
+    pipeline.initialize(defaultTieringConfig(config_.enableLiveTier2Spec));
     registerBronzeMultiTierSymbols(pipeline);
     // Tier-up and OSR code run the optimizer one function (or one loop's entry) at a time.
     pipeline.set_tier2_passes(backend.tierUpPasses());
@@ -275,7 +287,9 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     prog->codeTokens_.push_back(&prog->dispatchTable());
     for (const brass::Function* fn : prog->mirModule_->functions()) {
         if (!fn || !fn->has_body()) continue;
-        if (fn->name().rfind("__bronze_", 0) == 0 && fn->name().find("_stub") != std::string_view::npos) {
+        if (fn->name().rfind("__bronze_", 0) == 0 &&
+            (fn->name().find("_stub") != std::string_view::npos ||
+             fn->name().find("_trampoline") != std::string_view::npos)) {
             pipeline.compile_and_install_tier1(fn->name(), fn);
         }
         if (void* addr = pipeline.function_address(fn->name(), fn)) {

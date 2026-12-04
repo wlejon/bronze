@@ -39,6 +39,10 @@ void rtShapeCellsNoteShape(const Shape* shape);
 // vetted before their first instance runs).
 void rtShapeCellsWarmPendingChildren(Shape* root);
 
+// Whether `shape` satisfies the ShapeCell loader contract (plain, shared,
+// non-prototype, non-dictionary, string keys, no object-only slots).
+bool rtShapeCellEligible(const Shape* shape);
+
 // A module going away: its pending cells are forgotten (their memory may be
 // freed next). By the data range it occupied, or by its module epoch.
 void rtShapeCellsDropWithin(const void* begin, size_t size);

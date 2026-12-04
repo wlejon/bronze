@@ -33,6 +33,8 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "il/il.h"
@@ -60,6 +62,13 @@ struct SpeculateOptions {
     // diamonds compact (loop/helper-only, lower slot cap) and skip redundant
     // S+ cloning so live background Tier-2/OSR compiles stay fast.
     bool compactStaticForJit = false;
+    // Live in-process Tier-2 specialization: emit a single conservative S
+    // copy with non-leaving ShapeHasOwn/genericArm fallbacks on property
+    // sites and skip neverEntered leaves.
+    bool liveTier2Conservative = false;
+    // Optional precomputed callee map (harvest name -> IL function index)
+    // for sliced Tier-2 modules without sourceTexts.
+    const std::unordered_map<std::string, uint32_t>* precomputedCalleeByName = nullptr;
 };
 
 struct SpeculateStats {

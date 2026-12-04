@@ -157,6 +157,8 @@ void fill(uint64_t* cell, const Shape* shape) {
 
 }  // namespace
 
+bool rtShapeCellEligible(const Shape* shape) { return eligible(shape); }
+
 void rtShapeCellsNoteShape(const Shape* shape) {
     Registry& r = t_cells;
     if (r.pending.empty() || shape == nullptr || !eligible(shape)) return;

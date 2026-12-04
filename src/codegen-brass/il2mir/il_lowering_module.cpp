@@ -377,8 +377,9 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         // A native import (no body) takes and returns raw bits; a compiled
         // function passes its dynamic values tagged. A companion's functions
         // other than its own are the image's, compiled ones included.
-        const bool elsewhere = options_.companion && !options_.is_interpreted(i);
-        const bool raw = options_.companion ? fn_ast.is_import : fn_ast.blocks.empty();
+        const bool elsewhere = (options_.companion && !options_.is_interpreted(i)) ||
+                               (fn_ast.blocks.empty() && !fn_ast.body_deferred && !fn_ast.is_import);
+        const bool raw = fn_ast.is_import;
         const bool external = elsewhere || raw;
         std::vector<Type> param_types;
         // A coroutine body declares its frame as a leading parameter, which
@@ -411,8 +412,8 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
 
     // The module's stubs: the trampoline protected blocks enter code through
     // (il_call_entry.h) and the property stubs (il_prop_stubs.h). A
-    // companion calls its image's.
-    if (!options_.companion) {
+    // companion or Tier-2 sub-module calls its image's.
+    if (!options_.companion && !options_.skip_module_stubs) {
         auto make_stub = [&](const std::string& name, Type ret, Span<const Type> params) {
             Function* s = mod->create_function(name, ret, params);
             s->set_allow_tail_calls(true);

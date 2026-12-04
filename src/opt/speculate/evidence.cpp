@@ -40,7 +40,7 @@ std::optional<SitePlan> planPropAdd(const std::string& toName, const std::string
 
 Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, const SpeculateOptions& options,
                    SpeculateStats& stats)
-    : module_(module), profile_(profile) {
+    : module_(module), profile_(profile), precomputedCalleeByName_(options.precomputedCalleeByName) {
     if (const spec::Harvest* h = profile.harvest()) {
         // A harvest is a table by IC and slow-site position: it says
         // something about this build only if that build numbered its sites as

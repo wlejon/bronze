@@ -165,18 +165,21 @@ std::unique_ptr<TieredProgramImage> TieredProgramImage::load(const brass::object
     }
     timer.mark("load object");
 
-    // Every tier resolves the program's data symbols here.
+    // Every tier resolves the program's data symbols here (batched under one lock).
+    std::vector<std::pair<std::string_view, void*>> dataSyms;
+    dataSyms.reserve(image.symbols.size() + 1);
     for (const auto& sym : image.symbols) {
         if (sym.section_index < 0) continue;
-        if (void* addr = data.get_symbol_address(sym.name)) pipeline.register_external_symbol(sym.name, addr);
+        if (void* addr = data.get_symbol_address(sym.name)) dataSyms.emplace_back(sym.name, addr);
     }
     // The entry's key table under the name il2mir gives it for a default
     // entry, which an object file's emitter renames.
     const std::string keySymbol =
         (entrySymbol == "bronze_main") ? "bronze_main_key_constants" : (entrySymbol + "_key_constants");
     if (void* keys = data.get_symbol_address(keySymbol)) {
-        pipeline.register_external_symbol("bronze_main_key_constants", keys);
+        dataSyms.emplace_back("bronze_main_key_constants", keys);
     }
+    pipeline.register_external_symbols(dataSyms);
 
     brass::codegen::JitExecutionEngine* engine = self->data_.get();
     self->lookup_ = [engine](std::string_view name) { return engine->get_symbol_address(name); };
@@ -250,6 +253,16 @@ void* TieredProgramImage::symbolAddress(std::string_view name) const {
 }
 
 const bronze_fn_desc* TieredProgramImage::descriptorOf(std::string_view mirName) const {
+    constexpr std::string_view kTwinSuffix = "__twin";
+    if (mirName.size() > kTwinSuffix.size() &&
+        mirName.compare(mirName.size() - kTwinSuffix.size(), kTwinSuffix.size(), kTwinSuffix) == 0) {
+        mirName.remove_suffix(kTwinSuffix.size());
+    }
+    constexpr std::string_view kGenericT2Suffix = "$generic_t2";
+    if (mirName.size() > kGenericT2Suffix.size() &&
+        mirName.compare(mirName.size() - kGenericT2Suffix.size(), kGenericT2Suffix.size(), kGenericT2Suffix) == 0) {
+        mirName.remove_suffix(kGenericT2Suffix.size());
+    }
     // Looked up on first ask rather than for all of a program's functions at
     // load: most never install code, and the load is on the page's critical
     // path. Asked from the mutator and from background compile threads.

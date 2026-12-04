@@ -308,6 +308,11 @@ std::string Evidence::sourceText(const il::Function& fn) const {
 // typeFeedbackCodeName). A name matching two functions (one source range
 // lowered twice) names neither.
 uint32_t Evidence::calleeByHarvestName(const std::string& name) const {
+    if (precomputedCalleeByName_ != nullptr) {
+        if (auto it = precomputedCalleeByName_->find(name); it != precomputedCalleeByName_->end()) {
+            return it->second;
+        }
+    }
     buildCalleeNames();
     auto it = harvestNames_.find(name);
     return it == harvestNames_.end() ? kNoFunction : it->second;

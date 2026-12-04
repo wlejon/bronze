@@ -202,6 +202,9 @@ struct TranslatorOptions {
     // The module runs in this process (brass's tiered pipeline), so its code
     // may hold this process's addresses (il_property.h set_in_process).
     bool in_process = false;
+    // Skip emitting the module-level `__bronze_*_stub` / trampoline bodies
+    // when lowering a Tier-2 sub-module that links to the main module's stubs.
+    bool skip_module_stubs = false;
     // The module's shape cells (il.h Module::shapeCells): `shape.cell n`
     // reads word n of `__bronze_shape_cells`, which the entry registers with
     // the runtime with the cells' keys (il_abi.h kShapeCellsSymbol).
