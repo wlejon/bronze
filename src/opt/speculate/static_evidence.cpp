@@ -62,8 +62,12 @@ void recordSlot(std::vector<std::pair<int32_t, uint32_t>>& slots, bool& conflict
 
 }  // namespace
 
-StaticEvidence::StaticEvidence(const il::Module& module, uint32_t maxKernels, bool compactForJit)
-    : module_(module), maxKernels_(maxKernels), compactForJit_(compactForJit) {
+StaticEvidence::StaticEvidence(const il::Module& module, uint32_t maxKernels, bool compactForJit,
+                               bool allowNonLoopHelpers)
+    : module_(module),
+      maxKernels_(maxKernels),
+      compactForJit_(compactForJit),
+      allowNonLoopHelpers_(allowNonLoopHelpers) {
     scanModuleFacts();
     scanProtoMethods();
     scanConstructorsAndReturns();
@@ -649,7 +653,7 @@ void StaticEvidence::selectEligibleFunctions() {
         const DomTree dom(cfg);
         const LoopForest loops(cfg, dom);
         const bool hasLoops = !loops.loops().empty();
-        if (!hasLoops && (compactForJit_ || fnInstCount < 20 || fnInstCount > 400)) continue;
+        if (!hasLoops && (!allowNonLoopHelpers_ || compactForJit_ || fnInstCount < 20 || fnInstCount > 400)) continue;
 
         std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
         std::vector<int32_t> depths;

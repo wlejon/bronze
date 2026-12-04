@@ -25,7 +25,7 @@ inline constexpr int32_t kNoViewKind = -2;
 class StaticEvidence {
 public:
     explicit StaticEvidence(const il::Module& module, uint32_t maxKernels = 0,
-                            bool compactForJit = false);
+                            bool compactForJit = false, bool allowNonLoopHelpers = false);
 
     bool isEligible(uint32_t fn) const {
         return fn < eligible_.size() && eligible_[fn] != 0;
@@ -161,6 +161,7 @@ private:
     const il::Module& module_;
     uint32_t maxKernels_ = 0;
     bool compactForJit_ = false;
+    bool allowNonLoopHelpers_ = false;
     std::vector<int32_t> fnEnvDepthToMod_;
     std::unordered_map<uint32_t, EnvSlotFact> envSlots_;
     std::unordered_map<uint32_t, PropFact> propFacts_;

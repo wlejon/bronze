@@ -169,8 +169,9 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
     BasicBlock* bb_hit = b.append_block(prefix + "_hit");
     BasicBlock* bb_not_arr = b.append_block(prefix + "_notarr");
     BasicBlock* bb_view = b.append_block(prefix + "_view");
-    const bool inline_str = !in_process_ || inline_elem_fast_paths_;
-    const bool inline_view = !arm_mark_fn_;
+    const bool allow_inline_elem = !in_process_ || inline_elem_fast_paths_;
+    const bool inline_str = allow_inline_elem;
+    const bool inline_view = allow_inline_elem && !arm_mark_fn_;
     BasicBlock* bb_not_obj = inline_str ? b.append_block(prefix + "_notobj") : nullptr;
     BasicBlock* bb_obj_idx = (bb_not_obj && ei.ok) ? b.append_block(prefix + "_objidx") : nullptr;
     BasicBlock* bb_slow = b.append_block(prefix + "_slow");
@@ -441,7 +442,8 @@ void PropertyLoweringHelper::lower_elem_set(Builder& b, Value* obj, Value* index
         b.build_br_if(b.build_eq(header, b.build_iconst_i32(kTypedArrayHeaderLow)), bb_view, bb_slow);
         b.position_at_end(bb_view);
         mark_view_arm(*this, b, ptr, ei.idx, prefix);
-        if (!arm_mark_fn_) {
+        const bool inline_view = (!in_process_ || inline_elem_fast_paths_) && !arm_mark_fn_;
+        if (inline_view) {
             lower_view_set_fast(b, obj, ptr, ei.idx, index, val, strict, bb_done, prefix);
         } else {
             b.build_call(stub_sym(kViewSetStub), Type::void_type(),

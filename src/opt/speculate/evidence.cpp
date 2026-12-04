@@ -65,8 +65,9 @@ Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, c
     if (options.minEntries != 0) minEntries_ = options.minEntries;
     liveTier2Conservative_ = options.liveTier2Conservative;
     if (options.staticFallback && (harvest_ != nullptr || profile.harvest() == nullptr)) {
-        static_ = std::make_unique<StaticEvidence>(module_, options.maxStaticKernels,
-                                                   options.compactStaticForJit);
+        static_ = std::make_unique<StaticEvidence>(
+            module_, options.maxStaticKernels, options.compactStaticForJit,
+            harvest_ != nullptr && !options.liveTier2Conservative);
     }
 }
 
@@ -187,7 +188,7 @@ std::optional<FunctionPlan> Evidence::plan(uint32_t fnIndex) const {
     }
     FunctionPlan out;
     out.function = fnIndex;
-    out.fromStaticFallback = (harvest_ != nullptr && fallback);
+    out.fromStaticFallback = fallback;
     for (BlockId b = 0; b < fn.blocks.size(); ++b) {
         if (!mayPlaceResumePoint(fn, b)) continue;
         const auto& insts = fn.blocks[b].instructions;
