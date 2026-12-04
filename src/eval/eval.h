@@ -308,4 +308,11 @@ BRONZE_EMBED_API LoadedModule loadModule(std::string_view source, const EvalOpti
 // as a JIT program's code does: closures hold raw pointers into it.
 BRONZE_EMBED_API embed::CallResult runModule(const LoadedModule& module, const EvalOptions& options);
 
+// Merges two type-feedback harvest files (`priorPath` and `currentPath`) when
+// both share the same IC layout digest and writes the merged profile to
+// `outPath`. Returns true on a successful merge; returns false (leaving
+// `outPath` untouched) if either file cannot be loaded or their digests differ.
+BRONZE_EMBED_API bool mergeFeedbackProfiles(const std::string& priorPath, const std::string& currentPath,
+                                            const std::string& outPath);
+
 }  // namespace bronze::eval

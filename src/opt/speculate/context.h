@@ -76,6 +76,9 @@ struct RewriteContext {
     // rewrite allows to leave (GuardBuilder::genericArm) leaves for an
     // optimistic point instead. `optimisticExits` counts the exits so made.
     bool optimistic = false;
+    // True when rewriting conservative S alongside an optimistic copy S+:
+    // shape misses in S fall back in place instead of retiring S to G.
+    bool hasOptimisticTwin = false;
     uint32_t optimisticExits = 0;
     // A fresh inline-cache index for a generic read a rewrite adds (the
     // method call's callee fetch): appended past the module's count, never

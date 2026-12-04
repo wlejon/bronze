@@ -61,6 +61,64 @@ void rewritePropSlot(RewriteContext& ctx, const SitePlan& plan) {
                  : site.op == il::Op::PropGet && site.type == il::Type::Dynamic && site.result != il::kNoValue);
     const ValueId object = site.operands[0];
 
+    // Optimistic single-slot leaving fast path in S+: when all sampled ways hit
+    // one slot with zero uncached receivers, guard directly to an optimistic
+    // exit with no rejoining genericArm so redundancy/LICM keep shape/heap facts
+    // intact across consecutive AST property accesses. Conservative S still keeps
+    // the non-leaving genericArm below.
+    if (ctx.optimistic && plan.cleanSlotOnly && plan.shapes.size() == 1 && !plan.absent) {
+        const int32_t slot = plan.shapes[0].slot;
+        const bool number = !write && plan.shapes[0].number;
+        const BlockId exit = b.exitBeforeOptimistic();
+        b.guardTo(b.emit(il::Op::IsObject, il::Type::Bool, {object}), true, exit);
+        const ValueId shape = b.emit(il::Op::LoadShape, il::Type::Ptr, {object});
+        auto hasOwnOpt = [&](int32_t mode) {
+            il::Instruction test;
+            test.op = il::Op::ShapeHasOwn;
+            test.type = il::Type::Bool;
+            test.operands = {shape};
+            test.immI32 = (slot << il::kHasOwnSlotShift) | mode;
+            test.keyIndex = site.keyIndex;
+            return b.emitInst(std::move(test));
+        };
+        if (!write) {
+            b.guardTo(hasOwnOpt(number ? il::kHasOwnNumber : 0), true, exit);
+            il::Instruction access;
+            access.op = il::Op::SlotLoad;
+            access.type = il::Type::Dynamic;
+            access.operands = {object};
+            access.immI32 = slot;
+            if (number) {
+                access.boxType = il::Type::F64;
+                ++ctx.stats.numberSlotReads;
+            }
+            b.emitResult(std::move(access));
+        } else {
+            b.guardTo(hasOwnOpt(il::kHasOwnWrite | il::kHasOwnNumber), true, exit);
+            const BlockId hit = b.newBlock();
+            const BlockId boxed = b.newBlock();
+            b.branch(b.emit(il::Op::IsNumber, il::Type::Bool, {site.operands[1]}), hit, {}, boxed, {});
+            b.moveTo(boxed);
+            b.guardTo(hasOwnOpt(il::kHasOwnWrite), true, exit);
+            b.jump(hit, {});
+            b.moveTo(hit);
+            il::Instruction access;
+            access.op = il::Op::SlotStore;
+            access.type = il::Type::Void;
+            access.operands = {object, site.operands[1]};
+            access.immI32 = slot;
+            b.emitInst(std::move(access));
+        }
+        b.finish();
+        if (write) {
+            ++ctx.stats.propWrites;
+        } else {
+            ++ctx.stats.propReads;
+        }
+        ++ctx.stats.propSlotKeyed;
+        return;
+    }
+
     const BlockId join = b.newBlock();
     const BlockId other = b.genericArm(join, {}, /*mayLeave=*/false);
     if (!write) b.resultParam(join);

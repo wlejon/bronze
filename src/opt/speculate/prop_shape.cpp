@@ -131,8 +131,22 @@ void emitSlotDispatch(GuardBuilder& b, const SitePlan& plan, ValueId object,
     const bool set = plan.shapeSet == ShapeSetRole::Lead ||
                      (plan.shapeSet == ShapeSetRole::Follow && groups.size() == 1);
 
-    const ValueId shape = emitShapeOf(b, object);
     const BlockId join = b.newBlock();
+    BlockId other = il::kNoBlock;
+    ValueId shape = il::kNoValue;
+    if (b.context().optimistic) {
+        const BlockId exit = b.exitBeforeOptimistic();
+        b.guardTo(b.emit(il::Op::IsObject, il::Type::Bool, {object}), true, exit);
+        shape = b.emit(il::Op::LoadShape, il::Type::Ptr, {object});
+    } else if (b.context().hasOptimisticTwin) {
+        other = b.genericArm(join, {}, /*mayLeave=*/false);
+        const BlockId loadBlk = b.newBlock();
+        b.branch(b.emit(il::Op::IsObject, il::Type::Bool, {object}), loadBlk, {}, other, {});
+        b.moveTo(loadBlk);
+        shape = b.emit(il::Op::LoadShape, il::Type::Ptr, {object});
+    } else {
+        shape = emitShapeOf(b, object);
+    }
     std::vector<BlockId> accesses;
     for (size_t g = 0; g < groups.size(); ++g) accesses.push_back(b.newBlock());
     auto groupOf = [&](const std::string& key) {
@@ -149,11 +163,19 @@ void emitSlotDispatch(GuardBuilder& b, const SitePlan& plan, ValueId object,
         for (const ShapeSlot& s : plan.shapes) keys.push_back(s.key);
         const ValueId in = emitShapeIn(b, shape, keys);
         if (plan.shapeSet == ShapeSetRole::Lead) {
-            b.guard(in);
+            if (b.context().optimistic) {
+                b.guardTo(in, true, b.exitBeforeOptimistic());
+            } else if (b.context().hasOptimisticTwin) {
+                const BlockId pass = b.newBlock();
+                b.branch(in, pass, {}, other, {});
+                b.moveTo(pass);
+            } else {
+                b.guard(in);
+            }
         } else {
-            const BlockId other = b.genericArm(join, {}, true);
+            const BlockId miss = other != il::kNoBlock ? other : b.genericArm(join, {}, true);
             const BlockId pass = b.newBlock();
-            b.branch(in, pass, {}, other, {});
+            b.branch(in, pass, {}, miss, {});
             b.moveTo(pass);
         }
         for (size_t g = 0; g + 1 < groups.size(); ++g) {
@@ -163,10 +185,10 @@ void emitSlotDispatch(GuardBuilder& b, const SitePlan& plan, ValueId object,
         }
         if (groups.size() == 1) b.jump(accesses[0]);
     } else {
-        const BlockId other = b.genericArm(join, {}, true);
+        const BlockId miss = other != il::kNoBlock ? other : b.genericArm(join, {}, true);
         for (size_t i = 0; i < plan.shapes.size(); ++i) {
             const bool last = i + 1 == plan.shapes.size();
-            const BlockId next = last ? other : b.newBlock();
+            const BlockId next = last ? miss : b.newBlock();
             b.branch(emitShapeIs(b, shape, plan.shapes[i].key), groupOf(plan.shapes[i].key), {}, next, {});
             if (!last) b.moveTo(next);
         }

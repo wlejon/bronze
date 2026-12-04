@@ -4,7 +4,12 @@
 #include <charconv>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <sstream>
+#include <unordered_set>
+
+#include "abi/bronze_abi.h"
+#include "il/feedback_site.h"
 
 namespace bronze::spec {
 
@@ -375,6 +380,187 @@ std::string TypeProfile::serialize() const {
         rows(harvest_->objects, "objects", harvest_->nonObject, "nonobject");
     }
     return out;
+}
+
+namespace {
+
+uint64_t satAdd(uint64_t a, uint64_t b) {
+    const uint64_t lim = std::numeric_limits<uint64_t>::max();
+    return a > lim - b ? lim : a + b;
+}
+
+std::vector<std::string> extractShapeKeys(std::string_view receiver) {
+    std::vector<std::string> keys;
+    const size_t open = receiver.find('{');
+    const size_t close = receiver.rfind('}');
+    if (open == std::string_view::npos || close == std::string_view::npos || close <= open + 1) return keys;
+    std::string_view body = receiver.substr(open + 1, close - open - 1);
+    if (body == "dict") return keys;
+    size_t pos = 0;
+    while (pos < body.size()) {
+        const size_t comma = body.find(',', pos);
+        std::string_view item = body.substr(pos, comma == std::string_view::npos ? std::string_view::npos : comma - pos);
+        while (!item.empty() && (item.front() == '%' || item.front() == '@' || item.front() == '~' || item.front() == '!')) {
+            item.remove_prefix(1);
+        }
+        keys.emplace_back(item);
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return keys;
+}
+
+void mergeReprTable(std::map<std::string, std::vector<uint32_t>>& dst,
+                    const std::map<std::string, std::vector<uint32_t>>& src,
+                    std::set<std::string>& dstExcluded, const std::set<std::string>& srcExcluded,
+                    const std::unordered_set<std::string>& recvA, const std::unordered_set<std::string>& recvB,
+                    bool measuredA, bool measuredB) {
+    dstExcluded.insert(srcExcluded.begin(), srcExcluded.end());
+    if (measuredA && measuredB) {
+        for (const std::string& r : recvA) {
+            if (recvB.count(r) == 0) continue;
+            auto itA = dst.find(r);
+            auto itB = src.find(r);
+            const std::vector<uint32_t> empty;
+            const std::vector<uint32_t>& aPos = itA != dst.end() ? itA->second : empty;
+            const std::vector<uint32_t>& bPos = itB != src.end() ? itB->second : empty;
+            std::vector<uint32_t> inter;
+            std::vector<uint32_t> diff;
+            for (uint32_t p : aPos) {
+                if (std::find(bPos.begin(), bPos.end(), p) != bPos.end()) inter.push_back(p);
+                else diff.push_back(p);
+            }
+            for (uint32_t p : bPos) {
+                if (std::find(aPos.begin(), aPos.end(), p) == aPos.end()) diff.push_back(p);
+            }
+            if (!diff.empty()) {
+                const std::vector<std::string> keys = extractShapeKeys(r);
+                for (uint32_t p : diff) {
+                    if (p < keys.size() && !keys[p].empty()) dstExcluded.insert(keys[p]);
+                }
+            }
+            if (inter.empty()) {
+                if (itA != dst.end()) dst.erase(itA);
+            } else {
+                dst[r] = std::move(inter);
+            }
+        }
+        for (const auto& [r, pos] : src) {
+            if (recvA.count(r) == 0 && !pos.empty()) dst[r] = pos;
+        }
+    } else if (!measuredA && measuredB) {
+        dst = src;
+        for (const std::string& r : recvA) {
+            const std::vector<std::string> keys = extractShapeKeys(r);
+            const auto it = dst.find(r);
+            for (size_t p = 0; p < keys.size(); ++p) {
+                if (keys[p].empty()) continue;
+                if (it == dst.end() || std::find(it->second.begin(), it->second.end(), p) == it->second.end()) {
+                    dstExcluded.insert(keys[p]);
+                }
+            }
+        }
+    } else if (measuredA && !measuredB) {
+        for (const std::string& r : recvB) {
+            const std::vector<std::string> keys = extractShapeKeys(r);
+            const auto it = dst.find(r);
+            for (size_t p = 0; p < keys.size(); ++p) {
+                if (keys[p].empty()) continue;
+                if (it == dst.end() || std::find(it->second.begin(), it->second.end(), p) == it->second.end()) {
+                    dstExcluded.insert(keys[p]);
+                }
+            }
+        }
+    }
+}
+
+}  // namespace
+
+bool Harvest::merge(const Harvest& other) {
+    if (digest != other.digest || sites != other.sites) return false;
+    if (slowSites != 0 && other.slowSites != 0 && slowSites != other.slowSites) return false;
+
+    if (slowSites == 0) slowSites = other.slowSites;
+    if (slowArmed.size() < other.slowArmed.size()) slowArmed.resize(other.slowArmed.size(), 0);
+    for (size_t i = 0; i < other.slowArmed.size(); ++i) slowArmed[i] |= other.slowArmed[i];
+
+    // Track slow-site turn words paired with `last` or `callees` so identical
+    // single-target observations across runs preserve `turns == 1`.
+    std::unordered_set<uint32_t> handledTurnWords;
+    auto mergeSingleTargetMap = [&](std::map<uint32_t, std::string>& dstMap,
+                                    const std::map<uint32_t, std::string>& srcMap) {
+        std::unordered_set<uint32_t> keys;
+        for (const auto& [idx, _] : dstMap) keys.insert(idx);
+        for (const auto& [idx, _] : srcMap) keys.insert(idx);
+        for (uint32_t idx : keys) {
+            if (idx % il::kSlowSiteArms != il::kLastShapeArm) continue;
+            const uint32_t turnIdx = idx - il::kLastShapeArm + il::kShapeTurnArm;
+            handledTurnWords.insert(turnIdx);
+            const auto itA = dstMap.find(idx);
+            const auto itB = srcMap.find(idx);
+            const auto tA = slow.find(turnIdx);
+            const auto tB = other.slow.find(turnIdx);
+            const uint64_t aTurns = tA != slow.end() ? tA->second : 0;
+            const uint64_t bTurns = tB != other.slow.end() ? tB->second : 0;
+            if (itA == dstMap.end()) {
+                dstMap[idx] = itB->second;
+                if (bTurns != 0) slow[turnIdx] = bTurns;
+            } else if (itB != srcMap.end()) {
+                if (aTurns == 1 && bTurns == 1 && itA->second == itB->second && itA->second != "*other*") {
+                    slow[turnIdx] = 1;
+                } else {
+                    dstMap[idx] = itB->second;
+                    slow[turnIdx] = satAdd(aTurns, bTurns);
+                }
+            }
+        }
+    };
+    mergeSingleTargetMap(last, other.last);
+    mergeSingleTargetMap(callees, other.callees);
+    for (const auto& [idx, count] : other.slow) {
+        if (handledTurnWords.count(idx) != 0) continue;
+        slow[idx] = satAdd(slow[idx], count);
+    }
+
+    std::unordered_set<std::string> recvA;
+    std::unordered_set<std::string> recvB;
+    for (const auto& [_, site] : ics) {
+        for (const HarvestWay& w : site.ways) recvA.insert(w.receiver);
+    }
+    for (const auto& [_, site] : other.ics) {
+        for (const HarvestWay& w : site.ways) recvB.insert(w.receiver);
+    }
+    const bool measuredA = !(doubles.empty() && mixed.empty() && objects.empty() && nonObject.empty());
+    const bool measuredB =
+        !(other.doubles.empty() && other.mixed.empty() && other.objects.empty() && other.nonObject.empty());
+
+    for (const auto& [icIndex, oSite] : other.ics) {
+        auto [it, fresh] = ics.emplace(icIndex, oSite);
+        if (fresh) continue;
+        HarvestSite& dSite = it->second;
+        if (dSite.method != oSite.method) continue;
+        dSite.mega = dSite.mega || oSite.mega;
+        dSite.uncached = satAdd(dSite.uncached, oSite.uncached);
+        for (const HarvestWay& ow : oSite.ways) {
+            const bool dup = std::any_of(dSite.ways.begin(), dSite.ways.end(), [&](const HarvestWay& dw) {
+                return dw.form == ow.form && dw.receiver == ow.receiver && dw.callee == ow.callee &&
+                       dw.setter == ow.setter;
+            });
+            if (!dup) dSite.ways.push_back(ow);
+        }
+        if (!dSite.method) {
+            const size_t storeCount = static_cast<size_t>(std::count_if(
+                dSite.ways.begin(), dSite.ways.end(), [](const HarvestWay& w) { return w.form == "store"; }));
+            dSite.full = dSite.full || oSite.full || dSite.ways.size() >= BRONZE_ABI_IC_WAYS ||
+                         storeCount > BRONZE_ABI_IC_SET_WAYS;
+        } else {
+            dSite.full = dSite.full || oSite.full;
+        }
+    }
+
+    mergeReprTable(doubles, other.doubles, mixed, other.mixed, recvA, recvB, measuredA, measuredB);
+    mergeReprTable(objects, other.objects, nonObject, other.nonObject, recvA, recvB, measuredA, measuredB);
+    return true;
 }
 
 }  // namespace bronze::spec

@@ -42,12 +42,17 @@
 // loses that layout; the code it runs is the same.
 
 #include <algorithm>
+#include <optional>
+#include <queue>
+#include <utility>
 
 #include "il/effects.h"
 #include "il/feedback_site.h"
 #include "il/resume_rules.h"
 #include "opt/core/cfg.h"
+#include "opt/core/loops.h"
 #include "opt/core/shape_key.h"
+#include "opt/core/uses.h"
 #include "opt/speculate/evidence.h"
 
 namespace bronze::opt::speculate {
@@ -60,6 +65,53 @@ bool isCall(il::Op op) {
 
 bool isNamedCachedKey(const std::string& k) {
     return isNamedKey(k) && k != "length" && !k.empty() && !(k[0] >= '0' && k[0] <= '9');
+}
+
+// If `block` ends in a Branch on an equality comparison (`CmpEq`, `StrictEq`,
+// `LooseEq`) with two operands, return those two operand ValueIds.
+std::optional<std::pair<ValueId, ValueId>> eqOperands(const il::Function& fn, const DefUse& defs, BlockId block) {
+    const auto& insts = fn.blocks[block].instructions;
+    if (insts.empty()) return std::nullopt;
+    const il::Instruction& term = insts.back();
+    if (term.op != il::Op::Branch || term.operands.size() != 1) return std::nullopt;
+    const il::Instruction* cmp = defs.defInst(fn, term.operands[0]);
+    if (cmp == nullptr || cmp->operands.size() != 2) return std::nullopt;
+    if (cmp->op != il::Op::CmpEq && cmp->op != il::Op::StrictEq && cmp->op != il::Op::LooseEq) {
+        return std::nullopt;
+    }
+    return std::pair<ValueId, ValueId>{cmp->operands[0], cmp->operands[1]};
+}
+
+bool testsValue(const std::optional<std::pair<ValueId, ValueId>>& ops, ValueId v) {
+    return ops && (ops->first == v || ops->second == v);
+}
+
+// True when `t` is part of an `elseTarget` equality-test chain of length >= 3
+// inspecting the same discriminant `disc` (covering both `switch` statements
+// lowered by lower_switch.cpp and cascading `if/else if` tag/token dispatches).
+bool isDispatchTestFor(const il::Function& fn, const Cfg& cfg, const DefUse& defs, BlockId t, ValueId disc) {
+    uint32_t chain = 1;
+    BlockId cur = t;
+    for (uint32_t steps = 0; steps < 64 && chain < 3; ++steps) {
+        const auto& cpreds = cfg.preds(cur);
+        if (cpreds.size() != 1) break;
+        const BlockId prev = cpreds[0];
+        if (!testsValue(eqOperands(fn, defs, prev), disc)) break;
+        const il::Instruction& pt = fn.blocks[prev].instructions.back();
+        if (pt.elseTarget.block != cur) break;
+        ++chain;
+        cur = prev;
+    }
+    cur = t;
+    for (uint32_t steps = 0; steps < 64 && chain < 3; ++steps) {
+        const il::Instruction& ct = fn.blocks[cur].instructions.back();
+        const BlockId next = ct.elseTarget.block;
+        if (next == cur || !cfg.reachable(next)) break;
+        if (!testsValue(eqOperands(fn, defs, next), disc)) break;
+        ++chain;
+        cur = next;
+    }
+    return chain >= 3;
 }
 
 }  // namespace
@@ -83,7 +135,7 @@ bool Evidence::neverRan(const il::Instruction& inst) const {
     return armed;
 }
 
-std::vector<BlockId> Evidence::neverEnteredBlocks(uint32_t fnIndex) const {
+std::vector<BlockId> Evidence::neverEnteredBlocks(uint32_t fnIndex, const std::vector<SitePlan>& sites) const {
     std::vector<BlockId> out;
     const il::Function& fn = module_.functions[fnIndex];
     if (harvest_ == nullptr || fn.entrySlowSite == il::Instruction::kNoSlowSite || !slowArmed(fn.entrySlowSite) ||
@@ -92,21 +144,109 @@ std::vector<BlockId> Evidence::neverEnteredBlocks(uint32_t fnIndex) const {
     }
     const Cfg cfg(fn);
     const DomTree dom(cfg);
+    const DefUse defs(fn);
+    const LoopForest loops(cfg, dom);
+
+    // Collect unentered arm roots of multi-way equality dispatches (`switch` /
+    // cascading `===` tag checks). Any block dominated by such an arm root stays
+    // cold in place instead of becoming an optimistic Leave trap on unseen inputs.
+    std::vector<uint8_t> isUnentered(fn.blocks.size(), 0);
+    for (BlockId u : unenteredBlocks(fnIndex)) {
+        if (u < isUnentered.size()) isUnentered[u] = 1;
+    }
+    std::vector<BlockId> dispatchArmRoots;
+    auto noteArm = [&](BlockId r) {
+        if (r < isUnentered.size() && isUnentered[r] &&
+            std::find(dispatchArmRoots.begin(), dispatchArmRoots.end(), r) == dispatchArmRoots.end()) {
+            dispatchArmRoots.push_back(r);
+        }
+    };
+    for (BlockId t = 0; t < fn.blocks.size(); ++t) {
+        if (!cfg.reachable(t)) continue;
+        const auto ops = eqOperands(fn, defs, t);
+        if (!ops) continue;
+        ValueId disc = il::kNoValue;
+        if (isDispatchTestFor(fn, cfg, defs, t, ops->first)) {
+            disc = ops->first;
+        } else if (ops->second != ops->first && isDispatchTestFor(fn, cfg, defs, t, ops->second)) {
+            disc = ops->second;
+        } else {
+            continue;
+        }
+        const il::Instruction& term = fn.blocks[t].instructions.back();
+        noteArm(term.target.block);
+        const BlockId e = term.elseTarget.block;
+        if (e < fn.blocks.size() && cfg.reachable(e) && !testsValue(eqOperands(fn, defs, e), disc)) {
+            noteArm(e);
+            if (fn.blocks[e].instructions.size() == 1 && fn.blocks[e].instructions[0].op == il::Op::Jump) {
+                noteArm(fn.blocks[e].instructions[0].target.block);
+            }
+        }
+    }
+
+    // Backward reachability to any planned site or loop: a `break` joining an
+    // epilogue that only returns buys nothing from an optimistic Leave.
+    std::vector<uint8_t> reachesValue(fn.blocks.size(), 0);
+    std::queue<BlockId> work;
+    for (const SitePlan& sp : sites) {
+        if (sp.block < fn.blocks.size() && cfg.reachable(sp.block) && !reachesValue[sp.block]) {
+            reachesValue[sp.block] = 1;
+            work.push(sp.block);
+        }
+    }
+    for (const Loop& l : loops.loops()) {
+        for (BlockId lb : l.blocks) {
+            if (lb < fn.blocks.size() && cfg.reachable(lb) && !reachesValue[lb]) {
+                reachesValue[lb] = 1;
+                work.push(lb);
+            }
+        }
+    }
+    while (!work.empty()) {
+        const BlockId u = work.front();
+        work.pop();
+        for (BlockId pred : cfg.preds(u)) {
+            if (!reachesValue[pred]) {
+                reachesValue[pred] = 1;
+                work.push(pred);
+            }
+        }
+    }
+
     std::vector<BlockId> candidates;
     for (BlockId b = 1; b < fn.blocks.size(); ++b) {
         if (!cfg.reachable(b) || !mayPlaceResumePoint(fn, b) || !il::canResumeBefore(fn.blocks[b], 0)) continue;
+        if (std::any_of(dispatchArmRoots.begin(), dispatchArmRoots.end(),
+                        [&](BlockId r) { return dom.dominates(r, b); })) {
+            continue;
+        }
         const auto& insts = fn.blocks[b].instructions;
         const bool never = std::any_of(insts.begin(), insts.end(), [&](const il::Instruction& i) { return neverRan(i); });
         if (!never) continue;
         const bool calls = std::any_of(insts.begin(), insts.end(),
                                        [](const il::Instruction& i) { return il::effectsOf(i).callsUnknown; });
         if (!calls) continue;
-        // Rejoins: an edge from the code b dominates to code it does not.
+        // Inside a loop, leaving dumps the rest of the loop into G until S+
+        // retires; only leave an unentered in-loop branch when it actually
+        // contains a call (where rejoining would drop loop-invariant facts),
+        // not merely an unprofiled arithmetic/element slow-path arm.
+        if (loops.innermost(b) != kNoLoop) {
+            bool hasLoopCall = false;
+            for (BlockId x = 0; x < fn.blocks.size() && !hasLoopCall; ++x) {
+                if (!cfg.reachable(x) || !dom.dominates(b, x) || loops.innermost(x) == kNoLoop) continue;
+                const auto& xinsts = fn.blocks[x].instructions;
+                hasLoopCall = std::any_of(xinsts.begin(), xinsts.end(),
+                                          [](const il::Instruction& i) { return isCall(i.op); });
+            }
+            if (!hasLoopCall) continue;
+        }
+        // Rejoins: an edge from the code b dominates to code it does not that
+        // actually reaches downstream planned sites or a loop.
         bool rejoins = false;
         for (BlockId x = 0; x < fn.blocks.size() && !rejoins; ++x) {
             if (!cfg.reachable(x) || !dom.dominates(b, x)) continue;
             for (BlockId y : cfg.succs(x)) {
-                if (!dom.dominates(b, y)) {
+                if (!dom.dominates(b, y) && reachesValue[y]) {
                     rejoins = true;
                     break;
                 }

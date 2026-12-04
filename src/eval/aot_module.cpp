@@ -5,6 +5,7 @@
 #include "eval/eval.h"
 
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -175,6 +176,7 @@ ModuleBuildResult buildModule(std::string_view source, const EvalOptions& option
         opt::OptimizeOptions optOptions;
         optOptions.diags = &diags;
         optOptions.threads = options.buildThreads;
+        optOptions.speculate.staticFallback = true;
         const opt::OptimizeResult optimized =
             opt::optimizeModule(*ilModule, in.feedback ? &*in.feedback : nullptr, optOptions);
         if (!optimized.ok) {
@@ -354,6 +356,32 @@ embed::CallResult runModule(const LoadedModule& module, const EvalOptions& optio
     embed::GlobalValue glob = embed::globalValue("globalThis");
     if (glob.found) embed::deleteProperty(glob.value, module.resName);
     return embed::CallResult{result.get(), /*thrown=*/false};
+}
+
+bool mergeFeedbackProfiles(const std::string& priorPath, const std::string& currentPath, const std::string& outPath) {
+    std::string err;
+    std::optional<spec::TypeProfile> prior = spec::TypeProfile::load(priorPath, &err);
+    std::optional<spec::TypeProfile> curr = spec::TypeProfile::load(currentPath, &err);
+    if (!prior || !curr || prior->harvest() == nullptr || curr->harvest() == nullptr) return false;
+    spec::Harvest merged = *prior->harvest();
+    if (!merged.merge(*curr->harvest())) return false;
+    spec::TypeProfile out;
+    out.setHarvest(std::move(merged));
+    const std::string text = out.serialize();
+    const std::string tmpPath = outPath + ".merge.tmp";
+    {
+        std::ofstream f(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f.write(text.data(), static_cast<std::streamsize>(text.size()));
+        if (!f) return false;
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmpPath, outPath, ec);
+    if (ec) {
+        std::filesystem::remove(tmpPath, ec);
+        return false;
+    }
+    return true;
 }
 
 }  // namespace bronze::eval

@@ -245,6 +245,9 @@ struct SitePlan {
     // absent ones.
     bool absent = false;
     bool absentFirst = false;
+    // PropSlotRead / PropSlotWrite whose harvest saw zero uncached receivers:
+    // in S+ a single-slot site can use a leaving guard without a generic join.
+    bool cleanSlotOnly = false;
     // PropAdd of a kWriteDefine prop.set (class fields, object literals).
     bool defineWrite = false;
     // MethodSlot whose receiver shape has a bare root (`#0`, class/function statics).
@@ -260,6 +263,8 @@ struct FunctionPlan {
     // Blocks of G the harvested run never entered where an optimistic copy
     // leaves at the top (never_entered.cpp), ascending.
     std::vector<BlockId> neverEntered;
+    // Planned by StaticEvidence fallback for a function never entered during harvest.
+    bool fromStaticFallback = false;
 };
 
 class StaticEvidence;
@@ -282,7 +287,7 @@ public:
 
     // never_entered.cpp: the blocks of function `fn` the harvested run never
     // entered and where leaving pays, or none without a counting harvest.
-    std::vector<BlockId> neverEnteredBlocks(uint32_t fn) const;
+    std::vector<BlockId> neverEnteredBlocks(uint32_t fn, const std::vector<SitePlan>& sites) const;
 
     // never_entered.cpp: every block of function `fn` the harvested run never
     // entered, by the same signal, with the blocks they dominate, ascending;
@@ -297,6 +302,8 @@ private:
     struct SiteRefs;  // the feedback sites of one function, by instruction
 
     bool isHot(uint32_t fn) const;
+    bool isHotFromHarvest(uint32_t fn) const;
+    bool usesStaticFallback(uint32_t fn) const;
     // Whether the harvested build counted function `fn`'s entries and loops,
     // and what they came to (its WORK).
     bool counted(uint32_t fn) const;
@@ -308,7 +315,7 @@ private:
                                           BlockId block, uint32_t index) const;
     std::optional<SitePlan> planSlotKeyed(SiteKind kind, const std::vector<std::string>& names,
                                           const std::string& key, BlockId block, uint32_t index,
-                                          bool absent = false) const;
+                                          bool absent = false, bool cleanSlotOnly = false) const;
     // The il::Intrinsic `Math.<key>` is when `recv` is `global.get "Math"`
     // of a module whose Math is pinned and the call passes `argc` arguments
     // (what its computed form takes); -1 otherwise.

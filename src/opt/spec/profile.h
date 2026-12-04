@@ -88,6 +88,12 @@ struct Harvest {
     // cell members and class family fields to require as ones.
     std::map<std::string, std::vector<uint32_t>> objects;
     std::set<std::string> nonObject;
+
+    // Unions `other` into this harvest when both came from builds with the same
+    // IC layout digest and site count. Preserves monomorphic turn counts, IC
+    // saturation flags, and sound double/object slot representation invariants.
+    // Returns false without modifying `*this` if the digests/counts disagree.
+    bool merge(const Harvest& other);
 };
 
 class TypeProfile {

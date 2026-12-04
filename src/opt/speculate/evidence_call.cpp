@@ -155,11 +155,11 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
                 plan.callees.push_back(f);
             }
             plan.kind = SiteKind::MethodProto;
-            plan.calleesOpen = anyOpenSlot;
+            plan.calleesOpen = anyOpenSlot || h->ways.size() >= BRONZE_ABI_IC_WAYS;
             return plan;
         }
         plan.callee = calleeByHarvestName(callees.front());
-        plan.calleesOpen = anyOpenSlot;
+        plan.calleesOpen = anyOpenSlot || h->ways.size() >= BRONZE_ABI_IC_WAYS;
         if (anySlot && h->ways.size() == 1) ownShape = h->ways.front().receiver;
     } else if (static_ != nullptr && refs.staticFacts != nullptr) {
         return static_->planMethod(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts), block,

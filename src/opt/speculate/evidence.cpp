@@ -63,7 +63,7 @@ Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, c
         buildCalleeNames();
     }
     if (options.minEntries != 0) minEntries_ = options.minEntries;
-    if (harvest_ == nullptr && options.staticFallback && profile.harvest() == nullptr) {
+    if (options.staticFallback && (harvest_ != nullptr || profile.harvest() == nullptr)) {
         static_ = std::make_unique<StaticEvidence>(module_, options.maxStaticKernels,
                                                    options.compactStaticForJit);
     }
@@ -104,8 +104,7 @@ uint64_t Evidence::work(uint32_t fn) const {
     return slowCount(entry) + slowCount(entry + il::kLoopCountOffset);
 }
 
-bool Evidence::isHot(uint32_t fn) const {
-    if (static_ != nullptr) return static_->isEligible(fn);
+bool Evidence::isHotFromHarvest(uint32_t fn) const {
     // A harvest's counts: a function the harvested build did not count is
     // one nothing is known of.
     if (harvest_ == nullptr || !counted(fn)) return false;
@@ -133,13 +132,25 @@ bool Evidence::isHot(uint32_t fn) const {
     return false;
 }
 
+bool Evidence::usesStaticFallback(uint32_t fn) const {
+    if (static_ == nullptr) return false;
+    if (harvest_ == nullptr) return static_->isEligible(fn);
+    if (!counted(fn) || slowCount(module_.functions[fn].entrySlowSite) != 0) return false;
+    return static_->isEligible(fn);
+}
+
+bool Evidence::isHot(uint32_t fn) const {
+    if (harvest_ == nullptr) return static_ != nullptr && static_->isEligible(fn);
+    return isHotFromHarvest(fn) || usesStaticFallback(fn);
+}
+
 il::Function::Heat Evidence::heat(uint32_t fn, uint64_t& entries) const {
     using Heat = il::Function::Heat;
     entries = 0;
     if (harvest_ == nullptr) return Heat::Unknown;
     const bool isCounted = counted(fn);
     if (isCounted) entries = slowCount(module_.functions[fn].entrySlowSite);
-    if (isHot(fn)) return Heat::Hot;
+    if (isHotFromHarvest(fn)) return Heat::Hot;
     if (!isCounted) return Heat::Unknown;
     if (entries == 0) return Heat::Never;
     return work(fn) >= minEntries_ ? Heat::Unknown : Heat::Entered;
@@ -151,12 +162,29 @@ std::optional<FunctionPlan> Evidence::plan(uint32_t fnIndex) const {
     if (!isHot(fnIndex)) return std::nullopt;
     std::optional<StaticEvidence::FunctionFacts> staticFactsStorage;
     SiteRefs refs(module_, fn);
-    if (static_ != nullptr) {
+    const bool fallback = usesStaticFallback(fnIndex);
+    if (fallback) {
         staticFactsStorage = static_->analyzeFunction(fnIndex);
         refs.staticFacts = &*staticFactsStorage;
+    } else if (harvest_ != nullptr && static_ != nullptr) {
+        bool hasNeverRan = false;
+        for (const il::Block& blk : fn.blocks) {
+            for (const il::Instruction& inst : blk.instructions) {
+                if (neverRan(inst)) {
+                    hasNeverRan = true;
+                    break;
+                }
+            }
+            if (hasNeverRan) break;
+        }
+        if (hasNeverRan) {
+            staticFactsStorage = static_->analyzeFunction(fnIndex);
+            refs.unenteredStaticFacts = &*staticFactsStorage;
+        }
     }
     FunctionPlan out;
     out.function = fnIndex;
+    out.fromStaticFallback = (harvest_ != nullptr && fallback);
     for (BlockId b = 0; b < fn.blocks.size(); ++b) {
         if (!mayPlaceResumePoint(fn, b)) continue;
         const auto& insts = fn.blocks[b].instructions;
@@ -241,6 +269,40 @@ std::optional<SitePlan> Evidence::planSite(uint32_t fnIndex, BlockId block, uint
             if (arithSupported(inst)) plan = planArith(fnIndex, inst, refs, block, index);
             break;
     }
+    if (!plan && refs.unenteredStaticFacts != nullptr && static_ != nullptr && neverRan(inst)) {
+        const auto& ufacts = *static_cast<const StaticEvidence::FunctionFacts*>(refs.unenteredStaticFacts);
+        switch (inst.op) {
+            case il::Op::PropGet:
+                if (key != nullptr && *key == "length") {
+                    plan = static_->planLength(inst, ufacts, block, index);
+                } else if (key != nullptr && indexKey(*key)) {
+                    plan = static_->planElem(fn, inst, ufacts, block, index);
+                } else if (harvested(inst.icIndex) == nullptr) {
+                    plan = static_->planPropSlot(inst, ufacts, false, block, index);
+                }
+                break;
+            case il::Op::PropSet:
+                if (key != nullptr && indexKey(*key)) {
+                    plan = static_->planElem(fn, inst, ufacts, block, index);
+                } else if (harvested(inst.icIndex) == nullptr && il::writeMode(inst) != il::kWriteDefine) {
+                    plan = static_->planPropSlot(inst, ufacts, true, block, index);
+                }
+                break;
+            case il::Op::ElemGet:
+            case il::Op::ElemSet:
+                plan = static_->planElem(fn, inst, ufacts, block, index);
+                break;
+            case il::Op::DynamicCall:
+                plan = static_->planCall(inst, ufacts, block, index);
+                break;
+            case il::Op::MethodCall:
+                plan = static_->planMethod(inst, ufacts, block, index);
+                break;
+            default:
+                if (arithSupported(inst)) plan = static_->planArith(fn, inst, ufacts, block, index);
+                break;
+        }
+    }
     return plan;
 }
 
@@ -310,7 +372,7 @@ std::optional<SitePlan> Evidence::planPropRead(uint32_t /*fn*/, const il::Instru
             for (const spec::HarvestWay& way : h->ways) {
                 if (way.form == "own") names.push_back(way.receiver);
             }
-            return planSlotKeyed(SiteKind::PropSlotRead, names, key, block, index);
+            return planSlotKeyed(SiteKind::PropSlotRead, names, key, block, index, false, h->uncached == 0);
         }
         for (const spec::HarvestWay& way : h->ways) {
             // `array` stays generic (`proto` and `absent` were taken above).
@@ -343,7 +405,7 @@ std::optional<SitePlan> Evidence::planPropRead(uint32_t /*fn*/, const il::Instru
     if (saturated && plan.shapes.size() >= 2 &&
         std::all_of(plan.shapes.begin() + 1, plan.shapes.end(),
                     [&](const ShapeSlot& s) { return s.slot == plan.shapes.front().slot; })) {
-        return planSlotKeyed(SiteKind::PropSlotRead, names, key, block, index);
+        return planSlotKeyed(SiteKind::PropSlotRead, names, key, block, index, false, true);
     }
     return plan;
 }
@@ -356,12 +418,13 @@ std::optional<SitePlan> Evidence::planPropRead(uint32_t /*fn*/, const il::Instru
 // ways never saw is answered as well when it agrees.
 std::optional<SitePlan> Evidence::planSlotKeyed(SiteKind kind, const std::vector<std::string>& names,
                                                 const std::string& key, BlockId block, uint32_t index,
-                                                bool absent) const {
+                                                bool absent, bool cleanSlotOnly) const {
     SitePlan plan;
     plan.kind = kind;
     plan.block = block;
     plan.index = index;
     plan.absent = absent;
+    plan.cleanSlotOnly = cleanSlotOnly;
     // A way this step cannot read (a dictionary, an accessor in the name) or
     // whose shape lacks the key as needed is one more receiver the generic arm
     // answers.
@@ -429,7 +492,7 @@ std::optional<SitePlan> Evidence::planPropWrite(uint32_t /*fn*/, const il::Instr
                 return std::nullopt;
             }
         }
-        if (sample) return planSlotKeyed(SiteKind::PropSlotWrite, names, key, block, index);
+        if (sample) return planSlotKeyed(SiteKind::PropSlotWrite, names, key, block, index, false, h->uncached == 0);
     } else {
         if (!isDefine && static_ != nullptr && refs.staticFacts != nullptr) {
             return static_->planPropSlot(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts),
@@ -456,7 +519,7 @@ std::optional<SitePlan> Evidence::planPropWrite(uint32_t /*fn*/, const il::Instr
     if (saturated && plan.shapes.size() >= 2 &&
         std::all_of(plan.shapes.begin() + 1, plan.shapes.end(),
                     [&](const ShapeSlot& s) { return s.slot == plan.shapes.front().slot; })) {
-        return planSlotKeyed(SiteKind::PropSlotWrite, names, key, block, index);
+        return planSlotKeyed(SiteKind::PropSlotWrite, names, key, block, index, false, true);
     }
     return plan;
 }

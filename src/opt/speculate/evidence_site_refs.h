@@ -24,6 +24,9 @@ struct Evidence::SiteRefs {
     // Non-owning pointer to per-function StaticEvidence::FunctionFacts while
     // Evidence::plan runs (stack-local so Evidence::plan is thread-safe).
     const void* staticFacts = nullptr;
+    // StaticEvidence facts used solely as a per-site fallback on `neverRan`
+    // instructions inside entered functions (never overrides executed sites).
+    const void* unenteredStaticFacts = nullptr;
 
     SiteRefs(const il::Module& /*module*/, const il::Function& fn)
         : types(valueTypes(fn)), defs(fn.valueCount, nullptr) {

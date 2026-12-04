@@ -421,7 +421,7 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
 
     inferred.reset();
     astModule.reset();
-    const bool staticFallback = feedbackInPath.empty() && harvestOutPath.empty();
+    const bool staticFallback = harvestOutPath.empty();
     const bool optimized = runOptimizer(*ilModule, feedbackProfile, optStats, diags, buildThreads,
                                         extra.reportUnprovenGuards, extra.fnFilter, staticFallback);
     feedbackProfile.reset();

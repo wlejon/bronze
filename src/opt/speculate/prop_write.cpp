@@ -191,16 +191,62 @@ void rewritePropWrite(RewriteContext& ctx, const SitePlan& plan) {
     const ValueId object = site.operands[0];
     const ValueId value = site.operands[1];
     if (plan.shapes.size() == 1) {
-        guardShape(b, object, plan.shapes.front().key);
-        const bool number = holdsNumber(b, plan.shapes.front());
-        if (!number) {
-            emitSlotStore(b, object, value, plan.shapes.front().slot, false, il::kNoBlock);
-        } else {
+        const ShapeSlot& s0 = plan.shapes.front();
+        const bool number = holdsNumber(b, s0);
+        const uint32_t keyIndex = site.keyIndex;
+        if (ctx.optimistic) {
+            const BlockId exit = b.exitBeforeOptimistic();
+            b.guardTo(b.emit(il::Op::IsObject, il::Type::Bool, {object}), true, exit);
+            const ValueId shape = b.emit(il::Op::LoadShape, il::Type::Ptr, {object});
+            b.guardTo(emitShapeIs(b, shape, s0.key), true, exit);
+            if (!number) {
+                emitSlotStore(b, object, value, s0.slot, false, il::kNoBlock);
+            } else {
+                const BlockId join = b.newBlock();
+                emitSlotStore(b, object, value, s0.slot, true, join);
+                b.jump(join);
+                b.moveTo(join);
+                ++ctx.stats.numberSlotStores;
+            }
+        } else if (ctx.hasOptimisticTwin) {
             const BlockId join = b.newBlock();
-            emitSlotStore(b, object, value, plan.shapes.front().slot, true, join);
+            const BlockId other = b.genericArm(join, {}, /*mayLeave=*/false);
+            const BlockId shapeBlk = b.newBlock();
+            const BlockId storeBlk = b.newBlock();
+            b.branch(b.emit(il::Op::IsObject, il::Type::Bool, {object}), shapeBlk, {}, other, {});
+            b.moveTo(shapeBlk);
+            const ValueId shape = b.emit(il::Op::LoadShape, il::Type::Ptr, {object});
+            if (!number) {
+                const BlockId coldSlot = b.newBlock();
+                ctx.speculated.blocks[coldSlot].cold = true;
+                b.branch(emitShapeIs(b, shape, s0.key), storeBlk, {}, coldSlot, {});
+                b.moveTo(coldSlot);
+                il::Instruction test;
+                test.op = il::Op::ShapeHasOwn;
+                test.type = il::Type::Bool;
+                test.operands = {shape};
+                test.immI32 = (s0.slot << il::kHasOwnSlotShift) | il::kHasOwnWrite;
+                test.keyIndex = keyIndex;
+                b.branch(b.emitInst(std::move(test)), storeBlk, {}, other, {});
+            } else {
+                b.branch(emitShapeIs(b, shape, s0.key), storeBlk, {}, other, {});
+            }
+            b.moveTo(storeBlk);
+            emitSlotStore(b, object, value, s0.slot, number, join);
+            if (number) ++ctx.stats.numberSlotStores;
             b.jump(join);
             b.moveTo(join);
-            ++ctx.stats.numberSlotStores;
+        } else {
+            guardShape(b, object, s0.key);
+            if (!number) {
+                emitSlotStore(b, object, value, s0.slot, false, il::kNoBlock);
+            } else {
+                const BlockId join = b.newBlock();
+                emitSlotStore(b, object, value, s0.slot, true, join);
+                b.jump(join);
+                b.moveTo(join);
+                ++ctx.stats.numberSlotStores;
+            }
         }
         b.finish();
         ++ctx.stats.propWrites;

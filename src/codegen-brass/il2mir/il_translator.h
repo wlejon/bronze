@@ -271,7 +271,7 @@ struct TranslatorOptions {
     uint32_t deopt_generic_count = 0;
     uint32_t deopt_site_count = 0;
     uint64_t deopt_retire_after = 1000;
-    uint64_t deopt_optimistic_after = 100;
+    uint64_t deopt_optimistic_after = 8;
     // SLOW SITES (il.h `slowSite`, il_property.h "SLOW ARMS"): the module's
     // count, laid out as u64 counters right before the IC table
     // (il_abi.h ic_slow_count_offset). With `count_slow_sites` (an image

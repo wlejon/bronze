@@ -130,7 +130,9 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
             const auto fi = static_cast<uint32_t>(f);
             std::optional<FunctionPlan> plan = evidence.plan(fi);
             if (plan && !plan->sites.empty()) {
-                plan->neverEntered = evidence.neverEnteredBlocks(fi);
+                if (!plan->fromStaticFallback) {
+                    plan->neverEntered = evidence.neverEnteredBlocks(fi, plan->sites);
+                }
                 rawPlans[f] = std::move(plan);
             }
             unentered[f] = evidence.unenteredBlocks(fi);
@@ -174,10 +176,14 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
         il::Function& speculated = module.functions[s];
         il::Function& generic = module.functions[g];
         speculated.speculatedFrom = g;
+        if (plan.fromStaticFallback) speculated.heat = il::Function::Heat::Unknown;
 
+        const bool buildOptimistic =
+            !plan.fromStaticFallback && !(options.compactStaticForJit && profile.harvest() == nullptr);
         ResumePoints resume(generic);
         RewriteContext ctx{module, g, s, generic, speculated, resume, cells, entries, valueTypes(speculated),
                            stats};
+        ctx.hasOptimisticTwin = buildOptimistic;
         markLoweredDirectCalls(ctx);
         for (const SitePlan& site : rewriteOrder(plan.sites)) rewriteSite(ctx, site);
         stats.loopEntryPoints += placeLoopEntries(ctx, plan.sites);
@@ -186,7 +192,7 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
         // optimistic exit (optimistic.h). Skipped under compactStaticForJit
         // (standalone tiered JIT with no harvest) so live background compiles
         // avoid cloning and compiling duplicate S+ bodies.
-        if (!(options.compactStaticForJit && profile.harvest() == nullptr)) {
+        if (buildOptimistic) {
             il::Function optimistic = generic;
             optimistic.name = module.functions[g].name + kOptimisticSuffix;
             optimistic.isExported = false;
