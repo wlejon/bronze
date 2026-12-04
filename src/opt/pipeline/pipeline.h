@@ -48,7 +48,11 @@ namespace bronze::opt {
 struct OptimizeOptions {
     // Run il::verify before and after. On by default in a build with
     // assertions; a failure stops the pipeline (OptimizeResult::ok false).
+#ifndef NDEBUG
     bool verify = true;
+#else
+    bool verify = false;
+#endif
     // Where a verification failure is reported. Null: only `ok` says so.
     DiagnosticSink* diags = nullptr;
     speculate::SpeculateOptions speculate;

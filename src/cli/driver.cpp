@@ -86,11 +86,16 @@ bool loadNativeManifest(const std::string& manifestPath, const std::string& nati
 bool runOptimizer(il::Module& module, const std::optional<spec::TypeProfile>& profile, bool optStats,
                   DiagnosticSink& diags, size_t threads = 0,
                   bool reportUnprovenGuards = false, const std::string& reportFnFilter = {},
-                  bool staticFallback = false) {
+                  bool staticFallback = false, bool fastHarvest = false) {
     opt::OptimizeOptions options;
     options.diags = &diags;
     options.threads = threads;
     options.speculate.staticFallback = staticFallback;
+    if (fastHarvest) {
+        options.inlining.enabled = false;
+        options.maxRounds = 1;
+        options.hoistLoops = false;
+    }
     options.reportUnprovenGuards = reportUnprovenGuards;
     options.reportFnFilter = reportFnFilter;
     const opt::OptimizeResult result = opt::optimizeModule(module, profile ? &*profile : nullptr, options);
@@ -416,8 +421,9 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
     inferred = {};
     astModule.reset();
     const bool staticFallback = harvestOutPath.empty();
+    const bool fastHarvest = !harvestOutPath.empty() && !feedbackProfile;
     const bool optimized = runOptimizer(*ilModule, feedbackProfile, optStats, diags, buildThreads,
-                                        extra.reportUnprovenGuards, extra.fnFilter, staticFallback);
+                                        extra.reportUnprovenGuards, extra.fnFilter, staticFallback, fastHarvest);
     feedbackProfile.reset();
     timer.mark("optimize");
     if (!optimized) {
@@ -488,6 +494,7 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
     backend.setTarget(target);
     backend.setEmitDebugInfo(emitDebugInfo);
     backend.setDirectJsCalls(true);
+    if (!harvestOutPath.empty()) backend.setOptimize(false);
     backend.setBuildThreads(buildThreads);
     backend.setProfileRuntime(extra.profileRuntime);
     backend.setInspectOptions(inspectOpts);

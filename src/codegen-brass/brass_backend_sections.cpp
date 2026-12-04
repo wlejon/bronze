@@ -645,6 +645,28 @@ void emitDataSection(ObjectFile& obj, const std::string& entrySymbol, const il::
     defineSymbol(obj, moduleSymbolName(entrySymbol, "__bronze_global_cache"), dataIdx, cacheOffset,
                  cacheBytes, SymbolBinding::Local);
 
+    // Emit native imports right after the non-zero initialized tables so every
+    // zero-filled per-thread table below forms one contiguous relocation-free
+    // zero tail that ELF shared-object writers can place in SHT_NOBITS `.bss`.
+    const auto& imports = module.nativeImports;
+    const std::string importsSymbol = entrySymbol + "_native_imports";
+    dataSec.align_to(8);
+    const size_t importsOffset = dataSec.data.size();
+    dataSec.emit32(static_cast<uint32_t>(imports.size()));
+    dataSec.emit32(static_cast<uint32_t>(8 + imports.size() * sizeof(uint64_t)));
+    for (size_t i = 0; i < imports.size(); ++i) {
+        const bool isClassSlot = imports[i].name.rfind("class ", 0) == 0;
+        emitPointer(dataSec, isClassSlot ? "" : "bronze_native_unbound");
+    }
+    for (const auto& imp : imports) {
+        dataSec.emit_bytes(reinterpret_cast<const uint8_t*>(imp.name.data()), imp.name.size());
+        dataSec.emit8(0);
+        dataSec.emit_bytes(reinterpret_cast<const uint8_t*>(imp.signature.data()), imp.signature.size());
+        dataSec.emit8(0);
+    }
+    defineSymbol(obj, importsSymbol, dataIdx, importsOffset, dataSec.data.size() - importsOffset,
+                 SymbolBinding::Global);
+
     // The shape cells (il.h Module::shapeCells; il2mir::kShapeCellsSymbol):
     // zero, a word no object carries, until the runtime fills one with the
     // shape its key names. Per thread, as shapes are.
@@ -784,25 +806,6 @@ void emitDataSection(ObjectFile& obj, const std::string& entrySymbol, const il::
     dataSec.data.resize(methodRowsOffset + methodRowsBytes, 0);
     defineSymbol(obj, moduleSymbolName(entrySymbol, "__bronze_ic_method_rows"), dataIdx, methodRowsOffset,
                  methodRowsBytes, SymbolBinding::Local);
-
-    const auto& imports = module.nativeImports;
-    const std::string importsSymbol = entrySymbol + "_native_imports";
-    dataSec.align_to(8);
-    const size_t importsOffset = dataSec.data.size();
-    dataSec.emit32(static_cast<uint32_t>(imports.size()));
-    dataSec.emit32(static_cast<uint32_t>(8 + imports.size() * sizeof(uint64_t)));
-    for (size_t i = 0; i < imports.size(); ++i) {
-        const bool isClassSlot = imports[i].name.rfind("class ", 0) == 0;
-        emitPointer(dataSec, isClassSlot ? "" : "bronze_native_unbound");
-    }
-    for (const auto& imp : imports) {
-        dataSec.emit_bytes(reinterpret_cast<const uint8_t*>(imp.name.data()), imp.name.size());
-        dataSec.emit8(0);
-        dataSec.emit_bytes(reinterpret_cast<const uint8_t*>(imp.signature.data()), imp.signature.size());
-        dataSec.emit8(0);
-    }
-    defineSymbol(obj, importsSymbol, dataIdx, importsOffset, dataSec.data.size() - importsOffset,
-                 SymbolBinding::Global);
 
     // The run's bounds. The end is a real word rather than a zero-size
     // symbol at the section's edge, which not every image writer places.

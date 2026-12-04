@@ -517,7 +517,8 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     // image beside the counters (buildObjectFile, buildDataImage).
     options.count_slow_sites =
         !codegen::spentHarvest(module) &&
-        ((optimize && !inProcess_) || (inProcess_ && (harvestEvidence_ || liveTier2Evidence_)));
+        (((optimize || !module.harvestOutPath.empty()) && !inProcess_) ||
+         (inProcess_ && (harvestEvidence_ || liveTier2Evidence_)));
     options.cache_evidence = options.count_slow_sites && (harvestEvidence_ || !module.harvestOutPath.empty());
     slowArmed_.reset();
     if (options.count_slow_sites && module.slowSiteCount != 0) {
