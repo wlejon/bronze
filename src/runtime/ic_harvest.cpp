@@ -790,7 +790,9 @@ LiveHarvestSnapshot rtIcHarvestSnapshotLive(
     const std::function<std::string(const void*)>& extraCalleeName) {
     LiveHarvestSnapshot out;
     if (icTable == nullptr) return out;
-    rtIcHotFoldLiveRanges();
+    // Note: `icTable` is already the live source of truth (ic_hot.cpp copies
+    // from `icTable` into hot rows, never the reverse), so no full-module
+    // `rtIcHotFoldLiveRanges()` scan is needed for a targeted live snapshot.
 
     auto resolveCallee = [&](const void* code) -> std::string {
         if (code == nullptr) return "*other*";

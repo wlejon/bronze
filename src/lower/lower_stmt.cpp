@@ -15,7 +15,7 @@ bool Lowerer::lowerStmtList(const std::vector<const ast::Stmt*>& stmts, il::Func
     // statement runs, so code above a declaration can call it. A nested
     // declaration IS a closure — there is no second code path for it.
     for (const auto* stmt : stmts) {
-        const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmt);
+        const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmt);
         if (!fnDecl) continue;
         auto closure = lowerClosure(*fnDecl, fnDecl->name, fnDecl->name, fnDecl->params,
                                     fnDecl->returnType, fnDecl->body, fnDecl->span, ilFn);
@@ -38,7 +38,7 @@ bool Lowerer::lowerStmtList(const std::vector<const ast::Stmt*>& stmts, il::Func
     bool hasUsing = false;
     bool anyAsyncUsing = false;
     for (const auto* stmt : stmts) {
-        if (const auto* vd = dynamic_cast<const ast::VarDecl*>(stmt);
+        if (const auto* vd = ast::exactAs<const ast::VarDecl*>(stmt);
             vd && (vd->isUsing || vd->isAwaitUsing)) {
             hasUsing = true;
             if (vd->isAwaitUsing) anyAsyncUsing = true;
@@ -48,7 +48,7 @@ bool Lowerer::lowerStmtList(const std::vector<const ast::Stmt*>& stmts, il::Func
         return lowerStmtListWithDispose(stmts, anyAsyncUsing, ilFn);
     }
     for (const auto* stmt : stmts) {
-        if (dynamic_cast<const ast::FunctionDecl*>(stmt)) continue;
+        if (ast::exactAs<const ast::FunctionDecl*>(stmt)) continue;
         // Statements after this list's `return`, `break` or `continue` are
         // unreachable, and there is no block left to put them in: emitting
         // them would append instructions after a terminator, which the
@@ -71,7 +71,7 @@ bool Lowerer::lowerStmt(const ast::Stmt& stmt, il::Function& ilFn) {
     if (!scriptStrictAt_.empty()) {
         if (auto it = scriptStrictAt_.find(&stmt); it != scriptStrictAt_.end()) strictCode_ = it->second;
     }
-    if (const auto* blockStmt = dynamic_cast<const ast::BlockStmt*>(&stmt)) {
+    if (const auto* blockStmt = ast::exactAs<const ast::BlockStmt*>(&stmt)) {
         enterScope(blockStmt->stmts, ilFn);
         std::vector<const ast::Stmt*> stmts;
         for (const auto& s : blockStmt->stmts) stmts.push_back(s.get());
@@ -90,84 +90,84 @@ bool Lowerer::lowerStmt(const ast::Stmt& stmt, il::Function& ilFn) {
     } stmtSpanScope{currentStmtSpan_, currentStmtSpan_};
     currentStmtSpan_ = stmt.span;
 
-    if (const auto* varDecl = dynamic_cast<const ast::VarDecl*>(&stmt)) {
-        return lowerVarDecl(varDecl, ilFn);
-    }
-
-    if (const auto* classDecl = dynamic_cast<const ast::ClassDecl*>(&stmt)) {
-        return lowerClassDecl(classDecl, ilFn);
-    }
-
-    if (const auto* retStmt = dynamic_cast<const ast::ReturnStmt*>(&stmt)) {
-        return lowerReturnStmt(retStmt, ilFn);
-    }
-
-    if (const auto* exprStmt = dynamic_cast<const ast::ExprStmt*>(&stmt)) {
+    if (const auto* exprStmt = ast::exactAs<const ast::ExprStmt*>(&stmt)) {
         auto val = lowerExpr(*exprStmt->expr, ilFn);
         if (!val) return false;
         return true;
     }
 
-    if (const auto* ifStmt = dynamic_cast<const ast::IfStmt*>(&stmt)) {
+    if (const auto* varDecl = ast::exactAs<const ast::VarDecl*>(&stmt)) {
+        return lowerVarDecl(varDecl, ilFn);
+    }
+
+    if (const auto* ifStmt = ast::exactAs<const ast::IfStmt*>(&stmt)) {
         return lowerIfStmt(ifStmt, ilFn);
     }
 
-    if (const auto* whileStmt = dynamic_cast<const ast::WhileStmt*>(&stmt)) {
-        return lowerWhileStmt(whileStmt, ilFn);
+    if (const auto* retStmt = ast::exactAs<const ast::ReturnStmt*>(&stmt)) {
+        return lowerReturnStmt(retStmt, ilFn);
     }
 
-    if (const auto* doWhileStmt = dynamic_cast<const ast::DoWhileStmt*>(&stmt)) {
-        return lowerDoWhileStmt(doWhileStmt, ilFn);
-    }
-
-    if (const auto* forStmt = dynamic_cast<const ast::ForStmt*>(&stmt)) {
+    if (const auto* forStmt = ast::exactAs<const ast::ForStmt*>(&stmt)) {
         return lowerForStmt(forStmt, ilFn);
     }
 
-    if (const auto* breakStmt = dynamic_cast<const ast::BreakStmt*>(&stmt)) {
+    if (const auto* whileStmt = ast::exactAs<const ast::WhileStmt*>(&stmt)) {
+        return lowerWhileStmt(whileStmt, ilFn);
+    }
+
+    if (const auto* classDecl = ast::exactAs<const ast::ClassDecl*>(&stmt)) {
+        return lowerClassDecl(classDecl, ilFn);
+    }
+
+    if (const auto* doWhileStmt = ast::exactAs<const ast::DoWhileStmt*>(&stmt)) {
+        return lowerDoWhileStmt(doWhileStmt, ilFn);
+    }
+
+    if (const auto* breakStmt = ast::exactAs<const ast::BreakStmt*>(&stmt)) {
         return lowerBreakStmt(breakStmt, ilFn);
     }
 
-    if (const auto* continueStmt = dynamic_cast<const ast::ContinueStmt*>(&stmt)) {
+    if (const auto* continueStmt = ast::exactAs<const ast::ContinueStmt*>(&stmt)) {
         return lowerContinueStmt(continueStmt, ilFn);
     }
 
-    if (dynamic_cast<const ast::DebuggerStmt*>(&stmt)) {
+    if (ast::exactAs<const ast::DebuggerStmt*>(&stmt)) {
         return true;
     }
 
-    if (const auto* sw = dynamic_cast<const ast::SwitchStmt*>(&stmt)) {
+    if (const auto* sw = ast::exactAs<const ast::SwitchStmt*>(&stmt)) {
         return lowerSwitchStmt(sw, ilFn);
     }
 
-    if (const auto* labeled = dynamic_cast<const ast::LabeledStmt*>(&stmt)) {
+    if (const auto* labeled = ast::exactAs<const ast::LabeledStmt*>(&stmt)) {
         return lowerLabeledStmt(labeled, ilFn);
     }
 
-    if (const auto* fi = dynamic_cast<const ast::ForInStmt*>(&stmt)) {
+    if (const auto* fi = ast::exactAs<const ast::ForInStmt*>(&stmt)) {
         return lowerForInStmt(fi, ilFn);
     }
 
-    if (const auto* fo = dynamic_cast<const ast::ForOfStmt*>(&stmt)) {
+    if (const auto* fo = ast::exactAs<const ast::ForOfStmt*>(&stmt)) {
         return lowerForOfStmt(fo, ilFn);
     }
 
-    if (const auto* tr = dynamic_cast<const ast::TryStmt*>(&stmt)) {
+    if (const auto* tr = ast::exactAs<const ast::TryStmt*>(&stmt)) {
         return lowerTryStmt(tr, ilFn);
     }
 
-    if (const auto* th = dynamic_cast<const ast::ThrowStmt*>(&stmt)) {
+    if (const auto* th = ast::exactAs<const ast::ThrowStmt*>(&stmt)) {
         return lowerThrowStmt(th, ilFn);
     }
 
-    if (dynamic_cast<const ast::ExportNamesDecl*>(&stmt)) {
+    if (ast::exactAs<const ast::ExportNamesDecl*>(&stmt)) {
         // `export { a as b };` names bindings and evaluates nothing — all of
         // its effect is in the declaration beside it, which is lowered as an
         // ordinary declaration. The linker removes these before lowering runs
         // on a real build; a test that lowers one parsed file still meets one.
         return true;
     }
-    if (dynamic_cast<const ast::ImportDecl*>(&stmt)) {
+    if (ast::exactAs<const ast::ImportDecl*>(&stmt)) {
         // Not the same: an import BINDS a name, and if one reaches lowering
         // then the binding was never resolved to the module that defines it.
         // That is a broken pipeline, not a construct with no effect.

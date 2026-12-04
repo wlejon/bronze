@@ -1,4 +1,5 @@
 #include "eval/jit_tier2_specializer.h"
+#include "eval/jit_tier2_snapshot.h"
 
 #include "abi/bronze_abi.h"
 #include "codegen-brass/brass_backend.h"
@@ -40,31 +41,6 @@ namespace bronze::eval {
 
 namespace {
 
-constexpr size_t kMaxRootBlocks = 120;
-constexpr size_t kMaxRootInsts = 900;
-constexpr size_t kMaxInlineCalleeBlocks = 32;
-constexpr size_t kMaxInlineCalleeInsts = 160;
-constexpr size_t kMaxInlineCallees = 16;
-constexpr size_t kMaxExtraDecls = 32;
-
-size_t fnInstCount(const il::Function& fn) {
-    size_t n = 0;
-    for (const il::Block& blk : fn.blocks) n += blk.instructions.size();
-    return n;
-}
-
-bool hasDisqualifyingOp(const il::Function& fn) {
-    for (const il::Block& blk : fn.blocks) {
-        for (const il::Instruction& inst : blk.instructions) {
-            if (inst.op == il::Op::CoroStart || inst.op == il::Op::CoroSuspend ||
-                inst.op == il::Op::ResumePoint) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 template <typename Inst, typename Fn>
 void forEachFnRef(Inst& inst, bool includeResume, Fn&& visit) {
     switch (inst.op) {
@@ -88,22 +64,6 @@ void forEachFnRef(Inst& inst, bool includeResume, Fn&& visit) {
         default:
             break;
     }
-}
-
-std::vector<std::pair<uint32_t, uint32_t>> mergeRanges(std::vector<std::pair<uint32_t, uint32_t>> ranges) {
-    if (ranges.empty()) return ranges;
-    std::sort(ranges.begin(), ranges.end());
-    std::vector<std::pair<uint32_t, uint32_t>> out;
-    out.reserve(ranges.size());
-    for (const auto& r : ranges) {
-        if (r.first >= r.second) continue;
-        if (!out.empty() && r.first <= out.back().second) {
-            out.back().second = std::max(out.back().second, r.second);
-        } else {
-            out.push_back(r);
-        }
-    }
-    return out;
 }
 
 il::Function copyDeclMeta(const il::Function& src) {
@@ -139,192 +99,12 @@ struct Tier2Resources {
     std::vector<uint64_t> elemCells;
 };
 
-struct LiveSnapshot {
-    uint32_t rootIdx = 0;
-    size_t rootInsts = 0;
-    bool staticOnly = false;
-    std::vector<uint32_t> selected;
-    std::vector<uint32_t> extraDecls;
-    runtime::LiveHarvestSnapshot live;
-};
+}  // namespace
 
-struct SpecializerState {
-    std::shared_ptr<const il::Module> baseIl;
-    std::vector<std::string> baseUniqueNames;
-    std::unordered_map<std::string, uint32_t> nameToIdx;
-    std::string entrySymbol;
-    const uint64_t* icTable = nullptr;
-    bool hasSlowCounts = false;
-    uint64_t baseDigest = 0;
-    std::vector<uint64_t> methodSites;
-    std::vector<uint32_t> baseMethodIcSites;
-    std::vector<uint32_t> baseGlobalReadKeys;
-    std::vector<uint32_t> specialKeyIndices;
-    mutable std::atomic<uint32_t> nextIcSite{0};
-    uint32_t maxIcSites = 0;
-    brass::runtime::FunctionDispatchTable* dispatchTable = nullptr;
-    std::thread::id mutatorThreadId;
-    bool entersDirectly = false;
+namespace detail {
 
-    std::any snapshotOnMutator(std::string_view fnName) const {
-        if (!baseIl || !icTable || !dispatchTable) return {};
-        if (fnName == "main" || fnName == entrySymbol) return {};
-        auto it = nameToIdx.find(std::string(fnName));
-        if (it == nameToIdx.end()) return {};
-        const uint32_t rootIdx = it->second;
-        const il::Function& rootFn = baseIl->functions[rootIdx];
-        if (rootFn.isExternal || rootFn.blocks.empty() || rootFn.isCoroutineBody() ||
-            rootFn.blocks.size() > kMaxRootBlocks || hasDisqualifyingOp(rootFn)) {
-            return {};
-        }
-        const size_t rootInsts = fnInstCount(rootFn);
-        if (rootInsts > kMaxRootInsts) return {};
-
-        std::vector<uint32_t> selected;
-        selected.push_back(rootIdx);
-        std::unordered_set<uint32_t> seen{rootIdx};
-        std::vector<uint32_t> extraDecls;
-
-        auto isInlineEligible = [&](uint32_t ci) -> bool {
-            if (ci >= baseIl->functions.size()) return false;
-            const il::Function& cfn = baseIl->functions[ci];
-            return !cfn.isExternal && !cfn.blocks.empty() && !cfn.isCoroutineBody() &&
-                   !cfn.isEntryPoint &&
-                   cfn.blocks.size() <= kMaxInlineCalleeBlocks &&
-                   fnInstCount(cfn) <= kMaxInlineCalleeInsts && !hasDisqualifyingOp(cfn);
-        };
-        auto considerCallee = [&](uint32_t ci, std::vector<uint32_t>& nextFrontier) {
-            if (ci >= baseIl->functions.size() || !seen.insert(ci).second) return;
-            if (selected.size() < 1 + kMaxInlineCallees && isInlineEligible(ci)) {
-                selected.push_back(ci);
-                nextFrontier.push_back(ci);
-            } else if (extraDecls.size() < kMaxExtraDecls) {
-                extraDecls.push_back(ci);
-            }
-        };
-        auto scanDirectCalls = [&](const std::vector<uint32_t>& fns, std::vector<uint32_t>& nextFrontier) {
-            for (uint32_t fi : fns) {
-                for (const il::Block& blk : baseIl->functions[fi].blocks) {
-                    for (const il::Instruction& inst : blk.instructions) {
-                        if (inst.op == il::Op::Call) considerCallee(inst.calleeIndex, nextFrontier);
-                    }
-                }
-            }
-        };
-
-        // Fallback when called off the mutator thread: static-only 1-hop slice.
-        if (std::this_thread::get_id() != mutatorThreadId) {
-            std::vector<uint32_t> dummy;
-            scanDirectCalls(selected, dummy);
-            LiveSnapshot snap;
-            snap.rootIdx = rootIdx;
-            snap.rootInsts = rootInsts;
-            snap.staticOnly = true;
-            snap.selected = std::move(selected);
-            snap.extraDecls = std::move(extraDecls);
-            return std::make_any<LiveSnapshot>(std::move(snap));
-        }
-
-        auto extraCalleeName = [this](const void* code) -> std::string {
-            std::string nm = dispatchTable->function_name_at(code);
-            if (nm.empty()) return {};
-            constexpr std::string_view kWrap = "__wrapper_";
-            if (nm.size() > kWrap.size() && nm.compare(0, kWrap.size(), kWrap) == 0) {
-                nm.erase(0, kWrap.size());
-            }
-            if (nameToIdx.count(nm)) return "@jit:" + nm;
-            return {};
-        };
-
-        auto collectRanges = [&](const std::vector<uint32_t>& fns,
-                                 std::vector<std::pair<uint32_t, uint32_t>>& icRanges,
-                                 std::vector<std::pair<uint32_t, uint32_t>>& slowRanges) {
-            for (uint32_t fi : fns) {
-                const il::Function& fn = baseIl->functions[fi];
-                if (hasSlowCounts && fn.entrySlowSite < baseIl->slowSiteCount) {
-                    slowRanges.emplace_back(fn.entrySlowSite, fn.entrySlowSite + il::kFunctionSlowSites);
-                }
-                for (const il::Block& blk : fn.blocks) {
-                    for (const il::Instruction& inst : blk.instructions) {
-                        if (inst.icIndex < baseIl->icSiteCount) {
-                            icRanges.emplace_back(inst.icIndex, inst.icIndex + 1);
-                        }
-                        if (hasSlowCounts && inst.slowSite < baseIl->slowSiteCount) {
-                            slowRanges.emplace_back(inst.slowSite, inst.slowSite + il::kSlowSiteArms);
-                        }
-                    }
-                }
-            }
-        };
-        auto harvestFor = [&](const std::vector<uint32_t>& fns) -> runtime::LiveHarvestSnapshot {
-            std::vector<std::pair<uint32_t, uint32_t>> icRanges;
-            std::vector<std::pair<uint32_t, uint32_t>> slowRanges;
-            collectRanges(fns, icRanges, slowRanges);
-            icRanges = mergeRanges(std::move(icRanges));
-            slowRanges = mergeRanges(std::move(slowRanges));
-            if (icRanges.empty() && slowRanges.empty()) return {};
-            const uint32_t slowN = hasSlowCounts ? baseIl->slowSiteCount : 0u;
-            const uint32_t hotSite = hasSlowCounts ? rootFn.entrySlowSite : UINT32_MAX;
-            return runtime::rtIcHarvestSnapshotLive(icTable, baseIl->icSiteCount, slowN, baseDigest,
-                                                    methodSites, icRanges, slowRanges, hotSite,
-                                                    extraCalleeName);
-        };
-        auto scanJitTargets = [&](const runtime::LiveHarvestSnapshot& live,
-                                  std::vector<uint32_t>& nextFrontier) {
-            auto pullName = [&](std::string_view nm) {
-                if (auto nit = nameToIdx.find(std::string(nm)); nit != nameToIdx.end()) {
-                    considerCallee(nit->second, nextFrontier);
-                }
-            };
-            const std::string& txt = live.text;
-            size_t pos = 0;
-            while ((pos = txt.find("@jit:", pos)) != std::string::npos) {
-                pos += 5;
-                size_t end = pos;
-                while (end < txt.size()) {
-                    const char c = txt[end];
-                    if (c == ' ' || c == '\n' || c == '\r' || c == '\t' ||
-                        c == '"' || c == ',' || c == ')' || c == ']' || c == '}' || c == ';') {
-                        break;
-                    }
-                    ++end;
-                }
-                if (end > pos) pullName(std::string_view(txt.data() + pos, end - pos));
-                pos = end;
-            }
-            for (const auto& [_, cname] : live.slowCallees) {
-                if (cname.rfind("@jit:", 0) == 0) pullName(std::string_view(cname).substr(5));
-            }
-        };
-
-        // 2-round BFS discovering direct + IC/slow-site devirtualized callees.
-        std::vector<uint32_t> frontier = selected;
-        runtime::LiveHarvestSnapshot latest;
-        for (int hop = 0; hop < 2 && !frontier.empty(); ++hop) {
-            std::vector<uint32_t> nextFrontier;
-            scanDirectCalls(frontier, nextFrontier);
-            latest = harvestFor(selected);
-            scanJitTargets(latest, nextFrontier);
-            frontier = std::move(nextFrontier);
-        }
-        // Final snapshot covering root + all discovered 1st- and 2nd-hop callees.
-        if (selected.size() > 1) latest = harvestFor(selected);
-
-        LiveSnapshot snap;
-        snap.rootIdx = rootIdx;
-        snap.rootInsts = rootInsts;
-        snap.selected = std::move(selected);
-        snap.extraDecls = std::move(extraDecls);
-        snap.live = std::move(latest);
-        if (snap.live.text.empty() && snap.live.slowCounts.empty() &&
-            snap.live.slowLast.empty() && snap.live.slowCallees.empty()) {
-            snap.staticOnly = true;
-        }
-        return std::make_any<LiveSnapshot>(std::move(snap));
-    }
-
-    brass::runtime::MultiTierPipeline::Tier2BuiltModule buildOnWorker(
-        std::string_view fnName, std::any snapshotAny) const {
+brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWorker(
+    std::string_view fnName, std::any snapshotAny) const {
         brass::runtime::MultiTierPipeline::Tier2BuiltModule empty;
         auto* snap = std::any_cast<LiveSnapshot>(&snapshotAny);
         if (!snap || !baseIl) return empty;
@@ -470,7 +250,7 @@ struct SpecializerState {
         optOpts.speculate.compactStaticForJit = true;
         optOpts.speculate.liveTier2Conservative = true;
         optOpts.speculate.precomputedCalleeByName = &localCalleeByName;
-        optOpts.inlining.enabled = (numSelectedInSlice > 1 && snap->rootInsts <= 1000);
+        optOpts.inlining.enabled = (numSelectedInSlice > 1 && snap->rootInsts <= 900);
         optOpts.redundancyOnlySpeculated = true;
         optOpts.threads = 1;
         const opt::OptimizeResult optRes =
@@ -731,6 +511,7 @@ struct SpecializerState {
         tOpts.build_threads = 1;
         tOpts.lazy_bodies = false;
         tOpts.in_process = true;
+        tOpts.inline_elem_fast_paths = true;
         tOpts.count_slow_sites = false;
         tOpts.ic_site_count = maxIcSites;
         tOpts.method_ic_sites = baseMethodIcSites;
@@ -828,9 +609,8 @@ struct SpecializerState {
         built.self_contained_resumes = true;
         return built;
     }
-};
 
-}  // namespace
+}  // namespace detail
 
 void installLiveTier2Specializer(BrassTieredProgram& program,
                                  std::shared_ptr<const il::Module> baseIl,
@@ -840,7 +620,7 @@ void installLiveTier2Specializer(BrassTieredProgram& program,
         program.symbolAddress(codegen::moduleSymbolName(entrySymbol, "__bronze_ic_table")));
     if (!icTable) return;
 
-    auto state = std::make_shared<SpecializerState>();
+    auto state = std::make_shared<detail::SpecializerState>();
     state->baseIl = std::move(baseIl);
     state->entrySymbol = entrySymbol;
     state->icTable = icTable;

@@ -123,10 +123,20 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
         if (!referenced.contains("eval")) {
             bool anySlotReferenced = false;
             for (size_t i = nonModuleScopeThreshold; i < envScopes_.size() && !anySlotReferenced; ++i) {
-                for (const std::string& slot : envScopes_[i].slotNames) {
-                    if (referenced.contains(slot)) {
-                        anySlotReferenced = true;
-                        break;
+                const auto& scope = envScopes_[i];
+                if (referenced.size() < scope.slotOf.size()) {
+                    for (const std::string& name : referenced) {
+                        if (scope.slotOf.contains(name)) {
+                            anySlotReferenced = true;
+                            break;
+                        }
+                    }
+                } else {
+                    for (const std::string& slot : scope.slotNames) {
+                        if (referenced.contains(slot)) {
+                            anySlotReferenced = true;
+                            break;
+                        }
                     }
                 }
             }

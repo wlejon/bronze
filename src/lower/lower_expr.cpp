@@ -25,7 +25,23 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         return lowerOptionalChain(expr, ilFn);
     }
 
-    if (const auto* numLit = dynamic_cast<const ast::NumberLit*>(&expr)) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(&expr)) {
+        return lowerMemberAccess(mem, ilFn, onSpine);
+    }
+
+    if (const auto* call = ast::exactAs<const ast::Call*>(&expr)) {
+        return lowerCall(call, ilFn, onSpine);
+    }
+
+    if (const auto* bin = ast::exactAs<const ast::Binary*>(&expr)) {
+        return lowerBinary(bin, ilFn);
+    }
+
+    if (const auto* idxAccess = ast::exactAs<const ast::IndexAccess*>(&expr)) {
+        return lowerIndexAccess(idxAccess, ilFn, onSpine);
+    }
+
+    if (const auto* numLit = ast::exactAs<const ast::NumberLit*>(&expr)) {
         il::ValueId res = ilFn.valueCount++;
         il::Instruction inst;
         inst.op = il::Op::ConstF64;
@@ -36,66 +52,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         return Value{res, il::Type::F64};
     }
 
-    // A BigInt literal is a BOXED value and always has been one — there is no
-    // unboxed BigInt in the IL, the way there is an unboxed f64. That is what
-    // guarantees a typed numeric path can never meet one: the only type it can
-    // have is Dynamic, so every operator over it takes the dynamic route.
-    if (const auto* bigLit = dynamic_cast<const ast::BigIntLit*>(&expr)) {
-        il::ValueId res = ilFn.valueCount++;
-        il::Instruction inst;
-        inst.op = il::Op::ConstBigInt;
-        inst.type = il::Type::Dynamic;
-        inst.result = res;
-        inst.keyIndex = getKeyConstantIndex(bigLit->digits);
-        emitInst(ilFn, inst);
-        return Value{res, il::Type::Dynamic};
-    }
-
-    if (const auto* boolLit = dynamic_cast<const ast::BoolLit*>(&expr)) {
-        il::ValueId res = ilFn.valueCount++;
-        il::Instruction inst;
-        inst.op = il::Op::ConstBool;
-        inst.type = il::Type::Bool;
-        inst.result = res;
-        inst.immI32 = boolLit->value ? 1 : 0;
-        emitInst(ilFn, inst);
-        return Value{res, il::Type::Bool};
-    }
-
-    if (dynamic_cast<const ast::NullLit*>(&expr)) {
-        il::ValueId res = ilFn.valueCount++;
-        il::Instruction inst;
-        inst.op = il::Op::ConstNull;
-        inst.type = il::Type::Dynamic;
-        inst.result = res;
-        emitInst(ilFn, inst);
-        return Value{res, il::Type::Dynamic};
-    }
-
-    if (dynamic_cast<const ast::UndefinedLit*>(&expr)) {
-        il::ValueId res = ilFn.valueCount++;
-        il::Instruction inst;
-        inst.op = il::Op::ConstUndefined;
-        inst.type = il::Type::Dynamic;
-        inst.result = res;
-        emitInst(ilFn, inst);
-        return Value{res, il::Type::Dynamic};
-    }
-
-    if (dynamic_cast<const ast::ThisExpr*>(&expr)) {
-        if (!emitThisBindingCheck(&expr, expr.span, ilFn)) return std::nullopt;
-        return lowerThisValue(expr.span, ilFn);
-    }
-
-    if (const auto* superCall = dynamic_cast<const ast::SuperCall*>(&expr)) {
-        return lowerSuperCall(superCall, ilFn);
-    }
-
-    if (const auto* superMem = dynamic_cast<const ast::SuperMember*>(&expr)) {
-        return lowerSuperMember(superMem, ilFn);
-    }
-
-    if (const auto* strLit = dynamic_cast<const ast::StringLit*>(&expr)) {
+    if (const auto* strLit = ast::exactAs<const ast::StringLit*>(&expr)) {
         uint32_t keyIdx = getKeyConstantIndex(strLit->value);
         il::ValueId res = ilFn.valueCount++;
         il::Instruction inst;
@@ -108,6 +65,190 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         return Value{res, il::Type::Dynamic};
     }
 
+    if (const auto* ident = ast::exactAs<const ast::Ident*>(&expr)) {
+        // A private-environment slot rather than a binding. No identifier a
+        // program can write begins with `#`, so this cannot shadow a name:
+        // it is either `#x` from `#x in o` or one of the slot names the class
+        // desugar synthesizes (lower_private.cpp).
+        if (!ident->name.empty() && ident->name[0] == '#') {
+            return emitPrivateSlotRead(ident->name, ident->span, ilFn);
+        }
+        // A counted function's `arguments` (il.h `argumentsIsCount`) read as
+        // a value: the list, made here when the wrapper passed the count. Its
+        // `.length`, `[i]` and `apply` mentions are answered without it.
+        if (const std::optional<Value> args = countedArguments(*ident, ilFn)) {
+            return lazyArgumentsList(*args, ilFn);
+        }
+        auto it = activeVarMap_.find(ident->name);
+        if (it == activeVarMap_.end()) {
+            // Global value properties (shadowable by local declarations,
+            // hence checked only after the variable lookup misses).
+            if (ident->name == "NaN" || ident->name == "Infinity") {
+                il::ValueId res = ilFn.valueCount++;
+                il::Instruction inst;
+                inst.op = il::Op::ConstF64;
+                inst.type = il::Type::F64;
+                inst.result = res;
+                inst.immF64 = ident->name == "NaN"
+                                  ? std::numeric_limits<double>::quiet_NaN()
+                                  : std::numeric_limits<double>::infinity();
+                emitInst(ilFn, inst);
+                return Value{res, il::Type::F64};
+            }
+            if (ident->name == "undefined") {
+                il::ValueId res = ilFn.valueCount++;
+                il::Instruction inst;
+                inst.op = il::Op::ConstUndefined;
+                inst.type = il::Type::Dynamic;
+                inst.result = res;
+                emitInst(ilFn, inst);
+                return Value{res, il::Type::Dynamic};
+            }
+            // A free variable of a nested function: resolved against the
+            // environments of the enclosing scopes.
+            uint32_t depth = 0;
+            uint32_t index = 0;
+            if (currentEnvValue_ != il::kNoValue &&
+                findEnclosingEnvVar(ident->name, depth, index)) {
+                Value cell = emitEnvGet(depth, index, ilFn);
+                if (nativeManifest_) {
+                    cell.nativeClass = capturedConstNativeClass(ident->name);
+                }
+                return cell;
+            }
+            // A top-level function declaration used as a value rather than
+            // called: `new Point(...)`, `Point.prototype`, passing it around.
+            // One object per declaration, so decorating it in one place is
+            // visible in every other.
+            auto fnIt = functionIndices_.find(ident->name);
+            if (fnIt != functionIndices_.end()) {
+                auto refIt = functionRefMap_.find(fnIt->second);
+                if (refIt != functionRefMap_.end()) {
+                    return refIt->second;
+                }
+                il::ValueId res = ilFn.valueCount++;
+                il::Instruction inst;
+                inst.op = il::Op::FunctionRef;
+                inst.type = il::Type::Dynamic;
+                inst.result = res;
+                inst.calleeIndex = fnIt->second;
+                if (currentBlockIdx_ == 0 || ilFn.blocks.empty()) {
+                    emitInst(ilFn, inst);
+                } else {
+                    auto& b0 = ilFn.blocks[0];
+                    if (!b0.instructions.empty() && il::isTerminator(b0.instructions.back().op)) {
+                        b0.instructions.insert(b0.instructions.end() - 1, inst);
+                    } else {
+                        b0.instructions.push_back(inst);
+                    }
+                }
+                Value val{res, il::Type::Dynamic};
+                functionRefMap_[fnIt->second] = val;
+                return val;
+            }
+            // A global bronze provides. The set is closed and checked HERE, at
+            // compile time, so an unknown free identifier is a compile error
+            // rather than a runtime miss a program could feature-test its way
+            // around.
+            if (isProvidedGlobal(ident->name)) {
+                il::ValueId res = ilFn.valueCount++;
+                il::Instruction inst;
+                inst.op = il::Op::GlobalGet;
+                inst.type = il::Type::Dynamic;
+                inst.result = res;
+                inst.keyIndex = getKeyConstantIndex(ident->name);
+                emitInst(ilFn, inst);
+                return Value{res, il::Type::Dynamic};
+            }
+            // Nothing in the ladder claims this name, and nothing here can know
+            // whether the running environment does. 6.2.5.5 GetValue step 2.
+            return emitReferenceError(ident->name, ident->span, ilFn);
+        }
+        const auto& b = varBindings_[it->second];
+        // An uninitialized binding whose slot carries the marker is the
+        // language's dead zone, and 9.1.1.1.6 answers it at the moment of the
+        // READ — so it is lowered, not refused. What is left here is bronze's
+        // own gap: a binding with no value and no slot to hold a marker in,
+        // which no run can turn into an answer.
+        const bool tdzChecked =
+            b.inEnv && envSlotIsLexical(envDepthOf(b.envScopeIndex), b.envSlot);
+        if (!b.isInitialized && !tdzChecked) {
+            if (b.isConst) {
+                diags_.error(ident->span, "use of 'const' binding before initialization");
+            } else {
+                diags_.error(ident->span, "use of 'let' binding before initialization");
+            }
+            return std::nullopt;
+        }
+        Value bound = readBinding(b, ilFn);
+        if (nativeManifest_) {
+            auto itCls = varNativeClasses_.find(it->second);
+            if (itCls != varNativeClasses_.end()) {
+                bound.nativeClass = itCls->second;
+            }
+        }
+        return bound;
+    }
+
+    if (const auto* boolLit = ast::exactAs<const ast::BoolLit*>(&expr)) {
+        il::ValueId res = ilFn.valueCount++;
+        il::Instruction inst;
+        inst.op = il::Op::ConstBool;
+        inst.type = il::Type::Bool;
+        inst.result = res;
+        inst.immI32 = boolLit->value ? 1 : 0;
+        emitInst(ilFn, inst);
+        return Value{res, il::Type::Bool};
+    }
+
+    if (ast::exactAs<const ast::NullLit*>(&expr)) {
+        il::ValueId res = ilFn.valueCount++;
+        il::Instruction inst;
+        inst.op = il::Op::ConstNull;
+        inst.type = il::Type::Dynamic;
+        inst.result = res;
+        emitInst(ilFn, inst);
+        return Value{res, il::Type::Dynamic};
+    }
+
+    if (ast::exactAs<const ast::UndefinedLit*>(&expr)) {
+        il::ValueId res = ilFn.valueCount++;
+        il::Instruction inst;
+        inst.op = il::Op::ConstUndefined;
+        inst.type = il::Type::Dynamic;
+        inst.result = res;
+        emitInst(ilFn, inst);
+        return Value{res, il::Type::Dynamic};
+    }
+
+    if (ast::exactAs<const ast::ThisExpr*>(&expr)) {
+        if (!emitThisBindingCheck(&expr, expr.span, ilFn)) return std::nullopt;
+        return lowerThisValue(expr.span, ilFn);
+    }
+
+    // A BigInt literal is a BOXED value and always has been one — there is no
+    // unboxed BigInt in the IL, the way there is an unboxed f64. That is what
+    // guarantees a typed numeric path can never meet one: the only type it can
+    // have is Dynamic, so every operator over it takes the dynamic route.
+    if (const auto* bigLit = ast::exactAs<const ast::BigIntLit*>(&expr)) {
+        il::ValueId res = ilFn.valueCount++;
+        il::Instruction inst;
+        inst.op = il::Op::ConstBigInt;
+        inst.type = il::Type::Dynamic;
+        inst.result = res;
+        inst.keyIndex = getKeyConstantIndex(bigLit->digits);
+        emitInst(ilFn, inst);
+        return Value{res, il::Type::Dynamic};
+    }
+
+    if (const auto* superCall = ast::exactAs<const ast::SuperCall*>(&expr)) {
+        return lowerSuperCall(superCall, ilFn);
+    }
+
+    if (const auto* superMem = ast::exactAs<const ast::SuperMember*>(&expr)) {
+        return lowerSuperMember(superMem, ilFn);
+    }
+
     // A regular expression literal evaluates to a FRESH RegExp every time it
     // is reached (13.2.7.3: RegExpCreate of the literal's two strings), so two
     // evaluations in a loop never share a `lastIndex`, and it is the intrinsic
@@ -116,7 +257,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
     // (builtin_regexp_exec.cpp bronze_regexp_literal), which keeps the pattern
     // compiled for the source string and allocates the object: no global
     // read, no [[Construct]] protocol.
-    if (const auto* re = dynamic_cast<const ast::RegExpLit*>(&expr)) {
+    if (const auto* re = ast::exactAs<const ast::RegExpLit*>(&expr)) {
         auto emitStr = [&](const std::string& text) {
             il::ValueId res = ilFn.valueCount++;
             il::Instruction inst;
@@ -144,7 +285,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
     }
 
     // A template: its quasis and the ToString of each substitution, joined.
-    if (const auto* tmpl = dynamic_cast<const ast::TemplateLit*>(&expr)) {
+    if (const auto* tmpl = ast::exactAs<const ast::TemplateLit*>(&expr)) {
         auto emitStr = [&](const std::string& text) {
             il::ValueId res = ilFn.valueCount++;
             il::Instruction inst;
@@ -208,7 +349,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         return Value{join.result, il::Type::Dynamic};
     }
 
-    if (const auto* tagged = dynamic_cast<const ast::TaggedTemplate*>(&expr)) {
+    if (const auto* tagged = ast::exactAs<const ast::TaggedTemplate*>(&expr)) {
         const auto& tpl = *tagged->templateLit;
         // 13.2.8.4 GetTemplateObject keeps ONE template object per site, for
         // the life of the program: a tag called twice from the same `` t`x` ``
@@ -376,7 +517,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         return Value{callRes, il::Type::Dynamic};
     }
 
-    if (dynamic_cast<const ast::NewTargetExpr*>(&expr)) return lowerNewTargetValue(ilFn);
+    if (ast::exactAs<const ast::NewTargetExpr*>(&expr)) return lowerNewTargetValue(ilFn);
 
     // 13.3.12 `import.meta`. What it MEANS is a fact about the module the
     // expression sits in, and the linker recorded that on the span: every
@@ -385,7 +526,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
     // is nothing left for the runtime to look up — only to hand back the same
     // object for the same index every time, which is the identity 16.2.1.10
     // requires within one module.
-    if (const auto* meta = dynamic_cast<const ast::ImportMetaExpr*>(&expr)) {
+    if (const auto* meta = ast::exactAs<const ast::ImportMetaExpr*>(&expr)) {
         il::ValueId res = ilFn.valueCount++;
         il::Instruction inst;
         inst.op = il::Op::ImportMeta;
@@ -396,29 +537,29 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         return Value{res, il::Type::Dynamic};
     }
 
-    if (const auto* objLit = dynamic_cast<const ast::ObjectLit*>(&expr)) {
+    if (const auto* objLit = ast::exactAs<const ast::ObjectLit*>(&expr)) {
         return lowerObjectLit(objLit, ilFn);
     }
 
-    if (const auto* destr = dynamic_cast<const ast::DestructuringAssign*>(&expr)) {
+    if (const auto* destr = ast::exactAs<const ast::DestructuringAssign*>(&expr)) {
         return lowerDestructuringAssign(destr, ilFn);
     }
 
     // A spread reaching the dispatcher is a spread somewhere no container is
     // being built: every legal position handles it before lowering the
     // element, so this is the "'...' here means nothing" case.
-    if (const auto* spread = dynamic_cast<const ast::SpreadElement*>(&expr)) {
+    if (const auto* spread = ast::exactAs<const ast::SpreadElement*>(&expr)) {
         diags_.error(spread->span,
                      "unsupported construct: '...' outside an argument list, an array "
                      "literal or an object literal");
         return std::nullopt;
     }
 
-    if (const auto* arrLit = dynamic_cast<const ast::ArrayLit*>(&expr)) {
+    if (const auto* arrLit = ast::exactAs<const ast::ArrayLit*>(&expr)) {
         return lowerArrayLit(arrLit, ilFn);
     }
 
-    if (const auto* fnExpr = dynamic_cast<const ast::FunctionExpr*>(&expr)) {
+    if (const auto* fnExpr = ast::exactAs<const ast::FunctionExpr*>(&expr)) {
         // Reached only where NO surrounding syntax named it — every
         // NamedEvaluation position goes through `lowerNamedEvaluation` instead —
         // so an anonymous function here really has `name === ""` (10.2.9 step 4
@@ -434,15 +575,15 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
                             fnExpr->isArrow, /*bindsOwnName=*/true);
     }
 
-    if (const auto* clsExpr = dynamic_cast<const ast::ClassExpr*>(&expr)) {
+    if (const auto* clsExpr = ast::exactAs<const ast::ClassExpr*>(&expr)) {
         return lowerClassExpr(clsExpr, ilFn);
     }
 
-    if (const auto* yield = dynamic_cast<const ast::YieldExpr*>(&expr)) {
+    if (const auto* yield = ast::exactAs<const ast::YieldExpr*>(&expr)) {
         if (yield->isAwait) return lowerAwait(*yield, ilFn);
         return yield->delegate ? lowerYieldStar(*yield, ilFn) : lowerYield(*yield, ilFn);
     }
-    if (const auto* di = dynamic_cast<const ast::DynamicImportExpr*>(&expr)) {
+    if (const auto* di = ast::exactAs<const ast::DynamicImportExpr*>(&expr)) {
         auto specOpt = lowerExpr(*di->specifier, ilFn);
         if (!specOpt) return std::nullopt;
         Value specVal = boxValueIfNeeded(*specOpt, ilFn);
@@ -458,132 +599,8 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         emitInst(ilFn, inst);
         return Value{res, il::Type::Dynamic};
     }
-    if (const auto* ident = dynamic_cast<const ast::Ident*>(&expr)) {
-        // A private-environment slot rather than a binding. No identifier a
-        // program can write begins with `#`, so this cannot shadow a name:
-        // it is either `#x` from `#x in o` or one of the slot names the class
-        // desugar synthesizes (lower_private.cpp).
-        if (!ident->name.empty() && ident->name[0] == '#') {
-            return emitPrivateSlotRead(ident->name, ident->span, ilFn);
-        }
-        // A counted function's `arguments` (il.h `argumentsIsCount`) read as
-        // a value: the list, made here when the wrapper passed the count. Its
-        // `.length`, `[i]` and `apply` mentions are answered without it.
-        if (const std::optional<Value> args = countedArguments(*ident, ilFn)) {
-            return lazyArgumentsList(*args, ilFn);
-        }
-        auto it = activeVarMap_.find(ident->name);
-        if (it == activeVarMap_.end()) {
-            // Global value properties (shadowable by local declarations,
-            // hence checked only after the variable lookup misses).
-            if (ident->name == "NaN" || ident->name == "Infinity") {
-                il::ValueId res = ilFn.valueCount++;
-                il::Instruction inst;
-                inst.op = il::Op::ConstF64;
-                inst.type = il::Type::F64;
-                inst.result = res;
-                inst.immF64 = ident->name == "NaN"
-                                  ? std::numeric_limits<double>::quiet_NaN()
-                                  : std::numeric_limits<double>::infinity();
-                emitInst(ilFn, inst);
-                return Value{res, il::Type::F64};
-            }
-            if (ident->name == "undefined") {
-                il::ValueId res = ilFn.valueCount++;
-                il::Instruction inst;
-                inst.op = il::Op::ConstUndefined;
-                inst.type = il::Type::Dynamic;
-                inst.result = res;
-                emitInst(ilFn, inst);
-                return Value{res, il::Type::Dynamic};
-            }
-            // A free variable of a nested function: resolved against the
-            // environments of the enclosing scopes.
-            uint32_t depth = 0;
-            uint32_t index = 0;
-            if (currentEnvValue_ != il::kNoValue &&
-                findEnclosingEnvVar(ident->name, depth, index)) {
-                Value cell = emitEnvGet(depth, index, ilFn);
-                if (nativeManifest_) {
-                    cell.nativeClass = capturedConstNativeClass(ident->name);
-                }
-                return cell;
-            }
-            // A top-level function declaration used as a value rather than
-            // called: `new Point(...)`, `Point.prototype`, passing it around.
-            // One object per declaration, so decorating it in one place is
-            // visible in every other.
-            auto fnIt = functionIndices_.find(ident->name);
-            if (fnIt != functionIndices_.end()) {
-                auto refIt = functionRefMap_.find(fnIt->second);
-                if (refIt != functionRefMap_.end()) {
-                    return refIt->second;
-                }
-                il::ValueId res = ilFn.valueCount++;
-                il::Instruction inst;
-                inst.op = il::Op::FunctionRef;
-                inst.type = il::Type::Dynamic;
-                inst.result = res;
-                inst.calleeIndex = fnIt->second;
-                if (currentBlockIdx_ == 0 || ilFn.blocks.empty()) {
-                    emitInst(ilFn, inst);
-                } else {
-                    auto& b0 = ilFn.blocks[0];
-                    if (!b0.instructions.empty() && il::isTerminator(b0.instructions.back().op)) {
-                        b0.instructions.insert(b0.instructions.end() - 1, inst);
-                    } else {
-                        b0.instructions.push_back(inst);
-                    }
-                }
-                Value val{res, il::Type::Dynamic};
-                functionRefMap_[fnIt->second] = val;
-                return val;
-            }
-            // A global bronze provides. The set is closed and checked HERE, at
-            // compile time, so an unknown free identifier is a compile error
-            // rather than a runtime miss a program could feature-test its way
-            // around.
-            if (isProvidedGlobal(ident->name)) {
-                il::ValueId res = ilFn.valueCount++;
-                il::Instruction inst;
-                inst.op = il::Op::GlobalGet;
-                inst.type = il::Type::Dynamic;
-                inst.result = res;
-                inst.keyIndex = getKeyConstantIndex(ident->name);
-                emitInst(ilFn, inst);
-                return Value{res, il::Type::Dynamic};
-            }
-            // Nothing in the ladder claims this name, and nothing here can know
-            // whether the running environment does. 6.2.5.5 GetValue step 2.
-            return emitReferenceError(ident->name, ident->span, ilFn);
-        }
-        const auto& b = varBindings_[it->second];
-        // An uninitialized binding whose slot carries the marker is the
-        // language's dead zone, and 9.1.1.1.6 answers it at the moment of the
-        // READ — so it is lowered, not refused. What is left here is bronze's
-        // own gap: a binding with no value and no slot to hold a marker in,
-        // which no run can turn into an answer.
-        const bool tdzChecked =
-            b.inEnv && envSlotIsLexical(envDepthOf(b.envScopeIndex), b.envSlot);
-        if (!b.isInitialized && !tdzChecked) {
-            if (b.isConst) {
-                diags_.error(ident->span, "use of 'const' binding before initialization");
-            } else {
-                diags_.error(ident->span, "use of 'let' binding before initialization");
-            }
-            return std::nullopt;
-        }
-        Value bound = readBinding(b, ilFn);
-        if (nativeManifest_) {
-            auto itCls = varNativeClasses_.find(it->second);
-            if (itCls != varNativeClasses_.end()) {
-                bound.nativeClass = itCls->second;
-            }
-        }
-        return bound;
-    }
 
-    if (const auto* un = dynamic_cast<const ast::Unary*>(&expr)) {
+    if (const auto* un = ast::exactAs<const ast::Unary*>(&expr)) {
         if (un->op == ast::UnaryOp::Not) {
             Value condVal = lowerCondition(*un->operand, ilFn);
             il::ValueId falseVal = ilFn.valueCount++;
@@ -685,7 +702,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
             // way: the page can delete it (`delete window.screen`), after
             // which it is as unresolvable as a name never provided, and
             // `typeof screen` is "undefined" where a bare read throws.
-            const auto* operandIdent = dynamic_cast<const ast::Ident*>(un->operand.get());
+            const auto* operandIdent = ast::exactAs<const ast::Ident*>(un->operand.get());
             const bool hostOnly = operandIdent && hostGlobals_.contains(operandIdent->name) &&
                                   writesGlobalObject(operandIdent->name) &&
                                   operandIdent->name != "undefined";
@@ -749,28 +766,12 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         return std::nullopt;
     }
 
-    if (const auto* tern = dynamic_cast<const ast::Ternary*>(&expr)) {
+    if (const auto* tern = ast::exactAs<const ast::Ternary*>(&expr)) {
         return lowerTernary(tern, ilFn);
     }
 
-    if (const auto* newExpr = dynamic_cast<const ast::NewExpr*>(&expr)) {
+    if (const auto* newExpr = ast::exactAs<const ast::NewExpr*>(&expr)) {
         return lowerNewExpr(newExpr, ilFn);
-    }
-
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(&expr)) {
-        return lowerMemberAccess(mem, ilFn, onSpine);
-    }
-
-    if (const auto* idxAccess = dynamic_cast<const ast::IndexAccess*>(&expr)) {
-        return lowerIndexAccess(idxAccess, ilFn, onSpine);
-    }
-
-    if (const auto* bin = dynamic_cast<const ast::Binary*>(&expr)) {
-        return lowerBinary(bin, ilFn);
-    }
-
-    if (const auto* call = dynamic_cast<const ast::Call*>(&expr)) {
-        return lowerCall(call, ilFn, onSpine);
     }
 
     diags_.error(expr.span, "unsupported AST expression");

@@ -77,11 +77,12 @@ brass::runtime::TieringConfig defaultTieringConfig(bool liveTier2Spec) {
     config.enable_background_tier1 = true;
     // With live-IC Tier-2 specialization, avoid compiling one-shot cold setup
     // functions on first native call, compile warm functions at 15 calls, and
-    // promote genuinely hot functions at 1000 calls.
+    // promote hot functions at 1000 calls or 10000 Tier-1 backedges.
     if (liveTier2Spec) {
         config.native_call_requests_tier1 = false;
         config.invocation_tier1_threshold = 15;
         config.invocation_tier2_threshold = 1000;
+        config.tier1_backedge_threshold = 10000;
     }
     // A failed guard of brass's own tier-2 code finishes its call in Tier 0
     // (a loop in it interpreted to the end), and code whose guards failed

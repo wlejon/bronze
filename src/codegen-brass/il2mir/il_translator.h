@@ -202,6 +202,9 @@ struct TranslatorOptions {
     // The module runs in this process (brass's tiered pipeline), so its code
     // may hold this process's addresses (il_property.h set_in_process).
     bool in_process = false;
+    // Allow inline TypedArray / Latin-1 string element fast paths even when
+    // `in_process` is true (used by Tier-2 live specialization).
+    bool inline_elem_fast_paths = false;
     // Skip emitting the module-level `__bronze_*_stub` / trampoline bodies
     // when lowering a Tier-2 sub-module that links to the main module's stubs.
     bool skip_module_stubs = false;

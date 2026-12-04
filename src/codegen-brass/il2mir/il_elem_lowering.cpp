@@ -169,7 +169,9 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
     BasicBlock* bb_hit = b.append_block(prefix + "_hit");
     BasicBlock* bb_not_arr = b.append_block(prefix + "_notarr");
     BasicBlock* bb_view = b.append_block(prefix + "_view");
-    BasicBlock* bb_not_obj = !in_process_ ? b.append_block(prefix + "_notobj") : nullptr;
+    const bool inline_str = !in_process_ || inline_elem_fast_paths_;
+    const bool inline_view = !arm_mark_fn_;
+    BasicBlock* bb_not_obj = inline_str ? b.append_block(prefix + "_notobj") : nullptr;
     BasicBlock* bb_slow = b.append_block(prefix + "_slow");
     BasicBlock* bb_merge = b.append_block(prefix + "_merge");
     Value* result = b.add_block_param(bb_merge, Type::i64());
@@ -246,7 +248,7 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
     b.build_br_if(b.build_eq(header, b.build_iconst_i32(kTypedArrayHeaderLow)), bb_view, bb_slow);
     b.position_at_end(bb_view);
     mark_view_arm(*this, b, ptr, ei.idx, prefix);
-    if (!in_process_ && !arm_mark_fn_) {
+    if (inline_view) {
         lower_view_get_fast(b, obj, ptr, ei.idx, index, bb_merge, prefix);
     } else {
         b.build_br(bb_merge, {b.build_call(stub_sym(kViewGetStub), Type::i64(),
@@ -429,7 +431,7 @@ void PropertyLoweringHelper::lower_elem_set(Builder& b, Value* obj, Value* index
         b.build_br_if(b.build_eq(header, b.build_iconst_i32(kTypedArrayHeaderLow)), bb_view, bb_slow);
         b.position_at_end(bb_view);
         mark_view_arm(*this, b, ptr, ei.idx, prefix);
-        if (!in_process_ && !arm_mark_fn_) {
+        if (!arm_mark_fn_) {
             lower_view_set_fast(b, obj, ptr, ei.idx, index, val, strict, bb_done, prefix);
         } else {
             b.build_call(stub_sym(kViewSetStub), Type::void_type(),

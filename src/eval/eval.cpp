@@ -344,8 +344,15 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     // The programs runProgramAndCollectResult retains: what a host loads as a
     // module, or shares across threads, or asks to keep.
     const bool forceLiveTier2 = std::getenv("BRONZE_FORCE_LIVE_TIER2") != nullptr;
+    size_t totalIlInsts = 0;
+    if (standaloneJit && !evidence && !forceLiveTier2 && ilModule->functions.size() <= 16) {
+        for (const auto& fn : ilModule->functions) {
+            for (const auto& blk : fn.blocks) totalIlInsts += blk.instructions.size();
+        }
+    }
     const bool smallUpfrontOpt =
-        standaloneJit && !evidence && !forceLiveTier2 && ilModule->functions.size() <= 200;
+        standaloneJit && !evidence && !forceLiveTier2 && ilModule->functions.size() <= 16 &&
+        totalIlInsts <= 1200;
     if (smallUpfrontOpt) {
         opt::OptimizeOptions optOpts;
         optOpts.verify = false;
