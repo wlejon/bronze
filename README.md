@@ -267,7 +267,9 @@ Tier-2, and OSR).
 ## Getting bronze
 
 [Nightly builds](https://github.com/wlejon/bronze/releases/tag/nightly) are
-published for Windows x64, Linux x64, and macOS arm64 — each zip is the
+published for Windows x64, Linux x64, macOS x64 and macOS arm64, at fixed
+links (`releases/latest/download/bronze-linux-x64.zip`, `-windows-x64`,
+`-macos-x64`, `-macos-arm64`) — each zip is the
 compiler, the shared runtime and the program host it copies beside every
 program it builds, tested against the full suite before publishing. Unzip
 anywhere and run `bronze build app.js -o app`. Nothing else is needed: bronze

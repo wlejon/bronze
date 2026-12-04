@@ -4,8 +4,8 @@ name: Nightly
 # night, runs the full test suite (oracle differential cases + the three.js
 # and pixi.js milestones), smoke-tests the packaged layout end to end, and
 # publishes the four zips to a single rolling "nightly" release marked
-# Latest. The tag is re-pointed each run, so downloaders always find one
-# "latest nightly".
+# Latest, made again at each run's commit, so downloaders always find one
+# "latest nightly" at fixed links: /releases/latest/download/bronze-<platform>.zip.
 #
 # A package is the compiler, the shared runtime every program it builds
 # imports, and the program host it copies beside every module it writes, laid
@@ -175,7 +175,9 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          VERSION="nightly-$(date -u +%Y%m%d)-$(git rev-parse --short HEAD)"
+          # The commit's date, not the clock's: every job of the run names its
+          # zip alike even when the jobs finish on either side of midnight UTC.
+          VERSION="nightly-$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d)-$(git rev-parse --short HEAD)"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           PKG="bronze-$VERSION-${{ matrix.name }}"
           echo "PKG=$PKG" >> "$GITHUB_ENV"
@@ -330,21 +332,14 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      # Re-point the single "nightly" tag/release at this run's commit and
-      # replace its assets. Deleting first (with --cleanup-tag) is the reliable
-      # way to move the tag. --latest is explicit so GitHub never serves
-      # another release on this repo at /releases/latest.
+      # The release is made again at this run's commit, its zips under fixed
+      # names (bronze-linux-x64.zip ...); scripts/ci/publish-nightly.sh (kept
+      # identical to bro's by bro's scripts/sync-deps.sh) says why.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
-          NOTES="Automated nightly build from \`${GITHUB_SHA::7}\` on $(date -u +%Y-%m-%d), tested against the full oracle suite (three.js and pixi.js milestones included).
+          NIGHTLY_NOTES: |-
+            Tested against the full oracle suite, three.js and pixi.js milestones included.
 
-          Each zip is the \`bronze\` compiler, the shared runtime (\`bronze_runtime_shared\`) every program it builds imports, and the program host (\`bronze_host\`) it copies beside each program's module — unzip anywhere and run \`bronze build app.js -o app\`. No linker or toolchain is needed. The static runtime libraries and the embed API headers under \`include/\` are there for hosts that link an \`--emit-obj\` object or load \`--emit-shared\` modules themselves."
-          gh release create nightly \
-            --target "$GITHUB_SHA" \
-            --title "Nightly ($(date -u +%Y-%m-%d))" \
-            --notes "$NOTES" \
-            --latest \
-            artifacts/*.zip
+            Each zip is the `bronze` compiler, the shared runtime (`bronze_runtime_shared`) every program it builds imports, and the program host (`bronze_host`) it copies beside each program's module — unzip anywhere and run `bronze build app.js -o app`. No linker or toolchain is needed. The static runtime libraries and the embed API headers under `include/` are there for hosts that link an `--emit-obj` object or load `--emit-shared` modules themselves.
+        run: scripts/ci/publish-nightly.sh artifacts
