@@ -196,6 +196,10 @@ ColdSelection selectInterpreted(const il::Module& module, const std::vector<std:
             sel.speculation.instructions += instructionCount(fn);
             continue;
         }
+        // Keep small Heat::Never functions as native cold code rather than
+        // shipping them to the Tier-0 interpreter: they compile compactly and
+        // avoid interpreter warmup cliffs on unseen subclasses/AST visitors.
+        if (instructionCount(fn) <= 120) continue;
         // Compiled code calls a Tier-0 function through a bridge of so many
         // arguments.
         if (fn.params.size() > brass::runtime::MultiTierPipeline::kTier0BridgeMaxParams) {

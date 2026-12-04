@@ -110,7 +110,12 @@ Companion* build(const ColdLink& link) {
     brass::runtime::OsrCoordinator& osr = c->table->osr();
     osr.set_threshold(kOsrBackedgeThreshold);
     osr.set_enabled(true);
-    for (const auto& [sym, addr] : c->links) pipeline.register_external_symbol(sym, addr);
+    {
+        std::vector<std::pair<std::string_view, void*>> linkSyms;
+        linkSyms.reserve(c->links.size());
+        for (const auto& [sym, addr] : c->links) linkSyms.emplace_back(sym, addr);
+        pipeline.register_external_symbols(linkSyms);
+    }
     pipeline.tiering().set_active_module(c->mir.get());
 
     // Stack traces and the profiler see its functions as the image's.

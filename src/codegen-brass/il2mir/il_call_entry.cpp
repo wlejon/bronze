@@ -197,14 +197,15 @@ Value* lower_call_dynamic_inline(IlLowering* lowering, Builder& b, Value* callee
 // method stub (il_prop_stubs.cpp), with bronze_call_method behind it.
 namespace {
 
-enum class ArrayMethod { None, Push, Pop, Call, Apply };
+enum class ArrayMethod { None, Push, Pop, Call, Apply, CharCodeAt };
 
 // A method call the inline path answers for a receiver that is no plain
 // object, by the key's name: `push` with one argument and `pop` with none on
 // an Array (at the bare array shape the name can only be %Array.prototype%'s
-// builtin), and `call` / `apply` with a `this` argument on a function (at
-// the latched bare function shape it can only be %Function.prototype%'s). Both
-// prototypes are frozen by lockdown.
+// builtin), `call` / `apply` with a `this` argument on a function (at
+// the latched bare function shape it can only be %Function.prototype%'s), and
+// `charCodeAt(i)` on a primitive String (%String.prototype% is frozen by
+// lockdown too).
 ArrayMethod array_method_of(IlLowering* lowering, uint32_t key_index, uint32_t argc) {
     const std::vector<std::string>& keys = lowering->options().key_constants;
     if (key_index >= keys.size()) return ArrayMethod::None;
@@ -216,6 +217,9 @@ ArrayMethod array_method_of(IlLowering* lowering, uint32_t key_index, uint32_t a
     if (argc == 0 && keys[key_index] == "pop") return ArrayMethod::Pop;
     if (argc >= 1 && keys[key_index] == "call") return ArrayMethod::Call;
     if (argc <= 16 && keys[key_index] == "apply" && !lowering->options().cache_evidence) return ArrayMethod::Apply;
+    if (argc == 1 && keys[key_index] == "charCodeAt" && !lowering->options().cache_evidence) {
+        return ArrayMethod::CharCodeAt;
+    }
     return ArrayMethod::None;
 }
 
@@ -252,14 +256,83 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
     helper->set_cold();
     auto word = [&](int32_t w) { return b.build_load(Type::i64(), site.base, site.off + w * kWord); };
 
+    const ArrayMethod array_method = array_method_of(lowering, key_index, argc);
+    BasicBlock* not_obj = array_method == ArrayMethod::CharCodeAt ? b.append_block(p + "_notobj") : helper;
+
     b.position_at_end(cur);
-    b.build_br_if(b.build_eq(b.build_lshr(recv, imm(b, 48)), imm(b, BRONZE_ABI_TAG_OBJECT)), object, helper);
+    b.build_br_if(b.build_eq(b.build_lshr(recv, imm(b, 48)), imm(b, BRONZE_ABI_TAG_OBJECT)), object, not_obj);
+
+    if (array_method == ArrayMethod::CharCodeAt) {
+        // String.prototype is frozen by lockdown: for a primitive String and
+        // an in-range integer index, load the Latin-1 or UTF-16 code unit inline.
+        constexpr uint64_t kStrTagBits = uint64_t{BRONZE_ABI_TAG_STRING} << 48;
+        constexpr uint64_t kStrPayloadLimit = uint64_t{1} << 48;
+        BasicBlock* str_idx = b.append_block(p + "_str_idx");
+        BasicBlock* str_view = b.append_block(p + "_str_view");
+        BasicBlock* str_flat = b.append_block(p + "_str_flat");
+        Value* data_str = b.add_block_param(str_flat, Type::i64());
+        BasicBlock* str_l1 = b.append_block(p + "_str_l1");
+        BasicBlock* str_u16 = b.append_block(p + "_str_u16");
+
+        b.position_at_end(not_obj);
+        Value* sptr = b.build_xor(recv, imm(b, static_cast<int64_t>(kStrTagBits)));
+        Value* is_str = b.build_ult(sptr, imm(b, static_cast<int64_t>(kStrPayloadLimit)));
+        Value* arg0 = args[0];
+        Value* idx = nullptr;
+        Value* idx_ok = nullptr;
+        if (arg0->type() == Type::i32()) {
+            idx = arg0;
+            idx_ok = is_str;
+        } else if (arg0->type() == Type::f64()) {
+            idx = b.build_fptosi_i32(arg0);
+            idx_ok = b.build_and(is_str, b.build_eq(b.build_sitofp_f64_i32(idx), arg0));
+        } else {
+            Value* bits = arg0->type().is_tagged() ? b.build_bitcast_tagged_i64(arg0) : arg0;
+            Value* f = b.build_bitcast_f64_i64(bits);
+            idx = b.build_fptosi_i32(f);
+            Value* is_num = b.build_ule(bits, imm(b, static_cast<int64_t>(kBronzeNumberMaxBits)));
+            idx_ok = b.build_and(is_str, b.build_and(is_num, b.build_eq(b.build_sitofp_f64_i32(idx), f)));
+        }
+        b.build_br_if(idx_ok, str_idx, helper);
+
+        b.position_at_end(str_idx);
+        Value* slen = b.build_load(Type::i32(), sptr, BRONZE_ABI_STRING_LENGTH_OFFSET);
+        Value* hdr0 = b.build_load(Type::i32(), sptr, 0);
+        Value* is_view = b.build_ne(b.build_and(hdr0, b.build_iconst_i32(BRONZE_ABI_STRING_VIEW_BIT << 16)),
+                                    b.build_iconst_i32(0));
+        BasicBlock* str_in = b.append_block(p + "_str_in");
+        b.position_at_end(str_idx);
+        b.build_br_if(b.build_ult(idx, slen), str_in, helper);
+        b.position_at_end(str_in);
+        b.build_br_if(is_view, str_view, {}, str_flat, {sptr});
+
+        b.position_at_end(str_view);
+        Value* buf = b.build_xor(b.build_load(Type::i64(), sptr, BRONZE_ABI_STRING_DATA_OFFSET),
+                                 imm(b, static_cast<int64_t>(kStrTagBits)));
+        b.build_br(str_flat, {buf});
+
+        b.position_at_end(str_flat);
+        Value* sflags = b.build_load(Type::i32(), data_str, BRONZE_ABI_STRING_FLAGS_OFFSET);
+        Value* is_l1 = b.build_eq(b.build_and(sflags, b.build_iconst_i32(BRONZE_ABI_STRING_UTF16_BIT)),
+                                  b.build_iconst_i32(0));
+        Value* idx64 = b.build_zext_i64(idx);
+        b.build_br_if(is_l1, str_l1, str_u16);
+
+        b.position_at_end(str_l1);
+        Value* c8 = b.build_zext_i64(b.build_load(Type::i8(), b.build_add(data_str, idx64),
+                                                  BRONZE_ABI_STRING_DATA_OFFSET));
+        b.build_br(merge, {b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(c8))});
+
+        b.position_at_end(str_u16);
+        Value* c16 = b.build_zext_i64(b.build_load(Type::i16(), b.build_add(data_str, b.build_shl(idx64, imm(b, 1))),
+                                                   BRONZE_ABI_STRING_DATA_OFFSET));
+        b.build_br(merge, {b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(c16))});
+    }
 
     b.position_at_end(object);
     Value* ptr = b.build_lshr(b.build_shl(recv, imm(b, 16)), imm(b, 16));
     Value* header = b.build_load(Type::i32(), ptr, 0);
-    const ArrayMethod array_method = array_method_of(lowering, key_index, argc);
-    if (array_method == ArrayMethod::None) {
+    if (array_method == ArrayMethod::None || array_method == ArrayMethod::CharCodeAt) {
         b.build_br_if(b.build_eq(header, b.build_iconst_i32(kPlainHeaderLow)), way0, helper);
     } else if (array_method == ArrayMethod::Call) {
         // `f.call(t, ...args)`: a function at the shape the site latched

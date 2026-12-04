@@ -1,0 +1,141 @@
+// Compact inline Uint8Array and Latin-1 string element fast paths for AOT
+// builds (extracted from il_elem_lowering.cpp to keep both units compact and
+// well under 1,000 lines).
+//
+// Only the dominant 2-block `Uint8Array` (and `Uint8ClampedArray` reads) fast
+// path is inlined in AOT so MIR block counts stay small; less common TypedArray
+// kinds delegate directly to `__bronze_view_{get,set}_stub`.
+
+#include "il_abi.h"
+#include "il_lowering_ops.h"
+#include "il_prop_stubs.h"
+#include "il_property.h"
+
+#include <brass/mir/function.hpp>
+#include <brass/mir/module.hpp>
+
+#include <string>
+
+namespace il2mir {
+
+namespace {
+
+Value* iconst(Builder& b, uint64_t v) { return b.build_iconst_i64(static_cast<int64_t>(v)); }
+
+Value* boxed_key(Builder& b, Value* index) {
+    if (index->type() == Type::i32()) return b.build_bitcast_i64_f64(b.build_sitofp_f64_i32(index));
+    if (index->type() == Type::f64()) return box_f64_bits(b, index);
+    return index;
+}
+
+}  // namespace
+
+void PropertyLoweringHelper::lower_view_get_fast(Builder& b, Value* obj, Value* ptr, Value* idx32, Value* index,
+                                                 BasicBlock* bb_merge, const std::string& prefix) {
+    BasicBlock* at = b.current_block();
+    BasicBlock* bb_u8 = b.append_block(prefix + "_u8");
+    BasicBlock* stub = b.append_block(prefix + "_vstub");
+    stub->set_cold();
+
+    b.position_at_end(at);
+    Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET),
+                                   kTypedArrayHeaderAliasClass);
+    Value* vlen = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_LENGTH_OFFSET),
+                                   kTypedArrayHeaderAliasClass);
+    Value* is_u8 = b.build_or(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_UINT8)),
+                              b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_UINT8CLAMPED)));
+    b.build_br_if(b.build_and(is_u8, b.build_ult(idx32, vlen)), bb_u8, stub);
+
+    b.position_at_end(bb_u8);
+    {
+        Value* data = view_data(b, ptr);
+        Value* v = view_element_load(b, data, b.build_zext_i64(idx32), BRONZE_ABI_TA_KIND_UINT8);
+        b.build_br(bb_merge, {b.build_bitcast_i64_f64(b.build_sitofp_f64_i32(v))});
+    }
+
+    b.position_at_end(stub);
+    b.build_br(bb_merge, {b.build_call(stub_sym(kViewGetStub), Type::i64(), {obj, idx32, boxed_key(b, index)})});
+}
+
+void PropertyLoweringHelper::lower_view_set_fast(Builder& b, Value* obj, Value* ptr, Value* idx32, Value* index,
+                                                 Value* val, uint32_t strict, BasicBlock* bb_done,
+                                                 const std::string& prefix) {
+    BasicBlock* at = b.current_block();
+    BasicBlock* bb_u8 = b.append_block(prefix + "_u8");
+    BasicBlock* stub = b.append_block(prefix + "_vstub");
+    stub->set_cold();
+
+    b.position_at_end(at);
+    Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET),
+                                   kTypedArrayHeaderAliasClass);
+    Value* vlen = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_LENGTH_OFFSET),
+                                   kTypedArrayHeaderAliasClass);
+    Value* number = b.build_ule(val, iconst(b, kBronzeNumberMaxBits));
+    Value* in_range = b.build_ult(b.build_and(val, iconst(b, 0x7FFFFFFFFFFFFFFFULL)),
+                                  iconst(b, 0x43E0000000000000ULL));
+    Value* ok = b.build_and(b.build_and(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_UINT8)),
+                                        b.build_ult(idx32, vlen)),
+                            b.build_and(number, in_range));
+    b.build_br_if(ok, bb_u8, stub);
+
+    b.position_at_end(bb_u8);
+    {
+        Value* data = view_data(b, ptr);
+        Value* iv = b.build_trunc_i32(b.build_fptosi_i64(b.build_bitcast_f64_i64(val)));
+        view_element_store(b, data, b.build_zext_i64(idx32), BRONZE_ABI_TA_KIND_UINT8, iv);
+        b.build_br(bb_done);
+    }
+
+    b.position_at_end(stub);
+    b.build_call(stub_sym(kViewSetStub), Type::void_type(),
+                 {obj, idx32, boxed_key(b, index), val, b.build_iconst_i32(static_cast<int32_t>(strict))});
+    b.build_br(bb_done);
+}
+
+void PropertyLoweringHelper::lower_string_elem_get_fast(Builder& b, Value* obj, Value* idx32, Value* idx_ok,
+                                                        BasicBlock* bb_merge, BasicBlock* bb_slow,
+                                                        const std::string& prefix) {
+    constexpr uint64_t kStringTagBits = uint64_t{BRONZE_ABI_TAG_STRING} << 48;
+    constexpr uint64_t kPayloadLimit = uint64_t{1} << 48;
+    BasicBlock* at = b.current_block();
+    BasicBlock* bb_s = b.append_block(prefix + "_str");
+    BasicBlock* bb_latin1 = b.append_block(prefix + "_sl1");
+    BasicBlock* bb_view = b.append_block(prefix + "_sview");
+    BasicBlock* bb_flat = b.append_block(prefix + "_sflat");
+    Value* data_str = b.add_block_param(bb_flat, Type::i64());
+
+    b.position_at_end(at);
+    Value* sptr = b.build_xor(obj, iconst(b, kStringTagBits));
+    Value* is_str = b.build_ult(sptr, iconst(b, kPayloadLimit));
+    b.build_br_if(idx_ok ? b.build_and(is_str, idx_ok) : is_str, bb_s, bb_slow);
+
+    b.position_at_end(bb_s);
+    Value* slen = b.build_load(Type::i32(), sptr, BRONZE_ABI_STRING_LENGTH_OFFSET);
+    Value* sflags = b.build_load(Type::i32(), sptr, BRONZE_ABI_STRING_FLAGS_OFFSET);
+    Value* is_l1 = b.build_eq(b.build_and(sflags, b.build_iconst_i32(BRONZE_ABI_STRING_UTF16_BIT)),
+                              b.build_iconst_i32(0));
+    Module* mod = at->parent()->parent();
+    Value* tls_ptr = (mod && mod->pinned_tls_register()) ? b.build_pinned_tls_read()
+                                                         : b.build_call("bronze_tls_block_addr", Type::i64(), {});
+    Value* tbl = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_LATIN1_CHAR_TABLE_OFF);
+    Value* ok = b.build_and(b.build_ult(idx32, slen), b.build_and(is_l1, b.build_ne(tbl, iconst(b, 0))));
+    b.build_br_if(ok, bb_latin1, bb_slow);
+
+    b.position_at_end(bb_latin1);
+    Value* hdr0 = b.build_load(Type::i32(), sptr, 0);
+    Value* is_view =
+        b.build_ne(b.build_and(hdr0, b.build_iconst_i32(BRONZE_ABI_STRING_VIEW_BIT << 16)), b.build_iconst_i32(0));
+    b.build_br_if(is_view, bb_view, {}, bb_flat, {sptr});
+
+    b.position_at_end(bb_view);
+    Value* buf = b.build_xor(b.build_load(Type::i64(), sptr, BRONZE_ABI_STRING_DATA_OFFSET), iconst(b, kStringTagBits));
+    b.build_br(bb_flat, {buf});
+
+    b.position_at_end(bb_flat);
+    Value* ch = b.build_zext_i64(b.build_load(Type::i8(), b.build_add(data_str, b.build_zext_i64(idx32)),
+                                              BRONZE_ABI_STRING_DATA_OFFSET));
+    Value* ch_ptr = b.build_load(Type::i64(), b.build_add(tbl, b.build_shl(ch, iconst(b, 3))), 0);
+    b.build_br(bb_merge, {b.build_or(ch_ptr, iconst(b, kStringTagBits))});
+}
+
+}  // namespace il2mir

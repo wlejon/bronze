@@ -132,18 +132,11 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
         }
         std::vector<std::string> callees;
         bool anySlot = false;
-        bool anyOpenSlot = false;
         for (const spec::HarvestWay& way : h->ways) {
             if (way.form != "direct" && way.form != "slot") return std::nullopt;
             if (way.callee == "*other*") return std::nullopt;
             if (std::find(callees.begin(), callees.end(), way.callee) == callees.end()) callees.push_back(way.callee);
-            if (way.form == "slot") {
-                anySlot = true;
-                // A bare-root `null#0{...}` shape belongs to a Function/Class
-                // constructor holding static methods (e.g. `Util.transform`),
-                // not a per-instance callback field on plain objects.
-                if (way.receiver.rfind("null#0{", 0) != 0) anyOpenSlot = true;
-            }
+            if (way.form == "slot") anySlot = true;
         }
         if (callees.size() > kMaxChainShapes) return std::nullopt;
         if (callees.size() > 1) {
@@ -155,11 +148,11 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
                 plan.callees.push_back(f);
             }
             plan.kind = SiteKind::MethodProto;
-            plan.calleesOpen = anyOpenSlot || h->ways.size() >= BRONZE_ABI_IC_WAYS;
+            plan.calleesOpen = true;
             return plan;
         }
         plan.callee = calleeByHarvestName(callees.front());
-        plan.calleesOpen = anyOpenSlot || h->ways.size() >= BRONZE_ABI_IC_WAYS;
+        plan.calleesOpen = true;
         if (anySlot && h->ways.size() == 1) ownShape = h->ways.front().receiver;
     } else if (static_ != nullptr && refs.staticFacts != nullptr) {
         return static_->planMethod(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts), block,

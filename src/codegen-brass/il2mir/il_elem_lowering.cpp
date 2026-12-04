@@ -156,10 +156,9 @@ ElemIndex elem_index(Builder& b, Value* index) {
 // view stub, a plain receiver's through the site's pair cell when it names
 // the receiver's shape and the key, the rest bronze_elem_get.
 Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* index) {
-    Value* key = boxed_elem_key(b, index);
     if (cold_code_) {
         slow_arm(b);
-        return b.build_call(stub_sym(kElemGetStub), Type::i64(), {obj, key});
+        return b.build_call(stub_sym(kElemGetStub), Type::i64(), {obj, boxed_elem_key(b, index)});
     }
     const ElemIndex ei = elem_index(b, index);
     BasicBlock* cur = b.current_block();
@@ -170,6 +169,7 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
     BasicBlock* bb_hit = b.append_block(prefix + "_hit");
     BasicBlock* bb_not_arr = b.append_block(prefix + "_notarr");
     BasicBlock* bb_view = b.append_block(prefix + "_view");
+    BasicBlock* bb_not_obj = !in_process_ ? b.append_block(prefix + "_notobj") : nullptr;
     BasicBlock* bb_slow = b.append_block(prefix + "_slow");
     BasicBlock* bb_merge = b.append_block(prefix + "_merge");
     Value* result = b.add_block_param(bb_merge, Type::i64());
@@ -178,7 +178,12 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
     b.position_at_end(cur);
     Value* ptr = object_address(b, obj);
     Value* is_obj = is_object_address(b, ptr);
-    b.build_br_if(ei.ok ? b.build_and(is_obj, ei.ok) : is_obj, bb_obj, bb_slow);
+    b.build_br_if(ei.ok ? b.build_and(is_obj, ei.ok) : is_obj, bb_obj, bb_not_obj ? bb_not_obj : bb_slow);
+
+    if (bb_not_obj) {
+        b.position_at_end(bb_not_obj);
+        lower_string_elem_get_fast(b, obj, ei.idx, ei.ok, bb_merge, bb_slow, prefix);
+    }
 
     b.position_at_end(bb_obj);
     Value* header = b.build_load(Type::i32(), ptr, 0);
@@ -239,39 +244,17 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
 
     b.position_at_end(bb_not_arr);
     b.build_br_if(b.build_eq(header, b.build_iconst_i32(kTypedArrayHeaderLow)), bb_view, bb_slow);
-    // A Float32 element in bounds is read here (geometry's kind, and the one
-    // a call per element costs most against); every other kind and every
-    // index past the length is the module's stub.
     b.position_at_end(bb_view);
     mark_view_arm(*this, b, ptr, ei.idx, prefix);
-    {
-        BasicBlock* at = b.current_block();
-        BasicBlock* in_bounds = b.append_block(prefix + "_vin");
-        BasicBlock* f32 = b.append_block(prefix + "_f32");
-        BasicBlock* not_f32 = b.append_block(prefix + "_nf32");
-        BasicBlock* f64 = b.append_block(prefix + "_f64");
-        BasicBlock* stub = b.append_block(prefix + "_vstub");
-        b.position_at_end(at);
-        Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET), kTypedArrayHeaderAliasClass);
-        Value* vlen = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_LENGTH_OFFSET), kTypedArrayHeaderAliasClass);
-        b.build_br_if(b.build_ult(ei.idx, vlen), in_bounds, stub);
-        b.position_at_end(in_bounds);
-        b.build_br_if(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_FLOAT32)), f32, not_f32);
-        b.position_at_end(f32);
-        Value* f = with_alias_class(b.build_load_indexed(Type::f32(), view_data(b, ptr), b.build_zext_i64(ei.idx), 4),
-                                    kTypedElementAliasClass);
-        b.build_br(bb_merge, {box_f64_bits(b, b.build_fpext_f64_f32(f))});
-        b.position_at_end(not_f32);
-        b.build_br_if(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_FLOAT64)), f64, stub);
-        b.position_at_end(f64);
-        Value* d = with_alias_class(b.build_load_indexed(Type::f64(), view_data(b, ptr), b.build_zext_i64(ei.idx), 8),
-                                    kTypedElementAliasClass);
-        b.build_br(bb_merge, {box_f64_bits(b, d)});
-        b.position_at_end(stub);
-        b.build_br(bb_merge, {b.build_call(stub_sym(kViewGetStub), Type::i64(), {obj, ei.idx, key})});
+    if (!in_process_ && !arm_mark_fn_) {
+        lower_view_get_fast(b, obj, ptr, ei.idx, index, bb_merge, prefix);
+    } else {
+        b.build_br(bb_merge, {b.build_call(stub_sym(kViewGetStub), Type::i64(),
+                                           {obj, ei.idx, boxed_elem_key(b, index)})});
     }
 
     b.position_at_end(bb_slow);
+    Value* key = boxed_elem_key(b, index);
     slow_arm(b);
     if (Value* cell = elem_cell(b)) {
         // The site's cell (elem_cells.h): a plain receiver at the cell's
@@ -332,9 +315,9 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
 // element below the length or an append is what the define makes too; a
 // typed array and everything else are bronze_elem_define's.
 void PropertyLoweringHelper::lower_elem_set(Builder& b, Value* obj, Value* index, Value* val, uint32_t strict) {
-    Value* key = boxed_elem_key(b, index);
     if (val->type().is_tagged()) val = b.build_bitcast_tagged_i64(val);
     if (cold_code_) {
+        Value* key = boxed_elem_key(b, index);
         slow_arm(b);
         if (strict == kDefineWriteMode) {
             b.build_call("bronze_elem_define", Type::void_type(), {obj, key, val});
@@ -444,42 +427,19 @@ void PropertyLoweringHelper::lower_elem_set(Builder& b, Value* obj, Value* index
     if (!define) {
         b.position_at_end(bb_not_arr);
         b.build_br_if(b.build_eq(header, b.build_iconst_i32(kTypedArrayHeaderLow)), bb_view, bb_slow);
-        // A Number stored into a Float32 element in bounds is written here (as
-        // the read is, lower_elem_get); everything else is the module's stub.
         b.position_at_end(bb_view);
         mark_view_arm(*this, b, ptr, ei.idx, prefix);
-        BasicBlock* view_bb = b.current_block();
-        BasicBlock* in_bounds = b.append_block(prefix + "_vin");
-        BasicBlock* f32 = b.append_block(prefix + "_f32");
-        BasicBlock* not_f32 = b.append_block(prefix + "_nf32");
-        BasicBlock* f64 = b.append_block(prefix + "_f64");
-        BasicBlock* stub = b.append_block(prefix + "_vstub");
-        b.position_at_end(view_bb);
-        Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET), kTypedArrayHeaderAliasClass);
-        Value* vlen = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_LENGTH_OFFSET), kTypedArrayHeaderAliasClass);
-        Value* number = b.build_ule(val, iconst(b, kBronzeNumberMaxBits));
-        b.build_br_if(b.build_and(b.build_ult(ei.idx, vlen), number), in_bounds, stub);
-        b.position_at_end(in_bounds);
-        b.build_br_if(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_FLOAT32)), f32, not_f32);
-        b.position_at_end(f32);
-        with_alias_class(b.build_store_indexed(Type::f32(), view_data(b, ptr), b.build_zext_i64(ei.idx), 4,
-                                               b.build_fptrunc_f32_f64(b.build_bitcast_f64_i64(val))),
-                         kTypedElementAliasClass);
-        b.build_br(bb_done);
-        b.position_at_end(not_f32);
-        b.build_br_if(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_FLOAT64)), f64, stub);
-        b.position_at_end(f64);
-        with_alias_class(b.build_store_indexed(Type::f64(), view_data(b, ptr), b.build_zext_i64(ei.idx), 8,
-                                               b.build_bitcast_f64_i64(val)),
-                         kTypedElementAliasClass);
-        b.build_br(bb_done);
-        b.position_at_end(stub);
-        b.build_call(stub_sym(kViewSetStub), Type::void_type(),
-                     {obj, ei.idx, key, val, b.build_iconst_i32(static_cast<int32_t>(strict))});
-        b.build_br(bb_done);
+        if (!in_process_ && !arm_mark_fn_) {
+            lower_view_set_fast(b, obj, ptr, ei.idx, index, val, strict, bb_done, prefix);
+        } else {
+            b.build_call(stub_sym(kViewSetStub), Type::void_type(),
+                         {obj, ei.idx, boxed_elem_key(b, index), val, b.build_iconst_i32(static_cast<int32_t>(strict))});
+            b.build_br(bb_done);
+        }
     }
 
     b.position_at_end(bb_slow);
+    Value* key = boxed_elem_key(b, index);
     slow_arm(b);
     if (define) {
         b.build_call("bronze_elem_define", Type::void_type(), {obj, key, val});

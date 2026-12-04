@@ -313,4 +313,18 @@ private:
     void* owned_ = nullptr;
 };
 
+// Temporarily suspends any active QueryCacheScope while walking synthesized or
+// cloned temporary AST nodes whose addresses will be freed before the outer
+// QueryCacheScope exits.
+class QueryCacheSuspend {
+public:
+    QueryCacheSuspend();
+    ~QueryCacheSuspend();
+    QueryCacheSuspend(const QueryCacheSuspend&) = delete;
+    QueryCacheSuspend& operator=(const QueryCacheSuspend&) = delete;
+
+private:
+    void* prev_ = nullptr;
+};
+
 }  // namespace bronze::ast

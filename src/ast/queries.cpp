@@ -38,6 +38,14 @@ QueryCacheScope::~QueryCacheScope() {
     delete static_cast<detail::QueryCache*>(owned_);
 }
 
+QueryCacheSuspend::QueryCacheSuspend() : prev_(t_activeQueryCache) {
+    t_activeQueryCache = nullptr;
+}
+
+QueryCacheSuspend::~QueryCacheSuspend() {
+    t_activeQueryCache = static_cast<detail::QueryCache*>(prev_);
+}
+
 namespace {
 
 // Finds `this` in a function body, stopping at any nested function: each binds

@@ -273,7 +273,7 @@ struct TranslatorOptions {
     std::unordered_map<std::string, std::string> deopt_fallback;       // S+'s name -> S's name
     uint32_t deopt_generic_count = 0;
     uint32_t deopt_site_count = 0;
-    uint64_t deopt_retire_after = 1000;
+    uint64_t deopt_retire_after = 16384;
     uint64_t deopt_optimistic_after = 8;
     // SLOW SITES (il.h `slowSite`, il_property.h "SLOW ARMS"): the module's
     // count, laid out as u64 counters right before the IC table

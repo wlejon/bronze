@@ -105,6 +105,7 @@ void collectHoistedVars(const std::vector<StmtPtr>& stmts, std::vector<std::stri
 }  // namespace
 
 std::vector<std::string> getScopeDeclarations(const std::vector<StmtPtr>& stmts) {
+    if (stmts.empty()) return {};
     if (QueryCache* cache = activeQueryCache()) {
         if (auto it = cache->scopeDecls.find(&stmts); it != cache->scopeDecls.end()) {
             return it->second;
@@ -128,6 +129,7 @@ std::vector<std::string> getScopeDeclarations(const std::vector<StmtPtr>& stmts)
 }
 
 std::vector<std::string> getHoistedVarDeclarations(const std::vector<StmtPtr>& stmts) {
+    if (stmts.empty()) return {};
     if (QueryCache* cache = activeQueryCache()) {
         if (auto it = cache->hoistedVars.find(&stmts); it != cache->hoistedVars.end()) {
             return it->second;

@@ -175,6 +175,13 @@ public:
     // helpers bronze_elem_get / bronze_elem_set behind them.
     Value* lower_elem_get(Builder& b, Value* obj, Value* index);
     void lower_elem_set(Builder& b, Value* obj, Value* index, Value* val, uint32_t strict);
+    // Inline TypedArray and Latin-1 string element fast paths (il_elem_view_fast.cpp).
+    void lower_view_get_fast(Builder& b, Value* obj, Value* ptr, Value* idx32, Value* index,
+                             BasicBlock* bb_merge, const std::string& prefix);
+    void lower_view_set_fast(Builder& b, Value* obj, Value* ptr, Value* idx32, Value* index,
+                             Value* val, uint32_t strict, BasicBlock* bb_done, const std::string& prefix);
+    void lower_string_elem_get_fast(Builder& b, Value* obj, Value* idx32, Value* idx_ok,
+                                    BasicBlock* bb_merge, BasicBlock* bb_slow, const std::string& prefix);
     // `key in obj` (i32): an Array's present element below its length is
     // true inline, everything else bronze_has_property's.
     Value* lower_has_elem(Builder& b, Value* obj, Value* key);

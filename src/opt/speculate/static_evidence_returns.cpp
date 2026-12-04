@@ -204,45 +204,53 @@ void StaticEvidence::propagateCallArgFacts() {
         if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
         if (eligible_[f] || (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) scanCaller[f] = 1;
     }
-    // Also scan every eligible function's callers (including closure-factory
-    // methods) so argument TypedArrays and closure env bindings reach kernels.
-    for (size_t f = 0; f < numFns; ++f) {
-        if (scanCaller[f]) continue;
-        const il::Function& fn = module_.functions[f];
-        if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
-        std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
-        std::vector<int32_t> depths;
-        computeModEnvDepths(fn, fnEnvDepthToMod_[f], depths);
-        for (const il::Block& b : fn.blocks) {
-            for (const il::Instruction& inst : b.instructions) {
-                if (inst.result != il::kNoValue && inst.result < defs.size()) defs[inst.result] = &inst;
-            }
-        }
-        bool callsEligible = false;
-        for (const il::Block& b : fn.blocks) {
-            for (const il::Instruction& inst : b.instructions) {
-                if (inst.op == il::Op::CreateFunction && inst.calleeIndex < numFns &&
-                    eligible_[inst.calleeIndex]) {
-                    callsEligible = true;
-                    break;
+    // Also scan every eligible function's transitive callers (up to 5 hops,
+    // including closure-factory methods) so argument TypedArrays and closure
+    // env bindings flow through multi-layer wrappers into inner kernels.
+    for (int hop = 0; hop < 5; ++hop) {
+        bool changed = false;
+        for (size_t f = 0; f < numFns; ++f) {
+            if (scanCaller[f]) continue;
+            const il::Function& fn = module_.functions[f];
+            if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
+            std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
+            std::vector<int32_t> depths;
+            computeModEnvDepths(fn, fnEnvDepthToMod_[f], depths);
+            for (const il::Block& b : fn.blocks) {
+                for (const il::Instruction& inst : b.instructions) {
+                    if (inst.result != il::kNoValue && inst.result < defs.size()) defs[inst.result] = &inst;
                 }
-                std::vector<uint32_t> targets;
-                uint32_t dummy = 0;
-                collectCallTargets(inst, defs, depths, targets, dummy);
-                for (uint32_t t : targets) {
-                    if (t < numFns && eligible_[t]) {
-                        callsEligible = true;
+            }
+            bool callsScanned = false;
+            for (const il::Block& b : fn.blocks) {
+                for (const il::Instruction& inst : b.instructions) {
+                    if (inst.op == il::Op::CreateFunction && inst.calleeIndex < numFns &&
+                        scanCaller[inst.calleeIndex]) {
+                        callsScanned = true;
                         break;
                     }
+                    std::vector<uint32_t> targets;
+                    uint32_t dummy = 0;
+                    collectCallTargets(inst, defs, depths, targets, dummy);
+                    for (uint32_t t : targets) {
+                        if (t < numFns && scanCaller[t]) {
+                            callsScanned = true;
+                            break;
+                        }
+                    }
+                    if (callsScanned) break;
                 }
-                if (callsEligible) break;
+                if (callsScanned) break;
             }
-            if (callsEligible) break;
+            if (callsScanned) {
+                scanCaller[f] = 1;
+                changed = true;
+            }
         }
-        if (callsEligible) scanCaller[f] = 1;
+        if (!changed) break;
     }
 
-    for (int round = 0; round < 3; ++round) {
+    for (int round = 0; round < 5; ++round) {
         std::unordered_map<uint64_t, ArgFact> nextFacts;
         std::unordered_map<uint64_t, ClosureEnvSlotFact> nextClosureEnv;
         for (size_t f = 0; f < numFns; ++f) {
@@ -258,7 +266,7 @@ void StaticEvidence::propagateCallArgFacts() {
             for (const il::Block& b : fn.blocks) {
                 for (const il::Instruction& cInst : b.instructions) {
                     if (cInst.op != il::Op::CreateFunction || cInst.operands.empty() ||
-                        cInst.calleeIndex >= numFns || !eligible_[cInst.calleeIndex]) {
+                        cInst.calleeIndex >= numFns || !scanCaller[cInst.calleeIndex]) {
                         continue;
                     }
                     const uint32_t childFn = cInst.calleeIndex;

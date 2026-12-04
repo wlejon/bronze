@@ -39,6 +39,7 @@ add_library(bronze_codegen_brass STATIC
     il2mir/il_alloc_lowering.cpp
     il2mir/il_bridge_verifier.cpp
     il2mir/il_elem_lowering.cpp
+    il2mir/il_elem_view_fast.cpp
     il2mir/il_has_lowering.cpp
     il2mir/il_iter_lowering.cpp
     il2mir/il_env_lowering.cpp

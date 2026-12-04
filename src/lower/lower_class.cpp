@@ -12,6 +12,7 @@
 
 #include "abi/bronze_abi.h"
 #include "ast/clone.h"
+#include "ast/queries.h"
 #include "lower/lowerer.h"
 #include "types/result.h"
 
@@ -220,11 +221,13 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     std::vector<ast::StmtPtr> fieldStmts = buildFieldInitStatements(methods, privateElements, span);
 
     // The copy is what lets the field initializers be spliced in without
-    // editing the tree the parser built.
+    // editing the tree the parser built. When there are no field initializers,
+    // lower the parsed constructor body directly without cloning.
     std::vector<ast::StmtPtr> ctorBody;
     std::vector<ast::StmtPtr> atSuperFields;
-    if (fieldStmts.empty()) {
-        for (const auto& s : ctor->fn->body) ctorBody.push_back(ast::cloneStmt(*s));
+    const bool synthesizedCtorBody = !fieldStmts.empty();
+    if (!synthesizedCtorBody) {
+        // Use ctor->fn->body directly via ctorBodyRef below.
     } else if (!hasSuper) {
         // Base class: fields run at the start of constructor
         for (auto& fs : fieldStmts) ctorBody.push_back(std::move(fs));
@@ -252,11 +255,16 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
         }
         if (!inserted) atSuperFields = std::move(fieldStmts);
     }
+    const std::vector<ast::StmtPtr>& ctorBodyRef = synthesizedCtorBody ? ctorBody : ctor->fn->body;
+    // Cloned/synthesized constructor statements live on the stack and are freed
+    // on return; never memoize their transient addresses in QueryCacheScope.
+    std::optional<ast::QueryCacheSuspend> suspendQueryCache;
+    if (synthesizedCtorBody) suspendQueryCache.emplace();
 
     // Where the constructor tests its receiver binding, decided over the body
     // as it will be lowered (derived_ctor_plan.h); a base class has none.
     DerivedCtorPlan plan;
-    if (hasSuper) plan = planDerivedCtor(ctor->fn->params, ctorBody);
+    if (hasSuper) plan = planDerivedCtor(ctor->fn->params, ctorBodyRef);
 
     // The class IS its constructor function, and the binding the declaration
     // introduces holds exactly that value.
@@ -275,7 +283,8 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     derivedPlan_ = hasSuper ? &plan : nullptr;
     derivedFieldStmts_ = atSuperFields.empty() ? nullptr : &atSuperFields;
     auto ctorVal = lowerClosure(*ctor->fn, name, shownName, ctor->fn->params,
-                                ctor->fn->returnType, ctorBody, span, ilFn);
+                                ctor->fn->returnType, ctorBodyRef, span, ilFn);
+    suspendQueryCache.reset();
     derivedPlan_ = outerPlan;
     derivedFieldStmts_ = outerFields;
     pendingDerivedCtor_ = false;

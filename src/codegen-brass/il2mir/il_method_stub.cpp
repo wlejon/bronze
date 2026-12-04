@@ -256,9 +256,10 @@ void build_method_call_stub(Function* fn, bool cache_evidence) {
         b.position_at_end(counted);
         {
             constexpr int32_t kCountOff = BRONZE_ABI_METHOD_IC_MEGA_COUNT_WORD * 8;
+            constexpr int64_t kRelatchMask = 4096 - 1;
             Value* count = b.build_add(b.build_load(Type::i64(), site, kCountOff), imm(b, 1));
             b.build_store(Type::i64(), site, kCountOff, count);
-            Value* relatch = b.build_eq(b.build_and(count, imm(b, BRONZE_ABI_METHOD_IC_MEGA_RELATCH - 1)), imm(b, 0));
+            Value* relatch = b.build_eq(b.build_and(count, imm(b, kRelatchMask)), imm(b, 0));
             b.build_br_if(relatch, helper, {}, call, {counted_fn});
         }
     }
