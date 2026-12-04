@@ -84,6 +84,73 @@ brass::Pipeline bronze_optimization_pipeline(const TranslatorOptions& options) {
     return p;
 }
 
+bool run_bronze_module_prepass(
+    brass::Module& mod,
+    const TranslatorOptions& options,
+    const brass::PassPipelineHooks& hooks) {
+    PassPipelineOptions base_opts = pass_pipeline_options(options);
+    brass::Pipeline pre;
+    if (base_opts.enable_sroa) pre.add(brass::passes::sroa());
+    if (base_opts.enable_inlining) {
+        if (base_opts.enable_speculative_inlining) pre.add(brass::passes::speculative_devirtualization());
+        pre.add(brass::passes::inline_calls(base_opts.inliner));
+    }
+    brass::PipelineRunOptions run;
+    run.threads = options.build_threads;
+    const bool ok = pre.empty() ? true : brass::run_pipeline(mod, pre, hooks, run).completed;
+    if (ok) mod.set_has_loop_optimizations(true);
+    return ok;
+}
+
+brass::Pipeline bronze_post_inline_function_pipeline(
+    const TranslatorOptions& options,
+    std::string* out_tag) {
+    PassPipelineOptions base_opts = pass_pipeline_options(options);
+    const bool enable_wbe = base_opts.enable_wbe;
+    const bool dump_wbe = base_opts.dump_wbe_stats;
+    base_opts.enable_wbe = false;
+
+    brass::Pipeline full = brass::pass_pipeline(base_opts);
+    brass::Pipeline post;
+    post.set_marks_loop_optimized(full.marks_loop_optimized());
+    // Skip the pre-inline prefix (`sroa`, `speculative_devirt`, `inline`) already
+    // executed at module scope by run_bronze_module_prepass.
+    bool past_inline = !base_opts.enable_inlining;
+    for (const brass::PassStep& s : full.steps()) {
+        if (!past_inline) {
+            if (s.scope == brass::PassScope::Module) {
+                if (s.name == "inline") past_inline = true;
+                continue;
+            }
+            if (s.name == "sroa") continue;
+        } else if (s.name == "sroa") {
+            continue;
+        }
+        if (s.scope == brass::PassScope::Module) continue;
+        post.add(s);
+    }
+    if (enable_wbe) {
+        post.add(brass::passes::write_barrier_elim(dump_wbe));
+    }
+    if (out_tag) {
+        std::string tag = "bronze.mir.post.v1:";
+        for (const brass::PassStep& s : post.steps()) {
+            tag += s.name;
+            tag.push_back(',');
+        }
+        tag += "|vw=" + std::to_string(options.vector_width);
+        tag += "|avx2=" + std::to_string(options.enable_avx2 ? 1 : 0);
+        tag += "|fma=" + std::to_string(options.enable_fma ? 1 : 0);
+        tag += "|tile=" + std::to_string(options.tile_size);
+        tag += "|sat=" + std::to_string(options.superopt_max_sat_conflicts);
+        tag += "|smax=" + std::to_string(options.superopt_max_func_insts);
+        tag += "|gmax=" + std::to_string(options.smt_guard_max_func_insts);
+        tag += "|reassoc=" + std::to_string(options.allow_fp_reassociation ? 1 : 0);
+        *out_tag = std::move(tag);
+    }
+    return post;
+}
+
 bool run_bronze_optimization_pipeline(
     brass::Module& mod,
     const TranslatorOptions& options,

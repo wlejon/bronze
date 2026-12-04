@@ -40,6 +40,9 @@ namespace bronze::cli {
 bool linkSharedModule(const brass::object::ObjectFile& obj, const std::string& outputPath,
                       DiagnosticSink& diags, const std::string& entrySymbol = "bronze_main",
                       const brass::object::MachOBuildVersion& machoVersion = {});
+bool linkSharedModule(brass::object::ObjectFile&& obj, const std::string& outputPath,
+                      DiagnosticSink& diags, const std::string& entrySymbol = "bronze_main",
+                      const brass::object::MachOBuildVersion& machoVersion = {});
 
 // Object -> native program at `outputPath`: the module written beside it with
 // the platform's library extension in place of the output's, the prebuilt
@@ -51,6 +54,8 @@ bool linkSharedModule(const brass::object::ObjectFile& obj, const std::string& o
 // in; a tree built without the shared runtime has neither, and the error says
 // so by name.
 bool linkExecutable(const brass::object::ObjectFile& obj, const std::string& outputPath,
+                    DiagnosticSink& diags);
+bool linkExecutable(brass::object::ObjectFile&& obj, const std::string& outputPath,
                     DiagnosticSink& diags);
 
 }  // namespace bronze::cli

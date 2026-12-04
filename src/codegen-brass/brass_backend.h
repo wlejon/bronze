@@ -197,6 +197,7 @@ private:
     std::vector<uint32_t> interpreted_;
     codegen::CodegenInspectOptions inspect_;
     bool profileRuntime_ = false;
+    bool deferPostInlineMirOpts_ = false;
 };
 
 // Per IL function, the name it is compiled under ("main" for the entry).

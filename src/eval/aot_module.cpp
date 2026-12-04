@@ -223,7 +223,7 @@ ModuleBuildResult buildModule(std::string_view source, const EvalOptions& option
     // mapped into a process already running the shared runtime, whose loaded
     // copy satisfies the import by name, and a build machine's path written
     // into the image would mean nothing on another.
-    if (!codegen::writeModuleImage(*obj, modulePath, diags, kEntrySymbol, {}, {})) {
+    if (!codegen::writeModuleImage(std::move(*obj), modulePath, diags, kEntrySymbol, {}, {})) {
         out.errorMessage = rendered(diags, sources, "the module could not be written");
         return out;
     }

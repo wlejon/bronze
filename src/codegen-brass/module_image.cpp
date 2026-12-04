@@ -121,16 +121,15 @@ ModuleTargetNames moduleTargetNames(const brass::Target& target) {
     return {"libbronze_runtime_shared.so", "libm.so.6", ".so", "$ORIGIN"};
 }
 
-bool writeModuleImage(const brass::object::ObjectFile& obj, const std::string& outputPath,
-                      DiagnosticSink& diags, const std::string& entrySymbol,
-                      const brass::object::MachOBuildVersion& machoVersion,
-                      const std::vector<std::string>& extraRpaths) {
+namespace {
+
+bool buildLinkerOptions(const brass::object::ObjectFile& obj, const std::string& outputPath,
+                        DiagnosticSink& diags, const std::string& entrySymbol,
+                        const brass::object::MachOBuildVersion& machoVersion,
+                        const std::vector<std::string>& extraRpaths,
+                        brass::target::LinkerOptions& options) {
     const std::string entry = entrySymbol.empty() ? "bronze_main" : entrySymbol;
 
-    // Every import is a runtime export or a C math function, checked here by
-    // the registry rather than left to the loader: an object naming anything
-    // else is a bronze whose backend and ABI header disagree, and that is a
-    // build error to report at build time.
     std::vector<std::string> runtimeImports;
     std::vector<std::string> mathImports;
     std::string unknown;
@@ -139,10 +138,6 @@ bool writeModuleImage(const brass::object::ObjectFile& obj, const std::string& o
         else if (mathExports().count(name)) mathImports.push_back(name);
         else unknown += (unknown.empty() ? "" : ", ") + name;
     }
-    // The linker writes the unwind information, and with it the reference to
-    // the personality routine, after this scan; offering the symbol costs
-    // nothing when no function has landing pads, since only a referenced
-    // import is bound.
     const std::string personality = personalityFor(obj.target);
     if (std::find(runtimeImports.begin(), runtimeImports.end(), personality) == runtimeImports.end()) {
         runtimeImports.push_back(personality);
@@ -159,7 +154,6 @@ bool writeModuleImage(const brass::object::ObjectFile& obj, const std::string& o
     }
 
     const ModuleTargetNames names = moduleTargetNames(obj.target);
-    brass::target::LinkerOptions options;
     options.module_name = fs::path(outputPath).filename().string();
     options.soname = options.module_name;
     options.export_all_functions = false;
@@ -171,13 +165,41 @@ bool writeModuleImage(const brass::object::ObjectFile& obj, const std::string& o
         options.rpaths.push_back(names.ownDirRpath);
         for (const std::string& rpath : extraRpaths) options.rpaths.push_back(rpath);
     }
-
     std::error_code ec;
     const fs::path out(outputPath);
     if (out.has_parent_path()) fs::create_directories(out.parent_path(), ec);
+    return true;
+}
 
+}  // namespace
+
+bool writeModuleImage(const brass::object::ObjectFile& obj, const std::string& outputPath,
+                      DiagnosticSink& diags, const std::string& entrySymbol,
+                      const brass::object::MachOBuildVersion& machoVersion,
+                      const std::vector<std::string>& extraRpaths) {
+    brass::target::LinkerOptions options;
+    if (!buildLinkerOptions(obj, outputPath, diags, entrySymbol, machoVersion, extraRpaths, options)) {
+        return false;
+    }
     std::string error;
     if (!brass::target::AotLinker::link_to_file(obj, outputPath, options, &error)) {
+        diags.error(Span{}, "cannot write the module " + outputPath + ": " +
+                                (error.empty() ? std::string("the image writer failed") : error));
+        return false;
+    }
+    return true;
+}
+
+bool writeModuleImage(brass::object::ObjectFile&& obj, const std::string& outputPath,
+                      DiagnosticSink& diags, const std::string& entrySymbol,
+                      const brass::object::MachOBuildVersion& machoVersion,
+                      const std::vector<std::string>& extraRpaths) {
+    brass::target::LinkerOptions options;
+    if (!buildLinkerOptions(obj, outputPath, diags, entrySymbol, machoVersion, extraRpaths, options)) {
+        return false;
+    }
+    std::string error;
+    if (!brass::target::AotLinker::link_to_file(std::move(obj), outputPath, options, &error)) {
         diags.error(Span{}, "cannot write the module " + outputPath + ": " +
                                 (error.empty() ? std::string("the image writer failed") : error));
         return false;

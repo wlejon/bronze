@@ -295,6 +295,9 @@ private:
     // module's debug context numbers them: what an instruction's debug
     // location carries as its inlined-at id (il_lowering_loc.cpp).
     std::vector<uint32_t> inline_scope_ids_;
+    std::vector<std::vector<uint32_t>> precomputed_inline_scopes_;
+    bool lower_functions_parallel(const BronzeModuleAST& ast, Module& mod);
+    void init_worker_from(const IlLowering& parent, const BronzeModuleAST& ast);
     void record_inline_scopes(const BronzeFunction& fn_ast, Module& mod);
     // Sets `b`'s location to the instruction's: its own line in its own file.
     void apply_inst_loc(Builder& b, const BronzeInstruction& inst);

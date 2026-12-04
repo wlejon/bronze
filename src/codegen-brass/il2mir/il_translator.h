@@ -68,6 +68,11 @@ struct FunctionMeta {
 
 struct TranslatorOptions {
     bool enable_optimizations = true;
+    // When true alongside enable_optimizations, lower_module runs only the
+    // module-scoped pre-pass (sroa 1 + leaf inlining) and leaves the ~35
+    // post-inline function-scoped MIR passes to ModuleCompiler::set_mir_pipeline
+    // so the per-function codegen cache covers MIR optimization as well.
+    bool defer_post_inline_mir_opts = false;
     // Re-verify the whole module after EVERY optimization pass, naming the
     // pass that broke it. A pass-author's tool: it multiplies the verifier's
     // cost by the number of passes on every compile, which is a large share of

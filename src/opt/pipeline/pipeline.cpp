@@ -248,8 +248,10 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
         }
     }
 
-    if (!verified(module, options, "after representation selection")) result.ok = false;
-    timer.mark("verify");
+    if (anySpeculated) {
+        if (!verified(module, options, "after representation selection")) result.ok = false;
+        timer.mark("verify");
+    }
     if (options.reportUnprovenGuards) {
         result.unprovenGuardsReport = analyzeUnprovenGuards(module, options);
     }

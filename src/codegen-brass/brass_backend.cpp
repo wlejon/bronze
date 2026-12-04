@@ -1,6 +1,7 @@
 #include "codegen-brass/brass_backend.h"
 #include "codegen-brass/brass_backend_debug.h"
 #include "codegen-brass/brass_backend_sections.h"
+#include "codegen-brass/brass_fn_cache.h"
 #include "codegen-brass/cold_companion.h"
 #include "codegen-brass/deopt_sites.h"
 #include "codegen-brass/elem_cells.h"
@@ -447,6 +448,7 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     const bool optimize = this->optimize();
     il2mir::TranslatorOptions options;
     setOptimizationOptions(options, optimize);
+    options.defer_post_inline_mir_opts = optimize && deferPostInlineMirOpts_;
     options.run_alias_analysis = optimize;
     options.enable_tlab = !profileRuntime_;
     options.profile_runtime = profileRuntime_;
@@ -726,7 +728,18 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
         cold = codegen::selectInterpreted(module, uniqueNames);
         if (cold.cells != 0) interpreted_ = cold.interpreted;
     }
+    const bool optimize = this->optimize();
+    const bool deferPostInline = [&] {
+        if (!optimize || !inspect_.extractMirPattern.empty()) return false;
+        const char* v = std::getenv("BRONZE_VERIFY_EACH_PASS");
+        if (v && v[0] == '1') return false;
+        const char* d = std::getenv("BRONZE_MIR_DUMP");
+        if (d && d[0] != '\0') return false;
+        return true;
+    }();
+    deferPostInlineMirOpts_ = deferPostInline;
     auto mirMod = buildMirModule(module, diags, &globalReadKeys);
+    deferPostInlineMirOpts_ = false;
     if (!mirMod) {
         return std::nullopt;
     }
@@ -757,7 +770,6 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
 
     const size_t globalCacheCount = globalReadKeys.size();
     const std::vector<uint32_t> methodIcSites = module.methodIcSites();
-    const bool optimize = this->optimize();
 
     // The cold companion's lowering reads only the IL and these inputs, so it
     // runs on a thread of its own while brass compiles the image, whose
@@ -814,6 +826,16 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
     // the module-wide `__brass_stack_maps` blob would be a second copy.
     compiler.set_emit_stack_map_symbol(false);
     compiler.set_threads(buildThreads_);
+    std::optional<brass::Pipeline> postInlinePipe;
+    if (deferPostInline) {
+        il2mir::TranslatorOptions pipeOpts;
+        setOptimizationOptions(pipeOpts, /*optimize=*/true);
+        pipeOpts.build_threads = buildThreads_;
+        std::string pipeTag;
+        postInlinePipe = il2mir::bronze_post_inline_function_pipeline(pipeOpts, &pipeTag);
+        compiler.set_mir_pipeline(&*postInlinePipe, std::move(pipeTag));
+    }
+    compiler.set_function_cache(codegen::sharedBronzeFunctionCache());
     if (!inspect_.fnFilter.empty() && (inspect_.dumpMir || inspect_.dumpLir)) {
         brass::codegen::FunctionDumpOptions dopts;
         dopts.fn_filter = inspect_.fnFilter;

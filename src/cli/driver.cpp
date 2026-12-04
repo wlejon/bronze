@@ -20,6 +20,7 @@
 #include "check/prove_equiv.h"
 #include "check/static_checker.h"
 #include "check/synth_tests.h"
+#include "cli/driver_build_cache.h"
 #include "cli/driver_helpers.h"
 #include "cli/inspect_cmd.h"
 #include "cli/link.h"
@@ -377,35 +378,18 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
     // CAN do is leave its own behind, which is what lets a JIT-compiled unit
     // later in the same realm bind them.
     moduleOptions.publishModules = publishModules;
-    auto astModule = modules::loadProgram(sourcePath, sources, diags, moduleOptions);
-    timer.mark("load");
-    if (!astModule) {
-        std::string msg = diags.render(sources);
-        if (errOut) *errOut = msg;
-        else std::fputs(msg.c_str(), stderr);
-        return 1;
-    }
 
-    types::InferenceResult inferred =
-        types::inferForLowering(*astModule, hostGlobals.empty() ? nullptr : &hostGlobals);
-    timer.mark("infer");
-
-    // Read before the compile, like every manifest: a bad profile is a fact
-    // about the invocation. The optimiser's speculation step consumes it.
     std::optional<spec::TypeProfile> feedbackProfile;
     if (std::string err; !loadFeedbackProfile(feedbackInPath, feedbackProfile, err)) {
         if (errOut) *errOut = err;
         else std::fputs(err.c_str(), stderr);
         return 1;
     }
-    // The ahead-of-time front end (lower.h).
-    lower::AheadOfTimeOptions aot;
-    aot.hostGlobals = &hostGlobals;
-    aot.nativeManifest = nativeManifest ? &*nativeManifest : nullptr;
-    aot.selfHostLibrary = selfhost::library();
-    auto ilModule = lower::lowerAheadOfTime(*astModule, diags, &inferred, &sources, aot);
-    timer.mark("lower");
-    if (diags.hasErrors() || !ilModule) {
+
+    const AotIlCacheInputs cacheInputs{sourcePath, moduleOptions, hostGlobals, nativeManifestPath, nativeLibPath};
+    std::optional<il::Module> ilModule =
+        loadOrLowerAotIl(cacheInputs, nativeManifest ? &*nativeManifest : nullptr, sources, diags, timer);
+    if (!ilModule) {
         std::string msg = diags.render(sources);
         if (errOut) *errOut = msg;
         else std::fputs(msg.c_str(), stderr);
@@ -418,12 +402,14 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
         ilModule->harvestOutPath = ec ? harvestOutPath : abs.string();
     }
 
-    inferred = {};
-    astModule.reset();
+    size_t totalIlInsts = 0;
+    for (const il::Function& f : ilModule->functions) {
+        for (const il::Block& b : f.blocks) totalIlInsts += b.instructions.size();
+    }
     const bool staticFallback = harvestOutPath.empty();
-    const bool fastHarvest = !harvestOutPath.empty() && !feedbackProfile;
+    const bool largeHarvest = !harvestOutPath.empty() && !feedbackProfile && totalIlInsts >= 8000;
     const bool optimized = runOptimizer(*ilModule, feedbackProfile, optStats, diags, buildThreads,
-                                        extra.reportUnprovenGuards, extra.fnFilter, staticFallback, fastHarvest);
+                                        extra.reportUnprovenGuards, extra.fnFilter, staticFallback, largeHarvest);
     feedbackProfile.reset();
     timer.mark("optimize");
     if (!optimized) {
@@ -494,7 +480,7 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
     backend.setTarget(target);
     backend.setEmitDebugInfo(emitDebugInfo);
     backend.setDirectJsCalls(true);
-    if (!harvestOutPath.empty()) backend.setOptimize(false);
+    if (largeHarvest) backend.setOptimize(false);
     backend.setBuildThreads(buildThreads);
     backend.setProfileRuntime(extra.profileRuntime);
     backend.setInspectOptions(inspectOpts);
@@ -508,8 +494,12 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
         return 1;
     }
 
-    const bool linked = emitShared ? linkSharedModule(*obj, outputPath, diags, entrySymbol, machoVersion)
-                                   : linkExecutable(*obj, outputPath, diags);
+    const bool needDumpAsm = extra.dumpAsm && !extra.fnFilter.empty();
+    const bool linked = needDumpAsm
+                            ? (emitShared ? linkSharedModule(*obj, outputPath, diags, entrySymbol, machoVersion)
+                                          : linkExecutable(*obj, outputPath, diags))
+                            : (emitShared ? linkSharedModule(std::move(*obj), outputPath, diags, entrySymbol, machoVersion)
+                                          : linkExecutable(std::move(*obj), outputPath, diags));
     timer.mark("link");
     timer.total();
 

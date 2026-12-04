@@ -122,6 +122,7 @@ struct ColdCompanionPlan {
     std::string why;
     std::string blob;
     std::set<std::string> names;
+    std::set<std::string> optionalNames;
 };
 ColdCompanionPlan planColdCompanion(const BrassBackend& backend, const il::Module& module,
                                     const ColdCompanionInputs& inputs);

@@ -48,5 +48,9 @@ bool writeModuleImage(const brass::object::ObjectFile& obj, const std::string& o
                       DiagnosticSink& diags, const std::string& entrySymbol,
                       const brass::object::MachOBuildVersion& machoVersion,
                       const std::vector<std::string>& extraRpaths);
+bool writeModuleImage(brass::object::ObjectFile&& obj, const std::string& outputPath,
+                      DiagnosticSink& diags, const std::string& entrySymbol,
+                      const brass::object::MachOBuildVersion& machoVersion,
+                      const std::vector<std::string>& extraRpaths);
 
 }  // namespace bronze::codegen

@@ -336,8 +336,6 @@ bool stageRedist(const fs::path& runtimeDir, const fs::path& outDir, DiagnosticS
 bool linkSharedModule(const brass::object::ObjectFile& obj, const std::string& outputPath,
                       DiagnosticSink& diags, const std::string& entrySymbol,
                       const brass::object::MachOBuildVersion& machoVersion) {
-    // This machine's runtime directory means something only to a module that
-    // will run on this machine.
     std::vector<std::string> rpaths;
     if (obj.target == brass::Target::host()) {
         if (auto runtimeDir = findSharedRuntimeDir()) rpaths.push_back(runtimeDir->string());
@@ -345,9 +343,42 @@ bool linkSharedModule(const brass::object::ObjectFile& obj, const std::string& o
     return codegen::writeModuleImage(obj, outputPath, diags, entrySymbol, machoVersion, rpaths);
 }
 
-bool linkExecutable(const brass::object::ObjectFile& obj, const std::string& outputPath,
-                    DiagnosticSink& diags) {
-    if (obj.target != brass::Target::host()) {
+bool linkSharedModule(brass::object::ObjectFile&& obj, const std::string& outputPath,
+                      DiagnosticSink& diags, const std::string& entrySymbol,
+                      const brass::object::MachOBuildVersion& machoVersion) {
+    std::vector<std::string> rpaths;
+    if (obj.target == brass::Target::host()) {
+        if (auto runtimeDir = findSharedRuntimeDir()) rpaths.push_back(runtimeDir->string());
+    }
+    return codegen::writeModuleImage(std::move(obj), outputPath, diags, entrySymbol, machoVersion, rpaths);
+}
+
+namespace {
+
+bool finishExecutable(const fs::path& runtimeDir, const fs::path& host, const fs::path& out,
+                      const fs::path& outDir, DiagnosticSink& diags) {
+    std::error_code ec;
+    const fs::path partial = fs::path(out.string() + ".partial");
+    if (!copyFileForExec(host, partial, ec)) {
+        const std::string why = ec.message();
+        fs::remove(partial, ec);
+        diags.error(Span{}, "cannot write " + partial.string() + " (a copy of " + host.string() + "): " + why);
+        return false;
+    }
+    fs::rename(partial, out, ec);
+    if (ec) {
+        const std::string why = ec.message();
+        fs::remove(partial, ec);
+        diags.error(Span{}, "cannot replace " + out.string() + " with a copy of " + host.string() + ": " + why);
+        return false;
+    }
+    return stageRuntime(runtimeDir, outDir, diags) && stageRedist(runtimeDir, outDir, diags);
+}
+
+bool prepareExecutablePaths(const brass::Target& target, const std::string& outputPath,
+                            DiagnosticSink& diags, fs::path& runtimeDirOut, fs::path& hostOut,
+                            fs::path& outOut, fs::path& outDirOut, fs::path& moduleOut) {
+    if (target != brass::Target::host()) {
         diags.error(Span{}, "cannot build a program for another machine: the host binary and the "
                             "shared runtime beside it are this machine's. Build the module alone "
                             "with --emit-shared and pair it with that machine's bronze_host and "
@@ -367,41 +398,36 @@ bool linkExecutable(const brass::object::ObjectFile& obj, const std::string& out
                                 "target of the tree that built " + kRuntimeFile + ".");
         return false;
     }
-
     fs::path out = fs::absolute(fs::path(outputPath), ec);
     if (ec) out = fs::path(outputPath);
     const fs::path outDir = out.parent_path().empty() ? fs::current_path() : out.parent_path();
     fs::create_directories(outDir, ec);
-
-    // The module, named so the host's own stem finds it (host_main.cpp).
     fs::path module = out;
-    module.replace_extension(codegen::moduleTargetNames(obj.target).moduleExtension);
+    module.replace_extension(codegen::moduleTargetNames(target).moduleExtension);
+    runtimeDirOut = *runtimeDir;
+    hostOut = host;
+    outOut = std::move(out);
+    outDirOut = outDir;
+    moduleOut = std::move(module);
+    return true;
+}
+
+}  // namespace
+
+bool linkExecutable(const brass::object::ObjectFile& obj, const std::string& outputPath,
+                    DiagnosticSink& diags) {
+    fs::path runtimeDir, host, out, outDir, module;
+    if (!prepareExecutablePaths(obj.target, outputPath, diags, runtimeDir, host, out, outDir, module)) return false;
     if (!linkSharedModule(obj, module.string(), diags, "bronze_main")) return false;
+    return finishExecutable(runtimeDir, host, out, outDir, diags);
+}
 
-    // The host, under the program's name: written beside it and renamed into
-    // place, because the kernel refuses a write to a file that is being
-    // executed — and an executable stays busy for a moment after its process
-    // is reaped, so rebuilding a program that just ran (a harvest build, then
-    // the build that reads the harvest) would fail with ETXTBSY. A rename
-    // replaces the name and leaves any running copy its own file.
-    const fs::path partial = fs::path(out.string() + ".partial");
-    if (!copyFileForExec(host, partial, ec)) {
-        const std::string why = ec.message();
-        fs::remove(partial, ec);
-        diags.error(Span{}, "cannot write " + partial.string() + " (a copy of " + host.string() + "): " + why);
-        return false;
-    }
-    fs::rename(partial, out, ec);
-    if (ec) {
-        const std::string why = ec.message();
-        fs::remove(partial, ec);
-        diags.error(Span{}, "cannot replace " + out.string() + " with a copy of " + host.string() + ": " + why);
-        return false;
-    }
-
-    // And the runtime the pair loads, beside them, with the C++ runtime it
-    // and the host were built against.
-    return stageRuntime(*runtimeDir, outDir, diags) && stageRedist(*runtimeDir, outDir, diags);
+bool linkExecutable(brass::object::ObjectFile&& obj, const std::string& outputPath,
+                    DiagnosticSink& diags) {
+    fs::path runtimeDir, host, out, outDir, module;
+    if (!prepareExecutablePaths(obj.target, outputPath, diags, runtimeDir, host, out, outDir, module)) return false;
+    if (!linkSharedModule(std::move(obj), module.string(), diags, "bronze_main")) return false;
+    return finishExecutable(runtimeDir, host, out, outDir, diags);
 }
 
 }  // namespace bronze::cli

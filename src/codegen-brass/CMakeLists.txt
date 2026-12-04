@@ -23,6 +23,7 @@ add_library(bronze_codegen_brass STATIC
     brass_backend.cpp
     brass_backend_debug.cpp
     brass_backend_sections.cpp
+    brass_fn_cache.cpp
     codegen_report.cpp
     mir_extract.cpp
     size_report.cpp
@@ -71,6 +72,7 @@ add_library(bronze_codegen_brass STATIC
     il2mir/il_lowering_resume.cpp
     il2mir/il_lowering_exit.cpp
     il2mir/il_lowering_module.cpp
+    il2mir/il_lowering_parallel.cpp
     il2mir/il_lowering_spec.cpp
     il2mir/il_lowering_literal.cpp
     il2mir/il_translator.cpp

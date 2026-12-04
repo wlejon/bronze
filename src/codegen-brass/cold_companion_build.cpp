@@ -7,6 +7,8 @@
 #include "codegen-brass/brass_backend.h"
 #include "codegen-brass/brass_backend_sections.h"
 #include "codegen-brass/il2mir/il_abi.h"
+#include "codegen-brass/il2mir/il_call_entry.h"
+#include "codegen-brass/il2mir/il_prop_stubs.h"
 #include "codegen-brass/size_report.h"
 #include "il/serialize.h"
 #include "support/diagnostics.h"
@@ -140,28 +142,6 @@ void defineLocal(ObjectFile& obj, std::string name, int32_t section, size_t off,
 void emitPointer(Section& sec, const std::string& sym) {
     if (!sym.empty()) sec.relocations.push_back({sec.data.size(), RelocKind::Abs64, sym, 0});
     sec.emit64(0);
-}
-
-// The names the companion's code refers to and does not define, which the
-// image or the runtime must.
-std::set<std::string> referencedNames(const brass::Module& mod) {
-    std::unordered_set<std::string_view> defined;
-    for (const brass::Function* fn : mod.functions()) {
-        if (fn && fn->has_body()) defined.insert(fn->name());
-    }
-    for (const auto& [sym, text] : mod.string_symbols()) defined.insert(sym);
-    std::set<std::string> names;
-    for (const brass::Function* fn : mod.functions()) {
-        if (!fn || !fn->has_body()) continue;
-        for (const brass::BasicBlock* bb : fn->blocks()) {
-            for (const brass::Instruction* inst : *bb) {
-                for (std::string_view s : {inst->symbol(), inst->extra_symbol()}) {
-                    if (!s.empty() && !defined.count(s)) names.emplace(s);
-                }
-            }
-        }
-    }
-    return names;
 }
 
 }  // namespace
@@ -342,24 +322,79 @@ ColdCompanionPlan planColdCompanion(const BrassBackend& backend, const il::Modul
     ColdCompanionPlan plan;
     plan.blob = encodeCompanion(module, inputs);
 
-    // The companion as the resolver will build it, from the blob, every body
-    // at once: what it references, and that it lowers at all.
-    il::Module companionIl;
-    ColdCompanionInputs decoded;
-    if (!decodeCompanion(plan.blob, companionIl, decoded, plan.why)) return plan;
-    BrassBackend cb = backend;
-    cb.setColdCompanion(&decoded);
-    cb.setOptimize(false);
-    cb.setLazyBodies(false);
-    cb.setInProcess(true);
-    cb.setHarvestEvidence(false);
-    DiagnosticSink sink;
-    std::unique_ptr<brass::Module> mir = cb.buildMirModule(companionIl, sink);
-    if (!mir) {
-        plan.why = sink.all().empty() ? "its MIR did not build" : sink.all().front().message;
-        return plan;
+    const std::string& entry = backend.entrySymbol();
+    const std::vector<std::string> uniqueNames = computeUniqueFunctionNames(module);
+
+    // Module-wide data/rodata tables and stubs that the companion may address
+    // when the image defines them (filtered against `defined` in emitColdCompanion).
+    plan.optionalNames.insert("bronze_main_key_constants");
+    static constexpr const char* kOptionalModuleTables[] = {
+        "__bronze_key_map",         "__bronze_module_env",     "__bronze_template_cells",
+        "__bronze_fn_slots",        "__bronze_ic_table",       "__bronze_module_slot",
+        "__bronze_shape_cells",     "__bronze_literal_shapes", "__bronze_proto_cells",
+        "__bronze_member_cells",    "__bronze_elem_cells",     "__bronze_deopt_counts",
+        "__bronze_cold_entries",    "__bronze_pretenure_sites","__bronze_file_table",
+        "__bronze_fn_sources",      "__bronze_global_cache",   "__bronze_instance",
+        "__bronze_instance_end",    "__bronze_method_ic_sites","__bronze_ic_identity",
+    };
+    for (const char* base : kOptionalModuleTables) {
+        plan.optionalNames.insert(moduleSymbolName(entry, base));
     }
-    plan.names = referencedNames(*mir);
+    plan.optionalNames.insert(entry + "_native_imports");
+
+    static constexpr const char* kModuleStubs[] = {
+        il2mir::kEnterCodeTrampoline, il2mir::kPropGetStub,      il2mir::kPropSetStub,
+        il2mir::kPropSetLengthStub,   il2mir::kSetterCallStub,   il2mir::kViewGetStub,
+        il2mir::kViewSetStub,         il2mir::kElemCellStub,     il2mir::kHasPropCellStub,
+        il2mir::kElemGetStub,         il2mir::kInstanceofWalkStub, il2mir::kInstanceofStub,
+        il2mir::kSuperGetStub,        il2mir::kTypeOfStub,       il2mir::kCreateFunctionStub,
+        il2mir::kBigIntCmpStub,       il2mir::kMethodCallStub,   il2mir::kFnApplyStub,
+        il2mir::kCollectionOpStub,    il2mir::kWeakCollectionOpStub, il2mir::kCollectionSetStub,
+        il2mir::kPrivateGetStub,      il2mir::kPrivateSetStub,   il2mir::kWriteBarrierStub,
+    };
+    for (const char* stub : kModuleStubs) {
+        plan.optionalNames.insert(moduleSymbolName(entry, stub));
+    }
+
+    for (uint32_t key : inputs.globalReadKeys) {
+        plan.optionalNames.insert(globalReadThunkName(key));
+    }
+    for (const auto& imp : module.nativeImports) {
+        if (imp.functionIndex < module.functions.size()) {
+            plan.optionalNames.insert(module.functions[imp.functionIndex].name);
+        }
+    }
+
+    std::unordered_set<uint32_t> retirable;
+    retirable.reserve(inputs.speculated.size());
+    for (const auto& [sIdx, _] : inputs.speculated) retirable.insert(sIdx);
+
+    // Direct O(instructions) scan of the interpreted cold bodies: replaces a
+    // full decode + serial MIR build of all cold functions.
+    const size_t fnCount = module.functions.size();
+    for (size_t i = 0; i < fnCount; ++i) {
+        if (i >= inputs.interpreted.size() || inputs.interpreted[i] == UINT32_MAX) continue;
+        const il::Function& fn = module.functions[i];
+        for (const il::Block& blk : fn.blocks) {
+            for (const il::Instruction& inst : blk.instructions) {
+                if (inst.calleeIndex >= fnCount) continue;
+                const uint32_t ci = inst.calleeIndex;
+                const std::string& cname = uniqueNames[ci];
+                if (inst.op == il::Op::CreateFunction) {
+                    // Wrappers always live in the image, even for interpreted callees.
+                    plan.names.insert("__wrapper_" + cname);
+                }
+                if (ci >= inputs.interpreted.size() || inputs.interpreted[ci] == UINT32_MAX) {
+                    const std::string sym =
+                        (cname == "main" && !entry.empty() && entry != "main") ? entry : cname;
+                    plan.names.insert(sym);
+                    if (retirable.count(ci) != 0) {
+                        plan.optionalNames.insert(moduleSymbolName(entry, il2mir::entry_cell_name(cname)));
+                    }
+                }
+            }
+        }
+    }
     plan.ok = true;
     return plan;
 }
@@ -402,13 +437,20 @@ bool emitColdCompanion(ObjectFile& obj, const BrassBackend& backend, const il::M
         }
     }
     std::vector<std::pair<std::string, std::string>> links;  // companion's name, image's
+    std::unordered_set<std::string> linked;
     for (const std::string& name : names) {
         const std::string target = name == "bronze_main_key_constants" ? keySymbol : name;
         if (defined.count(target)) {
-            links.emplace_back(name, target);
+            if (linked.insert(name).second) links.emplace_back(name, target);
         } else if (!imported.count(name) && name.rfind("bronze_", 0) != 0 && name.rfind("brass_", 0) != 0) {
             why = "it refers to '" + name + "', which neither the image nor the runtime defines";
             return false;
+        }
+    }
+    for (const std::string& name : plan.optionalNames) {
+        const std::string target = name == "bronze_main_key_constants" ? keySymbol : name;
+        if (defined.count(target) && linked.insert(name).second) {
+            links.emplace_back(name, target);
         }
     }
 

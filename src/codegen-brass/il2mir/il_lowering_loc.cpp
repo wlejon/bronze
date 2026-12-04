@@ -28,6 +28,10 @@ void IlLowering::apply_inst_loc(Builder& b, const BronzeInstruction& inst) {
 // InlineFrameTable), at the call's position in the scope around it. The
 // module's debug context is shared by the threads lowering its functions.
 void IlLowering::record_inline_scopes(const BronzeFunction& fn_ast, Module& mod) {
+    if (current_fn_idx_ < precomputed_inline_scopes_.size()) {
+        inline_scope_ids_ = precomputed_inline_scopes_[current_fn_idx_];
+        return;
+    }
     static std::mutex scopes_mutex;
     inline_scope_ids_.clear();
     if (fn_ast.inline_scopes.empty()) return;
