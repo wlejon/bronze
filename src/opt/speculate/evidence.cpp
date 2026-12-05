@@ -61,19 +61,23 @@ Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, c
             matchedHarvest != nullptr && !options.liveTier2Conservative);
     }
     if (matchedHarvest != nullptr) {
-        numberKeys_ = numberSlotKeys(*matchedHarvest, module);
-        if (static_ != nullptr) {
-            for (const std::string& k :
-                 filterStaticNumberSlotKeys(static_->provenNumberSlotKeys(), module, matchedHarvest)) {
-                numberKeys_.insert(k);
+        if (!liveTier2Conservative_) {
+            numberKeys_ = numberSlotKeys(*matchedHarvest, module);
+            if (static_ != nullptr) {
+                for (const std::string& k :
+                     filterStaticNumberSlotKeys(static_->provenNumberSlotKeys(), module, matchedHarvest)) {
+                    numberKeys_.insert(k);
+                }
             }
+            spelled_ = spellNumberSlots(*matchedHarvest, numberKeys_);
+            harvest_ = &*spelled_;
+        } else {
+            harvest_ = matchedHarvest;
         }
-        spelled_ = spellNumberSlots(*matchedHarvest, numberKeys_);
-        harvest_ = &*spelled_;
-    } else if (static_ != nullptr) {
+    } else if (static_ != nullptr && !liveTier2Conservative_) {
         numberKeys_ = filterStaticNumberSlotKeys(static_->provenNumberSlotKeys(), module, nullptr);
     }
-    if (static_ != nullptr) {
+    if (static_ != nullptr && !numberKeys_.empty()) {
         static_->setNumberKeys(numberKeys_);
     }
     if (harvest_ != nullptr) {
