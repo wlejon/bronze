@@ -12,13 +12,6 @@ inline Value* iconst64(Builder& b, uint64_t v) {
     return b.build_iconst_i64(static_cast<int64_t>(v));
 }
 
-inline Value* with_alias_class(Value* v, uint32_t cls) {
-    if (v) {
-        if (auto* inst = v->defining_instruction()) inst->set_alias_class(static_cast<uint8_t>(cls));
-    }
-    return v;
-}
-
 } // namespace
 
 Value* IlLowering::load_shape_slot_keys_table(Builder& b, Value* shape, const char* tag) {
