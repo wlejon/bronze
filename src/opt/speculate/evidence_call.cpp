@@ -127,7 +127,7 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
     if (const spec::HarvestSite* h = harvested(inst.icIndex)) {
         if (!h->method || h->mega || h->uncached > kMaxUncachedReceivers || h->ways.empty()) return std::nullopt;
         if (std::optional<SitePlan> math = planIntrinsic(*h, argc, block, index)) return math;
-        if (std::optional<SitePlan> member = planMember(*h, SiteKind::MemberMethod, argc, block, index)) {
+        if (std::optional<SitePlan> member = planMember(*h, SiteKind::MemberMethod, inst.keyIndex, argc, block, index)) {
             return member;
         }
         std::vector<std::string> callees;

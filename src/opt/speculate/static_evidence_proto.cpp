@@ -499,7 +499,7 @@ void StaticEvidence::scanProtoMethods() {
         MethodFact& mf = protoMethods_[keyIdx];
         if (mf.conflict) return;
         if (std::find(mf.callees.begin(), mf.callees.end(), calleeFn) != mf.callees.end()) return;
-        if (!mf.callees.empty()) {
+        if (mf.callees.size() >= kMaxChainShapes) {
             mf.conflict = true;
             mf.callees.clear();
             return;
@@ -589,7 +589,7 @@ void StaticEvidence::scanProtoMethods() {
 
 std::optional<SitePlan> StaticEvidence::planMethod(const il::Instruction& inst, const FunctionFacts& facts,
                                                    BlockId block, uint32_t index) const {
-    if (!facts.isHelper && !facts.calledInLoop &&
+    if (!facts.allowAnyBlock && !facts.isHelper && !facts.calledInLoop &&
         (block >= facts.inLoop.size() || !facts.inLoop[block])) {
         return std::nullopt;
     }
@@ -597,32 +597,41 @@ std::optional<SitePlan> StaticEvidence::planMethod(const il::Instruction& inst, 
     for (ValueId v : inst.operands) {
         if (v >= facts.types.size() || facts.types[v] != il::Type::Dynamic) return std::nullopt;
     }
+    if (auto clsPlan = planMethodFromClass(inst, facts, block, index)) return clsPlan;
     auto it = protoMethods_.find(inst.keyIndex);
-    if (it == protoMethods_.end() || it->second.conflict || it->second.callees.size() != 1) {
-        return std::nullopt;
-    }
-    const uint32_t target = it->second.callees[0];
-    if (target >= module_.functions.size()) return std::nullopt;
-    const il::Function& calleeFn = module_.functions[target];
-    if (!functionMaySpeculate(calleeFn) ||
-        (countFnInsts(calleeFn) > kMaxInlinableMethodInsts && !isEligible(target))) {
+    if (it == protoMethods_.end() || it->second.conflict || it->second.callees.empty() ||
+        it->second.callees.size() > kMaxChainShapes) {
         return std::nullopt;
     }
     const size_t argc = inst.operands.size() - 1;
-    if (!directCallFits(module_, calleeFn, argc)) return std::nullopt;
+    std::vector<uint32_t> targets;
+    for (uint32_t target : it->second.callees) {
+        if (target >= module_.functions.size()) return std::nullopt;
+        const il::Function& calleeFn = module_.functions[target];
+        if (!functionMaySpeculate(calleeFn) ||
+            (countFnInsts(calleeFn) > kMaxInlinableMethodInsts && !isEligible(target)) ||
+            !directCallFits(module_, calleeFn, argc)) {
+            return std::nullopt;
+        }
+        targets.push_back(target);
+    }
 
     SitePlan plan;
     plan.kind = SiteKind::MethodProto;
     plan.block = block;
     plan.index = index;
-    plan.callee = target;
+    if (targets.size() == 1) plan.callee = targets[0];
+    else plan.callees = std::move(targets);
     plan.calleesOpen = true;
     return plan;
 }
 
 std::optional<SitePlan> StaticEvidence::planConstruct(const il::Instruction& inst, const FunctionFacts& facts,
                                                       BlockId block, uint32_t index) const {
-    if (!facts.isHelper && (block >= facts.inLoop.size() || !facts.inLoop[block])) return std::nullopt;
+    if (!facts.allowAnyBlock && !facts.isHelper &&
+        (block >= facts.inLoop.size() || !facts.inLoop[block])) {
+        return std::nullopt;
+    }
     if (inst.operands.empty()) return std::nullopt;
     for (ValueId v : inst.operands) {
         if (v >= facts.types.size() || facts.types[v] != il::Type::Dynamic) return std::nullopt;
@@ -690,8 +699,9 @@ void StaticEvidence::collectCallTargets(const il::Instruction& inst,
             }
         }
         auto it = protoMethods_.find(inst.keyIndex);
-        if (it != protoMethods_.end() && !it->second.conflict && it->second.callees.size() == 1) {
-            out.push_back(it->second.callees[0]);
+        if (it != protoMethods_.end() && !it->second.conflict && !it->second.callees.empty() &&
+            it->second.callees.size() <= kMaxChainShapes) {
+            for (uint32_t c : it->second.callees) out.push_back(c);
             ++specSites;
         }
     }

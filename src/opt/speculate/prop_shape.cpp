@@ -186,10 +186,15 @@ void emitSlotDispatch(GuardBuilder& b, const SitePlan& plan, ValueId object,
         if (groups.size() == 1) b.jump(accesses[0]);
     } else {
         const BlockId miss = other != il::kNoBlock ? other : b.genericArm(join, {}, true);
+        const bool isGet = result && b.site().op == il::Op::PropGet;
+        const bool isSet = !result && b.site().op == il::Op::PropSet && !il::isDefineWrite(b.site());
+        const bool pgoTwin = b.context().optimistic || b.context().hasOptimisticCopy;
+        const bool wantColdSlot =
+            b.site().keyIndex < b.context().module.keyConstants.size() &&
+            (pgoTwin ? ((isGet || isSet) && !groups.empty() && groups.size() <= 4)
+                     : (!b.context().optimistic && b.context().hasOptimisticTwin && isGet && groups.size() == 1));
         BlockId coldSlot = il::kNoBlock;
-        if (!b.context().optimistic && b.context().hasOptimisticTwin && result &&
-            b.site().op == il::Op::PropGet && groups.size() == 1 &&
-            b.site().keyIndex < b.context().module.keyConstants.size()) {
+        if (wantColdSlot) {
             coldSlot = b.newBlock();
             b.context().speculated.blocks[coldSlot].cold = true;
         }
@@ -202,14 +207,25 @@ void emitSlotDispatch(GuardBuilder& b, const SitePlan& plan, ValueId object,
         }
         if (coldSlot != il::kNoBlock) {
             b.moveTo(coldSlot);
-            il::Instruction test;
-            test.op = il::Op::ShapeHasOwn;
-            test.type = il::Type::Bool;
-            test.operands = {shape};
-            test.immI32 = (reprs[0].slot << il::kHasOwnSlotShift) |
-                          (reprs[0].allNumber ? il::kHasOwnNumber : 0);
-            test.keyIndex = b.site().keyIndex;
-            b.branch(b.emitInst(std::move(test)), accesses[0], {}, miss, {});
+            for (size_t g = 0; g < groups.size(); ++g) {
+                const bool last = g + 1 == groups.size();
+                const BlockId next = last ? miss : b.newBlock();
+                if (!last) b.context().speculated.blocks[next].cold = true;
+                il::Instruction test;
+                test.op = il::Op::ShapeHasOwn;
+                test.type = il::Type::Bool;
+                test.operands = {shape};
+                if (isSet) {
+                    test.immI32 = (reprs[g].slot << il::kHasOwnSlotShift) | il::kHasOwnWrite |
+                                  (reprs[g].anyNumber ? il::kHasOwnNumber : 0);
+                } else {
+                    test.immI32 = (reprs[g].slot << il::kHasOwnSlotShift) |
+                                  (reprs[g].allNumber ? il::kHasOwnNumber : 0);
+                }
+                test.keyIndex = b.site().keyIndex;
+                b.branch(b.emitInst(std::move(test)), accesses[g], {}, next, {});
+                if (!last) b.moveTo(next);
+            }
         }
     }
     for (size_t g = 0; g < groups.size(); ++g) {

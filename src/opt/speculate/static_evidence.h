@@ -36,6 +36,41 @@ public:
     }
     std::set<std::string> provenNumberSlotKeys() const;
     void setNumberKeys(std::set<std::string> keys) { numberKeys_ = std::move(keys); }
+    bool hasInstantiatedSiblingSubclasses(uint32_t keyIndex, uint32_t observedCallee) const;
+    std::vector<uint32_t> siblingMethodCallees(uint32_t keyIndex, uint32_t observedCallee) const;
+
+    using StaticClassId = uint32_t;
+    static constexpr StaticClassId kNoStaticClass = UINT32_MAX;
+
+    struct SmallClassSet {
+        static constexpr size_t kMax = 4;
+        uint8_t count = 0;
+        bool overflow = false;
+        StaticClassId ids[kMax] = {};
+
+        bool empty() const { return count == 0 && !overflow; }
+        bool usable() const { return count > 0 && !overflow; }
+        void add(StaticClassId id) {
+            if (overflow || id == kNoStaticClass) return;
+            for (uint8_t i = 0; i < count; ++i) {
+                if (ids[i] == id) return;
+            }
+            if (count >= kMax) {
+                overflow = true;
+                count = 0;
+                return;
+            }
+            ids[count++] = id;
+        }
+        void merge(const SmallClassSet& other) {
+            if (other.overflow) {
+                overflow = true;
+                count = 0;
+                return;
+            }
+            for (uint8_t i = 0; i < other.count; ++i) add(other.ids[i]);
+        }
+    };
 
     enum ValTag : uint8_t {
         TagUnknown = 0,
@@ -49,6 +84,7 @@ public:
         bool hasBigInt = false;
         bool isHelper = false;
         bool calledInLoop = false;
+        bool allowAnyBlock = false;
         uint32_t blockCount = 0;
         std::vector<il::Type> types;        // by ValueId
         std::vector<uint8_t> inLoop;        // by BlockId
@@ -61,6 +97,7 @@ public:
         std::vector<uint32_t> knownCallee;  // by ValueId (kNoFunction or fn idx)
         std::vector<int32_t> knownMath;     // by ValueId (-1 or il::Intrinsic)
         std::vector<uint32_t> fromCall;     // by ValueId (kNoFunction or callee fn idx)
+        std::vector<SmallClassSet> valClass;  // by ValueId
     };
 
     FunctionFacts analyzeFunction(uint32_t fnIndex) const;
@@ -107,6 +144,19 @@ private:
         uint8_t numTagMask = 0;  // kTagInt / kTagDouble
         bool nonNum = false;
         bool isBigInt = false;
+        SmallClassSet classSet;
+    };
+
+    struct StaticClass {
+        uint32_t ctorFn = kNoFunction;
+        StaticClassId parent = kNoStaticClass;
+        uint32_t inlineCap = BRONZE_ABI_OBJ_INLINE_SLOTS;
+        std::vector<uint32_t> orderedKeys;
+        std::unordered_map<uint32_t, int32_t> fieldSlots;
+        std::unordered_map<uint32_t, StaticClassId> fieldChildClass;
+        std::unordered_map<uint32_t, uint32_t> methods;
+        bool hasSubclasses = false;
+        bool instantiated = false;
     };
 
     struct PropFact {
@@ -131,6 +181,9 @@ private:
         bool arrayConflict = false;
         bool sawNonNumeric = false;
         bool sawNonView = false;
+        SmallClassSet classSet;
+        uint8_t numTag = TagUnknown;
+        bool numTagConflict = false;
     };
 
     struct ClosureEnvSlotFact {
@@ -157,6 +210,19 @@ private:
                                    const std::vector<const il::Instruction*>& defs);
     void scanProtoMethods();
     void scanConstructorsAndReturns();
+    void buildStaticClasses(const std::vector<uint8_t>& mayBeConstructor,
+                            const std::vector<uint8_t>& installedAsMethod);
+    void populateClassChildFields();
+    void populateClassMethods();
+    void propagateStaticClassInFunction(uint32_t fnIndex,
+                                        const std::vector<const il::Instruction*>& defs,
+                                        const std::vector<int32_t>& depths,
+                                        const std::unordered_map<ValueId, std::vector<ValueId>>& phiIn,
+                                        FunctionFacts& out) const;
+    std::optional<SitePlan> planPropFromClass(const il::Instruction& inst, const FunctionFacts& facts,
+                                              bool write, BlockId block, uint32_t index) const;
+    std::optional<SitePlan> planMethodFromClass(const il::Instruction& inst, const FunctionFacts& facts,
+                                                BlockId block, uint32_t index) const;
     void collectCallTargets(const il::Instruction& inst,
                             const std::vector<const il::Instruction*>& defs,
                             const std::vector<int32_t>& depths,
@@ -183,6 +249,12 @@ private:
     std::unordered_map<uint64_t, uint32_t> fnReturnObjFieldMethods_;  // (fn << 32) | keyIdx
     std::unordered_map<uint64_t, ArgFact> paramFacts_;              // (fn << 32) | paramIdx
     std::unordered_map<uint64_t, ClosureEnvSlotFact> closureEnvFacts_;  // (calleeFn << 32) | envSlot
+    std::vector<StaticClass> staticClasses_;
+    std::unordered_map<uint32_t, StaticClassId> ctorToClass_;
+    std::unordered_map<uint32_t, StaticClassId> litTemplateToClass_;
+    std::unordered_map<uint32_t, StaticClassId> methodOwnerClass_;
+    std::vector<SmallClassSet> fnReturnClass_;
+    std::vector<uint8_t> fnReturnNumTag_;
 };
 
 }  // namespace bronze::opt::speculate

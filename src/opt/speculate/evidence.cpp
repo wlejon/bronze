@@ -33,9 +33,6 @@ std::optional<int32_t> indexKey(const std::string& k) {
     return static_cast<int32_t>(v);
 }
 
-std::optional<SitePlan> planPropAdd(const std::string& toName, const std::string& key, BlockId block,
-                                    uint32_t index);
-
 }  // namespace
 
 Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, const SpeculateOptions& options,
@@ -58,7 +55,7 @@ Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, c
     if (options.staticFallback && (matchedHarvest != nullptr || profile.harvest() == nullptr)) {
         static_ = std::make_unique<StaticEvidence>(
             module_, options.maxStaticKernels, options.compactStaticForJit,
-            matchedHarvest != nullptr && !options.liveTier2Conservative);
+            !options.compactStaticForJit && !options.liveTier2Conservative);
     }
     if (matchedHarvest != nullptr) {
         if (!liveTier2Conservative_) {
@@ -198,20 +195,24 @@ std::optional<FunctionPlan> Evidence::plan(uint32_t fnIndex) const {
         staticFactsStorage = static_->analyzeFunction(fnIndex);
         refs.staticFacts = &*staticFactsStorage;
     } else if (harvest_ != nullptr && static_ != nullptr) {
-        bool hasNeverRan = liveTier2Conservative_;
-        if (!hasNeverRan) {
+        bool hasUnentered = liveTier2Conservative_;
+        if (!hasUnentered) {
             for (const il::Block& blk : fn.blocks) {
                 for (const il::Instruction& inst : blk.instructions) {
-                    if (neverRan(inst)) {
-                        hasNeverRan = true;
+                    if (neverRan(inst) ||
+                        ((inst.op == il::Op::PropGet || inst.op == il::Op::PropSet ||
+                          inst.op == il::Op::MethodCall) &&
+                         (harvested(inst.icIndex) == nullptr || harvested(inst.icIndex)->ways.empty()))) {
+                        hasUnentered = true;
                         break;
                     }
                 }
-                if (hasNeverRan) break;
+                if (hasUnentered) break;
             }
         }
-        if (hasNeverRan) {
+        if (hasUnentered) {
             staticFactsStorage = static_->analyzeFunction(fnIndex);
+            if (!liveTier2Conservative_) staticFactsStorage->allowAnyBlock = true;
             refs.unenteredStaticFacts = &*staticFactsStorage;
         }
     }
@@ -302,8 +303,11 @@ std::optional<SitePlan> Evidence::planSite(uint32_t fnIndex, BlockId block, uint
             if (arithSupported(inst)) plan = planArith(fnIndex, inst, refs, block, index);
             break;
     }
+    const bool unenteredIc =
+        (inst.op == il::Op::PropGet || inst.op == il::Op::PropSet || inst.op == il::Op::MethodCall) &&
+        (harvested(inst.icIndex) == nullptr || (!liveTier2Conservative_ && harvested(inst.icIndex)->ways.empty()));
     if (!plan && refs.unenteredStaticFacts != nullptr && static_ != nullptr &&
-        (liveTier2Conservative_ || neverRan(inst))) {
+        (liveTier2Conservative_ || neverRan(inst) || unenteredIc)) {
         const auto& ufacts = *static_cast<const StaticEvidence::FunctionFacts*>(refs.unenteredStaticFacts);
         switch (inst.op) {
             case il::Op::PropGet:
@@ -311,14 +315,14 @@ std::optional<SitePlan> Evidence::planSite(uint32_t fnIndex, BlockId block, uint
                     plan = static_->planLength(inst, ufacts, block, index);
                 } else if (key != nullptr && indexKey(*key)) {
                     plan = static_->planElem(fn, inst, ufacts, block, index);
-                } else if (harvested(inst.icIndex) == nullptr) {
+                } else if (unenteredIc) {
                     plan = static_->planPropSlot(inst, ufacts, false, block, index);
                 }
                 break;
             case il::Op::PropSet:
                 if (key != nullptr && indexKey(*key)) {
                     plan = static_->planElem(fn, inst, ufacts, block, index);
-                } else if (harvested(inst.icIndex) == nullptr && il::writeMode(inst) != il::kWriteDefine) {
+                } else if (unenteredIc && il::writeMode(inst) != il::kWriteDefine) {
                     plan = static_->planPropSlot(inst, ufacts, true, block, index);
                 }
                 break;
@@ -329,8 +333,13 @@ std::optional<SitePlan> Evidence::planSite(uint32_t fnIndex, BlockId block, uint
             case il::Op::DynamicCall:
                 plan = static_->planCall(inst, ufacts, block, index);
                 break;
+            case il::Op::Construct:
+                if (!liveTier2Conservative_) {
+                    plan = static_->planConstruct(inst, ufacts, block, index);
+                }
+                break;
             case il::Op::MethodCall:
-                if (harvested(inst.icIndex) == nullptr) {
+                if (unenteredIc) {
                     plan = static_->planMethod(inst, ufacts, block, index);
                 }
                 break;
@@ -341,252 +350,6 @@ std::optional<SitePlan> Evidence::planSite(uint32_t fnIndex, BlockId block, uint
     }
     return plan;
 }
-
-// A read of an own data property: every receiver the site met was a plain
-// object of one of at most kMaxChainShapes shapes, each holding the key as
-// an own property (a harvest `own` way; a recorded shape whose key list has
-// it).
-std::optional<SitePlan> Evidence::planPropRead(uint32_t /*fn*/, const il::Instruction& inst, const SiteRefs& refs,
-                                               BlockId block, uint32_t index) const {
-    if (inst.operands.size() != 1 || refs.type(inst.operands[0]) != il::Type::Dynamic) return std::nullopt;
-    if (inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
-    const std::string& key = module_.keyConstants[inst.keyIndex];
-    if (!isNamedKey(key)) return std::nullopt;
-
-    std::vector<std::string> names;
-    bool saturated = false;
-    if (const spec::HarvestSite* h = harvested(inst.icIndex)) {
-        if (h->method || h->mega || h->ways.empty()) return std::nullopt;
-        saturated = h->ways.size() >= BRONZE_ABI_IC_WAYS;
-        if (h->ways.front().form == "accessor") {
-            if (h->full || h->uncached > kMaxUncachedReceivers) return std::nullopt;
-            return planMember(*h, SiteKind::MemberGet, 0, block, index);
-        }
-        // Some ways found the key on a prototype: member cells for those,
-        // beside shape tests for the own ways and cells for the absent ones.
-        // A full site with own ways stays slot-keyed (below): its own
-        // receivers likely come in more shapes than the ways show, which
-        // the slot tests answer and shape tests would not.
-        const auto has = [&](const char* form) {
-            return std::any_of(h->ways.begin(), h->ways.end(),
-                               [&](const spec::HarvestWay& w) { return w.form == form; });
-        };
-        if (has("proto") && !(h->full && has("own"))) return planMemberData(*h, key, block, index);
-        // Ways that found the key own or nowhere, some nowhere: member cells
-        // when they cover every receiver, else (more receivers than the
-        // ways held, or own ones beside them) slot tests and the shape's
-        // absent cache.
-        const auto absentWays = std::count_if(h->ways.begin(), h->ways.end(),
-                                              [](const spec::HarvestWay& w) { return w.form == "absent"; });
-        const auto ownWays = std::count_if(h->ways.begin(), h->ways.end(),
-                                           [](const spec::HarvestWay& w) { return w.form == "own"; });
-        if (absentWays != 0 && absentWays + ownWays == static_cast<long>(h->ways.size())) {
-            if (ownWays == 0) {
-                if (std::optional<SitePlan> member = planMember(*h, SiteKind::MemberAbsent, 0, block, index)) {
-                    return member;
-                }
-            }
-            for (const spec::HarvestWay& way : h->ways) {
-                if (way.form == "own") names.push_back(way.receiver);
-            }
-            std::optional<SitePlan> plan = planSlotKeyed(SiteKind::PropSlotRead, names, key, block, index, true);
-            if (plan) plan->absentFirst = absentWays * 2 > static_cast<long>(h->ways.size());
-            return plan;
-        }
-        if (h->ways.front().form == "absent") return std::nullopt;
-        // More receivers than the ways held, or some no way could: what the
-        // ways show is a sample, so the site tests slots, not shapes.
-        // Own ways on a `used_as_prototype` shape (`*proto*:<shape>`) cannot
-        // fill a ShapeCell, so route them to slot-keyed reads (`shape.has_own`)
-        // which work on prototype shapes too.
-        const auto hasProtoOwn = [&] {
-            return std::any_of(h->ways.begin(), h->ways.end(), [](const spec::HarvestWay& w) {
-                return w.form == "own" && w.receiver.rfind("*proto*:", 0) == 0;
-            });
-        };
-        if (h->full || h->uncached > kMaxUncachedReceivers || hasProtoOwn()) {
-            for (const spec::HarvestWay& way : h->ways) {
-                if (way.form == "own") names.push_back(way.receiver);
-            }
-            return planSlotKeyed(SiteKind::PropSlotRead, names, key, block, index, false, h->uncached == 0);
-        }
-        for (const spec::HarvestWay& way : h->ways) {
-            // `array` stays generic (`proto` and `absent` were taken above).
-            if (way.form != "own") return std::nullopt;
-            names.push_back(way.receiver);
-        }
-    } else {
-        if (static_ != nullptr && refs.staticFacts != nullptr) {
-            return static_->planPropSlot(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts),
-                                         false, block, index);
-        }
-        return std::nullopt;
-    }
-    if (names.empty() || names.size() > kMaxChainShapes) return std::nullopt;
-
-    SitePlan plan;
-    plan.kind = SiteKind::PropRead;
-    plan.block = block;
-    plan.index = index;
-    for (const std::string& name : names) {
-        const std::optional<ShapeName> shape = parseShapeName(name);
-        if (!shape) return std::nullopt;
-        const std::optional<int32_t> slot = ownSlot(*shape, key);
-        if (!slot) return std::nullopt;  // the key is not own there: not an own read
-        if (std::any_of(plan.shapes.begin(), plan.shapes.end(), [&](const ShapeSlot& s) { return s.key == name; })) {
-            continue;
-        }
-        plan.shapes.push_back(ShapeSlot{name, *slot});
-    }
-    if (saturated && plan.shapes.size() >= 2 &&
-        std::all_of(plan.shapes.begin() + 1, plan.shapes.end(),
-                    [&](const ShapeSlot& s) { return s.slot == plan.shapes.front().slot; })) {
-        return planSlotKeyed(SiteKind::PropSlotRead, names, key, block, index, false, true);
-    }
-    return plan;
-}
-
-// A read or assignment on receivers the ways only sample (the site met more
-// shapes than its cache held, or receivers no way could hold): the slots the
-// sampled shapes keep the key at as an own data property (writable, for a
-// write), first seen first, when there are 1..kMaxChainShapes of them. The
-// test is the shape's own entry for each slot (shape.has_own), so a shape the
-// ways never saw is answered as well when it agrees.
-std::optional<SitePlan> Evidence::planSlotKeyed(SiteKind kind, const std::vector<std::string>& names,
-                                                const std::string& key, BlockId block, uint32_t index,
-                                                bool absent, bool cleanSlotOnly) const {
-    SitePlan plan;
-    plan.kind = kind;
-    plan.block = block;
-    plan.index = index;
-    plan.absent = absent;
-    plan.cleanSlotOnly = cleanSlotOnly;
-    // A way this step cannot read (a dictionary, an accessor in the name) or
-    // whose shape lacks the key as needed is one more receiver the generic arm
-    // answers.
-    for (const std::string& name : names) {
-        const std::string stripped =
-            (kind == SiteKind::PropSlotRead && name.rfind("*proto*:", 0) == 0) ? name.substr(8) : name;
-        const std::optional<ShapeName> shape = parseShapeName(stripped);
-        if (!shape) continue;
-        const std::optional<int32_t> slot =
-            kind == SiteKind::PropSlotWrite ? writableSlot(*shape, key) : ownSlot(*shape, key);
-        if (!slot) continue;
-        const bool number = numberSlot(*shape, key);
-        const auto known =
-            std::find_if(plan.shapes.begin(), plan.shapes.end(), [&](const ShapeSlot& s) { return s.slot == *slot; });
-        if (known != plan.shapes.end()) {
-            known->number = known->number && number;
-            continue;
-        }
-        plan.shapes.push_back(ShapeSlot{std::string(), *slot, number});
-    }
-    if ((plan.shapes.empty() && !absent) || plan.shapes.size() > kMaxChainShapes) return std::nullopt;
-    return plan;
-}
-
-// An assignment to a property every receiver already had as an own data
-// property, on one to kMaxChainShapes shapes. A harvest says so with `store`
-// ways (a write the cache filled for a key the receiver had); a single `own`
-// way is a write that ADDED the key (a transition: planPropAdd). A recorded Shape site is
-// observed before the write, so a shape whose key list has the key is a
-// receiver that had it. Defines (object literals, class fields) stay generic.
-std::optional<SitePlan> Evidence::planPropWrite(uint32_t /*fn*/, const il::Instruction& inst, const SiteRefs& refs,
-                                                BlockId block, uint32_t index) const {
-    const int32_t mode = il::writeMode(inst);
-    const bool isDefine = mode == il::kWriteDefine;
-    if (mode != il::kWriteSloppy && mode != il::kWriteStrict && !isDefine) return std::nullopt;
-    if (inst.operands.size() != 2 || refs.type(inst.operands[0]) != il::Type::Dynamic ||
-        refs.type(inst.operands[1]) != il::Type::Dynamic) {
-        return std::nullopt;
-    }
-    if (inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
-    const std::string& key = module_.keyConstants[inst.keyIndex];
-    if (!isNamedKey(key)) return std::nullopt;
-    if (isDefine && key == "length") return std::nullopt;
-
-    std::vector<std::string> names;
-    bool saturated = false;
-    if (const spec::HarvestSite* h = harvested(inst.icIndex)) {
-        if (h->method || h->ways.empty()) return std::nullopt;
-        saturated = h->ways.size() >= BRONZE_ABI_IC_WAYS;
-        const bool sample = h->full || h->mega || h->uncached > kMaxUncachedReceivers;
-        if (!isDefine && h->ways.front().form == "accessor") {
-            if (sample) return std::nullopt;
-            return planMember(*h, SiteKind::MemberSet, 1, block, index);
-        }
-        if (!sample && h->ways.size() == 1 && h->ways.front().form == "own") {
-            std::optional<SitePlan> plan = planPropAdd(h->ways.front().receiver, key, block, index);
-            if (plan && isDefine) plan->defineWrite = true;
-            return plan;
-        }
-        if (isDefine) return std::nullopt;
-        for (const spec::HarvestWay& way : h->ways) {
-            if (way.form == "store") {
-                names.push_back(way.receiver);
-            } else if (!sample) {
-                return std::nullopt;
-            }
-        }
-        if (sample) return planSlotKeyed(SiteKind::PropSlotWrite, names, key, block, index, false, h->uncached == 0);
-    } else {
-        if (!isDefine && static_ != nullptr && refs.staticFacts != nullptr) {
-            return static_->planPropSlot(inst, *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts),
-                                         true, block, index);
-        }
-        return std::nullopt;
-    }
-    if (names.empty() || names.size() > kMaxChainShapes) return std::nullopt;
-
-    SitePlan plan;
-    plan.kind = SiteKind::PropWrite;
-    plan.block = block;
-    plan.index = index;
-    for (const std::string& name : names) {
-        const std::optional<ShapeName> shape = parseShapeName(name);
-        if (!shape) return std::nullopt;
-        const std::optional<int32_t> slot = writableSlot(*shape, key);
-        if (!slot) return std::nullopt;
-        if (std::any_of(plan.shapes.begin(), plan.shapes.end(), [&](const ShapeSlot& s) { return s.key == name; })) {
-            continue;
-        }
-        plan.shapes.push_back(ShapeSlot{name, *slot});
-    }
-    if (saturated && plan.shapes.size() >= 2 &&
-        std::all_of(plan.shapes.begin() + 1, plan.shapes.end(),
-                    [&](const ShapeSlot& s) { return s.slot == plan.shapes.front().slot; })) {
-        return planSlotKeyed(SiteKind::PropSlotWrite, names, key, block, index, false, true);
-    }
-    return plan;
-}
-
-// An assignment that added the key: a harvest's single `own` way for a write
-// site names the shape the receiver went TO (runtime/ic_harvest.cpp), whose
-// last key is the one added; the shape it came from is the same name without
-// it. Only a key that lands inline: an add past the inline slots has to
-// allocate the overflow block.
-namespace {
-
-std::optional<SitePlan> planPropAdd(const std::string& toName, const std::string& key, BlockId block,
-                                    uint32_t index) {
-    const std::optional<ShapeName> to = parseShapeName(toName);
-    if (!to || to->keys.empty() || to->keys.back() != key) return std::nullopt;
-    const std::optional<int32_t> slot = ownSlot(*to, key);
-    if (!slot || *slot >= static_cast<int32_t>(to->inlineSlots) || *slot >= BRONZE_ABI_OBJ_OVERFLOW_SLOT) {
-        return std::nullopt;
-    }
-    if (to->accessor.back() || to->readOnly.back()) return std::nullopt;
-    const std::string fromName = shapeNameWithKeys(*to, to->keys.size() - 1);
-    SitePlan plan;
-    plan.kind = SiteKind::PropAdd;
-    plan.block = block;
-    plan.index = index;
-    plan.shapes.push_back(ShapeSlot{fromName, *slot});
-    plan.shapes.push_back(ShapeSlot{toName, *slot});
-    return plan;
-}
-
-}  // namespace
 
 // Numbers in. A harvest's arms (evidence.h kArithArm*) say it of a dynamic
 // numeric op whose helper never ran and whose Numbers arm did: each operand

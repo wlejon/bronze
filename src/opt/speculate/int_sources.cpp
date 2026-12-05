@@ -805,6 +805,19 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
             if (keepDiamondModularIntOp(p, inst, pred, join, other, argIdx)) p.modularWrap = true;
         }
     }
+
+    for (SitePlan& p : plan.sites) {
+        if (p.kind != SiteKind::Arith || p.form != ArithForm::Int) continue;
+        const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
+        bool allStrict = !inst.operands.empty();
+        for (ValueId v : inst.operands) {
+            if (types[v] != il::Type::I32 && !(types[v] == il::Type::Dynamic && isStrictInt(v))) {
+                allStrict = false;
+                break;
+            }
+        }
+        p.provenInt = allStrict;
+    }
 }
 
 }  // namespace bronze::opt::speculate

@@ -228,7 +228,7 @@ void rewritePropWrite(RewriteContext& ctx, const SitePlan& plan) {
             b.branch(b.emit(il::Op::IsObject, il::Type::Bool, {object}), shapeBlk, {}, other, {});
             b.moveTo(shapeBlk);
             const ValueId shape = b.emit(il::Op::LoadShape, il::Type::Ptr, {object});
-            if (!number) {
+            if (!number || ctx.hasOptimisticCopy) {
                 const BlockId coldSlot = b.newBlock();
                 ctx.speculated.blocks[coldSlot].cold = true;
                 b.branch(emitShapeIs(b, shape, s0.key), storeBlk, {}, coldSlot, {});
@@ -237,7 +237,8 @@ void rewritePropWrite(RewriteContext& ctx, const SitePlan& plan) {
                 test.op = il::Op::ShapeHasOwn;
                 test.type = il::Type::Bool;
                 test.operands = {shape};
-                test.immI32 = (s0.slot << il::kHasOwnSlotShift) | il::kHasOwnWrite;
+                test.immI32 = (s0.slot << il::kHasOwnSlotShift) | il::kHasOwnWrite |
+                              (number ? il::kHasOwnNumber : 0);
                 test.keyIndex = keyIndex;
                 b.branch(b.emitInst(std::move(test)), storeBlk, {}, other, {});
             } else {

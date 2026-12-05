@@ -255,6 +255,12 @@ struct SitePlan {
     // ArithForm::Int Add/Sub proven to feed only a non-deopting modular
     // TypedStore or bitwise op, so the overflow guard can be omitted.
     bool modularWrap = false;
+    // ArithForm::Int whose every Dynamic operand is proven strictly int32 by
+    // int_sources (strictInt fixpoint), safe to keep i32 in conservative S.
+    bool provenInt = false;
+    // MemberMethod spare dynamic cells pre-provisioned for instantiated sibling
+    // subclasses that were unseen during training (evidence_member.cpp).
+    uint32_t spareMemberCells = 0;
 };
 
 struct FunctionPlan {
@@ -326,8 +332,8 @@ private:
                                           uint32_t index) const;
     // evidence_member.cpp: a harvested site whose every way found its member
     // above the receiver, as MemberMethod / MemberGet / MemberSet.
-    std::optional<SitePlan> planMember(const spec::HarvestSite& h, SiteKind kind, size_t argc, BlockId block,
-                                       uint32_t index) const;
+    std::optional<SitePlan> planMember(const spec::HarvestSite& h, SiteKind kind, uint32_t keyIndex, size_t argc,
+                                       BlockId block, uint32_t index) const;
     std::optional<SitePlan> planMemberData(const spec::HarvestSite& h, const std::string& key, BlockId block,
                                            uint32_t index) const;
     // The callee a harvested slow site entered, when it entered one only.

@@ -98,6 +98,11 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                 if (it->second.isArray && !it->second.arrayConflict) out.isDenseArray[pid] = 1;
                 if (it->second.sawNonNumeric) out.mayBeNonNumeric[pid] = 1;
                 if (it->second.sawNonView) out.mayBeNonView[pid] = 1;
+                if (!it->second.numTagConflict && !it->second.sawNonNumeric &&
+                    (it->second.numTag == TagProvenInt || it->second.numTag == TagProvenDouble) &&
+                    !out.hasBigInt && out.valTag[pid] == TagUnknown) {
+                    out.valTag[pid] = it->second.numTag;
+                }
             }
         }
     }
@@ -559,6 +564,10 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 fnReturnViewKind_[inst.calleeIndex] >= 0) {
                                 out.viewKind[r] = fnReturnViewKind_[inst.calleeIndex];
                                 setTag(r, TagNonNumeric);
+                            } else if (inst.calleeIndex < fnReturnNumTag_.size() && !out.hasBigInt &&
+                                       (fnReturnNumTag_[inst.calleeIndex] == TagProvenInt ||
+                                        fnReturnNumTag_[inst.calleeIndex] == TagProvenDouble)) {
+                                setTag(r, fnReturnNumTag_[inst.calleeIndex]);
                             }
                         }
                         break;
@@ -571,6 +580,10 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 if (tgt < fnReturnViewKind_.size() && fnReturnViewKind_[tgt] >= 0) {
                                     out.viewKind[r] = fnReturnViewKind_[tgt];
                                     setTag(r, TagNonNumeric);
+                                } else if (tgt < fnReturnNumTag_.size() && !out.hasBigInt &&
+                                           (fnReturnNumTag_[tgt] == TagProvenInt ||
+                                            fnReturnNumTag_[tgt] == TagProvenDouble)) {
+                                    setTag(r, fnReturnNumTag_[tgt]);
                                 }
                             }
                             if (out.knownMath[callee] >= 0) {
@@ -635,6 +648,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
         }
     }
 
+    propagateStaticClassInFunction(fnIndex, defs, depths, phiIn, out);
     return out;
 }
 
@@ -810,7 +824,7 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
                                                      bool write, BlockId block, uint32_t index) const {
     if (compactForJit_ && facts.blockCount > 96) return std::nullopt;
     const bool allowCalledInLoop = !compactForJit_ && facts.calledInLoop;
-    if (!facts.isHelper && !allowCalledInLoop &&
+    if (!facts.allowAnyBlock && !facts.isHelper && !allowCalledInLoop &&
         (block >= facts.inLoop.size() || !facts.inLoop[block])) {
         return std::nullopt;
     }
@@ -829,6 +843,7 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
             return std::nullopt;
         }
     }
+    if (auto clsPlan = planPropFromClass(inst, facts, write, block, index)) return clsPlan;
     auto it = propFacts_.find(inst.keyIndex);
     if (it == propFacts_.end() || it->second.slotConflict || it->second.protoOrAccessor ||
         it->second.slotCounts.empty() || it->second.slotCounts.size() > 6) {

@@ -28,11 +28,12 @@
 #include "opt/core/shape_key.h"
 #include "opt/speculate/policy.h"
 #include "opt/speculate/sites.h"
+#include "opt/speculate/static_evidence.h"
 
 namespace bronze::opt::speculate {
 
-std::optional<SitePlan> Evidence::planMember(const spec::HarvestSite& h, SiteKind kind, size_t argc, BlockId block,
-                                             uint32_t index) const {
+std::optional<SitePlan> Evidence::planMember(const spec::HarvestSite& h, SiteKind kind, uint32_t keyIndex,
+                                             size_t argc, BlockId block, uint32_t index) const {
     if (h.full || h.mega || h.uncached > kMaxUncachedReceivers) return std::nullopt;
     if (h.ways.empty() || h.ways.size() > kMaxSetShapes) return std::nullopt;
     const char* form = kind == SiteKind::MemberMethod ? "direct" : kind == SiteKind::MemberAbsent ? "absent" : "accessor";
@@ -55,6 +56,26 @@ std::optional<SitePlan> Evidence::planMember(const spec::HarvestSite& h, SiteKin
         if (!directCallFits(module_, callee, argc)) return std::nullopt;
         plan.callees.push_back(f);
         plan.shapes.push_back(ShapeSlot{way.receiver, 0});
+    }
+    // Pre-provision spare MemberCells (<= kMaxChainShapes total) when StaticEvidence
+    // knows instantiated sibling subclasses for this method key, so unseen sibling
+    // subclasses latch in-place on first call without retiring S+ -> S.
+    if (!liveTier2Conservative_ && kind == SiteKind::MemberMethod && !plan.callees.empty() &&
+        plan.callees.size() < kMaxChainShapes &&
+        static_ != nullptr && static_->hasInstantiatedSiblingSubclasses(keyIndex, plan.callees[0])) {
+        const uint32_t baseCallee = plan.callees[0];
+        for (uint32_t sib : static_->siblingMethodCallees(keyIndex, baseCallee)) {
+            if (plan.callees.size() >= kMaxChainShapes) break;
+            if (std::find(plan.callees.begin(), plan.callees.end(), sib) != plan.callees.end()) continue;
+            if (sib < module_.functions.size() && directCallFits(module_, module_.functions[sib], argc)) {
+                plan.callees.push_back(sib);
+                ++plan.spareMemberCells;
+            }
+        }
+        while (plan.callees.size() < kMaxChainShapes) {
+            plan.callees.push_back(baseCallee);
+            ++plan.spareMemberCells;
+        }
     }
     return plan;
 }

@@ -410,7 +410,8 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
         }
     }
     const bool asInts =
-        plan.form == ArithForm::Int && (!(!ctx.optimistic && ctx.hasOptimisticCopy) || allOperandsI32);
+        plan.form == ArithForm::Int &&
+        (!(!ctx.optimistic && ctx.hasOptimisticCopy) || allOperandsI32 || plan.provenInt);
     const bool optIntGuard = asInts && ctx.optimistic;
     const bool keepIntOperands =
         !asInts && (site.op == il::Op::Add || site.op == il::Op::Sub) &&

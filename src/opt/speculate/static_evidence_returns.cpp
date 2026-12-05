@@ -95,6 +95,7 @@ void StaticEvidence::scanConstructorsAndReturns() {
         }
         scanObjectCreateFactories(fn, defs);
     }
+    buildStaticClasses(mayBeConstructor, installedAsMethod);
 
     for (auto& [keyIdx, pf] : propFacts_) {
         std::sort(pf.slotCounts.begin(), pf.slotCounts.end(), [](const auto& a, const auto& b) {
@@ -103,13 +104,11 @@ void StaticEvidence::scanConstructorsAndReturns() {
         });
     }
 
-    // 2. Two-pass bottom-up return-view analysis:
-    //    - `fnReturnViewKind_[f]`: uniform TypedArray kind returned by `f`
-    //    - `fnReturnObjFieldViews_[(f<<32)|key]`: field view kinds on a single
-    //      returned ObjectLiteral (e.g. `freb` in fflate)
-    //    - `fnReturnObjFieldMethods_[(f<<32)|key]`: closure-factory methods on
-    //      a single returned ObjectLiteral (e.g. `adler().p`)
+    // 2. Two-pass bottom-up return-view, return-class, return-numtag, and
+    //    multi-return ObjectLiteral (1..8) analysis.
     fnReturnViewKind_.assign(numFns, kNoViewKind);
+    fnReturnClass_.assign(numFns, SmallClassSet{});
+    fnReturnNumTag_.assign(numFns, TagUnknown);
     for (int pass = 0; pass < 2; ++pass) {
         for (size_t f = 0; f < numFns; ++f) {
             const il::Function& fn = module_.functions[f];
@@ -134,43 +133,95 @@ void StaticEvidence::scanConstructorsAndReturns() {
 
             int32_t uniformVk = kNoViewKind;
             bool ok = true;
+            SmallClassSet retClasses;
+            bool retClassOk = true;
+            uint8_t retNum = TagUnknown;
+            bool retNumOk = !facts.hasBigInt;
             for (ValueId rv : returns) {
                 const int32_t vk = rv < facts.viewKind.size() ? facts.viewKind[rv] : kNoViewKind;
                 if (vk < 0) {
                     ok = false;
-                    break;
-                }
-                if (uniformVk == kNoViewKind) uniformVk = vk;
-                else if (uniformVk != vk) {
+                } else if (uniformVk == kNoViewKind) {
+                    uniformVk = vk;
+                } else if (uniformVk != vk) {
                     ok = false;
-                    break;
+                }
+                const il::Instruction* rd = rv < defs.size() ? defs[rv] : nullptr;
+                const bool isNullish =
+                    rd != nullptr && (rd->op == il::Op::ConstNull || rd->op == il::Op::ConstUndefined);
+                if (rv < facts.valClass.size() && facts.valClass[rv].usable()) {
+                    retClasses.merge(facts.valClass[rv]);
+                } else if (!isNullish) {
+                    retClassOk = false;
+                }
+                const uint8_t vt = rv < facts.valTag.size() ? facts.valTag[rv] : static_cast<uint8_t>(TagUnknown);
+                if (vt == TagProvenInt || vt == TagProvenDouble) {
+                    if (retNum == TagUnknown) retNum = vt;
+                    else if (retNum != vt) retNum = TagProvenDouble;
+                } else {
+                    retNumOk = false;
                 }
             }
-            if (ok && uniformVk >= 0) {
-                fnReturnViewKind_[f] = uniformVk;
-            }
+            if (ok && uniformVk >= 0) fnReturnViewKind_[f] = uniformVk;
+            if (retClassOk && retClasses.usable()) fnReturnClass_[f] = retClasses;
+            if (retNumOk && (retNum == TagProvenInt || retNum == TagProvenDouble)) fnReturnNumTag_[f] = retNum;
 
-            if (returns.size() == 1 && returns[0] < defs.size() && defs[returns[0]] != nullptr &&
-                defs[returns[0]]->op == il::Op::ObjectLiteral && defs[returns[0]]->immI32 >= 0 &&
-                static_cast<size_t>(defs[returns[0]]->immI32) < module_.objectLiterals.size()) {
-                const il::Instruction& lit = *defs[returns[0]];
-                const auto& keys = module_.objectLiterals[lit.immI32].keys;
-                for (size_t k = 0; k < keys.size() && k < lit.operands.size(); ++k) {
-                    const ValueId fv = lit.operands[k];
-                    const uint64_t fkey = (uint64_t{f} << 32) | keys[k];
-                    if (fv < facts.viewKind.size() && facts.viewKind[fv] >= 0) {
-                        fnReturnObjFieldViews_[fkey] = facts.viewKind[fv];
+            // 1..8 agreeing ObjectLiteral returns (e.g. fflate `hTree` with 3 returns).
+            if (returns.size() <= 8) {
+                bool allObjLits = true;
+                for (ValueId rv : returns) {
+                    if (rv >= defs.size() || defs[rv] == nullptr || defs[rv]->op != il::Op::ObjectLiteral ||
+                        defs[rv]->immI32 < 0 ||
+                        static_cast<size_t>(defs[rv]->immI32) >= module_.objectLiterals.size()) {
+                        allObjLits = false;
+                        break;
                     }
-                    if (fv < facts.knownCallee.size() && facts.knownCallee[fv] < numFns) {
-                        fnReturnObjFieldMethods_[fkey] = facts.knownCallee[fv];
+                }
+                if (allObjLits) {
+                    std::unordered_map<uint32_t, int32_t> commonViews;
+                    std::unordered_map<uint32_t, uint32_t> commonMethods;
+                    for (size_t ri = 0; ri < returns.size(); ++ri) {
+                        const il::Instruction& lit = *defs[returns[ri]];
+                        const auto& keys = module_.objectLiterals[lit.immI32].keys;
+                        std::unordered_map<uint32_t, int32_t> curViews;
+                        std::unordered_map<uint32_t, uint32_t> curMethods;
+                        for (size_t k = 0; k < keys.size() && k < lit.operands.size(); ++k) {
+                            const ValueId fv = lit.operands[k];
+                            if (fv < facts.viewKind.size() && facts.viewKind[fv] >= 0) {
+                                curViews[keys[k]] = facts.viewKind[fv];
+                            }
+                            if (fv < facts.knownCallee.size() && facts.knownCallee[fv] < numFns) {
+                                curMethods[keys[k]] = facts.knownCallee[fv];
+                            }
+                        }
+                        if (ri == 0) {
+                            commonViews = std::move(curViews);
+                            commonMethods = std::move(curMethods);
+                        } else {
+                            for (auto it = commonViews.begin(); it != commonViews.end();) {
+                                auto cit = curViews.find(it->first);
+                                if (cit == curViews.end() || cit->second != it->second) it = commonViews.erase(it);
+                                else ++it;
+                            }
+                            for (auto it = commonMethods.begin(); it != commonMethods.end();) {
+                                auto cit = curMethods.find(it->first);
+                                if (cit == curMethods.end() || cit->second != it->second) it = commonMethods.erase(it);
+                                else ++it;
+                            }
+                        }
+                    }
+                    for (const auto& [ki, vk] : commonViews) {
+                        fnReturnObjFieldViews_[(uint64_t{f} << 32) | ki] = vk;
+                    }
+                    for (const auto& [ki, cf] : commonMethods) {
+                        fnReturnObjFieldMethods_[(uint64_t{f} << 32) | ki] = cf;
                     }
                 }
             }
         }
     }
 
-    // 3. Back-propagate discovered return views into module-env slots initialized
-    //    from calls (e.g. `const flrm = hMap(...)` in fflate).
+    // 3. Back-propagate discovered return views and static classes into module-env slots.
     for (size_t f = 0; f < numFns; ++f) {
         const il::Function& fn = module_.functions[f];
         if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
@@ -185,11 +236,15 @@ void StaticEvidence::scanConstructorsAndReturns() {
                     continue;
                 }
                 auto it = envSlots_.find(inst.envIndex);
-                if (it == envSlots_.end() || it->second.writes != 1 || it->second.viewKind >= 0) continue;
+                if (it == envSlots_.end()) continue;
                 const ValueId val = inst.operands[1];
-                if (val < facts.viewKind.size() && facts.viewKind[val] >= 0) {
+                if (it->second.writes == 1 && it->second.viewKind < 0 &&
+                    val < facts.viewKind.size() && facts.viewKind[val] >= 0) {
                     it->second.viewKind = facts.viewKind[val];
                     it->second.viewConflict = false;
+                }
+                if (val < facts.valClass.size() && facts.valClass[val].usable()) {
+                    it->second.classSet.merge(facts.valClass[val]);
                 }
             }
         }
@@ -413,6 +468,18 @@ void StaticEvidence::propagateCallArgFacts() {
                               ad->op == il::Op::CreateThis || ad->op == il::Op::CreateFunction ||
                               ad->op == il::Op::FunctionRef || ad->op == il::Op::ConstBool));
                         if (argNonView) af.sawNonView = true;
+                        if (arg < facts.valClass.size() && facts.valClass[arg].usable()) {
+                            af.classSet.merge(facts.valClass[arg]);
+                        }
+                        const uint8_t avt =
+                            arg < facts.valTag.size() ? facts.valTag[arg] : static_cast<uint8_t>(TagUnknown);
+                        if ((avt == TagProvenInt || avt == TagProvenDouble) && !af.numTagConflict) {
+                            if (af.numTag == TagUnknown) af.numTag = avt;
+                            else if (af.numTag != avt) af.numTag = TagProvenDouble;
+                        } else {
+                            af.numTag = TagUnknown;
+                            af.numTagConflict = true;
+                        }
                     }
                 }
             }

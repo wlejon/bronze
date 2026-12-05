@@ -82,36 +82,55 @@ std::optional<std::pair<ValueId, ValueId>> eqOperands(const il::Function& fn, co
     return std::pair<ValueId, ValueId>{cmp->operands[0], cmp->operands[1]};
 }
 
-bool testsValue(const std::optional<std::pair<ValueId, ValueId>>& ops, ValueId v) {
-    return ops && (ops->first == v || ops->second == v);
+struct PropKey {
+    ValueId recv = il::kNoValue;
+    uint32_t keyIndex = 0;
+    bool operator==(const PropKey&) const = default;
+};
+
+std::optional<PropKey> propKeyOf(const il::Function& fn, const DefUse& defs, ValueId v) {
+    const il::Instruction* d = defs.defInst(fn, v);
+    if (d == nullptr || d->op != il::Op::PropGet || d->operands.size() != 1) return std::nullopt;
+    return PropKey{d->operands[0], d->keyIndex};
 }
 
-// True when `t` is part of an `elseTarget` equality-test chain of length >= 3
-// inspecting the same discriminant `disc` (covering both `switch` statements
-// lowered by lower_switch.cpp and cascading `if/else if` tag/token dispatches).
+bool testsValueOrProp(const il::Function& fn, const DefUse& defs,
+                      const std::optional<std::pair<ValueId, ValueId>>& ops,
+                      ValueId v, const std::optional<PropKey>& pk) {
+    if (!ops) return false;
+    if (ops->first == v || ops->second == v) return true;
+    if (!pk) return false;
+    return propKeyOf(fn, defs, ops->first) == pk || propKeyOf(fn, defs, ops->second) == pk;
+}
+
+// True when `t` is part of an `elseTarget` equality-test chain inspecting the
+// same discriminant `disc` (either the same ValueId with length >= 3, or fresh
+// `PropGet(recv, keyIndex)` loads of the same receiver/key with length >= 2).
 bool isDispatchTestFor(const il::Function& fn, const Cfg& cfg, const DefUse& defs, BlockId t, ValueId disc) {
+    const std::optional<PropKey> pk = propKeyOf(fn, defs, disc);
+    const uint32_t minChain = pk ? 2u : 3u;
     uint32_t chain = 1;
     BlockId cur = t;
-    for (uint32_t steps = 0; steps < 64 && chain < 3; ++steps) {
+    for (uint32_t steps = 0; steps < 64 && chain < minChain; ++steps) {
         const auto& cpreds = cfg.preds(cur);
         if (cpreds.size() != 1) break;
         const BlockId prev = cpreds[0];
-        if (!testsValue(eqOperands(fn, defs, prev), disc)) break;
+        if (!testsValueOrProp(fn, defs, eqOperands(fn, defs, prev), disc, pk)) break;
         const il::Instruction& pt = fn.blocks[prev].instructions.back();
         if (pt.elseTarget.block != cur) break;
         ++chain;
         cur = prev;
     }
     cur = t;
-    for (uint32_t steps = 0; steps < 64 && chain < 3; ++steps) {
+    for (uint32_t steps = 0; steps < 64 && chain < minChain; ++steps) {
         const il::Instruction& ct = fn.blocks[cur].instructions.back();
         const BlockId next = ct.elseTarget.block;
         if (next == cur || !cfg.reachable(next)) break;
-        if (!testsValue(eqOperands(fn, defs, next), disc)) break;
+        if (!testsValueOrProp(fn, defs, eqOperands(fn, defs, next), disc, pk)) break;
         ++chain;
         cur = next;
     }
-    return chain >= 3;
+    return chain >= minChain;
 }
 
 }  // namespace
@@ -176,7 +195,8 @@ std::vector<BlockId> Evidence::neverEnteredBlocks(uint32_t fnIndex, const std::v
         const il::Instruction& term = fn.blocks[t].instructions.back();
         noteArm(term.target.block);
         const BlockId e = term.elseTarget.block;
-        if (e < fn.blocks.size() && cfg.reachable(e) && !testsValue(eqOperands(fn, defs, e), disc)) {
+        const std::optional<PropKey> pk = propKeyOf(fn, defs, disc);
+        if (e < fn.blocks.size() && cfg.reachable(e) && !testsValueOrProp(fn, defs, eqOperands(fn, defs, e), disc, pk)) {
             noteArm(e);
             if (fn.blocks[e].instructions.size() == 1 && fn.blocks[e].instructions[0].op == il::Op::Jump) {
                 noteArm(fn.blocks[e].instructions[0].target.block);
@@ -231,6 +251,9 @@ std::vector<BlockId> Evidence::neverEnteredBlocks(uint32_t fnIndex, const std::v
         // contains a call (where rejoining would drop loop-invariant facts),
         // not merely an unprofiled arithmetic/element slow-path arm.
         if (loops.innermost(b) != kNoLoop) {
+            const uint64_t fnEntries = slowCount(fn.entrySlowSite);
+            const uint64_t fnLoops = slowCount(fn.entrySlowSite + il::kLoopCountOffset);
+            if (fnLoops >= 64 && fnLoops > fnEntries * 16) continue;
             bool hasLoopCall = false;
             for (BlockId x = 0; x < fn.blocks.size() && !hasLoopCall; ++x) {
                 if (!cfg.reachable(x) || !dom.dominates(b, x) || loops.innermost(x) == kNoLoop) continue;
