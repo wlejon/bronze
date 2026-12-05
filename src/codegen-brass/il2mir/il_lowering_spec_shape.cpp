@@ -14,7 +14,7 @@ inline Value* iconst64(Builder& b, uint64_t v) {
 
 inline Value* with_alias_class(Value* v, uint32_t cls) {
     if (v) {
-        if (auto* inst = v->defining_instruction()) inst->set_alias_class(cls);
+        if (auto* inst = v->defining_instruction()) inst->set_alias_class(static_cast<uint8_t>(cls));
     }
     return v;
 }
