@@ -245,12 +245,7 @@ public:
         };
 
         const bool nonEntryFile = buffer.fileId() != 0;
-        const auto endsWith = [](std::string_view s, std::string_view suf) {
-            return s.size() >= suf.size() && s.substr(s.size() - suf.size()) == suf;
-        };
-        const bool isMjsOrMts =
-            endsWith(file->displayName, ".mjs") || endsWith(file->displayName, ".mts");
-        if (nonEntryFile || isMjsOrMts) {
+        if (nonEntryFile) {
             file->ast = parse(/*forceStrict=*/true, diags_);
             if (!file->ast || diags_.hasErrors()) return false;
         } else {
