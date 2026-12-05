@@ -348,7 +348,9 @@ ColdCompanionPlan planColdCompanion(const BrassBackend& backend, const il::Modul
         il2mir::kViewSetStub,         il2mir::kElemCellStub,     il2mir::kHasPropCellStub,
         il2mir::kElemGetStub,         il2mir::kInstanceofWalkStub, il2mir::kInstanceofStub,
         il2mir::kSuperGetStub,        il2mir::kTypeOfStub,       il2mir::kCreateFunctionStub,
-        il2mir::kBigIntCmpStub,       il2mir::kMethodCallStub,   il2mir::kFnApplyStub,
+        il2mir::kBigIntCmpStub,       il2mir::kRelLtStub,        il2mir::kRelLeStub,
+        il2mir::kRelGtStub,           il2mir::kRelGeStub,        il2mir::kLooseEqStub,
+        il2mir::kMethodCallStub,      il2mir::kFnApplyStub,
         il2mir::kCollectionOpStub,    il2mir::kWeakCollectionOpStub, il2mir::kCollectionSetStub,
         il2mir::kPrivateGetStub,      il2mir::kPrivateSetStub,   il2mir::kWriteBarrierStub,
     };

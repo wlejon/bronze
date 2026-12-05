@@ -125,6 +125,18 @@ void build_create_function_stub(Function* fn);
 constexpr const char* kBigIntCmpStub = "__bronze_bigint_cmp_stub";
 void build_bigint_cmp_stub(Function* fn);
 
+// (i64 lhs, i64 rhs) -> i32 (0/1): non-Number slow-path stubs for dynamic
+// `< <= > >=` and `==` (outlined from inline numeric lowering so hot callers
+// stay compact while keeping BigInt and flat Latin-1 string fast paths in JIT).
+constexpr const char* kRelLtStub = "__bronze_rel_lt_stub";
+constexpr const char* kRelLeStub = "__bronze_rel_le_stub";
+constexpr const char* kRelGtStub = "__bronze_rel_gt_stub";
+constexpr const char* kRelGeStub = "__bronze_rel_ge_stub";
+void build_rel_cmp_stub(Function* fn, BronzeOp op, const char* helper, const std::string& bigint_cmp_sym);
+
+constexpr const char* kLooseEqStub = "__bronze_loose_eq_stub";
+void build_loose_eq_stub(Function* fn);
+
 // (i64 recv, i64 thisArg, i64 argArr) -> i64: fast Function.prototype.apply
 // dispatch for bare dense array argument lists (<= 16 elems) and null/undefined.
 constexpr const char* kFnApplyStub = "__bronze_fn_apply_stub";

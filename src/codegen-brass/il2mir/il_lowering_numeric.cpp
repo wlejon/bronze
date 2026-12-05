@@ -282,12 +282,12 @@ Value* lower_dynamic_neg(PropertyLoweringHelper& prop, Builder& b, Value* op0) {
     return close_arms(b, a, box_f64_bits(b, f));
 }
 
-// `< <= > >=`: two Numbers compare as doubles (the ordered compare, false at
-// NaN, as IsLessThan answers); two BigInts go through the MIR comparison stub
-// in normal builds; everything else falls back to the runtime helper.
-Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, BronzeOp op, Value* op0, Value* op1,
-                                const char* helper) {
-    auto cmp_f64 = [&](Value* l, Value* r) {
+// Outlined non-Number slow path for `< <= > >=`: handles BigInt pairs and
+// flat non-empty Latin-1 string pairs in JIT code, falling back to `helper`.
+void build_rel_cmp_stub(Function* fn, BronzeOp op, const char* helper, const std::string& bigint_cmp_sym) {
+    Builder b(*fn->parent());
+    b.set_function(fn);
+    auto cmp_signed = [&](Value* l, Value* r) {
         return op == BronzeOp::RelLt ? b.build_slt(l, r)
              : op == BronzeOp::RelLe ? b.build_sle(l, r)
              : op == BronzeOp::RelGt ? b.build_sgt(l, r)
@@ -299,38 +299,23 @@ Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, Bronze
              : op == BronzeOp::RelGt ? b.build_ugt(l, r)
                                      : b.build_uge(l, r);
     };
-    if (prop.arms_marked()) {
-        const Arms a = open_arms(prop, b, "rel", both_numbers(b, op0, op1), helper, {op0, op1}, Type::i32(), true);
-        mark_operand_kinds(prop, b, a.prefix, {op0, op1});
-        Value* l = b.build_bitcast_f64_i64(op0);
-        Value* r = b.build_bitcast_f64_i64(op1);
-        return close_arms(b, a, cmp_f64(l, r));
-    }
-    BasicBlock* cur = b.current_block();
-    const std::string prefix = "rel_" + std::to_string(cur->parent()->next_block_id());
-    BasicBlock* num = b.append_block(prefix + "_num");
-    BasicBlock* non_num = b.append_block(prefix + "_nonnum");
-    BasicBlock* big = b.append_block(prefix + "_big");
-    BasicBlock* big_zero = b.append_block(prefix + "_big0");
-    BasicBlock* big_call = b.append_block(prefix + "_bigcall");
-    BasicBlock* str_test = b.append_block(prefix + "_strtest");
-    BasicBlock* str_chk = b.append_block(prefix + "_strchk");
-    BasicBlock* str_cmp = b.append_block(prefix + "_strcmp");
-    BasicBlock* str_eq1 = b.append_block(prefix + "_streq1");
-    BasicBlock* slow = b.append_block(prefix + "_slow");
+
+    BasicBlock* entry = b.append_block("entry");
+    Value* op0 = b.add_block_param(entry, Type::i64());
+    Value* op1 = b.add_block_param(entry, Type::i64());
+    BasicBlock* big = b.append_block("big");
+    BasicBlock* big_zero = b.append_block("big0");
+    BasicBlock* big_call = b.append_block("bigcall");
+    BasicBlock* str_test = b.append_block("strtest");
+    BasicBlock* str_chk = b.append_block("strchk");
+    BasicBlock* str_cmp = b.append_block("strcmp");
+    BasicBlock* str_diff = b.append_block("strdiff");
+    BasicBlock* str_eq1 = b.append_block("streq1");
+    BasicBlock* str_len_ret = b.append_block("strlenret");
+    BasicBlock* slow = b.append_block("slow");
     slow->set_cold();
-    BasicBlock* merge = b.append_block(prefix + "_merge");
-    Value* result = b.add_block_param(merge, Type::i32());
 
-    b.position_at_end(cur);
-    b.build_br_if(both_numbers(b, op0, op1), num, non_num);
-
-    b.position_at_end(num);
-    Value* l = b.build_bitcast_f64_i64(op0);
-    Value* r = b.build_bitcast_f64_i64(op1);
-    b.build_br(merge, {cmp_f64(l, r)});
-
-    b.position_at_end(non_num);
+    b.position_at_end(entry);
     constexpr uint64_t kBigIntTagBits = uint64_t{BRONZE_ABI_TAG_BIGINT} << 48;
     constexpr int64_t kPayloadLimit = int64_t{1} << 48;
     Value* ap = b.build_xor(op0, iconst64(b, kBigIntTagBits));
@@ -348,15 +333,12 @@ Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, Bronze
     Value* aneg = b.build_load(Type::i32(), ap, BRONZE_ABI_BIGINT_NEGATIVE_OFFSET);
     Value* nz_cmp = b.build_select(b.build_ne(aneg, zero32_big), b.build_iconst_i32(-1), b.build_iconst_i32(1));
     Value* cmp0 = b.build_select(b.build_eq(na, zero32_big), zero32_big, nz_cmp);
-    b.build_br(merge, {cmp_f64(cmp0, zero32_big)});
+    b.build_ret(cmp_signed(cmp0, zero32_big));
 
     b.position_at_end(big_call);
-    Value* cmp = b.build_call(prop.stub_sym(kBigIntCmpStub), Type::i32(), {ap, bp});
-    b.build_br(merge, {cmp_f64(cmp, zero32_big)});
+    Value* cmp = b.build_call(bigint_cmp_sym, Type::i32(), {ap, bp});
+    b.build_ret(cmp_signed(cmp, zero32_big));
 
-    // Inline flat non-empty Latin-1 string comparison (covers single-char
-    // classifier checks and lexicographically distinct first bytes without
-    // leaving JIT code).
     b.position_at_end(str_test);
     constexpr uint64_t kStrTagBits = uint64_t{BRONZE_ABI_TAG_STRING} << BRONZE_ABI_VALUE_TAG_SHIFT;
     Value* sa = b.build_xor(op0, iconst64(b, kStrTagBits));
@@ -382,15 +364,137 @@ Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, Bronze
     b.position_at_end(str_cmp);
     Value* c0 = b.build_zext_i64(b.build_load(Type::i8(), sa, BRONZE_ABI_STRING_DATA_OFFSET));
     Value* c1 = b.build_zext_i64(b.build_load(Type::i8(), sb, BRONZE_ABI_STRING_DATA_OFFSET));
-    b.build_br_if(b.build_ne(c0, c1), merge, {cmp_u32(c0, c1)}, str_eq1, {});
+    b.build_br_if(b.build_ne(c0, c1), str_diff, str_eq1);
+
+    b.position_at_end(str_diff);
+    b.build_ret(cmp_u32(c0, c1));
 
     b.position_at_end(str_eq1);
     Value* one32 = b.build_iconst_i32(1);
     Value* one_len1 = b.build_or(b.build_eq(la, one32), b.build_eq(lb, one32));
-    b.build_br_if(one_len1, merge, {cmp_u32(la, lb)}, slow, {});
+    b.build_br_if(one_len1, str_len_ret, slow);
+
+    b.position_at_end(str_len_ret);
+    b.build_ret(cmp_u32(la, lb));
 
     b.position_at_end(slow);
     Value* slow_res = b.build_and(b.build_call(helper, Type::i32(), {op0, op1}), b.build_iconst_i32(1));
+    b.build_ret(slow_res);
+}
+
+// Outlined non-Number slow path for `==`: handles bit-identity, nullish pairs,
+// distinct Objects/Booleans, and non-equal Strings in JIT code before calling
+// `bronze_loose_eq`.
+void build_loose_eq_stub(Function* fn) {
+    Builder b(*fn->parent());
+    b.set_function(fn);
+    BasicBlock* entry = b.append_block("entry");
+    Value* op0 = b.add_block_param(entry, Type::i64());
+    Value* op1 = b.add_block_param(entry, Type::i64());
+    BasicBlock* ret_true = b.append_block("ret_true");
+    BasicBlock* ret_false = b.append_block("ret_false");
+    BasicBlock* diff = b.append_block("diff");
+    BasicBlock* ret_null = b.append_block("ret_null");
+    BasicBlock* non_null = b.append_block("nonnull");
+    BasicBlock* not_objs = b.append_block("notobjs");
+    BasicBlock* not_bools = b.append_block("notbools");
+    BasicBlock* strings = b.append_block("strings");
+    BasicBlock* slow = b.append_block("slow");
+    slow->set_cold();
+
+    b.position_at_end(entry);
+    b.build_br_if(b.build_eq(op0, op1), ret_true, diff);
+
+    b.position_at_end(ret_true);
+    b.build_ret(b.build_iconst_i32(1));
+
+    b.position_at_end(ret_false);
+    b.build_ret(b.build_iconst_i32(0));
+
+    b.position_at_end(diff);
+    Value* k_null = iconst64(b, kNullTag);
+    Value* k_undef = iconst64(b, kUndefinedTag);
+    Value* is_null0 = b.build_or(b.build_eq(op0, k_null), b.build_eq(op0, k_undef));
+    Value* is_null1 = b.build_or(b.build_eq(op1, k_null), b.build_eq(op1, k_undef));
+    b.build_br_if(b.build_or(is_null0, is_null1), ret_null, non_null);
+
+    b.position_at_end(ret_null);
+    b.build_ret(b.build_and(is_null0, is_null1));
+
+    b.position_at_end(non_null);
+    Value* max = iconst64(b, kBronzeNumberMaxBits);
+    Value* text_bits = iconst64(b, uint64_t{BRONZE_ABI_TAG_STRING} << BRONZE_ABI_VALUE_TAG_SHIFT);
+    Value* obj0 = b.build_and(b.build_ugt(op0, max), b.build_ult(op0, text_bits));
+    Value* obj1 = b.build_and(b.build_ugt(op1, max), b.build_ult(op1, text_bits));
+    b.build_br_if(b.build_and(obj0, obj1), ret_false, not_objs);
+
+    b.position_at_end(not_objs);
+    Value* bool_mask = iconst64(b, ~uint64_t{1});
+    Value* k_false = iconst64(b, kBoolTag);
+    Value* both_bool = b.build_and(b.build_eq(b.build_and(op0, bool_mask), k_false),
+                                   b.build_eq(b.build_and(op1, bool_mask), k_false));
+    b.build_br_if(both_bool, ret_false, not_bools);
+
+    b.position_at_end(not_bools);
+    Value* shift = b.build_iconst_i64(BRONZE_ABI_VALUE_TAG_SHIFT);
+    Value* tag0 = b.build_lshr(op0, shift);
+    Value* tag1 = b.build_lshr(op1, shift);
+    Value* k_str_tag = b.build_iconst_i64(BRONZE_ABI_TAG_STRING);
+    Value* both_str = b.build_and(b.build_eq(tag0, k_str_tag), b.build_eq(tag1, k_str_tag));
+    b.build_br_if(both_str, strings, slow);
+
+    b.position_at_end(strings);
+    Value* mask = iconst64(b, BRONZE_ABI_VALUE_PAYLOAD_MASK);
+    Value* s0 = b.build_and(op0, mask);
+    Value* s1 = b.build_and(op1, mask);
+    Value* differ = build_strings_differ(b, s0, s1);
+    b.build_br_if(differ, ret_false, slow);
+
+    b.position_at_end(slow);
+    Value* called = b.build_and(b.build_call("bronze_loose_eq", Type::i32(), {op0, op1}), b.build_iconst_i32(1));
+    b.build_ret(called);
+}
+
+// `< <= > >=`: two Numbers compare inline as doubles (the ordered compare,
+// false at NaN, as IsLessThan answers); everything else calls the per-module
+// MIR stub (BigInt & flat Latin-1 string fast paths + runtime helper fallback).
+Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, BronzeOp op, Value* op0, Value* op1,
+                                const char* helper) {
+    auto cmp_f64 = [&](Value* l, Value* r) {
+        return op == BronzeOp::RelLt ? b.build_slt(l, r)
+             : op == BronzeOp::RelLe ? b.build_sle(l, r)
+             : op == BronzeOp::RelGt ? b.build_sgt(l, r)
+                                     : b.build_sge(l, r);
+    };
+    if (prop.arms_marked()) {
+        const Arms a = open_arms(prop, b, "rel", both_numbers(b, op0, op1), helper, {op0, op1}, Type::i32(), true);
+        mark_operand_kinds(prop, b, a.prefix, {op0, op1});
+        Value* l = b.build_bitcast_f64_i64(op0);
+        Value* r = b.build_bitcast_f64_i64(op1);
+        return close_arms(b, a, cmp_f64(l, r));
+    }
+    const char* stub_base = op == BronzeOp::RelLt ? kRelLtStub
+                          : op == BronzeOp::RelLe ? kRelLeStub
+                          : op == BronzeOp::RelGt ? kRelGtStub
+                                                  : kRelGeStub;
+    BasicBlock* cur = b.current_block();
+    const std::string prefix = "rel_" + std::to_string(cur->parent()->next_block_id());
+    BasicBlock* num = b.append_block(prefix + "_num");
+    BasicBlock* slow = b.append_block(prefix + "_slow");
+    slow->set_cold();
+    BasicBlock* merge = b.append_block(prefix + "_merge");
+    Value* result = b.add_block_param(merge, Type::i32());
+
+    b.position_at_end(cur);
+    b.build_br_if(both_numbers(b, op0, op1), num, slow);
+
+    b.position_at_end(num);
+    Value* l = b.build_bitcast_f64_i64(op0);
+    Value* r = b.build_bitcast_f64_i64(op1);
+    b.build_br(merge, {cmp_f64(l, r)});
+
+    b.position_at_end(slow);
+    Value* slow_res = b.build_call(prop.stub_sym(stub_base), Type::i32(), {op0, op1});
     b.build_br(merge, {slow_res});
 
     b.position_at_end(merge);
@@ -469,63 +573,19 @@ Value* lower_dynamic_loose_eq(PropertyLoweringHelper& prop, Builder& b, Value* o
     BasicBlock* cur = b.current_block();
     const std::string prefix = "leq_" + std::to_string(cur->parent()->next_block_id());
     BasicBlock* num = b.append_block(prefix + "_num");
-    BasicBlock* non_num = b.append_block(prefix + "_nonnum");
-    BasicBlock* diff = b.append_block(prefix + "_diff");
-    BasicBlock* non_null = b.append_block(prefix + "_nonnull");
-    BasicBlock* not_objs = b.append_block(prefix + "_notobjs");
-    BasicBlock* not_bools = b.append_block(prefix + "_notbools");
-    BasicBlock* strings = b.append_block(prefix + "_strings");
     BasicBlock* slow = b.append_block(prefix + "_slow");
+    slow->set_cold();
     BasicBlock* merge = b.append_block(prefix + "_merge");
     Value* result = b.add_block_param(merge, Type::i32());
 
     b.position_at_end(cur);
-    b.build_br_if(both_numbers(b, op0, op1), num, non_num);
+    b.build_br_if(both_numbers(b, op0, op1), num, slow);
 
     b.position_at_end(num);
     b.build_br(merge, {b.build_eq(b.build_bitcast_f64_i64(op0), b.build_bitcast_f64_i64(op1))});
 
-    b.position_at_end(non_num);
-    b.build_br_if(b.build_eq(op0, op1), merge, {b.build_iconst_i32(1)}, diff, {});
-
-    b.position_at_end(diff);
-    Value* k_null = iconst64(b, kNullTag);
-    Value* k_undef = iconst64(b, kUndefinedTag);
-    Value* is_null0 = b.build_or(b.build_eq(op0, k_null), b.build_eq(op0, k_undef));
-    Value* is_null1 = b.build_or(b.build_eq(op1, k_null), b.build_eq(op1, k_undef));
-    b.build_br_if(b.build_or(is_null0, is_null1), merge, {b.build_and(is_null0, is_null1)}, non_null, {});
-
-    b.position_at_end(non_null);
-    Value* max = iconst64(b, kBronzeNumberMaxBits);
-    Value* text_bits = iconst64(b, uint64_t{BRONZE_ABI_TAG_STRING} << BRONZE_ABI_VALUE_TAG_SHIFT);
-    Value* obj0 = b.build_and(b.build_ugt(op0, max), b.build_ult(op0, text_bits));
-    Value* obj1 = b.build_and(b.build_ugt(op1, max), b.build_ult(op1, text_bits));
-    b.build_br_if(b.build_and(obj0, obj1), merge, {b.build_iconst_i32(0)}, not_objs, {});
-
-    b.position_at_end(not_objs);
-    Value* bool_mask = iconst64(b, ~uint64_t{1});
-    Value* k_false = iconst64(b, kBoolTag);
-    Value* both_bool = b.build_and(b.build_eq(b.build_and(op0, bool_mask), k_false),
-                                   b.build_eq(b.build_and(op1, bool_mask), k_false));
-    b.build_br_if(both_bool, merge, {b.build_iconst_i32(0)}, not_bools, {});
-
-    b.position_at_end(not_bools);
-    Value* shift = b.build_iconst_i64(BRONZE_ABI_VALUE_TAG_SHIFT);
-    Value* tag0 = b.build_lshr(op0, shift);
-    Value* tag1 = b.build_lshr(op1, shift);
-    Value* k_str_tag = b.build_iconst_i64(BRONZE_ABI_TAG_STRING);
-    Value* both_str = b.build_and(b.build_eq(tag0, k_str_tag), b.build_eq(tag1, k_str_tag));
-    b.build_br_if(both_str, strings, slow);
-
-    b.position_at_end(strings);
-    Value* mask = iconst64(b, BRONZE_ABI_VALUE_PAYLOAD_MASK);
-    Value* s0 = b.build_and(op0, mask);
-    Value* s1 = b.build_and(op1, mask);
-    Value* differ = build_strings_differ(b, s0, s1);
-    b.build_br_if(differ, merge, {b.build_iconst_i32(0)}, slow, {});
-
     b.position_at_end(slow);
-    Value* called = b.build_and(b.build_call("bronze_loose_eq", Type::i32(), {op0, op1}), b.build_iconst_i32(1));
+    Value* called = b.build_call(prop.stub_sym(kLooseEqStub), Type::i32(), {op0, op1});
     b.build_br(merge, {called});
 
     b.position_at_end(merge);

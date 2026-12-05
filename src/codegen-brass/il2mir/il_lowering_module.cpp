@@ -473,6 +473,22 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         // Safe from GC collection, but dereferences BigIntHeader* pointers so not Pure
         // (Pure allows LICM/CSE to hoist calls above the both_big type guard).
         mod->add_symbol_role(bigint_cmp_sym, SymbolRole::NoCollect);
+        // Outlined non-Number relational & loose-eq stubs: keep GC-collectable
+        // because their internal slow blocks can invoke JS valueOf()/toString().
+        build_rel_cmp_stub(
+            make_stub(module_sym(kRelLtStub), Type::i32(), Span<const Type>(bigint_cmp_params, 2)),
+            BronzeOp::RelLt, "bronze_rel_lt", bigint_cmp_sym);
+        build_rel_cmp_stub(
+            make_stub(module_sym(kRelLeStub), Type::i32(), Span<const Type>(bigint_cmp_params, 2)),
+            BronzeOp::RelLe, "bronze_rel_le", bigint_cmp_sym);
+        build_rel_cmp_stub(
+            make_stub(module_sym(kRelGtStub), Type::i32(), Span<const Type>(bigint_cmp_params, 2)),
+            BronzeOp::RelGt, "bronze_rel_gt", bigint_cmp_sym);
+        build_rel_cmp_stub(
+            make_stub(module_sym(kRelGeStub), Type::i32(), Span<const Type>(bigint_cmp_params, 2)),
+            BronzeOp::RelGe, "bronze_rel_ge", bigint_cmp_sym);
+        build_loose_eq_stub(
+            make_stub(module_sym(kLooseEqStub), Type::i32(), Span<const Type>(bigint_cmp_params, 2)));
         const Type method_params[] = {Type::i64(), Type::i32(), Type::i32(), Type::ptr(), Type::ptr()};
         build_method_call_stub(
             make_stub(module_sym(kMethodCallStub), Type::i64(), Span<const Type>(method_params, 5)),
