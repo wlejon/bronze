@@ -10,6 +10,7 @@
 #include "il_pipeline.h"
 #include <brass/mir/coro_transform.hpp>
 #include <brass/mir/printer.hpp>
+#include <brass/mir/runtime_symbols.hpp>
 #include <brass/mir/verifier.hpp>
 #include "support/timings.h"
 #include <algorithm>
@@ -47,7 +48,12 @@ std::string IlLowering::resolve_create_func_callee(const std::string& callee_nam
 
 Value* IlLowering::get_key_id(Builder& b, uint32_t key_idx) {
     Value* map_addr = b.build_func_addr(module_sym("__bronze_key_map"));
-    return b.build_load(Type::i32(), map_addr, static_cast<int32_t>(key_idx * sizeof(uint32_t)));
+    Value* id = b.build_load(Type::i32(), map_addr, static_cast<int32_t>(key_idx * sizeof(uint32_t)));
+    if (auto* li = id->defining_instruction()) {
+        li->set_alias_class(kRuntimeWordAliasClass);
+        li->set_non_trapping_load(true);
+    }
+    return id;
 }
 
 Value* IlLowering::thread_tls_block(Builder& b) {
@@ -312,6 +318,7 @@ static std::vector<const BronzeBlock*> lowering_order(const BronzeFunction& fn_a
 
 bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const std::string& fn_name,
                                 Function* target) {
+    shape_slot_keys_cache_.clear();
     Function* fn = target ? target : mod.get_function(fn_name);
     if (!fn) return false;
 
@@ -455,9 +462,12 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
             // its parameters stay on the real entry block, which dominates it.
             block_map[fn_ast.blocks[0].id] = body_bb;
             b.position_at_end(body_bb);
-            stack_check_entry_bb_ = entry_bb;
-            stack_check_overflow_bb_ = overflow_bb;
-            stack_check_body_bb_ = body_bb;
+            if (fn_name != "main" && !fn_ast.is_coroutine_body()) {
+                stack_check_entry_bb_ = entry_bb;
+                stack_check_overflow_bb_ = overflow_bb;
+                stack_check_body_bb_ = body_bb;
+                stack_check_first_inst_ = tls->defining_instruction();
+            }
         }
         if (options_.per_thread_module_data) {
             // The module's per-thread data (TranslatorOptions::
@@ -758,13 +768,23 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
         for (BasicBlock* bb : fn->blocks()) {
             if (bb == stack_check_overflow_bb_) continue;
             for (Instruction* inst = bb->head(); inst && !has_call; inst = inst->next()) {
-                has_call = inst->is_call();
+                if (!inst->is_call()) continue;
+                if (brass::callee_has_role(*inst, brass::SymbolRole::Pure) ||
+                    brass::callee_has_role(*inst, brass::SymbolRole::NoCollect) ||
+                    brass::callee_has_role(*inst, brass::SymbolRole::MetadataOnly)) {
+                    continue;
+                }
+                has_call = true;
             }
             if (has_call) break;
         }
-        if (!has_call) {
+        if (!has_call && stack_check_first_inst_ != nullptr) {
             BasicBlock* entry_bb = stack_check_entry_bb_;
-            while (entry_bb->head()) entry_bb->remove_instruction(entry_bb->head());
+            for (Instruction* cur = stack_check_first_inst_; cur != nullptr;) {
+                Instruction* nxt = cur->next();
+                entry_bb->remove_instruction(cur);
+                cur = nxt;
+            }
             b.position_at_end(entry_bb);
             b.build_br(stack_check_body_bb_);
             fn->remove_block(stack_check_overflow_bb_);
@@ -772,6 +792,7 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
         stack_check_entry_bb_ = nullptr;
         stack_check_overflow_bb_ = nullptr;
         stack_check_body_bb_ = nullptr;
+        stack_check_first_inst_ = nullptr;
     }
 
     fn->rebuild_cfg_predecessors();

@@ -558,8 +558,7 @@ bool IlLowering::lower_instruction(
             BasicBlock* merge = b.append_block(prefix + "_merge");
             res_val = b.add_block_param(merge, Type::i64());
             b.position_at_end(cur);
-            Value* is_str = b.build_eq(b.build_lshr(val, b.build_iconst_i64(BRONZE_ABI_VALUE_TAG_SHIFT)),
-                                       b.build_iconst_i64(BRONZE_ABI_TAG_STRING));
+            Value* is_str = tag_is_value(b, val, BRONZE_ABI_TAG_STRING);
             if ((inst_ast.imm_i64 & kToStrKeepNumber) != 0) {
                 // A template piece: its concat.n converts a Number itself.
                 Value* is_num = b.build_ule(val, b.build_iconst_i64(static_cast<int64_t>(kBronzeNumberMaxBits)));

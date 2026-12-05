@@ -195,9 +195,12 @@ private:
     bool inst_error(const BronzeInstruction& inst, const std::string& what);
     bool lower_literal_instruction(const BronzeInstruction& inst, Builder& b,
                                    std::unordered_map<uint32_t, Value*>& val_map, Value*& res_val);
-    // The speculated function's low-level forms (il_lowering_spec.cpp).
+    // The speculated function's low-level forms (il_lowering_spec.cpp & il_lowering_spec_shape.cpp).
     bool lower_spec_instruction(const BronzeInstruction& inst, Builder& b,
                                 std::unordered_map<uint32_t, Value*>& val_map, Value*& res_val);
+    Value* load_shape_slot_keys_table(Builder& b, Value* shape, const char* tag);
+    bool lower_shape_has_own(const BronzeInstruction& inst, Builder& b, Value* shape, Value*& res_val);
+    bool lower_shape_lacks(const BronzeInstruction& inst, Builder& b, Value* obj, Value* shape, Value*& res_val);
     bool lower_math_fn(const BronzeInstruction& inst, Builder& b, const std::vector<Value*>& opd,
                        Value*& res_val);
     // The IL type of each of the current function's values, built on first
@@ -313,6 +316,8 @@ private:
     std::unordered_set<uint32_t> module_env_regs_;
     // The IL ids of the current function's dynamic values (held tagged).
     std::unordered_set<uint32_t> current_fn_dynamic_ids_;
+    // Per-block cache of lazy-initialized shape->slot_keys tables within the current function.
+    std::unordered_map<const BasicBlock*, std::unordered_map<Value*, Value*>> shape_slot_keys_cache_;
     Value* argv_block_ = nullptr;
     uint32_t argv_block_words_ = 0;
     // The function's per-thread module-data delta, computed at its entry;
@@ -326,6 +331,7 @@ private:
     BasicBlock* stack_check_entry_bb_ = nullptr;
     BasicBlock* stack_check_overflow_bb_ = nullptr;
     BasicBlock* stack_check_body_bb_ = nullptr;
+    Instruction* stack_check_first_inst_ = nullptr;
     struct ExternalSig {
         Type return_type = Type::void_type();
         std::vector<Type> param_types;

@@ -106,6 +106,12 @@ void register_all_module_external_symbols(Module* mod, const std::string& entry_
         mod->add_external_symbol(sym);
         mod->add_symbol_role(sym, SymbolRole::NoCollect);
     }
+    // Leaf metadata/query helpers that write at most untagged (alias_class == 0)
+    // internal caches and never mutate classified JS heap memory.
+    for (const char* sym : {"bronze_strict_eq", "bronze_is_callable",
+                            "bronze_shape_slot_keys", "bronze_shape_lacks"}) {
+        mod->add_symbol_role(sym, SymbolRole::MetadataOnly);
+    }
     const std::string key_sym = (entry_symbol.empty() || entry_symbol == "main" || entry_symbol == "bronze_main")
                                     ? "bronze_main_key_constants"
                                     : (entry_symbol + "_key_constants");

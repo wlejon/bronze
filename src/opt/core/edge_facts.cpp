@@ -31,6 +31,7 @@ const char* factKindName(FactKind kind) {
         case FactKind::NoOvf: return "no-ovf";
         case FactKind::NonNeg: return "non-neg";
         case FactKind::Le: return "le";
+        case FactKind::HasOwn: return "has-own";
     }
     return "?";
 }
@@ -127,6 +128,24 @@ public:
             case il::Op::ShapeIn:
                 shapeIn(*d, truth, out);
                 return;
+            case il::Op::ShapeHasOwn: {
+                if (d->operands.size() != 1) return;
+                const ValueId shapeVal = d->operands[0];
+                const int64_t packed = packHasOwn(d->keyIndex, d->immI32);
+                const bool write = (d->immI32 & il::kHasOwnWrite) != 0;
+                // A shape's own slot layout is immutable; write mode also checks
+                // USEDPROTO, which can change when an object becomes a prototype.
+                if (write) {
+                    memoryFact(cond, FactKind::HasOwn, truth, shapeVal, packed, Loc::Shapes, out);
+                } else {
+                    out.push_back(Fact{FactKind::HasOwn, truth, shapeVal, kNoValue, packed, {}});
+                }
+                const il::Instruction* load = defs_.defInst(fn_, shapeVal);
+                if (load != nullptr && load->op == il::Op::LoadShape && load->operands.size() == 1) {
+                    memoryFact(shapeVal, FactKind::HasOwn, truth, load->operands[0], packed, Loc::Shapes, out);
+                }
+                return;
+            }
             case il::Op::CmpEq:
             case il::Op::CmpNe:
                 if (d->operands.size() == 2 &&

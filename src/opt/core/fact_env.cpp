@@ -120,6 +120,44 @@ std::optional<std::vector<uint32_t>> FactEnv::shapeSet(ValueId v) const {
     return bound;
 }
 
+std::optional<bool> FactEnv::knownHasOwn(ValueId v, uint32_t keyIndex, int32_t mode) const {
+    const auto it = byValue_.find(v);
+    if (it == byValue_.end()) return std::nullopt;
+    const int32_t qSlot = mode >> il::kHasOwnSlotShift;
+    const bool qWrite = (mode & il::kHasOwnWrite) != 0;
+    const bool qNum = (mode & il::kHasOwnNumber) != 0;
+    const auto& list = it->second;
+    for (auto r = list.rbegin(); r != list.rend(); ++r) {
+        const uint32_t i = *r;
+        if (!alive_[i]) continue;
+        const Fact& f = facts_[i];
+        if (f.kind != FactKind::HasOwn || f.value != v) continue;
+        if (hasOwnKey(f.imm) != keyIndex) continue;
+        const int32_t fMode = hasOwnMode(f.imm);
+        if (fMode == mode) return f.holds;
+        if (!f.holds) continue;
+        const int32_t fSlot = fMode >> il::kHasOwnSlotShift;
+        if (fSlot != qSlot) return false;
+        const bool fWrite = (fMode & il::kHasOwnWrite) != 0;
+        const bool fNum = (fMode & il::kHasOwnNumber) != 0;
+        // Mode lattice (il_lowering_spec_shape.cpp):
+        //   (!write, !number): DATA
+        //   (!write,  number): DATA + NUMBER
+        //   ( write, !number): DATA + WRITABLE + !NUMBER + !USEDPROTO
+        //   ( write,  number): DATA + WRITABLE + !USEDPROTO
+        if (!fWrite && fNum) {
+            if (!qWrite) return true;
+        } else if (fWrite && !fNum) {
+            if (!qWrite && !qNum) return true;
+            if (!qWrite && qNum) return false;
+            if (qWrite && qNum) return true;
+        } else if (fWrite && fNum) {
+            if (!qWrite && !qNum) return true;
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<bool> FactEnv::known(FactKind kind, ValueId v, int64_t imm, ValueId other) const {
     // One object has one shape: the bound of the Shape and ShapeSet facts
     // answers, and a failed test of the cell itself.

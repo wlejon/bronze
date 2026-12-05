@@ -93,6 +93,7 @@ int dispatchInspectArgs(int argc, char** argv) {
 
     opt::OptimizeOptions optOpts;
     optOpts.diags = &diags;
+    optOpts.speculate.staticFallback = !feedback.has_value();
     optOpts.reportUnprovenGuards = showGuards;
     optOpts.reportFnFilter = fnFilter;
     const opt::OptimizeResult optRes = opt::optimizeModule(*ilMod, feedback ? &*feedback : nullptr, optOpts);

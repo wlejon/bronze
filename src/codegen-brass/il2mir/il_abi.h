@@ -168,6 +168,16 @@ inline brass::Value* object_address(brass::Builder& b, brass::Value* bits) {
 inline brass::Value* is_object_address(brass::Builder& b, brass::Value* address) {
     return b.build_ult(address, b.build_iconst_i64(int64_t{1} << 48));
 }
+inline brass::Value* tag_is_value(brass::Builder& b, brass::Value* bits, uint64_t tag) {
+    return b.build_ult(
+        b.build_xor(bits, b.build_iconst_i64(static_cast<int64_t>(tag << BRONZE_ABI_VALUE_TAG_SHIFT))),
+        b.build_iconst_i64(int64_t{1} << BRONZE_ABI_VALUE_TAG_SHIFT));
+}
+inline brass::Value* is_bool_value(brass::Builder& b, brass::Value* bits) {
+    return b.build_ult(
+        b.build_xor(bits, b.build_iconst_i64(static_cast<int64_t>(kBoolTag))),
+        b.build_iconst_i64(2));
+}
 
 // Declare every runtime helper and module data symbol the lowered module
 // may reference, with the optimizer contracts (SymbolRole) of the ones it

@@ -17,13 +17,11 @@ namespace {
 // runtime (its target decides), any other object is not.
 Value* lower_typeof_is(Builder& b, Value* v, int64_t kind) {
     auto bits = [&](uint64_t x) { return b.build_iconst_i64(static_cast<int64_t>(x)); };
-    auto tag_is = [&](uint64_t tag) {
-        return b.build_eq(b.build_lshr(v, b.build_iconst_i64(BRONZE_ABI_VALUE_TAG_SHIFT)), bits(tag));
-    };
+    auto tag_is = [&](uint64_t tag) { return tag_is_value(b, v, tag); };
     switch (kind) {
         case 0:  // undefined, and the hole a read of one becomes
             return b.build_eq(b.build_and(v, bits(~uint64_t{4})), bits(kUndefinedTag));
-        case 2: return b.build_eq(b.build_and(v, bits(~uint64_t{1})), bits(kBoolTag));
+        case 2: return is_bool_value(b, v);
         case 3: return b.build_ule(v, bits(kBronzeNumberMaxBits));
         case 4: return tag_is(BRONZE_ABI_TAG_STRING);
         case 5: return tag_is(BRONZE_ABI_TAG_SYMBOL);

@@ -320,8 +320,14 @@ std::optional<bool> subOverflowTest(const il::Instruction& inst, const FactEnv& 
 std::optional<bool> knownHasOwnResult(const il::Instruction& inst, const FactEnv& facts, const ExprTable& exprs,
                                       const ValueView& values, const il::Module& module) {
     if (inst.op != Op::ShapeHasOwn || inst.operands.size() != 1) return std::nullopt;
+    if (const auto direct = facts.knownHasOwn(inst.operands[0], inst.keyIndex, inst.immI32)) {
+        return direct;
+    }
     const il::Instruction* load = values.defIs(inst.operands[0], Op::LoadShape);
     if (load == nullptr || load->operands.size() != 1) return std::nullopt;
+    if (const auto byObj = facts.knownHasOwn(load->operands[0], inst.keyIndex, inst.immI32)) {
+        return byObj;
+    }
     const std::optional<std::vector<uint32_t>> cells = shapeSetOfLoad(*load, inst.operands[0], facts, exprs);
     if (!cells || cells->empty() || inst.keyIndex >= module.keyConstants.size()) return std::nullopt;
     const std::string& key = module.keyConstants[inst.keyIndex];

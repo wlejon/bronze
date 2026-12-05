@@ -289,7 +289,7 @@ Value* lower_dynamic_truthy(Builder& b, Value* v, PropertyLoweringHelper* arms) 
     answer_edge(kArmFlag, "_flag", is_flag, b.build_eq(v, bits(kBoolTag | 1)), not_obj);
     // Then an Object: a presence test of a field that is set.
     b.position_at_end(not_obj);
-    Value* is_object = b.build_eq(b.build_lshr(v, bits(BRONZE_ABI_VALUE_TAG_SHIFT)), bits(BRONZE_ABI_TAG_OBJECT));
+    Value* is_object = tag_is_value(b, v, BRONZE_ABI_TAG_OBJECT);
     answer_edge(kArmObject, "_object", is_object, b.build_iconst_i32(1), classify);
     // What is left of the inline answers: a Number (all numbers are stored as
     // doubles <= kBronzeNumberMaxBits; no Boolean, Object or nullish value
@@ -305,7 +305,7 @@ Value* lower_dynamic_truthy(Builder& b, Value* v, PropertyLoweringHelper* arms) 
     // unless it is empty, and every string's header holds its length, a
     // `+`-chain builder's included (string.h). The helper is the slow arm.
     b.position_at_end(not_num);
-    Value* is_str = b.build_eq(b.build_lshr(v, bits(BRONZE_ABI_VALUE_TAG_SHIFT)), bits(BRONZE_ABI_TAG_STRING));
+    Value* is_str = tag_is_value(b, v, BRONZE_ABI_TAG_STRING);
     if (arms) {
         arms->slow_branch(b, is_str, str, slow);
     } else {
@@ -361,7 +361,7 @@ void lower_dynamic_truthy_branch(Builder& b, Value* v,
     b.build_br_if(is_falsy_flag, false_tgt, not_obj);
 
     b.position_at_end(not_obj);
-    Value* is_object = b.build_eq(b.build_lshr(v, bits(BRONZE_ABI_VALUE_TAG_SHIFT)), bits(BRONZE_ABI_TAG_OBJECT));
+    Value* is_object = tag_is_value(b, v, BRONZE_ABI_TAG_OBJECT);
     b.build_br_if(is_object, true_tgt, classify);
 
     b.position_at_end(classify);
@@ -374,7 +374,7 @@ void lower_dynamic_truthy_branch(Builder& b, Value* v,
     b.build_br_if(num_true, true_tgt, false_tgt);
 
     b.position_at_end(not_num);
-    Value* is_str = b.build_eq(b.build_lshr(v, bits(BRONZE_ABI_VALUE_TAG_SHIFT)), bits(BRONZE_ABI_TAG_STRING));
+    Value* is_str = tag_is_value(b, v, BRONZE_ABI_TAG_STRING);
     if (arms) {
         arms->slow_branch(b, is_str, str_bb, slow_bb);
     } else {

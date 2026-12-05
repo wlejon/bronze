@@ -88,6 +88,8 @@ public:
     bool isTypedArray(ValueId v) const;
     // Whether a holding `is.typed_array` fact for exact element kind `kind` holds of `v`.
     bool isTypedArrayKind(ValueId v, int32_t kind) const;
+    // Whether live `FactKind::HasOwn` facts decide `shape.has_own v, keyIndex, mode`.
+    std::optional<bool> knownHasOwn(ValueId v, uint32_t keyIndex, int32_t mode) const;
     bool isString(ValueId v) const { return known(FactKind::String, v) == true; }
     bool inBounds(ValueId index, ValueId length) const {
         return known(FactKind::InBounds, index, 0, length) == true;

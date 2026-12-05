@@ -63,7 +63,15 @@ enum class FactKind : uint8_t {
     NoOvf,       // i32 op (imm: 0=Add, 1=Sub, 2=Mul) on (value, other) does not overflow i32 (nor -0 for Mul)
     NonNeg,      // i32 value >= 0
     Le,          // i32 value <= i32 other
+    // Shape Ptr or object value satisfies `shape.has_own` with imm = packHasOwn(keyIndex, mode).
+    HasOwn,
 };
+
+inline int64_t packHasOwn(uint32_t keyIndex, int32_t mode) {
+    return static_cast<int64_t>((static_cast<uint64_t>(keyIndex) << 32) | static_cast<uint32_t>(mode));
+}
+inline uint32_t hasOwnKey(int64_t imm) { return static_cast<uint32_t>(static_cast<uint64_t>(imm) >> 32); }
+inline int32_t hasOwnMode(int64_t imm) { return static_cast<int32_t>(static_cast<uint32_t>(imm)); }
 
 const char* factKindName(FactKind kind);
 
