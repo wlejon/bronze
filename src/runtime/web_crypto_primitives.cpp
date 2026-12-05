@@ -100,7 +100,7 @@ std::vector<uint8_t> sha256(const uint8_t* data, size_t len) {
             const uint32_t ch = (e & f) ^ ((~e) & g);
             const uint32_t t1 = hh + S1 + ch + kSha256K[i] + w[i];
             const uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-            const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const uint32_t maj = (a & b) | (c & (a ^ b));
             const uint32_t t2 = S0 + maj;
             hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
         }
@@ -173,7 +173,7 @@ std::vector<uint8_t> sha512Family(const uint8_t* data, size_t len, bool is384) {
             const uint64_t ch = (e & f) ^ ((~e) & g);
             const uint64_t t1 = hh + S1 + ch + kSha512K[i] + w[i];
             const uint64_t S0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39);
-            const uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const uint64_t maj = (a & b) | (c & (a ^ b));
             const uint64_t t2 = S0 + maj;
             hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
         }
