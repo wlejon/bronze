@@ -223,10 +223,40 @@ bool inertInitializer(const Expr& e) {
 class ReachScan final : public detail::IdentVisitor {
 public:
     bool buildsFunction = false;
+    bool cacheableIdentWalk() const noexcept override { return false; }
+
+    void walkFnCached(const std::vector<Param>& params, const std::vector<StmtPtr>& body) {
+        if (detail::QueryCache* cache = detail::activeQueryCache()) {
+            detail::QueryCache::FreeKey key{&body, &params, {}};
+            if (auto it = cache->reachFn.find(key); it != cache->reachFn.end()) {
+                names.insert(it->second.first.begin(), it->second.first.end());
+                if (it->second.second) buildsFunction = true;
+                return;
+            }
+            ReachScan sub;
+            detail::visitParamExprs(params, sub);
+            for (const auto& s : body) {
+                if (s) s->accept(sub);
+            }
+            std::vector<std::string> vec(sub.names.begin(), sub.names.end());
+            auto [ins, _] = cache->reachFn.emplace(std::move(key), std::make_pair(std::move(vec), sub.buildsFunction));
+            names.insert(ins->second.first.begin(), ins->second.first.end());
+            if (ins->second.second) buildsFunction = true;
+            return;
+        }
+        detail::visitParamExprs(params, *this);
+        for (const auto& s : body) {
+            if (s) s->accept(*this);
+        }
+    }
 
     void visit(const FunctionExpr& f) override {
         buildsFunction = true;
-        detail::IdentVisitor::visit(f);
+        walkFnCached(f.params, f.body);
+    }
+    void visit(const FunctionDecl& f) override {
+        mention(f.name);
+        walkFnCached(f.params, f.body);
     }
     void visit(const ClassExpr& c) override {
         buildsFunction = true;
@@ -268,8 +298,24 @@ bool paramDefaultsBuildFunctions(const std::vector<Param>* params) {
     return false;
 }
 
-std::vector<std::string> definitelyAssigned(const std::vector<const Stmt*>& stmts,
+inline const Stmt* rawStmtPtr(const StmtPtr& s) noexcept { return s.get(); }
+inline const Stmt* rawStmtPtr(const Stmt* s) noexcept { return s; }
+
+template <typename StmtList>
+std::vector<std::string> definitelyAssigned(const StmtList& stmts,
                                             const std::vector<Param>* params) {
+    size_t lastLexIdx = SIZE_MAX;
+    for (size_t i = 0; i < stmts.size(); ++i) {
+        const Stmt* stmt = rawStmtPtr(stmts[i]);
+        if (!stmt) continue;
+        if (const auto* v = dynamic_cast<const VarDecl*>(stmt)) {
+            if (!v->isVar) lastLexIdx = i;
+        } else if (dynamic_cast<const ClassDecl*>(stmt) != nullptr) {
+            lastLexIdx = i;
+        }
+    }
+    if (lastLexIdx == SIZE_MAX) return {};
+
     std::vector<std::string> names;
     const bool widen = !paramDefaultsBuildFunctions(params);
 
@@ -280,7 +326,8 @@ std::vector<std::string> definitelyAssigned(const std::vector<const Stmt*>& stmt
     // A name leaves the set as its declaration is passed; a function name
     // never does, and neither does one the prefix filled with a closure.
     std::unordered_set<std::string> stop;
-    for (const Stmt* stmt : stmts) {
+    for (const auto& item : stmts) {
+        const Stmt* stmt = rawStmtPtr(item);
         if (const auto* f = dynamic_cast<const FunctionDecl*>(stmt)) stop.insert(f->name);
     }
     for (const auto& name : getLexicalDeclarations(stmts)) stop.insert(name);
@@ -289,7 +336,8 @@ std::vector<std::string> definitelyAssigned(const std::vector<const Stmt*>& stmt
     // reads these names whenever it is called.
     std::unordered_set<std::string> mentioned;
 
-    for (const Stmt* stmt : stmts) {
+    for (size_t idx = 0; idx <= lastLexIdx; ++idx) {
+        const Stmt* stmt = rawStmtPtr(stmts[idx]);
         if (stmt == nullptr) continue;
         // A hoisted function declaration is instantiated for the whole scope
         // before the first statement runs (8.6.2), so it initializes nothing
@@ -394,10 +442,7 @@ std::vector<std::string> definitelyAssigned(const std::vector<const Stmt*>& stmt
 
 std::vector<std::string> getDefinitelyAssignedLexicalNames(const std::vector<StmtPtr>& stmts,
                                                            const std::vector<Param>* params) {
-    std::vector<const Stmt*> raw;
-    raw.reserve(stmts.size());
-    for (const auto& s : stmts) raw.push_back(s.get());
-    return definitelyAssigned(raw, params);
+    return definitelyAssigned(stmts, params);
 }
 
 std::vector<std::string> getDefinitelyAssignedLexicalNames(const std::vector<const Stmt*>& stmts,

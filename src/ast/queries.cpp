@@ -293,6 +293,18 @@ public:
 }  // namespace
 
 std::unordered_set<std::string> getCapturedNames(const std::vector<StmtPtr>& stmts) {
+    if (stmts.empty()) return {};
+    if (QueryCache* cache = activeQueryCache()) {
+        if (auto it = cache->capturedStmts.find(&stmts); it != cache->capturedStmts.end()) {
+            return std::unordered_set<std::string>(it->second.begin(), it->second.end());
+        }
+        CaptureVisitor v;
+        for (const auto& s : stmts) {
+            if (s) s->accept(v);
+        }
+        cache->capturedStmts.emplace(&stmts, std::vector<std::string>(v.captured.begin(), v.captured.end()));
+        return v.captured;
+    }
     CaptureVisitor v;
     for (const auto& s : stmts) {
         if (s) s->accept(v);
@@ -301,6 +313,18 @@ std::unordered_set<std::string> getCapturedNames(const std::vector<StmtPtr>& stm
 }
 
 std::unordered_set<std::string> getReferencedNames(const std::vector<StmtPtr>& stmts) {
+    if (stmts.empty()) return {};
+    if (QueryCache* cache = activeQueryCache()) {
+        if (auto it = cache->referencedStmts.find(&stmts); it != cache->referencedStmts.end()) {
+            return std::unordered_set<std::string>(it->second.begin(), it->second.end());
+        }
+        IdentVisitor v;
+        for (const auto& s : stmts) {
+            if (s) s->accept(v);
+        }
+        cache->referencedStmts.emplace(&stmts, std::vector<std::string>(v.names.begin(), v.names.end()));
+        return v.names;
+    }
     IdentVisitor v;
     for (const auto& s : stmts) {
         if (s) s->accept(v);
@@ -507,6 +531,18 @@ bool usesThis(const std::vector<Param>& params, const std::vector<const Stmt*>& 
 }
 
 bool usesThis(const std::vector<StmtPtr>& stmts) {
+    if (stmts.empty()) return false;
+    if (QueryCache* cache = activeQueryCache()) {
+        if (auto it = cache->usesThisBody.find(&stmts); it != cache->usesThisBody.end()) {
+            return it->second;
+        }
+        ThisVisitor v;
+        for (const auto& s : stmts) {
+            if (s) s->accept(v);
+        }
+        cache->usesThisBody.emplace(&stmts, v.found);
+        return v.found;
+    }
     ThisVisitor v;
     for (const auto& s : stmts) {
         if (s) s->accept(v);
@@ -523,6 +559,20 @@ bool usesThis(const std::vector<const Stmt*>& stmts) {
 }
 
 bool usesNewTarget(const std::vector<Param>& params, const std::vector<StmtPtr>& stmts) {
+    if (params.empty() && stmts.empty()) return false;
+    if (QueryCache* cache = activeQueryCache()) {
+        QueryCache::FreeKey key{&stmts, &params, {}};
+        if (auto it = cache->usesNewTargetFn.find(key); it != cache->usesNewTargetFn.end()) {
+            return it->second;
+        }
+        NewTargetVisitor v;
+        visitParamExprs(params, v);
+        for (const auto& s : stmts) {
+            if (s) s->accept(v);
+        }
+        cache->usesNewTargetFn.emplace(std::move(key), v.found);
+        return v.found;
+    }
     NewTargetVisitor v;
     visitParamExprs(params, v);
     for (const auto& s : stmts) {

@@ -299,7 +299,8 @@ private:
     // location carries as its inlined-at id (il_lowering_loc.cpp).
     std::vector<uint32_t> inline_scope_ids_;
     std::vector<std::vector<uint32_t>> precomputed_inline_scopes_;
-    bool lower_functions_parallel(const BronzeModuleAST& ast, Module& mod);
+    bool lower_functions_parallel(const BronzeModuleAST& ast, Module& mod,
+                                  const std::vector<size_t>* subset = nullptr);
     void init_worker_from(const IlLowering& parent, const BronzeModuleAST& ast);
     void record_inline_scopes(const BronzeFunction& fn_ast, Module& mod);
     // Sets `b`'s location to the instruction's: its own line in its own file.

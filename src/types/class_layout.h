@@ -152,7 +152,7 @@ public:
     // Collects and resolves every class in the module. `shapes` is the same
     // table object-literal and constructor-function sites intern into, so a
     // class's identity is the same kind of thing theirs is.
-    void build(const ast::Module& module, ShapeClassTable& shapes);
+    void build(const ast::Module& module, ShapeClassTable& shapes, bool harvestTypes = true);
 
     const ClassLayout* byName(const std::string& name) const;
     const ClassLayout* byShapeClass(ShapeClassId id) const;

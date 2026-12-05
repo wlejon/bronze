@@ -626,7 +626,10 @@ void installLiveTier2Specializer(BrassTieredProgram& program,
     state->icTable = icTable;
     state->hasSlowCounts =
         program.symbolAddress(codegen::moduleSymbolName(entrySymbol, "__bronze_slow_counts")) != nullptr;
-    state->baseDigest = il::icLayoutDigest(*state->baseIl);
+    state->baseDigest =
+        (state->baseIl->icLayoutDigest != 0 && !state->baseIl->sourceTexts.empty())
+            ? state->baseIl->icLayoutDigest
+            : il::icLayoutDigest(*state->baseIl);
     state->dispatchTable = &program.dispatchTable();
     state->mutatorThreadId = std::this_thread::get_id();
     state->entersDirectly = program.entersDirectly();

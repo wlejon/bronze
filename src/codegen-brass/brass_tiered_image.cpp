@@ -1,10 +1,12 @@
 #include "codegen-brass/brass_tiered_image.h"
 
 
+#include "codegen-brass/brass_backend.h"
 #include "codegen-brass/brass_backend_sections.h"
 #include "codegen-brass/brass_symbol_registration.h"
 #include "embed/embed.h"
 #include "embed/embed_profiler.h"
+#include "runtime/fn_source.h"
 #include "runtime/pc_table.h"
 #include "support/diagnostics.h"
 #include "support/timings.h"
@@ -13,6 +15,7 @@
 #include <brass/vm/fast_interpreter.hpp>
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace bronze {
 
@@ -138,6 +141,16 @@ std::string tier1RejectionOf(std::string_view mirName) {
     return {};
 }
 
+// runtime/fn_source.h's lazy fallback for Function.prototype.toString in
+// tiered in-process images (zero upfront relocations or registration loops).
+bool lookupTieredFnSource(const void* code, std::string_view& outText, uint32_t& outBegin) {
+    std::lock_guard<std::mutex> lock(registryMutex());
+    for (const auto& [module, image] : registry()) {
+        if (image->lookupFnSource(code, outText, outBegin)) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 std::unique_ptr<TieredProgramImage> TieredProgramImage::load(const brass::object::ObjectFile& image,
@@ -147,16 +160,23 @@ std::unique_ptr<TieredProgramImage> TieredProgramImage::load(const brass::object
                                                              DiagnosticSink& diags) {
     support::PhaseTimer timer(support::timingsEnabled(), 6);
     std::unique_ptr<TieredProgramImage> self(new TieredProgramImage());
-    self->data_ =std::make_unique<brass::codegen::JitExecutionEngine>(brass::Target::host());
+    self->data_ = std::make_unique<brass::codegen::JitExecutionEngine>(brass::Target::host());
     brass::codegen::JitExecutionEngine& data = *self->data_;
     registerBronzeJitSymbols(data);
     timer.mark("jit symbols");
-    // The image's pointers to the program's functions (descriptors, source
-    // entries) are the pipeline's function pointers: what a closure's code
-    // pointer is in every tier.
-    for (const brass::Function* fn : module.functions()) {
-        if (!fn || !fn->has_body()) continue;
-        data.register_external_symbol(fn->name(), pipeline.function_address(fn->name(), fn));
+    // Only materialize pipeline function stubs for MIR functions actually
+    // referenced by relocations in `image` (descriptors and fn.toString()
+    // metadata are resolved lazily without emitting per-function relocations).
+    std::unordered_set<std::string_view> relocSyms;
+    for (const auto& sec : image.sections) {
+        for (const auto& reloc : sec.relocations) relocSyms.insert(reloc.symbol_name);
+    }
+    if (!relocSyms.empty()) {
+        for (const brass::Function* fn : module.functions()) {
+            if (!fn || !fn->has_body()) continue;
+            if (relocSyms.count(fn->name()) == 0) continue;
+            data.register_external_symbol(fn->name(), pipeline.function_address(fn->name(), fn));
+        }
     }
     timer.mark("fn stubs");
     if (!data.load_object(image)) {
@@ -207,6 +227,40 @@ void TieredProgramImage::observe(const brass::Module& module, const il::Module& 
     pipeline_ = &pipeline;
     // Descriptors resolve on first ask (descriptorOf).
     entrySymbol_ = entrySymbol;
+    if (data_) {
+        sourceTexts_ = il.sourceTexts;
+        lineTables_ = il.lineTables;
+        const std::vector<std::string> uniqueNames = computeUniqueFunctionNames(il);
+        fnMeta_.reserve(il.functions.size());
+        metaByMirName_.reserve(il.functions.size() + 2);
+        for (size_t i = 0; i < il.functions.size(); ++i) {
+            const auto& fn = il.functions[i];
+            if (fn.blocks.empty()) continue;
+            std::string_view logicalName = fn.name;
+            if (fn.isCoroutineBody() && logicalName.size() > 5 &&
+                logicalName.substr(logicalName.size() - 5) == ".body") {
+                logicalName.remove_suffix(5);
+            }
+            std::string_view nameStr;
+            if (!fn.displayName.empty()) {
+                nameStr = fn.displayName;
+            } else if (uniqueNames[i] == "main" || logicalName == "main") {
+                nameStr = "";
+            } else if (logicalName.rfind("__anon_fn", 0) == 0) {
+                nameStr = "<anonymous>";
+            } else {
+                nameStr = logicalName;
+            }
+            const uint32_t idx = static_cast<uint32_t>(fnMeta_.size());
+            fnMeta_.push_back(FnMeta{uniqueNames[i], std::string(nameStr), fn.sourceFile, fn.sourceBegin,
+                                     fn.sourceEnd, fn.descFlags, fn.isCoroutineBody()});
+            metaByMirName_.emplace(uniqueNames[i], idx);
+            if (uniqueNames[i] == "main" && !entrySymbol.empty() && entrySymbol != "main") {
+                metaByMirName_.emplace(entrySymbol, idx);
+            }
+        }
+        runtime::setFnSourceFallback(&lookupTieredFnSource);
+    }
 
     // The file table and the MIR's file ids of its files, as
     // translateDebugLocations reads an object's (brass_backend_debug.cpp).
@@ -255,6 +309,28 @@ void* TieredProgramImage::symbolAddress(std::string_view name) const {
     return lookup_ ? lookup_(name) : nullptr;
 }
 
+bool TieredProgramImage::lookupFnSource(const void* code, std::string_view& outText,
+                                        uint32_t& outBegin) const {
+    if (!pipeline_ || sourceTexts_.empty() || !code) return false;
+    std::string sym = pipeline_->dispatch_table().function_name_at(code);
+    if (sym.empty()) return false;
+    std::string_view key = sym;
+    constexpr std::string_view kWrapperPrefix = "__wrapper_";
+    if (key.size() > kWrapperPrefix.size() && key.substr(0, kWrapperPrefix.size()) == kWrapperPrefix) {
+        key.remove_prefix(kWrapperPrefix.size());
+    }
+    auto it = metaByMirName_.find(std::string(key));
+    if (it == metaByMirName_.end()) return false;
+    const FnMeta& m = fnMeta_[it->second];
+    if (m.uniqueName == "main" || m.isCoroutineBody || m.sourceEnd <= m.sourceBegin) return false;
+    if (m.sourceFile >= sourceTexts_.size()) return false;
+    const std::string& text = sourceTexts_[m.sourceFile];
+    if (m.sourceEnd > text.size()) return false;
+    outText = std::string_view(text).substr(m.sourceBegin, m.sourceEnd - m.sourceBegin);
+    outBegin = m.sourceBegin;
+    return true;
+}
+
 const bronze_fn_desc* TieredProgramImage::descriptorOf(std::string_view mirName) const {
     constexpr std::string_view kTwinSuffix = "__twin";
     if (mirName.size() > kTwinSuffix.size() &&
@@ -266,22 +342,55 @@ const bronze_fn_desc* TieredProgramImage::descriptorOf(std::string_view mirName)
         mirName.compare(mirName.size() - kGenericT2Suffix.size(), kGenericT2Suffix.size(), kGenericT2Suffix) == 0) {
         mirName.remove_suffix(kGenericT2Suffix.size());
     }
+    std::string key(mirName);
     // Looked up on first ask rather than for all of a program's functions at
     // load: most never install code, and the load is on the page's critical
     // path. Asked from the mutator and from background compile threads.
-    std::lock_guard<std::mutex> lock(descsMutex_);
-    std::string key(mirName);
-    auto it = descs_.find(key);
-    if (it != descs_.end()) return it->second;
-    const brass::Function* fn = module_ ? module_->get_function(mirName) : nullptr;
-    const bronze_fn_desc* desc = nullptr;
-    // An attached program's callees are another image's functions, which
-    // its lookup answers for (only descriptors it was given).
-    if ((fn && fn->has_body()) || !data_) {
-        const std::string unique = (key == entrySymbol_) ? "main" : key;
-        desc = static_cast<const bronze_fn_desc*>(
-            symbolAddress(codegen::moduleSymbolName(entrySymbol_, "__bronze_fn_desc_" + unique)));
+    {
+        std::lock_guard<std::mutex> lock(descsMutex_);
+        if (auto it = descs_.find(key); it != descs_.end()) return it->second;
     }
+    if (data_) {
+        const brass::Function* fn = module_ ? module_->get_function(key) : nullptr;
+        auto mit = metaByMirName_.find(key);
+        if (!fn || !fn->has_body() || mit == metaByMirName_.end()) {
+            std::lock_guard<std::mutex> lock(descsMutex_);
+            descs_.emplace(std::move(key), nullptr);
+            return nullptr;
+        }
+        const FnMeta& m = fnMeta_[mit->second];
+        const std::string codeSym = (m.uniqueName == "main")
+                                        ? (entrySymbol_.empty() ? std::string("main") : entrySymbol_)
+                                        : m.isCoroutineBody ? m.uniqueName
+                                                            : ("__wrapper_" + m.uniqueName);
+        void* codePtr = nullptr;
+        if (pipeline_ && module_) {
+            if (const brass::Function* codeFn = module_->get_function(codeSym)) {
+                codePtr = pipeline_->function_address(codeSym, codeFn);
+            }
+        }
+        uint32_t line = 1;
+        uint32_t col = 1;
+        if (m.sourceFile < lineTables_.size()) {
+            const SourceBuffer::LineCol lc = lineTables_[m.sourceFile].lineCol(m.sourceBegin);
+            line = lc.line;
+            col = lc.column;
+        }
+        const char* fileStr = fileName(m.sourceFile);
+        if (!fileStr) fileStr = "";
+        std::lock_guard<std::mutex> lock(descsMutex_);
+        if (auto it = descs_.find(key); it != descs_.end()) return it->second;
+        ownedNames_.push_back(m.displayName);
+        ownedDescs_.push_back(bronze_fn_desc{ownedNames_.back().c_str(), fileStr, line, col, m.descFlags, codePtr});
+        const bronze_fn_desc* desc = &ownedDescs_.back();
+        descs_.emplace(std::move(key), desc);
+        return desc;
+    }
+    std::lock_guard<std::mutex> lock(descsMutex_);
+    if (auto it = descs_.find(key); it != descs_.end()) return it->second;
+    const std::string unique = (key == entrySymbol_) ? "main" : key;
+    const bronze_fn_desc* desc = static_cast<const bronze_fn_desc*>(
+        symbolAddress(codegen::moduleSymbolName(entrySymbol_, "__bronze_fn_desc_" + unique)));
     descs_.emplace(std::move(key), desc);
     return desc;
 }

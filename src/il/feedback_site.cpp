@@ -2,9 +2,11 @@
 
 #include "abi/bronze_abi.h"
 
+#include <cstdint>
 #include <map>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace bronze::il {
 
@@ -45,7 +47,8 @@ uint64_t icLayoutDigest(const Module& module) {
     // Index -> (op, key): the first instruction met in function, block and
     // instruction order. Copies of a site (inlining, versioning, threading)
     // share its index and say the same thing about it.
-    std::map<uint32_t, std::pair<uint32_t, uint32_t>> named;
+    std::vector<std::pair<uint32_t, uint32_t>> bySite(module.icSiteCount, {UINT32_MAX, 0u});
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> overflow;
     for (const Function& fn : module.functions) {
         for (const Block& block : fn.blocks) {
             for (const Instruction& inst : block.instructions) {
@@ -53,11 +56,25 @@ uint64_t icLayoutDigest(const Module& module) {
                     inst.op != Op::MethodCallSpread && inst.op != Op::ApplyArgs) {
                     continue;
                 }
-                named.emplace(inst.icIndex, std::make_pair(static_cast<uint32_t>(inst.op), inst.keyIndex));
+                if (inst.icIndex < bySite.size()) {
+                    if (bySite[inst.icIndex].first == UINT32_MAX) {
+                        bySite[inst.icIndex] = {static_cast<uint32_t>(inst.op), inst.keyIndex};
+                    }
+                } else {
+                    overflow.emplace(inst.icIndex, std::make_pair(static_cast<uint32_t>(inst.op), inst.keyIndex));
+                }
             }
         }
     }
-    for (const auto& [index, what] : named) {
+    for (uint32_t index = 0; index < bySite.size(); ++index) {
+        const auto& what = bySite[index];
+        if (what.first == UINT32_MAX) continue;
+        mix64(index);
+        mix64(what.first);
+        mixText(what.second < module.keyConstants.size() ? std::string_view(module.keyConstants[what.second])
+                                                         : std::string_view("?"));
+    }
+    for (const auto& [index, what] : overflow) {
         mix64(index);
         mix64(what.first);
         mixText(what.second < module.keyConstants.size() ? std::string_view(module.keyConstants[what.second])

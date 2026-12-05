@@ -356,7 +356,7 @@ std::optional<il::Module> Lowerer::lower() {
 // Must run after `currentEnvValue_` names the environment this one chains
 // to: `emitEnvCreate` reads it as the parent link.
 void Lowerer::enterFunctionEnv(const std::vector<ast::Param>& params,
-                               const std::vector<const ast::Stmt*>& body, il::Function& ilFn) {
+                               const std::vector<ast::StmtPtr>& body, il::Function& ilFn) {
     // Which of this function's own variables must live in an environment
     // record. The environment STACK is not cleared with it: enclosing
     // scopes' environments are how this function's free variables resolve.

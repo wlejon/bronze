@@ -18,6 +18,7 @@
 
 #include "abi/bronze_abi.h"
 #include "il/il.h"
+#include "support/source.h"
 
 namespace bronze {
 
@@ -87,6 +88,10 @@ public:
     void expandInlined(const brass::DebugLoc& loc, const brass::DebugContext& debug, const bronze_fn_desc& desc,
                        std::vector<JsFrame>& out) const;
 
+    // Resolves a function wrapper code pointer back to its source slice
+    // lazily (20.2.3.5 Function.prototype.toString).
+    bool lookupFnSource(const void* code, std::string_view& outText, uint32_t& outBegin) const;
+
     // Stops asking the pipeline the image was loaded into, which is about
     // to go (the program destroys its dispatch table before its image).
     void detachPipeline();
@@ -106,6 +111,16 @@ private:
         std::vector<bronze_inline_frame> inlines;
     };
 
+    struct FnMeta {
+        std::string uniqueName;
+        std::string displayName;
+        uint32_t sourceFile = 0;
+        uint32_t sourceBegin = 0;
+        uint32_t sourceEnd = 0;
+        uint32_t descFlags = 0;
+        bool isCoroutineBody = false;
+    };
+
     const brass::Module* module_ = nullptr;
     // Asked why tier 1 rejected a function (the profiler's rows); null once
     // detached. Under the image registry's lock.
@@ -113,9 +128,15 @@ private:
     std::unique_ptr<brass::codegen::JitExecutionEngine> data_;
     std::function<void*(std::string_view)> lookup_;
     std::string entrySymbol_;
+    std::vector<std::string> sourceTexts_;
+    std::vector<LineTable> lineTables_;
+    std::vector<FnMeta> fnMeta_;
+    std::unordered_map<std::string, uint32_t> metaByMirName_;
     // Resolved on first ask, misses included (descriptorOf).
     mutable std::mutex descsMutex_;
     mutable std::unordered_map<std::string, const bronze_fn_desc*> descs_;
+    mutable std::deque<std::string> ownedNames_;
+    mutable std::deque<bronze_fn_desc> ownedDescs_;
     std::unordered_map<uint32_t, uint32_t> fileIndexById_;
     uint32_t placeholderFileId_ = 0;
     const char* const* files_ = nullptr;

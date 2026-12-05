@@ -506,17 +506,18 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
     precomputed_inline_scopes_.clear();
     if (!options_.lazy_bodies && options_.build_threads != 1 && ast.functions.size() >= 64) {
         if (!lower_functions_parallel(ast, *mod)) return nullptr;
-    } else {
+    } else if (options_.lazy_bodies) {
+        std::vector<size_t> eager_indices;
+        size_t eager_blocks = 0;
         for (size_t i = 0; i < ast.functions.size(); ++i) {
             if (resolved_names[i].empty()) continue;
             if (ast.functions[i].blocks.empty() && !ast.functions[i].body_deferred) continue;
             if (options_.companion && !options_.is_interpreted(i)) continue;
-            // An image's interpreted function: its stub, and its wrapper.
             if (!options_.companion && options_.is_interpreted(i)) {
                 if (!build_interpreted_stub(i, *mod) || !lower_wrapper(i, *mod)) return nullptr;
                 continue;
             }
-            if (options_.lazy_bodies && !must_lower_eagerly(i)) {
+            if (!must_lower_eagerly(i)) {
                 Function* fn = mod->get_function(resolved_names[i]);
                 if (!fn) return nullptr;
                 fn->mark_lazy();
@@ -530,7 +531,7 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
             // The entry runs once: built in its own arena, it can be released
             // after it has run, as a lazy body is, and the provider builds it
             // again should a deopt or a tier-up of its loops ask.
-            if (options_.lazy_bodies && resolved_names_[i] == "main" && entry_rebuildable(i)) {
+            if (resolved_names_[i] == "main" && entry_rebuildable(i)) {
                 Function* fn = mod->get_function(resolved_names_[i]);
                 if (!fn) return nullptr;
                 fn->own_body_arena();
@@ -538,6 +539,25 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
                 entry.index = i;
                 if (!build_provided_body(*fn, entry)) return nullptr;
                 fn->note_built();
+                continue;
+            }
+            eager_indices.push_back(i);
+            eager_blocks += ast.functions[i].blocks.size() + 1;
+        }
+        if (options_.build_threads != 1 && eager_indices.size() >= 16 && eager_blocks >= 256) {
+            if (!lower_functions_parallel(ast, *mod, &eager_indices)) return nullptr;
+        } else {
+            for (size_t i : eager_indices) {
+                if (!lower_body(i, *mod) || (!options_.companion && !lower_wrapper(i, *mod))) return nullptr;
+            }
+        }
+    } else {
+        for (size_t i = 0; i < ast.functions.size(); ++i) {
+            if (resolved_names[i].empty()) continue;
+            if (ast.functions[i].blocks.empty() && !ast.functions[i].body_deferred) continue;
+            if (options_.companion && !options_.is_interpreted(i)) continue;
+            if (!options_.companion && options_.is_interpreted(i)) {
+                if (!build_interpreted_stub(i, *mod) || !lower_wrapper(i, *mod)) return nullptr;
                 continue;
             }
             if (!lower_body(i, *mod) || (!options_.companion && !lower_wrapper(i, *mod))) return nullptr;

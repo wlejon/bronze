@@ -23,6 +23,8 @@ std::string_view rtFunctionSourceText(const void* code);
 // Where that text starts in its file (the IL function's `sourceBegin`); 0 when
 // nothing registered one.
 uint32_t rtFunctionSourceBegin(const void* code);
+using FnSourceFallback = bool (*)(const void* code, std::string_view& outText, uint32_t& outBegin);
+void setFnSourceFallback(FnSourceFallback cb);
 void rtDropModuleFnSources(uint64_t epoch);
 void rtTeardownThreadFnSources();
 

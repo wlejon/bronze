@@ -903,7 +903,8 @@ brass::object::ObjectFile BrassBackend::buildDataImage(const il::Module& module,
     // rest into the loaded image: SlowArmedBits::attach).
     codegen::SectionInputs sectionInputs{module, uniqueNames, entrySymbol_, hostGlobals_,
                                          globalCacheCount, methodIcSites,
-                                         slowArmed_ ? &slowArmed_->words : nullptr, nullptr, extraIcSites_};
+                                         slowArmed_ ? &slowArmed_->words : nullptr, nullptr, extraIcSites_,
+                                         /*emitDescriptors=*/false, /*emitSourceEntries=*/false};
     codegen::emitBronzeSections(obj, target_, sectionInputs, timer);
     return obj;
 }

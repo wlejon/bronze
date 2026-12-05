@@ -897,7 +897,9 @@ void emitBronzeSections(ObjectFile& obj, const brass::Target& target, const Sect
     emitIcIdentity(obj, roSec, roIdx, entrySymbol, in.module, in.slowArmed != nullptr);
     emitShapeCellKeys(obj, roSec, roIdx, entrySymbol, in.module);
     emitNumberSlotKeys(obj, roSec, roIdx, entrySymbol, in.module);
-    emitSourceTextsAndEntries(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames);
+    if (in.emitSourceEntries) {
+        emitSourceTextsAndEntries(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames);
+    }
     emitFileStrings(obj, roSec, roIdx, entrySymbol, in.module.sourceFiles);
     const DeoptSites deopt = collectDeoptSites(in.module, in.uniqueNames);
     if (!deopt.sites.empty()) {
@@ -905,7 +907,9 @@ void emitBronzeSections(ObjectFile& obj, const brass::Target& target, const Sect
     }
     timer.mark("ro tables");
 
-    const auto fnToDesc = emitFunctionDescriptors(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames);
+    const auto fnToDesc = in.emitDescriptors
+                              ? emitFunctionDescriptors(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames)
+                              : std::unordered_map<std::string, std::string>{};
     timer.mark("descriptors");
 
     std::unordered_set<std::string> stubs;

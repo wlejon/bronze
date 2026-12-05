@@ -85,10 +85,41 @@ void Lowerer::planStableFunctionSlots(const std::vector<const ast::Stmt*>& stmts
 void Lowerer::planStableFunctionSlots(const std::vector<ast::StmtPtr>& stmts,
                                       const std::vector<ast::Param>* params,
                                       EnvScopeInfo& info) const {
-    std::vector<const ast::Stmt*> raw;
-    raw.reserve(stmts.size());
-    for (const auto& s : stmts) raw.push_back(s.get());
-    planStableFunctionSlots(raw, params, info);
+    bool anyDeclaration = false;
+    for (const auto& stmt : stmts) {
+        const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmt.get());
+        if (fnDecl != nullptr && !fnDecl->isGenerator && !fnDecl->isAsync &&
+            info.slotOf.contains(fnDecl->name)) {
+            anyDeclaration = true;
+            break;
+        }
+    }
+    if (!anyDeclaration) return;
+
+    std::unordered_set<std::string> rebound = ast::getDeeplyAssignedNames(stmts);
+    if (params != nullptr) {
+        for (const auto& p : *params) {
+            if (!p.defaultValue) continue;
+            for (auto& name : ast::getDeeplyAssignedNames(*p.defaultValue)) {
+                rebound.insert(std::move(name));
+            }
+        }
+    }
+
+    info.slotIsStableFn.assign(info.slotNames.size(), false);
+    info.slotFnIndex.assign(info.slotNames.size(), kNoStableFn);
+    for (const auto& stmt : stmts) {
+        const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmt.get());
+        if (fnDecl == nullptr || fnDecl->isGenerator || fnDecl->isAsync) continue;
+        auto slot = info.slotOf.find(fnDecl->name);
+        if (slot == info.slotOf.end()) continue;
+        if (rebound.contains(fnDecl->name)) continue;
+        if (info.slotIsStableFn[slot->second]) {
+            info.slotIsStableFn[slot->second] = false;
+            continue;
+        }
+        info.slotIsStableFn[slot->second] = true;
+    }
 }
 
 // The plan above's question asked for `emitEnvGet`, which hoists a load of an
@@ -115,10 +146,16 @@ void Lowerer::planScopeRebinds(const std::vector<const ast::Stmt*>& stmts,
 
 void Lowerer::planScopeRebinds(const std::vector<ast::StmtPtr>& stmts,
                                const std::vector<ast::Param>* params, EnvScopeInfo& info) {
-    std::vector<const ast::Stmt*> raw;
-    raw.reserve(stmts.size());
-    for (const auto& s : stmts) raw.push_back(s.get());
-    planScopeRebinds(raw, params, info);
+    info.deeplyAssigned = ast::getDeeplyReboundNames(stmts);
+    if (params != nullptr) {
+        for (const auto& p : *params) {
+            if (!p.defaultValue) continue;
+            for (auto& name : ast::getDeeplyReboundNames(*p.defaultValue)) {
+                info.deeplyAssigned.insert(std::move(name));
+            }
+        }
+    }
+    info.rebindsKnown = true;
 }
 
 // The point at which a slot's function becomes known — and, as a side effect

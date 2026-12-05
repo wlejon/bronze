@@ -22,17 +22,6 @@ namespace bronze::eval::detail {
 
 namespace {
 
-class DirectCalleeVisitor final : public ast::detail::IdentVisitor {
-public:
-    std::unordered_set<std::string> called;
-    void visit(const ast::Call& c) override {
-        if (const auto* id = dynamic_cast<const ast::Ident*>(c.callee.get())) {
-            called.insert(id->name);
-        }
-        ast::detail::IdentVisitor::visit(c);
-    }
-};
-
 // The script's completion value (ECMA-262 16.1.6 ScriptEvaluation, and each
 // statement's own Evaluation) is the value of the last statement that gave
 // one. An expression statement gives its value; if, the loops, switch and
@@ -135,8 +124,7 @@ void recordCompletion(std::vector<ast::StmtPtr>& stmts, const std::string& resNa
     stmts = std::move(out);
 }
 
-std::vector<ast::FunctionDecl*> prepareEvalAstForInference(ast::Module& astModule,
-                                                           const std::string& resName) {
+void prepareEvalAstForInference(ast::Module& astModule, const std::string& resName) {
     if (!resName.empty() && !astModule.body.empty()) {
         // The last statement that can give a value is the one whose value
         // the script completes with.
@@ -171,34 +159,13 @@ std::vector<ast::FunctionDecl*> prepareEvalAstForInference(ast::Module& astModul
             }
         }
     }
-
-    DirectCalleeVisitor callees;
-    for (const auto& stmt : astModule.body) {
-        if (stmt) stmt->accept(callees);
-    }
-    std::vector<ast::FunctionDecl*> temporarilyExported;
-    for (const auto& stmt : astModule.body) {
-        if (auto* fd = dynamic_cast<ast::FunctionDecl*>(stmt.get())) {
-            if (!fd->isExported && !fd->name.empty() &&
-                fd->name.find('.') == std::string::npos &&
-                callees.called.count(fd->name) == 0) {
-                fd->isExported = true;
-                temporarilyExported.push_back(fd);
-            }
-        }
-    }
-    return temporarilyExported;
 }
 
 // The trailing expression's value always goes to the global object, under
 // `resName`, where the host reads it; the unit's other top-level `var`s and
 // function declarations only with EvalOptions::publishTopLevel.
 void exportEvalDeclarations(ast::Module& astModule,
-                            const std::vector<ast::FunctionDecl*>& temporarilyExported,
                             const std::string& resName, bool publishTopLevel) {
-    for (auto* fd : temporarilyExported) {
-        fd->isExported = false;
-    }
     std::vector<ast::StmtPtr> exports;
     for (const auto& stmt : astModule.body) {
         if (auto* vd = dynamic_cast<ast::VarDecl*>(stmt.get())) {
@@ -389,13 +356,14 @@ std::unique_ptr<il::Module> lowerProgram(ast::Module& astModule, const EvalOptio
                                          DiagnosticSink& diags, SourceSet& sources,
                                          bool aheadOfTime) {
     support::PhaseTimer timer(evalTimingsEnabled(), 2);
+    ast::QueryCacheScope queryCache;
     if (options.classicScript) instantiateClassicScripts(astModule, options.classicScriptMarker);
-    auto temporarilyExported = prepareEvalAstForInference(astModule, resName);
+    prepareEvalAstForInference(astModule, resName);
     const std::vector<std::string>& hostGlobals = in.hostGlobals;
 
     types::InferenceResult inferred =
         types::inferForLowering(astModule, hostGlobals.empty() ? nullptr : &hostGlobals);
-    exportEvalDeclarations(astModule, temporarilyExported, resName, options.publishTopLevel);
+    exportEvalDeclarations(astModule, resName, options.publishTopLevel);
     timer.mark("infer");
     reportProgress(options, "infer", 0.60);
 

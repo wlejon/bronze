@@ -59,6 +59,10 @@ struct SectionInputs {
     // Extra IC sites reserved after `module.icSiteCount` for live Tier-2
     // specialization fallback property ICs.
     uint32_t extraIcSites = 0;
+    // False for in-process tiered data images whose descriptors & fn.toString()
+    // metadata are materialized lazily in TieredProgramImage.
+    bool emitDescriptors = true;
+    bool emitSourceEntries = true;
 };
 
 // Appends the bronze-owned sections to `obj`, in place:

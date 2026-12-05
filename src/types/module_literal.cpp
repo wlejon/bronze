@@ -546,6 +546,18 @@ bool inlineShape(const ast::FunctionExpr& fn, const InlineContext& ctx,
 }  // namespace
 
 void ModuleLiteralFacts::scan(const ast::Module& module) {
+    bool hasCandidate = false;
+    for (const auto& stmt : module.body) {
+        const auto* decl = dynamic_cast<const ast::VarDecl*>(stmt.get());
+        if (decl == nullptr || !decl->isConst || decl->name.empty() || decl->pattern) continue;
+        const auto* lit = dynamic_cast<const ast::ObjectLit*>(decl->init.get());
+        if (lit != nullptr && !lit->isModuleNamespace && !lit->props.empty()) {
+            hasCandidate = true;
+            break;
+        }
+    }
+    if (!hasCandidate) return;
+
     ReferenceScan refs;
     module.accept(refs);
     // Compiled ahead of time, bronze refuses `eval` outright; the check is here

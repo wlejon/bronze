@@ -8,6 +8,7 @@
 
 #include "ast/assigned.h"
 #include "ast/queries.h"
+#include "ast/query_walk.h"
 #include "lex/lexer.h"
 #include "modules/graph.h"
 #include "modules/link_internal.h"
@@ -322,6 +323,21 @@ bool canonicalizeBundledClassAliases(ModuleFile& file, DiagnosticSink& diags) {
     auto& body = file.ast->body;
     if (body.size() < 2) return true;
 
+    bool hasCandidate = false;
+    for (const auto& s : body) {
+        const auto* vd = dynamic_cast<const ast::VarDecl*>(s.get());
+        if (!vd || vd->pattern || !vd->init) continue;
+        if (vd->name.rfind("__defNormalProp", 0) == 0 ||
+            vd->name.rfind("__spreadValues", 0) == 0 ||
+            vd->name.rfind("__spreadProps", 0) == 0 ||
+            (vd->isConst && vd->name.size() > 1 && vd->name[0] == '_' &&
+             dynamic_cast<const ast::ClassExpr*>(vd->init.get()) != nullptr)) {
+            hasCandidate = true;
+            break;
+        }
+    }
+    if (!hasCandidate) return true;
+
     std::unordered_map<std::string, size_t> topDeclCount;
     for (const auto& s : body) {
         if (const auto* vd = dynamic_cast<const ast::VarDecl*>(s.get())) {
@@ -521,7 +537,23 @@ bool Linker::run(ast::Module& out) {
         const DynamicImportRewrite dynImports = [this, id](ast::DynamicImportExpr& di) {
             return rewriteDynamicImport(id, di);
         };
-        if (!renameModuleScope(file.ast->body, mi.renames, id, importedBindings, diags_,
+        const bool skipRename =
+            graph_.evaluationOrder.size() == 1 && mi.renames.empty() && mi.imports.empty() &&
+            liveReads_.empty() && [&]() {
+                struct DynImportScan final : ast::detail::IdentVisitor {
+                    bool found = false;
+                    bool cacheableIdentWalk() const noexcept override { return false; }
+                    void mention(const std::string&) override {}
+                    void visit(const ast::DynamicImportExpr&) override { found = true; }
+                } scan;
+                for (const auto& s : file.ast->body) {
+                    if (s) s->accept(scan);
+                    if (scan.found) return false;
+                }
+                return true;
+            }();
+        if (!skipRename &&
+            !renameModuleScope(file.ast->body, mi.renames, id, importedBindings, diags_,
                                &liveReads_, &dynImports)) {
             return false;
         }

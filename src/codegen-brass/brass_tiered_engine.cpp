@@ -244,6 +244,7 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     // one compiled program runs on any number of threads, each with its own
     // globals and caches, as a worker running the same script does.
     backend.setInProcess(true);
+    backend.setRegisterFnSources(false);
     // The inside of eval's "codegen" phase for a tiered program.
     support::PhaseTimer ptimer(support::timingsEnabled(), 4);
     std::vector<uint32_t> globalReadKeys;

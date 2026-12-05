@@ -37,6 +37,15 @@ struct QueryCache {
     std::unordered_map<const std::vector<StmtPtr>*, std::vector<std::string>> scopeDecls;
     std::unordered_map<const std::vector<StmtPtr>*, std::vector<std::string>> hoistedVars;
     std::unordered_map<FreeKey, std::vector<std::string>, FreeKeyHash> freeNames;
+    std::unordered_map<FreeKey, std::vector<std::string>, FreeKeyHash> referencedFn;
+    std::unordered_map<const std::vector<StmtPtr>*, std::vector<std::string>> referencedStmts;
+    std::unordered_map<FreeKey, std::pair<std::vector<std::string>, bool>, FreeKeyHash> reachFn;
+    std::unordered_map<const std::vector<StmtPtr>*, std::vector<std::string>> capturedStmts;
+    std::unordered_map<const std::vector<StmtPtr>*, bool> usesThisBody;
+    std::unordered_map<FreeKey, bool, FreeKeyHash> usesNewTargetFn;
+    std::unordered_map<FreeKey, std::vector<std::string>, FreeKeyHash> deepAssignedFn;
+    std::unordered_map<const std::vector<StmtPtr>*, std::vector<std::string>> deepAssignedStmts;
+    std::unordered_map<const std::vector<StmtPtr>*, std::vector<std::string>> deepReboundStmts;
 };
 
 QueryCache* activeQueryCache() noexcept;
@@ -80,6 +89,32 @@ public:
     // mention sits (FreeNameVisitor, which drops the ones a scope it is
     // inside binds) overrides one function rather than the whole walk.
     virtual void mention(const std::string& name) { names.insert(name); }
+    virtual bool cacheableIdentWalk() const noexcept { return true; }
+
+    void walkFunctionIdent(const std::vector<Param>& params, const std::vector<StmtPtr>& body) {
+        if (cacheableIdentWalk()) {
+            if (QueryCache* cache = activeQueryCache()) {
+                QueryCache::FreeKey key{&body, &params, {}};
+                if (auto it = cache->referencedFn.find(key); it != cache->referencedFn.end()) {
+                    names.insert(it->second.begin(), it->second.end());
+                    return;
+                }
+                IdentVisitor sub;
+                visitParamExprs(params, sub);
+                for (const auto& s : body) {
+                    if (s) s->accept(sub);
+                }
+                std::vector<std::string> vec(sub.names.begin(), sub.names.end());
+                auto [ins, _] = cache->referencedFn.emplace(std::move(key), std::move(vec));
+                names.insert(ins->second.begin(), ins->second.end());
+                return;
+            }
+        }
+        visitParamExprs(params, *this);
+        for (const auto& s : body) {
+            if (s) s->accept(*this);
+        }
+    }
 
     void visit(const NumberLit&) override {}
     void visit(const BigIntLit&) override {}
@@ -180,8 +215,7 @@ public:
     // it mentions is mentioned here; the parameter NAMES are declarations,
     // not references, and are deliberately not recorded.
     void visit(const FunctionExpr& f) override {
-        visitParamExprs(f.params, *this);
-        for (const auto& s : f.body) s->accept(*this);
+        walkFunctionIdent(f.params, f.body);
     }
     void visit(const BlockStmt& b) override {
         for (const auto& s : b.stmts) s->accept(*this);
@@ -271,8 +305,7 @@ public:
     }
     void visit(const FunctionDecl& f) override {
         mention(f.name);
-        visitParamExprs(f.params, *this);
-        for (const auto& s : f.body) s->accept(*this);
+        walkFunctionIdent(f.params, f.body);
     }
     void visit(const Module& m) override {
         for (const auto& s : m.body) s->accept(*this);
@@ -519,6 +552,7 @@ public:
         }
         names.insert(name);
     }
+    bool cacheableIdentWalk() const noexcept override { return false; }
 
     // When set, a bare name called (`f(x)`) is not a mention: the escape test
     // (types/escape.h) asks for the names used in any OTHER position.

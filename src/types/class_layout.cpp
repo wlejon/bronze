@@ -104,7 +104,7 @@ const ast::ClassMethod* constructorOf(const std::vector<ast::ClassMethod>& metho
 
 }  // namespace
 
-void ClassLayoutTable::build(const ast::Module& module, ShapeClassTable& shapes) {
+void ClassLayoutTable::build(const ast::Module& module, ShapeClassTable& shapes, bool harvestTypes) {
     shapes_ = &shapes;
 
     ClassCollector collector;
@@ -160,7 +160,7 @@ void ClassLayoutTable::build(const ast::Module& module, ShapeClassTable& shapes)
 
     // Pass 3: field types. Deferred to its own pass because a field's type can
     // name a class whose own identity is only minted in pass 2.
-    harvestFieldTypes(nullptr);
+    if (harvestTypes) harvestFieldTypes(nullptr);
 }
 
 void ClassLayoutTable::resolve(size_t index, std::set<size_t>& resolving) {

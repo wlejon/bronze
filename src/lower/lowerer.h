@@ -198,7 +198,7 @@ private:
 
     // --- lower.cpp: module skeleton and function bodies ---
     void enterFunctionEnv(const std::vector<ast::Param>& params,
-                          const std::vector<const ast::Stmt*>& body, il::Function& ilFn);
+                          const std::vector<ast::StmtPtr>& body, il::Function& ilFn);
     void planModuleEnv(const std::vector<const ast::Stmt*>& topLevelStmts);
     void openModuleEnv(const std::vector<const ast::Stmt*>& topLevelStmts,
                        il::Function& mainFn);

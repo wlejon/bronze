@@ -1,5 +1,6 @@
 #include "runtime/fn_source.h"
 
+#include <atomic>
 #include <unordered_map>
 
 #include "runtime/rt_state.h"
@@ -21,18 +22,36 @@ struct SourceSlice {
 // immutable read-only image bytes either way, so the duplication is one map
 // entry per function per thread and nothing more.
 thread_local std::unordered_map<const void*, SourceSlice> g_fnSources;
+std::atomic<FnSourceFallback> g_fnSourceFallback{nullptr};
 
 }  // namespace
 
+void setFnSourceFallback(FnSourceFallback cb) {
+    g_fnSourceFallback.store(cb, std::memory_order_release);
+}
+
 std::string_view rtFunctionSourceText(const void* code) {
     auto it = g_fnSources.find(code);
-    if (it == g_fnSources.end()) return {};
-    return std::string_view(it->second.text + it->second.begin, it->second.length);
+    if (it != g_fnSources.end()) {
+        return std::string_view(it->second.text + it->second.begin, it->second.length);
+    }
+    if (auto cb = g_fnSourceFallback.load(std::memory_order_acquire)) {
+        std::string_view text;
+        uint32_t begin = 0;
+        if (cb(code, text, begin)) return text;
+    }
+    return {};
 }
 
 uint32_t rtFunctionSourceBegin(const void* code) {
     auto it = g_fnSources.find(code);
-    return it == g_fnSources.end() ? 0 : it->second.begin;
+    if (it != g_fnSources.end()) return it->second.begin;
+    if (auto cb = g_fnSourceFallback.load(std::memory_order_acquire)) {
+        std::string_view text;
+        uint32_t begin = 0;
+        if (cb(code, text, begin)) return begin;
+    }
+    return 0;
 }
 
 void rtDropModuleFnSources(uint64_t epoch) {

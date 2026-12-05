@@ -923,7 +923,7 @@ InferenceResult inferForLowering(const ast::Module& module,
         }
     }
     result.classLayouts.setMathPristine(!hostOverridesMath && !mathBoundInModule);
-    result.classLayouts.build(module, result.shapes);
+    result.classLayouts.build(module, result.shapes, /*harvestTypes=*/false);
     result.moduleLiterals.scan(module);
     return result;
 }

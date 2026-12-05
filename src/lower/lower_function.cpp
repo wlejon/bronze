@@ -91,11 +91,8 @@ bool Lowerer::lowerBodyWithPlan(const std::vector<ast::Param>& params,
     const bool superState = derivedCtor && pendingSuperState_;
     pendingSuperState_ = false;
 
-    std::vector<const ast::Stmt*> stmts;
-    stmts.reserve(body.size());
-    for (const auto& s : body) stmts.push_back(s.get());
     superStateSlotWanted_ = superState;
-    enterFunctionEnv(params, stmts, ilFn);
+    enterFunctionEnv(params, body, ilFn);
     superStateSlotWanted_ = false;
     if (superState) {
         // `undefined` is unbound; EnvCreate's fill says so already, and this
@@ -205,10 +202,10 @@ bool Lowerer::lowerBodyWithPlan(const std::vector<ast::Param>& params,
     // binding when the scope is entered and the declaration only initializes
     // it.
     if (functionEnvScope_ != SIZE_MAX) {
-        openLexicalBindings(functionEnvScope_, ast::getLexicalDeclarations(stmts),
-                            ast::getDefinitelyAssignedLexicalNames(stmts, &params),
-                            ast::getConstDeclarations(stmts), ilFn);
-        planEnvSlotNativeClasses(functionEnvScope_, stmts);
+        openLexicalBindings(functionEnvScope_, ast::getLexicalDeclarations(body),
+                            ast::getDefinitelyAssignedLexicalNames(body, &params),
+                            ast::getConstDeclarations(body), ilFn);
+        planEnvSlotNativeClasses(functionEnvScope_, body);
     }
 
     // A generator's body stops here until its first `next()`: 15.5.3 binds
@@ -221,6 +218,9 @@ bool Lowerer::lowerBodyWithPlan(const std::vector<ast::Param>& params,
                         Value{emitConstUndefined(ilFn), il::Type::Dynamic}, ilFn);
     }
 
+    std::vector<const ast::Stmt*> stmts;
+    stmts.reserve(body.size());
+    for (const auto& s : body) stmts.push_back(s.get());
     if (!lowerStmtList(stmts, ilFn)) return false;
 
     if (!currentBlockIsTerminated(ilFn)) {

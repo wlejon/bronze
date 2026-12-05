@@ -37,36 +37,40 @@ class TdzScan {
 public:
     std::unordered_set<std::string> exposed;
 
-    void list(const std::vector<StmtPtr>& stmts) {
-        std::vector<const Stmt*> borrowed;
-        borrowed.reserve(stmts.size());
-        for (const auto& s : stmts) borrowed.push_back(s.get());
-        list(borrowed);
+    static const Stmt* rawStmt(const StmtPtr& s) noexcept { return s.get(); }
+    static const Stmt* rawStmt(const Stmt* s) noexcept { return s; }
+    static bool isLexicalDecl(const Stmt* s) noexcept {
+        if (const auto* v = dynamic_cast<const VarDecl*>(s)) return !v->isVar;
+        return dynamic_cast<const ClassDecl*>(s) != nullptr;
     }
 
-    void list(const std::vector<const Stmt*>& stmts) {
-        // Every name the statements SO FAR have mentioned, nested functions
-        // included — a function written above a declaration can be called
-        // above it too.
-        IdentVisitor seen;
-        for (const auto* s : stmts) {
-            if (!s) continue;
-            std::vector<std::string> declared;
-            appendLexicalNames(*s, declared);
-            // Checked BEFORE this statement is folded into `seen`: an
-            // `IdentVisitor` counts a declaration's own name as a mention, so
-            // testing afterwards would report every `const` written in a
-            // straight line as reading itself, and put the whole function's
-            // locals in an environment record.
-            for (const auto& name : declared) {
-                if (seen.names.contains(name) || initializerReads(*s, name)) {
-                    exposed.insert(name);
-                }
-            }
-            s->accept(seen);
+    template <typename StmtList>
+    void list(const StmtList& stmts) {
+        size_t lastLexIdx = SIZE_MAX;
+        for (size_t i = 0; i < stmts.size(); ++i) {
+            const Stmt* s = rawStmt(stmts[i]);
+            if (s && isLexicalDecl(s)) lastLexIdx = i;
         }
-        for (const auto* s : stmts) {
-            if (s) nested(*s);
+        if (lastLexIdx != SIZE_MAX) {
+            // Every name the statements SO FAR have mentioned, nested functions
+            // included — a function written above a declaration can be called
+            // above it too. Stop after the last lexical declaration in this list.
+            IdentVisitor seen;
+            for (size_t i = 0; i <= lastLexIdx; ++i) {
+                const Stmt* s = rawStmt(stmts[i]);
+                if (!s) continue;
+                std::vector<std::string> declared;
+                appendLexicalNames(*s, declared);
+                for (const auto& name : declared) {
+                    if (seen.names.contains(name) || initializerReads(*s, name)) {
+                        exposed.insert(name);
+                    }
+                }
+                if (i < lastLexIdx) s->accept(seen);
+            }
+        }
+        for (const auto& item : stmts) {
+            if (const Stmt* s = rawStmt(item)) nested(*s);
         }
     }
 

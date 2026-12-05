@@ -3,6 +3,7 @@
 #include <unordered_map>
 
 #include "ast/queries.h"
+#include "ast/query_walk.h"
 
 namespace bronze::ast {
 namespace {
@@ -424,6 +425,26 @@ private:
     // binding of the same name for the scope they cover.
     void descendIntoFunction(const std::string& ownName, const std::vector<Param>& params,
                              const std::vector<StmtPtr>& body) {
+        if (deep_ && !onlyInsideTry_) {
+            if (detail::QueryCache* cache = detail::activeQueryCache()) {
+                detail::QueryCache::FreeKey key{&body, &params, ownName};
+                if (auto it = cache->deepAssignedFn.find(key); it != cache->deepAssignedFn.end()) {
+                    for (const std::string& n : it->second) record(n);
+                    return;
+                }
+                AssignedVisitor sub(/*onlyInsideTry=*/false, /*deep=*/true, /*skipDeclarations=*/false);
+                sub.descendIntoFunctionUncached(ownName, params, body);
+                std::vector<std::string> vec(sub.assigned.begin(), sub.assigned.end());
+                auto [ins, _] = cache->deepAssignedFn.emplace(std::move(key), std::move(vec));
+                for (const std::string& n : ins->second) record(n);
+                return;
+            }
+        }
+        descendIntoFunctionUncached(ownName, params, body);
+    }
+
+    void descendIntoFunctionUncached(const std::string& ownName, const std::vector<Param>& params,
+                                     const std::vector<StmtPtr>& body) {
         ShadowGuard paramGuard(*this);
         paramGuard.add(ownName);
         for (const auto& p : params) {
@@ -508,6 +529,18 @@ std::unordered_set<std::string> getDeeplyAssignedNames(const Node& node) {
 }
 
 std::unordered_set<std::string> getDeeplyAssignedNames(const std::vector<StmtPtr>& stmts) {
+    if (stmts.empty()) return {};
+    if (detail::QueryCache* cache = detail::activeQueryCache()) {
+        if (auto it = cache->deepAssignedStmts.find(&stmts); it != cache->deepAssignedStmts.end()) {
+            return std::unordered_set<std::string>(it->second.begin(), it->second.end());
+        }
+        AssignedVisitor v{/*onlyInsideTry=*/false, /*deep=*/true};
+        for (const auto& s : stmts) {
+            if (s) s->accept(v);
+        }
+        cache->deepAssignedStmts.emplace(&stmts, std::vector<std::string>(v.assigned.begin(), v.assigned.end()));
+        return v.assigned;
+    }
     AssignedVisitor v{/*onlyInsideTry=*/false, /*deep=*/true};
     for (const auto& s : stmts) {
         if (s) s->accept(v);
@@ -530,6 +563,18 @@ std::unordered_set<std::string> getDeeplyReboundNames(const Node& node) {
 }
 
 std::unordered_set<std::string> getDeeplyReboundNames(const std::vector<StmtPtr>& stmts) {
+    if (stmts.empty()) return {};
+    if (detail::QueryCache* cache = detail::activeQueryCache()) {
+        if (auto it = cache->deepReboundStmts.find(&stmts); it != cache->deepReboundStmts.end()) {
+            return std::unordered_set<std::string>(it->second.begin(), it->second.end());
+        }
+        AssignedVisitor v{/*onlyInsideTry=*/false, /*deep=*/true, /*skipDeclarations=*/true};
+        for (const auto& s : stmts) {
+            if (s) s->accept(v);
+        }
+        cache->deepReboundStmts.emplace(&stmts, std::vector<std::string>(v.assigned.begin(), v.assigned.end()));
+        return v.assigned;
+    }
     AssignedVisitor v{/*onlyInsideTry=*/false, /*deep=*/true, /*skipDeclarations=*/true};
     for (const auto& s : stmts) {
         if (s) s->accept(v);

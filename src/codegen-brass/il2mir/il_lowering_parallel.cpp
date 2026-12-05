@@ -40,18 +40,19 @@ void IlLowering::init_worker_from(const IlLowering& parent, const BronzeModuleAS
     }
 }
 
-bool IlLowering::lower_functions_parallel(const BronzeModuleAST& ast, Module& mod) {
+bool IlLowering::lower_functions_parallel(const BronzeModuleAST& ast, Module& mod,
+                                          const std::vector<size_t>* subset) {
     // 1. Pre-record inline scopes serially in deterministic module order so
     //    workers never mutate mod.debug_context().
     precomputed_inline_scopes_.clear();
     precomputed_inline_scopes_.resize(ast.functions.size());
-    for (size_t i = 0; i < ast.functions.size(); ++i) {
-        if (resolved_names_[i].empty()) continue;
+    auto precompute_scope = [&](size_t i) {
+        if (resolved_names_[i].empty()) return;
         const BronzeFunction& fn_ast = ast.functions[i];
-        if (fn_ast.blocks.empty() && !fn_ast.body_deferred) continue;
-        if (options_.companion && !options_.is_interpreted(i)) continue;
-        if (!options_.companion && options_.is_interpreted(i)) continue;
-        if (fn_ast.inline_scopes.empty()) continue;
+        if (fn_ast.blocks.empty() && !fn_ast.body_deferred) return;
+        if (options_.companion && !options_.is_interpreted(i)) return;
+        if (!options_.companion && options_.is_interpreted(i)) return;
+        if (fn_ast.inline_scopes.empty()) return;
         auto& ids = precomputed_inline_scopes_[i];
         ids.reserve(fn_ast.inline_scopes.size());
         for (const BronzeFunction::InlineScope& scope : fn_ast.inline_scopes) {
@@ -62,22 +63,34 @@ bool IlLowering::lower_functions_parallel(const BronzeModuleAST& ast, Module& mo
             ids.push_back(mod.debug_context().record_inlined_scope(
                 scope.callee, DebugLoc(fileId, scope.line, scope.column, parent), parent));
         }
+    };
+    if (subset) {
+        for (size_t i : *subset) precompute_scope(i);
+    } else {
+        for (size_t i = 0; i < ast.functions.size(); ++i) precompute_scope(i);
     }
 
     // 2. Collect work items and block weights (heaviest-first scheduling).
     std::vector<size_t> fn_indices;
     std::vector<size_t> weights;
-    fn_indices.reserve(ast.functions.size());
-    weights.reserve(ast.functions.size());
     size_t total_blocks = 0;
-    for (size_t i = 0; i < ast.functions.size(); ++i) {
-        if (resolved_names_[i].empty()) continue;
-        if (ast.functions[i].blocks.empty() && !ast.functions[i].body_deferred) continue;
-        if (options_.companion && !options_.is_interpreted(i)) continue;
+    auto add_item = [&](size_t i) {
+        if (resolved_names_[i].empty()) return;
+        if (ast.functions[i].blocks.empty() && !ast.functions[i].body_deferred) return;
+        if (options_.companion && !options_.is_interpreted(i)) return;
         fn_indices.push_back(i);
         const size_t w = ast.functions[i].blocks.size() + 1;
         weights.push_back(w);
         total_blocks += w;
+    };
+    if (subset) {
+        fn_indices.reserve(subset->size());
+        weights.reserve(subset->size());
+        for (size_t i : *subset) add_item(i);
+    } else {
+        fn_indices.reserve(ast.functions.size());
+        weights.reserve(ast.functions.size());
+        for (size_t i = 0; i < ast.functions.size(); ++i) add_item(i);
     }
 
     const size_t threads = brass::threads_for_work(options_.build_threads, fn_indices.size(), total_blocks, 256);
