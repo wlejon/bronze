@@ -85,6 +85,7 @@ ExprKey loadKey(il::Op loadOp, il::Type type, const Location& where) {
             inst.immI32 = static_cast<int32_t>(where.a);
             break;
         case Place::Elem:
+        case Place::TypedElem:
             if (where.index == kNoValue) {
                 inst.operands = {where.base};
                 inst.keyIndex = static_cast<uint32_t>(where.a);

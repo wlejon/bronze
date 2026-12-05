@@ -141,6 +141,7 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             res_val = with_alias_class(
                 b.build_load(Type::i64(), object_address(b, bits(0)), BRONZE_ABI_OBJ_SHAPE_OFFSET),
                 kShapeWordAliasClass);
+            if (auto* li = res_val->defining_instruction()) li->set_non_trapping_load(true);
             return true;
         }
         // ptr = shape.cell <n>: word n of the module's shape cells, which only
@@ -337,10 +338,11 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
         // for a value above NUMBER_MAX the write barrier on that address.
         case BronzeOp::SlotStore: {
             if (!need(2)) return false;
-            Value* addr = slot_address(b, object_address(b, bits(0)), inst.imm_i64);
+            const bool no_barrier = (inst.imm_i64 & kSlotStoreNoBarrier) != 0;
+            Value* addr = slot_address(b, object_address(b, bits(0)), inst.imm_i64 & ~kSlotStoreNoBarrier);
             Value* v = bits(1);
             const bool primitive = is_primitive_value(inst.operands[1]) || prop_lowering_.is_known_non_ref(v);
-            prop_lowering_.store_value(b, addr, v, kObjectSlotAliasClass, !primitive);
+            prop_lowering_.store_value(b, addr, v, kObjectSlotAliasClass, !no_barrier && !primitive);
             return true;
         }
         // bool = is.i32 %v: an IEEE-754 double that is integral, in int32

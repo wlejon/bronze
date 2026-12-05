@@ -170,6 +170,9 @@ std::unique_ptr<TieredProgramImage> TieredProgramImage::load(const brass::object
     dataSyms.reserve(image.symbols.size() + 1);
     for (const auto& sym : image.symbols) {
         if (sym.section_index < 0) continue;
+        // Per-function descriptor symbols are resolved only via `data` (TieredProgramImage::descriptorOf),
+        // never referenced by MIR code; skipping them halves external symbol registrations on large modules.
+        if (sym.name.find("__bronze_fn_desc_") != std::string::npos) continue;
         if (void* addr = data.get_symbol_address(sym.name)) dataSyms.emplace_back(sym.name, addr);
     }
     // The entry's key table under the name il2mir gives it for a default

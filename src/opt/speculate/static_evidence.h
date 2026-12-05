@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -30,6 +31,11 @@ public:
     bool isEligible(uint32_t fn) const {
         return fn < eligible_.size() && eligible_[fn] != 0;
     }
+    bool hasLoops(uint32_t fn) const {
+        return fn < fnHasLoops_.size() && fnHasLoops_[fn] != 0;
+    }
+    std::set<std::string> provenNumberSlotKeys() const;
+    void setNumberKeys(std::set<std::string> keys) { numberKeys_ = std::move(keys); }
 
     enum ValTag : uint8_t {
         TagUnknown = 0,
@@ -167,9 +173,11 @@ private:
     std::unordered_map<uint32_t, PropFact> propFacts_;
     std::unordered_map<uint32_t, MethodFact> protoMethods_;
     std::vector<uint8_t> fnHasBigInt_;
+    std::vector<uint8_t> fnHasLoops_;
     std::vector<uint8_t> eligible_;
     std::vector<uint8_t> isHelper_;
     std::vector<uint8_t> calledInLoop_;
+    std::set<std::string> numberKeys_;
     std::vector<int32_t> fnReturnViewKind_;
     std::unordered_map<uint64_t, int32_t> fnReturnObjFieldViews_;     // (fn << 32) | keyIdx
     std::unordered_map<uint64_t, uint32_t> fnReturnObjFieldMethods_;  // (fn << 32) | keyIdx

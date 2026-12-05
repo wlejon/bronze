@@ -181,7 +181,9 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
                     Value* addr = b.build_add(base, b.build_iconst_i64(kBronzeHdrBytes + 8 * static_cast<int64_t>(i)));
                     const bool primitive =
                         is_primitive_value(inst.operands[i]) || prop_lowering_.is_known_non_ref(opd[i]);
-                    prop_lowering_.store_value(b, addr, opd[i], kBoxedElementAliasClass, !primitive);
+                    // Small array literals (n <= 64) are freshly allocated in young eden with
+                    // zero GC points before element initialization, so no write barrier is needed.
+                    prop_lowering_.store_value(b, addr, opd[i], kBoxedElementAliasClass, (n > 64) && !primitive);
                 }
                 // A literal whose every element is a Number is born NUMBERS
                 // (runtime/array.h): n compares here, where the first read
@@ -200,7 +202,8 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
                     // stored, not read back and or-ed: a 32-bit reload of
                     // the 64-bit word the allocation just stored stalled.
                     Value* numbers = b.build_select(all, b.build_iconst_i32(BRONZE_ABI_ARRAY_BIT_NUMBERS), b.build_iconst_i32(0));
-                    b.build_store(Type::i32(), ptr, BRONZE_ABI_ARRAY_BITS_OFFSET, numbers);
+                    b.build_store(Type::i32(), ptr, BRONZE_ABI_ARRAY_BITS_OFFSET, numbers)
+                        ->set_alias_class(kArrayHeaderAliasClass);
                     constexpr int32_t kNumBlockLow = static_cast<int32_t>(
                         (uint32_t{BRONZE_ABI_OBJ_FLAGS_NUMBER_BLOCK} << 16) | uint32_t{BRONZE_ABI_TAG_OBJECT});
                     constexpr int32_t kValBlockLow = static_cast<int32_t>(

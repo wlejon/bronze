@@ -363,7 +363,7 @@ private:
     static void addForwardedParams(const std::vector<ast::Param>& params, const std::vector<ast::StmtPtr>& body,
                                    il::Function& fn);
     static bool listHasSpread(const std::vector<ast::ExprPtr>& list);
-    static constexpr size_t kFixedArgOperandLimit = 16;
+    static constexpr size_t kFixedArgOperandLimit = 64;
     static bool argsTakeArrayPath(const std::vector<ast::ExprPtr>& args);
     Value emitValuesAsArray(const std::vector<il::ValueId>& values, il::Function& ilFn);
     std::optional<Value> lowerListToArray(const std::vector<ast::ExprPtr>& list,

@@ -819,12 +819,64 @@ il2mir::BronzeFunction convertFunction(const il::Function& fn, size_t fnIdx,
                 bblk.params.push_back({p.id, mapType(p.type)});
             }
 
+            auto isGcFreeForYoungSlot = [](const il::Instruction& ins) -> bool {
+                switch (ins.op) {
+                    case il::Op::ConstI32:
+                    case il::Op::ConstF64:
+                    case il::Op::ConstBool:
+                    case il::Op::ConstNull:
+                    case il::Op::ConstUndefined:
+                    case il::Op::UnboxI32:
+                    case il::Op::UnboxF64:
+                    case il::Op::I32ToF64:
+                    case il::Op::IsObject:
+                    case il::Op::IsNumber:
+                    case il::Op::IsI32:
+                    case il::Op::IsNullish:
+                    case il::Op::IsHole:
+                    case il::Op::LoadShape:
+                    case il::Op::ShapeCell:
+                    case il::Op::ShapeIn:
+                    case il::Op::PtrEq:
+                    case il::Op::ShapeStore:
+                    case il::Op::SlotLoad:
+                    case il::Op::SlotStore:
+                    case il::Op::EnvGet:
+                    case il::Op::ModuleEnvGet:
+                    case il::Op::ResumePoint:
+                        return true;
+                    case il::Op::Box:
+                        return ins.boxType == il::Type::F64 || ins.boxType == il::Type::I32 ||
+                               ins.boxType == il::Type::Bool;
+                    default:
+                        return false;
+                }
+            };
+            std::vector<il::ValueId> youngReceivers;
             bblk.instructions.reserve(block.instructions.size());
             for (const auto& inst : block.instructions) {
                 if (globalReadKeys && inst.op == il::Op::GlobalGet) {
                     globalReadKeys->push_back(inst.keyIndex);
                 }
-                bblk.instructions.push_back(lowerInstruction(inst, ctx));
+                il2mir::BronzeInstruction lowered = lowerInstruction(inst, ctx);
+                if (inst.op == il::Op::CreateObject || inst.op == il::Op::CreateThis) {
+                    youngReceivers.clear();
+                    const bool pretenured =
+                        inst.slowSite != il::Instruction::kNoSlowSite &&
+                        std::find(ctx.module.pretenureSites.begin(), ctx.module.pretenureSites.end(),
+                                  inst.slowSite) != ctx.module.pretenureSites.end();
+                    if (!pretenured && inst.result != il::kNoValue) {
+                        youngReceivers.push_back(inst.result);
+                    }
+                } else if (inst.op == il::Op::SlotStore && !youngReceivers.empty() && !inst.operands.empty() &&
+                           inst.immI32 >= 0 && inst.immI32 < BRONZE_ABI_OBJ_OVERFLOW_SLOT &&
+                           std::find(youngReceivers.begin(), youngReceivers.end(), inst.operands[0]) !=
+                               youngReceivers.end()) {
+                    lowered.imm_i64 |= il2mir::kSlotStoreNoBarrier;
+                } else if (!isGcFreeForYoungSlot(inst)) {
+                    youngReceivers.clear();
+                }
+                bblk.instructions.push_back(std::move(lowered));
             }
             bfn.blocks.push_back(std::move(bblk));
         }

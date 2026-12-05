@@ -514,6 +514,9 @@ std::string textOf(const Module& m) {
     for (const auto& [index, site] : m.ics) {
         for (const Fact& f : site.facts) receivers.insert(f.receiver);
     }
+    for (const auto& [index, receiver] : m.last) {
+        if (!receiver.empty()) receivers.insert(receiver);
+    }
     const auto rows = [&](const Kept& kept, const char* heldRow, const char* otherRow) {
         for (const std::string& receiver : receivers) {
             const auto it = kept.held.find(receiver);

@@ -113,6 +113,40 @@ std::set<std::string> numberSlotKeys(const spec::Harvest& harvest, const il::Mod
     return keys;
 }
 
+std::set<std::string> filterStaticNumberSlotKeys(const std::set<std::string>& candidates, const il::Module& module,
+                                                 const spec::Harvest* harvest) {
+    if (candidates.empty()) return {};
+    const std::unordered_set<std::string> named(module.keyConstants.begin(), module.keyConstants.end());
+    std::unordered_set<std::string> storedOther;
+    for (uint32_t k : keysStoredNonNumbers(module)) {
+        if (k < module.keyConstants.size()) storedOther.insert(module.keyConstants[k]);
+    }
+    std::unordered_set<std::string> harvestedShapeKeys;
+    if (harvest != nullptr) {
+        auto collectShapeKeys = [&](const std::string& name) {
+            size_t open = 0;
+            std::vector<std::string> list;
+            if (!splitKeys(name, open, list)) return;
+            for (const std::string& k : list) {
+                if (plainKey(k)) harvestedShapeKeys.insert(k);
+            }
+        };
+        for (const auto& [index, site] : harvest->ics) {
+            for (const spec::HarvestWay& way : site.ways) collectShapeKeys(way.receiver);
+        }
+        for (const auto& [index, name] : harvest->last) collectShapeKeys(name);
+    }
+    std::set<std::string> out;
+    for (const std::string& key : candidates) {
+        if (!plainKey(key) || named.count(key) == 0 || storedOther.count(key) != 0) continue;
+        if (harvest != nullptr) {
+            if (harvest->mixed.count(key) != 0 || harvestedShapeKeys.count(key) != 0) continue;
+        }
+        out.insert(key);
+    }
+    return out;
+}
+
 spec::Harvest spellNumberSlots(const spec::Harvest& harvest, const std::set<std::string>& keys) {
     spec::Harvest out = harvest;
     if (keys.empty()) return out;

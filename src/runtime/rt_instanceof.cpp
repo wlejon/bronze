@@ -238,11 +238,14 @@ void fillCell(uint64_t* cell, uint64_t ctorBits, const Shape* inst,
 }
 
 bool ctorAllowsStubCell(const FunctionHeader* fn) noexcept {
-    if (fn->instance_shape == nullptr || fn->instance_shape->isDictionary() || !fn->prototype.isObject() ||
-        fn->instance_shape->prototypeValue().rawBits() != fn->prototype.rawBits()) {
-        return false;
+    if (!fn->prototype.isObject()) return false;
+    if (fn->instance_shape != nullptr) {
+        if (fn->instance_shape->isDictionary() ||
+            fn->instance_shape->prototypeValue().rawBits() != fn->prototype.rawBits()) {
+            return false;
+        }
     }
-    if (!fn->isNativeCode()) return true;
+    if (!fn->isNativeCode()) return fn->instance_shape != nullptr;
     const Value ctor = Value::fromObject(const_cast<FunctionHeader*>(fn));
     if (Value target, boundThis, boundArgs; rtBoundFunctionState(ctor, target, boundThis, boundArgs)) {
         return false;
@@ -265,7 +268,7 @@ bool instanceofImpl(uint64_t objBits, uint64_t ctorBits, uint64_t* cell) {
     if (ctorVal.isObject() && ctorVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
         const auto* ctorFn = ctorVal.asObject<FunctionHeader>();
         const Shape* ctorInst = ctorFn->instance_shape;
-        if (ctorAllowsStubCell(ctorFn)) {
+        if (ctorInst != nullptr && ctorAllowsStubCell(ctorFn)) {
             bool propsOk = false;
             const Shape* ctorProps = ctorStaticsKey(ctorFn, propsOk);
             if (propsOk) {
@@ -342,24 +345,40 @@ bool instanceofImpl(uint64_t objBits, uint64_t ctorBits, uint64_t* cell) {
             }
             if (cur->parent.isUndefined()) {
                 const bool answer = rtOrdinaryHasInstance(ctorRoot.get(), objRoot.get());
+                if (cell != nullptr) {
+                    const auto* fn0 = ctorRoot.get().asObject<FunctionHeader>();
+                    if (!fn0->prototype.isObject() && !fn0->prototype_assigned && fn0->hasPrototypeProperty()) {
+                        rtEnsureFunctionPrototype(ctorRoot);
+                    }
+                }
                 const auto* liveCtor = ctorRoot.get().asObject<FunctionHeader>();
                 const Shape* fillInst = liveCtor->instance_shape;
                 bool fillPropsOk = false;
                 const Shape* fillProps = ctorStaticsKey(liveCtor, fillPropsOk);
-                const bool ctorCacheable = fillPropsOk && ancestorsMarked && ctorAllowsStubCell(liveCtor);
-                const bool objChainOk = ctorCacheable && objectChainCacheable(objRoot.get(), liveCtor->prototype);
-                if (cell != nullptr && ctorCacheable && rtTls()->proto_epoch == epochBefore) {
+                const Shape* ctorSh = liveCtor->shape;
+                const bool cellPropsOk = ctorSh != nullptr &&
+                                         (ctorSh->prototypeValue().isObject() || liveCtor->parent.isUndefined());
+                const bool allowsCell = ancestorsMarked && ctorAllowsStubCell(liveCtor);
+                const bool cellCtorOk = cellPropsOk && allowsCell;
+                const bool cellChainOk = cellCtorOk && objectChainCacheable(objRoot.get(), liveCtor->prototype);
+                if (cell != nullptr && cellCtorOk && rtTls()->proto_epoch == epochBefore) {
                     const Shape* memoShape = nullptr;
-                    if (objChainOk && objRoot.get().isObject()) {
+                    if (cellChainOk && objRoot.get().isObject()) {
                         const auto* hdr = objRoot.get().asObject<HeapObjectHeader>();
                         if (isBareArray(hdr)) memoShape = rtArrayShape();
-                        else if (hdr->flags == HeapKind::Plain || hdr->flags == HeapKind::TypedArray) {
+                        else if (hdr->flags == HeapKind::Plain || hdr->flags == HeapKind::TypedArray ||
+                                 hdr->flags == HeapKind::RegExp) {
                             memoShape = objRoot.get().asObject<ObjectHeader>()->shape;
                         }
                     }
-                    fillCell(cell, ctorRoot.get().rawBits(), fillInst, memoShape, answer);
+                    if (fillInst != nullptr ||
+                        (!answer && (!objRoot.get().isObject() || memoShape != nullptr))) {
+                        fillCell(cell, ctorRoot.get().rawBits(), fillInst, memoShape, answer);
+                    }
                 }
-                if (objChainOk) {
+                const bool objChainOk = fillPropsOk && allowsCell &&
+                                        objectChainCacheable(objRoot.get(), liveCtor->prototype);
+                if (objChainOk && fillInst != nullptr) {
                     {
                         const Shape* fillObjShape = nullptr;
                         if (objRoot.get().isObject()) {

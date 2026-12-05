@@ -506,4 +506,30 @@ extern "C" uint64_t bronze_fast_string_substring(uint64_t thisBits, uint64_t sta
     return bronze_string_substring(0, thisBits, 2, argv);
 }
 
+extern "C" uint64_t bronze_fast_string_substr(uint64_t thisBits, uint64_t startBits, uint64_t lenBits) {
+    const Value self(thisBits);
+    const Value lenVal(lenBits);
+    double startArg = 0.0;
+    if (self.isString() && plainPosition(Value(startBits), startArg) &&
+        (lenVal.isNumber() || lenVal.isUndefined())) {
+        const size_t size = self.asString<StringHeader>()->getLength();
+        double start = startArg;
+        if (std::isinf(start) && start < 0.0) {
+            start = 0.0;
+        } else if (start < 0.0) {
+            start = std::max(static_cast<double>(size) + start, 0.0);
+        } else {
+            start = std::min(start, static_cast<double>(size));
+        }
+        const double len = lenVal.isUndefined() ? static_cast<double>(size) : toInteger(lenVal.asNumber());
+        if (len <= 0.0 || std::isnan(len)) return rtMakeString("").rawBits();
+        const uint32_t intStart = static_cast<uint32_t>(start);
+        const uint32_t intLength = static_cast<uint32_t>(std::min(len, static_cast<double>(size - intStart)));
+        Rooted<Value> str{self};
+        return directSlice(str, intStart, intStart + intLength).rawBits();
+    }
+    const uint64_t argv[2] = {startBits, lenBits};
+    return stringSubstr(0, thisBits, 2, argv);
+}
+
 }  // namespace bronze::runtime::string_detail

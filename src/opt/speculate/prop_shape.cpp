@@ -186,11 +186,30 @@ void emitSlotDispatch(GuardBuilder& b, const SitePlan& plan, ValueId object,
         if (groups.size() == 1) b.jump(accesses[0]);
     } else {
         const BlockId miss = other != il::kNoBlock ? other : b.genericArm(join, {}, true);
+        BlockId coldSlot = il::kNoBlock;
+        if (!b.context().optimistic && b.context().hasOptimisticTwin && result &&
+            b.site().op == il::Op::PropGet && groups.size() == 1 &&
+            b.site().keyIndex < b.context().module.keyConstants.size()) {
+            coldSlot = b.newBlock();
+            b.context().speculated.blocks[coldSlot].cold = true;
+        }
+        const BlockId tailMiss = coldSlot != il::kNoBlock ? coldSlot : miss;
         for (size_t i = 0; i < plan.shapes.size(); ++i) {
             const bool last = i + 1 == plan.shapes.size();
-            const BlockId next = last ? miss : b.newBlock();
+            const BlockId next = last ? tailMiss : b.newBlock();
             b.branch(emitShapeIs(b, shape, plan.shapes[i].key), groupOf(plan.shapes[i].key), {}, next, {});
             if (!last) b.moveTo(next);
+        }
+        if (coldSlot != il::kNoBlock) {
+            b.moveTo(coldSlot);
+            il::Instruction test;
+            test.op = il::Op::ShapeHasOwn;
+            test.type = il::Type::Bool;
+            test.operands = {shape};
+            test.immI32 = (reprs[0].slot << il::kHasOwnSlotShift) |
+                          (reprs[0].allNumber ? il::kHasOwnNumber : 0);
+            test.keyIndex = b.site().keyIndex;
+            b.branch(b.emitInst(std::move(test)), accesses[0], {}, miss, {});
         }
     }
     for (size_t g = 0; g < groups.size(); ++g) {

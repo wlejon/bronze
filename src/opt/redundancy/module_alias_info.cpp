@@ -430,6 +430,28 @@ ModuleAliasInfo::ModuleAliasInfo(const il::Module& module) {
             }
         }
     }
+
+    typedArrayCtorKeys_.assign(module.keyConstants.size(), 0);
+    if (module.arrayPinned) {
+        for (size_t k = 0; k < module.keyConstants.size(); ++k) {
+            const std::string& name = module.keyConstants[k];
+            if (name == "Int8Array" || name == "Uint8Array" || name == "Uint8ClampedArray" ||
+                name == "Int16Array" || name == "Uint16Array" || name == "Int32Array" ||
+                name == "Uint32Array" || name == "Float32Array" || name == "Float64Array") {
+                typedArrayCtorKeys_[k] = 1;
+            }
+        }
+        for (const il::Function& fn : module.functions) {
+            for (const il::Block& block : fn.blocks) {
+                for (const il::Instruction& inst : block.instructions) {
+                    if ((inst.op == Op::PropSet || inst.op == Op::DefineOwnAttr) &&
+                        inst.keyIndex < typedArrayCtorKeys_.size()) {
+                        typedArrayCtorKeys_[inst.keyIndex] = 0;
+                    }
+                }
+            }
+        }
+    }
 }
 
 bool ModuleAliasInfo::isDistinctSlot(uint32_t envIndex) const {
@@ -455,6 +477,10 @@ bool ModuleAliasInfo::isIdentityOnlySlot(uint32_t envIndex, bool readIsImmutable
     if (envIndex >= idModSlots_.size() || !idModSlots_[envIndex]) return false;
     if (readIsImmutable) return true;
     return envIndex < idDepthBad_.size() && !idDepthBad_[envIndex];
+}
+
+bool ModuleAliasInfo::isPinnedTypedArrayCtorKey(uint32_t keyIndex) const {
+    return keyIndex < typedArrayCtorKeys_.size() && typedArrayCtorKeys_[keyIndex] != 0;
 }
 
 }  // namespace bronze::opt::redundancy

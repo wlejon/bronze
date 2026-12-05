@@ -44,6 +44,7 @@ inline constexpr FastEntry kFastEntries[] = {
     {"startsWith", "bronze_fast_string_starts_with", FastReceiver::String, 2, "String.prototype.startsWith"},
     {"slice", "bronze_fast_string_slice", FastReceiver::String, 2, "String.prototype.slice"},
     {"substring", "bronze_fast_string_substring", FastReceiver::String, 2, "String.prototype.substring"},
+    {"substr", "bronze_fast_string_substr", FastReceiver::String, 2, "String.prototype.substr"},
     {"split", "bronze_fast_string_split", FastReceiver::String, 2, "String.prototype.split"},
     {"trim", "bronze_fast_string_trim", FastReceiver::String, 0, "String.prototype.trim"},
     {"toString", "bronze_fast_number_to_string", FastReceiver::Number, 1, "Number.prototype.toString"},

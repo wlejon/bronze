@@ -147,14 +147,21 @@ void PropertyLoweringHelper::lower_string_elem_get_fast(Builder& b, Value* obj, 
     constexpr uint64_t kPayloadLimit = uint64_t{1} << 48;
     BasicBlock* at = b.current_block();
     BasicBlock* bb_s = b.append_block(prefix + "_str");
-    BasicBlock* bb_latin1 = b.append_block(prefix + "_sl1");
+    BasicBlock* bb_in = b.append_block(prefix + "_sin");
     BasicBlock* bb_view = b.append_block(prefix + "_sview");
     BasicBlock* bb_flat = b.append_block(prefix + "_sflat");
+    BasicBlock* bb_l1 = b.append_block(prefix + "_sl1");
+    BasicBlock* bb_u16 = b.append_block(prefix + "_su16");
+    BasicBlock* bb_lookup = b.append_block(prefix + "_slk");
     bb_s->set_cold();
-    bb_latin1->set_cold();
+    bb_in->set_cold();
     bb_view->set_cold();
     bb_flat->set_cold();
+    bb_l1->set_cold();
+    bb_u16->set_cold();
+    bb_lookup->set_cold();
     Value* data_str = b.add_block_param(bb_flat, Type::i64());
+    Value* ch_param = b.add_block_param(bb_lookup, Type::i64());
 
     b.position_at_end(at);
     Value* sptr = b.build_xor(obj, iconst(b, kStringTagBits));
@@ -170,10 +177,10 @@ void PropertyLoweringHelper::lower_string_elem_get_fast(Builder& b, Value* obj, 
     Value* tls_ptr = (mod && mod->pinned_tls_register()) ? b.build_pinned_tls_read()
                                                          : b.build_call("bronze_tls_block_addr", Type::i64(), {});
     Value* tbl = b.build_load(Type::i64(), tls_ptr, BRONZE_TLS_LATIN1_CHAR_TABLE_OFF);
-    Value* ok = b.build_and(b.build_ult(idx32, slen), b.build_and(is_l1, b.build_ne(tbl, iconst(b, 0))));
-    b.build_br_if(ok, bb_latin1, bb_slow);
+    Value* ok = b.build_and(b.build_ult(idx32, slen), b.build_ne(tbl, iconst(b, 0)));
+    b.build_br_if(ok, bb_in, bb_slow);
 
-    b.position_at_end(bb_latin1);
+    b.position_at_end(bb_in);
     Value* hdr0 = b.build_load(Type::i32(), sptr, 0);
     Value* is_view =
         b.build_ne(b.build_and(hdr0, b.build_iconst_i32(BRONZE_ABI_STRING_VIEW_BIT << 16)), b.build_iconst_i32(0));
@@ -184,9 +191,21 @@ void PropertyLoweringHelper::lower_string_elem_get_fast(Builder& b, Value* obj, 
     b.build_br(bb_flat, {buf});
 
     b.position_at_end(bb_flat);
-    Value* ch = b.build_zext_i64(b.build_load(Type::i8(), b.build_add(data_str, b.build_zext_i64(idx32)),
-                                              BRONZE_ABI_STRING_DATA_OFFSET));
-    Value* ch_ptr = b.build_load(Type::i64(), b.build_add(tbl, b.build_shl(ch, iconst(b, 3))), 0);
+    Value* idx64 = b.build_zext_i64(idx32);
+    b.build_br_if(is_l1, bb_l1, bb_u16);
+
+    b.position_at_end(bb_l1);
+    Value* ch8 = b.build_zext_i64(b.build_load(Type::i8(), b.build_add(data_str, idx64),
+                                               BRONZE_ABI_STRING_DATA_OFFSET));
+    b.build_br(bb_lookup, {ch8});
+
+    b.position_at_end(bb_u16);
+    Value* ch16 = b.build_zext_i64(b.build_load(Type::i16(), b.build_add(data_str, b.build_shl(idx64, iconst(b, 1))),
+                                                BRONZE_ABI_STRING_DATA_OFFSET));
+    b.build_br_if(b.build_ult(ch16, iconst(b, 256)), bb_lookup, {ch16}, bb_slow, {});
+
+    b.position_at_end(bb_lookup);
+    Value* ch_ptr = b.build_load(Type::i64(), b.build_add(tbl, b.build_shl(ch_param, iconst(b, 3))), 0);
     b.build_br(bb_merge, {b.build_or(ch_ptr, iconst(b, kStringTagBits))});
 }
 

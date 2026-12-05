@@ -630,6 +630,7 @@ void StaticEvidence::scanModuleFacts() {
 
 void StaticEvidence::selectEligibleFunctions() {
     const size_t numFns = module_.functions.size();
+    fnHasLoops_.assign(numFns, 0);
     eligible_.assign(numFns, 0);
     isHelper_.assign(numFns, 0);
     calledInLoop_.assign(numFns, 0);
@@ -653,6 +654,7 @@ void StaticEvidence::selectEligibleFunctions() {
         const DomTree dom(cfg);
         const LoopForest loops(cfg, dom);
         const bool hasLoops = !loops.loops().empty();
+        if (hasLoops) fnHasLoops_[f] = 1;
         if (!hasLoops && (!allowNonLoopHelpers_ || compactForJit_ || fnInstCount < 20 || fnInstCount > 400)) continue;
 
         std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
@@ -768,6 +770,21 @@ void StaticEvidence::selectEligibleFunctions() {
         }
         helperQueue = std::move(nextQueue);
     }
+}
+
+std::set<std::string> StaticEvidence::provenNumberSlotKeys() const {
+    std::set<std::string> out;
+    for (const auto& [keyIdx, pf] : propFacts_) {
+        if (keyIdx >= module_.keyConstants.size()) continue;
+        if (pf.writes < 2 || pf.nonNum || pf.sawKnownNonNum || pf.protoOrAccessor || pf.numTagMask == 0) {
+            continue;
+        }
+        const std::string& name = module_.keyConstants[keyIdx];
+        if (!name.empty() && name != "length" && name != "prototype" && name != "__proto__") {
+            out.insert(name);
+        }
+    }
+    return out;
 }
 
 }  // namespace bronze::opt::speculate

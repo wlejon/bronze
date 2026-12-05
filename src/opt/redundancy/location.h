@@ -75,6 +75,7 @@ enum class Place : uint8_t {
     None,       // anywhere in the access's LocSet
     Slot,       // named-property slot `a` of object `base`
     Elem,       // element `index` of array `base`
+    TypedElem,  // element `index` of typed-array view `base`
     Env,        // slot `b` of the record `a` parent hops above `base`
     ModuleEnv,  // the module scope's record pointer
     Shape,      // the shape word of object `base`
@@ -116,6 +117,7 @@ public:
     bool returnsFreshAlloc(uint32_t calleeIndex) const;
     bool isInternedStringOrUndefSlot(uint32_t envIndex, bool readIsImmutable) const;
     bool isIdentityOnlySlot(uint32_t envIndex, bool readIsImmutable) const;
+    bool isPinnedTypedArrayCtorKey(uint32_t keyIndex) const;
 
 private:
     std::vector<uint8_t> distinctSlots_;
@@ -126,6 +128,7 @@ private:
     std::vector<uint8_t> strDepthBad_;
     std::vector<uint8_t> idModSlots_;
     std::vector<uint8_t> idDepthBad_;
+    std::vector<uint8_t> typedArrayCtorKeys_;
 };
 
 // Which values are fresh non-escaping allocations, and which hold an i32

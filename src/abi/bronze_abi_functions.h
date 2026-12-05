@@ -740,6 +740,7 @@
     X(bronze_fast_string_starts_with,  BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_fast_string_slice,        BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_fast_string_substring,    BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_fast_string_substr,       BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_fast_string_split,        BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_fast_string_trim,         BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
     X(bronze_fast_number_to_string,    BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \

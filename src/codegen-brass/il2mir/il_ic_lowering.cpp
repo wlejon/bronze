@@ -250,7 +250,9 @@ void PropertyLoweringHelper::receiver_shape(Builder& b, Value* obj, Value*& is_o
     // any receiver reaches here and the fast interpreter runs it too) uses a
     // static zeroed block of this process instead.
     is_object = is_obj;
-    shape = b.build_load(Type::i64(), object_or_blank(b, ptr, is_object), BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    shape = with_alias_class(
+        b.build_load(Type::i64(), object_or_blank(b, ptr, is_object), BRONZE_ABI_OBJ_SHAPE_OFFSET),
+        kShapeWordAliasClass);
 }
 
 Value* PropertyLoweringHelper::object_or_blank(Builder& b, Value* ptr, Value* is_object) {
@@ -283,15 +285,18 @@ void PropertyLoweringHelper::emit_mono_slot_guard(Builder& b, Value* shape, Valu
 // block's header.
 Value* PropertyLoweringHelper::slot_base(Builder& b, Value* ptr, Value* slot_word) {
     Value* is_inline = b.build_ult(slot_word, b.build_iconst_i64(kBronzeObjOverflowSlot));
-    Value* overflow = b.build_and(b.build_load(Type::i64(), ptr, kBronzeObjOverflowOffset),
-                                  b.build_iconst_i64(static_cast<int64_t>(kPayloadMask)));
+    Value* overflow = b.build_and(
+        with_alias_class(b.build_load(Type::i64(), ptr, kBronzeObjOverflowOffset), kShapeWordAliasClass),
+        b.build_iconst_i64(static_cast<int64_t>(kPayloadMask)));
     constexpr int64_t kShift = kBronzeObjSlotsOffset + kBronzeObjOverflowSlot * 8 - kBronzeHdrBytes;
     Value* shifted = b.build_sub(overflow, b.build_iconst_i64(kShift));
     return b.build_select(is_inline, ptr, shifted);
 }
 
 Value* PropertyLoweringHelper::load_slot(Builder& b, Value* ptr, Value* slot_word) {
-    return b.build_load_indexed(Type::i64(), slot_base(b, ptr, slot_word), slot_word, 8, kBronzeObjSlotsOffset);
+    return with_alias_class(
+        b.build_load_indexed(Type::i64(), slot_base(b, ptr, slot_word), slot_word, 8, kBronzeObjSlotsOffset),
+        kObjectSlotAliasClass);
 }
 
 // The same read as a predicted branch on the slot word, which a site's cache
@@ -309,12 +314,16 @@ Value* PropertyLoweringHelper::load_slot_at(Builder& b, Value* ptr, Value* slot_
     b.position_at_end(cur);
     b.build_br_if(b.build_ult(slot_word, b.build_iconst_i64(kBronzeObjOverflowSlot)), bb_in, bb_out);
     b.position_at_end(bb_in);
-    b.build_br(bb_join, {b.build_load_indexed(Type::i64(), ptr, slot_word, 8, kBronzeObjSlotsOffset)});
+    b.build_br(bb_join, {with_alias_class(
+        b.build_load_indexed(Type::i64(), ptr, slot_word, 8, kBronzeObjSlotsOffset), kObjectSlotAliasClass)});
     b.position_at_end(bb_out);
-    Value* overflow = b.build_and(b.build_load(Type::i64(), ptr, kBronzeObjOverflowOffset),
-                                  b.build_iconst_i64(static_cast<int64_t>(kPayloadMask)));
+    Value* overflow = b.build_and(
+        with_alias_class(b.build_load(Type::i64(), ptr, kBronzeObjOverflowOffset), kShapeWordAliasClass),
+        b.build_iconst_i64(static_cast<int64_t>(kPayloadMask)));
     constexpr int64_t kShift = kBronzeObjSlotsOffset + kBronzeObjOverflowSlot * 8 - kBronzeHdrBytes;
-    b.build_br(bb_join, {b.build_load_indexed(Type::i64(), overflow, slot_word, 8, kBronzeObjSlotsOffset - kShift)});
+    b.build_br(bb_join, {with_alias_class(
+        b.build_load_indexed(Type::i64(), overflow, slot_word, 8, kBronzeObjSlotsOffset - kShift),
+        kObjectSlotAliasClass)});
     b.position_at_end(bb_join);
     return val;
 }
@@ -328,8 +337,9 @@ Value* PropertyLoweringHelper::slot_address(Builder& b, Value* ptr, Value* slot_
     b.position_at_end(cur);
     b.build_br_if(b.build_ult(slot_word, b.build_iconst_i64(kBronzeObjOverflowSlot)), bb_join, {ptr}, bb_out, {});
     b.position_at_end(bb_out);
-    Value* overflow = b.build_and(b.build_load(Type::i64(), ptr, kBronzeObjOverflowOffset),
-                                  b.build_iconst_i64(static_cast<int64_t>(kPayloadMask)));
+    Value* overflow = b.build_and(
+        with_alias_class(b.build_load(Type::i64(), ptr, kBronzeObjOverflowOffset), kShapeWordAliasClass),
+        b.build_iconst_i64(static_cast<int64_t>(kPayloadMask)));
     constexpr int64_t kShift = kBronzeObjSlotsOffset + kBronzeObjOverflowSlot * 8 - kBronzeHdrBytes;
     b.build_br(bb_join, {b.build_sub(overflow, b.build_iconst_i64(kShift))});
     b.position_at_end(bb_join);

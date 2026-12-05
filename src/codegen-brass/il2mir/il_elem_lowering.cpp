@@ -106,7 +106,7 @@ void mark_view_arm(PropertyLoweringHelper& prop, Builder& b, Value* ptr, Value* 
 }  // namespace
 
 Value* PropertyLoweringHelper::elem_cell(Builder& b) {
-    if (elem_cell_sites_ == nullptr || !elem_cells_base_fn_ || slow_sites_.size() != 1) return nullptr;
+    if (elem_cell_sites_ == nullptr || !elem_cells_base_fn_ || slow_sites_.empty()) return nullptr;
     const auto it = std::lower_bound(elem_cell_sites_->begin(), elem_cell_sites_->end(), slow_sites_[0]);
     if (it == elem_cell_sites_->end() || *it != slow_sites_[0]) return nullptr;
     const int64_t at = static_cast<int64_t>(it - elem_cell_sites_->begin()) * kElemCellBytes;
@@ -203,7 +203,7 @@ Value* PropertyLoweringHelper::lower_elem_get(Builder& b, Value* obj, Value* ind
     b.build_br_if(b.build_eq(header, b.build_iconst_i32(kArrayHeaderLow)), bb_arr, bb_not_arr);
 
     b.position_at_end(bb_arr);
-    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    Value* shape = with_alias_class(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET), kShapeWordAliasClass);
     Value* is_bare = b.build_eq(shape, tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
     Value* mask = b.build_select(is_bare, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF),
                                  tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF));
@@ -712,7 +712,7 @@ Value* PropertyLoweringHelper::lower_is_dense_array(Builder& b, Value* obj, uint
     // materialized as setcc / movzx / and once one of its values had a
     // second reader (the claim path's `dense`).
     b.position_at_end(bb_arr);
-    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    Value* shape = with_alias_class(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET), kShapeWordAliasClass);
     Value* is_bare = b.build_eq(shape, tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
     Value* mask = b.build_select(is_bare, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF),
                                  tls_block_word(b, BRONZE_TLS_ARRAY_ELEMS_TAG_MASK_OFF));
@@ -767,8 +767,9 @@ Value* PropertyLoweringHelper::typed_array_chain_pristine(Builder& b, Value* ptr
                                                      : b.build_call("bronze_tls_block_addr", Type::i64(), {});
     Value* tbl = b.build_load(Type::i64(), tls, BRONZE_TLS_TA_LENGTH_TBL_OFF);
     Value* shape_addr = b.build_add(tbl, b.build_shl(kind, b.build_iconst_i64(3)));
-    Value* shape_ok = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
-                                 b.build_load(Type::i64(), shape_addr, BRONZE_ABI_TA_LENGTH_TBL_SHAPES_OFFSET));
+    Value* shape_ok = b.build_eq(
+        with_alias_class(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET), kShapeWordAliasClass),
+        b.build_load(Type::i64(), shape_addr, BRONZE_ABI_TA_LENGTH_TBL_SHAPES_OFFSET));
     Value* epoch_ok = b.build_eq(b.build_load(Type::i64(), tbl, BRONZE_ABI_TA_LENGTH_TBL_EPOCH_OFFSET),
                                  b.build_load(Type::i64(), tls, BRONZE_TLS_PROTO_EPOCH_OFF));
     return b.build_and(shape_ok, epoch_ok);
@@ -841,7 +842,7 @@ Value* PropertyLoweringHelper::lower_is_plain_array(Builder& b, Value* obj) {
     b.build_br_if(is_arr, bb_arr, {}, bb_merge, {b.build_iconst_i32(0)});
 
     b.position_at_end(bb_arr);
-    Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
+    Value* shape = with_alias_class(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET), kShapeWordAliasClass);
     Value* bare = tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF);
     Value* no_hazard = b.build_ne(tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF), iconst(b, 0));
     b.build_br(bb_merge, {b.build_and(b.build_eq(shape, bare), no_hazard)});

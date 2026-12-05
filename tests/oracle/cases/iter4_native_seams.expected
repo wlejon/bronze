@@ -1,0 +1,4 @@
+args: 42000 6800
+instanceof: 300 300 false true false false true
+utf16: abΩcd中ef<EOF> bΩc 中e Ωcd中ef
+misc: E:5 748.5 1247.5

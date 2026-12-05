@@ -400,7 +400,17 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
     // When rewriting conservative S alongside an optimistic S+ copy, lower
     // ArithForm::Int as unboxed f64 (`IsNumber`): S+ stays pure i32 and steps
     // down to f64 S after 8 misses if unseen inputs pass fractional values.
-    const bool asInts = plan.form == ArithForm::Int && !(!ctx.optimistic && ctx.hasOptimisticCopy);
+    // Keep pure i32 in S when every operand is already typed I32 (zero risk of
+    // a Dynamic fractional value failing UnboxI32).
+    bool allOperandsI32 = !site.operands.empty();
+    for (ValueId v : site.operands) {
+        if (b.typeOf(v) != il::Type::I32) {
+            allOperandsI32 = false;
+            break;
+        }
+    }
+    const bool asInts =
+        plan.form == ArithForm::Int && (!(!ctx.optimistic && ctx.hasOptimisticCopy) || allOperandsI32);
     const bool optIntGuard = asInts && ctx.optimistic;
     const bool keepIntOperands =
         !asInts && (site.op == il::Op::Add || site.op == il::Op::Sub) &&

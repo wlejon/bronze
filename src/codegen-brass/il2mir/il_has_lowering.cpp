@@ -229,6 +229,7 @@ Value* PropertyLoweringHelper::lower_instanceof(Builder& b, Value* obj, Value* c
     BasicBlock* bb_cert = b.append_block(prefix + "_cert");
     BasicBlock* bb_obj = b.append_block(prefix + "_obj");
     BasicBlock* bb_mega = b.append_block(prefix + "_mega");
+    BasicBlock* bb_mega_probe = b.append_block(prefix + "_megap");
     BasicBlock* bb_mega_t = b.append_block(prefix + "_mega_t");
     BasicBlock* bb_stub = b.append_block(prefix + "_stub");
     BasicBlock* bb_done = b.append_block(prefix + "_done");
@@ -251,6 +252,9 @@ Value* PropertyLoweringHelper::lower_instanceof(Builder& b, Value* obj, Value* c
 
     b.position_at_end(bb_mega);
     Value* inst_shape = b.build_load(Type::i64(), cell, BRONZE_ABI_INSTANCEOF_CELL_INSTANCE * 8);
+    b.build_br_if(b.build_ne(inst_shape, iconst(b, 0)), bb_mega_probe, bb_stub);
+
+    b.position_at_end(bb_mega_probe);
     Value* h32 = b.build_trunc_i32(b.build_lshr(b.build_xor(shape0, inst_shape), iconst(b, 4)));
     Value* h_raw = b.build_mul(h32, b.build_iconst_i32(static_cast<int32_t>(0x9e3779b1u)));
     Value* mega_idx = b.build_zext_i64(b.build_lshr(h_raw, b.build_iconst_i32(32 - BRONZE_ABI_MEGA_INSTANCEOF_BITS)));

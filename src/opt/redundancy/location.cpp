@@ -71,7 +71,8 @@ namespace {
 
 // Whether a place names memory of one object, its `base`.
 bool objectPlace(Place place) {
-    return place == Place::Slot || place == Place::Elem || place == Place::Shape || place == Place::Array;
+    return place == Place::Slot || place == Place::Elem || place == Place::TypedElem ||
+           place == Place::Shape || place == Place::Array;
 }
 
 // The location class a place lives in. A place is only attached to an access
@@ -81,6 +82,7 @@ il::Loc naturalLoc(Place place) {
     switch (place) {
         case Place::Slot: return il::Loc::Slots;
         case Place::Elem: return il::Loc::Elements;
+        case Place::TypedElem: return il::Loc::TypedElements;
         case Place::Env: return il::Loc::EnvSlots;
         case Place::ModuleEnv: return il::Loc::ModuleEnv;
         case Place::Shape: return il::Loc::Shapes;
@@ -113,6 +115,13 @@ Location placeOf(const il::Instruction& inst) {
             }
             if (inst.operands.size() < 2) return at;
             at.place = Place::Elem;
+            at.base = inst.operands[0];
+            at.index = inst.operands[1];
+            return at;
+        case Op::TypedLoad:
+        case Op::TypedStore:
+            if (inst.operands.size() < 2) return at;
+            at.place = Place::TypedElem;
             at.base = inst.operands[0];
             at.index = inst.operands[1];
             return at;
@@ -179,7 +188,8 @@ bool placesMayMeet(const Location& x, const Location& y, const AliasInfo& alias,
     switch (x.place) {
         case Place::Slot:
             return x.a == y.a && alias.mayAlias(x.base, y.base, facts);
-        case Place::Elem: {
+        case Place::Elem:
+        case Place::TypedElem: {
             if (!alias.mayAlias(x.base, y.base, facts)) return false;
             if (x.index != kNoValue && x.index == y.index) return true;
             const auto cx = x.index == kNoValue ? std::optional<int32_t>(static_cast<int32_t>(x.a)) : alias.constI32(x.index);
@@ -231,8 +241,10 @@ AliasInfo::AliasInfo(const il::Function& fn, const DomTree* dom, const ModuleAli
     constValue_.assign(n, 0);
     std::vector<uint8_t> fnUnescaped(n, 0);
     std::vector<uint8_t> isModEnv(n, 0);
+    std::vector<const il::Instruction*> defs(n, nullptr);
     for (const il::Block& block : fn.blocks) {
         for (const il::Instruction& inst : block.instructions) {
+            if (inst.result != kNoValue && inst.result < n) defs[inst.result] = &inst;
             if (inst.op == Op::ModuleEnvGet && inst.result != kNoValue && inst.result < n) {
                 isModEnv[inst.result] = 1;
             } else if (inst.op == Op::ModuleEnvSet && !inst.operands.empty() && inst.operands[0] < n) {
@@ -240,6 +252,22 @@ AliasInfo::AliasInfo(const il::Function& fn, const DomTree* dom, const ModuleAli
             }
         }
     }
+    auto isFreshTypedArrayConstruct = [&](const il::Instruction& inst) -> bool {
+        if (inst.op != Op::Construct || inst.operands.size() != 2 || moduleAlias == nullptr) return false;
+        const ValueId ctor = inst.operands[0];
+        const ValueId arg = inst.operands[1];
+        if (ctor >= n || defs[ctor] == nullptr || defs[ctor]->op != Op::GlobalGet ||
+            !moduleAlias->isPinnedTypedArrayCtorKey(defs[ctor]->keyIndex)) {
+            return false;
+        }
+        // Only a numeric length argument guarantees a fresh unshared ArrayBuffer.
+        if (arg >= n || defs[arg] == nullptr) return false;
+        const il::Instruction& lenDef = *defs[arg];
+        return lenDef.type == il::Type::I32 || lenDef.type == il::Type::F64 ||
+               lenDef.op == Op::ConstI32 || lenDef.op == Op::ConstF64 ||
+               (lenDef.op == Op::Box &&
+                (lenDef.boxType == il::Type::I32 || lenDef.boxType == il::Type::F64));
+    };
     for (size_t b = 0; b < fn.blocks.size(); ++b) {
         const il::Block& block = fn.blocks[b];
         for (const il::BlockParam& p : block.params) {
@@ -252,7 +280,8 @@ AliasInfo::AliasInfo(const il::Function& fn, const DomTree* dom, const ModuleAli
             defPos_[inst.result] = static_cast<int32_t>(i);
             if (isAllocation(inst.op) ||
                 (inst.op == Op::Call && moduleAlias != nullptr &&
-                 moduleAlias->returnsFreshAlloc(inst.calleeIndex))) {
+                 moduleAlias->returnsFreshAlloc(inst.calleeIndex)) ||
+                isFreshTypedArrayConstruct(inst)) {
                 fresh_[inst.result] = 1;
                 alloc_[inst.result] = 1;
             }
@@ -445,7 +474,8 @@ bool sameLocation(const Location& x, const Location& y, const AliasInfo& alias) 
     switch (x.place) {
         case Place::Slot:
             return x.base == y.base && x.a == y.a;
-        case Place::Elem: {
+        case Place::Elem:
+        case Place::TypedElem: {
             if (x.base != y.base) return false;
             if (x.index != kNoValue && x.index == y.index) return true;
             const auto cx = x.index == kNoValue ? std::optional<int32_t>(static_cast<int32_t>(x.a)) : alias.constI32(x.index);

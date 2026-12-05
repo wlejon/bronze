@@ -52,6 +52,7 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     BasicBlock* object = b.append_block("io_object");
     BasicBlock* primitive = b.append_block("io_primitive");
     BasicBlock* memo_hit = b.append_block("io_memo_hit");
+    BasicBlock* mega_check = b.append_block("io_mega_chk");
     BasicBlock* mega_probe = b.append_block("io_mega");
     BasicBlock* mega_t = b.append_block("io_mega_t");
     BasicBlock* mega_hit = b.append_block("io_mega_hit");
@@ -72,12 +73,15 @@ void build_instanceof_stub(Function* fn, const std::string& walk_sym) {
     b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), object, primitive);
     b.position_at_end(object);
     Value* shape0 = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
-    b.build_br_if(b.build_eq(shape0, word_at(BRONZE_ABI_INSTANCEOF_CELL_SHAPE)), memo_hit, mega_probe);
+    b.build_br_if(b.build_eq(shape0, word_at(BRONZE_ABI_INSTANCEOF_CELL_SHAPE)), memo_hit, mega_check);
     b.position_at_end(memo_hit);
     b.build_ret(b.build_trunc_i32(word_at(BRONZE_ABI_INSTANCEOF_CELL_ANSWER)));
 
-    b.position_at_end(mega_probe);
+    b.position_at_end(mega_check);
     Value* inst_shape = word_at(BRONZE_ABI_INSTANCEOF_CELL_INSTANCE);
+    b.build_br_if(b.build_ne(inst_shape, imm(b, 0)), mega_probe, helper);
+
+    b.position_at_end(mega_probe);
     Value* h32 = b.build_trunc_i32(b.build_lshr(b.build_xor(shape0, inst_shape), imm(b, 4)));
     Value* h_raw = b.build_mul(h32, b.build_iconst_i32(static_cast<int32_t>(0x9e3779b1u)));
     Value* mega_idx =

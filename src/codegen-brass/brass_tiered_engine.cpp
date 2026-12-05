@@ -285,8 +285,11 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
         if (counts) armed->attach(counts - armed->words.size());
     }
 
-    prog->codeTokens_.reserve(prog->mirModule_->functions().size() + 1);
-    prog->codeTokens_.push_back(&prog->dispatchTable());
+    const bool collectCodeTokens = !prog->entersDirectly_;
+    if (collectCodeTokens) {
+        prog->codeTokens_.reserve(prog->mirModule_->functions().size() + 1);
+        prog->codeTokens_.push_back(&prog->dispatchTable());
+    }
     for (const brass::Function* fn : prog->mirModule_->functions()) {
         if (!fn || !fn->has_body()) continue;
         if (fn->name().rfind("__bronze_", 0) == 0 &&
@@ -294,8 +297,10 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
              fn->name().find("_trampoline") != std::string_view::npos)) {
             pipeline.compile_and_install_tier1(fn->name(), fn);
         }
-        if (void* addr = pipeline.function_address(fn->name(), fn)) {
-            prog->codeTokens_.push_back(addr);
+        if (collectCodeTokens) {
+            if (void* addr = pipeline.function_address(fn->name(), fn)) {
+                prog->codeTokens_.push_back(addr);
+            }
         }
     }
 

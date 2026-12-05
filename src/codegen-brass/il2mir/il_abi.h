@@ -224,6 +224,9 @@ inline constexpr int64_t kHasOwnSlotShift = 2;
 // `slot.load` of a double slot (il/il_op.h SlotLoad with boxType F64): this
 // bit set above the slot in the backend's immediate.
 inline constexpr int64_t kSlotLoadNumber = int64_t{1} << 40;
+// `slot.store` into an inline slot of an uninterrupted fresh young allocation
+// in the same block: no write barrier is needed.
+inline constexpr int64_t kSlotStoreNoBarrier = int64_t{1} << 40;
 inline constexpr int32_t kElemViewKinds[8] = {
     BRONZE_ABI_TA_KIND_FLOAT32, BRONZE_ABI_TA_KIND_FLOAT64, BRONZE_ABI_TA_KIND_INT32,
     BRONZE_ABI_TA_KIND_UINT32,  BRONZE_ABI_TA_KIND_UINT16,  BRONZE_ABI_TA_KIND_INT16,

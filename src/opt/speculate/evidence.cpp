@@ -41,18 +41,40 @@ std::optional<SitePlan> planPropAdd(const std::string& toName, const std::string
 Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, const SpeculateOptions& options,
                    SpeculateStats& stats)
     : module_(module), profile_(profile), precomputedCalleeByName_(options.precomputedCalleeByName) {
+    const spec::Harvest* matchedHarvest = nullptr;
     if (const spec::Harvest* h = profile.harvest()) {
         // A harvest is a table by IC and slow-site position: it says
         // something about this build only if that build numbered its sites as
         // this one does over the same text (docs/type-feedback.md, "Identity").
         if (h->digest == il::icLayoutDigest(module) && h->sites == module.icSiteCount) {
-            numberKeys_ = numberSlotKeys(*h, module);
-            spelled_ = spellNumberSlots(*h, numberKeys_);
-            harvest_ = &*spelled_;
+            matchedHarvest = h;
             stats.harvestMatched = 1;
         } else {
             stats.harvestIgnored = 1;
         }
+    }
+    if (options.minEntries != 0) minEntries_ = options.minEntries;
+    liveTier2Conservative_ = options.liveTier2Conservative;
+    if (options.staticFallback && (matchedHarvest != nullptr || profile.harvest() == nullptr)) {
+        static_ = std::make_unique<StaticEvidence>(
+            module_, options.maxStaticKernels, options.compactStaticForJit,
+            matchedHarvest != nullptr && !options.liveTier2Conservative);
+    }
+    if (matchedHarvest != nullptr) {
+        numberKeys_ = numberSlotKeys(*matchedHarvest, module);
+        if (static_ != nullptr) {
+            for (const std::string& k :
+                 filterStaticNumberSlotKeys(static_->provenNumberSlotKeys(), module, matchedHarvest)) {
+                numberKeys_.insert(k);
+            }
+        }
+        spelled_ = spellNumberSlots(*matchedHarvest, numberKeys_);
+        harvest_ = &*spelled_;
+    } else if (static_ != nullptr) {
+        numberKeys_ = filterStaticNumberSlotKeys(static_->provenNumberSlotKeys(), module, nullptr);
+    }
+    if (static_ != nullptr) {
+        static_->setNumberKeys(numberKeys_);
     }
     if (harvest_ != nullptr) {
         for (uint32_t f = 0; f < module.functions.size(); ++f) {
@@ -61,13 +83,6 @@ Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, c
         // Build eagerly before parallel Evidence::plan() calls so Evidence has
         // zero mutable state during concurrent planning.
         buildCalleeNames();
-    }
-    if (options.minEntries != 0) minEntries_ = options.minEntries;
-    liveTier2Conservative_ = options.liveTier2Conservative;
-    if (options.staticFallback && (harvest_ != nullptr || profile.harvest() == nullptr)) {
-        static_ = std::make_unique<StaticEvidence>(
-            module_, options.maxStaticKernels, options.compactStaticForJit,
-            harvest_ != nullptr && !options.liveTier2Conservative);
     }
 }
 
@@ -143,7 +158,15 @@ bool Evidence::usesStaticFallback(uint32_t fn) const {
 
 bool Evidence::isHot(uint32_t fn) const {
     if (harvest_ == nullptr) return static_ != nullptr && static_->isEligible(fn);
-    return isHotFromHarvest(fn) || usesStaticFallback(fn);
+    if (isHotFromHarvest(fn) || usesStaticFallback(fn)) return true;
+    // Lukewarm functions entered >= 2 times on the training input (e.g. helpers
+    // or alternate branches in cross-input PGO) still get conservative S-only
+    // speculation when StaticEvidence marks them eligible.
+    if (static_ != nullptr && counted(fn) && slowCount(module_.functions[fn].entrySlowSite) >= 2 &&
+        static_->isEligible(fn)) {
+        return true;
+    }
+    return false;
 }
 
 il::Function::Heat Evidence::heat(uint32_t fn, uint64_t& entries) const {
@@ -155,7 +178,9 @@ il::Function::Heat Evidence::heat(uint32_t fn, uint64_t& entries) const {
     if (isHotFromHarvest(fn)) return Heat::Hot;
     if (!isCounted) return Heat::Unknown;
     if (entries == 0) return Heat::Never;
-    return work(fn) >= minEntries_ ? Heat::Unknown : Heat::Entered;
+    const bool hasLoop = (static_ != nullptr && static_->hasLoops(fn)) ||
+                         slowCount(module_.functions[fn].entrySlowSite + il::kLoopCountOffset) > 0;
+    return (entries == 1 && !hasLoop && work(fn) < minEntries_) ? Heat::Entered : Heat::Unknown;
 }
 
 std::optional<FunctionPlan> Evidence::plan(uint32_t fnIndex) const {
@@ -188,7 +213,7 @@ std::optional<FunctionPlan> Evidence::plan(uint32_t fnIndex) const {
     }
     FunctionPlan out;
     out.function = fnIndex;
-    out.fromStaticFallback = fallback;
+    out.fromStaticFallback = fallback || (harvest_ != nullptr && !isHotFromHarvest(fnIndex));
     for (BlockId b = 0; b < fn.blocks.size(); ++b) {
         if (!mayPlaceResumePoint(fn, b)) continue;
         const auto& insts = fn.blocks[b].instructions;

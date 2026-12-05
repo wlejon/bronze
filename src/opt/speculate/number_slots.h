@@ -40,6 +40,13 @@ namespace bronze::opt::speculate {
 // a key constant of `module`.
 std::set<std::string> numberSlotKeys(const spec::Harvest& harvest, const il::Module& module);
 
+// Filters statically proven numeric keys against visible non-number writes in
+// `module`, and when `harvest != nullptr` also excludes any key in
+// `harvest->mixed` or present as a plain key on a harvested shape (so no
+// harvested shape's runtime `double_slots` can disagree with `spellNumberSlots`).
+std::set<std::string> filterStaticNumberSlotKeys(const std::set<std::string>& candidates, const il::Module& module,
+                                                 const spec::Harvest* harvest);
+
 // `harvest` with every receiver name (ways, `last` rows) spelled as the run
 // with `keys` eligible names its shapes.
 spec::Harvest spellNumberSlots(const spec::Harvest& harvest, const std::set<std::string>& keys);

@@ -77,6 +77,7 @@ uint64_t bronze_fast_string_index_of(uint64_t thisBits, uint64_t searchBits, uin
 uint64_t bronze_fast_string_starts_with(uint64_t thisBits, uint64_t searchBits, uint64_t posBits);
 uint64_t bronze_fast_string_slice(uint64_t thisBits, uint64_t startBits, uint64_t endBits);
 uint64_t bronze_fast_string_substring(uint64_t thisBits, uint64_t startBits, uint64_t endBits);
+uint64_t bronze_fast_string_substr(uint64_t thisBits, uint64_t startBits, uint64_t lenBits);
 uint64_t bronze_fast_string_split(uint64_t thisBits, uint64_t sepBits, uint64_t limitBits);
 uint64_t bronze_fast_string_trim(uint64_t thisBits);
 

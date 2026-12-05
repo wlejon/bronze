@@ -851,10 +851,15 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
         if (total == 0 || top2 * 4 < total * 3) return std::nullopt;
         ranked.resize(2);
     }
+    const bool readAsNumber =
+        !write && !it->second.nonNum && !it->second.sawKnownNonNum &&
+        inst.keyIndex < module_.keyConstants.size() &&
+        numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
     for (const auto& [slot, count] : ranked) {
         (void)count;
         if (slot < 0 || slot >= maxStaticSlot) return std::nullopt;
-        plan.shapes.push_back(ShapeSlot{std::string(), slot, false});
+        const bool num = readAsNumber && slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT;
+        plan.shapes.push_back(ShapeSlot{std::string(), slot, num});
     }
     if (plan.shapes.empty()) return std::nullopt;
     return plan;
