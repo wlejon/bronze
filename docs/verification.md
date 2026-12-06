@@ -1,0 +1,90 @@
+# Static Verification & Equivalence Proving
+
+`src/check` provides static hazard verification and bitvector equivalence proving over straight-line JavaScript functions, backed by Brass's `BVSolver`.
+
+## Static & Bitvector Hazard Checks (`bronze check`)
+
+```bash
+bronze check <entry.js> [--deterministic]
+```
+
+Runs abstract-interpretation and 32-bit bitvector (`int32`) hazard checks across the module graph:
+
+- Null / `undefined` dereference
+- Division by zero
+- Typed-array out-of-bounds access
+- **Determinism audit (`--deterministic`):** flags replay hazards including wall clock reads, unseeded randomness, `for..in` iteration order, and outer mutable state.
+
+## Equivalence Proving (`bronze prove-equiv`)
+
+```bash
+bronze prove-equiv <a.js> <b.js> --fn <name> [--changed]
+```
+
+Performs a bitvector equivalence proof between each pair of same-named functions (with `int32` or float inputs and bounded loops), comparing return values, object mutations, module/closure writes, and observable host calls.
+
+### Objects, Aliasing & Counterexamples
+
+- Compares return values and what each version leaves in its object parameters and `this`, under every aliasing of its objects — the receiver, parameters used as objects or compared with one, and object fields such as `this.p` (`v` is `this`, `a` is `b`, `v` is `this.p`).
+- Reports a counterexample confirmed by concrete replay that names the fewest objects that alias to one.
+
+### Classes, Methods & Function Values
+
+- A class's methods are inlined where `this.m()` calls one, with `this` taken as an instance of the class as declared (a subclass overriding `m` is not considered).
+- A function using `this` outside a class is taken to be called on an instance of the module's one class only when the module defines a single class; a parameter is never assumed to be an instance of a class.
+- A function value handed on by a function (returned, stored in a field, or passed to an external call) is compared as that function: the pair is proven only if that function is the same in both versions or its own pair is proven; otherwise the result is undecided (`"it hands on the function f"`).
+
+### Calls Outside the Module & Builtins
+
+- **External calls:** A call to a function outside the module (a host API, an unmodelled builtin, or a function value from an input) is assumed to behave identically in both versions given the same prior calls, the same arguments, and the same reachable heap (excluding objects the function allocated and kept to itself).
+- **Callbacks:** An external call is assumed not to call back into the module except through a function passed to it (e.g. `r.map((v) => v * 2)`, or one stored in an object passed to it). That callback is compared as that function: its call key includes what each live variable holds at the call site, variables it may assign become unknown afterward, and objects held by its scopes belong to the call.
+- **External results:** The result of an external call may be passed on (including to another external call), stored, returned, thrown, tested for truthiness or nullishness, compared (each operator is its own uninterpreted test: `==` is distinct from `===`), read for a field, converted to a number, `int32`, or string (`r + 1`, `r | 0`, `'id:' + r`), or passed to a read-only builtin (`Math.*` except `random`, `Number`, `parseInt`, `isNaN`, `JSON.stringify`, etc.).
+  - A read depends on what prior external calls left behind (a `valueOf` or getter may observe them) and is assumed to mutate nothing.
+  - Ordering, conversions, and builtins may throw (e.g. on a `Symbol` or `BigInt`).
+  - `Math.*` and `Number` produce a number (any `double` when comparing over doubles).
+  - Builtins that allocate a fresh object per call (`Array.from`, `JSON.parse`, `Object.keys`) are treated as external calls whose result is distinct.
+  - Every field reachable by an external call becomes unknown after it.
+  - `x instanceof C` on an object not created by the module is an uninterpreted test of `x`, `C`, and prior calls.
+  - An operation on an external value of unknown type (`r[k]`, `r + 1`, `x instanceof R`) is treated as an external call taking its operands.
+- **Divergent external calls:** If on some arguments the two versions make different external calls regardless of return values (one calls `f` while the other calls `g` or makes no further calls), with control flow decided by arguments alone and all prior calls identical, the pair gets an un-replayed counterexample naming those calls (`"old calls .h where new makes no more calls outside the module"`, reported as `callsDiffer` in JSON output): a host whose calls return and throw nothing distinguishes them.
+- **Call naming & host globals:**
+  - Calls are named by property path with `globalThis.` / `window.` stripped.
+  - Dynamically named calls (`o["h"]()`, `f.call(o)`, operations on external values) or builtins that may call back while running (`Float64Array.from(v)`) leave the pair undecided.
+  - Builtins that cannot call back (`new WeakRef(o)`, or ones given no arguments) are not counted among compared calls.
+  - A proof relying on external calls names them; passing a function or a module-defined name to one leaves the pair undecided.
+  - A method on a host global (`__bro_native.x.f()`) is treated as the host's, not the module's `f`, unless the module hands an object along that path to a call/field/return or assigns `f` on it (in which case it is undecided like any call matching a module-defined name).
+
+### Numeric Precision & Exceptions
+
+- **Double promotion:** Whenever an integer result could exceed `2^53`, the pair is compared over IEEE-754 `double`s as JS computes them (`int32` arguments, any `double` in a field). Expressions such as `x * x + y * y` are decided accurately, and a reassociated sum that rounds differently produces a counterexample.
+- **Exceptions:** When both versions throw, what each wrote and the external calls made before throwing are compared (the thrown value itself is not). A throw from a callee is treated the same way: writes in the caller on non-throwing paths after the call do not affect the throwing state.
+
+### Module Initialization, Globals & Persistent Objects
+
+- **Module-init objects:** Objects created during module init (`const st = {}`) outlive individual calls; mutations to them are compared (not initial values), identified by the variable or field holding them. If the two versions' inits construct objects in a different order, functions writing them are undecided. Returning a module object compares what it and reachable module objects hold.
+- **Following init:** Module init is followed through `forEach` on known arrays given a module function, and through external calls (a function's first external call happens after init's; functions making none are not compared in init's calls).
+- **Special init objects & descriptors:**
+  - RegExp literals and empty `Map` / `Set` / `WeakMap` / `WeakSet` created in init are tracked as external objects (the n-th of their kind); passing one to a builtin is undecided.
+  - `Object.defineProperty` of a plain data property (`value` with all three attribute flags true) acts as a field set; accessors or prototype changes are recorded on the object for external calls reaching it, and functions reading/setting that key (or enumerating keys) are undecided.
+  - `Object.freeze` / `seal` / `preventExtensions` return the object with unchanged reads; sets, deletes, or builtins on it are undecided.
+- **Host global writes:** Setting a field on a non-language global (`bro.mesh.Mesh = Mesh`, `globalThis.X = x`, including via a variable holding it) acts as an external call given that value, and subsequent reads of that global reflect the outside world; a field the module set on a global it holds reads as set.
+- **Caller fields before external calls:** A parameter's (or `this`'s) fields before the function's first external call belong to the caller regardless of init's external calls.
+- **Unresolved init values:** Any value init cannot determine (a fractional constant in integer mode, an untracked field, an unmodelled call) is distinct per version and never equal across versions. Past such a call/set (or if init stops due to a limit, refusal, unknown branch, or undecided loop), every resulting variable and field is distinct per version — except a variable assigned once by its function (and nowhere else) before that point; variables init never reached are undecided.
+
+### Function Pairing & Closures
+
+- **Pairing:** Functions are paired by location: top-level functions by name, inner functions within their paired enclosing functions. Same-named siblings (such as anonymous callbacks) are aligned in source order on unchanged entries; an insertion or deletion leaves its run and nested functions unpaired (listed, not compared) unless a unique name in each version still identifies one.
+- **Shared variables:** Module variables and enclosing-function variables captured by closures are compared on what each version leaves in them (a variable written by only one version is undecided rather than a counterexample), and a closure's write is visible to its caller.
+- **Nested closures compared standalone:** A function created by another function reads its maker's variables as inputs (like parameters), matched by name and lexical scope depth, so the pair is compared for all shared values (mutating one is undecided). Fields of objects held by those variables are read like parameter fields (mutating one, or reading after mutating another object, is undecided). A function stored once in a maker variable before the closure is created (`const f = () => ...`) resolves to that function.
+- **Escaping closures:** When a closure escapes its maker (returned, stored, or passed to a call), the maker is also compared on what its captured variables and reachable objects hold.
+
+### Value Typing, Strings & Nullish Checks
+
+- **Runtime tags:** Values preserve their JS type wherever raw bits do not distinguish them (including in fields, elements, variables, and call arguments: `g(true)` is not `g(1)`). `null` is distinct from `undefined` (though `null == undefined`), `true` is distinct from `1` under `===` and in stored fields, and `typeof` / `Array.isArray` answer from the tracked type.
+- **Parameters & strings:** A parameter or parameter field is a number or an object (an object if used as one), the same kind in both versions, so `switch (typeof a)` and `typeof a === 'number'` are decided consistently without assuming `typeof a === 'number'`. A value compared with a string (`o.type === 'mesh'`) may be that string (at most one string, consistent across reads), so `t === 'a' || t === 'b'` is not falsely equated to `t === 'a'` (left undecided); `==` with a string (`x == '5'`) is an uninterpreted test.
+- **Nullish fields:** A field key compared against `undefined` or `null` in either version (`opts.depth !== undefined`) may be missing or `null` when read from an input object (re-evaluated after external calls), and dereferencing a field of it throws.
+- **Nullish parameters:** Any parameter tested against `undefined` or `null` (`== null`, `=== undefined`, `??`, `typeof`) is additionally checked with those values, and the pair is proven only if it holds for them too. A replay-confirmed mismatch reports a counterexample (e.g. `dt = undefined`); otherwise (if external calls intervene or the parameter is used numerically when `undefined`, where `x + 1` is `NaN` in JS vs. an integer in the proof) the result is undecided (`"proven for numbers"`). `undefined` and `null` are falsy (`x || 5`), `typeof x` compared with a string inspects `x`'s type, and code after a throw on `undefined` does not observe it.
+
+### Incremental Comparison (`--changed`)
+
+Passing `--changed` compares only functions whose IL — or the IL of a module function they call — differs between `<a.js>` and `<b.js>`, and marks functions whose own IL is unchanged.

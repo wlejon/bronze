@@ -13,7 +13,15 @@ Bronze can be embedded from **C11, Rust, Zig, Go, Python**, or **C++20** by link
 
 ## 2. C++20 Embedding API (`"embed/embed.h"`)
 
-C++20 embedders built with the same compiler and CRT as `bronze_runtime_shared` can also include `"embed/embed.h"` for zero-overhead lambdas (`embed::makeFunction`), `embed::Persistent`, `embed::HandleScope`, `embed::ObjectBuilder`, and `embed::HostClass`.
+C++20 embedders built with the same compiler and CRT as `bronze_runtime_shared` can also include `"embed/embed.h"` for zero-overhead lambdas (`embed::makeFunction`), `embed::Persistent`, `embed::HandleScope`, `embed::Local<T>`, `embed::ObjectBuilder`, and `embed::HostClass`.
+
+### Host-Driven AOT Modules & Object Emission
+
+Embedders can either compile JS ahead of time at build time or compile scripts in process:
+
+- **Linkable objects (`--emit-obj`):** `bronze build app.js -o app.o --emit-obj --host-globals <manifest>` emits an object file for your host build to link, with `<manifest>` listing globals supplied by the host (`document`, `requestAnimationFrame`, etc.).
+- **Dynamic modules (`--emit-shared`):** emits a loadable module linked against the shared Bronze runtime so one host process can load multiple compiled modules.
+- **In-process AOT (`eval::buildModule` / `eval::loadModule`):** compiles the same program the JIT would run into a loadable module tagged with a record of its inputs; `eval::loadModule` checks that record before running and falls back to the JIT if stale. Pair `EvalOptions::harvestOutPath` and `EvalOptions::feedbackInPath` to build profile-guided AOT modules from an app's first run (the pattern `bro` uses for installed apps).
 
 ## 3. Threading & Lifecycle Contract
 
