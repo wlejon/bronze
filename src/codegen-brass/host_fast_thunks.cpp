@@ -10,7 +10,7 @@
 #include "abi/bronze_abi_handle.h"
 #include "abi/bronze_host_fast.h"
 #include "codegen-brass/brass_backend_sections.h"
-#include "runtime/host_fast_registry.h"
+#include "embed/embed_fast_call.h"
 
 namespace bronze::codegen {
 
@@ -138,7 +138,7 @@ bool tryEmitHostFastImportThunk(brass::Module& mod, const il::Module::NativeImpo
     if (isHostGeneric) {
         const std::string key = imp.name.substr(12);
         abi::HostFastDesc desc;
-        if (inProcess && runtime::rtLookupHostFastDesc(key, desc) && desc.genericCodePtr) {
+        if (inProcess && embed::lookupHostFastDesc(key, desc) && desc.genericCodePtr) {
             b.build_ret(b.build_iconst_i64(static_cast<int64_t>(reinterpret_cast<uintptr_t>(desc.genericCodePtr))));
         } else {
             brass::Value* table = moduleDataAddr(b, entrySymbol, importsSymbol, perThread);
@@ -150,7 +150,7 @@ bool tryEmitHostFastImportThunk(brass::Module& mod, const il::Module::NativeImpo
 
     if (isHostBrand) {
         const std::string cls = imp.name.substr(10);
-        const uint64_t tag = inProcess ? runtime::rtLookupHostBrandByName(cls) : 0;
+        const uint64_t tag = inProcess ? embed::lookupHostBrandByName(cls) : 0;
         if (inProcess && tag != 0) {
             b.build_ret(b.build_iconst_i64(static_cast<int64_t>(tag)));
         } else {
@@ -165,7 +165,7 @@ bool tryEmitHostFastImportThunk(brass::Module& mod, const il::Module::NativeImpo
     const std::string key = imp.name.substr(9);
     abi::HostFastDesc desc;
     brass::Value* result = nullptr;
-    if (inProcess && extraSymbols && runtime::rtLookupHostFastDesc(key, desc) && desc.fastFnPtr) {
+    if (inProcess && extraSymbols && embed::lookupHostFastDesc(key, desc) && desc.fastFnPtr) {
         const std::string sym = "__bronze_hostfast_direct_" + std::to_string(importIndex);
         if (desc.isNoexceptLeaf) {
             mod.add_symbol_role(sym, brass::SymbolRole::NoCollect);

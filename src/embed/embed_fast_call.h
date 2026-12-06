@@ -22,6 +22,8 @@ namespace bronze::embed {
 
 // Registers a fast C-ABI host callee in the process-wide runtime registry.
 BRONZE_EMBED_API void registerHostFastCallee(const abi::HostFastDesc& desc);
+BRONZE_EMBED_API bool lookupHostFastDesc(std::string_view key, abi::HostFastDesc& out);
+BRONZE_EMBED_API uint64_t lookupHostBrandByName(std::string_view className);
 
 namespace detail {
 

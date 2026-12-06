@@ -223,6 +223,14 @@ void registerHostFastCallee(const abi::HostFastDesc& desc) {
     runtime::rtRegisterHostFastCallee(desc);
 }
 
+bool lookupHostFastDesc(std::string_view key, abi::HostFastDesc& out) {
+    return runtime::rtLookupHostFastDesc(key, out);
+}
+
+uint64_t lookupHostBrandByName(std::string_view className) {
+    return runtime::rtLookupHostBrandByName(className);
+}
+
 void HostClass::setInstancePrototype(Value p) {
     Slots& s = slots();
     delete s.instanceProto;
