@@ -1,4 +1,4 @@
-// The undefined-vs-number relational arm (llvm_arith.cpp emitDynamicRel):
+// The undefined-vs-number relational arm:
 // when neither operand pair is both-numbers, an operand mix of numbers and
 // `undefined` is answered inline as constant false — 13.10.1's ToPrimitive
 // is an identity on both, ToNumeric(undefined) is NaN, and every ordered

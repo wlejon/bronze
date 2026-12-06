@@ -487,8 +487,8 @@ uint64_t bronze_concat_end(uint64_t vBits) {
 }
 
 // 13.2.8.4 GetTemplateObject, minus the lookup: the SITE's cache cell is
-// handed in, and generated code has already found it cold (llvm_ops.cpp's
-// `template.cached` and the branch over it). So this builds, freezes and
+// handed in, and generated code has already found it cold (il_lowering_inst.cpp's
+// `TemplateCached` and the branch over it). So this builds, freezes and
 // FILLS the cell, and every later call through that site reads it without
 // entering here at all — which is what makes `` t`x` `` hand its tag the same
 // frozen object every time, as the specification requires and a memoizing tag

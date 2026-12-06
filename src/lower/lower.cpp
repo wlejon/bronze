@@ -599,11 +599,11 @@ void Lowerer::planModuleEnv(const std::vector<const ast::Stmt*>& topLevelStmts) 
 // `main.seg<K>` functions that `main` calls in order. The name carries a dot
 // so no JS identifier can collide with it.
 //
-// Why: object emission runs partitions of a large module in parallel
-// (llvm_backend.cpp), and a function cannot be partitioned — a bundle's top
-// level was 6–10% of the whole module in ONE function, optimizing ~2x slower
-// per instruction than the same volume as small functions, so that one
-// function was the wall-clock floor of the whole compile.
+// Why: the backend lowers a module's functions in parallel
+// (codegen-brass/il2mir/il_lowering_parallel.cpp), and a function cannot be
+// split across workers — a bundle's top level was 6–10% of the whole module in
+// ONE function, so that one function was the wall-clock floor of the whole
+// compile.
 //
 // A segment lowers exactly as a MODULE FUNCTION does: fresh per-function
 // state, the module record loaded from the runtime, every module-level name

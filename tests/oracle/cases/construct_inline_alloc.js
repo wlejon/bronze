@@ -1,4 +1,4 @@
-// The inline `new` fast path (llvm_construct.cpp): a vetted plain constructor
+// The inline `new` fast path (il_call_entry.cpp): a vetted plain constructor
 // is bump-allocated and called directly in generated code, with the helper
 // kept for every slow case. This case pins the pieces a wrong guard or a
 // missed root would silently break, and it is shaped for the suite's

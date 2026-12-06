@@ -73,10 +73,10 @@ double nowMs() {
 // fresh node, and `Object.create(Date.prototype)` goes through the memoized
 // `rtRootShapeForPrototype`, which is a different one.
 //
-// The NEW-TARGET scope is deliberately NOT consulted. The inline path does not
-// push one (llvm_construct.h says so, and says its soundness rests on
-// `bronze_get_new_target` being that scope's only observer), so a second
-// observer here would read whatever an enclosing `new` had left behind.
+// The NEW-TARGET scope is deliberately NOT consulted. The inline path
+// (il_call_entry.cpp's lower_construct_inline) does not push one, which is
+// sound only while `bronze_get_new_target` is that scope's only observer, so a
+// second observer here would read whatever an enclosing `new` had left behind.
 bool builtByNew(Value thisVal) {
     if (!thisVal.isObject()) return false;
     HeapObjectHeader* hdr = thisVal.asObject<HeapObjectHeader>();

@@ -1,6 +1,6 @@
 // A METHOD CALL whose RECEIVER IS A FUNCTION — `Object.defineProperty(...)`,
 // `A.make()`, `Promise.resolve(...)` — answered out of the function's statics
-// box through the method site's inline cache (llvm_method_call.cpp's statics
+// box through the method site's inline cache (il_method_stub.cpp's statics
 // arm, rt_method_call.cpp's `latchFunctionStaticsMethodIc`).
 //
 // The call twin of `fn_statics_ic.js`, which pins the READ. Everything that

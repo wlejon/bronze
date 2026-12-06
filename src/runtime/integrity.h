@@ -32,7 +32,7 @@ namespace bronze::runtime {
 //
 // Deliberately NOT the heap object header. Its `flags` word is not a flags
 // word: it is the `HeapKind` registry (heap.h), read by three dozen equality
-// tests across the runtime and by the plain-object check codegen-llvm inlines
+// tests across the runtime and by the plain-object check generated code inlines
 // into every property site. Carving attribute bits out of it would turn every
 // one of those into a masked compare, and a missed one would not fail — it
 // would dispatch a frozen array as an unknown kind, or a frozen plain object as

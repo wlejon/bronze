@@ -3,12 +3,9 @@
 //
 // A `ReturnStatement` with no expression returns UNDEFINED, which is a value:
 // step 1 of 14.10.1 is "Return Completion Record { [[Type]]: return,
-// [[Value]]: undefined }", not a completion with no value at all. bronze
-// lowered it to a void return whatever the function's IL return type was, so
-// a function that mixed the two forms emitted a `ret void` in a body typed to
-// return a dynamic — rejected by the LLVM verifier, with the whole module
-// refused. Falling off the END of the same function already produced the
-// undefined; only the explicit spelling did not.
+// [[Value]]: undefined }", not a completion with no value at all, so in a
+// function typed to return a value it lowers to a returned undefined and never
+// a void return, the same as falling off the END of the function.
 //
 // The shape is not exotic: `if (x === undefined) return;` above the real work
 // is how three.js writes an early exit, and it appears in Object3D,

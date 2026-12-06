@@ -152,7 +152,7 @@ void bronze_static_shape_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* 
     // deliberate. A write site at a slot the shape calls an f64 (slot_repr.h)
     // is published like any other, because the site's own guard tests the
     // value for Number before its bare store — the shape word it already
-    // loaded carries `double_slots` (llvm_static_slot.cpp). Refusing here
+    // loaded carries `double_slots`. Refusing here
     // instead would be sound too, and was what this stage did first; it cost
     // three.js's pinned math classes their constant-offset stores for a test
     // the site can make in three instructions.

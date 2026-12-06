@@ -17,7 +17,7 @@
 // Both halves are timed here so the fixture carries its own ceiling: `chained`
 // makes the calls, `flat` is the same arithmetic written out in one method.
 // With `--pins bench/pins/call-chain-kernel.pins` the two converge — a direct
-// edge to a typed entry that LLVM may inline is what closes the gap — and the
+// edge to a typed entry the backend may inline is what closes the gap — and the
 // RATIO is the measurement, not either number alone.
 //
 // Node-oracled: the two loops answer the same checksums under node, and node's

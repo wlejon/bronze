@@ -1,6 +1,6 @@
 // A RUN OF PROVEN ELEMENT READS SPANNING THE PROCESS'S FIRST `typeof`.
 //
-// A receiver proof (src/codegen-llvm/llvm_recv_proof.h) proves one array once
+// A receiver proof proves one array once
 // and reads its members through a DERIVED pointer, which is legal only while
 // nothing between the reads can move the heap — `il::canCollect` is the
 // oracle that bounds the run. `typeof` reads a tag and answers with one of

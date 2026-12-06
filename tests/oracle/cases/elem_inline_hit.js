@@ -1,4 +1,4 @@
-// The computed-read cache answered AT THE SITE (codegen-llvm/llvm_elem_cache.cpp).
+// The computed-read cache answered AT THE SITE (codegen-brass/il2mir/il_prop_stubs.cpp).
 //
 // tests/oracle/cases/elem_ic_computed_read.js and elem_ic_computed_absent.js
 // pin what the TABLE answers. This case pins what a second reader of that

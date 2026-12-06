@@ -1,4 +1,4 @@
-// A RUN OF READS EMITTED AS TWO ARMS (src/codegen-llvm/llvm_run_arms.h), and
+// A RUN OF READS EMITTED AS TWO ARMS, and
 // every way the branch in front of it can go the other way.
 //
 // The shape: a run whose members are consecutive instructions is emitted as ONE

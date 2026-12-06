@@ -9,7 +9,8 @@
 // went through ToNumeric on both sides — a root, a ToPrimitive walk and a
 // ToNumber — for what was two numbers; 28 % of the sim's whole-run samples.
 // After: two number operands are ToInt32'd and combined inline
-// (codegen-llvm/llvm_arith.cpp), and the helper is the non-number edge only.
+// (codegen-brass/il2mir/il_lowering_numeric.cpp), and the helper is the
+// non-number edge only.
 //
 // `typed_xorshift` is the control: the same generator with its state in a
 // local the inferencer pins to a number, which is what the dynamic one should

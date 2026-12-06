@@ -1,5 +1,5 @@
 // Runs of adjacent constant-index reads off one array — the shape
-// llvm_recv_proof.h proves a receiver once for, and every way that proof can be
+// a receiver proof proves a receiver once for, and every way that proof can be
 // wrong.
 //
 // The point of each block below is a DIFFERENT refusal. A dense run is the
@@ -79,7 +79,7 @@ function scatterRun(a) {
 console.log(scatterRun(sparsed));
 
 // 10. A long run — sixteen adjacent reads, which is the three.js `Matrix4`
-//     shape and the one LLVM threads into a single straight-line block.
+//     shape, threaded into a single straight-line block.
 function run16(a) {
   const v0 = a[0], v1 = a[1], v2 = a[2], v3 = a[3];
   const v4 = a[4], v5 = a[5], v6 = a[6], v7 = a[7];

@@ -16,11 +16,10 @@ namespace bronze::lower {
 bool Lowerer::lowerTopLevelSegments(const std::vector<const ast::Stmt*>& topLevelStmts,
                                     il::Function& mainFn) {
     // Sized in IL instructions — the only size lowering can see. One IL
-    // instruction expands to ~50 LLVM instructions (measured on the three.js
-    // bundle: the inline IC fast paths are most of it), so 800 IL is roughly
-    // a 40k-instruction function: big enough that per-function pass overhead
-    // stays noise, small enough that emission partitions balance dozens of
-    // them evenly.
+    // instruction expands to dozens of machine instructions (the inline IC
+    // fast paths are most of it), so 800 IL is big enough that per-function
+    // overhead stays noise and small enough that the backend's parallel
+    // workers balance dozens of segments evenly.
     constexpr size_t kSegmentIlInsts = 800;
     size_t mainBlockIdx = currentBlockIdx_;
     const bool isAsync = coro_.has_value();

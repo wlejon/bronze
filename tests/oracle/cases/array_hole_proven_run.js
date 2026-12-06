@@ -2,8 +2,8 @@
 //
 // `tests/oracle/cases/array_holes.js` pins what a hole means to the language.
 // This case pins the one place the compiler answers that question without
-// consulting the property cache: a receiver proof (src/codegen-llvm/
-// llvm_recv_proof.h) proves one array dense and long enough ONCE, and the
+// consulting the property cache: a receiver proof proves one array dense and
+// long enough ONCE, and the
 // sixteen reads after it are a load each. A hole is the only answer such a
 // load cannot give for itself — the bits in a hole slot are an internal tag
 // and never a Value the program can see — so the correction from those bits to

@@ -1,5 +1,5 @@
 // The string-key identity latch of the computed-read cache (elem_ic.h's
-// `key_ident`, the inline arm in llvm_elem_cache.cpp): every guard story the
+// `key_ident`, the inline arm in il_prop_stubs.cpp): every guard story the
 // one-compare mechanism stands on, pinned byte for byte. The case must answer
 // identically under BRONZE_GC_STRESS=1 — the ident sweep is the soundness
 // story, and stress makes every loop below cross collections.

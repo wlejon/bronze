@@ -283,8 +283,8 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
         // from the middle of a block — so it can carry no arguments, and there
         // is therefore nowhere for a parameter's incoming value to come from.
         // Both halves are checked here because lowering is the only producer
-        // and a violation would surface as an LLVM phi with a missing incoming,
-        // which names nothing.
+        // and a violation would surface in the backend as a join with a
+        // missing incoming value, which names nothing.
         if (block.handler != kNoBlock) {
             if (block.handler >= fn.blocks.size()) {
                 diags.error(Span{}, "Function " + fn.name + ": block b" + std::to_string(bIdx) +
@@ -499,7 +499,7 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
     // Block arguments are the SSA join, so they carry the same obligations as
     // any other use: one argument per target block parameter, each a value
     // defined somewhere, each of the parameter's type. An argument list that
-    // satisfies none of that becomes an LLVM phi incoming value, which is why
+    // satisfies none of that becomes a backend join's incoming value, which is why
     // this is a hard error rather than a lint.
     auto checkTarget = [&](const BlockTarget& target, size_t useBlockIdx, size_t useInstIdx) -> bool {
         if (target.block >= fn.blocks.size()) {

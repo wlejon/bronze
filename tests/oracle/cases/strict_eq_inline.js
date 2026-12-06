@@ -1,5 +1,5 @@
 // `===` at every row of ECMA-262 7.2.16 IsStrictlyEqual, because generated
-// code now answers three of those rows itself (llvm_arith.cpp emitStrictEq)
+// code answers three of those rows itself (il_lowering_ops.cpp's StrictEq)
 // and only reaches `bronze_strict_eq` for a String or a BigInt on the left.
 //
 // The two IEEE-754 edges are the reason the inline path is three arms rather

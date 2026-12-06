@@ -591,7 +591,7 @@ uint64_t bronze_box_str_key(uint32_t keyIndex) {
     // of the literal, and the same identity discipline rtKeyAsValue states
     // for enumeration keys: a JS string has no observable identity, so the
     // aliasing is invisible, while what it buys is not. Every string literal
-    // boxes through here (llvm_ops.cpp's Box/Str names a registered key), so
+    // boxes through here (a `Box` of a key string constant, il_lowering.h), so
     // this is what makes `uniforms['modelViewMatrix']` present the SAME key
     // object forever — the computed-read cache's identity latch hits inline,
     // and the latch word points outside the movable reservation, surviving
@@ -683,7 +683,7 @@ bool bronze_is_nullish(uint64_t bits) {
 }
 
 // The two facts generated code's inline `===` is built on, asserted where the
-// helper it stands in front of lives (llvm_arith.cpp emitStrictEq).
+// helper it stands in front of lives (il_lowering_ops.cpp's StrictEq).
 //
 // `aBits == bBits` decides every value in the model EXCEPT a string and a
 // BigInt: those two are the only rows below that can answer true for

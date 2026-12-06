@@ -422,10 +422,8 @@ typedef struct bronze_tls_area {
 #define BRONZE_ABI_MAP_ITER_KIND_VALUES_BITS   0x3FF0000000000000ull
 #define BRONZE_ABI_MAP_ITER_KIND_ENTRIES_BITS  0x4000000000000000ull
 
-/* Total bytes of one iteration record — header plus its six Value fields —
- * which is what the inline `iter.open` fast path bump-allocates from the
- * inline-allocation window for an ARRAY source (codegen-llvm/llvm_iter.cpp).
- * Pinned against sizeof(IterRecordHeader) in runtime/iterator.cpp. */
+/* Total bytes of one iteration record — header plus its six Value fields.
+ * Pinned against sizeof(IterRecordHeader) in runtime/iterator_records.cpp. */
 #define BRONZE_ABI_ITER_RECORD_BYTES     56
 
 #ifdef __cplusplus

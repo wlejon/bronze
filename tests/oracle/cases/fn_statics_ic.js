@@ -1,6 +1,6 @@
 // A property read whose RECEIVER IS A FUNCTION — a class constructor, an
 // ordinary function, an intrinsic — answered out of the function's statics box
-// through the read site's inline cache (llvm_prop_get.cpp's statics arm,
+// through the read site's inline cache (il_prop_stubs.cpp's statics arm,
 // rt_prop_function.cpp's fill).
 //
 // The mechanism substitutes a DIFFERENT OBJECT for the receiver: a function's

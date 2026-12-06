@@ -12,7 +12,7 @@
 // helper invocations). `bronze_function_singleton` was 10.81 M entries —
 // 15.2 %, the third largest line item — and NONE of them came from generated
 // code: a compiled module's mention of a function declaration is answered from
-// its own fn-slot table (llvm_cache.cpp) and calls the helper once per slot,
+// its own fn-slot table (il_lowering_calls.cpp) and calls the helper once per slot,
 // ever. Every one of the 10.81 M came from the RUNTIME's own
 // `rtNativeFunction`, which has no module and therefore no slot, so each one
 // re-answered an invariant question — "which function object is this code

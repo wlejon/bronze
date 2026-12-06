@@ -4,7 +4,7 @@
 // and leaves the original blocks as the slow copy (src/lower/guard_region.h).
 // The two are mutually exclusive, so `planFrame` lays their pinned `dynamic`
 // values out FROM THE SAME BASE — one frame slot holding a fast value on one
-// run and a slow value on another (codegen-llvm/llvm_frame.h).
+// run and a slow value on another.
 //
 // What that costs if it is wrong is a use-after-move, which is invisible until
 // a collection happens between the store and the load. So every function here

@@ -27,7 +27,7 @@ namespace bronze::lower {
 // Those two facts together are a DIRECT CALL EDGE with no guard: a caller
 // anywhere below counts parent links to the record and calls the function.
 // Nothing here is a guess about the running program — it is the same class of
-// fact `llvm_env.cpp` calls the static plan, and, like the depth and index of
+// fact the env lowering calls the static plan, and, like the depth and index of
 // every env access, it is established before any IL exists.
 //
 // The refusals, all of them name-based and all in the safe direction:

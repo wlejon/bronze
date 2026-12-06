@@ -1,12 +1,10 @@
 // NAMED OWN-SLOT READS STANDING INSIDE A RUN OF ELEMENT ACCESSES.
 //
 // A `o.name` read whose class layout proved a constant instance slot compiles to
-// a shape question and a load at a compile-time offset
-// (src/codegen-llvm/llvm_static_slot.h). A stretch of element accesses off one
-// receiver is proven once and spent per member
-// (src/codegen-llvm/llvm_recv_proof.h). llvm_run_arms.h puts the two together:
-// the shape question is hoisted to the head of a SPAN and the read becomes a
-// step of it — a GEP and a load with no branch of its own — so that a named read
+// a shape question and a load at a compile-time offset. A stretch of element
+// accesses off one receiver is proven once and spent per member. A span puts
+// the two together: the shape question is hoisted to the head of the SPAN and
+// the read becomes a step of it — a load with no branch of its own — so that a named read
 // standing between two element accesses stops cutting the run in half.
 // `Matrix4.compose` is the shape it exists for: twelve constant-index stores
 // into `this.elements`, then `te[12] = position.x` three times.

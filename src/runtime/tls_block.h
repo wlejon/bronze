@@ -5,9 +5,9 @@
 
 // The per-thread ABI block, reachable WITHOUT a call.
 //
-// `bronze_tls_block_addr` is the ABI: generated code calls it once per
-// function prologue and LLVM CSEs the result, so from that side the call is
-// paid once and hoisted out of every loop. The runtime's own side is the
+// `bronze_tls_block_addr` is the ABI: generated code reads the block from a
+// pinned register, or calls it where none is pinned (il_call_entry.cpp's
+// tls), so from that side it is usually a register read. The runtime's own side is the
 // opposite shape — one-line readers (the interrupt word, the stack limit, the
 // allocation cursor) each fetch the block, read one word and return, and every
 // one of those fetches was a call through the DLL's own export thunk. The chunk-4 sampler measured

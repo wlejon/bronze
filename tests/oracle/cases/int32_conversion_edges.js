@@ -1,7 +1,6 @@
 // ECMA-262 7.1.6 ToInt32 / 7.1.7 ToUint32 reached from a PROVEN NUMBER, which
-// is the path the backend emits inline (`llvm_convert.cpp emitToInt32F64`):
-// a range test, an `fptosi` to i64 and a `trunc` to i32, with the helper kept
-// for what the test refuses. `dynamic_int32_wrap.js` pins the same algebra
+// is the path the backend emits inline (il_lowering_numeric.cpp): a range
+// test and a conversion, with the helper kept for what the test refuses. `dynamic_int32_wrap.js` pins the same algebra
 // through a dynamic operand; this file pins the boundaries of the INLINE
 // path's range test, which that one never reaches.
 //
@@ -89,7 +88,7 @@ console.log(counts(-1), counts(4294967296), counts(4294967297), counts(NaN));
 console.log(counts(9223372036854775808), counts(-9223372036854775808));
 
 // And through arithmetic, where the operand is a computed double rather than
-// a load: the same wraps must come out of a value LLVM can see the shape of.
+// a load: the same wraps must come out of a value the optimizer can see the shape of.
 function wrap(a, b) {
   v[0] = a;
   v[1 - 1] = v[0] * b;

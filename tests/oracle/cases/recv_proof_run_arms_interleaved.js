@@ -1,6 +1,5 @@
-// A SPAN OF INTERLEAVED ACCESSES EMITTED AS TWO ARMS
-// (src/codegen-llvm/llvm_run_arms.h), and every way the one branch in front of
-// it can go the other way.
+// A SPAN OF INTERLEAVED ACCESSES EMITTED AS TWO ARMS, and every way the one
+// branch in front of it can go the other way.
 //
 // The shape: a stretch of consecutive instructions holding a run of
 // constant-index READS off one Array, a run of constant-index WRITES into

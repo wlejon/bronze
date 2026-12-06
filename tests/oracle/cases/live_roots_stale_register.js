@@ -1,6 +1,6 @@
 // A value generated code carries in a REGISTER rather than reloading from its
-// GC root slot is correct only where nothing between the two can move the heap
-// (codegen-llvm/llvm_live_roots.h). Each shape below puts an allocation between
+// GC root slot is correct only where nothing between the two can move the heap.
+// Each shape below puts an allocation between
 // a value's definition and its use, in a place the plan has to see: after a run
 // of proven element reads, across a throw, inside a guarded region's slow copy,
 // through a merged callee, and over a loop back edge. Under the gc-stress run

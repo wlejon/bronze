@@ -472,7 +472,7 @@ Effects effectsOf(const Instruction& inst) {
 // Whether a NON-TERMINATOR can throw, so that the backend emits an exception
 // test after it. A terminator's way out is its own (a `throw` branches to the
 // handler itself), so the answer for one is no. The pin barrier's branching
-// forms raise and LEAVE on their own arm (llvm_pin.h): there is no returning
+// forms raise and LEAVE on their own arm: there is no returning
 // path for a test to catch, so they answer no as well, although the effect
 // table — which a CFG reads for its handler edges — says they throw.
 bool canThrow(const Instruction& inst) {

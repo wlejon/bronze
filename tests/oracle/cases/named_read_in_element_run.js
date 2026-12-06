@@ -1,8 +1,8 @@
 // NAMED PROPERTY READS STANDING INSIDE A RUN OF ELEMENT ACCESSES.
 //
 // A stretch of constant-index accesses off one receiver is proven once and
-// spent per member (src/codegen-llvm/llvm_recv_proof.h): one length test, one
-// base pointer, and each access a GEP and a load. What ENDS such a run is an
+// spent per member: one length test, one base pointer, and each access an
+// address and a load. What ENDS such a run is an
 // instruction that can move the heap, and an `o.name` read between two of the
 // accesses is one — its arms reach a getter, a Proxy trap and the property
 // helper, any of which can reallocate or truncate the very array the proof

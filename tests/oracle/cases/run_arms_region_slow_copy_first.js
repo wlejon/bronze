@@ -4,7 +4,7 @@
 // a low-numbered block that only the bottom of the fast copy branches to, and
 // the backend emits blocks in index order — so the slow copy's own reloads run
 // between the block a live value's register was written in and the block that
-// wants to hand that register to a run-arm group's join (llvm_run_arms.h). The
+// wants to hand that register to a run-arm group's join. The
 // register left behind dominates neither arm.
 //
 // `p4` is the smallest shape that gets there: two consecutive element reads

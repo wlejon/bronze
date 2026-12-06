@@ -2,7 +2,7 @@
 // chain includes the record.
 //
 // `bump` is a sibling closure over `make`'s record, so stage E1 gives the call
-// a direct edge and LLVM inlines it — and once it is inlined, its write to `n`
+// a direct edge the backend can inline — and once it is inlined, its write to `n`
 // is an ordinary store in `run`'s loop, which stage R3's region rewrites along
 // with the caller's own reads. That is the case this file exists to pin: a
 // register that stayed live while inlined code wrote the heap slot would answer

@@ -1,4 +1,4 @@
-// Test inlined dynamic calls (llvm_call.cpp) and proto IC overflow slot reads (llvm_prop.cpp).
+// Test inlined dynamic calls and proto IC overflow slot reads.
 // Tests exact arity, over-arity, under-arity padding, this-binding, closures across GC stress,
 // prototype overflow methods, and TypeError fallback on non-callable values.
 

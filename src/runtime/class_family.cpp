@@ -194,7 +194,7 @@ uint64_t classFamilyIdFor(Shape* shape, uint64_t wantLo, uint64_t wantSpan) {
     // family guard licenses a bare load and a bare store at a compile-time
     // offset; the load is right as it stands, because a double slot holds the
     // number's box, and the store tests the shape's `double_slots` word for its
-    // own slot before it writes (llvm_static_slot.cpp). A family guard has no
+    // own slot before it writes. A family guard has no
     // per-site direction hook the way `bronze_static_shape_publish` does, which
     // is exactly why the test lives in the emitted site rather than here.
     std::vector<const Shape*> nodes;

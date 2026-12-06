@@ -20,7 +20,8 @@ namespace {
 // the live prefix across. Allocation can collect and move both the array
 // and its old block, so everything is re-derived through the root after
 // the allocation.
-// What generated code's inline array literal (llvm_construct.cpp) writes has
+// What generated code's inline array literal (codegen-brass/il2mir/
+// il_alloc_lowering.cpp) writes has
 // to be exactly what `ArrayHeader::create` + `setCapacity` write.
 // (array.h pins the field offsets and the header size.)
 static_assert(HeapKind::ValueBlock == BRONZE_ABI_OBJ_FLAGS_VALUE_BLOCK);

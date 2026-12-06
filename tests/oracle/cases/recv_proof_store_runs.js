@@ -1,4 +1,4 @@
-// The STORE-RUN RECEIVER PROOF (src/codegen-llvm/llvm_store_proof.h): a run of
+// The STORE-RUN RECEIVER PROOF: a run of
 // `target[base + k] = v` writes that proves the receiver, the element kind and
 // the bound once and then spends that proof on each member.
 //

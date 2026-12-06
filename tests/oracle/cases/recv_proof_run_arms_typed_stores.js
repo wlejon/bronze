@@ -1,5 +1,4 @@
-// A SPAN THAT STORES INTO A TYPED ARRAY, EMITTED AS TWO ARMS BEHIND A GATE
-// (src/codegen-llvm/llvm_run_arms.h).
+// A SPAN THAT STORES INTO A TYPED ARRAY, EMITTED AS TWO ARMS BEHIND A GATE.
 //
 // The shape is three.js's `Matrix4.toArray`: sixteen constant-index reads off
 // one Array threaded through sixteen affine-index writes into a typed array.

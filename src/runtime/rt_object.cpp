@@ -394,7 +394,7 @@ uint64_t bronze_gc_alloc(uint64_t bytes, uint64_t header) {
 
 uint64_t bronze_create_array(uint32_t length) {
     recordHelperCall("bronze_create_array");
-    // The floor is ABI: generated code's inline literal (llvm_construct.cpp)
+    // The floor is ABI: generated code's inline literal (il_alloc_lowering.cpp)
     // allocates the same capacity, so an array is the same object whichever
     // path made it.
     uint32_t cap = (length < BRONZE_ABI_ARRAY_MIN_CAPACITY) ? BRONZE_ABI_ARRAY_MIN_CAPACITY : length;

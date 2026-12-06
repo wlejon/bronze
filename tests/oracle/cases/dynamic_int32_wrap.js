@@ -2,10 +2,9 @@
 // path where the value's type is unknown at compile time and the backend
 // inlines a number test in front of the conversion.
 //
-// Every value here is outside the int32 range, which is the case the inline
-// path used to get wrong: `fptosi` of a double the destination cannot hold is
-// POISON in LLVM, not a wrong number, so the answer was whatever the optimizer
-// made of a value it was told could not occur. ToInt32 does not saturate — it
+// Every value here is outside the int32 range, where a bare float-to-int
+// conversion of a double the destination cannot hold has no defined answer.
+// ToInt32 does not saturate — it
 // truncates toward zero and reduces MODULO 2^32 — so every expectation below
 // is the mathematical residue and never a clamp to 2147483647.
 const box = { v: 0 };

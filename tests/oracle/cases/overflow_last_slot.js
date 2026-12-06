@@ -1,4 +1,4 @@
-// The overflow-store bound (llvm_prop_set.cpp): the inline write guard
+// The overflow-store bound (il_ic_lowering.cpp): the inline write guard
 // compares a word index that INCLUDES the block's header word, so the correct
 // bound is the block's total words — the old `capacity` bound was one short
 // and permanently refused the LAST overflow slot (three.js's

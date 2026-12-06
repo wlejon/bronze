@@ -186,10 +186,9 @@
      * (depth, index) does not describe the record it was handed. Every one of\
      * those is a lowering bug rather than anything a program can do, so this\
      * does not RETURN — it re-derives the same three questions to say which\
-     * one failed and fatals. Declared noreturn on the LLVM side too, which is\
-     * the point: the failure edge ends in `unreachable`, so the guard costs a\
-     * compare and a never-taken branch and puts no merge, no phi and no\
-     * clobbering call into the flow the fast path is optimized in. */ \
+     * one failed and fatals. The failure edge ends there, so the guard costs a\
+     * compare and a never-taken branch and puts no merge and no clobbering\
+     * call into the flow the fast path is optimized in. */ \
     X(bronze_env_access_failed,   BRONZE_ABI_VOID, (BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_U32)) \
     X(bronze_prop_get,            BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_MU64)) \
     X(bronze_get_prototype_of,    BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
@@ -424,7 +423,7 @@
      * operand makes every one of these a two-algorithm operator: ToNumeric\
      * (7.1.3) answers with a Number or a BigInt, the two must MATCH, and a\
      * mixed pair is a TypeError rather than a coercion. The number/number\
-     * case is still inlined at the call site (llvm_arith.cpp), so these are\
+     * case is inlined at the call site (il_lowering_numeric.cpp), so these are\
      * the off-the-fast-path half and nothing typed code reaches. */ \
     X(bronze_dynamic_sub,         BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_dynamic_mul,         BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64)) \

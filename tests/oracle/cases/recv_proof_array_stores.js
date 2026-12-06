@@ -1,5 +1,4 @@
-// The ARRAY STORE-RUN RECEIVER PROOF
-// (src/codegen-llvm/llvm_array_store_proof.h): a run of `arr[k] = v` writes at
+// The ARRAY STORE-RUN RECEIVER PROOF: a run of `arr[k] = v` writes at
 // constant indices that proves the receiver, the bound, the head offset and the
 // absence of a named-properties side object ONCE and then spends that proof on
 // each member.

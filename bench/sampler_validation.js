@@ -7,7 +7,7 @@
 //   bronze build bench/sampler_validation.js -o sampler_validation.exe
 //   BRONZE_SAMPLE=1 ./sampler_validation.exe
 //
-// The two bodies are big enough that LLVM does not inline them into main
+// The two bodies are big enough that the backend does not inline them into main
 // (attribution to `main` instead of hot/cold is exactly the failure this
 // case exists to catch), and the checksum keeps the loops from folding.
 
@@ -36,7 +36,7 @@ const rounds = 30000;
 // Nine of ten rounds run the hot body, one the cold: 90/10 by construction.
 // The calls are SPREAD calls: bronze lowers those through the uniform
 // dynamic convention (bronze_dynamic_call_spread → the callee's code
-// pointer), which LLVM cannot inline through — so each body stays a separate
+// pointer), which the backend cannot inline through — so each body stays a separate
 // native function and keeps its own symbol. A plain call, a two-armed
 // ternary, and even a const-array element were all devirtualized and inlined
 // into main when this case was first written, which erases the very

@@ -1,5 +1,5 @@
 // A small array literal is bump-allocated by generated code
-// (llvm_construct.cpp) as the same two heap objects bronze_create_array
+// (il_alloc_lowering.cpp) as the same two heap objects bronze_create_array
 // makes: the header and a HOLE-filled elements block at the runtime's
 // capacity floor. Everything an array does afterwards — grow, hold holes,
 // take named properties, be destructured, be collected — has to be

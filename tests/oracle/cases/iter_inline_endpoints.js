@@ -1,8 +1,6 @@
-// The inline iterator OPEN and the inline Array-kind END-OF-WALK
-// (codegen-llvm/llvm_iter.cpp): a for-of over an array now allocates its
-// record and marks its own end without a helper, so every endpoint the helper
-// used to own is pinned here — the empty walk, the hole, growth and shrink
-// mid-walk, the abrupt exits, and the kinds the inline path must refuse.
+// The iterator OPEN and the Array-kind END-OF-WALK of a for-of over an array:
+// every endpoint is pinned here — the empty walk, the hole, growth and shrink
+// mid-walk, the abrupt exits, and the kinds a fast array walk must refuse.
 
 // ---- the empty array: open, one end-step, nothing else --------------------
 let hits = 0;

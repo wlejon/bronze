@@ -1,5 +1,5 @@
 // The for-of step that generated code now performs INLINE for a record the
-// open classified as an array walk (codegen-llvm/llvm_iter.h), and everything
+// open classified as an array walk, and everything
 // that must keep taking the runtime's own step instead.
 //
 // The inline path is a copy of `stepFast`'s Array arm, so what this case pins

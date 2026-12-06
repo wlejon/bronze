@@ -439,7 +439,7 @@ Value ObjectHeader::getProp(Heap& heap, Rooted<Value>& key, InlineCacheSite* sit
     // site whose key is a compile-time constant, and the only syntax that can
     // produce a symbol key is a computed access, which has no site entry. So a
     // key-representation change cannot desynchronise the open-coded fast path
-    // in codegen-llvm — it compares a shape pointer and nothing else, and a
+    // in generated code — it compares a shape pointer and nothing else, and a
     // shape that gained a symbol-keyed transition is a different pointer.
     InlineCache* ic = site ? site->find(shape) : nullptr;
     if (ic && ic->describesAbsent(shape)) return Value::fromUndefined();

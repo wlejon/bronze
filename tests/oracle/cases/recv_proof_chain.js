@@ -4,7 +4,7 @@
 // The guarded numeric region splits a block after every value it guards, so
 // `chain` below — sixteen reads off one array with arithmetic on each and three
 // named stores between them — reaches the backend as seventeen blocks of one
-// read apiece. llvm_recv_proof.h proves the receiver once in the first of them
+// read apiece. A receiver proof proves the receiver once in the first of them
 // and spends it in the rest, which is sound only because each block after the
 // first has one predecessor and takes no parameters.
 //

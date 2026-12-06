@@ -573,7 +573,7 @@ Value ctorObject(const CtorEntry& entry) {
     // `rtGlobalConstructorMember` names — an entry with one joins
     // `rtPrimitiveWrapperConstructorName`'s list — but its FunctionHeader slot
     // still has to hold %Array.prototype%, because generated code reads
-    // `f.prototype` inline out of that slot (llvm_prop_get.cpp) and never
+    // `f.prototype` inline out of that slot (il_ic_lowering.cpp) and never
     // reaches the property path that knows better. Leaving it empty let the
     // first `new Array(...)` — or the species creation inside `[].map(...)` —
     // mint a FRESH object through `rtEnsureFunctionPrototype`, after which
