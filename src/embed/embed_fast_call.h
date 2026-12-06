@@ -7,10 +7,13 @@
 // so Bronze's `.tfb` PGO AOT and Live Tier-2 JIT can bypass `Value` boxing,
 // `argv` stack staging, and out-of-line `HostClass::unwrap`.
 
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <new>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -33,7 +36,24 @@ struct FnTraits;
 template <typename T>
 struct MemberFieldTraits;
 
-// Maps a C++ parameter/return type to its fast C-ABI type (void / int32_t / uint32_t / double / void*).
+// UB-free conversion from JS double to C++ arithmetic types, shared by both
+// TypeCodec<T> (generic DirectNativeFn) and FastAbiType<T> (typed C-ABI thunk).
+template <typename T>
+    requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>)
+inline T fromDoubleArithmetic(double v) noexcept {
+    if constexpr (std::is_floating_point_v<T>) {
+        return static_cast<T>(v);
+    } else {
+        if (!std::isfinite(v)) return T{0};
+        constexpr double kMin = static_cast<double>(std::numeric_limits<T>::min());
+        constexpr double kMax = static_cast<double>(std::numeric_limits<T>::max());
+        if (v <= kMin) return std::numeric_limits<T>::min();
+        if (v >= kMax) return std::numeric_limits<T>::max();
+        return static_cast<T>(v);
+    }
+}
+
+// Maps a C++ parameter/return type to its fast C-ABI type (void / int32_t / double / uint64_t).
 template <typename RawT>
 struct FastAbiType {
     static constexpr bool supported = false;
@@ -61,8 +81,31 @@ struct FastAbiType<T> {
     static constexpr bool supported = true;
     static constexpr abi::HostFastType kind = abi::HostFastType::F64;
     using Abi = double;
-    static T fromAbi(double v) noexcept { return static_cast<T>(v); }
+    static T fromAbi(double v) noexcept { return fromDoubleArithmetic<T>(v); }
     static double toAbi(T v) noexcept { return static_cast<double>(v); }
+};
+
+template <>
+struct FastAbiType<Value> {
+    static constexpr bool supported = true;
+    static constexpr abi::HostFastType kind = abi::HostFastType::JsValue;
+    using Abi = uint64_t;
+    static Value fromAbi(uint64_t bits) noexcept { return Value::fromRawBits(bits); }
+    static uint64_t toAbi(Value v) noexcept { return v.rawBits(); }
+};
+
+template <>
+struct FastAbiType<std::optional<Value>> {
+    static constexpr bool supported = true;
+    static constexpr abi::HostFastType kind = abi::HostFastType::JsValue;
+    using Abi = uint64_t;
+    static std::optional<Value> fromAbi(uint64_t bits) noexcept {
+        Value v = Value::fromRawBits(bits);
+        return v.isUndefined() ? std::nullopt : std::optional<Value>(v);
+    }
+    static uint64_t toAbi(const std::optional<Value>& v) noexcept {
+        return v.has_value() ? v->rawBits() : Value::fromUndefined().rawBits();
+    }
 };
 
 template <typename Tuple>
@@ -140,7 +183,7 @@ struct FastMethodThunkBuilder<T, MethodPtr, std::tuple<Args...>> {
     static RetAbi thunk(void* selfRaw, typename FastAbiType<std::remove_cvref_t<Args>>::Abi... args) {
         auto* self = static_cast<typename Traits::Class*>(static_cast<T*>(selfRaw));
         return invokeFastGuarded<Traits::isNoexcept, R>([&]() -> decltype(auto) {
-            return (self->*MethodPtr)(FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
+            return std::invoke(MethodPtr, self, FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
         });
     }
 };

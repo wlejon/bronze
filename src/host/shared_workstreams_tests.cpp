@@ -105,6 +105,22 @@ struct VecCell {
         if (v < 0.0) bronze::embed::throwRangeError("negative");
         return v * 2.0;
     }
+    double readTagLeaf(bronze::embed::Value tag, double bias) noexcept {
+        if (tag.isNumber()) return tag.asNumber() + bias;
+        return bias;
+    }
+    bronze::embed::Value combineOptVal(int32_t idx, bronze::embed::Value a,
+                                       std::optional<bronze::embed::Value> b) {
+        bronze::embed::Persistent aP(a);
+        bronze::embed::Persistent bP(b.value_or(bronze::embed::undefined()));
+        bronze::embed::collectGarbage();
+        double av = aP.get().isNumber() ? aP.get().asNumber() : 0.0;
+        double bv = bP.get().isNumber() ? bP.get().asNumber() : -1.0;
+        return bronze::embed::fromDouble(static_cast<double>(idx) + av + bv);
+    }
+    double omittedParity(double d, int32_t i) noexcept {
+        return (std::isnan(d) ? 100.0 : d) + static_cast<double>(i);
+    }
 };
 
 struct SubVecCell : VecCell {
@@ -126,6 +142,9 @@ void registerTestBindings() {
         .method<&VecCell::addScaled>("addScaled")
         .method<&VecCell::gcAndRead>("gcAndRead")
         .method<&VecCell::maybeThrow>("maybeThrow")
+        .method<&VecCell::readTagLeaf>("readTagLeaf")
+        .method<&VecCell::combineOptVal>("combineOptVal")
+        .method<&VecCell::omittedParity>("omittedParity")
         .install();
 
     bronze::embed::bindClass<SubVecCell, &gSubVecClass>(gSubVecClass, "TestSubVec", true)
@@ -267,10 +286,17 @@ function runHot(n) {
         v.x = v.x + 1;
         total += v.addScaled(0.5, 0.25);
         total += TestFastMath.fma(i, 0.5, 1.0);
+        total += v.readTagLeaf(i & 7, 1.0);
     }
     const sub = new TestSubVec(3, 4, 5);
     const subSum = sub.addScaled(1, 1) + sub.sum3();
     const gcVal = (new TestVec(10, 20)).gcAndRead(5);
+    let optSum = 0;
+    let omittedSum = 0;
+    for (let i = 0; i < 64; i++) {
+        optSum += v.combineOptVal(i, 2) + v.combineOptVal(i, 2, 3);
+        omittedSum += v.omittedParity() + v.omittedParity(5);
+    }
     let illegalCaught = false;
     try {
         TestVec.prototype.addScaled.call({}, 1, 1);
@@ -288,6 +314,8 @@ function runHot(n) {
         total,
         subSum,
         gcVal,
+        optSum,
+        omittedSum,
         illegalCaught,
         rangeCaught,
         okThrow,
@@ -302,6 +330,10 @@ globalThis.__fastOut = runHot(400);
         REQUIRE(out.found);
         CHECK(bronze::embed::toDouble(bronze::embed::getProperty(out.value, "subSum")) == doctest::Approx(23.0));
         CHECK(bronze::embed::toDouble(bronze::embed::getProperty(out.value, "gcVal")) == doctest::Approx(35.0));
+        // For i=0..63: (i + 2 - 1) + (i + 2 + 3) = 2*i + 6 -> sum = 64*63 + 64*6 = 4416
+        CHECK(bronze::embed::toDouble(bronze::embed::getProperty(out.value, "optSum")) == doctest::Approx(4416.0));
+        // Each iter: (100 + 0) + (5 + 0) = 105 -> 64 * 105 = 6720
+        CHECK(bronze::embed::toDouble(bronze::embed::getProperty(out.value, "omittedSum")) == doctest::Approx(6720.0));
         CHECK(bronze::embed::toBool(bronze::embed::getProperty(out.value, "illegalCaught")) == true);
         CHECK(bronze::embed::toBool(bronze::embed::getProperty(out.value, "rangeCaught")) == true);
         CHECK(bronze::embed::toDouble(bronze::embed::getProperty(out.value, "okThrow")) == doctest::Approx(8.0));

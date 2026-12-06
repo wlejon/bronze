@@ -109,7 +109,7 @@ struct TypeCodec<bool> {
 template <typename T>
     requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>)
 struct TypeCodec<T> {
-    static T fromJs(Value v) { return static_cast<T>(toDouble(v)); }
+    static T fromJs(Value v) { return fromDoubleArithmetic<T>(toDouble(v)); }
     static Value toJs(T x) { return fromDouble(static_cast<double>(x)); }
 };
 

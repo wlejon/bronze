@@ -1,6 +1,7 @@
 #include "opt/speculate/host_fast_call.h"
 
 #include <cassert>
+#include <limits>
 
 namespace bronze::opt::speculate {
 
@@ -11,7 +12,8 @@ il::Type ilTypeOfHostFast(abi::HostFastType t) {
         case abi::HostFastType::Void: return il::Type::Void;
         case abi::HostFastType::Bool: return il::Type::Bool;
         case abi::HostFastType::F64: return il::Type::F64;
-        case abi::HostFastType::HostPtr: return il::Type::Dynamic;
+        case abi::HostFastType::HostPtr:
+        case abi::HostFastType::JsValue: return il::Type::Dynamic;
     }
     return il::Type::Void;
 }
@@ -98,12 +100,14 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
     //    argument guard transfers cleanly to `fallbackBlock` with zero side effects.
     std::vector<ValueId> coercedArgs;
     coercedArgs.reserve(desc.paramCount);
+    std::vector<ValueId> owners;
     for (uint32_t i = 0; i < desc.paramCount; ++i) {
         const abi::HostFastType pt = desc.paramTypes[i];
         const bool present = i < args.size();
         if (!present) {
             if (pt == abi::HostFastType::F64) {
-                coercedArgs.push_back(b.constF64(0.0));
+                // Match embed_bind.h TypeCodec<double>::fromJs(undefined()) == NaN.
+                coercedArgs.push_back(b.constF64(std::numeric_limits<double>::quiet_NaN()));
             } else if (pt == abi::HostFastType::Bool) {
                 coercedArgs.push_back(b.emit(il::Op::ConstBool, il::Type::Bool, {}, 0));
             } else {
@@ -136,14 +140,15 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
                 coercedArgs.push_back(b.emit(il::Op::Unbox, il::Type::Bool, {b.box(a)}));
             }
         } else {
-            coercedArgs.push_back(b.box(a));
+            const ValueId boxed = b.box(a);
+            coercedArgs.push_back(boxed);
+            if (!desc.isNoexceptLeaf) owners.push_back(boxed);
         }
     }
 
     // 2. Unwrap receiver handle inline (with cold subclass/cross-realm fallback).
     std::vector<ValueId> callOperands;
     callOperands.reserve(coercedArgs.size() + (desc.hasReceiver ? 1 : 0));
-    std::vector<ValueId> owners;
     if (desc.hasReceiver) {
         const uint32_t brandFnIdx = internHostBrandImport(module, desc.receiverClass);
         const uint32_t unwrapFnIdx = internBrandUnwrapHelper(module);
@@ -159,7 +164,7 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
     const il::Type retIlType = ilTypeOfHostFast(desc.returnType);
     const ValueId rawRet = emitCallExternal(b, fastFnIdx, retIlType, std::move(callOperands));
 
-    // 4. Keep receiver handle alive across the C++ call so GC cannot finalize T* mid-call.
+    // 4. Keep receiver (and non-leaf JsValue args) alive across the C++ call.
     if (!owners.empty()) {
         il::Instruction keep;
         keep.op = il::Op::KeepAlive;
@@ -176,6 +181,7 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
         case abi::HostFastType::F64:
             return b.box(rawRet);
         case abi::HostFastType::HostPtr:
+        case abi::HostFastType::JsValue:
             return rawRet;
     }
     return b.constUndefined();

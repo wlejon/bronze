@@ -18,6 +18,7 @@ enum class HostFastType : uint8_t {
     Bool = 1,     // C ABI int32_t (0/1, matches JS ToBoolean)
     F64 = 2,      // C ABI double (matches embed_bind TypeCodec numeric fromDouble/toDouble)
     HostPtr = 3,  // C ABI void* (unwrapped HostClass* instance)
+    JsValue = 4,  // C ABI uint64_t (raw NaN-boxed bronze::Value bits)
 };
 
 inline const char* hostFastTypeName(HostFastType t) noexcept {
@@ -26,6 +27,7 @@ inline const char* hostFastTypeName(HostFastType t) noexcept {
         case HostFastType::Bool: return "bool";
         case HostFastType::F64: return "f64";
         case HostFastType::HostPtr: return "ptr";
+        case HostFastType::JsValue: return "val";
     }
     return "void";
 }
