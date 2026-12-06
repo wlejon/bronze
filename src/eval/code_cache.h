@@ -171,7 +171,9 @@ void storeWarmList(const std::string& dir, const Digest& key, const std::vector<
 
 // Native machine-code caching (`<key>.mod.<ext>` beside `<key>.bzc`).
 bool nativeCodeCacheEnabled();
-bool tryLoadNativeModule(const std::string& dir, const Digest& key, const std::string& resName, LoadedModule& out);
+bool tryLoadNativeModule(const std::string& dir, const Digest& key, uint64_t bzcChecksum,
+                         const std::string& resName, LoadedModule& out);
+void invalidateNativeModule(const std::string& dir, const Digest& key);
 void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const Digest& key,
                                const std::string& resName, std::string_view entryText,
                                const EvalOptions& options, const bronze::eval::detail::CompileInputs& inputs);

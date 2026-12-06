@@ -486,7 +486,7 @@ bool load(const std::string& dir, const Digest& key, std::string_view entryText,
         if (std::filesystem::is_regular_file(detail::nativeModuleFile(dir, key), modEc)) {
             if (!detail::verifyProvenance(prov, entryText, moduleRoots, nullptr, why)) return false;
             auto loaded = std::make_shared<LoadedModule>();
-            if (tryLoadNativeModule(dir, key, resName, *loaded)) {
+            if (tryLoadNativeModule(dir, key, checksum, resName, *loaded)) {
                 out.resName = resName;
                 out.hasNativeModule = true;
                 out.nativeModule = std::move(loaded);
@@ -579,6 +579,7 @@ void store(const std::string& dir, uint64_t maxBytes, const Digest& key, const s
         std::filesystem::remove(tmp, ec);
         return;
     }
+    invalidateNativeModule(dir, key);
     detail::requestTrim(dir, maxBytes, key.hex(), detail::diskBytes(header.size() + payload.size()));
 }
 

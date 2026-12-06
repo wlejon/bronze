@@ -11,6 +11,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -36,23 +37,54 @@ namespace {
 using namespace bronze::eval::cache::detail;
 namespace fs = std::filesystem;
 
-constexpr const char* kNativeEntrySymbol = "bronze_unit";
+#if defined(BRONZE_EMBED_SHARED_BUILD)
+std::string nativeEntrySymbolFor(uint64_t bzcChecksum) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out = "bronze_u_";
+    out.reserve(out.size() + 16);
+    for (int i = 15; i >= 0; --i) {
+        out.push_back(kHex[(bzcChecksum >> (i * 4)) & 0xFu]);
+    }
+    return out;
+}
+
+bool readBzcChecksum(const fs::path& bzcPath, const Digest& expectedKey, uint64_t& outChecksum) {
+    std::ifstream in(bzcPath, std::ios::binary);
+    if (!in) return false;
+    char buf[kHeaderSize];
+    if (!in.read(buf, sizeof(buf))) return false;
+    Cursor h(std::string_view(buf, sizeof(buf)));
+    const uint32_t magic = h.u32();
+    const uint32_t version = h.u32();
+    const uint32_t abi = h.u32();
+    (void)h.u32();
+    const uint64_t keyLo = h.u64();
+    const uint64_t keyHi = h.u64();
+    (void)h.u64();
+    const uint64_t checksum = h.u64();
+    if (!h.ok() || magic != kMagic || version != kVersion || abi != BRONZE_ABI_FINGERPRINT ||
+        keyLo != expectedKey.lo || keyHi != expectedKey.hi) {
+        return false;
+    }
+    outChecksum = checksum;
+    return true;
+}
 
 struct NativeBuildJob {
     std::string dir;
     uint64_t maxBytes = 0;
     Digest key;
+    uint64_t bzcChecksum = 0;
     std::string resName;
     std::string entryText;
     EvalOptions options;
     bronze::eval::detail::CompileInputs inputs;
 };
 
-#if defined(BRONZE_EMBED_SHARED_BUILD)
 bool buildOneNativeModule(const NativeBuildJob& job) {
     const fs::path finalPath = nativeModuleFile(job.dir, job.key);
+    const std::string entrySym = nativeEntrySymbolFor(job.bzcChecksum);
     std::error_code ec;
-    if (fs::is_regular_file(finalPath, ec)) return true;
 
     SourceSet sources;
     DiagnosticSink diags;
@@ -88,7 +120,7 @@ bool buildOneNativeModule(const NativeBuildJob& job) {
     if (!job.options.retainSource) ilModule->sourceTexts.clear();
 
     BrassBackend backend;
-    backend.setEntrySymbol(kNativeEntrySymbol);
+    backend.setEntrySymbol(entrySym);
     backend.setHostGlobals(job.inputs.hostGlobals);
     backend.setEmitDebugInfo(job.options.emitDebugInfo);
     backend.setDirectJsCalls(true);
@@ -103,7 +135,7 @@ bool buildOneNativeModule(const NativeBuildJob& job) {
     const fs::path tmpPath =
         fs::path(job.dir) / (job.key.hex() + ".tmp" + std::to_string(processId()) + "_" +
                              std::to_string(counter.fetch_add(1, std::memory_order_relaxed)) + kNativeModExt);
-    if (!codegen::writeModuleImage(std::move(*obj), tmpPath.string(), diags, kNativeEntrySymbol, {}, {})) {
+    if (!codegen::writeModuleImage(std::move(*obj), tmpPath.string(), diags, entrySym, {}, {})) {
         fs::remove(tmpPath, ec);
         return false;
     }
@@ -122,6 +154,13 @@ bool buildOneNativeModule(const NativeBuildJob& job) {
         bronze::eval::detail::closeModuleImage(warm);
     }
 #endif
+
+    // Guard against races where a newer .bzc overwrote the cache while we built.
+    uint64_t curChecksum = 0;
+    if (!readBzcChecksum(entryFile(job.dir, job.key), job.key, curChecksum) || curChecksum != job.bzcChecksum) {
+        fs::remove(tmpPath, ec);
+        return false;
+    }
 
     const uint64_t modSize = fs::file_size(tmpPath, ec);
     protectKey(job.dir, job.key.hex());
@@ -187,8 +226,8 @@ bool nativeCodeCacheEnabled() {
 #endif
 }
 
-bool tryLoadNativeModule(const std::string& dir, const Digest& key, const std::string& resName,
-                         LoadedModule& out) {
+bool tryLoadNativeModule(const std::string& dir, const Digest& key, uint64_t bzcChecksum,
+                         const std::string& resName, LoadedModule& out) {
 #if defined(BRONZE_EMBED_SHARED_BUILD)
     if (!nativeCodeCacheEnabled()) return false;
     const fs::path modPath = nativeModuleFile(dir, key);
@@ -199,15 +238,18 @@ bool tryLoadNativeModule(const std::string& dir, const Digest& key, const std::s
     void* image = bronze::eval::detail::openModuleImage(modPath, error);
     if (!image) return false;
 
+    const std::string entrySym = nativeEntrySymbolFor(bzcChecksum);
     const auto* stamp = static_cast<const uint32_t*>(
-        bronze::eval::detail::moduleImageSymbol(image, std::string(kNativeEntrySymbol) + "_abi_fingerprint"));
+        bronze::eval::detail::moduleImageSymbol(image, entrySym + "_abi_fingerprint"));
     if (!stamp || *stamp != BRONZE_ABI_FINGERPRINT) {
         bronze::eval::detail::closeModuleImage(image);
+        fs::remove(modPath, ec);
         return false;
     }
-    void* entry = bronze::eval::detail::moduleImageSymbol(image, kNativeEntrySymbol);
+    void* entry = bronze::eval::detail::moduleImageSymbol(image, entrySym);
     if (!entry) {
         bronze::eval::detail::closeModuleImage(image);
+        fs::remove(modPath, ec);
         return false;
     }
 
@@ -216,13 +258,13 @@ bool tryLoadNativeModule(const std::string& dir, const Digest& key, const std::s
     out.modulePath = modPath.string();
     out.resName = resName;
     out.entry = entry;
-    out.icIdentity = bronze::eval::detail::moduleImageSymbol(image, std::string(kNativeEntrySymbol) + "_ic_identity");
+    out.icIdentity = bronze::eval::detail::moduleImageSymbol(image, entrySym + "_ic_identity");
     out.nativeImportsTable =
-        bronze::eval::detail::moduleImageSymbol(image, std::string(kNativeEntrySymbol) + "_native_imports");
+        bronze::eval::detail::moduleImageSymbol(image, entrySym + "_native_imports");
     out.moduleSlotCell = static_cast<const uint64_t*>(bronze::eval::detail::moduleImageSymbol(
-        image, codegen::moduleSymbolName(kNativeEntrySymbol, "__bronze_module_slot")));
+        image, codegen::moduleSymbolName(entrySym, "__bronze_module_slot")));
     if (const auto* cold = static_cast<const uint64_t*>(
-            bronze::eval::detail::moduleImageSymbol(image, codegen::coldEntriesSymbol(kNativeEntrySymbol)))) {
+            bronze::eval::detail::moduleImageSymbol(image, codegen::coldEntriesSymbol(entrySym)))) {
         out.coldEntryCount = static_cast<uint32_t>(cold[0]);
         out.coldEntries = cold + 1;
     }
@@ -230,10 +272,17 @@ bool tryLoadNativeModule(const std::string& dir, const Digest& key, const std::s
 #else
     (void)dir;
     (void)key;
+    (void)bzcChecksum;
     (void)resName;
     (void)out;
     return false;
 #endif
+}
+
+void invalidateNativeModule(const std::string& dir, const Digest& key) {
+    if (dir.empty()) return;
+    std::error_code ec;
+    fs::remove(nativeModuleFile(dir, key), ec);
 }
 
 void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const Digest& key,
@@ -241,9 +290,9 @@ void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const 
                                const EvalOptions& options, const bronze::eval::detail::CompileInputs& inputs) {
 #if defined(BRONZE_EMBED_SHARED_BUILD)
     if (!nativeCodeCacheEnabled() || dir.empty()) return;
-    const fs::path modPath = nativeModuleFile(dir, key);
-    std::error_code ec;
-    if (fs::is_regular_file(modPath, ec)) return;
+    uint64_t bzcChecksum = 0;
+    if (!readBzcChecksum(entryFile(dir, key), key, bzcChecksum)) return;
+    const std::string entrySym = nativeEntrySymbolFor(bzcChecksum);
 
     const char* waitEnv = std::getenv("BRONZE_CODE_CACHE_NATIVE_WAIT");
     const bool syncWait = waitEnv && (std::strcmp(waitEnv, "1") == 0 || std::strcmp(waitEnv, "true") == 0);
@@ -252,7 +301,7 @@ void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const 
     {
         std::lock_guard<std::mutex> lock(b.mutex);
         if (b.stopping) return;
-        const std::string dedup = dir + "|" + key.hex();
+        const std::string dedup = dir + "|" + key.hex() + "|" + entrySym;
         if (!b.seen.insert(dedup).second) return;
         if (!syncWait && b.queue.size() >= 16) return;
     }
@@ -261,6 +310,7 @@ void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const 
     job.dir = dir;
     job.maxBytes = maxBytes;
     job.key = key;
+    job.bzcChecksum = bzcChecksum;
     job.resName = resName;
     job.entryText = std::string(entryText);
     job.options = options;
