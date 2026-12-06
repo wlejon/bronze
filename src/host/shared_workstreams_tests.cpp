@@ -156,6 +156,13 @@ fs::path makeTempDir(const char* prefix) {
     return root;
 }
 
+// Images loaded by a test stay mapped for the process, and Windows refuses to
+// delete a loaded DLL, so what cannot be removed yet is left in the temp dir.
+void removeTempDir(const fs::path& root) {
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 }  // namespace
 
 TEST_CASE("Native code-cache emits .mod image, hits, falls back on re-entry, and trims") {
@@ -232,11 +239,19 @@ TEST_CASE("Native code-cache emits .mod image, hits, falls back on re-entry, and
         REQUIRE(c4 != nullptr);
         REQUIRE(c4->success);
         bronze::eval::cache::waitForTrims();
-        CHECK(countFilesWithSuffix(cacheDir, ".bzc") <= 1);
-        CHECK(countFilesWithSuffix(cacheDir, nativeModExt()) <= 1);
+        // An image whose code has run stays loaded for the process. POSIX
+        // unlinks a mapped file, so app.js's entry trims; Windows cannot
+        // delete a loaded DLL, so trim keeps that entry whole.
+#if defined(_WIN32)
+        constexpr size_t kMaxLeft = 2;
+#else
+        constexpr size_t kMaxLeft = 1;
+#endif
+        CHECK(countFilesWithSuffix(cacheDir, ".bzc") <= kMaxLeft);
+        CHECK(countFilesWithSuffix(cacheDir, nativeModExt()) <= kMaxLeft);
     }
 
-    fs::remove_all(root);
+    removeTempDir(root);
 }
 
 TEST_CASE("HostClass and bindNamespace fast calls work in PGO AOT, Tier-2 JIT, and merge-feedback") {
@@ -354,5 +369,5 @@ globalThis.__fastOut = runHot(400);
         CHECK(staleBuilt.profileStale);
     }
 
-    fs::remove_all(root);
+    removeTempDir(root);
 }

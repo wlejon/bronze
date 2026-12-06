@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <new>
 #include <string>
 #include <string_view>
@@ -120,7 +121,9 @@ struct FastFreeThunkBuilder<FnPtr, std::tuple<Args...>> {
 
     static RetAbi thunk(typename FastAbiType<std::remove_cvref_t<Args>>::Abi... args) {
         return invokeFastGuarded<Traits::isNoexcept, R>([&]() -> decltype(auto) {
-            return FnPtr(FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
+            // std::invoke, not FnPtr(...): MSVC rejects a call through a
+            // function-pointer template parameter inside this lambda (C2102).
+            return std::invoke(FnPtr, FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
         });
     }
 };

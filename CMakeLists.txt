@@ -74,6 +74,9 @@ if(MSVC)
     # those never throw: /EHs, not CMake's default /EHsc, whose `c` would let
     # a caller of one drop the destructors (Rooted) an unwind has to run.
     string(REPLACE "/EHsc" "/EHs" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    # The VS generator's MSBuild runs projects in parallel but cl compiles a
+    # project's sources one at a time unless /MP is given.
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/MP>)
 else()
     enable_language(ASM)
 endif()
