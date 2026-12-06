@@ -251,6 +251,78 @@ struct ArgStorage<std::span<const Elem>> {
     }
 };
 
+template <typename ListT, typename ElemT, ElementKind ExactKind,
+          bool (*SlowDecode)(Value, ElemT*, size_t, std::vector<ElemT>&, ListT&)>
+struct NumericListArgStorage {
+    static constexpr size_t kInlineCap = 64;
+    Persistent directRef;
+    bool isDirect = false;
+    bool hasDecoded = false;
+    bool useOverflow = false;
+    size_t decodedCount = 0;
+    ElemT inlineBuf[kInlineCap]{};
+    std::vector<ElemT> overflow;
+
+    explicit NumericListArgStorage(Value v) {
+        TypedArrayInfo info = typedArrayInfo(v);
+        if (info.data && info.elementKind == ExactKind) {
+            directRef.set(v);
+            isDirect = true;
+            return;
+        }
+        ListT tmp{};
+        if (SlowDecode(v, inlineBuf, kInlineCap, overflow, tmp)) {
+            hasDecoded = true;
+            decodedCount = tmp.count;
+            useOverflow = !overflow.empty();
+        }
+    }
+
+    ListT get() const noexcept {
+        if (isDirect) {
+            return FastAbiType<ListT>::fromAbi(directRef.get().rawBits());
+        }
+        if (!hasDecoded) return {};
+        return ListT{useOverflow ? overflow.data() : inlineBuf, decodedCount};
+    }
+};
+
+template <>
+struct ArgStorage<Float32List>
+    : NumericListArgStorage<Float32List, float, elements::Float32, &decodeFloat32ListSlow> {
+    using NumericListArgStorage::NumericListArgStorage;
+};
+
+template <>
+struct ArgStorage<Int32List>
+    : NumericListArgStorage<Int32List, int32_t, elements::Int32, &decodeInt32ListSlow> {
+    using NumericListArgStorage::NumericListArgStorage;
+};
+
+template <>
+struct ArgStorage<Uint32List>
+    : NumericListArgStorage<Uint32List, uint32_t, elements::Uint32, &decodeUint32ListSlow> {
+    using NumericListArgStorage::NumericListArgStorage;
+};
+
+template <>
+struct ArgStorage<BufferView> {
+    Persistent ref;
+    bool valid = false;
+
+    explicit ArgStorage(Value v) {
+        if (decodeBufferView(v)) {
+            ref.set(v);
+            valid = true;
+        }
+    }
+
+    BufferView get() const noexcept {
+        if (!valid) return {};
+        return decodeBufferView(ref.get());
+    }
+};
+
 template <typename U>
 struct ArgStorage<std::optional<U>> {
     std::optional<ArgStorage<U>> inner;
@@ -509,18 +581,22 @@ public:
     }
 
     template <auto Fn>
-    NamespaceBinding& fn(const char* name) {
+    NamespaceBinding& fn(const char* name, int32_t jsLengthOverride = -1) {
         using Traits = detail::FnTraits<decltype(Fn)>;
-        constexpr uint32_t jsLen = detail::leadingRequiredCount<typename Traits::Params>();
+        const uint32_t jsLen = jsLengthOverride >= 0
+                                   ? static_cast<uint32_t>(jsLengthOverride)
+                                   : detail::leadingRequiredCount<typename Traits::Params>();
         detail::tryRegisterFastFree<Fn, false>(nsName_, name, "fn", &detail::freeFnThunk<Fn, false>);
         builder_.defDirect(name, jsLen, &detail::freeFnThunk<Fn, false>);
         return *this;
     }
 
     template <auto Fn>
-    NamespaceBinding& requiredFn(const char* name) {
+    NamespaceBinding& requiredFn(const char* name, int32_t jsLengthOverride = -1) {
         using Traits = detail::FnTraits<decltype(Fn)>;
-        constexpr uint32_t jsLen = detail::leadingRequiredCount<typename Traits::Params>();
+        const uint32_t jsLen = jsLengthOverride >= 0
+                                   ? static_cast<uint32_t>(jsLengthOverride)
+                                   : detail::leadingRequiredCount<typename Traits::Params>();
         detail::tryRegisterFastFree<Fn, true>(nsName_, name, "fn", &detail::freeFnThunk<Fn, true>);
         builder_.defDirect(name, jsLen, &detail::freeFnThunk<Fn, true>);
         return *this;
@@ -678,10 +754,12 @@ public:
     }
 
     template <auto MethodPtr>
-    ClassBinding& method(const char* name) {
+    ClassBinding& method(const char* name, int32_t jsLengthOverride = -1) {
         using Traits = detail::FnTraits<decltype(MethodPtr)>;
         static_assert(kHasStaticHostClass, "method<> requires ClassTraits<T> or HostClass* NTTP");
-        constexpr uint32_t jsLen = detail::leadingRequiredCount<typename Traits::Params>();
+        const uint32_t jsLen = jsLengthOverride >= 0
+                                   ? static_cast<uint32_t>(jsLengthOverride)
+                                   : detail::leadingRequiredCount<typename Traits::Params>();
         detail::tryRegisterFastMethod<T, MethodPtr, false>(hc_, name_, name, "method",
                                                            &detail::methodThunk<T, HcPtr, MethodPtr, false>);
         steps_.push_back([name, jsLen](ObjectBuilder& proto) {
@@ -691,11 +769,13 @@ public:
     }
 
     template <auto MethodPtr>
-    ClassBinding& requiredMethod(const char* name) {
+    ClassBinding& requiredMethod(const char* name, int32_t jsLengthOverride = -1) {
         using Traits = detail::FnTraits<decltype(MethodPtr)>;
         static_assert(kHasStaticHostClass,
                       "requiredMethod<> requires ClassTraits<T> or HostClass* NTTP");
-        constexpr uint32_t jsLen = detail::leadingRequiredCount<typename Traits::Params>();
+        const uint32_t jsLen = jsLengthOverride >= 0
+                                   ? static_cast<uint32_t>(jsLengthOverride)
+                                   : detail::leadingRequiredCount<typename Traits::Params>();
         detail::tryRegisterFastMethod<T, MethodPtr, true>(hc_, name_, name, "method",
                                                           &detail::methodThunk<T, HcPtr, MethodPtr, true>);
         steps_.push_back([name, jsLen](ObjectBuilder& proto) {

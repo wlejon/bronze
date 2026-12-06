@@ -11,11 +11,14 @@
 // stores it. fillTypedArray is a reader by that measure too: it copies INTO a
 // pointer it derives and never lets anything allocate in between.
 
+#include <cmath>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "embed/embed.h"
 #include "embed/embed_internal.h"
+#include "runtime/array.h"
 #include "runtime/exception.h"
 #include "runtime/external_store.h"
 #include "runtime/fatal.h"
@@ -241,6 +244,108 @@ Value adoptSharedArrayBuffer(void* store) {
     if (!store) return undefined();
     ShadowStackFrame frame;
     return runtime::rtAdoptSharedStore(static_cast<runtime::SharedBufferBlock*>(store));
+}
+
+namespace {
+
+inline int32_t jsDoubleToInt32(double d) noexcept {
+    if (d > -9007199254740992.0 && d < 9007199254740992.0) {
+        return static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(d)));
+    }
+    if (!std::isfinite(d)) return 0;
+    constexpr double kTwo32 = 4294967296.0;
+    double m = std::fmod(std::trunc(d), kTwo32);
+    if (m < 0.0) m += kTwo32;
+    return static_cast<int32_t>(static_cast<uint32_t>(m));
+}
+
+inline uint32_t jsDoubleToUint32(double d) noexcept {
+    return static_cast<uint32_t>(jsDoubleToInt32(d));
+}
+
+template <typename T, ElementKind ExactKind, typename ListT, typename ConvFn>
+bool decodeNumericListSlowImpl(Value v, T* inlineBuf, size_t inlineCap,
+                               std::vector<T>& overflow, ListT& out, ConvFn conv) {
+    out = {};
+    if (!v.isObject()) return false;
+    auto* hdr = v.asObject<HeapObjectHeader>();
+    if (hdr->flags == HeapKind::TypedArray) {
+        auto* ta = reinterpret_cast<TypedArrayHeader*>(hdr);
+        const uint8_t* ptr = ta->bytes();
+        if (!ptr) return false;  // detached
+        if (ta->elementKind() == ExactKind) {
+            out = {reinterpret_cast<const T*>(ptr), static_cast<size_t>(ta->length)};
+            return true;
+        }
+        if (isBigIntElementKind(ta->elementKind())) return false;
+        const size_t n = static_cast<size_t>(ta->length);
+        T* dst = inlineBuf;
+        if (n > inlineCap) {
+            overflow.resize(n);
+            dst = overflow.data();
+        }
+        for (size_t i = 0; i < n; ++i) {
+            dst[i] = conv(ta->get(static_cast<uint32_t>(i)));
+        }
+        out = {dst, n};
+        return true;
+    }
+    if (hdr->flags == HeapKind::Array) {
+        Persistent arr(v);
+        const uint32_t n = reinterpret_cast<ArrayHeader*>(hdr)->length;
+        T* dst = inlineBuf;
+        if (n > inlineCap) {
+            overflow.resize(n);
+            dst = overflow.data();
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            Value elem = getElement(arr.get(), i);
+            dst[i] = conv(toDouble(elem));
+        }
+        out = {dst, static_cast<size_t>(n)};
+        return true;
+    }
+    return false;
+}
+
+alignas(8) constexpr uint8_t kEmptyBufferSentinel = 0;
+
+}  // namespace
+
+bool decodeFloat32ListSlow(Value v, float* inlineBuf, size_t inlineCap,
+                           std::vector<float>& overflow, Float32List& out) {
+    return decodeNumericListSlowImpl<float, ElementKind::Float32>(
+        v, inlineBuf, inlineCap, overflow, out, [](double d) noexcept { return static_cast<float>(d); });
+}
+
+bool decodeInt32ListSlow(Value v, int32_t* inlineBuf, size_t inlineCap,
+                         std::vector<int32_t>& overflow, Int32List& out) {
+    return decodeNumericListSlowImpl<int32_t, ElementKind::Int32>(
+        v, inlineBuf, inlineCap, overflow, out, [](double d) noexcept { return jsDoubleToInt32(d); });
+}
+
+bool decodeUint32ListSlow(Value v, uint32_t* inlineBuf, size_t inlineCap,
+                          std::vector<uint32_t>& overflow, Uint32List& out) {
+    return decodeNumericListSlowImpl<uint32_t, ElementKind::Uint32>(
+        v, inlineBuf, inlineCap, overflow, out, [](double d) noexcept { return jsDoubleToUint32(d); });
+}
+
+BufferView decodeBufferView(Value v) noexcept {
+    if (!v.isObject()) return {};
+    auto* hdr = v.asObject<HeapObjectHeader>();
+    if (hdr->flags == HeapKind::TypedArray) {
+        auto* ta = reinterpret_cast<TypedArrayHeader*>(hdr);
+        const uint8_t* ptr = ta->bytes();
+        if (!ptr) return {};
+        return BufferView{ptr, static_cast<size_t>(ta->byteLength()), ta->bytesPerElement()};
+    }
+    if (hdr->flags == HeapKind::ArrayBuffer) {
+        auto* buf = reinterpret_cast<ArrayBufferHeader*>(hdr);
+        if (buf->isDetached()) return {};
+        const uint8_t* ptr = buf->data();
+        return BufferView{ptr ? ptr : &kEmptyBufferSentinel, static_cast<size_t>(buf->byteLength), 1u};
+    }
+    return {};
 }
 
 }  // namespace bronze::embed

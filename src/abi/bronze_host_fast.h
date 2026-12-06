@@ -15,10 +15,14 @@ inline constexpr uint32_t kMaxHostFastParams = 8;
 
 enum class HostFastType : uint8_t {
     Void = 0,
-    Bool = 1,     // C ABI int32_t (0/1, matches JS ToBoolean)
-    F64 = 2,      // C ABI double (matches embed_bind TypeCodec numeric fromDouble/toDouble)
-    HostPtr = 3,  // C ABI void* (unwrapped HostClass* instance)
-    JsValue = 4,  // C ABI uint64_t (raw NaN-boxed bronze::Value bits)
+    Bool = 1,          // C ABI int32_t (0/1, matches JS ToBoolean)
+    F64 = 2,           // C ABI double (matches embed_bind TypeCodec numeric fromDouble/toDouble)
+    HostPtr = 3,       // C ABI void* (unwrapped HostClass* instance)
+    JsValue = 4,       // C ABI uint64_t (raw NaN-boxed bronze::Value bits)
+    Float32Array = 5,  // C ABI uint64_t (raw NaN-boxed Float32Array Value, noexcept leaf only)
+    Int32Array = 6,    // C ABI uint64_t (raw NaN-boxed Int32Array Value, noexcept leaf only)
+    Uint32Array = 7,   // C ABI uint64_t (raw NaN-boxed Uint32Array Value, noexcept leaf only)
+    TypedArrayAny = 8, // C ABI uint64_t (raw NaN-boxed any TypedArray Value, noexcept leaf only)
 };
 
 inline const char* hostFastTypeName(HostFastType t) noexcept {
@@ -28,6 +32,10 @@ inline const char* hostFastTypeName(HostFastType t) noexcept {
         case HostFastType::F64: return "f64";
         case HostFastType::HostPtr: return "ptr";
         case HostFastType::JsValue: return "val";
+        case HostFastType::Float32Array: return "f32a";
+        case HostFastType::Int32Array: return "i32a";
+        case HostFastType::Uint32Array: return "u32a";
+        case HostFastType::TypedArrayAny: return "taa";
     }
     return "void";
 }

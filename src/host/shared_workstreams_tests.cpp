@@ -121,6 +121,47 @@ struct VecCell {
     double omittedParity(double d, int32_t i) noexcept {
         return (std::isnan(d) ? 100.0 : d) + static_cast<double>(i);
     }
+    double sumF32(bronze::embed::Float32List vals, double offset, double len) noexcept {
+        if (!vals) return -1.0;
+        size_t off = !std::isnan(offset) && offset > 0.0 ? static_cast<size_t>(offset) : 0;
+        if (off > vals.count) off = vals.count;
+        size_t cnt = vals.count - off;
+        if (!std::isnan(len)) {
+            size_t l = len > 0.0 ? static_cast<size_t>(len) : 0;
+            if (l > 0 && l < cnt) cnt = l;
+        }
+        double s = 0.0;
+        for (size_t i = 0; i < cnt; ++i) s += static_cast<double>(vals.data[off + i]);
+        return s;
+    }
+    double sumI32(bronze::embed::Int32List vals) noexcept {
+        if (!vals) return -1.0;
+        double s = 0.0;
+        for (size_t i = 0; i < vals.count; ++i) s += static_cast<double>(vals.data[i]);
+        return s;
+    }
+    double sumU32(bronze::embed::Uint32List vals) noexcept {
+        if (!vals) return -1.0;
+        double s = 0.0;
+        for (size_t i = 0; i < vals.count; ++i) s += static_cast<double>(vals.data[i]);
+        return s;
+    }
+    double sumBufBytes(bronze::embed::BufferView view, double srcOffset, double length) noexcept {
+        if (!view) return -1.0;
+        const size_t elemCount = view.byteLength / view.bytesPerElement;
+        size_t off = !std::isnan(srcOffset) && srcOffset > 0.0 ? static_cast<size_t>(srcOffset) : 0;
+        if (off > elemCount) off = elemCount;
+        size_t cnt = elemCount - off;
+        if (!std::isnan(length)) {
+            size_t l = length >= 0.0 ? static_cast<size_t>(length) : 0;
+            if (l < cnt) cnt = l;
+        }
+        const size_t byteStart = off * view.bytesPerElement;
+        const size_t byteCount = cnt * view.bytesPerElement;
+        double s = 0.0;
+        for (size_t i = 0; i < byteCount; ++i) s += static_cast<double>(view.data[byteStart + i]);
+        return s;
+    }
 };
 
 struct SubVecCell : VecCell {
@@ -145,6 +186,10 @@ void registerTestBindings() {
         .method<&VecCell::readTagLeaf>("readTagLeaf")
         .method<&VecCell::combineOptVal>("combineOptVal")
         .method<&VecCell::omittedParity>("omittedParity")
+        .method<&VecCell::sumF32>("sumF32", 1)
+        .method<&VecCell::sumI32>("sumI32")
+        .method<&VecCell::sumU32>("sumU32")
+        .method<&VecCell::sumBufBytes>("sumBufBytes", 1)
         .install();
 
     bronze::embed::bindClass<SubVecCell, &gSubVecClass>(gSubVecClass, "TestSubVec", true)
@@ -154,7 +199,12 @@ void registerTestBindings() {
         .install();
 
     bronze::Value ns = bronze::embed::createObject();
-    bronze::embed::bindNamespace(ns, "test.fastmath").fn<&fastFma>("fma");
+    bronze::embed::bindNamespace(ns, "test.fastmath")
+        .fn<&fastFma>("fma")
+        .rawFn("detach", 1, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+            if (!a.empty()) bronze::embed::detachArrayBuffer(a[0]);
+            return bronze::embed::undefined();
+        });
     bronze::embed::registerGlobal("TestFastMath", ns);
 }
 
@@ -268,6 +318,150 @@ TEST_CASE("Native code-cache emits .mod image, hits, falls back on re-entry, and
 #endif
         CHECK(countFilesWithSuffix(cacheDir, ".bzc") <= kMaxLeft);
         CHECK(countFilesWithSuffix(cacheDir, nativeModExt()) <= kMaxLeft);
+    }
+
+    removeTempDir(root);
+}
+
+TEST_CASE("TypedArray and BufferView fast calls work in Tier-2 JIT and PGO AOT with fallback") {
+    ensureInitialized();
+
+    const fs::path root = makeTempDir("bronze_ta_fast");
+    const std::string src = R"JS(
+function runTypedArrayFast(n) {
+    const v = new TestVec(0, 0);
+    const f32 = new Float32Array([1.5, 2.5, 3.5, 4.5, 5.5, 6.5]);
+    const f32Sub = f32.subarray(2, 5); // [3.5, 4.5, 5.5] -> sum 13.5
+    const i32 = new Int32Array([-10, 20, -30, 40]); // sum 20
+    const u32 = new Uint32Array([1, 2, 3, 4]); // sum 10
+    const u8 = new Uint8Array([10, 20, 30, 40, 50]); // sum 150
+    const ab = new ArrayBuffer(4);
+    const abView = new Uint8Array(ab);
+    abView[0] = 1; abView[1] = 2; abView[2] = 3; abView[3] = 4;
+    const f64 = new Float64Array([1.0, 2.0, 3.0, 4.0]);
+    const plain = [1, 2, 3, 4];
+
+    let f32Fast = 0;
+    let f32SubFast = 0;
+    let i32Fast = 0;
+    let u32Fast = 0;
+    let bufFast = 0;
+    let polySum = 0;
+    for (let i = 0; i < n; i++) {
+        f32Fast += v.sumF32(f32);
+        f32SubFast += v.sumF32(f32Sub, 1, 2); // 4.5 + 5.5 = 10
+        i32Fast += v.sumI32(i32);
+        u32Fast += v.sumU32(u32);
+        bufFast += v.sumBufBytes(u8, 1, 3); // 20 + 30 + 40 = 90
+        polySum += v.sumF32((i & 1) === 0 ? f32 : plain);
+    }
+
+    const plainF32 = v.sumF32(plain);
+    const f64F32 = v.sumF32(f64);
+    const plainI32 = v.sumI32([-5, 15, -2]);
+    const plainU32 = v.sumU32([1, 2, 3]);
+    const abBuf = v.sumBufBytes(ab);
+    const zeroLenBuf = v.sumBufBytes(u8, 1, 0);
+    const omittedF32 = v.sumF32();
+    const nullF32 = v.sumF32(null);
+    const emptyF32 = v.sumF32(new Float32Array(0));
+
+    const det = new Float32Array([7, 8, 9]);
+    TestFastMath.detach(det);
+    const detachedF32 = v.sumF32(det);
+    const detachedBuf = v.sumBufBytes(det);
+
+    return {
+        f32Fast,
+        f32SubFast,
+        i32Fast,
+        u32Fast,
+        bufFast,
+        polySum,
+        plainF32,
+        f64F32,
+        plainI32,
+        plainU32,
+        abBuf,
+        zeroLenBuf,
+        omittedF32,
+        nullF32,
+        emptyF32,
+        detachedF32,
+        detachedBuf,
+        f32Len: TestVec.prototype.sumF32.length,
+        bufLen: TestVec.prototype.sumBufBytes.length,
+    };
+}
+globalThis.__taFastOut = runTypedArrayFast(3000);
+)JS";
+
+    auto checkOut = [&] {
+        auto out = bronze::embed::globalValue("__taFastOut");
+        REQUIRE(out.found);
+        auto num = [&](const char* k) {
+            return bronze::embed::toDouble(bronze::embed::getProperty(out.value, k));
+        };
+        CHECK(num("f32Fast") == doctest::Approx(3000.0 * 24.0));
+        CHECK(num("f32SubFast") == doctest::Approx(3000.0 * 10.0));
+        CHECK(num("i32Fast") == doctest::Approx(3000.0 * 20.0));
+        CHECK(num("u32Fast") == doctest::Approx(3000.0 * 10.0));
+        CHECK(num("bufFast") == doctest::Approx(3000.0 * 90.0));
+        CHECK(num("polySum") == doctest::Approx(1500.0 * 24.0 + 1500.0 * 10.0));
+        CHECK(num("plainF32") == doctest::Approx(10.0));
+        CHECK(num("f64F32") == doctest::Approx(10.0));
+        CHECK(num("plainI32") == doctest::Approx(8.0));
+        CHECK(num("plainU32") == doctest::Approx(6.0));
+        CHECK(num("abBuf") == doctest::Approx(10.0));
+        CHECK(num("zeroLenBuf") == doctest::Approx(0.0));
+        CHECK(num("omittedF32") == doctest::Approx(-1.0));
+        CHECK(num("nullF32") == doctest::Approx(-1.0));
+        CHECK(num("emptyF32") == doctest::Approx(0.0));
+        CHECK(num("detachedF32") == doctest::Approx(-1.0));
+        CHECK(num("detachedBuf") == doctest::Approx(-1.0));
+        CHECK(num("f32Len") == doctest::Approx(1.0));
+        CHECK(num("bufLen") == doctest::Approx(1.0));
+    };
+
+    // 1. Live Tier-2 JIT run.
+    {
+        bronze::eval::EvalOptions opts;
+        opts.filename = (root / "ta_fast.js").string();
+        auto res = bronze::eval::evalScript(src, opts);
+        INFO("jit thrown: " << bronze::embed::uncaughtReport(res.value));
+        REQUIRE(!res.thrown);
+        checkOut();
+    }
+
+    // 2. Harvest .tfb, build PGO AOT module, load & run.
+    const fs::path tfb = root / "ta.tfb";
+    {
+        bronze::eval::EvalOptions hOpts;
+        hOpts.filename = (root / "ta_fast.js").string();
+        hOpts.livesForProcess = true;
+        hOpts.harvestOutPath = tfb.string();
+        auto res = bronze::eval::evalScript(src, hOpts);
+        REQUIRE(!res.thrown);
+        bronze::embed::writeInlineCacheHarvests();
+        REQUIRE(fs::is_regular_file(tfb));
+    }
+
+    const fs::path modPath = root / ("ta_fast" + nativeModExt());
+    const fs::path recPath = root / "ta_fast.rec";
+    {
+        bronze::eval::EvalOptions aotOpts;
+        aotOpts.filename = (root / "ta_fast.js").string();
+        aotOpts.feedbackInPath = tfb.string();
+        auto built = bronze::eval::buildModule(src, aotOpts, modPath.string(), recPath.string());
+        INFO("built error: " << built.errorMessage);
+        REQUIRE(built.success);
+        CHECK(built.feedbackApplied);
+
+        auto loaded = bronze::eval::loadModule(src, aotOpts, recPath.string());
+        REQUIRE(loaded.ok);
+        auto res = bronze::eval::runModule(loaded, aotOpts);
+        REQUIRE(!res.thrown);
+        checkOut();
     }
 
     removeTempDir(root);
@@ -399,6 +593,150 @@ globalThis.__fastOut = runHot(400);
             bronze::eval::buildModule(changedSrc, staleOpts, (root / ("s" + nativeModExt())).string(),
                                       (root / "s.rec").string());
         CHECK(staleBuilt.profileStale);
+    }
+
+    removeTempDir(root);
+}
+
+TEST_CASE("TypedArray and BufferView fast calls work in Tier-2 JIT and PGO AOT with fallback") {
+    ensureInitialized();
+
+    const fs::path root = makeTempDir("bronze_ta_fast");
+    const std::string src = R"JS(
+function runTypedArrayFast(n) {
+    const v = new TestVec(0, 0);
+    const f32 = new Float32Array([1.5, 2.5, 3.5, 4.5, 5.5, 6.5]);
+    const f32Sub = f32.subarray(2, 5); // [3.5, 4.5, 5.5] -> sum 13.5
+    const i32 = new Int32Array([-10, 20, -30, 40]); // sum 20
+    const u32 = new Uint32Array([1, 2, 3, 4]); // sum 10
+    const u8 = new Uint8Array([10, 20, 30, 40, 50]); // sum 150
+    const ab = new ArrayBuffer(4);
+    const abView = new Uint8Array(ab);
+    abView[0] = 1; abView[1] = 2; abView[2] = 3; abView[3] = 4;
+    const f64 = new Float64Array([1.0, 2.0, 3.0, 4.0]);
+    const plain = [1, 2, 3, 4];
+
+    let f32Fast = 0;
+    let f32SubFast = 0;
+    let i32Fast = 0;
+    let u32Fast = 0;
+    let bufFast = 0;
+    let polySum = 0;
+    for (let i = 0; i < n; i++) {
+        f32Fast += v.sumF32(f32);
+        f32SubFast += v.sumF32(f32Sub, 1, 2); // 4.5 + 5.5 = 10
+        i32Fast += v.sumI32(i32);
+        u32Fast += v.sumU32(u32);
+        bufFast += v.sumBufBytes(u8, 1, 3); // 20 + 30 + 40 = 90
+        polySum += v.sumF32((i & 1) === 0 ? f32 : plain);
+    }
+
+    const plainF32 = v.sumF32(plain);
+    const f64F32 = v.sumF32(f64);
+    const plainI32 = v.sumI32([-5, 15, -2]);
+    const plainU32 = v.sumU32([1, 2, 3]);
+    const abBuf = v.sumBufBytes(ab);
+    const zeroLenBuf = v.sumBufBytes(u8, 1, 0);
+    const omittedF32 = v.sumF32();
+    const nullF32 = v.sumF32(null);
+    const emptyF32 = v.sumF32(new Float32Array(0));
+
+    const det = new Float32Array([7, 8, 9]);
+    TestFastMath.detach(det);
+    const detachedF32 = v.sumF32(det);
+    const detachedBuf = v.sumBufBytes(det);
+
+    return {
+        f32Fast,
+        f32SubFast,
+        i32Fast,
+        u32Fast,
+        bufFast,
+        polySum,
+        plainF32,
+        f64F32,
+        plainI32,
+        plainU32,
+        abBuf,
+        zeroLenBuf,
+        omittedF32,
+        nullF32,
+        emptyF32,
+        detachedF32,
+        detachedBuf,
+        f32Len: TestVec.prototype.sumF32.length,
+        bufLen: TestVec.prototype.sumBufBytes.length,
+    };
+}
+globalThis.__taFastOut = runTypedArrayFast(3000);
+)JS";
+
+    auto checkOut = [&] {
+        auto out = bronze::embed::globalValue("__taFastOut");
+        REQUIRE(out.found);
+        auto num = [&](const char* k) {
+            return bronze::embed::toDouble(bronze::embed::getProperty(out.value, k));
+        };
+        CHECK(num("f32Fast") == doctest::Approx(3000.0 * 24.0));
+        CHECK(num("f32SubFast") == doctest::Approx(3000.0 * 10.0));
+        CHECK(num("i32Fast") == doctest::Approx(3000.0 * 20.0));
+        CHECK(num("u32Fast") == doctest::Approx(3000.0 * 10.0));
+        CHECK(num("bufFast") == doctest::Approx(3000.0 * 90.0));
+        CHECK(num("polySum") == doctest::Approx(1500.0 * 24.0 + 1500.0 * 10.0));
+        CHECK(num("plainF32") == doctest::Approx(10.0));
+        CHECK(num("f64F32") == doctest::Approx(10.0));
+        CHECK(num("plainI32") == doctest::Approx(8.0));
+        CHECK(num("plainU32") == doctest::Approx(6.0));
+        CHECK(num("abBuf") == doctest::Approx(10.0));
+        CHECK(num("zeroLenBuf") == doctest::Approx(0.0));
+        CHECK(num("omittedF32") == doctest::Approx(-1.0));
+        CHECK(num("nullF32") == doctest::Approx(-1.0));
+        CHECK(num("emptyF32") == doctest::Approx(0.0));
+        CHECK(num("detachedF32") == doctest::Approx(-1.0));
+        CHECK(num("detachedBuf") == doctest::Approx(-1.0));
+        CHECK(num("f32Len") == doctest::Approx(1.0));
+        CHECK(num("bufLen") == doctest::Approx(1.0));
+    };
+
+    // 1. Live Tier-2 JIT run.
+    {
+        bronze::eval::EvalOptions opts;
+        opts.filename = (root / "ta_fast.js").string();
+        auto res = bronze::eval::evalScript(src, opts);
+        INFO("jit thrown: " << bronze::embed::uncaughtReport(res.value));
+        REQUIRE(!res.thrown);
+        checkOut();
+    }
+
+    // 2. Harvest .tfb, build PGO AOT module, load & run.
+    const fs::path tfb = root / "ta.tfb";
+    {
+        bronze::eval::EvalOptions hOpts;
+        hOpts.filename = (root / "ta_fast.js").string();
+        hOpts.livesForProcess = true;
+        hOpts.harvestOutPath = tfb.string();
+        auto res = bronze::eval::evalScript(src, hOpts);
+        REQUIRE(!res.thrown);
+        bronze::embed::writeInlineCacheHarvests();
+        REQUIRE(fs::is_regular_file(tfb));
+    }
+
+    const fs::path modPath = root / ("ta_fast" + nativeModExt());
+    const fs::path recPath = root / "ta_fast.rec";
+    {
+        bronze::eval::EvalOptions aotOpts;
+        aotOpts.filename = (root / "ta_fast.js").string();
+        aotOpts.feedbackInPath = tfb.string();
+        auto built = bronze::eval::buildModule(src, aotOpts, modPath.string(), recPath.string());
+        INFO("built error: " << built.errorMessage);
+        REQUIRE(built.success);
+        CHECK(built.feedbackApplied);
+
+        auto loaded = bronze::eval::loadModule(src, aotOpts, recPath.string());
+        REQUIRE(loaded.ok);
+        auto res = bronze::eval::runModule(loaded, aotOpts);
+        REQUIRE(!res.thrown);
+        checkOut();
     }
 
     removeTempDir(root);

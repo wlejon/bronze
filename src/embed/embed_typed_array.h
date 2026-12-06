@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include "embed/embed.h"
 
@@ -213,5 +214,52 @@ struct SharedBufferHandle {
 BRONZE_EMBED_API SharedBufferHandle retainSharedArrayBuffer(Value v);
 BRONZE_EMBED_API void releaseSharedArrayBuffer(void* store);
 BRONZE_EMBED_API Value adoptSharedArrayBuffer(void* store);
+
+// ---- fast-call borrowed view parameter types (embed_typed_array.cpp) -------
+//
+// Borrowed views for noexcept leaf host methods bound via embed_bind.h (e.g.
+// WebGL uniformMatrix4fv / uniform4fv / bufferSubData, Canvas2D polyline).
+//
+// MOVING-HEAP LEAF CONTRACT: on the fast path, `data` points directly into the
+// moving Bronze heap (TypedArrayHeader::dataPtr) and is valid ONLY for the
+// duration of a `noexcept` leaf call that does not allocate or re-enter JS.
+// `embed_fast_call.h` enforces `isNoexcept` at compile time before registering
+// a C-ABI fast thunk taking any of these types. On the generic fallback path
+// (plain JS Array, mismatched TypedArray such as Float64Array, or bare
+// ArrayBuffer), `ArgStorage` decodes into stack/vector storage or a rooted
+// buffer view before invoking the same C++ method.
+
+struct Float32List {
+    const float* data{nullptr};
+    size_t count{0};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
+struct Int32List {
+    const int32_t* data{nullptr};
+    size_t count{0};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
+struct Uint32List {
+    const uint32_t* data{nullptr};
+    size_t count{0};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
+struct BufferView {
+    const uint8_t* data{nullptr};
+    size_t byteLength{0};
+    uint32_t bytesPerElement{1};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
+BRONZE_EMBED_API bool decodeFloat32ListSlow(Value v, float* inlineBuf, size_t inlineCap,
+                                            std::vector<float>& overflow, Float32List& out);
+BRONZE_EMBED_API bool decodeInt32ListSlow(Value v, int32_t* inlineBuf, size_t inlineCap,
+                                          std::vector<int32_t>& overflow, Int32List& out);
+BRONZE_EMBED_API bool decodeUint32ListSlow(Value v, uint32_t* inlineBuf, size_t inlineCap,
+                                           std::vector<uint32_t>& overflow, Uint32List& out);
+BRONZE_EMBED_API BufferView decodeBufferView(Value v) noexcept;
 
 }  // namespace bronze::embed

@@ -3,6 +3,8 @@
 #include <cassert>
 #include <limits>
 
+#include "abi/bronze_abi_layout.h"
+
 namespace bronze::opt::speculate {
 
 namespace {
@@ -13,9 +15,23 @@ il::Type ilTypeOfHostFast(abi::HostFastType t) {
         case abi::HostFastType::Bool: return il::Type::Bool;
         case abi::HostFastType::F64: return il::Type::F64;
         case abi::HostFastType::HostPtr:
-        case abi::HostFastType::JsValue: return il::Type::Dynamic;
+        case abi::HostFastType::JsValue:
+        case abi::HostFastType::Float32Array:
+        case abi::HostFastType::Int32Array:
+        case abi::HostFastType::Uint32Array:
+        case abi::HostFastType::TypedArrayAny: return il::Type::Dynamic;
     }
     return il::Type::Void;
+}
+
+int32_t typedArrayGuardKind(abi::HostFastType t) {
+    switch (t) {
+        case abi::HostFastType::Float32Array: return BRONZE_ABI_TA_KIND_FLOAT32;
+        case abi::HostFastType::Int32Array: return BRONZE_ABI_TA_KIND_INT32;
+        case abi::HostFastType::Uint32Array: return BRONZE_ABI_TA_KIND_UINT32;
+        case abi::HostFastType::TypedArrayAny: return il::kTypedArrayAnyKind;
+        default: return -1;
+    }
 }
 
 uint32_t findOrAddNativeImport(il::Module& module, const std::string& importName, const std::string& sig,
@@ -139,6 +155,14 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
             } else {
                 coercedArgs.push_back(b.emit(il::Op::Unbox, il::Type::Bool, {b.box(a)}));
             }
+        } else if (const int32_t taKind = typedArrayGuardKind(pt); taKind >= 0) {
+            const ValueId boxed = b.box(a);
+            const BlockId next = b.newBlock();
+            const ValueId ok = b.emit(il::Op::IsTypedArray, il::Type::Bool, {boxed}, taKind);
+            b.branch(ok, next, {}, fallbackBlock, {});
+            b.moveTo(next);
+            coercedArgs.push_back(boxed);
+            owners.push_back(boxed);
         } else {
             const ValueId boxed = b.box(a);
             coercedArgs.push_back(boxed);
@@ -183,6 +207,11 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
         case abi::HostFastType::HostPtr:
         case abi::HostFastType::JsValue:
             return rawRet;
+        case abi::HostFastType::Float32Array:
+        case abi::HostFastType::Int32Array:
+        case abi::HostFastType::Uint32Array:
+        case abi::HostFastType::TypedArrayAny:
+            return b.constUndefined();
     }
     return b.constUndefined();
 }

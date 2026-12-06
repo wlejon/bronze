@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <limits>
@@ -19,8 +20,10 @@
 #include <tuple>
 #include <type_traits>
 
+#include "abi/bronze_abi_layout.h"
 #include "abi/bronze_host_fast.h"
 #include "embed/embed.h"
+#include "embed/embed_typed_array.h"
 
 namespace bronze::embed {
 
@@ -57,11 +60,13 @@ inline T fromDoubleArithmetic(double v) noexcept {
 template <typename RawT>
 struct FastAbiType {
     static constexpr bool supported = false;
+    static constexpr bool requiresNoexceptLeaf = false;
 };
 
 template <>
 struct FastAbiType<void> {
     static constexpr bool supported = true;
+    static constexpr bool requiresNoexceptLeaf = false;
     static constexpr abi::HostFastType kind = abi::HostFastType::Void;
     using Abi = void;
 };
@@ -69,6 +74,7 @@ struct FastAbiType<void> {
 template <>
 struct FastAbiType<bool> {
     static constexpr bool supported = true;
+    static constexpr bool requiresNoexceptLeaf = false;
     static constexpr abi::HostFastType kind = abi::HostFastType::Bool;
     using Abi = int32_t;
     static bool fromAbi(int32_t v) noexcept { return v != 0; }
@@ -79,6 +85,7 @@ template <typename T>
     requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool> && sizeof(T) <= 8)
 struct FastAbiType<T> {
     static constexpr bool supported = true;
+    static constexpr bool requiresNoexceptLeaf = false;
     static constexpr abi::HostFastType kind = abi::HostFastType::F64;
     using Abi = double;
     static T fromAbi(double v) noexcept { return fromDoubleArithmetic<T>(v); }
@@ -88,6 +95,7 @@ struct FastAbiType<T> {
 template <>
 struct FastAbiType<Value> {
     static constexpr bool supported = true;
+    static constexpr bool requiresNoexceptLeaf = false;
     static constexpr abi::HostFastType kind = abi::HostFastType::JsValue;
     using Abi = uint64_t;
     static Value fromAbi(uint64_t bits) noexcept { return Value::fromRawBits(bits); }
@@ -97,6 +105,7 @@ struct FastAbiType<Value> {
 template <>
 struct FastAbiType<std::optional<Value>> {
     static constexpr bool supported = true;
+    static constexpr bool requiresNoexceptLeaf = false;
     static constexpr abi::HostFastType kind = abi::HostFastType::JsValue;
     using Abi = uint64_t;
     static std::optional<Value> fromAbi(uint64_t bits) noexcept {
@@ -108,14 +117,70 @@ struct FastAbiType<std::optional<Value>> {
     }
 };
 
-template <typename Tuple>
+template <typename ListT, typename ElemT, abi::HostFastType FastKind>
+struct FastTypedListAbi {
+    static constexpr bool supported = true;
+    static constexpr bool requiresNoexceptLeaf = true;
+    static constexpr abi::HostFastType kind = FastKind;
+    using Abi = uint64_t;
+
+    static ListT fromAbi(uint64_t rawBits) noexcept {
+        if ((rawBits >> BRONZE_ABI_VALUE_TAG_SHIFT) != BRONZE_ABI_TAG_OBJECT) return {};
+        const auto* hdr = reinterpret_cast<const uint8_t*>(
+            static_cast<uintptr_t>(rawBits & BRONZE_ABI_VALUE_PAYLOAD_MASK));
+        uint32_t len = 0;
+        uint64_t ptrBits = 0;
+        std::memcpy(&len, hdr + BRONZE_ABI_TA_LENGTH_OFFSET, sizeof(len));
+        std::memcpy(&ptrBits, hdr + BRONZE_ABI_TA_DATAPTR_OFFSET, sizeof(ptrBits));
+        if (ptrBits == 0) return {};
+        return ListT{reinterpret_cast<const ElemT*>(static_cast<uintptr_t>(ptrBits)),
+                     static_cast<size_t>(len)};
+    }
+};
+
+template <>
+struct FastAbiType<Float32List> : FastTypedListAbi<Float32List, float, abi::HostFastType::Float32Array> {};
+
+template <>
+struct FastAbiType<Int32List> : FastTypedListAbi<Int32List, int32_t, abi::HostFastType::Int32Array> {};
+
+template <>
+struct FastAbiType<Uint32List> : FastTypedListAbi<Uint32List, uint32_t, abi::HostFastType::Uint32Array> {};
+
+template <>
+struct FastAbiType<BufferView> {
+    static constexpr bool supported = true;
+    static constexpr bool requiresNoexceptLeaf = true;
+    static constexpr abi::HostFastType kind = abi::HostFastType::TypedArrayAny;
+    using Abi = uint64_t;
+
+    static BufferView fromAbi(uint64_t rawBits) noexcept {
+        if ((rawBits >> BRONZE_ABI_VALUE_TAG_SHIFT) != BRONZE_ABI_TAG_OBJECT) return {};
+        const auto* hdr = reinterpret_cast<const uint8_t*>(
+            static_cast<uintptr_t>(rawBits & BRONZE_ABI_VALUE_PAYLOAD_MASK));
+        uint32_t len = 0;
+        uint32_t elemKind = 0;
+        uint64_t ptrBits = 0;
+        std::memcpy(&len, hdr + BRONZE_ABI_TA_LENGTH_OFFSET, sizeof(len));
+        std::memcpy(&elemKind, hdr + BRONZE_ABI_TA_KIND_OFFSET, sizeof(elemKind));
+        std::memcpy(&ptrBits, hdr + BRONZE_ABI_TA_DATAPTR_OFFSET, sizeof(ptrBits));
+        if (ptrBits == 0) return {};
+        static constexpr uint8_t kElemShift[12] = {0, 0, 0, 1, 1, 2, 2, 2, 3, 1, 3, 3};
+        const uint32_t bpe = 1u << (elemKind < 12 ? kElemShift[elemKind] : 0u);
+        return BufferView{reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(ptrBits)),
+                          static_cast<size_t>(len) * static_cast<size_t>(bpe), bpe};
+    }
+};
+
+template <typename Tuple, bool IsNoexcept>
 struct FastParamsSupported;
 
-template <typename... Args>
-struct FastParamsSupported<std::tuple<Args...>> {
+template <typename... Args, bool IsNoexcept>
+struct FastParamsSupported<std::tuple<Args...>, IsNoexcept> {
     static constexpr bool value =
         (sizeof...(Args) <= abi::kMaxHostFastParams) &&
-        (FastAbiType<std::remove_cvref_t<Args>>::supported && ...);
+        ((FastAbiType<std::remove_cvref_t<Args>>::supported &&
+          (!FastAbiType<std::remove_cvref_t<Args>>::requiresNoexceptLeaf || IsNoexcept)) && ...);
 };
 
 template <bool IsNoexcept, typename R, typename Fn>
@@ -217,7 +282,8 @@ void tryRegisterFastFree(std::string_view nsName, const char* memberName, const 
     using Traits = FnTraits<decltype(FnPtr)>;
     using R = std::remove_cvref_t<typename Traits::Return>;
     using Params = typename Traits::Params;
-    if constexpr (FastAbiType<R>::supported && FastParamsSupported<Params>::value) {
+    if constexpr (FastAbiType<R>::supported && !FastAbiType<R>::requiresNoexceptLeaf &&
+                  FastParamsSupported<Params, Traits::isNoexcept>::value) {
         abi::HostFastDesc desc;
         desc.key = std::string("host:") + std::string(nsName) + "." + memberName + "#" + kindTag;
         desc.hasReceiver = false;
@@ -239,7 +305,8 @@ void tryRegisterFastMethod(const HostClass& hc, const char* className, const cha
     using Traits = FnTraits<decltype(MethodPtr)>;
     using R = std::remove_cvref_t<typename Traits::Return>;
     using Params = typename Traits::Params;
-    if constexpr (FastAbiType<R>::supported && FastParamsSupported<Params>::value) {
+    if constexpr (FastAbiType<R>::supported && !FastAbiType<R>::requiresNoexceptLeaf &&
+                  FastParamsSupported<Params, Traits::isNoexcept>::value) {
         abi::HostFastDesc desc;
         desc.key = std::string("host:") + className + "." + memberName + "#" + kindTag;
         desc.receiverClass = className;
@@ -261,7 +328,7 @@ void tryRegisterFastField(const HostClass& hc, const char* className, const char
                           DirectNativeFn getCode, DirectNativeFn setCode) {
     if (!className || !*className || !memberName || !*memberName || hostMethodWrapper() != nullptr) return;
     using M = std::remove_cvref_t<typename MemberFieldTraits<decltype(FieldPtr)>::Value>;
-    if constexpr (FastAbiType<M>::supported) {
+    if constexpr (FastAbiType<M>::supported && !FastAbiType<M>::requiresNoexceptLeaf) {
         if (getCode) {
             abi::HostFastDesc g;
             g.key = std::string("host:") + className + "." + memberName + "#get";
