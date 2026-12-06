@@ -342,6 +342,16 @@ void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const 
 #endif
 }
 
+int nativeModuleBuildsInFlight() {
+#if defined(BRONZE_EMBED_SHARED_BUILD)
+    NativeBuilder& b = nativeBuilder();
+    std::lock_guard<std::mutex> lock(b.mutex);
+    return static_cast<int>(b.queue.size()) + (b.busy ? 1 : 0);
+#else
+    return 0;
+#endif
+}
+
 void stopNativeModuleBuilds(bool drainQueue) {
 #if defined(BRONZE_EMBED_SHARED_BUILD)
     const char* waitEnv = std::getenv("BRONZE_CODE_CACHE_NATIVE_WAIT");

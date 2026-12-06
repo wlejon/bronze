@@ -192,6 +192,11 @@ BRONZE_EMBED_API void retainProgram(std::shared_ptr<BrassTieredProgram> program)
 // itself is shut down as well.
 BRONZE_EMBED_API void stopBackgroundCompiles();
 
+// The code cache's native modules queued or being built now
+// (docs: the `.mod` beside a `.bzc`, built off the page thread for the next
+// launch): for a host's loading screens and work status.
+BRONZE_EMBED_API int nativeBuildsInFlight();
+
 // Destroys every retained program.
 BRONZE_EMBED_API void clearRetainedPrograms();
 

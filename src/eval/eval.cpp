@@ -569,6 +569,8 @@ void retainProgram(std::shared_ptr<BrassTieredProgram> program) {
     retainedPrograms().push_back(std::move(program));
 }
 
+int nativeBuildsInFlight() { return cache::nativeModuleBuildsInFlight(); }
+
 void stopBackgroundCompiles() {
     saveWarmLists();
     cache::stopNativeModuleBuilds();

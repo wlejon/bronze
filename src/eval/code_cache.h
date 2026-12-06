@@ -178,5 +178,7 @@ void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const 
                                const std::string& resName, std::string_view entryText,
                                const EvalOptions& options, const bronze::eval::detail::CompileInputs& inputs);
 BRONZE_EMBED_API void stopNativeModuleBuilds(bool drainQueue = false);
+// Queued and building now (eval.h's nativeBuildsInFlight).
+int nativeModuleBuildsInFlight();
 
 }  // namespace bronze::eval::cache
