@@ -7,6 +7,8 @@ bronze_add_module(eval
         jit_tier2_specializer.cpp
         jit_tier2_snapshot.cpp
         code_cache.cpp
+        code_cache_trim.cpp
+        code_cache_native.cpp
         bronze_c_api.cpp
     DEPS
         lex

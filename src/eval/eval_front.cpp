@@ -311,6 +311,7 @@ cache::Digest programKey(std::string_view processMaterial, const EvalOptions& op
     k.field(options.entryResolvesAs.generic_string());
     k.part("options");
     k.field(options.retainSource ? "src" : "nosrc");
+    k.field(options.emitDebugInfo ? "dbg" : "nodbg");
     k.field(modOpts.publishModules ? (modOpts.publishEntry ? "pub+entry" : "pub") : "nopub");
     k.field(options.classicScript ? "classic:" + options.classicScriptMarker : "unit");
     k.field(options.publishTopLevel ? "publish-top" : "own-top");

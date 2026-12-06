@@ -1,4 +1,5 @@
 #include "embed/embed_host_class.h"
+#include "embed/embed_fast_call.h"
 
 #include <atomic>
 #include <span>
@@ -6,6 +7,7 @@
 
 #include "runtime/fatal.h"
 #include "runtime/heap.h"
+#include "runtime/host_fast_registry.h"
 #include "runtime/native_handle.h"
 #include "runtime/object.h"
 #include "runtime/proxy.h"
@@ -108,6 +110,7 @@ void HostClass::install(const char* name, uint32_t arity, NativeFn body,
     Slots& s = slots();
     releaseSlots(s);
     s.name = name ? name : "";
+    if (!s.name.empty()) runtime::rtRegisterHostBrand(s.name, this);
     s.aliases.clear();
     s.isGlobal = global;
 
@@ -209,10 +212,15 @@ Value proxyTarget(Value val) {
 
 void HostClass::inherit(const HostClass& base) const {
     base_.store(&base, std::memory_order_release);
+    runtime::rtRegisterHostBrandParent(this, &base);
     const Slots* s = slotsIfAny();
     const Slots* b = base.slotsIfAny();
     if (!s || !s->proto || !b || !b->proto) return;
     s->proto->set(setPrototype(s->proto->get(), b->proto->get()));
+}
+
+void registerHostFastCallee(const abi::HostFastDesc& desc) {
+    runtime::rtRegisterHostFastCallee(desc);
 }
 
 void HostClass::setInstancePrototype(Value p) {

@@ -94,6 +94,9 @@ std::vector<std::string> moduleExports(const brass::object::ObjectFile& obj,
         // The cold functions' entry counts of a module built on a harvest
         // (brass_backend_sections.h coldEntriesSymbol), eval::LoadedModule's.
         coldEntriesSymbol(entry),
+        // The per-thread module-instance slot cell so loaders can detect
+        // same-(thread, realm) re-entry without aliasing mutated `.data`.
+        moduleSymbolName(entry, "__bronze_module_slot"),
     };
     std::vector<std::string> present;
     for (const std::string& name : wanted) {

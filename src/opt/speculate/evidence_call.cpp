@@ -151,6 +151,22 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
             plan.calleesOpen = true;
             return plan;
         }
+        if (callees.front().rfind("host:", 0) == 0) {
+            abi::HostFastDesc desc;
+            if (!anySlot || h->ways.size() != 1 || !isNamedKey(key) || !hostFastLookup_ ||
+                !hostFastLookup_(callees.front(), desc) || desc.hasReceiver || argc < desc.requiredArity) {
+                return std::nullopt;
+            }
+            const std::optional<ShapeName> shape = parseShapeName(h->ways.front().receiver);
+            const std::optional<int32_t> slot = shape ? ownSlot(*shape, key) : std::nullopt;
+            if (!slot) return std::nullopt;
+            plan.kind = SiteKind::MethodSlot;
+            plan.bareReceiver = shape->inlineSlots == 0;
+            plan.calleesOpen = true;
+            plan.hostCallee = std::move(desc);
+            plan.shapes.push_back(ShapeSlot{h->ways.front().receiver, *slot});
+            return plan;
+        }
         plan.callee = calleeByHarvestName(callees.front());
         plan.calleesOpen = true;
         if (anySlot && h->ways.size() == 1) ownShape = h->ways.front().receiver;

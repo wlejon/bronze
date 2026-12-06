@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "abi/bronze_abi_handle.h"
 #include "runtime/fatal.h"
 #include "runtime/gc.h"
 #include "runtime/heap.h"
@@ -49,8 +50,8 @@ thread_local Shape* g_handleShape = nullptr;
 // payload scan reads it as a non-pointer, like the pointers beside it.
 // Unforgeable in practice: internal slots are unreachable from JS, and no
 // other internal-slot creator in the runtime writes this word.
-constexpr uint64_t kHandleBrandBits = 0x0000'B805'EAD1'C377ULL;
-constexpr uint32_t kHandleSlotCount = 5;
+constexpr uint64_t kHandleBrandBits = BRONZE_ABI_HANDLE_BRAND_BITS;
+constexpr uint32_t kHandleSlotCount = BRONZE_ABI_HANDLE_SLOT_COUNT;
 constexpr uint32_t kSlotData = 0;
 static_assert(kSlotData == kHandleDataSlot);
 constexpr uint32_t kSlotDestructor = 1;
@@ -63,7 +64,13 @@ constexpr uint32_t kSlotRealm = 4;
 // Set in the class-tag word when it holds a host brand (rtMakeBrandedHandle)
 // rather than a native class tag. Both are pointers to objects of at least
 // 2-byte alignment, so bit 0 is free in either.
-constexpr uint64_t kHostBrandBit = 1;
+constexpr uint64_t kHostBrandBit = BRONZE_ABI_HOST_BRAND_BIT;
+static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kHandleSlotCount * sizeof(uint64_t) == BRONZE_ABI_HANDLE_SIZE_BYTES);
+static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kSlotData * sizeof(uint64_t) == BRONZE_ABI_HANDLE_DATA_OFF);
+static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kSlotDestructor * sizeof(uint64_t) == BRONZE_ABI_HANDLE_DTOR_OFF);
+static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kSlotBrand * sizeof(uint64_t) == BRONZE_ABI_HANDLE_BRAND_MAGIC_OFF);
+static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kSlotClassTag * sizeof(uint64_t) == BRONZE_ABI_HANDLE_CLASS_TAG_OFF);
+static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kSlotRealm * sizeof(uint64_t) == BRONZE_ABI_HANDLE_REALM_SLOT_OFF);
 
 // The collector's finalizers for a dead cell, one per `Finalize` mode: the
 // collector holds the (data, destructor) pair itself (its two-word

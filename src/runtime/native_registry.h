@@ -114,5 +114,10 @@ bool rtNativeBareNameRegistered(std::string_view name);
 // not the others are, so a partial bind followed by a fix and a rebind is
 // well-defined. Layout: bronze_abi.h's loadable-module section.
 bool rtBindNativeImports(const void* table, std::vector<std::string>* missing);
+// Read-only variant of rtBindNativeImports: validates every import slot against
+// this thread's registry without writing into `table`. Safe on a shared image
+// whose home `.data` may already be live on another thread (`bronze_unit`'s own
+// prologue `__bronze_native_bind` binds each thread's private copy).
+bool rtCheckNativeImports(const void* table, std::vector<std::string>* missing);
 
 }  // namespace bronze::runtime

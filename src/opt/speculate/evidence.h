@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
+#include "abi/bronze_host_fast.h"
 #include "il/feedback_site.h"
 #include "il/il.h"
 #include "opt/spec/profile.h"
@@ -261,6 +262,12 @@ struct SitePlan {
     // MemberMethod spare dynamic cells pre-provisioned for instantiated sibling
     // subclasses that were unseen during training (evidence_member.cpp).
     uint32_t spareMemberCells = 0;
+    // Compiler-aware JS <-> C++ host fast callees (host_fast_call.h):
+    // for MemberMethod/MemberGet/MemberSet, parallel to `callees` when any way
+    // targets a registered `"host:..."` callee (`callees[k] == kNoFunction`);
+    // for MethodSlot, `hostCallee` holds the namespace fast callee (`bro.math.*`).
+    std::vector<std::optional<abi::HostFastDesc>> hostCallees;
+    std::optional<abi::HostFastDesc> hostCallee;
 };
 
 struct FunctionPlan {
@@ -395,6 +402,7 @@ private:
     mutable bool namesBuilt_ = false;
     mutable std::unordered_map<std::string, uint32_t> harvestNames_;
     bool liveTier2Conservative_ = false;
+    abi::HostFastLookupFn hostFastLookup_ = nullptr;
     std::unique_ptr<StaticEvidence> static_;
 };
 

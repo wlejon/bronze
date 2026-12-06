@@ -542,6 +542,10 @@
      * compare — the tag is a word in the handle cell. `classInfo` arrives
      * from a `class <path>` import slot. */ \
     X(bronze_native_handle_data,  BRONZE_ABI_VPTR, (BRONZE_ABI_U64, BRONZE_ABI_CVPTR)) \
+    /* Slow-path HostClass brand unwrap fallback for derived subclasses or
+     * cross-frame realm groups when the inline handle-cell brand check misses;
+     * throws TypeError("Illegal invocation") on incompatible handles. */ \
+    X(bronze_unwrap_host_brand_slow, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     /* The `void*` a native constructor or class-returning native produced,
      * as a handle of the class: born on the class's prototype, tagged, owing
      * the class's destructor. A null pointer becomes `null`. ALLOCATES. */ \

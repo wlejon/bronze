@@ -28,6 +28,7 @@
 #include "runtime/cold_resolve.h"
 #include "runtime/exception.h"
 #include "runtime/gc.h"
+#include "runtime/host_fast_registry.h"
 #include "runtime/sampler.h"
 #include "support/diagnostics.h"
 #include "support/source.h"
@@ -46,9 +47,9 @@
 
 namespace bronze::eval {
 
-namespace {
-
 namespace fs = std::filesystem;
+
+namespace {
 
 // An image's interpreted cold functions are built by the code generator,
 // which every process that loads an image links through eval
@@ -72,11 +73,12 @@ std::string rendered(DiagnosticSink& diags, const SourceSet& sources, const char
     return msg.empty() ? std::string(fallback) : msg;
 }
 
-// The two platform primitives, and nothing else.
-void* openImage(const fs::path& path, std::string& error) {
+}  // namespace
+
+namespace detail {
+
+void* openModuleImage(const fs::path& path, std::string& error) {
 #ifdef _WIN32
-    // The module's own directory first for anything it loads, which needs an
-    // absolute path (a relative one silently drops the flag).
     std::error_code ec;
     const fs::path abs = fs::absolute(path, ec);
     DWORD prevMode = 0;
@@ -92,8 +94,6 @@ void* openImage(const fs::path& path, std::string& error) {
     }
     return reinterpret_cast<void*>(h);
 #else
-    // RTLD_LOCAL: the module's symbols must not join the global namespace and
-    // capture calls the host makes into the runtime.
     void* h = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!h) {
         const char* msg = ::dlerror();
@@ -103,7 +103,7 @@ void* openImage(const fs::path& path, std::string& error) {
 #endif
 }
 
-void* imageSymbol(void* image, const std::string& name) {
+void* moduleImageSymbol(void* image, const std::string& name) {
 #ifdef _WIN32
     return reinterpret_cast<void*>(::GetProcAddress(reinterpret_cast<HMODULE>(image), name.c_str()));
 #else
@@ -111,15 +111,21 @@ void* imageSymbol(void* image, const std::string& name) {
 #endif
 }
 
-// Only for an image none of whose code has run: nothing can hold a pointer
-// into it yet.
-void closeImage(void* image) {
+void closeModuleImage(void* image) {
 #ifdef _WIN32
     ::FreeLibrary(reinterpret_cast<HMODULE>(image));
 #else
     ::dlclose(image);
 #endif
 }
+
+}  // namespace detail
+
+namespace {
+
+void* openImage(const fs::path& path, std::string& error) { return detail::openModuleImage(path, error); }
+void* imageSymbol(void* image, const std::string& name) { return detail::moduleImageSymbol(image, name); }
+void closeImage(void* image) { detail::closeModuleImage(image); }
 
 // The entry called for its value, as the tiered engine's run() returns one: a
 // module with top-level await answers its promise. A throw an interpreted
@@ -177,6 +183,7 @@ ModuleBuildResult buildModule(std::string_view source, const EvalOptions& option
         optOptions.diags = &diags;
         optOptions.threads = options.buildThreads;
         optOptions.speculate.staticFallback = true;
+        optOptions.speculate.hostFastLookup = &runtime::rtLookupHostFastDesc;
         const opt::OptimizeResult optimized =
             opt::optimizeModule(*ilModule, in.feedback ? &*in.feedback : nullptr, optOptions);
         if (!optimized.ok) {
@@ -293,21 +300,26 @@ LoadedModule loadModule(std::string_view source, const EvalOptions& options, con
         closeImage(image);
         return out;
     }
-    // The import table bound here, from the registry of the thread that will
-    // run it, so a native missing from this host is a reason to compile
-    // instead — not the FATAL the entry's own first instruction would raise.
-    if (const void* table = imageSymbol(image, record.entrySymbol + "_native_imports")) {
-        std::vector<std::string> missing;
-        if (!embed::bindNativeImports(table, &missing)) {
-            out.why = "the host registers no native for";
-            for (const auto& m : missing) out.why += " " + m;
-            closeImage(image);
-            return out;
+    // Validate the import table read-only against this thread's registry so a
+    // missing native fails cleanly before entry without mutating the shared
+    // home `.data` slots (`bronze_unit` prologue binds `table + delta` per thread).
+    if (void* table = imageSymbol(image, record.entrySymbol + "_native_imports")) {
+        out.nativeImportsTable = table;
+        if (!in.deferNativeBind) {
+            std::vector<std::string> missing;
+            if (!embed::checkNativeImports(table, &missing)) {
+                out.why = "the host registers no native for";
+                for (const auto& m : missing) out.why += " " + m;
+                closeImage(image);
+                return out;
+            }
         }
     }
     out.resName = record.resName;
     out.entry = entry;
     out.icIdentity = imageSymbol(image, record.entrySymbol + "_ic_identity");
+    out.moduleSlotCell = static_cast<const uint64_t*>(
+        imageSymbol(image, codegen::moduleSymbolName(record.entrySymbol, "__bronze_module_slot")));
     if (const auto* cold = static_cast<const uint64_t*>(imageSymbol(image, codegen::coldEntriesSymbol(record.entrySymbol)))) {
         out.coldEntryCount = static_cast<uint32_t>(cold[0]);
         out.coldEntries = cold + 1;

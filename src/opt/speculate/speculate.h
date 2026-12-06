@@ -37,6 +37,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "abi/bronze_host_fast.h"
 #include "il/il.h"
 #include "opt/spec/profile.h"
 
@@ -69,6 +70,8 @@ struct SpeculateOptions {
     // Optional precomputed callee map (harvest name -> IL function index)
     // for sliced Tier-2 modules without sourceTexts.
     const std::unordered_map<std::string, uint32_t>* precomputedCalleeByName = nullptr;
+    // Optional lookup for host C++ fast-call callees (`"host:..."` harvest names).
+    abi::HostFastLookupFn hostFastLookup = nullptr;
 };
 
 struct SpeculateStats {

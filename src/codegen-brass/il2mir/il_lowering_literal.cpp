@@ -386,7 +386,10 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
             b.build_br_if(already_filled, bb_done, bb_call);
             b.position_at_end(bb_call);
             Value* group = b.build_add(cells, b.build_iconst_i64(int64_t{c.group} * 24));
-            Value* code = function                   ? b.build_func_addr("__wrapper_" + resolved_names_[inst.index])
+            const std::string& resolvedName = function ? resolved_names_[inst.index] : std::string();
+            const bool isHostGeneric = function && resolvedName.rfind("__bronze_host_generic_", 0) == 0;
+            Value* code = isHostGeneric               ? b.build_call(resolvedName, Type::i64(), {})
+                          : function                  ? b.build_func_addr("__wrapper_" + resolvedName)
                           : c.kind == kMemberKindData ? b.build_iconst_i64(c.place)
                                                       : b.build_iconst_i64(0);
             b.build_call("bronze_member_cell_publish", Type::void_type(),

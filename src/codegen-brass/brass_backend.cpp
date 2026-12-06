@@ -5,6 +5,7 @@
 #include "codegen-brass/cold_companion.h"
 #include "codegen-brass/deopt_sites.h"
 #include "codegen-brass/elem_cells.h"
+#include "codegen-brass/host_fast_thunks.h"
 #include "codegen-brass/il_to_brass_ast.h"
 #include "codegen-brass/mir_extract.h"
 #include "codegen-brass/native_mir_fusion.h"
@@ -167,6 +168,7 @@ void emitNativeImportThunks(brass::Module& mod, const il::Module& module,
     mod.add_external_symbol("bronze_native_buffer_wrap");
     mod.add_external_symbol("bronze_native_buffer_abandon");
 
+    codegen::ensureHostBrandUnwrapHelper(mod);
     for (size_t i = 0; i < imports.size(); ++i) {
         const il::Function& decl = module.functions[imports[i].functionIndex];
         const bool isClassSlot = imports[i].name.rfind("class ", 0) == 0;
@@ -185,6 +187,13 @@ void emitNativeImportThunks(brass::Module& mod, const il::Module& module,
         if (!thunk) {
             thunk = mod.create_function(
                 decl.name, retType, brass::Span<const brass::Type>(paramTypes.data(), paramTypes.size()));
+        }
+
+        if (codegen::tryEmitHostFastImportThunk(mod, imports[i], decl, thunk, paramTypes, retType,
+                                                entrySymbol, importsSymbol,
+                                                static_cast<int32_t>(8 + i * sizeof(uint64_t)),
+                                                perThread, inProcess, i)) {
+            continue;
         }
 
         if (inProcess && !isClassSlot && imports[i].bufferReturnKind == UINT32_MAX &&

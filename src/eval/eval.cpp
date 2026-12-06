@@ -34,6 +34,7 @@
 #include "regex/regex_jit.h"
 #include "runtime/exception.h"
 #include "runtime/gc.h"
+#include "runtime/host_fast_registry.h"
 #include "runtime/host_globals.h"
 #include "runtime/module_instance.h"
 #include "runtime/module_registry.h"
@@ -359,6 +360,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
         optOpts.diags = &diags;
         optOpts.speculate.staticFallback = true;
         optOpts.speculate.compactStaticForJit = true;
+        optOpts.speculate.hostFastLookup = &runtime::rtLookupHostFastDesc;
         optOpts.inlining.enabled = true;
         const opt::OptimizeResult optRes = opt::optimizeModule(*ilModule, nullptr, optOpts);
         if (!optRes.ok) return nullptr;
@@ -569,6 +571,7 @@ void retainProgram(std::shared_ptr<BrassTieredProgram> program) {
 
 void stopBackgroundCompiles() {
     saveWarmLists();
+    cache::stopNativeModuleBuilds();
     // A short run's one store would otherwise leave with its trim unfinished,
     // and a cache filled by short runs would never be trimmed.
     cache::waitForTrims();
@@ -616,7 +619,8 @@ namespace {
 // read up front, which then compiles without the cache and fails as it would
 // have.
 std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool entryKnown, bool fromFile,
-                                             const std::string& path, const EvalOptions& options) {
+                                             const std::string& path, const EvalOptions& options,
+                                             bool allowNativeCache = true) {
     auto res = newScript(options);
     SourceSet sources;
     DiagnosticSink diags;
@@ -633,6 +637,10 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
     // apart (codeCacheKey), and what it stores is IL only, so a hit is armed
     // and counted by the compile that follows exactly as a miss is.
     const bool evidence = !options.harvestOutPath.empty();
+    const bool persistentForNative =
+        !evidence && allowNativeCache &&
+        (options.livesForProcess || options.moduleHandleOut != nullptr || options.shareAcrossThreads ||
+         options.publishTopLevel);
     if (evidence && entryKnown) res->resName = detail::moduleResName(options, modOpts, in, entryText);
     const std::optional<cache::Digest> key =
         entryKnown ? codeCacheKey(options, modOpts, in, entryText, evidence) : std::nullopt;
@@ -642,14 +650,27 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
         if (!evidence) res->resName = "__bronze_eval_res_c" + key->hex().substr(0, 16);
         cache::Hit hit;
         std::string why;
-        if (cache::load(options.codeCacheDir, *key, entryText, modOpts.moduleRoots, options.retainSource, hit, why)) {
+        if (cache::load(options.codeCacheDir, *key, entryText, modOpts.moduleRoots, options.retainSource, hit, why,
+                        persistentForNative)) {
             timer.mark("cache load");
             reportProgress(options, "cache", 0.80);
             res->cacheStatus = CodeCacheStatus::Hit;
             res->resName = hit.resName;
+            if (hit.hasNativeModule && hit.nativeModule) {
+                res->nativeModule = std::move(hit.nativeModule);
+                res->nativeFallbackEntryText = std::string(entryText);
+                res->success = true;
+                reportProgress(options, "done", 1.0);
+                return res;
+            }
             res->program = compileUnit(nullptr, std::move(hit.module), options, in, res->resName, diags,
                                        hit.sources, *res, nullptr);
             armWarmList(res->program, options.codeCacheDir, *key, /*hit=*/true);
+            if (persistentForNative && res->program && !diags.hasErrors()) {
+                ensureAtExitCompileStop();
+                cache::scheduleNativeModuleBuild(options.codeCacheDir, options.codeCacheMaxBytes, *key,
+                                                 res->resName, entryText, options, in);
+            }
             finishScript(*res, diags, hit.sources);
             reportProgress(options, "done", 1.0);
             return res;
@@ -667,7 +688,14 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
         const CacheStore store{&options.codeCacheDir, options.codeCacheMaxBytes, key ? *key : cache::Digest{}, &deps};
         res->program = compileUnit(std::move(astModule), nullptr, options, in, res->resName, diags, sources, *res,
                                    key ? &store : nullptr);
-        if (key) armWarmList(res->program, options.codeCacheDir, *key, /*hit=*/false);
+        if (key) {
+            armWarmList(res->program, options.codeCacheDir, *key, /*hit=*/false);
+            if (persistentForNative && res->program && !deps.usedCustomLoader && !diags.hasErrors()) {
+                ensureAtExitCompileStop();
+                cache::scheduleNativeModuleBuild(options.codeCacheDir, options.codeCacheMaxBytes, *key,
+                                                 res->resName, entryText, options, in);
+            }
+        }
     }
     finishScript(*res, diags, sources);
     reportProgress(options, "done", 1.0);
@@ -711,6 +739,28 @@ embed::CallResult runCompiledScript(std::unique_ptr<CompiledScript> script, cons
         Value syntaxErr;
         runtime::rtTryCatch([&] { runtime::rtThrowSyntaxError(err); }, syntaxErr);
         return embed::CallResult{syntaxErr, /*thrown=*/true};
+    }
+
+    if (script->nativeModule && script->nativeModule->ok) {
+        const LoadedModule& mod = *script->nativeModule;
+        // Same-(thread, realm) re-entry without unloadModule would alias mutated
+        // `.data` on this thread; fall back cleanly to the tiered engine on IL.
+        if (mod.moduleSlotCell && runtime::rtThreadHasModuleInstance(mod.moduleSlotCell)) {
+            auto fallback = compileEntry(script->nativeFallbackEntryText, /*entryKnown=*/true, /*fromFile=*/false,
+                                         options.filename, options, /*allowNativeCache=*/false);
+            return runCompiledScript(std::move(fallback), options);
+        }
+        if (mod.nativeImportsTable) {
+            std::vector<std::string> missing;
+            if (!embed::checkNativeImports(mod.nativeImportsTable, &missing)) {
+                std::string msg = "native imports unbound: the host registered no native for";
+                for (const auto& m : missing) msg += "\n  " + m;
+                Value err;
+                runtime::rtTryCatch([&] { runtime::rtThrowSyntaxError(msg); }, err);
+                return embed::CallResult{err, /*thrown=*/true};
+            }
+        }
+        return runModule(mod, options);
     }
 
     if (!script->program) {

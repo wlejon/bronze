@@ -52,7 +52,8 @@ Evidence::Evidence(const il::Module& module, const spec::TypeProfile& profile, c
     }
     if (options.minEntries != 0) minEntries_ = options.minEntries;
     liveTier2Conservative_ = options.liveTier2Conservative;
-    if (options.staticFallback && (matchedHarvest != nullptr || profile.harvest() == nullptr)) {
+    hostFastLookup_ = options.hostFastLookup;
+    if (options.staticFallback) {
         static_ = std::make_unique<StaticEvidence>(
             module_, options.maxStaticKernels, options.compactStaticForJit,
             !options.compactStaticForJit && !options.liveTier2Conservative);

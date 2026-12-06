@@ -196,5 +196,9 @@ BRONZE_EMBED_API bool writeNativeManifest(const std::string& path, std::string* 
 // Idempotent. A JIT program (evalScript) is bound by the evaluator.
 BRONZE_EMBED_API bool bindNativeImports(const void* importTable,
                                         std::vector<std::string>* missing = nullptr);
+// Read-only validation of a module's import table against this thread's
+// registry without writing into the image's home `.data` slots.
+BRONZE_EMBED_API bool checkNativeImports(const void* importTable,
+                                         std::vector<std::string>* missing = nullptr);
 
 }  // namespace bronze::embed

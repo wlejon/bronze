@@ -215,4 +215,8 @@ bool bindNativeImports(const void* importTable, std::vector<std::string>* missin
     return runtime::rtBindNativeImports(importTable, missing);
 }
 
+bool checkNativeImports(const void* importTable, std::vector<std::string>* missing) {
+    return runtime::rtCheckNativeImports(importTable, missing);
+}
+
 }  // namespace bronze::embed

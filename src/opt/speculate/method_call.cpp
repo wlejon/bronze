@@ -69,13 +69,14 @@
 // into the join and stays in S; in S+ it leaves after the site through an
 // optimistic exit.
 
+#include "opt/speculate/host_fast_call.h"
 #include "opt/speculate/sites.h"
 
 namespace bronze::opt::speculate {
 
 void rewriteMethodCall(RewriteContext& ctx, const SitePlan& plan) {
     assert((plan.kind == SiteKind::MethodSlot || plan.kind == SiteKind::MethodProto) &&
-           (plan.callee != kNoFunction || plan.callees.size() > 1));
+           (plan.callee != kNoFunction || plan.callees.size() > 1 || plan.hostCallee.has_value()));
     GuardBuilder b(ctx, plan.block, plan.index);
     const il::Instruction& site = b.site();
     assert(site.op == il::Op::MethodCall && !site.operands.empty() && site.type == il::Type::Dynamic);
@@ -86,6 +87,36 @@ void rewriteMethodCall(RewriteContext& ctx, const SitePlan& plan) {
         assert(plan.shapes.size() == 1);
         guardShape(b, receiver, plan.shapes.front().key);
         const ValueId method = b.emit(il::Op::SlotLoad, il::Type::Dynamic, {receiver}, plan.shapes.front().slot);
+        if (plan.hostCallee.has_value()) {
+            const uint32_t genericFnIdx = internHostGenericImport(ctx.module, *plan.hostCallee);
+            const BlockId direct = b.newBlock();
+            const BlockId other = b.newBlock();
+            const BlockId join = b.newBlock();
+            ctx.speculated.blocks[other].cold = true;
+            if (site.result != il::kNoValue) b.resultParam(join);
+            il::Instruction codeCheck;
+            codeCheck.op = il::Op::FnCodeIs;
+            codeCheck.type = il::Type::Bool;
+            codeCheck.operands = {method};
+            codeCheck.calleeIndex = genericFnIdx;
+            const ValueId matched = b.emitInst(std::move(codeCheck));
+            b.branch(matched, direct, {}, other, {});
+            b.moveTo(direct);
+            const ValueId r = emitHostFastCallValue(b, *plan.hostCallee, receiver, args, other);
+            b.jump(join, site.result != il::kNoValue ? std::vector<ValueId>{r} : std::vector<ValueId>{});
+            b.moveTo(other);
+            il::Instruction call;
+            call.op = il::Op::DynamicCall;
+            call.type = il::Type::Dynamic;
+            call.operands = {method, receiver};
+            call.operands.insert(call.operands.end(), args.begin(), args.end());
+            const ValueId t = b.emitInst(std::move(call));
+            b.jump(join, site.result != il::kNoValue ? std::vector<ValueId>{t} : std::vector<ValueId>{});
+            b.moveTo(join);
+            b.finish();
+            ++ctx.stats.methodCalls;
+            return;
+        }
         if (ctx.optimistic && plan.bareReceiver) {
             b.guardTo(emitCodeIs(b, method, plan.callee), true, b.exitBeforeOptimistic());
             if (site.result != il::kNoValue) {

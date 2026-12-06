@@ -132,6 +132,7 @@ bronze_add_module(runtime
         external_store.cpp
         shared_store.cpp
         atomics_wait.cpp
+        host_fast_registry.cpp
         native_registry.cpp
         rt_convert.cpp
         rt_concat.cpp

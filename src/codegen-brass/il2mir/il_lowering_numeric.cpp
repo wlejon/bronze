@@ -380,6 +380,7 @@ void build_rel_cmp_stub(Function* fn, BronzeOp op, const char* helper, const std
     b.position_at_end(slow);
     Value* slow_res = b.build_and(b.build_call(helper, Type::i32(), {op0, op1}), b.build_iconst_i32(1));
     b.build_ret(slow_res);
+    fn->rebuild_cfg_predecessors();
 }
 
 // Outlined non-Number slow path for `==`: handles bit-identity, nullish pairs,
@@ -453,6 +454,7 @@ void build_loose_eq_stub(Function* fn) {
     b.position_at_end(slow);
     Value* called = b.build_and(b.build_call("bronze_loose_eq", Type::i32(), {op0, op1}), b.build_iconst_i32(1));
     b.build_ret(called);
+    fn->rebuild_cfg_predecessors();
 }
 
 // `< <= > >=`: two Numbers compare inline as doubles (the ordered compare,

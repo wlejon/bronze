@@ -144,6 +144,7 @@ if(BRONZE_INSTALL)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_access.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_bind.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_clone.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_fast_call.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_gc.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_handle.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_host_class.h"
@@ -151,6 +152,7 @@ if(BRONZE_INSTALL)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_object_builder.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_profiler.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_typed_array.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_value.h"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/embed")
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/compartment.h"
@@ -164,8 +166,10 @@ if(BRONZE_INSTALL)
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_abi.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_abi_functions.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_abi_handle.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_abi_layout.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_abi_tls.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_host_fast.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/bronze_native_type.h"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/abi")
 

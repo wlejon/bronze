@@ -337,9 +337,21 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             Value* hdr = with_alias_class(b.build_load(Type::i32(), base, 0), kShapeWordAliasClass);
             if (auto* hi = hdr->defining_instruction()) hi->set_non_trapping_load(true);
             Value* is_fn = b.build_eq(hdr, b.build_iconst_i32(kFunctionHeaderLow));
-            Value* code = with_alias_class(b.build_load(Type::ptr(), base, kBronzeFnCodeOffset), kRuntimeWordAliasClass);
-            if (auto* ci = code->defining_instruction()) ci->set_non_trapping_load(true);
-            Value* is_f = b.build_eq(code, b.build_func_addr("__wrapper_" + resolved_names_[inst.index]));
+            const std::string& resolvedName = resolved_names_[inst.index];
+            Value* is_f = nullptr;
+            if (resolvedName.rfind("__bronze_host_generic_", 0) == 0) {
+                Value* code =
+                    with_alias_class(b.build_load(Type::i64(), base, kBronzeFnCodeOffset), kRuntimeWordAliasClass);
+                if (auto* ci = code->defining_instruction()) ci->set_non_trapping_load(true);
+                Value* expectedCode = b.build_call(resolvedName, Type::i64(), {});
+                is_f = b.build_eq(code, expectedCode);
+            } else {
+                Value* code =
+                    with_alias_class(b.build_load(Type::ptr(), base, kBronzeFnCodeOffset), kRuntimeWordAliasClass);
+                if (auto* ci = code->defining_instruction()) ci->set_non_trapping_load(true);
+                Value* expectedCode = b.build_func_addr("__wrapper_" + resolvedName);
+                is_f = b.build_eq(code, expectedCode);
+            }
             res_val = b.build_and(is_obj, b.build_and(is_fn, is_f));
             return true;
         }

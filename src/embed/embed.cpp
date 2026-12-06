@@ -321,11 +321,6 @@ Value throwRangeError(const std::string& message) {
 uint64_t toBits(Value v) { return v.rawBits(); }
 Value fromBits(uint64_t bits) { return Value(bits); }
 
-Value undefined() { return Value::fromUndefined(); }
-Value null() { return Value::fromNull(); }
-Value fromDouble(double d) { return Value::fromDouble(d); }
-Value fromBool(bool b) { return Value::fromBool(b); }
-
 Value fromUtf8(std::string_view utf8) {
     ShadowStackFrame frame;
     // A host's bytes, as the WHATWG decoder reads them (U+FFFD for each
@@ -334,9 +329,8 @@ Value fromUtf8(std::string_view utf8) {
 }
 
 // A frame, because ToNumber of an OBJECT is 7.1.4 step 1: ToPrimitive, which
-// A frame, because ToNumber of an OBJECT is 7.1.4 step 1: ToPrimitive, which
 // calls the host's own JS and allocates. A primitive still costs nothing.
-double toDouble(Value v) {
+double toDoubleSlow(Value v) {
     if (v.isNumber()) {
         return v.asNumber();
     }
@@ -373,7 +367,7 @@ int64_t toInt64(Value v) {
     return 0;
 }
 
-bool toBool(Value v) { return bronze_truthy(v.rawBits()); }
+bool toBoolSlow(Value v) { return bronze_truthy(v.rawBits()); }
 
 std::string uncaughtReport(Value thrown) { return runtime::rtUncaughtReport(thrown); }
 
@@ -390,20 +384,9 @@ std::string toUtf8(Value v) {
     return runtime::rtUtf8Chars(str.get().asString<StringHeader>());
 }
 
-bool isUndefined(Value v) { return v.isUndefined(); }
-bool isNull(Value v) { return v.isNull(); }
-
 bool isFunction(Value v) {
     return v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Function;
 }
-
-bool isObject(Value v) { return v.isObject(); }
-
-bool isSymbol(Value v) { return v.isSymbol(); }
-bool isNumber(Value v) { return v.isNumber(); }
-bool isBigInt(Value v) { return v.isBigInt(); }
-bool isString(Value v) { return v.isString(); }
-bool isBool(Value v) { return v.isBool(); }
 
 // ---- json parsing ----------------------------------------------------------
 

@@ -166,6 +166,11 @@ struct CompiledScript {
     // IC identity and the file runCompiledScript arms the harvest with.
     const void* harvestIdentity = nullptr;
     std::string harvestOutPath;
+    // Cached native machine-code module loaded directly from code-cache
+    // (`<key>.mod.<ext>` beside `<key>.bzc`), plus fallback entry text in case
+    // the same `(thread, realm)` runs this key twice without unloadModule.
+    std::shared_ptr<struct LoadedModule> nativeModule;
+    std::string nativeFallbackEntryText;
 };
 
 // Everything a compile reads from the CALLING thread's runtime state — its
@@ -291,6 +296,10 @@ struct LoadedModule {
     // says the harvest missed what this run does.
     const uint64_t* coldEntries = nullptr;
     uint32_t coldEntryCount = 0;
+    // The module's native-imports table (validated read-only on the mutator
+    // thread) and per-thread instance slot cell (detects same-thread re-entry).
+    void* nativeImportsTable = nullptr;
+    const uint64_t* moduleSlotCell = nullptr;
 };
 
 // Checks the record at `recordPath` against `source` and `options`, then maps

@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "embed/embed.h"
 #include "il/il.h"
 #include "modules/modules.h"
 #include "support/source.h"
@@ -47,6 +48,14 @@
 // used entries, each with its warm list, down to 7/8 of the limit (a hit
 // refreshes its entry's modification time). The compiling thread never walks
 // the directory.
+namespace bronze::eval {
+struct EvalOptions;
+struct LoadedModule;
+namespace detail {
+struct CompileInputs;
+}  // namespace detail
+}  // namespace bronze::eval
+
 namespace bronze::eval::cache {
 
 struct Digest {
@@ -85,17 +94,21 @@ private:
 // Empty when the binary cannot be identified — then nothing is cached.
 const std::string& processKeyMaterial();
 
-// A valid entry, ready to compile from.
+// A valid entry, ready to compile from — or already backed by a cached native
+// shared module (`hasNativeModule == true`, skipping IL decode and JIT).
 struct Hit {
     std::unique_ptr<il::Module> module;
     SourceSet sources;
     std::string resName;
+    bool hasNativeModule = false;
+    std::shared_ptr<LoadedModule> nativeModule;
 };
 
 // Looks up `key`. `entryText` is the text of file 0 (the entry), which the
 // caller already holds. False, with `why` set, on any miss.
 bool load(const std::string& dir, const Digest& key, std::string_view entryText,
-          const std::vector<modules::ModuleRoot>& moduleRoots, bool retainSource, Hit& out, std::string& why);
+          const std::vector<modules::ModuleRoot>& moduleRoots, bool retainSource, Hit& out, std::string& why,
+          bool allowNative = true);
 
 // Writes the entry for `key` and has the directory trimmed to `maxBytes` (see
 // BOUND), off this thread. Failures are silent: a cache that cannot be
@@ -104,7 +117,7 @@ void store(const std::string& dir, uint64_t maxBytes, const Digest& key, const s
            const SourceSet& sources, const modules::DependencyLog& deps, const il::Module& module);
 
 // Blocks until every trim the process's stores asked for has finished.
-void waitForTrims();
+BRONZE_EMBED_API void waitForTrims();
 
 // ---------------------------------------------------------------------------
 // Module records: what a script compiled AHEAD OF TIME to a loadable module
@@ -155,5 +168,13 @@ bool readModuleRecord(const std::filesystem::path& path, const Digest& key, cons
 // file loads as an empty list.
 std::vector<std::string> loadWarmList(const std::string& dir, const Digest& key);
 void storeWarmList(const std::string& dir, const Digest& key, const std::vector<std::string>& names);
+
+// Native machine-code caching (`<key>.mod.<ext>` beside `<key>.bzc`).
+bool nativeCodeCacheEnabled();
+bool tryLoadNativeModule(const std::string& dir, const Digest& key, const std::string& resName, LoadedModule& out);
+void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const Digest& key,
+                               const std::string& resName, std::string_view entryText,
+                               const EvalOptions& options, const bronze::eval::detail::CompileInputs& inputs);
+BRONZE_EMBED_API void stopNativeModuleBuilds(bool drainQueue = false);
 
 }  // namespace bronze::eval::cache

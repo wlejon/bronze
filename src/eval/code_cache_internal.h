@@ -1,0 +1,86 @@
+#pragma once
+
+// Internal helpers shared across code_cache.cpp, code_cache_trim.cpp, and
+// code_cache_native.cpp so every file stays well under 1,000 lines.
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "eval/code_cache.h"
+#include "il/serialize.h"
+
+namespace bronze::eval::cache::detail {
+
+constexpr uint32_t kMagic = 0x315A4342u;  // "BCZ1"
+constexpr uint32_t kCacheLayout = 2;      // bumped with native .mod + ISA key material
+constexpr uint32_t kVersion = (kCacheLayout << 16) | il::kFormatVersion;
+constexpr size_t kHeaderSize = 48;
+constexpr const char* kExt = ".bzc";
+constexpr const char* kWarmExt = ".bzw";
+constexpr uint64_t kFileByDigest = 0;
+constexpr uint64_t kFileEmbedded = 1;
+
+#if defined(_WIN32)
+constexpr const char* kNativeModExt = ".mod.dll";
+#elif defined(__APPLE__)
+constexpr const char* kNativeModExt = ".mod.dylib";
+#else
+constexpr const char* kNativeModExt = ".mod.so";
+#endif
+
+using KeyName = std::array<char, 32>;
+
+void putU32(std::string& out, uint32_t v);
+void putU64(std::string& out, uint64_t v);
+void putStr(std::string& out, std::string_view s);
+
+class Cursor {
+public:
+    explicit Cursor(std::string_view b) : b_(b) {}
+    bool ok() const { return ok_; }
+    uint32_t u32();
+    uint64_t u64();
+    std::string_view str();
+    size_t count(size_t minBytes);
+    bool atEnd() const { return pos_ == b_.size(); }
+
+private:
+    bool take(size_t n);
+    std::string_view b_;
+    size_t pos_ = 0;
+    bool ok_ = true;
+};
+
+struct FileRef {
+    std::string_view name;
+    bool embedded = false;
+    Digest digest;
+    std::string_view text;
+};
+
+struct Provenance {
+    std::vector<FileRef> files;
+    modules::DependencyLog deps;
+};
+
+bool readWholeFile(const std::filesystem::path& path, std::string& out);
+void putProvenance(std::string& payload, const SourceSet& sources, const modules::DependencyLog& deps);
+bool readProvenance(Cursor& c, Provenance& out);
+bool verifyProvenance(const Provenance& p, std::string_view entryText,
+                      const std::vector<modules::ModuleRoot>& moduleRoots, SourceSet* out, std::string& why);
+std::filesystem::path entryFile(const std::string& dir, const Digest& key);
+std::filesystem::path nativeModuleFile(const std::string& dir, const Digest& key);
+std::vector<std::string> bronzeEnvironment();
+uint64_t processId();
+uint64_t diskBytes(uint64_t size);
+bool keyOfName(const std::string& name, const char* ext, KeyName& key);
+std::filesystem::path cacheFile(const std::string& dir, const KeyName& key, const char* ext);
+
+void protectKey(const std::string& dir, const std::string& keep);
+void requestTrim(const std::string& dir, uint64_t maxBytes, const std::string& keep, uint64_t storedBytes);
+
+}  // namespace bronze::eval::cache::detail

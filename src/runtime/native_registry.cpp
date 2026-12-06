@@ -18,6 +18,7 @@
 #include "runtime/fatal.h"
 #include "runtime/gc.h"
 #include "runtime/heap.h"
+#include "runtime/host_fast_registry.h"
 #include "runtime/host_globals.h"
 #include "runtime/object.h"
 #include "runtime/profile.h"
@@ -353,7 +354,9 @@ ImportTableView viewImportTable(const void* table) {
 
 }  // namespace
 
-bool rtBindNativeImports(const void* table, std::vector<std::string>* missing) {
+namespace {
+
+bool processNativeImports(const void* table, std::vector<std::string>* missing, bool writeSlots) {
     ImportTableView v = viewImportTable(table);
     bool complete = true;
     const char* cursor = v.names;
@@ -368,11 +371,41 @@ bool rtBindNativeImports(const void* table, std::vector<std::string>* missing) {
         const std::string path = (space == std::string::npos) ? std::string() : name.substr(space + 1);
         if (kindText == "class") {
             if (NativeClassInfo* cls = rtFindNativeClass(path)) {
-                v.slots[i] = reinterpret_cast<uint64_t>(cls);
+                if (writeSlots) v.slots[i] = reinterpret_cast<uint64_t>(cls);
                 continue;
             }
             complete = false;
             if (missing) missing->push_back(name + " (no class of that name is registered)");
+            continue;
+        }
+        if (kindText == "hostbrand") {
+            if (const uint64_t tag = rtLookupHostBrandByName(path)) {
+                if (writeSlots) v.slots[i] = tag;
+                continue;
+            }
+            complete = false;
+            if (missing) missing->push_back(name + " (host class not registered)");
+            continue;
+        }
+        if (kindText == "hostfast" || kindText == "hostgeneric") {
+            abi::HostFastDesc desc;
+            if (!rtLookupHostFastDesc(path, desc)) {
+                complete = false;
+                if (missing) missing->push_back(name + " (host fast callee not registered)");
+                continue;
+            }
+            if (kindText == "hostfast" && !signature.empty() && desc.signature != signature) {
+                complete = false;
+                if (missing) {
+                    missing->push_back(name + " (module compiled against " + signature +
+                                       ", registered as " + desc.signature + ")");
+                }
+                continue;
+            }
+            if (writeSlots) {
+                v.slots[i] = reinterpret_cast<uint64_t>(
+                    kindText == "hostfast" ? desc.fastFnPtr : desc.genericCodePtr);
+            }
             continue;
         }
         NativeKind kind;
@@ -395,9 +428,19 @@ bool rtBindNativeImports(const void* table, std::vector<std::string>* missing) {
             }
             continue;
         }
-        v.slots[i] = reinterpret_cast<uint64_t>(entry->fn);
+        if (writeSlots) v.slots[i] = reinterpret_cast<uint64_t>(entry->fn);
     }
     return complete;
+}
+
+}  // namespace
+
+bool rtBindNativeImports(const void* table, std::vector<std::string>* missing) {
+    return processNativeImports(table, missing, /*writeSlots=*/true);
+}
+
+bool rtCheckNativeImports(const void* table, std::vector<std::string>* missing) {
+    return processNativeImports(table, missing, /*writeSlots=*/false);
 }
 
 }  // namespace bronze::runtime

@@ -6,6 +6,7 @@
 #include "codegen-brass/brass_backend_sections.h"
 #include "codegen-brass/brass_tiered_engine.h"
 #include "codegen-brass/elem_cells.h"
+#include "codegen-brass/host_fast_thunks.h"
 #include "codegen-brass/il2mir/il_abi.h"
 #include "codegen-brass/il2mir/il_translator.h"
 #include "codegen-brass/il_to_brass_ast.h"
@@ -14,6 +15,7 @@
 #include "il/verifier_proofs.h"
 #include "opt/pipeline/pipeline.h"
 #include "opt/spec/profile.h"
+#include "runtime/host_fast_registry.h"
 #include "runtime/ic_harvest.h"
 #include "support/diagnostics.h"
 
@@ -250,6 +252,7 @@ brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWor
         optOpts.speculate.compactStaticForJit = true;
         optOpts.speculate.liveTier2Conservative = true;
         optOpts.speculate.precomputedCalleeByName = &localCalleeByName;
+        optOpts.speculate.hostFastLookup = &runtime::rtLookupHostFastDesc;
         optOpts.inlining.enabled = (numSelectedInSlice > 1 && snap->rootInsts <= 900);
         optOpts.redundancyOnlySpeculated = true;
         optOpts.threads = 1;
@@ -370,9 +373,21 @@ brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWor
 
         auto ensureDecl = [&](uint32_t sliceIdx) -> uint32_t {
             if (sliceIdx == sRootIdx || sliceIdx == sliceRootIdx) return 0u;
-            if (sliceIdx >= sliceBaseN) return sliceIdx;
             auto it = origToCompact.find(sliceIdx);
             if (it != origToCompact.end()) return it->second;
+            if (sliceIdx >= sliceBaseN) {
+                if (sliceIdx < slice.functions.size() && slice.functions[sliceIdx].isExternal) {
+                    const uint32_t cidx = static_cast<uint32_t>(compact.functions.size());
+                    origToCompact.emplace(sliceIdx, cidx);
+                    il::Function decl = copyDeclMeta(slice.functions[sliceIdx]);
+                    const std::string nm = decl.name;
+                    compact.functions.push_back(std::move(decl));
+                    compactNames.push_back(nm);
+                    compactBaseOrig.push_back(UINT32_MAX);
+                    return cidx;
+                }
+                return sliceIdx;
+            }
             const uint32_t origBase = sliceToOrig[sliceIdx];
             const uint32_t cidx = static_cast<uint32_t>(compact.functions.size());
             origToCompact.emplace(sliceIdx, cidx);
@@ -424,6 +439,14 @@ brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWor
         for (il::Module::MemberCell& mc : compact.memberCells) {
             if (mc.kind != il::Module::MemberKind::Data && mc.kind != il::Module::MemberKind::Absent) {
                 mc.callee = ensureDecl(mc.callee);
+            }
+        }
+        for (const il::Module::NativeImport& imp : slice.nativeImports) {
+            auto it = origToCompact.find(imp.functionIndex);
+            if (it != origToCompact.end()) {
+                il::Module::NativeImport copy = imp;
+                copy.functionIndex = it->second;
+                compact.nativeImports.push_back(std::move(copy));
             }
         }
 
@@ -562,13 +585,46 @@ brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWor
         il2mir::TranslationResult tres = il2mir::translate_bronze_ast(ast, tOpts, &reporter);
         if (!tres.success || !tres.module || reporter.has_errors()) return empty;
 
-        // Keep ONLY `fnName` and `*__twin` resume twins; remove `__wrapper_*`
-        // and non-twin `$generic_t2` functions.
+        // Keep `fnName`, `*__twin` resume twins, and any host fast-call helper
+        // thunks so Brass's Tier-2 MIR inliner folds them directly into `fnName`.
+        if (!compact.nativeImports.empty()) {
+            codegen::ensureHostBrandUnwrapHelper(*tres.module);
+            auto mirType = [](il::Type t) -> brass::Type {
+                switch (t) {
+                    case il::Type::Void: return brass::Type::void_type();
+                    case il::Type::Bool:
+                    case il::Type::I32: return brass::Type::i32();
+                    case il::Type::F64: return brass::Type::f64();
+                    case il::Type::Ptr: return brass::Type::ptr();
+                    default: return brass::Type::i64();
+                }
+            };
+            const std::string importsSym = entrySymbol + "_native_imports";
+            for (size_t i = 0; i < compact.nativeImports.size(); ++i) {
+                const auto& imp = compact.nativeImports[i];
+                const il::Function& decl = compact.functions[imp.functionIndex];
+                std::vector<brass::Type> ptypes;
+                ptypes.reserve(decl.params.size());
+                for (const auto& p : decl.params) ptypes.push_back(mirType(p.type));
+                const brass::Type rtype = mirType(decl.returnType);
+                brass::Function* thunk = tres.module->get_function(decl.name);
+                if (!thunk) {
+                    thunk = tres.module->create_function(
+                        decl.name, rtype, brass::Span<const brass::Type>(ptypes.data(), ptypes.size()));
+                }
+                codegen::tryEmitHostFastImportThunk(*tres.module, imp, decl, thunk, ptypes, rtype,
+                                                    entrySymbol, importsSym,
+                                                    static_cast<int32_t>(8 + i * sizeof(uint64_t)),
+                                                    /*perThread=*/false, /*inProcess=*/true, i, &extraSyms);
+            }
+        }
         std::vector<brass::Function*> toRemove;
         for (brass::Function* f : tres.module->functions()) {
             if (!f) continue;
             const std::string_view nm = f->name();
-            const bool keep = (nm == fnName) || (nm.size() > 6 && nm.substr(nm.size() - 6) == "__twin");
+            const bool isHostHelper = nm.rfind("__bronze_host_", 0) == 0 || nm == "__bronze_unwrap_host_brand_fast";
+            const bool keep =
+                (nm == fnName) || isHostHelper || (nm.size() > 6 && nm.substr(nm.size() - 6) == "__twin");
             if (!keep) toRemove.push_back(f);
         }
         for (brass::Function* f : toRemove) tres.module->remove_function(f);

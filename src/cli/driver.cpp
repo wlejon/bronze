@@ -545,6 +545,8 @@ static int runFileInJit(const std::string& filePath, const std::vector<std::stri
     return fail("error: run not supported in this build\n");
 }
 
+int runMergeFeedback(int argc, const char* const* argv);
+
 int runDriver(int argc, char** argv) {
     if (argc < 2) return fail(kUsage);
     const std::string command = argv[1];
@@ -563,6 +565,10 @@ int runDriver(int argc, char** argv) {
             std::fputs(kUsage, stdout);
             return 0;
         }
+    }
+
+    if (command == "merge-feedback") {
+        return runMergeFeedback(argc, argv);
     }
 
     if (command == "version") {

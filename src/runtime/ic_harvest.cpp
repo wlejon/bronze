@@ -21,6 +21,7 @@
 #include "runtime/fn.h"
 #include "runtime/heap.h"
 #include "runtime/heap_trace.h"
+#include "runtime/host_fast_registry.h"
 #include "runtime/object.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
@@ -282,6 +283,7 @@ std::string calleeOf(const void* code) {
     if (const char* num = rtNumberNativeName(code)) return std::string("intrinsic:") + num;
     if (const char* arr = rtArrayNativeName(code)) return std::string("intrinsic:") + arr;
     if (const char* coll = rtCollectionNativeName(code)) return std::string("intrinsic:") + coll;
+    if (const char* host = rtLookupHostFastKey(code)) return std::string(host);
     return "*other*";
 }
 

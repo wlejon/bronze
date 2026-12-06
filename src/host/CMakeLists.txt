@@ -80,3 +80,28 @@ endif()
 if(TARGET bronze_cli)
     add_dependencies(bronze_cli bronze_host)
 endif()
+
+if(BRONZE_BUILD_TESTS)
+    add_executable(bronze_shared_workstreams_tests shared_workstreams_tests.cpp)
+    target_link_libraries(bronze_shared_workstreams_tests PRIVATE
+        bronze::runtime_shared doctest::doctest ${CMAKE_DL_LIBS})
+    target_include_directories(bronze_shared_workstreams_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    set_target_properties(bronze_shared_workstreams_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${BRONZE_SHARED_RUNTIME_DIR}")
+    if(MSVC)
+        target_compile_options(bronze_shared_workstreams_tests PRIVATE /W4 /WX /permissive- /wd4702)
+        target_compile_definitions(bronze_shared_workstreams_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+        target_link_options(bronze_shared_workstreams_tests PRIVATE /STACK:8388608)
+    else()
+        target_compile_options(bronze_shared_workstreams_tests PRIVATE
+            -Wall -Wextra -Werror $<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof>)
+        if(APPLE)
+            set_target_properties(bronze_shared_workstreams_tests PROPERTIES
+                BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
+        else()
+            set_target_properties(bronze_shared_workstreams_tests PROPERTIES
+                BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+        endif()
+    endif()
+    add_test(NAME shared_workstreams COMMAND bronze_shared_workstreams_tests)
+endif()

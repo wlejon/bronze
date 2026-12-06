@@ -92,7 +92,8 @@ struct OptimizeResult {
     // speculated" for "another build's file" would drop it and harvest again
     // at every launch.
     bool profileFits() const {
-        return profileRead && (speculate.harvestMatched != 0 || speculate.functionsSpeculated != 0);
+        return profileRead && speculate.harvestIgnored == 0 &&
+               (speculate.harvestMatched != 0 || speculate.functionsSpeculated != 0);
     }
 };
 

@@ -973,100 +973,10 @@ BRONZE_EMBED_API Value createPromise();
 BRONZE_EMBED_API void resolvePromise(Value promise, Value value);
 BRONZE_EMBED_API void rejectPromise(Value promise, Value reason);
 
-// ---- calling into compiled code (embed.cpp) --------------------------------
-
-// One call's outcome: the returned value, or the thrown one. `thrown` false
-// with `value` set is the only success shape — there is no third state.
-struct CallResult {
-    Value value;
-    bool thrown{false};
-};
-
-// Call a JS function value with `thisValue` and `args`, through the same
-// dynamic-call machinery compiled call sites use (bronze_dynamic_call). A
-// non-callable `fn` is the TypeError that machinery already raises, reported
-// as a thrown result. Any throw is caught here: the host boundary is where
-// propagation ends, the way `main`'s uncaught report ends it for a
-// standalone program. ALLOCATES (roots the arguments).
-BRONZE_EMBED_API CallResult call(Value fn, Value thisValue, std::span<const Value> args);
-
-// `new fn(...args)` through the same machinery a compiled `new` uses
-// (bronze_construct): bound functions unwrap, a Proxy takes its `construct`
-// trap, and a non-constructor is the TypeError that path already raises,
-// reported as a thrown result. With globalValue above, this is how a host
-// reaches anything only a constructor can make — the program's own classes
-// off globalThis, or `new Proxy(target, traps)` for a dataset/style-shaped
-// binding. Same boundary contract as `call`. ALLOCATES.
-BRONZE_EMBED_API CallResult construct(Value fn, std::span<const Value> args);
-
-// Parse a UTF-8 JSON string into bronze heap values (objects, arrays, primitives).
-// Returns the parsed Value, or thrown=true with an Error instance on syntax error.
-// ALLOCATES.
-BRONZE_EMBED_API CallResult parseJson(std::string_view jsonUtf8);
-
-// Runs `body` and reports a JS throw out of it as a thrown result, as `call`
-// reports one: for host code that runs embed operations (a throw helper, or
-// an entry point that propagates) outside any call from JS, where nothing
-// above it would catch. `body`'s returned Value is the result otherwise.
-BRONZE_EMBED_API CallResult catchThrow(const std::function<Value()>& body);
-
-// ---- value conversions (embed.cpp) -----------------------------------------
-
-BRONZE_EMBED_API Value undefined();
-BRONZE_EMBED_API Value null();
-BRONZE_EMBED_API Value fromDouble(double d);
-BRONZE_EMBED_API Value fromBool(bool b);
-// UTF-8 in, heap string out, decoded as the WHATWG decoder does: each
-// maximal ill-formed subpart (a byte that cannot lead, a sequence cut short or
-// broken, an overlong, an encoded surrogate, past U+10FFFF) is U+FFFD.
-// ALLOCATES.
-BRONZE_EMBED_API Value fromUtf8(std::string_view utf8);
-
-// ToNumber over primitives (an object here is the hard error rt_convert.cpp
-// documents — conversions that run user code are the program's business, not
-// a host accessor's).
-BRONZE_EMBED_API double toDouble(Value v);
-BRONZE_EMBED_API uint64_t toUint64(Value v);
-BRONZE_EMBED_API int64_t toInt64(Value v);
-// JS truthiness — the `if (v)` answer, never a strict-bool unbox.
-BRONZE_EMBED_API bool toBool(Value v);
-// The string's bytes as UTF-8 for a string value; ToString for the other
-// primitives. An object is the same hard error toDouble's is. ALLOCATES for
-// non-string inputs.
-BRONZE_EMBED_API std::string toUtf8(Value v);
-
-// The report a program's main makes of an uncaught throw: an Error with its
-// stack, anything else inspected, without the trailing newline. For a host
-// that ends a throw itself (a CallResult's `thrown`) and wants the same lines.
-BRONZE_EMBED_API std::string uncaughtReport(Value thrown);
-
-BRONZE_EMBED_API bool isUndefined(Value v);
-BRONZE_EMBED_API bool isNull(Value v);
-// A function object — callable through `call` above.
-BRONZE_EMBED_API bool isFunction(Value v);
-// Any Object-tagged heap value (functions and arrays included), which is the
-// `typeof v === "object" || typeof v === "function"` envelope a host binding
-// usually wants before reading properties.
-BRONZE_EMBED_API bool isObject(Value v);
-// A symbol primitive — the value a host must NOT hand to toUtf8/toDouble
-// (7.1.17 makes that a TypeError in JS; here it is the same hard error other
-// objects get), and must pass through call/getProperty untouched instead.
-BRONZE_EMBED_API bool isSymbol(Value v);
-// The three remaining primitive tags, by name. A host that CONVERTS values —
-// one bridging them into another engine, rather than reading a property it
-// already knows the type of — has to ask which primitive it is holding, and
-// the coercions above cannot answer: toDouble of "5" and of 5 agree, and
-// toUtf8 of 5 and of "5" agree, so a bridge built on them turns one into the
-// other silently. These are the tag itself, not a coercion.
-BRONZE_EMBED_API bool isNumber(Value v);
-BRONZE_EMBED_API bool isBigInt(Value v);
-BRONZE_EMBED_API bool isString(Value v);
-BRONZE_EMBED_API bool isBool(Value v);
-BRONZE_EMBED_API bool isPromise(Value v);
-BRONZE_EMBED_API bool isArrayBuffer(Value v);
-BRONZE_EMBED_API bool isTypedArray(Value v);
-
 }  // namespace bronze::embed
+
+// Value conversions, predicates, and host->JS call helpers.
+#include "embed/embed_value.h"
 
 // The companions that are part of this header's surface rather than opt-in
 // (as embed_profiler.h and embed_clone.h are): a host that includes embed.h

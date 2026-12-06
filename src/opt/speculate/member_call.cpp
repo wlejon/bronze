@@ -46,6 +46,7 @@
 
 #include <unordered_map>
 
+#include "opt/speculate/host_fast_call.h"
 #include "opt/speculate/sites.h"
 
 namespace bronze::opt::speculate {
@@ -88,9 +89,15 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
     const bool anonymousDict =
         plan.shapes.size() == 1 && plan.shapes[0].key.size() >= 6 &&
         plan.shapes[0].key.compare(plan.shapes[0].key.size() - 6, 6, "{dict}") == 0;
+    auto cellCalleeFor = [&](uint32_t k) -> uint32_t {
+        if (plan.kind == SiteKind::MemberAbsent) return il::Module::kNoMemberCallee;
+        if (k < plan.hostCallees.size() && plan.hostCallees[k].has_value()) {
+            return internHostGenericImport(module, *plan.hostCallees[k]);
+        }
+        return ctx.entries.entryOf(plan.callees[k]);
+    };
     if (count == 1 && plan.shapes.size() == 1 && !anonymousDict) {
-        const uint32_t callee = plan.kind == SiteKind::MemberAbsent ? il::Module::kNoMemberCallee
-                                                                    : ctx.entries.entryOf(plan.callees[0]);
+        const uint32_t callee = cellCalleeFor(0);
         cells.push_back(ctx.cells.memberCellFor(kind, site.keyIndex, callee, plan.shapes[0].key));
     } else {
         const auto group = static_cast<uint32_t>(module.memberCells.size());
@@ -98,8 +105,7 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
             il::Module::MemberCell cell;
             cell.kind = kind;
             cell.keyIndex = site.keyIndex;
-            cell.callee = plan.kind == SiteKind::MemberAbsent ? il::Module::kNoMemberCallee
-                                                              : ctx.entries.entryOf(plan.callees[k]);
+            cell.callee = cellCalleeFor(k);
             cell.group = group;
             cell.groupSize = count;
             module.memberCells.push_back(cell);
@@ -139,25 +145,34 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
         uint32_t f;
         uint32_t cell;
         bool needsEnv;
+        std::optional<abi::HostFastDesc> host;
     };
     std::unordered_map<uint32_t, BlockId> sharedArms;
+    std::unordered_map<std::string, BlockId> sharedHostArms;
     std::vector<ArmInfo> armList;
     std::vector<BlockId> armOfCell(count);
     for (uint32_t k = 0; k < count; ++k) {
+        const bool isHost = (k < plan.hostCallees.size() && plan.hostCallees[k].has_value());
         const uint32_t f = plan.callees[k];
-        const bool needsEnv =
-            plan.kind != SiteKind::MemberAbsent && module.functions[f].needsEnv;
+        const bool needsEnv = !isHost && plan.kind != SiteKind::MemberAbsent && module.functions[f].needsEnv;
         BlockId armBlock = il::kNoBlock;
-        if (!needsEnv) {
+        if (isHost) {
+            auto [it, fresh] = sharedHostArms.emplace(plan.hostCallees[k]->key, il::kNoBlock);
+            if (fresh) {
+                it->second = b.newBlock();
+                armList.push_back(ArmInfo{it->second, kNoFunction, cells[k], false, plan.hostCallees[k]});
+            }
+            armBlock = it->second;
+        } else if (!needsEnv) {
             auto [it, fresh] = sharedArms.emplace(f, il::kNoBlock);
             if (fresh) {
                 it->second = b.newBlock();
-                armList.push_back(ArmInfo{it->second, f, cells[k], false});
+                armList.push_back(ArmInfo{it->second, f, cells[k], false, std::nullopt});
             }
             armBlock = it->second;
         } else {
             armBlock = b.newBlock();
-            armList.push_back(ArmInfo{armBlock, f, cells[k], true});
+            armList.push_back(ArmInfo{armBlock, f, cells[k], true, std::nullopt});
         }
         armOfCell[k] = armBlock;
         const ValueId cellShape = b.emit(il::Op::MemberCell, il::Type::Ptr, {}, static_cast<int32_t>(cells[k]));
@@ -188,11 +203,15 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
             if (!last) b.moveTo(next);
         }
     }
+    BlockId hostFallback = il::kNoBlock;
     for (const ArmInfo& arm : armList) {
         b.moveTo(arm.block);
         ValueId r = il::kNoValue;
         if (plan.kind == SiteKind::MemberAbsent) {
             r = b.constUndefined();
+        } else if (arm.host.has_value()) {
+            if (hostFallback == il::kNoBlock) hostFallback = b.genericArm(join);
+            r = emitHostFastCallValue(b, *arm.host, receiver, args, hostFallback);
         } else {
             const ValueId calleeVal =
                 arm.needsEnv ? b.emit(il::Op::MemberClosure, il::Type::Dynamic, {}, static_cast<int32_t>(arm.cell))

@@ -94,4 +94,9 @@ std::unique_ptr<il::Module> lowerProgram(ast::Module& astModule, const EvalOptio
 // global object properties, instantiated at each script's start.
 void instantiateClassicScripts(ast::Module& astModule, const std::string& marker);
 
+// Platform dynamic-image loader shared by aot_module.cpp and code_cache_native.cpp.
+void* openModuleImage(const std::filesystem::path& path, std::string& error);
+void* moduleImageSymbol(void* image, const std::string& name);
+void closeModuleImage(void* image);
+
 }  // namespace bronze::eval::detail

@@ -50,10 +50,25 @@ std::optional<SitePlan> Evidence::planMember(const spec::HarvestSite& h, SiteKin
         }
         const std::string& name = kind == SiteKind::MemberSet ? way.setter : way.callee;
         if (name.empty() || name == "*other*") return std::nullopt;
+        if (name.rfind("host:", 0) == 0) {
+            abi::HostFastDesc desc;
+            if (!hostFastLookup_ || !hostFastLookup_(name, desc)) return std::nullopt;
+            if (argc < desc.requiredArity) return std::nullopt;
+            if (kind == SiteKind::MemberGet && desc.paramCount != 0) return std::nullopt;
+            if (kind == SiteKind::MemberSet && desc.paramCount != 1) return std::nullopt;
+            if (plan.hostCallees.size() < plan.callees.size()) {
+                plan.hostCallees.resize(plan.callees.size());
+            }
+            plan.callees.push_back(kNoFunction);
+            plan.hostCallees.push_back(std::move(desc));
+            plan.shapes.push_back(ShapeSlot{way.receiver, 0});
+            continue;
+        }
         const uint32_t f = calleeByHarvestName(name);
         if (f == kNoFunction) return std::nullopt;
         const il::Function& callee = module_.functions[f];
         if (!directCallFits(module_, callee, argc)) return std::nullopt;
+        if (!plan.hostCallees.empty()) plan.hostCallees.push_back(std::nullopt);
         plan.callees.push_back(f);
         plan.shapes.push_back(ShapeSlot{way.receiver, 0});
     }
@@ -61,6 +76,7 @@ std::optional<SitePlan> Evidence::planMember(const spec::HarvestSite& h, SiteKin
     // knows instantiated sibling subclasses for this method key, so unseen sibling
     // subclasses latch in-place on first call without retiring S+ -> S.
     if (!liveTier2Conservative_ && kind == SiteKind::MemberMethod && !plan.callees.empty() &&
+        plan.hostCallees.empty() &&
         plan.callees.size() < kMaxChainShapes &&
         static_ != nullptr && static_->hasInstantiatedSiblingSubclasses(keyIndex, plan.callees[0])) {
         const uint32_t baseCallee = plan.callees[0];

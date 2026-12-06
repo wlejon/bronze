@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "embed/embed.h"
+#include "embed/embed_fast_call.h"
 #include "embed/embed_host_class.h"
 #include "embed/embed_object_builder.h"
 #include "embed/embed_typed_array.h"
@@ -344,17 +345,23 @@ consteval uint32_t leadingRequiredCount() {
 
 template <bool RequireAllArgs, typename ParamsTuple, size_t... Is>
 auto decodeArgs(uint32_t argc, const uint64_t* argv, std::index_sequence<Is...>) {
-    auto checkedAt = [argc, argv]<size_t I>() -> Value {
-        Value v = I < argc ? Value::fromRawBits(argv[I]) : undefined();
-        if constexpr (RequireAllArgs && !kIsOptional<std::tuple_element_t<I, ParamsTuple>>) {
-            if (I >= argc || isUndefined(v)) {
-                throwTypeError("Missing required argument " + std::to_string(I + 1));
+    if constexpr (sizeof...(Is) == 0) {
+        (void)argc;
+        (void)argv;
+        return std::tuple<>{};
+    } else {
+        auto checkedAt = [argc, argv]<size_t I>() -> Value {
+            Value v = I < argc ? Value::fromRawBits(argv[I]) : undefined();
+            if constexpr (RequireAllArgs && !kIsOptional<std::tuple_element_t<I, ParamsTuple>>) {
+                if (I >= argc || isUndefined(v)) {
+                    throwTypeError("Missing required argument " + std::to_string(I + 1));
+                }
             }
-        }
-        return v;
-    };
-    return std::tuple<ArgStorage<std::tuple_element_t<Is, ParamsTuple>>...>(
-        checkedAt.template operator()<Is>()...);
+            return v;
+        };
+        return std::tuple<ArgStorage<std::tuple_element_t<Is, ParamsTuple>>...>(
+            checkedAt.template operator()<Is>()...);
+    }
 }
 
 template <typename R, typename CallFn>
@@ -481,6 +488,7 @@ public:
         using Traits = detail::FnTraits<decltype(GetFn)>;
         static_assert(Traits::arity == 0 && !std::is_void_v<typename Traits::Return>,
                       "Namespace getter must take 0 arguments and return a value");
+        detail::tryRegisterFastFree<GetFn, false>(nsName_, name, "get", &detail::freeFnThunk<GetFn, false>);
         builder_.accessorDirect(name, &detail::freeFnThunk<GetFn, false>, nullptr);
         return *this;
     }
@@ -493,6 +501,8 @@ public:
                       "Namespace getter must take 0 arguments and return a value");
         static_assert(STraits::arity == 1 && std::is_void_v<typename STraits::Return>,
                       "Namespace setter must take 1 argument and return void");
+        detail::tryRegisterFastFree<GetFn, false>(nsName_, name, "get", &detail::freeFnThunk<GetFn, false>);
+        detail::tryRegisterFastFree<SetFn, false>(nsName_, name, "set", &detail::freeFnThunk<SetFn, false>);
         builder_.accessorDirect(name, &detail::freeFnThunk<GetFn, false>,
                                 &detail::freeFnThunk<SetFn, false>);
         return *this;
@@ -502,6 +512,7 @@ public:
     NamespaceBinding& fn(const char* name) {
         using Traits = detail::FnTraits<decltype(Fn)>;
         constexpr uint32_t jsLen = detail::leadingRequiredCount<typename Traits::Params>();
+        detail::tryRegisterFastFree<Fn, false>(nsName_, name, "fn", &detail::freeFnThunk<Fn, false>);
         builder_.defDirect(name, jsLen, &detail::freeFnThunk<Fn, false>);
         return *this;
     }
@@ -510,6 +521,7 @@ public:
     NamespaceBinding& requiredFn(const char* name) {
         using Traits = detail::FnTraits<decltype(Fn)>;
         constexpr uint32_t jsLen = detail::leadingRequiredCount<typename Traits::Params>();
+        detail::tryRegisterFastFree<Fn, true>(nsName_, name, "fn", &detail::freeFnThunk<Fn, true>);
         builder_.defDirect(name, jsLen, &detail::freeFnThunk<Fn, true>);
         return *this;
     }
@@ -575,6 +587,8 @@ public:
     template <auto FieldPtr>
     ClassBinding& field(const char* name) {
         if constexpr (kHasStaticHostClass) {
+            detail::tryRegisterFastField<T, FieldPtr>(hc_, name_, name, &detail::fieldGetThunk<T, HcPtr, FieldPtr>,
+                                                      &detail::fieldSetThunk<T, HcPtr, FieldPtr>);
             steps_.push_back([name](ObjectBuilder& proto) {
                 proto.accessorDirect(name, &detail::fieldGetThunk<T, HcPtr, FieldPtr>,
                                      &detail::fieldSetThunk<T, HcPtr, FieldPtr>);
@@ -609,6 +623,8 @@ public:
     template <auto FieldPtr>
     ClassBinding& readonlyField(const char* name) {
         if constexpr (kHasStaticHostClass) {
+            detail::tryRegisterFastField<T, FieldPtr>(hc_, name_, name, &detail::fieldGetThunk<T, HcPtr, FieldPtr>,
+                                                      nullptr);
             steps_.push_back([name](ObjectBuilder& proto) {
                 proto.accessorDirect(name, &detail::fieldGetThunk<T, HcPtr, FieldPtr>, nullptr);
             });
@@ -633,6 +649,8 @@ public:
         static_assert(Traits::arity == 0 && !std::is_void_v<typename Traits::Return>,
                       "Class getter must take 0 arguments and return a value");
         static_assert(kHasStaticHostClass, "prop<> requires ClassTraits<T> or HostClass* NTTP");
+        detail::tryRegisterFastMethod<T, GetPtr, false>(hc_, name_, name, "get",
+                                                        &detail::methodThunk<T, HcPtr, GetPtr, false>);
         steps_.push_back([name](ObjectBuilder& proto) {
             proto.accessorDirect(name, &detail::methodThunk<T, HcPtr, GetPtr, false>, nullptr);
         });
@@ -648,6 +666,10 @@ public:
         static_assert(STraits::arity == 1 && std::is_void_v<typename STraits::Return>,
                       "Class setter must take 1 argument and return void");
         static_assert(kHasStaticHostClass, "prop<> requires ClassTraits<T> or HostClass* NTTP");
+        detail::tryRegisterFastMethod<T, GetPtr, false>(hc_, name_, name, "get",
+                                                        &detail::methodThunk<T, HcPtr, GetPtr, false>);
+        detail::tryRegisterFastMethod<T, SetPtr, false>(hc_, name_, name, "set",
+                                                        &detail::methodThunk<T, HcPtr, SetPtr, false>);
         steps_.push_back([name](ObjectBuilder& proto) {
             proto.accessorDirect(name, &detail::methodThunk<T, HcPtr, GetPtr, false>,
                                  &detail::methodThunk<T, HcPtr, SetPtr, false>);
@@ -660,6 +682,8 @@ public:
         using Traits = detail::FnTraits<decltype(MethodPtr)>;
         static_assert(kHasStaticHostClass, "method<> requires ClassTraits<T> or HostClass* NTTP");
         constexpr uint32_t jsLen = detail::leadingRequiredCount<typename Traits::Params>();
+        detail::tryRegisterFastMethod<T, MethodPtr, false>(hc_, name_, name, "method",
+                                                           &detail::methodThunk<T, HcPtr, MethodPtr, false>);
         steps_.push_back([name, jsLen](ObjectBuilder& proto) {
             proto.defDirect(name, jsLen, &detail::methodThunk<T, HcPtr, MethodPtr, false>);
         });
@@ -672,6 +696,8 @@ public:
         static_assert(kHasStaticHostClass,
                       "requiredMethod<> requires ClassTraits<T> or HostClass* NTTP");
         constexpr uint32_t jsLen = detail::leadingRequiredCount<typename Traits::Params>();
+        detail::tryRegisterFastMethod<T, MethodPtr, true>(hc_, name_, name, "method",
+                                                          &detail::methodThunk<T, HcPtr, MethodPtr, true>);
         steps_.push_back([name, jsLen](ObjectBuilder& proto) {
             proto.defDirect(name, jsLen, &detail::methodThunk<T, HcPtr, MethodPtr, true>);
         });
