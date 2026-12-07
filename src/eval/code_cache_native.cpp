@@ -5,6 +5,7 @@
 
 #include "eval/code_cache_internal.h"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
@@ -81,7 +82,9 @@ struct NativeBuildJob {
     bronze::eval::detail::CompileInputs inputs;
 };
 
-bool buildOneNativeModule(const NativeBuildJob& job) {
+bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* cancel = nullptr) {
+    const auto cancelled = [&] { return cancel && cancel->load(std::memory_order_acquire); };
+    if (cancelled()) return false;
     const fs::path finalPath = nativeModuleFile(job.dir, job.key);
     const std::string entrySym = nativeEntrySymbolFor(job.bzcChecksum);
     std::error_code ec;
@@ -90,11 +93,11 @@ bool buildOneNativeModule(const NativeBuildJob& job) {
     DiagnosticSink diags;
     modules::ModuleOptions modOpts = bronze::eval::detail::moduleOptionsFor(job.options);
     auto astModule = modules::loadProgramSource(job.entryText, job.options.filename, sources, diags, modOpts);
-    if (diags.hasErrors() || !astModule) return false;
+    if (diags.hasErrors() || !astModule || cancelled()) return false;
 
     std::unique_ptr<il::Module> ilModule = bronze::eval::detail::lowerProgram(
         *astModule, job.options, job.inputs, job.resName, diags, sources, /*aheadOfTime=*/true);
-    if (!ilModule) return false;
+    if (!ilModule || cancelled()) return false;
 
     // If a warm list exists from a previous run of a large bundle, mark
     // never-entered functions cold so they ride in ColdCompanion instead of
@@ -109,13 +112,15 @@ bool buildOneNativeModule(const NativeBuildJob& job) {
         }
     }
 
+    const size_t bgThreads = std::clamp<size_t>(std::thread::hardware_concurrency() / 4, 1, 4);
     opt::OptimizeOptions optOptions;
     optOptions.diags = &diags;
-    optOptions.threads = 1;
+    optOptions.threads = bgThreads;
+    optOptions.cancel = cancel;
     optOptions.speculate.staticFallback = true;
     optOptions.speculate.hostFastLookup = &runtime::rtLookupHostFastDesc;
     const opt::OptimizeResult optimized = opt::optimizeModule(*ilModule, nullptr, optOptions);
-    if (!optimized.ok) return false;
+    if (!optimized.ok || cancelled()) return false;
 
     if (!job.options.retainSource) ilModule->sourceTexts.clear();
 
@@ -124,11 +129,12 @@ bool buildOneNativeModule(const NativeBuildJob& job) {
     backend.setHostGlobals(job.inputs.hostGlobals);
     backend.setEmitDebugInfo(job.options.emitDebugInfo);
     backend.setDirectJsCalls(true);
-    backend.setBuildThreads(1);
+    backend.setBuildThreads(bgThreads);
+    backend.setCancelFlag(cancel);
     backend.setHarvestEvidence(false);
 
     std::optional<brass::object::ObjectFile> obj = backend.buildObjectFile(*ilModule, diags);
-    if (!obj) return false;
+    if (!obj || cancelled()) return false;
 
     fs::create_directories(job.dir, ec);
     static std::atomic<uint64_t> counter{0};
@@ -181,6 +187,7 @@ struct NativeBuilder {
     std::deque<NativeBuildJob> queue;
     std::unordered_set<std::string> seen;
     std::thread worker;
+    std::atomic<bool> cancelCurrent{false};
     bool stopping = false;
     bool busy = false;
     bool waitAllOnStop = false;
@@ -198,7 +205,7 @@ struct NativeBuilder {
             queue.pop_front();
             busy = true;
             lock.unlock();
-            buildOneNativeModule(job);
+            buildOneNativeModule(job, &cancelCurrent);
             lock.lock();
             busy = false;
             cv.notify_all();
@@ -369,7 +376,10 @@ void stopNativeModuleBuilds(bool drainQueue) {
         }
         b.stopping = true;
         b.waitAllOnStop = drainQueue;
-        if (!drainQueue) b.queue.clear();
+        if (!drainQueue) {
+            b.queue.clear();
+            b.cancelCurrent.store(true, std::memory_order_release);
+        }
         b.cv.notify_all();
         toJoin = std::move(b.worker);
     }
@@ -378,6 +388,7 @@ void stopNativeModuleBuilds(bool drainQueue) {
         std::lock_guard<std::mutex> lock(b.mutex);
         b.stopping = false;
         b.waitAllOnStop = false;
+        b.cancelCurrent.store(false, std::memory_order_release);
         b.seen.clear();
     }
 #else

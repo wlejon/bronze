@@ -143,8 +143,13 @@ void planPretenure(il::Module& module, const spec::Harvest& h) {
 OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profile,
                               const OptimizeOptions& options) {
     OptimizeResult result;
+    const auto cancelled = [&] { return options.cancel && options.cancel->load(std::memory_order_acquire); };
     // Each step's wall time, under `bronze build --timings`.
     support::PhaseTimer timer(support::timingsEnabled(), 4);
+    if (cancelled()) {
+        result.ok = false;
+        return result;
+    }
     if (!verified(module, options, "on the module as lowered")) {
         result.ok = false;
         return result;
@@ -159,6 +164,10 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
         result.speculate = speculate::speculateModule(module, empty, options.speculate);
     }
     timer.mark("speculate");
+    if (cancelled()) {
+        result.ok = false;
+        return result;
+    }
     const bool anySpeculated = result.speculate.functionsSpeculated != 0;
     if (const spec::Harvest* h = profile != nullptr ? profile->harvest() : nullptr;
         h != nullptr && result.speculate.harvestIgnored == 0 && h->slowSites == module.slowSiteCount) {
@@ -193,6 +202,10 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
     }
     result.inlined = inliner::inlineModule(module, inlining);
     timer.mark("inline");
+    if (cancelled()) {
+        result.ok = false;
+        return result;
+    }
     if (!verified(module, options, "after inlining")) {
         result.ok = false;
         return result;
@@ -204,12 +217,17 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
     redundancy.hoistLoops = options.hoistLoops;
     redundancy.onlySpeculated = options.redundancyOnlySpeculated;
     redundancy.threads = options.threads;
+    redundancy.cancel = options.cancel;
     // runRedundancyModule fills namedResumeIds per G from the surviving
     // leaves; without a speculated function there is no resume point to drop.
     redundancy.removeUnnamedResumePoints = !anySpeculated;
     if (anySpeculated) redundancy.preheaderResume = loopEntryResumes(module);
     result.redundancy = runRedundancyModule(module, redundancy);
     timer.mark("redundancy");
+    if (cancelled()) {
+        result.ok = false;
+        return result;
+    }
     if (!verified(module, options, "after the redundancy pass")) {
         result.ok = false;
         return result;
@@ -221,6 +239,10 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
         result.repr = selectRepresentationsModule(module, redundancy);
     }
     timer.mark("repr");
+    if (cancelled()) {
+        result.ok = false;
+        return result;
+    }
     // The inlined loops' entries served the two redundancy runs; nothing after
     // asks for them.
     for (il::Function& fn : module.functions) {

@@ -723,6 +723,7 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
 
 std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
     const il::Module& module, DiagnosticSink& diags) {
+    if (cancelFlag_ && cancelFlag_->load(std::memory_order_acquire)) return std::nullopt;
     // The inside of the CLI's "codegen" phase, one level deeper.
     support::PhaseTimer timer(support::timingsEnabled(), 4);
     const std::vector<std::string> uniqueNames = computeUniqueFunctionNames(module);
@@ -749,7 +750,7 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
     deferPostInlineMirOpts_ = deferPostInline;
     auto mirMod = buildMirModule(module, diags, &globalReadKeys);
     deferPostInlineMirOpts_ = false;
-    if (!mirMod) {
+    if (!mirMod || (cancelFlag_ && cancelFlag_->load(std::memory_order_acquire))) {
         return std::nullopt;
     }
     if (!inspect_.extractMirPattern.empty()) {
@@ -845,6 +846,7 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
         compiler.set_mir_pipeline(&*postInlinePipe, std::move(pipeTag));
     }
     compiler.set_function_cache(codegen::sharedBronzeFunctionCache());
+    compiler.set_cancel_flag(cancelFlag_);
     if (!inspect_.fnFilter.empty() && (inspect_.dumpMir || inspect_.dumpLir)) {
         brass::codegen::FunctionDumpOptions dopts;
         dopts.fn_filter = inspect_.fnFilter;
@@ -856,6 +858,10 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
     }
     brass::object::ObjectFile obj = compiler.compile(*mirMod);
     mirMod.reset();
+    if (compiler.was_cancelled() || (cancelFlag_ && cancelFlag_->load(std::memory_order_acquire))) {
+        if (coldPlan.valid()) (void)coldPlan.get();
+        return std::nullopt;
+    }
     if (!obj.dump_output.empty()) {
         std::fputs(obj.dump_output.c_str(), stderr);
         std::fflush(stderr);

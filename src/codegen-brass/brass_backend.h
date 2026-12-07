@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -45,6 +46,7 @@ public:
     void setEntrySymbol(std::string symbol) { entrySymbol_ = std::move(symbol); }
     void setHostGlobals(std::vector<std::string> names) { hostGlobals_ = std::move(names); }
     void setEmittedPathsOut(std::vector<std::string>* out) { emittedPathsOut_ = out; }
+    void setCancelFlag(const std::atomic<bool>* flag) noexcept { cancelFlag_ = flag; }
     // Whether the whole module is optimized as it is built. Off: no MIR
     // optimizer, no scheduling, no layout — the code the translator emits,
     // selected and allocated as it stands; what a tiered program is built
@@ -198,6 +200,7 @@ private:
     codegen::CodegenInspectOptions inspect_;
     bool profileRuntime_ = false;
     bool deferPostInlineMirOpts_ = false;
+    const std::atomic<bool>* cancelFlag_ = nullptr;
 };
 
 // Per IL function, the name it is compiled under ("main" for the entry).

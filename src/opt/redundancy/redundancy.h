@@ -28,6 +28,7 @@
 // The output is a function of the input IL alone: nothing iterates an
 // unordered container in a way that decides a result.
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -119,6 +120,7 @@ struct RedundancyOptions {
     // does not change while speculated functions run: its result does not
     // depend on the threads.
     size_t threads = 1;
+    const std::atomic<bool>* cancel = nullptr;
 };
 
 // What each job did, as counts. Accumulated, never reset by the pass.

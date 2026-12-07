@@ -32,6 +32,7 @@
 //
 // Nothing is printed here; formatOptimizeStats renders the counts.
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -64,6 +65,7 @@ struct OptimizeOptions {
     // Threads the per-function steps may use (0: the machine's); the
     // module they leave does not depend on it.
     size_t threads = 0;
+    const std::atomic<bool>* cancel = nullptr;
     // Post-optimization diagnostic reporting surviving guards/checks in hot loops.
     bool reportUnprovenGuards = false;
     std::string reportFnFilter;

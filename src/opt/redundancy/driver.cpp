@@ -124,7 +124,10 @@ RedundancyStats runRedundancyModule(il::Module& module, const RedundancyOptions&
         }
         std::vector<RedundancyStats> each(which.size());
         const size_t threads = threadsForWork(options.threads, which.size(), total, kMinInstructionsPerThread);
-        parallelForEach(heaviestFirst(weights), threads, [&](size_t k) { run(which[k], each[k]); });
+        parallelForEach(heaviestFirst(weights), threads, [&](size_t k) {
+            if (options.cancel && options.cancel->load(std::memory_order_relaxed)) return;
+            run(which[k], each[k]);
+        });
         for (const RedundancyStats& s : each) stats.add(s);
     };
     std::vector<uint32_t> speculated, generic;
@@ -137,6 +140,7 @@ RedundancyStats runRedundancyModule(il::Module& module, const RedundancyOptions&
     runAll(speculated, [&](uint32_t i, RedundancyStats& s) {
         runRedundancyWithAlias(module, module.functions[i], options, &moduleAlias, &s);
     });
+    if (options.cancel && options.cancel->load(std::memory_order_acquire)) return stats;
     const std::map<uint32_t, std::vector<uint32_t>> named = namedResumeIds(module);
     if (options.onlySpeculated) {
         std::vector<uint8_t> hasSpec(module.functions.size(), 0);
