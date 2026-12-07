@@ -29,7 +29,7 @@ bronze eval "2 + 2"          # evaluate an expression on the fly
 
 ## Status & Testing
 
-Bronze passes **1,099 ECMA-262 differential oracle cases** (0 blocked) across `run`, `aot`, `profile`, `switch`, and `adversarial` modes, plus `three.js` r160 and `pixi.js` v8. Unsupported language features fail cleanly at compile time naming the feature.
+Bronze passes **1,162 ECMA-262 differential oracle cases** (0 blocked) across `run`, `aot`, `profile`, `switch`, and `adversarial` modes, plus `three.js` r160 and `pixi.js` v8. Unsupported language features fail cleanly at compile time naming the feature.
 
 The performance target is concrete: harvest-guided AOT output beats Node.js on the same program, and regressions are treated as bugs. Correctness is verified by [tests/oracle/run.js](tests/oracle/run.js) (compiled to `bronze-oracle` by `bronze build` itself); compiled objects embed an ABI fingerprint checked at launch.
 
@@ -43,6 +43,10 @@ bronze build <entry.js> -o <obj> --emit-obj --host-globals <manifest>
 bronze build <entry.js> -o <lib> --emit-shared
 bronze check <entry.js> [--deterministic] static & bitvector hazard checks
 bronze prove-equiv <a.js> <b.js> --fn <f> prove equivalence of function pairs
+bronze synth-tests <entry.js>             synthesize branch-covering test inputs
+bronze optimize / bronze audit            bitvector rewrite & rollback/determinism audit
+bronze inspect / bronze tfb-inspect       inspect compiled modules & feedback profiles
+bronze merge-feedback <in...> -o <out>    merge .tfb harvest files
 bronze types <entry.js>                   show inferred types
 bronze il    <entry.js>                   dump typed IL
 bronze lex / bronze parse / bronze version

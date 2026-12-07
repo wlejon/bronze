@@ -423,12 +423,9 @@ static uint64_t propGetByName(Value objVal, const std::string* optKeyStr, String
     };
 
     // Reading a property of null or undefined is a TypeError in ECMA-262 7.3.2
-    // (GetV -> ToObject), and answering `undefined` for it is the
-    // silent-wrong-answer shape CLAUDE.md forbids: `a.b.c` where `a.b` is
-    // missing would report nothing and carry an undefined onward. It is also
-    // what makes `(a?.b).c` differ observably from `a?.b.c`. Catchable since
-    // The spec names it, so it is a thrown TypeError rather than the process
-    // death it used to be.
+    // (GetV -> ToObject); returning `undefined` would violate AGENTS.md's
+    // no-silent-wrong-answer rule (`a.b.c` where `a.b` is missing) and break
+    // `(a?.b).c` vs `a?.b.c`. Throw a catchable TypeError as the spec requires.
     if (objVal.isNull() || objVal.isUndefined()) {
         return rtThrowTypeError("Cannot read properties of " +
                                 std::string(objVal.isNull() ? "null" : "undefined") +

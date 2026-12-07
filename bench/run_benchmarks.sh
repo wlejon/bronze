@@ -8,7 +8,7 @@
 #      for Bro WebGL/Scene render benchmarks
 #   3. Pinned Node.js Baseline Comparison (Node v24.2.0 out-of-band reference)
 #
-# HARD RULES (CLAUDE.md):
+# HARD RULES (AGENTS.md):
 #   - Automated runner MUST NEVER invoke node.
 #   - No sleep/poll loops.
 #   - Median of >= 5 timed runs (or >= 3 under --quick), warmup run discarded.
