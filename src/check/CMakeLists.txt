@@ -38,6 +38,7 @@ bronze_add_module(check
     DEPS ast il lower modules opt_core opt_inline opt_pipeline opt_redundancy support types
     TEST_SOURCES
         check_foundation_tests.cpp
+        solve_guard_tests.cpp
 )
 
 if(DEFINED BRASS_ROOT AND EXISTS "${BRASS_ROOT}/include")

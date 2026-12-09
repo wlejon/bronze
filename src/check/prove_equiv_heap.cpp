@@ -526,6 +526,15 @@ void SymbolicHeapState::unifyBranchAlias(SymbolicHeapTable& table,
             BVNodeId ca = strip(cn.a);
             if (!truth && (isC(cn.b, 1) || strip(cn.b) == ca)) { self(self, cn.a, false); self(self, cn.c, false); return; }
             if (truth && (isC(cn.c, 0) || strip(cn.c) == ca)) { self(self, cn.a, true); self(self, cn.b, true); return; }
+            // On a value p (the result of an inner || or &&), `p || q` is
+            // Ite(p == 0, q, p) and `p && q` is Ite(p == 0, p, q): how
+            // `a < 1 || b < 1 || c < 1` reaches its outer ||.
+            const brass::verify::BVNode an = ca < ctx.nodes().size() ? ctx.nodes()[ca] : brass::verify::BVNode{};
+            if (an.op == BVOp::Eq && an.b < ctx.nodes().size() && isC(an.b, 0)) {
+                BVNodeId p = strip(an.a);
+                if (!truth && strip(cn.c) == p) { self(self, an.a, false); self(self, cn.b, false); return; }
+                if (truth && strip(cn.b) == p) { self(self, an.a, true); self(self, cn.c, true); return; }
+            }
             if (truth && isC(cn.b, 0)) { self(self, cn.a, false); self(self, cn.c, true); return; }
             if (!truth && isC(cn.c, 1)) { self(self, cn.a, true); self(self, cn.b, false); return; }
         }
