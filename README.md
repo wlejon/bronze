@@ -44,9 +44,9 @@ bronze build <entry.js> -o <lib> --emit-shared
 bronze check <entry.js> [--deterministic] static & bitvector hazard checks
 bronze prove-equiv <a.js> <b.js> --fn <f> prove equivalence of function pairs
 bronze synth-tests <entry.js>             synthesize branch-covering test inputs
-bronze optimize / bronze audit            bitvector rewrite & rollback/determinism audit
+bronze optimize / bronze audit            bitvector rewrite & package/diff property audit
 bronze inspect / bronze tfb-inspect       inspect compiled modules & feedback profiles
-bronze merge-feedback <in...> -o <out>    merge .tfb harvest files
+bronze merge-feedback <out.tfb> <in...>   merge .tfb harvest files
 bronze types <entry.js>                   show inferred types
 bronze il    <entry.js>                   dump typed IL
 bronze lex / bronze parse / bronze version
@@ -59,7 +59,7 @@ bronze lex / bronze parse / bronze version
 To build from source (CMake ≥ 3.24, Ninja, C++20 compiler, vcpkg; on Windows wrap with `.\dev.cmd cmake ...`):
 
 ```bash
-cmake --preset dev
+cmake --preset dev            # pass -DBRONZE_BUILD_TESTS=ON for C++ doctest suites (OFF by default)
 cmake --build --preset dev
 ctest --preset dev
 ```
