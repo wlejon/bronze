@@ -24,6 +24,9 @@
 // 4. A closure over a binding the loop declares but never updates is the same
 //    rule: `il` is copied per iteration exactly as `i` is, and both are read
 //    out of the copy the closure captured.
+// 5. A closure that writes the binding, or whose binding the body writes
+//    after making it, reads it afresh: the copy is one variable until the
+//    iteration ends, so a loop inside such a closure must see its own step.
 //
 // Its sibling `for_loop_binding_shadowing` pins the other side — the loops
 // whose closures share a SPELLING with the head binding and nothing else, and
@@ -66,3 +69,27 @@ for (let i = 0, il = 3; i < il; i++) {
   both.push(() => i + "/" + il);
 }
 console.log(both[0](), both[2]());
+
+const call = (fn) => fn();
+let rounds = 0;
+let steps = 0;
+for (let s = 0; s < 10;) {
+  call(() => {
+    for (const end = Math.min(10, s + 4); s < end; s++) {
+      if (++steps > 50) break;
+    }
+  });
+  if (++rounds > 20) break;
+}
+console.log(rounds, steps);
+
+const later = [];
+for (let i = 0; i < 4; i++) {
+  later.push(() => {
+    let sum = 0;
+    for (let k = 0; k < 2; k++) sum += i;
+    return sum;
+  });
+  i++;
+}
+console.log(later[0](), later[1]());

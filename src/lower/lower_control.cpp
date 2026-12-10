@@ -495,6 +495,20 @@ bool Lowerer::lowerForStmtBody(const ast::ForStmt* forStmt, const std::string& l
     // `let i` here would be given the slot that scope's OWN `i` already
     // occupies — a shadowing declaration aliasing what it shadows.
     enterScope(forStmt->init, ilFn);
+    if (scopeHasEnv_.back()) {
+        // The scope reaches over the whole loop and not only the head it was
+        // entered with: a closure may not take a head binding for constant
+        // when the test or the body (or the closure itself) writes it. A bare
+        // `i++` for an update writes the next iteration's copy, which no
+        // closure has yet, so it leaves the binding as good as constant.
+        auto& assigned = envScopes_.back().deeplyAssigned;
+        if (forStmt->condition) assigned.merge(ast::getDeeplyReboundNames(*forStmt->condition));
+        assigned.merge(ast::getDeeplyReboundNames(forStmt->body));
+        const auto* step = dynamic_cast<const ast::Unary*>(forStmt->update.get());
+        if (forStmt->update && !(step && dynamic_cast<const ast::Ident*>(step->operand.get()))) {
+            assigned.merge(ast::getDeeplyReboundNames(*forStmt->update));
+        }
+    }
     for (const auto& initStmt : forStmt->init) {
         if (!lowerStmt(*initStmt, ilFn)) return false;
     }
