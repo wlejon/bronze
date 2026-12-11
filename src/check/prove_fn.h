@@ -74,7 +74,9 @@ struct ProofCertificateReport {
 //   1. Static symbolic hazard check (`checkModule`)
 //   2. Replay audit: clock, unseeded random, iteration order, outer state
 //      (`checkDeterministicLockstep`)
-//   3. Zero-guard IL proof certificate verification (`il::verifyModuleProofs`)
+//   3. IL verification (`il::verify`), reported as `proofsValid`: the IL is
+//      well formed. It does not prove that a guard stands before each
+//      unchecked op (il_op.h).
 //   4. Optional bit-exact equivalence proof (`proveSourceEquivalent`)
 //   5. Optional codec round-trip proof (`proveRoundTripSource`)
 //   6. Optional concolic path test synthesis (`synthesizeModuleTests`)

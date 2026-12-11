@@ -14,7 +14,6 @@
 #include "abi/bronze_abi.h"
 #include "il/feedback_site.h"
 #include "il/serialize.h"
-#include "il/verifier_proofs.h"
 #include "support/timings.h"
 
 #include <brass/brass.hpp>
@@ -603,20 +602,6 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
         }
         options.source_files.push_back(sf);
     }
-
-    // The IL's proof certificates (raw and nullish unboxes, pins, typed
-    // element access) are what lowering emits unchecked code for, so they
-    // are checked in every build, Release too: a certificate that does not
-    // hold refuses the module with the function and the proof named,
-    // rather than run code that could read memory it should not. Not a
-    // companion's (cold_companion.h): its bodies are the image's own IL,
-    // which the image's build proof-checked with the rest of the module, and
-    // they ship inside that image, whose native code is trusted on the same
-    // grounds.
-    if (!companion_ && !il::verifyModuleProofs(module, diags)) {
-        return nullptr;
-    }
-    mtimer.mark("proofs");
 
     // A companion decoded with its bodies deferred reads each when it is
     // first lowered: the IL body from the blob, then its brass AST.

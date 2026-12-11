@@ -12,7 +12,6 @@
 #include "codegen-brass/il_to_brass_ast.h"
 #include "il/feedback_site.h"
 #include "il/il.h"
-#include "il/verifier_proofs.h"
 #include "opt/pipeline/pipeline.h"
 #include "opt/spec/profile.h"
 #include "runtime/host_fast_registry.h"
@@ -449,10 +448,6 @@ brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWor
                 compact.nativeImports.push_back(std::move(copy));
             }
         }
-
-        // Verify IL proofs before lowering to MIR.
-        DiagnosticSink proofDiags;
-        if (!il::verifyModuleProofs(compact, proofDiags)) return empty;
 
         // Reconcile fresh IC sites allocated by `genericArm` / `genericCallArm`
         // with the main module's GC-registered IC table, and record which

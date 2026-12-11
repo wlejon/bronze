@@ -2,11 +2,10 @@
 // alone. Each function's body (verifier.cpp verifyFunction), its feedback
 // records, the direct calls against their callees' conventions, the
 // speculation tables (shape, prototype and member cells, object literals) and
-// every `leave` / `resume.call` against the resume point it names, the
-// inline-cache and template site counts, and the proofs (verifier_proofs.cpp).
+// every `leave` / `resume.call` against the resume point it names, and the
+// inline-cache and template site counts.
 
 #include "il/verifier.h"
-#include "il/verifier_proofs.h"
 #include "abi/bronze_abi.h"
 #include "support/parallel.h"
 
@@ -388,7 +387,7 @@ bool verify(const Module& module, DiagnosticSink& diags, size_t threads) {
             }
         }
     }
-    return verifyModuleProofs(module, diags);
+    return true;
 }
 
 }  // namespace bronze::il

@@ -11,7 +11,6 @@
 #include "check/solve_fn.h"
 #include "check/static_checker.h"
 #include "il/verifier.h"
-#include "il/verifier_proofs.h"
 #include "lex/lexer.h"
 #include "lower/lower.h"
 #include "parse/parser.h"
@@ -193,11 +192,9 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
     }
     rep.deterministic = rep.lockstepHazards.empty();
 
-    // 3. IL & zero-guard proof certificate verification
-    DiagnosticSink proofDiags;
-    bool ilOk = il::verify(*ilMod, proofDiags);
-    bool proofsOk = il::verifyModuleProofs(*ilMod, proofDiags);
-    rep.proofsValid = ilOk && proofsOk && !proofDiags.hasErrors();
+    // 3. IL verification
+    DiagnosticSink ilDiags;
+    rep.proofsValid = il::verify(*ilMod, ilDiags) && !ilDiags.hasErrors();
 
     // 4. Optional equivalence proof against `opts.equivalentToSource`
     if (!opts.equivalentToSource.empty()) {

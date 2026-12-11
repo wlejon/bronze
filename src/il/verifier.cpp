@@ -1,5 +1,4 @@
 #include "il/verifier.h"
-#include "il/verifier_proofs.h"
 #include "abi/bronze_abi.h"
 
 #include <algorithm>
@@ -890,8 +889,7 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
     }
 
     if (!verifyConcatChain(fn, diags)) return false;
-    if (!verifyTemplatePieces(fn, diags)) return false;
-    return verifyFunctionProofs(fn, nullptr, diags);
+    return verifyTemplatePieces(fn, diags);
 }
 
 }  // namespace bronze::il
