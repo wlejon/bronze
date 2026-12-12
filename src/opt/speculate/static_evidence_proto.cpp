@@ -117,8 +117,9 @@ bool StaticEvidence::isStrictNumericOp(il::Op op) {
 void StaticEvidence::computeModEnvDepths(const il::Function& fn, int32_t entryEnvDepth,
                                          std::vector<int32_t>& depths) {
     depths.assign(fn.valueCount, -1);
-    if (fn.needsEnv && !fn.blocks.empty() && !fn.blocks[0].params.empty() && entryEnvDepth >= 0) {
-        const ValueId envParam = fn.blocks[0].params[0].id;
+    // A function's parameter i is value i, and __env leads (il.h Function::params).
+    if (fn.needsEnv && !fn.blocks.empty() && !fn.params.empty() && entryEnvDepth >= 0) {
+        const ValueId envParam = ValueId{0};
         if (envParam < depths.size()) depths[envParam] = entryEnvDepth;
     }
     for (const il::Block& b : fn.blocks) {
@@ -172,8 +173,8 @@ void StaticEvidence::scanConstructorOwnSlots(const il::Function& fn,
                                              const std::vector<const il::Instruction*>& defs) {
     if (!fn.needsThis || fn.blocks.empty()) return;
     const size_t thisIdx = static_cast<size_t>(fn.needsEnv);
-    if (thisIdx >= fn.blocks[0].params.size()) return;
-    const ValueId thisParam = fn.blocks[0].params[thisIdx].id;
+    if (thisIdx >= fn.params.size()) return;
+    const ValueId thisParam = static_cast<ValueId>(thisIdx);
 
     // Detect the sloppy-`this` entry diamond (`lower_function.cpp emitSloppyThis`).
     ValueId effectiveThis = thisParam;

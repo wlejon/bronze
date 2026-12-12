@@ -145,8 +145,8 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
             }
         }
         const ValueId thisParam =
-            (fn.needsThis && static_cast<size_t>(fn.needsEnv) < fn.blocks[0].params.size())
-                ? fn.blocks[0].params[static_cast<size_t>(fn.needsEnv)].id
+            (fn.needsThis && static_cast<size_t>(fn.needsEnv) < fn.params.size())
+                ? static_cast<ValueId>(fn.needsEnv)
                 : il::kNoValue;
 
         for (const il::Block& b : fn.blocks) {
@@ -221,8 +221,8 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
         const il::Function& fn = module_.functions[f];
         if (!fn.needsThis || fn.blocks.empty()) return false;
         const size_t thisIdx = static_cast<size_t>(fn.needsEnv);
-        if (thisIdx >= fn.blocks[0].params.size()) return false;
-        const ValueId thisParam = fn.blocks[0].params[thisIdx].id;
+        if (thisIdx >= fn.params.size()) return false;
+        const ValueId thisParam = static_cast<ValueId>(thisIdx);
 
         StaticClassId parentCid = kNoStaticClass;
         std::vector<uint32_t> orderedKeys;
@@ -458,8 +458,8 @@ void StaticEvidence::populateClassChildFields() {
         const il::Function& fn = module_.functions[f];
         if (!fn.needsThis || fn.blocks.empty()) continue;
         const size_t thisIdx = static_cast<size_t>(fn.needsEnv);
-        if (thisIdx >= fn.blocks[0].params.size()) continue;
-        const ValueId thisParam = fn.blocks[0].params[thisIdx].id;
+        if (thisIdx >= fn.params.size()) continue;
+        const ValueId thisParam = static_cast<ValueId>(thisIdx);
         std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
         std::vector<int32_t> depths;
         computeModEnvDepths(fn, fnEnvDepthToMod_[f], depths);
@@ -548,8 +548,8 @@ void StaticEvidence::propagateStaticClassInFunction(
     // Seed `this` parameter of a class method or constructor.
     if (fn.needsThis && !fn.blocks.empty()) {
         const size_t thisIdx = static_cast<size_t>(fn.needsEnv);
-        if (thisIdx < fn.blocks[0].params.size()) {
-            const ValueId thisId = fn.blocks[0].params[thisIdx].id;
+        if (thisIdx < fn.params.size()) {
+            const ValueId thisId = static_cast<ValueId>(thisIdx);
             if (thisId < n) {
                 if (auto cit = ctorToClass_.find(fnIndex); cit != ctorToClass_.end()) {
                     out.valClass[thisId].add(cit->second);
@@ -575,8 +575,8 @@ void StaticEvidence::propagateStaticClassInFunction(
 
     // Seed entry params from propagated call-arg class sets.
     if (!fn.blocks.empty()) {
-        for (size_t p = 0; p < fn.blocks[0].params.size(); ++p) {
-            const ValueId pid = fn.blocks[0].params[p].id;
+        for (size_t p = 0; p < fn.params.size(); ++p) {
+            const ValueId pid = static_cast<ValueId>(p);
             if (pid >= n) continue;
             const uint64_t key = (uint64_t{fnIndex} << 32) | static_cast<uint32_t>(p);
             auto it = paramFacts_.find(key);

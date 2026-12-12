@@ -87,9 +87,11 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
             if (inst.result != il::kNoValue && inst.result < n) defs[inst.result] = &inst;
         }
     }
+    // A function's parameter i is value i (il.h Function::params; the entry
+    // block takes no block parameters).
     if (!fn.blocks.empty()) {
-        for (size_t p = 0; p < fn.blocks[0].params.size(); ++p) {
-            const ValueId pid = fn.blocks[0].params[p].id;
+        for (size_t p = 0; p < fn.params.size(); ++p) {
+            const ValueId pid = static_cast<ValueId>(p);
             if (pid >= n) continue;
             const uint64_t key = (uint64_t{fnIndex} << 32) | static_cast<uint32_t>(p);
             auto it = paramFacts_.find(key);
@@ -199,7 +201,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                 // Safe optional-param capture in entry block (e.g. `if (!buf) buf = new Uint8Array(...)`):
                 // ignore an initial untyped param store when the param never observed a non-view arg.
                 if (b.id == 0 && vd == nullptr && !fn.blocks.empty() &&
-                    val < fn.blocks[0].params.size() && out.viewKind[val] == kNoViewKind &&
+                    val < fn.params.size() && out.viewKind[val] == kNoViewKind &&
                     !out.mayBeNonView[val]) {
                     continue;
                 }
@@ -449,8 +451,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 }
                             }
                         } else if (!inst.operands.empty() && inst.envDepth == 0 && fn.needsEnv &&
-                                   !fn.blocks.empty() && !fn.blocks[0].params.empty() &&
-                                   inst.operands[0] == fn.blocks[0].params[0].id) {
+                                   !fn.params.empty() && inst.operands[0] == ValueId{0}) {
                             const uint64_t ckey = (uint64_t{fnIndex} << 32) | inst.envIndex;
                             auto it = closureEnvFacts_.find(ckey);
                             if (it != closureEnvFacts_.end() && it->second.binds > 0) {
@@ -638,11 +639,11 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
             }
         }
         if (!out.hasBigInt && !fn.blocks.empty()) {
-            for (const il::BlockParam& bp : fn.blocks[0].params) {
-                if (bp.id < n && bp.type == il::Type::Dynamic &&
-                    !out.mayBeNonNumeric[bp.id] &&
-                    out.valTag[bp.id] == TagUnknown && strictlyNumericUse[bp.id]) {
-                    out.valTag[bp.id] = TagLikelyNum;
+            for (size_t p = 0; p < fn.params.size(); ++p) {
+                const ValueId pid = static_cast<ValueId>(p);
+                if (pid < n && fn.params[p].type == il::Type::Dynamic && !out.mayBeNonNumeric[pid] &&
+                    out.valTag[pid] == TagUnknown && strictlyNumericUse[pid]) {
+                    out.valTag[pid] = TagLikelyNum;
                 }
             }
         }

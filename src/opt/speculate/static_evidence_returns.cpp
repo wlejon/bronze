@@ -425,7 +425,7 @@ void StaticEvidence::propagateCallArgFacts() {
                     const size_t dstBase = cf.firstSourceParam();
                     for (size_t a = firstArg; a < inst.operands.size(); ++a) {
                         const size_t pIdx = dstBase + (a - firstArg);
-                        if (cf.blocks.empty() || pIdx >= cf.blocks[0].params.size()) break;
+                        if (cf.blocks.empty() || pIdx >= cf.params.size()) break;
                         const ValueId arg = inst.operands[a];
                         const uint64_t key = (uint64_t{callee} << 32) | static_cast<uint32_t>(pIdx);
                         ArgFact& af = nextFacts[key];
