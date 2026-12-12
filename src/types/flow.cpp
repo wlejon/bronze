@@ -148,10 +148,14 @@ Type FlowAnalyzer::lookup(const std::string& name) const {
     }
     if (present) {
         const Type held = it->second;
+        // A module `const` whose name nothing else in the program declares is
+        // the one exception to "identity, never a value": every read of the
+        // name is a read of it, and a read either throws (its dead zone) or
+        // sees the initializer's value, so what the table holds is a fact at
+        // every read that yields one.
+        if (mod_.uniqueModuleConsts.count(name) != 0) return held;
         if (held.is(TypeKind::Object) && held.shapeClass() != kNoShapeClass) {
-            return mod_.uniqueModuleConsts.count(name) != 0
-                       ? held
-                       : Type::objectIdentityOnly(held.shapeClass());
+            return Type::objectIdentityOnly(held.shapeClass());
         }
     }
     if ((name == "Infinity" || name == "NaN") && mod_.moduleScopeNames.count(name) == 0) {
