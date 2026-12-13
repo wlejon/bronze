@@ -546,30 +546,39 @@ Value* PropertyLoweringHelper::lower_array_push(Builder& b, Value* ptr, Value* v
 // such an array read the element, leave a hole and shorten the length (an
 // empty array also takes its head back to 0, as the runtime's pop does). A
 // hole, an empty array or any other array goes to `miss`.
-Value* PropertyLoweringHelper::lower_array_pop(Builder& b, Value* ptr, BasicBlock* miss) {
+Value* PropertyLoweringHelper::lower_array_pop(Builder& b, Value* ptr, BasicBlock* miss, bool already_plain,
+                                               bool known_numbers) {
     BasicBlock* cur = b.current_block();
     const std::string prefix = "apop_" + std::to_string(cur->parent()->next_block_id());
     BasicBlock* nonempty = b.append_block(prefix + "_nonempty");
-    BasicBlock* present = b.append_block(prefix + "_present");
+    BasicBlock* present = known_numbers ? nullptr : b.append_block(prefix + "_present");
     BasicBlock* empty = b.append_block(prefix + "_empty");
     BasicBlock* done = b.append_block(prefix + "_done");
     b.position_at_end(cur);
-    Value* bare = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
-                             tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
     Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
-    Value* has_elems = b.build_eq(b.build_and(elems, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF)),
-                                  iconst(b, kObjectTagBits));
     Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
-    b.build_br_if(b.build_and(b.build_and(bare, has_elems), b.build_ne(len, b.build_iconst_i32(0))), nonempty, miss);
+    if (already_plain) {
+        Value* has_elems = b.build_eq(b.build_and(elems, iconst(b, static_cast<int64_t>(0xFFFF000000000000ULL))),
+                                      iconst(b, kObjectTagBits));
+        b.build_br_if(b.build_and(has_elems, b.build_ne(len, b.build_iconst_i32(0))), nonempty, miss);
+    } else {
+        Value* bare = b.build_eq(b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET),
+                                 tls_block_word(b, BRONZE_TLS_ARRAY_SHAPE_OFF));
+        Value* has_elems = b.build_eq(b.build_and(elems, tls_block_word(b, BRONZE_TLS_BARE_ARRAY_ELEMS_TAG_MASK_OFF)),
+                                      iconst(b, kObjectTagBits));
+        b.build_br_if(b.build_and(b.build_and(bare, has_elems), b.build_ne(len, b.build_iconst_i32(0))), nonempty, miss);
+    }
     b.position_at_end(nonempty);
     Value* new_len = b.build_sub(len, b.build_iconst_i32(1));
     const ArrayElements e = array_elements(b, ptr);
     Value* at = b.build_add(b.build_add(e.block, b.build_shl(b.build_add(e.head, b.build_zext_i64(new_len)), iconst(b, 3))),
                             iconst(b, kBronzeHdrBytes));
     Value* last = with_alias_class(b.build_load(Type::i64(), at, 0), kBoxedElementAliasClass);
-    b.build_br_if(b.build_eq(last, iconst(b, BRONZE_ABI_HOLE_BITS)), miss, {}, present, {});
-    b.position_at_end(present);
-    with_alias_class(b.build_store(Type::i64(), at, 0, iconst(b, BRONZE_ABI_HOLE_BITS)), kBoxedElementAliasClass);
+    if (!known_numbers) {
+        b.build_br_if(b.build_eq(last, iconst(b, BRONZE_ABI_HOLE_BITS)), miss, {}, present, {});
+        b.position_at_end(present);
+        with_alias_class(b.build_store(Type::i64(), at, 0, iconst(b, BRONZE_ABI_HOLE_BITS)), kBoxedElementAliasClass);
+    }
     array_header_store(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET, new_len);
     b.build_br_if(b.build_eq(new_len, b.build_iconst_i32(0)), empty, done);
     b.position_at_end(empty);

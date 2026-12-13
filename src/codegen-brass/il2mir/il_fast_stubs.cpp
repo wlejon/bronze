@@ -247,6 +247,7 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
     Value* key_hash = b.add_block_param(bb_probe_init, Type::i64());
     Value* is_str = b.add_block_param(bb_probe_init, Type::i32());
     Value* key_interned = b.add_block_param(bb_probe_init, Type::i32());
+    Value* key_raw_hash = b.add_block_param(bb_probe_init, Type::i32());
     Value* key_addr_hashed = is_set_stub ? b.add_block_param(bb_probe_init, Type::i32()) : nullptr;
     Value* probe_key = b.add_block_param(bb_probe_init, Type::i64());
     BasicBlock* bb_probe = b.append_block(p + "probe");
@@ -264,15 +265,17 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
     Value* cmp_key = b.add_block_param(bb_not_eq, Type::i64());
     BasicBlock* bb_str_ne = b.append_block(p + "strne");
     BasicBlock* bb_str_k = b.append_block(p + "strk");
+    BasicBlock* bb_str_k_intern = b.append_block(p + "strki");
     BasicBlock* bb_next = b.append_block(p + "next");
     BasicBlock* bb_slow = b.append_block(p + "slow");
     bb_slow->set_cold();
 
-    auto jump_probe_init = [&](Value* hash, Value* is_s, Value* interned, Value* addr_hashed, Value* pkey) {
+    auto jump_probe_init = [&](Value* hash, Value* is_s, Value* interned, Value* raw_h, Value* addr_hashed,
+                               Value* pkey) {
         if (is_set_stub) {
-            b.build_br(bb_probe_init, {hash, is_s, interned, addr_hashed, pkey});
+            b.build_br(bb_probe_init, {hash, is_s, interned, raw_h, addr_hashed, pkey});
         } else {
-            b.build_br(bb_probe_init, {hash, is_s, interned, pkey});
+            b.build_br(bb_probe_init, {hash, is_s, interned, raw_h, pkey});
         }
     };
 
@@ -336,7 +339,7 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
         b.position_at_end(bb_hash);
         b.build_br_if(is_weak, bb_hash_weak, bb_hash_strong);
         b.position_at_end(bb_hash_weak);
-        jump_probe_init(build_mix64(b, key), imm32(b, 0), imm32(b, 0), imm32(b, 1), key);
+        jump_probe_init(build_mix64(b, key), imm32(b, 0), imm32(b, 0), imm32(b, 0), imm32(b, 1), key);
     } else {
         b.build_br(bb_hash_strong);
     }
@@ -352,11 +355,12 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
     b.build_br_if(has_hash, bb_str_hashed, bb_slow);
 
     b.position_at_end(bb_str_hashed);
-    Value* shash = build_mix32(b, b.build_and(sflags, imm32(b, static_cast<int32_t>(BRONZE_ABI_STRING_HASH_MASK))));
+    Value* sraw_hash = b.build_and(sflags, imm32(b, static_cast<int32_t>(BRONZE_ABI_STRING_HASH_MASK)));
+    Value* shash = build_mix32(b, sraw_hash);
     Value* skind = b.build_load(Type::i32(), sptr, 0);
     Value* key_is_interned =
         b.build_ne(b.build_and(skind, imm32(b, BRONZE_ABI_STRING_INTERNED_BIT << 16)), imm32(b, 0));
-    jump_probe_init(shash, imm32(b, 1), key_is_interned, imm32(b, 0), key);
+    jump_probe_init(shash, imm32(b, 1), key_is_interned, sraw_hash, imm32(b, 0), key);
 
     b.position_at_end(bb_not_num);
     Value* is_num = b.build_ule(key, imm64(b, static_cast<int64_t>(BRONZE_ABI_NUMBER_MAX_BITS)));
@@ -369,7 +373,7 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
     b.position_at_end(bb_hash_num_ok);
     Value* norm_key =
         b.build_select(b.build_eq(key, imm64(b, static_cast<int64_t>(0x8000000000000000ULL))), imm64(b, 0), key);
-    jump_probe_init(build_mix64(b, norm_key), imm32(b, 0), imm32(b, 0), imm32(b, 0), norm_key);
+    jump_probe_init(build_mix64(b, norm_key), imm32(b, 0), imm32(b, 0), imm32(b, 0), imm32(b, 0), norm_key);
 
     b.position_at_end(bb_hash_ident);
     Value* is_big = b.build_ult(b.build_xor(key, imm64(b, static_cast<int64_t>(kBigIntTagBits))),
@@ -386,11 +390,15 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
                                     imm64(b, kPayloadLimit));
         ident_addr_hashed = b.build_or(is_obj, is_sym);
     }
-    jump_probe_init(build_mix64(b, key), imm32(b, 0), imm32(b, 0), ident_addr_hashed, key);
+    jump_probe_init(build_mix64(b, key), imm32(b, 0), imm32(b, 0), imm32(b, 0), ident_addr_hashed, key);
 
     b.position_at_end(bb_probe_init);
     Value* mask = b.build_sub(bucket_count, imm32(b, 1));
     Value* start_b = b.build_and(b.build_trunc_i32(key_hash), mask);
+    Value* probe_entries_ptr = is_set_stub
+        ? entries_ptr_hdr
+        : b.build_xor(b.build_load(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_ENTRIES_OFFSET),
+                      imm64(b, static_cast<int64_t>(kObjectTagBits)));
     b.build_br(bb_probe, {start_b, imm32(b, 0)});
 
     b.position_at_end(bb_probe);
@@ -407,10 +415,7 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
 
     b.position_at_end(bb_cmp);
     Value* slot = b.build_zext_i64(b.build_sub(slot_p1, imm32(b, 1)));
-    Value* cmp_entries = is_set_stub
-        ? entries_ptr_hdr
-        : b.build_xor(b.build_load(Type::i64(), ptr, BRONZE_ABI_MAP_HEADER_ENTRIES_OFFSET),
-                      imm64(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* cmp_entries = probe_entries_ptr;
     Value* cand = b.build_load_indexed(Type::i64(), cmp_entries, b.build_shl(slot, imm64(b, 1)), 8,
                                        static_cast<int32_t>(BRONZE_ABI_HDR_BYTES));
     if (is_set_stub) {
@@ -427,6 +432,13 @@ void build_collection_stub(Function* fn, bool is_set_stub) {
     b.build_br_if(b.build_ult(kstr, imm64(b, kPayloadLimit)), bb_str_k, bb_next);
 
     b.position_at_end(bb_str_k);
+    Value* kflags = b.build_load(Type::i32(), kstr, BRONZE_ABI_STRING_FLAGS_OFFSET);
+    Value* k_hashed = b.build_ne(b.build_and(kflags, imm32(b, BRONZE_ABI_STRING_HASHED_BIT)), imm32(b, 0));
+    Value* khash = b.build_and(kflags, imm32(b, static_cast<int32_t>(BRONZE_ABI_STRING_HASH_MASK)));
+    Value* hash_diff = b.build_and(k_hashed, b.build_ne(khash, key_raw_hash));
+    b.build_br_if(hash_diff, bb_next, bb_str_k_intern);
+
+    b.position_at_end(bb_str_k_intern);
     Value* kkind = b.build_load(Type::i32(), kstr, 0);
     Value* cand_interned = b.build_ne(b.build_and(kkind, imm32(b, BRONZE_ABI_STRING_INTERNED_BIT << 16)), imm32(b, 0));
     Value* both_interned = b.build_and(b.build_ne(key_interned, imm32(b, 0)), cand_interned);

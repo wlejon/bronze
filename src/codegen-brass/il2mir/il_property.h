@@ -202,7 +202,8 @@ public:
                               bool known_number = false, bool already_plain = false,
                               BasicBlock* grow_miss = nullptr);
     Value* lower_array_push(Builder& b, Value* ptr, Value* val, BasicBlock* miss, bool known_number = false);
-    Value* lower_array_pop(Builder& b, Value* ptr, BasicBlock* miss);
+    Value* lower_array_pop(Builder& b, Value* ptr, BasicBlock* miss, bool already_plain = false,
+                           bool known_numbers = false);
     // An array literal's element `k` (key constant `key_index`) defined on
     // the fresh array, bronze_prop_define behind it (`site` or null).
     void lower_literal_element(Builder& b, Value* obj, int32_t k, uint32_t key_index, Value* val, Value* site);

@@ -158,6 +158,7 @@ enum class SiteKind : uint8_t {
     MemberData,    // prop.get of a data property above the receiver, beside own and absent ways (member_data.cpp)
     TdzRead,       // env.get.tdz of a binding fixed once initialized (tdz.cpp)
     ArrayPush,     // method.call "push" of one value on an array the function made (array_push.cpp)
+    ArrayPop,      // method.call "pop" on a plain array (array_push.cpp)
     CollectionCall,  // method.call of a Map / Set / WeakMap / WeakSet `get` or `has` (collection_call.cpp)
     AtomicsCall,   // method.call of pinned Atomics.<op> on Int32Array / Uint32Array (atomics_call.cpp)
 };

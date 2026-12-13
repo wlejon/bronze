@@ -807,17 +807,13 @@ enum class Op : uint8_t {
     // when it is made. What `typeof x === "lit"` (and `!==`, `==`, `!=`, either
     // way round) lowers to (lower_expr_binary.cpp). Total, pure.
     TypeOfIs,
-    // a: dynamic = array.push b, v. `b.push(v)` (23.1.3.23) where a dominating
-    // `is.plain_array b` held: an Array at the bare array shape, whose `push`
-    // can only be %Array.prototype.push% and whose chain (the frozen
-    // Array.prototype and Object.prototype) holds no index a Set could reach.
-    // Appends `v`, answers the new length. Writes that one array's length and
-    // elements and nothing else (no user code runs), so a loop filling a fresh
-    // array keeps every other array's facts (opt/redundancy/location.cpp).
-    // Grows the element block (allocates); throws the RangeError of a length
-    // past 2^32 - 1. Speculation's form of a `push` on an array the function
-    // made (speculate/array_push.cpp). immI32 kStoreNumber as `elem.store`'s.
+    // a: dynamic = array.push b, v... (`b.push(v...)` behind is.plain_array b).
+    // Writes that one array's length/elements; allocates on growth; RangeError > 2^32-1.
+    // immI32 kStoreNumber as `elem.store`'s.
     ArrayPush,
+    // a: dynamic = array.pop b (`b.pop()` behind is.plain_array b).
+    // Pops last element (or undefined if empty); writes only that array's length/elements.
+    ArrayPop,
     // a = apply.args recv, thisArg, count, v0, ..., vN-1 <key "apply">,
     // <ic_site_index>: `recv.apply(thisArg, list)` where the list is the
     // first `count` (a Number, at most N) of the values, which is how a

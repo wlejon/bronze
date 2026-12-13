@@ -52,9 +52,10 @@ uint64_t collectionGet(uint64_t thisBits, uint32_t argc, const uint64_t* argv, b
         if (isSet ? rtIsSetKind(selfV) : rtIsMapKind(selfV)) {
             auto* map = selfV.asObject<MapHeader>();
             uint32_t slot;
-            if (MapHeader::findFast(rtHeap(), map, Value(argv[0]), slot)) {
+            const Value* entries = nullptr;
+            if (map_probe::probeEntry<false>(rtHeap(), map, Value(argv[0]), slot, entries)) {
                 if (slot == UINT32_MAX) return Value::fromUndefined().rawBits();
-                return map->valueAt(slot).rawBits();
+                return entries[static_cast<size_t>(slot) * 2 + 1].rawBits();
             }
         }
     }
@@ -75,7 +76,8 @@ uint64_t collectionHas(uint64_t thisBits, uint32_t argc, const uint64_t* argv, b
         if (isSet ? rtIsSetKind(selfV) : rtIsMapKind(selfV)) {
             auto* map = selfV.asObject<MapHeader>();
             uint32_t slot;
-            if (MapHeader::findFast(rtHeap(), map, Value(argv[0]), slot)) {
+            const Value* entries = nullptr;
+            if (map_probe::probeEntry<false>(rtHeap(), map, Value(argv[0]), slot, entries)) {
                 return Value::fromBool(slot != UINT32_MAX).rawBits();
             }
         }

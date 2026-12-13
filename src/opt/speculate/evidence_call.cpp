@@ -154,7 +154,7 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
     const size_t argc = inst.operands.size() - 1;
     // `a.push(...v)` on an array this function made or one a single-way
     // `"native"` `"array"` harvest confirms (array_push.cpp).
-    if (key == "push" && argc >= 1 && argc <= 8) {
+    if ((key == "push" && argc >= 1 && argc <= 8) || (key == "pop" && argc == 0)) {
         const il::Instruction* d = refs.def(refs.single(inst.operands[0]));
         const bool localArray = d != nullptr && (d->op == il::Op::ArrayLiteral || d->op == il::Op::CreateArray);
         const spec::HarvestSite* pushHarvest = harvested(inst.icIndex);
@@ -162,11 +162,11 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
                                   pushHarvest->uncached <= kMaxUncachedReceivers && pushHarvest->ways.size() == 1 &&
                                   pushHarvest->ways[0].form == "native" && pushHarvest->ways[0].receiver == "array";
         if (localArray || harvestArray) {
-            SitePlan push;
-            push.kind = SiteKind::ArrayPush;
-            push.block = block;
-            push.index = index;
-            return push;
+            SitePlan ap;
+            ap.kind = key == "push" ? SiteKind::ArrayPush : SiteKind::ArrayPop;
+            ap.block = block;
+            ap.index = index;
+            return ap;
         }
     }
 

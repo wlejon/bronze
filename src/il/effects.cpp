@@ -192,6 +192,12 @@ Effects rawEffects(const Instruction& inst) {
             e.guarded = true;
             return e;
         }
+        case Op::ArrayPop: {
+            Effects e = reading(Loc::Shapes | Loc::ArrayLen | Loc::Elements);
+            e.writes = Loc::ArrayLen | Loc::Elements;
+            e.guarded = true;
+            return e;
+        }
         // The kind is fixed when the view is made. With the pristine-length
         // bit it also reads the instance shape and the prototype epoch.
         case Op::IsTypedArray:

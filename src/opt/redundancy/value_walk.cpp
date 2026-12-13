@@ -651,6 +651,11 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
             changed_ = true;
         }
     }
+    if (inst.op == Op::ArrayPop && (inst.immI32 & il::kStoreNumber) == 0 && inst.operands.size() == 1 &&
+        facts_.known(FactKind::DenseArray, inst.operands[0], il::kDenseNumbers).value_or(false)) {
+        inst.immI32 |= il::kStoreNumber;
+        changed_ = true;
+    }
 
     // Static strength reduction for `loose.eq`: nullish comparison becomes
     // `is.nullish`, and operands already proven to share a primitive/object

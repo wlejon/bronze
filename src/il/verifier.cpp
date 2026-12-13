@@ -613,6 +613,15 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                     return false;
                 }
             }
+            if (inst.op == Op::ArrayPop) {
+                const bool ok = inst.operands.size() == 1 && inst.type == Type::Dynamic && inst.result != kNoValue &&
+                                definedTypes[inst.operands[0]] == Type::Dynamic;
+                if (!ok) {
+                    diags.error(Span{}, "Function " + fn.name + ": array.pop in b" + std::to_string(bIdx) +
+                                            " does not have the form (dynamic) -> dynamic");
+                    return false;
+                }
+            }
             if (inst.op == Op::StringCharCodeAt) {
                 const bool ok = inst.operands.size() == 2 && inst.result != kNoValue &&
                                 definedTypes[inst.operands[0]] == Type::Dynamic &&

@@ -637,6 +637,10 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
             out.op = il2mir::BronzeOp::ArrayPush;
             out.imm_i64 = inst.immI32;
             break;
+        case il::Op::ArrayPop:
+            out.op = il2mir::BronzeOp::ArrayPop;
+            out.imm_i64 = inst.immI32;
+            break;
         case il::Op::IsCollection:
             out.op = il2mir::BronzeOp::IsCollection;
             out.imm_i64 = inst.immI32;

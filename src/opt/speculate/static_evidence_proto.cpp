@@ -598,6 +598,47 @@ std::optional<SitePlan> StaticEvidence::planMethod(const il::Instruction& inst, 
     for (ValueId v : inst.operands) {
         if (v >= facts.types.size() || facts.types[v] != il::Type::Dynamic) return std::nullopt;
     }
+    if (inst.operands[0] < facts.collectionKind.size() && facts.collectionKind[inst.operands[0]] >= 0 &&
+        inst.operands.size() >= 2) {
+        const int8_t ck = facts.collectionKind[inst.operands[0]];
+        const std::string& mkey = module_.keyConstants[inst.keyIndex];
+        int32_t cop = -1;
+        if (ck == BRONZE_ABI_COLLECTION_MAP) {
+            if (mkey == "get") cop = BRONZE_ABI_COLLECTION_MAP_GET;
+            else if (mkey == "has") cop = BRONZE_ABI_COLLECTION_MAP_HAS;
+            else if (mkey == "set") cop = BRONZE_ABI_COLLECTION_MAP_SET;
+        } else if (ck == BRONZE_ABI_COLLECTION_SET) {
+            if (mkey == "has") cop = BRONZE_ABI_COLLECTION_SET_HAS;
+            else if (mkey == "add") cop = BRONZE_ABI_COLLECTION_SET_ADD;
+        } else if (ck == BRONZE_ABI_COLLECTION_WEAKMAP) {
+            if (mkey == "get") cop = BRONZE_ABI_COLLECTION_WEAKMAP_GET;
+            else if (mkey == "has") cop = BRONZE_ABI_COLLECTION_WEAK_HAS;
+            else if (mkey == "set") cop = BRONZE_ABI_COLLECTION_WEAKMAP_SET;
+        } else if (ck == BRONZE_ABI_COLLECTION_WEAKSET) {
+            if (mkey == "has") cop = BRONZE_ABI_COLLECTION_WEAK_HAS;
+            else if (mkey == "add") cop = BRONZE_ABI_COLLECTION_WEAKSET_ADD;
+        }
+        if (cop >= 0) {
+            SitePlan plan;
+            plan.kind = SiteKind::CollectionCall;
+            plan.block = block;
+            plan.index = index;
+            plan.intrinsic = cop;
+            plan.collectionClass = ck;
+            return plan;
+        }
+    }
+    if (inst.operands[0] < facts.isDenseArray.size() && facts.isDenseArray[inst.operands[0]] != 0) {
+        const std::string& mkey = module_.keyConstants[inst.keyIndex];
+        const size_t argc = inst.operands.size() - 1;
+        if ((mkey == "push" && argc >= 1 && argc <= 8) || (mkey == "pop" && argc == 0)) {
+            SitePlan plan;
+            plan.kind = mkey == "push" ? SiteKind::ArrayPush : SiteKind::ArrayPop;
+            plan.block = block;
+            plan.index = index;
+            return plan;
+        }
+    }
     if (auto clsPlan = planMethodFromClass(inst, facts, block, index)) return clsPlan;
     auto it = protoMethods_.find(inst.keyIndex);
     if (it == protoMethods_.end() || it->second.conflict || it->second.callees.empty() ||

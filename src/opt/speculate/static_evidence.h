@@ -95,6 +95,7 @@ public:
         std::vector<int32_t> viewKind;      // by ValueId (kNoViewKind or TA kind)
         std::vector<uint8_t> isDenseArray;  // by ValueId
         std::vector<uint8_t> isString;      // by ValueId
+        std::vector<int8_t> collectionKind; // by ValueId (-1 or BRONZE_ABI_COLLECTION_*)
         std::vector<uint32_t> knownCallee;  // by ValueId (kNoFunction or fn idx)
         std::vector<int32_t> knownMath;     // by ValueId (-1 or il::Intrinsic)
         std::vector<uint32_t> fromCall;     // by ValueId (kNoFunction or callee fn idx)

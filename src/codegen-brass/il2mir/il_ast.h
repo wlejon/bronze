@@ -242,6 +242,7 @@ enum class BronzeOp {
     ConcatN,
     TypeOfIs,
     ArrayPush,
+    ArrayPop,
     StringLength,
     StringCharCodeAt,
     StringInternProbe,

@@ -212,6 +212,7 @@ const char* opName(Op op) {
         case Op::ConcatN: return "concat.n";
         case Op::TypeOfIs: return "typeof.is";
         case Op::ArrayPush: return "array.push";
+        case Op::ArrayPop: return "array.pop";
     }
     return "?";
 }

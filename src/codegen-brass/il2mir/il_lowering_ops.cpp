@@ -370,6 +370,7 @@ bool is_ops_il_op(BronzeOp op) {
         case BronzeOp::TypeOf:
         case BronzeOp::TypeOfIs:
         case BronzeOp::ArrayPush:
+        case BronzeOp::ArrayPop:
         case BronzeOp::InstanceOf:
         case BronzeOp::In:
         case BronzeOp::ClassExtend:
@@ -811,6 +812,27 @@ bool lower_ops_instruction(
                                                 {b.build_iconst_i64(0), arr,
                                                  b.build_iconst_i32(static_cast<int32_t>(vals.size())), argv})});
             }
+            b.position_at_end(merge);
+            res_val = result;
+            return true;
+        }
+
+        case BronzeOp::ArrayPop: {
+            Value* arr = lowering->ensure_type(get_opd(0), Type::i64(), b);
+            BasicBlock* cur = b.current_block();
+            const std::string prefix = "arrpop_" + std::to_string(cur->parent()->next_block_id());
+            BasicBlock* slow = b.append_block(prefix + "_slow");
+            BasicBlock* merge = b.append_block(prefix + "_merge");
+            slow->set_cold();
+            Value* result = b.add_block_param(merge, Type::i64());
+            b.position_at_end(cur);
+            Value* ptr = b.build_lshr(b.build_shl(arr, b.build_iconst_i64(16)), b.build_iconst_i64(16));
+            Value* fast = lowering->prop_lowering().lower_array_pop(
+                b, ptr, slow, /*already_plain=*/true, (inst_ast.imm_i64 & kStoreNumber) != 0);
+            b.build_br(merge, {fast});
+            b.position_at_end(slow);
+            b.build_br(merge, {b.build_call("bronze_array_pop", Type::i64(),
+                                            {b.build_iconst_i64(0), arr, b.build_iconst_i32(0), b.build_iconst_i64(0)})});
             b.position_at_end(merge);
             res_val = result;
             return true;

@@ -66,6 +66,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
     out.viewKind.assign(n, kNoViewKind);
     out.isDenseArray.assign(n, 0);
     out.isString.assign(n, 0);
+    out.collectionKind.assign(n, -1);
     out.knownCallee.assign(n, kNoFunction);
     out.knownMath.assign(n, -1);
     out.fromCall.assign(n, kNoFunction);
@@ -455,9 +456,13 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 out.viewKind[r] = vk;
                             } else if (inst.operands[0] < n && defs[inst.operands[0]] != nullptr &&
                                        defs[inst.operands[0]]->op == il::Op::GlobalGet &&
-                                       defs[inst.operands[0]]->keyIndex < module_.keyConstants.size() &&
-                                       module_.keyConstants[defs[inst.operands[0]]->keyIndex] == "Array") {
-                                out.isDenseArray[r] = 1;
+                                       defs[inst.operands[0]]->keyIndex < module_.keyConstants.size()) {
+                                const std::string& cn = module_.keyConstants[defs[inst.operands[0]]->keyIndex];
+                                if (cn == "Array") out.isDenseArray[r] = 1;
+                                else if (cn == "Map") out.collectionKind[r] = BRONZE_ABI_COLLECTION_MAP;
+                                else if (cn == "Set") out.collectionKind[r] = BRONZE_ABI_COLLECTION_SET;
+                                else if (cn == "WeakMap") out.collectionKind[r] = BRONZE_ABI_COLLECTION_WEAKMAP;
+                                else if (cn == "WeakSet") out.collectionKind[r] = BRONZE_ABI_COLLECTION_WEAKSET;
                             }
                         }
                         break;
@@ -665,15 +670,11 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 out.fromCall[r] = tgt;
                                 const il::Function& calleeFn = module_.functions[tgt];
                                 if (calleeFn.isExternal) {
-                                    if (calleeFn.name == "bronze_fast_array_join" ||
-                                        calleeFn.name == "bronze_fast_string_slice" ||
-                                        calleeFn.name == "bronze_fast_string_substring" ||
-                                        calleeFn.name == "bronze_fast_string_trim") {
+                                    if (calleeFn.name == "bronze_fast_array_join" || calleeFn.name == "bronze_fast_string_slice" ||
+                                        calleeFn.name == "bronze_fast_string_substring" || calleeFn.name == "bronze_fast_string_trim") {
                                         out.isString[r] = 1; setTag(r, TagNonNumeric);
                                     } else if (calleeFn.name == "bronze_fast_string_char_code_at" ||
-                                               calleeFn.name == "bronze_fast_string_index_of") {
-                                        setTag(r, TagProvenInt);
-                                    }
+                                               calleeFn.name == "bronze_fast_string_index_of") setTag(r, TagProvenInt);
                                     tgt = kNoFunction;
                                 }
                             }
@@ -745,12 +746,13 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                        inst.operands[0] < n && inst.operands[1] < n) {
                                 const uint8_t t0 = out.valTag[inst.operands[0]];
                                 const uint8_t t1 = out.valTag[inst.operands[1]];
-                                if (t0 == TagNonNumeric || t1 == TagNonNumeric) {
-                                    setTag(r, TagNonNumeric);
-                                } else if (t0 == TagProvenInt && t1 == TagProvenInt) {
-                                    setTag(r, TagProvenInt);
-                                } else if (isNumericOrLikely(t0) && isNumericOrLikely(t1)) {
-                                    setTag(r, TagProvenDouble);
+                                if (t0 == TagNonNumeric || t1 == TagNonNumeric) setTag(r, TagNonNumeric);
+                                else if (t0 == TagProvenInt && t1 == TagProvenInt) setTag(r, TagProvenInt);
+                                else if (isNumericOrLikely(t0) && isNumericOrLikely(t1)) setTag(r, TagProvenDouble);
+                                else if (strictlyNumericUse[r] && (isNumericOrLikely(t0) || isNumericOrLikely(t1))) {
+                                    setTag(r, TagLikelyNum);
+                                    if (t0 == TagUnknown) setTag(inst.operands[0], TagLikelyNum);
+                                    if (t1 == TagUnknown) setTag(inst.operands[1], TagLikelyNum);
                                 }
                             }
                         }

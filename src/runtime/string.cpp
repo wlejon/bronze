@@ -284,6 +284,10 @@ bool StringHeader::equals(const StringHeader& other) const noexcept {
     if (length != other.length) {
         return false;
     }
+    if ((flags & kHasHashFlag) != 0 && (other.flags & kHasHashFlag) != 0 &&
+        (flags & 0xFFFFFFFCU) != (other.flags & 0xFFFFFFFCU)) {
+        return false;
+    }
     if (isLatin1() && other.isLatin1()) {
         return std::memcmp(latin1Data(), other.latin1Data(), length) == 0;
     }

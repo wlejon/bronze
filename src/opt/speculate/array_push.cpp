@@ -42,4 +42,24 @@ void rewriteArrayPush(RewriteContext& ctx, const SitePlan& plan) {
     ++ctx.stats.arrayPushes;
 }
 
+void rewriteArrayPop(RewriteContext& ctx, const SitePlan& plan) {
+    assert(plan.kind == SiteKind::ArrayPop);
+    GuardBuilder b(ctx, plan.block, plan.index);
+    const il::Instruction site = b.site();
+    assert(site.op == il::Op::MethodCall && site.operands.size() == 1);
+    const ValueId array = site.operands[0];
+    b.guard(b.emit(il::Op::IsPlainArray, il::Type::Bool, {array}));
+    il::Instruction pop;
+    pop.op = il::Op::ArrayPop;
+    pop.type = il::Type::Dynamic;
+    pop.operands = {array};
+    if (site.result != il::kNoValue) {
+        b.emitResult(std::move(pop));
+    } else {
+        b.emitInst(std::move(pop));
+    }
+    b.finish();
+    ++ctx.stats.arrayPushes;
+}
+
 }  // namespace bronze::opt::speculate
