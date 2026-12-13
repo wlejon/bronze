@@ -19,7 +19,11 @@ il::Type ilTypeOfHostFast(abi::HostFastType t) {
         case abi::HostFastType::Float32Array:
         case abi::HostFastType::Int32Array:
         case abi::HostFastType::Uint32Array:
-        case abi::HostFastType::TypedArrayAny: return il::Type::Dynamic;
+        case abi::HostFastType::TypedArrayAny:
+        case abi::HostFastType::Float64Array:
+        case abi::HostFastType::Uint8Array:
+        case abi::HostFastType::OptF64:
+        case abi::HostFastType::OptBool: return il::Type::Dynamic;
     }
     return il::Type::Void;
 }
@@ -27,8 +31,10 @@ il::Type ilTypeOfHostFast(abi::HostFastType t) {
 int32_t typedArrayGuardKind(abi::HostFastType t) {
     switch (t) {
         case abi::HostFastType::Float32Array: return BRONZE_ABI_TA_KIND_FLOAT32;
+        case abi::HostFastType::Float64Array: return BRONZE_ABI_TA_KIND_FLOAT64;
         case abi::HostFastType::Int32Array: return BRONZE_ABI_TA_KIND_INT32;
         case abi::HostFastType::Uint32Array: return BRONZE_ABI_TA_KIND_UINT32;
+        case abi::HostFastType::Uint8Array: return BRONZE_ABI_TA_KIND_UINT8;
         case abi::HostFastType::TypedArrayAny: return il::kTypedArrayAnyKind;
         default: return -1;
     }
@@ -112,11 +118,18 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
                               const std::vector<ValueId>& args, BlockId fallbackBlock) {
     il::Module& module = b.context().module;
 
-    // 1. Guard/coerce all scalar arguments BEFORE unwrapping pointers so a failed
-    //    argument guard transfers cleanly to `fallbackBlock` with zero side effects.
+    // 1. Guard/coerce all scalar and TypedArray arguments BEFORE unwrapping
+    //    pointers so a failed argument guard transfers cleanly to `fallbackBlock`
+    //    with zero side effects.
     std::vector<ValueId> coercedArgs;
     coercedArgs.reserve(desc.paramCount);
     std::vector<ValueId> owners;
+    struct PendingHostPtrArg {
+        size_t argIndex;
+        ValueId boxed;
+        const std::string* className;
+    };
+    std::vector<PendingHostPtrArg> pendingHostPtrs;
     for (uint32_t i = 0; i < desc.paramCount; ++i) {
         const abi::HostFastType pt = desc.paramTypes[i];
         const bool present = i < args.size();
@@ -126,6 +139,10 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
                 coercedArgs.push_back(b.constF64(std::numeric_limits<double>::quiet_NaN()));
             } else if (pt == abi::HostFastType::Bool) {
                 coercedArgs.push_back(b.emit(il::Op::ConstBool, il::Type::Bool, {}, 0));
+            } else if (pt == abi::HostFastType::HostPtr) {
+                // Missing required HostClass* argument must throw TypeError via generic path.
+                b.jump(fallbackBlock, {});
+                return b.constUndefined();
             } else {
                 coercedArgs.push_back(b.constUndefined());
             }
@@ -145,6 +162,22 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
                 b.moveTo(next);
                 coercedArgs.push_back(b.emit(il::Op::UnboxF64, il::Type::F64, {dynA}));
             }
+        } else if (pt == abi::HostFastType::OptF64) {
+            const ValueId dynA = b.box(a);
+            if (at != il::Type::F64 && at != il::Type::I32) {
+                const BlockId chkUndef = b.newBlock();
+                const BlockId next = b.newBlock();
+                b.branch(b.emit(il::Op::IsNumber, il::Type::Bool, {dynA}), next, {}, chkUndef, {});
+                b.moveTo(chkUndef);
+                const ValueId isUndef =
+                    b.emit(il::Op::StrictEq, il::Type::Bool, {dynA, b.constUndefined()},
+                           il::kStrictEqInternedOrUndefRhs);
+                b.branch(isUndef, next, {}, fallbackBlock, {});
+                b.moveTo(next);
+            }
+            coercedArgs.push_back(dynA);
+        } else if (pt == abi::HostFastType::OptBool) {
+            coercedArgs.push_back(b.box(a));
         } else if (pt == abi::HostFastType::Bool) {
             if (at == il::Type::Bool) {
                 coercedArgs.push_back(a);
@@ -155,6 +188,11 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
             } else {
                 coercedArgs.push_back(b.emit(il::Op::Unbox, il::Type::Bool, {b.box(a)}));
             }
+        } else if (pt == abi::HostFastType::HostPtr) {
+            const ValueId boxed = b.box(a);
+            pendingHostPtrs.push_back({coercedArgs.size(), boxed, &desc.paramClasses[i]});
+            coercedArgs.push_back(boxed);
+            owners.push_back(boxed);
         } else if (const int32_t taKind = typedArrayGuardKind(pt); taKind >= 0) {
             const ValueId boxed = b.box(a);
             const BlockId next = b.newBlock();
@@ -170,16 +208,24 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
         }
     }
 
-    // 2. Unwrap receiver handle inline (with cold subclass/cross-realm fallback).
+    // 2. Unwrap receiver and HostClass* parameter handles inline (with cold subclass/cross-realm fallback).
     std::vector<ValueId> callOperands;
     callOperands.reserve(coercedArgs.size() + (desc.hasReceiver ? 1 : 0));
+    uint32_t unwrapFnIdx = UINT32_MAX;
+    if (desc.hasReceiver || !pendingHostPtrs.empty()) {
+        unwrapFnIdx = internBrandUnwrapHelper(module);
+    }
     if (desc.hasReceiver) {
         const uint32_t brandFnIdx = internHostBrandImport(module, desc.receiverClass);
-        const uint32_t unwrapFnIdx = internBrandUnwrapHelper(module);
         const ValueId brandTag = emitCallExternal(b, brandFnIdx, il::Type::Dynamic, {});
         const ValueId selfPtr = emitCallExternal(b, unwrapFnIdx, il::Type::Dynamic, {receiver, brandTag});
         callOperands.push_back(selfPtr);
         owners.push_back(receiver);
+    }
+    for (const PendingHostPtrArg& hp : pendingHostPtrs) {
+        const uint32_t brandFnIdx = internHostBrandImport(module, *hp.className);
+        const ValueId brandTag = emitCallExternal(b, brandFnIdx, il::Type::Dynamic, {});
+        coercedArgs[hp.argIndex] = emitCallExternal(b, unwrapFnIdx, il::Type::Dynamic, {hp.boxed, brandTag});
     }
     for (ValueId v : coercedArgs) callOperands.push_back(v);
 
@@ -211,6 +257,10 @@ ValueId emitHostFastCallValue(GuardBuilder& b, const abi::HostFastDesc& desc, Va
         case abi::HostFastType::Int32Array:
         case abi::HostFastType::Uint32Array:
         case abi::HostFastType::TypedArrayAny:
+        case abi::HostFastType::Float64Array:
+        case abi::HostFastType::Uint8Array:
+        case abi::HostFastType::OptF64:
+        case abi::HostFastType::OptBool:
             return b.constUndefined();
     }
     return b.constUndefined();

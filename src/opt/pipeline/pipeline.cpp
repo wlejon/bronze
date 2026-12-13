@@ -156,12 +156,14 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
     }
     timer.mark("verify");
 
+    speculate::SpeculateOptions specOpts = options.speculate;
+    specOpts.cancel = options.cancel;
     if (profile != nullptr) {
         result.profileRead = true;
-        result.speculate = speculate::speculateModule(module, *profile, options.speculate);
-    } else if (options.speculate.staticFallback) {
+        result.speculate = speculate::speculateModule(module, *profile, specOpts);
+    } else if (specOpts.staticFallback) {
         const spec::TypeProfile empty;
-        result.speculate = speculate::speculateModule(module, empty, options.speculate);
+        result.speculate = speculate::speculateModule(module, empty, specOpts);
     }
     timer.mark("speculate");
     if (cancelled()) {

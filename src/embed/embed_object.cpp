@@ -54,6 +54,10 @@ Value createObject() {
     return Value::fromObject(obj);
 }
 
+bool isArray(Value v) noexcept {
+    return v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Array;
+}
+
 Value makeArray(uint32_t length) {
     ShadowStackFrame frame;
     return Value(bronze_create_array(length));

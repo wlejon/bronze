@@ -104,9 +104,11 @@ struct Tier2Resources {
 
 namespace detail {
 
-brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWorker(
+    brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWorker(
     std::string_view fnName, std::any snapshotAny) const {
         brass::runtime::MultiTierPipeline::Tier2BuiltModule empty;
+        const auto cancelled = [&] { return cancelFlag && cancelFlag->load(std::memory_order_acquire); };
+        if (cancelled()) return empty;
         auto* snap = std::any_cast<LiveSnapshot>(&snapshotAny);
         if (!snap || !baseIl) return empty;
 
@@ -256,9 +258,10 @@ brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWor
         optOpts.inlining.enabled = (numSelectedInSlice > 1 && snap->rootInsts <= 900);
         optOpts.redundancyOnlySpeculated = true;
         optOpts.threads = 1;
+        optOpts.cancel = cancelFlag.get();
         const opt::OptimizeResult optRes =
             opt::optimizeModule(slice, profile ? &*profile : nullptr, optOpts);
-        if (!optRes.ok) return empty;
+        if (!optRes.ok || cancelled()) return empty;
 
         const auto& st = optRes.speculate;
         const uint32_t usefulSites = st.propReads + st.propWrites + st.propAdds + st.propSlotKeyed +
@@ -576,11 +579,12 @@ brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWor
             tOpts.fn_slot_indices[compactNames[ci]] = origBaseIdx;
         }
 
+        if (cancelled()) return empty;
         auto ast = codegen::lowerToBrassAst(compact, compactNames, nullptr, nullptr, 1);
         ast.global_read_keys = baseGlobalReadKeys;
         brass::DiagnosticReporter reporter;
         il2mir::TranslationResult tres = il2mir::translate_bronze_ast(ast, tOpts, &reporter);
-        if (!tres.success || !tres.module || reporter.has_errors()) return empty;
+        if (!tres.success || !tres.module || reporter.has_errors() || cancelled()) return empty;
 
         // Keep `fnName`, `*__twin` resume twins, and any host fast-call helper
         // thunks so Brass's Tier-2 MIR inliner folds them directly into `fnName`.
@@ -663,6 +667,42 @@ brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWor
         return built;
     }
 
+    void SpecializerState::ensureInitialized() const {
+        std::call_once(initOnce, [this] {
+            baseDigest =
+                (baseIl->icLayoutDigest != 0 && !baseIl->sourceTexts.empty())
+                    ? baseIl->icLayoutDigest
+                    : il::icLayoutDigest(*baseIl);
+            const std::vector<uint32_t> m32 = baseIl->methodIcSites();
+            baseMethodIcSites = m32;
+            methodSites.assign(m32.begin(), m32.end());
+            for (const il::Function& fn : baseIl->functions) {
+                for (const il::Block& blk : fn.blocks) {
+                    for (const il::Instruction& inst : blk.instructions) {
+                        if (inst.op == il::Op::GlobalGet) baseGlobalReadKeys.push_back(inst.keyIndex);
+                    }
+                }
+            }
+            std::sort(baseGlobalReadKeys.begin(), baseGlobalReadKeys.end());
+            baseGlobalReadKeys.erase(
+                std::unique(baseGlobalReadKeys.begin(), baseGlobalReadKeys.end()),
+                baseGlobalReadKeys.end());
+            for (uint32_t k = 0; k < baseIl->keyConstants.size(); ++k) {
+                const std::string& ks = baseIl->keyConstants[k];
+                if (ks == "length" || ks == "prototype" || ks == "Object" || ks == "Array" ||
+                    ks == "String" || ks == "Number" || ks == "Math" || ks == "create" ||
+                    ks == "push" || ks == "pop" || ks == "call" || ks == "apply") {
+                    specialKeyIndices.push_back(k);
+                }
+            }
+            baseUniqueNames = computeUniqueFunctionNames(*baseIl);
+            nameToIdx.reserve(baseUniqueNames.size());
+            for (uint32_t i = 0; i < baseUniqueNames.size(); ++i) {
+                nameToIdx.emplace(baseUniqueNames[i], i);
+            }
+        });
+    }
+
 }  // namespace detail
 
 void installLiveTier2Specializer(BrassTieredProgram& program,
@@ -679,45 +719,13 @@ void installLiveTier2Specializer(BrassTieredProgram& program,
     state->icTable = icTable;
     state->hasSlowCounts =
         program.symbolAddress(codegen::moduleSymbolName(entrySymbol, "__bronze_slow_counts")) != nullptr;
-    state->baseDigest =
-        (state->baseIl->icLayoutDigest != 0 && !state->baseIl->sourceTexts.empty())
-            ? state->baseIl->icLayoutDigest
-            : il::icLayoutDigest(*state->baseIl);
     state->dispatchTable = &program.dispatchTable();
     state->mutatorThreadId = std::this_thread::get_id();
     state->mutatorThreadSlot = program.mutatorThreadSlot();
+    state->cancelFlag = program.tier2CancelFlag();
     state->entersDirectly = program.entersDirectly();
-
-    const std::vector<uint32_t> m32 = state->baseIl->methodIcSites();
-    state->baseMethodIcSites = m32;
-    state->methodSites.assign(m32.begin(), m32.end());
-    for (const il::Function& fn : state->baseIl->functions) {
-        for (const il::Block& blk : fn.blocks) {
-            for (const il::Instruction& inst : blk.instructions) {
-                if (inst.op == il::Op::GlobalGet) state->baseGlobalReadKeys.push_back(inst.keyIndex);
-            }
-        }
-    }
-    std::sort(state->baseGlobalReadKeys.begin(), state->baseGlobalReadKeys.end());
-    state->baseGlobalReadKeys.erase(
-        std::unique(state->baseGlobalReadKeys.begin(), state->baseGlobalReadKeys.end()),
-        state->baseGlobalReadKeys.end());
-    for (uint32_t k = 0; k < state->baseIl->keyConstants.size(); ++k) {
-        const std::string& ks = state->baseIl->keyConstants[k];
-        if (ks == "length" || ks == "prototype" || ks == "Object" || ks == "Array" ||
-            ks == "String" || ks == "Number" || ks == "Math" || ks == "create" ||
-            ks == "push" || ks == "pop" || ks == "call" || ks == "apply") {
-            state->specialKeyIndices.push_back(k);
-        }
-    }
     state->nextIcSite.store(state->baseIl->icSiteCount, std::memory_order_relaxed);
     state->maxIcSites = program.icSiteCapacity();
-
-    state->baseUniqueNames = computeUniqueFunctionNames(*state->baseIl);
-    state->nameToIdx.reserve(state->baseUniqueNames.size());
-    for (uint32_t i = 0; i < state->baseUniqueNames.size(); ++i) {
-        state->nameToIdx.emplace(state->baseUniqueNames[i], i);
-    }
 
     brass::runtime::MultiTierPipeline::Tier2ModuleProvider provider;
     provider.snapshot_on_mutator = [state](std::string_view fnName) {

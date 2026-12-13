@@ -95,6 +95,20 @@ struct IsTypedArraySpan<std::span<const Elem>> : std::true_type {};
 template <typename T>
 struct DependentFalse : std::false_type {};
 
+template <typename C>
+    requires HasClassTraits<C>
+struct FastAbiType<C*> {
+    static constexpr bool supported = true;
+    static constexpr bool requiresNoexceptLeaf = false;
+    static constexpr bool paramOnly = true;
+    static constexpr const char* paramClassName() noexcept {
+        return ClassTraits<std::remove_cv_t<C>>::jsName;
+    }
+    static constexpr abi::HostFastType kind = abi::HostFastType::HostPtr;
+    using Abi = void*;
+    static C* fromAbi(void* p) noexcept { return static_cast<C*>(p); }
+};
+
 // ---- TypeCodec<T> & ArgStorage<T> ------------------------------------------
 
 template <typename T, typename Enable = void>
@@ -294,6 +308,12 @@ struct ArgStorage<Float32List>
 };
 
 template <>
+struct ArgStorage<Float64List>
+    : NumericListArgStorage<Float64List, double, elements::Float64, &decodeFloat64ListSlow> {
+    using NumericListArgStorage::NumericListArgStorage;
+};
+
+template <>
 struct ArgStorage<Int32List>
     : NumericListArgStorage<Int32List, int32_t, elements::Int32, &decodeInt32ListSlow> {
     using NumericListArgStorage::NumericListArgStorage;
@@ -303,6 +323,56 @@ template <>
 struct ArgStorage<Uint32List>
     : NumericListArgStorage<Uint32List, uint32_t, elements::Uint32, &decodeUint32ListSlow> {
     using NumericListArgStorage::NumericListArgStorage;
+};
+
+template <>
+struct ArgStorage<Uint8List>
+    : NumericListArgStorage<Uint8List, uint8_t, elements::Uint8, &decodeUint8ListSlow> {
+    using NumericListArgStorage::NumericListArgStorage;
+};
+
+template <typename ListT, ElementKind ExactKind>
+struct MutableTypedListArgStorage {
+    Persistent ref;
+    bool valid = false;
+
+    explicit MutableTypedListArgStorage(Value v) {
+        TypedArrayInfo info = typedArrayInfo(v);
+        if (info.data && info.elementKind == ExactKind) {
+            ref.set(v);
+            valid = true;
+        }
+    }
+
+    ListT get() const noexcept {
+        if (!valid) return {};
+        return FastAbiType<ListT>::fromAbi(ref.get().rawBits());
+    }
+};
+
+template <>
+struct ArgStorage<MutableFloat32List> : MutableTypedListArgStorage<MutableFloat32List, elements::Float32> {
+    using MutableTypedListArgStorage::MutableTypedListArgStorage;
+};
+
+template <>
+struct ArgStorage<MutableFloat64List> : MutableTypedListArgStorage<MutableFloat64List, elements::Float64> {
+    using MutableTypedListArgStorage::MutableTypedListArgStorage;
+};
+
+template <>
+struct ArgStorage<MutableInt32List> : MutableTypedListArgStorage<MutableInt32List, elements::Int32> {
+    using MutableTypedListArgStorage::MutableTypedListArgStorage;
+};
+
+template <>
+struct ArgStorage<MutableUint32List> : MutableTypedListArgStorage<MutableUint32List, elements::Uint32> {
+    using MutableTypedListArgStorage::MutableTypedListArgStorage;
+};
+
+template <>
+struct ArgStorage<MutableUint8List> : MutableTypedListArgStorage<MutableUint8List, elements::Uint8> {
+    using MutableTypedListArgStorage::MutableTypedListArgStorage;
 };
 
 template <>
@@ -320,6 +390,24 @@ struct ArgStorage<BufferView> {
     BufferView get() const noexcept {
         if (!valid) return {};
         return decodeBufferView(ref.get());
+    }
+};
+
+template <>
+struct ArgStorage<MutableBufferView> {
+    Persistent ref;
+    bool valid = false;
+
+    explicit ArgStorage(Value v) {
+        if (decodeMutableBufferView(v)) {
+            ref.set(v);
+            valid = true;
+        }
+    }
+
+    MutableBufferView get() const noexcept {
+        if (!valid) return {};
+        return decodeMutableBufferView(ref.get());
     }
 };
 

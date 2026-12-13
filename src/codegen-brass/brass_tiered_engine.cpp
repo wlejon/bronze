@@ -80,7 +80,7 @@ brass::runtime::TieringConfig defaultTieringConfig(bool liveTier2Spec) {
     // promote hot functions at 1000 calls or 6000 Tier-1 backedges.
     if (liveTier2Spec) {
         config.native_call_requests_tier1 = false;
-        config.invocation_tier1_threshold = 15;
+        config.invocation_tier1_threshold = 24;
         config.invocation_tier2_threshold = 1000;
         config.tier1_backedge_threshold = 6000;
     }
@@ -96,6 +96,7 @@ brass::runtime::TieringConfig defaultTieringConfig(bool liveTier2Spec) {
 BrassTieredProgram::BrassTieredProgram(std::string entrySymbol)
     : entrySymbol_(std::move(entrySymbol)),
       mutatorThread_(std::make_shared<MutatorThreadSlot>()),
+      tier2Cancel_(std::make_shared<std::atomic<bool>>(false)),
       dispatchTable_(std::make_unique<brass::runtime::FunctionDispatchTable>()) {}
 
 // Member order does the teardown (the header says which way).
@@ -125,8 +126,10 @@ void* BrassTieredProgram::symbolAddress(std::string_view name) const {
 }
 
 void BrassTieredProgram::stopBackgroundCompilation() {
+    if (tier2Cancel_) tier2Cancel_->store(true, std::memory_order_release);
     dispatchTable_->pipeline().stop_background_compiles();
     dispatchTable_->osr().stop_compiles();
+    if (tier2Cancel_) tier2Cancel_->store(false, std::memory_order_release);
 }
 
 brass::RuntimeValue BrassTieredProgram::run() {
@@ -230,7 +233,8 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     if (config_.sharedIlModule) backend.setDeferredIlModule(config_.sharedIlModule);
     backend.setHarvestEvidence(config_.harvestEvidence);
     const bool liveSpec = config_.enableLiveTier2Spec && !perThreadData;
-    const uint32_t extraIcSites = liveSpec ? 4096u : 0u;
+    const uint32_t extraIcSites =
+        liveSpec ? std::min<uint32_t>(4096u, std::max<uint32_t>(256u, module.icSiteCount * 2u)) : 0u;
     if (extraIcSites != 0) backend.setExtraIcSites(extraIcSites);
 
     bool hasEscapable = false;

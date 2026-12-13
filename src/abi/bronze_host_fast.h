@@ -11,7 +11,7 @@
 
 namespace bronze::abi {
 
-inline constexpr uint32_t kMaxHostFastParams = 8;
+inline constexpr uint32_t kMaxHostFastParams = 12;
 
 enum class HostFastType : uint8_t {
     Void = 0,
@@ -23,6 +23,10 @@ enum class HostFastType : uint8_t {
     Int32Array = 6,    // C ABI uint64_t (raw NaN-boxed Int32Array Value, noexcept leaf only)
     Uint32Array = 7,   // C ABI uint64_t (raw NaN-boxed Uint32Array Value, noexcept leaf only)
     TypedArrayAny = 8, // C ABI uint64_t (raw NaN-boxed any TypedArray Value, noexcept leaf only)
+    Float64Array = 9,  // C ABI uint64_t (raw NaN-boxed Float64Array Value, noexcept leaf only)
+    Uint8Array = 10,   // C ABI uint64_t (raw NaN-boxed Uint8Array Value, noexcept leaf only)
+    OptF64 = 11,       // C ABI uint64_t (guarded undefined or Number Value bits)
+    OptBool = 12,      // C ABI uint64_t (raw Value bits; undefined -> nullopt, else ToBoolean)
 };
 
 inline const char* hostFastTypeName(HostFastType t) noexcept {
@@ -36,6 +40,10 @@ inline const char* hostFastTypeName(HostFastType t) noexcept {
         case HostFastType::Int32Array: return "i32a";
         case HostFastType::Uint32Array: return "u32a";
         case HostFastType::TypedArrayAny: return "taa";
+        case HostFastType::Float64Array: return "f64a";
+        case HostFastType::Uint8Array: return "u8a";
+        case HostFastType::OptF64: return "optf64";
+        case HostFastType::OptBool: return "optbool";
     }
     return "void";
 }

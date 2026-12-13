@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -29,23 +30,26 @@ struct LiveSnapshot {
 
 struct SpecializerState {
     std::shared_ptr<const il::Module> baseIl;
-    std::vector<std::string> baseUniqueNames;
-    std::unordered_map<std::string, uint32_t> nameToIdx;
+    mutable std::once_flag initOnce;
+    mutable std::vector<std::string> baseUniqueNames;
+    mutable std::unordered_map<std::string, uint32_t> nameToIdx;
     std::string entrySymbol;
     const uint64_t* icTable = nullptr;
     bool hasSlowCounts = false;
-    uint64_t baseDigest = 0;
-    std::vector<uint64_t> methodSites;
-    std::vector<uint32_t> baseMethodIcSites;
-    std::vector<uint32_t> baseGlobalReadKeys;
-    std::vector<uint32_t> specialKeyIndices;
+    mutable uint64_t baseDigest = 0;
+    mutable std::vector<uint64_t> methodSites;
+    mutable std::vector<uint32_t> baseMethodIcSites;
+    mutable std::vector<uint32_t> baseGlobalReadKeys;
+    mutable std::vector<uint32_t> specialKeyIndices;
     mutable std::atomic<uint32_t> nextIcSite{0};
     uint32_t maxIcSites = 0;
     brass::runtime::FunctionDispatchTable* dispatchTable = nullptr;
     std::thread::id mutatorThreadId;
     std::shared_ptr<BrassTieredProgram::MutatorThreadSlot> mutatorThreadSlot;
+    std::shared_ptr<std::atomic<bool>> cancelFlag;
     bool entersDirectly = false;
 
+    void ensureInitialized() const;
     std::any snapshotOnMutator(std::string_view fnName) const;
     brass::runtime::MultiTierPipeline::Tier2BuiltModule buildOnWorker(
         std::string_view fnName, std::any snapshotAny) const;

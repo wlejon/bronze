@@ -271,6 +271,8 @@ private:
     std::vector<SmallClassSet> fnReturnClass_;
     std::vector<uint8_t> fnReturnNumTag_;
     std::vector<uint32_t> fnReturnCallee_;
+    mutable bool uniqueKeyOwnerReady_ = false;
+    mutable std::unordered_map<uint32_t, std::pair<StaticClassId, int32_t>> uniqueKeyOwner_;
 };
 
 }  // namespace bronze::opt::speculate

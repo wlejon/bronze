@@ -118,6 +118,7 @@ public:
         std::thread::id id{};
     };
     std::shared_ptr<MutatorThreadSlot> mutatorThreadSlot() const noexcept { return mutatorThread_; }
+    std::shared_ptr<std::atomic<bool>> tier2CancelFlag() const noexcept { return tier2Cancel_; }
     // Total property IC slots allocated in `__bronze_ic_table` (base + live Tier-2 slack).
     uint32_t icSiteCapacity() const noexcept { return icSiteCapacity_; }
 
@@ -137,6 +138,7 @@ private:
     bool entersDirectly_ = false;
     uint32_t icSiteCapacity_ = 0;
     std::shared_ptr<MutatorThreadSlot> mutatorThread_;
+    std::shared_ptr<std::atomic<bool>> tier2Cancel_;
     std::vector<const void*> codeTokens_;
 
     // Destroyed in reverse: the dispatch table first

@@ -2,6 +2,7 @@
 
 #include "abi/bronze_abi.h"
 #include "codegen-brass/brass_backend_sections.h"
+#include "codegen-brass/il2mir/il_abi.h"
 #include "embed/embed_native.h"
 
 #include <brass/mir/block.hpp>
@@ -105,6 +106,10 @@ bool tryEmitMirNativeThunk(
     if (slowBb) {
         brass::Value* addr = b.build_iconst_i64(static_cast<int64_t>(reinterpret_cast<uintptr_t>(spec.epochPtr)));
         brass::Value* curEpoch = b.build_load(brass::Type::i64(), addr, 0);
+        if (auto* loadInst = curEpoch ? curEpoch->defining_instruction() : nullptr) {
+            loadInst->set_alias_class(il2mir::kRuntimeWordAliasClass);
+            loadInst->set_non_trapping_load(true);
+        }
         brass::Value* wantEpoch = b.build_iconst_i64(static_cast<int64_t>(spec.expectedEpoch));
         brass::Value* ok = b.build_eq(curEpoch, wantEpoch);
         b.build_br_if(ok, fusedBb, slowBb);

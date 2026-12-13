@@ -318,6 +318,12 @@ bool decodeFloat32ListSlow(Value v, float* inlineBuf, size_t inlineCap,
         v, inlineBuf, inlineCap, overflow, out, [](double d) noexcept { return static_cast<float>(d); });
 }
 
+bool decodeFloat64ListSlow(Value v, double* inlineBuf, size_t inlineCap,
+                           std::vector<double>& overflow, Float64List& out) {
+    return decodeNumericListSlowImpl<double, ElementKind::Float64>(
+        v, inlineBuf, inlineCap, overflow, out, [](double d) noexcept { return d; });
+}
+
 bool decodeInt32ListSlow(Value v, int32_t* inlineBuf, size_t inlineCap,
                          std::vector<int32_t>& overflow, Int32List& out) {
     return decodeNumericListSlowImpl<int32_t, ElementKind::Int32>(
@@ -328,6 +334,13 @@ bool decodeUint32ListSlow(Value v, uint32_t* inlineBuf, size_t inlineCap,
                           std::vector<uint32_t>& overflow, Uint32List& out) {
     return decodeNumericListSlowImpl<uint32_t, ElementKind::Uint32>(
         v, inlineBuf, inlineCap, overflow, out, [](double d) noexcept { return jsDoubleToUint32(d); });
+}
+
+bool decodeUint8ListSlow(Value v, uint8_t* inlineBuf, size_t inlineCap,
+                         std::vector<uint8_t>& overflow, Uint8List& out) {
+    return decodeNumericListSlowImpl<uint8_t, ElementKind::Uint8>(
+        v, inlineBuf, inlineCap, overflow, out,
+        [](double d) noexcept { return static_cast<uint8_t>(jsDoubleToUint32(d) & 0xFFu); });
 }
 
 BufferView decodeBufferView(Value v) noexcept {
@@ -346,6 +359,12 @@ BufferView decodeBufferView(Value v) noexcept {
         return BufferView{ptr ? ptr : &kEmptyBufferSentinel, static_cast<size_t>(buf->byteLength), 1u};
     }
     return {};
+}
+
+MutableBufferView decodeMutableBufferView(Value v) noexcept {
+    BufferView ro = decodeBufferView(v);
+    if (!ro) return {};
+    return MutableBufferView{const_cast<uint8_t*>(ro.data), ro.byteLength, ro.bytesPerElement};
 }
 
 }  // namespace bronze::embed

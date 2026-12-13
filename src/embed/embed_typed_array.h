@@ -235,6 +235,12 @@ struct Float32List {
     explicit operator bool() const noexcept { return data != nullptr; }
 };
 
+struct Float64List {
+    const double* data{nullptr};
+    size_t count{0};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
 struct Int32List {
     const int32_t* data{nullptr};
     size_t count{0};
@@ -247,6 +253,12 @@ struct Uint32List {
     explicit operator bool() const noexcept { return data != nullptr; }
 };
 
+struct Uint8List {
+    const uint8_t* data{nullptr};
+    size_t count{0};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
 struct BufferView {
     const uint8_t* data{nullptr};
     size_t byteLength{0};
@@ -254,12 +266,56 @@ struct BufferView {
     explicit operator bool() const noexcept { return data != nullptr; }
 };
 
+// Mutable borrowed TypedArray / ArrayBuffer views (require an exact matching
+// TypedArray or ArrayBuffer; writes land directly in the caller's backing store).
+struct MutableFloat32List {
+    float* data{nullptr};
+    size_t count{0};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
+struct MutableFloat64List {
+    double* data{nullptr};
+    size_t count{0};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
+struct MutableInt32List {
+    int32_t* data{nullptr};
+    size_t count{0};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
+struct MutableUint32List {
+    uint32_t* data{nullptr};
+    size_t count{0};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
+struct MutableUint8List {
+    uint8_t* data{nullptr};
+    size_t count{0};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
+struct MutableBufferView {
+    uint8_t* data{nullptr};
+    size_t byteLength{0};
+    uint32_t bytesPerElement{1};
+    explicit operator bool() const noexcept { return data != nullptr; }
+};
+
 BRONZE_EMBED_API bool decodeFloat32ListSlow(Value v, float* inlineBuf, size_t inlineCap,
                                             std::vector<float>& overflow, Float32List& out);
+BRONZE_EMBED_API bool decodeFloat64ListSlow(Value v, double* inlineBuf, size_t inlineCap,
+                                            std::vector<double>& overflow, Float64List& out);
 BRONZE_EMBED_API bool decodeInt32ListSlow(Value v, int32_t* inlineBuf, size_t inlineCap,
                                           std::vector<int32_t>& overflow, Int32List& out);
 BRONZE_EMBED_API bool decodeUint32ListSlow(Value v, uint32_t* inlineBuf, size_t inlineCap,
                                            std::vector<uint32_t>& overflow, Uint32List& out);
+BRONZE_EMBED_API bool decodeUint8ListSlow(Value v, uint8_t* inlineBuf, size_t inlineCap,
+                                          std::vector<uint8_t>& overflow, Uint8List& out);
 BRONZE_EMBED_API BufferView decodeBufferView(Value v) noexcept;
+BRONZE_EMBED_API MutableBufferView decodeMutableBufferView(Value v) noexcept;
 
 }  // namespace bronze::embed

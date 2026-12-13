@@ -750,6 +750,8 @@ BRONZE_EMBED_API Value createObject();
 
 // Allocate a fresh JavaScript Array (`[]`), inheriting Array.prototype. ALLOCATES.
 BRONZE_EMBED_API Value makeArray(uint32_t length = 0);
+// True when `v` is a JavaScript Array object (`HeapKind::Array`). Never allocates.
+BRONZE_EMBED_API bool isArray(Value v) noexcept;
 
 // Define an own data property (enumerable, like an assignment). The receiver
 // may be a plain object or a FUNCTION: `URL.createObjectURL` is a property on

@@ -108,6 +108,8 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
                                const SpeculateOptions& options) {
     SpeculateStats stats;
     if (!options.enabled) return stats;
+    const auto cancelled = [&] { return options.cancel && options.cancel->load(std::memory_order_acquire); };
+    if (cancelled()) return stats;
 
     // 1. Evidence, on the untouched module.
     const auto lowered = static_cast<uint32_t>(module.functions.size());
@@ -131,6 +133,7 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
         std::vector<std::optional<FunctionPlan>> rawPlans(lowered);
         stats.functionsConsidered += lowered;
         auto planOne = [&](size_t f) {
+            if (cancelled()) return;
             const auto fi = static_cast<uint32_t>(f);
             std::optional<FunctionPlan> plan = evidence.plan(fi);
             if (plan && !plan->sites.empty()) {
@@ -159,7 +162,7 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
             block.cold = true;
         }
     }
-    if (plans.empty()) return stats;
+    if (cancelled() || plans.empty()) return stats;
 
     // 2. Every S's index: appended in plan order after the lowered functions.
     EntryMap entries(lowered);
@@ -173,6 +176,7 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
     std::vector<il::Function> kept;              // the S+ copies, appended after the loop
     std::map<uint32_t, uint32_t> optimisticOf;  // S -> S+
     for (const FunctionPlan& plan : plans) {
+        if (cancelled()) return stats;
         const uint32_t g = plan.function;
         const std::string name = module.functions[g].name + options.nameSuffix;
         const uint32_t s = cloneFunction(module, g, name);

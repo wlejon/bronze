@@ -30,6 +30,7 @@
 // (prop_read.cpp, prop_write.cpp, method_call.cpp, plain_call.cpp, arith.cpp,
 // elem.cpp); evidence.cpp is the only reader of the profile.
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -72,6 +73,8 @@ struct SpeculateOptions {
     const std::unordered_map<std::string, uint32_t>* precomputedCalleeByName = nullptr;
     // Optional lookup for host C++ fast-call callees (`"host:..."` harvest names).
     abi::HostFastLookupFn hostFastLookup = nullptr;
+    // Optional cooperative cancellation flag (background native cache / live Tier-2).
+    const std::atomic<bool>* cancel = nullptr;
 };
 
 struct SpeculateStats {
