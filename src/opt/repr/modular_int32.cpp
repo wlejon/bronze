@@ -74,6 +74,14 @@ uint64_t treeBound(const il::Function& fn, const DefUse& defs, BlockId block, ui
     if (isIntegerTypedLoad(*d)) {
         return uint64_t{1} << 32;
     }
+    if (d->op == Op::Neg && d->type == Type::F64 && d->operands.size() == 1) {
+        const DefSite& site = defs.def(v);
+        if (site.kind != DefSite::Kind::Instruction || site.block != block || site.index >= beforeIdx) {
+            return 0;
+        }
+        --opsLeft;
+        return treeBound(fn, defs, block, beforeIdx, d->operands[0], depth + 1, opsLeft);
+    }
     if ((d->op == Op::Add || d->op == Op::Sub) && d->type == Type::F64 && d->operands.size() == 2) {
         const DefSite& site = defs.def(v);
         if (site.kind != DefSite::Kind::Instruction || site.block != block || site.index >= beforeIdx) {
@@ -127,6 +135,16 @@ ValueId emitModularI32(il::Function& fn, const DefUse& defs, BlockId block, uint
         }
         inst.span = d->span;
         edits.insertBefore(block, beforeIdx, std::move(inst));
+    } else if (d->op == Op::Neg) {
+        const ValueId operand = emitModularI32(fn, defs, block, beforeIdx, d->operands[0], edits, memo);
+        out = newValue(fn);
+        il::Instruction inst;
+        inst.op = Op::Neg;
+        inst.type = Type::I32;
+        inst.result = out;
+        inst.operands = {operand};
+        inst.span = d->span;
+        edits.insertBefore(block, beforeIdx, std::move(inst));
     } else {
         const ValueId lhs = emitModularI32(fn, defs, block, beforeIdx, d->operands[0], edits, memo);
         const ValueId rhs = emitModularI32(fn, defs, block, beforeIdx, d->operands[1], edits, memo);
@@ -163,7 +181,9 @@ bool narrowModularInt32Trees(PhaseContext& ctx) {
                 continue;
             }
             const il::Instruction* root = defs.defInst(fn, inst.operands[0]);
-            if (root == nullptr || (root->op != Op::Add && root->op != Op::Sub) || root->type != Type::F64) {
+            if (root == nullptr ||
+                (root->op != Op::Add && root->op != Op::Sub && root->op != Op::Neg) ||
+                root->type != Type::F64) {
                 continue;
             }
             uint32_t opsLeft = kMaxTreeOps;
