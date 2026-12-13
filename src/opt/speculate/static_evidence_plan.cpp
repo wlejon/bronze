@@ -549,27 +549,24 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                             if (key == "length" && recv < n &&
                                 (out.viewKind[recv] >= 0 || out.isDenseArray[recv] || out.isString[recv])) {
                                 setTag(r, TagProvenInt);
+                            } else if (recv < n && out.viewKind[recv] >= 0 && staticIndexKey(key).has_value()) {
+                                setTag(r, isIntViewKind(out.viewKind[recv]) ? TagProvenInt : TagProvenDouble);
                             } else if (recv < n && out.fromCall[recv] < module_.functions.size()) {
-                                const uint64_t fkey =
-                                    (uint64_t{out.fromCall[recv]} << 32) | inst.keyIndex;
+                                const uint64_t fkey = (uint64_t{out.fromCall[recv]} << 32) | inst.keyIndex;
                                 auto fit = fnReturnObjFieldViews_.find(fkey);
                                 if (fit != fnReturnObjFieldViews_.end() && fit->second >= 0) {
-                                    out.viewKind[r] = fit->second;
-                                    setTag(r, TagNonNumeric);
+                                    out.viewKind[r] = fit->second; setTag(r, TagNonNumeric);
                                 } else {
                                     auto it = propFacts_.find(inst.keyIndex);
                                     if (it != propFacts_.end() && it->second.writes > 0) {
                                         if (it->second.viewKind >= 0 && !it->second.viewConflict) {
-                                            out.viewKind[r] = it->second.viewKind;
-                                            setTag(r, TagNonNumeric);
+                                            out.viewKind[r] = it->second.viewKind; setTag(r, TagNonNumeric);
                                         } else if (it->second.isArray && !it->second.arrayConflict) {
-                                            out.isDenseArray[r] = 1;
-                                            setTag(r, TagNonNumeric);
+                                            out.isDenseArray[r] = 1; setTag(r, TagNonNumeric);
                                         } else if (!it->second.sawKnownNonNum && it->second.numTagMask != 0 &&
                                                    !out.hasBigInt) {
                                             setTag(r, !it->second.nonNum
-                                                          ? (it->second.numTagMask == kTagInt ? TagProvenInt
-                                                                                              : TagProvenDouble)
+                                                          ? (it->second.numTagMask == kTagInt ? TagProvenInt : TagProvenDouble)
                                                           : TagLikelyNum);
                                         }
                                     }

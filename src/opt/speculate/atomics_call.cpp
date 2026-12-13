@@ -76,6 +76,7 @@ std::optional<il::AtomicOp> pinnedAtomicsOpNamed(std::string_view key, size_t ar
     if (key == "xor" && argc == 3) return AtomicOp::Xor;
     if (key == "exchange" && argc == 3) return AtomicOp::Exchange;
     if (key == "compareExchange" && argc == 4) return AtomicOp::CompareExchange;
+    if (key == "pause" && argc == 0) return AtomicOp::Pause;
     return std::nullopt;
 }
 
@@ -83,16 +84,29 @@ void rewriteAtomicsCall(RewriteContext& ctx, const SitePlan& plan) {
     assert(plan.kind == SiteKind::AtomicsCall);
     GuardBuilder b(ctx, plan.block, plan.index);
     const il::Instruction& site = b.site();
-    assert(site.op == il::Op::MethodCall && site.operands.size() >= 3);
+    assert(site.op == il::Op::MethodCall);
 
     const auto op = static_cast<il::AtomicOp>(plan.intrinsic);
+    const bool hasResult = site.result != il::kNoValue;
+    if (op == il::AtomicOp::Pause) {
+        b.emit(il::Op::TypedAtomic, il::Type::Void, {}, il::encodeTypedAtomic(op, 0));
+        if (hasResult) {
+            il::Instruction undef;
+            undef.op = il::Op::ConstUndefined;
+            undef.type = il::Type::Dynamic;
+            b.emitResult(std::move(undef));
+        }
+        b.finish();
+        ++ctx.stats.mathCalls;
+        return;
+    }
+    assert(site.operands.size() >= 3);
     const ValueId view = site.operands[1];
     const ValueId idx = guardI32Arg(b, site.operands[2]);
     std::vector<ValueId> valArgs;
     for (size_t i = 3; i < site.operands.size(); ++i) {
         valArgs.push_back(guardI32Arg(b, site.operands[i]));
     }
-    const bool hasResult = site.result != il::kNoValue;
 
     if (plan.otherViewKind == kDenseArray) {
         b.guard(b.emit(il::Op::IsTypedArray, il::Type::Bool, {view}, plan.viewKind));

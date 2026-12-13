@@ -1,5 +1,6 @@
 #include "opt/redundancy/tests.h"
 
+#include "abi/bronze_abi.h"
 #include "opt/core/shape_key.h"
 
 #include <algorithm>
@@ -281,12 +282,149 @@ std::optional<bool> inBoundsTest(const il::Instruction& inst, const FactEnv& fac
     return std::nullopt;
 }
 
+struct I32Interval {
+    int64_t lo = 0;
+    int64_t hi = 0;
+};
+
+// Conservative static [lo, hi] interval for an i32 IL value derived from
+// constants, narrow typed-array loads, char codes, lengths, and non-overflowing
+// arithmetic/bitops. Used to eliminate redundant overflow and bounds checks.
+std::optional<I32Interval> i32Interval(const ValueView& values, ValueId v, int depth = 0) {
+    if (depth > 8) return std::nullopt;
+    const il::Instruction* d = values.def(v);
+    if (d == nullptr || d->type != Type::I32) return std::nullopt;
+    switch (d->op) {
+        case Op::ConstI32:
+            return I32Interval{d->immI32, d->immI32};
+        case Op::TypedLoad:
+            switch (d->immI32) {
+                case BRONZE_ABI_TA_KIND_UINT8:
+                case BRONZE_ABI_TA_KIND_UINT8CLAMPED: return I32Interval{0, 255};
+                case BRONZE_ABI_TA_KIND_INT8: return I32Interval{-128, 127};
+                case BRONZE_ABI_TA_KIND_UINT16: return I32Interval{0, 65535};
+                case BRONZE_ABI_TA_KIND_INT16: return I32Interval{-32768, 32767};
+                default: return std::nullopt;
+            }
+        case Op::StringCharCodeAt:
+            return I32Interval{0, 65535};
+        case Op::TypedLength:
+        case Op::ArrayLength:
+        case Op::StringLength:
+            return I32Interval{0, INT32_MAX};
+        case Op::BitAnd: {
+            if (d->operands.size() != 2) return std::nullopt;
+            const auto a = i32Interval(values, d->operands[0], depth + 1);
+            const auto b = i32Interval(values, d->operands[1], depth + 1);
+            if (a && a->lo == a->hi && a->lo >= 0 && b && b->lo == b->hi && b->lo >= 0) {
+                const int64_t m = a->lo & b->lo;
+                return I32Interval{m, m};
+            }
+            if (a && a->lo >= 0 && b && b->lo >= 0) return I32Interval{0, std::min(a->hi, b->hi)};
+            if (b && b->lo == b->hi && b->lo >= 0) return I32Interval{0, b->lo};
+            if (a && a->lo == a->hi && a->lo >= 0) return I32Interval{0, a->lo};
+            return std::nullopt;
+        }
+        case Op::UShr: {
+            if (d->operands.size() != 2) return std::nullopt;
+            const il::Instruction* s = values.defIs(d->operands[1], Op::ConstI32);
+            if (s == nullptr) return std::nullopt;
+            const uint32_t sh = static_cast<uint32_t>(s->immI32) & 31u;
+            if (sh < 1u) return std::nullopt;
+            int64_t hi = static_cast<int64_t>(0xFFFFFFFFu >> sh);
+            if (const auto a = i32Interval(values, d->operands[0], depth + 1); a && a->lo >= 0) {
+                return I32Interval{a->lo >> sh, std::min(hi, a->hi >> sh)};
+            }
+            return I32Interval{0, hi};
+        }
+        case Op::Shr: {
+            if (d->operands.size() != 2) return std::nullopt;
+            const il::Instruction* s = values.defIs(d->operands[1], Op::ConstI32);
+            const auto a = s != nullptr ? i32Interval(values, d->operands[0], depth + 1) : std::nullopt;
+            if (!a) return std::nullopt;
+            const uint32_t sh = static_cast<uint32_t>(s->immI32) & 31u;
+            return I32Interval{a->lo >> sh, a->hi >> sh};
+        }
+        case Op::Shl: {
+            if (d->operands.size() != 2) return std::nullopt;
+            const il::Instruction* s = values.defIs(d->operands[1], Op::ConstI32);
+            const auto a = s != nullptr ? i32Interval(values, d->operands[0], depth + 1) : std::nullopt;
+            if (!a) return std::nullopt;
+            const uint32_t sh = static_cast<uint32_t>(s->immI32) & 31u;
+            if (sh > 30u) return std::nullopt;
+            const __int128 lo = static_cast<__int128>(a->lo) << sh;
+            const __int128 hi = static_cast<__int128>(a->hi) << sh;
+            if (lo < INT32_MIN || hi > INT32_MAX) return std::nullopt;
+            return I32Interval{static_cast<int64_t>(lo), static_cast<int64_t>(hi)};
+        }
+        case Op::Add: {
+            if (d->operands.size() != 2) return std::nullopt;
+            const auto a = i32Interval(values, d->operands[0], depth + 1);
+            const auto b = i32Interval(values, d->operands[1], depth + 1);
+            if (!a || !b) return std::nullopt;
+            const int64_t lo = a->lo + b->lo;
+            const int64_t hi = a->hi + b->hi;
+            if (lo < INT32_MIN || hi > INT32_MAX) return std::nullopt;
+            return I32Interval{lo, hi};
+        }
+        case Op::Sub: {
+            if (d->operands.size() != 2) return std::nullopt;
+            const auto a = i32Interval(values, d->operands[0], depth + 1);
+            const auto b = i32Interval(values, d->operands[1], depth + 1);
+            if (!a || !b) return std::nullopt;
+            const int64_t lo = a->lo - b->hi;
+            const int64_t hi = a->hi - b->lo;
+            if (lo < INT32_MIN || hi > INT32_MAX) return std::nullopt;
+            return I32Interval{lo, hi};
+        }
+        case Op::Mul: {
+            if (d->operands.size() != 2) return std::nullopt;
+            const auto a = i32Interval(values, d->operands[0], depth + 1);
+            const auto b = i32Interval(values, d->operands[1], depth + 1);
+            if (!a || !b) return std::nullopt;
+            const __int128 p0 = static_cast<__int128>(a->lo) * b->lo;
+            const __int128 p1 = static_cast<__int128>(a->lo) * b->hi;
+            const __int128 p2 = static_cast<__int128>(a->hi) * b->lo;
+            const __int128 p3 = static_cast<__int128>(a->hi) * b->hi;
+            const __int128 lo = std::min(std::min(p0, p1), std::min(p2, p3));
+            const __int128 hi = std::max(std::max(p0, p1), std::max(p2, p3));
+            if (lo < INT32_MIN || hi > INT32_MAX) return std::nullopt;
+            return I32Interval{static_cast<int64_t>(lo), static_cast<int64_t>(hi)};
+        }
+        case Op::Neg: {
+            if (d->operands.size() != 1) return std::nullopt;
+            const auto a = i32Interval(values, d->operands[0], depth + 1);
+            if (!a || a->lo <= INT32_MIN) return std::nullopt;
+            return I32Interval{-a->hi, -a->lo};
+        }
+        case Op::MathFn: {
+            const auto intr = static_cast<il::Intrinsic>(d->immI32);
+            if ((intr != il::Intrinsic::MathMin && intr != il::Intrinsic::MathMax) || d->operands.size() != 2) {
+                return std::nullopt;
+            }
+            const auto a = i32Interval(values, d->operands[0], depth + 1);
+            const auto b = i32Interval(values, d->operands[1], depth + 1);
+            if (!a || !b) return std::nullopt;
+            return intr == il::Intrinsic::MathMin
+                       ? I32Interval{std::min(a->lo, b->lo), std::min(a->hi, b->hi)}
+                       : I32Interval{std::max(a->lo, b->lo), std::max(a->hi, b->hi)};
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
 // `add.would_ovf x, k` with k a non-negative constant: an InRange fact
 // putting x + lo .. x + hi in [0, n), n an int32 length, with lo <= k <=
 // hi + 1 says the sum is an int32 (FactEnv::sumFits). The hi + 1 is the
 // increment of a loop index under its i < n (index_facts.h).
 std::optional<bool> addOverflowTest(const il::Instruction& inst, const FactEnv& facts, const ValueView& values) {
     if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 0, inst.operands[1])) return !*k;
+    if (const auto a = i32Interval(values, inst.operands[0])) {
+        if (const auto b = i32Interval(values, inst.operands[1])) {
+            if (a->lo + b->lo >= INT32_MIN && a->hi + b->hi <= INT32_MAX) return false;
+        }
+    }
     auto defOf = [&](ValueId v) { return values.def(v); };
     for (int side = 0; side < 2; ++side) {
         const il::Instruction* k = values.defIs(inst.operands[side], Op::ConstI32);
@@ -311,6 +449,11 @@ std::optional<bool> addOverflowTest(const il::Instruction& inst, const FactEnv& 
 
 std::optional<bool> subOverflowTest(const il::Instruction& inst, const FactEnv& facts, const ValueView& values) {
     if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 1, inst.operands[1])) return !*k;
+    if (const auto a = i32Interval(values, inst.operands[0])) {
+        if (const auto b = i32Interval(values, inst.operands[1])) {
+            if (a->lo - b->hi >= INT32_MIN && a->hi - b->lo <= INT32_MAX) return false;
+        }
+    }
     if (const il::Instruction* rk = values.defIs(inst.operands[1], Op::ConstI32); rk != nullptr && rk->immI32 >= 0) {
         const ValueId lhs = inst.operands[0];
         if (constNonNegUpperBound(values, lhs).has_value() || facts.sumFits(lhs, 0)) return false;
@@ -429,6 +572,21 @@ std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& 
         case Op::MulWouldOvf:
             if (inst.operands.size() != 2) return std::nullopt;
             if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 2, inst.operands[1])) return !*k;
+            if (const auto a = i32Interval(values, inst.operands[0])) {
+                if (const auto b = i32Interval(values, inst.operands[1])) {
+                    const bool aNeg = a->lo < 0, aZero = (a->lo <= 0 && a->hi >= 0);
+                    const bool bNeg = b->lo < 0, bZero = (b->lo <= 0 && b->hi >= 0);
+                    if (!(aNeg && bZero) && !(bNeg && aZero)) {
+                        const __int128 p0 = static_cast<__int128>(a->lo) * b->lo;
+                        const __int128 p1 = static_cast<__int128>(a->lo) * b->hi;
+                        const __int128 p2 = static_cast<__int128>(a->hi) * b->lo;
+                        const __int128 p3 = static_cast<__int128>(a->hi) * b->hi;
+                        const __int128 lo = std::min(std::min(p0, p1), std::min(p2, p3));
+                        const __int128 hi = std::max(std::max(p0, p1), std::max(p2, p3));
+                        if (lo >= INT32_MIN && hi <= INT32_MAX) return false;
+                    }
+                }
+            }
             return std::nullopt;
         case Op::PtrEq:
             if (inst.operands.size() != 2) return std::nullopt;
@@ -462,23 +620,8 @@ bool knownNumber(const FactEnv& facts, const ValueView& values, ValueId x) {
 }
 
 std::optional<int32_t> constNonNegUpperBound(const ValueView& values, ValueId v) {
-    const il::Instruction* d = values.def(v);
-    if (d == nullptr || d->type != il::Type::I32) return std::nullopt;
-    if (d->op == il::Op::ConstI32 && d->immI32 >= 0) return d->immI32;
-    if (d->op == il::Op::BitAnd && d->operands.size() == 2) {
-        const il::Instruction* c0 = values.defIs(d->operands[0], il::Op::ConstI32);
-        const il::Instruction* c1 = values.defIs(d->operands[1], il::Op::ConstI32);
-        if (c0 != nullptr && c0->immI32 >= 0 && c1 != nullptr && c1->immI32 >= 0) {
-            return c0->immI32 & c1->immI32;
-        }
-        if (c1 != nullptr && c1->immI32 >= 0) return c1->immI32;
-        if (c0 != nullptr && c0->immI32 >= 0) return c0->immI32;
-    } else if (d->op == il::Op::UShr && d->operands.size() == 2) {
-        const il::Instruction* s = values.defIs(d->operands[1], il::Op::ConstI32);
-        if (s != nullptr) {
-            const uint32_t sh = static_cast<uint32_t>(s->immI32) & 31u;
-            if (sh >= 1u) return static_cast<int32_t>(0xFFFFFFFFu >> sh);
-        }
+    if (const auto r = i32Interval(values, v); r && r->lo >= 0 && r->hi <= INT32_MAX) {
+        return static_cast<int32_t>(r->hi);
     }
     return std::nullopt;
 }

@@ -1,0 +1,8 @@
+rgba-gray: 221267
+clamp-i32: 0,0,0,0,1,127,255,255,255,255
+clamp-f64: 0,0,0,0,0,2,2,4,254,255,0,255
+boxblur: 2458052
+verts: -2.1250,-7.2500,1.6875
+neg-zero: 23
+pause-hot: 1000
+pause-err: TypeError

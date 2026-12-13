@@ -90,14 +90,23 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
         math.pinned = true;
         return math;
     }
-    if (module_.atomicsPinned && inst.operands.size() >= 3) {
+    if (module_.atomicsPinned && !inst.operands.empty()) {
         const il::Instruction* recvDef = refs.def(inst.operands[0]);
         if (recvDef != nullptr && recvDef->op == il::Op::GlobalGet &&
             recvDef->keyIndex < module_.keyConstants.size() &&
             module_.keyConstants[recvDef->keyIndex] == "Atomics") {
             const std::string& key = module_.keyConstants[inst.keyIndex];
             if (const std::optional<il::AtomicOp> aop = pinnedAtomicsOpNamed(key, inst.operands.size() - 1)) {
-                bool typesOk = refs.type(inst.operands[1]) == il::Type::Dynamic;
+                if (*aop == il::AtomicOp::Pause) {
+                    SitePlan atom;
+                    atom.kind = SiteKind::AtomicsCall;
+                    atom.block = block;
+                    atom.index = index;
+                    atom.intrinsic = static_cast<int32_t>(*aop);
+                    atom.pinned = true;
+                    return atom;
+                }
+                bool typesOk = inst.operands.size() >= 3 && refs.type(inst.operands[1]) == il::Type::Dynamic;
                 for (size_t i = 2; typesOk && i < inst.operands.size(); ++i) {
                     const il::Type t = refs.type(inst.operands[i]);
                     if (t != il::Type::Dynamic && t != il::Type::I32) typesOk = false;

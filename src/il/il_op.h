@@ -980,6 +980,7 @@ enum class AtomicOp : uint8_t {
     Xor = 6,
     Exchange = 7,
     CompareExchange = 8,
+    Pause = 9,
 };
 inline constexpr int32_t encodeTypedAtomic(AtomicOp op, int32_t taKind) {
     return (static_cast<int32_t>(op) << 4) | (taKind & 0xF);

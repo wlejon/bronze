@@ -636,16 +636,42 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             if (!need(3)) return false;
             const auto kind = static_cast<int>(inst.imm_i64);
             if (kind > BRONZE_ABI_TA_KIND_FLOAT64) return inst_error(inst, "typed.store of an element kind it has no form for");
+            Value* data = view_data(b, object_address(b, bits(0)));
+            Value* idx64 = b.build_zext_i64(i32(1));
+            if (kind == BRONZE_ABI_TA_KIND_UINT8CLAMPED) {
+                Value* iv = nullptr;
+                if (opd[2]->type() == Type::i32()) {
+                    iv = opd[2];
+                } else if (opd[2]->type() == Type::f64() && opd[2]->is_instruction()) {
+                    const Instruction* d2 = opd[2]->defining_instruction();
+                    if (d2 && d2->opcode() == Opcode::sitofp_f64_i32 && d2->operand_count() == 1 &&
+                        d2->operand(0) && d2->operand(0)->type() == Type::i32()) {
+                        iv = d2->operand(0);
+                    }
+                }
+                if (iv) {
+                    Value* zero = b.build_iconst_i32(0);
+                    Value* c255 = b.build_iconst_i32(255);
+                    Value* hi = b.build_select(b.build_sgt(iv, c255), c255, iv);
+                    Value* clamped = b.build_select(b.build_slt(hi, zero), zero, hi);
+                    with_alias_class(b.build_store_indexed(Type::i8(), data, idx64, 1, clamped),
+                                     kTypedElementAliasClass);
+                    return true;
+                }
+            }
             const bool f64 = kind == BRONZE_ABI_TA_KIND_FLOAT32 || kind == BRONZE_ABI_TA_KIND_FLOAT64 ||
                              kind == BRONZE_ABI_TA_KIND_UINT8CLAMPED;
-            view_element_store(b, view_data(b, object_address(b, bits(0))), b.build_zext_i64(i32(1)), kind,
-                               f64 ? ensure_type(opd[2], Type::f64(), b) : i32(2));
+            view_element_store(b, data, idx64, kind, f64 ? ensure_type(opd[2], Type::f64(), b) : i32(2));
             return true;
         }
         // f64|i32|void = typed.atomic %ta, %i[, %v[, %rep]], <encoded>:
         // sequentially-consistent CPU atomic on an Int32Array or Uint32Array element.
         case BronzeOp::TypedAtomic: {
             const int subop = static_cast<int>((inst.imm_i64 >> 4) & 0xF);
+            if (subop == 9) {
+                b.build_cpu_pause();
+                return true;
+            }
             const int kind = static_cast<int>(inst.imm_i64 & 0xF);
             if (kind != BRONZE_ABI_TA_KIND_INT32 && kind != BRONZE_ABI_TA_KIND_UINT32) {
                 return inst_error(inst, "typed.atomic requires Int32 or Uint32 element kind");
