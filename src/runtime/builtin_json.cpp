@@ -40,6 +40,22 @@ namespace {
 
 bool isCallable(Value v) { return rtIsCallableValue(v); }
 
+// A number's whole text [p, end) as a double, false where it is not one.
+// libc++ reads floating point in from_chars from LLVM 20 on: the older one
+// Xcode ships resolves the call to its deleted bool overload, and there the
+// caller's strtod reads every number.
+bool decimalFromChars(const char* p, const char* end, double& d) {
+#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000
+    (void)p;
+    (void)end;
+    (void)d;
+    return false;
+#else
+    auto [ptr, ec] = std::from_chars(p, end, d);
+    return ec == std::errc{} && ptr == end;
+#endif
+}
+
 // Direct zero-AST streaming JSON parser over raw Latin-1 (`uint8_t`) or
 // UTF-16 (`uint16_t`) code units. Preserves exact RFC 8259 / ECMA-262 25.5.1
 // grammar and error handling while constructing Bronze JS values directly,
@@ -352,8 +368,7 @@ private:
         double d = 0.0;
         if constexpr (sizeof(CharT) == 1) {
             const char* p = reinterpret_cast<const char*>(data_ + start);
-            auto [ptr, ec] = std::from_chars(p, p + len, d);
-            if (ec != std::errc{} || ptr != p + len) {
+            if (!decimalFromChars(p, p + len, d)) {
                 std::string tmp(p, len);
                 d = std::strtod(tmp.c_str(), nullptr);
             }
@@ -366,8 +381,7 @@ private:
                 buf = heapBuf.data();
             }
             for (size_t i = 0; i < len; ++i) buf[i] = static_cast<char>(data_[start + i]);
-            auto [ptr, ec] = std::from_chars(buf, buf + len, d);
-            if (ec != std::errc{} || ptr != buf + len) {
+            if (!decimalFromChars(buf, buf + len, d)) {
                 if (len < sizeof(stackBuf)) buf[len] = '\0';
                 d = std::strtod(len < sizeof(stackBuf) ? stackBuf : heapBuf.c_str(), nullptr);
             }
