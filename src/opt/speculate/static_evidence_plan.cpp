@@ -186,33 +186,37 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
         uint8_t valTag = TagUnknown;
         bool tagConflict = false;
     };
-    auto isStepOf = [&](auto& self, ValueId v, ValueId targetPhi, bool wantInt, int depth) -> bool {
+    auto isStepOf = [&](auto& self, ValueId v, ValueId targetPhi, bool wantInt, int depth,
+                        ValueId* seen, size_t& seenCount) -> bool {
         if (v == targetPhi) return true;
-        if (depth <= 0 || v >= n) return false;
+        if (v >= n) return false;
         const uint8_t st = out.valTag[v];
         if (wantInt ? (st == TagProvenInt) : isNumericOrLikely(st)) return true;
         const il::Instruction* sd = defs[v];
         if (sd == nullptr) {
+            for (size_t si = 0; si < seenCount; ++si) if (seen[si] == v) return true;
+            if (depth <= 0 || seenCount >= 32) return false;
             auto pit = phiIn.find(v);
             if (pit == phiIn.end() || pit->second.empty() || pit->second.size() > 4) return false;
+            seen[seenCount++] = v;
             for (ValueId in : pit->second) {
-                if (in == v) continue;
-                if (!self(self, in, targetPhi, wantInt, depth - 1)) return false;
+                if (in != v && !self(self, in, targetPhi, wantInt, depth - 1, seen, seenCount)) return false;
             }
             return true;
         }
+        if (depth <= 0) return false;
         if ((sd->op == il::Op::ToNumeric || sd->op == il::Op::NumericStep) && !sd->operands.empty()) {
-            return self(self, sd->operands[0], targetPhi, wantInt, depth - 1);
+            return self(self, sd->operands[0], targetPhi, wantInt, depth - 1, seen, seenCount);
         }
         if ((sd->op == il::Op::Add || sd->op == il::Op::Sub || (!wantInt && sd->op == il::Op::Mul)) &&
             sd->operands.size() == 2) {
             const ValueId a = sd->operands[0], b = sd->operands[1];
-            const auto okOther = [&](ValueId o) {
+            auto ok = [&](ValueId o) {
                 const uint8_t ot = o < n ? out.valTag[o] : static_cast<uint8_t>(TagUnknown);
                 return wantInt ? (ot == TagProvenInt) : isNumericOrLikely(ot);
             };
-            if (self(self, a, targetPhi, wantInt, depth - 1) && okOther(b)) return true;
-            if (sd->op != il::Op::Sub && self(self, b, targetPhi, wantInt, depth - 1) && okOther(a)) return true;
+            if (self(self, a, targetPhi, wantInt, depth - 1, seen, seenCount) && ok(b)) return true;
+            if (sd->op != il::Op::Sub && self(self, b, targetPhi, wantInt, depth - 1, seen, seenCount) && ok(a)) return true;
         }
         return false;
     };
@@ -368,8 +372,10 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 idxIntOk = false;
                                 continue;
                             }
-                            if (idxIntOk && !isStepOf(isStepOf, src, bp.id, true, 5)) idxIntOk = false;
-                            if (numPhiOk && !isStepOf(isStepOf, src, bp.id, false, 5)) numPhiOk = false;
+                            ValueId seenInt[32], seenNum[32];
+                            size_t seenIntN = 0, seenNumN = 0;
+                            if (idxIntOk && !isStepOf(isStepOf, src, bp.id, true, 24, seenInt, seenIntN)) idxIntOk = false;
+                            if (numPhiOk && !isStepOf(isStepOf, src, bp.id, false, 24, seenNum, seenNumN)) numPhiOk = false;
                         }
                         if (idxIntOk && sawSeedInt) setTag(bp.id, TagProvenInt);
                         else if (allNum || (numPhiOk && sawSeedNum)) setTag(bp.id, TagProvenDouble);
@@ -560,7 +566,10 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                             setTag(r, TagNonNumeric);
                                         } else if (!it->second.sawKnownNonNum && it->second.numTagMask != 0 &&
                                                    !out.hasBigInt) {
-                                            setTag(r, TagLikelyNum);
+                                            setTag(r, !it->second.nonNum
+                                                          ? (it->second.numTagMask == kTagInt ? TagProvenInt
+                                                                                              : TagProvenDouble)
+                                                          : TagLikelyNum);
                                         }
                                     }
                                 }
@@ -575,7 +584,10 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                         setTag(r, TagNonNumeric);
                                     } else if (!it->second.sawKnownNonNum && it->second.numTagMask != 0 &&
                                                !out.hasBigInt) {
-                                        setTag(r, TagLikelyNum);
+                                        setTag(r, !it->second.nonNum
+                                                      ? (it->second.numTagMask == kTagInt ? TagProvenInt
+                                                                                          : TagProvenDouble)
+                                                      : TagLikelyNum);
                                     }
                                 }
                             }

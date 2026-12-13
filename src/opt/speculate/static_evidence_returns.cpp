@@ -265,7 +265,10 @@ void StaticEvidence::propagateCallArgFacts() {
     for (size_t f = 0; f < numFns; ++f) {
         const il::Function& fn = module_.functions[f];
         if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
-        if (eligible_[f] || (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) scanCaller[f] = 1;
+        if (eligible_[f] || (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0 ||
+            ctorToClass_.find(static_cast<uint32_t>(f)) != ctorToClass_.end()) {
+            scanCaller[f] = 1;
+        }
     }
     // Also scan every eligible function's transitive callers (up to 5 hops,
     // including closure-factory methods) so argument TypedArrays and closure
@@ -313,13 +316,68 @@ void StaticEvidence::propagateCallArgFacts() {
         if (!changed) break;
     }
 
+    struct PropNumRefine {
+        uint32_t seenWrites = 0;
+        uint8_t mask = 0;
+        bool bad = false;
+    };
     for (int round = 0; round < 5; ++round) {
         std::unordered_map<uint64_t, ArgFact> nextFacts;
         std::unordered_map<uint64_t, ClosureEnvSlotFact> nextClosureEnv;
+        std::unordered_map<uint32_t, PropNumRefine> propRefine;
         for (size_t f = 0; f < numFns; ++f) {
             if (!scanCaller[f]) continue;
             const il::Function& fn = module_.functions[f];
             const FunctionFacts facts = analyzeFunction(static_cast<uint32_t>(f));
+            // Collect property write numeric tags and refresh numeric return tags.
+            uint8_t retNum = TagUnknown;
+            bool retNumOk = !facts.hasBigInt;
+            bool anyRet = false;
+            auto tagOf = [&](ValueId v) -> uint8_t {
+                return v < facts.valTag.size() ? facts.valTag[v] : static_cast<uint8_t>(TagUnknown);
+            };
+            for (const il::Block& b : fn.blocks) {
+                for (const il::Instruction& inst : b.instructions) {
+                    if (inst.op == il::Op::PropSet && inst.operands.size() >= 2 &&
+                        inst.keyIndex < module_.keyConstants.size()) {
+                        auto pfit = propFacts_.find(inst.keyIndex);
+                        if (pfit != propFacts_.end() && !pfit->second.sawKnownNonNum) {
+                            PropNumRefine& pr = propRefine[inst.keyIndex];
+                            ++pr.seenWrites;
+                            const uint8_t vt = tagOf(inst.operands[1]);
+                            if (vt == TagProvenInt) pr.mask |= kTagInt;
+                            else if (vt == TagProvenDouble) pr.mask |= kTagDouble;
+                            else pr.bad = true;
+                        }
+                    } else if (inst.op == il::Op::ObjectLiteral && inst.immI32 >= 0 &&
+                               static_cast<size_t>(inst.immI32) < module_.objectLiterals.size()) {
+                        const auto& keys = module_.objectLiterals[inst.immI32].keys;
+                        for (size_t k = 0; k < keys.size() && k < inst.operands.size(); ++k) {
+                            auto pfit = propFacts_.find(keys[k]);
+                            if (pfit == propFacts_.end() || pfit->second.sawKnownNonNum) continue;
+                            PropNumRefine& pr = propRefine[keys[k]];
+                            ++pr.seenWrites;
+                            const uint8_t vt = tagOf(inst.operands[k]);
+                            if (vt == TagProvenInt) pr.mask |= kTagInt;
+                            else if (vt == TagProvenDouble) pr.mask |= kTagDouble;
+                            else pr.bad = true;
+                        }
+                    } else if (inst.op == il::Op::Ret && !inst.operands.empty() && retNumOk) {
+                        anyRet = true;
+                        const uint8_t vt = tagOf(inst.operands[0]);
+                        if (vt == TagProvenInt || vt == TagProvenDouble) {
+                            if (retNum == TagUnknown) retNum = vt;
+                            else if (retNum != vt) retNum = TagProvenDouble;
+                        } else {
+                            retNumOk = false;
+                        }
+                    }
+                }
+            }
+            if (anyRet && retNumOk && (retNum == TagProvenInt || retNum == TagProvenDouble) &&
+                f < fnReturnNumTag_.size()) {
+                fnReturnNumTag_[f] = retNum;
+            }
             std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
             for (const il::Block& b : fn.blocks) {
                 for (const il::Instruction& inst : b.instructions) {
@@ -436,8 +494,10 @@ void StaticEvidence::propagateCallArgFacts() {
                         if (cf.blocks.empty() || pIdx >= cf.params.size()) break;
                         const ValueId arg = inst.operands[a];
                         // A self-recursive passthrough of parameter pIdx adds no new
-                        // value beyond what external callers supply.
-                        if (callee == f && arg == static_cast<ValueId>(pIdx)) continue;
+                        // value beyond what external callers supply. On round 0,
+                        // skip self-recursive edges so external caller facts seed
+                        // the fixpoint before recursive bodies are evaluated.
+                        if (callee == f && (round == 0 || arg == static_cast<ValueId>(pIdx))) continue;
                         const uint64_t key = (uint64_t{callee} << 32) | static_cast<uint32_t>(pIdx);
                         ArgFact& af = nextFacts[key];
                         ++af.calls;
@@ -491,7 +551,9 @@ void StaticEvidence::propagateCallArgFacts() {
                         }
                         const uint8_t avt =
                             arg < facts.valTag.size() ? facts.valTag[arg] : static_cast<uint8_t>(TagUnknown);
-                        if ((avt == TagProvenInt || avt == TagProvenDouble) && !af.numTagConflict) {
+                        if (callee == f && avt == TagUnknown && !argNonNum) {
+                            // Defer self-recursive unknown args until external caller facts settle.
+                        } else if ((avt == TagProvenInt || avt == TagProvenDouble) && !af.numTagConflict) {
                             if (af.numTag == TagUnknown) af.numTag = avt;
                             else if (af.numTag != avt) af.numTag = TagProvenDouble;
                         } else {
@@ -500,6 +562,14 @@ void StaticEvidence::propagateCallArgFacts() {
                         }
                     }
                 }
+            }
+        }
+        for (const auto& [keyIdx, pr] : propRefine) {
+            auto pfit = propFacts_.find(keyIdx);
+            if (pfit == propFacts_.end() || pfit->second.sawKnownNonNum) continue;
+            if (!pr.bad && pr.mask != 0 && pr.seenWrites == pfit->second.writes) {
+                pfit->second.numTagMask = pr.mask;
+                pfit->second.nonNum = false;
             }
         }
         paramFacts_ = std::move(nextFacts);
