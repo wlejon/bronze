@@ -44,6 +44,7 @@ std::optional<int32_t> staticIndexKey(const std::string& k) {
 StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) const {
     const il::Function& fn = module_.functions[fnIndex];
     FunctionFacts out;
+    out.fnIndex = fnIndex;
     out.hasBigInt = fnIndex < fnHasBigInt_.size() && fnHasBigInt_[fnIndex] != 0;
     out.isHelper = fnIndex < isHelper_.size() && isHelper_[fnIndex] != 0;
     out.calledInLoop = fnIndex < calledInLoop_.size() && calledInLoop_[fnIndex] != 0;

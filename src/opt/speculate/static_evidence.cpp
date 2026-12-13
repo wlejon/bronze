@@ -73,6 +73,7 @@ StaticEvidence::StaticEvidence(const il::Module& module, uint32_t maxKernels, bo
     scanConstructorsAndReturns();
     selectEligibleFunctions();
     propagateCallArgFacts();
+    finalizeClosedShapes();
 }
 
 int32_t StaticEvidence::typedArrayKindForName(const std::string& name) const {
@@ -820,10 +821,17 @@ void StaticEvidence::selectEligibleFunctions() {
 }
 
 std::set<std::string> StaticEvidence::provenNumberSlotKeys() const {
+    std::unordered_set<uint32_t> ctorFieldKeys;
+    for (const StaticClass& sc : staticClasses_) {
+        if (sc.ctorFn < module_.functions.size() && sc.instantiated) {
+            for (uint32_t ki : sc.orderedKeys) ctorFieldKeys.insert(ki);
+        }
+    }
     std::set<std::string> out;
     for (const auto& [keyIdx, pf] : propFacts_) {
         if (keyIdx >= module_.keyConstants.size()) continue;
-        if (pf.writes < 2 || pf.nonNum || pf.sawKnownNonNum || pf.protoOrAccessor || pf.numTagMask == 0) {
+        const uint32_t minWrites = ctorFieldKeys.count(keyIdx) != 0 ? 1u : 2u;
+        if (pf.writes < minWrites || pf.nonNum || pf.sawKnownNonNum || pf.protoOrAccessor || pf.numTagMask == 0) {
             continue;
         }
         const std::string& name = module_.keyConstants[keyIdx];

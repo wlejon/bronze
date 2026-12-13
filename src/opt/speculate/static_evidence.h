@@ -85,6 +85,7 @@ public:
         bool isHelper = false;
         bool calledInLoop = false;
         bool allowAnyBlock = false;
+        uint32_t fnIndex = kNoFunction;
         uint32_t blockCount = 0;
         std::vector<il::Type> types;        // by ValueId
         std::vector<uint8_t> inLoop;        // by BlockId
@@ -159,6 +160,8 @@ private:
         std::unordered_map<uint32_t, uint32_t> methods;
         bool hasSubclasses = false;
         bool instantiated = false;
+        bool closedShape = false;
+        std::string protoName;
     };
 
     struct PropFact {
@@ -218,6 +221,8 @@ private:
                             const std::vector<uint8_t>& installedAsMethod);
     void populateClassChildFields();
     void populateClassMethods();
+    void finalizeClosedShapes();
+    std::string closedShapeName(StaticClassId cid) const;
     void propagateStaticClassInFunction(uint32_t fnIndex,
                                         const std::vector<const il::Instruction*>& defs,
                                         const std::vector<int32_t>& depths,
