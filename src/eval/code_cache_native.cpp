@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
@@ -80,7 +81,21 @@ struct NativeBuildJob {
     std::string entryText;
     EvalOptions options;
     bronze::eval::detail::CompileInputs inputs;
+    std::chrono::steady_clock::time_point readyAt{};
 };
+
+std::chrono::milliseconds nativeBuildGraceDelay(size_t functionCount) {
+    if (const char* env = std::getenv("BRONZE_CODE_CACHE_NATIVE_DELAY_MS")) {
+        char* end = nullptr;
+        long ms = std::strtol(env, &end, 10);
+        if (end && end != env && ms >= 0) return std::chrono::milliseconds(ms);
+    }
+    // Small scripts (<= 64 functions) compile their native image in ~15 ms with
+    // minimal CPU overhead; large multi-module app bundles wait past initial
+    // first-frame startup so speculative AOT never contends with boot.
+    if (functionCount > 0 && functionCount <= 64) return std::chrono::milliseconds(0);
+    return std::chrono::milliseconds(500);
+}
 
 bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* cancel = nullptr) {
     const auto cancelled = [&] { return cancel && cancel->load(std::memory_order_acquire); };
@@ -201,6 +216,21 @@ struct NativeBuilder {
                 queue.clear();
                 return;
             }
+            // Defer speculative background AOT builds past initial app boot so
+            // they neither contend for CPU with first-frame startup nor stall
+            // short-lived headless/CLI exits. Draining (`waitAllOnStop`) skips
+            // the grace wait immediately.
+            if (!stopping && !queue.empty()) {
+                const auto readyAt = queue.front().readyAt;
+                if (std::chrono::steady_clock::now() < readyAt) {
+                    cv.wait_until(lock, readyAt, [&] { return stopping; });
+                    if (stopping && !waitAllOnStop) {
+                        queue.clear();
+                        return;
+                    }
+                    if (queue.empty()) continue;
+                }
+            }
             NativeBuildJob job = std::move(queue.front());
             queue.pop_front();
             busy = true;
@@ -294,7 +324,8 @@ void invalidateNativeModule(const std::string& dir, const Digest& key) {
 
 void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const Digest& key,
                                const std::string& resName, std::string_view entryText,
-                               const EvalOptions& options, const bronze::eval::detail::CompileInputs& inputs) {
+                               const EvalOptions& options, const bronze::eval::detail::CompileInputs& inputs,
+                               size_t functionCount) {
 #if defined(BRONZE_EMBED_SHARED_BUILD)
     if (!nativeCodeCacheEnabled() || dir.empty()) return;
     uint64_t bzcChecksum = 0;
@@ -333,6 +364,7 @@ void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const 
 
     std::lock_guard<std::mutex> lock(b.mutex);
     if (b.stopping) return;
+    job.readyAt = std::chrono::steady_clock::now() + nativeBuildGraceDelay(functionCount);
     b.queue.push_back(std::move(job));
     if (!b.worker.joinable()) {
         b.worker = std::thread([&b] { b.run(); });
@@ -346,6 +378,7 @@ void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const 
     (void)entryText;
     (void)options;
     (void)inputs;
+    (void)functionCount;
 #endif
 }
 

@@ -679,8 +679,9 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
             armWarmList(res->program, options.codeCacheDir, *key, /*hit=*/true);
             if (persistentForNative && res->program && !diags.hasErrors()) {
                 ensureAtExitCompileStop();
+                const size_t fnCount = res->program->mirModule() ? res->program->mirModule()->function_count() : 0;
                 cache::scheduleNativeModuleBuild(options.codeCacheDir, options.codeCacheMaxBytes, *key,
-                                                 res->resName, entryText, options, in);
+                                                 res->resName, entryText, options, in, fnCount);
             }
             finishScript(*res, diags, hit.sources);
             reportProgress(options, "done", 1.0);
@@ -703,8 +704,9 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
             armWarmList(res->program, options.codeCacheDir, *key, /*hit=*/false);
             if (persistentForNative && res->program && !deps.usedCustomLoader && !diags.hasErrors()) {
                 ensureAtExitCompileStop();
+                const size_t fnCount = res->program->mirModule() ? res->program->mirModule()->function_count() : 0;
                 cache::scheduleNativeModuleBuild(options.codeCacheDir, options.codeCacheMaxBytes, *key,
-                                                 res->resName, entryText, options, in);
+                                                 res->resName, entryText, options, in, fnCount);
             }
         }
     }
