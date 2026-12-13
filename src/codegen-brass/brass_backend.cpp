@@ -395,8 +395,10 @@ void BrassBackend::setOptimizationOptions(il2mir::TranslatorOptions& options, bo
     options.enable_optimizations = optimize;
     options.enable_inlining = optimize;
     options.inline_leaf_only = true;
-    options.enable_parallel_loops = false;
-    options.parallel_threshold = 1000;
+    const char* par_env = std::getenv("BRONZE_PARALLEL_LOOPS");
+    const bool par_disabled = (par_env != nullptr && par_env[0] == '0' && par_env[1] == '\0');
+    options.enable_parallel_loops = optimize && !par_disabled;
+    options.parallel_threshold = 262144;
     options.enable_sroa = true;
     options.enable_gvn = true;
     options.enable_sccp = true;
