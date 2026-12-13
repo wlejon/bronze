@@ -844,8 +844,11 @@
  */
 #define BRONZE_ABI_BRASS_PLAIN_SYMBOLS(Y) \
     Y(brass_parallel_for) \
+    Y(brass_parallel_for_multi) \
     Y(brass_parallel_reduce_i64) \
     Y(brass_parallel_reduce_f64) \
+    Y(brass_parallel_reduce_slot_i64) \
+    Y(brass_parallel_reduce_slot_f64) \
     Y(brass_parallel_alloc_context) \
     Y(brass_parallel_free_context) \
     Y(brass_sin_f64) \
