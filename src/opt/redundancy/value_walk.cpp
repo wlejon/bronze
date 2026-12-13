@@ -832,6 +832,15 @@ void ValueWalk::forwardLiteral(const il::Instruction& inst) {
         const uint32_t cap = lit.inlineSlots <= BRONZE_ABI_OBJ_INLINE_SLOTS
                                  ? BRONZE_ABI_OBJ_INLINE_SLOTS
                                  : std::min<uint32_t>(lit.inlineSlots, BRONZE_ABI_OBJ_OVERFLOW_SLOT);
+        {
+            Location shapeLoc;
+            shapeLoc.place = Place::Shape;
+            shapeLoc.base = inst.result;
+            Access shapeRead;
+            shapeRead.locs = il::Loc::Shapes;
+            shapeRead.where = shapeLoc;
+            exprs_.add(loadKey(Op::ObjectLiteral, il::Type::Dynamic, shapeLoc), inst.result, shapeRead, true);
+        }
         for (uint32_t i = 0; i < inst.operands.size(); ++i) {
             Location where;
             where.place = Place::Slot;

@@ -479,6 +479,31 @@ std::optional<bool> knownHasOwnResult(const il::Instruction& inst, const FactEnv
     if (const auto byObj = facts.knownHasOwn(load->operands[0], inst.keyIndex, inst.immI32)) {
         return byObj;
     }
+    if (const il::Instruction* litObj = values.defIs(load->operands[0], Op::ObjectLiteral);
+        litObj != nullptr && litObj->immI32 >= 0 &&
+        static_cast<size_t>(litObj->immI32) < module.objectLiterals.size()) {
+        Location shapeLoc;
+        shapeLoc.place = Place::Shape;
+        shapeLoc.base = load->operands[0];
+        if (exprs.lookup(loadKey(Op::ObjectLiteral, Type::Dynamic, shapeLoc)).value == load->operands[0]) {
+            const il::Module::ObjectLiteral& lit = module.objectLiterals[static_cast<size_t>(litObj->immI32)];
+            const uint32_t expectedSlot = static_cast<uint32_t>(inst.immI32 >> il::kHasOwnSlotShift);
+            const bool write = (inst.immI32 & il::kHasOwnWrite) != 0;
+            const bool number = (inst.immI32 & il::kHasOwnNumber) != 0;
+            if (lit.keys.size() == litObj->operands.size() && expectedSlot < lit.keys.size() &&
+                lit.keys[expectedSlot] == inst.keyIndex) {
+                if ((!write && !number) || (write && number)) return true;
+                if (!write && number) {
+                    Location slotLoc;
+                    slotLoc.place = Place::Slot;
+                    slotLoc.base = load->operands[0];
+                    slotLoc.a = static_cast<int64_t>(expectedSlot);
+                    const ValueId curVal = exprs.lookup(loadKey(Op::SlotLoad, Type::Dynamic, slotLoc)).value;
+                    if (curVal != kNoValue && knownNumber(facts, values, curVal)) return true;
+                }
+            }
+        }
+    }
     const std::optional<std::vector<uint32_t>> cells = shapeSetOfLoad(*load, inst.operands[0], facts, exprs);
     if (!cells || cells->empty() || inst.keyIndex >= module.keyConstants.size()) return std::nullopt;
     const std::string& key = module.keyConstants[inst.keyIndex];

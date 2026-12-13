@@ -410,6 +410,14 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
                     break;
                 }
             } else {
+                const bool hasAnyObjStore = [&]() {
+                    for (const UseSite& u : defs.uses(v)) {
+                        if (!cfg.reachable(u.block) || exit[u.block]) continue;
+                        const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
+                        if (isPrivateStore(uInst)) return true;
+                    }
+                    return false;
+                }();
                 for (const UseSite& u : defs.uses(v)) {
                     if (!cfg.reachable(u.block) || exit[u.block]) continue;
                     if (u.kind != UseSite::Kind::Operand || u.slot != 0) {
@@ -418,6 +426,18 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
                     }
                     const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
                     if (isPrivateStore(uInst)) continue;
+                    if (!hasAnyObjStore && uInst.op == Op::SlotLoad && uInst.result != kNoValue &&
+                        uInst.type == il::Type::Dynamic && uInst.operands.size() == 1 &&
+                        uInst.immI32 >= 0 && static_cast<size_t>(uInst.immI32) < allocInst.operands.size()) {
+                        const ValueId fieldVal = allocInst.operands[static_cast<size_t>(uInst.immI32)];
+                        const bool numsOk = uInst.boxType != il::Type::F64 ||
+                                            isKnownNumberValue(fn, defs, dom, u.block, fieldVal);
+                        if (numsOk && defs.type(fieldVal) == il::Type::Dynamic &&
+                            valueReaches(cfg, dom, b, u.block)) {
+                            localElemRepl.emplace_back(uInst.result, fieldVal);
+                            continue;
+                        }
+                    }
                     if (uInst.op != Op::LoadShape || uInst.result == kNoValue) {
                         ok = false;
                         break;

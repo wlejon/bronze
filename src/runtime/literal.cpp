@@ -7,6 +7,7 @@
 #include "runtime/profile.h"
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
+#include "runtime/slot_repr.h"
 
 namespace bronze::runtime {
 
@@ -45,6 +46,32 @@ uint64_t bronze_object_literal(uint64_t* cache, uint32_t inlineSlots, uint32_t c
                                uint64_t numbers) {
     recordHelperCall("bronze_object_literal");
     Shape* root = inlineSlots == 0 ? rtPlainObjectShape() : rtPlainObjectShapeSized(inlineSlots);
+    if (cache != nullptr && cache[0] == reinterpret_cast<uint64_t>(root) && cache[1] != 0) {
+        Shape* cached = reinterpret_cast<Shape*>(cache[1]);
+        bool reprOk = true;
+        if (cached->double_slots != 0) {
+            for (uint32_t i = 0; i < count; ++i) {
+                if (cached->slotIsDouble(i) && !slotReprAcceptsValue(Value(argv[i]))) {
+                    reprOk = false;
+                    break;
+                }
+            }
+        }
+        if (reprOk) {
+            ObjectHeader* obj = ObjectHeader::create(rtHeap(), rtArena(), cached);
+            // argv is a GC-scanned stack block; re-read argv[i] after allocation.
+            HeapValue* slots = obj->slotsData();
+            if (cached->double_slots == 0) {
+                for (uint32_t i = 0; i < count; ++i) slots[i] = Value(argv[i]);
+            } else {
+                for (uint32_t i = 0; i < count; ++i) {
+                    const Value v(argv[i]);
+                    slots[i] = cached->slotIsDouble(i) ? slotReprCanonicalize(v) : v;
+                }
+            }
+            return Value::fromObject(obj).rawBits();
+        }
+    }
     Rooted<Value> obj{Value(inlineSlots == 0 ? bronze_create_object() : bronze_create_object_sized(inlineSlots))};
     // argv is a scanned block: each value is read after the define before it,
     // which may have collected.
