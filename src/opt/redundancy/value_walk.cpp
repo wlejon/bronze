@@ -117,6 +117,7 @@ private:
     void resolveUses(il::Instruction& inst);
     void visitTerminator(BlockId b, const il::Instruction& inst);
     void visitInstruction(BlockId b, size_t i);
+    void seedJoinBlock(BlockId b);
     // Records that instruction `i` of `b` is redundant: its result is `by`.
     void replace(BlockId b, size_t i, ValueId by);
     bool lookupAndRecord(BlockId b, size_t i, const il::Effects& e);
@@ -204,8 +205,168 @@ void ValueWalk::visitBlock(BlockId b) {
         fact.other = resolve(fact.other);
         facts_.add(fact);
     }
+    seedJoinBlock(b);
     const size_t n = fn_.blocks[b].instructions.size();
     for (size_t i = 0; i < n; ++i) visitInstruction(b, i);
+}
+
+void ValueWalk::seedJoinBlock(BlockId b) {
+    const auto& in = cfg_.inEdges(b);
+    if (in.size() < 2 || dom_.idom(b) == kNoBlock || cfg_.throwReaches(dom_.idom(b), b)) return;
+    std::vector<BlockId> preds;
+    preds.reserve(in.size());
+    for (const Edge& e : in) {
+        if (!cfg_.reachable(e.from) || edgeDead(e.from, b)) continue;
+        if (e.kind == EdgeKind::Throw || dom_.dominates(b, e.from)) return;
+        if (std::find(preds.begin(), preds.end(), e.from) == preds.end()) preds.push_back(e.from);
+    }
+    if (preds.size() < 2 || preds.size() > 8) return;
+
+    auto valueDomBlock = [&](ValueId v) -> BlockId {
+        const opt::DefSite ds = defs_.def(v);
+        if (ds.kind == opt::DefSite::Kind::Instruction || ds.kind == opt::DefSite::Kind::BlockParam) return ds.block;
+        return ds.kind == opt::DefSite::Kind::Param ? BlockId{0} : kNoBlock;
+    };
+    auto dominatesJoin = [&](ValueId v) {
+        const BlockId db = valueDomBlock(v);
+        return db != kNoBlock && db != b && dom_.dominates(db, b);
+    };
+
+    struct SlotEntry {
+        ValueId obj;
+        int32_t slot;
+        ValueId val;
+    };
+    struct ShapeEntry {
+        ValueId obj;
+        uint32_t cell;
+    };
+
+    auto collectPred = [&](BlockId p, std::vector<SlotEntry>& slots, std::vector<ShapeEntry>& shapes) {
+        // 1. Incoming single-pred shape fact (e.g. `ptr.eq shape, shape.cell k`
+        //    on the `stores` arm of a PropAdd diamond).
+        if (cfg_.inEdges(p).size() == 1) {
+            for (const Fact& f : entryFacts(fn_, cfg_, defs_, p)) {
+                if (f.kind == FactKind::Shape && f.holds && f.value != kNoValue) {
+                    const ValueId obj = resolve(f.value);
+                    if (dominatesJoin(obj)) shapes.push_back({obj, static_cast<uint32_t>(f.imm)});
+                }
+            }
+            const Edge& pe = cfg_.inEdges(p)[0];
+            if (pe.kind == EdgeKind::BranchThen && !fn_.blocks[pe.from].instructions.empty()) {
+                const il::Instruction& br = fn_.blocks[pe.from].instructions.back();
+                if (br.op == Op::Branch && !br.operands.empty()) {
+                    const il::Instruction* cmp = defs_.defInstIs(fn_, resolve(br.operands[0]), Op::PtrEq);
+                    if (cmp != nullptr && cmp->operands.size() == 2) {
+                        for (int flip = 0; flip < 2; ++flip) {
+                            const ValueId sv = resolve(cmp->operands[flip ? 1 : 0]);
+                            const il::Instruction* sc = defs_.defInstIs(fn_, resolve(cmp->operands[flip ? 0 : 1]),
+                                                                       Op::ShapeCell);
+                            if (sc == nullptr) continue;
+                            const uint32_t cid = static_cast<uint32_t>(sc->immI32);
+                            for (const UseSite& u : defs_.uses(sv)) {
+                                if (u.kind != UseSite::Kind::Operand || u.slot != 1) continue;
+                                const il::Instruction& ct = fn_.blocks[u.block].instructions[u.inst];
+                                if (ct.op != Op::CreateThis || ct.result == kNoValue) continue;
+                                if (!dom_.dominates(u.block, p)) continue;
+                                // Verify no Shapes write along single-pred chain from u.block to p.
+                                bool clean = true;
+                                BlockId cur = pe.from;
+                                for (int hops = 0; hops < 8 && clean; ++hops) {
+                                    const size_t start = (cur == u.block) ? (u.inst + 1) : 0;
+                                    const auto& insts = fn_.blocks[cur].instructions;
+                                    for (size_t k = start; k < insts.size(); ++k) {
+                                        if (il::effectsOf(insts[k]).writes.intersects(il::Loc::Shapes)) {
+                                            clean = false;
+                                            break;
+                                        }
+                                    }
+                                    if (cur == u.block) break;
+                                    if (cfg_.inEdges(cur).size() != 1) {
+                                        clean = false;
+                                        break;
+                                    }
+                                    cur = cfg_.inEdges(cur)[0].from;
+                                }
+                                if (clean && dominatesJoin(ct.result)) shapes.push_back({ct.result, cid});
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // 2. Walk p's instructions for SlotStore / ShapeStore and invalidations.
+        for (const il::Instruction& inst : fn_.blocks[p].instructions) {
+            const il::Effects e = il::effectsOf(inst);
+            if (inst.op == Op::SlotStore && inst.operands.size() >= 2) {
+                const ValueId obj = resolve(inst.operands[0]);
+                const ValueId val = resolve(inst.operands[1]);
+                const int32_t slot = inst.immI32;
+                slots.erase(std::remove_if(slots.begin(), slots.end(),
+                                           [&](const SlotEntry& s) {
+                                               return s.slot == slot && alias_.mayAlias(s.obj, obj, nullptr);
+                                           }),
+                            slots.end());
+                if (dominatesJoin(obj) && dominatesJoin(val)) slots.push_back({obj, slot, val});
+            } else if (e.writes.intersects(il::Loc::Slots)) {
+                slots.clear();
+            }
+            if (inst.op == Op::ShapeStore && inst.operands.size() >= 2) {
+                const ValueId obj = resolve(inst.operands[0]);
+                const ValueId sv = resolve(inst.operands[1]);
+                shapes.erase(std::remove_if(shapes.begin(), shapes.end(),
+                                            [&](const ShapeEntry& s) { return alias_.mayAlias(s.obj, obj, nullptr); }),
+                             shapes.end());
+                const il::Instruction* sc = defs_.defInstIs(fn_, sv, Op::ShapeCell);
+                if (sc != nullptr && dominatesJoin(obj)) {
+                    shapes.push_back({obj, static_cast<uint32_t>(sc->immI32)});
+                }
+            } else if (e.writes.intersects(il::Loc::Shapes)) {
+                shapes.clear();
+            }
+        }
+    };
+
+    std::vector<SlotEntry> commonSlots;
+    std::vector<ShapeEntry> commonShapes;
+    collectPred(preds[0], commonSlots, commonShapes);
+    for (size_t pi = 1; pi < preds.size() && (!commonSlots.empty() || !commonShapes.empty()); ++pi) {
+        std::vector<SlotEntry> ps;
+        std::vector<ShapeEntry> psh;
+        collectPred(preds[pi], ps, psh);
+        commonSlots.erase(std::remove_if(commonSlots.begin(), commonSlots.end(),
+                                         [&](const SlotEntry& a) {
+                                             for (const SlotEntry& q : ps) {
+                                                 if (q.obj == a.obj && q.slot == a.slot && q.val == a.val) return false;
+                                             }
+                                             return true;
+                                         }),
+                          commonSlots.end());
+        commonShapes.erase(std::remove_if(commonShapes.begin(), commonShapes.end(),
+                                          [&](const ShapeEntry& a) {
+                                              for (const ShapeEntry& q : psh) {
+                                                  if (q.obj == a.obj && q.cell == a.cell) return false;
+                                              }
+                                              return true;
+                                          }),
+                           commonShapes.end());
+    }
+
+    for (const ShapeEntry& s : commonShapes) {
+        facts_.add(Fact{FactKind::Shape, true, s.obj, kNoValue, static_cast<int64_t>(s.cell), il::Loc::Shapes});
+    }
+    for (const SlotEntry& s : commonSlots) {
+        Access read;
+        read.locs = il::Loc::Slots;
+        read.where = {Place::Slot, s.obj, kNoValue, s.slot, 0};
+        read.immutable = false;
+        const il::Type t = defs_.type(s.val);
+        exprs_.add(loadKey(Op::SlotLoad, t, read.where), s.val, read, true);
+        ExprKey numKey = loadKey(Op::SlotLoad, t, read.where);
+        numKey.boxType = il::Type::F64;
+        exprs_.add(std::move(numKey), s.val, read, true);
+    }
 }
 
 void ValueWalk::visitTerminator(BlockId b, const il::Instruction& inst) {

@@ -104,26 +104,51 @@ ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOption
         });
         for (const ReprStats& s : each) stats.add(s);
     }
-    stats.redundancy.add(runRedundancyModule(module, cleanup));
+    RedundancyOptions preSinkCleanup = cleanup;
+    preSinkCleanup.removeUnnamedResumePoints = false;
+    stats.redundancy.add(runRedundancyModule(module, preSinkCleanup));
+    bool anySunk = false;
     if (threads <= 1) {
         for (size_t fnIdx : specFns) {
             il::Function& fn = module.functions[fnIdx];
             repr::PhaseContext ctx{module, fn, stats};
-            bool changed = repr::sinkAllocations(ctx);
-            changed |= repr::sinkBoxes(ctx);
+            const bool sunk = repr::sinkAllocations(ctx);
+            anySunk |= sunk;
+            bool changed = sunk | repr::sinkBoxes(ctx);
             if (changed) stats.deadRemoved += repr::removeDeadInstructions(fn);
         }
     } else {
         std::vector<ReprStats> each(n);
+        std::vector<uint8_t> sunkFlags(n, 0);
         const std::vector<size_t> order = heaviestFirst(weights);
         parallelForEach(order, threads, [&](size_t slot) {
             il::Function& fn = module.functions[specFns[slot]];
             repr::PhaseContext ctx{module, fn, each[slot]};
-            bool changed = repr::sinkAllocations(ctx);
-            changed |= repr::sinkBoxes(ctx);
+            const bool sunk = repr::sinkAllocations(ctx);
+            sunkFlags[slot] = sunk ? 1 : 0;
+            bool changed = sunk | repr::sinkBoxes(ctx);
             if (changed) each[slot].deadRemoved += repr::removeDeadInstructions(fn);
         });
         for (const ReprStats& s : each) stats.add(s);
+        for (uint8_t f : sunkFlags) {
+            if (f) {
+                anySunk = true;
+                break;
+            }
+        }
+    }
+    if (anySunk) {
+        stats.redundancy.add(runRedundancyModule(module, cleanup));
+        for (size_t fnIdx : specFns) {
+            il::Function& fn = module.functions[fnIdx];
+            repr::PhaseContext ctx{module, fn, stats};
+            if (repr::sinkBoxes(ctx)) stats.deadRemoved += repr::removeDeadInstructions(fn);
+        }
+    } else if (cleanup.removeUnnamedResumePoints) {
+        RedundancyOptions pruneOnly = cleanup;
+        pruneOnly.maxRounds = 0;
+        pruneOnly.hoistLoops = false;
+        stats.redundancy.add(runRedundancyModule(module, pruneOnly));
     }
     return stats;
 }

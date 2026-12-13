@@ -81,7 +81,12 @@ void FactEnv::killBy(const il::Effects& effects) {
     killLocs(effects.callsUnknown ? il::LocSet::all() : effects.writes);
 }
 
-void FactEnv::stepOver(const il::Instruction& inst) { killBy(il::effectsOf(inst)); }
+void FactEnv::stepOver(const il::Instruction& inst) {
+    killBy(il::effectsOf(inst));
+    if (inst.result != kNoValue && (inst.op == il::Op::FunctionRef || inst.op == il::Op::CreateFunction)) {
+        add(Fact{FactKind::Callee, true, inst.result, kNoValue, inst.calleeIndex, {}});
+    }
+}
 
 std::optional<std::vector<uint32_t>> FactEnv::shapeBound(ValueId v, std::vector<uint32_t>* excluded) const {
     const auto it = byValue_.find(v);
