@@ -634,6 +634,19 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                     if (const uint8_t at = pinnedAtomicsTag(gname, key, inst.operands.size() - 1, out.viewKind[inst.operands[1]]);
                                         at != TagUnknown) setTag(r, at);
                                 }
+                            } else if (!out.hasBigInt) {
+                                auto mit = protoMethods_.find(inst.keyIndex);
+                                if (mit != protoMethods_.end() && !mit->second.conflict && !mit->second.callees.empty()) {
+                                    uint8_t mtag = TagUnknown;
+                                    bool mok = true;
+                                    for (uint32_t c : mit->second.callees) {
+                                        const uint8_t ct = c < fnReturnNumTag_.size() ? fnReturnNumTag_[c] : static_cast<uint8_t>(TagUnknown);
+                                        if (ct == TagProvenInt || ct == TagProvenDouble) {
+                                            mtag = (mtag == TagUnknown) ? ct : (mtag == ct ? mtag : static_cast<uint8_t>(TagProvenDouble));
+                                        } else { mok = false; break; }
+                                    }
+                                    if (mok && (mtag == TagProvenInt || mtag == TagProvenDouble)) setTag(r, mtag);
+                                }
                             }
                         }
                         break;
@@ -644,72 +657,58 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                         setTag(r, TagProvenInt);
                         break;
                     case il::Op::Call:
-                        if (inst.calleeIndex < module_.functions.size()) {
-                            const uint32_t tgt = inst.calleeIndex;
-                            out.fromCall[r] = tgt;
-                            const il::Function& calleeFn = module_.functions[tgt];
-                            if (calleeFn.isExternal) {
-                                if (calleeFn.name == "bronze_fast_array_join" ||
-                                    calleeFn.name == "bronze_fast_string_slice" ||
-                                    calleeFn.name == "bronze_fast_string_substring" ||
-                                    calleeFn.name == "bronze_fast_string_trim") {
-                                    out.isString[r] = 1;
-                                    setTag(r, TagNonNumeric);
-                                } else if (calleeFn.name == "bronze_fast_string_char_code_at" ||
-                                           calleeFn.name == "bronze_fast_string_index_of") {
-                                    setTag(r, TagProvenInt);
+                    case il::Op::DynamicCall: {
+                        uint32_t tgt = kNoFunction;
+                        if (inst.op == il::Op::Call) {
+                            if (inst.calleeIndex < module_.functions.size()) {
+                                tgt = inst.calleeIndex;
+                                out.fromCall[r] = tgt;
+                                const il::Function& calleeFn = module_.functions[tgt];
+                                if (calleeFn.isExternal) {
+                                    if (calleeFn.name == "bronze_fast_array_join" ||
+                                        calleeFn.name == "bronze_fast_string_slice" ||
+                                        calleeFn.name == "bronze_fast_string_substring" ||
+                                        calleeFn.name == "bronze_fast_string_trim") {
+                                        out.isString[r] = 1; setTag(r, TagNonNumeric);
+                                    } else if (calleeFn.name == "bronze_fast_string_char_code_at" ||
+                                               calleeFn.name == "bronze_fast_string_index_of") {
+                                        setTag(r, TagProvenInt);
+                                    }
+                                    tgt = kNoFunction;
                                 }
-                            } else {
-                                if (tgt < fnReturnViewKind_.size() && fnReturnViewKind_[tgt] >= 0) {
-                                    out.viewKind[r] = fnReturnViewKind_[tgt]; setTag(r, TagNonNumeric);
-                                } else if (tgt < fnReturnIsArray_.size() && fnReturnIsArray_[tgt] != 0) {
-                                    out.isDenseArray[r] = 1; setTag(r, TagNonNumeric);
-                                } else if (tgt < fnReturnIsString_.size() && fnReturnIsString_[tgt] != 0) {
-                                    out.isString[r] = 1; setTag(r, TagNonNumeric);
-                                } else if (tgt < fnReturnNumTag_.size() && !out.hasBigInt &&
-                                           (fnReturnNumTag_[tgt] == TagProvenInt ||
-                                            fnReturnNumTag_[tgt] == TagProvenDouble)) {
-                                    setTag(r, fnReturnNumTag_[tgt]);
-                                }
-                                if (tgt < fnReturnCallee_.size() && fnReturnCallee_[tgt] < module_.functions.size())
-                                    out.knownCallee[r] = fnReturnCallee_[tgt];
                             }
-                        }
-                        break;
-                    case il::Op::DynamicCall:
-                        if (inst.operands.size() >= 2 && inst.operands[0] < n) {
+                        } else if (inst.operands.size() >= 2 && inst.operands[0] < n) {
                             const ValueId callee = inst.operands[0];
                             if (out.knownCallee[callee] < module_.functions.size()) {
-                                const uint32_t tgt = out.knownCallee[callee];
+                                tgt = out.knownCallee[callee];
                                 out.fromCall[r] = tgt;
-                                if (tgt < fnReturnViewKind_.size() && fnReturnViewKind_[tgt] >= 0) {
-                                    out.viewKind[r] = fnReturnViewKind_[tgt]; setTag(r, TagNonNumeric);
-                                } else if (tgt < fnReturnIsArray_.size() && fnReturnIsArray_[tgt] != 0) {
-                                    out.isDenseArray[r] = 1; setTag(r, TagNonNumeric);
-                                } else if (tgt < fnReturnIsString_.size() && fnReturnIsString_[tgt] != 0) {
-                                    out.isString[r] = 1; setTag(r, TagNonNumeric);
-                                } else if (tgt < fnReturnNumTag_.size() && !out.hasBigInt &&
-                                           (fnReturnNumTag_[tgt] == TagProvenInt ||
-                                            fnReturnNumTag_[tgt] == TagProvenDouble)) {
-                                    setTag(r, fnReturnNumTag_[tgt]);
-                                }
-                                if (tgt < fnReturnCallee_.size() && fnReturnCallee_[tgt] < module_.functions.size()) {
-                                    out.knownCallee[r] = fnReturnCallee_[tgt];
-                                }
                             }
                             if (out.knownMath[callee] >= 0) {
                                 setTag(r, static_cast<il::Intrinsic>(out.knownMath[callee]) ==
-                                                  il::Intrinsic::MathImul
-                                              ? TagProvenInt
-                                              : TagProvenDouble);
+                                                  il::Intrinsic::MathImul ? TagProvenInt : TagProvenDouble);
                             } else if (defs[callee] != nullptr && defs[callee]->op == il::Op::GlobalGet &&
                                        defs[callee]->keyIndex < module_.keyConstants.size() &&
                                        module_.keyConstants[defs[callee]->keyIndex] == "String") {
-                                setTag(r, TagNonNumeric);
-                                out.isString[r] = 1;
+                                setTag(r, TagNonNumeric); out.isString[r] = 1;
                             }
                         }
+                        if (tgt < module_.functions.size()) {
+                            if (tgt < fnReturnViewKind_.size() && fnReturnViewKind_[tgt] >= 0) {
+                                out.viewKind[r] = fnReturnViewKind_[tgt]; setTag(r, TagNonNumeric);
+                            } else if (tgt < fnReturnIsArray_.size() && fnReturnIsArray_[tgt] != 0) {
+                                out.isDenseArray[r] = 1; setTag(r, TagNonNumeric);
+                            } else if (tgt < fnReturnIsString_.size() && fnReturnIsString_[tgt] != 0) {
+                                out.isString[r] = 1; setTag(r, TagNonNumeric);
+                            } else if (tgt < fnReturnNumTag_.size() && !out.hasBigInt &&
+                                       (fnReturnNumTag_[tgt] == TagProvenInt ||
+                                        fnReturnNumTag_[tgt] == TagProvenDouble)) {
+                                setTag(r, fnReturnNumTag_[tgt]);
+                            }
+                            if (tgt < fnReturnCallee_.size() && fnReturnCallee_[tgt] < module_.functions.size())
+                                out.knownCallee[r] = fnReturnCallee_[tgt];
+                        }
                         break;
+                    }
                     default:
                         if (!out.hasBigInt) {
                             if (isBitwiseOp(inst.op)) {

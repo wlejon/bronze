@@ -850,7 +850,7 @@ std::optional<SitePlan> StaticEvidence::planPropFromClass(const il::Instruction&
         inst.keyIndex < module_.keyConstants.size() &&
         numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
 
-    if (cs.count == 1 && !compactForJit_ && facts.fnIndex != staticClasses_[cs.ids[0]].ctorFn) {
+    if (cs.count == 1 && facts.fnIndex != staticClasses_[cs.ids[0]].ctorFn) {
         const std::string shapeKey = closedShapeName(cs.ids[0]);
         if (!shapeKey.empty()) {
             SitePlan plan;
@@ -906,13 +906,21 @@ std::optional<SitePlan> StaticEvidence::planMethodFromClass(const il::Instructio
     }
     if (callees.empty() || callees.size() > kMaxChainShapes) return std::nullopt;
 
+    bool allClosed = !callees.empty();
+    for (uint32_t t : callees) {
+        auto oit = methodOwnerClass_.find(t);
+        if (oit == methodOwnerClass_.end() || closedShapeName(oit->second).empty()) {
+            allClosed = false;
+            break;
+        }
+    }
+
     SitePlan plan;
-    plan.kind = SiteKind::MethodProto;
+    plan.kind = SiteKind::MemberMethod;
     plan.block = block;
     plan.index = index;
-    if (callees.size() == 1) plan.callee = callees[0];
-    else plan.callees = std::move(callees);
-    plan.calleesOpen = true;
+    plan.callees = std::move(callees);
+    plan.calleesOpen = !allClosed;
     return plan;
 }
 

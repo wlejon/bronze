@@ -192,7 +192,10 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
         // receivers. In conservative S, fall through to a cold generic arm into
         // `join` so shape churn (e.g. `Object.create(this)` prototypes) never
         // retires S to G.
-        const BlockId realExit = ctx.optimistic ? b.exitBeforeOptimistic() : b.genericArm(join);
+        const BlockId realExit = ctx.optimistic
+                                     ? b.exitBeforeOptimistic()
+                                     : (!ctx.hasOptimisticTwin && !plan.calleesOpen ? b.exitBefore()
+                                                                                    : b.genericArm(join));
         for (uint32_t k = 0; k < count; ++k) {
             const ValueId cellShape = b.emit(il::Op::MemberCell, il::Type::Ptr, {}, static_cast<int32_t>(cells[k]));
             const ValueId hit = b.emit(il::Op::PtrEq, il::Type::Bool, {shape2, cellShape});

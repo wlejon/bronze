@@ -617,13 +617,21 @@ std::optional<SitePlan> StaticEvidence::planMethod(const il::Instruction& inst, 
         targets.push_back(target);
     }
 
+    bool allClosed = !targets.empty();
+    for (uint32_t t : targets) {
+        auto oit = methodOwnerClass_.find(t);
+        if (oit == methodOwnerClass_.end() || closedShapeName(oit->second).empty()) {
+            allClosed = false;
+            break;
+        }
+    }
+
     SitePlan plan;
-    plan.kind = SiteKind::MethodProto;
+    plan.kind = SiteKind::MemberMethod;
     plan.block = block;
     plan.index = index;
-    if (targets.size() == 1) plan.callee = targets[0];
-    else plan.callees = std::move(targets);
-    plan.calleesOpen = true;
+    plan.callees = std::move(targets);
+    plan.calleesOpen = !allClosed;
     return plan;
 }
 
