@@ -558,7 +558,7 @@ Value* PropertyLoweringHelper::lower_array_pop(Builder& b, Value* ptr, BasicBloc
     Value* elems = array_header_load(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET);
     Value* len = array_header_load(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET);
     if (already_plain) {
-        Value* has_elems = b.build_eq(b.build_and(elems, iconst(b, static_cast<int64_t>(0xFFFF000000000000ULL))),
+        Value* has_elems = b.build_eq(b.build_and(elems, iconst(b, kTagMask)),
                                       iconst(b, kObjectTagBits));
         b.build_br_if(b.build_and(has_elems, b.build_ne(len, b.build_iconst_i32(0))), nonempty, miss);
     } else {
