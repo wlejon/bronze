@@ -122,7 +122,10 @@ DeoptSites collectDeoptSites(const il::Module& module, const std::vector<std::st
     }
     for (uint32_t f = 0; f < module.functions.size(); ++f) {
         const il::Function& s = module.functions[f];
-        if (s.isSpeculated() && generic.count(s.speculatedFrom)) out.retirable.push_back(f);
+        if (s.isSpeculated() && !il::isUnboxedSpeculatedWorker(module, s) &&
+            generic.count(s.speculatedFrom)) {
+            out.retirable.push_back(f);
+        }
     }
     return out;
 }

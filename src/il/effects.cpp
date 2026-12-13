@@ -512,4 +512,14 @@ bool functionEntersDirectly(const Module& module, const Function& fn) {
     return true;
 }
 
+bool isUnboxedSpeculatedWorker(const Module& module, const Function& fn) {
+    if (!fn.isSpeculated() || fn.speculatedFrom >= module.functions.size()) return false;
+    const Function& g = module.functions[fn.speculatedFrom];
+    if (fn.returnType != g.returnType || fn.params.size() != g.params.size()) return true;
+    for (size_t i = 0; i < fn.params.size(); ++i) {
+        if (fn.params[i].type != g.params[i].type) return true;
+    }
+    return false;
+}
+
 }  // namespace bronze::il

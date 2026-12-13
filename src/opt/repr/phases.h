@@ -37,4 +37,9 @@ bool truthyBlockParams(PhaseContext& ctx);
 bool sinkBoxes(PhaseContext& ctx);
 bool sinkAllocations(PhaseContext& ctx);
 
+// Self-recursive unboxed workers (recursive_worker.cpp): clone a speculated
+// self-recursive function with unboxed i32/f64 parameter (and leave-free
+// return) types so recursive calls skip boxing and entry guards.
+bool specializeRecursiveWorkers(il::Module& module, const RedundancyOptions& cleanup, ReprStats& stats);
+
 }  // namespace bronze::opt::repr

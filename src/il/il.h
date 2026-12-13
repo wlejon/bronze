@@ -435,6 +435,9 @@ struct Function {
 // defined in effects.cpp.
 struct Module;
 bool functionEntersDirectly(const Module& module, const Function& fn);
+// True for an internal speculated worker whose signature unboxes at least one
+// parameter or return type relative to its generic function (opt/repr).
+bool isUnboxedSpeculatedWorker(const Module& module, const Function& fn);
 
 struct Module {
     std::string name;

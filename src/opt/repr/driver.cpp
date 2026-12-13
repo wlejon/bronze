@@ -150,6 +150,7 @@ ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOption
         pruneOnly.hoistLoops = false;
         stats.redundancy.add(runRedundancyModule(module, pruneOnly));
     }
+    repr::specializeRecursiveWorkers(module, cleanup, stats);
     return stats;
 }
 

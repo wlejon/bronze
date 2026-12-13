@@ -232,19 +232,22 @@ bool verify(const Module& module, DiagnosticSink& diags, size_t threads) {
         }
         if (fn.isOptimistic()) {
             const Function* s = fn.fallback < module.functions.size() ? &module.functions[fn.fallback] : nullptr;
+            const bool unboxedWorker = isUnboxedSpeculatedWorker(module, fn);
             if (s == nullptr || !fn.isSpeculated() || !s->isSpeculated() || s->isOptimistic() ||
-                s->speculatedFrom != fn.speculatedFrom || s->returnType != fn.returnType ||
-                s->params.size() != fn.params.size()) {
+                s->speculatedFrom != fn.speculatedFrom || s->params.size() != fn.params.size() ||
+                (!unboxedWorker && s->returnType != fn.returnType)) {
                 diags.error(Span{}, "Function " + fn.name +
                                         " is optimistic over a function that is no conservative speculated "
                                         "copy of the same generic function with its signature");
                 return false;
             }
-            for (size_t p = 0; p < fn.params.size(); ++p) {
-                if (fn.params[p].type != s->params[p].type) {
-                    diags.error(Span{}, "Function " + fn.name + " and its fallback " + s->name +
-                                            " differ in a parameter's type");
-                    return false;
+            if (!unboxedWorker) {
+                for (size_t p = 0; p < fn.params.size(); ++p) {
+                    if (fn.params[p].type != s->params[p].type) {
+                        diags.error(Span{}, "Function " + fn.name + " and its fallback " + s->name +
+                                                " differ in a parameter's type");
+                        return false;
+                    }
                 }
             }
         }
