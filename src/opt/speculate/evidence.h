@@ -363,8 +363,8 @@ private:
         bool looseObjects = false;
     };
     ArmEvidence armEvidence(const il::Instruction& inst) const;
-    std::optional<SitePlan> planElem(const il::Instruction& inst, const SiteRefs& refs, BlockId block,
-                                     uint32_t index) const;
+    std::optional<SitePlan> planElem(uint32_t fn, const il::Instruction& inst, const SiteRefs& refs,
+                                     BlockId block, uint32_t index) const;
     void shareConstBounds(const il::Function& fn, FunctionPlan& plan) const;
     // shape_sets.cpp: the lead and follower roles of the PropRead and
     // PropWrite plans on one receiver value, their shapes widened to the set.

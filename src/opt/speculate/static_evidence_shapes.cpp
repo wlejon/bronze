@@ -721,4 +721,64 @@ std::optional<SitePlan> StaticEvidence::planMethodFromClass(const il::Instructio
     return plan;
 }
 
+std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst, const FunctionFacts& facts,
+                                                     bool write, BlockId block, uint32_t index) const {
+    if (compactForJit_ && facts.blockCount > 96) return std::nullopt;
+    const bool allowCalledInLoop = !compactForJit_ && facts.calledInLoop;
+    if (!facts.allowAnyBlock && !facts.isHelper && !allowCalledInLoop &&
+        (block >= facts.inLoop.size() || !facts.inLoop[block])) {
+        return std::nullopt;
+    }
+    if (inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
+    if (write) {
+        const int32_t mode = il::writeMode(inst);
+        if (mode != il::kWriteSloppy && mode != il::kWriteStrict) return std::nullopt;
+        if (inst.operands.size() != 2 || inst.operands[0] >= facts.types.size() ||
+            inst.operands[1] >= facts.types.size() || facts.types[inst.operands[0]] != il::Type::Dynamic ||
+            facts.types[inst.operands[1]] != il::Type::Dynamic) {
+            return std::nullopt;
+        }
+    } else {
+        if (inst.operands.size() != 1 || inst.type != il::Type::Dynamic ||
+            inst.operands[0] >= facts.types.size() || facts.types[inst.operands[0]] != il::Type::Dynamic) {
+            return std::nullopt;
+        }
+    }
+    if (auto clsPlan = planPropFromClass(inst, facts, write, block, index)) return clsPlan;
+    auto it = propFacts_.find(inst.keyIndex);
+    if (it == propFacts_.end() || it->second.slotConflict || it->second.protoOrAccessor ||
+        it->second.slotCounts.empty() || it->second.slotCounts.size() > 6) {
+        return std::nullopt;
+    }
+    SitePlan plan;
+    plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
+    plan.block = block;
+    plan.index = index;
+    const int32_t maxStaticSlot =
+        static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
+    std::vector<std::pair<int32_t, uint32_t>> ranked(it->second.slotCounts.begin(), it->second.slotCounts.end());
+    std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+        return a.second != b.second ? a.second > b.second : a.first < b.first;
+    });
+    if (ranked.size() > 2) {
+        uint64_t total = 0;
+        for (const auto& [_, c] : ranked) total += c;
+        const uint64_t top2 = static_cast<uint64_t>(ranked[0].second) + ranked[1].second;
+        if (total == 0 || top2 * 4 < total * 3) return std::nullopt;
+        ranked.resize(2);
+    }
+    const bool readAsNumber =
+        !write && !it->second.nonNum && !it->second.sawKnownNonNum &&
+        inst.keyIndex < module_.keyConstants.size() &&
+        numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
+    for (const auto& [slot, count] : ranked) {
+        (void)count;
+        if (slot < 0 || slot >= maxStaticSlot) return std::nullopt;
+        const bool num = readAsNumber && slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT;
+        plan.shapes.push_back(ShapeSlot{std::string(), slot, num});
+    }
+    if (plan.shapes.empty()) return std::nullopt;
+    return plan;
+}
+
 }  // namespace bronze::opt::speculate

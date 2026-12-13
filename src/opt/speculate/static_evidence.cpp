@@ -334,6 +334,33 @@ void StaticEvidence::scanModuleFacts() {
             return false;
         };
 
+        auto isStringDef = [&](ValueId v) -> bool {
+            if (v >= defs.size() || defs[v] == nullptr) return false;
+            const il::Instruction* d = defs[v];
+            if (d->type == il::Type::Str) return true;
+            if (d->op == il::Op::ConcatEnd || d->op == il::Op::ConcatN) return true;
+            if (d->op == il::Op::Box && d->boxType == il::Type::Str) return true;
+            if (d->op == il::Op::MethodCall && !d->operands.empty() && d->keyIndex < module_.keyConstants.size()) {
+                const std::string& m = module_.keyConstants[d->keyIndex];
+                if (m == "join" || m == "fromCharCode") return true;
+            }
+            if (d->op == il::Op::Call && d->calleeIndex < numFns && module_.functions[d->calleeIndex].isExternal) {
+                const std::string& cn = module_.functions[d->calleeIndex].name;
+                if (cn == "bronze_fast_array_join" || cn == "bronze_fast_string_slice" ||
+                    cn == "bronze_fast_string_substring" || cn == "bronze_fast_string_trim") {
+                    return true;
+                }
+            }
+            if (d->op == il::Op::DynamicCall && !d->operands.empty() && d->operands[0] < defs.size()) {
+                const il::Instruction* c = defs[d->operands[0]];
+                if (c != nullptr && c->op == il::Op::GlobalGet && c->keyIndex < module_.keyConstants.size() &&
+                    module_.keyConstants[c->keyIndex] == "String") {
+                    return true;
+                }
+            }
+            return false;
+        };
+
         auto isBigIntDef = [&](ValueId v) -> bool {
             if (v >= defs.size() || defs[v] == nullptr) return false;
             const il::Instruction& d = *defs[v];
@@ -472,6 +499,13 @@ void StaticEvidence::scanModuleFacts() {
                     } else {
                         sf.isArray = false;
                         sf.arrayConflict = true;
+                    }
+
+                    if (isStringDef(val)) {
+                        if (!sf.stringConflict) sf.isString = true;
+                    } else {
+                        sf.isString = false;
+                        sf.stringConflict = true;
                     }
 
                     const uint8_t nt = numTagOfDef(val);

@@ -98,6 +98,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
             if (it != paramFacts_.end() && it->second.calls > 0) {
                 if (it->second.viewKind >= 0 && !it->second.viewConflict) out.viewKind[pid] = it->second.viewKind;
                 if (it->second.isArray && !it->second.arrayConflict) out.isDenseArray[pid] = 1;
+                if (it->second.isString && !it->second.stringConflict) out.isString[pid] = 1;
                 if (it->second.sawNonNumeric) out.mayBeNonNumeric[pid] = 1;
                 if (it->second.sawNonView) out.mayBeNonView[pid] = 1;
                 if (!it->second.numTagConflict && !it->second.sawNonNumeric &&
@@ -178,13 +179,62 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
         bool viewConflict = false;
         bool isArray = false;
         bool arrayConflict = false;
+        bool isString = false;
+        bool stringConflict = false;
         uint32_t callee = kNoFunction;
         bool calleeConflict = false;
         uint8_t valTag = TagUnknown;
         bool tagConflict = false;
     };
+    auto isStepOf = [&](auto& self, ValueId v, ValueId targetPhi, bool wantInt, int depth) -> bool {
+        if (v == targetPhi) return true;
+        if (depth <= 0 || v >= n) return false;
+        const uint8_t st = out.valTag[v];
+        if (wantInt ? (st == TagProvenInt) : isNumericOrLikely(st)) return true;
+        const il::Instruction* sd = defs[v];
+        if (sd == nullptr) {
+            auto pit = phiIn.find(v);
+            if (pit == phiIn.end() || pit->second.empty() || pit->second.size() > 4) return false;
+            for (ValueId in : pit->second) {
+                if (in == v) continue;
+                if (!self(self, in, targetPhi, wantInt, depth - 1)) return false;
+            }
+            return true;
+        }
+        if ((sd->op == il::Op::ToNumeric || sd->op == il::Op::NumericStep) && !sd->operands.empty()) {
+            return self(self, sd->operands[0], targetPhi, wantInt, depth - 1);
+        }
+        if ((sd->op == il::Op::Add || sd->op == il::Op::Sub || (!wantInt && sd->op == il::Op::Mul)) &&
+            sd->operands.size() == 2) {
+            const ValueId a = sd->operands[0], b = sd->operands[1];
+            const auto okOther = [&](ValueId o) {
+                const uint8_t ot = o < n ? out.valTag[o] : static_cast<uint8_t>(TagUnknown);
+                return wantInt ? (ot == TagProvenInt) : isNumericOrLikely(ot);
+            };
+            if (self(self, a, targetPhi, wantInt, depth - 1) && okOther(b)) return true;
+            if (sd->op != il::Op::Sub && self(self, b, targetPhi, wantInt, depth - 1) && okOther(a)) return true;
+        }
+        return false;
+    };
+    auto constIntValue = [&](ValueId v, int32_t& outVal) -> bool {
+        if (v >= n || defs[v] == nullptr) return false;
+        const il::Instruction* d = defs[v];
+        if (d->op == il::Op::Box && !d->operands.empty() && d->operands[0] < n) d = defs[d->operands[0]];
+        if (d == nullptr) return false;
+        if (d->op == il::Op::ConstI32) {
+            outVal = d->immI32;
+            return true;
+        }
+        if (d->op == il::Op::ConstF64 && isInt32Constant(d->immF64)) {
+            outVal = static_cast<int32_t>(d->immF64);
+            return true;
+        }
+        return false;
+    };
+
     std::unordered_map<uint64_t, LocalEnvFact> localEnvSlots;
-    for (int round = 0; round < 4; ++round) {
+    constexpr int kStaticRounds = 5;
+    for (int round = 0; round < kStaticRounds; ++round) {
         localEnvSlots.clear();
         for (const il::Block& b : fn.blocks) {
             for (const il::Instruction& inst : b.instructions) {
@@ -222,6 +272,12 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                     lf.isArray = false;
                     lf.arrayConflict = true;
                 }
+                if (out.isString[val]) {
+                    if (!lf.stringConflict) lf.isString = true;
+                } else {
+                    lf.isString = false;
+                    lf.stringConflict = true;
+                }
                 if (out.knownCallee[val] != kNoFunction) {
                     if (lf.callee == kNoFunction && !lf.calleeConflict) lf.callee = out.knownCallee[val];
                     else if (lf.callee != out.knownCallee[val]) {
@@ -251,6 +307,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                 int32_t vk = kNoViewKind;
                 bool vkHardConflict = false;
                 bool arrAll = true;
+                bool strAll = true;
                 bool anyIn = false;
                 bool anyNonNum = false;
                 bool anyMayBeNonNum = false;
@@ -276,6 +333,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                         if (isNonViewVal) vkHardConflict = true;
                     }
                     if (!out.isDenseArray[src]) arrAll = false;
+                    if (!out.isString[src]) strAll = false;
                     if (out.mayBeNonNumeric[src]) anyMayBeNonNum = true;
                     if (out.mayBeNonView[src]) anyMayBeNonView = true;
                     const uint8_t st = out.valTag[src];
@@ -286,37 +344,35 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                 if (anyIn) {
                     if (vk >= 0 && !vkHardConflict) out.viewKind[bp.id] = vk;
                     if (arrAll) out.isDenseArray[bp.id] = 1;
+                    if (strAll) out.isString[bp.id] = 1;
                     if (anyMayBeNonNum) out.mayBeNonNumeric[bp.id] = 1;
                     if (anyMayBeNonView) out.mayBeNonView[bp.id] = 1;
                     if (anyNonNum) setTag(bp.id, TagNonNumeric);
                     else if (allInt) setTag(bp.id, TagProvenInt);
-                    else if (!out.hasBigInt && usedAsElemIndex[bp.id] && !out.mayBeNonNumeric[bp.id] &&
-                             b.id < out.inLoop.size() && out.inLoop[b.id] &&
-                             out.valTag[bp.id] != TagProvenDouble) {
-                        // Promote loop-carried TypedArray/Array index PHIs whose incoming
-                        // values are ProvenInt or int-stepped from this PHI.
-                        bool idxIntOk = true;
+                    else if (!out.hasBigInt && !out.mayBeNonNumeric[bp.id] &&
+                             b.id < out.inLoop.size() && out.inLoop[b.id]) {
+                        bool idxIntOk = out.valTag[bp.id] != TagProvenDouble;
                         bool sawSeedInt = false;
+                        bool numPhiOk = true;
+                        bool sawSeedNum = false;
                         for (ValueId src : it->second) {
                             if (src == bp.id || src >= n) continue;
-                            if (out.valTag[src] == TagProvenInt) {
+                            const uint8_t st = out.valTag[src];
+                            if (st == TagProvenInt) {
                                 sawSeedInt = true;
+                                sawSeedNum = true;
                                 continue;
                             }
-                            const il::Instruction* sd = defs[src];
-                            const bool isIntStep =
-                                sd != nullptr &&
-                                (sd->op == il::Op::NumericStep || sd->op == il::Op::Add || sd->op == il::Op::Sub) &&
-                                !sd->operands.empty() && sd->operands[0] == bp.id &&
-                                (sd->operands.size() < 2 ||
-                                 (sd->operands[1] < n && out.valTag[sd->operands[1]] == TagProvenInt));
-                            if (!isIntStep) {
+                            if (isNumericOrLikely(st)) {
+                                sawSeedNum = true;
                                 idxIntOk = false;
-                                break;
+                                continue;
                             }
+                            if (idxIntOk && !isStepOf(isStepOf, src, bp.id, true, 5)) idxIntOk = false;
+                            if (numPhiOk && !isStepOf(isStepOf, src, bp.id, false, 5)) numPhiOk = false;
                         }
                         if (idxIntOk && sawSeedInt) setTag(bp.id, TagProvenInt);
-                        else if (allNum) setTag(bp.id, TagProvenDouble);
+                        else if (allNum || (numPhiOk && sawSeedNum)) setTag(bp.id, TagProvenDouble);
                         else if (strictlyNumericUse[bp.id] && out.valTag[bp.id] == TagUnknown) {
                             setTag(bp.id, TagLikelyNum);
                         }
@@ -422,6 +478,10 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                     out.isDenseArray[r] = 1;
                                     setTag(r, TagNonNumeric);
                                 }
+                                if (sf.isString && !sf.stringConflict) {
+                                    out.isString[r] = 1;
+                                    setTag(r, TagNonNumeric);
+                                }
                                 if (!sf.nonNum && !sf.isBigInt && sf.numTagMask != 0) {
                                     setTag(r, sf.numTagMask == kTagInt ? TagProvenInt : TagProvenDouble);
                                 }
@@ -443,6 +503,10 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 }
                                 if (lf.isArray && !lf.arrayConflict) {
                                     out.isDenseArray[r] = 1;
+                                    setTag(r, TagNonNumeric);
+                                }
+                                if (lf.isString && !lf.stringConflict) {
+                                    out.isString[r] = 1;
                                     setTag(r, TagNonNumeric);
                                 }
                                 if (!lf.tagConflict && (lf.valTag == TagProvenInt || lf.valTag == TagProvenDouble) &&
@@ -543,7 +607,11 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 setTag(r, TagNonNumeric);
                             } else if (key == "charCodeAt" && out.isString[recv]) {
                                 setTag(r, TagProvenInt);
-                            } else if (key == "fromCharCode") {
+                            } else if (key == "fromCharCode" ||
+                                       (key == "join" && out.isDenseArray[recv]) ||
+                                       ((key == "slice" || key == "substring" || key == "substr" ||
+                                         key == "trim" || key == "toLowerCase" || key == "toUpperCase") &&
+                                        out.isString[recv])) {
                                 setTag(r, TagNonNumeric);
                                 out.isString[r] = 1;
                             } else if (defs[recv] != nullptr && defs[recv]->op == il::Op::GlobalGet &&
@@ -558,12 +626,37 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                             }
                         }
                         break;
+                    case il::Op::StringCharCodeAt:
+                    case il::Op::StringLength:
+                    case il::Op::ArrayLength:
+                    case il::Op::TypedLength:
+                        setTag(r, TagProvenInt);
+                        break;
                     case il::Op::Call:
                         if (inst.calleeIndex < module_.functions.size()) {
                             out.fromCall[r] = inst.calleeIndex;
-                            if (inst.calleeIndex < fnReturnViewKind_.size() &&
+                            const il::Function& calleeFn = module_.functions[inst.calleeIndex];
+                            if (calleeFn.isExternal) {
+                                if (calleeFn.name == "bronze_fast_array_join" ||
+                                    calleeFn.name == "bronze_fast_string_slice" ||
+                                    calleeFn.name == "bronze_fast_string_substring" ||
+                                    calleeFn.name == "bronze_fast_string_trim") {
+                                    out.isString[r] = 1;
+                                    setTag(r, TagNonNumeric);
+                                } else if (calleeFn.name == "bronze_fast_string_char_code_at") {
+                                    setTag(r, TagProvenInt);
+                                }
+                            } else if (inst.calleeIndex < fnReturnViewKind_.size() &&
                                 fnReturnViewKind_[inst.calleeIndex] >= 0) {
                                 out.viewKind[r] = fnReturnViewKind_[inst.calleeIndex];
+                                setTag(r, TagNonNumeric);
+                            } else if (inst.calleeIndex < fnReturnIsArray_.size() &&
+                                       fnReturnIsArray_[inst.calleeIndex] != 0) {
+                                out.isDenseArray[r] = 1;
+                                setTag(r, TagNonNumeric);
+                            } else if (inst.calleeIndex < fnReturnIsString_.size() &&
+                                       fnReturnIsString_[inst.calleeIndex] != 0) {
+                                out.isString[r] = 1;
                                 setTag(r, TagNonNumeric);
                             } else if (inst.calleeIndex < fnReturnNumTag_.size() && !out.hasBigInt &&
                                        (fnReturnNumTag_[inst.calleeIndex] == TagProvenInt ||
@@ -580,6 +673,12 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 out.fromCall[r] = tgt;
                                 if (tgt < fnReturnViewKind_.size() && fnReturnViewKind_[tgt] >= 0) {
                                     out.viewKind[r] = fnReturnViewKind_[tgt];
+                                    setTag(r, TagNonNumeric);
+                                } else if (tgt < fnReturnIsArray_.size() && fnReturnIsArray_[tgt] != 0) {
+                                    out.isDenseArray[r] = 1;
+                                    setTag(r, TagNonNumeric);
+                                } else if (tgt < fnReturnIsString_.size() && fnReturnIsString_[tgt] != 0) {
+                                    out.isString[r] = 1;
                                     setTag(r, TagNonNumeric);
                                 } else if (tgt < fnReturnNumTag_.size() && !out.hasBigInt &&
                                            (fnReturnNumTag_[tgt] == TagProvenInt ||
@@ -603,20 +702,35 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                     default:
                         if (!out.hasBigInt) {
                             if (isBitwiseOp(inst.op)) {
-                                setTag(r, inst.op == il::Op::UShr ? TagProvenDouble : TagProvenInt);
+                                bool nonZeroUShr = false;
+                                if (inst.op == il::Op::UShr && inst.operands.size() == 2) {
+                                    int32_t shiftAmt = 0;
+                                    if (constIntValue(inst.operands[1], shiftAmt) && (shiftAmt & 31) != 0) {
+                                        nonZeroUShr = true;
+                                    }
+                                }
+                                setTag(r, (inst.op == il::Op::UShr && !nonZeroUShr) ? TagProvenDouble : TagProvenInt);
                             } else if (inst.op == il::Op::NumericStep && !inst.operands.empty() &&
                                        inst.operands[0] < n) {
-                                setTag(r, out.valTag[inst.operands[0]] == TagProvenInt ? TagProvenInt
-                                                                                        : TagProvenDouble);
+                                const uint8_t ot = out.valTag[inst.operands[0]];
+                                if (ot == TagProvenInt) setTag(r, TagProvenInt);
+                                else if (ot != TagUnknown || round >= kStaticRounds - 2) setTag(r, TagProvenDouble);
                             } else if (inst.op == il::Op::Sub || inst.op == il::Op::Mul ||
                                        inst.op == il::Op::Div || inst.op == il::Op::Mod ||
                                        inst.op == il::Op::Neg || inst.op == il::Op::ToNumeric) {
-                                bool allInt = inst.op != il::Op::Div && inst.op != il::Op::Mod &&
-                                              inst.op != il::Op::Neg;
+                                const bool intPreserving =
+                                    inst.op != il::Op::Div && inst.op != il::Op::Mod && inst.op != il::Op::Neg;
+                                bool allInt = intPreserving;
+                                bool anyUnknown = false;
                                 for (ValueId op : inst.operands) {
-                                    if (op >= n || out.valTag[op] != TagProvenInt) allInt = false;
+                                    const uint8_t ot = op < n ? out.valTag[op] : static_cast<uint8_t>(TagUnknown);
+                                    if (ot != TagProvenInt) allInt = false;
+                                    if (ot == TagUnknown) anyUnknown = true;
                                 }
-                                setTag(r, allInt ? TagProvenInt : TagProvenDouble);
+                                if (allInt) setTag(r, TagProvenInt);
+                                else if (!intPreserving || !anyUnknown || round >= kStaticRounds - 2) {
+                                    setTag(r, TagProvenDouble);
+                                }
                             } else if (inst.op == il::Op::Add && inst.operands.size() == 2 &&
                                        inst.operands[0] < n && inst.operands[1] < n) {
                                 const uint8_t t0 = out.valTag[inst.operands[0]];
@@ -704,7 +818,7 @@ std::optional<SitePlan> StaticEvidence::planArith(const il::Function& /*fn*/, co
     return plan;
 }
 
-std::optional<SitePlan> StaticEvidence::planElem(const il::Function& /*fn*/, const il::Instruction& inst,
+std::optional<SitePlan> StaticEvidence::planElem(const il::Function& fn, const il::Instruction& inst,
                                                  const FunctionFacts& facts, BlockId block,
                                                  uint32_t index) const {
     const bool keyed = inst.op == il::Op::ElemGet || inst.op == il::Op::ElemSet;
@@ -720,7 +834,6 @@ std::optional<SitePlan> StaticEvidence::planElem(const il::Function& /*fn*/, con
     const int32_t vk = facts.viewKind[recv];
     const bool isDense = vk < 0 && facts.isDenseArray[recv] != 0;
     if (vk < 0 && !isDense) return std::nullopt;
-    if (isDense && isWrite) return std::nullopt;
 
     SitePlan plan;
     plan.block = block;
@@ -742,9 +855,27 @@ std::optional<SitePlan> StaticEvidence::planElem(const il::Function& /*fn*/, con
         const int32_t mode = il::writeMode(inst);
         if (mode != il::kWriteSloppy && mode != il::kWriteStrict) return std::nullopt;
         const ValueId val = inst.operands.back();
-        if (val < facts.valTag.size() && facts.valTag[val] == TagNonNumeric) return std::nullopt;
+        if (!isDense && val < facts.valTag.size() && facts.valTag[val] == TagNonNumeric) return std::nullopt;
         plan.kind = SiteKind::ElemWrite;
         plan.grow = false;
+        if (isDense) {
+            // Without harvest evidence, an array write may either overwrite an
+            // existing slot or append at `length`. Use in-bounds overwrite only
+            // when the same (array, index) was already read in this block; else
+            // allow grow so `a[i] = x` builders do not deopt.
+            bool readSameInBlock = false;
+            if (keyed && block < fn.blocks.size()) {
+                const auto& insts = fn.blocks[block].instructions;
+                for (uint32_t k = 0; k < index && k < insts.size(); ++k) {
+                    if (insts[k].op == il::Op::ElemGet && insts[k].operands.size() == 2 &&
+                        insts[k].operands[0] == recv && insts[k].operands[1] == inst.operands[1]) {
+                        readSameInBlock = true;
+                        break;
+                    }
+                }
+            }
+            plan.grow = !readSameInBlock;
+        }
     }
     return plan;
 }
@@ -819,66 +950,6 @@ std::optional<SitePlan> StaticEvidence::planCall(const il::Instruction& inst, co
         }
     }
     return std::nullopt;
-}
-
-std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst, const FunctionFacts& facts,
-                                                     bool write, BlockId block, uint32_t index) const {
-    if (compactForJit_ && facts.blockCount > 96) return std::nullopt;
-    const bool allowCalledInLoop = !compactForJit_ && facts.calledInLoop;
-    if (!facts.allowAnyBlock && !facts.isHelper && !allowCalledInLoop &&
-        (block >= facts.inLoop.size() || !facts.inLoop[block])) {
-        return std::nullopt;
-    }
-    if (inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
-    if (write) {
-        const int32_t mode = il::writeMode(inst);
-        if (mode != il::kWriteSloppy && mode != il::kWriteStrict) return std::nullopt;
-        if (inst.operands.size() != 2 || inst.operands[0] >= facts.types.size() ||
-            inst.operands[1] >= facts.types.size() || facts.types[inst.operands[0]] != il::Type::Dynamic ||
-            facts.types[inst.operands[1]] != il::Type::Dynamic) {
-            return std::nullopt;
-        }
-    } else {
-        if (inst.operands.size() != 1 || inst.type != il::Type::Dynamic ||
-            inst.operands[0] >= facts.types.size() || facts.types[inst.operands[0]] != il::Type::Dynamic) {
-            return std::nullopt;
-        }
-    }
-    if (auto clsPlan = planPropFromClass(inst, facts, write, block, index)) return clsPlan;
-    auto it = propFacts_.find(inst.keyIndex);
-    if (it == propFacts_.end() || it->second.slotConflict || it->second.protoOrAccessor ||
-        it->second.slotCounts.empty() || it->second.slotCounts.size() > 6) {
-        return std::nullopt;
-    }
-    SitePlan plan;
-    plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
-    plan.block = block;
-    plan.index = index;
-    const int32_t maxStaticSlot =
-        static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
-    std::vector<std::pair<int32_t, uint32_t>> ranked(it->second.slotCounts.begin(), it->second.slotCounts.end());
-    std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
-        return a.second != b.second ? a.second > b.second : a.first < b.first;
-    });
-    if (ranked.size() > 2) {
-        uint64_t total = 0;
-        for (const auto& [_, c] : ranked) total += c;
-        const uint64_t top2 = static_cast<uint64_t>(ranked[0].second) + ranked[1].second;
-        if (total == 0 || top2 * 4 < total * 3) return std::nullopt;
-        ranked.resize(2);
-    }
-    const bool readAsNumber =
-        !write && !it->second.nonNum && !it->second.sawKnownNonNum &&
-        inst.keyIndex < module_.keyConstants.size() &&
-        numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
-    for (const auto& [slot, count] : ranked) {
-        (void)count;
-        if (slot < 0 || slot >= maxStaticSlot) return std::nullopt;
-        const bool num = readAsNumber && slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT;
-        plan.shapes.push_back(ShapeSlot{std::string(), slot, num});
-    }
-    if (plan.shapes.empty()) return std::nullopt;
-    return plan;
 }
 
 }  // namespace bronze::opt::speculate

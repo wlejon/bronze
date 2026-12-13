@@ -107,6 +107,8 @@ void StaticEvidence::scanConstructorsAndReturns() {
     // 2. Two-pass bottom-up return-view, return-class, return-numtag, and
     //    multi-return ObjectLiteral (1..8) analysis.
     fnReturnViewKind_.assign(numFns, kNoViewKind);
+    fnReturnIsArray_.assign(numFns, 0);
+    fnReturnIsString_.assign(numFns, 0);
     fnReturnClass_.assign(numFns, SmallClassSet{});
     fnReturnNumTag_.assign(numFns, TagUnknown);
     for (int pass = 0; pass < 2; ++pass) {
@@ -133,6 +135,8 @@ void StaticEvidence::scanConstructorsAndReturns() {
 
             int32_t uniformVk = kNoViewKind;
             bool ok = true;
+            bool retAllArray = true;
+            bool retAllString = true;
             SmallClassSet retClasses;
             bool retClassOk = true;
             uint8_t retNum = TagUnknown;
@@ -146,6 +150,8 @@ void StaticEvidence::scanConstructorsAndReturns() {
                 } else if (uniformVk != vk) {
                     ok = false;
                 }
+                if (rv >= facts.isDenseArray.size() || !facts.isDenseArray[rv]) retAllArray = false;
+                if (rv >= facts.isString.size() || !facts.isString[rv]) retAllString = false;
                 const il::Instruction* rd = rv < defs.size() ? defs[rv] : nullptr;
                 const bool isNullish =
                     rd != nullptr && (rd->op == il::Op::ConstNull || rd->op == il::Op::ConstUndefined);
@@ -163,6 +169,8 @@ void StaticEvidence::scanConstructorsAndReturns() {
                 }
             }
             if (ok && uniformVk >= 0) fnReturnViewKind_[f] = uniformVk;
+            if (retAllArray) fnReturnIsArray_[f] = 1;
+            if (retAllString) fnReturnIsString_[f] = 1;
             if (retClassOk && retClasses.usable()) fnReturnClass_[f] = retClasses;
             if (retNumOk && (retNum == TagProvenInt || retNum == TagProvenDouble)) fnReturnNumTag_[f] = retNum;
 
@@ -427,6 +435,9 @@ void StaticEvidence::propagateCallArgFacts() {
                         const size_t pIdx = dstBase + (a - firstArg);
                         if (cf.blocks.empty() || pIdx >= cf.params.size()) break;
                         const ValueId arg = inst.operands[a];
+                        // A self-recursive passthrough of parameter pIdx adds no new
+                        // value beyond what external callers supply.
+                        if (callee == f && arg == static_cast<ValueId>(pIdx)) continue;
                         const uint64_t key = (uint64_t{callee} << 32) | static_cast<uint32_t>(pIdx);
                         ArgFact& af = nextFacts[key];
                         ++af.calls;
@@ -447,6 +458,13 @@ void StaticEvidence::propagateCallArgFacts() {
                         } else {
                             af.isArray = false;
                             af.arrayConflict = true;
+                        }
+                        const bool str = arg < facts.isString.size() && facts.isString[arg] != 0;
+                        if (str) {
+                            if (!af.stringConflict) af.isString = true;
+                        } else {
+                            af.isString = false;
+                            af.stringConflict = true;
                         }
                         const bool argNonNum =
                             (arg < facts.valTag.size() && facts.valTag[arg] == TagNonNumeric) ||

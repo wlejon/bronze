@@ -274,14 +274,14 @@ std::optional<SitePlan> Evidence::planSite(uint32_t fnIndex, BlockId block, uint
             if (key != nullptr && *key == "length") {
                 plan = planLength(inst, refs, block, index);
             } else if (key != nullptr && indexKey(*key)) {
-                plan = planElem(inst, refs, block, index);
+                plan = planElem(fnIndex, inst, refs, block, index);
             } else {
                 plan = planPropRead(fnIndex, inst, refs, block, index);
             }
             break;
         case il::Op::PropSet:
             if (key != nullptr && indexKey(*key)) {
-                plan = planElem(inst, refs, block, index);
+                plan = planElem(fnIndex, inst, refs, block, index);
             } else {
                 plan = planPropWrite(fnIndex, inst, refs, block, index);
             }
@@ -290,7 +290,7 @@ std::optional<SitePlan> Evidence::planSite(uint32_t fnIndex, BlockId block, uint
         case il::Op::DynamicCall: plan = planCall(fnIndex, inst, refs, block, index); break;
         case il::Op::Construct: plan = planConstruct(inst, refs, block, index); break;
         case il::Op::ElemGet:
-        case il::Op::ElemSet: plan = planElem(inst, refs, block, index); break;
+        case il::Op::ElemSet: plan = planElem(fnIndex, inst, refs, block, index); break;
         // A binding fixed once initialized needs no evidence (tdz.cpp).
         case il::Op::EnvGetTdz:
             if (inst.envImmutable && inst.operands.size() == 1 && inst.type == il::Type::Dynamic) {
@@ -468,10 +468,10 @@ Evidence::ArmEvidence Evidence::armEvidence(const il::Instruction& inst) const {
 // The fallback is where every other receiver, an index past the length, a
 // hole and a non-index key went, so none came. `o[k]` with an index key `k`
 // (a prop.get / prop.set) is the same access at a constant index.
-std::optional<SitePlan> Evidence::planElem(const il::Instruction& inst, const SiteRefs& refs, BlockId block,
-                                           uint32_t index) const {
+std::optional<SitePlan> Evidence::planElem(uint32_t fn, const il::Instruction& inst, const SiteRefs& refs,
+                                           BlockId block, uint32_t index) const {
     if (static_ != nullptr && refs.staticFacts != nullptr) {
-        return static_->planElem(module_.functions[0], inst,
+        return static_->planElem(module_.functions[fn], inst,
                                  *static_cast<const StaticEvidence::FunctionFacts*>(refs.staticFacts), block, index);
     }
     const uint32_t site = inst.slowSite;

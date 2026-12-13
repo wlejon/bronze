@@ -141,6 +141,8 @@ private:
         bool ctorViewConflict = false;
         bool isArray = false;
         bool arrayConflict = false;
+        bool isString = false;
+        bool stringConflict = false;
         uint8_t numTagMask = 0;  // kTagInt / kTagDouble
         bool nonNum = false;
         bool isBigInt = false;
@@ -179,6 +181,8 @@ private:
         bool viewConflict = false;
         bool isArray = false;
         bool arrayConflict = false;
+        bool isString = false;
+        bool stringConflict = false;
         bool sawNonNumeric = false;
         bool sawNonView = false;
         SmallClassSet classSet;
@@ -245,6 +249,8 @@ private:
     std::vector<uint8_t> calledInLoop_;
     std::set<std::string> numberKeys_;
     std::vector<int32_t> fnReturnViewKind_;
+    std::vector<uint8_t> fnReturnIsArray_;
+    std::vector<uint8_t> fnReturnIsString_;
     std::unordered_map<uint64_t, int32_t> fnReturnObjFieldViews_;     // (fn << 32) | keyIdx
     std::unordered_map<uint64_t, uint32_t> fnReturnObjFieldMethods_;  // (fn << 32) | keyIdx
     std::unordered_map<uint64_t, ArgFact> paramFacts_;              // (fn << 32) | paramIdx
