@@ -105,6 +105,19 @@ int32_t StaticEvidence::pinnedIntrinsicForKey(const std::string& globalName, con
     return -1;
 }
 
+uint8_t StaticEvidence::pinnedAtomicsTag(const std::string& globalName, const std::string& key, size_t argc,
+                                         int32_t viewKind) const {
+    if (!module_.atomicsPinned || globalName != "Atomics") return TagUnknown;
+    const bool valid = (key == "load" && argc == 2) ||
+                       ((key == "store" || key == "add" || key == "sub" || key == "and" ||
+                         key == "or" || key == "xor" || key == "exchange") && argc == 3) ||
+                       (key == "compareExchange" && argc == 4);
+    if (!valid) return TagUnknown;
+    if (viewKind == BRONZE_ABI_TA_KIND_INT32) return TagProvenInt;
+    if (viewKind == BRONZE_ABI_TA_KIND_UINT32) return key == "store" ? TagProvenInt : TagProvenDouble;
+    return TagUnknown;
+}
+
 void StaticEvidence::scanModuleFacts() {
     const size_t numFns = module_.functions.size();
     fnEnvDepthToMod_.assign(numFns, -1);

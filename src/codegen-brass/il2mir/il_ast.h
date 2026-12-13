@@ -220,6 +220,7 @@ enum class BronzeOp {
     TypedLength,
     TypedLoad,
     TypedStore,
+    TypedAtomic,
     FnNativeIs,
     MathFn,
     // il_op.h's literal and construction forms: ObjectLiteral the literal in

@@ -318,6 +318,7 @@ std::optional<il::Module> Lowerer::lower() {
     ilModule_.mathPinned = !selfHost_ && !hostGlobals_.contains("Math");
     ilModule_.numberPinned = !selfHost_ && !hostGlobals_.contains("Number");
     ilModule_.arrayPinned = !selfHost_ && !hostGlobals_.contains("Array");
+    ilModule_.atomicsPinned = !selfHost_ && !hostGlobals_.contains("Atomics");
     // Every file, whole, in SourceSet order — the order `Span::file` indexes.
     // Files a function was never lowered from are carried too: the alternative
     // is a remap, and the only file that can be present without a function in

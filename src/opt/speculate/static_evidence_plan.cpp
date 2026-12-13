@@ -629,12 +629,13 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 out.isString[r] = 1;
                             } else if (defs[recv] != nullptr && defs[recv]->op == il::Op::GlobalGet &&
                                        defs[recv]->keyIndex < module_.keyConstants.size()) {
-                                const int32_t intr =
-                                    pinnedIntrinsicForKey(module_.keyConstants[defs[recv]->keyIndex], key);
+                                const std::string& gname = module_.keyConstants[defs[recv]->keyIndex];
+                                const int32_t intr = pinnedIntrinsicForKey(gname, key);
                                 if (intr >= 0) {
-                                    setTag(r, static_cast<il::Intrinsic>(intr) == il::Intrinsic::MathImul
-                                                  ? TagProvenInt
-                                                  : TagProvenDouble);
+                                    setTag(r, static_cast<il::Intrinsic>(intr) == il::Intrinsic::MathImul ? TagProvenInt : TagProvenDouble);
+                                } else if (inst.operands.size() >= 3 && inst.operands[1] < n) {
+                                    if (const uint8_t at = pinnedAtomicsTag(gname, key, inst.operands.size() - 1, out.viewKind[inst.operands[1]]);
+                                        at != TagUnknown) setTag(r, at);
                                 }
                             }
                         }

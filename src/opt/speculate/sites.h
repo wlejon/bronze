@@ -33,6 +33,8 @@ void rewriteArrayLength(RewriteContext& ctx, const SitePlan& plan);   // elem.cp
 void rewriteTypedLength(RewriteContext& ctx, const SitePlan& plan);   // elem.cpp
 void rewriteStringLength(RewriteContext& ctx, const SitePlan& plan);  // elem.cpp
 void rewriteMathCall(RewriteContext& ctx, const SitePlan& plan);     // math_call.cpp
+void rewriteAtomicsCall(RewriteContext& ctx, const SitePlan& plan);  // atomics_call.cpp
+std::optional<il::AtomicOp> pinnedAtomicsOpNamed(std::string_view key, size_t argc);  // atomics_call.cpp
 void rewriteMember(RewriteContext& ctx, const SitePlan& plan);       // member_call.cpp
 void rewriteMemberData(RewriteContext& ctx, const SitePlan& plan);   // member_data.cpp
 void rewriteTdzRead(RewriteContext& ctx, const SitePlan& plan);      // tdz.cpp

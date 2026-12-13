@@ -583,6 +583,10 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
             out.op = il2mir::BronzeOp::TypedStore;
             out.imm_i64 = inst.immI32;
             break;
+        case il::Op::TypedAtomic:
+            out.op = il2mir::BronzeOp::TypedAtomic;
+            out.imm_i64 = inst.immI32;
+            break;
         case il::Op::FnNativeIs:
             out.op = il2mir::BronzeOp::FnNativeIs;
             out.imm_i64 = inst.immI32;

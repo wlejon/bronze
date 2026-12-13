@@ -90,6 +90,47 @@ std::optional<SitePlan> Evidence::planMethod(uint32_t fn, const il::Instruction&
         math.pinned = true;
         return math;
     }
+    if (module_.atomicsPinned && inst.operands.size() >= 3) {
+        const il::Instruction* recvDef = refs.def(inst.operands[0]);
+        if (recvDef != nullptr && recvDef->op == il::Op::GlobalGet &&
+            recvDef->keyIndex < module_.keyConstants.size() &&
+            module_.keyConstants[recvDef->keyIndex] == "Atomics") {
+            const std::string& key = module_.keyConstants[inst.keyIndex];
+            if (const std::optional<il::AtomicOp> aop = pinnedAtomicsOpNamed(key, inst.operands.size() - 1)) {
+                bool typesOk = refs.type(inst.operands[1]) == il::Type::Dynamic;
+                for (size_t i = 2; typesOk && i < inst.operands.size(); ++i) {
+                    const il::Type t = refs.type(inst.operands[i]);
+                    if (t != il::Type::Dynamic && t != il::Type::I32) typesOk = false;
+                }
+                if (typesOk) {
+                    int32_t knownKind = -1;
+                    const auto* sf = static_cast<const StaticEvidence::FunctionFacts*>(
+                        refs.staticFacts != nullptr ? refs.staticFacts : refs.unenteredStaticFacts);
+                    if (sf != nullptr && inst.operands[1] < sf->viewKind.size()) {
+                        knownKind = sf->viewKind[inst.operands[1]];
+                    }
+                    if (knownKind < 0 ||
+                        knownKind == BRONZE_ABI_TA_KIND_INT32 ||
+                        knownKind == BRONZE_ABI_TA_KIND_UINT32) {
+                        SitePlan atom;
+                        atom.kind = SiteKind::AtomicsCall;
+                        atom.block = block;
+                        atom.index = index;
+                        atom.intrinsic = static_cast<int32_t>(*aop);
+                        atom.pinned = true;
+                        if (knownKind >= 0) {
+                            atom.viewKind = knownKind;
+                            atom.otherViewKind = kDenseArray;
+                        } else {
+                            atom.viewKind = BRONZE_ABI_TA_KIND_INT32;
+                            atom.otherViewKind = BRONZE_ABI_TA_KIND_UINT32;
+                        }
+                        return atom;
+                    }
+                }
+            }
+        }
+    }
     // A collection's get / has takes its key boxed (collection_call.cpp), so
     // it is planned whatever the key's type.
     if (const spec::HarvestSite* h = harvested(inst.icIndex); h != nullptr && h->method && !h->mega) {

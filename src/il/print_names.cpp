@@ -193,6 +193,7 @@ const char* opName(Op op) {
         case Op::TypedLength: return "typed.length";
         case Op::TypedLoad: return "typed.load";
         case Op::TypedStore: return "typed.store";
+        case Op::TypedAtomic: return "typed.atomic";
         case Op::FnNativeIs: return "fn.native_is";
         case Op::MathFn: return "math";
         case Op::ObjectLiteral: return "object.literal";

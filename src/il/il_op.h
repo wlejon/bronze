@@ -698,6 +698,12 @@ enum class Op : uint8_t {
     // Number does. Unchecked as `typed.load` is. Reads `Views`, writes
     // `TypedElements`.
     TypedStore,
+    // a: f64|i32|void = typed.atomic %ta, %i[, %v[, %rep]], <encoded>.
+    // Sequentially-consistent atomic access on an Int32Array or Uint32Array
+    // element. `immI32` encodes `(AtomicOp << 4) | taKind`. Unchecked: %ta is
+    // a view of `taKind` and %i is below its `typed.length`. Reads `Views` and
+    // `TypedElements`, writes `TypedElements`, and carries `observableOrder`.
+    TypedAtomic,
     // a: bool = fn.native_is %f, <intrinsic>. Whether dynamic %f is a function
     // object whose code is the runtime's native for `immI32` (il::Intrinsic):
     // the identity that makes `Math.floor(x)` the floor of x. A function's
@@ -962,6 +968,28 @@ inline constexpr int32_t kHasOwnSlotShift = 2;
 inline constexpr uint32_t kResumeOptimistic = 1;
 // `forin.keys`'s immI32: `for (const k of Object.keys(obj))` own-key snapshot.
 inline constexpr int32_t kForInOwnKeysForOf = 1;
+
+// Encoding for Op::TypedAtomic's `immI32`: `(AtomicOp << 4) | taKind`.
+enum class AtomicOp : uint8_t {
+    Load = 0,
+    Store = 1,
+    Add = 2,
+    Sub = 3,
+    And = 4,
+    Or = 5,
+    Xor = 6,
+    Exchange = 7,
+    CompareExchange = 8,
+};
+inline constexpr int32_t encodeTypedAtomic(AtomicOp op, int32_t taKind) {
+    return (static_cast<int32_t>(op) << 4) | (taKind & 0xF);
+}
+inline constexpr AtomicOp typedAtomicOp(int32_t imm) {
+    return static_cast<AtomicOp>((imm >> 4) & 0xF);
+}
+inline constexpr int32_t typedAtomicKind(int32_t imm) {
+    return imm & 0xF;
+}
 
 const char* opName(Op op);
 bool isTerminator(Op op);

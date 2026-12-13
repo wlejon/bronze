@@ -210,6 +210,8 @@ private:
 
     int32_t typedArrayKindForName(const std::string& name) const;
     int32_t pinnedIntrinsicForKey(const std::string& globalName, const std::string& key) const;
+    uint8_t pinnedAtomicsTag(const std::string& globalName, const std::string& key, size_t argc,
+                             int32_t viewKind) const;
     void scanModuleFacts();
     void scanConstructorOwnSlots(const il::Function& fn,
                                  const std::vector<const il::Instruction*>& defs);

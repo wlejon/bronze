@@ -364,6 +364,11 @@ Effects rawEffects(const Instruction& inst) {
             return guardedOp(Loc::Views | Loc::TypedElements, LocSet::none());
         case Op::TypedStore:
             return guardedOp(Loc::Views, Loc::TypedElements);
+        case Op::TypedAtomic: {
+            Effects e = guardedOp(Loc::Views | Loc::TypedElements, Loc::TypedElements);
+            e.observableOrder = true;
+            return e;
+        }
         case Op::LoadShape:
             return guardedOp(Loc::Shapes, LocSet::none());
         // A shape's layout is fixed; whether it is a prototype's (the write

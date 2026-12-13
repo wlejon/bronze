@@ -249,6 +249,10 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
                    ((intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
                     p.form == ArithForm::Int);
         }
+        if (p.kind == SiteKind::AtomicsCall) {
+            return static_cast<il::AtomicOp>(p.intrinsic) == il::AtomicOp::Store ||
+                   (p.viewKind == BRONZE_ABI_TA_KIND_INT32 && p.otherViewKind == kDenseArray);
+        }
         if (p.kind != SiteKind::Arith) return false;
         const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
         if (p.form == ArithForm::Bits) return inst.op != il::Op::UShr || isNonZeroConstUShr(inst);
@@ -322,6 +326,10 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
             return intr == il::Intrinsic::MathImul ||
                    ((intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
                     p.form == ArithForm::Int);
+        }
+        if (p.kind == SiteKind::AtomicsCall) {
+            return static_cast<il::AtomicOp>(p.intrinsic) == il::AtomicOp::Store ||
+                   (p.viewKind == BRONZE_ABI_TA_KIND_INT32 && p.otherViewKind == kDenseArray);
         }
         if (p.kind != SiteKind::Arith) return false;
         const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];

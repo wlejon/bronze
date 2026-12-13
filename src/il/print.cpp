@@ -761,6 +761,7 @@ static std::string printImpl(const Module& module, const std::vector<std::string
                         break;
                     case Op::TypedLoad:
                     case Op::TypedStore:
+                    case Op::TypedAtomic:
                         out += std::string(opName(inst.op));
                         for (size_t k = 0; k < inst.operands.size(); ++k) {
                             out += (k == 0 ? " %" : ", %") + std::to_string(inst.operands[k]);

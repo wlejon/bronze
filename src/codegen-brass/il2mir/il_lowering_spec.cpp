@@ -113,6 +113,7 @@ bool is_spec_il_op(BronzeOp op) {
         case BronzeOp::TypedLength:
         case BronzeOp::TypedLoad:
         case BronzeOp::TypedStore:
+        case BronzeOp::TypedAtomic:
         case BronzeOp::FnNativeIs:
         case BronzeOp::MathFn:
             return true;
@@ -639,6 +640,39 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
                              kind == BRONZE_ABI_TA_KIND_UINT8CLAMPED;
             view_element_store(b, view_data(b, object_address(b, bits(0))), b.build_zext_i64(i32(1)), kind,
                                f64 ? ensure_type(opd[2], Type::f64(), b) : i32(2));
+            return true;
+        }
+        // f64|i32|void = typed.atomic %ta, %i[, %v[, %rep]], <encoded>:
+        // sequentially-consistent CPU atomic on an Int32Array or Uint32Array element.
+        case BronzeOp::TypedAtomic: {
+            const int subop = static_cast<int>((inst.imm_i64 >> 4) & 0xF);
+            const int kind = static_cast<int>(inst.imm_i64 & 0xF);
+            if (kind != BRONZE_ABI_TA_KIND_INT32 && kind != BRONZE_ABI_TA_KIND_UINT32) {
+                return inst_error(inst, "typed.atomic requires Int32 or Uint32 element kind");
+            }
+            const size_t want = subop == 0 ? 2 : (subop == 8 ? 4 : 3);
+            if (!need(want)) return false;
+            Value* data = view_data(b, object_address(b, bits(0)));
+            Value* addr = b.build_add(data, b.build_shl(b.build_zext_i64(i32(1)), iconst64(b, 2)));
+            if (subop == 1) {
+                b.build_atomic_store(Type::i32(), addr, i32(2));
+                return true;
+            }
+            Value* old = nullptr;
+            switch (subop) {
+                case 0: old = b.build_atomic_load(Type::i32(), addr); break;
+                case 2: old = b.build_atomic_add(Type::i32(), addr, i32(2)); break;
+                case 3: old = b.build_atomic_sub(Type::i32(), addr, i32(2)); break;
+                case 4: old = b.build_atomic_and(Type::i32(), addr, i32(2)); break;
+                case 5: old = b.build_atomic_or(Type::i32(), addr, i32(2)); break;
+                case 6: old = b.build_atomic_xor(Type::i32(), addr, i32(2)); break;
+                case 7: old = b.build_atomic_xchg(Type::i32(), addr, i32(2)); break;
+                case 8: old = b.build_atomic_cmpxchg(Type::i32(), addr, i32(2), i32(3)); break;
+                default: return inst_error(inst, "typed.atomic unknown subop");
+            }
+            res_val = (kind == BRONZE_ABI_TA_KIND_UINT32)
+                          ? b.build_sitofp_f64_i64(b.build_zext_i64(old))
+                          : old;
             return true;
         }
         // bool = fn.native_is %f, <intrinsic>: fn.code_is against the

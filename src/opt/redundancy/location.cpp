@@ -31,6 +31,7 @@ bool nonCapturingUse(const il::Instruction& inst, size_t slot) {
         case Op::StringCharCodeAt:
         case Op::TypedLoad:
         case Op::TypedStore:
+        case Op::TypedAtomic:
         case Op::ArrayPush:     // operand 1 is the pushed value: that captures
             return slot == 0;
         case Op::IsObject:

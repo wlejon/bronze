@@ -159,6 +159,7 @@ enum class SiteKind : uint8_t {
     TdzRead,       // env.get.tdz of a binding fixed once initialized (tdz.cpp)
     ArrayPush,     // method.call "push" of one value on an array the function made (array_push.cpp)
     CollectionCall,  // method.call of a Map / Set / WeakMap / WeakSet `get` or `has` (collection_call.cpp)
+    AtomicsCall,   // method.call of pinned Atomics.<op> on Int32Array / Uint32Array (atomics_call.cpp)
 };
 
 // Int: every operand an int32 and the operation computed on i32 (add, sub,

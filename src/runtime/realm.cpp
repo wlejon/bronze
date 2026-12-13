@@ -182,7 +182,7 @@ std::span<const char* const> rtBuiltinGlobalNames() { return kGlobalObjectNames;
 // (rtDefaultRealm), so the compiler lowers the call inline whatever else the
 // program mentions (types::inferModule).
 static bool isPinnedGlobalName(std::string_view name) {
-    return name == "Math" || name == "Number" || name == "Array";
+    return name == "Math" || name == "Number" || name == "Array" || name == "Atomics";
 }
 
 void rtPinLockedGlobals() {

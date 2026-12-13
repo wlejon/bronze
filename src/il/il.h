@@ -474,6 +474,7 @@ struct Module {
     bool mathPinned = false;
     bool numberPinned = false;
     bool arrayPinned = false;
+    bool atomicsPinned = false;
     // THE INLINE-CACHE HARVEST. The image
     // carries an identity record its module init hands the runtime with the
     // IC table: `icLayoutDigest`, a hash of the source texts and of what every

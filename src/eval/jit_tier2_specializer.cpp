@@ -122,6 +122,7 @@ brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWor
         slice.mathPinned = baseIl->mathPinned;
         slice.numberPinned = baseIl->numberPinned;
         slice.arrayPinned = baseIl->arrayPinned;
+        slice.atomicsPinned = baseIl->atomicsPinned;
 
         std::unordered_map<uint32_t, uint32_t> origToSlice;
         std::vector<uint32_t> sliceToOrig;
@@ -339,6 +340,7 @@ brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWor
         compact.mathPinned = slice.mathPinned;
         compact.numberPinned = slice.numberPinned;
         compact.arrayPinned = slice.arrayPinned;
+        compact.atomicsPinned = slice.atomicsPinned;
 
         std::vector<std::string> compactNames;
         std::vector<uint32_t> compactBaseOrig;
