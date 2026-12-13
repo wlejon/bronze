@@ -1,0 +1,10 @@
+aabb:-100.000000,100.000000,-50.000000,50.000000,-124.500000,124.500000
+aabb_empty:Infinity,-Infinity,Infinity,-Infinity,Infinity,-Infinity
+min_pos_first:true
+min_neg_first:true
+max_pos_first:true
+max_neg_first:true
+min_nan_init:true
+min_empty:42.5
+mul3_sum:-136959064:-2147483648:2147483645:0:-3
+mul_edges:-1090519040,0,-1612490689,1604613703

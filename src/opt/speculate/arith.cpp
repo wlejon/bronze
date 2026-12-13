@@ -204,6 +204,41 @@ bool isSingleDirectModularBitwiseUser(const il::Function& generic, BlockId block
     return true;
 }
 
+// True when `v` in `generic` is a compile-time integer constant `k` with
+// |k| <= 2^22 (4194304). For any i32 `a` (|a| <= 2^31), `double(a) * double(k)`
+// has magnitude <= 2^53 and is exact in IEEE-754 double, so `ToInt32(a * k)`
+// (and `ToUint32(a * k)`) equals wrapping 32-bit `mul.i32` for every i32 `a`
+// (including `-0.0`, which ToInt32/ToUint32 map to `+0`).
+bool isSmallExactMulConst(const il::Function& generic, ValueId v) {
+    auto findDef = [&](ValueId id) -> const il::Instruction* {
+        for (const il::Block& bb : generic.blocks) {
+            for (const il::Instruction& inst : bb.instructions) {
+                if (inst.result == id) return &inst;
+            }
+        }
+        return nullptr;
+    };
+    const il::Instruction* def = findDef(v);
+    if (def && def->op == il::Op::Box && def->operands.size() == 1) {
+        def = findDef(def->operands[0]);
+    }
+    if (!def) return false;
+    constexpr int64_t kMaxExactFactor = int64_t{1} << 22;
+    if (def->op == il::Op::ConstI32) {
+        const int64_t k = def->immI32;
+        return k >= -kMaxExactFactor && k <= kMaxExactFactor;
+    }
+    if (def->op == il::Op::ConstF64) {
+        const double d = def->immF64;
+        if (!(d >= -static_cast<double>(kMaxExactFactor) && d <= static_cast<double>(kMaxExactFactor))) {
+            return false;
+        }
+        const int64_t k = static_cast<int64_t>(d);
+        return static_cast<double>(k) == d;
+    }
+    return false;
+}
+
 // True when an Add/Sub result in block `blk` of `generic` flows solely within
 // `blk` through an Add/Sub chain into bitwise/ToInt32 truncation.
 bool feedsModularBitwise(const il::Function& generic, BlockId block, uint32_t siteIdx, ValueId root) {
@@ -442,10 +477,13 @@ void rewriteArith(RewriteContext& ctx, const SitePlan& plan) {
     switch (site.op) {
         case il::Op::Add: case il::Op::Sub: case il::Op::Mul:
             if (asInts) {
+                const bool directModular =
+                    isSingleDirectModularBitwiseUser(ctx.generic, plan.block, plan.index, site.result);
                 const bool modularSkipOvf =
-                    (site.op == il::Op::Add || site.op == il::Op::Sub) &&
-                    (plan.modularWrap ||
-                     isSingleDirectModularBitwiseUser(ctx.generic, plan.block, plan.index, site.result));
+                    ((site.op == il::Op::Add || site.op == il::Op::Sub) && (plan.modularWrap || directModular)) ||
+                    (site.op == il::Op::Mul && directModular && site.operands.size() == 2 &&
+                     (isSmallExactMulConst(ctx.generic, site.operands[0]) ||
+                      isSmallExactMulConst(ctx.generic, site.operands[1])));
                 if (!modularSkipOvf) {
                     const il::Op test = site.op == il::Op::Add   ? il::Op::AddWouldOvf
                                       : site.op == il::Op::Sub   ? il::Op::SubWouldOvf
