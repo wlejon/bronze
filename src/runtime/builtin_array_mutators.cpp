@@ -346,9 +346,16 @@ uint64_t arrayFill(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
         if (start < end && !requireWritableElements(self.get(), "fill")) {
             return Value::fromUndefined().rawBits();
         }
-        const Value fillVal = args[0];
-        HeapValue* data = self.get().asObject<ArrayHeader>()->elementsData();
+        const Value rawFill = args[0];
+        ArrayHeader* arr = self.get().asObject<ArrayHeader>();
+        const bool wasNumbers = arr->elementsAreNumbers();
+        const Value fillVal = rawFill.isNumber() ? Value::fromDouble(rawFill.asNumber()) : rawFill;
+        HeapValue* data = arr->elementsData();
         for (uint32_t i = start; i < end; ++i) data[i] = fillVal;
+        if (fillVal.isNumber() && arr->isBare() && (wasNumbers || (start == 0 && end == len))) {
+            arr->reserved &= ~ArrayHeader::kNumbersRefused;
+            arr->settleNumbers(true);
+        }
         return self.get().rawBits();
     }
     Rooted<Value> fillVal{args[0]};

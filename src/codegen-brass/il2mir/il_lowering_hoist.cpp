@@ -71,6 +71,8 @@ bool is_primitive_result(const BronzeInstruction& inst, const std::unordered_set
                 if (prim_ids.count(op) == 0) return false;
             }
             return true;
+        case BronzeOp::ElemLoad:
+            return (inst.imm_i64 & kElemLoadNumber) != 0;
         case BronzeOp::Box:
             if (inst.box_type == BronzeType::F64 || inst.box_type == BronzeType::I32 ||
                 inst.box_type == BronzeType::Bool) {
@@ -97,6 +99,8 @@ bool is_known_unrooted_primitive_inst(const BronzeInstruction& inst) {
         case BronzeOp::ConstUndefined:
         case BronzeOp::ConstNull:
             return true;
+        case BronzeOp::ElemLoad:
+            return (inst.imm_i64 & kElemLoadNumber) != 0;
         case BronzeOp::Box:
             return inst.box_type == BronzeType::F64 || inst.box_type == BronzeType::I32 ||
                    inst.box_type == BronzeType::Bool;

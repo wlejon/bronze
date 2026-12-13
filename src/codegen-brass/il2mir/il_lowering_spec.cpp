@@ -40,10 +40,13 @@ Value* non_trapping_array_header(Builder& b, Type type, Value* ptr, int32_t offs
     return v;
 }
 
-ArrayElements spec_array_elements(Builder& b, Value* ptr) {
+Value* spec_array_data(Builder& b, Value* ptr, Value** out_block = nullptr) {
     Value* block = b.build_and(non_trapping_array_header(b, Type::i64(), ptr, BRONZE_ABI_ARRAY_ELEMS_OFFSET),
                                iconst64(b, 0x0000FFFFFFFFFFFFLL));
-    return {block, b.build_zext_i64(non_trapping_array_header(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_HEAD_OFFSET))};
+    if (out_block) *out_block = block;
+    Value* head = b.build_zext_i64(non_trapping_array_header(b, Type::i32(), ptr, BRONZE_ABI_ARRAY_HEAD_OFFSET));
+    return b.build_add(b.build_add(block, b.build_shl(head, b.build_iconst_i64(3))),
+                       iconst64(b, kBronzeHdrBytes));
 }
 
 // Whether the double `f` is an int32 other than -0: its truncation, cut to
@@ -372,17 +375,17 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
         }
         // dynamic = elem.load %arr, %i: the element word as stored (a hole
         // stays the HOLE value):
-        //   block = [p+40] & PAYLOAD ; head = [p+32] ; mov rax, [block + 8*(head+i) + 8]
+        // elem.load %arr, %i:
+        //   data = ([p+40] & PAYLOAD) + ([p+32] << 3) + 8 ; mov [data + 8*i]
         case BronzeOp::ElemLoad: {
             if (!need(2)) return false;
             Value* ptr = object_address(b, bits(0));
-            const ArrayElements e = spec_array_elements(b, ptr);
-            if ((inst.imm_i64 & kElemLoadNumber) != 0) {
-                // A NUMBERS array's element: a double, boxed as its bits.
-                res_val = b.build_bitcast_i64_f64(array_element_load(b, e, b.build_zext_i64(i32(1)), Type::f64()));
-                return true;
-            }
-            res_val = array_element_load(b, e, b.build_zext_i64(i32(1)));
+            Value* data = spec_array_data(b, ptr);
+            const bool is_num = (inst.imm_i64 & kElemLoadNumber) != 0;
+            Value* loaded = b.build_load_indexed(is_num ? Type::f64() : Type::i64(), data, b.build_zext_i64(i32(1)),
+                                                 8, 0);
+            if (auto* li = loaded->defining_instruction()) li->set_alias_class(kBoxedElementAliasClass);
+            res_val = is_num ? b.build_bitcast_i64_f64(loaded) : loaded;
             return true;
         }
         // elem.store %arr, %i, %v: the store at elem.load's address; for a
@@ -398,10 +401,27 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             const bool primitive = is_primitive_value(inst.operands[2]) || prop_lowering_.is_known_non_ref(v);
             const bool always_number = opd[2]->type() == Type::f64() || boxed_f64_source(v) != nullptr ||
                                        (inst.imm_i64 & kStoreNumber) != 0;
-            auto emit_store = [&](Value* block, Value* at_idx) {
+            // When `v` is directly an unboxed f64 (or its bitcast with no
+            // NaN-canonicalizing select), store through an XMM register
+            // directly instead of bitcasting to GPR: avoids cross-domain vmovq
+            // and exposes matching f64 load/store pairs to brass vectorization.
+            Value* direct_f64 = nullptr;
+            if (opd[2]->type() == Type::f64()) {
+                direct_f64 = opd[2];
+            } else if (v->is_instruction() && v->defining_instruction()->opcode() == Opcode::bitcast_i64_f64 &&
+                       v->defining_instruction()->operand_count() >= 1 &&
+                       v->defining_instruction()->operand(0)->type() == Type::f64()) {
+                direct_f64 = v->defining_instruction()->operand(0);
+            }
+            auto emit_store = [&](Value* block, Value* data, Value* zidx) {
                 if (always_number) {
-                    prop_lowering_.store_value_indexed(b, block, at_idx, kBronzeHdrBytes, v, kBoxedElementAliasClass,
-                                                       /*need_barrier=*/false);
+                    if (direct_f64) {
+                        Instruction* st = b.build_store_indexed(Type::f64(), data, zidx, 8, 0, direct_f64);
+                        st->set_alias_class(kBoxedElementAliasClass);
+                    } else {
+                        prop_lowering_.store_value_indexed(b, data, zidx, 0, v, kBoxedElementAliasClass,
+                                                           /*need_barrier=*/false);
+                    }
                     return;
                 }
                 const auto forget_numbers = [ptr, block](Builder& bb) {
@@ -410,12 +430,13 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
                                        bb.build_and(word, bb.build_iconst_i32(~int32_t{BRONZE_ABI_ARRAY_BIT_NUMBERS})));
                     array_header_store(bb, Type::i32(), block, 0, bb.build_iconst_i32(kValueBlockHeaderLow));
                 };
-                prop_lowering_.store_value_indexed(b, block, at_idx, kBronzeHdrBytes, v, kBoxedElementAliasClass,
+                prop_lowering_.store_value_indexed(b, data, zidx, 0, v, kBoxedElementAliasClass,
                                                    !primitive, forget_numbers);
             };
             if ((inst.imm_i64 & kStoreGrow) == 0) {
-                const ArrayElements e = spec_array_elements(b, ptr);
-                emit_store(e.block, b.build_add(b.build_zext_i64(idx), e.head));
+                Value* block = nullptr;
+                Value* data = spec_array_data(b, ptr, &block);
+                emit_store(block, data, b.build_zext_i64(idx));
                 return true;
             }
             BasicBlock* cur = b.current_block();
@@ -444,8 +465,9 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
 
             b.position_at_end(bb_store);
             {
-                const ArrayElements e = spec_array_elements(b, ptr);
-                emit_store(e.block, b.build_add(b.build_zext_i64(idx), e.head));
+                Value* block = nullptr;
+                Value* data = spec_array_data(b, ptr, &block);
+                emit_store(block, data, b.build_zext_i64(idx));
             }
             b.build_br(bb_done);
 

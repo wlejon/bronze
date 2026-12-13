@@ -646,7 +646,7 @@
 /* The longest array bronze_array_claim_numbers scans: a claim is made where
  * `is.dense_array` with kDenseNumbers finds the bit clear (il/il_op.h), and a
  * longer array is not one a scan per visit could pay for. */
-#define BRONZE_ABI_ARRAY_CLAIM_MAX_LENGTH 64
+#define BRONZE_ABI_ARRAY_CLAIM_MAX_LENGTH 16384
 /* The frame bronze_array_sort_merged hands to a module's merge stub
  * (il2mir/il_array_sort.cpp), which it enters once per sort with the frame as
  * argv. PAIR is two words, the comparator's argv, which the stub fills before

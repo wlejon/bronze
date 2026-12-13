@@ -851,6 +851,36 @@ std::optional<SitePlan> StaticEvidence::planElem(const il::Function& fn, const i
         if (inst.type != il::Type::Dynamic) return std::nullopt;
         plan.kind = SiteKind::ElemRead;
         plan.numbers = false;
+        // Speculate NUMBERS on dense reads that feed numeric ops so is.number
+        // hoists once to the preheader instead of running per element.
+        if (isDense && inst.result != kNoValue) {
+            const ValueId rv = inst.result;
+            auto isNumTag = [&](ValueId v) {
+                return v < facts.valTag.size() &&
+                       (facts.valTag[v] == TagProvenInt || facts.valTag[v] == TagProvenDouble);
+            };
+            for (const il::Block& blk : fn.blocks) {
+                for (const il::Instruction& ui : blk.instructions) {
+                    if (std::find(ui.operands.begin(), ui.operands.end(), rv) == ui.operands.end()) continue;
+                    const il::Op op = ui.op;
+                    const bool alwaysNum =
+                        op == il::Op::Sub || op == il::Op::Mul || op == il::Op::Div || op == il::Op::Mod ||
+                        op == il::Op::Neg || op == il::Op::BitAnd || op == il::Op::BitOr || op == il::Op::BitXor ||
+                        op == il::Op::Shl || op == il::Op::Shr || op == il::Op::UShr || op == il::Op::BitNot ||
+                        op == il::Op::ToNumeric;
+                    const bool binNum = (op == il::Op::Add || op == il::Op::RelLt || op == il::Op::RelLe ||
+                                         op == il::Op::RelGt || op == il::Op::RelGe) &&
+                                        ui.operands.size() == 2 &&
+                                        (isNumTag(ui.operands[0] == rv ? ui.operands[1] : ui.operands[0]) ||
+                                         (ui.operands[0] == rv && ui.operands[1] == rv));
+                    if (alwaysNum || binNum) {
+                        plan.numbers = true;
+                        break;
+                    }
+                }
+                if (plan.numbers) break;
+            }
+        }
     } else {
         const int32_t mode = il::writeMode(inst);
         if (mode != il::kWriteSloppy && mode != il::kWriteStrict) return std::nullopt;
