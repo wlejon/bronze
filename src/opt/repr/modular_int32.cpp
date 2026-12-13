@@ -82,7 +82,8 @@ uint64_t treeBound(const il::Function& fn, const DefUse& defs, BlockId block, ui
         --opsLeft;
         return treeBound(fn, defs, block, beforeIdx, d->operands[0], depth + 1, opsLeft);
     }
-    if ((d->op == Op::Add || d->op == Op::Sub) && d->type == Type::F64 && d->operands.size() == 2) {
+    if ((d->op == Op::Add || d->op == Op::Sub || d->op == Op::Mul) && d->type == Type::F64 &&
+        d->operands.size() == 2) {
         const DefSite& site = defs.def(v);
         if (site.kind != DefSite::Kind::Instruction || site.block != block || site.index >= beforeIdx) {
             return 0;
@@ -91,7 +92,12 @@ uint64_t treeBound(const il::Function& fn, const DefUse& defs, BlockId block, ui
         const uint64_t b0 = treeBound(fn, defs, block, beforeIdx, d->operands[0], depth + 1, opsLeft);
         if (b0 == 0) return 0;
         const uint64_t b1 = treeBound(fn, defs, block, beforeIdx, d->operands[1], depth + 1, opsLeft);
-        if (b1 == 0 || b0 > kMaxSafeBound - b1) return 0;
+        if (b1 == 0) return 0;
+        if (d->op == Op::Mul) {
+            if (b0 > kMaxSafeBound / b1) return 0;
+            return b0 * b1;
+        }
+        if (b0 > kMaxSafeBound - b1) return 0;
         return b0 + b1;
     }
     return 0;

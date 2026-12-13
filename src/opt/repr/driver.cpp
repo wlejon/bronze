@@ -54,6 +54,7 @@ bool selectRepresentations(il::Module& module, il::Function& fn, ReprStats* stat
     repr::PhaseContext ctx{module, fn, stats != nullptr ? *stats : local};
 
     bool any = removeUnreachableBlocks(fn) != 0;
+    any |= repr::promoteLocalEnvSlots(ctx);
     bool lastRoundChanged = false;
     for (uint32_t round = 0; round < kMaxRounds; ++round) {
         ++ctx.stats.rounds;

@@ -268,6 +268,7 @@ private:
     std::unordered_map<uint32_t, StaticClassId> methodOwnerClass_;
     std::vector<SmallClassSet> fnReturnClass_;
     std::vector<uint8_t> fnReturnNumTag_;
+    std::vector<uint32_t> fnReturnCallee_;
 };
 
 }  // namespace bronze::opt::speculate

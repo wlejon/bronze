@@ -34,6 +34,7 @@ bool truthyBlockParams(PhaseContext& ctx);
 
 // Rule 3 (sink.cpp, sink_allocs.cpp): boxes and unescaped allocations copied
 // to exit blocks, or boxes moved to the few blocks that use them.
+bool promoteLocalEnvSlots(PhaseContext& ctx);
 bool sinkBoxes(PhaseContext& ctx);
 bool sinkAllocations(PhaseContext& ctx);
 

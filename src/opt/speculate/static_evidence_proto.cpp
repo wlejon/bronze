@@ -677,6 +677,10 @@ void StaticEvidence::collectCallTargets(const il::Instruction& inst,
                        it->second.mathIntrinsic >= 0) {
                 ++specSites;
             }
+        } else if (cd->op == il::Op::Call && cd->calleeIndex < fnReturnCallee_.size() &&
+                   fnReturnCallee_[cd->calleeIndex] < numFns) {
+            out.push_back(fnReturnCallee_[cd->calleeIndex]);
+            ++specSites;
         }
     };
 

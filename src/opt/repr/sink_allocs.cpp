@@ -503,6 +503,263 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
 
 }  // namespace
 
+bool promoteLocalEnvSlots(PhaseContext& ctx) {
+    il::Function& fn = ctx.fn;
+    if (fn.blocks.empty()) return false;
+    bool anyPromoted = false;
+    for (uint32_t round = 0; round < 8; ++round) {
+        const Cfg cfg(fn);
+        const DomTree dom(cfg);
+        const LoopForest loops(cfg, dom);
+        if (loops.loops().empty()) break;
+        const DefUse defs(fn);
+        const std::vector<uint8_t> exit = exitOnlyBlocks(fn, cfg);
+
+        bool roundChanged = false;
+        for (BlockId envBlock = 0; envBlock < fn.blocks.size() && !roundChanged; ++envBlock) {
+            if (!cfg.reachable(envBlock) || exit[envBlock]) continue;
+            for (const il::Instruction& envInst : fn.blocks[envBlock].instructions) {
+                if (envInst.op != Op::EnvCreate || envInst.result == kNoValue ||
+                    envInst.immI32 <= 0 || envInst.immI32 > 16) {
+                    continue;
+                }
+                const ValueId env = envInst.result;
+                // Check that `env` never escapes on any reachable non-exit block:
+                // only direct depth-0 EnvGet/EnvGetTdz/EnvSet, or CreateFunction
+                // whose result is used solely inside exit-only blocks.
+                bool escapesHot = false;
+                uint32_t tdzSlotMask = 0;
+                for (const UseSite& u : defs.uses(env)) {
+                    if (!cfg.reachable(u.block) || exit[u.block]) continue;
+                    if (u.kind != UseSite::Kind::Operand || u.slot != 0) {
+                        escapesHot = true;
+                        break;
+                    }
+                    const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
+                    if ((uInst.op == Op::EnvGet || uInst.op == Op::EnvGetTdz || uInst.op == Op::EnvSet) &&
+                        uInst.envDepth == 0) {
+                        continue;
+                    }
+                    if (uInst.op == Op::EnvInitTdz && uInst.envDepth == 0) {
+                        if (uInst.envIndex < 32) tdzSlotMask |= (1u << uInst.envIndex);
+                        continue;
+                    }
+                    if (uInst.op == Op::CreateFunction && uInst.result != kNoValue) {
+                        for (const UseSite& fu : defs.uses(uInst.result)) {
+                            if (cfg.reachable(fu.block) && !exit[fu.block]) {
+                                escapesHot = true;
+                                break;
+                            }
+                        }
+                        if (escapesHot) break;
+                        continue;
+                    }
+                    escapesHot = true;
+                    break;
+                }
+                if (escapesHot) continue;
+
+                // Try promoting one (loop, slot) pair per round.
+                for (const Loop& loop : loops.loops()) {
+                    const BlockId header = loop.header;
+                    if (!dom.dominates(envBlock, header)) continue;
+                    // Reject loops with exception handlers inside.
+                    bool hasHandler = false;
+                    std::vector<uint8_t> inLoop(fn.blocks.size(), 0);
+                    for (BlockId lb : loop.blocks) {
+                        inLoop[lb] = 1;
+                        if (fn.blocks[lb].handler != il::kNoBlock) hasHandler = true;
+                    }
+                    if (hasHandler) continue;
+
+                    for (uint32_t slot = 0; slot < static_cast<uint32_t>(envInst.immI32); ++slot) {
+                        if (slot < 32 && (tdzSlotMask & (1u << slot)) != 0) continue;
+                        bool hasLoopGet = false;
+                        bool hasLoopSet = false;
+                        for (BlockId lb : loop.blocks) {
+                            for (const il::Instruction& ins : fn.blocks[lb].instructions) {
+                                if (ins.operands.empty() || ins.operands[0] != env ||
+                                    ins.envDepth != 0 || ins.envIndex != slot) {
+                                    continue;
+                                }
+                                if (ins.op == Op::EnvGet || ins.op == Op::EnvGetTdz) hasLoopGet = true;
+                                else if (ins.op == Op::EnvSet) hasLoopSet = true;
+                            }
+                        }
+                        if (!hasLoopGet || !hasLoopSet) continue;
+
+                        // Find unique dominating initial `env.set env, 0, slot, initVal`
+                        // outside the loop (and ensure no other outside env.set to this slot).
+                        ValueId initVal = kNoValue;
+                        BlockId initBlock = il::kNoBlock;
+                        bool outsideOk = true;
+                        for (const UseSite& u : defs.uses(env)) {
+                            if (!cfg.reachable(u.block) || exit[u.block] || inLoop[u.block]) continue;
+                            if (u.kind != UseSite::Kind::Operand || u.slot != 0) continue;
+                            const il::Instruction& ins = fn.blocks[u.block].instructions[u.inst];
+                            if (ins.op == Op::EnvSet && ins.envDepth == 0 && ins.envIndex == slot &&
+                                ins.operands.size() == 2) {
+                                if (!dom.dominates(u.block, header)) {
+                                    outsideOk = false;
+                                    break;
+                                }
+                                // Keep the closest dominating EnvSet to header.
+                                if (initBlock == il::kNoBlock || dom.dominates(initBlock, u.block)) {
+                                    initBlock = u.block;
+                                    initVal = ins.operands[1];
+                                }
+                            }
+                        }
+                        if (!outsideOk || initVal == kNoValue) continue;
+                        // Ensure every outside predecessor of header is dominated by initBlock
+                        // and has no post-loop read needing a multi-pred exit materialization.
+                        for (const Edge& e : cfg.inEdges(header)) {
+                            if (!inLoop[e.from] && !dom.dominates(initBlock, e.from)) {
+                                outsideOk = false;
+                                break;
+                            }
+                        }
+                        if (!outsideOk) continue;
+
+                        // Abstractly walk loop blocks in RPO to compute the reaching
+                        // slot value at every in-loop use, backedge, and loop-exit edge.
+                        const ValueId phiVal = fn.valueCount;
+                        std::vector<ValueId> blockOut(fn.blocks.size(), kNoValue);
+                        std::vector<std::pair<ValueId, ValueId>> getRepl;
+                        std::vector<std::pair<BlockId, size_t>> setsToErase;
+                        struct ExitStore {
+                            BlockId target;
+                            ValueId val;
+                        };
+                        std::vector<ExitStore> exitStores;
+                        struct BackArg {
+                            BlockId from;
+                            EdgeKind kind;
+                            ValueId val;
+                        };
+                        std::vector<BackArg> backArgs;
+                        bool walkOk = true;
+
+                        for (BlockId b : cfg.rpo()) {
+                            if (!inLoop[b]) continue;
+                            ValueId cur = kNoValue;
+                            if (b == header) {
+                                cur = phiVal;
+                            } else {
+                                for (const Edge& pe : cfg.inEdges(b)) {
+                                    if (!inLoop[pe.from]) {
+                                        walkOk = false;
+                                        break;
+                                    }
+                                    const ValueId pv = blockOut[pe.from];
+                                    if (pv == kNoValue) {
+                                        walkOk = false;
+                                        break;
+                                    }
+                                    if (cur == kNoValue) cur = pv;
+                                    else if (cur != pv) {
+                                        walkOk = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!walkOk || cur == kNoValue) {
+                                walkOk = false;
+                                break;
+                            }
+                            const auto& insts = fn.blocks[b].instructions;
+                            for (size_t idx = 0; idx < insts.size(); ++idx) {
+                                const il::Instruction& ins = insts[idx];
+                                if (ins.operands.empty() || ins.operands[0] != env ||
+                                    ins.envDepth != 0 || ins.envIndex != slot) {
+                                    continue;
+                                }
+                                if ((ins.op == Op::EnvGet || ins.op == Op::EnvGetTdz) &&
+                                    ins.result != kNoValue) {
+                                    getRepl.emplace_back(ins.result, cur);
+                                } else if (ins.op == Op::EnvSet && ins.operands.size() == 2) {
+                                    cur = ins.operands[1];
+                                    setsToErase.emplace_back(b, idx);
+                                }
+                            }
+                            blockOut[b] = cur;
+                            const il::Instruction& term = insts.back();
+                            auto handleEdge = [&](const il::BlockTarget& tgt, EdgeKind kind) {
+                                if (tgt.block == il::kNoBlock) return;
+                                if (tgt.block == header) {
+                                    backArgs.push_back({b, kind, cur});
+                                } else if (!inLoop[tgt.block]) {
+                                    // Materialize env.set at exit target only if single-pred.
+                                    if (cfg.inEdges(tgt.block).size() != 1) {
+                                        walkOk = false;
+                                        return;
+                                    }
+                                    exitStores.push_back({tgt.block, cur});
+                                }
+                            };
+                            if (term.op == Op::Jump) {
+                                handleEdge(term.target, EdgeKind::Jump);
+                            } else if (term.op == Op::Branch) {
+                                handleEdge(term.target, EdgeKind::BranchThen);
+                                handleEdge(term.elseTarget, EdgeKind::BranchElse);
+                            } else if (term.op != Op::Ret && term.op != Op::Leave) {
+                                walkOk = false;
+                            }
+                            if (!walkOk) break;
+                        }
+                        if (!walkOk || getRepl.empty() || backArgs.empty()) continue;
+
+                        // Commit promotion: allocate header block param, wire entry & backedges,
+                        // replace EnvGets, erase in-loop EnvSets, materialize exit EnvSets.
+                        ++fn.valueCount;
+                        fn.blocks[header].params.push_back(il::BlockParam{phiVal, il::Type::Dynamic});
+                        for (const Edge& e : cfg.inEdges(header)) {
+                            if (inLoop[e.from]) continue;
+                            il::Instruction& term = fn.blocks[e.from].instructions.back();
+                            if (e.kind == EdgeKind::BranchElse) term.elseTarget.args.push_back(initVal);
+                            else term.target.args.push_back(initVal);
+                        }
+                        for (const BackArg& ba : backArgs) {
+                            il::Instruction& term = fn.blocks[ba.from].instructions.back();
+                            if (ba.kind == EdgeKind::BranchElse) term.elseTarget.args.push_back(ba.val);
+                            else term.target.args.push_back(ba.val);
+                        }
+                        std::vector<ValueId> repl(fn.valueCount, kNoValue);
+                        for (const auto& [fromV, toV] : getRepl) repl[fromV] = toV;
+                        replaceAllUses(fn, repl);
+                        // Erase in-loop EnvSets in reverse index order per block.
+                        std::sort(setsToErase.begin(), setsToErase.end(),
+                                  [](const auto& a, const auto& b) {
+                                      return a.first != b.first ? a.first < b.first : a.second > b.second;
+                                  });
+                        for (const auto& [sb, sidx] : setsToErase) {
+                            auto& bi = fn.blocks[sb].instructions;
+                            bi.erase(bi.begin() + static_cast<ptrdiff_t>(sidx));
+                        }
+                        // Insert exit materialization `env.set env, 0, slot, val` at each loop exit.
+                        for (const ExitStore& es : exitStores) {
+                            il::Instruction st;
+                            st.op = Op::EnvSet;
+                            st.type = il::Type::Void;
+                            st.envDepth = 0;
+                            st.envIndex = slot;
+                            st.operands = {env, es.val};
+                            auto& bi = fn.blocks[es.target].instructions;
+                            bi.insert(bi.begin(), std::move(st));
+                        }
+                        removeDeadInstructions(fn);
+                        roundChanged = anyPromoted = true;
+                        break;
+                    }
+                    if (roundChanged) break;
+                }
+            }
+        }
+        if (!roundChanged) break;
+    }
+    return anyPromoted;
+}
+
 bool sinkAllocations(PhaseContext& ctx) {
     if (ctx.fn.blocks.empty()) return false;
     bool changed = false;

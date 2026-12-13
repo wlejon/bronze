@@ -111,6 +111,7 @@ void StaticEvidence::scanConstructorsAndReturns() {
     fnReturnIsString_.assign(numFns, 0);
     fnReturnClass_.assign(numFns, SmallClassSet{});
     fnReturnNumTag_.assign(numFns, TagUnknown);
+    fnReturnCallee_.assign(numFns, kNoFunction);
     for (int pass = 0; pass < 2; ++pass) {
         for (size_t f = 0; f < numFns; ++f) {
             const il::Function& fn = module_.functions[f];
@@ -141,6 +142,8 @@ void StaticEvidence::scanConstructorsAndReturns() {
             bool retClassOk = true;
             uint8_t retNum = TagUnknown;
             bool retNumOk = !facts.hasBigInt;
+            uint32_t retCallee = kNoFunction;
+            bool retCalleeOk = true;
             for (ValueId rv : returns) {
                 const int32_t vk = rv < facts.viewKind.size() ? facts.viewKind[rv] : kNoViewKind;
                 if (vk < 0) {
@@ -167,12 +170,20 @@ void StaticEvidence::scanConstructorsAndReturns() {
                 } else {
                     retNumOk = false;
                 }
+                const uint32_t kc = rv < facts.knownCallee.size() ? facts.knownCallee[rv] : kNoFunction;
+                if (kc < numFns) {
+                    if (retCallee == kNoFunction) retCallee = kc;
+                    else if (retCallee != kc) retCalleeOk = false;
+                } else {
+                    retCalleeOk = false;
+                }
             }
             if (ok && uniformVk >= 0) fnReturnViewKind_[f] = uniformVk;
             if (retAllArray) fnReturnIsArray_[f] = 1;
             if (retAllString) fnReturnIsString_[f] = 1;
             if (retClassOk && retClasses.usable()) fnReturnClass_[f] = retClasses;
             if (retNumOk && (retNum == TagProvenInt || retNum == TagProvenDouble)) fnReturnNumTag_[f] = retNum;
+            if (retCalleeOk && retCallee < numFns) fnReturnCallee_[f] = retCallee;
 
             // 1..8 agreeing ObjectLiteral returns (e.g. fflate `hTree` with 3 returns).
             if (returns.size() <= 8) {

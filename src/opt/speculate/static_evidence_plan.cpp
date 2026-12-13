@@ -645,8 +645,9 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                         break;
                     case il::Op::Call:
                         if (inst.calleeIndex < module_.functions.size()) {
-                            out.fromCall[r] = inst.calleeIndex;
-                            const il::Function& calleeFn = module_.functions[inst.calleeIndex];
+                            const uint32_t tgt = inst.calleeIndex;
+                            out.fromCall[r] = tgt;
+                            const il::Function& calleeFn = module_.functions[tgt];
                             if (calleeFn.isExternal) {
                                 if (calleeFn.name == "bronze_fast_array_join" ||
                                     calleeFn.name == "bronze_fast_string_slice" ||
@@ -654,25 +655,24 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                     calleeFn.name == "bronze_fast_string_trim") {
                                     out.isString[r] = 1;
                                     setTag(r, TagNonNumeric);
-                                } else if (calleeFn.name == "bronze_fast_string_char_code_at") {
+                                } else if (calleeFn.name == "bronze_fast_string_char_code_at" ||
+                                           calleeFn.name == "bronze_fast_string_index_of") {
                                     setTag(r, TagProvenInt);
                                 }
-                            } else if (inst.calleeIndex < fnReturnViewKind_.size() &&
-                                fnReturnViewKind_[inst.calleeIndex] >= 0) {
-                                out.viewKind[r] = fnReturnViewKind_[inst.calleeIndex];
-                                setTag(r, TagNonNumeric);
-                            } else if (inst.calleeIndex < fnReturnIsArray_.size() &&
-                                       fnReturnIsArray_[inst.calleeIndex] != 0) {
-                                out.isDenseArray[r] = 1;
-                                setTag(r, TagNonNumeric);
-                            } else if (inst.calleeIndex < fnReturnIsString_.size() &&
-                                       fnReturnIsString_[inst.calleeIndex] != 0) {
-                                out.isString[r] = 1;
-                                setTag(r, TagNonNumeric);
-                            } else if (inst.calleeIndex < fnReturnNumTag_.size() && !out.hasBigInt &&
-                                       (fnReturnNumTag_[inst.calleeIndex] == TagProvenInt ||
-                                        fnReturnNumTag_[inst.calleeIndex] == TagProvenDouble)) {
-                                setTag(r, fnReturnNumTag_[inst.calleeIndex]);
+                            } else {
+                                if (tgt < fnReturnViewKind_.size() && fnReturnViewKind_[tgt] >= 0) {
+                                    out.viewKind[r] = fnReturnViewKind_[tgt]; setTag(r, TagNonNumeric);
+                                } else if (tgt < fnReturnIsArray_.size() && fnReturnIsArray_[tgt] != 0) {
+                                    out.isDenseArray[r] = 1; setTag(r, TagNonNumeric);
+                                } else if (tgt < fnReturnIsString_.size() && fnReturnIsString_[tgt] != 0) {
+                                    out.isString[r] = 1; setTag(r, TagNonNumeric);
+                                } else if (tgt < fnReturnNumTag_.size() && !out.hasBigInt &&
+                                           (fnReturnNumTag_[tgt] == TagProvenInt ||
+                                            fnReturnNumTag_[tgt] == TagProvenDouble)) {
+                                    setTag(r, fnReturnNumTag_[tgt]);
+                                }
+                                if (tgt < fnReturnCallee_.size() && fnReturnCallee_[tgt] < module_.functions.size())
+                                    out.knownCallee[r] = fnReturnCallee_[tgt];
                             }
                         }
                         break;
@@ -683,18 +683,18 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 const uint32_t tgt = out.knownCallee[callee];
                                 out.fromCall[r] = tgt;
                                 if (tgt < fnReturnViewKind_.size() && fnReturnViewKind_[tgt] >= 0) {
-                                    out.viewKind[r] = fnReturnViewKind_[tgt];
-                                    setTag(r, TagNonNumeric);
+                                    out.viewKind[r] = fnReturnViewKind_[tgt]; setTag(r, TagNonNumeric);
                                 } else if (tgt < fnReturnIsArray_.size() && fnReturnIsArray_[tgt] != 0) {
-                                    out.isDenseArray[r] = 1;
-                                    setTag(r, TagNonNumeric);
+                                    out.isDenseArray[r] = 1; setTag(r, TagNonNumeric);
                                 } else if (tgt < fnReturnIsString_.size() && fnReturnIsString_[tgt] != 0) {
-                                    out.isString[r] = 1;
-                                    setTag(r, TagNonNumeric);
+                                    out.isString[r] = 1; setTag(r, TagNonNumeric);
                                 } else if (tgt < fnReturnNumTag_.size() && !out.hasBigInt &&
                                            (fnReturnNumTag_[tgt] == TagProvenInt ||
                                             fnReturnNumTag_[tgt] == TagProvenDouble)) {
                                     setTag(r, fnReturnNumTag_[tgt]);
+                                }
+                                if (tgt < fnReturnCallee_.size() && fnReturnCallee_[tgt] < module_.functions.size()) {
+                                    out.knownCallee[r] = fnReturnCallee_[tgt];
                                 }
                             }
                             if (out.knownMath[callee] >= 0) {
