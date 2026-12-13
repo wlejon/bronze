@@ -352,10 +352,11 @@ std::optional<I32Interval> i32Interval(const ValueView& values, ValueId v, int d
             if (!a) return std::nullopt;
             const uint32_t sh = static_cast<uint32_t>(s->immI32) & 31u;
             if (sh > 30u) return std::nullopt;
-            const __int128 lo = static_cast<__int128>(a->lo) << sh;
-            const __int128 hi = static_cast<__int128>(a->hi) << sh;
+            // An interval is within int32, so these fit int64 (MSVC has no __int128).
+            const int64_t lo = a->lo * (int64_t{1} << sh);
+            const int64_t hi = a->hi * (int64_t{1} << sh);
             if (lo < INT32_MIN || hi > INT32_MAX) return std::nullopt;
-            return I32Interval{static_cast<int64_t>(lo), static_cast<int64_t>(hi)};
+            return I32Interval{lo, hi};
         }
         case Op::Add: {
             if (d->operands.size() != 2) return std::nullopt;
@@ -382,14 +383,15 @@ std::optional<I32Interval> i32Interval(const ValueView& values, ValueId v, int d
             const auto a = i32Interval(values, d->operands[0], depth + 1);
             const auto b = i32Interval(values, d->operands[1], depth + 1);
             if (!a || !b) return std::nullopt;
-            const __int128 p0 = static_cast<__int128>(a->lo) * b->lo;
-            const __int128 p1 = static_cast<__int128>(a->lo) * b->hi;
-            const __int128 p2 = static_cast<__int128>(a->hi) * b->lo;
-            const __int128 p3 = static_cast<__int128>(a->hi) * b->hi;
-            const __int128 lo = std::min(std::min(p0, p1), std::min(p2, p3));
-            const __int128 hi = std::max(std::max(p0, p1), std::max(p2, p3));
+            // Each bound is within int32, so each product fits int64.
+            const int64_t p0 = a->lo * b->lo;
+            const int64_t p1 = a->lo * b->hi;
+            const int64_t p2 = a->hi * b->lo;
+            const int64_t p3 = a->hi * b->hi;
+            const int64_t lo = std::min(std::min(p0, p1), std::min(p2, p3));
+            const int64_t hi = std::max(std::max(p0, p1), std::max(p2, p3));
             if (lo < INT32_MIN || hi > INT32_MAX) return std::nullopt;
-            return I32Interval{static_cast<int64_t>(lo), static_cast<int64_t>(hi)};
+            return I32Interval{lo, hi};
         }
         case Op::Neg: {
             if (d->operands.size() != 1) return std::nullopt;
@@ -602,12 +604,13 @@ std::optional<bool> knownTestResult(const il::Instruction& inst, const FactEnv& 
                     const bool aNeg = a->lo < 0, aZero = (a->lo <= 0 && a->hi >= 0);
                     const bool bNeg = b->lo < 0, bZero = (b->lo <= 0 && b->hi >= 0);
                     if (!(aNeg && bZero) && !(bNeg && aZero)) {
-                        const __int128 p0 = static_cast<__int128>(a->lo) * b->lo;
-                        const __int128 p1 = static_cast<__int128>(a->lo) * b->hi;
-                        const __int128 p2 = static_cast<__int128>(a->hi) * b->lo;
-                        const __int128 p3 = static_cast<__int128>(a->hi) * b->hi;
-                        const __int128 lo = std::min(std::min(p0, p1), std::min(p2, p3));
-                        const __int128 hi = std::max(std::max(p0, p1), std::max(p2, p3));
+                        // Bounds within int32: the products fit int64.
+                        const int64_t p0 = a->lo * b->lo;
+                        const int64_t p1 = a->lo * b->hi;
+                        const int64_t p2 = a->hi * b->lo;
+                        const int64_t p3 = a->hi * b->hi;
+                        const int64_t lo = std::min(std::min(p0, p1), std::min(p2, p3));
+                        const int64_t hi = std::max(std::max(p0, p1), std::max(p2, p3));
                         if (lo >= INT32_MIN && hi <= INT32_MAX) return false;
                     }
                 }
