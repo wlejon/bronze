@@ -685,6 +685,7 @@ void installLiveTier2Specializer(BrassTieredProgram& program,
             : il::icLayoutDigest(*state->baseIl);
     state->dispatchTable = &program.dispatchTable();
     state->mutatorThreadId = std::this_thread::get_id();
+    state->mutatorThreadSlot = program.mutatorThreadSlot();
     state->entersDirectly = program.entersDirectly();
 
     const std::vector<uint32_t> m32 = state->baseIl->methodIcSites();

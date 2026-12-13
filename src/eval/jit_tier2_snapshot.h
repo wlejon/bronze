@@ -1,5 +1,6 @@
 #pragma once
 
+#include "codegen-brass/brass_tiered_engine.h"
 #include "il/il.h"
 #include "runtime/ic_harvest.h"
 
@@ -42,6 +43,7 @@ struct SpecializerState {
     uint32_t maxIcSites = 0;
     brass::runtime::FunctionDispatchTable* dispatchTable = nullptr;
     std::thread::id mutatorThreadId;
+    std::shared_ptr<BrassTieredProgram::MutatorThreadSlot> mutatorThreadSlot;
     bool entersDirectly = false;
 
     std::any snapshotOnMutator(std::string_view fnName) const;

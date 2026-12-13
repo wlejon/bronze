@@ -588,4 +588,23 @@ void StaticEvidence::propagateCallArgFacts() {
     }
 }
 
+StaticEvidence::StaticClassId StaticEvidence::uniqueClosedClassForKey(uint32_t keyIndex, int32_t slot) const {
+    StaticClassId found = kNoStaticClass;
+    for (size_t i = 0; i < staticClasses_.size(); ++i) {
+        const StaticClass& sc = staticClasses_[i];
+        auto it = sc.fieldSlots.find(keyIndex);
+        if (it == sc.fieldSlots.end()) continue;
+        if (found != kNoStaticClass) return kNoStaticClass;  // >1 class owns this key
+        if (it->second != slot) return kNoStaticClass;
+        found = static_cast<StaticClassId>(i);
+    }
+    if (found == kNoStaticClass) return kNoStaticClass;
+    for (const auto& lit : module_.objectLiterals) {
+        for (uint32_t k : lit.keys) {
+            if (k == keyIndex) return kNoStaticClass;
+        }
+    }
+    return found;
+}
+
 }  // namespace bronze::opt::speculate

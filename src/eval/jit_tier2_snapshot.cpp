@@ -100,7 +100,11 @@ std::any SpecializerState::snapshotOnMutator(std::string_view fnName) const {
     };
 
     // Fallback when called off the mutator thread: static-only 1-hop slice.
-    if (std::this_thread::get_id() != mutatorThreadId) {
+    const std::thread::id effectiveMutator =
+        (mutatorThreadSlot && mutatorThreadSlot->bound.load(std::memory_order_acquire))
+            ? mutatorThreadSlot->id
+            : mutatorThreadId;
+    if (std::this_thread::get_id() != effectiveMutator) {
         std::vector<uint32_t> dummy;
         scanDirectCalls(selected, dummy);
         LiveSnapshot snap;

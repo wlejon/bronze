@@ -367,9 +367,18 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
         timer.mark("opt");
     }
 
+    bool hasSpeculableFn = false;
+    if (!evidence && !share && !smallUpfrontOpt) {
+        for (const auto& fn : ilModule->functions) {
+            if (!fn.isExternal && !fn.blocks.empty() && !fn.isEntryPoint && !fn.isCoroutineBody()) {
+                hasSpeculableFn = true;
+                break;
+            }
+        }
+    }
     config.livesForProcess = options.moduleHandleOut != nullptr || share || options.livesForProcess;
     config.harvestEvidence = evidence;
-    config.enableLiveTier2Spec = standaloneJit && !evidence && !smallUpfrontOpt;
+    config.enableLiveTier2Spec = !evidence && !share && !smallUpfrontOpt && hasSpeculableFn;
     std::shared_ptr<const il::Module> sharedIl(ilModule.release());
     config.sharedIlModule = sharedIl;
 

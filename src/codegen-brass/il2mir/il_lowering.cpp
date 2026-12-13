@@ -345,6 +345,15 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
         if (cur_fn_has_resume_points_ && has_module_env) break;
     }
     prop_lowering_.set_slow_sites({});
+    const bool prev_inline_elem = prop_lowering_.inline_elem_fast_paths();
+    const bool is_entry_fn =
+        fn_name == "main" || (!options_.entry_symbol.empty() && fn_name == options_.entry_symbol);
+    if (is_entry_fn) prop_lowering_.set_inline_elem_fast_paths(true);
+    struct RestoreInlineElem {
+        PropertyLoweringHelper& prop;
+        bool prev;
+        ~RestoreInlineElem() { prop.set_inline_elem_fast_paths(prev); }
+    } restore_inline_elem{prop_lowering_, prev_inline_elem};
     analyze_function(fn_ast);
     record_inline_scopes(fn_ast, *fn->parent());
 

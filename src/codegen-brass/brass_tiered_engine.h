@@ -1,10 +1,13 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <brass/interpreter/value.hpp>
@@ -107,6 +110,14 @@ public:
     void stopBackgroundCompilation();
     // Retains an opaque live Tier-2 specializer alive past dispatchTable_ teardown.
     void setTier2SpecializerOwner(std::shared_ptr<void> owner) { tier2SpecializerOwner_ = std::move(owner); }
+    // Shared slot recording the thread that executes this non-shared program
+    // (bound on first invoke so off-thread compileScript still recognizes the mutator).
+    struct MutatorThreadSlot {
+        std::once_flag once;
+        std::atomic<bool> bound{false};
+        std::thread::id id{};
+    };
+    std::shared_ptr<MutatorThreadSlot> mutatorThreadSlot() const noexcept { return mutatorThread_; }
     // Total property IC slots allocated in `__bronze_ic_table` (base + live Tier-2 slack).
     uint32_t icSiteCapacity() const noexcept { return icSiteCapacity_; }
 
@@ -125,6 +136,7 @@ private:
     bool hasEscapableCode_ = true;
     bool entersDirectly_ = false;
     uint32_t icSiteCapacity_ = 0;
+    std::shared_ptr<MutatorThreadSlot> mutatorThread_;
     std::vector<const void*> codeTokens_;
 
     // Destroyed in reverse: the dispatch table first

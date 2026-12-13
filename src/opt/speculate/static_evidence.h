@@ -226,6 +226,7 @@ private:
     void populateClassMethods();
     void finalizeClosedShapes();
     std::string closedShapeName(StaticClassId cid) const;
+    StaticClassId uniqueClosedClassForKey(uint32_t keyIndex, int32_t slot) const;
     void propagateStaticClassInFunction(uint32_t fnIndex,
                                         const std::vector<const il::Instruction*>& defs,
                                         const std::vector<int32_t>& depths,

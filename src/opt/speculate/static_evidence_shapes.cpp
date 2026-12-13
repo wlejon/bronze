@@ -947,15 +947,12 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
     if (auto clsPlan = planPropFromClass(inst, facts, write, block, index)) return clsPlan;
     auto it = propFacts_.find(inst.keyIndex);
     if (it == propFacts_.end() || it->second.slotConflict || it->second.protoOrAccessor ||
-        it->second.slotCounts.empty() || it->second.slotCounts.size() > 6) {
-        return std::nullopt;
-    }
+        it->second.slotCounts.empty() || it->second.slotCounts.size() > 6) return std::nullopt;
     SitePlan plan;
     plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
     plan.block = block;
     plan.index = index;
-    const int32_t maxStaticSlot =
-        static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
+    const int32_t maxStaticSlot = static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
     std::vector<std::pair<int32_t, uint32_t>> ranked(it->second.slotCounts.begin(), it->second.slotCounts.end());
     std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
         return a.second != b.second ? a.second > b.second : a.first < b.first;
@@ -963,22 +960,29 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
     if (ranked.size() > 2) {
         uint64_t total = 0;
         for (const auto& [_, c] : ranked) total += c;
-        const uint64_t top2 = static_cast<uint64_t>(ranked[0].second) + ranked[1].second;
-        if (total == 0 || top2 * 4 < total * 3) return std::nullopt;
+        if (total == 0 || (static_cast<uint64_t>(ranked[0].second) + ranked[1].second) * 4 < total * 3) return std::nullopt;
         ranked.resize(2);
     }
-    const bool readAsNumber =
-        !write && !it->second.nonNum && !it->second.sawKnownNonNum &&
-        inst.keyIndex < module_.keyConstants.size() &&
-        numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
+    const bool readAsNumber = !write && !it->second.nonNum && !it->second.sawKnownNonNum &&
+                              inst.keyIndex < module_.keyConstants.size() &&
+                              numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
+    if (ranked.size() == 1 && it->second.slotCounts.size() == 1 && ranked[0].first >= 0 && ranked[0].first < maxStaticSlot) {
+        const StaticClassId ucid = uniqueClosedClassForKey(inst.keyIndex, ranked[0].first);
+        if (ucid != kNoStaticClass && facts.fnIndex != staticClasses_[ucid].ctorFn) {
+            if (const std::string shapeKey = closedShapeName(ucid); !shapeKey.empty()) {
+                plan.kind = write ? SiteKind::PropWrite : SiteKind::PropRead;
+                plan.shapes.push_back(ShapeSlot{shapeKey, ranked[0].first,
+                                                readAsNumber && ranked[0].first < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT});
+                return plan;
+            }
+        }
+    }
     for (const auto& [slot, count] : ranked) {
         (void)count;
         if (slot < 0 || slot >= maxStaticSlot) return std::nullopt;
-        const bool num = readAsNumber && slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT;
-        plan.shapes.push_back(ShapeSlot{std::string(), slot, num});
+        plan.shapes.push_back(ShapeSlot{std::string(), slot, readAsNumber && slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT});
     }
-    if (plan.shapes.empty()) return std::nullopt;
-    return plan;
+    return plan.shapes.empty() ? std::nullopt : std::optional<SitePlan>(std::move(plan));
 }
 
 bool isCleanShapeToken(std::string_view s, bool isKey) {
@@ -986,9 +990,7 @@ bool isCleanShapeToken(std::string_view s, bool isKey) {
     if (isKey && (s == "__proto__" || s == "prototype" || s == "constructor")) return false;
     if (!isKey && (s == "Object" || s == "Array" || s == "Function" || s == "null" || s == "?")) return false;
     if (isKey && (s.front() == '!' || s.front() == '&' || s.front() == '%')) return false;
-    for (char c : s) {
-        if (c == ',' || c == '{' || c == '}' || (!isKey && (c == '#' || c == '^'))) return false;
-    }
+    for (char c : s) if (c == ',' || c == '{' || c == '}' || (!isKey && (c == '#' || c == '^'))) return false;
     return true;
 }
 

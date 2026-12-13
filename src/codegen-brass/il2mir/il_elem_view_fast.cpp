@@ -85,6 +85,7 @@ void PropertyLoweringHelper::lower_view_set_fast(Builder& b, Value* obj, Value* 
                                                  const std::string& prefix) {
     BasicBlock* at = b.current_block();
     BasicBlock* bb_in = b.append_block(prefix + "_vin");
+    BasicBlock* bb_u8_chk = b.append_block(prefix + "_u8c");
     BasicBlock* bb_u8 = b.append_block(prefix + "_u8");
     BasicBlock* bb_not_u8 = b.append_block(prefix + "_nu8");
     BasicBlock* bb_f32 = b.append_block(prefix + "_f32");
@@ -104,10 +105,14 @@ void PropertyLoweringHelper::lower_view_set_fast(Builder& b, Value* obj, Value* 
                                    kTypedArrayHeaderAliasClass);
     Value* data = view_data(b, ptr);
     Value* idx64 = b.build_zext_i64(idx32);
-    Value* in_range = b.build_ult(b.build_and(val, iconst(b, 0x7FFFFFFFFFFFFFFFULL)),
-                                  iconst(b, 0x43E0000000000000ULL));
-    b.build_br_if(b.build_and(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_UINT8)), in_range),
-                  bb_u8, bb_not_u8);
+    b.build_br_if(b.build_eq(kind, b.build_iconst_i32(BRONZE_ABI_TA_KIND_UINT8)), bb_u8_chk, bb_not_u8);
+
+    b.position_at_end(bb_u8_chk);
+    {
+        Value* in_range = b.build_ult(b.build_and(val, iconst(b, 0x7FFFFFFFFFFFFFFFULL)),
+                                      iconst(b, 0x43E0000000000000ULL));
+        b.build_br_if(in_range, bb_u8, stub);
+    }
 
     b.position_at_end(bb_u8);
     {

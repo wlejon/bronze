@@ -95,6 +95,7 @@ brass::runtime::TieringConfig defaultTieringConfig(bool liveTier2Spec) {
 
 BrassTieredProgram::BrassTieredProgram(std::string entrySymbol)
     : entrySymbol_(std::move(entrySymbol)),
+      mutatorThread_(std::make_shared<MutatorThreadSlot>()),
       dispatchTable_(std::make_unique<brass::runtime::FunctionDispatchTable>()) {}
 
 // Member order does the teardown (the header says which way).
@@ -171,6 +172,12 @@ brass::RuntimeValue BrassTieredProgram::invokeUntranslated(std::string_view fnNa
     // module's data where the entry registered it; called first, it
     // registers it here.
     if (fnName != entrySymbol_) enterThreadInstance();
+    if (!perThreadData_ && mutatorThread_ && !mutatorThread_->bound.load(std::memory_order_acquire)) {
+        std::call_once(mutatorThread_->once, [this] {
+            mutatorThread_->id = std::this_thread::get_id();
+            mutatorThread_->bound.store(true, std::memory_order_release);
+        });
+    }
     return dispatchTable_->pipeline().execute(*mirModule_, fnName, args);
 }
 

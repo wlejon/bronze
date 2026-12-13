@@ -17,7 +17,10 @@
 #include "il_lowering_ops.h"
 #include "il_abi.h"
 #include "il_prop_stubs.h"
+#include <bit>
+#include <cmath>
 #include <initializer_list>
+#include <limits>
 #include <string>
 
 namespace il2mir {
@@ -25,6 +28,21 @@ namespace il2mir {
 namespace {
 
 Value* iconst64(Builder& b, uint64_t v) { return b.build_iconst_i64(static_cast<int64_t>(v)); }
+
+// Recognizes a constant boxed double whose value is an exact int32 (not -0).
+bool constant_exact_int32_bits(Value* v, int32_t& out) {
+    if (!v || !v->is_instruction()) return false;
+    const brass::Instruction* def = v->defining_instruction();
+    if (!def || def->opcode() != brass::Opcode::iconst_i64) return false;
+    const uint64_t bits = static_cast<uint64_t>(def->imm_i64());
+    if (bits > kBronzeNumberMaxBits || bits == 0x8000000000000000ULL) return false;
+    const double d = std::bit_cast<double>(bits);
+    if (!std::isfinite(d) || d < -2147483648.0 || d > 2147483647.0) return false;
+    const int32_t k = static_cast<int32_t>(d);
+    if (static_cast<double>(k) != d) return false;
+    out = k;
+    return true;
+}
 
 // Whether the Number bits `bits` (an i64) are an int32's: in range, integral
 // and not -0. An i32 0/1.
@@ -211,31 +229,46 @@ Value* lower_dynamic_mod(PropertyLoweringHelper& prop, Builder& b, Value* op0, V
     Value* result = b.add_block_param(merge, Type::i64());
     slow->set_cold();
 
+    int32_t const_div = 0;
+    const bool has_const_pos_div = constant_exact_int32_bits(op1, const_div) && const_div > 0;
+
     b.position_at_end(cur);
-    b.build_br_if(both_numbers(b, op0, op1), nums, slow);
+    Value* nums_ok = has_const_pos_div ? b.build_ule(op0, iconst64(b, kBronzeNumberMaxBits))
+                                       : both_numbers(b, op0, op1);
+    b.build_br_if(nums_ok, nums, slow);
 
     b.position_at_end(nums);
-    b.build_br_if(b.build_and(int32_convertible(b, op0), int32_convertible(b, op1)), ints, f64_arm);
+    Value* conv_ok = has_const_pos_div ? int32_convertible(b, op0)
+                                       : b.build_and(int32_convertible(b, op0), int32_convertible(b, op1));
+    b.build_br_if(conv_ok, ints, f64_arm);
 
     b.position_at_end(ints);
     Value* f0 = b.build_bitcast_f64_i64(op0);
-    Value* f1 = b.build_bitcast_f64_i64(op1);
     Value* i0 = inline_to_int32(b, f0);
-    Value* i1 = inline_to_int32(b, f1);
-    // Exact int32 values (the round trip), the dividend >= 0 and the divisor
-    // > 0: the sign bit of the bits rules out -0 as well as the negatives.
-    // Tested unsigned, as every compare of Value bits is: an operand the
-    // optimizer folded to a constant non-Number (an inlined call's missing
-    // argument, undefined) reaches this arm's code, though never its run.
-    Value* exact = b.build_and(b.build_eq(b.build_sitofp_f64_i64(b.build_sext_i64(i0)), f0),
-                               b.build_eq(b.build_sitofp_f64_i64(b.build_sext_i64(i1)), f1));
-    Value* signs = b.build_and(b.build_ult(op0, iconst64(b, 0x8000000000000000ULL)),
-                               b.build_sgt(i1, b.build_iconst_i32(0)));
-    b.build_br_if(b.build_and(exact, signs), fast, f64_arm);
+    Value* i1 = nullptr;
+    Value* nonneg0 = b.build_ult(op0, iconst64(b, 0x8000000000000000ULL));
+    Value* exact0 = b.build_eq(b.build_sitofp_f64_i64(b.build_sext_i64(i0)), f0);
+    if (has_const_pos_div) {
+        b.build_br_if(b.build_and(exact0, nonneg0), fast, f64_arm);
+    } else {
+        Value* f1 = b.build_bitcast_f64_i64(op1);
+        i1 = inline_to_int32(b, f1);
+        // Exact int32 values (the round trip), the dividend >= 0 and the divisor
+        // > 0: the sign bit of the bits rules out -0 as well as the negatives.
+        // Tested unsigned, as every compare of Value bits is: an operand the
+        // optimizer folded to a constant non-Number (an inlined call's missing
+        // argument, undefined) reaches this arm's code, though never its run.
+        Value* exact = b.build_and(exact0, b.build_eq(b.build_sitofp_f64_i64(b.build_sext_i64(i1)), f1));
+        Value* signs = b.build_and(nonneg0, b.build_sgt(i1, b.build_iconst_i32(0)));
+        b.build_br_if(b.build_and(exact, signs), fast, f64_arm);
+    }
 
     b.position_at_end(fast);
     if (prop.evidence_marked()) prop.arm_begin(b, kArithArmNumbers);
-    Value* r = b.build_smod(i0, i1);
+    // Both operands are proven non-negative int32 (and divisor > 0), so
+    // unsigned remainder matches signed remainder and lets Brass emit
+    // sign-fixup-free magic multiplication or a single bitmask for powers of 2.
+    Value* r = b.build_umod(i0, has_const_pos_div ? b.build_iconst_i32(const_div) : i1);
     b.build_br(merge, {b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(b.build_sext_i64(r)))});
 
     b.position_at_end(f64_arm);
@@ -260,11 +293,18 @@ Value* lower_dynamic_mod(PropertyLoweringHelper& prop, Builder& b, Value* op0, V
 // can be no int32.
 Value* lower_dynamic_bitwise(PropertyLoweringHelper& prop, Builder& b, BronzeOp op, Value* op0, Value* op1,
                              const char* helper) {
-    const Arms a = open_arms(prop, b, "bit", b.build_and(int32_convertible(b, op0), int32_convertible(b, op1)),
-                             helper, {op0, op1});
+    int32_t k0 = 0;
+    int32_t k1 = 0;
+    const bool c0 = !prop.evidence_marked() && constant_exact_int32_bits(op0, k0);
+    const bool c1 = !prop.evidence_marked() && constant_exact_int32_bits(op1, k1);
+    Value* guard = (c0 && c1) ? b.build_iconst_i32(1)
+                 : c0         ? int32_convertible(b, op1)
+                 : c1         ? int32_convertible(b, op0)
+                              : b.build_and(int32_convertible(b, op0), int32_convertible(b, op1));
+    const Arms a = open_arms(prop, b, "bit", guard, helper, {op0, op1});
     mark_operand_kinds(prop, b, a.prefix, {op0, op1});
-    Value* l = inline_to_int32(b, b.build_bitcast_f64_i64(op0));
-    Value* r = inline_to_int32(b, b.build_bitcast_f64_i64(op1));
+    Value* l = c0 ? b.build_iconst_i32(k0) : inline_to_int32(b, b.build_bitcast_f64_i64(op0));
+    Value* r = c1 ? b.build_iconst_i32(k1) : inline_to_int32(b, b.build_bitcast_f64_i64(op1));
     Value* v = nullptr;
     switch (op) {
         case BronzeOp::BitAnd: v = b.build_and(l, r); break;
