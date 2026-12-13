@@ -1,0 +1,11 @@
+min_all:-8438503
+min_empty:42
+max_all:8338586
+max_empty:-7
+xor_all:11341417
+xor_empty:79225
+or_all:-1
+and_all:-256
+cnt_fit:200000
+cnt_empty:17
+cnt_ovf:2147600000
