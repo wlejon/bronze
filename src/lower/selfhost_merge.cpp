@@ -323,74 +323,75 @@ void splitFunctionCall(il::Function& fn, il::BlockId b, size_t index) {
 }  // namespace
 
 bool Lowerer::mergeSelfHostLibrary() {
-    const SelfHostLibrary& lib = *selfHostLibrary_;
     il::Module& mod = ilModule_;
-    const il::Module& src = lib.module;
+    const SelfHostLibrary* libPtr = selfHostLibrary_;
 
     // Which library functions a builtin's direct entry reaches, and whether
     // all of them can be carried: a builtin that cannot is left to its call.
-    std::vector<std::vector<uint32_t>> reach(src.functions.size());
-    const auto closure = [&](uint32_t root) {
-        std::vector<uint32_t> out{root};
-        std::unordered_set<uint32_t> seen{root};
-        for (size_t i = 0; i < out.size(); ++i) {
-            const il::Function& fn = src.functions[out[i]];
+    std::vector<std::vector<uint32_t>> reach;
+    std::unordered_map<std::string, const SelfHostLibrary::Builtin*> byMethod;
+    if (libPtr != nullptr) {
+        const SelfHostLibrary& lib = *libPtr;
+        const il::Module& src = lib.module;
+        reach.resize(src.functions.size());
+        const auto closure = [&](uint32_t root) {
+            std::vector<uint32_t> out{root};
+            std::unordered_set<uint32_t> seen{root};
+            for (size_t i = 0; i < out.size(); ++i) {
+                const il::Function& fn = src.functions[out[i]];
+                for (const il::Block& b : fn.blocks) {
+                    for (const il::Instruction& inst : b.instructions) {
+                        if (!namesFunction(inst.op) || inst.calleeIndex >= src.functions.size()) continue;
+                        if (src.functions[inst.calleeIndex].isExternal) continue;
+                        if (seen.insert(inst.calleeIndex).second) out.push_back(inst.calleeIndex);
+                    }
+                }
+            }
+            return out;
+        };
+        const auto carried = [&](uint32_t f) {
+            const il::Function& fn = src.functions[f];
+            if (fn.needsEnv || fn.needsArguments || fn.isGenerator || fn.isCoroutineBody() || fn.isEntryPoint) {
+                return false;
+            }
             for (const il::Block& b : fn.blocks) {
                 for (const il::Instruction& inst : b.instructions) {
-                    if (!namesFunction(inst.op) || inst.calleeIndex >= src.functions.size()) continue;
-                    if (src.functions[inst.calleeIndex].isExternal) continue;
-                    if (seen.insert(inst.calleeIndex).second) out.push_back(inst.calleeIndex);
+                    if (!mergeable(inst)) return false;
+                    if (inst.op == il::Op::Call && inst.calleeIndex < src.functions.size() &&
+                        src.functions[inst.calleeIndex].isExternal &&
+                        src.functions[inst.calleeIndex].name.rfind("__bronze_native_", 0) == 0) {
+                        return false;
+                    }
                 }
             }
-        }
-        return out;
-    };
-    const auto carried = [&](uint32_t f) {
-        const il::Function& fn = src.functions[f];
-        if (fn.needsEnv || fn.needsArguments || fn.isGenerator || fn.isCoroutineBody() || fn.isEntryPoint) {
-            return false;
-        }
-        for (const il::Block& b : fn.blocks) {
-            for (const il::Instruction& inst : b.instructions) {
-                if (!mergeable(inst)) return false;
-                if (inst.op == il::Op::Call && inst.calleeIndex < src.functions.size() &&
-                    src.functions[inst.calleeIndex].isExternal &&
-                    src.functions[inst.calleeIndex].name.rfind("__bronze_native_", 0) == 0) {
-                    return false;
-                }
+            return true;
+        };
+        for (const SelfHostLibrary::Builtin& b : lib.builtins) {
+            if (b.key.rfind(kArrayPrototype, 0) != 0 || b.direct >= src.functions.size()) continue;
+            std::vector<uint32_t> fns = closure(b.direct);
+            if (!std::all_of(fns.begin(), fns.end(), carried)) continue;
+            const il::Function& entry = src.functions[b.direct];
+            if (entry.needsThis == b.counted || entry.hasRestParam || entry.needsEnv || entry.needsArguments ||
+                entry.params.size() < entry.firstSourceParam() + (b.counted ? 2 : 0)) {
+                continue;
             }
+            bool dynamicParams = true;
+            const size_t last = entry.params.size() - (b.counted ? 1 : 0);
+            for (size_t p = entry.firstSourceParam(); p < last; ++p) {
+                dynamicParams = dynamicParams && entry.params[p].type == il::Type::Dynamic;
+            }
+            if (b.counted && entry.params.back().type != il::Type::Dynamic && entry.params.back().type != il::Type::F64) {
+                dynamicParams = false;
+            }
+            if (!dynamicParams) continue;
+            reach[b.direct] = std::move(fns);
+            byMethod.emplace(b.method, &b);
         }
-        return true;
-    };
-    std::unordered_map<std::string, const SelfHostLibrary::Builtin*> byMethod;
-    for (const SelfHostLibrary::Builtin& b : lib.builtins) {
-        if (b.key.rfind(kArrayPrototype, 0) != 0 || b.direct >= src.functions.size()) continue;
-        std::vector<uint32_t> fns = closure(b.direct);
-        if (!std::all_of(fns.begin(), fns.end(), carried)) continue;
-        const il::Function& entry = src.functions[b.direct];
-        // The site hands the entry Dynamic values (the receiver and its
-        // arguments); an entry that types one of those parameters cannot
-        // take them. A counted entry's last parameter is the count.
-        if (entry.needsThis == b.counted || entry.hasRestParam || entry.needsEnv || entry.needsArguments ||
-            entry.params.size() < entry.firstSourceParam() + (b.counted ? 2 : 0)) {
-            continue;
-        }
-        bool dynamicParams = true;
-        const size_t last = entry.params.size() - (b.counted ? 1 : 0);
-        for (size_t p = entry.firstSourceParam(); p < last; ++p) {
-            dynamicParams = dynamicParams && entry.params[p].type == il::Type::Dynamic;
-        }
-        if (b.counted && entry.params.back().type != il::Type::Dynamic && entry.params.back().type != il::Type::F64) {
-            dynamicParams = false;
-        }
-        if (!dynamicParams) continue;
-        reach[b.direct] = std::move(fns);
-        byMethod.emplace(b.method, &b);
     }
 
     // The sites: a method call of one of those keys, its operands boxed.
     std::vector<Site> sites;
-    std::vector<uint8_t> used(src.functions.size(), 0);
+    std::vector<uint8_t> used(libPtr ? libPtr->module.functions.size() : 0, 0);
     for (size_t f = 0; f < mod.functions.size(); ++f) {
         const il::Function& fn = mod.functions[f];
         if (fn.isExternal) continue;
@@ -438,70 +439,67 @@ bool Lowerer::mergeSelfHostLibrary() {
     if (sites.empty()) return true;
     const bool anyUsed = std::find(used.begin(), used.end(), 1) != used.end();
 
-    // The library's file joins the program's, after them (its text only
-    // where the program keeps its own, for the harvest identity).
-    const bool positions = !mod.lineTables.empty();
-    const uint16_t file = static_cast<uint16_t>(mod.lineTables.size());
-    if (positions && anyUsed) {
-        if (mod.sourceTexts.size() == mod.lineTables.size()) mod.sourceTexts.push_back(lib.sourceText);
-        mod.sourceFiles.resize(mod.lineTables.size());
-        mod.sourceFiles.push_back(lib.sourceName);
-        mod.lineTables.emplace_back(lib.sourceText);
-    }
-
-    // Indices: every used function appended in library order, externals
-    // shared with the program's by symbol.
-    std::vector<uint32_t> fnMap(src.functions.size(), UINT32_MAX);
-    for (size_t g = 0; g < src.functions.size(); ++g) {
-        if (!used[g]) continue;
-        fnMap[g] = static_cast<uint32_t>(mod.functions.size());
-        mod.functions.push_back(il::Function{});
-    }
-    const auto remapFn = [&](uint32_t g) {
-        if (fnMap[g] != UINT32_MAX) return fnMap[g];
-        const il::Function& ext = src.functions[g];
-        std::vector<il::Type> paramTypes;
-        for (const il::Param& p : ext.params) paramTypes.push_back(p.type);
-        return fnMap[g] = registerExternalFunction(ext.name, ext.returnType, paramTypes);
-    };
-    std::vector<uint32_t> keyMap(src.keyConstants.size(), UINT32_MAX);
-    const auto remapKey = [&](uint32_t k) {
-        if (k >= keyMap.size()) return k;
-        if (keyMap[k] == UINT32_MAX) {
-            keyMap[k] = getKeyConstantIndex(src.keyConstants[k]);
-            if (keyMap[k] >= mod.keyConstants.size()) mod.keyConstants.resize(keyMap[k] + 1);
-            mod.keyConstants[keyMap[k]] = src.keyConstants[k];
+    std::vector<uint32_t> fnMap;
+    if (libPtr != nullptr && anyUsed) {
+        const SelfHostLibrary& lib = *libPtr;
+        const il::Module& src = lib.module;
+        const bool positions = !mod.lineTables.empty();
+        const uint16_t file = static_cast<uint16_t>(mod.lineTables.size());
+        if (positions) {
+            if (mod.sourceTexts.size() == mod.lineTables.size()) mod.sourceTexts.push_back(lib.sourceText);
+            mod.sourceFiles.resize(mod.lineTables.size());
+            mod.sourceFiles.push_back(lib.sourceName);
+            mod.lineTables.emplace_back(lib.sourceText);
         }
-        return keyMap[k];
-    };
-    const uint32_t icBase = mod.icSiteCount;
-    mod.icSiteCount += src.icSiteCount;
-    for (size_t g = 0; g < src.functions.size(); ++g) {
-        if (!used[g]) continue;
-        il::Function fn = src.functions[g];
-        fn.name = kPrefix + fn.name;
-        fn.isExported = false;
-        // Never a function object (that is the prebuilt one), so none of the
-        // object's flags: a NATIVE one is what a direct call may not enter.
-        fn.fnFlags = 0;
-        // Never a function object of its own, so no source text to give
-        // toString: the spans stay, for the frames' lines.
-        fn.sourceFile = file;
-        fn.sourceBegin = fn.sourceEnd = 0;
-        if (fn.nameKeyIndex != 0xFFFFFFFFu) fn.nameKeyIndex = remapKey(fn.nameKeyIndex);
-        for (il::Block& b : fn.blocks) {
-            for (il::Instruction& inst : b.instructions) {
-                inst.keyIndex = remapKey(inst.keyIndex);
-                if (carriesIcSite(inst.op)) inst.icIndex += icBase;
-                if (namesFunction(inst.op)) inst.calleeIndex = remapFn(inst.calleeIndex);
-                if (positions) {
-                    inst.span.file = file;
-                } else {
-                    inst.span = Span{};
+
+        fnMap.assign(src.functions.size(), UINT32_MAX);
+        for (size_t g = 0; g < src.functions.size(); ++g) {
+            if (!used[g]) continue;
+            fnMap[g] = static_cast<uint32_t>(mod.functions.size());
+            mod.functions.push_back(il::Function{});
+        }
+        const auto remapFn = [&](uint32_t g) {
+            if (fnMap[g] != UINT32_MAX) return fnMap[g];
+            const il::Function& ext = src.functions[g];
+            std::vector<il::Type> paramTypes;
+            for (const il::Param& p : ext.params) paramTypes.push_back(p.type);
+            return fnMap[g] = registerExternalFunction(ext.name, ext.returnType, paramTypes);
+        };
+        std::vector<uint32_t> keyMap(src.keyConstants.size(), UINT32_MAX);
+        const auto remapKey = [&](uint32_t k) {
+            if (k >= keyMap.size()) return k;
+            if (keyMap[k] == UINT32_MAX) {
+                keyMap[k] = getKeyConstantIndex(src.keyConstants[k]);
+                if (keyMap[k] >= mod.keyConstants.size()) mod.keyConstants.resize(keyMap[k] + 1);
+                mod.keyConstants[keyMap[k]] = src.keyConstants[k];
+            }
+            return keyMap[k];
+        };
+        const uint32_t icBase = mod.icSiteCount;
+        mod.icSiteCount += src.icSiteCount;
+        for (size_t g = 0; g < src.functions.size(); ++g) {
+            if (!used[g]) continue;
+            il::Function fn = src.functions[g];
+            fn.name = kPrefix + fn.name;
+            fn.isExported = false;
+            fn.fnFlags = 0;
+            fn.sourceFile = file;
+            fn.sourceBegin = fn.sourceEnd = 0;
+            if (fn.nameKeyIndex != 0xFFFFFFFFu) fn.nameKeyIndex = remapKey(fn.nameKeyIndex);
+            for (il::Block& b : fn.blocks) {
+                for (il::Instruction& inst : b.instructions) {
+                    inst.keyIndex = remapKey(inst.keyIndex);
+                    if (carriesIcSite(inst.op)) inst.icIndex += icBase;
+                    if (namesFunction(inst.op)) inst.calleeIndex = remapFn(inst.calleeIndex);
+                    if (positions) {
+                        inst.span.file = file;
+                    } else {
+                        inst.span = Span{};
+                    }
                 }
             }
+            mod.functions[fnMap[g]] = std::move(fn);
         }
-        mod.functions[fnMap[g]] = std::move(fn);
     }
 
     // The sites, last to first within a block so the earlier indices stand.

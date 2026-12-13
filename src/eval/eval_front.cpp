@@ -382,7 +382,9 @@ std::unique_ptr<il::Module> lowerProgram(ast::Module& astModule, const EvalOptio
     } else {
         lowered = lower::lowerModule(astModule, diags, &inferred,
                                      hostGlobals.empty() ? nullptr : &hostGlobals, &sources,
-                                     in.nativeManifest ? &*in.nativeManifest : nullptr);
+                                     in.nativeManifest ? &*in.nativeManifest : nullptr,
+                                     /*selfHost=*/false, /*selfHostLibrary=*/nullptr,
+                                     /*splitFastEntries=*/true);
     }
     if (diags.hasErrors() || !lowered) return nullptr;
     timer.mark("lower");

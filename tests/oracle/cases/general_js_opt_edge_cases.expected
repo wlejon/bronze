@@ -1,0 +1,14 @@
+json-str: {"a":0,"negZero":0,"nan":null,"inf":null,"ninf":null,"arr":[1,null,null,null,null,true,false,0,1.5],"esc":"line1\nline2\t\"q\"\\bs\b\f\r\u0001","surr":"hi😀\ud800end","utf16Key":{"α":"β"},"empty":{},"emptyArr":[]}
+json-rt: true
+json-dup: b,a,__proto__ 3 true 42
+json-numkeys: {"0":"zero","2":"two","10":"ten","x":1,"a":2}
+json-nz: true true 9007199254740991 150
+json-tojson: {"c":{"custom":true}}
+json-proto-tojson: "proto-hijack" {"a":1}
+json-errs: TypeError TypeError err,err,err,err,err,err,err
+objlit: 15960 10,20,30 10,,changed
+closure: 873258|873282|873282:ok
+poly: 960 2960
+map-set: 40000 zero nan true false true true false
+push-pop: 37322,undefined,30,undefined,10
+str-fast: 10:49|20:50|:NaN|300:51 d=30 2 5 γδ

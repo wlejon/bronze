@@ -340,7 +340,7 @@ std::optional<il::Module> Lowerer::lower() {
     // The end of lowering, LAST (lower_final_passes.cpp): it reads the
     // finished module. The library's reachable builtins join the module
     // first, as the program's own functions.
-    if (selfHostLibrary_ != nullptr && !mergeSelfHostLibrary()) return std::nullopt;
+    if ((selfHostLibrary_ != nullptr || splitFastEntries_) && !mergeSelfHostLibrary()) return std::nullopt;
     if (!libraryOnly_ && !finishIlPasses()) return std::nullopt;
     if (selfHost_ && !finishSelfHost()) return std::nullopt;
     return ilModule_;
@@ -692,10 +692,12 @@ std::optional<il::Module> lowerModule(const ast::Module& astModule, DiagnosticSi
                                       const SourceSet* sources,
                                       const NativeManifest* nativeManifest,
                                       bool selfHost,
-                                      const SelfHostLibrary* selfHostLibrary) {
+                                      const SelfHostLibrary* selfHostLibrary,
+                                      bool splitFastEntries) {
     Lowerer lowerer(astModule, diags, inference, hostGlobals, sources, nativeManifest);
     lowerer.setSelfHost(selfHost);
     lowerer.setSelfHostLibrary(selfHost ? nullptr : selfHostLibrary);
+    lowerer.setSplitFastEntries(!selfHost && splitFastEntries);
     return lowerer.lower();
 }
 

@@ -58,6 +58,12 @@ int64_t indexOfHeaders(const StringHeader* hay, const StringHeader* needle, uint
     if (needleLen > hayLen || from > hayLen - needleLen) return -1;
     if (needleLen == 0) return static_cast<int64_t>(from);
     if (hay->isLatin1() && needle->isLatin1()) {
+        if (needleLen == 1) {
+            const char* base = hay->latin1Data();
+            const void* found = std::memchr(base + from, static_cast<unsigned char>(needle->latin1Data()[0]),
+                                            hayLen - from);
+            return found ? static_cast<int64_t>(static_cast<const char*>(found) - base) : -1;
+        }
         const std::string_view h(hay->latin1Data(), hayLen);
         const std::string_view n(needle->latin1Data(), needleLen);
         const size_t pos = h.find(n, from);
@@ -478,10 +484,18 @@ extern "C" uint64_t bronze_fast_string_slice(uint64_t thisBits, uint64_t startBi
     double startPos = 0.0;
     if (self.isString() && plainPosition(Value(startBits), startPos) &&
         (endArg.isNumber() || endArg.isUndefined())) {
-        const uint32_t len = self.asString<StringHeader>()->getLength();
+        const StringHeader* hdr = self.asString<StringHeader>();
+        const uint32_t len = hdr->getLength();
         const uint32_t start = relativeIndex(startPos, len);
         uint32_t end = endArg.isUndefined() ? len : relativeIndex(toInteger(endArg.asNumber()), len);
-        if (end < start) end = start;
+        if (end <= start) {
+            return Value::fromString(StringHeader::emptyInArena(rtArena())).rawBits();
+        }
+        if (end - start == 1 && hdr->isLatin1()) {
+            return Value::fromString(StringHeader::latin1CharInArena(
+                                         rtArena(), static_cast<uint8_t>(hdr->latin1Data()[start])))
+                .rawBits();
+        }
         Rooted<Value> str{self};
         return directSlice(str, start, end).rawBits();
     }

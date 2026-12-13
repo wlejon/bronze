@@ -850,7 +850,9 @@ std::optional<SitePlan> StaticEvidence::planPropFromClass(const il::Instruction&
         inst.keyIndex < module_.keyConstants.size() &&
         numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
 
-    if (cs.count == 1 && facts.fnIndex != staticClasses_[cs.ids[0]].ctorFn) {
+    const auto oitThis = inst.operands[0] == 0 ? methodOwnerClass_.find(facts.fnIndex) : methodOwnerClass_.end();
+    const bool isMethodThis = oitThis != methodOwnerClass_.end() && oitThis->second == cs.ids[0];
+    if (cs.count == 1 && (!compactForJit_ || isMethodThis) && facts.fnIndex != staticClasses_[cs.ids[0]].ctorFn) {
         const std::string shapeKey = closedShapeName(cs.ids[0]);
         if (!shapeKey.empty()) {
             SitePlan plan;
@@ -900,19 +902,14 @@ std::optional<SitePlan> StaticEvidence::planMethodFromClass(const il::Instructio
             !directCallFits(module_, cfn, argc)) {
             return std::nullopt;
         }
-        if (std::find(callees.begin(), callees.end(), found) == callees.end()) {
-            callees.push_back(found);
-        }
+        if (std::find(callees.begin(), callees.end(), found) == callees.end()) callees.push_back(found);
     }
     if (callees.empty() || callees.size() > kMaxChainShapes) return std::nullopt;
 
     bool allClosed = !callees.empty();
     for (uint32_t t : callees) {
         auto oit = methodOwnerClass_.find(t);
-        if (oit == methodOwnerClass_.end() || closedShapeName(oit->second).empty()) {
-            allClosed = false;
-            break;
-        }
+        if (oit == methodOwnerClass_.end() || closedShapeName(oit->second).empty()) { allClosed = false; break; }
     }
 
     SitePlan plan;

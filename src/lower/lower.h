@@ -26,7 +26,8 @@ std::optional<il::Module> lowerModule(const ast::Module& astModule, DiagnosticSi
                                       const SourceSet* sources = nullptr,
                                       const NativeManifest* nativeManifest = nullptr,
                                       bool selfHost = false,
-                                      const SelfHostLibrary* selfHostLibrary = nullptr);
+                                      const SelfHostLibrary* selfHostLibrary = nullptr,
+                                      bool splitFastEntries = false);
 
 // THE SELF-HOSTED LIBRARY AS PROGRAM CODE (selfhost_merge.cpp). The
 // self-hosted builtins (src/selfhost) are a prebuilt object every runtime

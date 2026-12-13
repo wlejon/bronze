@@ -60,6 +60,7 @@ public:
     void setSelfHost(bool on) { selfHost_ = on; }
     void setLibraryOnly(bool on) { libraryOnly_ = on; }
     void setSelfHostLibrary(const SelfHostLibrary* library) { selfHostLibrary_ = library; }
+    void setSplitFastEntries(bool on) { splitFastEntries_ = on; }
     // The library's builtins as lower.h SelfHostLibrary lists them, read off
     // a module lower() returned in library-only mode.
     std::vector<SelfHostLibrary::Builtin> selfHostBuiltinTable(const il::Module& module) const;
@@ -103,6 +104,7 @@ private:
     // The library lowered for a program to compile in (lower.h
     // SelfHostLibrary): no final passes, which the program runs.
     bool libraryOnly_ = false;
+    bool splitFastEntries_ = false;
     const SelfHostLibrary* selfHostLibrary_ = nullptr;
     // selfhost_merge.cpp: the library's reachable functions appended to this
     // module, and each method call site that can reach one or a fast entry
