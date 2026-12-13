@@ -890,6 +890,11 @@ public:
         return *this;
     }
 
+    ClassBinding& decorate(std::function<void(ObjectBuilder&)> fn) {
+        steps_.push_back(std::move(fn));
+        return *this;
+    }
+
     ClassBinding& inherit(const HostClass& base) {
         base_ = &base;
         return *this;

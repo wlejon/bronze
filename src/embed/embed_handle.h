@@ -210,6 +210,13 @@ BRONZE_EMBED_API Value makeHandle(void* data, HandleDestructor dtor,
 BRONZE_EMBED_API Value makeHandle(void* data, HandleDestructor dtor,
                                   Finalize when, Value prototype);
 
+// Branded handle on an arbitrary JS-defined prototype (or bare cell if
+// `prototype` is undefined/null). `brand` is an opaque address-compared tag
+// verified in O(1) by handleDataWithBrand(). ALLOCATES.
+BRONZE_EMBED_API Value makeBrandedHandle(void* data, HandleDestructor dtor,
+                                         const void* brand, Value prototype = Value::fromNull(),
+                                         Finalize when = Finalize::InSweep);
+
 // Run the destructors of Deferred handles whose cells a collection has since
 // proved dead. RUNS HOST CODE that may allocate, collect, and thereby queue
 // more — the drain keeps going until the queue is empty. A drain begun while
@@ -228,6 +235,7 @@ BRONZE_EMBED_API bool finalizersPending();
 // check. handleDataAnyRealm is the host's own unchecked read, for its
 // registries and teardown, never for an argument a program passed.
 BRONZE_EMBED_API void* handleData(Value handle);
+BRONZE_EMBED_API void* handleDataWithBrand(Value handle, const void* expectedBrand);
 BRONZE_EMBED_API void* handleDataAnyRealm(Value handle);
 // Whether `handle` is a handle another realm on this thread made.
 BRONZE_EMBED_API bool handleForeign(Value handle);

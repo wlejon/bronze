@@ -240,6 +240,16 @@ Value makeHandle(void* data, HandleDestructor dtor, Finalize when, Value prototy
     return runtime::rtMakeHandle(data, dtor, when, prototype, nullptr);
 }
 
+Value makeBrandedHandle(void* data, HandleDestructor dtor, const void* brand,
+                        Value prototype, Finalize when) {
+    if (!dtor) fatal("embed: a native handle needs a destructor (pass a no-op explicitly)");
+    Value proto = (prototype.isUndefined() || prototype.isNull()) ? Value::fromNull() : prototype;
+    if (!proto.isNull() && !proto.isObject()) {
+        fatal("embed: a branded handle's prototype must be null/undefined or a plain object");
+    }
+    return runtime::rtMakeBrandedHandle(data, dtor, when, proto, brand);
+}
+
 // embed_internal.h — the registry, opened to the module's other translation
 // units: an external buffer's release rides the same sweep a handle's
 // destructor does, and a second registry would be the drift heap.h's hook
@@ -254,6 +264,11 @@ void drainFinalizers() { runtime::rtDrainFinalizers(); }
 bool finalizersPending() { return runtime::rtFinalizersPending(); }
 
 void* handleData(Value handle) { return runtime::rtHandleData(handle); }
+void* handleDataWithBrand(Value handle, const void* expectedBrand) {
+    const void* brand = nullptr;
+    void* data = runtime::rtHandleDataAndBrand(handle, &brand);
+    return (data && brand == expectedBrand) ? data : nullptr;
+}
 void* handleDataAnyRealm(Value handle) { return runtime::rtHandleDataAnyRealm(handle); }
 bool handleForeign(Value handle) { return runtime::rtHandleForeign(handle); }
 
