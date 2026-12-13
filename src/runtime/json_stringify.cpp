@@ -14,7 +14,11 @@
 // re-derives it.
 
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "abi/bronze_abi.h"
@@ -22,12 +26,15 @@
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
+#include "runtime/intrinsic_additions.h"
 #include "runtime/namespace.h"
 #include "runtime/number_format.h"
 #include "runtime/object.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
+#include "runtime/rt_property.h"
+#include "runtime/rt_state.h"
 #include "runtime/string.h"
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
@@ -421,13 +428,454 @@ bool serializeProperty(State& state, const Units& key, Rooted<Value>& holder, Un
     return false;  // undefined, a function, or a symbol
 }
 
+// ---- Fast compact serializer (no replacer, no space) -----------------------
+// Writes directly into one flat Latin-1 buffer (widening to UTF-16 only on a
+// code unit > 0xFF) with zero GC allocations until the final result string, so
+// raw pointers stay valid for the entire walk. Any exotic case (accessors,
+// proxies, custom prototypes, wrappers, BigInt, toJSON, numeric-index object
+// keys, circular refs) bails cleanly to the spec-complete slow path above.
+
+constexpr uint8_t kJsonEscapeFlags[256] = {
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+};
+
+struct JsonOutBuf {
+    bool wide = false;
+    char inlineBuf[2048];
+    char* lat = inlineBuf;
+    size_t latLen = 0;
+    size_t latCap = sizeof(inlineBuf);
+    std::vector<uint16_t> u16;
+
+    ~JsonOutBuf() {
+        if (lat != inlineBuf) std::free(lat);
+    }
+    JsonOutBuf() = default;
+    JsonOutBuf(const JsonOutBuf&) = delete;
+    JsonOutBuf& operator=(const JsonOutBuf&) = delete;
+
+    struct Mark {
+        size_t len;
+        bool wasWide;
+    };
+    Mark mark() const noexcept { return {wide ? u16.size() : latLen, wide}; }
+    void rewind(Mark m) noexcept {
+        if (wide) {
+            if (!m.wasWide) {
+                wide = false;
+                latLen = m.len;
+                u16.clear();
+            } else {
+                u16.resize(m.len);
+            }
+        } else {
+            latLen = m.len;
+        }
+    }
+
+    void ensureLat(size_t extra) {
+        if (latLen + extra <= latCap) return;
+        size_t nextCap = latCap * 2;
+        if (nextCap < latLen + extra) nextCap = latLen + extra;
+        char* next = static_cast<char*>(std::malloc(nextCap));
+        if (!next) rtThrowRangeError("Invalid string length");
+        std::memcpy(next, lat, latLen);
+        if (lat != inlineBuf) std::free(lat);
+        lat = next;
+        latCap = nextCap;
+    }
+
+    void widen() {
+        wide = true;
+        u16.reserve(latLen * 2 + 64);
+        for (size_t i = 0; i < latLen; ++i) {
+            u16.push_back(static_cast<unsigned char>(lat[i]));
+        }
+    }
+
+    inline void pushAscii(char c) {
+        if (!wide) {
+            if (latLen == latCap) ensureLat(1);
+            lat[latLen++] = c;
+        } else {
+            u16.push_back(static_cast<uint8_t>(c));
+        }
+    }
+
+    inline void appendAscii(const char* s, size_t n) {
+        if (!wide) {
+            ensureLat(n);
+            std::memcpy(lat + latLen, s, n);
+            latLen += n;
+        } else {
+            const size_t base = u16.size();
+            u16.resize(base + n);
+            uint16_t* dst = u16.data() + base;
+            for (size_t i = 0; i < n; ++i) dst[i] = static_cast<uint8_t>(s[i]);
+        }
+    }
+
+    void appendU16Raw(const uint16_t* s, size_t n) {
+        if (!wide) widen();
+        u16.insert(u16.end(), s, s + n);
+    }
+
+    void appendEscapedCtrl(uint16_t c) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        switch (c) {
+            case 0x08: appendAscii("\\b", 2); return;
+            case 0x09: appendAscii("\\t", 2); return;
+            case 0x0A: appendAscii("\\n", 2); return;
+            case 0x0C: appendAscii("\\f", 2); return;
+            case 0x0D: appendAscii("\\r", 2); return;
+            case 0x22: appendAscii("\\\"", 2); return;
+            case 0x5C: appendAscii("\\\\", 2); return;
+            default: break;
+        }
+        char esc[6] = {'\\', 'u', kHex[(c >> 12) & 0xF], kHex[(c >> 8) & 0xF],
+                       kHex[(c >> 4) & 0xF], kHex[c & 0xF]};
+        appendAscii(esc, 6);
+    }
+
+    void appendQuotedLatin1(const uint8_t* p, size_t len) {
+        pushAscii('"');
+        size_t i = 0;
+        while (i < len) {
+            size_t run = i;
+            while (run < len && !kJsonEscapeFlags[p[run]]) ++run;
+            if (run > i) appendAscii(reinterpret_cast<const char*>(p + i), run - i);
+            if (run < len) {
+                appendEscapedCtrl(p[run]);
+                i = run + 1;
+            } else {
+                break;
+            }
+        }
+        pushAscii('"');
+    }
+
+    void appendQuotedString(const StringHeader* s) {
+        const size_t len = s->getLength();
+        if (s->isLatin1()) {
+            appendQuotedLatin1(reinterpret_cast<const uint8_t*>(s->latin1Data()), len);
+            return;
+        }
+        const uint16_t* u = s->utf16Data();
+        pushAscii('"');
+        for (size_t i = 0; i < len; ++i) {
+            const uint16_t c = u[i];
+            if (c <= 0xFF) {
+                if (kJsonEscapeFlags[c]) {
+                    appendEscapedCtrl(c);
+                } else if (!wide) {
+                    if (latLen == latCap) ensureLat(1);
+                    lat[latLen++] = static_cast<char>(c);
+                } else {
+                    u16.push_back(c);
+                }
+                continue;
+            }
+            if (c >= 0xD800 && c <= 0xDBFF && i + 1 < len && u[i + 1] >= 0xDC00 &&
+                u[i + 1] <= 0xDFFF) {
+                if (!wide) widen();
+                u16.push_back(c);
+                u16.push_back(u[i + 1]);
+                ++i;
+                continue;
+            }
+            if (c >= 0xD800 && c <= 0xDFFF) {
+                appendEscapedCtrl(c);
+                continue;
+            }
+            if (!wide) widen();
+            u16.push_back(c);
+        }
+        pushAscii('"');
+    }
+
+    void appendInt64(int64_t n) {
+        char buf[24];
+        char* end = buf + sizeof(buf);
+        char* p = end;
+        uint64_t mag = n < 0 ? (~static_cast<uint64_t>(n) + 1u) : static_cast<uint64_t>(n);
+        do {
+            *--p = static_cast<char>('0' + (mag % 10u));
+            mag /= 10u;
+        } while (mag != 0);
+        if (n < 0) *--p = '-';
+        appendAscii(p, static_cast<size_t>(end - p));
+    }
+
+    void appendDouble(double d) {
+        if (!std::isfinite(d)) {
+            appendAscii("null", 4);
+            return;
+        }
+        constexpr double kExactInt = 9007199254740992.0;
+        if (d > -kExactInt && d < kExactInt) {
+            const auto whole = static_cast<int64_t>(d);
+            if (static_cast<double>(whole) == d) {
+                appendInt64(whole);
+                return;
+            }
+        }
+        char buf[40];
+        const size_t len = formatJsNumber(d, buf);
+        appendAscii(buf, len);
+    }
+
+    Value finish() const {
+        if (!wide) {
+            return Value::fromString(
+                StringHeader::createLatin1(rtHeap(), lat, static_cast<uint32_t>(latLen)));
+        }
+        return Value::fromString(
+            StringHeader::createUTF16(rtHeap(), u16.data(), static_cast<uint32_t>(u16.size())));
+    }
+};
+
+struct ShapeJsonField {
+    uint32_t slot = 0;
+    bool wideKey = false;
+    std::string quotedLat;         // `"key":`
+    std::vector<uint16_t> quotedU16;
+};
+
+struct ShapeJsonPlan {
+    bool fastOk = false;
+    std::vector<ShapeJsonField> fields;
+};
+
+struct ShapeJsonCache {
+    NonMovingArena* arena = nullptr;
+    std::unordered_map<const Shape*, ShapeJsonPlan> plans;
+};
+
+thread_local ShapeJsonCache g_shapeJsonCache;
+
+const ShapeJsonPlan& getShapeJsonPlan(const Shape* shape) {
+    NonMovingArena* curArena = &rtArena();
+    if (g_shapeJsonCache.arena != curArena) {
+        g_shapeJsonCache.plans.clear();
+        g_shapeJsonCache.arena = curArena;
+    } else if (g_shapeJsonCache.plans.size() > 4096) {
+        g_shapeJsonCache.plans.clear();
+    }
+    auto [it, inserted] = g_shapeJsonCache.plans.emplace(shape, ShapeJsonPlan{});
+    if (!inserted) return it->second;
+
+    ShapeJsonPlan& plan = it->second;
+    std::vector<const Shape*> chain;
+    for (const Shape* s = shape; s && s->key.valid(); s = s->parent) {
+        if (s->accessor) return plan;  // getter could run arbitrary JS
+        if (s->key.isString()) {
+            const StringHeader* ks = s->key.string();
+            if (ks->equalsASCII("toJSON")) return plan;
+            if (s->enumerable && ks->getLength() > 0) {
+                const uint16_t c0 = ks->charCodeAt(0);
+                if (c0 >= '0' && c0 <= '9') return plan;  // possible array-index key ordering
+            }
+        }
+        if (s->enumerable && s->key.isString()) chain.push_back(s);
+    }
+
+    plan.fields.reserve(chain.size());
+    for (size_t i = chain.size(); i > 0; --i) {
+        const Shape* node = chain[i - 1];
+        const StringHeader* ks = node->key.string();
+        JsonOutBuf kb;
+        kb.appendQuotedString(ks);
+        kb.pushAscii(':');
+        ShapeJsonField f;
+        f.slot = node->slot_index;
+        f.wideKey = kb.wide;
+        if (!kb.wide) {
+            f.quotedLat.assign(kb.lat, kb.latLen);
+        } else {
+            f.quotedU16 = std::move(kb.u16);
+        }
+        plan.fields.push_back(std::move(f));
+    }
+    plan.fastOk = true;
+    return plan;
+}
+
+bool protoChainMayHaveToJson(Value proto, PropertyKey toJsonKey) {
+    if (!proto.isObject()) return false;
+    auto* cur = proto.asObject<ObjectHeader>();
+    for (int depth = 0; depth < 8 && cur; ++depth) {
+        if (cur->header.flags != HeapKind::Plain || !cur->shape) return true;
+        PropertyInfo info;
+        if (cur->shape->lookupProperty(toJsonKey, info)) return true;
+        Value added;
+        if (rtIntrinsicAdditionGet(cur, toJsonKey, added)) return true;
+        Value next = cur->shape->prototypeValue();
+        if (next.isNull()) return false;
+        if (!next.isObject()) return true;
+        cur = next.asObject<ObjectHeader>();
+    }
+    return true;
+}
+
+enum class FastWrite : uint8_t { Ok, Omitted, Fallback };
+
+struct FastStringifyCtx {
+    uint64_t objectProtoBits = 0;
+    bool objectProtoHasToJson = true;
+    bool arrayProtoHasToJson = true;
+    std::vector<const void*> stack;
+};
+
+FastWrite fastSerializeValue(FastStringifyCtx& ctx, Value v, JsonOutBuf& out) {
+    if (v.isInt32()) {
+        out.appendInt64(static_cast<int32_t>(v.payload()));
+        return FastWrite::Ok;
+    }
+    if (v.isNumber()) {
+        out.appendDouble(v.asNumber());
+        return FastWrite::Ok;
+    }
+    if (v.isString()) {
+        out.appendQuotedString(v.asString<StringHeader>());
+        return FastWrite::Ok;
+    }
+    if (v.isBool()) {
+        if (v.asBool()) out.appendAscii("true", 4);
+        else out.appendAscii("false", 5);
+        return FastWrite::Ok;
+    }
+    if (v.isNull()) {
+        out.appendAscii("null", 4);
+        return FastWrite::Ok;
+    }
+    if (v.isUndefined() || v.isSymbol()) {
+        return FastWrite::Omitted;
+    }
+    if (!v.isObject()) {
+        return FastWrite::Fallback;  // BigInt, etc.
+    }
+    const auto* hdr = v.asObject<HeapObjectHeader>();
+    if (hdr->flags == HeapKind::Function) return FastWrite::Omitted;
+    if (hdr->flags == HeapKind::Array) {
+        if (ctx.arrayProtoHasToJson) return FastWrite::Fallback;
+        const auto* arr = v.asObject<ArrayHeader>();
+        if (!arr->isBare() || arr->hasExoticElements()) return FastWrite::Fallback;
+        for (const void* p : ctx.stack) {
+            if (p == arr) return FastWrite::Fallback;
+        }
+        ctx.stack.push_back(arr);
+        out.pushAscii('[');
+        const uint32_t len = arr->length;
+        const Value* elems = arr->elementsData();
+        const bool chainHoldsIndex = rtArrayChainHoldsIndex(v);
+        for (uint32_t i = 0; i < len; ++i) {
+            if (i != 0) out.pushAscii(',');
+            Value elem = elems ? elems[i] : Value::fromHole();
+            if (elem.isHole()) {
+                if (chainHoldsIndex) {
+                    ctx.stack.pop_back();
+                    return FastWrite::Fallback;
+                }
+                out.appendAscii("null", 4);
+                continue;
+            }
+            const FastWrite r = fastSerializeValue(ctx, elem, out);
+            if (r == FastWrite::Omitted) {
+                out.appendAscii("null", 4);
+            } else if (r == FastWrite::Fallback) {
+                ctx.stack.pop_back();
+                return FastWrite::Fallback;
+            }
+        }
+        out.pushAscii(']');
+        ctx.stack.pop_back();
+        return FastWrite::Ok;
+    }
+    if (hdr->flags == HeapKind::Plain) {
+        if (ctx.objectProtoHasToJson) return FastWrite::Fallback;
+        const auto* obj = v.asObject<ObjectHeader>();
+        if (!obj->isBarePlain()) return FastWrite::Fallback;
+        const Shape* sh = obj->shape;
+        if (!sh || sh->dict || sh->uncacheable || !sh->root ||
+            sh->root->prototype.rawBits() != ctx.objectProtoBits) {
+            return FastWrite::Fallback;
+        }
+        const ShapeJsonPlan& plan = getShapeJsonPlan(sh);
+        if (!plan.fastOk) return FastWrite::Fallback;
+        for (const void* p : ctx.stack) {
+            if (p == obj) return FastWrite::Fallback;
+        }
+        ctx.stack.push_back(obj);
+        out.pushAscii('{');
+        bool wroteAny = false;
+        for (const ShapeJsonField& f : plan.fields) {
+            const Value fv = obj->getSlot(f.slot);
+            if (fv.isUndefined() || fv.isSymbol()) continue;
+            if (fv.isObject() && fv.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+                continue;
+            }
+            const JsonOutBuf::Mark m = out.mark();
+            if (wroteAny) out.pushAscii(',');
+            if (!f.wideKey) out.appendAscii(f.quotedLat.data(), f.quotedLat.size());
+            else out.appendU16Raw(f.quotedU16.data(), f.quotedU16.size());
+            const FastWrite r = fastSerializeValue(ctx, fv, out);
+            if (r == FastWrite::Ok) {
+                wroteAny = true;
+            } else if (r == FastWrite::Omitted) {
+                out.rewind(m);
+            } else {
+                ctx.stack.pop_back();
+                return FastWrite::Fallback;
+            }
+        }
+        out.pushAscii('}');
+        ctx.stack.pop_back();
+        return FastWrite::Ok;
+    }
+    return FastWrite::Fallback;
+}
+
 }  // namespace
 
 Value rtJsonStringify(Value value, Value replacer, Value space) {
-    State state;
     Rooted<Value> valueRoot{value};
     Rooted<Value> replacerRoot{replacer};
     Rooted<Value> spaceRoot{space};
+
+    // Fast compact path: no replacer function/array and no space formatting.
+    if (!isCallable(replacerRoot.get()) && !isArray(replacerRoot.get()) &&
+        (spaceRoot.get().isUndefined() || spaceRoot.get().isNull() || spaceRoot.get().isBool())) {
+        FastStringifyCtx fctx;
+        const Value objProto = rtObjectPrototype();
+        const Value arrProto = rtArrayPrototypeObjectIfBuilt();
+        fctx.objectProtoBits = objProto.rawBits();
+        static thread_local NonMovingArena* s_toJsonArena = nullptr;
+        static thread_local StringHeader* s_toJsonStr = nullptr;
+        if (s_toJsonArena != &rtArena()) {
+            s_toJsonArena = &rtArena();
+            s_toJsonStr = StringHeader::adoptIntoArena(
+                *s_toJsonArena, StringHeader::createFromUTF8InArena(*s_toJsonArena, "toJSON"));
+        }
+        const PropertyKey toJsonKey = PropertyKey::forString(s_toJsonStr);
+        fctx.objectProtoHasToJson = protoChainMayHaveToJson(objProto, toJsonKey);
+        fctx.arrayProtoHasToJson =
+            fctx.objectProtoHasToJson ||
+            (arrProto.isObject() && protoChainMayHaveToJson(arrProto, toJsonKey));
+
+        JsonOutBuf out;
+        const FastWrite fw = fastSerializeValue(fctx, valueRoot.get(), out);
+        if (fw == FastWrite::Ok) return out.finish();
+        if (fw == FastWrite::Omitted) return Value::fromUndefined();
+    }
+
+    State state;
 
     if (isCallable(replacerRoot.get())) {
         state.replacer = replacerRoot.slot_ptr();
