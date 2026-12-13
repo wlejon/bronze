@@ -195,21 +195,28 @@ Value* lower_dynamic_arith(PropertyLoweringHelper& prop, Builder& b, BronzeOp op
     return close_arms(b, a, box_f64_bits(b, f));
 }
 
-// `%`: a non-negative int32-valued Number by a positive one is an integer
-// remainder (no -0, no NaN to make); anything else is bronze_dynamic_mod.
-// The inline arm is kArithArmNumbers: the evidence that names the int form.
+// `%`: two Numbers take either the inline int32 remainder (non-negative
+// dividend, positive divisor: no -0, no NaN to make) or `bronze_f64_mod`
+// (which Brass's float_rem_inline lowers inline for exact integer ranges such
+// as uint32 dividends). Only non-Numbers take `bronze_dynamic_mod`.
 Value* lower_dynamic_mod(PropertyLoweringHelper& prop, Builder& b, Value* op0, Value* op1) {
     BasicBlock* cur = b.current_block();
     const std::string prefix = "mod_" + std::to_string(cur->parent()->next_block_id());
+    BasicBlock* nums = b.append_block(prefix + "_nums");
     BasicBlock* ints = b.append_block(prefix + "_ints");
     BasicBlock* fast = b.append_block(prefix + "_fast");
+    BasicBlock* f64_arm = b.append_block(prefix + "_f64");
     BasicBlock* slow = b.append_block(prefix + "_slow");
     BasicBlock* merge = b.append_block(prefix + "_merge");
     Value* result = b.add_block_param(merge, Type::i64());
     slow->set_cold();
 
     b.position_at_end(cur);
-    b.build_br_if(b.build_and(int32_convertible(b, op0), int32_convertible(b, op1)), ints, slow);
+    b.build_br_if(both_numbers(b, op0, op1), nums, slow);
+
+    b.position_at_end(nums);
+    b.build_br_if(b.build_and(int32_convertible(b, op0), int32_convertible(b, op1)), ints, f64_arm);
+
     b.position_at_end(ints);
     Value* f0 = b.build_bitcast_f64_i64(op0);
     Value* f1 = b.build_bitcast_f64_i64(op1);
@@ -224,11 +231,21 @@ Value* lower_dynamic_mod(PropertyLoweringHelper& prop, Builder& b, Value* op0, V
                                b.build_eq(b.build_sitofp_f64_i64(b.build_sext_i64(i1)), f1));
     Value* signs = b.build_and(b.build_ult(op0, iconst64(b, 0x8000000000000000ULL)),
                                b.build_sgt(i1, b.build_iconst_i32(0)));
-    b.build_br_if(b.build_and(exact, signs), fast, slow);
+    b.build_br_if(b.build_and(exact, signs), fast, f64_arm);
+
     b.position_at_end(fast);
     if (prop.evidence_marked()) prop.arm_begin(b, kArithArmNumbers);
     Value* r = b.build_smod(i0, i1);
     b.build_br(merge, {b.build_bitcast_i64_f64(b.build_sitofp_f64_i64(b.build_sext_i64(r)))});
+
+    b.position_at_end(f64_arm);
+    if (prop.evidence_marked()) {
+        prop.arm_begin(b, kArithArmNumbers);
+        prop.arm_begin(b, kArithArmDouble0);
+    }
+    Value* rem = b.build_call("bronze_f64_mod", Type::f64(),
+                              {b.build_bitcast_f64_i64(op0), b.build_bitcast_f64_i64(op1)});
+    b.build_br(merge, {box_f64_bits(b, rem)});
 
     b.position_at_end(slow);
     prop.slow_arm(b);

@@ -421,7 +421,20 @@ void StaticEvidence::scanModuleFacts() {
                 }
             }
             if (isBitwiseOp(d.op) && !fnHasBigInt_[f]) {
-                return d.op == il::Op::UShr ? kTagDouble : kTagInt;
+                if (d.op != il::Op::UShr) return kTagInt;
+                if (d.operands.size() == 2 && d.operands[1] < defs.size() && defs[d.operands[1]] != nullptr) {
+                    const il::Instruction* sh = defs[d.operands[1]];
+                    if (sh->op == il::Op::Box && !sh->operands.empty() && sh->operands[0] < defs.size()) {
+                        sh = defs[sh->operands[0]];
+                    }
+                    if (sh != nullptr &&
+                        ((sh->op == il::Op::ConstI32 && (sh->immI32 & 31) != 0) ||
+                         (sh->op == il::Op::ConstF64 && isInt32Constant(sh->immF64) &&
+                          (static_cast<int32_t>(sh->immF64) & 31) != 0))) {
+                        return kTagInt;
+                    }
+                }
+                return kTagDouble;
             }
             if (!fnHasBigInt_[f] && isStrictNumericOp(d.op)) {
                 return kTagDouble;

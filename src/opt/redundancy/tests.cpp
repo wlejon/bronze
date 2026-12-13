@@ -291,9 +291,13 @@ std::optional<bool> addOverflowTest(const il::Instruction& inst, const FactEnv& 
     for (int side = 0; side < 2; ++side) {
         const il::Instruction* k = values.defIs(inst.operands[side], Op::ConstI32);
         if (k == nullptr || k->immI32 < 0) continue;
-        const auto [base, c] = offsetOf(values, inst.operands[1 - side]);
+        const ValueId other = inst.operands[1 - side];
+        const auto [base, c] = offsetOf(values, other);
         const int64_t off = static_cast<int64_t>(c) + k->immI32;
         if (off <= INT32_MAX && facts.sumFits(base, static_cast<int32_t>(off))) return false;
+        if (const auto upper = constNonNegUpperBound(values, other)) {
+            if (static_cast<int64_t>(*upper) + k->immI32 <= INT32_MAX) return false;
+        }
     }
     for (int side = 0; side < 2; ++side) {
         const ValueId i = inst.operands[side];
@@ -307,6 +311,10 @@ std::optional<bool> addOverflowTest(const il::Instruction& inst, const FactEnv& 
 
 std::optional<bool> subOverflowTest(const il::Instruction& inst, const FactEnv& facts, const ValueView& values) {
     if (const auto k = facts.known(FactKind::NoOvf, inst.operands[0], 1, inst.operands[1])) return !*k;
+    if (const il::Instruction* rk = values.defIs(inst.operands[1], Op::ConstI32); rk != nullptr && rk->immI32 >= 0) {
+        const ValueId lhs = inst.operands[0];
+        if (constNonNegUpperBound(values, lhs).has_value() || facts.sumFits(lhs, 0)) return false;
+    }
     const il::Instruction* dt = values.def(inst.operands[0]);
     if (dt != nullptr && dt->op == Op::Add && dt->type == Type::I32 && dt->operands.size() == 2) {
         auto defOf = [&](ValueId v) { return values.def(v); };

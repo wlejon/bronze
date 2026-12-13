@@ -255,7 +255,9 @@ bool FactEnv::sumFits(ValueId base, int32_t k) const {
     if (it == byValue_.end()) return false;
     for (const uint32_t i : it->second) {
         const Fact& f = facts_[i];
-        if (!alive_[i] || f.kind != FactKind::InRange || !f.holds || f.value != base || f.other == kNoValue) continue;
+        if (!alive_[i] || !f.holds || f.value != base || f.other == kNoValue) continue;
+        if (f.kind == FactKind::InBounds && (k == 0 || k == 1)) return true;
+        if (f.kind != FactKind::InRange) continue;
         if (rangeLo(f.imm) <= k && static_cast<int64_t>(k) <= static_cast<int64_t>(rangeHi(f.imm)) + 1) return true;
     }
     return false;

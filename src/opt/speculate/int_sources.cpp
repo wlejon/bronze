@@ -181,12 +181,15 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         const auto pIt = planAt.find(at(dIt->second.block, dIt->second.index));
         if (pIt == planAt.end()) continue;
         const SitePlan& sp = plan.sites[pIt->second];
-        if (sp.kind != SiteKind::Arith || sp.form != ArithForm::Int) continue;
+        if (sp.kind != SiteKind::Arith || (sp.form != ArithForm::Int && sp.form != ArithForm::Bits)) continue;
         const il::Instruction& dInst = fn.blocks[dIt->second.block].instructions[dIt->second.index];
-        if (dInst.op != il::Op::Add && dInst.op != il::Op::Sub && dInst.op != il::Op::Mul &&
-            dInst.op != il::Op::NumericStep) {
-            continue;
-        }
+        const bool walkOp =
+            sp.form == ArithForm::Int
+                ? (dInst.op == il::Op::Add || dInst.op == il::Op::Sub || dInst.op == il::Op::Mul ||
+                   dInst.op == il::Op::NumericStep)
+                : (dInst.op == il::Op::UShr || dInst.op == il::Op::Shr || dInst.op == il::Op::Shl ||
+                   dInst.op == il::Op::BitAnd || dInst.op == il::Op::BitOr || dInst.op == il::Op::BitXor);
+        if (!walkOp) continue;
         for (ValueId opd : dInst.operands) {
             const auto opDef = defs.find(opd);
             if (opDef == defs.end()) continue;
@@ -194,7 +197,8 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
                 pushIndex(opd);
             } else if (const auto opPlan = planAt.find(at(opDef->second.block, opDef->second.index));
                        opPlan != planAt.end() && plan.sites[opPlan->second].kind == SiteKind::Arith &&
-                       plan.sites[opPlan->second].form == ArithForm::Int) {
+                       (plan.sites[opPlan->second].form == ArithForm::Int ||
+                        plan.sites[opPlan->second].form == ArithForm::Bits)) {
                 pushIndex(opd);
             }
         }
@@ -210,6 +214,25 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         if (types[v] == il::Type::I32) return true;
         auto it = source.find(v);
         return it != source.end() && it->second;
+    };
+    auto isNonZeroConstUShr = [&](const il::Instruction& inst) -> bool {
+        if (inst.op != il::Op::UShr || inst.operands.size() != 2) return false;
+        auto checkShift = [&](ValueId sv) -> bool {
+            const auto sIt = defs.find(sv);
+            if (sIt == defs.end() || sIt->second.index == UINT32_MAX) return false;
+            const il::Instruction* k = &fn.blocks[sIt->second.block].instructions[sIt->second.index];
+            if (k->op == il::Op::Box && !k->operands.empty()) {
+                const auto inner = defs.find(k->operands[0]);
+                if (inner == defs.end() || inner->second.index == UINT32_MAX) return false;
+                k = &fn.blocks[inner->second.block].instructions[inner->second.index];
+            }
+            if (k->op == il::Op::ConstI32) return (k->immI32 & 31) != 0;
+            if (k->op == il::Op::ConstF64 && int32Constant(k->immF64)) {
+                return (static_cast<int32_t>(k->immF64) & 31) != 0;
+            }
+            return false;
+        };
+        return checkShift(inst.operands[1]);
     };
     auto siteIsInt = [&](size_t s) {
         const SitePlan& p = plan.sites[s];
@@ -228,7 +251,7 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         }
         if (p.kind != SiteKind::Arith) return false;
         const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
-        if (p.form == ArithForm::Bits) return inst.op != il::Op::UShr;
+        if (p.form == ArithForm::Bits) return inst.op != il::Op::UShr || isNonZeroConstUShr(inst);
         return p.form == ArithForm::Int;
     };
     auto evaluate = [&](ValueId v) -> bool {
@@ -265,7 +288,7 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         return !loops.loop(loopIdx).contains(dIt->second.block);
     };
     auto keepLoopBoundedIntCompare = [&](const SitePlan& p, const il::Instruction& inst) -> bool {
-        if (!isRelCompare(inst.op) || inst.operands.size() != 2) return false;
+        if ((!isRelCompare(inst.op) && inst.op != il::Op::StrictEq) || inst.operands.size() != 2) return false;
         const uint32_t loopIdx = p.block < fn.blocks.size() ? loops.innermost(p.block) : kNoLoop;
         if (loopIdx == kNoLoop) return false;
         bool anyIntOperand = false;
@@ -302,7 +325,7 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         }
         if (p.kind != SiteKind::Arith) return false;
         const il::Instruction& inst = fn.blocks[p.block].instructions[p.index];
-        if (p.form == ArithForm::Bits) return inst.op != il::Op::UShr;
+        if (p.form == ArithForm::Bits) return inst.op != il::Op::UShr || isNonZeroConstUShr(inst);
         if (p.form != ArithForm::Int) return false;
         return inst.op == il::Op::Add || inst.op == il::Op::Sub || inst.op == il::Op::Mul ||
                inst.op == il::Op::Mod || inst.op == il::Op::NumericStep;
@@ -580,9 +603,9 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         BlockId pred = il::kNoBlock, join = il::kNoBlock, other = il::kNoBlock;
         uint32_t argIdx = UINT32_MAX;
         if (!isShortDiamondArm(p.block, pred, join, other, argIdx, inst.result)) return false;
-        if (cfg.preds(join).size() != 2 || argIdx >= fn.blocks[join].params.size()) return false;
+        if (cfg.preds(join).size() < 2 || argIdx >= fn.blocks[join].params.size()) return false;
         const ValueId joinParam = fn.blocks[join].params[argIdx].id;
-        if (directElemIndices.count(joinParam) == 0) return false;
+        if (indices.count(joinParam) == 0) return false;
         for (ValueId in : incoming[joinParam]) {
             if (in == inst.result) continue;
             if (in == inst.operands[0] || in == inst.operands[1]) continue;
