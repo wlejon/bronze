@@ -164,23 +164,26 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
     }
     if (cancelled() || plans.empty()) return stats;
 
-    // 2. Every S's index: appended in plan order after the lowered functions.
+    // 2. Every S: cloned in plan order after the lowered functions, all of
+    // them before any is rewritten. A rewrite appends the host imports it
+    // interns (host_fast_call.cpp) to the module, so an S cloned after an
+    // earlier one's rewrite would not land at the index the other rewrites
+    // direct its calls to.
     EntryMap entries(lowered);
-    for (size_t i = 0; i < plans.size(); ++i) {
-        entries.setSpeculated(plans[i].function, lowered + static_cast<uint32_t>(i));
+    for (const FunctionPlan& plan : plans) {
+        const uint32_t g = plan.function;
+        entries.setSpeculated(g, cloneFunction(module, g, module.functions[g].name + options.nameSuffix));
     }
 
-    // 3. Clone and rewrite, one function at a time. Each S+ is appended after
-    // every S (step 2 fixed those indices).
+    // 3. Rewrite, one function at a time. Each S+ is appended after every S
+    // (step 2 fixed those indices).
     ShapeCells cells(module);
     std::vector<il::Function> kept;              // the S+ copies, appended after the loop
     std::map<uint32_t, uint32_t> optimisticOf;  // S -> S+
     for (const FunctionPlan& plan : plans) {
         if (cancelled()) return stats;
         const uint32_t g = plan.function;
-        const std::string name = module.functions[g].name + options.nameSuffix;
-        const uint32_t s = cloneFunction(module, g, name);
-        assert(s == entries.entryOf(g) && "S lands where step 2 said");
+        const uint32_t s = entries.entryOf(g);
         il::Function& speculated = module.functions[s];
         il::Function& generic = module.functions[g];
         speculated.speculatedFrom = g;
