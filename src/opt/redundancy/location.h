@@ -145,6 +145,11 @@ public:
     // array vs typed-array tags) cannot alias.
     bool mayAlias(ValueId a, ValueId b, const FactEnv* facts = nullptr) const;
     bool mayAlias(ValueId a, ValueId b) const;
+    // Whether two TypedArray views may share a backing ArrayBuffer. Distinct
+    // view objects (e.g. Float64Array and Uint32Array over the same buffer)
+    // still alias in memory unless one is a fresh unshared numeric-length
+    // TypedArray that has not escaped or was allocated after the other existed.
+    bool mayShareBuffer(ValueId a, ValueId b) const;
     bool isFreshUnescaped(ValueId v) const { return v < fresh_.size() && fresh_[v] != 0; }
     bool isLocalUnescapedEnv(ValueId v) const { return v < localEnv_.size() && localEnv_[v] != 0; }
     std::optional<int32_t> constI32(ValueId v) const;

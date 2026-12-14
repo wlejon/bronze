@@ -191,13 +191,27 @@ bool placesMayMeet(const Location& x, const Location& y, const AliasInfo& alias,
     switch (x.place) {
         case Place::Slot:
             return x.a == y.a && alias.mayAlias(x.base, y.base, facts);
-        case Place::Elem:
-        case Place::TypedElem: {
+        case Place::Elem: {
             if (!alias.mayAlias(x.base, y.base, facts)) return false;
             if (x.index != kNoValue && x.index == y.index) return true;
             const auto cx = x.index == kNoValue ? std::optional<int32_t>(static_cast<int32_t>(x.a)) : alias.constI32(x.index);
             const auto cy = y.index == kNoValue ? std::optional<int32_t>(static_cast<int32_t>(y.a)) : alias.constI32(y.index);
             return !(cx && cy && *cx != *cy);
+        }
+        case Place::TypedElem: {
+            // Two distinct TypedArray views can still alias through a shared
+            // ArrayBuffer, possibly with different element widths or byte
+            // offsets (e.g. Float64Array[0] and Uint32Array[1] over the same
+            // buffer). Constant-index disjointness therefore holds only on the
+            // exact same view value, and distinct-object proofs (shapes,
+            // distinct module slots) do not prove disjoint backing buffers.
+            if (x.base == y.base) {
+                if (x.index != kNoValue && x.index == y.index) return true;
+                const auto cx = x.index == kNoValue ? std::optional<int32_t>(static_cast<int32_t>(x.a)) : alias.constI32(x.index);
+                const auto cy = y.index == kNoValue ? std::optional<int32_t>(static_cast<int32_t>(y.a)) : alias.constI32(y.index);
+                return !(cx && cy && *cx != *cy);
+            }
+            return alias.mayShareBuffer(x.base, y.base);
         }
         case Place::Env:
             // Different slot numbers are different memory in any record; one
@@ -430,6 +444,13 @@ bool AliasInfo::mayAlias(ValueId a, ValueId b, const FactEnv* facts) const {
             return false;
         }
     }
+    return true;
+}
+
+bool AliasInfo::mayShareBuffer(ValueId a, ValueId b) const {
+    if (a == b) return true;
+    if (isFreshUnescaped(a) || isFreshUnescaped(b)) return false;
+    if (definedBefore(a, b) || definedBefore(b, a)) return false;
     return true;
 }
 
