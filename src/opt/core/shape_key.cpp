@@ -52,7 +52,7 @@ std::optional<ShapeName> parseShapeName(std::string_view name) {
     // base classes because `protoName` maps every Function to `"Function"`.
     if (out.inlineSlots == 0 && out.prototype != "null") return std::nullopt;
 
-    if (body == "dict") return std::nullopt;
+    if (body == "dict" || body.compare(0, 5, "dict:") == 0) return std::nullopt;
     if (body.empty()) return out;  // `{}`: a shape with no own keys
     for (size_t at = 0; at <= body.size();) {
         const size_t comma = std::min(body.find(',', at), body.size());

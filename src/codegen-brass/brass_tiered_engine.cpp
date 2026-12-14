@@ -233,6 +233,7 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     if (config_.sharedIlModule) backend.setDeferredIlModule(config_.sharedIlModule);
     backend.setHarvestEvidence(config_.harvestEvidence);
     const bool liveSpec = config_.enableLiveTier2Spec && !perThreadData;
+    if (liveSpec) backend.setLiveTier2Evidence(true);
     const uint32_t extraIcSites =
         liveSpec ? std::min<uint32_t>(4096u, std::max<uint32_t>(256u, module.icSiteCount * 2u)) : 0u;
     if (extraIcSites != 0) backend.setExtraIcSites(extraIcSites);

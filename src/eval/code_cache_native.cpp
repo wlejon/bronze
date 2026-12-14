@@ -94,7 +94,7 @@ std::chrono::milliseconds nativeBuildGraceDelay(size_t functionCount) {
     // minimal CPU overhead; large multi-module app bundles wait past initial
     // first-frame startup so speculative AOT never contends with boot.
     if (functionCount > 0 && functionCount <= 64) return std::chrono::milliseconds(0);
-    return std::chrono::milliseconds(500);
+    return std::chrono::milliseconds(5000);
 }
 
 bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* cancel = nullptr) {
@@ -127,7 +127,7 @@ bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* ca
         }
     }
 
-    const size_t bgThreads = std::clamp<size_t>(std::thread::hardware_concurrency() / 4, 1, 4);
+    const size_t bgThreads = std::clamp<size_t>(std::thread::hardware_concurrency() / 8, 1, 2);
     opt::OptimizeOptions optOptions;
     optOptions.diags = &diags;
     optOptions.threads = bgThreads;

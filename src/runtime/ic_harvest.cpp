@@ -801,12 +801,11 @@ LiveHarvestSnapshot rtIcHarvestSnapshotLive(
 
     auto resolveCallee = [&](const void* code) -> std::string {
         if (code == nullptr) return "*other*";
-        std::string name = calleeOf(code);
-        if (name == "*other*" && extraCalleeName) {
+        if (extraCalleeName) {
             std::string extra = extraCalleeName(code);
             if (!extra.empty()) return extra;
         }
-        return name;
+        return calleeOf(code);
     };
     auto noteShapeChain = [&](const Shape* sh) {
         for (const Shape* cur = sh; cur != nullptr; cur = cur->parent) {

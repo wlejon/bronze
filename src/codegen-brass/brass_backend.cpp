@@ -531,7 +531,8 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
         !codegen::spentHarvest(module) &&
         (((optimize || !module.harvestOutPath.empty()) && !inProcess_) ||
          (inProcess_ && (harvestEvidence_ || liveTier2Evidence_)));
-    options.cache_evidence = options.count_slow_sites && (harvestEvidence_ || !module.harvestOutPath.empty());
+    options.cache_evidence = options.count_slow_sites &&
+                             (harvestEvidence_ || liveTier2Evidence_ || !module.harvestOutPath.empty());
     slowArmed_.reset();
     if (options.count_slow_sites && module.slowSiteCount != 0) {
         slowArmed_ = std::make_shared<il2mir::SlowArmedBits>((module.slowSiteCount + 63) / 64);
