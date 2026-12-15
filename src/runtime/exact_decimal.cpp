@@ -7,6 +7,9 @@
 #include <vector>
 
 #include "runtime/fatal.h"
+#if !defined(__SIZEOF_INT128__) && defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#endif
 
 namespace bronze::runtime {
 
@@ -280,6 +283,57 @@ std::string exactScaledDigits(double x, int k) {
                 digits[--at] = static_cast<char>('0' + static_cast<int>(scaled % 10));
                 scaled /= 10;
             } while (scaled != 0);
+            return std::string(digits + at, static_cast<size_t>(40 - at));
+        }
+    }
+#elif defined(_MSC_VER) && defined(_M_X64)
+    // The same quotient in 128 bits as two halves (hi, lo), for MSVC, which
+    // has no 128-bit integer: its intrinsics multiply and divide them.
+    if (k >= 0 && k <= 22) {
+        uint64_t hi = 0, lo = mantissa;
+        for (int i = 0; i < k; ++i) {
+            uint64_t carry = 0;
+            lo = _umul128(lo, 10, &carry);
+            hi = hi * 10 + carry;
+        }
+        bool fits = true;
+        if (exponent >= 0) {
+            const int width = hi ? 64 + std::bit_width(hi) : std::bit_width(lo);
+            fits = width + exponent <= 127;
+            if (fits && exponent >= 64) {
+                hi = lo << (exponent - 64);
+                lo = 0;
+            } else if (fits && exponent > 0) {
+                hi = (hi << exponent) | (lo >> (64 - exponent));
+                lo <<= exponent;
+            }
+        } else if (-exponent >= 128) {
+            hi = lo = 0;
+        } else {
+            // Shifted right, rounded half up: the rest is at least a half
+            // exactly when the bit below the point is set.
+            const int shift = -exponent;
+            const int below = shift - 1;
+            const bool up = below >= 64 ? ((hi >> (below - 64)) & 1) : ((lo >> below) & 1);
+            if (shift >= 64) {
+                lo = hi >> (shift - 64);
+                hi = 0;
+            } else {
+                lo = (lo >> shift) | (hi << (64 - shift));
+                hi >>= shift;
+            }
+            if (up && ++lo == 0) ++hi;
+        }
+        if (fits) {
+            char digits[40];
+            int at = 40;
+            do {
+                const uint64_t qhi = hi / 10;
+                uint64_t rem = hi % 10;
+                lo = _udiv128(rem, lo, 10, &rem);
+                hi = qhi;
+                digits[--at] = static_cast<char>('0' + static_cast<int>(rem));
+            } while (hi != 0 || lo != 0);
             return std::string(digits + at, static_cast<size_t>(40 - at));
         }
     }
