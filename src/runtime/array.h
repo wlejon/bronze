@@ -201,7 +201,7 @@ struct ArrayHeader {
     // forgets it, here or in setElemSlow (which also forgets it for a write
     // past `length`, since that leaves holes).
     void setElem(Heap& heap, uint32_t index, Rooted<Value>& val) {
-        if (head_offset + index < capacity && index <= length) {
+        if (static_cast<uint64_t>(head_offset) + index < capacity && index <= length) {
             if (!val.get().isNumber()) forgetNumbers();
             elementsKeepingNumbers()[index] = val.get();
             if (index >= length) length = index + 1;
@@ -215,7 +215,7 @@ struct ArrayHeader {
     // the fast path performs no allocation between reading `v` and storing it,
     // and the slow path roots `v` before anything can move.
     void setElem(Heap& heap, uint32_t index, Value v) {
-        if (head_offset + index < capacity && index <= length) {
+        if (static_cast<uint64_t>(head_offset) + index < capacity && index <= length) {
             if (!v.isNumber()) forgetNumbers();
             elementsKeepingNumbers()[index] = v;
             if (index >= length) length = index + 1;

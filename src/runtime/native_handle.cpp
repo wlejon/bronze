@@ -274,18 +274,20 @@ void rtRegisterHeapFinalizer(HeapObjectHeader* cell, void* data, HandleDestructo
 void rtDrainFinalizers() {
     // Reentrancy is absorbed, not recursed: a Deferred destructor may
     // allocate, collect, and thereby queue more, and it may itself reach
-    // drainMicrotasks — the inner drain returns and the loop below, indexing
-    // rather than iterating, picks up whatever got appended.
+    // drainMicrotasks — the inner drain returns and the loop below, draining
+    // by swap, picks up whatever got appended.
     if (g_drainingFinalizers) return;
     g_drainingFinalizers = true;
-    for (size_t i = 0; i < g_pendingFinalizers.size(); ++i) {
-        // By copy: the vector may reallocate under a destructor's own
-        // collections appending to it.
-        PendingFinalizer pending = g_pendingFinalizers[i];
-        pending.dtor(pending.data);
+    struct Guard {
+        ~Guard() { g_drainingFinalizers = false; }
+    } guard;
+    while (!g_pendingFinalizers.empty()) {
+        std::vector<PendingFinalizer> batch;
+        batch.swap(g_pendingFinalizers);
+        for (size_t i = 0; i < batch.size(); ++i) {
+            batch[i].dtor(batch[i].data);
+        }
     }
-    g_pendingFinalizers.clear();
-    g_drainingFinalizers = false;
 }
 
 bool rtFinalizersPending() { return !g_pendingFinalizers.empty(); }

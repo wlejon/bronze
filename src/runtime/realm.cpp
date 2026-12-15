@@ -102,7 +102,7 @@ static const int g_realmStackLocal = [] {  // NOLINT: registered for its effect
         // stacks running the same realm (or none) keeps its caches.
         const Realm* top = g_realmStack.empty() ? g_defaultRealm : g_realmStack.back();
         if (top != g_activeRealm) {
-            const uint32_t prevSlot = currentRealmSlotOf();
+            const uint32_t prevSlot = g_activeRealm ? g_activeRealm->slot() : 0;
             activateTopRealm();
             runtime::rtInvalidateGlobalCaches();
             if (currentRealmSlotOf() != prevSlot) runtime::rtInvalidateModuleFnSlots();

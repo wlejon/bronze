@@ -362,8 +362,9 @@ HeapObjectHeader* Heap::allocateOld(size_t bytes, Tag tag) {
 }
 
 HeapObjectHeader* Heap::allocateWith(size_t bytes, Tag tag, GcLayout layout, uint32_t gcFlags) {
+    if (bytes > UINT32_MAX - sizeof(HeapObjectHeader) - 7) runtime::rtThrowOutOfMemory();
     const size_t total = (sizeof(HeapObjectHeader) + bytes + 7) & ~static_cast<size_t>(7);
-    if (total > UINT32_MAX) throw std::bad_alloc();
+    if (total > UINT32_MAX) runtime::rtThrowOutOfMemory();
     if (layout == GcLayout::Auto) {
         layout = (tag == Tag::String || tag == Tag::BigInt) ? GcLayout::Leaf : GcLayout::Cell;
     }

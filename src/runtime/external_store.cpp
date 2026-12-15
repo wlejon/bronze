@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 
 #include "runtime/exception.h"
@@ -91,10 +92,19 @@ void noteNewStore(Heap& heap, const ExternalStore* store) { noteExternalAdded(he
 
 void noteStoreFreed(const ExternalStore* store) { noteExternalRemoved(*store->owner, store->length); }
 
-// bytes-address → store, so a repeat externalize of a buffer finds the store
-// its externalPtrBits already names (the header has no second word to carry
-// the store pointer itself). Entries erase when the last reference drops.
-thread_local std::unordered_map<uint64_t, ExternalStore*> g_externalStores;
+// Process-wide bytes-address -> store registry (mutex-protected) so a store
+// created on one thread (e.g. a Worker) and released on another (the Page)
+// always erases its entry atomically when the final reference drops, never
+// leaving a dangling pointer in another thread's map.
+struct ExternalStoreRegistry {
+    std::mutex mu;
+    std::unordered_map<uint64_t, ExternalStore*> stores;
+};
+
+ExternalStoreRegistry& externalStoreRegistry() {
+    static auto* reg = new ExternalStoreRegistry();
+    return *reg;
+}
 
 void freeMallocStore(void* user, uint8_t* bytes) {
     (void)user;
@@ -125,8 +135,17 @@ void rtRetainExternalStore(void* store) {
 void rtReleaseExternalStore(void* store) {
     if (!store) return;
     auto* s = static_cast<ExternalStore*>(store);
-    if (s->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        g_externalStores.erase(reinterpret_cast<uint64_t>(s->bytes));
+    bool shouldFree = false;
+    {
+        auto& reg = externalStoreRegistry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        if (s->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            auto it = reg.stores.find(reinterpret_cast<uint64_t>(s->bytes));
+            if (it != reg.stores.end() && it->second == s) reg.stores.erase(it);
+            shouldFree = true;
+        }
+    }
+    if (shouldFree) {
         noteStoreFreed(s);
         if (s->deleter) s->deleter(s->user, s->bytes);
         delete s;
@@ -150,11 +169,12 @@ ExternalWindow rtExternalizeArrayBuffer(Value bufferOrView) {
 
     ExternalStore* store = nullptr;
     if (buf->externalPtrBits) {
-        auto it = g_externalStores.find(buf->externalPtrBits);
-        // An external word this thread's registry does not know is a buffer
-        // from another thread's runtime — not this call's to retain.
-        if (it == g_externalStores.end()) return {};
+        auto& reg = externalStoreRegistry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        auto it = reg.stores.find(buf->externalPtrBits);
+        if (it == reg.stores.end()) return {};
         store = it->second;
+        rtRetainExternalStore(store);
     } else {
         // Migrate the whole RESERVATION, not just the live window, so a
         // resizable buffer's later grow finds its zeroed bytes exactly where
@@ -163,8 +183,12 @@ ExternalWindow rtExternalizeArrayBuffer(Value bufferOrView) {
         auto* bytes = static_cast<uint8_t*>(std::malloc(capacity ? capacity : 1));
         if (!bytes) return {};
         std::memcpy(bytes, buf->data(), capacity);
-        store = new ExternalStore{{1}, bytes, freeMallocStore, nullptr, capacity};
-        g_externalStores.emplace(reinterpret_cast<uint64_t>(bytes), store);
+        store = new ExternalStore{{2}, bytes, freeMallocStore, nullptr, capacity};
+        {
+            auto& reg = externalStoreRegistry();
+            std::lock_guard<std::mutex> lock(reg.mu);
+            reg.stores.emplace(reinterpret_cast<uint64_t>(bytes), store);
+        }
         buf->externalPtrBits = reinterpret_cast<uint64_t>(bytes);
         // No bronze allocation between reading the header's address and the
         // registration — malloc is the host's heap, not this one.
@@ -176,7 +200,6 @@ ExternalWindow rtExternalizeArrayBuffer(Value bufferOrView) {
         }
         noteNewStore(rtHeap(), store);
     }
-    rtRetainExternalStore(store);
     return {store->bytes + winOff, winLen, store};
 }
 
@@ -189,34 +212,30 @@ Value rtCreateExternalArrayBuffer(uint8_t* bytes, uint32_t byteLength,
     if (byteLength > kMaxByteLength) {
         return rtThrowRangeError("ArrayBuffer: byte length exceeds maximum supported size");
     }
-    // Bytes already backing a live store: the new buffer SHARES it — one more
-    // reference on the same block — rather than racing it for a second
-    // registration the registry could not tell apart. This is not a
-    // hypothetical: a bridge whose bronze buffer over interpreter bytes died
-    // at a collection re-crosses the SAME interpreter buffer before the
-    // deferred drain has released the old store, and the second crossing must
-    // be a fresh buffer over the still-live block. The caller's `deleter` is
-    // redundant with the registration that governs the bytes, so it runs NOW
-    // — its resources must not wait on a lifetime it does not own.
-    ExternalStore* store = nullptr;
-    if (auto it = g_externalStores.find(reinterpret_cast<uint64_t>(bytes));
-        it != g_externalStores.end()) {
-        store = it->second;
-        rtRetainExternalStore(store);
-        if (deleter) deleter(user, bytes);
-    }
-    // An ordinary `ArrayBuffer` to the program — `ArrayBuffer.prototype` on its
-    // chain, `instanceof ArrayBuffer` true — whose bytes happen to live in the
-    // host's block. The intrinsic's instance shape says so; the bytes are the
-    // external word below, and the header carries no inline byte at all.
+    // Allocate the header BEFORE claiming/registering the store so an OOM
+    // throw cannot leak a refcount or orphan the caller's bytes.
     ArrayBufferHeader* buf =
         ArrayBufferHeader::createExternal(rtHeap(), rtArrayBufferInstanceShape(), byteLength);
     buf->externalPtrBits = reinterpret_cast<uint64_t>(bytes);
-    const bool fresh = !store;
-    if (fresh) {
-        store = new ExternalStore{{1}, bytes, deleter, user, byteLength};
-        g_externalStores.emplace(reinterpret_cast<uint64_t>(bytes), store);
+
+    ExternalStore* store = nullptr;
+    bool fresh = false;
+    bool runRedundantDeleter = false;
+    {
+        auto& reg = externalStoreRegistry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        if (auto it = reg.stores.find(reinterpret_cast<uint64_t>(bytes));
+            it != reg.stores.end()) {
+            store = it->second;
+            rtRetainExternalStore(store);
+            runRedundantDeleter = (deleter != nullptr);
+        } else {
+            store = new ExternalStore{{1}, bytes, deleter, user, byteLength};
+            reg.stores.emplace(reinterpret_cast<uint64_t>(bytes), store);
+            fresh = true;
+        }
     }
+    if (runRedundantDeleter) deleter(user, bytes);
     rtRegisterHeapFinalizer(&buf->object.header, store, dropBufferRef, Finalize::Deferred);
     if (fresh) noteNewStore(rtHeap(), store);
     return Value::fromObject(buf);
@@ -224,18 +243,30 @@ Value rtCreateExternalArrayBuffer(uint8_t* bytes, uint32_t byteLength,
 
 void rtAttachNewExternalStore(Heap& heap, ArrayBufferHeader* buf, uint8_t* bytes, uint32_t byteLength) {
     auto* store = new ExternalStore{{1}, bytes, freeMallocStore, nullptr, byteLength};
-    g_externalStores.emplace(reinterpret_cast<uint64_t>(bytes), store);
+    {
+        auto& reg = externalStoreRegistry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        reg.stores.emplace(reinterpret_cast<uint64_t>(bytes), store);
+    }
     buf->externalPtrBits = reinterpret_cast<uint64_t>(bytes);
     rtRegisterHeapFinalizer(heap, &buf->object.header, store, dropBufferRef, Finalize::Deferred);
     noteNewStore(heap, store);
 }
 
 void rtAdjustExternalMemory(int64_t delta) noexcept {
-    if (delta > 0) noteExternalAdded(rtHeap(), static_cast<uint64_t>(delta));
-    else if (delta < 0) noteExternalRemoved(*t_externalCounter, static_cast<uint64_t>(-delta));
+    if (delta > 0) {
+        noteExternalAdded(rtHeap(), static_cast<uint64_t>(delta));
+    } else if (delta < 0) {
+        const uint64_t mag = uint64_t{0} - static_cast<uint64_t>(delta);
+        noteExternalRemoved(*t_externalCounter, mag);
+    }
 }
 
-size_t rtExternalStoreCount() noexcept { return g_externalStores.size(); }
+size_t rtExternalStoreCount() noexcept {
+    auto& reg = externalStoreRegistry();
+    std::lock_guard<std::mutex> lock(reg.mu);
+    return reg.stores.size();
+}
 
 void rtDeferExternalPressure(bool defer) noexcept {
     t_externalDeferred = defer;

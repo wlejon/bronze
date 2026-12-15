@@ -201,13 +201,19 @@ void fiberMain(void* arg) {
                 // would end the process): reported as the job's, and the
                 // compartment ends, since its stack was unwound mid-job.
                 c->uncaught = std::string("host error: ") + e.what();
-                c->terminationReason = c->uncaught;
+                {
+                    std::lock_guard<std::mutex> lock(c->reasonMu);
+                    c->terminationReason = c->uncaught;
+                }
                 c->state = CompartmentState::Terminated;
                 c->jobPending = false;
                 return;
             } catch (...) {
                 c->uncaught = "host error: an exception of an unknown type left the job";
-                c->terminationReason = c->uncaught;
+                {
+                    std::lock_guard<std::mutex> lock(c->reasonMu);
+                    c->terminationReason = c->uncaught;
+                }
                 c->state = CompartmentState::Terminated;
                 c->jobPending = false;
                 return;
@@ -222,11 +228,17 @@ void fiberMain(void* arg) {
 void enterFiber(Compartment* c) {
     Compartment* prev = t_running;
     t_running = c;
-    c->tls.store(rtTls(), std::memory_order_release);
+    bronze_tls_block* tls = rtTls();
+    c->tls.store(tls, std::memory_order_seq_cst);
+    // Close the Dekker race with rtRequestCompartmentTerminate() when sliceNs == 0:
+    // if termination was requested before c->tls became visible, arm now.
+    if (c->terminateRequested.load(std::memory_order_seq_cst)) {
+        rtArmInterrupt(tls);
+    }
     if (c->sliceNs > 0) watchdog().start(c);
     c->fiber->resume();
     if (c->sliceNs > 0) watchdog().stop(c);
-    c->tls.store(nullptr, std::memory_order_release);
+    c->tls.store(nullptr, std::memory_order_seq_cst);
     t_running = prev;
     // An interrupt armed for the slice that just ended must not stop the
     // host's own code: the real limit goes back over it.
@@ -348,11 +360,11 @@ void rtCompartmentTerminate(Compartment* c, const std::string& reason) {
 
 void rtRequestCompartmentTerminate(Compartment* c, const std::string& reason) {
     if (!c) return;
-    if (!c->terminateRequested.exchange(true, std::memory_order_acq_rel)) {
+    if (!c->terminateRequested.exchange(true, std::memory_order_seq_cst)) {
         std::lock_guard<std::mutex> lock(c->reasonMu);
         c->terminationReason = reason;
     }
-    if (bronze_tls_block* tls = c->tls.load(std::memory_order_acquire)) {
+    if (bronze_tls_block* tls = c->tls.load(std::memory_order_seq_cst)) {
         rtArmInterrupt(tls);
     }
     rtWakeAllSyncAtomicsWaiters();

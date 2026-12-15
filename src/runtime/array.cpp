@@ -98,7 +98,10 @@ void ArrayHeader::setLength(Heap& heap, Rooted<Value>& self, uint32_t newLength)
             arr->truncate(newLength);
             return;
         }
-        if (arr->head_offset + newLength > arr->capacity) {
+        // Growing length introduces holes in [oldLength, newLength), so the
+        // array is no longer densely packed Numbers.
+        arr->forgetNumbers();
+        if (static_cast<uint64_t>(arr->head_offset) + newLength > arr->capacity) {
             setCapacity(heap, self, newLength);
             grew = true;
         }
@@ -145,13 +148,13 @@ void ArrayHeader::appendRange(Heap& heap, Rooted<Value>& self, Rooted<Value>& sr
 
 void ArrayHeader::setElemSlow(Heap& heap, uint32_t index, Rooted<Value>& val) {
     Rooted<Value> self(Value::fromObject(this));
-    if (head_offset + index >= capacity) {
+    if (static_cast<uint64_t>(head_offset) + index >= capacity) {
         // Head room left by shift(): compact the elements down to index 0 when
         // that leaves at least half the block free, so the writes that fill it
         // pay for the copy. A fuller block grows instead — compacting one that
         // stays nearly full (a queue's push-one, shift-one) copied every
         // element on every push.
-        if (head_offset > 0 && index + 1 <= capacity && length <= capacity / 2) {
+        if (head_offset > 0 && static_cast<uint64_t>(index) + 1 <= capacity && length <= capacity / 2) {
             // Moving the elements down changes none of them, so NUMBERS
             // stays; the write below decides it.
             HeapValue* raw = elementsKeepingNumbers() - head_offset;

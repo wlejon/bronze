@@ -116,14 +116,15 @@ void reportParkedRejections() {
         return;
     }
     std::fflush(stdout);
-    for (const Value& promise : g_parked) {
-        const std::string text = rtPromiseRejectionText(promise);
+    // Drain by popping and rooting each promise so rtPromiseRejectionText()
+    // cannot invalidate iterators by allocating or parking new rejections.
+    while (!g_parked.empty()) {
+        Rooted<Value> promise{g_parked.front()};
+        g_parked.erase(g_parked.begin());
+        const std::string text = rtPromiseRejectionText(promise.get());
         std::fprintf(stderr, "Unhandled promise rejection: %s\n", text.c_str());
     }
     std::fflush(stderr);
-    // Reported ONCE: a second drain (an embedder calling in again) must not
-    // repeat what has already been said about the same promise.
-    g_parked.clear();
     // The exit code stays 0, deliberately. node made the same report fatal in
     // v15, but bronze's drain runs once at program end — there is no later
     // turn the program could have attached a handler on, so a rejection that

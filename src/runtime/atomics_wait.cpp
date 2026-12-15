@@ -570,7 +570,7 @@ bool rtHasReadyAsyncAtomicsWaiters() noexcept {
 }
 
 void rtDrainAsyncAtomicsWaiters() {
-    if (t_asyncWaiters.empty()) return;
+    if (t_asyncWaiters.empty() && t_settlingWaiters.empty()) return;
     const Clock::time_point now = Clock::now();
     WaitTable& wt = waitTable();
 
