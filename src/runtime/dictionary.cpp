@@ -529,6 +529,7 @@ PropertyKey ObjectHeader::dictKeyToStore(Heap& heap, NonMovingArena& arena, Prop
 ObjectHeader* ObjectHeader::dictDefine(Heap& heap, NonMovingArena& arena, Rooted<Value>& self,
                                        PropertyKey name, bool enumerable, bool accessor,
                                        uint32_t& out_slot, bool configurable) {
+    Rooted<Value> nameRoot{name.toValue()};
     auto* obj = self.get().asObject<ObjectHeader>();
     if (!obj->shape || !obj->shape->isDictionary()) {
         fatal("internal: a dictionary definition on an object that is not in dictionary mode");
@@ -536,6 +537,7 @@ ObjectHeader* ObjectHeader::dictDefine(Heap& heap, NonMovingArena& arena, Rooted
     if (obj->shape->dict->shared) {
         reshapeDictionary(self);
         obj = self.get().asObject<ObjectHeader>();
+        name = PropertyKey::fromValue(nameRoot.get());
     }
     Dictionary& d = *obj->shape->dict;
 

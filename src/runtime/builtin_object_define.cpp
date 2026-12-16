@@ -238,8 +238,9 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
                         // the demotion cannot be written into the shape — this
                         // object diverges into dictionary mode instead, the
                         // same escape `delete` takes.
+                        Rooted<Value> keyRoot{name.toValue()};
                         ObjectHeader::toDictionary(rtArena(), target);
-                        entryOf(target.get(), name)->writable = false;
+                        entryOf(target.get(), PropertyKey::fromValue(keyRoot.get()))->writable = false;
                     }
                     return true;
                 }
@@ -258,13 +259,19 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
         }
     }
 
+    // Root the property key across all allocations below (toDictionary,
+    // dictDefine -> dictKeyToStore/ensureSlots), because a young heap string
+    // key can move during GC while `name` is held on the C++ stack.
+    Rooted<Value> nameRoot{name.toValue()};
+    auto liveKey = [&]() noexcept { return PropertyKey::fromValue(nameRoot.get()); };
+
     ObjectHeader::toDictionary(rtArena(), target);
-    DictEntry* existing = entryOf(target.get(), name);
+    DictEntry* existing = entryOf(target.get(), liveKey());
     if (!existing) {
         if (!target.get().asObject<ObjectHeader>()->shape->dict->extensible) {
             // A data property defined on a frozen intrinsic is the realm's
             // addition (intrinsic_additions.h); an accessor stays refused.
-            if (!accessor && rtIntrinsicAdditionSet(target.get().asObject<ObjectHeader>(), name,
+            if (!accessor && rtIntrinsicAdditionSet(target.get().asObject<ObjectHeader>(), liveKey(),
                                                     hasValue ? value.get() : Value::fromUndefined())) {
                 return true;
             }
@@ -297,10 +304,10 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
                     (!hasValue || sameValue(value.get(), live->getSlot(existing->slot)));
         }
         if (!valid) {
-            if (!accessor && hasValue && rtReplaceBuiltinOnWrite(live, name, value.get())) {
+            if (!accessor && hasValue && rtReplaceBuiltinOnWrite(live, liveKey(), value.get())) {
                 return true;
             }
-            return refuseDefine(throwOnRefusal, "Cannot redefine property: " + keyText(name));
+            return refuseDefine(throwOnRefusal, "Cannot redefine property: " + keyText(liveKey()));
         }
     }
 
@@ -325,7 +332,7 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
     }
 
     uint32_t slot = 0;
-    ObjectHeader* live = ObjectHeader::dictDefine(rtHeap(), rtArena(), target, name, enumerable,
+    ObjectHeader* live = ObjectHeader::dictDefine(rtHeap(), rtArena(), target, liveKey(), enumerable,
                                                   resultAccessor, slot);
     if (resultAccessor) {
         live->setSlot(slot, hasGet ? getter.get() : keptValue.get());
@@ -334,7 +341,7 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
         if (existing != nullptr && hasValue) live->notePrototypeSlotOverwrite(slot);
         live->setSlot(slot, hasValue ? value.get() : keptValue.get());
     }
-    DictEntry* entry = entryOf(target.get(), name);
+    DictEntry* entry = entryOf(target.get(), liveKey());
     entry->writable = writable;
     entry->configurable = configurable;
     return true;
