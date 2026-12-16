@@ -140,6 +140,6 @@ else()
     # GCC 12's -Wrestrict false positive inside std::string's char_traits,
     # as for every bronze_module (cmake/bronze_module.cmake).
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        target_compile_options(bronze_codegen_brass PRIVATE -Wno-restrict)
+        target_compile_options(bronze_codegen_brass PRIVATE -Wno-restrict -Wno-error=array-bounds -Wno-error=stringop-overflow)
     endif()
 endif()

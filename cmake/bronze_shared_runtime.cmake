@@ -188,7 +188,7 @@ else()
         -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-trigraphs
         $<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof>)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        target_compile_options(bronze_runtime_shared PRIVATE -Wno-restrict)
+        target_compile_options(bronze_runtime_shared PRIVATE -Wno-restrict -Wno-error=array-bounds -Wno-error=stringop-overflow)
     endif()
     # brass's throw and personality routines are defined as brass_default_*;
     # the canonical names generated code binds are aliases only this image

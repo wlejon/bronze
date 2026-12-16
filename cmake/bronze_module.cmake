@@ -40,8 +40,11 @@ function(bronze_add_module name)
         target_compile_options(bronze_${name} PRIVATE
             -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-trigraphs -fno-omit-frame-pointer
             $<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof>)
+        # GCC's flow-based bounds warnings misfire on inlined std::vector
+        # copies, under -fsanitize above all (GCC 13 + ASan: `v = {x}` read
+        # "out of the bounds [0, 4]"); they stay warnings, not errors.
         if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-            target_compile_options(bronze_${name} PRIVATE -Wno-restrict)
+            target_compile_options(bronze_${name} PRIVATE -Wno-restrict -Wno-error=array-bounds -Wno-error=stringop-overflow)
         endif()
     endif()
     foreach(dep IN LISTS ARG_DEPS)
@@ -68,7 +71,7 @@ function(bronze_add_module name)
                 -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-trigraphs -fno-omit-frame-pointer
                 $<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof>)
             if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-                target_compile_options(bronze_${name}_tests PRIVATE -Wno-restrict)
+                target_compile_options(bronze_${name}_tests PRIVATE -Wno-restrict -Wno-error=array-bounds -Wno-error=stringop-overflow)
             endif()
         endif()
         add_test(NAME ${name} COMMAND bronze_${name}_tests)
