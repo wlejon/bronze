@@ -51,6 +51,58 @@
 
 namespace bronze::opt::speculate {
 
+namespace {
+
+bool isKnownNonNumberVal(const il::Function& fn, ValueId v) {
+    for (const il::Block& blk : fn.blocks) {
+        for (const il::Instruction& inst : blk.instructions) {
+            if (inst.result != v) continue;
+            switch (inst.op) {
+                case il::Op::ConstBool:
+                case il::Op::ConstNull:
+                case il::Op::ConstUndefined:
+                case il::Op::CreateObject:
+                case il::Op::CreateArray:
+                case il::Op::ObjectLiteral:
+                case il::Op::ArrayLiteral:
+                case il::Op::CreateFunction:
+                case il::Op::FunctionRef:
+                case il::Op::CreateThis:
+                case il::Op::ConcatEnd:
+                case il::Op::ConcatN:
+                case il::Op::ToStr:
+                    return true;
+                case il::Op::Box:
+                    return inst.boxType == il::Type::Bool || inst.boxType == il::Type::Str;
+                default:
+                    return false;
+            }
+        }
+    }
+    return false;
+}
+
+bool isKnownNumberVal(const il::Function& fn, ValueId v) {
+    for (const il::Block& blk : fn.blocks) {
+        for (const il::Instruction& inst : blk.instructions) {
+            if (inst.result != v) continue;
+            switch (inst.op) {
+                case il::Op::ConstF64:
+                case il::Op::ConstI32:
+                    return true;
+                case il::Op::Box:
+                case il::Op::SlotLoad:
+                    return inst.boxType == il::Type::F64 || inst.boxType == il::Type::I32;
+                default:
+                    return false;
+            }
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 void rewritePropSlot(RewriteContext& ctx, const SitePlan& plan) {
     const bool write = plan.kind == SiteKind::PropSlotWrite;
     assert((write || plan.kind == SiteKind::PropSlotRead) && (!plan.shapes.empty() || plan.absent) &&
@@ -61,18 +113,16 @@ void rewritePropSlot(RewriteContext& ctx, const SitePlan& plan) {
                  : site.op == il::Op::PropGet && site.type == il::Type::Dynamic && site.result != il::kNoValue);
     const ValueId object = site.operands[0];
 
-    // Optimistic single-slot leaving fast path in S+: when all sampled ways hit
-    // one slot with zero uncached receivers, guard directly to an optimistic
-    // exit with no rejoining genericArm so redundancy/LICM keep shape/heap facts
-    // intact across consecutive AST property accesses. Conservative S still keeps
-    // the non-leaving genericArm below.
-    if (ctx.optimistic && plan.cleanSlotOnly && plan.shapes.size() == 1 && !plan.absent) {
-        const int32_t slot = plan.shapes[0].slot;
-        const bool number = !write && plan.shapes[0].number;
+    // Optimistic leaving fast path in S+: when all sampled ways hit one slot
+    // (or up to 2 slots for a read) with zero uncached receivers, guard directly
+    // to an optimistic exit with no rejoining genericArm so redundancy/LICM keep
+    // shape/heap facts intact across consecutive property accesses.
+    if (ctx.optimistic && plan.cleanSlotOnly && !plan.absent &&
+        (write ? plan.shapes.size() == 1 : (plan.shapes.size() >= 1 && plan.shapes.size() <= 2))) {
         const BlockId exit = b.exitBeforeOptimistic();
         b.guardTo(b.emit(il::Op::IsObject, il::Type::Bool, {object}), true, exit);
         const ValueId shape = b.emit(il::Op::LoadShape, il::Type::Ptr, {object});
-        auto hasOwnOpt = [&](int32_t mode) {
+        auto hasOwnOpt = [&](int32_t slot, int32_t mode) {
             il::Instruction test;
             test.op = il::Op::ShapeHasOwn;
             test.type = il::Type::Bool;
@@ -81,8 +131,10 @@ void rewritePropSlot(RewriteContext& ctx, const SitePlan& plan) {
             test.keyIndex = site.keyIndex;
             return b.emitInst(std::move(test));
         };
-        if (!write) {
-            b.guardTo(hasOwnOpt(number ? il::kHasOwnNumber : 0), true, exit);
+        if (!write && plan.shapes.size() == 1) {
+            const int32_t slot = plan.shapes[0].slot;
+            const bool number = plan.shapes[0].number;
+            b.guardTo(hasOwnOpt(slot, number ? il::kHasOwnNumber : 0), true, exit);
             il::Instruction access;
             access.op = il::Op::SlotLoad;
             access.type = il::Type::Dynamic;
@@ -93,15 +145,56 @@ void rewritePropSlot(RewriteContext& ctx, const SitePlan& plan) {
                 ++ctx.stats.numberSlotReads;
             }
             b.emitResult(std::move(access));
+        } else if (!write) {
+            const BlockId join = b.newBlock();
+            b.resultParam(join);
+            const BlockId hit0 = b.newBlock();
+            const BlockId try1 = b.newBlock();
+            const BlockId hit1 = b.newBlock();
+            b.branch(hasOwnOpt(plan.shapes[0].slot, plan.shapes[0].number ? il::kHasOwnNumber : 0), hit0, {}, try1, {});
+            b.moveTo(hit0);
+            il::Instruction load0;
+            load0.op = il::Op::SlotLoad;
+            load0.type = il::Type::Dynamic;
+            load0.operands = {object};
+            load0.immI32 = plan.shapes[0].slot;
+            if (plan.shapes[0].number) {
+                load0.boxType = il::Type::F64;
+                ++ctx.stats.numberSlotReads;
+            }
+            const ValueId r0 = b.emitInst(std::move(load0));
+            b.jump(join, {r0});
+            b.moveTo(try1);
+            b.branch(hasOwnOpt(plan.shapes[1].slot, plan.shapes[1].number ? il::kHasOwnNumber : 0), hit1, {}, exit, {});
+            b.moveTo(hit1);
+            il::Instruction load1;
+            load1.op = il::Op::SlotLoad;
+            load1.type = il::Type::Dynamic;
+            load1.operands = {object};
+            load1.immI32 = plan.shapes[1].slot;
+            if (plan.shapes[1].number) {
+                load1.boxType = il::Type::F64;
+                ++ctx.stats.numberSlotReads;
+            }
+            const ValueId r1 = b.emitInst(std::move(load1));
+            b.jump(join, {r1});
+            b.moveTo(join);
         } else {
-            b.guardTo(hasOwnOpt(il::kHasOwnWrite | il::kHasOwnNumber), true, exit);
-            const BlockId hit = b.newBlock();
-            const BlockId boxed = b.newBlock();
-            b.branch(b.emit(il::Op::IsNumber, il::Type::Bool, {site.operands[1]}), hit, {}, boxed, {});
-            b.moveTo(boxed);
-            b.guardTo(hasOwnOpt(il::kHasOwnWrite), true, exit);
-            b.jump(hit, {});
-            b.moveTo(hit);
+            const int32_t slot = plan.shapes[0].slot;
+            if (isKnownNonNumberVal(ctx.speculated, site.operands[1])) {
+                b.guardTo(hasOwnOpt(slot, il::kHasOwnWrite), true, exit);
+            } else if (isKnownNumberVal(ctx.speculated, site.operands[1])) {
+                b.guardTo(hasOwnOpt(slot, il::kHasOwnWrite | il::kHasOwnNumber), true, exit);
+            } else {
+                b.guardTo(hasOwnOpt(slot, il::kHasOwnWrite | il::kHasOwnNumber), true, exit);
+                const BlockId hit = b.newBlock();
+                const BlockId boxed = b.newBlock();
+                b.branch(b.emit(il::Op::IsNumber, il::Type::Bool, {site.operands[1]}), hit, {}, boxed, {});
+                b.moveTo(boxed);
+                b.guardTo(hasOwnOpt(slot, il::kHasOwnWrite), true, exit);
+                b.jump(hit, {});
+                b.moveTo(hit);
+            }
             il::Instruction access;
             access.op = il::Op::SlotStore;
             access.type = il::Type::Void;
@@ -166,6 +259,8 @@ void rewritePropSlot(RewriteContext& ctx, const SitePlan& plan) {
         const BlockId next = last && !lacksLast ? other : b.newBlock();
         if (!write) {
             b.branch(hasOwn(slot, mode), hit, {}, next, {});
+        } else if (isKnownNonNumberVal(ctx.speculated, site.operands[1])) {
+            b.branch(hasOwn(slot, il::kHasOwnWrite), hit, {}, next, {});
         } else {
             const BlockId numeric = b.newBlock();
             const BlockId boxed = b.newBlock();

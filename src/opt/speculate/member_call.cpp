@@ -137,19 +137,33 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
     const BlockId exit = selfWarm ? warm : b.genericArm(join, std::move(publish));
     if (hasResult) b.resultParam(join);
 
-    // The test chain; an arm per distinct non-env function, or one arm per cell
-    // when the function reads its closure environment (distinct cells can hold
-    // different closures sharing the same code).
+    // The test chain; an arm per distinct function. When a function reads its
+    // closure environment and multiple cells target it, each matching cell jumps
+    // through a one-instruction trampoline (`member.closure`) to a single shared
+    // call block taking the closure as a block parameter, so the inliner only
+    // sees one call site per distinct callee.
     struct ArmInfo {
         BlockId block;
         uint32_t f;
         uint32_t cell;
         bool needsEnv;
+        ValueId envParam;
         std::optional<abi::HostFastDesc> host;
     };
+    struct EnvTrampoline {
+        BlockId block;
+        BlockId target;
+        uint32_t cell;
+    };
+    std::unordered_map<uint32_t, uint32_t> calleeCellCount;
+    for (uint32_t k = 0; k < count; ++k) {
+        const bool isHost = (k < plan.hostCallees.size() && plan.hostCallees[k].has_value());
+        if (!isHost && plan.kind != SiteKind::MemberAbsent) ++calleeCellCount[plan.callees[k]];
+    }
     std::unordered_map<uint32_t, BlockId> sharedArms;
     std::unordered_map<std::string, BlockId> sharedHostArms;
     std::vector<ArmInfo> armList;
+    std::vector<EnvTrampoline> envTrampolines;
     std::vector<BlockId> armOfCell(count);
     for (uint32_t k = 0; k < count; ++k) {
         const bool isHost = (k < plan.hostCallees.size() && plan.hostCallees[k].has_value());
@@ -160,19 +174,25 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
             auto [it, fresh] = sharedHostArms.emplace(plan.hostCallees[k]->key, il::kNoBlock);
             if (fresh) {
                 it->second = b.newBlock();
-                armList.push_back(ArmInfo{it->second, kNoFunction, cells[k], false, plan.hostCallees[k]});
+                armList.push_back(ArmInfo{it->second, kNoFunction, cells[k], false, il::kNoValue, plan.hostCallees[k]});
             }
             armBlock = it->second;
-        } else if (!needsEnv) {
+        } else if (!needsEnv || calleeCellCount[f] > 1) {
             auto [it, fresh] = sharedArms.emplace(f, il::kNoBlock);
             if (fresh) {
                 it->second = b.newBlock();
-                armList.push_back(ArmInfo{it->second, f, cells[k], false, std::nullopt});
+                const ValueId envParam = needsEnv ? b.addParam(it->second, il::Type::Dynamic) : il::kNoValue;
+                armList.push_back(ArmInfo{it->second, f, cells[k], needsEnv, envParam, std::nullopt});
             }
-            armBlock = it->second;
+            if (needsEnv) {
+                armBlock = b.newBlock();
+                envTrampolines.push_back(EnvTrampoline{armBlock, it->second, cells[k]});
+            } else {
+                armBlock = it->second;
+            }
         } else {
             armBlock = b.newBlock();
-            armList.push_back(ArmInfo{armBlock, f, cells[k], true, std::nullopt});
+            armList.push_back(ArmInfo{armBlock, f, cells[k], true, il::kNoValue, std::nullopt});
         }
         armOfCell[k] = armBlock;
         const ValueId cellShape = b.emit(il::Op::MemberCell, il::Type::Ptr, {}, static_cast<int32_t>(cells[k]));
@@ -206,6 +226,11 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
             if (!last) b.moveTo(next);
         }
     }
+    for (const EnvTrampoline& tr : envTrampolines) {
+        b.moveTo(tr.block);
+        const ValueId clos = b.emit(il::Op::MemberClosure, il::Type::Dynamic, {}, static_cast<int32_t>(tr.cell));
+        b.jump(tr.target, {clos});
+    }
     BlockId hostFallback = il::kNoBlock;
     for (const ArmInfo& arm : armList) {
         b.moveTo(arm.block);
@@ -217,8 +242,10 @@ void rewriteMember(RewriteContext& ctx, const SitePlan& plan) {
             r = emitHostFastCallValue(b, *arm.host, receiver, args, hostFallback);
         } else {
             const ValueId calleeVal =
-                arm.needsEnv ? b.emit(il::Op::MemberClosure, il::Type::Dynamic, {}, static_cast<int32_t>(arm.cell))
-                             : il::kNoValue;
+                arm.envParam != il::kNoValue
+                    ? arm.envParam
+                    : (arm.needsEnv ? b.emit(il::Op::MemberClosure, il::Type::Dynamic, {}, static_cast<int32_t>(arm.cell))
+                                    : il::kNoValue);
             r = emitDirectCallValue(b, arm.f, calleeVal, receiver, args);
         }
         b.jump(join, hasResult ? std::vector<ValueId>{r} : std::vector<ValueId>{});

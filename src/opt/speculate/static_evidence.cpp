@@ -923,4 +923,31 @@ std::set<std::string> StaticEvidence::provenNumberSlotKeys() const {
     return out;
 }
 
+bool StaticEvidence::hasInstantiatedSiblingSubclasses(uint32_t keyIndex, uint32_t observedCallee) const {
+    auto oit = methodOwnerClass_.find(observedCallee);
+    if (oit != methodOwnerClass_.end()) {
+        StaticClassId root = oit->second;
+        while (staticClasses_[root].parent != kNoStaticClass) root = staticClasses_[root].parent;
+        if (staticClasses_[root].hasSubclasses) return true;
+    }
+    auto mit = protoMethods_.find(keyIndex);
+    if (mit != protoMethods_.end() && !mit->second.conflict && mit->second.callees.size() >= 2) {
+        return true;
+    }
+    return false;
+}
+
+std::vector<uint32_t> StaticEvidence::siblingMethodCallees(uint32_t keyIndex, uint32_t observedCallee) const {
+    std::vector<uint32_t> out;
+    auto mit = protoMethods_.find(keyIndex);
+    if (mit != protoMethods_.end() && !mit->second.conflict) {
+        for (uint32_t c : mit->second.callees) {
+            if (c != observedCallee && std::find(out.begin(), out.end(), c) == out.end()) {
+                out.push_back(c);
+            }
+        }
+    }
+    return out;
+}
+
 }  // namespace bronze::opt::speculate

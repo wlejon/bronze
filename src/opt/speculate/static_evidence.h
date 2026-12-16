@@ -119,6 +119,8 @@ public:
                                           BlockId block, uint32_t index) const;
     std::optional<SitePlan> planPropSlot(const il::Instruction& inst, const FunctionFacts& facts,
                                          bool write, BlockId block, uint32_t index) const;
+    bool isCtorThisWrite(uint32_t fnIndex, ValueId recv) const;
+    void padOpenMemberCells(SitePlan& plan) const;
 
     // Shared helpers used across static_evidence.cpp, static_evidence_plan.cpp,
     // and static_evidence_proto.cpp.
@@ -159,6 +161,8 @@ private:
         std::vector<uint32_t> orderedKeys;
         std::unordered_map<uint32_t, int32_t> fieldSlots;
         std::unordered_map<uint32_t, StaticClassId> fieldChildClass;
+        std::unordered_set<uint32_t> fieldIsArray;
+        std::unordered_set<uint32_t> extraKeys;
         std::unordered_map<uint32_t, uint32_t> methods;
         std::unordered_map<uint32_t, uint32_t> getters;
         std::unordered_map<uint32_t, uint32_t> setters;
@@ -181,6 +185,8 @@ private:
         bool sawKnownNonNum = false;
         std::vector<std::pair<int32_t, uint32_t>> slotCounts;  // (physicalSlot, count) sorted desc
         bool slotConflict = false;
+        SmallClassSet childClass;
+        bool childClassConflict = false;
     };
 
     struct ArgFact {

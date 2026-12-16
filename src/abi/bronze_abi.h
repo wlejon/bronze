@@ -433,7 +433,7 @@ typedef struct bronze_code_range {
  * without a bounds check. Valid data entries carry bit 0 (BRONZE_ABI_SLOTKEY_DATA)
  * set and store the raw key index shifted left by BRONZE_ABI_SLOTKEY_KEY_SHIFT
  * (no +1 bias needed since zeroed empty/non-data entries have bit 0 clear). */
-#define BRONZE_ABI_SLOTKEY_MIN_SLOTS    16u
+#define BRONZE_ABI_SLOTKEY_MIN_SLOTS    64u
 
 /* C-type expansion of the tokens, scoped to the prototype block below and
  * #undef'd after, so consumers can rebind the tokens. */

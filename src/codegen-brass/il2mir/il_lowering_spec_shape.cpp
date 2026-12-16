@@ -15,12 +15,10 @@ inline Value* iconst64(Builder& b, uint64_t v) {
 } // namespace
 
 Value* IlLowering::load_shape_slot_keys_table(Builder& b, Value* shape, const char* tag) {
-    BasicBlock* cur = b.current_block();
-    if (auto bit = shape_slot_keys_cache_.find(cur); bit != shape_slot_keys_cache_.end()) {
-        if (auto sit = bit->second.find(shape); sit != bit->second.end()) {
-            return sit->second;
-        }
+    if (auto sit = current_slot_keys_.find(shape); sit != current_slot_keys_.end()) {
+        return sit->second;
     }
+    BasicBlock* cur = b.current_block();
     const std::string prefix = std::string(tag) + "_" + std::to_string(cur->parent()->next_block_id());
     BasicBlock* build = b.append_block(prefix + "_build");
     build->set_cold();
@@ -35,10 +33,7 @@ Value* IlLowering::load_shape_slot_keys_table(Builder& b, Value* shape, const ch
     b.position_at_end(build);
     b.build_br(have, {b.build_call("bronze_shape_slot_keys", Type::i64(), {shape})});
     b.position_at_end(have);
-    if (auto bit = shape_slot_keys_cache_.find(cur); bit != shape_slot_keys_cache_.end()) {
-        shape_slot_keys_cache_[have] = bit->second;
-    }
-    shape_slot_keys_cache_[have][shape] = table;
+    current_slot_keys_[shape] = table;
     return table;
 }
 

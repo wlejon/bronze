@@ -242,7 +242,8 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
             uint32_t openMembers = 0;
             for (const SitePlan& sp : plan.sites) {
                 if ((sp.kind == SiteKind::PropSlotRead || sp.kind == SiteKind::PropSlotWrite) &&
-                    sp.cleanSlotOnly && sp.shapes.size() == 1 && !sp.absent) {
+                    sp.cleanSlotOnly && !sp.absent &&
+                    (sp.kind == SiteKind::PropSlotWrite ? sp.shapes.size() == 1 : sp.shapes.size() <= 2)) {
                     ++cleanSlots;
                 } else if ((sp.kind == SiteKind::MemberMethod || sp.kind == SiteKind::MemberGet ||
                             sp.kind == SiteKind::MemberSet) &&
@@ -250,7 +251,7 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
                     ++openMembers;
                 }
             }
-            return cleanSlots >= 2 || (plan.sites.size() >= 6 && openMembers >= 1);
+            return cleanSlots >= 1 || (plan.sites.size() >= 4 && openMembers >= 1);
         };
         const bool buildOptimistic =
             !options.liveTier2Conservative && (!plan.fromStaticFallback || staticWorthOptimistic()) &&

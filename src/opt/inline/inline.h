@@ -111,6 +111,9 @@ struct InlineOptions {
     // CalleeSizes; 0: the machine's). The pass's result does not depend on
     // it. `cleanup` must then be safe to run on several copies at once.
     size_t threads = 1;
+    // Standalone static AOT (no harvest, not live JIT): enables static cold
+    // lazy-init detection and guard-adjusted inlining caps.
+    bool staticAot = false;
 };
 
 struct InlineStats {

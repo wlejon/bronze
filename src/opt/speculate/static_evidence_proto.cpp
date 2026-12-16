@@ -596,14 +596,6 @@ void StaticEvidence::scanProtoMethods() {
                     } else if (isProtoRecv || isStaticFnRecv) {
                         taintKey(inst.keyIndex);
                     }
-                } else if (inst.op == il::Op::ObjectLiteral && inst.immI32 >= 0 &&
-                           static_cast<size_t>(inst.immI32) < module_.objectLiterals.size()) {
-                    const auto& keys = module_.objectLiterals[inst.immI32].keys;
-                    for (size_t k = 0; k < keys.size() && k < inst.operands.size(); ++k) {
-                        const uint32_t callee = calleeOfVal(inst.operands[k]);
-                        if (callee != kNoFunction) recordMethod(keys[k], callee);
-                        else taintKey(keys[k]);
-                    }
                 }
             }
         }
@@ -695,6 +687,7 @@ std::optional<SitePlan> StaticEvidence::planMethod(const il::Instruction& inst, 
     plan.index = index;
     plan.callees = std::move(targets);
     plan.calleesOpen = !allClosed;
+    padOpenMemberCells(plan);
     return plan;
 }
 
@@ -829,8 +822,9 @@ std::optional<SitePlan> StaticEvidence::planPropFromClass(const il::Instruction&
     if (inst.operands.empty() || inst.operands[0] >= facts.valClass.size()) return std::nullopt;
     const SmallClassSet& cs = facts.valClass[inst.operands[0]];
     if (!cs.usable()) return std::nullopt;
-    const int32_t maxStaticSlot =
-        static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
+    const int32_t maxStaticSlot = compactForJit_
+                                      ? static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + 8
+                                      : static_cast<int32_t>(BRONZE_ABI_SLOTKEY_MIN_SLOTS);
 
     bool allOwnSlots = true;
     std::vector<int32_t> slots;
@@ -844,6 +838,7 @@ std::optional<SitePlan> StaticEvidence::planPropFromClass(const il::Instruction&
         if (std::find(slots.begin(), slots.end(), it->second) == slots.end()) slots.push_back(it->second);
     }
     if (allOwnSlots && !slots.empty() && slots.size() <= kMaxChainShapes) {
+        if (write && isCtorThisWrite(facts.fnIndex, inst.operands[0])) return std::nullopt;
         auto pit = propFacts_.find(inst.keyIndex);
         const bool readAsNumber =
             !write && pit != propFacts_.end() && !pit->second.nonNum && !pit->second.sawKnownNonNum &&
@@ -851,14 +846,23 @@ std::optional<SitePlan> StaticEvidence::planPropFromClass(const il::Instruction&
             numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
         const auto oitThis = inst.operands[0] == 0 ? methodOwnerClass_.find(facts.fnIndex) : methodOwnerClass_.end();
         const bool isMethodThis = oitThis != methodOwnerClass_.end() && oitThis->second == cs.ids[0];
-        if (cs.count == 1 && (!compactForJit_ || isMethodThis) && facts.fnIndex != staticClasses_[cs.ids[0]].ctorFn) {
-            if (const std::string shapeKey = closedShapeName(cs.ids[0]); !shapeKey.empty()) {
+        if (cs.count <= 2 && (!compactForJit_ || (cs.count == 1 && isMethodThis))) {
+            bool allClosed = true;
+            std::vector<ShapeSlot> closedShapes;
+            for (uint8_t i = 0; i < cs.count; ++i) {
+                const StaticClass& sc = staticClasses_[cs.ids[i]];
+                const std::string shapeKey = facts.fnIndex != sc.ctorFn ? closedShapeName(cs.ids[i]) : std::string();
+                auto sit = sc.fieldSlots.find(inst.keyIndex);
+                if (shapeKey.empty() || sit == sc.fieldSlots.end()) { allClosed = false; break; }
+                closedShapes.push_back(ShapeSlot{shapeKey, sit->second,
+                                                 readAsNumber && sit->second < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT});
+            }
+            if (allClosed && !closedShapes.empty()) {
                 SitePlan plan;
                 plan.kind = write ? SiteKind::PropWrite : SiteKind::PropRead;
                 plan.block = block;
                 plan.index = index;
-                plan.shapes.push_back(ShapeSlot{shapeKey, slots[0],
-                                                readAsNumber && slots[0] < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT});
+                plan.shapes = std::move(closedShapes);
                 return plan;
             }
         }
@@ -866,7 +870,7 @@ std::optional<SitePlan> StaticEvidence::planPropFromClass(const il::Instruction&
         plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
         plan.block = block;
         plan.index = index;
-        plan.cleanSlotOnly = (slots.size() == 1);
+        plan.cleanSlotOnly = write ? (slots.size() == 1) : (slots.size() <= 2);
         for (int32_t slot : slots) {
             plan.shapes.push_back(ShapeSlot{std::string(), slot,
                                             readAsNumber && slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT});
@@ -920,6 +924,7 @@ std::optional<SitePlan> StaticEvidence::planPropFromClass(const il::Instruction&
     plan.index = index;
     plan.callees = std::move(callees);
     plan.calleesOpen = true;
+    padOpenMemberCells(plan);
     return plan;
 }
 
@@ -977,6 +982,7 @@ std::optional<SitePlan> StaticEvidence::planMethodFromClass(const il::Instructio
     plan.index = index;
     plan.callees = std::move(callees);
     plan.calleesOpen = !allClosed;
+    padOpenMemberCells(plan);
     return plan;
 }
 

@@ -583,12 +583,10 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                     } else if (it->second.isArray && !it->second.arrayConflict) {
                                         out.isDenseArray[r] = 1;
                                         setTag(r, TagNonNumeric);
-                                    } else if (!it->second.sawKnownNonNum && it->second.numTagMask != 0 &&
-                                               !out.hasBigInt) {
-                                        setTag(r, !it->second.nonNum
-                                                      ? (it->second.numTagMask == kTagInt ? TagProvenInt
-                                                                                          : TagProvenDouble)
-                                                      : TagLikelyNum);
+                                    } else if (it->second.sawKnownNonNum && it->second.numTagMask == 0) {
+                                        setTag(r, TagNonNumeric);
+                                    } else if (!it->second.sawKnownNonNum && it->second.numTagMask != 0 && !out.hasBigInt) {
+                                        setTag(r, !it->second.nonNum ? (it->second.numTagMask == kTagInt ? TagProvenInt : TagProvenDouble) : TagLikelyNum);
                                     }
                                 }
                             }
@@ -840,6 +838,8 @@ std::optional<SitePlan> StaticEvidence::planElem(const il::Function& fn, const i
         if (v >= facts.types.size() || facts.types[v] != il::Type::Dynamic) return std::nullopt;
     }
 
+    if (keyed && inst.operands[1] < facts.valTag.size() &&
+        (facts.isString[inst.operands[1]] || facts.valTag[inst.operands[1]] == TagNonNumeric)) return std::nullopt;
     const ValueId recv = inst.operands[0];
     if (recv >= facts.viewKind.size()) return std::nullopt;
     const int32_t vk = facts.viewKind[recv];

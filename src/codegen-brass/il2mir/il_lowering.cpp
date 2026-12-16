@@ -318,7 +318,7 @@ static std::vector<const BronzeBlock*> lowering_order(const BronzeFunction& fn_a
 
 bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const std::string& fn_name,
                                 Function* target) {
-    shape_slot_keys_cache_.clear();
+    current_slot_keys_.clear();
     Function* fn = target ? target : mod.get_function(fn_name);
     if (!fn) return false;
 
@@ -663,22 +663,71 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
 
     boolean_values_.clear();
     interned_string_values_.clear();
-    std::unordered_map<uint32_t, uint32_t> il_pred_count;
-    if (!fn_ast.blocks.empty()) ++il_pred_count[fn_ast.blocks[0].id];
-    for (const auto& blk : fn_ast.blocks) {
-        if (blk.handler_id != UINT32_MAX) il_pred_count[blk.handler_id] += 2;
+    std::vector<uint8_t> loop_headers;
+    const std::vector<const BronzeBlock*> order = lowering_order(fn_ast, loop_headers);
+    const size_t n_order = order.size();
+    std::unordered_map<uint32_t, size_t> id_to_rpo;
+    id_to_rpo.reserve(n_order);
+    for (size_t i = 0; i < n_order; ++i) id_to_rpo[order[i]->id] = i;
+    std::vector<uint8_t> is_handler(n_order, 0);
+    std::vector<std::vector<size_t>> rpo_preds(n_order);
+    bool has_resume_points = fn_ast.is_coroutine_body();
+    for (size_t i = 0; i < n_order; ++i) {
+        const BronzeBlock& blk = *order[i];
+        if (!has_resume_points) {
+            for (const auto& inst : blk.instructions) {
+                if (inst.op == BronzeOp::ResumePoint) { has_resume_points = true; break; }
+            }
+        }
+        if (blk.handler_id != UINT32_MAX) {
+            if (auto hit = id_to_rpo.find(blk.handler_id); hit != id_to_rpo.end()) is_handler[hit->second] = 1;
+        }
         if (blk.instructions.empty()) continue;
         const auto& term = blk.instructions.back();
-        if (term.op == BronzeOp::Jump) {
-            ++il_pred_count[term.target.block_id];
-        } else if (term.op == BronzeOp::Branch) {
-            ++il_pred_count[term.target.block_id];
-            ++il_pred_count[term.else_target.block_id];
+        auto add_edge = [&](uint32_t dst_id) {
+            if (auto dit = id_to_rpo.find(dst_id); dit != id_to_rpo.end()) rpo_preds[dit->second].push_back(i);
+        };
+        if (term.op == BronzeOp::Jump) add_edge(term.target.block_id);
+        else if (term.op == BronzeOp::Branch) { add_edge(term.target.block_id); add_edge(term.else_target.block_id); }
+    }
+    constexpr size_t kNoDom = SIZE_MAX;
+    constexpr size_t kBlockedDom = SIZE_MAX - 1;
+    std::vector<size_t> idom(n_order, kNoDom);
+    if (!has_resume_points && n_order > 0) idom[0] = 0;
+    for (size_t i = 1; i < n_order; ++i) {
+        if (has_resume_points || is_handler[i]) idom[i] = kBlockedDom;
+    }
+    auto intersect_dom = [&](size_t a, size_t b) -> size_t {
+        if (a == kBlockedDom || b == kBlockedDom) return kBlockedDom;
+        while (a != b) {
+            while (a > b) { a = idom[a]; if (a == kNoDom || a == kBlockedDom) return kBlockedDom; }
+            while (b > a) { b = idom[b]; if (b == kNoDom || b == kBlockedDom) return kBlockedDom; }
+        }
+        return a;
+    };
+    for (bool changed = !has_resume_points; changed;) {
+        changed = false;
+        for (size_t i = 1; i < n_order; ++i) {
+            if (is_handler[i]) continue;
+            size_t new_dom = kNoDom;
+            for (size_t p : rpo_preds[i]) {
+                if (idom[p] == kNoDom) continue;
+                new_dom = (new_dom == kNoDom) ? (idom[p] == kBlockedDom ? kBlockedDom : p)
+                                              : intersect_dom(new_dom, idom[p] == kBlockedDom ? kBlockedDom : p);
+            }
+            if (new_dom != idom[i]) { idom[i] = new_dom; changed = true; }
         }
     }
-    std::vector<uint8_t> loop_headers;
-    for (const BronzeBlock* blk_ptr : lowering_order(fn_ast, loop_headers)) {
+    std::vector<std::unordered_map<Value*, Value*>> il_end_slot_keys(n_order);
+    for (size_t order_idx = 0; order_idx < n_order; ++order_idx) {
+        const BronzeBlock* blk_ptr = order[order_idx];
         const BronzeBlock& blk_ast = *blk_ptr;
+        const size_t dom_idx = idom[order_idx];
+        if (!has_resume_points && dom_idx < order_idx && dom_idx != kNoDom && dom_idx != kBlockedDom) {
+            current_slot_keys_ = il_end_slot_keys[dom_idx];
+        } else {
+            current_slot_keys_.clear();
+        }
         BasicBlock* bb = block_map[blk_ast.id];
         // The IL's own cold mark (a profiled region's slow copy): brass sinks
         // it, and the blocks only it enters go with it.
@@ -744,7 +793,6 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
                 return false;
             }
         }
-        BasicBlock* slot_keys_end_bb = b.current_block();
         if (fused_br_idx < n_insts) {
             const BronzeInstruction& u = insts[fused_unbox_idx];
             const BronzeInstruction& br = insts[fused_br_idx];
@@ -774,25 +822,7 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
                                         on_true, true_args, on_false, false_args, &prop_lowering_);
         }
         note_protected_blocks(fn, bb, first_new_block, blk_ast.handler_id);
-        if (!insts.empty()) {
-            if (auto skit = shape_slot_keys_cache_.find(slot_keys_end_bb);
-                skit != shape_slot_keys_cache_.end() && !skit->second.empty()) {
-                const auto& term = insts.back();
-                auto prop_succ = [&](uint32_t succ_id) {
-                    if (il_pred_count[succ_id] == 1) {
-                        if (auto mbit = block_map.find(succ_id); mbit != block_map.end()) {
-                            shape_slot_keys_cache_[mbit->second] = skit->second;
-                        }
-                    }
-                };
-                if (term.op == BronzeOp::Jump) {
-                    prop_succ(term.target.block_id);
-                } else if (term.op == BronzeOp::Branch) {
-                    prop_succ(term.target.block_id);
-                    prop_succ(term.else_target.block_id);
-                }
-            }
-        }
+        il_end_slot_keys[order_idx] = current_slot_keys_;
         if (blk_ast.cold) {
             for (size_t bi = first_new_block; bi < fn->blocks().size(); ++bi) fn->blocks()[bi]->set_cold();
         }

@@ -202,6 +202,7 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
             return it != h->slow.end() ? it->second : 0;
         };
     }
+    inlining.staticAot = !options.speculate.compactStaticForJit && !inlining.harvestCount;
     result.inlined = inliner::inlineModule(module, inlining);
     timer.mark("inline");
     if (cancelled()) {

@@ -688,9 +688,12 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
     }
     if (auto clsPlan = planPropFromClass(inst, facts, write, block, index)) return clsPlan;
     auto it = propFacts_.find(inst.keyIndex);
+    const bool hasKnownClass = !inst.operands.empty() && inst.operands[0] < facts.valClass.size() &&
+                               facts.valClass[inst.operands[0]].usable();
+    const bool hasGlobalAccessor = !hasKnownClass && (write ? protoSetters_ : protoGetters_).count(inst.keyIndex) != 0;
     if (it == propFacts_.end() || it->second.slotConflict || it->second.protoOrAccessor ||
-        it->second.slotCounts.empty() || it->second.slotCounts.size() > 6) {
-        if (!compactForJit_ && (it == propFacts_.end() || it->second.slotCounts.empty())) {
+        it->second.slotCounts.empty() || it->second.slotCounts.size() > 6 || hasGlobalAccessor) {
+        if (!compactForJit_ && !hasKnownClass && (it == propFacts_.end() || it->second.slotCounts.empty())) {
             const auto& tbl = write ? protoSetters_ : protoGetters_;
             auto ait = tbl.find(inst.keyIndex);
             if (ait != tbl.end() && !ait->second.conflict && !ait->second.callees.empty() &&
@@ -716,17 +719,21 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
                     plan.index = index;
                     plan.callees = std::move(targets);
                     plan.calleesOpen = true;
+                    padOpenMemberCells(plan);
                     return plan;
                 }
             }
         }
         return std::nullopt;
     }
+    if (write && !inst.operands.empty() && isCtorThisWrite(facts.fnIndex, inst.operands[0])) return std::nullopt;
     SitePlan plan;
     plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
     plan.block = block;
     plan.index = index;
-    const int32_t maxStaticSlot = static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
+    const int32_t maxStaticSlot = compactForJit_
+                                      ? static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + 8
+                                      : static_cast<int32_t>(BRONZE_ABI_SLOTKEY_MIN_SLOTS);
     std::vector<std::pair<int32_t, uint32_t>> ranked(it->second.slotCounts.begin(), it->second.slotCounts.end());
     std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
         return a.second != b.second ? a.second > b.second : a.first < b.first;
@@ -757,6 +764,49 @@ std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst
         plan.shapes.push_back(ShapeSlot{std::string(), slot, readAsNumber && slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT});
     }
     return plan.shapes.empty() ? std::nullopt : std::optional<SitePlan>(std::move(plan));
+}
+
+bool StaticEvidence::isCtorThisWrite(uint32_t fnIndex, ValueId recv) const {
+    if (fnIndex >= module_.functions.size() || ctorToClass_.count(fnIndex) == 0) return false;
+    const il::Function& fn = module_.functions[fnIndex];
+    return fn.needsThis && recv == static_cast<ValueId>(fn.needsEnv);
+}
+
+void StaticEvidence::padOpenMemberCells(SitePlan& plan) const {
+    if (compactForJit_ || !plan.calleesOpen || plan.callees.empty() || plan.callees.size() >= kMaxChainShapes) return;
+    const size_t baseCount = plan.callees.size();
+    for (size_t i = 0; plan.callees.size() < kMaxChainShapes; ++i) {
+        plan.callees.push_back(plan.callees[i % baseCount]);
+        ++plan.spareMemberCells;
+    }
+}
+
+std::string StaticEvidence::closedShapeName(StaticClassId cid) const {
+    if (cid >= staticClasses_.size()) return {};
+    const StaticClass& sc = staticClasses_[cid];
+    if (!sc.closedShape || sc.protoName.empty() || sc.orderedKeys.empty()) return {};
+    std::string out = sc.protoName;
+    if (sc.inlineCap != BRONZE_ABI_OBJ_INLINE_SLOTS) out += "#" + std::to_string(sc.inlineCap);
+    out += "{";
+    for (size_t i = 0; i < sc.orderedKeys.size(); ++i) {
+        if (i != 0) out += ",";
+        const uint32_t ki = sc.orderedKeys[i];
+        const std::string& kName = module_.keyConstants[ki];
+        const int32_t slot = i < sc.inlineCap ? static_cast<int32_t>(i)
+                                              : static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT + (i - sc.inlineCap));
+        const bool eligibleDouble = slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT && numberKeys_.count(kName) != 0;
+        if (eligibleDouble) {
+            auto pfit = propFacts_.find(ki);
+            if (pfit == propFacts_.end() || pfit->second.nonNum || pfit->second.sawKnownNonNum ||
+                pfit->second.numTagMask == 0) {
+                return {};
+            }
+            out += "%";
+        }
+        out += kName;
+    }
+    out += "}";
+    return out;
 }
 
 std::unordered_map<uint32_t, uint32_t> StaticEvidence::resolveCjsEnvCtors() const {

@@ -115,8 +115,48 @@ constexpr uint64_t kSmallRareShare = 64;     // 1.56%: still rejects <1% cold in
 constexpr uint32_t kSmallRareCallee = 64;    // small helpers (e.g. Vec2 ops) on multi-way branches
 constexpr uint32_t kGrowthFactor = 3;
 constexpr uint32_t kMinGrowth = 400;
+constexpr uint32_t kStaticAotLargeCallee = 200;
+constexpr uint32_t kStaticAotHighFanoutCallee = 180;
+constexpr uint32_t kStaticAotGrowth = 900;
 constexpr uint32_t kHotGrowth = 1800;
 constexpr uint32_t kMaxCallerSize = 5000;
+
+bool calleeIsColdBranchHeavy(const il::Function& callee) {
+    for (const il::Block& blk : callee.blocks) {
+        if (blk.cold) continue;
+        for (const il::Instruction& inst : blk.instructions) {
+            if (inst.op == il::Op::Construct || inst.op == il::Op::CreateThis) return true;
+            if (inst.op == il::Op::MathFn) {
+                const auto m = static_cast<il::Intrinsic>(inst.immI32);
+                if (m == il::Intrinsic::MathSin || m == il::Intrinsic::MathCos || m == il::Intrinsic::MathTan) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool callerHasFastReturnAvoiding(const Cfg& cfg, const il::Function& caller, BlockId skip) {
+    if (caller.blocks.empty() || skip == 0) return false;
+    std::vector<uint8_t> vis(caller.blocks.size(), 0);
+    std::vector<BlockId> work = {0};
+    vis[0] = 1;
+    while (!work.empty()) {
+        const BlockId b = work.back();
+        work.pop_back();
+        if (b == skip || b >= caller.blocks.size() || caller.blocks[b].cold) continue;
+        const auto& insts = caller.blocks[b].instructions;
+        if (!insts.empty() && insts.back().op == il::Op::Ret) return true;
+        for (BlockId s : cfg.succs(b)) {
+            if (s < vis.size() && s != skip && !vis[s]) {
+                vis[s] = 1;
+                work.push_back(s);
+            }
+        }
+    }
+    return false;
+}
 
 uint32_t canonicalFn(const il::Module& module, uint32_t f) {
     if (f < module.functions.size() && module.functions[f].isSpeculated() &&
@@ -309,6 +349,11 @@ std::vector<Candidate> candidatesOf(const il::Module& module, const il::Function
             cand.count = callWeight(module, caller, options, call);
             cand.rare = cand.count && entries && *cand.count * kRareShare < *entries;
             cand.veryRare = cand.count && entries && *cand.count * kSmallRareShare < *entries;
+            if (options.staticAot && !cand.count && depth == 0 && !construct &&
+                calleeIsColdBranchHeavy(callee) && callerHasFastReturnAvoiding(cfg, caller, b)) {
+                cand.rare = true;
+                cand.veryRare = true;
+            }
             out.push_back(cand);
         }
     }
@@ -339,7 +384,7 @@ void trace(const il::Module& module, uint32_t c, uint32_t callerSize, const Cand
 // every direct call of the speculated functions (callWeight).
 std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<Candidate> candidates,
                               uint32_t callerSize, uint64_t total, const std::vector<uint32_t>& callSites,
-                              InlineStats& stats) {
+                              bool staticAot, InlineStats& stats) {
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
         if (a.loopDepth != b.loopDepth) return a.loopDepth > b.loopDepth;
         const bool aSmall = a.size <= kSmallCallee;
@@ -357,7 +402,7 @@ std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<
     const auto budgetOf = [callerSize](uint32_t growth) {
         return std::min(kMaxCallerSize, std::max(callerSize * kGrowthFactor, callerSize + growth));
     };
-    const uint32_t budget = budgetOf(kMinGrowth);
+    const uint32_t budget = budgetOf(staticAot ? kStaticAotGrowth : kMinGrowth);
     const uint32_t hotBudget = budgetOf(kHotGrowth);
     const uint32_t callerCanon = canonicalFn(module, c);
     const bool callerInlinable =
@@ -389,9 +434,9 @@ std::vector<Candidate> choose(const il::Module& module, uint32_t c, std::vector<
         } else if (hot) {
             maxCallee = kHotCallee;
         } else if (sites >= kHighFanoutSites) {
-            maxCallee = kHighFanoutCallee;
+            maxCallee = staticAot ? kStaticAotHighFanoutCallee : kHighFanoutCallee;
         } else {
-            maxCallee = kLargeCallee;
+            maxCallee = staticAot ? kStaticAotLargeCallee : kLargeCallee;
         }
         if (!small && (neverRan || cand.size > maxCallee)) {
             ++stats.refusedSize;
@@ -532,7 +577,8 @@ std::vector<Candidate> chosenFor(Run& run, const il::Function& caller, uint32_t 
                                  InlineStats& stats) {
     std::vector<Candidate> candidates = candidatesOf(run.module, caller, points, run.options, run.plus, stats);
     for (Candidate& cand : candidates) cand.size = run.sizes.of(cand.callee);
-    return choose(run.module, c, std::move(candidates), bodySize(caller), run.total, run.callSites, stats);
+    return choose(run.module, c, std::move(candidates), bodySize(caller), run.total, run.callSites,
+                  run.options.staticAot, stats);
 }
 
 void spliceChosen(Run& run, uint32_t c, const std::vector<Candidate>& chosen) {
