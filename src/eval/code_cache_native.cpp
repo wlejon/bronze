@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -97,7 +98,7 @@ std::chrono::milliseconds nativeBuildGraceDelay(size_t functionCount) {
     return std::chrono::milliseconds(5000);
 }
 
-bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* cancel = nullptr) {
+bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<bool>* cancel) {
     const auto cancelled = [&] { return cancel && cancel->load(std::memory_order_acquire); };
     if (cancelled()) return false;
     const fs::path finalPath = nativeModuleFile(job.dir, job.key);
@@ -194,6 +195,24 @@ bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* ca
     }
     requestTrim(job.dir, job.maxBytes, job.key.hex(), diskBytes(modSize));
     return true;
+}
+
+// A native module is an optimisation the program runs without: a build that
+// throws (a compiler bug the backend refuses to emit around) leaves no module
+// and the program keeps its JIT code. It runs on the builder's own thread,
+// where an uncaught exception would end the process. The failure is reported
+// on stderr so the compiler bug is still seen.
+bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* cancel = nullptr) {
+    try {
+        return buildOneNativeModuleUnguarded(job, cancel);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "bronze: code cache: native module for %s not built: %s\n",
+                     job.options.filename.c_str(), e.what());
+    } catch (...) {
+        std::fprintf(stderr, "bronze: code cache: native module for %s not built: unknown exception\n",
+                     job.options.filename.c_str());
+    }
+    return false;
 }
 
 struct NativeBuilder {
