@@ -141,7 +141,6 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
     };
 
     std::vector<uint8_t> strictlyNumericUse(n, 0);
-    std::vector<uint8_t> usedAsElemIndex(n, 0);
     if (!out.hasBigInt) {
         for (const il::Block& b : fn.blocks) {
             for (const il::Instruction& inst : b.instructions) {
@@ -149,10 +148,6 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                     for (ValueId op : inst.operands) {
                         if (op < n) strictlyNumericUse[op] = 1;
                     }
-                }
-                if ((inst.op == il::Op::ElemGet || inst.op == il::Op::ElemSet) &&
-                    inst.operands.size() >= 2 && inst.operands[1] < n) {
-                    usedAsElemIndex[inst.operands[1]] = 1;
                 }
             }
         }
@@ -538,6 +533,9 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 if (it->second.viewKind >= 0 && !it->second.viewConflict) {
                                     out.viewKind[r] = it->second.viewKind;
                                     setTag(r, TagNonNumeric);
+                                } else if (it->second.isArray && !it->second.arrayConflict) {
+                                    out.isDenseArray[r] = 1;
+                                    setTag(r, TagNonNumeric);
                                 } else if (!it->second.tagConflict &&
                                            (it->second.valTag == TagProvenInt ||
                                             it->second.valTag == TagProvenDouble) &&
@@ -773,6 +771,7 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                 }
             }
         }
+        refineElemIndexTags(fn, defs, out);
     }
 
     propagateStaticClassInFunction(fnIndex, defs, depths, phiIn, out);

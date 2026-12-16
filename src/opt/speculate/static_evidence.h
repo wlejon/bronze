@@ -99,7 +99,8 @@ public:
         std::vector<uint32_t> knownCallee;  // by ValueId (kNoFunction or fn idx)
         std::vector<int32_t> knownMath;     // by ValueId (-1 or il::Intrinsic)
         std::vector<uint32_t> fromCall;     // by ValueId (kNoFunction or callee fn idx)
-        std::vector<SmallClassSet> valClass;  // by ValueId
+        std::vector<SmallClassSet> valClass;   // by ValueId
+        std::vector<SmallClassSet> elemClass;  // by ValueId (for arrays of uniform StaticClass)
     };
 
     FunctionFacts analyzeFunction(uint32_t fnIndex) const;
@@ -159,7 +160,10 @@ private:
         std::unordered_map<uint32_t, int32_t> fieldSlots;
         std::unordered_map<uint32_t, StaticClassId> fieldChildClass;
         std::unordered_map<uint32_t, uint32_t> methods;
+        std::unordered_map<uint32_t, uint32_t> getters;
+        std::unordered_map<uint32_t, uint32_t> setters;
         bool hasSubclasses = false;
+        bool hasOpaqueBase = false;
         bool instantiated = false;
         bool closedShape = false;
         std::string protoName;
@@ -198,10 +202,13 @@ private:
         uint32_t binds = 0;
         int32_t viewKind = kNoViewKind;
         bool viewConflict = false;
+        bool isArray = false;
+        bool arrayConflict = false;
         uint8_t valTag = TagUnknown;
         bool tagConflict = false;
         uint32_t callee = kNoFunction;
         bool calleeConflict = false;
+        SmallClassSet elemClass;
     };
 
     struct MethodFact {
@@ -224,8 +231,13 @@ private:
                             const std::vector<uint8_t>& installedAsMethod);
     void populateClassChildFields();
     void populateClassMethods();
+    void buildUniqueProtoNameClasses();
+    std::unordered_map<uint32_t, uint32_t> resolveCjsEnvCtors() const;
     void finalizeClosedShapes();
     void buildUniqueKeyOwners();
+    void refineElemIndexTags(const il::Function& fn,
+                             const std::vector<const il::Instruction*>& defs,
+                             FunctionFacts& out) const;
     std::string closedShapeName(StaticClassId cid) const;
     StaticClassId uniqueClosedClassForKey(uint32_t keyIndex, int32_t slot) const;
     void propagateStaticClassInFunction(uint32_t fnIndex,
@@ -252,6 +264,8 @@ private:
     std::unordered_map<uint32_t, EnvSlotFact> envSlots_;
     std::unordered_map<uint32_t, PropFact> propFacts_;
     std::unordered_map<uint32_t, MethodFact> protoMethods_;
+    std::unordered_map<uint32_t, MethodFact> protoGetters_;
+    std::unordered_map<uint32_t, MethodFact> protoSetters_;
     std::vector<uint8_t> fnHasBigInt_;
     std::vector<uint8_t> fnHasLoops_;
     std::vector<uint8_t> eligible_;
@@ -273,6 +287,7 @@ private:
     std::vector<uint8_t> fnReturnNumTag_;
     std::vector<uint32_t> fnReturnCallee_;
     std::unordered_map<uint32_t, std::pair<StaticClassId, int32_t>> uniqueKeyOwner_;
+    std::unordered_map<std::string, StaticClassId> protoNameUniqueClass_;
 };
 
 }  // namespace bronze::opt::speculate

@@ -17,9 +17,13 @@ namespace {
 constexpr uint32_t kMaxStaticFnInsts = 3200;
 constexpr uint32_t kMaxHelperInsts = 240;
 constexpr uint32_t kMaxHelperBlocks = 40;
-constexpr size_t kMaxKernelFunctions = 128;
-constexpr size_t kMaxHelperFunctions = 128;
-constexpr uint32_t kMaxKernelTotalInsts = 48000;
+constexpr size_t kMaxKernelFunctionsJit = 128;
+constexpr size_t kMaxHelperFunctionsJit = 128;
+constexpr uint32_t kMaxKernelTotalInstsJit = 48000;
+constexpr size_t kMaxKernelFunctionsAot = 512;
+constexpr size_t kMaxHelperFunctionsAot = 2400;
+constexpr uint32_t kMaxKernelTotalInstsAot = 120000;
+constexpr uint32_t kMaxHelperTotalInstsAot = 64000;
 constexpr int32_t kMaxStaticOverflowSlots = 128;
 
 constexpr uint32_t clampInlineCap(uint32_t raw) {
@@ -717,7 +721,7 @@ void StaticEvidence::selectEligibleFunctions() {
         const bool hasLoops = !loops.loops().empty();
         if (hasLoops) fnHasLoops_[f] = 1;
         if (!hasLoops && (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) continue;
-        if (!hasLoops && (!allowNonLoopHelpers_ || compactForJit_ || fnInstCount < 20 || fnInstCount > 400)) continue;
+        if (!hasLoops && (!allowNonLoopHelpers_ || compactForJit_ || fnInstCount < 8 || fnInstCount > 400)) continue;
 
         std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
         std::vector<int32_t> depths;
@@ -774,7 +778,7 @@ void StaticEvidence::selectEligibleFunctions() {
         } else {
             if (loopSpecSites < 4) continue;
             isHelper_[f] = 1;
-            kernels.push_back(Candidate{f, loopSpecSites, {}});
+            kernels.push_back(Candidate{f, loopSpecSites, std::move(callees)});
         }
     }
 
@@ -782,39 +786,48 @@ void StaticEvidence::selectEligibleFunctions() {
         return a.score > b.score;
     });
 
-    const size_t kernelCap = maxKernels_ != 0 ? static_cast<size_t>(maxKernels_) : kMaxKernelFunctions;
+    const size_t kernelCap =
+        maxKernels_ != 0 ? static_cast<size_t>(maxKernels_)
+                         : (compactForJit_ ? kMaxKernelFunctionsJit : kMaxKernelFunctionsAot);
+    const uint32_t maxTotalInsts = compactForJit_ ? kMaxKernelTotalInstsJit : kMaxKernelTotalInstsAot;
+    const size_t helperCap = compactForJit_ ? kMaxHelperFunctionsJit : kMaxHelperFunctionsAot;
+    const uint32_t maxHelperTotalInsts = compactForJit_ ? UINT32_MAX : kMaxHelperTotalInstsAot;
+    const int maxHelperHops = compactForJit_ ? 2 : 4;
     size_t selectedKernels = 0;
     uint32_t totalInsts = 0;
     std::vector<uint32_t> helperQueue;
     for (const Candidate& c : kernels) {
-        if (selectedKernels >= kernelCap || totalInsts >= kMaxKernelTotalInsts) break;
+        if (selectedKernels >= kernelCap || totalInsts >= maxTotalInsts) break;
         if (eligible_[c.fn]) continue;
         const uint32_t fnInsts = countInsts(module_.functions[c.fn]);
-        if (totalInsts > 0 && totalInsts + fnInsts > kMaxKernelTotalInsts) continue;
+        if (totalInsts > 0 && totalInsts + fnInsts > maxTotalInsts) continue;
         eligible_[c.fn] = 1;
         ++selectedKernels;
         totalInsts += fnInsts;
         for (uint32_t callee : c.loopCallees) helperQueue.push_back(callee);
     }
-    for (uint32_t f = 0; f < numFns; ++f) {
-        if (calledInLoop_[f] && !eligible_[f]) helperQueue.push_back(f);
+    if (compactForJit_) {
+        for (uint32_t f = 0; f < numFns; ++f) {
+            if (calledInLoop_[f] && !eligible_[f]) helperQueue.push_back(f);
+        }
     }
 
     size_t selectedHelpers = 0;
-    for (int hop = 0; hop < 2 && selectedHelpers < kMaxHelperFunctions; ++hop) {
-        std::vector<uint32_t> nextQueue;
-        for (uint32_t h : helperQueue) {
-            if (selectedHelpers >= kMaxHelperFunctions) break;
-            if (h >= numFns || eligible_[h]) continue;
-            const il::Function& fn = module_.functions[h];
-            if (!functionMaySpeculate(fn)) continue;
-            if ((fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) continue;
-            const uint32_t hInsts = countInsts(fn);
-            if (fn.blocks.size() > kMaxHelperBlocks || hInsts > kMaxHelperInsts) continue;
-            eligible_[h] = 1;
-            isHelper_[h] = 1;
-            ++selectedHelpers;
-
+    uint32_t helperTotalInsts = 0;
+    auto trySelectHelper = [&](uint32_t h, std::vector<uint32_t>* nextQueue) -> bool {
+        if (selectedHelpers >= helperCap || helperTotalInsts >= maxHelperTotalInsts) return false;
+        if (h >= numFns || eligible_[h]) return true;
+        const il::Function& fn = module_.functions[h];
+        if (!functionMaySpeculate(fn)) return true;
+        if ((fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) return true;
+        const uint32_t hInsts = countInsts(fn);
+        if (fn.blocks.size() > kMaxHelperBlocks || hInsts > kMaxHelperInsts) return true;
+        if (helperTotalInsts > 0 && helperTotalInsts + hInsts > maxHelperTotalInsts) return true;
+        eligible_[h] = 1;
+        isHelper_[h] = 1;
+        ++selectedHelpers;
+        helperTotalInsts += hInsts;
+        if (nextQueue != nullptr) {
             std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
             std::vector<int32_t> depths;
             computeModEnvDepths(fn, fnEnvDepthToMod_[h], depths);
@@ -826,8 +839,62 @@ void StaticEvidence::selectEligibleFunctions() {
             uint32_t dummySites = 0;
             for (const il::Block& b : fn.blocks) {
                 for (const il::Instruction& inst : b.instructions) {
-                    collectCallTargets(inst, defs, depths, nextQueue, dummySites);
+                    collectCallTargets(inst, defs, depths, *nextQueue, dummySites);
                 }
+            }
+        }
+        return true;
+    };
+
+    // For standalone AOT, seed compact class accessors/methods first (tiny cost,
+    // high inlining value, e.g. getters/setters and 15-30 inst dispatch helpers),
+    // then run multi-hop BFS from selected kernels and seeded helpers.
+    if (!compactForJit_) {
+        std::vector<uint32_t> instMembers;
+        std::vector<uint32_t> otherMembers;
+        for (const StaticClass& sc : staticClasses_) {
+            auto pushAll = [&](const std::unordered_map<uint32_t, uint32_t>& tbl, uint32_t maxInst) {
+                for (const auto& [k, fnIdx] : tbl) {
+                    (void)k;
+                    if (fnIdx < numFns && !eligible_[fnIdx] && countInsts(module_.functions[fnIdx]) <= maxInst) {
+                        (sc.instantiated ? instMembers : otherMembers).push_back(fnIdx);
+                    }
+                }
+            };
+            pushAll(sc.getters, sc.instantiated ? 32u : 16u);
+            pushAll(sc.setters, sc.instantiated ? 32u : 16u);
+            pushAll(sc.methods, sc.instantiated ? 32u : 20u);
+        }
+        auto sortBySize = [&](std::vector<uint32_t>& v) {
+            std::stable_sort(v.begin(), v.end(), [&](uint32_t a, uint32_t b) {
+                return countInsts(module_.functions[a]) < countInsts(module_.functions[b]);
+            });
+        };
+        sortBySize(instMembers);
+        sortBySize(otherMembers);
+        for (uint32_t m : instMembers) {
+            if (helperTotalInsts >= 28000 || !trySelectHelper(m, &helperQueue)) break;
+        }
+        for (uint32_t m : otherMembers) {
+            if (helperTotalInsts >= 36000 || !trySelectHelper(m, &helperQueue)) break;
+        }
+    }
+
+    for (int hop = 0; hop < maxHelperHops && selectedHelpers < helperCap && helperTotalInsts < maxHelperTotalInsts; ++hop) {
+        if (!compactForJit_) {
+            std::stable_sort(helperQueue.begin(), helperQueue.end(), [&](uint32_t a, uint32_t b) {
+                const uint32_t ia = a < numFns ? countInsts(module_.functions[a]) : UINT32_MAX;
+                const uint32_t ib = b < numFns ? countInsts(module_.functions[b]) : UINT32_MAX;
+                return ia < ib;
+            });
+        }
+        std::vector<uint32_t> nextQueue;
+        for (uint32_t h : helperQueue) {
+            if (!trySelectHelper(h, &nextQueue)) break;
+        }
+        if (hop == 0 && !compactForJit_) {
+            for (uint32_t f = 0; f < numFns; ++f) {
+                if (calledInLoop_[f] && !eligible_[f]) nextQueue.push_back(f);
             }
         }
         helperQueue = std::move(nextQueue);

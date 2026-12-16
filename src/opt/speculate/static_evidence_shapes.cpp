@@ -18,7 +18,6 @@ namespace bronze::opt::speculate {
 
 namespace {
 
-constexpr uint32_t kMaxInlinableMethodInsts = 64;
 constexpr int32_t kMaxStaticOverflowSlots = 128;
 
 constexpr uint32_t clampInlineCap(uint32_t raw) {
@@ -51,12 +50,6 @@ void recordSlotLocal(std::vector<std::pair<int32_t, uint32_t>>& slots, bool& con
         return;
     }
     slots.emplace_back(slot, 1u);
-}
-
-uint32_t countFnInsts(const il::Function& fn) {
-    uint32_t n = 0;
-    for (const il::Block& b : fn.blocks) n += static_cast<uint32_t>(b.instructions.size());
-    return n;
 }
 
 bool isThisVal(ValueId v, ValueId thisParam, ValueId effectiveThis) {
@@ -114,6 +107,18 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
             sc.fieldSlots[keyIdx] = physicalSlotForOrdinal(static_cast<uint32_t>(k), sc.inlineCap);
         }
         if (!sc.orderedKeys.empty()) {
+            bool keysClean = sc.orderedKeys.size() >= 4 && sc.orderedKeys.size() <= 16;
+            for (uint32_t ki : sc.orderedKeys) {
+                if (ki >= module_.keyConstants.size() ||
+                    !isCleanShapeToken(module_.keyConstants[ki], /*isKey=*/true)) {
+                    keysClean = false;
+                    break;
+                }
+            }
+            if (keysClean) {
+                sc.protoName = "Object";
+                sc.closedShape = true;
+            }
             const StaticClassId cid = static_cast<StaticClassId>(staticClasses_.size());
             staticClasses_.push_back(std::move(sc));
             litTemplateToClass_[li] = cid;
@@ -121,7 +126,9 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
     }
 
     // 2. Discover inheritance links (`super(...)` via ClassDecl/SetProto or `Base.call(this, ...)`),
+    //    including CJS-wrapped exports (`module.exports = Ctor` + `getDefaultExportFromCjs`),
     //    instantiated constructors (`new C(...)`), and constructor function table.
+    const std::unordered_map<uint32_t, uint32_t> envResolvedCtor = resolveCjsEnvCtors();
     std::unordered_map<uint32_t, uint32_t> baseCtorOf;
     std::unordered_set<uint32_t> instantiatedCtors;
     std::vector<uint32_t> ctors;
@@ -139,6 +146,9 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
             auto it = envSlots_.find(d->envIndex);
             if (it != envSlots_.end() && !it->second.calleeConflict && it->second.callee < numFns) {
                 return it->second.callee;
+            }
+            if (auto eit = envResolvedCtor.find(d->envIndex); eit != envResolvedCtor.end()) {
+                return eit->second;
             }
         }
         return kNoFunction;
@@ -226,8 +236,10 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
         }
     }
 
-    // 3. Extract constructor own-slot prefixes in up to 4 topological passes (bases before derived).
-    auto extractCtor = [&](uint32_t f) -> bool {
+    // 3. Extract constructor own-slot prefixes in up to 4 topological passes (bases before derived),
+    //    then 4 opaque-base passes so subclasses of external/opaque bases (e.g. `Container extends EventEmitter`)
+    //    still register their methods, accessors, and child-field classes without guessing own slots.
+    auto extractCtor = [&](uint32_t f, bool allowOpaqueBase) -> bool {
         if (ctorToClass_.count(f) != 0) return false;
         const il::Function& fn = module_.functions[f];
         if (!fn.needsThis || fn.blocks.empty()) return false;
@@ -236,6 +248,7 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
         const ValueId thisParam = static_cast<ValueId>(thisIdx);
 
         StaticClassId parentCid = kNoStaticClass;
+        bool hasOpaqueBase = false;
         std::vector<uint32_t> orderedKeys;
         uint32_t inlineCap = clampInlineCap(
             (fn.fnFlags >> BRONZE_ABI_FN_INLINE_SLOTS_SHIFT) & BRONZE_ABI_FN_INLINE_SLOTS_MASK);
@@ -258,10 +271,14 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
             auto pit = ctorToClass_.find(bit->second);
             if (pit == ctorToClass_.end()) return false;  // wait for base pass
             parentCid = pit->second;
-            orderedKeys = staticClasses_[parentCid].orderedKeys;
-            inlineCap = std::max(inlineCap, staticClasses_[parentCid].inlineCap);
+            hasOpaqueBase = staticClasses_[parentCid].hasOpaqueBase;
+            if (!hasOpaqueBase) {
+                orderedKeys = staticClasses_[parentCid].orderedKeys;
+                inlineCap = std::max(inlineCap, staticClasses_[parentCid].inlineCap);
+            }
         } else if (hasSuperOrBaseCall) {
-            return false;  // unknown base constructor; skip safely
+            if (!allowOpaqueBase) return false;
+            hasOpaqueBase = true;
         }
 
         std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);
@@ -304,9 +321,21 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
         std::vector<uint32_t> conditionalTrailing;
         std::vector<uint8_t> visited(fn.blocks.size(), 0);
         bool straightToRet = false;
-        bool ctorUnsafe = false;
+        bool ctorUnsafe = hasOpaqueBase;
+        ValueId thisEnvVal = il::kNoValue;
+        uint32_t thisEnvIdx = UINT32_MAX;
+        auto isThisOrCaptured = [&](ValueId v) -> bool {
+            if (isThisVal(v, thisParam, effectiveThis)) return true;
+            if (thisEnvVal != il::kNoValue && v < defs.size() && defs[v] != nullptr &&
+                defs[v]->op == il::Op::EnvGet && defs[v]->envDepth == 0 &&
+                !defs[v]->operands.empty() && defs[v]->operands[0] == thisEnvVal &&
+                defs[v]->envIndex == thisEnvIdx) {
+                return true;
+            }
+            return false;
+        };
         BlockId cur = startBlock;
-        for (uint32_t steps = 0; steps < 64 && cur < fn.blocks.size() && !visited[cur]; ++steps) {
+        for (uint32_t steps = 0; !hasOpaqueBase && steps < 64 && cur < fn.blocks.size() && !visited[cur]; ++steps) {
             visited[cur] = 1;
             const il::Block& b = fn.blocks[cur];
             for (const il::Instruction& inst : b.instructions) {
@@ -315,9 +344,17 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
                     ctorUnsafe = true;
                     continue;
                 }
+                if (inst.op == il::Op::EnvSet && inst.envDepth == 0 && inst.operands.size() >= 2 &&
+                    isThisVal(inst.operands[1], thisParam, effectiveThis) &&
+                    inst.operands[0] < defs.size() && defs[inst.operands[0]] != nullptr &&
+                    defs[inst.operands[0]]->op == il::Op::EnvCreate) {
+                    thisEnvVal = inst.operands[0];
+                    thisEnvIdx = inst.envIndex;
+                    continue;
+                }
                 if (inst.op == il::Op::PropSet && inst.operands.size() >= 2 &&
                     inst.keyIndex < module_.keyConstants.size() &&
-                    isThisVal(inst.operands[0], thisParam, effectiveThis) &&
+                    isThisOrCaptured(inst.operands[0]) &&
                     isNamedKey(module_.keyConstants[inst.keyIndex])) {
                     const int32_t mode = il::writeMode(inst);
                     if (mode != il::kWriteSloppy && mode != il::kWriteStrict && mode != il::kWriteDefine) {
@@ -331,7 +368,7 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
                     inst.op == il::Op::AccessorDefComputed || inst.op == il::Op::ElemSet ||
                     inst.op == il::Op::Call || inst.op == il::Op::DynamicCall || inst.op == il::Op::MethodCall) {
                     for (ValueId opv : inst.operands) {
-                        if (isThisVal(opv, thisParam, effectiveThis)) {
+                        if (isThisOrCaptured(opv)) {
                             ctorUnsafe = true;
                             break;
                         }
@@ -389,10 +426,11 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
             break;
         }
 
-        if (orderedKeys.empty() && parentCid == kNoStaticClass) return false;
+        if (orderedKeys.empty() && parentCid == kNoStaticClass && !hasOpaqueBase) return false;
         StaticClass sc;
         sc.ctorFn = f;
         sc.parent = parentCid;
+        sc.hasOpaqueBase = hasOpaqueBase;
         sc.inlineCap = inlineCap;
         sc.orderedKeys = orderedKeys;
         sc.instantiated = instantiatedCtors.count(f) != 0;
@@ -437,13 +475,21 @@ void StaticEvidence::buildStaticClasses(const std::vector<uint8_t>& mayBeConstru
     for (int hop = 0; hop < 4; ++hop) {
         bool changed = false;
         for (uint32_t f : ctors) {
-            if (extractCtor(f)) changed = true;
+            if (extractCtor(f, false)) changed = true;
+        }
+        if (!changed) break;
+    }
+    for (int hop = 0; hop < 4; ++hop) {
+        bool changed = false;
+        for (uint32_t f : ctors) {
+            if (extractCtor(f, true)) changed = true;
         }
         if (!changed) break;
     }
 
     populateClassMethods();
     populateClassChildFields();
+    buildUniqueProtoNameClasses();
 }
 
 void StaticEvidence::populateClassMethods() {
@@ -498,6 +544,20 @@ void StaticEvidence::populateClassMethods() {
                         staticClasses_[cid].methods[inst.keyIndex] = mfn;
                         methodOwnerClass_[mfn] = cid;
                     }
+                } else if (inst.op == il::Op::AccessorDef && inst.operands.size() >= 3 &&
+                           inst.keyIndex < module_.keyConstants.size()) {
+                    const StaticClassId cid = classOfProto(inst.operands[0]);
+                    if (cid == kNoStaticClass) continue;
+                    const uint32_t gfn = resolveFn(inst.operands[1]);
+                    if (gfn < numFns) {
+                        staticClasses_[cid].getters[inst.keyIndex] = gfn;
+                        methodOwnerClass_[gfn] = cid;
+                    }
+                    const uint32_t sfn = resolveFn(inst.operands[2]);
+                    if (sfn < numFns) {
+                        staticClasses_[cid].setters[inst.keyIndex] = sfn;
+                        methodOwnerClass_[sfn] = cid;
+                    }
                 }
             }
         }
@@ -538,9 +598,32 @@ void StaticEvidence::populateClassChildFields() {
             }
             return kNoFunction;
         };
+        ValueId effectiveThis = thisParam;
+        ValueId thisEnvVal = il::kNoValue;
+        uint32_t thisEnvIdx = UINT32_MAX;
+        auto isThisOrCaptured = [&](ValueId v) -> bool {
+            if (isThisVal(v, thisParam, effectiveThis)) return true;
+            return thisEnvVal != il::kNoValue && v < defs.size() && defs[v] != nullptr &&
+                   defs[v]->op == il::Op::EnvGet && defs[v]->envDepth == 0 &&
+                   !defs[v]->operands.empty() && defs[v]->operands[0] == thisEnvVal &&
+                   defs[v]->envIndex == thisEnvIdx;
+        };
         for (const il::Block& b : fn.blocks) {
             for (const il::Instruction& inst : b.instructions) {
-                if (inst.op != il::Op::PropSet || inst.operands.size() < 2 || inst.operands[0] != thisParam) {
+                if (inst.op == il::Op::SuperCall && inst.result != il::kNoValue) {
+                    effectiveThis = inst.result;
+                    continue;
+                }
+                if (inst.op == il::Op::EnvSet && inst.envDepth == 0 && inst.operands.size() >= 2 &&
+                    isThisVal(inst.operands[1], thisParam, effectiveThis) &&
+                    inst.operands[0] < defs.size() && defs[inst.operands[0]] != nullptr &&
+                    defs[inst.operands[0]]->op == il::Op::EnvCreate) {
+                    thisEnvVal = inst.operands[0];
+                    thisEnvIdx = inst.envIndex;
+                    continue;
+                }
+                if (inst.op != il::Op::PropSet || inst.operands.size() < 2 ||
+                    !isThisOrCaptured(inst.operands[0])) {
                     continue;
                 }
                 const ValueId val = inst.operands[1];
@@ -554,6 +637,19 @@ void StaticEvidence::populateClassChildFields() {
                 } else if (vd->op == il::Op::ObjectLiteral && vd->immI32 >= 0) {
                     auto lit = litTemplateToClass_.find(static_cast<uint32_t>(vd->immI32));
                     if (lit != litTemplateToClass_.end()) childCid = lit->second;
+                } else if ((vd->op == il::Op::EnvGet || vd->op == il::Op::EnvGetTdz) &&
+                           !vd->operands.empty() && vd->operands[0] < depths.size() &&
+                           depths[vd->operands[0]] >= 0 &&
+                           depths[vd->operands[0]] == static_cast<int32_t>(vd->envDepth)) {
+                    auto eit = envSlots_.find(vd->envIndex);
+                    if (eit != envSlots_.end() && eit->second.classSet.usable() &&
+                        eit->second.classSet.count == 1) {
+                        childCid = eit->second.classSet.ids[0];
+                    }
+                } else if (vd->op == il::Op::PropGet && vd->operands.size() == 1 &&
+                           isThisOrCaptured(vd->operands[0])) {
+                    auto fit = staticClasses_[cid].fieldChildClass.find(vd->keyIndex);
+                    if (fit != staticClasses_[cid].fieldChildClass.end()) childCid = fit->second;
                 }
                 if (childCid != kNoStaticClass) {
                     auto [it, fresh] = staticClasses_[cid].fieldChildClass.emplace(inst.keyIndex, childCid);
@@ -597,9 +693,14 @@ void StaticEvidence::propagateStaticClassInFunction(
     const il::Function& fn = module_.functions[fnIndex];
     const size_t n = fn.valueCount;
     out.valClass.assign(n, SmallClassSet{});
+    out.elemClass.assign(n, SmallClassSet{});
     if (staticClasses_.empty()) return;
 
     // Seed `this` parameter of a class method or constructor.
+    // Keep only `owner` (never expand all subclasses here, which would overflow
+    // SmallClassSet::kMax on base classes like Container / Object3D and lose all
+    // inherited child-field classes). `closedShape` is already false when
+    // `hasSubclasses` is true, and method/accessor planners check overrides.
     if (fn.needsThis && !fn.blocks.empty()) {
         const size_t thisIdx = static_cast<size_t>(fn.needsEnv);
         if (thisIdx < fn.params.size()) {
@@ -608,20 +709,7 @@ void StaticEvidence::propagateStaticClassInFunction(
                 if (auto cit = ctorToClass_.find(fnIndex); cit != ctorToClass_.end()) {
                     out.valClass[thisId].add(cit->second);
                 } else if (auto mit = methodOwnerClass_.find(fnIndex); mit != methodOwnerClass_.end()) {
-                    const StaticClassId owner = mit->second;
-                    out.valClass[thisId].add(owner);
-                    if (staticClasses_[owner].hasSubclasses) {
-                        for (StaticClassId sc = 0; sc < staticClasses_.size(); ++sc) {
-                            StaticClassId p = staticClasses_[sc].parent;
-                            for (int hop = 0; hop < 3 && p != kNoStaticClass; ++hop) {
-                                if (p == owner) {
-                                    out.valClass[thisId].add(sc);
-                                    break;
-                                }
-                                p = staticClasses_[p].parent;
-                            }
-                        }
-                    }
+                    out.valClass[thisId].add(mit->second);
                 }
             }
         }
@@ -657,8 +745,18 @@ void StaticEvidence::propagateStaticClassInFunction(
                 if (r == il::kNoValue || r >= n) continue;
                 if (inst.op == il::Op::Construct && !inst.operands.empty() &&
                     inst.operands[0] < out.knownCallee.size()) {
-                    auto cit = ctorToClass_.find(out.knownCallee[inst.operands[0]]);
-                    if (cit != ctorToClass_.end()) out.valClass[r].add(cit->second);
+                    const ValueId ctorVal = inst.operands[0];
+                    auto cit = ctorToClass_.find(out.knownCallee[ctorVal]);
+                    if (cit != ctorToClass_.end()) {
+                        out.valClass[r].add(cit->second);
+                    } else if (ctorVal < defs.size() && defs[ctorVal] != nullptr &&
+                               defs[ctorVal]->op == il::Op::PropGet &&
+                               defs[ctorVal]->keyIndex < module_.keyConstants.size()) {
+                        auto pit = protoNameUniqueClass_.find(module_.keyConstants[defs[ctorVal]->keyIndex]);
+                        if (pit != protoNameUniqueClass_.end() && pit->second != kNoStaticClass) {
+                            out.valClass[r].add(pit->second);
+                        }
+                    }
                 } else if (inst.op == il::Op::ObjectLiteral && inst.immI32 >= 0) {
                     auto lit = litTemplateToClass_.find(static_cast<uint32_t>(inst.immI32));
                     if (lit != litTemplateToClass_.end()) out.valClass[r].add(lit->second);
@@ -675,12 +773,20 @@ void StaticEvidence::propagateStaticClassInFunction(
                            out.valClass[inst.operands[0]].usable()) {
                     const SmallClassSet& cs = out.valClass[inst.operands[0]];
                     for (uint8_t i = 0; i < cs.count; ++i) {
-                        const StaticClass& sc = staticClasses_[cs.ids[i]];
-                        auto fit = sc.fieldChildClass.find(inst.keyIndex);
-                        if (fit != sc.fieldChildClass.end() && fit->second != kNoStaticClass) {
-                            out.valClass[r].add(fit->second);
+                        StaticClassId cur = cs.ids[i];
+                        for (int hop = 0; hop < 4 && cur != kNoStaticClass; ++hop) {
+                            const StaticClass& sc = staticClasses_[cur];
+                            auto fit = sc.fieldChildClass.find(inst.keyIndex);
+                            if (fit != sc.fieldChildClass.end() && fit->second != kNoStaticClass) {
+                                out.valClass[r].add(fit->second);
+                                break;
+                            }
+                            cur = sc.parent;
                         }
                     }
+                } else if (inst.op == il::Op::ElemGet && !inst.operands.empty() && inst.operands[0] < n &&
+                           out.elemClass[inst.operands[0]].usable()) {
+                    out.valClass[r].merge(out.elemClass[inst.operands[0]]);
                 } else if ((inst.op == il::Op::EnvGet || inst.op == il::Op::EnvGetTdz) &&
                            !inst.operands.empty() && inst.operands[0] < depths.size() &&
                            depths[inst.operands[0]] >= 0 &&
@@ -689,9 +795,72 @@ void StaticEvidence::propagateStaticClassInFunction(
                     if (it != envSlots_.end() && it->second.classSet.usable()) {
                         out.valClass[r].merge(it->second.classSet);
                     }
+                } else if (inst.op == il::Op::EnvGet && !inst.operands.empty() && inst.envDepth == 0 &&
+                           fn.needsEnv && !fn.params.empty() && inst.operands[0] == ValueId{0}) {
+                    const uint64_t ckey = (uint64_t{fnIndex} << 32) | inst.envIndex;
+                    auto it = closureEnvFacts_.find(ckey);
+                    if (it != closureEnvFacts_.end() && it->second.binds > 0 && it->second.elemClass.usable()) {
+                        out.elemClass[r].merge(it->second.elemClass);
+                    }
                 }
             }
         }
+    }
+    // Infer StaticClass for untyped receivers from the set of own keys they
+    // access in this function (e.g. `{a,b,c,d,tx,ty}` -> Matrix,
+    // `{x0,y0,x1,y1,x2,y2,x3,y3}` -> TextureUvs, `{minX,maxX,minY,maxY}` -> Bounds).
+    // Sound because every planned site still emits its full runtime shape/slot guard.
+    std::unordered_map<ValueId, std::vector<uint32_t>> recvKeys;
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& inst : b.instructions) {
+            if ((inst.op == il::Op::PropGet || inst.op == il::Op::PropSet) && !inst.operands.empty() &&
+                inst.keyIndex < module_.keyConstants.size()) {
+                const ValueId rv = inst.operands[0];
+                if (rv >= n || out.valClass[rv].usable() || out.valClass[rv].overflow) continue;
+                auto& ks = recvKeys[rv];
+                if (ks.size() < 12 && std::find(ks.begin(), ks.end(), inst.keyIndex) == ks.end()) {
+                    ks.push_back(inst.keyIndex);
+                }
+            }
+        }
+    }
+    for (const auto& [rv, ks] : recvKeys) {
+        if (ks.size() < 3) continue;
+        auto isAncestorOf = [&](StaticClassId anc, StaticClassId desc) {
+            StaticClassId p = staticClasses_[desc].parent;
+            for (int hop = 0; hop < 4 && p != kNoStaticClass; ++hop) {
+                if (p == anc) return true;
+                p = staticClasses_[p].parent;
+            }
+            return false;
+        };
+        SmallClassSet matched;
+        for (StaticClassId cid = 0; cid < staticClasses_.size(); ++cid) {
+            const StaticClass& sc = staticClasses_[cid];
+            if (!sc.instantiated || sc.fieldSlots.size() < ks.size()) continue;
+            if (sc.ctorFn >= module_.functions.size() && ks.size() < 4) continue;
+            bool allPresent = true;
+            for (uint32_t ki : ks) {
+                if (sc.fieldSlots.find(ki) == sc.fieldSlots.end()) {
+                    allPresent = false;
+                    break;
+                }
+            }
+            if (!allPresent) continue;
+            bool covered = false;
+            for (uint8_t i = 0; i < matched.count; ++i) {
+                if (isAncestorOf(matched.ids[i], cid)) { covered = true; break; }
+                if (isAncestorOf(cid, matched.ids[i])) { matched.ids[i] = cid; covered = true; break; }
+            }
+            if (covered) continue;
+            matched.add(cid);
+            if (matched.count > 2 || matched.overflow) {
+                matched.overflow = true;
+                matched.count = 0;
+                break;
+            }
+        }
+        if (matched.usable()) out.valClass[rv].merge(matched);
     }
     (void)defs;
 }
@@ -728,15 +897,15 @@ void StaticEvidence::finalizeClosedShapes() {
         }
     }
 
-    // 2. Disqualify closed shapes on subclasses or duplicate prototype names.
+    // 2. Disqualify closed shapes on subclasses or duplicate constructor prototype names.
     std::unordered_map<std::string, uint32_t> protoNameCounts;
     for (StaticClass& sc : staticClasses_) {
         if (sc.hasSubclasses) sc.closedShape = false;
-        if (!sc.protoName.empty()) ++protoNameCounts[sc.protoName];
+        if (sc.ctorFn < numFns && !sc.protoName.empty()) ++protoNameCounts[sc.protoName];
     }
     bool anyClosed = false;
     for (StaticClass& sc : staticClasses_) {
-        if (sc.closedShape && protoNameCounts[sc.protoName] > 1) sc.closedShape = false;
+        if (sc.closedShape && sc.ctorFn < numFns && protoNameCounts[sc.protoName] > 1) sc.closedShape = false;
         if (sc.closedShape) anyClosed = true;
     }
     if (!anyClosed) return;
@@ -822,176 +991,6 @@ std::string StaticEvidence::closedShapeName(StaticClassId cid) const {
     }
     out += "}";
     return out;
-}
-
-std::optional<SitePlan> StaticEvidence::planPropFromClass(const il::Instruction& inst, const FunctionFacts& facts,
-                                                          bool write, BlockId block, uint32_t index) const {
-    if (inst.operands.empty() || inst.operands[0] >= facts.valClass.size()) return std::nullopt;
-    const SmallClassSet& cs = facts.valClass[inst.operands[0]];
-    if (!cs.usable()) return std::nullopt;
-    const int32_t maxStaticSlot =
-        static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
-
-    std::vector<int32_t> slots;
-    for (uint8_t i = 0; i < cs.count; ++i) {
-        const StaticClass& sc = staticClasses_[cs.ids[i]];
-        auto it = sc.fieldSlots.find(inst.keyIndex);
-        if (it == sc.fieldSlots.end()) return std::nullopt;
-        if (it->second < 0 || it->second >= maxStaticSlot) return std::nullopt;
-        if (std::find(slots.begin(), slots.end(), it->second) == slots.end()) {
-            slots.push_back(it->second);
-        }
-    }
-    if (slots.empty() || slots.size() > kMaxChainShapes) return std::nullopt;
-
-    auto pit = propFacts_.find(inst.keyIndex);
-    const bool readAsNumber =
-        !write && pit != propFacts_.end() && !pit->second.nonNum && !pit->second.sawKnownNonNum &&
-        inst.keyIndex < module_.keyConstants.size() &&
-        numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
-
-    const auto oitThis = inst.operands[0] == 0 ? methodOwnerClass_.find(facts.fnIndex) : methodOwnerClass_.end();
-    const bool isMethodThis = oitThis != methodOwnerClass_.end() && oitThis->second == cs.ids[0];
-    if (cs.count == 1 && (!compactForJit_ || isMethodThis) && facts.fnIndex != staticClasses_[cs.ids[0]].ctorFn) {
-        const std::string shapeKey = closedShapeName(cs.ids[0]);
-        if (!shapeKey.empty()) {
-            SitePlan plan;
-            plan.kind = write ? SiteKind::PropWrite : SiteKind::PropRead;
-            plan.block = block;
-            plan.index = index;
-            const bool num = readAsNumber && slots[0] < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT;
-            plan.shapes.push_back(ShapeSlot{shapeKey, slots[0], num});
-            return plan;
-        }
-    }
-
-    SitePlan plan;
-    plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
-    plan.block = block;
-    plan.index = index;
-    for (int32_t slot : slots) {
-        const bool num = readAsNumber && slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT;
-        plan.shapes.push_back(ShapeSlot{std::string(), slot, num});
-    }
-    return plan;
-}
-
-std::optional<SitePlan> StaticEvidence::planMethodFromClass(const il::Instruction& inst, const FunctionFacts& facts,
-                                                            BlockId block, uint32_t index) const {
-    if (inst.operands.empty() || inst.operands[0] >= facts.valClass.size()) return std::nullopt;
-    const SmallClassSet& cs = facts.valClass[inst.operands[0]];
-    if (!cs.usable()) return std::nullopt;
-    const size_t argc = inst.operands.size() - 1;
-
-    std::vector<uint32_t> callees;
-    for (uint8_t i = 0; i < cs.count; ++i) {
-        StaticClassId cur = cs.ids[i];
-        uint32_t found = kNoFunction;
-        for (int hop = 0; hop < 4 && cur != kNoStaticClass; ++hop) {
-            auto mit = staticClasses_[cur].methods.find(inst.keyIndex);
-            if (mit != staticClasses_[cur].methods.end()) {
-                found = mit->second;
-                break;
-            }
-            cur = staticClasses_[cur].parent;
-        }
-        if (found == kNoFunction || found >= module_.functions.size()) return std::nullopt;
-        const il::Function& cfn = module_.functions[found];
-        if (!functionMaySpeculate(cfn) ||
-            (countFnInsts(cfn) > kMaxInlinableMethodInsts && !isEligible(found)) ||
-            !directCallFits(module_, cfn, argc)) {
-            return std::nullopt;
-        }
-        if (std::find(callees.begin(), callees.end(), found) == callees.end()) callees.push_back(found);
-    }
-    if (callees.empty() || callees.size() > kMaxChainShapes) return std::nullopt;
-
-    bool allClosed = !callees.empty();
-    for (uint32_t t : callees) {
-        auto oit = methodOwnerClass_.find(t);
-        if (oit == methodOwnerClass_.end() || closedShapeName(oit->second).empty()) { allClosed = false; break; }
-    }
-
-    SitePlan plan;
-    plan.kind = SiteKind::MemberMethod;
-    plan.block = block;
-    plan.index = index;
-    plan.callees = std::move(callees);
-    plan.calleesOpen = !allClosed;
-    return plan;
-}
-
-std::optional<SitePlan> StaticEvidence::planPropSlot(const il::Instruction& inst, const FunctionFacts& facts,
-                                                     bool write, BlockId block, uint32_t index) const {
-    if (compactForJit_ && facts.blockCount > 96) return std::nullopt;
-    const bool allowCalledInLoop = !compactForJit_ && facts.calledInLoop;
-    if (!facts.allowAnyBlock && !facts.isHelper && !allowCalledInLoop &&
-        (block >= facts.inLoop.size() || !facts.inLoop[block])) {
-        return std::nullopt;
-    }
-    if (inst.keyIndex >= module_.keyConstants.size()) return std::nullopt;
-    if (write) {
-        const int32_t mode = il::writeMode(inst);
-        if (mode != il::kWriteSloppy && mode != il::kWriteStrict) return std::nullopt;
-        if (inst.operands.size() != 2 || inst.operands[0] >= facts.types.size() ||
-            inst.operands[1] >= facts.types.size() || facts.types[inst.operands[0]] != il::Type::Dynamic ||
-            facts.types[inst.operands[1]] != il::Type::Dynamic) {
-            return std::nullopt;
-        }
-    } else {
-        if (inst.operands.size() != 1 || inst.type != il::Type::Dynamic ||
-            inst.operands[0] >= facts.types.size() || facts.types[inst.operands[0]] != il::Type::Dynamic) {
-            return std::nullopt;
-        }
-    }
-    if (auto clsPlan = planPropFromClass(inst, facts, write, block, index)) return clsPlan;
-    auto it = propFacts_.find(inst.keyIndex);
-    if (it == propFacts_.end() || it->second.slotConflict || it->second.protoOrAccessor ||
-        it->second.slotCounts.empty() || it->second.slotCounts.size() > 6) return std::nullopt;
-    SitePlan plan;
-    plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
-    plan.block = block;
-    plan.index = index;
-    const int32_t maxStaticSlot = static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
-    std::vector<std::pair<int32_t, uint32_t>> ranked(it->second.slotCounts.begin(), it->second.slotCounts.end());
-    std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
-        return a.second != b.second ? a.second > b.second : a.first < b.first;
-    });
-    if (ranked.size() > 2) {
-        uint64_t total = 0;
-        for (const auto& [_, c] : ranked) total += c;
-        if (total == 0 || (static_cast<uint64_t>(ranked[0].second) + ranked[1].second) * 4 < total * 3) return std::nullopt;
-        ranked.resize(2);
-    }
-    const bool readAsNumber = !write && !it->second.nonNum && !it->second.sawKnownNonNum &&
-                              inst.keyIndex < module_.keyConstants.size() &&
-                              numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
-    if (ranked.size() == 1 && it->second.slotCounts.size() == 1 && ranked[0].first >= 0 && ranked[0].first < maxStaticSlot) {
-        const StaticClassId ucid = uniqueClosedClassForKey(inst.keyIndex, ranked[0].first);
-        if (ucid != kNoStaticClass && facts.fnIndex != staticClasses_[ucid].ctorFn) {
-            if (const std::string shapeKey = closedShapeName(ucid); !shapeKey.empty()) {
-                plan.kind = write ? SiteKind::PropWrite : SiteKind::PropRead;
-                plan.shapes.push_back(ShapeSlot{shapeKey, ranked[0].first,
-                                                readAsNumber && ranked[0].first < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT});
-                return plan;
-            }
-        }
-    }
-    for (const auto& [slot, count] : ranked) {
-        (void)count;
-        if (slot < 0 || slot >= maxStaticSlot) return std::nullopt;
-        plan.shapes.push_back(ShapeSlot{std::string(), slot, readAsNumber && slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT});
-    }
-    return plan.shapes.empty() ? std::nullopt : std::optional<SitePlan>(std::move(plan));
-}
-
-bool isCleanShapeToken(std::string_view s, bool isKey) {
-    if (s.empty() || s == "@@symbol") return false;
-    if (isKey && (s == "__proto__" || s == "prototype" || s == "constructor")) return false;
-    if (!isKey && (s == "Object" || s == "Array" || s == "Function" || s == "null" || s == "?")) return false;
-    if (isKey && (s.front() == '!' || s.front() == '&' || s.front() == '%')) return false;
-    for (char c : s) if (c == ',' || c == '{' || c == '}' || (!isKey && (c == '#' || c == '^'))) return false;
-    return true;
 }
 
 }  // namespace bronze::opt::speculate

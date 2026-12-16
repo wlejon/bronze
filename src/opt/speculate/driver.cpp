@@ -236,8 +236,24 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
         speculated.speculatedFrom = g;
         if (plan.fromStaticFallback) speculated.heat = il::Function::Heat::Unknown;
 
+        auto staticWorthOptimistic = [&]() -> bool {
+            if (options.compactStaticForJit || options.liveTier2Conservative) return false;
+            uint32_t cleanSlots = 0;
+            uint32_t openMembers = 0;
+            for (const SitePlan& sp : plan.sites) {
+                if ((sp.kind == SiteKind::PropSlotRead || sp.kind == SiteKind::PropSlotWrite) &&
+                    sp.cleanSlotOnly && sp.shapes.size() == 1 && !sp.absent) {
+                    ++cleanSlots;
+                } else if ((sp.kind == SiteKind::MemberMethod || sp.kind == SiteKind::MemberGet ||
+                            sp.kind == SiteKind::MemberSet) &&
+                           sp.calleesOpen) {
+                    ++openMembers;
+                }
+            }
+            return cleanSlots >= 2 || (plan.sites.size() >= 6 && openMembers >= 1);
+        };
         const bool buildOptimistic =
-            !options.liveTier2Conservative && !plan.fromStaticFallback &&
+            !options.liveTier2Conservative && (!plan.fromStaticFallback || staticWorthOptimistic()) &&
             !(options.compactStaticForJit && profile.harvest() == nullptr);
         ResumePoints resume(generic);
         RewriteContext ctx{module, g, s, generic, speculated, resume, cells, entries, valueTypes(speculated),

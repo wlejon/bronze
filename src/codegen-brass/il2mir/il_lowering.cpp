@@ -663,6 +663,19 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
 
     boolean_values_.clear();
     interned_string_values_.clear();
+    std::unordered_map<uint32_t, uint32_t> il_pred_count;
+    if (!fn_ast.blocks.empty()) ++il_pred_count[fn_ast.blocks[0].id];
+    for (const auto& blk : fn_ast.blocks) {
+        if (blk.handler_id != UINT32_MAX) il_pred_count[blk.handler_id] += 2;
+        if (blk.instructions.empty()) continue;
+        const auto& term = blk.instructions.back();
+        if (term.op == BronzeOp::Jump) {
+            ++il_pred_count[term.target.block_id];
+        } else if (term.op == BronzeOp::Branch) {
+            ++il_pred_count[term.target.block_id];
+            ++il_pred_count[term.else_target.block_id];
+        }
+    }
     std::vector<uint8_t> loop_headers;
     for (const BronzeBlock* blk_ptr : lowering_order(fn_ast, loop_headers)) {
         const BronzeBlock& blk_ast = *blk_ptr;
@@ -731,6 +744,7 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
                 return false;
             }
         }
+        BasicBlock* slot_keys_end_bb = b.current_block();
         if (fused_br_idx < n_insts) {
             const BronzeInstruction& u = insts[fused_unbox_idx];
             const BronzeInstruction& br = insts[fused_br_idx];
@@ -760,6 +774,25 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
                                         on_true, true_args, on_false, false_args, &prop_lowering_);
         }
         note_protected_blocks(fn, bb, first_new_block, blk_ast.handler_id);
+        if (!insts.empty()) {
+            if (auto skit = shape_slot_keys_cache_.find(slot_keys_end_bb);
+                skit != shape_slot_keys_cache_.end() && !skit->second.empty()) {
+                const auto& term = insts.back();
+                auto prop_succ = [&](uint32_t succ_id) {
+                    if (il_pred_count[succ_id] == 1) {
+                        if (auto mbit = block_map.find(succ_id); mbit != block_map.end()) {
+                            shape_slot_keys_cache_[mbit->second] = skit->second;
+                        }
+                    }
+                };
+                if (term.op == BronzeOp::Jump) {
+                    prop_succ(term.target.block_id);
+                } else if (term.op == BronzeOp::Branch) {
+                    prop_succ(term.target.block_id);
+                    prop_succ(term.else_target.block_id);
+                }
+            }
+        }
         if (blk_ast.cold) {
             for (size_t bi = first_new_block; bi < fn->blocks().size(); ++bi) fn->blocks()[bi]->set_cold();
         }

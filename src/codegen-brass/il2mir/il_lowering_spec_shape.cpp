@@ -35,6 +35,9 @@ Value* IlLowering::load_shape_slot_keys_table(Builder& b, Value* shape, const ch
     b.position_at_end(build);
     b.build_br(have, {b.build_call("bronze_shape_slot_keys", Type::i64(), {shape})});
     b.position_at_end(have);
+    if (auto bit = shape_slot_keys_cache_.find(cur); bit != shape_slot_keys_cache_.end()) {
+        shape_slot_keys_cache_[have] = bit->second;
+    }
     shape_slot_keys_cache_[have][shape] = table;
     return table;
 }

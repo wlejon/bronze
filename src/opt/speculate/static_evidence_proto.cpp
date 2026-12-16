@@ -508,6 +508,22 @@ void StaticEvidence::scanProtoMethods() {
         mf.callees.push_back(calleeFn);
     };
 
+    auto recordAccessor = [&](std::unordered_map<uint32_t, MethodFact>& table, uint32_t keyIdx,
+                              uint32_t calleeFn) {
+        if (keyIdx >= module_.keyConstants.size() || calleeFn >= numFns) return;
+        const std::string& key = module_.keyConstants[keyIdx];
+        if (!isNamedKey(key)) return;
+        MethodFact& mf = table[keyIdx];
+        if (mf.conflict) return;
+        if (std::find(mf.callees.begin(), mf.callees.end(), calleeFn) != mf.callees.end()) return;
+        if (mf.callees.size() >= kMaxChainShapes) {
+            mf.conflict = true;
+            mf.callees.clear();
+            return;
+        }
+        mf.callees.push_back(calleeFn);
+    };
+
     for (size_t f = 0; f < numFns; ++f) {
         const il::Function& fn = module_.functions[f];
         if (fn.isExternal || fn.isSpeculated() || fn.blocks.empty()) continue;
@@ -546,6 +562,12 @@ void StaticEvidence::scanProtoMethods() {
                     const uint32_t callee = calleeOfVal(inst.operands[1]);
                     if (callee != kNoFunction) recordMethod(inst.keyIndex, callee);
                     else taintKey(inst.keyIndex);
+                } else if (inst.op == il::Op::AccessorDef && inst.operands.size() >= 3 &&
+                           inst.keyIndex < module_.keyConstants.size()) {
+                    const uint32_t gfn = calleeOfVal(inst.operands[1]);
+                    if (gfn != kNoFunction) recordAccessor(protoGetters_, inst.keyIndex, gfn);
+                    const uint32_t sfn = calleeOfVal(inst.operands[2]);
+                    if (sfn != kNoFunction) recordAccessor(protoSetters_, inst.keyIndex, sfn);
                 } else if (inst.op == il::Op::PropSet && inst.operands.size() >= 2 &&
                            inst.keyIndex < module_.keyConstants.size()) {
                     const ValueId recv = inst.operands[0];
@@ -758,7 +780,204 @@ void StaticEvidence::collectCallTargets(const il::Instruction& inst,
             for (uint32_t c : it->second.callees) out.push_back(c);
             ++specSites;
         }
+    } else if ((inst.op == il::Op::PropGet || inst.op == il::Op::PropSet) &&
+               inst.keyIndex < module_.keyConstants.size()) {
+        const auto& tbl = inst.op == il::Op::PropSet ? protoSetters_ : protoGetters_;
+        auto it = tbl.find(inst.keyIndex);
+        if (it != tbl.end() && !it->second.conflict && !it->second.callees.empty() &&
+            it->second.callees.size() <= kMaxChainShapes) {
+            for (uint32_t c : it->second.callees) out.push_back(c);
+        }
     }
+}
+
+void StaticEvidence::refineElemIndexTags(const il::Function& fn,
+                                         const std::vector<const il::Instruction*>& defs,
+                                         FunctionFacts& out) const {
+    if (out.hasBigInt) return;
+    const size_t n = fn.valueCount;
+    auto upgradeInt = [&](ValueId v) {
+        if (v >= n || out.mayBeNonNumeric[v]) return;
+        if (out.valTag[v] == TagUnknown || out.valTag[v] == TagLikelyNum) {
+            out.valTag[v] = TagProvenInt;
+        }
+    };
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& inst : b.instructions) {
+            if ((inst.op != il::Op::ElemGet && inst.op != il::Op::ElemSet) ||
+                inst.operands.size() < 2) continue;
+            const ValueId recv = inst.operands[0];
+            const ValueId idx = inst.operands[1];
+            if (recv >= n || idx >= n) continue;
+            if (out.viewKind[recv] < 0 && !out.isDenseArray[recv]) continue;
+            const il::Instruction* id = defs[idx];
+            if (id != nullptr && (id->op == il::Op::Add || id->op == il::Op::Sub) &&
+                id->operands.size() == 2 && id->operands[0] < n && id->operands[1] < n) {
+                const ValueId a = id->operands[0], c = id->operands[1];
+                if (out.valTag[c] == TagProvenInt) upgradeInt(a);
+                if (out.valTag[a] == TagProvenInt) upgradeInt(c);
+                if (out.valTag[a] == TagProvenInt && out.valTag[c] == TagProvenInt) {
+                    upgradeInt(idx);
+                }
+            }
+        }
+    }
+}
+
+std::optional<SitePlan> StaticEvidence::planPropFromClass(const il::Instruction& inst, const FunctionFacts& facts,
+                                                          bool write, BlockId block, uint32_t index) const {
+    if (inst.operands.empty() || inst.operands[0] >= facts.valClass.size()) return std::nullopt;
+    const SmallClassSet& cs = facts.valClass[inst.operands[0]];
+    if (!cs.usable()) return std::nullopt;
+    const int32_t maxStaticSlot =
+        static_cast<int32_t>(BRONZE_ABI_OBJ_OVERFLOW_SLOT) + (compactForJit_ ? 8 : 34);
+
+    bool allOwnSlots = true;
+    std::vector<int32_t> slots;
+    for (uint8_t i = 0; i < cs.count; ++i) {
+        const StaticClass& sc = staticClasses_[cs.ids[i]];
+        auto it = sc.fieldSlots.find(inst.keyIndex);
+        if (it == sc.fieldSlots.end() || it->second < 0 || it->second >= maxStaticSlot) {
+            allOwnSlots = false;
+            break;
+        }
+        if (std::find(slots.begin(), slots.end(), it->second) == slots.end()) slots.push_back(it->second);
+    }
+    if (allOwnSlots && !slots.empty() && slots.size() <= kMaxChainShapes) {
+        auto pit = propFacts_.find(inst.keyIndex);
+        const bool readAsNumber =
+            !write && pit != propFacts_.end() && !pit->second.nonNum && !pit->second.sawKnownNonNum &&
+            inst.keyIndex < module_.keyConstants.size() &&
+            numberKeys_.count(module_.keyConstants[inst.keyIndex]) != 0;
+        const auto oitThis = inst.operands[0] == 0 ? methodOwnerClass_.find(facts.fnIndex) : methodOwnerClass_.end();
+        const bool isMethodThis = oitThis != methodOwnerClass_.end() && oitThis->second == cs.ids[0];
+        if (cs.count == 1 && (!compactForJit_ || isMethodThis) && facts.fnIndex != staticClasses_[cs.ids[0]].ctorFn) {
+            if (const std::string shapeKey = closedShapeName(cs.ids[0]); !shapeKey.empty()) {
+                SitePlan plan;
+                plan.kind = write ? SiteKind::PropWrite : SiteKind::PropRead;
+                plan.block = block;
+                plan.index = index;
+                plan.shapes.push_back(ShapeSlot{shapeKey, slots[0],
+                                                readAsNumber && slots[0] < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT});
+                return plan;
+            }
+        }
+        SitePlan plan;
+        plan.kind = write ? SiteKind::PropSlotWrite : SiteKind::PropSlotRead;
+        plan.block = block;
+        plan.index = index;
+        plan.cleanSlotOnly = (slots.size() == 1);
+        for (int32_t slot : slots) {
+            plan.shapes.push_back(ShapeSlot{std::string(), slot,
+                                            readAsNumber && slot < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT});
+        }
+        return plan;
+    }
+
+    // Class-resolved prototype getter/setter (`MemberGet` / `MemberSet`).
+    const size_t argc = write ? 1u : 0u;
+    std::vector<uint32_t> callees;
+    auto addAccessorCallee = [&](uint32_t found) -> bool {
+        if (found == kNoFunction || found >= module_.functions.size()) return false;
+        const il::Function& cfn = module_.functions[found];
+        if (!functionMaySpeculate(cfn) ||
+            (countFnInsts(cfn) > kMaxInlinableMethodInsts && !isEligible(found)) ||
+            !directCallFits(module_, cfn, argc)) {
+            return false;
+        }
+        if (std::find(callees.begin(), callees.end(), found) == callees.end()) callees.push_back(found);
+        return callees.size() <= kMaxChainShapes;
+    };
+    for (uint8_t i = 0; i < cs.count; ++i) {
+        StaticClassId cur = cs.ids[i];
+        uint32_t found = kNoFunction;
+        for (int hop = 0; hop < 4 && cur != kNoStaticClass; ++hop) {
+            const auto& accMap = write ? staticClasses_[cur].setters : staticClasses_[cur].getters;
+            if (auto ait = accMap.find(inst.keyIndex); ait != accMap.end()) { found = ait->second; break; }
+            cur = staticClasses_[cur].parent;
+        }
+        if (!addAccessorCallee(found)) return std::nullopt;
+        if (staticClasses_[cs.ids[i]].hasSubclasses) {
+            for (StaticClassId sc = 0; sc < staticClasses_.size(); ++sc) {
+                const auto& accMap = write ? staticClasses_[sc].setters : staticClasses_[sc].getters;
+                auto ait = accMap.find(inst.keyIndex);
+                if (ait == accMap.end() || ait->second == found) continue;
+                StaticClassId p = staticClasses_[sc].parent;
+                for (int hop = 0; hop < 3 && p != kNoStaticClass; ++hop) {
+                    if (p == cs.ids[i]) {
+                        if (!addAccessorCallee(ait->second)) return std::nullopt;
+                        break;
+                    }
+                    p = staticClasses_[p].parent;
+                }
+            }
+        }
+    }
+    if (callees.empty()) return std::nullopt;
+    SitePlan plan;
+    plan.kind = write ? SiteKind::MemberSet : SiteKind::MemberGet;
+    plan.block = block;
+    plan.index = index;
+    plan.callees = std::move(callees);
+    plan.calleesOpen = true;
+    return plan;
+}
+
+std::optional<SitePlan> StaticEvidence::planMethodFromClass(const il::Instruction& inst, const FunctionFacts& facts,
+                                                            BlockId block, uint32_t index) const {
+    if (inst.operands.empty() || inst.operands[0] >= facts.valClass.size()) return std::nullopt;
+    const SmallClassSet& cs = facts.valClass[inst.operands[0]];
+    if (!cs.usable()) return std::nullopt;
+    const size_t argc = inst.operands.size() - 1;
+    std::vector<uint32_t> callees;
+    auto addMethodCallee = [&](uint32_t found) -> bool {
+        if (found == kNoFunction || found >= module_.functions.size()) return false;
+        const il::Function& cfn = module_.functions[found];
+        if (!functionMaySpeculate(cfn) ||
+            (countFnInsts(cfn) > kMaxInlinableMethodInsts && !isEligible(found)) ||
+            !directCallFits(module_, cfn, argc)) {
+            return false;
+        }
+        if (std::find(callees.begin(), callees.end(), found) == callees.end()) callees.push_back(found);
+        return callees.size() <= kMaxChainShapes;
+    };
+    for (uint8_t i = 0; i < cs.count; ++i) {
+        StaticClassId cur = cs.ids[i];
+        uint32_t found = kNoFunction;
+        for (int hop = 0; hop < 4 && cur != kNoStaticClass; ++hop) {
+            auto mit = staticClasses_[cur].methods.find(inst.keyIndex);
+            if (mit != staticClasses_[cur].methods.end()) { found = mit->second; break; }
+            cur = staticClasses_[cur].parent;
+        }
+        if (!addMethodCallee(found)) return std::nullopt;
+        if (staticClasses_[cs.ids[i]].hasSubclasses) {
+            for (StaticClassId sc = 0; sc < staticClasses_.size(); ++sc) {
+                auto mit = staticClasses_[sc].methods.find(inst.keyIndex);
+                if (mit == staticClasses_[sc].methods.end() || mit->second == found) continue;
+                StaticClassId p = staticClasses_[sc].parent;
+                for (int hop = 0; hop < 3 && p != kNoStaticClass; ++hop) {
+                    if (p == cs.ids[i]) {
+                        if (!addMethodCallee(mit->second)) return std::nullopt;
+                        break;
+                    }
+                    p = staticClasses_[p].parent;
+                }
+            }
+        }
+    }
+    if (callees.empty()) return std::nullopt;
+    bool allClosed = true;
+    for (uint32_t t : callees) {
+        auto oit = methodOwnerClass_.find(t);
+        if (oit == methodOwnerClass_.end() || closedShapeName(oit->second).empty()) { allClosed = false; break; }
+    }
+    SitePlan plan;
+    plan.kind = SiteKind::MemberMethod;
+    plan.block = block;
+    plan.index = index;
+    plan.callees = std::move(callees);
+    plan.calleesOpen = !allClosed;
+    return plan;
 }
 
 }  // namespace bronze::opt::speculate
