@@ -204,7 +204,7 @@ uint32_t typedArrayByteOffset(Value view) {
 void detachArrayBuffer(Value v) {
     ShadowStackFrame frame;
     ArrayBufferHeader* buf = bufferBehind(v);
-    if (buf) {
+    if (buf && !buf->isShared()) {
         buf->setDetached();
         // The BUFFER, not `v`: `v` may be a view, and every view over its
         // buffer closes, `v` among them.

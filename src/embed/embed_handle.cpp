@@ -197,11 +197,20 @@ size_t HandleScope::numberOfHandles() const noexcept {
     return g_registries.local.size() >= prev_top_ ? (g_registries.local.size() - prev_top_) : 0;
 }
 
-EscapableHandleScope::EscapableHandleScope() : HandleScope() {}
+EscapableHandleScope::EscapableHandleScope() : HandleScope() {
+    // Reserve a dedicated slot at prev_top_ so escapeSlot() never clobbers a
+    // live local handle created inside this scope.
+    if (prev_scope_) {
+        g_registries.local.push_back(Value::fromUndefined());
+    }
+}
 
 EscapableHandleScope::~EscapableHandleScope() = default;
 
 uint32_t EscapableHandleScope::escapeSlot(uint32_t index) {
+    if (!prev_scope_) {
+        fatal("embed: EscapableHandleScope::escape requires an enclosing HandleScope");
+    }
     if (escaped_) {
         fatal("embed: EscapableHandleScope::escape called more than once on the same scope");
     }
@@ -210,11 +219,7 @@ uint32_t EscapableHandleScope::escapeSlot(uint32_t index) {
     }
     escaped_ = true;
     Value v = g_registries.local[index];
-    if (prev_top_ < g_registries.local.size()) {
-        g_registries.local[prev_top_] = v;
-    } else {
-        g_registries.local.push_back(v);
-    }
+    g_registries.local[prev_top_] = v;
     uint32_t ret_index = prev_top_;
     prev_top_++;
     return ret_index;
@@ -247,7 +252,7 @@ Value makeBrandedHandle(void* data, HandleDestructor dtor, const void* brand,
     if (!proto.isNull() && !proto.isObject()) {
         fatal("embed: a branded handle's prototype must be null/undefined or a plain object");
     }
-    return runtime::rtMakeBrandedHandle(data, dtor, when, proto, brand);
+    return runtime::rtMakeBrandedHandle(data, dtor, when, proto, brand, /*opaqueBrand=*/true);
 }
 
 // embed_internal.h — the registry, opened to the module's other translation

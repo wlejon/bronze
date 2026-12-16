@@ -136,16 +136,27 @@ struct ThreadModuleInstanceState {
     ~ThreadModuleInstanceState() { clear(); }
 };
 
-thread_local ThreadModuleInstanceState t_inst;
-// The other realms' tables, by realm slot, and the one generated code reads
-// now. Heap-allocated so a table's address is stable while the map grows.
-thread_local std::unordered_map<uint32_t, std::unique_ptr<ThreadModuleInstanceState>> t_realmInst;
+thread_local bool t_moduleInstGone = false;
 thread_local ThreadModuleInstanceState* t_active = nullptr;
-// The modules whose thread-table instance every realm shares, by slot
-// (rtRunEntryForEveryRealm).
-thread_local std::vector<uint64_t> t_sharedSlots;
 
-ThreadModuleInstanceState& active() { return t_active ? *t_active : t_inst; }
+struct ModuleInstanceTls {
+    ThreadModuleInstanceState inst;
+    // The other realms' tables, by realm slot, and the one generated code reads
+    // now. Heap-allocated so a table's address is stable while the map grows.
+    std::unordered_map<uint32_t, std::unique_ptr<ThreadModuleInstanceState>> realmInst;
+    // The modules whose thread-table instance every realm shares, by slot
+    // (rtRunEntryForEveryRealm).
+    std::vector<uint64_t> sharedSlots;
+
+    ~ModuleInstanceTls() {
+        t_active = nullptr;
+        t_moduleInstGone = true;
+    }
+};
+
+thread_local ModuleInstanceTls t_modTls;
+
+ThreadModuleInstanceState& active() { return t_active ? *t_active : t_modTls.inst; }
 
 void ensureDeltaCapacity(ThreadModuleInstanceState& inst, size_t slot) {
     if (slot < inst.deltaCapacity) return;
@@ -168,18 +179,18 @@ void ensureDeltaCapacity(size_t slot) { ensureDeltaCapacity(active(), slot); }
 
 // A realm's table answers each shared module with the thread table's delta.
 void adoptSharedSlots(ThreadModuleInstanceState& inst) {
-    if (&inst == &t_inst) return;
-    for (const uint64_t slot : t_sharedSlots) {
+    if (&inst == &t_modTls.inst) return;
+    for (const uint64_t slot : t_modTls.sharedSlots) {
         if (slot < inst.deltaCapacity && inst.deltas[slot] != kNoDelta) continue;
         ensureDeltaCapacity(inst, static_cast<size_t>(slot));
-        inst.deltas[slot] = t_inst.deltas[slot];
+        inst.deltas[slot] = t_modTls.inst.deltas[slot];
     }
 }
 
 }  // namespace
 
 bool rtThreadHasModuleInstance(const uint64_t* slotCell) {
-    if (!slotCell) return false;
+    if (!slotCell || t_moduleInstGone) return false;
     AtomicRef<uint64_t> slotRef(*const_cast<uint64_t*>(slotCell));
     const uint64_t slot = slotRef.load(std::memory_order_acquire);
     const ThreadModuleInstanceState& inst = active();
@@ -187,9 +198,10 @@ bool rtThreadHasModuleInstance(const uint64_t* slotCell) {
 }
 
 void rtActivateRealmModuleInstances(uint32_t realmSlot) {
-    ThreadModuleInstanceState* next = &t_inst;
+    if (t_moduleInstGone) return;
+    ThreadModuleInstanceState* next = &t_modTls.inst;
     if (realmSlot != 0) {
-        auto& slotTable = t_realmInst[realmSlot];
+        auto& slotTable = t_modTls.realmInst[realmSlot];
         if (!slotTable) slotTable = std::make_unique<ThreadModuleInstanceState>();
         next = slotTable.get();
         adoptSharedSlots(*next);
@@ -201,14 +213,16 @@ void rtActivateRealmModuleInstances(uint32_t realmSlot) {
 
 void rtReleaseRealmModuleInstances(uint32_t realmSlot) {
     if (realmSlot == 0) return;
-    auto it = t_realmInst.find(realmSlot);
-    if (it != t_realmInst.end()) {
-        if (it->second.get() == t_active) {
-            t_active = &t_inst;
-            rtTls()->module_deltas = t_inst.deltas;
+    if (!t_moduleInstGone) {
+        auto it = t_modTls.realmInst.find(realmSlot);
+        if (it != t_modTls.realmInst.end()) {
+            if (it->second.get() == t_active) {
+                t_active = &t_modTls.inst;
+                rtTls()->module_deltas = t_modTls.inst.deltas;
+            }
+            for (const auto& run : it->second->runs) rtDropModuleCellsWithin(run.addr, run.size);
+            t_modTls.realmInst.erase(it);
         }
-        for (const auto& run : it->second->runs) rtDropModuleCellsWithin(run.addr, run.size);
-        t_realmInst.erase(it);
     }
     rtDropRealmFunctionSingletons(realmSlot);
 }
@@ -221,7 +235,7 @@ void rtReleaseRealmModuleInstances(uint32_t realmSlot) {
 // entry must be a first one. The delta stays (generated code may hold it), so
 // the bytes are restored in place.
 void rtResetModuleInstancesOfEpoch(uint64_t epoch) {
-    if (epoch == 0) return;
+    if (epoch == 0 || t_moduleInstGone) return;
     auto resetIn = [epoch](ThreadModuleInstanceState& inst) {
         for (auto& run : inst.runs) {
             if (run.epoch != epoch || run.vacant) continue;
@@ -235,8 +249,8 @@ void rtResetModuleInstancesOfEpoch(uint64_t epoch) {
             ++inst.vacantRuns;
         }
     };
-    resetIn(t_inst);
-    for (auto& [slot, table] : t_realmInst) {
+    resetIn(t_modTls.inst);
+    for (auto& [slot, table] : t_modTls.realmInst) {
         if (table) resetIn(*table);
     }
 }
@@ -245,7 +259,7 @@ void rtResetModuleInstancesOfEpoch(uint64_t epoch) {
 // with the memory a home instance lives in: no later unload of that epoch may
 // write to it.
 void rtForgetModuleInstancesOfEpoch(uint64_t epoch) {
-    if (epoch == 0) return;
+    if (epoch == 0 || t_moduleInstGone) return;
     auto forgetIn = [epoch](ThreadModuleInstanceState& inst) {
         for (auto& run : inst.runs) {
             if (run.epoch != epoch || run.vacant) continue;
@@ -255,8 +269,8 @@ void rtForgetModuleInstancesOfEpoch(uint64_t epoch) {
             run.epoch = 0;
         }
     };
-    forgetIn(t_inst);
-    for (auto& [slot, table] : t_realmInst) {
+    forgetIn(t_modTls.inst);
+    for (auto& [slot, table] : t_modTls.realmInst) {
         if (table) forgetIn(*table);
     }
 }
@@ -270,24 +284,25 @@ bool rtRunEntryForEveryRealm(void (*entry)()) {
             rtTls()->module_deltas = active().deltas;
         }
     } restore{saved};
-    t_active = &t_inst;
-    rtTls()->module_deltas = t_inst.deltas;
-    const size_t before = t_inst.runs.size();
+    t_active = &t_modTls.inst;
+    rtTls()->module_deltas = t_modTls.inst.deltas;
+    const size_t before = t_modTls.inst.runs.size();
     rtCallModuleEntry(entry);
-    if (t_inst.runs.size() == before) return false;
-    t_sharedSlots.push_back(t_inst.runs[before].slot);
-    for (auto& [slot, table] : t_realmInst) {
+    if (t_modTls.inst.runs.size() == before) return false;
+    t_modTls.sharedSlots.push_back(t_modTls.inst.runs[before].slot);
+    for (auto& [slot, table] : t_modTls.realmInst) {
         if (table) adoptSharedSlots(*table);
     }
     return true;
 }
 
 void rtTeardownThreadModuleInstances() {
-    t_sharedSlots.clear();
+    if (t_moduleInstGone) return;
+    t_modTls.sharedSlots.clear();
     rtTls()->module_deltas = nullptr;
     t_active = nullptr;
-    t_realmInst.clear();
-    t_inst.clear();
+    t_modTls.realmInst.clear();
+    t_modTls.inst.clear();
     rtIcHotClearThread();
 }
 

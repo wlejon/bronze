@@ -248,7 +248,7 @@ bool HostClass::isInstance(Value val) const {
 // pointer a cell carries stays valid as long as any cell does.
 void* HostClass::unwrap(Value val) const {
     const void* brand = nullptr;
-    void* data = runtime::rtHandleDataAndBrand(val, &brand);
+    void* data = runtime::rtHandleDataAndBrand(val, &brand, /*requireHostClass=*/true);
     if (!data) return nullptr;
     for (const auto* c = static_cast<const HostClass*>(brand); c; c = c->base_.load(std::memory_order_acquire)) {
         if (c == this) return data;

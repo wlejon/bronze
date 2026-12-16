@@ -345,11 +345,16 @@ uint64_t toUint64(Value v) {
     if (v.isBigInt()) {
         uint64_t bits = 0;
         if (runtime::rtBigIntToRawBits64(v, bits)) return bits;
-        return static_cast<uint64_t>(runtime::rtBigIntToNumber(v));
+        double d = runtime::rtBigIntToNumber(v);
+        if (!std::isfinite(d) || d <= 0.0) return 0;
+        if (d >= 18446744073709551616.0) return std::numeric_limits<uint64_t>::max();
+        return static_cast<uint64_t>(d);
     }
     if (v.isNumber()) {
         double d = v.asNumber();
-        if (!std::isnan(d)) return static_cast<uint64_t>(d);
+        if (!std::isfinite(d) || d <= 0.0) return 0;
+        if (d >= 18446744073709551616.0) return std::numeric_limits<uint64_t>::max();
+        return static_cast<uint64_t>(d);
     }
     return 0;
 }
@@ -358,11 +363,18 @@ int64_t toInt64(Value v) {
     if (v.isBigInt()) {
         uint64_t bits = 0;
         if (runtime::rtBigIntToRawBits64(v, bits)) return static_cast<int64_t>(bits);
-        return static_cast<int64_t>(runtime::rtBigIntToNumber(v));
+        double d = runtime::rtBigIntToNumber(v);
+        if (!std::isfinite(d)) return 0;
+        if (d <= -9223372036854775808.0) return std::numeric_limits<int64_t>::min();
+        if (d >= 9223372036854775808.0) return std::numeric_limits<int64_t>::max();
+        return static_cast<int64_t>(d);
     }
     if (v.isNumber()) {
         double d = v.asNumber();
-        if (!std::isnan(d)) return static_cast<int64_t>(d);
+        if (!std::isfinite(d)) return 0;
+        if (d <= -9223372036854775808.0) return std::numeric_limits<int64_t>::min();
+        if (d >= 9223372036854775808.0) return std::numeric_limits<int64_t>::max();
+        return static_cast<int64_t>(d);
     }
     return 0;
 }

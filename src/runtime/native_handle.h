@@ -78,14 +78,15 @@ const void* rtHandleClassTag(Value handle);
 // class tag has, so rtHandleClassTag never answers a brand and
 // bronze_native_handle_data never takes one for a NativeClassInfo.
 Value rtMakeBrandedHandle(void* data, HandleDestructor dtor, Finalize when, Value prototype,
-                          const void* brand);
+                          const void* brand, bool opaqueBrand = false);
 // The host brand the cell was made with, or nullptr for a non-handle or a
 // handle without one.
 const void* rtHandleBrand(Value handle);
-// rtHandleData and rtHandleBrand in one look at the cell (a host class's
-// unwrap): the data pointer exactly as rtHandleData answers it, and the
-// brand through `brand` (nullptr whenever the data is).
-void* rtHandleDataAndBrand(Value handle, const void** brand);
+// rtHandleData and rtHandleBrand in one look at the cell: the data pointer
+// exactly as rtHandleData answers it, and the brand through `brand` (nullptr
+// whenever the data is). When `requireHostClass` is true, rejects opaque
+// `makeBrandedHandle` brands so `HostClass::unwrap` never dereferences non-HostClass pointers.
+void* rtHandleDataAndBrand(Value handle, const void** brand, bool requireHostClass = false);
 
 // `dtor(data)` when `cell` dies, through the same registry the handles use.
 // The cell may be ANY heap object (the external buffers register their

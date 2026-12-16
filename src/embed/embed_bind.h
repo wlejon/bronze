@@ -548,10 +548,14 @@ uint64_t freeFnThunk(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     });
 }
 
+template <HostClass* P> struct IsNonNullHostClassPtr : std::true_type {};
+template <> struct IsNonNullHostClassPtr<nullptr> : std::false_type {};
+template <HostClass* P> inline constexpr bool kIsNonNullHostClassPtr = IsNonNullHostClassPtr<P>::value;
+
 template <typename T, HostClass* HcPtr>
 T* unwrapSelf(uint64_t thisBits) {
     HostClass& hc = []() -> HostClass& {
-        if constexpr (HcPtr != nullptr) {
+        if constexpr (kIsNonNullHostClassPtr<HcPtr>) {
             return *HcPtr;
         } else {
             return ClassTraits<T>::hostClass();
@@ -574,14 +578,17 @@ uint64_t methodThunk(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
     static_assert(std::is_base_of_v<typename Traits::Class, T>,
                   "Method does not belong to bound class");
     return invokeGuarded<Traits::isNoexcept>([&]() -> uint64_t {
+        volatile uint64_t keepThis = thisBits;
         T* self = unwrapSelf<T, HcPtr>(thisBits);
         auto args = decodeArgs<RequireAllArgs, typename Traits::Params>(
             argc, argv, std::make_index_sequence<Traits::arity>{});
-        return encodeReturn<typename Traits::Return>([&]() {
+        const uint64_t ret = encodeReturn<typename Traits::Return>([&]() {
             return std::apply(
                 [self](auto&... a) { return (self->*MethodPtr)(a.get()...); },
                 args);
         });
+        (void)keepThis;
+        return ret;
     });
 }
 
@@ -603,10 +610,12 @@ uint64_t fieldSetThunk(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
     static_assert(std::is_base_of_v<typename FTraits::Class, T>,
                   "Field does not belong to bound class");
     return invokeGuarded<false>([&]() -> uint64_t {
+        volatile uint64_t keepThis = thisBits;
         T* self = unwrapSelf<T, HcPtr>(thisBits);
         Value v = argc > 0 ? Value::fromRawBits(argv[0]) : undefined();
         ArgStorage<typename FTraits::Value> decoded(v);
         self->*FieldPtr = decoded.get();
+        (void)keepThis;
         return undefined().rawBits();
     });
 }
@@ -615,14 +624,19 @@ template <typename T, typename... Args>
 Value constructInstance(HostClass& hc, std::span<const Value> args) {
     return Value::fromRawBits(invokeGuarded<false>([&]() -> uint64_t {
         uint64_t rawArgs[kFastInlineArgs];
+        std::vector<Persistent> rootedArgs;
         std::vector<uint64_t> heapArgs;
         const uint64_t* argv = nullptr;
         if (args.size() <= kFastInlineArgs) {
             for (size_t i = 0; i < args.size(); ++i) rawArgs[i] = args[i].rawBits();
             argv = rawArgs;
         } else {
+            rootedArgs.reserve(args.size());
             heapArgs.resize(args.size());
-            for (size_t i = 0; i < args.size(); ++i) heapArgs[i] = args[i].rawBits();
+            for (size_t i = 0; i < args.size(); ++i) {
+                rootedArgs.emplace_back(args[i]);
+                heapArgs[i] = args[i].rawBits();
+            }
             argv = heapArgs.data();
         }
         auto decoded = decodeArgs<false, std::tuple<Args...>>(
@@ -721,7 +735,8 @@ inline NamespaceBinding bindNamespace(Value targetObj, std::string_view nsName =
 template <typename T, HostClass* HcPtr = nullptr>
 class ClassBinding {
 public:
-    static constexpr bool kHasStaticHostClass = (HcPtr != nullptr) || HasClassTraits<T>;
+    static constexpr bool kHasStaticHostClass =
+        detail::kIsNonNullHostClassPtr<HcPtr> || HasClassTraits<T>;
 
     ClassBinding(HostClass& hc, const char* name, bool global = true)
         : hc_(hc), name_(name), global_(global) {}

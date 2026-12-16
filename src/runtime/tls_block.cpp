@@ -16,6 +16,8 @@
 #include "runtime/rt_state.h"
 #include "runtime/stack_locals.h"
 
+#include <brass/gc/fiber.hpp>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -312,7 +314,11 @@ BRONZE_NOINLINE void bronze_tls_enter_slow(uintptr_t cur_sp) {
         // on (bounds misread, or a stack the limit was not computed for), and
         // the entry gets the reserve below where it stands.
         uintptr_t low = 0, high = 0;
-        threadStackBounds(low, high);
+        if (auto* f = brass::gc::Fiber::current()) {
+            f->stack_bounds(low, high);
+        } else {
+            threadStackBounds(low, high);
+        }
         const bool own = low < cur_sp && cur_sp <= high && limit == rtStackLimitFor(low, high);
         if (!own) {
             limit = cur_sp > kStackReserveBytes ? cur_sp - kStackReserveBytes : 0;

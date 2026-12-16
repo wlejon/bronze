@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "abi/bronze_abi_handle.h"
@@ -32,8 +33,28 @@ struct PendingFinalizer {
     void* data;
     HandleDestructor dtor;
 };
-thread_local std::vector<PendingFinalizer> g_pendingFinalizers;
+const std::thread::id g_finMainThreadId = std::this_thread::get_id();
+thread_local bool g_finalizersGone = false;
 thread_local bool g_drainingFinalizers = false;
+
+struct FinalizerTls {
+    std::vector<PendingFinalizer> pending;
+    ~FinalizerTls() {
+        if (std::this_thread::get_id() != g_finMainThreadId && !g_drainingFinalizers) {
+            g_drainingFinalizers = true;
+            while (!pending.empty()) {
+                std::vector<PendingFinalizer> batch;
+                batch.swap(pending);
+                for (size_t i = 0; i < batch.size(); ++i) {
+                    batch[i].dtor(batch[i].data);
+                }
+            }
+            g_drainingFinalizers = false;
+        }
+        g_finalizersGone = true;
+    }
+};
+thread_local FinalizerTls g_finalizerTls;
 
 // The bare handle cells' own root shape. Null prototype on purpose, like the
 // namespace objects' root shapes: a bare handle shares no transition tree
@@ -65,6 +86,11 @@ constexpr uint32_t kSlotRealm = 4;
 // rather than a native class tag. Both are pointers to objects of at least
 // 2-byte alignment, so bit 0 is free in either.
 constexpr uint64_t kHostBrandBit = BRONZE_ABI_HOST_BRAND_BIT;
+// Distinguishes opaque `embed::makeBrandedHandle` tags from `embed::HostClass*`
+// tags while keeping the top 16 bits zero (non-pointer to the NaN-boxed GC) and
+// keeping `HostClass* | kHostBrandBit` identical for JIT fast-path checks.
+constexpr uint64_t kOpaqueBrandBit = uint64_t{1} << 47;
+constexpr uint64_t kBrandBitsMask = kHostBrandBit | kOpaqueBrandBit;
 static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kHandleSlotCount * sizeof(uint64_t) == BRONZE_ABI_HANDLE_SIZE_BYTES);
 static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kSlotData * sizeof(uint64_t) == BRONZE_ABI_HANDLE_DATA_OFF);
 static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kSlotDestructor * sizeof(uint64_t) == BRONZE_ABI_HANDLE_DTOR_OFF);
@@ -85,7 +111,11 @@ void runInSweep(void* data, void* dtor) {
 void runDeferred(void* data, void* dtor) {
     // Queued for the drain. Only the host pair survives, which is what
     // licenses the destructor to do anything it likes later.
-    g_pendingFinalizers.push_back({data, reinterpret_cast<HandleDestructor>(dtor)});
+    if (g_finalizersGone) {
+        reinterpret_cast<HandleDestructor>(dtor)(data);
+        return;
+    }
+    g_finalizerTls.pending.push_back({data, reinterpret_cast<HandleDestructor>(dtor)});
 }
 
 void registerFinalizer(Heap& heap, HeapObjectHeader* cell, void* data, HandleDestructor dtor,
@@ -223,14 +253,17 @@ void* rtHandleData(Value handle) {
     return cellDataInThisRealm(obj);
 }
 
-void* rtHandleDataAndBrand(Value handle, const void** brand) {
+void* rtHandleDataAndBrand(Value handle, const void** brand, bool requireHostClass) {
     *brand = nullptr;
     ObjectHeader* obj = handleCell(handle);
     if (!obj) return nullptr;
     void* data = cellDataInThisRealm(obj);
     if (!data) return nullptr;
     const uint64_t tag = obj->internalSlot(kSlotClassTag).rawBits();
-    if (tag & kHostBrandBit) *brand = reinterpret_cast<const void*>(static_cast<uintptr_t>(tag & ~kHostBrandBit));
+    if (tag & kHostBrandBit) {
+        if (requireHostClass && (tag & kOpaqueBrandBit)) return nullptr;
+        *brand = reinterpret_cast<const void*>(static_cast<uintptr_t>(tag & ~kBrandBitsMask));
+    }
     return data;
 }
 
@@ -245,12 +278,13 @@ const void* rtHandleClassTag(Value handle) {
 }
 
 Value rtMakeBrandedHandle(void* data, HandleDestructor dtor, Finalize when, Value prototype,
-                          const void* brand) {
+                          const void* brand, bool opaqueBrand) {
     const auto bits = reinterpret_cast<uintptr_t>(brand);
-    if (bits == 0 || (bits & kHostBrandBit) != 0) {
+    if (bits == 0 || (bits & kBrandBitsMask) != 0) {
         fatal("native handle: a host brand must be a non-null pointer to a 2-byte-aligned object");
     }
-    return rtMakeHandle(data, dtor, when, prototype, reinterpret_cast<const void*>(bits | kHostBrandBit));
+    const uint64_t tagged = static_cast<uint64_t>(bits) | kHostBrandBit | (opaqueBrand ? kOpaqueBrandBit : 0ULL);
+    return rtMakeHandle(data, dtor, when, prototype, reinterpret_cast<const void*>(static_cast<uintptr_t>(tagged)));
 }
 
 const void* rtHandleBrand(Value handle) {
@@ -258,7 +292,7 @@ const void* rtHandleBrand(Value handle) {
     if (!obj) return nullptr;
     const uint64_t tag = obj->internalSlot(kSlotClassTag).rawBits();
     if ((tag & kHostBrandBit) == 0) return nullptr;
-    return reinterpret_cast<const void*>(static_cast<uintptr_t>(tag & ~kHostBrandBit));
+    return reinterpret_cast<const void*>(static_cast<uintptr_t>(tag & ~kBrandBitsMask));
 }
 
 void rtRegisterHeapFinalizer(Heap& heap, HeapObjectHeader* cell, void* data,
@@ -276,20 +310,20 @@ void rtDrainFinalizers() {
     // allocate, collect, and thereby queue more, and it may itself reach
     // drainMicrotasks — the inner drain returns and the loop below, draining
     // by swap, picks up whatever got appended.
-    if (g_drainingFinalizers) return;
+    if (g_finalizersGone || g_drainingFinalizers) return;
     g_drainingFinalizers = true;
     struct Guard {
         ~Guard() { g_drainingFinalizers = false; }
     } guard;
-    while (!g_pendingFinalizers.empty()) {
+    while (!g_finalizerTls.pending.empty()) {
         std::vector<PendingFinalizer> batch;
-        batch.swap(g_pendingFinalizers);
+        batch.swap(g_finalizerTls.pending);
         for (size_t i = 0; i < batch.size(); ++i) {
             batch[i].dtor(batch[i].data);
         }
     }
 }
 
-bool rtFinalizersPending() { return !g_pendingFinalizers.empty(); }
+bool rtFinalizersPending() { return !g_finalizersGone && !g_finalizerTls.pending.empty(); }
 
 }  // namespace bronze::runtime

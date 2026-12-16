@@ -1028,6 +1028,8 @@ static void releaseThreadDynamicModules() {
 void rtTeardownThreadState() {
     g_userProtoCache.invalidate();
     rtClearThreadAsyncAtomicsWaiters();
+    rtTeardownThreadRealms();
+    rtDrainFinalizers();
     rtForgetPublishedCells();
     g_plainObjectShape = nullptr;
     bronze_tls_block_addr()->plain_shape = 0;

@@ -134,15 +134,42 @@ struct AsyncEntry {
     std::shared_ptr<WaiterNode> node;
 };
 
-thread_local std::vector<AsyncEntry> t_asyncWaiters;
-thread_local std::vector<std::pair<Value, bool>> t_settlingWaiters;
-thread_local std::shared_ptr<AsyncWakeHandle> t_asyncWake;
-thread_local bool t_asyncRootsRegistered = false;
+struct AsyncWaiterTls {
+    std::vector<AsyncEntry> waiters;
+    std::vector<std::pair<Value, bool>> settling;
+    std::shared_ptr<AsyncWakeHandle> wake;
+    bool rootsRegistered = false;
+    bool destroyed = false;
+
+    void clear() noexcept {
+        if (destroyed) return;
+        wake.reset();
+        settling.clear();
+        if (waiters.empty()) return;
+        WaitTable& wt = waitTable();
+        std::lock_guard<std::mutex> lock(wt.mu);
+        for (const AsyncEntry& entry : waiters) {
+            removeWaiterLocked(wt, entry.node);
+        }
+        waiters.clear();
+    }
+    ~AsyncWaiterTls() {
+        clear();
+        destroyed = true;
+    }
+};
+
+thread_local AsyncWaiterTls t_asyncTls;
+#define t_asyncWaiters (t_asyncTls.waiters)
+#define t_settlingWaiters (t_asyncTls.settling)
+#define t_asyncWake (t_asyncTls.wake)
+#define t_asyncRootsRegistered (t_asyncTls.rootsRegistered)
 
 void ensureAsyncWaiterRoots() {
     if (t_asyncRootsRegistered) return;
     t_asyncRootsRegistered = true;
     rtHeap().add_root_source([](const Heap::RootVisitor& visit) {
+        if (t_asyncTls.destroyed) return;
         for (AsyncEntry& entry : t_asyncWaiters) visit(entry.promise);
         for (auto& s : t_settlingWaiters) visit(s.first);
     });
@@ -522,6 +549,7 @@ Value rtAtomicsWaitAsync(Value viewVal, Value indexVal, Value expectedVal, Value
     auto* ta = view.get().asObject<TypedArrayHeader>();
     if (target.index >= ta->length) return rtThrowRangeError("Invalid atomic access index");
     auto* buf = ta->buffer.asObject<ArrayBufferHeader>();
+    const uint64_t extBits = buf->externalPtrBits;
     const uint32_t width = target.isBigInt ? 8u : 4u;
     const void* addr = buf->data() + ta->byteOffset + static_cast<size_t>(target.index) * width;
 
@@ -530,7 +558,7 @@ Value rtAtomicsWaitAsync(Value viewVal, Value indexVal, Value expectedVal, Value
     auto node = std::make_shared<WaiterNode>();
     node->kind = WaiterKind::Async;
     node->addr = addr;
-    node->block = rtFindSharedStore(buf->externalPtrBits);
+    node->block = rtFindSharedStore(extBits);
     node->wake = t_asyncWake;
     node->hasDeadline = target.hasDeadline;
     node->deadline =
@@ -604,15 +632,7 @@ void rtDrainAsyncAtomicsWaiters() {
 }
 
 void rtClearThreadAsyncAtomicsWaiters() noexcept {
-    rtSetAtomicsWaitWakeCallback(nullptr, nullptr);
-    t_settlingWaiters.clear();
-    if (t_asyncWaiters.empty()) return;
-    WaitTable& wt = waitTable();
-    std::lock_guard<std::mutex> lock(wt.mu);
-    for (const AsyncEntry& entry : t_asyncWaiters) {
-        removeWaiterLocked(wt, entry.node);
-    }
-    t_asyncWaiters.clear();
+    t_asyncTls.clear();
 }
 
 void rtWakeAllSyncAtomicsWaiters() noexcept {

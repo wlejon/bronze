@@ -233,13 +233,42 @@ int revalidateHeldAccess(bool force) {
     }
     int revoked = 0;
     for (const Probe& p : mine) {
-        // Asked, and revoked, inside the realm that holds it.
-        Realm* realm = rtRealmForSlot(p.realm);
-        const bool enter = realm && p.realm != rtCurrentRealmSlot();
-        if (enter) enterRealm(realm);
-        std::string refused = ask(p.kind, p.subject, /*held=*/true);
-        if (refused.empty()) {
-            if (enter) exitRealm();
+        // Asked, and revoked, inside the realm that holds it. If the realm was
+        // already destroyed (p.realm != 0 && !realm), skip asking an unrelated realm
+        // and revoke the orphaned grant cleanly.
+        Realm* realm = p.realm != 0 ? rtRealmForSlot(p.realm) : nullptr;
+        std::string refused;
+        if (p.realm != 0 && !realm) {
+            refused = "realm destroyed";
+        } else {
+            struct RealmGuard {
+                bool entered = false;
+                explicit RealmGuard(Realm* r, uint32_t slot) {
+                    if (r && slot != rtCurrentRealmSlot()) {
+                        enterRealm(r);
+                        entered = true;
+                    }
+                }
+                ~RealmGuard() {
+                    if (entered) exitRealm();
+                }
+            } guard(realm, p.realm);
+            refused = ask(p.kind, p.subject, /*held=*/true);
+            if (refused.empty()) continue;
+            std::function<void(const std::string&)> revoke;
+            {
+                Ledger& l = ledger();
+                std::lock_guard lock(l.mu);
+                auto it = l.entries.find(p.id);
+                if (it != l.entries.end()) {
+                    revoke = std::move(it->second.revoke);
+                    l.entries.erase(it);
+                }
+            }
+            if (revoke) {  // else closed by an earlier revoke
+                ++revoked;
+                revoke(refused);
+            }
             continue;
         }
         std::function<void(const std::string&)> revoke;
@@ -252,11 +281,10 @@ int revalidateHeldAccess(bool force) {
                 l.entries.erase(it);
             }
         }
-        if (revoke) {  // else closed by an earlier revoke
+        if (revoke) {
             ++revoked;
             revoke(refused);
         }
-        if (enter) exitRealm();
     }
     return revoked;
 }

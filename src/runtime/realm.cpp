@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -31,8 +32,8 @@
 
 namespace bronze {
 
-static thread_local std::vector<Realm*> g_realmStack;
-static thread_local std::vector<Realm*> g_liveRealms;
+static const std::thread::id g_realmMainThreadId = std::this_thread::get_id();
+static thread_local bool g_realmTlsGone = false;
 static thread_local Realm* g_defaultRealm = nullptr;
 // The realm whose module instances activateTopRealm last made active.
 static thread_local const Realm* g_activeRealm = nullptr;
@@ -41,15 +42,27 @@ static thread_local const Realm* g_activeRealm = nullptr;
 // once destroyed (a slot is never handed out twice, so a function or handle
 // of a destroyed realm can never be taken for a later realm's). Slot 0 is
 // "no realm".
-static thread_local std::vector<Realm*> g_slotRealms;
+struct RealmTls {
+    std::vector<Realm*> realmStack;
+    std::vector<Realm*> liveRealms;
+    std::vector<Realm*> slotRealms;
+
+    ~RealmTls() {
+        if (std::this_thread::get_id() != g_realmMainThreadId) {
+            rtTeardownThreadRealms();
+        }
+        g_realmTlsGone = true;
+    }
+};
+static thread_local RealmTls g_realmTls;
 
 static void assignSlot(Realm* r) {
-    if (g_slotRealms.empty()) g_slotRealms.push_back(nullptr);
-    if (g_slotRealms.size() > kMaxRealmSlot) {
+    if (g_realmTls.slotRealms.empty()) g_realmTls.slotRealms.push_back(nullptr);
+    if (g_realmTls.slotRealms.size() > kMaxRealmSlot) {
         fatal("realm: more realms were made on this thread than a slot can name");
     }
-    r->setSlot(static_cast<uint32_t>(g_slotRealms.size()));
-    g_slotRealms.push_back(r);
+    r->setSlot(static_cast<uint32_t>(g_realmTls.slotRealms.size()));
+    g_realmTls.slotRealms.push_back(r);
 }
 
 // The TLS block's copy of rtCurrentRealmSlot (bronze_abi_tls.h, realm_slot),
@@ -60,7 +73,7 @@ static void assignSlot(Realm* r) {
 // and the thread's teardown. A stale copy that matched a callee's slot would
 // run that callee outside its realm, which is why there is no other writer.
 static uint32_t currentRealmSlotOf() noexcept {
-    if (!g_realmStack.empty()) return g_realmStack.back()->slot();
+    if (!g_realmTlsGone && !g_realmTls.realmStack.empty()) return g_realmTls.realmStack.back()->slot();
     return g_defaultRealm ? g_defaultRealm->slot() : 0;
 }
 
@@ -71,7 +84,7 @@ static void syncTlsRealmSlot() noexcept { runtime::rtTls()->realm_slot = current
 // instance of every module entered in it (module_instance.cpp). The default
 // realm keeps the thread's own table (realm slot 0 there).
 static void activateTopRealm() {
-    Realm* top = g_realmStack.empty() ? g_defaultRealm : g_realmStack.back();
+    Realm* top = (!g_realmTlsGone && !g_realmTls.realmStack.empty()) ? g_realmTls.realmStack.back() : g_defaultRealm;
     g_activeRealm = top;
     runtime::rtActivateRealmModuleInstances(top && top != g_defaultRealm ? top->slot() : 0);
     syncTlsRealmSlot();
@@ -89,18 +102,19 @@ static const int g_realmStackLocal = [] {  // NOLINT: registered for its effect
             box = new std::vector<Realm*>();
             *slot = box;
         }
-        box->swap(g_realmStack);
+        if (!g_realmTlsGone) box->swap(g_realmTls.realmStack);
     };
     local.restore = [](void** slot, bool fresh) {
+        if (g_realmTlsGone) return;
         auto* box = static_cast<std::vector<Realm*>*>(*slot);
         if (fresh || box == nullptr) {
-            g_realmStack.clear();
+            g_realmTls.realmStack.clear();
         } else {
-            box->swap(g_realmStack);
+            box->swap(g_realmTls.realmStack);
         }
         // Only a change of the active realm costs anything: a switch between
         // stacks running the same realm (or none) keeps its caches.
-        const Realm* top = g_realmStack.empty() ? g_defaultRealm : g_realmStack.back();
+        const Realm* top = g_realmTls.realmStack.empty() ? g_defaultRealm : g_realmTls.realmStack.back();
         if (top != g_activeRealm) {
             const uint32_t prevSlot = g_activeRealm ? g_activeRealm->slot() : 0;
             activateTopRealm();
@@ -132,7 +146,8 @@ CalleeRealmScope::~CalleeRealmScope() {
 
 bool rtRealmSlotInCurrentGroup(uint32_t slot) noexcept {
     if (slot == 0) return true;
-    const Realm* current = !g_realmStack.empty() ? g_realmStack.back() : g_defaultRealm;
+    if (g_realmTlsGone) return false;
+    const Realm* current = !g_realmTls.realmStack.empty() ? g_realmTls.realmStack.back() : g_defaultRealm;
     if (!current) return false;
     if (slot == current->slot()) return true;
     const Realm* owner = rtRealmForSlot(slot);
@@ -140,12 +155,12 @@ bool rtRealmSlotInCurrentGroup(uint32_t slot) noexcept {
 }
 
 Realm* rtRealmForSlot(uint32_t slot) noexcept {
-    if (slot == 0 || slot >= g_slotRealms.size()) return nullptr;
-    return g_slotRealms[slot];
+    if (g_realmTlsGone || slot == 0 || slot >= g_realmTls.slotRealms.size()) return nullptr;
+    return g_realmTls.slotRealms[slot];
 }
 
 bool rtRealmSlotDestroyed(uint32_t slot) noexcept {
-    return slot != 0 && slot < g_slotRealms.size() && g_slotRealms[slot] == nullptr;
+    return !g_realmTlsGone && slot != 0 && slot < g_realmTls.slotRealms.size() && g_realmTls.slotRealms[slot] == nullptr;
 }
 
 static const char* const kGlobalObjectNames[] = {
@@ -186,8 +201,9 @@ static bool isPinnedGlobalName(std::string_view name) {
 }
 
 void rtPinLockedGlobals() {
+    if (g_realmTlsGone) return;
     ShadowStackFrame frame;
-    for (Realm* r : g_liveRealms) {
+    for (Realm* r : g_realmTls.liveRealms) {
         if (r == nullptr) continue;
         Rooted<Value> glob{r->globalObject()};
         if (!glob.get().isObject()) continue;
@@ -346,7 +362,7 @@ Realm* rtDefaultRealm() {
         runtime::rtArmThreadTeardown();
         auto* r = new Realm(/*deferInit=*/true);
         g_defaultRealm = r;
-        g_liveRealms.push_back(r);
+        g_realmTls.liveRealms.push_back(r);
         assignSlot(r);
         syncTlsRealmSlot();
         runtime::rtAdoptPreRealmHostGlobals(*r);
@@ -357,21 +373,21 @@ Realm* rtDefaultRealm() {
 }
 
 Realm* rtHostGlobalRealm() {
-    if (!g_realmStack.empty()) return g_realmStack.back();
+    if (!g_realmTlsGone && !g_realmTls.realmStack.empty()) return g_realmTls.realmStack.back();
     return g_defaultRealm;
 }
 
 Realm* rtRealmOfGlobal(Value glob) {
-    if (!glob.isObject()) return nullptr;
-    for (Realm* r : g_liveRealms) {
+    if (g_realmTlsGone || !glob.isObject()) return nullptr;
+    for (Realm* r : g_realmTls.liveRealms) {
         if (r && r->globalObject().rawBits() == glob.rawBits()) return r;
     }
     return nullptr;
 }
 
 Realm* rtCurrentRealm() {
-    if (!g_realmStack.empty()) {
-        return g_realmStack.back();
+    if (!g_realmTlsGone && !g_realmTls.realmStack.empty()) {
+        return g_realmTls.realmStack.back();
     }
     return rtDefaultRealm();
 }
@@ -381,7 +397,7 @@ Realm* rtCreateRealm(Value customGlobal) {
     Rooted<Value> rootCustom{customGlobal};
     (void)rtDefaultRealm();
     auto* realm = new Realm(/*deferInit=*/true);
-    g_liveRealms.push_back(realm);
+    g_realmTls.liveRealms.push_back(realm);
     assignSlot(realm);
     realm->initGlobalObject(rootCustom.get());
     return realm;
@@ -402,23 +418,23 @@ void rtAddRealmDestroyHook(RealmDestroyHook hook) {
 }
 
 void rtDestroyRealm(Realm* realm) {
-    if (!realm || realm == g_defaultRealm) return;
+    if (g_realmTlsGone || !realm || realm == g_defaultRealm) return;
     std::vector<RealmDestroyHook> hooks;
     {
         std::lock_guard<std::mutex> lock(g_realmDestroyHooksMu);
         hooks = realmDestroyHooks();
     }
     for (RealmDestroyHook hook : hooks) hook(realm);
-    bool wasActive = (!g_realmStack.empty() && g_realmStack.back() == realm);
-    std::erase(g_realmStack, realm);
+    bool wasActive = (!g_realmTls.realmStack.empty() && g_realmTls.realmStack.back() == realm);
+    std::erase(g_realmTls.realmStack, realm);
     // A suspended stack (a compartment's fiber) may have it entered too.
     runtime::forEachSwitchedStackLocal(g_realmStackLocal, [realm](void* box) {
         if (box) std::erase(*static_cast<std::vector<Realm*>*>(box), realm);
     });
     if (g_activeRealm == realm) g_activeRealm = nullptr;
-    std::erase(g_liveRealms, realm);
+    std::erase(g_realmTls.liveRealms, realm);
     const uint32_t slot = realm->slot();
-    if (slot != 0 && slot < g_slotRealms.size()) g_slotRealms[slot] = nullptr;
+    if (slot != 0 && slot < g_realmTls.slotRealms.size()) g_realmTls.slotRealms[slot] = nullptr;
     if (wasActive) activateTopRealm();
     // Its module instances (environments, caches) and its function
     // singletons go with it; nothing of it can run again, since a call into
@@ -432,18 +448,18 @@ void rtDestroyRealm(Realm* realm) {
 }
 
 void rtEnterRealm(Realm* realm) {
-    if (!realm) return;
+    if (!realm || g_realmTlsGone) return;
     const uint32_t prevSlot = currentRealmSlotOf();
-    g_realmStack.push_back(realm);
+    g_realmTls.realmStack.push_back(realm);
     activateTopRealm();
     runtime::rtInvalidateGlobalCaches();
     if (currentRealmSlotOf() != prevSlot) runtime::rtInvalidateModuleFnSlots();
 }
 
 void rtExitRealm() {
-    if (!g_realmStack.empty()) {
+    if (!g_realmTlsGone && !g_realmTls.realmStack.empty()) {
         const uint32_t prevSlot = currentRealmSlotOf();
-        g_realmStack.pop_back();
+        g_realmTls.realmStack.pop_back();
         activateTopRealm();
         runtime::rtInvalidateGlobalCaches();
         if (currentRealmSlotOf() != prevSlot) runtime::rtInvalidateModuleFnSlots();
@@ -451,7 +467,8 @@ void rtExitRealm() {
 }
 
 void rtVisitRealmRoots(const Heap::RootVisitor& visit) {
-    for (Realm* r : g_liveRealms) {
+    if (g_realmTlsGone) return;
+    for (Realm* r : g_realmTls.liveRealms) {
         if (r) {
             r->visitRoots(visit);
         }
@@ -579,18 +596,32 @@ void rtDefineLazyHostGlobalOnRealm(Realm* r, const std::string& name) {
 }
 
 void rtTeardownThreadRealms() {
-    g_realmStack.clear();
-    g_realmStack.shrink_to_fit();
+    if (g_realmTlsGone) return;
+    auto live = std::move(g_realmTls.liveRealms);
+    g_realmTls.liveRealms.clear();
+    g_realmTls.liveRealms.shrink_to_fit();
+    if (!live.empty()) {
+        std::vector<RealmDestroyHook> hooks;
+        {
+            std::lock_guard<std::mutex> lock(g_realmDestroyHooksMu);
+            hooks = realmDestroyHooks();
+        }
+        for (Realm* r : live) {
+            if (!r) continue;
+            for (RealmDestroyHook hook : hooks) hook(r);
+            runtime::rtReleaseRealmModuleInstances(r->slot());
+        }
+    }
+    g_realmTls.realmStack.clear();
+    g_realmTls.realmStack.shrink_to_fit();
     g_defaultRealm = nullptr;
     g_activeRealm = nullptr;
     syncTlsRealmSlot();
-    g_slotRealms.clear();
-    g_slotRealms.shrink_to_fit();
-    for (Realm* r : g_liveRealms) {
+    g_realmTls.slotRealms.clear();
+    g_realmTls.slotRealms.shrink_to_fit();
+    for (Realm* r : live) {
         delete r;
     }
-    g_liveRealms.clear();
-    g_liveRealms.shrink_to_fit();
 }
 
 }  // namespace bronze

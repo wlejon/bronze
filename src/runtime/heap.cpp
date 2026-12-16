@@ -109,6 +109,7 @@ bool envIsOn(const char* name) {
 // the collector was on the first thread that enabled it — collections by kind,
 // pause totals and maxima, and bytes allocated.
 struct GcLog {
+    std::mutex mu;
     bool enabled{false};
     bool atexitRegistered{false};
     const brass::gc::Heap* heap{nullptr};
@@ -117,6 +118,7 @@ struct GcLog {
 GcLog g_gcLog;
 
 void dumpGcLog() {
+    std::lock_guard<std::mutex> lock(g_gcLog.mu);
     if (!g_gcLog.enabled || !g_gcLog.heap) return;
     const brass::gc::HeapStats& st = g_gcLog.heap->stats();
     const auto total_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -272,9 +274,12 @@ Heap::Heap() : gc_(std::make_unique<brass::gc::Heap>(bronzeHeapConfig())) {
         runtime::elemCacheSweepIdent(0, UINTPTR_MAX);
     }
 
-    if (!g_gcLog.heap) {
-        g_gcLog.heap = gc_.get();
-        g_gcLog.start = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(g_gcLog.mu);
+        if (!g_gcLog.heap) {
+            g_gcLog.heap = gc_.get();
+            g_gcLog.start = std::chrono::steady_clock::now();
+        }
     }
     if (envIsOne("BRONZE_GC_LOG") || bronze::runtime::runtimeProfileEnabled()) {
         bronze::runtime::armGcLogReport();
@@ -283,6 +288,7 @@ Heap::Heap() : gc_(std::make_unique<brass::gc::Heap>(bronzeHeapConfig())) {
 
 namespace runtime {
 void armGcLogReport() {
+    std::lock_guard<std::mutex> lock(g_gcLog.mu);
     g_gcLog.enabled = true;
     if (!g_gcLog.atexitRegistered) {
         g_gcLog.atexitRegistered = true;
@@ -307,9 +313,12 @@ Heap::~Heap() {
         tls->barrier_val_span = 0;
         if (brass::gc::Heap::current() == gc_.get()) brass::gc::Heap::set_current(nullptr);
     }
-    if (g_gcLog.heap == gc_.get()) {
-        g_gcLog.enabled = false;
-        g_gcLog.heap = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_gcLog.mu);
+        if (g_gcLog.heap == gc_.get()) {
+            g_gcLog.enabled = false;
+            g_gcLog.heap = nullptr;
+        }
     }
     gc_detail::BarrierHeaps& barrier = gc_detail::t_barrierHeaps;
     for (uint32_t i = 0; i < barrier.count; ++i) {

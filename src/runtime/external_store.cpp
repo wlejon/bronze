@@ -217,6 +217,7 @@ Value rtCreateExternalArrayBuffer(uint8_t* bytes, uint32_t byteLength,
     ArrayBufferHeader* buf =
         ArrayBufferHeader::createExternal(rtHeap(), rtArrayBufferInstanceShape(), byteLength);
     buf->externalPtrBits = reinterpret_cast<uint64_t>(bytes);
+    Rooted<Value> bufRoot{Value::fromObject(buf)};
 
     ExternalStore* store = nullptr;
     bool fresh = false;
@@ -236,9 +237,10 @@ Value rtCreateExternalArrayBuffer(uint8_t* bytes, uint32_t byteLength,
         }
     }
     if (runRedundantDeleter) deleter(user, bytes);
+    buf = bufRoot.get().asObject<ArrayBufferHeader>();
     rtRegisterHeapFinalizer(&buf->object.header, store, dropBufferRef, Finalize::Deferred);
     if (fresh) noteNewStore(rtHeap(), store);
-    return Value::fromObject(buf);
+    return bufRoot.get();
 }
 
 void rtAttachNewExternalStore(Heap& heap, ArrayBufferHeader* buf, uint8_t* bytes, uint32_t byteLength) {
