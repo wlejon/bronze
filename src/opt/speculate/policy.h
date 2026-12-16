@@ -9,11 +9,16 @@
 
 namespace bronze::opt::speculate {
 
+// Whether the module entry point `fn` may be outlined into a non-entry `.body`
+// helper so the speculation step can build S / S+ and resume twins for it
+// while keeping the module entry point itself a thin init+call stub.
+bool entryMayOutlineForSpeculate(const il::Function& fn);
+
 // Whether `fn` may get a speculated copy at all: a definition lowering made
-// (not external, not already speculated or speculated from), not the module's
-// entry point (it runs once, and the backend names it `main`), not a
-// coroutine body (entered only through `coro.start`'s frame, and no resume
-// point may sit in one), with blocks.
+// (not external, not already speculated or speculated from), not a coroutine
+// body (entered only through `coro.start`'s frame, and no resume point may sit
+// in one), with blocks, and either non-entry or an entry point eligible for
+// outlining (entryMayOutlineForSpeculate).
 bool functionMaySpeculate(const il::Function& fn);
 
 // THE DIRECT-CALL CONVENTION S may use for a call it speculates on: whether

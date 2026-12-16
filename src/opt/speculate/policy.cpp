@@ -9,16 +9,29 @@
 
 namespace bronze::opt::speculate {
 
+bool entryMayOutlineForSpeculate(const il::Function& fn) {
+    if (!fn.isEntryPoint || fn.isExternal || fn.isSpeculated() || fn.isCoroutineBody() ||
+        fn.blocks.empty() || !fn.params.empty() || fn.returnType != il::Type::Void) {
+        return false;
+    }
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& inst : b.instructions) {
+            if (inst.op == il::Op::CoroStart || inst.op == il::Op::CoroSuspend) return false;
+        }
+    }
+    return true;
+}
+
 bool mayPlaceResumePoint(const il::Function& fn, BlockId block) {
     // A G with resume points is the function a leave lands in, so this is
     // asked of G as lowered (it is never speculated itself).
     if (block >= fn.blocks.size()) return false;
-    return il::canResumeIn(fn) && il::canResumeAt(fn, fn.blocks[block]);
+    return (il::canResumeIn(fn) || entryMayOutlineForSpeculate(fn)) && il::canResumeAt(fn, fn.blocks[block]);
 }
 
 bool functionMaySpeculate(const il::Function& fn) {
-    return !fn.isExternal && !fn.isSpeculated() && !fn.isEntryPoint && !fn.isCoroutineBody() &&
-           !fn.blocks.empty();
+    return !fn.isExternal && !fn.isSpeculated() && !fn.isCoroutineBody() && !fn.blocks.empty() &&
+           (!fn.isEntryPoint || entryMayOutlineForSpeculate(fn));
 }
 
 namespace {

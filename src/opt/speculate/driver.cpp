@@ -164,12 +164,59 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
     }
     if (cancelled() || plans.empty()) return stats;
 
+    // 1b. Outline any planned entry-point function into a non-entry `.body`
+    // helper so it can hold resume points and get speculated copies S / S+
+    // while `main` stays a thin Void entry stub calling it (redirected in
+    // step 4 to S+ or S).
+    for (FunctionPlan& plan : plans) {
+        const uint32_t m = plan.function;
+        if (!module.functions[m].isEntryPoint) continue;
+        const uint32_t bodyIdx = static_cast<uint32_t>(module.functions.size());
+        il::Function body = std::move(module.functions[m]);
+
+        il::Function stub;
+        stub.name = body.name;
+        stub.displayName = body.displayName;
+        stub.isExported = body.isExported;
+        stub.isEntryPoint = true;
+        stub.isStrict = body.isStrict;
+        stub.returnType = il::Type::Void;
+        stub.descFlags = body.descFlags;
+        stub.sourceFile = body.sourceFile;
+        stub.sourceBegin = body.sourceBegin;
+        stub.sourceEnd = body.sourceEnd;
+        stub.entrySlowSite = il::Instruction::kNoSlowSite;
+        stub.valueCount = 0;
+
+        il::Block entryBlock;
+        entryBlock.id = 0;
+        il::Instruction call;
+        call.op = il::Op::Call;
+        call.type = il::Type::Void;
+        call.result = il::kNoValue;
+        call.calleeIndex = bodyIdx;
+        entryBlock.instructions.push_back(std::move(call));
+        il::Instruction ret;
+        ret.op = il::Op::Ret;
+        ret.type = il::Type::Void;
+        entryBlock.instructions.push_back(std::move(ret));
+        stub.blocks.push_back(std::move(entryBlock));
+
+        body.name = stub.name + ".body";
+        body.isEntryPoint = false;
+        body.isExported = false;
+
+        module.functions[m] = std::move(stub);
+        module.functions.push_back(std::move(body));
+        plan.function = bodyIdx;
+    }
+
     // 2. Every S: cloned in plan order after the lowered functions, all of
     // them before any is rewritten. A rewrite appends the host imports it
     // interns (host_fast_call.cpp) to the module, so an S cloned after an
     // earlier one's rewrite would not land at the index the other rewrites
     // direct its calls to.
-    EntryMap entries(lowered);
+    EntryMap entries(module.functions.size());
     for (const FunctionPlan& plan : plans) {
         const uint32_t g = plan.function;
         entries.setSpeculated(g, cloneFunction(module, g, module.functions[g].name + options.nameSuffix));

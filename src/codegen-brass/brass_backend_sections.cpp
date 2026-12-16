@@ -255,7 +255,8 @@ std::unordered_map<std::string, std::string> emitFunctionDescriptors(
         std::string_view nameStr;
         if (!fn.displayName.empty()) {
             nameStr = fn.displayName;
-        } else if (uniqueNames[i] == "main" || logicalName == "main") {
+        } else if (uniqueNames[i] == "main" || logicalName == "main" ||
+                   (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) {
             nameStr = "";
         } else if (logicalName.rfind("__anon_fn", 0) == 0) {
             nameStr = "<anonymous>";

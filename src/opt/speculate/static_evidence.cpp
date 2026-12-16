@@ -707,7 +707,6 @@ void StaticEvidence::selectEligibleFunctions() {
     for (uint32_t f = 0; f < numFns; ++f) {
         const il::Function& fn = module_.functions[f];
         if (!functionMaySpeculate(fn)) continue;
-        if ((fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) continue;
         const uint32_t maxFnInsts = compactForJit_ ? 2800u : kMaxStaticFnInsts;
         const uint32_t fnInstCount = countInsts(fn);
         if (fnInstCount > maxFnInsts) continue;
@@ -717,6 +716,7 @@ void StaticEvidence::selectEligibleFunctions() {
         const LoopForest loops(cfg, dom);
         const bool hasLoops = !loops.loops().empty();
         if (hasLoops) fnHasLoops_[f] = 1;
+        if (!hasLoops && (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) continue;
         if (!hasLoops && (!allowNonLoopHelpers_ || compactForJit_ || fnInstCount < 20 || fnInstCount > 400)) continue;
 
         std::vector<const il::Instruction*> defs(fn.valueCount, nullptr);

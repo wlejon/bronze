@@ -188,6 +188,7 @@ il::Function::Heat Evidence::heat(uint32_t fn, uint64_t& entries) const {
 std::optional<FunctionPlan> Evidence::plan(uint32_t fnIndex) const {
     const il::Function& fn = module_.functions[fnIndex];
     if (!functionMaySpeculate(fn)) return std::nullopt;
+    if (liveTier2Conservative_ && fn.isEntryPoint) return std::nullopt;
     if (!isHot(fnIndex)) return std::nullopt;
     std::optional<StaticEvidence::FunctionFacts> staticFactsStorage;
     SiteRefs refs(module_, fn);

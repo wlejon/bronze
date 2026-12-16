@@ -12,10 +12,12 @@
 #include <cstdint>
 #include <vector>
 
+#include "abi/bronze_abi_layout.h"
 #include "il/effects.h"
 #include "opt/core/cfg.h"
 #include "opt/core/cfg_edit.h"
 #include "opt/core/loops.h"
+#include "opt/core/shape_key.h"
 #include "opt/core/uses.h"
 #include "opt/redundancy/location.h"
 #include "opt/repr/phases.h"
@@ -170,31 +172,66 @@ bool AllocSinker::trySink(BlockId allocBlock, size_t allocIdx, const il::Instruc
 
     std::sort(exitBlocks.begin(), exitBlocks.end());
 
-    // Every non-exit store must either run on all paths from allocBlock to an
-    // exit block or on no path to that exit block.
-    for (const StoreSite& s : stores) {
+    // Partition exit-region uses by their dominating entry block(s) in
+    // `exitBlocks`. A fresh clone may only be emitted at a root `r` that
+    // dominates every exit use reachable from `r`; if one root can reach a use
+    // belonging to a different root, cloning in both blocks would split object
+    // identity and drop mutations along the cold exit chain.
+    std::vector<BlockId> roots;
+    for (BlockId e : exitBlocks) {
+        bool dominatedByOther = false;
+        for (BlockId other : exitBlocks) {
+            if (other != e && dom_.dominates(other, e)) {
+                dominatedByOther = true;
+                break;
+            }
+        }
+        if (!dominatedByOther) roots.push_back(e);
+    }
+    std::vector<BlockId> rootOf(fn_.blocks.size(), kNoBlock);
+    for (BlockId e : exitBlocks) {
+        BlockId chosen = kNoBlock;
+        for (BlockId r : roots) {
+            if (dom_.dominates(r, e)) {
+                chosen = r;
+                break;
+            }
+        }
+        if (chosen == kNoBlock) return false;
+        if (e != chosen && !valueReaches(cfg_, dom_, chosen, e)) return false;
+        rootOf[e] = chosen;
+    }
+    for (BlockId r : roots) {
         for (BlockId e : exitBlocks) {
-            if (dom_.dominates(s.block, e)) {
-                if (!valueReaches(cfg_, dom_, s.block, e)) return false;
+            if (rootOf[e] != r && reachableWithout(cfg_, r, e, allocBlock)) return false;
+        }
+    }
+
+    // Every non-exit store must either run on all paths from allocBlock to an
+    // exit root or on no path to that exit root.
+    for (const StoreSite& s : stores) {
+        for (BlockId r : roots) {
+            if (dom_.dominates(s.block, r)) {
+                if (!valueReaches(cfg_, dom_, s.block, r)) return false;
                 continue;
             }
             for (BlockId succ : cfg_.succs(s.block)) {
-                if (reachableWithout(cfg_, succ, e, allocBlock)) return false;
+                if (reachableWithout(cfg_, succ, r, allocBlock)) return false;
             }
         }
     }
 
     scheduled_[v] = 1;
-    for (BlockId e : exitBlocks) {
+    for (BlockId r : roots) {
         uint32_t firstUseInst = UINT32_MAX;
         for (const UseSite& u : uses) {
-            if (u.block == e && u.inst < firstUseInst) firstUseInst = u.inst;
+            if (u.block == r && u.inst < firstUseInst) firstUseInst = u.inst;
         }
         assert(firstUseInst != UINT32_MAX);
 
         std::vector<StoreSite> domStores;
         for (const StoreSite& s : stores) {
-            if (dom_.dominates(s.block, e)) domStores.push_back(s);
+            if (dom_.dominates(s.block, r)) domStores.push_back(s);
         }
         std::sort(domStores.begin(), domStores.end(), [&](const StoreSite& a, const StoreSite& b) {
             if (dom_.depth(a.block) != dom_.depth(b.block)) return dom_.depth(a.block) < dom_.depth(b.block);
@@ -205,16 +242,16 @@ bool AllocSinker::trySink(BlockId allocBlock, size_t allocIdx, const il::Instruc
         const ValueId copyV = newValue(fn_);
         il::Instruction allocClone = allocInst;
         allocClone.result = copyV;
-        edits_.insertBefore(e, firstUseInst, std::move(allocClone));
+        edits_.insertBefore(r, firstUseInst, std::move(allocClone));
 
         for (const StoreSite& s : domStores) {
             il::Instruction storeClone = fn_.blocks[s.block].instructions[s.inst];
             storeClone.operands[0] = copyV;
             storeClone.result = kNoValue;
-            edits_.insertBefore(e, firstUseInst, std::move(storeClone));
+            edits_.insertBefore(r, firstUseInst, std::move(storeClone));
         }
         for (const UseSite& u : uses) {
-            if (u.block == e) rewrites_.emplace_back(u, copyV);
+            if (u.block < rootOf.size() && rootOf[u.block] == r) rewrites_.emplace_back(u, copyV);
         }
     }
 
@@ -294,7 +331,7 @@ bool hasDominatingDenseProof(const il::Function& fn, const DomTree& dom, const s
     return false;
 }
 
-bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
+bool elideUnescapedLiteralShapeGuards(const il::Module& module, il::Function& fn) {
     struct FoldBranch {
         BlockId block = kNoBlock;
         bool takeThen = false;
@@ -323,8 +360,8 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
             if (br.op != Op::Branch || br.operands.size() != 1 || br.operands[0] != cond) return false;
             const bool thenExit = br.target.block < exit.size() && exit[br.target.block] != 0;
             const bool elseExit = br.elseTarget.block < exit.size() && exit[br.elseTarget.block] != 0;
-            if (thenExit == elseExit) return false;
-            localFolds.push_back(FoldBranch{cu.block, !thenExit});
+            if (thenExit || !elseExit) return false;
+            localFolds.push_back(FoldBranch{cu.block, true});
         }
         return true;
     };
@@ -352,13 +389,20 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
                 for (const UseSite& u : defs.uses(v)) {
                     if (!cfg.reachable(u.block) || exit[u.block]) continue;
                     const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
-                    if (isPrivateStore(uInst)) hasAnyStore = true;
+                    if (isPrivateStore(uInst)) {
+                        if (uInst.op != Op::ElemStore) {
+                            ok = false;
+                            break;
+                        }
+                        hasAnyStore = true;
+                    }
                     if (uInst.op == Op::ElemStore && (uInst.immI32 & il::kStoreNumber) == 0) {
                         if (uInst.operands.size() < 3 || !isKnownNumberValue(fn, defs, dom, u.block, uInst.operands[2])) {
                             allNumberStores = false;
                         }
                     }
                 }
+                if (!ok) continue;
                 for (const UseSite& u : defs.uses(v)) {
                     if (!cfg.reachable(u.block) || exit[u.block]) continue;
                     if (u.kind != UseSite::Kind::Operand || u.slot != 0) {
@@ -410,14 +454,87 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
                     break;
                 }
             } else {
-                const bool hasAnyObjStore = [&]() {
-                    for (const UseSite& u : defs.uses(v)) {
-                        if (!cfg.reachable(u.block) || exit[u.block]) continue;
-                        const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
-                        if (isPrivateStore(uInst)) return true;
+                if (allocInst.immI32 < 0 ||
+                    static_cast<size_t>(allocInst.immI32) >= module.objectLiterals.size()) {
+                    continue;
+                }
+                const il::Module::ObjectLiteral& lit =
+                    module.objectLiterals[static_cast<size_t>(allocInst.immI32)];
+                if (lit.keys.size() != allocInst.operands.size()) continue;
+                bool keysValid = true;
+                for (size_t i = 0; i < lit.keys.size(); ++i) {
+                    const uint32_t k = lit.keys[i];
+                    if (k >= module.keyConstants.size() || !isNamedKey(module.keyConstants[k])) {
+                        keysValid = false;
+                        break;
                     }
-                    return false;
-                }();
+                    for (size_t j = 0; j < i; ++j) {
+                        if (lit.keys[j] == k) {
+                            keysValid = false;
+                            break;
+                        }
+                    }
+                    if (!keysValid) break;
+                }
+                if (!keysValid) continue;
+
+                const uint32_t litCap =
+                    lit.inlineSlots <= BRONZE_ABI_OBJ_INLINE_SLOTS
+                        ? BRONZE_ABI_OBJ_INLINE_SLOTS
+                        : std::min<uint32_t>(lit.inlineSlots, BRONZE_ABI_OBJ_OVERFLOW_SLOT);
+                auto slotToLiteralIndex = [&](uint32_t slot) -> uint32_t {
+                    if (slot < litCap) return slot < lit.keys.size() ? slot : UINT32_MAX;
+                    if (slot >= BRONZE_ABI_OBJ_OVERFLOW_SLOT) {
+                        const uint32_t idx = litCap + (slot - BRONZE_ABI_OBJ_OVERFLOW_SLOT);
+                        return idx < lit.keys.size() ? idx : UINT32_MAX;
+                    }
+                    return UINT32_MAX;
+                };
+
+                bool hasAnyObjStore = false;
+                std::vector<uint8_t> hasNonNumStoreAtSlot(lit.keys.size(), 0);
+                for (const UseSite& u : defs.uses(v)) {
+                    if (!cfg.reachable(u.block) || exit[u.block]) continue;
+                    const il::Instruction& uInst = fn.blocks[u.block].instructions[u.inst];
+                    if (!isPrivateStore(uInst)) continue;
+                    if (uInst.op != Op::SlotStore || uInst.operands.size() < 2 || uInst.immI32 < 0) {
+                        ok = false;
+                        break;
+                    }
+                    const uint32_t fieldIdx = slotToLiteralIndex(static_cast<uint32_t>(uInst.immI32));
+                    if (fieldIdx == UINT32_MAX) {
+                        ok = false;
+                        break;
+                    }
+                    hasAnyObjStore = true;
+                    if (!isKnownNumberValue(fn, defs, dom, u.block, uInst.operands[1])) {
+                        hasNonNumStoreAtSlot[fieldIdx] = 1;
+                    }
+                }
+                if (!ok) continue;
+
+                auto matchesShapeCell = [&](BlockId testBlock, uint32_t cellIdx) -> bool {
+                    if (cellIdx >= module.shapeCells.size()) return false;
+                    const std::optional<ShapeName> shape = parseShapeName(module.shapeCells[cellIdx].key);
+                    if (!shape || shape->prototype != "Object" || shape->inlineSlots != litCap ||
+                        shape->keys.size() != lit.keys.size()) {
+                        return false;
+                    }
+                    for (size_t i = 0; i < lit.keys.size(); ++i) {
+                        if (shape->accessor[i] || shape->readOnly[i]) return false;
+                        if (shape->keys[i] != module.keyConstants[lit.keys[i]]) return false;
+                        // A non-number SlotStore must not bypass a shape guard:
+                        // either the cell requires a double slot (`%k`) or the
+                        // runtime literal may have allocated a double slot.
+                        if (hasNonNumStoreAtSlot[i]) return false;
+                        if (shape->number[i] &&
+                            !isKnownNumberValue(fn, defs, dom, testBlock, allocInst.operands[i])) {
+                            return false;
+                        }
+                    }
+                    return true;
+                };
+
                 for (const UseSite& u : defs.uses(v)) {
                     if (!cfg.reachable(u.block) || exit[u.block]) continue;
                     if (u.kind != UseSite::Kind::Operand || u.slot != 0) {
@@ -428,14 +545,17 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
                     if (isPrivateStore(uInst)) continue;
                     if (!hasAnyObjStore && uInst.op == Op::SlotLoad && uInst.result != kNoValue &&
                         uInst.type == il::Type::Dynamic && uInst.operands.size() == 1 &&
-                        uInst.immI32 >= 0 && static_cast<size_t>(uInst.immI32) < allocInst.operands.size()) {
-                        const ValueId fieldVal = allocInst.operands[static_cast<size_t>(uInst.immI32)];
-                        const bool numsOk = uInst.boxType != il::Type::F64 ||
-                                            isKnownNumberValue(fn, defs, dom, u.block, fieldVal);
-                        if (numsOk && defs.type(fieldVal) == il::Type::Dynamic &&
-                            valueReaches(cfg, dom, b, u.block)) {
-                            localElemRepl.emplace_back(uInst.result, fieldVal);
-                            continue;
+                        uInst.immI32 >= 0) {
+                        const uint32_t fieldIdx = slotToLiteralIndex(static_cast<uint32_t>(uInst.immI32));
+                        if (fieldIdx != UINT32_MAX) {
+                            const ValueId fieldVal = allocInst.operands[fieldIdx];
+                            const bool numsOk = uInst.boxType != il::Type::F64 ||
+                                                isKnownNumberValue(fn, defs, dom, u.block, fieldVal);
+                            if (numsOk && defs.type(fieldVal) == il::Type::Dynamic &&
+                                valueReaches(cfg, dom, b, u.block)) {
+                                localElemRepl.emplace_back(uInst.result, fieldVal);
+                                continue;
+                            }
                         }
                     }
                     if (uInst.op != Op::LoadShape || uInst.result == kNoValue) {
@@ -455,7 +575,43 @@ bool elideUnescapedLiteralShapeGuards(il::Function& fn) {
                             ok = false;
                             break;
                         }
-                        if (!collectGuardBranches(suInst.result, localFolds)) {
+                        bool testGuaranteedTrue = false;
+                        if (suInst.op == Op::PtrEq && suInst.operands.size() == 2) {
+                            const ValueId other = suInst.operands[0] == sh ? suInst.operands[1] : suInst.operands[0];
+                            if (const il::Instruction* cell = defs.defInstIs(fn, other, Op::ShapeCell);
+                                cell != nullptr && cell->immI32 >= 0) {
+                                testGuaranteedTrue =
+                                    matchesShapeCell(su.block, static_cast<uint32_t>(cell->immI32));
+                            }
+                        } else if (suInst.op == Op::ShapeIn && suInst.operands.size() >= 2 &&
+                                   suInst.operands[0] == sh) {
+                            for (size_t ci = 1; ci < suInst.operands.size(); ++ci) {
+                                if (const il::Instruction* cell =
+                                        defs.defInstIs(fn, suInst.operands[ci], Op::ShapeCell);
+                                    cell != nullptr && cell->immI32 >= 0 &&
+                                    matchesShapeCell(su.block, static_cast<uint32_t>(cell->immI32))) {
+                                    testGuaranteedTrue = true;
+                                    break;
+                                }
+                            }
+                        } else if (suInst.op == Op::ShapeHasOwn && suInst.operands.size() == 1 &&
+                                   suInst.operands[0] == sh) {
+                            const uint32_t expectedSlot =
+                                static_cast<uint32_t>(suInst.immI32 >> il::kHasOwnSlotShift);
+                            const bool write = (suInst.immI32 & il::kHasOwnWrite) != 0;
+                            const bool number = (suInst.immI32 & il::kHasOwnNumber) != 0;
+                            const uint32_t fieldIdx = slotToLiteralIndex(expectedSlot);
+                            if (fieldIdx != UINT32_MAX && lit.keys[fieldIdx] == suInst.keyIndex) {
+                                if ((!write && !number) || (write && number)) {
+                                    testGuaranteedTrue = true;
+                                } else if (!write && number) {
+                                    testGuaranteedTrue =
+                                        !hasNonNumStoreAtSlot[fieldIdx] &&
+                                        isKnownNumberValue(fn, defs, dom, su.block, allocInst.operands[fieldIdx]);
+                                }
+                            }
+                        }
+                        if (!testGuaranteedTrue || !collectGuardBranches(suInst.result, localFolds)) {
                             ok = false;
                             break;
                         }
@@ -764,7 +920,7 @@ bool sinkAllocations(PhaseContext& ctx) {
     if (ctx.fn.blocks.empty()) return false;
     bool changed = false;
     for (uint32_t round = 0; round < kMaxAllocSinkRounds; ++round) {
-        bool roundChanged = elideUnescapedLiteralShapeGuards(ctx.fn);
+        bool roundChanged = elideUnescapedLiteralShapeGuards(ctx.module, ctx.fn);
         AllocSinker sinker(ctx);
         roundChanged |= sinker.run();
         if (!roundChanged) break;

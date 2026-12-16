@@ -25,7 +25,6 @@ namespace bronze::il {
 // Whether a function may hold resume points at all.
 inline bool canResumeIn(const Function& fn) {
     if (fn.isExternal || fn.isEntryPoint || fn.isCoroutineBody() || fn.isSpeculated()) return false;
-    if ((fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) return false;
     for (const Block& b : fn.blocks) {
         for (const Instruction& inst : b.instructions) {
             if (inst.op == Op::CoroStart || inst.op == Op::CoroSuspend) return false;

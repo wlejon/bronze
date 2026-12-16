@@ -492,8 +492,17 @@ std::optional<bool> knownHasOwnResult(const il::Instruction& inst, const FactEnv
             const uint32_t expectedSlot = static_cast<uint32_t>(inst.immI32 >> il::kHasOwnSlotShift);
             const bool write = (inst.immI32 & il::kHasOwnWrite) != 0;
             const bool number = (inst.immI32 & il::kHasOwnNumber) != 0;
-            if (lit.keys.size() == litObj->operands.size() && expectedSlot < lit.keys.size() &&
-                lit.keys[expectedSlot] == inst.keyIndex) {
+            const uint32_t cap = lit.inlineSlots <= BRONZE_ABI_OBJ_INLINE_SLOTS
+                                     ? BRONZE_ABI_OBJ_INLINE_SLOTS
+                                     : std::min<uint32_t>(lit.inlineSlots, BRONZE_ABI_OBJ_OVERFLOW_SLOT);
+            const uint32_t fieldIdx =
+                expectedSlot < cap
+                    ? expectedSlot
+                    : (expectedSlot >= BRONZE_ABI_OBJ_OVERFLOW_SLOT
+                           ? cap + (expectedSlot - BRONZE_ABI_OBJ_OVERFLOW_SLOT)
+                           : UINT32_MAX);
+            if (lit.keys.size() == litObj->operands.size() && fieldIdx < lit.keys.size() &&
+                lit.keys[fieldIdx] == inst.keyIndex) {
                 if ((!write && !number) || (write && number)) return true;
                 if (!write && number) {
                     Location slotLoc;

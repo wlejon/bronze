@@ -348,7 +348,7 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
     const bool prev_inline_elem = prop_lowering_.inline_elem_fast_paths();
     const bool is_entry_fn =
         fn_name == "main" || (!options_.entry_symbol.empty() && fn_name == options_.entry_symbol);
-    if (is_entry_fn) prop_lowering_.set_inline_elem_fast_paths(true);
+    if (is_entry_fn || fn_ast.is_toplevel) prop_lowering_.set_inline_elem_fast_paths(true);
     struct RestoreInlineElem {
         PropertyLoweringHelper& prop;
         bool prev;
