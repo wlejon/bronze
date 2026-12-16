@@ -150,7 +150,19 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
     backend.setHarvestEvidence(false);
 
     std::optional<brass::object::ObjectFile> obj = backend.buildObjectFile(*ilModule, diags);
-    if (!obj || cancelled()) return false;
+    if (cancelled()) return false;
+    if (!obj) {
+        // As a throw does (buildOneNativeModule): the compiler's reason goes
+        // to stderr, the first few errors of it.
+        int shown = 0;
+        for (const Diagnostic& d : diags.all()) {
+            if (d.severity != Severity::Error) continue;
+            if (shown++ == 3) break;
+            std::fprintf(stderr, "bronze: code cache: native module for %s not built: %s\n",
+                         job.options.filename.c_str(), d.message.c_str());
+        }
+        return false;
+    }
 
     fs::create_directories(job.dir, ec);
     static std::atomic<uint64_t> counter{0};
