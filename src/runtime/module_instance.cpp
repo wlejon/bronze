@@ -149,6 +149,11 @@ struct ModuleInstanceTls {
     std::vector<uint64_t> sharedSlots;
 
     ~ModuleInstanceTls() {
+        for (const auto& run : inst.runs) rtPublishedCellsDropWithin(run.addr, run.size);
+        for (const auto& [slot, table] : realmInst) {
+            if (!table) continue;
+            for (const auto& run : table->runs) rtPublishedCellsDropWithin(run.addr, run.size);
+        }
         t_active = nullptr;
         t_moduleInstGone = true;
     }

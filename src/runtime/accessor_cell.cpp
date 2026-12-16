@@ -262,6 +262,22 @@ void rtNoteSymbolKeyAdded(PropertyKey key) noexcept {
     if (key.symbol() == rtSymbolHasInstance()) rtForgetInstanceofCells();
 }
 
+void rtPublishedCellsDropWithin(const void* begin, size_t size) noexcept {
+    if (!begin || size == 0) return;
+    const auto lo = reinterpret_cast<uintptr_t>(begin);
+    const uintptr_t hi = lo + size;
+    auto within = [lo, hi](const uint64_t* cell) {
+        const auto a = reinterpret_cast<uintptr_t>(cell);
+        return a >= lo && a < hi;
+    };
+    if (t_published != nullptr) {
+        std::erase_if(*t_published, within);
+    }
+    if (t_publishedInstanceof != nullptr) {
+        std::erase_if(*t_publishedInstanceof, within);
+    }
+}
+
 void rtForgetPublishedCells() noexcept {
     rtForgetInstanceofCells();
     if (t_published == nullptr) return;

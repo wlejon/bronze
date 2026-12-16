@@ -193,6 +193,7 @@ void rtEndModuleEpoch(uint64_t epoch);
 // (accessor_cell.cpp): at a prototype-epoch bump, and before the memory a
 // cell lives in or the shapes it names can go.
 void rtForgetPublishedCells() noexcept;
+void rtPublishedCellsDropWithin(const void* begin, size_t size) noexcept;
 void rtVisitPublishedCells(const Heap::RootVisitor& visit);
 void rtPublishInstanceofCell(uint64_t* cell, uint64_t ctorBits, const Shape* inst,
                              const Shape* memoShape, bool memoAnswer) noexcept;

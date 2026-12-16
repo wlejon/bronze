@@ -504,6 +504,7 @@ void rtInvalidateModuleFnSlots() {
 void rtDropModuleCellsWithin(const void* begin, size_t size) {
     if (begin && size != 0) rtIcHotDropWithin(begin, size);
     rtShapeCellsDropWithin(begin, size);
+    rtPublishedCellsDropWithin(begin, size);
     if (!g_threadModules || !begin || size == 0) return;
     ThreadModuleState& s = *g_threadModules;
     const auto lo = reinterpret_cast<uintptr_t>(begin);
