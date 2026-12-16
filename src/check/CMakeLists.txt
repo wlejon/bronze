@@ -4,13 +4,23 @@ bronze_add_module(check
         static_checker_math.cpp
         static_checker_domain.cpp
         prove_equiv.cpp
+        prove_equiv_report.cpp
+        prove_equiv_compare.cpp
+        prove_equiv_compare_roots.cpp
         prove_equiv_heap.cpp
+        prove_equiv_heap_ops.cpp
         prove_equiv_builtins.cpp
         prove_equiv_bitwise.cpp
+        prove_equiv_inst_props.cpp
+        prove_equiv_inst_env.cpp
         prove_equiv_diamond.cpp
         prove_equiv_calls.cpp
+        prove_equiv_calls_scopes.cpp
+        prove_equiv_calls_kinds.cpp
+        prove_equiv_calls_opaque.cpp
         prove_equiv_globals.cpp
         prove_equiv_seq.cpp
+        prove_equiv_seq_ret.cpp
         big_stack.cpp
         prove_loop_induction.cpp
         prove_loop_relational.cpp
@@ -38,6 +48,8 @@ bronze_add_module(check
     DEPS ast il lower modules opt_core opt_inline opt_pipeline opt_redundancy support types
     TEST_SOURCES
         check_foundation_tests.cpp
+        check_foundation_equiv_tests.cpp
+        check_foundation_advanced_tests.cpp
         solve_guard_tests.cpp
 )
 

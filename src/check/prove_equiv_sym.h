@@ -476,6 +476,18 @@ private:
                                std::string& retPath,
                                brass::verify::BVNodeId& ret);
 
+    enum class InstStep { NotHandled, Continue, Return };
+    InstStep evalPropOrConstInst(const il::Function& fn,
+                                 const il::Instruction& inst,
+                                 SymState& state,
+                                 uint32_t inlineDepth,
+                                 SymEvalOutcome& out);
+    InstStep evalElemEnvOrCallInst(const il::Function& fn,
+                                   const il::Instruction& inst,
+                                   SymState& state,
+                                   uint32_t inlineDepth,
+                                   SymEvalOutcome& out);
+
     SymEvalOutcome evalBlockPath(const il::Function& fn,
                                  il::BlockId blockId,
                                  SymState state,

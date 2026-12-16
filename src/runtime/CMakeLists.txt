@@ -122,6 +122,7 @@ bronze_add_module(runtime
         builtin_wrappers.cpp
         inspect.cpp
         rt_state.cpp
+        rt_state_shapes.cpp
         rt_global_cache.cpp
         inline_slots.cpp
         rt_host_globals.cpp
