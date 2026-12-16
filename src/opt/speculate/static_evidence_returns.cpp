@@ -588,25 +588,26 @@ void StaticEvidence::propagateCallArgFacts() {
     }
 }
 
-StaticEvidence::StaticClassId StaticEvidence::uniqueClosedClassForKey(uint32_t keyIndex, int32_t slot) const {
-    if (!uniqueKeyOwnerReady_) {
-        uniqueKeyOwnerReady_ = true;
-        for (size_t i = 0; i < staticClasses_.size(); ++i) {
-            const StaticClass& sc = staticClasses_[i];
-            for (const auto& [k, s] : sc.fieldSlots) {
-                auto [it, inserted] = uniqueKeyOwner_.emplace(k, std::pair<StaticClassId, int32_t>{
-                                                                     static_cast<StaticClassId>(i), s});
-                if (!inserted) it->second.first = kNoStaticClass;
-            }
+void StaticEvidence::buildUniqueKeyOwners() {
+    uniqueKeyOwner_.clear();
+    for (size_t i = 0; i < staticClasses_.size(); ++i) {
+        const StaticClass& sc = staticClasses_[i];
+        for (const auto& [k, s] : sc.fieldSlots) {
+            auto [it, inserted] = uniqueKeyOwner_.emplace(k, std::pair<StaticClassId, int32_t>{
+                                                                 static_cast<StaticClassId>(i), s});
+            if (!inserted) it->second.first = kNoStaticClass;
         }
-        for (const auto& lit : module_.objectLiterals) {
-            for (uint32_t k : lit.keys) {
-                if (auto it = uniqueKeyOwner_.find(k); it != uniqueKeyOwner_.end()) {
-                    it->second.first = kNoStaticClass;
-                }
+    }
+    for (const auto& lit : module_.objectLiterals) {
+        for (uint32_t k : lit.keys) {
+            if (auto it = uniqueKeyOwner_.find(k); it != uniqueKeyOwner_.end()) {
+                it->second.first = kNoStaticClass;
             }
         }
     }
+}
+
+StaticEvidence::StaticClassId StaticEvidence::uniqueClosedClassForKey(uint32_t keyIndex, int32_t slot) const {
     auto it = uniqueKeyOwner_.find(keyIndex);
     if (it == uniqueKeyOwner_.end() || it->second.first == kNoStaticClass || it->second.second != slot) {
         return kNoStaticClass;

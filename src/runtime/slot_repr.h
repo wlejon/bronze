@@ -65,6 +65,7 @@
 // plain object; eligibility comes from a harvest (keys the harvested run's
 // objects were born and kept plain objects under).
 
+#include <atomic>
 #include <cstdint>
 
 #include "abi/bronze_abi.h"
@@ -152,12 +153,12 @@ uint32_t slotReprEligibleCount() noexcept;
 // path (a shape node being created, a slot generalizing), so collecting them
 // costs a normal run nothing.
 struct SlotReprCounters {
-    uint64_t double_nodes = 0;      // shape nodes created with SlotRepr::Double
-    uint64_t object_nodes = 0;      // shape nodes created with SlotRepr::Object
-    uint64_t boxed_nodes = 0;       // shape nodes created boxed
-    uint64_t refused_ineligible = 0;  // a number store whose key was not eligible
-    uint64_t generalizations = 0;   // double or object slots taken back by a store
-    uint64_t generalized_nodes = 0;  // distinct double or object nodes marked sticky-boxed
+    std::atomic<uint64_t> double_nodes{0};      // shape nodes created with SlotRepr::Double
+    std::atomic<uint64_t> object_nodes{0};      // shape nodes created with SlotRepr::Object
+    std::atomic<uint64_t> boxed_nodes{0};       // shape nodes created boxed
+    std::atomic<uint64_t> refused_ineligible{0};  // a number store whose key was not eligible
+    std::atomic<uint64_t> generalizations{0};   // double or object slots taken back by a store
+    std::atomic<uint64_t> generalized_nodes{0};  // distinct double or object nodes marked sticky-boxed
 };
 const SlotReprCounters& slotReprCounters() noexcept;
 SlotReprCounters& slotReprMutableCounters() noexcept;

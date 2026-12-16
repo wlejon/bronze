@@ -80,7 +80,13 @@ void slotReprResetForTesting() {
         std::lock_guard<std::mutex> lock(eligibleNamesMutex());
         g_eligibleNames.store(nullptr, std::memory_order_release);
     }
-    slotReprMutableCounters() = SlotReprCounters{};
+    auto& c = slotReprMutableCounters();
+    c.double_nodes.store(0, std::memory_order_relaxed);
+    c.object_nodes.store(0, std::memory_order_relaxed);
+    c.boxed_nodes.store(0, std::memory_order_relaxed);
+    c.refused_ineligible.store(0, std::memory_order_relaxed);
+    c.generalizations.store(0, std::memory_order_relaxed);
+    c.generalized_nodes.store(0, std::memory_order_relaxed);
 }
 
 SlotReprCounters& slotReprMutableCounters() noexcept {

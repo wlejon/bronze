@@ -74,6 +74,7 @@ StaticEvidence::StaticEvidence(const il::Module& module, uint32_t maxKernels, bo
     selectEligibleFunctions();
     propagateCallArgFacts();
     finalizeClosedShapes();
+    buildUniqueKeyOwners();
 }
 
 int32_t StaticEvidence::typedArrayKindForName(const std::string& name) const {

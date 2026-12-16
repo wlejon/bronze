@@ -6,6 +6,7 @@
 #include "runtime/stack_trace.h"
 #include "runtime/tls_block.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -708,7 +709,7 @@ void bronze_stack_overflow(void) {
 #else
     const uintptr_t callerSp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) + 2 * sizeof(void*);
 #endif
-    if (rtTls()->stack_limit == kInterruptArmed) {
+    if (std::atomic_ref<uint64_t>(rtTls()->stack_limit).load(std::memory_order_acquire) == kInterruptArmed) {
         rtDisarmInterrupt();
         rtServiceInterrupt();
     }

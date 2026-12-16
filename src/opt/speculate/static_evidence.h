@@ -225,6 +225,7 @@ private:
     void populateClassChildFields();
     void populateClassMethods();
     void finalizeClosedShapes();
+    void buildUniqueKeyOwners();
     std::string closedShapeName(StaticClassId cid) const;
     StaticClassId uniqueClosedClassForKey(uint32_t keyIndex, int32_t slot) const;
     void propagateStaticClassInFunction(uint32_t fnIndex,
@@ -271,8 +272,7 @@ private:
     std::vector<SmallClassSet> fnReturnClass_;
     std::vector<uint8_t> fnReturnNumTag_;
     std::vector<uint32_t> fnReturnCallee_;
-    mutable bool uniqueKeyOwnerReady_ = false;
-    mutable std::unordered_map<uint32_t, std::pair<StaticClassId, int32_t>> uniqueKeyOwner_;
+    std::unordered_map<uint32_t, std::pair<StaticClassId, int32_t>> uniqueKeyOwner_;
 };
 
 }  // namespace bronze::opt::speculate
