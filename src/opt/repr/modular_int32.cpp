@@ -204,8 +204,12 @@ bool narrowModularInt32Trees(PhaseContext& ctx) {
         }
     }
     if (!changed) return false;
-    replaceAllUses(fn, repl);
+    // The inserted instructions first: a tree's leaf can be a conversion
+    // another tree folds (`ushr %c, 0` of a folded `%c = to.int32 ...`), and
+    // its re-emitted copy must take the replacement too, or it keeps a use of
+    // the conversion the edits remove.
     edits.apply(fn);
+    replaceAllUses(fn, repl);
     return true;
 }
 
