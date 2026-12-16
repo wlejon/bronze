@@ -89,15 +89,18 @@ Value callFastHost(FastHost* host, Value self, const Value* args, uint32_t argc)
     throwFastHostFailure(failure);
 }
 
-// More arguments than the stack copy holds: the rooted path.
+// More arguments than the stack copy holds (or under ASan, where escaped stack
+// locals live on ASan's heap-allocated FakeStack rather than the hardware stack
+// scanned by brass's conservative stack pin): the exact-rooted path.
 uint64_t fastHostTrampolineWide(FastHost* host, uint64_t this_bits, uint32_t argc,
                                 const uint64_t* argv) {
-    RootValueBlock block(argc);
+    RootValueBlock block(argc + 1);
     ShadowStackFrame frame;
     Value* slots = block.data();
-    for (uint32_t i = 0; i < argc; ++i) slots[i] = Value(argv[i]);
-    frame.rootSpan(slots, argc);
-    return callFastHost(host, Value(this_bits), slots, argc).rawBits();
+    slots[0] = Value(this_bits);
+    for (uint32_t i = 0; i < argc; ++i) slots[i + 1] = Value(argv[i]);
+    frame.rootSpan(slots, argc + 1);
+    return callFastHost(host, slots[0], slots + 1, argc).rawBits();
 }
 
 // The unified host trampoline. The arguments are copied into an array in THIS frame
@@ -114,8 +117,30 @@ uint64_t fastHostTrampolineWide(FastHost* host, uint64_t this_bits, uint32_t arg
 // the moment its caller let go of it, and a collection inside the call would
 // otherwise finalize the env, and with it the host state the call is still
 // running in. `keepEnv` is a volatile word of this frame, read after the call.
+#if defined(__SANITIZE_ADDRESS__)
+#define BRONZE_ASAN_ENABLED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define BRONZE_ASAN_ENABLED 1
+#endif
+#endif
+
 uint64_t fastHostTrampoline(uint64_t env_bits, uint64_t this_bits, uint32_t argc,
                             const uint64_t* argv) {
+#ifdef BRONZE_ASAN_ENABLED
+    // Under ASan, escaped stack locals (slots.v) are placed on ASan's
+    // FakeStack, invisible to conservative hardware-stack pinning. Use the
+    // exact shadow-stack path for env, `this`, and all arguments.
+    FastHost* host = fastHostOf(env_bits);
+    RootValueBlock block(argc + 2);
+    ShadowStackFrame frame;
+    Value* slots = block.data();
+    slots[0] = Value(env_bits);
+    slots[1] = Value(this_bits);
+    for (uint32_t i = 0; i < argc; ++i) slots[i + 2] = Value(argv[i]);
+    frame.rootSpan(slots, argc + 2);
+    return callFastHost(host, slots[1], slots + 2, argc).rawBits();
+#else
     volatile uint64_t keepEnv = env_bits;
     FastHost* host = fastHostOf(env_bits);
     if (argc > kFastInlineArgs) [[unlikely]] {
@@ -155,6 +180,7 @@ uint64_t fastHostTrampoline(uint64_t env_bits, uint64_t this_bits, uint32_t argc
     const uint64_t result = callFastHost(host, Value(this_bits), slots.v, argc).rawBits();
     [[maybe_unused]] const uint64_t envAfter = keepEnv;
     return result;
+#endif
 }
 
 }  // namespace
