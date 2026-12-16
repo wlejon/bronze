@@ -69,7 +69,7 @@ void rtVisitRootShapes(brass::gc::Tracer& t);
 void rtVisitUserPrototypeShapes(brass::gc::Tracer& t);
 void rtSweepUserPrototypeShapes();
 std::string rtShapeTablesRemsetCheck(const brass::gc::Heap& heap);
-void rtTeardownThreadShapes();
+void rtTeardownThreadShapes(bool destroyTables);
 
 
 static void registerThreadRootSources(Heap& heap);
@@ -714,12 +714,12 @@ static void releaseThreadDynamicModules() {
 }
 
 void rtTeardownThreadState() {
-    rtTeardownThreadShapes();
+    rtTeardownThreadShapes(false);
     rtClearThreadAsyncAtomicsWaiters();
     rtTeardownThreadRealms();
     rtDrainFinalizers();
     rtForgetPublishedCells();
-    rtTeardownThreadShapes();
+    rtTeardownThreadShapes(true);
     bronze_tls_block_addr()->array_proto_bits = 0;
     bronze_tls_block_addr()->symbol_iterator_bits = 0;
     bronze_tls_block_addr()->array_values_fn_bits = 0;

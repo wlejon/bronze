@@ -25,30 +25,33 @@
 
 namespace bronze::runtime {
 
-// Root shapes for intrinsics and builtins. Shapes are immortal and builtins must
-// stay rooted across collections; this table is what the heap's first root source walks.
-static thread_local std::vector<Shape*> g_rootShapes;
+// Per-thread shape tables live behind a trivial thread_local pointer (no TLS
+// destructor) so cross-TU thread_local destruction order between rt_state.cpp's
+// ThreadRuntimeTeardown and rt_state_shapes.cpp can never double-free or UAF.
+struct ThreadShapeTables {
+    std::vector<Shape*> rootShapes;
+    std::vector<Shape*> userPrototypeShapes;
+    UserProtoShapeCache userProtoCache;
+    RootIndexSet youngRootShapes;
+    RootIndexSet youngUserPrototypeShapes;
+};
 
-// User-created prototype root shapes (e.g. from Object.create(proto) or setPrototypeOf).
-// Swept after collections so dead prototype objects and their subgraphs can be collected.
-static thread_local std::vector<Shape*> g_userPrototypeShapes;
-static thread_local UserProtoShapeCache g_userProtoCache;
+static constinit thread_local ThreadShapeTables* g_shapeTables = nullptr;
 
-// The two shape tables' remembered sets (runtime/root_remset.h): the entries
-// whose prototype may be young. A root shape's prototype is written once, as
-// the shape is made and before it joins its table, so the push is the only
-// writer either table has.
-static thread_local RootIndexSet g_youngRootShapes;
-static thread_local RootIndexSet g_youngUserPrototypeShapes;
+static ThreadShapeTables& shapeTables() {
+    if (!g_shapeTables) g_shapeTables = new ThreadShapeTables();
+    return *g_shapeTables;
+}
 
 static uint64_t* prototypeSlot(Shape* root) noexcept {
     return reinterpret_cast<uint64_t*>(&root->prototype);
 }
 
 static void pushRootShape(Shape* root) {
-    g_rootShapes.push_back(root);
+    ThreadShapeTables& st = shapeTables();
+    st.rootShapes.push_back(root);
     if (gcHoldsYoung(root->prototype)) {
-        g_youngRootShapes.add(static_cast<uint32_t>(g_rootShapes.size() - 1));
+        st.youngRootShapes.add(static_cast<uint32_t>(st.rootShapes.size() - 1));
     }
     rtShapeCellsNoteShape(root);
 }
@@ -59,8 +62,10 @@ static thread_local Shape* g_proxyShape = nullptr;
 static thread_local Shape* g_namespaceShape = nullptr;
 
 void rtForEachRootShape(const std::function<void(Shape*)>& fn) {
-    for (Shape* root : g_rootShapes) fn(root);
-    for (Shape* root : g_userPrototypeShapes) fn(root);
+    if (ThreadShapeTables* st = g_shapeTables) {
+        for (Shape* root : st->rootShapes) fn(root);
+        for (Shape* root : st->userPrototypeShapes) fn(root);
+    }
     if (g_functionShape != nullptr) fn(g_functionShape);
     if (g_arrayShape != nullptr) fn(g_arrayShape);
 }
@@ -75,12 +80,14 @@ Shape* rtNewRootShape(Value proto, uint32_t inlineSlots) {
 // Every root shape's prototype, strongly: they are the builtins' and are
 // never dropped. A minor pass visits only the ones that may be young.
 void rtVisitRootShapes(brass::gc::Tracer& t) {
-    auto slotAt = [](uint32_t i) { return prototypeSlot(g_rootShapes[i]); };
+    ThreadShapeTables* st = g_shapeTables;
+    if (!st) return;
+    auto slotAt = [st](uint32_t i) { return prototypeSlot(st->rootShapes[i]); };
     if (rtRootRemsetPass(t)) {
-        g_youngRootShapes.visitMinor(t, slotAt);
+        st->youngRootShapes.visitMinor(t, slotAt);
         return;
     }
-    for (Shape* root : g_rootShapes) t.visit(prototypeSlot(root));
+    for (Shape* root : st->rootShapes) t.visit(prototypeSlot(root));
 }
 
 static Shape* rootShapeForPrototype(Value proto, bool bare,
@@ -118,23 +125,24 @@ static Shape* rootShapeForPrototype(Value proto, bool bare, uint32_t inlineSlots
     // are memoized apart. Non-bare roots over the same prototype (whether
     // created by `Object.create(p)` or `new F()`) share ONE root shape unless
     // the caller requires exact `kDefaultInlineSlots` for internal slots.
-    if (Shape* cached = g_userProtoCache.find(proto.rawBits(), bare, inlineSlots, exactInlineSlots,
-                                              g_userPrototypeShapes)) {
+    ThreadShapeTables& st = shapeTables();
+    if (Shape* cached = st.userProtoCache.find(proto.rawBits(), bare, inlineSlots, exactInlineSlots,
+                                               st.userPrototypeShapes)) {
         return cached;
     }
     Shape* root = bare ? Shape::createBareRoot(rtArena(), proto)
                        : Shape::createRoot(rtArena(), proto, inlineSlots);
-    g_userPrototypeShapes.push_back(root);
-    g_userProtoCache.insert(root, bare);
+    st.userPrototypeShapes.push_back(root);
+    st.userProtoCache.insert(root, bare);
     if (gcHoldsYoung(root->prototype)) {
-        g_youngUserPrototypeShapes.add(static_cast<uint32_t>(g_userPrototypeShapes.size() - 1));
+        st.youngUserPrototypeShapes.add(static_cast<uint32_t>(st.userPrototypeShapes.size() - 1));
     }
     rtShapeCellsNoteShape(root);
     return root;
 }
 
 size_t rtUserPrototypeShapeCount() {
-    return g_userPrototypeShapes.size();
+    return g_shapeTables ? g_shapeTables->userPrototypeShapes.size() : 0;
 }
 
 // The prototype slots of the user root shapes. A minor collection holds them
@@ -156,15 +164,17 @@ size_t rtUserPrototypeShapeCount() {
 // was cleared and the object lost its whole chain. A young prototype that is
 // in fact dead lives until it is old, as every minor collection keeps it.
 void rtVisitUserPrototypeShapes(brass::gc::Tracer& t) {
-    g_userProtoCache.invalidate();
-    auto slotAt = [](uint32_t i) { return prototypeSlot(g_userPrototypeShapes[i]); };
+    ThreadShapeTables* st = g_shapeTables;
+    if (!st) return;
+    st->userProtoCache.invalidate();
+    auto slotAt = [st](uint32_t i) { return prototypeSlot(st->userPrototypeShapes[i]); };
     if (rtRootRemsetPass(t)) {
-        g_youngUserPrototypeShapes.visitMinor(t, slotAt);
+        st->youngUserPrototypeShapes.visitMinor(t, slotAt);
         return;
     }
     const bool full = t.purpose() == brass::gc::Tracer::Purpose::Full;
     const uint64_t cleared = Value::fromUndefined().rawBits();
-    for (Shape* root : g_userPrototypeShapes) {
+    for (Shape* root : st->userPrototypeShapes) {
         auto* slot = prototypeSlot(root);
         if (full && !gcHoldsYoung(root->prototype)) t.visit_weak(slot, cleared);
         else t.visit(slot);
@@ -173,14 +183,16 @@ void rtVisitUserPrototypeShapes(brass::gc::Tracer& t) {
 
 void rtSweepUserPrototypeShapes() {
     if (!rtHeap().collecting_full()) return;
-    g_userProtoCache.invalidate();
-    std::erase_if(g_userPrototypeShapes, [](Shape* root) { return root->prototype.isUndefined(); });
+    ThreadShapeTables* st = g_shapeTables;
+    if (!st) return;
+    st->userProtoCache.invalidate();
+    std::erase_if(st->userPrototypeShapes, [](Shape* root) { return root->prototype.isUndefined(); });
     // The erase shifted the indices the set holds. After a full collection
     // nothing is young and the rebuild finds the set empty; it rebuilds rather
     // than clears so that it says so itself.
     const brass::gc::Heap& gc = rtHeap().gc();
-    g_youngUserPrototypeShapes.rebuild(g_userPrototypeShapes.size(), [&gc](size_t i) {
-        return gc.holds_young(g_userPrototypeShapes[i]->prototype.rawBits());
+    st->youngUserPrototypeShapes.rebuild(st->userPrototypeShapes.size(), [st, &gc](size_t i) {
+        return gc.holds_young(st->userPrototypeShapes[i]->prototype.rawBits());
     });
 }
 
@@ -322,6 +334,8 @@ static_assert(offsetof(ModuleNamespaceHeader, shape) == offsetof(ObjectHeader, s
 
 // The shape tables' half of the verification walk (root_remset.h).
 std::string rtShapeTablesRemsetCheck(const brass::gc::Heap& heap) {
+    ThreadShapeTables* st = g_shapeTables;
+    if (!st) return {};
     RootRemsetStats& stats = rtRootRemsetStats();
     struct Table {
         const char* name;
@@ -329,8 +343,8 @@ std::string rtShapeTablesRemsetCheck(const brass::gc::Heap& heap) {
         RootIndexSet* young;
     };
     const Table tables[] = {
-        {"the root shapes' prototypes", &g_rootShapes, &g_youngRootShapes},
-        {"the user prototype shapes' prototypes", &g_userPrototypeShapes, &g_youngUserPrototypeShapes},
+        {"the root shapes' prototypes", &st->rootShapes, &st->youngRootShapes},
+        {"the user prototype shapes' prototypes", &st->userPrototypeShapes, &st->youngUserPrototypeShapes},
     };
     for (const Table& table : tables) {
         table.young->normalize();
@@ -345,8 +359,14 @@ std::string rtShapeTablesRemsetCheck(const brass::gc::Heap& heap) {
     return {};
 }
 
-void rtTeardownThreadShapes() {
-    g_userProtoCache.invalidate();
+void rtTeardownThreadShapes(bool destroyTables) {
+    if (ThreadShapeTables* st = g_shapeTables) {
+        st->userProtoCache.invalidate();
+        if (destroyTables) {
+            delete st;
+            g_shapeTables = nullptr;
+        }
+    }
     g_plainObjectShape = nullptr;
     bronze_tls_block_addr()->plain_shape = 0;
     g_arrayShape = nullptr;
