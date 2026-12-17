@@ -1,0 +1,20 @@
+u8 length throws TypeError
+u8 byteLength throws TypeError
+u8 buffer throws TypeError
+u8 element 2
+u8 out of range undefined
+u8 toStringTag undefined
+dataview byteLength throws TypeError
+arraybuffer byteLength throws TypeError
+map size throws TypeError
+set size throws TypeError
+getter this true
+data property 1
+missing undefined
+static getter this true
+array length 2
+array method 1,2
+function name f
+string wrapper length 3
+chain receiver child
+nested getter this true

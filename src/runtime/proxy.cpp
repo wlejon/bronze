@@ -291,10 +291,14 @@ Value rtProxyGet(Value proxyVal, Value keyVal, Value receiver) {
     Value trap = trapOf(handlerRoot, "get");
     if (trap.isUndefined()) {
         // 10.5.8 step 6: no trap means the target's own [[Get]], receiver and
-        // all. The receiver nuance is dropped deliberately: the target answers
-        // as itself, which only a getter that inspects `this` can observe.
+        // all. A getter runs with the receiver (the proxy, for `p.x`) as
+        // `this`, so a built-in accessor that wants its own kind of object —
+        // a typed array's `length`, a Map's `size` — refuses a proxy as the
+        // spec has it, and a user getter sees the proxy it was read through.
         Value forwarded =
-            Value(bronze_elem_get(targetRoot.get().rawBits(), keyRoot.get().rawBits()));
+            receiverRoot.get().rawBits() == targetRoot.get().rawBits()
+                ? Value(bronze_elem_get(targetRoot.get().rawBits(), keyRoot.get().rawBits()))
+                : rtGetWithReceiver(targetRoot, keyRoot, receiverRoot);
         return rtProxyAdaptArrayMember(targetRoot, keyRoot, forwarded);
     }
     Rooted<Value> trapRoot{trap};
