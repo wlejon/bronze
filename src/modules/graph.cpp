@@ -161,6 +161,15 @@ public:
             return true;
         }
 
+        if (options_.accessCheck) {
+            const std::string refused = options_.accessCheck(path);
+            if (!refused.empty()) {
+                sources_.add(path.generic_string(), "");
+                diags_.error(importSpan, refused);
+                return false;
+            }
+        }
+
         if (options_.customLoader) {
             CustomModuleResult custom = options_.customLoader(path);
             if (custom.handled) {
@@ -351,7 +360,10 @@ private:
         const std::string namePrefix = pattern.head.substr(slash + 1);
 
         std::filesystem::path dir;
-        const bool haveDir = resolveSpecifierDirectory(dirSpec, resolvesFrom(file), options_.moduleRoots, dir);
+        // A directory the host refuses to let the program read is listed as
+        // one that is not there: its pattern matches nothing.
+        const bool haveDir = resolveSpecifierDirectory(dirSpec, resolvesFrom(file), options_.moduleRoots, dir) &&
+                             !(options_.accessCheck && !options_.accessCheck(dir).empty());
         const std::vector<std::string> names =
             haveDir ? listGlobMatches(dir, namePrefix, pattern.tail) : std::vector<std::string>{};
         if (options_.dependencyLog) {
@@ -434,6 +446,7 @@ private:
     bool loadForTypes(const std::filesystem::path& path, uint16_t& outId) {
         const size_t id = graph_.modules.size() + graph_.typeModules.size();
         if (graph_.typeModules.size() >= kMaxModules || id >= UINT16_MAX) return false;
+        if (options_.accessCheck && !options_.accessCheck(path).empty()) return false;
         std::string text;
         if (!readFile(path, text)) return false;
         auto file = std::make_unique<ModuleFile>();

@@ -662,7 +662,7 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
         cache::Hit hit;
         std::string why;
         if (cache::load(options.codeCacheDir, *key, entryText, modOpts.moduleRoots, options.retainSource, hit, why,
-                        persistentForNative)) {
+                        persistentForNative, modOpts.accessCheck)) {
             timer.mark("cache load");
             reportProgress(options, "cache", 0.80);
             res->cacheStatus = CodeCacheStatus::Hit;

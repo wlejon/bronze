@@ -73,6 +73,12 @@ struct CustomModuleResult {
     std::string error;
 };
 using CustomModuleLoader = std::function<CustomModuleResult(const std::filesystem::path& resolvedPath)>;
+// Asked before a module file (or a directory a dynamic-import pattern lists)
+// is read: "" to read it, else the refusal, reported where it was imported.
+// A host's access gate goes here, so every module the program reaches is
+// checked where it is read, as the resolver found it — not only a dynamic
+// import's specifier, and not the specifier's text.
+using ModuleAccessCheck = std::function<std::string(const std::filesystem::path& resolvedPath)>;
 
 // True when every glob in `log` still lists the same names and every edge still
 // resolves to the same file. The file TEXTS are the caller's to compare.
@@ -125,6 +131,7 @@ struct ModuleOptions {
     DependencyLog* dependencyLog = nullptr;
     std::vector<std::string> extraExtensions;
     CustomModuleLoader customLoader;
+    ModuleAccessCheck accessCheck;
 };
 
 // Loads an import map from a JSON file, resolving relative target paths relative

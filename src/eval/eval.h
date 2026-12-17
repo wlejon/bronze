@@ -148,6 +148,9 @@ struct EvalOptions {
     // Host-handled non-JS ES module extensions (e.g. ".bk") and callback.
     std::vector<std::string> extraModuleExtensions = {};
     modules::CustomModuleLoader customModuleLoader = {};
+    // Asked before each module file is read (ModuleOptions::accessCheck),
+    // on a cache hit too, for every file the cached program was built from.
+    modules::ModuleAccessCheck moduleAccessCheck = {};
 };
 
 struct CompiledScript {

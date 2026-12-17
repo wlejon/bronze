@@ -296,6 +296,7 @@ modules::ModuleOptions moduleOptionsFor(const EvalOptions& options) {
     if (options.classicScript) modOpts.classicScriptMarker = options.classicScriptMarker;
     modOpts.extraExtensions = options.extraModuleExtensions;
     modOpts.customLoader = options.customModuleLoader;
+    modOpts.accessCheck = options.moduleAccessCheck;
     applyModuleRegistry(options, modOpts);
     return modOpts;
 }

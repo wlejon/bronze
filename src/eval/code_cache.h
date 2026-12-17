@@ -106,9 +106,12 @@ struct Hit {
 
 // Looks up `key`. `entryText` is the text of file 0 (the entry), which the
 // caller already holds. False, with `why` set, on any miss.
+// `accessCheck`, when set, is asked about every file the entry was built from
+// before any is read: a refusal is a miss, and the compile that follows
+// reports it where the file is imported.
 bool load(const std::string& dir, const Digest& key, std::string_view entryText,
           const std::vector<modules::ModuleRoot>& moduleRoots, bool retainSource, Hit& out, std::string& why,
-          bool allowNative = true);
+          bool allowNative = true, const modules::ModuleAccessCheck& accessCheck = {});
 
 // Writes the entry for `key` and has the directory trimmed to `maxBytes` (see
 // BOUND), off this thread. Failures are silent: a cache that cannot be

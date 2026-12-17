@@ -422,7 +422,7 @@ const std::string& processKeyMaterial() {
 
 bool load(const std::string& dir, const Digest& key, std::string_view entryText,
           const std::vector<modules::ModuleRoot>& moduleRoots, bool retainSource, Hit& out, std::string& why,
-          bool allowNative) {
+          bool allowNative, const modules::ModuleAccessCheck& accessCheck) {
     support::PhaseTimer timer(support::timingsEnabled(), 4);
     const std::filesystem::path path = detail::entryFile(dir, key);
     std::string bytes;
@@ -476,6 +476,17 @@ bool load(const std::string& dir, const Digest& key, std::string_view entryText,
     if (hashBytes(entryText) != files[0].digest) {
         why = "entry changed";
         return false;
+    }
+    // Every file the program was built from is asked about before any is read
+    // (verifyProvenance reads them all): a grant taken back since the entry was
+    // stored is a miss, not a program run from code the host now refuses.
+    if (accessCheck) {
+        for (const std::string& read : prov.deps.filesRead) {
+            if (!accessCheck(std::filesystem::path(std::u8string(read.begin(), read.end()))).empty()) {
+                why = "a module it reads is refused";
+                return false;
+            }
+        }
     }
 
     // Fast path: if a cached native shared image (`<key>.mod.<ext>`) exists beside
