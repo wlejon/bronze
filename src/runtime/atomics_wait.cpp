@@ -143,6 +143,17 @@ struct AsyncWaiterTls {
 
     void clear() noexcept {
         if (destroyed) return;
+        // Deactivate under the handle's own lock before letting go of it: a
+        // pending waiter holds its own reference, and an Atomics.notify on
+        // another thread that already popped that waiter calls fn under this
+        // lock. Clearing `active` here waits out a call in flight and makes
+        // any later one a no-op, so fn never runs into a thread that is gone.
+        if (wake) {
+            std::lock_guard<std::mutex> lock(wake->mu);
+            wake->active = false;
+            wake->fn = nullptr;
+            wake->arg = nullptr;
+        }
         wake.reset();
         settling.clear();
         if (waiters.empty()) return;

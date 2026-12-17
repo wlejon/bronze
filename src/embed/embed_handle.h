@@ -212,7 +212,8 @@ BRONZE_EMBED_API Value makeHandle(void* data, HandleDestructor dtor,
 
 // Branded handle on an arbitrary JS-defined prototype (or bare cell if
 // `prototype` is undefined/null). `brand` is an opaque address-compared tag
-// verified in O(1) by handleDataWithBrand(). ALLOCATES.
+// verified in O(1) by handleDataWithBrand(); it must be at least 4-byte
+// aligned (an `int` or wider; a `char` tag is a named fatal). ALLOCATES.
 BRONZE_EMBED_API Value makeBrandedHandle(void* data, HandleDestructor dtor,
                                          const void* brand, Value prototype = Value::fromNull(),
                                          Finalize when = Finalize::InSweep);

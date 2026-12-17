@@ -87,9 +87,12 @@ constexpr uint32_t kSlotRealm = 4;
 // 2-byte alignment, so bit 0 is free in either.
 constexpr uint64_t kHostBrandBit = BRONZE_ABI_HOST_BRAND_BIT;
 // Distinguishes opaque `embed::makeBrandedHandle` tags from `embed::HostClass*`
-// tags while keeping the top 16 bits zero (non-pointer to the NaN-boxed GC) and
-// keeping `HostClass* | kHostBrandBit` identical for JIT fast-path checks.
-constexpr uint64_t kOpaqueBrandBit = uint64_t{1} << 47;
+// tags while keeping `HostClass* | kHostBrandBit` identical for JIT fast-path
+// checks. A low alignment bit, not a high address bit: bit 47 is a real
+// address bit on Linux aarch64 (48-bit user space; PIE images load at
+// 0xaaaa..., shared libraries at 0xffff...), so a brand living there would be
+// refused. Brands are therefore at least 4-byte aligned (a HostClass is 8).
+constexpr uint64_t kOpaqueBrandBit = uint64_t{1} << 1;
 constexpr uint64_t kBrandBitsMask = kHostBrandBit | kOpaqueBrandBit;
 static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kHandleSlotCount * sizeof(uint64_t) == BRONZE_ABI_HANDLE_SIZE_BYTES);
 static_assert(BRONZE_ABI_PLAIN_OBJECT_BYTES + kSlotData * sizeof(uint64_t) == BRONZE_ABI_HANDLE_DATA_OFF);
@@ -281,7 +284,7 @@ Value rtMakeBrandedHandle(void* data, HandleDestructor dtor, Finalize when, Valu
                           const void* brand, bool opaqueBrand) {
     const auto bits = reinterpret_cast<uintptr_t>(brand);
     if (bits == 0 || (bits & kBrandBitsMask) != 0) {
-        fatal("native handle: a host brand must be a non-null pointer to a 2-byte-aligned object");
+        fatal("native handle: a host brand must be a non-null pointer to a 4-byte-aligned object");
     }
     const uint64_t tagged = static_cast<uint64_t>(bits) | kHostBrandBit | (opaqueBrand ? kOpaqueBrandBit : 0ULL);
     return rtMakeHandle(data, dtor, when, prototype, reinterpret_cast<const void*>(static_cast<uintptr_t>(tagged)));
