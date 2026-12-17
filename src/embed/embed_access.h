@@ -104,6 +104,40 @@ BRONZE_EMBED_API std::string checkAccess(AccessKind kind, std::string_view subje
 /// times over, such as each variable of a listing already refused as a whole.
 BRONZE_EMBED_API std::string checkAccessWithoutAsking(AccessKind kind, std::string_view subject);
 
+// ---- Paths: the one resolver every library asks the gate with ----------
+//
+// A Read or Write subject is the path the kernel will reach, so every library
+// turns what the program named into that path the same way, here, rather than
+// each with a walk of its own (the copies diverged, and one was bypassable).
+
+struct ResolvedAccessPath {
+    std::string path;   // absolute, every symlink followed, no `.` or `..`
+    bool loop = false;  // more than 40 links followed: refuse it (ELOOP)
+};
+
+/// `path` as the kernel resolves it: made absolute against the working
+/// folder, then walked a component at a time, following every symlink it
+/// meets, dangling ones included (so a link to a file not made yet names the
+/// place that file will be made), and taking `..` from the folder actually
+/// reached, never textually (`link/..` is the link target's parent). With
+/// `followLeaf` false the last component is not followed: the subject of a
+/// remove, a rename or an lstat is the link itself. Makes no change to the
+/// filesystem; reads it (lstat, readlink) as it goes, so the answer can be
+/// out of date by the time the caller opens the path: open the resolved path
+/// rather than the one the program gave, so both name the same file.
+BRONZE_EMBED_API ResolvedAccessPath resolveAccessPath(std::string_view path, bool followLeaf = true);
+
+struct PathAccessAnswer {
+    std::string refusal;   // "" when allowed (or when no gate is installed)
+    std::string resolved;  // resolveAccessPath's path: the one to open
+};
+
+/// resolveAccessPath, then checkAccess on what it reached (a loop is refused
+/// with "Too many levels of symbolic links"). With no gate installed the
+/// path is still resolved, so a caller can open `resolved` either way.
+BRONZE_EMBED_API PathAccessAnswer checkPathAccess(AccessKind kind, std::string_view path,
+                                                  bool followLeaf = true);
+
 inline constexpr std::string_view kPermissionRevokedPrefix = "PermissionRevoked: ";
 
 /// Whether `refusal` is for a grant taken back while the program ran.
