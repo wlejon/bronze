@@ -92,8 +92,8 @@ Value callFastHost(FastHost* host, Value self, const Value* args, uint32_t argc)
 // More arguments than the stack copy holds (or under ASan, where escaped stack
 // locals live on ASan's heap-allocated FakeStack rather than the hardware stack
 // scanned by brass's conservative stack pin): the exact-rooted path.
-uint64_t fastHostTrampolineWide(FastHost* host, uint64_t this_bits, uint32_t argc,
-                                const uint64_t* argv) {
+[[maybe_unused]] uint64_t fastHostTrampolineWide(FastHost* host, uint64_t this_bits, uint32_t argc,
+                                                const uint64_t* argv) {
     RootValueBlock block(argc + 1);
     ShadowStackFrame frame;
     Value* slots = block.data();
