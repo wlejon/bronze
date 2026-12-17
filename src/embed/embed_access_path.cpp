@@ -24,13 +24,36 @@ std::string u8str(const fs::path& p) {
     return std::string(u.begin(), u.end());
 }
 
+// Make `given` absolute without normalizing `..`: MSVC's fs::absolute calls
+// GetFullPathNameW, which lexically collapses `lnk\..` before the symlink walk
+// sees `lnk`.
+fs::path makeAbsoluteRaw(const fs::path& given) {
+    if (given.is_absolute()) return given;
+    std::error_code ec;
+    if (given.empty()) {
+        fs::path cwd = fs::current_path(ec);
+        return ec ? given : cwd;
+    }
+    if (given.has_root_name()) {
+        // Drive-relative on Windows (e.g. `C:foo\lnk\..\bar`): resolve only
+        // the drive prefix, then append the uncollapsed relative tail.
+        fs::path base = fs::absolute(given.root_name(), ec);
+        return ec ? given : (base / given.relative_path());
+    }
+    fs::path cwd = fs::current_path(ec);
+    if (ec) return given;
+    if (given.has_root_directory()) {
+        // Root-relative on Windows (e.g. `\foo\lnk\..\bar`): attach cwd's drive.
+        return cwd.root_name() / given;
+    }
+    return cwd / given;
+}
+
 }  // namespace
 
 ResolvedAccessPath resolveAccessPath(std::string_view path, bool followLeaf) {
     std::error_code ec;
-    const fs::path given = u8path(path);
-    fs::path cur = fs::absolute(given, ec);
-    if (ec) cur = given;
+    fs::path cur = makeAbsoluteRaw(u8path(path));
 
     int hops = 0;
     for (;;) {
@@ -55,7 +78,18 @@ ResolvedAccessPath resolveAccessPath(std::string_view path, bool followLeaf) {
             const fs::path target = fs::read_symlink(resolved, ec);
             if (ec) continue;
             if (++hops > kMaxSymlinkHops) return {u8str(resolved.lexically_normal()), true};
-            fs::path next = target.is_absolute() ? target : (resolved.parent_path() / target);
+            fs::path next;
+            if (target.is_absolute()) {
+                next = target;
+            } else if (target.has_root_directory() && !target.has_root_name()) {
+                next = resolved.root_name() / target;
+            } else if (target.has_root_name() && !target.has_root_directory()) {
+                ec.clear();
+                fs::path base = fs::absolute(target.root_name(), ec);
+                next = ec ? target : (base / target.relative_path());
+            } else {
+                next = resolved.parent_path() / target;
+            }
             for (++it; it != cur.end(); ++it) next /= *it;
             cur = std::move(next);
             restarted = true;
