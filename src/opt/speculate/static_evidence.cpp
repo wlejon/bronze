@@ -20,10 +20,10 @@ constexpr uint32_t kMaxHelperBlocks = 40;
 constexpr size_t kMaxKernelFunctionsJit = 128;
 constexpr size_t kMaxHelperFunctionsJit = 128;
 constexpr uint32_t kMaxKernelTotalInstsJit = 48000;
-constexpr size_t kMaxKernelFunctionsAot = 512;
-constexpr size_t kMaxHelperFunctionsAot = 2400;
-constexpr uint32_t kMaxKernelTotalInstsAot = 120000;
-constexpr uint32_t kMaxHelperTotalInstsAot = 64000;
+constexpr size_t kMaxKernelFunctionsAot = 256;
+constexpr size_t kMaxHelperFunctionsAot = 1000;
+constexpr uint32_t kMaxKernelTotalInstsAot = 64000;
+constexpr uint32_t kMaxHelperTotalInstsAot = 36000;
 constexpr int32_t kMaxStaticOverflowSlots = 128;
 
 constexpr uint32_t clampInlineCap(uint32_t raw) {
@@ -792,7 +792,7 @@ void StaticEvidence::selectEligibleFunctions() {
     const uint32_t maxTotalInsts = compactForJit_ ? kMaxKernelTotalInstsJit : kMaxKernelTotalInstsAot;
     const size_t helperCap = compactForJit_ ? kMaxHelperFunctionsJit : kMaxHelperFunctionsAot;
     const uint32_t maxHelperTotalInsts = compactForJit_ ? UINT32_MAX : kMaxHelperTotalInstsAot;
-    const int maxHelperHops = compactForJit_ ? 2 : 4;
+    const int maxHelperHops = compactForJit_ ? 2 : 3;
     size_t selectedKernels = 0;
     uint32_t totalInsts = 0;
     std::vector<uint32_t> helperQueue;
@@ -873,10 +873,10 @@ void StaticEvidence::selectEligibleFunctions() {
         sortBySize(instMembers);
         sortBySize(otherMembers);
         for (uint32_t m : instMembers) {
-            if (helperTotalInsts >= 28000 || !trySelectHelper(m, &helperQueue)) break;
+            if (helperTotalInsts >= 20000 || !trySelectHelper(m, &helperQueue)) break;
         }
         for (uint32_t m : otherMembers) {
-            if (helperTotalInsts >= 36000 || !trySelectHelper(m, &helperQueue)) break;
+            if (helperTotalInsts >= 24000 || !trySelectHelper(m, nullptr)) break;
         }
     }
 

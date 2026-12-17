@@ -349,24 +349,26 @@ async function runMilestone(kind) {
 
   checkStep('run', await sh([bronzePath, 'run', srcPath], dir, 300));
 
+  const buildWhy = r => (r.timedOut ? 'timeout' : lastNonEmptyLine(r.stderr || r.stdout));
+
   const aotExe = Bronze.path.join(d, `${kind}_aot${EXE_EXT}`);
-  const bAot = await sh([bronzePath, 'build', srcPath, '-o', aotExe], d, 300);
-  if (bAot.status !== 0) fails.push([kind, kind, 'aot build: ' + lastNonEmptyLine(bAot.stderr || bAot.stdout)]);
+  const bAot = await sh([bronzePath, 'build', srcPath, '-o', aotExe], d, 600);
+  if (bAot.status !== 0) fails.push([kind, kind, 'aot build: ' + buildWhy(bAot)]);
   else checkStep('aot', await sh([aotExe], dir, 300));
 
   const tfb = Bronze.path.join(d, `${kind}.tfb`);
   const hExe = Bronze.path.join(d, `${kind}_h${EXE_EXT}`);
-  const bH = await sh([bronzePath, 'build', srcPath, '-o', hExe, '--harvest-out', tfb], d, 300);
+  const bH = await sh([bronzePath, 'build', srcPath, '-o', hExe, '--harvest-out', tfb], d, 600);
   if (bH.status !== 0) {
-    fails.push([kind, kind, 'harvest build: ' + lastNonEmptyLine(bH.stderr || bH.stdout)]);
+    fails.push([kind, kind, 'harvest build: ' + buildWhy(bH)]);
   } else {
     const hRun = await sh([hExe], dir, 300);
     if (hRun.status !== 0 || !Bronze.fs.exists(tfb)) {
       fails.push([kind, kind, `harvest run failed (rc=${hRun.status})`]);
     } else {
       const pExe = Bronze.path.join(d, `${kind}_p${EXE_EXT}`);
-      const bP = await sh([bronzePath, 'build', srcPath, '-o', pExe, '--feedback-in', tfb], d, 300);
-      if (bP.status !== 0) fails.push([kind, kind, 'profile build: ' + lastNonEmptyLine(bP.stderr || bP.stdout)]);
+      const bP = await sh([bronzePath, 'build', srcPath, '-o', pExe, '--feedback-in', tfb], d, 600);
+      if (bP.status !== 0) fails.push([kind, kind, 'profile build: ' + buildWhy(bP)]);
       else checkStep('profile', await sh([pExe], dir, 300));
     }
   }

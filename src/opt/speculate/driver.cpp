@@ -251,7 +251,19 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
                     ++openMembers;
                 }
             }
-            return cleanSlots >= 1 || (plan.sites.size() >= 4 && openMembers >= 1);
+            if (cleanSlots == 0 && openMembers == 0) return false;
+            uint32_t genericInsts = 0;
+            for (const il::Block& blk : generic.blocks) {
+                genericInsts += static_cast<uint32_t>(blk.instructions.size());
+            }
+            // Single-clean-slot optimistic copies are for small accessors; large
+            // functions with only one clean slot (or huge cold functions) pay
+            // full S+ / twin codegen cost for little gain in static AOT.
+            if (cleanSlots == 1 && openMembers == 0) {
+                return generic.blocks.size() <= 4 && genericInsts <= 40;
+            }
+            if (genericInsts > 400) return false;
+            return cleanSlots >= 2 || (plan.sites.size() >= 4 && openMembers >= 1);
         };
         const bool buildOptimistic =
             !options.liveTier2Conservative && (!plan.fromStaticFallback || staticWorthOptimistic()) &&

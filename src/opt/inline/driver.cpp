@@ -577,8 +577,10 @@ std::vector<Candidate> chosenFor(Run& run, const il::Function& caller, uint32_t 
                                  InlineStats& stats) {
     std::vector<Candidate> candidates = candidatesOf(run.module, caller, points, run.options, run.plus, stats);
     for (Candidate& cand : candidates) cand.size = run.sizes.of(cand.callee);
+    const bool useStaticAotBudget =
+        run.options.staticAot && (caller.isOptimistic() || c >= run.hasCopy.size() || !run.hasCopy[c]);
     return choose(run.module, c, std::move(candidates), bodySize(caller), run.total, run.callSites,
-                  run.options.staticAot, stats);
+                  useStaticAotBudget, stats);
 }
 
 void spliceChosen(Run& run, uint32_t c, const std::vector<Candidate>& chosen) {
@@ -617,7 +619,8 @@ void inlineInto(Run& run, uint32_t c) {
     std::vector<Candidate> probeChosen;
     InlineStats probeStats;
     const uint32_t copyIndex = static_cast<uint32_t>(module.functions.size());
-    if (!module.functions[c].isOptimistic() && (c >= run.hasCopy.size() || !run.hasCopy[c])) {
+    if (!module.functions[c].isOptimistic() && (c >= run.hasCopy.size() || !run.hasCopy[c]) &&
+        (!run.options.staticAot || bodySize(module.functions[c]) <= 400)) {
         probe = module.functions[c];
         probe->fallback = c;
         probe->name = module.functions[probe->speculatedFrom].name + "$opt";
