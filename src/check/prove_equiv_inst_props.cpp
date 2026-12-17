@@ -320,9 +320,9 @@ SymbolicIlBuilder::InstStep SymbolicIlBuilder::evalPropOrConstInst(const il::Fun
                         if (leftByCall(getVal(state, inst.operands[0]))) {
                             const std::string opKey = std::string(il::opName(inst.op)) + " ." + key;
                             SymState probe = state;
-                            const SymEvalOutcome out = evalOpaqueCall(inst, "(" + opKey + ")", opKey, il::kNoValue,
+                            const SymEvalOutcome got = evalOpaqueCall(inst, "(" + opKey + ")", opKey, il::kNoValue,
                                                                       inst.operands, probe, "", false, true);
-                            if (out.supported) {
+                            if (got.supported) {
                                 state = std::move(probe);
                                 break;
                             }
