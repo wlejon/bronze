@@ -1,0 +1,16 @@
+proxy over u8 0,1,2,3,0
+proxy over array 0.5,1.5
+plain array-like 7,8,0,0
+missing index reads undefined NaN,4,0
+getter length -9,0,0
+string 0,0,1,2,3
+number copies nothing 0,0
+boolean copies nothing 0,0
+too long throws RangeError
+offset past end throws RangeError
+null throws TypeError
+undefined throws TypeError
+element getter throws throws SyntaxError
+valueOf runs per element 3,4 0,1
+bigint view 1,-2
+bigint view rejects number throws TypeError

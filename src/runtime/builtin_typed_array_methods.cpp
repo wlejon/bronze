@@ -133,6 +133,44 @@ inline bool setFast(Value self, uint32_t argc, const uint64_t* argv) {
     return stored == srcLength;
 }
 
+// 23.2.3.26.2 SetTypedArrayFromArrayLike over a source that is neither a typed
+// array nor an Array: step 1's ToObject, LengthOfArrayLike, then Get per index.
+// A Proxy over a Uint8Array (brokit's Buffer, which the net module hands every
+// socket read) is one; so is `{length: 2, 0: 1, 1: 2}`, and a string, whose
+// indices are its characters. Every read and conversion can run user code, so
+// the view is re-derived per store and its maintained length guards a window
+// that shrank mid-loop, as in the Array loop below.
+uint64_t setFromArrayLike(Rooted<Value>& self, Rooted<Value>& source, uint64_t offset,
+                          uint32_t targetLength) {
+    uint32_t srcLength = 0;
+    if (source.get().isObject()) {
+        srcLength = rtArrayLikeLength(source);
+    } else if (source.get().isString()) {
+        Rooted<Value> key{rtMakeString("length")};
+        srcLength = static_cast<uint32_t>(
+            rtToNumber(Value(bronze_elem_get(source.get().rawBits(), key.get().rawBits()))));
+    }  // Any other primitive wraps to an object with no `length`: nothing to copy.
+    if (offset + srcLength > targetLength) {
+        return rtThrowRangeError("offset is out of bounds").rawBits();
+    }
+    const bool big = isBigIntView(self.get());
+    for (uint32_t i = 0; i < srcLength; ++i) {
+        Rooted<Value> elem{rtArrayLikeElement(source, i)};
+        const uint32_t at = static_cast<uint32_t>(offset) + i;
+        if (big) {
+            uint64_t bits = 0;
+            if (!rtBigIntToRawBits64(elem.get(), bits)) break;
+            auto* live = self.get().asObject<TypedArrayHeader>();
+            if (at < live->length) live->setRawBits64(at, bits);
+        } else {
+            const double v = rtToNumber(elem.get());
+            auto* live = self.get().asObject<TypedArrayHeader>();
+            if (at < live->length) live->set(at, v);
+        }
+    }
+    return Value::fromUndefined().rawBits();
+}
+
 }  // namespace
 
 uint64_t taSet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
@@ -189,10 +227,12 @@ uint64_t taSet(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv)
         return Value::fromUndefined().rawBits();
     }
 
-    if (!isArray(source.get())) {
-        return rtThrowTypeError("%TypedArray%.prototype.set takes a typed array or an array")
+    if (source.get().isUndefined() || source.get().isNull()) {
+        return rtThrowTypeError("%TypedArray%.prototype.set: the source is " +
+                                std::string(source.get().isNull() ? "null" : "undefined"))
             .rawBits();
     }
+    if (!isArray(source.get())) return setFromArrayLike(self, source, offset, targetLength);
     const uint32_t srcLength = source.get().asObject<ArrayHeader>()->length;
     if (offset + srcLength > targetLength) {
         return rtThrowRangeError("offset is out of bounds").rawBits();
