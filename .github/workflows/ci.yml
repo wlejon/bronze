@@ -11,8 +11,6 @@ name: CI
 # step for it and no submodule.
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
