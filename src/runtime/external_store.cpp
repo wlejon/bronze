@@ -112,8 +112,11 @@ void freeMallocStore(void* user, uint8_t* bytes) {
 }
 
 // The buffer's own reference, dropped when the collector proves the header
-// dead. Deferred, so the release — and through it a host deleter — runs at
-// the drainFinalizers checkpoint and never mid-collection.
+// dead. For a host's block it is Deferred, so the host's deleter runs at the
+// drainFinalizers checkpoint and never mid-collection. A block of our own is
+// only std::free'd, so it goes in the sweep: that checkpoint is between turns,
+// and one long loop that makes and drops arrays would otherwise keep every
+// block until it ended, however often it collected.
 void dropBufferRef(void* store) { rtReleaseExternalStore(store); }
 
 ArrayBufferHeader* bufferBehind(Value v) {
@@ -192,7 +195,7 @@ ExternalWindow rtExternalizeArrayBuffer(Value bufferOrView) {
         buf->externalPtrBits = reinterpret_cast<uint64_t>(bytes);
         // No bronze allocation between reading the header's address and the
         // registration — malloc is the host's heap, not this one.
-        rtRegisterHeapFinalizer(&buf->object.header, store, dropBufferRef, Finalize::Deferred);
+        rtRegisterHeapFinalizer(&buf->object.header, store, dropBufferRef, Finalize::InSweep);
         {
             ShadowStackFrame frame;
             Rooted<Value> bufRoot(Value::fromObject(buf));
@@ -251,7 +254,7 @@ void rtAttachNewExternalStore(Heap& heap, ArrayBufferHeader* buf, uint8_t* bytes
         reg.stores.emplace(reinterpret_cast<uint64_t>(bytes), store);
     }
     buf->externalPtrBits = reinterpret_cast<uint64_t>(bytes);
-    rtRegisterHeapFinalizer(heap, &buf->object.header, store, dropBufferRef, Finalize::Deferred);
+    rtRegisterHeapFinalizer(heap, &buf->object.header, store, dropBufferRef, Finalize::InSweep);
     noteNewStore(heap, store);
 }
 
