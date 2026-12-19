@@ -227,7 +227,10 @@ void build_prop_set_length_stub(Function* fn, const std::string& prop_set_sym) {
     BasicBlock* bb_fallback = b.append_block("psl_fallback");
 
     b.position_at_end(entry);
-    Value* ptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kObjectTagBits)));
+    // (Read back from a tagged value, a root: the hole loop's back edge is
+    // polled, and the array may move there.)
+    Value* held = b.build_bitcast_i64_tagged(b.build_bitcast_tagged_i64(obj));
+    Value* ptr = b.build_xor(held, imm(b, static_cast<int64_t>(kObjectTagBits)));
     b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), bb_obj, bb_fallback);
 
     b.position_at_end(bb_obj);

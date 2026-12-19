@@ -205,21 +205,29 @@ Value* AllocLoweringHelper::bump_plain_object(Builder& b, Value* shape, Value* p
         b.build_store(Type::i64(), obj_ptr, static_cast<int32_t>(24 + i * 8), undef_val);
     }
     if (inline_slots == 0) {
-        // The slots past the fourth, when the shape has them: a short loop
-        // over the words from PLAIN_OBJECT_BYTES to the object's end.
+        // The slots past the fourth, when the shape has them: two a step, the
+        // next from the front and the next from the object's end (of an odd
+        // count the middle one twice). Never a loop: a back edge is polled
+        // (brass/mir/interrupt_poll.hpp), the poll's handler may collect, and
+        // nothing but `obj_ptr`, a bare address, knows of the object yet.
+        constexpr uint32_t kMostPast = BRONZE_ABI_OBJ_OVERFLOW_SLOT - kMinSlots;
         BasicBlock* bb_cur = b.current_block();
         Function* fn = bb_cur->parent();
         const std::string prefix = "tlab_plain_fill_" + std::to_string(fn->next_block_id());
-        BasicBlock* bb_loop = b.append_block(prefix + "_loop");
         BasicBlock* bb_done = b.append_block(prefix + "_done");
-        Value* off = b.add_block_param(bb_loop, Type::i64());
         b.position_at_end(bb_cur);
-        Value* first = b.build_iconst_i64(static_cast<int64_t>(PLAIN_OBJECT_BYTES));
-        b.build_br_if(b.build_ult(first, bytes), bb_loop, {first}, bb_done, {});
-        b.position_at_end(bb_loop);
-        b.build_store(Type::i64(), b.build_add(obj_ptr, off), 0, undef_val);
-        Value* next = b.build_add(off, b.build_iconst_i64(8));
-        b.build_br_if(b.build_ult(next, bytes), bb_loop, {next}, bb_done, {});
+        Value* end = b.build_add(obj_ptr, bytes);
+        for (uint32_t i = 0; 2 * i < kMostPast; ++i) {
+            const size_t filled = PLAIN_OBJECT_BYTES + size_t{16} * i;
+            BasicBlock* bb_here = b.current_block();
+            BasicBlock* bb_step = b.append_block(prefix + "_" + std::to_string(i));
+            b.position_at_end(bb_here);
+            b.build_br_if(b.build_ult(b.build_iconst_i64(static_cast<int64_t>(filled)), bytes), bb_step, bb_done);
+            b.position_at_end(bb_step);
+            b.build_store(Type::i64(), obj_ptr, static_cast<int32_t>(PLAIN_OBJECT_BYTES + 8 * i), undef_val);
+            b.build_store(Type::i64(), end, -static_cast<int32_t>(8 * (i + 1)), undef_val);
+        }
+        b.build_br(bb_done);
         b.position_at_end(bb_done);
     }
 
