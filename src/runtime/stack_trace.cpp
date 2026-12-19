@@ -28,6 +28,7 @@
 #endif
 
 #include <brass/runtime/coroutine.hpp>
+#include <brass/gc/fiber.hpp>
 #include <brass/gc/native_frames.hpp>
 
 #include "abi/bronze_abi.h"
@@ -221,8 +222,14 @@ static void query_stack_bounds(uintptr_t& low, uintptr_t& high) {
 // A thread's stack does not move, and asking for it is not cheap: glibc
 // answers pthread_getattr_np for the main thread by reading /proc/self/maps
 // line by line, which was a file read per Error created. Asked once per
-// thread.
+// thread. A fiber (a compartment's code, so every bro Worker's) runs on a
+// stack of its own and knows its bounds: by the thread's, every frame on it
+// was out of bounds and a stack had no compiled frame in it.
 static void get_stack_bounds(uintptr_t& low, uintptr_t& high) {
+    if (auto* f = brass::gc::Fiber::current()) {
+        f->stack_bounds(low, high);
+        return;
+    }
     thread_local uintptr_t t_low = 0;
     thread_local uintptr_t t_high = 0;
     thread_local bool t_known = false;
