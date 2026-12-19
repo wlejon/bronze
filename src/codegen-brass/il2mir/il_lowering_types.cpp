@@ -59,6 +59,15 @@ Value* IlLowering::unbox_tagged(Value* tagged, Builder& b) {
 
 IlLowering::IlLowering(TranslatorOptions options, DiagnosticReporter* diag)
     : options_(std::move(options)), diag_(diag), alloc_lowering_(options_.enable_tlab) {
+    if (!options_.verify_lowered_module) {
+        auto envOn = [](const char* name) {
+            const char* v = std::getenv(name);
+            return v != nullptr && v[0] != '\0' && std::string_view(v) != "0";
+        };
+        if (envOn("BRONZE_VERIFY") || envOn("BRONZE_VERIFY_MIR")) {
+            options_.verify_lowered_module = true;
+        }
+    }
     prop_lowering_.set_inline_sets(true);
     prop_lowering_.set_in_process(options_.in_process);
     prop_lowering_.set_inline_elem_fast_paths(options_.inline_elem_fast_paths);

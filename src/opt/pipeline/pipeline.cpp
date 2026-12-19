@@ -23,8 +23,19 @@ namespace bronze::opt {
 
 namespace {
 
+bool bronzeVerifyEnv() noexcept {
+    static const bool on = [] {
+        auto isOn = [](const char* name) {
+            const char* v = std::getenv(name);
+            return v != nullptr && v[0] != '\0' && std::string_view(v) != "0";
+        };
+        return isOn("BRONZE_VERIFY") || isOn("BRONZE_VERIFY_IL");
+    }();
+    return on;
+}
+
 bool verified(const il::Module& module, const OptimizeOptions& options, const char* when) {
-    if (!options.verify) return true;
+    if (!options.verify && !bronzeVerifyEnv()) return true;
     DiagnosticSink local;
     DiagnosticSink& diags = options.diags ? *options.diags : local;
     if (il::verify(module, diags, options.threads)) return true;

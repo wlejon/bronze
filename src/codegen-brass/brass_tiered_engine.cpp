@@ -57,6 +57,9 @@ bool jitVerifiesMir() {
         if (const char* v = std::getenv("BRONZE_VERIFY_MIR"); v && (v[0] == '0' || v[0] == '1')) {
             return v[0] == '1';
         }
+        if (const char* v = std::getenv("BRONZE_VERIFY"); v && (v[0] == '0' || v[0] == '1')) {
+            return v[0] == '1';
+        }
         return BRONZE_VERIFY_MIR_DEFAULT != 0;
     }();
     return on;

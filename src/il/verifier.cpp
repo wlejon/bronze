@@ -740,8 +740,8 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                 return false;
             }
 
-            // The fixed-operand call forms end at sixteen arguments, every
-            // form bounded alike.
+            // The fixed-operand call forms end at kFixedArgOperandLimit
+            // arguments, every form bounded alike.
             // The lowerer hands a longer list to the `*.spread` form as one
             // array (`Lowerer::argsTakeArrayPath`); this is what says so.
             {
@@ -755,11 +755,12 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                     case Op::ApplyArgs: fixedPrefix = 3; break;    // receiver, this, count
                     default: fixedForm = false; break;
                 }
-                if (fixedForm && inst.operands.size() > fixedPrefix + 16) {
+                if (fixedForm && inst.operands.size() > fixedPrefix + kFixedArgOperandLimit) {
                     diags.error(Span{}, "Function " + fn.name + ": " + opName(inst.op) +
                                             " passes " +
                                             std::to_string(inst.operands.size() - fixedPrefix) +
-                                            " arguments; past 16 the spread form carries them");
+                                            " arguments; past " + std::to_string(kFixedArgOperandLimit) +
+                                            " the spread form carries them");
                     return false;
                 }
             }

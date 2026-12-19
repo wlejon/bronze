@@ -11,6 +11,7 @@
 #include "il_lowering.h"
 #include "il_abi.h"
 
+#include <brass/mir/runtime_symbols.hpp>
 #include <string>
 
 namespace il2mir {
@@ -64,6 +65,15 @@ void IlLowering::route_exception_edges(Builder& b, const std::unordered_map<uint
         work.pop_back();
         for (Instruction* inst = bb->head(); inst; inst = inst->next()) {
             if (inst->opcode() != Opcode::call) continue;
+            // Pure / NoCollect / MetadataOnly leaf helpers never throw a JS
+            // exception and never collect. Keeping them as plain `call` avoids
+            // useless EH pads and preserves `brass::callee_has_role` (which
+            // intentionally inspects only `Opcode::call`).
+            if (brass::callee_has_role(*inst, brass::SymbolRole::Pure) ||
+                brass::callee_has_role(*inst, brass::SymbolRole::NoCollect) ||
+                brass::callee_has_role(*inst, brass::SymbolRole::MetadataOnly)) {
+                continue;
+            }
             // The instructions after the call continue in a block of their
             // own, the invoke's normal successor, which is protected by the
             // same handler and so is scanned in its turn.

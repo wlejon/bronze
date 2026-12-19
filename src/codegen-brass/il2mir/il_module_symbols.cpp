@@ -99,10 +99,11 @@ void register_all_module_external_symbols(Module* mod, const std::string& entry_
     mod->add_symbol_role("brass_cos_f64", SymbolRole::CosF64);
     mod->add_symbol_role("brass_sincos_f64", SymbolRole::SinCosF64);
     mod->add_symbol_role("brass_sincos_f64", SymbolRole::NoCollect);
-    // Math.random's generator and leaf query/claim helpers touch no GC-traced
-    // heap allocation, so none of them can trigger a collection.
+    // Math.random's generator and leaf query/claim/publish helpers touch no
+    // GC-traced heap allocation and never throw, so none can trigger a collection.
     for (const char* sym : {"bronze_math_random_f64", "bronze_strict_eq", "bronze_is_callable",
-                            "bronze_array_claim_numbers", "bronze_shape_slot_keys", "bronze_shape_lacks"}) {
+                            "bronze_array_claim_numbers", "bronze_shape_slot_keys", "bronze_shape_lacks",
+                            "bronze_member_cell_publish", "bronze_transition_publish"}) {
         mod->add_external_symbol(sym);
         mod->add_symbol_role(sym, SymbolRole::NoCollect);
     }

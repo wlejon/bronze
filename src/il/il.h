@@ -21,6 +21,12 @@ inline constexpr int32_t kElemFlagArrayReceiver = 1 << 18;
 inline constexpr int32_t kElemFlagWordViewReceiver = 1 << 19;
 inline constexpr int32_t kPropGetArrayLength = 1;
 
+// Maximum argument count carried as direct operands on fixed-operand call
+// forms (`call.dynamic`, `call.super`, `method.call`, `construct`,
+// `apply.args`). Longer argument lists travel through the `*.spread` forms
+// as an array. Shared between Lowerer and the IL verifier so they cannot drift.
+inline constexpr size_t kFixedArgOperandLimit = 64;
+
 // bronze IL: a typed, SSA, mid-level IR. Static layouts are used wherever
 // analysis can PROVE them (inference-first; TS annotations are untrusted
 // hints); Dynamic is the explicit fallback type for code the analysis

@@ -29,6 +29,7 @@ Value* IlLowering::load_shape_slot_keys_table(Builder& b, Value* shape, const ch
     // `bronze_shape_slot_keys` (SymbolRole::MetadataOnly) clobbers only it
     // and never clobbers classified JS heap loads (`alias_class != 0`).
     Value* word = b.build_load(Type::i64(), shape, BRONZE_ABI_SHAPE_SLOTKEYS_OFFSET);
+    if (auto* li = word->defining_instruction()) li->set_non_moving_load(true);
     b.build_br_if(b.build_eq(word, iconst64(b, 0)), build, {}, have, {word});
     b.position_at_end(build);
     b.build_br(have, {b.build_call("bronze_shape_slot_keys", Type::i64(), {shape})});

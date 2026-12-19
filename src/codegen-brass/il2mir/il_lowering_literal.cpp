@@ -253,6 +253,7 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
         case BronzeOp::FnInstanceShape: {
             if (!need(1)) return false;
             res_val = b.build_load(Type::i64(), object_address(b, opd[0]), BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET);
+            if (auto* li = res_val->defining_instruction()) li->set_non_moving_load(true);
             return true;
         }
         // dynamic = create.this %f, %shape: a plain object of %f's instance

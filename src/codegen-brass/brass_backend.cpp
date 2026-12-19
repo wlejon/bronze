@@ -386,7 +386,11 @@ brass::object::FunctionPlacement buildFunctionPlacement(
 } // namespace
 
 BrassBackend::BrassBackend() {
-    if (const char* env = std::getenv("BRONZE_VERIFY_MIR"); env != nullptr && env[0] == '1' && env[1] == '\0') {
+    auto envOn = [](const char* name) {
+        const char* env = std::getenv(name);
+        return env != nullptr && env[0] != '\0' && std::string_view(env) != "0";
+    };
+    if (envOn("BRONZE_VERIFY_MIR") || envOn("BRONZE_VERIFY")) {
         verifyLowered_ = true;
     }
 }

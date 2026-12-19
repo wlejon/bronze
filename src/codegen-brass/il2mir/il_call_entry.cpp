@@ -499,10 +499,16 @@ Value* lower_construct_inline(IlLowering* lowering, Builder& b, Value* ctor, con
     slow->set_cold();
 
     b.position_at_end(cur);
+    // Keep `ctor` rooted across `bump_plain_object`: pretenuring calls
+    // `bronze_alloc_pretenured` (a GC point) and the >4-slot fill loop has a
+    // polled back-edge, so raw `fn` / `ctor` bits computed before allocation
+    // must be re-derived from `ctor_root` afterwards (and on the slow path).
+    Value* ctor_root = lowering->ensure_type(ctor, Type::tagged(), b);
     Value* fn = function_entry_test(b, ctor, kConstructMask, kConstructBits, slow);
     // The instance shape the runtime made (zero until the function's
     // prototype exists); its bare header sizes the instance.
     Value* shape = b.build_load(Type::i64(), fn, BRONZE_ABI_FN_INSTANCE_SHAPE_OFFSET);
+    if (auto* li = shape->defining_instruction()) li->set_non_moving_load(true);
     Value* obj_bits =
         lowering->alloc_lowering().bump_plain_object(b, shape, b.build_ne(shape, imm(b, 0)), slow, fast, 0,
                                                      lowering->pretenure_site(b, slow_site),
@@ -510,7 +516,8 @@ Value* lower_construct_inline(IlLowering* lowering, Builder& b, Value* ctor, con
     // The instance is held tagged across the call, which may collect, and
     // read back after it for the result rule.
     Value* obj = lowering->ensure_type(obj_bits, Type::tagged(), b);
-    Value* ret = enter_function(lowering, b, fn, obj_bits, argc, argv);
+    Value* fn_live = b.build_xor(lowering->unbox_tagged(ctor_root, b), imm(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* ret = enter_function(lowering, b, fn_live, obj_bits, argc, argv);
     Value* self = lowering->unbox_tagged(obj, b);
     Value* ret_is_obj = b.build_ult(b.build_xor(ret, imm(b, static_cast<int64_t>(kObjectTagBits))), imm(b, kPayloadLimit));
     b.build_br(merge, {b.build_select(ret_is_obj, ret, self)});
@@ -518,7 +525,8 @@ Value* lower_construct_inline(IlLowering* lowering, Builder& b, Value* ctor, con
     b.position_at_end(slow);
     lowering->prop_lowering().slow_arm(b);
     b.build_br(merge, {b.build_call("bronze_construct", Type::i64(),
-                                    {ctor, b.build_iconst_i32(static_cast<int32_t>(argc)), argv})});
+                                    {lowering->unbox_tagged(ctor_root, b),
+                                     b.build_iconst_i32(static_cast<int32_t>(argc)), argv})});
     b.position_at_end(merge);
     return result;
 }

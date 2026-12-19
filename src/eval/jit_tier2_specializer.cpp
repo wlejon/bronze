@@ -530,7 +530,13 @@ namespace detail {
         tOpts.entry_symbol = entrySymbol;
         tOpts.template_site_count = compact.templateSiteCount;
         tOpts.per_thread_module_data = false;
-        tOpts.verify_lowered_module = false;
+        tOpts.verify_lowered_module = [] {
+            auto envOn = [](const char* name) {
+                const char* v = std::getenv(name);
+                return v != nullptr && v[0] != '\0' && std::string_view(v) != "0";
+            };
+            return envOn("BRONZE_VERIFY") || envOn("BRONZE_VERIFY_MIR");
+        }();
         tOpts.build_threads = 1;
         tOpts.lazy_bodies = false;
         tOpts.in_process = true;

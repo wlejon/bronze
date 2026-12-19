@@ -20,6 +20,7 @@
 
 #include "ast/ast.h"
 #include "il/print.h"
+#include "il/verifier.h"
 #include "codegen-brass/brass_backend.h"
 #include "embed/embed.h"
 #include "eval/code_cache.h"
@@ -365,6 +366,9 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
         const opt::OptimizeResult optRes = opt::optimizeModule(*ilModule, nullptr, optOpts);
         if (!optRes.ok) return nullptr;
         timer.mark("opt");
+    } else if (const char* v = std::getenv("BRONZE_VERIFY");
+               v != nullptr && v[0] != '\0' && std::string_view(v) != "0") {
+        if (!il::verify(*ilModule, diags)) return nullptr;
     }
 
     bool hasSpeculableFn = false;

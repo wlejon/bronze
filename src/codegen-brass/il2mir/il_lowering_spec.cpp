@@ -145,7 +145,10 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             res_val = with_alias_class(
                 b.build_load(Type::i64(), object_address(b, bits(0)), BRONZE_ABI_OBJ_SHAPE_OFFSET),
                 kShapeWordAliasClass);
-            if (auto* li = res_val->defining_instruction()) li->set_non_trapping_load(true);
+            if (auto* li = res_val->defining_instruction()) {
+                li->set_non_trapping_load(true);
+                li->set_non_moving_load(true);
+            }
             return true;
         }
         // ptr = shape.cell <n>: word n of the module's shape cells, which only
