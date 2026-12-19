@@ -1,5 +1,6 @@
 #include "il/verifier.h"
 #include "abi/bronze_abi.h"
+#include "il/resume_rules.h"
 
 #include <algorithm>
 #include <unordered_map>
@@ -664,6 +665,24 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                                             "function it leaves to has resume points");
                     return false;
                 }
+                if (!canResumeIn(fn)) {
+                    diags.error(Span{}, "Function " + fn.name +
+                                            ": resume.point in a function that cannot resume "
+                                            "(entry point, coroutine body, or contains coro ops)");
+                    return false;
+                }
+                if (!canResumeAt(fn, block)) {
+                    diags.error(Span{}, "Function " + fn.name + ": resume.point in b" +
+                                            std::to_string(block.id) +
+                                            ", which is protected by or is an exception handler");
+                    return false;
+                }
+                if (!canResumeBefore(block, static_cast<uint32_t>(iIdx))) {
+                    diags.error(Span{}, "Function " + fn.name + ": resume.point in b" +
+                                            std::to_string(block.id) +
+                                            " lies inside an open concat.begin..concat.end chain");
+                    return false;
+                }
                 if (inst.result != kNoValue || inst.immI32 < 0 ||
                     !resumeIds.insert(inst.immI32).second) {
                     diags.error(Span{}, "Function " + fn.name + ": resume.point " +
@@ -682,6 +701,11 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
             if ((inst.op == Op::Leave || inst.op == Op::ResumeCall) && !fn.isSpeculated()) {
                 diags.error(Span{}, "Function " + fn.name + ": " + opName(inst.op) +
                                         " in a function that was not speculated from another");
+                return false;
+            }
+            if (inst.op == Op::Leave && block.handler != kNoBlock) {
+                diags.error(Span{}, "Function " + fn.name + ": leave in handler-protected block b" +
+                                        std::to_string(block.id));
                 return false;
             }
             // The point after the generic call (il.h `resumeAfter`) is a

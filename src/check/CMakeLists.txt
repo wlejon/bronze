@@ -50,6 +50,7 @@ bronze_add_module(check
         check_foundation_tests.cpp
         check_foundation_equiv_tests.cpp
         check_foundation_advanced_tests.cpp
+        il_verifier_tests.cpp
         solve_guard_tests.cpp
 )
 

@@ -7,6 +7,7 @@
 
 #include "il/verifier.h"
 #include "abi/bronze_abi.h"
+#include "il/feedback_site.h"
 #include "support/parallel.h"
 
 #include <string>
@@ -207,14 +208,66 @@ bool verify(const Module& module, DiagnosticSink& diags, size_t threads) {
         }
     }
 
-    // Speculation: a speculated function names a real generic one, every
-    // `leave` resumes a point that function has, with state of the same
-    // shape; every shape cell and code identity names something that exists.
+    // Module metadata table cross-references: shape cells, number-slot keys,
+    // object literals, prototype/member cells, native imports, and pretenure sites.
     {
         std::unordered_set<std::string> keys;
         for (const auto& cell : module.shapeCells) {
             if (!keys.insert(cell.key).second) {
                 diags.error(Span{}, "shape cell \"" + cell.key + "\" appears twice in the table");
+                return false;
+            }
+        }
+        for (uint32_t k : module.numberSlotKeys) {
+            if (k >= module.keyConstants.size()) {
+                diags.error(Span{}, "number-slot key " + std::to_string(k) +
+                                        " is past the module's keyConstants count");
+                return false;
+            }
+        }
+        for (size_t i = 0; i < module.objectLiterals.size(); ++i) {
+            for (uint32_t k : module.objectLiterals[i].keys) {
+                if (k >= module.keyConstants.size()) {
+                    diags.error(Span{}, "object.literal " + std::to_string(i) + " names key " +
+                                            std::to_string(k) + " past keyConstants count");
+                    return false;
+                }
+            }
+        }
+        for (size_t i = 0; i < module.protoCells.size(); ++i) {
+            const auto& cell = module.protoCells[i];
+            if (cell.fromCell >= module.shapeCells.size() || cell.toCell >= module.shapeCells.size() ||
+                cell.keyIndex >= module.keyConstants.size() || cell.slot < 0) {
+                diags.error(Span{}, "proto.cell " + std::to_string(i) +
+                                        " references an out-of-range shape cell, key, or negative slot");
+                return false;
+            }
+        }
+        for (size_t i = 0; i < module.memberCells.size(); ++i) {
+            const auto& cell = module.memberCells[i];
+            const bool needsCallee =
+                cell.kind != Module::MemberKind::Absent && cell.kind != Module::MemberKind::Data;
+            if (cell.keyIndex >= module.keyConstants.size() || cell.groupSize == 0 ||
+                cell.group > module.memberCells.size() ||
+                cell.groupSize > module.memberCells.size() - cell.group ||
+                (needsCallee && cell.callee >= module.functions.size())) {
+                diags.error(Span{}, "member.cell " + std::to_string(i) +
+                                        " has an out-of-range key, group span, or callee");
+                return false;
+            }
+        }
+        for (size_t i = 0; i < module.nativeImports.size(); ++i) {
+            if (module.nativeImports[i].functionIndex >= module.functions.size()) {
+                diags.error(Span{}, "native import " + std::to_string(i) +
+                                        " names an out-of-range function index");
+                return false;
+            }
+        }
+        for (uint32_t site : module.pretenureSites) {
+            if (site > module.slowSiteCount || kSlowSiteArms > module.slowSiteCount - site) {
+                diags.error(Span{}, "pretenure site " + std::to_string(site) +
+                                        " is past the module's slowSiteCount " +
+                                        std::to_string(module.slowSiteCount));
                 return false;
             }
         }
@@ -311,13 +364,30 @@ bool verify(const Module& module, DiagnosticSink& diags, size_t threads) {
         }
     }
 
-    // The IC table is a fixed-size global array in the generated object file,
-    // so an icIndex past the module's site count is an out-of-bounds store into
-    // the object file's data, not a missed optimization. Named here rather than
-    // clamped in the backend.
+    // The IC table and slow-site counters are fixed-size global arrays in the
+    // generated object file, so out-of-range indices are out-of-bounds stores
+    // into static data. Named here rather than clamped in the backend.
     for (const auto& fn : module.functions) {
+        if (fn.entrySlowSite != Instruction::kNoSlowSite &&
+            (fn.entrySlowSite > module.slowSiteCount ||
+             kFunctionSlowSites > module.slowSiteCount - fn.entrySlowSite)) {
+            diags.error(Span{}, "Function " + fn.name + ": entrySlowSite " +
+                                    std::to_string(fn.entrySlowSite) +
+                                    " is past the module's slowSiteCount " +
+                                    std::to_string(module.slowSiteCount));
+            return false;
+        }
         for (const auto& block : fn.blocks) {
             for (const auto& inst : block.instructions) {
+                if (inst.slowSite != Instruction::kNoSlowSite &&
+                    (inst.slowSite > module.slowSiteCount ||
+                     kSlowSiteArms > module.slowSiteCount - inst.slowSite)) {
+                    diags.error(Span{}, "Function " + fn.name + ": " + opName(inst.op) +
+                                            " names slow site " + std::to_string(inst.slowSite) +
+                                            ", past the module's slowSiteCount " +
+                                            std::to_string(module.slowSiteCount));
+                    return false;
+                }
                 // Write modes past the literal element's are no mode at all,
                 // and an element store carries only the element flags above it.
                 if ((inst.op == Op::PropSet || inst.op == Op::ElemSet) &&
