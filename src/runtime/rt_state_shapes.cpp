@@ -50,6 +50,7 @@ static uint64_t* prototypeSlot(Shape* root) noexcept {
 static void pushRootShape(Shape* root) {
     ThreadShapeTables& st = shapeTables();
     st.rootShapes.push_back(root);
+    gcShadeEdge(root->prototype);
     if (gcHoldsYoung(root->prototype)) {
         st.youngRootShapes.add(static_cast<uint32_t>(st.rootShapes.size() - 1));
     }

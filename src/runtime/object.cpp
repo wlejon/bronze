@@ -415,8 +415,10 @@ void ObjectHeader::setPrototype(NonMovingArena& arena, Rooted<Value>& self, Shap
     }
     // Only the root of a transition tree carries a prototype, and a dictionary
     // shape belongs to exactly one object — so repointing its root moves this
-    // object's prototype and nobody else's.
+    // object's prototype and nobody else's. Shade the new prototype for an open
+    // incremental marking cycle, since `traceShapePrototype` only runs on full GC.
     self.get().asObject<ObjectHeader>()->shape->root = newRoot;
+    if (newRoot) gcShadeEdge(newRoot->prototypeValue());
     // A realm's global object given a prototype (a host's Window) keeps its
     // writes noted (rtNoteGlobalObjectWrite): the write paths find it by root.
     if (rtRealmOfGlobal(self.get())) {

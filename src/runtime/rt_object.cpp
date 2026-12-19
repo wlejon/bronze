@@ -809,6 +809,7 @@ uint64_t bronze_alloc_pretenured(uint64_t shapeBits, uint64_t siteBits) {
     words[0] = header;
     words[1] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(shape));
     for (size_t i = 2; i < total / sizeof(uint64_t); ++i) words[i] = Value::fromUndefined().rawBits();
+    if (shape->root) gcShadeEdge(shape->root->prototypeValue());
     return Value::fromObject(reinterpret_cast<ObjectHeader*>(raw)).rawBits();
 }
 

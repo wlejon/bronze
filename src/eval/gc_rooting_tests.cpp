@@ -7,6 +7,8 @@
 #include <doctest/doctest.h>
 
 #include "abi/bronze_abi.h"
+#include "runtime/array.h"
+#include "runtime/fn.h"
 #include "runtime/gc.h"
 #include "runtime/heap.h"
 #include "runtime/object.h"
@@ -94,5 +96,72 @@ TEST_CASE("GC Hardening: ObjectHeader::defineAccessor survives GC stress + poiso
 
     CHECK(obj.get().isObject());
     heap.set_gc_stress(prevStress);
+    heap.set_gc_poison(prevPoison);
+}
+
+TEST_CASE("GC Hardening: old-to-young mutations on HeapValue fields and setPrototype pass heap verification") {
+    ShadowStackFrame frame;
+    Heap& heap = runtime::rtHeap();
+    const bool prevStress = heap.gc_stress();
+    const bool prevVerify = heap.gc_verify();
+    const bool prevPoison = heap.gc_poison();
+    heap.set_gc_stress(false);
+    heap.set_gc_verify(true);
+    heap.set_gc_poison(true);
+
+    // Allocate container objects directly in the old generation (so they are
+    // guaranteed non-movable even when C++ host frames conservatively pin
+    // stack-referenced young objects).
+    HeapObjectHeader* rawObj = heap.allocateOld(
+        sizeof(ObjectHeader) - sizeof(HeapObjectHeader) + ObjectHeader::kInlineSlots * sizeof(Value),
+        Tag::Object);
+    rawObj->flags = HeapKind::Plain;
+    auto* oldObjPtr = reinterpret_cast<ObjectHeader*>(rawObj);
+    oldObjPtr->shape = runtime::rtPlainObjectShape();
+    oldObjPtr->overflow = Value::fromUndefined();
+    for (uint32_t i = 0; i < ObjectHeader::kInlineSlots; ++i) {
+        oldObjPtr->slotsData()[i] = Value::fromUndefined();
+    }
+    Rooted<Value> oldObj{Value::fromObject(oldObjPtr)};
+
+    HeapObjectHeader* rawFn = heap.allocateOld(
+        sizeof(FunctionHeader) - sizeof(HeapObjectHeader), Tag::Object);
+    rawFn->flags = HeapKind::Function;
+    auto* oldFnPtr = new (rawFn) FunctionHeader();
+    oldFnPtr->header.tag = static_cast<uint16_t>(Tag::Object);
+    oldFnPtr->header.flags = HeapKind::Function;
+    oldFnPtr->header.size = static_cast<uint32_t>(sizeof(FunctionHeader));
+    oldFnPtr->shape = runtime::rtFunctionShape();
+    Rooted<Value> oldFn{Value::fromObject(oldFnPtr)};
+
+    CHECK(!heap.is_movable(oldObj.get().asObject<void>()));
+    CHECK(!heap.is_movable(oldFn.get().asObject<void>()));
+
+    // Mutate tenured containers with fresh young-gen objects and verify
+    // write barriers + card marking + off-heap shape shading pass heap verify.
+    Rooted<Value> youngProto{Value(bronze_create_object())};
+    Rooted<Value> youngParent{Value(bronze_create_object())};
+    Rooted<Value> youngSlotVal{runtime::rtMakeString("young_slot_payload_verify")};
+    CHECK(heap.is_movable(youngProto.get().asObject<void>()));
+    CHECK(heap.is_movable(youngParent.get().asObject<void>()));
+    CHECK(heap.is_movable(youngSlotVal.get().asString<void>()));
+
+    oldFn.get().asObject<FunctionHeader>()->prototype = youngProto.get();
+    oldFn.get().asObject<FunctionHeader>()->parent = youngParent.get();
+    oldObj.get().asObject<ObjectHeader>()->setSlot(0, youngSlotVal.get());
+    Shape* newRoot = runtime::rtRootShapeForPrototype(youngProto.get());
+    ObjectHeader::setPrototype(runtime::rtArena(), oldObj, newRoot);
+
+    heap.collect_minor();
+    heap.collect();
+
+    CHECK(oldFn.get().asObject<FunctionHeader>()->prototype.rawBits() == youngProto.get().rawBits());
+    CHECK(oldFn.get().asObject<FunctionHeader>()->parent.rawBits() == youngParent.get().rawBits());
+    CHECK(oldObj.get().asObject<ObjectHeader>()->getSlot(0).rawBits() == youngSlotVal.get().rawBits());
+    CHECK(oldObj.get().asObject<ObjectHeader>()->shape->prototypeValue().rawBits() ==
+          youngProto.get().rawBits());
+
+    heap.set_gc_stress(prevStress);
+    heap.set_gc_verify(prevVerify);
     heap.set_gc_poison(prevPoison);
 }
