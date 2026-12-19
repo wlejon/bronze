@@ -30,19 +30,55 @@ size_t defaultCompileThreads() {
 
 // Persistent bounded worker pool for parallelForEach. Allocated intentionally
 // on the heap so process teardown never races with sleeping workers.
+//
+// A pool serves one run at a time, and a run may take seconds (a background
+// build of a large unit), so a run never waits for another: it has an idle
+// pool, a new one while there are fewer than kMostPools, or else the calling
+// thread alone.
 class PersistentPool {
 public:
-    static PersistentPool& instance() {
-        static auto* pool = new PersistentPool();
-        return *pool;
-    }
-
-    void run(size_t workers, const std::function<void()>& task) {
-        if (workers <= 1 || tInPoolWorker) {
+    static void runOnIdle(size_t workers, const std::function<void()>& task) {
+        PersistentPool* pool = workers > 1 && !tInPoolWorker ? take() : nullptr;
+        if (!pool) {
             task();
             return;
         }
-        std::lock_guard<std::mutex> dispatchLock(dispatchMutex_);
+        struct Return {
+            PersistentPool* pool;
+            ~Return() {
+                std::lock_guard<std::mutex> lock(pools().mutex);
+                pool->taken_ = false;
+            }
+        } back{pool};
+        pool->run(workers, task);
+    }
+
+private:
+    static constexpr size_t kMostPools = 4;
+    struct Pools {
+        std::mutex mutex;
+        std::vector<PersistentPool*> all;
+    };
+    static Pools& pools() {
+        static auto* p = new Pools();
+        return *p;
+    }
+    static PersistentPool* take() {
+        Pools& p = pools();
+        std::lock_guard<std::mutex> lock(p.mutex);
+        for (PersistentPool* pool : p.all) {
+            if (!pool->taken_) {
+                pool->taken_ = true;
+                return pool;
+            }
+        }
+        if (p.all.size() >= kMostPools) return nullptr;
+        p.all.push_back(new PersistentPool());
+        p.all.back()->taken_ = true;
+        return p.all.back();
+    }
+
+    void run(size_t workers, const std::function<void()>& task) {
         const size_t needHelpers = workers - 1;
         ensureWorkers(needHelpers);
         const size_t active = std::min(needHelpers, workerCount_);
@@ -67,7 +103,6 @@ public:
         }
     }
 
-private:
     void ensureWorkers(size_t needed) {
         const uint64_t initGen = generation_;
         while (workerCount_ < needed) {
@@ -97,7 +132,7 @@ private:
         }
     }
 
-    std::mutex dispatchMutex_;
+    bool taken_ = false;  // under pools().mutex
     std::mutex stateMutex_;
     std::condition_variable cvStart_;
     std::condition_variable cvDone_;
@@ -141,7 +176,7 @@ void parallelForEach(const std::vector<size_t>& order, size_t threads, const std
         }
     };
     const size_t workers = std::min(threads, order.size());
-    PersistentPool::instance().run(workers, worker);
+    PersistentPool::runOnIdle(workers, worker);
     size_t first = order.size();
     for (size_t k = 0; k < order.size(); ++k) {
         if (errors[k] && (first == order.size() || order[k] < order[first])) first = k;

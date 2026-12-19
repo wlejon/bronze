@@ -119,6 +119,11 @@ struct EvalOptions {
     // Empty: no cache. Bounded to `codeCacheMaxBytes`, oldest entries first.
     std::string codeCacheDir = {};
     uint64_t codeCacheMaxBytes = uint64_t{256} << 20;
+    // The unit's native module (seconds of compiling behind the program, and
+    // megabytes of the cache) is built only once the unit comes a second time,
+    // out of the cache: for a script that is often made up as it is needed and
+    // never seen again, as a Worker's from a blob is.
+    bool nativeOnceReused = false;
     // Called on the compiling thread at each phase boundary.
     std::function<void(const CompileProgress&)> onProgress = {};
     // docs/type-feedback.md, "Harvest". `feedbackInPath` (ahead-of-time

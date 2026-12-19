@@ -323,6 +323,31 @@ TEST_CASE("Native code-cache emits .mod image, hits, falls back on re-entry, and
     removeTempDir(root);
 }
 
+TEST_CASE("nativeOnceReused: a unit has its native module from its second time on") {
+    ensureInitialized();
+    ScopedEnv waitEnv("BRONZE_CODE_CACHE_NATIVE_WAIT", "1");
+    ScopedEnv onEnv("BRONZE_CODE_CACHE_NATIVE", "1");
+    const fs::path root = makeTempDir("bronze_native_reused");
+    const fs::path cacheDir = root / "cache";
+    bronze::eval::EvalOptions opts;
+    opts.livesForProcess = true;
+    opts.nativeOnceReused = true;
+    opts.codeCacheDir = cacheDir.string();
+    const std::string src = "globalThis.__nativeReusedOut = (globalThis.__nativeReusedOut || 0) + 1;\n";
+    for (int time = 1; time <= 3; ++time) {
+        INFO("time " << time);
+        auto c = bronze::eval::compileScript(src, opts);
+        REQUIRE(c != nullptr);
+        REQUIRE(c->success);
+        CHECK((c->cacheStatus == bronze::eval::CodeCacheStatus::Hit) == (time > 1));
+        CHECK((c->nativeModule != nullptr) == (time > 2));
+        CHECK(countFilesWithSuffix(cacheDir, nativeModExt()) == (time > 1 ? 1u : 0u));
+        REQUIRE(!bronze::eval::runCompiledScript(std::move(c), opts).thrown);
+        CHECK(bronze::embed::toDouble(bronze::embed::globalValue("__nativeReusedOut").value) == doctest::Approx(time));
+    }
+    removeTempDir(root);
+}
+
 TEST_CASE("TypedArray and BufferView fast calls work in Tier-2 JIT and PGO AOT with fallback") {
     ensureInitialized();
 

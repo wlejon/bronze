@@ -706,7 +706,8 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
                                    key ? &store : nullptr);
         if (key) {
             armWarmList(res->program, options.codeCacheDir, *key, /*hit=*/false);
-            if (persistentForNative && res->program && !deps.usedCustomLoader && !diags.hasErrors()) {
+            if (persistentForNative && !options.nativeOnceReused && res->program && !deps.usedCustomLoader &&
+                !diags.hasErrors()) {
                 ensureAtExitCompileStop();
                 const size_t fnCount = res->program->mirModule() ? res->program->mirModule()->function_count() : 0;
                 cache::scheduleNativeModuleBuild(options.codeCacheDir, options.codeCacheMaxBytes, *key,
