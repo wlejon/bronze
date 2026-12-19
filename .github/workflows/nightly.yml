@@ -168,6 +168,17 @@ jobs:
             ctest --preset dev --parallel 4 -LE "tiers|deopt-stress|release-stress|feedback|perf|cabi"
           fi
 
+      # Keep the compiler verifiers (IL, bridge, MIR, per-pass MIR, post-RA LIR)
+      # and moving-GC checks (stress, poison, heap verify) exercised nightly so
+      # verifier contracts cannot silently drift from the lowerer or passes.
+      - name: Verify (IL/MIR/LIR + GC heap verify)
+        shell: bash
+        run: |
+          BRONZE_VERIFY=1 BRONZE_VERIFY_EACH_PASS=1 BRASS_VERIFY_LIR=1 \
+            ctest --preset dev -R "^(oracle_fast|check|eval|shared_workstreams)$" --output-on-failure
+          BRONZE_GC_STRESS=1 BRONZE_GC_POISON=1 BRONZE_HEAP_VERIFY=1 \
+            ctest --preset dev -R "^(check|eval|shared_workstreams)$" --output-on-failure
+
       # Flat layout: the driver looks for the shared runtime and the program
       # host next to the exe first — so exe + runtime + host in one directory
       # is a complete, relocatable install. The four static libs ride along
