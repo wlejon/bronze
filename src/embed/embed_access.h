@@ -75,7 +75,7 @@ enum class AccessKind : uint8_t {
     ReadDerived,
 };
 
-const char* accessKindName(AccessKind kind);  // "read", "write", "spawn", ...
+BRONZE_EMBED_API const char* accessKindName(AccessKind kind);  // "read", "write", "spawn", ...
 
 struct AccessRequest {
     AccessKind kind;
