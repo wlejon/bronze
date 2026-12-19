@@ -4,6 +4,7 @@
 // via both concrete IL interpretation (`runIlFunctionConcrete`) and SMT
 // equivalence (`proveModuleEquiv`).
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -16,6 +17,8 @@
 #include "check/il_interp.h"
 #include "check/prove_equiv.h"
 #include "il/verifier.h"
+#include "opt/core/cfg.h"
+#include "opt/core/liveness.h"
 #include "opt/pipeline/pipeline.h"
 #include "support/diagnostics.h"
 
@@ -263,4 +266,53 @@ function obj_mutate(a, b) {
 
     auto buggyRep = check::proveModuleEquiv(preMod, buggyMod, "obj_mutate");
     CHECK(buggyRep.hasCounterexample());
+}
+
+TEST_CASE("Opt Diff: unreachable finally fallthrough preserves SSA liveness under speculation") {
+    const std::string src = R"JS(
+function outer(trigger, liveObj, r) {
+    let shared = 9;
+    function inner(idx) {
+        try {
+            if (trigger && idx === 5) {
+                throw new Error("boom");
+            }
+            return liveObj.val + r[2];
+        } catch (e) {
+            return -liveObj.tag;
+        } finally {
+            shared += 1;
+            liveObj.val += 5;
+        }
+    }
+    return inner(0) + inner(5) + shared;
+}
+)JS";
+
+    il::Module preMod;
+    il::Module postMod;
+    REQUIRE(lowerAndOptimize(src, preMod, postMod));
+
+    // Verify `Liveness(..., pruneDead=true)` never marks a value live before
+    // its own definition in the same block — including in unreachable blocks
+    // (such as a dead `finally` fallthrough after returning from try & catch).
+    const il::Function* inner = findFn(preMod, "inner");
+    REQUIRE(inner != nullptr);
+    opt::Cfg cfg(*inner);
+    opt::Liveness live(*inner, cfg, /*pruneDead=*/true);
+    for (il::BlockId b = 0; b < inner->blocks.size(); ++b) {
+        const auto& insts = inner->blocks[b].instructions;
+        for (size_t i = 0; i < insts.size(); ++i) {
+            const auto before = live.liveBefore(*inner, b, i);
+            for (size_t j = i; j < insts.size(); ++j) {
+                const il::ValueId def = insts[j].result;
+                if (def == il::kNoValue) continue;
+                const bool leaked = std::find(before.begin(), before.end(), def) != before.end();
+                CHECK_FALSE(leaked);
+            }
+        }
+    }
+
+    DiagnosticSink verifyDiags;
+    CHECK(il::verify(postMod, verifyDiags));
 }

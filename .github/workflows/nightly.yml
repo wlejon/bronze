@@ -178,6 +178,11 @@ jobs:
             ctest --preset dev -R "^(oracle_fast|check|eval|shared_workstreams)$" --output-on-failure
           BRONZE_GC_STRESS=1 BRONZE_GC_POISON=1 BRONZE_HEAP_VERIFY=1 \
             ctest --preset dev -R "^(check|eval|shared_workstreams)$" --output-on-failure
+          if command -v node >/dev/null 2>&1; then
+            if [ "$RUNNER_OS" = "Windows" ]; then EXE=".exe"; else EXE=""; fi
+            node scripts/diff-fuzz-js.mjs --bronze "build/dev/src/cli/bronze$EXE" \
+              --count 20 --seed 1 --modes run,pgo --verify --no-minimize
+          fi
 
       # Flat layout: the driver looks for the shared runtime and the program
       # host next to the exe first — so exe + runtime + host in one directory

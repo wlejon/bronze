@@ -32,7 +32,6 @@ std::vector<uint8_t> computeNeeded(const il::Function& fn, const Cfg& cfg, size_
     std::vector<std::vector<InEdge>> inEdges(fn.blocks.size());
     for (size_t b = 0; b < fn.blocks.size(); ++b) {
         const BlockId id = static_cast<BlockId>(b);
-        if (!cfg.reachable(id)) continue;
         const il::Block& block = fn.blocks[b];
         for (size_t k = 0; k < block.params.size(); ++k) {
             const ValueId pid = block.params[k].id;
@@ -55,8 +54,9 @@ std::vector<uint8_t> computeNeeded(const il::Function& fn, const Cfg& cfg, size_
 
     std::vector<uint8_t> needed(bound, 0);
     std::vector<ValueId> work;
-    auto mark = [&](ValueId v) {
-        if (v < bound && !needed[v]) {
+    auto markReachable = [&](ValueId v) {
+        if (v < bound && !needed[v] &&
+            (defs[v].block == il::kNoBlock || cfg.reachable(defs[v].block))) {
             needed[v] = 1;
             work.push_back(v);
         }
@@ -65,7 +65,7 @@ std::vector<uint8_t> computeNeeded(const il::Function& fn, const Cfg& cfg, size_
         if (!cfg.reachable(static_cast<BlockId>(b))) continue;
         for (const il::Instruction& inst : fn.blocks[b].instructions) {
             if (isLiveRoot(inst)) {
-                for (ValueId v : inst.operands) mark(v);
+                for (ValueId v : inst.operands) markReachable(v);
             }
         }
     }
@@ -73,15 +73,63 @@ std::vector<uint8_t> computeNeeded(const il::Function& fn, const Cfg& cfg, size_
         const ValueId v = work.back();
         work.pop_back();
         const Def& d = defs[v];
-        if (d.block == il::kNoBlock) continue;
+        if (d.block == il::kNoBlock || !cfg.reachable(d.block)) continue;
         if (d.param) {
             for (const InEdge& e : inEdges[d.block]) {
+                if (!cfg.reachable(e.from)) continue;
                 const il::Instruction& term = fn.blocks[e.from].instructions.back();
                 const auto& args = e.isElse ? term.elseTarget.args : term.target.args;
-                if (d.index < args.size()) mark(args[d.index]);
+                if (d.index < args.size()) markReachable(args[d.index]);
             }
         } else {
-            for (ValueId u : fn.blocks[d.block].instructions[d.index].operands) mark(u);
+            for (ValueId u : fn.blocks[d.block].instructions[d.index].operands) markReachable(u);
+        }
+    }
+
+    // Also compute self-consistent `needed` bits for defs inside unreachable
+    // blocks without perturbing defs in reachable blocks, so `liveBefore` on
+    // unreachable blocks never leaves a pure instruction's result live before
+    // its own definition.
+    auto markUnreachable = [&](ValueId v) {
+        if (v < bound && !needed[v] &&
+            defs[v].block != il::kNoBlock && !cfg.reachable(defs[v].block)) {
+            needed[v] = 1;
+            work.push_back(v);
+        }
+    };
+    auto markEdgeArgs = [&](const il::BlockTarget& target) {
+        if (target.block >= fn.blocks.size()) return;
+        const auto& params = fn.blocks[target.block].params;
+        const size_t n = std::min(params.size(), target.args.size());
+        for (size_t k = 0; k < n; ++k) {
+            const ValueId pid = params[k].id;
+            if (pid < bound && needed[pid]) markUnreachable(target.args[k]);
+        }
+    };
+    for (size_t b = 0; b < fn.blocks.size(); ++b) {
+        if (cfg.reachable(static_cast<BlockId>(b))) continue;
+        for (const il::Instruction& inst : fn.blocks[b].instructions) {
+            if (isLiveRoot(inst)) {
+                for (ValueId v : inst.operands) markUnreachable(v);
+                if (inst.op == il::Op::Jump || inst.op == il::Op::Branch) markEdgeArgs(inst.target);
+                if (inst.op == il::Op::Branch) markEdgeArgs(inst.elseTarget);
+            }
+        }
+    }
+    while (!work.empty()) {
+        const ValueId v = work.back();
+        work.pop_back();
+        const Def& d = defs[v];
+        if (d.block == il::kNoBlock || cfg.reachable(d.block)) continue;
+        if (d.param) {
+            for (const InEdge& e : inEdges[d.block]) {
+                if (cfg.reachable(e.from)) continue;
+                const il::Instruction& term = fn.blocks[e.from].instructions.back();
+                const auto& args = e.isElse ? term.elseTarget.args : term.target.args;
+                if (d.index < args.size()) markUnreachable(args[d.index]);
+            }
+        } else {
+            for (ValueId u : fn.blocks[d.block].instructions[d.index].operands) markUnreachable(u);
         }
     }
     return needed;
@@ -115,11 +163,11 @@ inline void stepBack(uint64_t* live, const il::Function& fn, const il::Instructi
         });
         return;
     }
+    if (inst.result != kNoValue) clearBit(live, inst.result);
     if (!isLiveRoot(inst) &&
         (inst.result == kNoValue || inst.result >= needed.size() || !needed[inst.result])) {
         return;
     }
-    if (inst.result != kNoValue) clearBit(live, inst.result);
     for (ValueId v : inst.operands) {
         if (v != kNoValue) setBit(live, v);
     }
@@ -159,11 +207,7 @@ Liveness::Liveness(const il::Function& fn, const Cfg& cfg, bool pruneDead) {
         uint64_t* k = &kill[b * words_];
         for (auto it = block.instructions.rbegin(); it != block.instructions.rend(); ++it) {
             stepBack(g, fn, *it, needed_);
-            if (it->result != kNoValue &&
-                (needed_.empty() || isLiveRoot(*it) ||
-                 (it->result < needed_.size() && needed_[it->result]))) {
-                setBit(k, it->result);
-            }
+            if (it->result != kNoValue) setBit(k, it->result);
         }
         for (const il::BlockParam& p : block.params) {
             if (p.id == kNoValue) continue;
