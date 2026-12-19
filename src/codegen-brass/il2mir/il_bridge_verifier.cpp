@@ -266,6 +266,32 @@ bool branch_targets_use_value(const brass::Instruction* inst, const brass::Value
     return false;
 }
 
+bool is_twin_symbol(std::string_view sym) {
+    constexpr std::string_view kSuffix = "__twin";
+    return sym.size() > kSuffix.size() &&
+           sym.substr(sym.size() - kSuffix.size()) == kSuffix;
+}
+
+// Returns the operand index of the stack-staged Value buffer (`argv`/`props`)
+// for collecting runtime helpers, or -1 if `sym` is not one of them.
+int staged_value_buffer_arg_index(std::string_view sym) {
+    if (sym == "bronze_call_dynamic_n" || sym == "bronze_super_call_n" ||
+        sym == "bronze_object_literal") {
+        return 3;
+    }
+    if (sym == "bronze_construct") return 2;
+    constexpr std::string_view kMethodStub = "__bronze_method_call_stub";
+    if (sym.size() >= kMethodStub.size() && sym.substr(0, kMethodStub.size()) == kMethodStub) {
+        return 3;
+    }
+    return -1;
+}
+
+bool is_valid_guard_state_type(brass::Type t) {
+    return t == brass::Type::i64() || t == brass::Type::f64() || t == brass::Type::ptr() ||
+           t == brass::Type::tagged() || t == brass::Type::i32() || t == brass::Type::i8();
+}
+
 // The bridge's own checks of one function (everything but the structural
 // MIR verification).
 BridgeVerifyResult verify_bridge_rules(const brass::Function& fn) {
@@ -324,6 +350,44 @@ BridgeVerifyResult verify_bridge_rules(const brass::Function& fn) {
                     }
                 }
             }
+
+            // 4. Guard state-map type & twin contract checks.
+            if (op == brass::Opcode::guard) {
+                for (size_t si = 0; si < inst->state_map().size(); ++si) {
+                    const brass::Value* sv = inst->state_map()[si];
+                    if (!sv || !is_valid_guard_state_type(sv->type())) {
+                        res.ok = false;
+                        res.errors.push_back({
+                            std::string(fn.name()),
+                            bb->id(),
+                            "Guard state_map entry " + std::to_string(si) +
+                                " has invalid type for Bronze resume state"
+                        });
+                    }
+                }
+            }
+
+            // 5. Tagged staging-buffer ABI invariant: any stack alloca passed
+            // as an argv/props Value buffer to a collecting runtime helper must
+            // be `alloca.tagged` so GC scans and relocates the staged Values.
+            if (op == brass::Opcode::call || op == brass::Opcode::invoke) {
+                const int buf_idx = staged_value_buffer_arg_index(inst->symbol());
+                if (buf_idx >= 0 && static_cast<size_t>(buf_idx) < inst->operand_count()) {
+                    const brass::Value* buf = inst->operand(static_cast<size_t>(buf_idx));
+                    const brass::Instruction* def =
+                        (buf && buf->is_instruction()) ? buf->defining_instruction() : nullptr;
+                    if (def && def->opcode() == brass::Opcode::alloca_ &&
+                        !def->memory_type().is_tagged()) {
+                        res.ok = false;
+                        res.errors.push_back({
+                            std::string(fn.name()),
+                            bb->id(),
+                            "Call to @" + std::string(inst->symbol()) +
+                                " passes untagged stack alloca as Value buffer; must use alloca.tagged"
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -346,6 +410,7 @@ BridgeVerifyResult verify_bridge_rules(const brass::Function& fn) {
                     if (r.empty() || r.back() != inst) r.push_back(inst);
                 };
                 for (const brass::Value* opd : inst->operands()) note(opd);
+                for (const brass::Value* sv : inst->state_map()) note(sv);
                 for (const brass::Value* arg : inst->branch_target().args) note(arg);
                 for (const brass::Value* arg : inst->true_target().args) note(arg);
                 for (const brass::Value* arg : inst->false_target().args) note(arg);
@@ -382,6 +447,17 @@ BridgeVerifyResult verify_bridge_rules(const brass::Function& fn) {
                         def_block_id,
                         "Uncanonicalized bitcast_i64_f64 passed as block argument without NaN canonicalization"
                     });
+                }
+                for (const brass::Value* sv : inst->state_map()) {
+                    if (sv == raw_bits) {
+                        res.ok = false;
+                        res.errors.push_back({
+                            std::string(fn.name()),
+                            def_block_id,
+                            "Uncanonicalized bitcast_i64_f64 passed in guard state_map without NaN canonicalization"
+                        });
+                        break;
+                    }
                 }
             }
         }
@@ -516,6 +592,47 @@ BridgeVerifyResult verify_bridge_module_detailed(const brass::Module& mod, size_
         if (fn_res.ok) continue;
         res.ok = false;
         res.errors.insert(res.errors.end(), fn_res.errors.begin(), fn_res.errors.end());
+    }
+    // Module-level resume-twin signature check: every guard exiting to a
+    // defined `@<G>__twin` must match the twin's `(i32, ptr) -> R` ABI and
+    // return type.
+    for (const brass::Function* fn : fns) {
+        if (!fn || !fn->body_ready() || fn->blocks().empty()) continue;
+        for (const brass::BasicBlock* bb : fn->blocks()) {
+            if (!bb) continue;
+            for (const brass::Instruction* inst = bb->head(); inst != nullptr; inst = inst->next()) {
+                if (inst->opcode() != brass::Opcode::guard || !is_twin_symbol(inst->symbol())) continue;
+                const brass::Function* twin = mod.get_function(inst->symbol());
+                if (!twin || !twin->body_ready()) continue;
+                if (!twin->is_resume_twin()) {
+                    res.ok = false;
+                    res.errors.push_back({
+                        std::string(fn->name()),
+                        bb->id(),
+                        "Guard target @" + std::string(inst->symbol()) +
+                            " is not marked as a resume twin"
+                    });
+                }
+                const auto& tp = twin->param_types();
+                if (tp.size() != 2 || tp[0] != brass::Type::i32() || tp[1] != brass::Type::ptr()) {
+                    res.ok = false;
+                    res.errors.push_back({
+                        std::string(fn->name()),
+                        bb->id(),
+                        "Guard target @" + std::string(inst->symbol()) +
+                            " does not have resume-twin signature (i32, ptr)"
+                    });
+                } else if (twin->return_type() != fn->return_type()) {
+                    res.ok = false;
+                    res.errors.push_back({
+                        std::string(fn->name()),
+                        bb->id(),
+                        "Guard target @" + std::string(inst->symbol()) +
+                            " return type does not match guarding function"
+                    });
+                }
+            }
+        }
     }
     return res;
 }

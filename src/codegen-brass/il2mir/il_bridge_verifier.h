@@ -34,6 +34,12 @@ struct BridgeVerifyResult {
 //     never signed predicates (slt/sle/sgt/sge).
 //  4. Tag-mask comparison invariant: (v & 0xFFFF000000000000) == tag must
 //     compare against a valid Bronze shifted tag constant.
+//  5. Guard / resume-twin ABI invariants: no uncanonicalized bitcast_i64_f64
+//     in guard state maps, valid non-void scalar/tagged state-map entries,
+//     and matching twin `(i32, ptr) -> R` signature in module verification.
+//  6. Tagged staging buffer invariant: any stack `alloca` passed as a Value
+//     buffer (`argv` / `props`) to a collecting runtime helper must be
+//     `alloca.tagged` so the GC scans and updates staged values.
 // The module forms check the functions on up to `threads` threads (0: the
 // machine's hardware threads; a small module uses one) and report in module
 // order, as one thread would.
