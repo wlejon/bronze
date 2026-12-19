@@ -5,7 +5,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <memory>
 #include <mutex>
 #include <string>
 
@@ -35,17 +34,24 @@ brass::cache::ArtifactCache* sharedBronzeFunctionCache() {
         brass::cache::default_cache_dir("bronze", "fn-cache", "BRONZE_FN_CACHE_DIR");
     if (dir.empty()) return nullptr;
 
-    static std::mutex s_mu;
-    static std::filesystem::path s_dir;
-    static std::unique_ptr<brass::cache::ArtifactCache> s_cache;
+    // Never destroyed, nor is one that another directory took over from: a
+    // compile on another thread may still be storing through it as the process
+    // exits. (Destroyed, its directory is empty, and the entry would be
+    // written to the current one.)
+    struct Shared {
+        std::mutex mu;
+        std::filesystem::path dir;
+        brass::cache::ArtifactCache* cache = nullptr;
+    };
+    static auto* shared = new Shared;
 
-    std::lock_guard<std::mutex> lock(s_mu);
-    if (!s_cache || s_dir != dir) {
-        s_dir = dir;
-        s_cache = std::make_unique<brass::cache::ArtifactCache>(dir, kDefaultFnCacheMaxBytes,
-                                                                /*shard_subdirs=*/true);
+    std::lock_guard<std::mutex> lock(shared->mu);
+    if (!shared->cache || shared->dir != dir) {
+        shared->dir = dir;
+        shared->cache = new brass::cache::ArtifactCache(dir, kDefaultFnCacheMaxBytes,
+                                                        /*shard_subdirs=*/true);
     }
-    return s_cache.get();
+    return shared->cache;
 }
 
 }  // namespace bronze::codegen

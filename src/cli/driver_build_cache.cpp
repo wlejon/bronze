@@ -61,16 +61,21 @@ brass::cache::ArtifactCache* sharedBuildIlCache() {
     const std::filesystem::path dir =
         brass::cache::default_cache_dir("bronze", "build-il-cache", "BRO_CODE_CACHE_DIR");
     if (dir.empty()) return nullptr;
-    static std::mutex s_mu;
-    static std::filesystem::path s_dir;
-    static std::unique_ptr<brass::cache::ArtifactCache> s_cache;
-    std::lock_guard<std::mutex> lock(s_mu);
-    if (!s_cache || s_dir != dir) {
-        s_dir = dir;
-        s_cache = std::make_unique<brass::cache::ArtifactCache>(dir, kMaxBuildIlCacheBytes,
-                                                                /*shard_subdirs=*/false);
+    // Never destroyed: a build on another thread may still be using it as the
+    // process exits (as sharedBronzeFunctionCache).
+    struct Shared {
+        std::mutex mu;
+        std::filesystem::path dir;
+        brass::cache::ArtifactCache* cache = nullptr;
+    };
+    static auto* shared = new Shared;
+    std::lock_guard<std::mutex> lock(shared->mu);
+    if (!shared->cache || shared->dir != dir) {
+        shared->dir = dir;
+        shared->cache = new brass::cache::ArtifactCache(dir, kMaxBuildIlCacheBytes,
+                                                        /*shard_subdirs=*/false);
     }
-    return s_cache.get();
+    return shared->cache;
 }
 
 std::vector<std::string> sortedBronzeEnv() {
