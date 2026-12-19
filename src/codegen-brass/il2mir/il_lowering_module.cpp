@@ -432,9 +432,13 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         build_prop_set_stub(
             make_stub(module_sym(kPropSetStub), Type::void_type(), Span<const Type>(set_params, 5)),
             module_sym(kSetterCallStub));
+        const Type hole_fill_params[] = {Type::i64(), Type::i64()};
+        const std::string hole_fill_sym = module_sym(kHoleFillStub);
+        build_hole_fill_stub(make_stub(hole_fill_sym, Type::void_type(), Span<const Type>(hole_fill_params, 2)));
+        mod->add_symbol_role(hole_fill_sym, SymbolRole::NoCollect);
         build_prop_set_length_stub(
             make_stub(module_sym(kPropSetLengthStub), Type::void_type(), Span<const Type>(set_params, 5)),
-            module_sym(kPropSetStub));
+            module_sym(kPropSetStub), hole_fill_sym);
         const Type setter_params[] = {Type::i64(), Type::i64(), Type::i64()};
         build_setter_call_stub(
             make_stub(module_sym(kSetterCallStub), Type::void_type(), Span<const Type>(setter_params, 3)));

@@ -202,10 +202,35 @@ void build_instanceof_walk_stub(Function* fn) {
     fn->rebuild_cfg_predecessors();
 }
 
-// Fast path for `arr.length = n` on bare NUMBERS arrays (shrinking or keeping
-// length in [0, min(length, 2^31 - 1)]): updates header length (and resets
-// head_offset when zero) with no IC walk, no C++ call, and no hole-fill.
-void build_prop_set_length_stub(Function* fn, const std::string& prop_set_sym) {
+void build_hole_fill_stub(Function* fn) {
+    Builder b(*fn->parent());
+    b.set_function(fn);
+    BasicBlock* entry = b.append_block("entry");
+    Value* at = b.add_block_param(entry, Type::i64());
+    Value* count = b.add_block_param(entry, Type::i64());
+    BasicBlock* bb_loop = b.append_block("hf_loop");
+    Value* i = b.add_block_param(bb_loop, Type::i64());
+    BasicBlock* bb_done = b.append_block("hf_done");
+
+    b.position_at_end(entry);
+    Value* hole_bits = imm(b, static_cast<int64_t>(BRONZE_ABI_HOLE_BITS));
+    b.build_br(bb_loop, {imm(b, 0)});
+
+    b.position_at_end(bb_loop);
+    b.build_store_indexed(Type::i64(), at, i, 8, 0, hole_bits);
+    Value* next = b.build_add(i, imm(b, 1));
+    b.build_br_if(b.build_ult(next, count), bb_loop, {next}, bb_done, {});
+
+    b.position_at_end(bb_done);
+    b.build_ret_void();
+    fn->rebuild_cfg_predecessors();
+}
+
+// Fast path for `arr.length = n` on bare arrays (shrinking or keeping length
+// in [0, min(length, 2^31 - 1)]): updates header length (and resets
+// head_offset when zero) with no IC walk and no C++ call. What a NUMBERS array
+// had past it stays; any other's elements there are made holes.
+void build_prop_set_length_stub(Function* fn, const std::string& prop_set_sym, const std::string& hole_fill_sym) {
     constexpr int32_t kArrayHeaderLow = (BRONZE_ABI_OBJ_FLAGS_ARRAY << 16) | BRONZE_ABI_TAG_OBJECT;
     Builder b(*fn->parent());
     b.set_function(fn);
@@ -219,18 +244,14 @@ void build_prop_set_length_stub(Function* fn, const std::string& prop_set_sym) {
     BasicBlock* bb_num = b.append_block("psl_num");
     BasicBlock* bb_trunc = b.append_block("psl_trunc");
     BasicBlock* bb_clear_holes = b.append_block("psl_clear_holes");
-    BasicBlock* bb_hole_loop = b.append_block("psl_hole_loop");
-    Value* hole_idx = b.add_block_param(bb_hole_loop, Type::i64());
+    BasicBlock* bb_fill = b.append_block("psl_fill");
     BasicBlock* bb_set_len = b.append_block("psl_set_len");
     BasicBlock* bb_zero_head = b.append_block("psl_zero_head");
     BasicBlock* bb_done = b.append_block("psl_done");
     BasicBlock* bb_fallback = b.append_block("psl_fallback");
 
     b.position_at_end(entry);
-    // (Read back from a tagged value, a root: the hole loop's back edge is
-    // polled, and the array may move there.)
-    Value* held = b.build_bitcast_i64_tagged(b.build_bitcast_tagged_i64(obj));
-    Value* ptr = b.build_xor(held, imm(b, static_cast<int64_t>(kObjectTagBits)));
+    Value* ptr = b.build_xor(obj, imm(b, static_cast<int64_t>(kObjectTagBits)));
     b.build_br_if(b.build_ult(ptr, imm(b, kPayloadLimit)), bb_obj, bb_fallback);
 
     b.position_at_end(bb_obj);
@@ -264,14 +285,16 @@ void build_prop_set_length_stub(Function* fn, const std::string& prop_set_sym) {
     Value* end_idx = b.build_zext_i64(len);
     Value* fits_cap = b.build_ule(b.build_add(head, end_idx), cap);
     Value* block = b.build_and(elems_word, imm(b, 0x0000FFFFFFFFFFFFULL));
-    Value* hole_bits = imm(b, static_cast<int64_t>(BRONZE_ABI_HOLE_BITS));
-    b.build_br_if(b.build_and(has_elems, fits_cap), bb_hole_loop, {b.build_zext_i64(u)}, bb_fallback, {});
+    b.build_br_if(b.build_and(has_elems, fits_cap), bb_fill, bb_fallback);
 
-    b.position_at_end(bb_hole_loop);
-    b.build_store_indexed(Type::i64(), block, b.build_add(head, hole_idx), 8,
-                          static_cast<int32_t>(BRONZE_ABI_HDR_BYTES), hole_bits);
-    Value* next_hole_idx = b.build_add(hole_idx, imm(b, 1));
-    b.build_br_if(b.build_ult(next_hole_idx, end_idx), bb_hole_loop, {next_hole_idx}, bb_set_len, {});
+    // (Never by a loop here: its back edge would be polled, the poll's handler
+    // may collect, and the array is known here only by its bare address.)
+    b.position_at_end(bb_fill);
+    Value* from = b.build_zext_i64(u);
+    Value* first = b.build_add(b.build_add(block, imm(b, BRONZE_ABI_HDR_BYTES)),
+                               b.build_shl(b.build_add(head, from), imm(b, 3)));
+    b.build_call(hole_fill_sym, Type::void_type(), {first, b.build_sub(end_idx, from)});
+    b.build_br(bb_set_len);
 
     b.position_at_end(bb_set_len);
     b.build_store(Type::i32(), ptr, BRONZE_ABI_ARRAY_LENGTH_OFFSET, u);

@@ -344,7 +344,7 @@ ColdCompanionPlan planColdCompanion(const BrassBackend& backend, const il::Modul
 
     static constexpr const char* kModuleStubs[] = {
         il2mir::kEnterCodeTrampoline, il2mir::kPropGetStub,      il2mir::kPropSetStub,
-        il2mir::kPropSetLengthStub,   il2mir::kSetterCallStub,   il2mir::kViewGetStub,
+        il2mir::kPropSetLengthStub,   il2mir::kHoleFillStub,     il2mir::kSetterCallStub,  il2mir::kViewGetStub,
         il2mir::kViewSetStub,         il2mir::kElemCellStub,     il2mir::kHasPropCellStub,
         il2mir::kElemGetStub,         il2mir::kInstanceofWalkStub, il2mir::kInstanceofStub,
         il2mir::kSuperGetStub,        il2mir::kTypeOfStub,       il2mir::kCreateFunctionStub,

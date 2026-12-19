@@ -24,10 +24,16 @@ void build_prop_get_stub(Function* fn);
 constexpr const char* kPropSetStub = "__bronze_prop_set_stub";
 void build_prop_set_stub(Function* fn, const std::string& setter_call_sym);
 // (i64 obj, i32 key, i64 val, ptr site, i32 mode) -> void: assignment to
-// `"length"` when way 0 missed. Truncates bare NUMBERS arrays inline and
-// delegates everything else to `prop_set_sym` (`__bronze_prop_set_stub`).
+// `"length"` when way 0 missed. Truncates bare arrays itself, making holes
+// through `hole_fill_sym`, and delegates everything else to `prop_set_sym`
+// (`__bronze_prop_set_stub`).
 constexpr const char* kPropSetLengthStub = "__bronze_prop_set_length_stub";
-void build_prop_set_length_stub(Function* fn, const std::string& prop_set_sym);
+void build_prop_set_length_stub(Function* fn, const std::string& prop_set_sym, const std::string& hole_fill_sym);
+// (i64 address, i64 count) -> void: `count` (at least 1) holes from `address`
+// on. NoCollect, so its loop is not polled and the addresses its caller holds
+// stay good across it.
+constexpr const char* kHoleFillStub = "__bronze_hole_fill_stub";
+void build_hole_fill_stub(Function* fn);
 // (i64 setter payload, i64 this, i64 val) -> void: the setter entered with
 // its one argument rooted.
 constexpr const char* kSetterCallStub = "__bronze_setter_call_stub";
