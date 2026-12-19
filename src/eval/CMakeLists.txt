@@ -27,6 +27,7 @@ bronze_add_module(eval
     TEST_SOURCES
         eval_custom_mir_tests.cpp
         bronze_c_api_tests.cpp
+        gc_rooting_tests.cpp
     TEST_DEPS
         codegen_brass
 )

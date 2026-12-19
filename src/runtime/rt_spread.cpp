@@ -542,6 +542,7 @@ void bronze_array_append(uint64_t arrBits, uint64_t valBits) {
 // the census counts — it is a cache refill, and counting it would make the
 // census differ between a build that claims and one that does not.
 uint32_t bronze_array_claim_numbers(uint64_t arrBits) {
+    NoGcScope noGc;
     const Value arr(arrBits);
     if (!arr.isObject() || arr.asObject<HeapObjectHeader>()->flags != HeapKind::Array) return 0;
     return arr.asObject<ArrayHeader>()->claimNumbers() ? 1 : 0;

@@ -139,7 +139,11 @@ void ObjectHeader::defineAccessor(Heap& heap, NonMovingArena& arena, Rooted<Valu
 
     if (!getter.get().isUndefined()) obj->setSlot(slot, getter.get());
     if (!setter.get().isUndefined()) obj->setSlot(slot + 1, setter.get());
-    if (name.isSymbol()) runtime::rtNoteSymbolKeyAdded(name);
+    // Re-read the key from its root: `dictDefine`, `addProperty`, and
+    // `ensureSlots` above may have triggered a moving collection that evacuated
+    // a young heap-string `name`.
+    const PropertyKey liveName = PropertyKey::fromValue(key.get());
+    if (liveName.isSymbol()) runtime::rtNoteSymbolKeyAdded(liveName);
 }
 
 }  // namespace bronze

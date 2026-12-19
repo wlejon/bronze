@@ -63,6 +63,7 @@
 
 #include "abi/bronze_abi.h"
 #include "runtime/fn.h"
+#include "runtime/gc.h"
 #include "runtime/heap.h"
 #include "runtime/object.h"
 #include "runtime/profile.h"
@@ -334,6 +335,7 @@ extern "C" {
 // receivers of several shapes all reach one function gets one cell per shape.
 void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* cell, bronze_fn_code code,
                                 uint32_t kind, uint64_t* group, uint32_t groupSize) {
+    NoGcScope noGc;
     recordHelperCall("bronze_member_cell_publish");
     if (cell == nullptr || kind > 4) return;
     const uint64_t epoch = protoMutationEpoch();
@@ -402,6 +404,7 @@ void bronze_member_cell_publish(uint64_t objBits, uint32_t keyIndex, uint64_t* c
 // dictionaries (setting `was_read_cached = true` on open dictionaries so
 // `ObjectHeader::detachCachedDictShape()` detaches `obj->shape` on mutation).
 uint64_t bronze_shape_lacks(uint64_t objBits, uint32_t keyIndex) {
+    NoGcScope noGc;
     recordPropCall("bronze_shape_lacks", keyIndex, nullptr);
     Value objVal(objBits);
     StringHeader* key = rtKeyHeader(keyIndex);

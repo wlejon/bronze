@@ -19,6 +19,7 @@
 namespace bronze {
 
 constinit thread_local ShadowStackFrame* ShadowStackFrame::top_frame_ = nullptr;
+constinit thread_local uint32_t NoGcScope::depth_ = 0;
 
 namespace {
 ShadowStackFrame*& topFrameRef() { return ShadowStackFrame::currentRef(); }
@@ -35,6 +36,12 @@ void fatalNoRootFrame() {
           "one (rt.cpp's main, embed::runMain, embed::runEntry, and each embed:: "
           "API function), and generated code is only reached through them — a host "
           "calling raw bronze_* helpers must open a bronze::ShadowStackFrame first");
+}
+
+void fatalGcInsideNoGcScope() {
+    fatal("GC allocation or collection triggered inside a bronze::NoGcScope: "
+          "a non-collecting runtime helper or raw-pointer critical section "
+          "violated its no-GC contract");
 }
 
 void recordRootFrameSpill(uint32_t reached) noexcept {

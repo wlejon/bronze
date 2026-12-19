@@ -120,4 +120,16 @@ private:
 };
 static_assert(sizeof(PropertyKey) == sizeof(uintptr_t), "a key is one pointer word");
 
+// Specialization of RootedTraits<PropertyKey> (defined in runtime/gc.h) so
+// `Rooted<PropertyKey>` roots heap-string property keys through the shadow
+// stack and keeps them updated across moving collections.
+template <typename T>
+struct RootedTraits;
+
+template <>
+struct RootedTraits<PropertyKey> {
+    static Value toValue(PropertyKey key) noexcept { return key.toValue(); }
+    static PropertyKey fromValue(Value val) noexcept { return PropertyKey::fromValue(val); }
+};
+
 }  // namespace bronze

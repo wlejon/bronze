@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
+#include "runtime/gc.h"
 #include "runtime/heap.h"
 #include "runtime/profile.h"
 #include "runtime/rt_convert.h"
@@ -69,6 +70,7 @@ const uint64_t* buildSlotKeys(const Shape* shape) {
 }  // namespace
 
 extern "C" uint64_t bronze_shape_slot_keys(uint64_t shapeBits) {
+    NoGcScope noGc;
     recordHelperCall("bronze_shape_slot_keys");
     auto* shape = reinterpret_cast<Shape*>(shapeBits);
     if (shape->slot_keys == nullptr) shape->slot_keys = buildSlotKeys(shape);

@@ -108,6 +108,48 @@ int shadowStackLocalIndex() noexcept;
 // sampler charged it 0.93 % of the `many_meshes` frame for what is a TLS read
 // and a null test.
 [[noreturn]] void fatalNoRootFrame();
+[[noreturn]] void fatalGcInsideNoGcScope();
+
+// RAII guard asserting that no GC allocation or collection may occur while
+// active. Used around raw-pointer critical sections and every C++ helper
+// declared `SymbolRole::NoCollect` so the compiler's non-collecting contract
+// is checked at runtime.
+class NoGcScope {
+public:
+    NoGcScope() noexcept { ++depth_; }
+    ~NoGcScope() noexcept { --depth_; }
+
+    NoGcScope(const NoGcScope&) = delete;
+    NoGcScope& operator=(const NoGcScope&) = delete;
+
+    static bool active() noexcept { return depth_ != 0; }
+
+private:
+    static constinit thread_local uint32_t depth_;
+};
+
+template <typename T>
+struct RootedTraits {
+    static Value toValue(T val) noexcept {
+        if constexpr (std::is_same_v<T, Value>) {
+            return val;
+        } else if constexpr (std::is_pointer_v<T>) {
+            return Value::fromObject(reinterpret_cast<const void*>(val));
+        } else {
+            return Value::fromRawBits(static_cast<uint64_t>(val));
+        }
+    }
+
+    static T fromValue(Value val) noexcept {
+        if constexpr (std::is_same_v<T, Value>) {
+            return val;
+        } else if constexpr (std::is_pointer_v<T>) {
+            return val.asObject<std::remove_pointer_t<T>>();
+        } else {
+            return static_cast<T>(val.rawBits());
+        }
+    }
+};
 
 inline ShadowStackFrame* requireFrameForRoot() {
     ShadowStackFrame* frame = ShadowStackFrame::current();
@@ -175,25 +217,9 @@ public:
     }
 
 private:
-    static Value to_value(T val) {
-        if constexpr (std::is_same_v<T, Value>) {
-            return val;
-        } else if constexpr (std::is_pointer_v<T>) {
-            return Value::fromObject(reinterpret_cast<const void*>(val));
-        } else {
-            return Value::fromRawBits(static_cast<uint64_t>(val));
-        }
-    }
+    static Value to_value(T val) noexcept { return RootedTraits<T>::toValue(val); }
 
-    static T from_value(Value val) {
-        if constexpr (std::is_same_v<T, Value>) {
-            return val;
-        } else if constexpr (std::is_pointer_v<T>) {
-            return val.asObject<std::remove_pointer_t<T>>();
-        } else {
-            return static_cast<T>(val.rawBits());
-        }
-    }
+    static T from_value(Value val) noexcept { return RootedTraits<T>::fromValue(val); }
 
     void register_slot() {
         frame_ = requireFrameForRoot();

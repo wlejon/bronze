@@ -371,6 +371,7 @@ HeapObjectHeader* Heap::allocateOld(size_t bytes, Tag tag) {
 }
 
 HeapObjectHeader* Heap::allocateWith(size_t bytes, Tag tag, GcLayout layout, uint32_t gcFlags) {
+    if (BRONZE_UNLIKELY(NoGcScope::active())) fatalGcInsideNoGcScope();
     if (bytes > UINT32_MAX - sizeof(HeapObjectHeader) - 7) runtime::rtThrowOutOfMemory();
     const size_t total = (sizeof(HeapObjectHeader) + bytes + 7) & ~static_cast<size_t>(7);
     if (total > UINT32_MAX) runtime::rtThrowOutOfMemory();
@@ -401,11 +402,13 @@ HeapObjectHeader* Heap::allocateWith(size_t bytes, Tag tag, GcLayout layout, uin
 }
 
 void Heap::collect() {
+    if (BRONZE_UNLIKELY(NoGcScope::active())) fatalGcInsideNoGcScope();
     if (gc_->in_collection()) return;
     gc_->collect(brass::gc::CollectionKind::Full);
 }
 
 void Heap::collect_minor() {
+    if (BRONZE_UNLIKELY(NoGcScope::active())) fatalGcInsideNoGcScope();
     if (gc_->in_collection()) return;
     gc_->collect(brass::gc::CollectionKind::Minor);
 }

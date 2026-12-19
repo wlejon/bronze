@@ -697,6 +697,7 @@ static_assert(BRONZE_ABI_NUMBER_MAX_BITS <
               (static_cast<uint64_t>(BRONZE_ABI_TAG_STRING) << BRONZE_ABI_VALUE_TAG_SHIFT));
 
 bool bronze_strict_eq(uint64_t aBits, uint64_t bBits) {
+    NoGcScope noGc;
     // The attribution for this chunk's fast/slow split: with the inline arms
     // emitted, the only `===` that arrives here has a String or a BigInt on
     // the left, so this count IS the residue.

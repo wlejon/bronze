@@ -381,7 +381,10 @@ uint64_t bronze_typeof(uint64_t bits) {
     return typeofString(kObject).rawBits();
 }
 
-bool bronze_is_callable(uint64_t bits) { return rtIsCallableValue(Value(bits)); }
+bool bronze_is_callable(uint64_t bits) {
+    NoGcScope noGc;
+    return rtIsCallableValue(Value(bits));
+}
 
 // The four relational operators of ECMA-262 13.10, each written as the
 // standard writes it: one IsLessThan call, with the operands in the order that

@@ -9,6 +9,7 @@
 // the chain that was checked.
 
 #include "abi/bronze_abi.h"
+#include "runtime/gc.h"
 #include "runtime/object.h"
 #include "runtime/profile.h"
 #include "runtime/rt_state.h"
@@ -47,6 +48,7 @@ extern "C" {
 
 void bronze_transition_publish(uint64_t* cell, uint64_t fromBits, uint32_t keyIndex, uint64_t toBits,
                                uint32_t slot) {
+    NoGcScope noGc;
     recordHelperCall("bronze_transition_publish");
     const auto* from = reinterpret_cast<const Shape*>(static_cast<uintptr_t>(fromBits));
     const auto* to = reinterpret_cast<const Shape*>(static_cast<uintptr_t>(toBits));
