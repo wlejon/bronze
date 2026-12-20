@@ -455,9 +455,14 @@ embed::CallResult runProgramAndCollectResult(
     const bool escapable = programPtr->hasEscapableCode();
 
     if (programPtr->perThreadData()) {
-        runtime::rtKeepForThread(program, [](void* owner, Heap& heap) {
-            static_cast<BrassTieredProgram*>(owner)->leaveHeap(heap);
-        });
+        void (*ending)(void*) = [](void* owner) {
+            auto* p = static_cast<BrassTieredProgram*>(owner);
+            p->stopBackgroundCompilation();
+            p->dispatchTable().pipeline().bytecode_warmer().stop();
+        };
+        runtime::rtKeepForThread(
+            program, [](void* owner, Heap& heap) { static_cast<BrassTieredProgram*>(owner)->leaveHeap(heap); },
+            freedWithThreads && !moduleHandleOut ? ending : nullptr);
     }
 
     uint64_t epoch = 0;
@@ -623,6 +628,8 @@ void stopBackgroundCompiles() {
     for (auto& program : toStop) program->stopBackgroundCompilation();
     regex::RegexJitPlan::waitForPendingKernels();
 }
+
+void endThreadPrograms() { runtime::rtThreadEnding(); }
 
 void clearRetainedPrograms() {
     {

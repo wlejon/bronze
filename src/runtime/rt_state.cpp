@@ -709,17 +709,26 @@ uint64_t bronze_function_singleton(bronze_fn_code code, uint32_t arity, uint32_t
 struct ThreadKept {
     std::shared_ptr<void> owner;
     void (*leave)(void* owner, Heap& heap);
+    void (*ending)(void* owner);
 };
 static thread_local std::vector<ThreadKept>* g_threadKept = nullptr;
 
-void rtKeepForThread(std::shared_ptr<void> owner, void (*leave)(void* owner, Heap& heap)) {
+void rtThreadEnding() {
+    if (!g_threadKept) return;
+    for (const ThreadKept& k : *g_threadKept) {
+        if (k.ending) k.ending(k.owner.get());
+    }
+}
+
+void rtKeepForThread(std::shared_ptr<void> owner, void (*leave)(void* owner, Heap& heap),
+                     void (*ending)(void* owner)) {
     if (!owner) return;
     rtArmThreadTeardown();
     if (!g_threadKept) g_threadKept = new std::vector<ThreadKept>();
     for (const ThreadKept& k : *g_threadKept) {
         if (k.owner == owner) return;
     }
-    g_threadKept->push_back({std::move(owner), leave});
+    g_threadKept->push_back({std::move(owner), leave, ending});
 }
 
 static void releaseThreadDynamicModules() {

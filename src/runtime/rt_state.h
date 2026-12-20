@@ -219,7 +219,13 @@ void rtRegisterDynamicModule(uint64_t epoch, std::shared_ptr<void> owner,
 // nothing of the thread's names the program's code any more. Just before the
 // heap goes, `leave(owner, heap)` has the program drop what it keeps on it.
 // The main thread is never torn down and keeps it for the life of the process.
-void rtKeepForThread(std::shared_ptr<void> owner, void (*leave)(void* owner, Heap& heap));
+// `ending(owner)`, if given, is rtThreadEnding's to call.
+void rtKeepForThread(std::shared_ptr<void> owner, void (*leave)(void* owner, Heap& heap),
+                     void (*ending)(void* owner) = nullptr);
+// The calling thread runs no more programs and is about to end: each kept one
+// does now what its release could otherwise have to wait for in the thread's
+// teardown.
+void rtThreadEnding();
 // Inline: every entry from C++ into generated code asks it (rtEnterJsIn's
 // token scope), and a three.js render-list sort enters once per comparison.
 extern std::atomic<uint32_t> g_totalDynamicModules;

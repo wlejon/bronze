@@ -207,6 +207,13 @@ BRONZE_EMBED_API void retainProgram(std::shared_ptr<BrassTieredProgram> program)
 // itself is shut down as well.
 BRONZE_EMBED_API void stopBackgroundCompiles();
 
+// For a thread that ran programs with EvalOptions::freedWithThreads, as the
+// last thing it does: stops what compiles for them in the background. Their
+// release, in the thread's teardown, would otherwise wait for those threads,
+// and on Windows a thread being torn down holds the loader lock, which they
+// need to end.
+BRONZE_EMBED_API void endThreadPrograms();
+
 // The code cache's native modules queued or being built now
 // (docs: the `.mod` beside a `.bzc`, built off the page thread for the next
 // launch): for a host's loading screens and work status.

@@ -350,6 +350,7 @@ TEST_CASE("freedWithThreads: a shared program goes with the last thread that run
                 static_cast<uint8_t*>(std::malloc(64)), 64, [](void*, uint8_t* bytes) { std::free(bytes); ++freed; }, nullptr));
             run.ran.set_value(ok ? program : std::weak_ptr<bronze::BrassTieredProgram>{});
             run.end.get_future().wait();
+            bronze::eval::endThreadPrograms();
         });
         return run.ran.get_future().get();
     };
