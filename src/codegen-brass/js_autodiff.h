@@ -16,6 +16,7 @@ enum class JsParamKind : uint8_t {
     Float64Array,
     Float32Array,
     Int32,
+    OutFloat64Array,
 };
 
 struct JsAdOptions {
@@ -51,8 +52,9 @@ struct JsAdCertificate {
 };
 
 /// Native-JIT compiled differentiable JavaScript function backed by Brass MIR AD.
-/// Uniform ABI handles arbitrary parameter counts and any mix of scalar `number`,
-/// `Float64Array`, `Float32Array`, and `Int32` arguments.
+/// Supports both scalar-output (`f: R^n -> R`) and vector-output (`f: R^n -> R^m`
+/// via array-literal return `[e0, e1, ...]` or `OutFloat64Array` buffer writes),
+/// with arbitrary mixes of scalar `number`, `Float64Array`, `Float32Array`, and `Int32`.
 struct CompiledJsAd {
     bool ok = false;
     std::string error;
@@ -60,6 +62,14 @@ struct CompiledJsAd {
     std::vector<std::string> paramNames;
     std::vector<JsParamKind> paramKinds;
     std::vector<size_t> activeParamIndices;
+
+    /// True when the JS function returns a vector (`return [e0, ...]`) or writes
+    /// an explicit `OutFloat64Array` parameter.
+    bool isVectorOutput = false;
+    /// Fixed output dimension for array-literal returns (0 for scalar or dynamic OutFloat64Array).
+    size_t fixedOutputDim = 0;
+    /// Index of the explicit `OutFloat64Array` parameter when used, else SIZE_MAX.
+    size_t outParamIndex = static_cast<size_t>(-1);
 
     size_t loopCount = 0;
     size_t revolveLoopsCheckpointed = 0;
@@ -74,22 +84,48 @@ struct CompiledJsAd {
     brass::codegen::KernelFunction vjpThunk;
     brass::codegen::KernelFunction hvpThunk;
 
-    /// Evaluates primal `f(args...) -> double`.
-    /// `args`: raw uint64_t slot per param (bit_cast<uint64_t>(double), pointer, or int32).
-    /// `lens`: element length for each param (used by TypedArray `.length`).
+    // ---- Scalar-output evaluation (`!isVectorOutput`) ----
+
     double evalPrimal(const uint64_t* args, const int32_t* lens) const;
-
-    /// Evaluates forward-mode tangent `J(args) * tangents -> double`.
     double evalJvp(const uint64_t* args, const int32_t* lens, const uint64_t* tangents) const;
-
-    /// Evaluates reverse-mode `J^T(args) * seed`, accumulating into `gradPtrs[k]`
-    /// (for active param `k`: `double*` for ScalarF64/Float64Array, `float*` for Float32Array).
     void evalVjp(const uint64_t* args, const int32_t* lens, double seed, void* const* gradPtrs) const;
-
-    /// Evaluates exact 2nd-order `H(args) * tangents`, writing gradients into `gradPtrs`
-    /// and Hessian-vector products into `hvpPtrs` (requires `opts.compileHvp = true`).
     void evalHvp(const uint64_t* args, const int32_t* lens, const uint64_t* tangents,
                  void* const* gradPtrs, void* const* hvpPtrs) const;
+
+    // ---- Vector-output evaluation (`isVectorOutput`) ----
+
+    /// Evaluates primal `f(args...)`, writing `outDim` doubles into `outBuf`
+    /// (for array-literal returns; for `OutFloat64Array`, writes into the passed output param).
+    void evalPrimalVec(const uint64_t* args, const int32_t* lens, double* outBuf) const;
+
+    /// Forward-mode vector JVP: writes `dOut = J(args) * tangents` into `dOutBuf`.
+    void evalJvpVec(const uint64_t* args, const int32_t* lens, const uint64_t* tangents,
+                    double* dOutBuf) const;
+
+    /// Reverse-mode vector VJP: pulls back `cotangentOut` (`outDim` doubles) into `gradPtrs`.
+    void evalVjpVec(const uint64_t* args, const int32_t* lens, const double* cotangentOut,
+                    void* const* gradPtrs) const;
+
+    // ---- High-level dense Jacobian, Hessian & Batched helpers ----
+
+    /// Computes primal `outVal` (`outDim` doubles) and exact row-major dense Jacobian
+    /// `jacOut` (`outDim * totalActiveDim` doubles), automatically choosing forward-mode
+    /// JVP when `totalActiveDim <= outDim` and reverse-mode VJP when `outDim < totalActiveDim`.
+    /// Works for both scalar (`outDim == 1`) and vector-valued functions.
+    void evalJacobian(const uint64_t* args, const int32_t* lens, size_t outDim,
+                      std::vector<double>& outVal, std::vector<double>& jacOut) const;
+
+    /// Computes primal scalar value, exact gradient (`totalActiveDim`), and exact dense
+    /// symmetric Hessian (`totalActiveDim * totalActiveDim`) via compiled `evalHvp`.
+    /// Requires `!isVectorOutput && hvpThunk.is_valid()`.
+    double evalHessian(const uint64_t* args, const int32_t* lens,
+                       std::vector<double>& gradOut, std::vector<double>& hessOut) const;
+
+    /// Tight zero-marshaling batched evaluation for a single-`Float64Array` scalar function:
+    /// evaluates `batchSize` contiguous rows of length `dim` in `inputsFlat`, writing
+    /// `valuesOut[batchSize]` and `gradsOut[batchSize * dim]`.
+    void evalBatchF64Array(const double* inputsFlat, size_t batchSize, size_t dim,
+                           double* valuesOut, double* gradsOut) const;
 };
 
 /// Parses a numeric JavaScript function (`fn.toString()` or JS source), lowers it
