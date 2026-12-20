@@ -37,6 +37,7 @@ add_library(bronze_codegen_brass STATIC
     module_image.cpp
     host_fast_thunks.cpp
     native_mir_fusion.cpp
+    js_autodiff.cpp
     # il2mir: the bronze IL → brass MIR translator.
     il2mir/il_alloc_lowering.cpp
     il2mir/il_bridge_verifier.cpp
