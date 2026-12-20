@@ -221,6 +221,8 @@ bool one(std::vector<StmtPtr>& out, StmtPtr stmt) {
 }  // namespace
 
 bool Parser::parseStatement(std::vector<StmtPtr>& out) {
+    DepthGuard depthGuard(*this);
+    if (!depthGuard) return false;
     const bool atModuleTop = atModuleTopLevel_;
     atModuleTopLevel_ = false;
     const bool atNamespaceTop = atNamespaceTopLevel_;

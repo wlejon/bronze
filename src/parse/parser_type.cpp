@@ -211,6 +211,8 @@ bool Parser::parseTypeArguments(std::vector<ast::TypeNodePtr>& out) {
 }
 
 ast::TypeNodePtr Parser::parseTypeAnnotation(bool inArrowReturn) {
+    DepthGuard depthGuard(*this);
+    if (!depthGuard) return nullptr;
     const Span start = peek().span;
     struct ExtendsReset {
         bool& flag;
@@ -358,6 +360,8 @@ ast::TypeNodePtr Parser::parseTypeOperand(bool inArrowReturn) {
 }
 
 ast::TypeNodePtr Parser::parseTypePrimary(bool inArrowReturn) {
+    DepthGuard depthGuard(*this);
+    if (!depthGuard) return nullptr;
     const Span start = peek().span;
     ast::TypeNodePtr base;
     if ((check(TokenKind::Identifier) && peek().text == "abstract" &&

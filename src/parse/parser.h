@@ -72,6 +72,25 @@ private:
     DiagnosticSink& diags_;
     uint16_t fileId_ = 0;
     size_t pos_ = 0;
+    static constexpr uint32_t kMaxNestingDepth = 1024;
+    uint32_t nestingDepth_ = 0;
+
+    struct DepthGuard {
+        Parser& p;
+        bool ok;
+        explicit DepthGuard(Parser& parser)
+            : p(parser), ok(parser.nestingDepth_ < kMaxNestingDepth) {
+            if (ok) {
+                ++p.nestingDepth_;
+            } else if (!p.diags_.hasErrors()) {
+                p.error("maximum nesting depth exceeded");
+            }
+        }
+        ~DepthGuard() {
+            if (ok) --p.nestingDepth_;
+        }
+        explicit operator bool() const noexcept { return ok; }
+    };
     // Which class a `super` in the body being parsed belongs to, and whether
     // there is one at all. A class body or an object literal method is where
     // `super` is legal.

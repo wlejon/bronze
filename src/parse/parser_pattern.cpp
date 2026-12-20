@@ -13,6 +13,8 @@ namespace bronze {
 using namespace ast;
 
 PatternPtr Parser::parsePattern() {
+    DepthGuard depthGuard(*this);
+    if (!depthGuard) return nullptr;
     if (check(TokenKind::LBracket)) return parseArrayPattern();
     if (check(TokenKind::LBrace)) return parseObjectPattern();
     error("expected a binding pattern: '[' or '{'");

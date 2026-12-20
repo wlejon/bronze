@@ -130,6 +130,8 @@ ExprPtr Parser::parseExpr() {
 // `a = b = c` is `a = (b = c)` and `x = cond ? p : q` assigns the CONDITIONAL
 // rather than testing the assignment.
 ExprPtr Parser::parseAssign() {
+    DepthGuard depthGuard(*this);
+    if (!depthGuard) return nullptr;
     // `yield` is not a reserved word: it is an ordinary identifier everywhere
     // except inside a generator body, where it is an operator whose production
     // is an AssignmentExpression (ECMA-262 15.5.1) — which is exactly this
@@ -223,6 +225,8 @@ ExprPtr Parser::parseConditional() {
 }
 
 ExprPtr Parser::parseBinary(int minPrecedence) {
+    DepthGuard depthGuard(*this);
+    if (!depthGuard) return nullptr;
     auto lhs = parseUnaryPrefix();
     if (!lhs) return nullptr;
     bool lhsIsUnary = lastOperandIsUnary_;
@@ -295,6 +299,8 @@ ExprPtr Parser::parseBinary(int minPrecedence) {
 // a call, a literal, a parenthesized anything) may be one and a
 // UnaryExpression may not.
 ExprPtr Parser::parseUnaryPrefix() {
+    DepthGuard depthGuard(*this);
+    if (!depthGuard) return nullptr;
     const Token& t = peek();
     if (check(TokenKind::Identifier) && t.text == "await") {
         if (inAsyncBody_ || functionDepth_ == 0) {
@@ -687,6 +693,8 @@ ExprPtr Parser::parseNewCallee() {
 // second `()` belongs to the outer `new`, and running the suffix loop on the
 // inner one would have made it a call on `new F()` instead.
 ExprPtr Parser::parseNewCore() {
+    DepthGuard depthGuard(*this);
+    if (!depthGuard) return nullptr;
     const Token& kw = advance();  // 'new'
     if (check(TokenKind::Dot)) {
         advance();  // '.'
@@ -721,6 +729,8 @@ ExprPtr Parser::parseNew() {
     return parsePostfixOps(std::move(ne));
 }
 ExprPtr Parser::parsePrimary() {
+    DepthGuard depthGuard(*this);
+    if (!depthGuard) return nullptr;
     const Token& t = peek();
     switch (t.kind) {
         case TokenKind::NumberLiteral: {
