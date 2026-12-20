@@ -77,8 +77,9 @@ static std::mutex g_jitCompileMutex;
 // The programs compiled with EvalOptions::shareAcrossThreads, by everything
 // their compile read (sharedProgramKey). Guarded by g_jitCompileMutex.
 struct SharedProgram {
-    std::shared_ptr<BrassTieredProgram> program;
+    std::weak_ptr<BrassTieredProgram> program;
     std::string resName;
+    std::shared_ptr<BrassTieredProgram> kept;  // null with EvalOptions::freedWithThreads
 };
 static std::unordered_map<std::string, SharedProgram>& sharedPrograms() {
     static auto* map = new std::unordered_map<std::string, SharedProgram>();
@@ -158,6 +159,8 @@ void armWarmList(const std::shared_ptr<BrassTieredProgram>& program, const std::
     {
         // A program shared across threads comes back from each compile.
         std::lock_guard<std::mutex> lock(g_warmMutex);
+        // (And one freed may have left its address to this one.)
+        std::erase_if(warmRecords(), [](const WarmRecord& r) { return r.program.expired(); });
         for (const WarmRecord& r : warmRecords()) {
             if (r.raw == program.get()) return;
         }
@@ -312,9 +315,12 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
         sharedInFlight().insert(shareKey);
         claim.key = &shareKey;
         auto it = sharedPrograms().find(shareKey);
-        if (it != sharedPrograms().end() && !runtime::rtThreadHasModuleInstance(it->second.program->moduleSlotCell())) {
-            resName = it->second.resName;
-            return it->second.program;
+        if (it != sharedPrograms().end()) {
+            std::shared_ptr<BrassTieredProgram> shared = it->second.program.lock();
+            if (shared && !runtime::rtThreadHasModuleInstance(shared->moduleSlotCell())) {
+                resName = it->second.resName;
+                return shared;
+            }
         }
     }
     compileLock.unlock();
@@ -396,6 +402,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
         compiled.release(), [](BrassTieredProgram* p) {
             if (!p) return;
             if (!brass::runtime::process_exiting()) p->stopBackgroundCompilation();
+            runtime::rtForgetModuleImage(p->moduleSlotCell());
             delete p;
         });
     codegenTimer.mark("codegen");
@@ -427,7 +434,8 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     }
     if (share) {
         if (!compileLock.owns_lock()) compileLock.lock();
-        sharedPrograms()[shareKey] = SharedProgram{program, resName};
+        std::erase_if(sharedPrograms(), [](const auto& kv) { return kv.second.program.expired(); });
+        sharedPrograms()[shareKey] = SharedProgram{program, resName, options.freedWithThreads ? nullptr : program};
     }
     return program;
 }
@@ -435,21 +443,34 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
 embed::CallResult runProgramAndCollectResult(
     std::shared_ptr<BrassTieredProgram> program,
     const std::string& resName,
-    embed::ModuleHandle* moduleHandleOut) {
+    embed::ModuleHandle* moduleHandleOut,
+    bool freedWithThreads) {
 
     auto* programPtr = program.get();
-    // A program whose functions are entered directly must never be freed
-    // (BrassTieredProgram::entersDirectly), so it is retained whatever the
-    // caller handed in.
+    // A program whose functions are entered directly must outlive every thread
+    // that runs it (BrassTieredProgram::entersDirectly), so it is retained
+    // whatever the caller handed in.
     const bool hostManaged =
         (moduleHandleOut != nullptr) || programPtr->perThreadData() || programPtr->entersDirectly();
     const bool escapable = programPtr->hasEscapableCode();
+
+    if (programPtr->perThreadData()) {
+        runtime::rtKeepForThread(program, [](void* owner, Heap& heap) {
+            static_cast<BrassTieredProgram*>(owner)->leaveHeap(heap);
+        });
+    }
 
     uint64_t epoch = 0;
     if (moduleHandleOut) {
         epoch = embed::beginModuleLoad();
         *moduleHandleOut = epoch;
         retainProgram(std::move(program));
+    } else if (freedWithThreads && programPtr->perThreadData()) {
+        // Kept by its threads alone (above). Its functions may be entered
+        // directly all the same: whoever calls one is on such a thread, and
+        // what has latched its code (functions, inline caches) is that
+        // thread's and gone before it.
+        trackDynamicProgram(program);
     } else if (hostManaged) {
         retainProgram(std::move(program));
     } else {
@@ -801,7 +822,8 @@ embed::CallResult runCompiledScript(std::unique_ptr<CompiledScript> script, cons
     }
     // Before the entry, whose init registers the caches the harvest reads.
     if (script->harvestIdentity) embed::harvestInlineCaches(script->harvestIdentity, script->harvestOutPath);
-    return runProgramAndCollectResult(std::move(script->program), script->resName, options.moduleHandleOut);
+    return runProgramAndCollectResult(std::move(script->program), script->resName, options.moduleHandleOut,
+                                      options.freedWithThreads);
 }
 
 embed::CallResult evalScript(std::string_view source, const EvalOptions& options) {

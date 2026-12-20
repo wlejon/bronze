@@ -63,6 +63,12 @@ Value rtCreateExternalArrayBuffer(uint8_t* bytes, uint32_t byteLength,
 // buffers but allocates little still frees them.
 void rtAttachNewExternalStore(Heap& heap, ArrayBufferHeader* buf, uint8_t* bytes, uint32_t byteLength);
 
+// Drops the reference of every buffer of `heap`, live or dead, to its store:
+// for a thread that is ending, whose heap goes without another collection.
+// Deleters run here, on this thread. Nothing may read a buffer of `heap`
+// afterwards, and `heap` must not collect again.
+void rtReleaseHeapExternalStores(Heap& heap);
+
 // Host memory a heap object keeps alive outside the heap (a native handle's
 // pixels): `delta` bytes more (positive) or fewer (negative), counted with
 // the calling thread's external stores toward the same full-collection

@@ -6,6 +6,7 @@
 #include "codegen-brass/il2mir/il_pipeline.h"
 #include "codegen-brass/il2mir/il_translator.h"
 #include "embed/embed.h"
+#include "runtime/heap.h"
 
 #include "support/diagnostics.h"
 #include "support/timings.h"
@@ -133,6 +134,10 @@ void BrassTieredProgram::stopBackgroundCompilation() {
     dispatchTable_->pipeline().stop_background_compiles();
     dispatchTable_->osr().stop_compiles();
     if (tier2Cancel_) tier2Cancel_->store(false, std::memory_order_release);
+}
+
+void BrassTieredProgram::leaveHeap(Heap& heap) {
+    dispatchTable_->pipeline().leave_heap(heap.gc());
 }
 
 brass::RuntimeValue BrassTieredProgram::run() {

@@ -103,6 +103,13 @@ struct EvalOptions {
     // must start from fresh module data. For a host that runs one script on
     // many threads, as workers do.
     bool shareAcrossThreads = false;
+    // With `shareAcrossThreads`: the program belongs to the threads that run
+    // it, and is freed when the last of them ends; one that asks for it while
+    // any still runs it gets the same program. Otherwise a shared program is
+    // kept for the life of the process. For a script that may be one made up
+    // for one thread and never seen again, as a Worker's from a blob is: a
+    // host that makes many would keep the compiled code of every one.
+    bool freedWithThreads = false;
     // With `moduleRegistry`: `externalModules` is the registry's list as
     // captured (captureThreadInputs), even when empty, and the compile does
     // not ask the realm again — the compiling thread may not be the realm's.

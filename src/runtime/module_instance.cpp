@@ -202,6 +202,14 @@ bool rtThreadHasModuleInstance(const uint64_t* slotCell) {
     return slot != 0 && slot < inst.deltaCapacity && inst.deltas[slot] != kNoDelta;
 }
 
+void rtForgetModuleImage(const uint64_t* slotCell) {
+    if (!slotCell) return;
+    const uint64_t slot = AtomicRef<uint64_t>(*const_cast<uint64_t*>(slotCell)).load(std::memory_order_acquire);
+    if (slot == 0) return;
+    std::lock_guard<std::mutex> lock(imagesMutex());
+    images()[slot - 1] = ImageRecord{nullptr, 0, {}};
+}
+
 void rtActivateRealmModuleInstances(uint32_t realmSlot) {
     if (t_moduleInstGone) return;
     ThreadModuleInstanceState* next = &t_modTls.inst;

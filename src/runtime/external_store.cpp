@@ -258,6 +258,18 @@ void rtAttachNewExternalStore(Heap& heap, ArrayBufferHeader* buf, uint8_t* bytes
     noteNewStore(heap, store);
 }
 
+void rtReleaseHeapExternalStores(Heap& heap) {
+    // Gathered first: a deleter is the host's, and may do anything.
+    std::vector<void*> stores;
+    heap.gc().visit_finalizers(
+        [](void* context, void (*)(void*, void*), void* data, void* dtor) {
+            // (The destructor travels as the second word: native_handle.cpp registerFinalizer.)
+            if (dtor == reinterpret_cast<void*>(&dropBufferRef)) static_cast<std::vector<void*>*>(context)->push_back(data);
+        },
+        &stores);
+    for (void* store : stores) rtReleaseExternalStore(store);
+}
+
 void rtAdjustExternalMemory(int64_t delta) noexcept {
     if (delta > 0) {
         noteExternalAdded(rtHeap(), static_cast<uint64_t>(delta));

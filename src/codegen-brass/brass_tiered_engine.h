@@ -26,6 +26,7 @@ namespace il {
 struct Module;
 }
 class DiagnosticSink;
+class Heap;
 class TieredProgramImage;
 
 struct TieredEngineConfig {
@@ -92,8 +93,9 @@ public:
     // whose code/data could outlive the top-level run().
     bool hasEscapableCode() const noexcept { return hasEscapableCode_; }
     // Whether its functions carry BRONZE_ABI_FN_FLAG_DIRECT_CALL, which
-    // holds only while the program is never freed: whoever runs it must
-    // retain it (TieredEngineConfig::livesForProcess).
+    // holds only while no thread that has run it can still call it once it is
+    // freed: whoever runs it must retain it, for the process or until the
+    // thread's heap is gone (TieredEngineConfig::livesForProcess).
     bool entersDirectly() const noexcept { return entersDirectly_; }
     // Code pointers and dispatch-table tokens identifying this program's
     // functions and coroutine bodies on the GC heap.
@@ -108,6 +110,9 @@ public:
     // Drops the optimizations queued for this program and waits out the one
     // being compiled; later tier-ups queue again. For a host about to exit.
     void stopBackgroundCompilation();
+    // The calling thread is ending and `heap`, its heap, is about to go: what
+    // the program keeps on it is dropped. Other threads may go on running it.
+    void leaveHeap(Heap& heap);
     // Retains an opaque live Tier-2 specializer alive past dispatchTable_ teardown.
     void setTier2SpecializerOwner(std::shared_ptr<void> owner) { tier2SpecializerOwner_ = std::move(owner); }
     // Shared slot recording the thread that executes this non-shared program

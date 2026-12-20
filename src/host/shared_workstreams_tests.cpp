@@ -1,11 +1,15 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -321,6 +325,53 @@ TEST_CASE("Native code-cache emits .mod image, hits, falls back on re-entry, and
     }
 
     removeTempDir(root);
+}
+
+TEST_CASE("freedWithThreads: a shared program goes with the last thread that runs it, and a buffer with its thread") {
+    ensureInitialized();
+    bronze::eval::EvalOptions opts;
+    opts.shareAcrossThreads = true;
+    const std::string src = "let n = 0; globalThis.bump = () => ++n; for (let i = 0; i < 50; i++) bump(); globalThis.out = bump();\n";
+    static std::atomic<int> freed{0};
+    freed = 0;
+    // One run of `src` on a thread of its own, which holds it until `end`.
+    struct Run {
+        std::promise<std::weak_ptr<bronze::BrassTieredProgram>> ran;
+        std::promise<void> end;
+        std::thread thread;
+    };
+    auto begin = [&](Run& run) {
+        run.thread = std::thread([&] {
+            auto c = bronze::eval::compileScript(src, opts);
+            std::weak_ptr<bronze::BrassTieredProgram> program = c->program;
+            const bool ok = !bronze::eval::runCompiledScript(std::move(c), opts).thrown &&
+                            bronze::embed::toDouble(bronze::embed::globalValue("out").value) == 51;
+            bronze::embed::Persistent held(bronze::embed::createExternalArrayBuffer(
+                static_cast<uint8_t*>(std::malloc(64)), 64, [](void*, uint8_t* bytes) { std::free(bytes); ++freed; }, nullptr));
+            run.ran.set_value(ok ? program : std::weak_ptr<bronze::BrassTieredProgram>{});
+            run.end.get_future().wait();
+        });
+        return run.ran.get_future().get();
+    };
+    auto end = [](Run& run) { run.end.set_value(); run.thread.join(); };
+    for (const bool freedWith : {true, false}) {
+        INFO("freedWithThreads " << freedWith);
+        opts.freedWithThreads = freedWith;
+        opts.filename = freedWith ? "made-up.js" : "file.js";
+        Run a, b, c;
+        auto first = begin(a), second = begin(b);
+        REQUIRE(!first.expired());
+        CHECK(first.lock() == second.lock());
+        end(a);  // the home of its module data, before the other
+        CHECK(!second.expired());
+        end(b);
+        CHECK(second.expired() == freedWith);
+        auto third = begin(c);
+        CHECK(!third.expired());
+        end(c);
+        CHECK(third.expired() == freedWith);
+    }
+    CHECK(freed == 6);
 }
 
 TEST_CASE("nativeOnceReused: a unit has its native module from its second time on") {

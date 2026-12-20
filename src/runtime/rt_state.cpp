@@ -32,6 +32,7 @@
 #include "runtime/atomics_wait.h"
 #include "runtime/bigint.h"
 #include "runtime/exception.h"
+#include "runtime/external_store.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
 #include "runtime/fn_source.h"
@@ -703,6 +704,24 @@ uint64_t bronze_function_singleton(bronze_fn_code code, uint32_t arity, uint32_t
 
 }  // extern "C"
 
+// rtKeepForThread's. A plain pointer, so that the teardown, itself run by a
+// thread_local's destructor, never meets a list already destroyed.
+struct ThreadKept {
+    std::shared_ptr<void> owner;
+    void (*leave)(void* owner, Heap& heap);
+};
+static thread_local std::vector<ThreadKept>* g_threadKept = nullptr;
+
+void rtKeepForThread(std::shared_ptr<void> owner, void (*leave)(void* owner, Heap& heap)) {
+    if (!owner) return;
+    rtArmThreadTeardown();
+    if (!g_threadKept) g_threadKept = new std::vector<ThreadKept>();
+    for (const ThreadKept& k : *g_threadKept) {
+        if (k.owner == owner) return;
+    }
+    g_threadKept->push_back({std::move(owner), leave});
+}
+
 static void releaseThreadDynamicModules() {
     if (!g_threadModules) return;
     const size_t n = g_threadModules->dynamicModules.size();
@@ -741,6 +760,14 @@ void rtTeardownThreadState() {
     }
 
     if (rt_detail::t_threadHeap) {
+        // The heap goes without a last collection: the blocks its buffers hold
+        // outside it would stay for good, all a Worker was ever posted among them.
+        rtReleaseHeapExternalStores(*rt_detail::t_threadHeap);
+        if (g_threadKept) {
+            for (const ThreadKept& k : *g_threadKept) {
+                if (k.leave) k.leave(k.owner.get(), *rt_detail::t_threadHeap);
+            }
+        }
         delete rt_detail::t_threadHeap;
         rt_detail::t_threadHeap = nullptr;
     }
@@ -748,6 +775,10 @@ void rtTeardownThreadState() {
         rtForgetShapeKeyLists();
         delete g_threadArena;
         g_threadArena = nullptr;
+    }
+    if (g_threadKept) {
+        std::unique_ptr<std::vector<ThreadKept>> kept(std::exchange(g_threadKept, nullptr));
+        kept->clear();
     }
 }
 
