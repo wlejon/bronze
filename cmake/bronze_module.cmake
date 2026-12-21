@@ -44,7 +44,9 @@ function(bronze_add_module name)
         # copies, under -fsanitize above all (GCC 13 + ASan: `v = {x}` read
         # "out of the bounds [0, 4]"); they stay warnings, not errors.
         if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-            target_compile_options(bronze_${name} PRIVATE -Wno-restrict -Wno-error=array-bounds -Wno-error=stringop-overflow)
+            # -Wfree-nonheap-object the same: GCC 13 + TSan on a local vector's destructor.
+            target_compile_options(bronze_${name} PRIVATE
+                -Wno-restrict -Wno-error=array-bounds -Wno-error=stringop-overflow -Wno-error=free-nonheap-object)
         endif()
     endif()
     foreach(dep IN LISTS ARG_DEPS)
