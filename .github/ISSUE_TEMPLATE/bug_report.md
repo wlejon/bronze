@@ -14,14 +14,13 @@ labels: bug
 ```
 ```
 
-**What bronze does instead** (wrong output, compile error, crash — paste it):
+**What bronze does instead** (wrong output, compile error, or crash; paste it):
 
 ```
 ```
 
-**Does `--no-infer` change it?**
-`bronze build --no-infer` on the same program: same wrong output / correct output / didn't try.
-(This tells us immediately whether type inference or the dynamic runtime is at fault.)
+**Does `bronze run` match `bronze build`?**
+`bronze run` (in-memory JIT) vs. `bronze build` (AOT): same wrong output / only one fails / didn't try.
 
 **Environment:**
 - bronze version (`bronze version`) or nightly date:

@@ -15,5 +15,5 @@ labels: enhancement
 ```
 
 **Context:** what are you trying to compile? A real-world library name and
-version is the most useful answer — the project prioritizes features by what
+version is the most useful answer; the project prioritizes features by what
 actual libraries use.

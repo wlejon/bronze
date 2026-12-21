@@ -18,14 +18,14 @@ Runs abstract-interpretation and 32-bit bitvector (`int32`) hazard checks across
 ## Equivalence Proving (`bronze prove-equiv`)
 
 ```bash
-bronze prove-equiv <a.js> <b.js> --fn <name> [--changed]
+bronze prove-equiv <a.js> <b.js> --fn <name> [--changed] [--json]
 ```
 
 Performs a bitvector equivalence proof between each pair of same-named functions (with `int32` or float inputs and bounded loops), comparing return values, object mutations, module/closure writes, and observable host calls.
 
 ### Objects, Aliasing & Counterexamples
 
-- Compares return values and what each version leaves in its object parameters and `this`, under every aliasing of its objects — the receiver, parameters used as objects or compared with one, and object fields such as `this.p` (`v` is `this`, `a` is `b`, `v` is `this.p`).
+- Compares return values and what each version leaves in its object parameters and `this`, under every aliasing of its objects: the receiver, parameters used as objects or compared with one, and object fields such as `this.p` (`v` is `this`, `a` is `b`, `v` is `this.p`).
 - Reports a counterexample confirmed by concrete replay that names the fewest objects that alias to one.
 
 ### Classes, Methods & Function Values
@@ -69,7 +69,7 @@ Performs a bitvector equivalence proof between each pair of same-named functions
   - `Object.freeze` / `seal` / `preventExtensions` return the object with unchanged reads; sets, deletes, or builtins on it are undecided.
 - **Host global writes:** Setting a field on a non-language global (`bro.mesh.Mesh = Mesh`, `globalThis.X = x`, including via a variable holding it) acts as an external call given that value, and subsequent reads of that global reflect the outside world; a field the module set on a global it holds reads as set.
 - **Caller fields before external calls:** A parameter's (or `this`'s) fields before the function's first external call belong to the caller regardless of init's external calls.
-- **Unresolved init values:** Any value init cannot determine (a fractional constant in integer mode, an untracked field, an unmodelled call) is distinct per version and never equal across versions. Past such a call/set (or if init stops due to a limit, refusal, unknown branch, or undecided loop), every resulting variable and field is distinct per version — except a variable assigned once by its function (and nowhere else) before that point; variables init never reached are undecided.
+- **Unresolved init values:** Any value init cannot determine (a fractional constant in integer mode, an untracked field, an unmodelled call) is distinct per version and never equal across versions. Past such a call/set (or if init stops due to a limit, refusal, unknown branch, or undecided loop), every resulting variable and field is distinct per version, except a variable assigned once by its function (and nowhere else) before that point; variables init never reached are undecided.
 
 ### Function Pairing & Closures
 
@@ -87,4 +87,4 @@ Performs a bitvector equivalence proof between each pair of same-named functions
 
 ### Incremental Comparison (`--changed`)
 
-Passing `--changed` compares only functions whose IL — or the IL of a module function they call — differs between `<a.js>` and `<b.js>`, and marks functions whose own IL is unchanged.
+Passing `--changed` compares only functions whose IL (or the IL of a module function they call) differs between `<a.js>` and `<b.js>`, and marks functions whose own IL is unchanged.

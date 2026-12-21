@@ -20,7 +20,7 @@ bronze eval "2 + 2"          # evaluate an expression on the fly
 
 ## Capabilities
 
-- **Standalone native programs:** `bronze build` writes `app`, its loadable module (`app.dll` / `.so` / `.dylib`), and Bronze's shared runtime into one directory — no system linker needed.
+- **Standalone native programs:** `bronze build` writes `app`, its loadable module (`app.dll` / `.so` / `.dylib`), and Bronze's shared runtime into one directory, with no system linker needed.
 - **Harvest-guided speculative AOT:** whole-program type/shape analysis (`bronze types`) pairs with runtime IC harvests (`--harvest-out` / `--feedback-in`) to emit unboxed loops, guarded slot accesses, and inlined calls (`$spec`/`$opt`) with clean resume-point fallback to a generic `G` twin.
 - **Multi-tier in-memory JIT (`src/eval`):** `bronze run`, `bronze eval`, `eval()`, and `new Function` (including generators/async) run on Brass's Auto pipeline (fast Tier-0 interpreter, background Tier-1/Tier-2, and OSR) with compartment-isolated abort handling.
 - **Host embedding:** embed via C11 (`<bronze/bronze_c_api.h>`) or C++20 (`src/embed`), link objects (`--emit-obj --host-globals`), load shared modules (`--emit-shared`), or build/load profile-guided modules in process (`eval::buildModule` / `eval::loadModule`).
@@ -29,7 +29,7 @@ bronze eval "2 + 2"          # evaluate an expression on the fly
 
 ## Status & Testing
 
-Bronze passes **1,162 ECMA-262 differential oracle cases** (0 blocked) across `run`, `aot`, `profile`, `switch`, and `adversarial` modes, plus `three.js` r160 and `pixi.js` v8. Unsupported language features fail cleanly at compile time naming the feature.
+Bronze passes **1,200+ ECMA-262 differential oracle cases** (0 blocked) across `run`, `aot`, `profile`, `switch`, and `adversarial` modes, plus `three.js` r160 and `pixi.js` v8. Unsupported language features fail cleanly at compile time naming the feature.
 
 The performance target is concrete: harvest-guided AOT output beats Node.js on the same program, and regressions are treated as bugs. Correctness is verified by [tests/oracle/run.js](tests/oracle/run.js) (compiled to `bronze-oracle` by `bronze build` itself); compiled objects embed an ABI fingerprint checked at launch.
 
@@ -54,9 +54,9 @@ bronze lex / bronze parse / bronze version
 
 ## Getting & Building
 
-[Nightly builds](https://github.com/wlejon/bronze/releases/tag/nightly) ship ready-to-run zips for Windows x64, Linux x64, macOS x64, and macOS arm64 (`releases/latest/download/bronze-<platform>.zip`) — unzip and run `bronze build` with nothing else to install.
+[Nightly builds](https://github.com/wlejon/bronze/releases/tag/nightly) ship ready-to-run zips for Windows x64, Linux x64, macOS x64, and macOS arm64 (`releases/latest/download/bronze-<platform>.zip`). Unzip and run `bronze build` with nothing else to install.
 
-To build from source (CMake ≥ 3.24, Ninja, C++20 compiler, vcpkg; on Windows wrap with `.\dev.cmd cmake ...`):
+To build from source (CMake >= 3.24, Ninja, C++20 compiler; vcpkg is required only when `-DBRONZE_BUILD_TESTS=ON`; on Windows wrap with `.\dev.cmd cmake ...`):
 
 ```bash
 cmake --preset dev            # pass -DBRONZE_BUILD_TESTS=ON for C++ doctest suites (OFF by default)
