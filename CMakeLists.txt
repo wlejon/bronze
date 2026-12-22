@@ -153,6 +153,7 @@ if(BRONZE_INSTALL)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_host_class.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_native.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_object_builder.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_options.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_profiler.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_typed_array.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_value.h"

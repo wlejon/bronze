@@ -15,6 +15,8 @@ Bronze can be embedded from **C11, Rust, Zig, Go, Python**, or **C++20** by link
 
 C++20 embedders built with the same compiler and CRT as `bronze_runtime_shared` can also include `"embed/embed.h"` for zero-overhead lambdas (`embed::makeFunction`), `embed::Persistent`, `embed::HandleScope`, `embed::Local<T>`, `embed::ObjectBuilder`, and `embed::HostClass`.
 
+A native function that takes an options object reads it through `embed::Options` (`"embed/embed_options.h"`), which declares the names once: a key the caller passes that is not among them throws a `TypeError` naming it and listing what the function takes, and a read of an undeclared name throws too.
+
 ### Host-Driven AOT Modules & Object Emission
 
 Embedders can either compile JS ahead of time at build time or compile scripts in process:

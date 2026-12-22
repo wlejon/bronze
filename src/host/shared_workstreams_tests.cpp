@@ -17,6 +17,7 @@
 #include "embed/embed.h"
 #include "embed/embed_bind.h"
 #include "embed/embed_gc.h"
+#include "embed/embed_options.h"
 #include "eval/code_cache.h"
 #include "eval/eval.h"
 
@@ -373,6 +374,39 @@ TEST_CASE("freedWithThreads: a shared program goes with the last thread that run
         CHECK(third.expired() == freedWith);
     }
     CHECK(freed == 6);
+}
+
+TEST_CASE("Options: a key the function does not take, and one it does not declare, are named") {
+    ensureInitialized();
+    namespace ev = bronze::embed;
+    ev::registerGlobal("takesOptions", ev::makeFunction([](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        const ev::Options o(a.empty() ? ev::undefined() : a[0], "takesOptions", {"lr", "steps", "name"});
+        if (o.flag("steps", false)) o.number("undeclared", 0);
+        return ev::fromUtf8(std::to_string(static_cast<int>(o.number("lr", 7))) + o.string("name", "-"));
+    }));
+    // Each expression's value, or the message it threw.
+    auto run = [](const std::string& expr) {
+        const auto r = bronze::eval::evalScript("globalThis.optOut = (() => { try { return String(" + expr +
+                                                "); } catch (e) { return e.name + ': ' + e.message; } })();");
+        REQUIRE(!r.thrown);
+        return ev::toUtf8(ev::globalValue("optOut").value);
+    };
+    CHECK(run("takesOptions()") == "7-");
+    CHECK(run("takesOptions(null)") == "7-");
+    CHECK(run("takesOptions({ lr: 3, name: 'n' })") == "3n");
+    CHECK(run("takesOptions({ lr: 3, stepz: 1 })") == "TypeError: takesOptions: no option 'stepz' (it takes lr, steps, name)");
+    CHECK(run("takesOptions({ steps: true })") == "Error: takesOptions: reads option 'undeclared' without declaring it");
+    // A dictionary's keys are its own, not its shape's.
+    CHECK(run("(() => { const o = {}; for (let i = 0; i < 3000; i++) o['k' + i] = i; for (let i = 0; i < 3000; i++) delete o['k' + i]; "
+              "o.lr = 5; const ok = takesOptions(o); o.lrr = 1; try { takesOptions(o); } catch (e) { return ok + e.message.slice(0, 32); } })()") ==
+          "5-takesOptions: no option 'lrr' (i");
+    // What is inherited, or not enumerable, was not passed as an option.
+    CHECK(run("takesOptions(Object.create({ other: 1, lr: 4 }))") == "4-");
+    CHECK(run("takesOptions(Object.defineProperty({}, 'hidden', { value: 1 }))") == "7-");
+    // Not option bags.
+    CHECK(run("takesOptions([1, 2])") == "7-");
+    CHECK(run("takesOptions(new Float32Array(2))") == "7-");
+    CHECK(run("takesOptions(new TestVec(1, 2))") == "7-");
 }
 
 TEST_CASE("nativeOnceReused: a unit has its native module from its second time on") {
