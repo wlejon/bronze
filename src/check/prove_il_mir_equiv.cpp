@@ -497,7 +497,8 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
     const uint64_t limitAddr = kMirSymTlsBase + static_cast<uint64_t>(BRONZE_TLS_STACK_LIMIT_OFF);
     for (uint32_t b = 0; b < 8; ++b) {
         BVNodeId ba = q.ctx.make_const(limitAddr + b, 64);
-        initMem.bytes.push_back({ba, q.ctx.make_const(0, 8), {{}, limitAddr + b}});
+        BVNodeId z8 = q.ctx.make_const(0, 8);
+        initMem.bytes.push_back({ba, z8, z8, {{}, limitAddr + b}});
     }
 
     q.slowPathReached = q.ctx.make_const(0, 1);
