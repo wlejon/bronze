@@ -64,6 +64,7 @@ struct AuditPropertyCheck {
     bool newThrows = false;
     bool inPreconditionBucket = false;
     bool isInternalHelper = false;
+    bool smtCertified = false;
     std::string detail;
 };
 

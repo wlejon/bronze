@@ -1,4 +1,5 @@
 #include "check/package_audit.h"
+#include "check/certified_solve_helper.h"
 #include "check/il_interp.h"
 #include "check/prove_equiv_heap.h"
 #include "check/prove_equiv_sym.h"
@@ -360,7 +361,7 @@ AuditPropertyCheck checkFunctionDomainSafety(const il::Module& mod,
         BVNodeId inBounds = ctx.make_binary(
             BVOp::And, domGuard,
             ctx.make_binary(BVOp::And, ctx.make_unary(BVOp::Not, eNode, 1), ctx.make_unary(BVOp::Not, tNode, 1), 1), 1);
-        if (brass::verify::solve_nonzero(ctx, inBounds).status != SolveOutcome::Sat) {
+        if (solveNonzeroCertifiedFirst(ctx, inBounds).outcome.status != SolveOutcome::Sat) {
             outAnalyzed = false;
             chk.status = EquivStatus::Unknown;
             chk.detail = "loop minimum trip count exceeds bounded unroll limit";
@@ -374,6 +375,7 @@ AuditPropertyCheck checkFunctionDomainSafety(const il::Module& mod,
     }
     if (tNode == zero1 && retMinFail == zero1) {
         chk.status = isBounded ? EquivStatus::Bounded : EquivStatus::Equivalent;
+        chk.smtCertified = true;
         chk.detail = "proven no-throw across all symbolic inputs in domain";
         return chk;
     }
@@ -386,12 +388,14 @@ AuditPropertyCheck checkFunctionDomainSafety(const il::Module& mod,
         badCond = ctx.make_binary(BVOp::And, badCond, ctx.make_unary(BVOp::Not, eNode, 1), 1);
     }
 
-    SolveOutcome sat = brass::verify::solve_nonzero(ctx, badCond);
-    if (sat.status == SolveOutcome::Unsat) {
+    const auto satRes = solveNonzeroCertifiedFirst(ctx, badCond);
+    if (satRes.outcome.status == SolveOutcome::Unsat) {
         chk.status = isBounded ? EquivStatus::Bounded : EquivStatus::Equivalent;
+        chk.smtCertified = satRes.certified;
         chk.detail = "proven no-throw inside documented domain";
         return chk;
     }
+    const SolveOutcome& sat = satRes.outcome;
     if (sat.status == SolveOutcome::Sat) {
         if (!hasScalarExplicitRange && !docMeta.hasReturnMin) {
             chk.inPreconditionBucket = true;
@@ -521,16 +525,16 @@ AuditPropertyCheck checkRoundTripPair(const il::Module& mod,
     BVNodeId badCond = ctx.make_binary(BVOp::Or, dThrew, ctx.make_binary(BVOp::Ne, decRet, xNode, 1), 1);
     badCond = ctx.make_binary(BVOp::And, badCond, runs, 1);
 
-    SolveOutcome sat = brass::verify::solve_nonzero(ctx, badCond);
-    if (sat.status == SolveOutcome::Unsat && brass::verify::solve_nonzero(ctx, runs).status == SolveOutcome::Unsat) {
-        // Nothing to refute because no x runs it (encode throws on all of
-        // them): never run, not proven.
-        chk.status = EquivStatus::Unknown;
-        chk.detail = "encode throws on every x in the domain: the round trip is never run";
-        return chk;
-    }
+    const auto satRes = solveNonzeroCertifiedFirst(ctx, badCond);
+    const SolveOutcome& sat = satRes.outcome;
     if (sat.status == SolveOutcome::Unsat) {
+        if (solveNonzeroCertifiedFirst(ctx, runs).outcome.status != SolveOutcome::Sat) {
+            chk.status = EquivStatus::Unknown;
+            chk.detail = "encode throws or could not be witnessed on the domain: round trip vacuous";
+            return chk;
+        }
         chk.status = isBounded ? EquivStatus::Bounded : EquivStatus::Equivalent;
+        chk.smtCertified = satRes.certified;
         chk.detail = "proven round-trip identity across symbolic domain";
         return chk;
     }
@@ -635,7 +639,7 @@ void checkBinaryAlgebraicLaws(const il::Module& mod,
     BVNodeId baseGuard = ctx.make_binary(BVOp::And, neitherThrew, neitherExc, 1);
     BVNodeId seqCond = heapTable.buildBoundedSeqConstraintCond();
     if (seqCond != 0) baseGuard = ctx.make_binary(BVOp::And, baseGuard, seqCond, 1);
-    if (brass::verify::solve_nonzero(ctx, baseGuard).status != SolveOutcome::Sat) return;
+    if (solveNonzeroCertifiedFirst(ctx, baseGuard).outcome.status != SolveOutcome::Sat) return;
 
     ProofBounds cBounds;
     cBounds.maxLoopIterations = std::max(boundsAB.maxLoopIterations, boundsBA.maxLoopIterations);
@@ -651,13 +655,14 @@ void checkBinaryAlgebraicLaws(const il::Module& mod,
               ctx.make_binary(BVOp::And, ctx.make_binary(BVOp::FNe, retAB, retAB, 1), ctx.make_binary(BVOp::FNe, retBA, retBA, 1), 1),
               ctx.make_binary(BVOp::Eq, retAB, retBA, 1), 1), 1)
         : ctx.make_binary(BVOp::Ne, retAB, retBA, 1);
-    SolveOutcome commSat = brass::verify::solve_nonzero(ctx, ctx.make_binary(BVOp::And, baseGuard, commNe, 1));
-    if (commSat.status == SolveOutcome::Unsat) {
+    auto commRes = solveNonzeroCertifiedFirst(ctx, ctx.make_binary(BVOp::And, baseGuard, commNe, 1));
+    if (commRes.outcome.status == SolveOutcome::Unsat) {
         AuditPropertyCheck chk;
         chk.functionName = fnName;
         chk.propertyKind = "commutativity";
         chk.formalProperty = "forall a, b: " + fnName + "(a, b) === " + fnName + "(b, a)";
         chk.status = isBounded ? EquivStatus::Bounded : EquivStatus::Equivalent;
+        chk.smtCertified = commRes.certified;
         chk.bounds = cBounds;
         chk.detail = "proven commutative";
         recordVerdictCounts(report, chk);
@@ -676,19 +681,18 @@ void checkBinaryAlgebraicLaws(const il::Module& mod,
               ctx.make_binary(BVOp::FEq, retAB, negBA, 1), 1), 1)
         : ctx.make_binary(BVOp::Ne, retAB, negBA, 1);
     BVNodeId antiCond = ctx.make_binary(BVOp::And, baseGuard, antiNe, 1);
-    SolveOutcome antiSat = brass::verify::solve_nonzero(ctx, antiCond);
-    if (antiSat.status == SolveOutcome::Unsat) {
+    const auto antiRes = solveNonzeroCertifiedFirst(ctx, antiCond);
+    if (antiRes.outcome.status == SolveOutcome::Unsat) {
         AuditPropertyCheck chk;
-        chk.functionName = fnName;
-        chk.propertyKind = "antisymmetry";
+        chk.functionName = fnName; chk.propertyKind = "antisymmetry";
         chk.formalProperty = "forall a, b: " + fnName + "(a, b) === -" + fnName + "(b, a)";
         chk.status = isBounded ? EquivStatus::Bounded : EquivStatus::Equivalent;
-        chk.bounds = cBounds;
-        chk.detail = "proven antisymmetric";
+        chk.smtCertified = antiRes.certified; chk.bounds = cBounds; chk.detail = "proven antisymmetric";
         recordVerdictCounts(report, chk);
         report.checks.push_back(std::move(chk));
         return;
     }
+    const SolveOutcome& antiSat = antiRes.outcome;
 
     if ((docMeta.documentedAntisymmetric || docMeta.documentedCompare) && antiSat.status == SolveOutcome::Sat) {
         int64_t aVal = !antiSat.model.empty() ? static_cast<int64_t>(static_cast<int32_t>(antiSat.model[0])) : 0;
@@ -826,6 +830,7 @@ PackageAuditReport auditPackage(const std::string& targetPath,
                 sibChk.formalProperty = "forall x in " + formatDomainRange(mA.domainMin, mA.domainMax, false, false) +
                                         ": " + nA + "(x) === " + nB + "(x)";
                 sibChk.status = eq.status;
+                sibChk.smtCertified = eq.proofCertified;
                 sibChk.bounds = eq.bounds;
                 sibChk.paramNames = eq.paramNames;
                 sibChk.counterexampleArgs = eq.counterexampleArgs;
@@ -917,6 +922,7 @@ PackageAuditReport auditPackageDiff(const std::string& oldTargetPath,
         chk.formalProperty = "forall x in " + formatDomainRange(meta.domainMin, meta.domainMax, false, false) +
                              ": " + name + "_old(x) === " + name + "_new(x)";
         chk.status = eqRes.status;
+        chk.smtCertified = eqRes.proofCertified;
         chk.bounds = eqRes.bounds;
         chk.paramNames = eqRes.paramNames;
         chk.counterexampleArgs = eqRes.counterexampleArgs;
@@ -952,26 +958,17 @@ int runAuditCli(int argc, char** argv, std::ostream& out, std::ostream& err) {
 
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "--diff") {
-            diffMode = true;
-        } else if (arg == "--json") {
-            jsonOutput = true;
-        } else if (arg == "--fn" && i + 1 < argc) {
-            fnFilter = argv[++i];
-        } else if (arg.rfind("--fn=", 0) == 0) {
-            fnFilter = arg.substr(5);
-        } else if (arg == "--module-root" && i + 1 < argc) {
+        if (arg == "--diff") diffMode = true;
+        else if (arg == "--json") jsonOutput = true;
+        else if (arg == "--fn" && i + 1 < argc) fnFilter = argv[++i];
+        else if (arg.rfind("--fn=", 0) == 0) fnFilter = arg.substr(5);
+        else if (arg == "--module-root" && i + 1 < argc) {
             std::string val = argv[++i];
             auto eq = val.find('=');
             if (eq != std::string::npos) moduleRoots.push_back({val.substr(0, eq), val.substr(eq + 1)});
-        } else if (arg == "--import-map" && i + 1 < argc) {
-            importMapPath = argv[++i];
-        } else if (!arg.empty() && arg[0] != '-') {
-            positional.push_back(arg);
-        } else {
-            err << "error: unknown audit option: " << arg << "\n";
-            return 1;
-        }
+        } else if (arg == "--import-map" && i + 1 < argc) importMapPath = argv[++i];
+        else if (!arg.empty() && arg[0] != '-') positional.push_back(arg);
+        else { err << "error: unknown audit option: " << arg << "\n"; return 1; }
     }
 
     if (diffMode) {

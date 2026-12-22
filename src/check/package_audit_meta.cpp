@@ -656,6 +656,7 @@ std::string PackageAuditReport::renderJson() const {
            << "\"kind\":\"" << jsonEscapeStr(c.propertyKind) << "\","
            << "\"property\":\"" << jsonEscapeStr(c.formalProperty) << "\","
            << "\"status\":\"" << equivStatusTag(c.status) << "\","
+           << "\"smtCertified\":" << (c.smtCertified ? "true" : "false") << ","
            << "\"preconditionBucket\":" << (c.inPreconditionBucket ? "true" : "false") << ","
            << "\"detail\":\"" << jsonEscapeStr(c.detail) << "\"";
         if (c.status == EquivStatus::Bounded || c.bounds.hasBounds()) {
@@ -689,6 +690,7 @@ std::string PackageAuditReport::renderJson() const {
            << "\"kind\":\"" << jsonEscapeStr(c.propertyKind) << "\","
            << "\"property\":\"" << jsonEscapeStr(c.formalProperty) << "\","
            << "\"status\":\"" << equivStatusTag(c.status) << "\","
+           << "\"smtCertified\":" << (c.smtCertified ? "true" : "false") << ","
            << "\"detail\":\"" << jsonEscapeStr(c.detail) << "\"";
         if (c.status == EquivStatus::Counterexample) {
             os << ",\"counterexample\":{\"paramNames\":[";
