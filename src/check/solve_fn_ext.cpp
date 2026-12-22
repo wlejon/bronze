@@ -23,6 +23,12 @@ using brass::verify::SolveOutcome;
 SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOptions& opts) {
     auto t0 = std::chrono::steady_clock::now();
     SolveResult result;
+    if (opts.requireCertifiedProof) {
+        result.status = SolveStatus::Unknown;
+        result.proofCertified = false;
+        result.error = "certified proof mode is not supported for float/MaxSMT/extended solver paths";
+        return result;
+    }
 
     PreparedSolverContext prep;
     std::string errMsg;

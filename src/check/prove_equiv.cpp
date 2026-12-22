@@ -1,4 +1,5 @@
 #include "check/prove_equiv.h"
+#include "check/certified_solve_helper.h"
 #include "check/prove_equiv_heap.h"
 #include "check/il_interp.h"
 #include "check/prove_equiv_sym.h"
@@ -183,6 +184,8 @@ ProveEquivReport proveModuleEquiv(const il::Module& oldMod,
                     const std::string tn = effectiveFnName(tf).empty() ? std::string("<anonymous>") : effectiveFnName(tf);
                     r.status = EquivStatus::Unknown;
                     r.bounds = {};
+                    r.proofCertified = false;
+                    r.proofCertKind.clear();
                     r.detail = "not proven: it hands on the function " + tn +
                                ", which is not proven the same in both versions";
                     changed = true;
@@ -369,6 +372,8 @@ EquivReport proveSourceEquivalent(std::string_view oldSrc, std::string_view newS
         rep.actualOutput = fnRes.newReturnValue;
         rep.floatValues = fnRes.floatValues;
         rep.callsDiffer = fnRes.callsDiffer;
+        rep.proofCertified = fnRes.proofCertified;
+        rep.proofCertKind = fnRes.proofCertKind;
         rep.functions.push_back(std::move(fnRes));
     };
 
@@ -449,6 +454,8 @@ EquivReport proveSourceEquivalent(std::string_view oldSrc, std::string_view newS
         if (targetPairs.empty()) targetPairs = allPairs;
     }
 
+    bool allPairsCertified = true;
+    std::string combinedCertKind;
     for (const auto& p : targetPairs) {
         FunctionEquivResult fnRes = compareIlFunctionPair(
             oldMod, *p.oldFn, newMod, *p.newFn, true, domainMin, domainMax);
@@ -456,12 +463,24 @@ EquivReport proveSourceEquivalent(std::string_view oldSrc, std::string_view newS
             populateReportFromFnResult(std::move(fnRes));
             return rep;
         }
+        allPairsCertified = allPairsCertified && fnRes.proofCertified;
+        if (!fnRes.proofCertKind.empty()) {
+            if (combinedCertKind.empty() || combinedCertKind == "constant_false") {
+                combinedCertKind = fnRes.proofCertKind;
+            } else if (combinedCertKind != fnRes.proofCertKind && fnRes.proofCertKind != "constant_false") {
+                combinedCertKind = "mixed";
+            }
+        }
         if (rep.functions.empty()) {
             rep.status = fnRes.status;
             rep.fnName = fnRes.name;
             rep.detail = fnRes.detail;
         }
         rep.functions.push_back(std::move(fnRes));
+    }
+    if (!rep.functions.empty()) {
+        rep.proofCertified = allPairsCertified;
+        rep.proofCertKind = allPairsCertified ? combinedCertKind : "heuristic_unchecked";
     }
     return rep;
 }
@@ -508,16 +527,47 @@ EquivReport proveRoundTripSource(std::string_view source, std::string_view encod
     heapTable.setDomainBounds(domainMin, domainMax);
     BVNodeId encRet = 0, decRet = 0;
     BVNodeId encThrew = 0, decThrew = 0;
+    bool encHitBound = false, decHitBound = false;
+    BVNodeId encExceeded = 0, decExceeded = 0;
     std::string reason;
-    if (!evalIlFunctionSymbolic(ctx, mod, *encFn, {xNode}, true, &encRet, &reason, &heapTable, nullptr, nullptr, &encThrew)) {
+    if (!evalIlFunctionSymbolic(ctx, mod, *encFn, {xNode}, true, &encRet, &reason, &heapTable, nullptr,
+                                &encHitBound, &encThrew, &encExceeded)) {
         rep.status = EquivStatus::Unknown;
         rep.detail = "encode function not symbolically decidable: " + reason;
         return rep;
     }
-    if (!evalIlFunctionSymbolic(ctx, mod, *decFn, {encRet}, true, &decRet, &reason, &heapTable, nullptr, nullptr, &decThrew)) {
+    if (!evalIlFunctionSymbolic(ctx, mod, *decFn, {encRet}, true, &decRet, &reason, &heapTable, nullptr,
+                                &decHitBound, &decThrew, &decExceeded)) {
         rep.status = EquivStatus::Unknown;
         rep.detail = "decode function not symbolically decidable: " + reason;
         return rep;
+    }
+    BVNodeId anyExceeded = 0;
+    if (encHitBound && encExceeded != 0) anyExceeded = encExceeded;
+    if (decHitBound && decExceeded != 0) {
+        anyExceeded = (anyExceeded == 0) ? decExceeded : ctx.make_binary(BVOp::Or, anyExceeded, decExceeded, 1);
+    }
+    if (encHitBound || decHitBound) {
+        if (anyExceeded == 0) {
+            rep.status = EquivStatus::Unknown;
+            rep.detail = "round-trip loop exceeded symbolic unroll bound";
+            return rep;
+        }
+        BVNodeId excInDom = anyExceeded;
+        if (domainMin > INT32_MIN) {
+            excInDom = ctx.make_binary(BVOp::And, excInDom,
+                ctx.make_binary(BVOp::Sge, xNode, ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(domainMin)), 64)));
+        }
+        if (domainMax < INT32_MAX) {
+            excInDom = ctx.make_binary(BVOp::And, excInDom,
+                ctx.make_binary(BVOp::Sle, xNode, ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(domainMax)), 64)));
+        }
+        CertifiedSolveSummary excSum = solveNonzeroCertifiedFirst(ctx, excInDom);
+        if (excSum.outcome.status != SolveOutcome::Unsat) {
+            rep.status = EquivStatus::Unknown;
+            rep.detail = "round-trip loop exceeded symbolic unroll bound on domain";
+            return rep;
+        }
     }
     BVNodeId badCond = ctx.make_binary(BVOp::Or, decThrew, ctx.make_binary(BVOp::Ne, decRet, xNode));
     // An x encode throws on is outside its domain; decode throwing on what encode
@@ -531,7 +581,8 @@ EquivReport proveRoundTripSource(std::string_view source, std::string_view encod
         BVNodeId maxNode = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(domainMax)), 64);
         badCond = ctx.make_binary(BVOp::And, badCond, ctx.make_binary(BVOp::Sle, xNode, maxNode));
     }
-    SolveOutcome satRes = brass::verify::solve_nonzero(ctx, badCond);
+    CertifiedSolveSummary satSum = solveNonzeroCertifiedFirst(ctx, badCond);
+    SolveOutcome& satRes = satSum.outcome;
     if (satRes.status == SolveOutcome::Unsat) {
         // Excluding the x encode throws on leaves nothing to refute when it
         // throws on every x: the round trip was never run, not proven.
@@ -544,16 +595,23 @@ EquivReport proveRoundTripSource(std::string_view source, std::string_view encod
             encOk = ctx.make_binary(BVOp::And, encOk,
                 ctx.make_binary(BVOp::Sle, xNode, ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(domainMax)), 64)));
         }
-        if (brass::verify::solve_nonzero(ctx, encOk).status == SolveOutcome::Unsat) {
+        CertifiedSolveSummary encOkSum = solveNonzeroCertifiedFirst(ctx, encOk);
+        if (encOkSum.outcome.status != SolveOutcome::Sat) {
             rep.status = EquivStatus::Unknown;
-            rep.detail = "encode throws on every x in the domain: the round trip is never run";
+            rep.detail = (encOkSum.outcome.status == SolveOutcome::Unsat)
+                             ? "encode throws on every x in the domain: the round trip is never run"
+                             : "could not prove encode succeeds on any x in the domain";
             FunctionEquivResult fnRes{rep.fnName, {"x"}, EquivStatus::Unknown, {}, 0, 0, rep.detail};
             rep.functions.push_back(std::move(fnRes));
             return rep;
         }
         rep.status = EquivStatus::ProvenEquivalent;
+        rep.proofCertified = satSum.certified && encOkSum.certified && !encHitBound && !decHitBound;
+        rep.proofCertKind = rep.proofCertified ? certKindTag(satSum.certKind) : "heuristic_unchecked";
         rep.detail = "proven decode(encode(x)) === x across all symbolic inputs in domain";
         FunctionEquivResult fnRes{rep.fnName, {"x"}, EquivStatus::ProvenEquivalent, {}, 0, 0, rep.detail};
+        fnRes.proofCertified = rep.proofCertified;
+        fnRes.proofCertKind = rep.proofCertKind;
         rep.functions.push_back(std::move(fnRes));
         return rep;
     }

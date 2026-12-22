@@ -1,4 +1,5 @@
 #include "check/solve_fn.h"
+#include "check/certified_solve_helper.h"
 #include "check/solve_fn_internal.h"
 
 #include <algorithm>
@@ -690,16 +691,22 @@ BVNodeId effectiveGoalWithLoopGuard(PreparedSolverContext& prep, BVNodeId rawGoa
     return prep.ctx.make_binary(BVOp::And, rawGoal, prep.ctx.make_unary(BVOp::Not, prep.exceededBoundNode, 1), 1);
 }
 
-bool isLoopUnrollDomainExhausted(PreparedSolverContext& prep, const SolveOptions& opts) {
+bool isLoopUnrollDomainExhausted(PreparedSolverContext& prep, const SolveOptions& opts,
+                                 bool* outCertified) {
+    if (outCertified) *outCertified = true;
     if (!prep.hitLoopUnrollBound || prep.exceededBoundNode == 0) return false;
     BVNodeId excInDom = prep.ctx.make_binary(BVOp::And, prep.domainCond, prep.exceededBoundNode, 1);
     SolveOutcome::Status st = SolveOutcome::Unknown;
     if (opts.timeoutMs == 0) {
-        st = brass::verify::solve_nonzero(prep.ctx, excInDom, opts.maxConflicts).status;
+        CertifiedSolveSummary sum = solveNonzeroCertifiedFirst(
+            prep.ctx, excInDom, opts.maxConflicts, opts.requireCertifiedProof);
+        st = sum.outcome.status;
+        if (outCertified) *outCertified = sum.certified;
     } else {
         BVIncrementalSolver inc(prep.ctx);
         if (!inc.assert_true(excInDom)) st = SolveOutcome::Unsat;
         else st = inc.solve({}, opts.maxConflicts, opts.timeoutMs).status;
+        if (outCertified) *outCertified = false;
     }
     return st != SolveOutcome::Unsat;
 }
@@ -727,9 +734,20 @@ SolveResult solveJsFunction(std::string_view fnSource, const SolveOptions& opts)
     SolveOutcome::Status st = SolveOutcome::Unknown;
 
     if (opts.timeoutMs == 0 && !opts.minimizeResult) {
-        SolveOutcome satRes = brass::verify::solve_nonzero(prep.ctx, effGoal, opts.maxConflicts);
-        st = satRes.status;
-        model = std::move(satRes.model);
+        CertifiedSolveSummary satSum = solveNonzeroCertifiedFirst(
+            prep.ctx, effGoal, opts.maxConflicts, opts.requireCertifiedProof);
+        st = satSum.outcome.status;
+        model = std::move(satSum.outcome.model);
+        result.proofCertified = satSum.certified;
+        result.proofCertKind = certKindTag(satSum.certKind);
+        result.proofStepsChecked = satSum.proofStepsChecked;
+    } else if (opts.requireCertifiedProof) {
+        auto t1 = std::chrono::steady_clock::now();
+        result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        result.status = SolveStatus::Unknown;
+        result.proofCertified = false;
+        result.error = "certified proof mode does not support timeoutMs or minimizeResult incremental path";
+        return result;
     } else {
         BVIncrementalSolver inc(prep.ctx);
         if (!inc.assert_true(effGoal)) {
@@ -745,12 +763,21 @@ SolveResult solveJsFunction(std::string_view fnSource, const SolveOptions& opts)
         }
     }
 
-    if (st == SolveOutcome::Unsat && isLoopUnrollDomainExhausted(prep, opts)) {
+    bool loopCheckCertified = true;
+    if (st == SolveOutcome::Unsat && isLoopUnrollDomainExhausted(prep, opts, &loopCheckCertified)) {
         auto t1 = std::chrono::steady_clock::now();
         result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
         result.status = SolveStatus::Unknown;
+        result.proofCertified = false;
+        result.proofCertKind.clear();
+        result.proofStepsChecked = 0;
         result.error = "loop unroll bound exceeded on domain";
         return result;
+    }
+    if (st == SolveOutcome::Unsat && !loopCheckCertified) {
+        result.proofCertified = false;
+        result.proofCertKind = "heuristic_unchecked";
+        result.proofStepsChecked = 0;
     }
 
     auto t1 = std::chrono::steady_clock::now();

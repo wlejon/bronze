@@ -60,7 +60,8 @@ brass::verify::BVNodeId effectiveGoalWithLoopGuard(PreparedSolverContext& prep,
                                                    brass::verify::BVNodeId rawGoal);
 
 bool isLoopUnrollDomainExhausted(PreparedSolverContext& prep,
-                                 const SolveOptions& opts);
+                                 const SolveOptions& opts,
+                                 bool* outCertified = nullptr);
 
 // Implemented in solve_fn_ext.cpp
 SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOptions& opts);

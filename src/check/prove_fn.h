@@ -35,6 +35,8 @@ struct ProofCertificateReport {
     bool equivalent = true;
     bool hasRoundTripCheck = false;
     bool roundTripProven = true;
+    bool smtProofCertified = false;
+    std::string smtProofCertKind;
     // Why the equivalence / round-trip proof came out as it did (the
     // prover's own sentence), so an undecided proof says what stopped it.
     std::string equivalenceDetail;

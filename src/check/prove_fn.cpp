@@ -197,14 +197,21 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
     rep.proofsValid = il::verify(*ilMod, ilDiags) && !ilDiags.hasErrors();
 
     // 4. Optional equivalence proof against `opts.equivalentToSource`
+    bool allSmtCertified = true;
+    bool ranSmtProof = false;
+    std::string eqCertKind;
+    std::string rtCertKind;
     if (!opts.equivalentToSource.empty()) {
         rep.hasEquivalenceCheck = true;
+        ranSmtProof = true;
         std::string normOther = proveSourceOf(opts.equivalentToSource, opts, "__ProveOtherClass", nullptr, fnName);
         std::string eqErr;
         EquivReport eq = proveSourceEquivalent(
             normalized, normOther, fnName, opts.domainMin, opts.domainMax, &eqErr);
         rep.equivalent = (eq.status == EquivStatus::Equivalent);
         rep.equivalenceDetail = eq.detail.empty() ? eqErr : eq.detail;
+        allSmtCertified = allSmtCertified && rep.equivalent && eq.proofCertified;
+        if (rep.equivalent && eq.proofCertified && !eq.proofCertKind.empty()) eqCertKind = eq.proofCertKind;
         if (eq.status == EquivStatus::Counterexample) {
             rep.hasCounterexample = true;
             rep.counterexampleArgs = eq.counterexampleArgs;
@@ -224,6 +231,7 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
     // 5. Optional round-trip proof against `opts.inverseFnSource`
     if (!opts.inverseFnSource.empty()) {
         rep.hasRoundTripCheck = true;
+        ranSmtProof = true;
         std::string encName;
         std::string decName;
         std::string encSrc = normalizeJsFunctionSource(fnSource, &encName, "__prove_encode");
@@ -243,6 +251,10 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
             combined, encName, decName, opts.domainMin, opts.domainMax, &rtErr);
         rep.roundTripProven = (rt.status == EquivStatus::Equivalent);
         rep.roundTripDetail = rt.detail.empty() ? rtErr : rt.detail;
+        allSmtCertified = allSmtCertified && rep.roundTripProven && rt.proofCertified;
+        if (rep.roundTripProven && rt.proofCertified && !rt.proofCertKind.empty()) {
+            rtCertKind = rt.proofCertKind;
+        }
         if (rt.status == EquivStatus::Counterexample) {
             rep.hasCounterexample = true;
             rep.counterexampleArgs = rt.counterexampleArgs;
@@ -264,6 +276,16 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
         }
     }
 
+    rep.smtProofCertified = ranSmtProof && allSmtCertified;
+    if (rep.smtProofCertified) {
+        if (!eqCertKind.empty() && !rtCertKind.empty() && eqCertKind != rtCertKind) {
+            rep.smtProofCertKind = eqCertKind + "+" + rtCertKind;
+        } else {
+            rep.smtProofCertKind = !eqCertKind.empty() ? eqCertKind : rtCertKind;
+        }
+    } else if (ranSmtProof) {
+        rep.smtProofCertKind = "unverified";
+    }
     rep.verified = rep.hazardFree && rep.deterministic && rep.proofsValid &&
                    rep.equivalent && rep.roundTripProven;
     rep.sha256 = support::sha256Hex(normalized);
@@ -278,6 +300,8 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
          << "\"proofsValid\":" << (rep.proofsValid ? "true" : "false") << ","
          << "\"equivalent\":" << (rep.equivalent ? "true" : "false") << ","
          << "\"roundTripProven\":" << (rep.roundTripProven ? "true" : "false") << ","
+         << "\"smtProofCertified\":" << (rep.smtProofCertified ? "true" : "false") << ","
+         << "\"smtProofCertKind\":\"" << jsonEscape(rep.smtProofCertKind) << "\","
          << "\"sha256\":\"" << rep.sha256 << "\""
          << "}";
     rep.certificateJson = cert.str();

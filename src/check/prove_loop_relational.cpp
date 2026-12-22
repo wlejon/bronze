@@ -1,5 +1,7 @@
 #include "check/prove_loop_induction.h"
+#include "check/certified_solve_helper.h"
 #include "check/il_interp.h"
+#include <brass/verify/bv_theories.hpp>
 
 #include <algorithm>
 #include <vector>
@@ -44,10 +46,11 @@ bool kindsInvisible(const il::Function& fn) {
 SolveOutcome solveObligation(const BVContext& ctx, BVNodeId badCond, int32_t domMin, int32_t domMax) {
     uint32_t mulCount = 0;
     for (const auto& n : ctx.nodes()) if (n.op == BVOp::Mul) ++mulCount;
-    SolveOutcome out = brass::verify::solve_nonzero(ctx, badCond, (mulCount >= 2) ? 4000u : 12000u);
+    SolveOutcome out = solveNonzeroCertifiedFirst(ctx, badCond, (mulCount >= 2) ? 4000u : 12000u).outcome;
     if (out.status != SolveOutcome::Unknown) return out;
     const size_t numVars = ctx.vars().size();
-    if (numVars == 1 && domMax >= domMin && (static_cast<int64_t>(domMax) - static_cast<int64_t>(domMin)) <= 10000) {
+    if (numVars == 1 && !brass::verify::cone_has_arrays_or_uf(ctx, badCond) &&
+        domMax >= domMin && (static_cast<int64_t>(domMax) - static_cast<int64_t>(domMin)) <= 10000) {
         for (int32_t v = domMin; v <= domMax; ++v) {
             std::vector<uint64_t> model{static_cast<uint64_t>(static_cast<uint32_t>(v))};
             if (ctx.eval_concrete(badCond, model) != 0) {

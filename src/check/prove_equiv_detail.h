@@ -11,6 +11,7 @@
 
 #include <verify/bv_solver.hpp>
 
+#include "check/certified_solve_helper.h"
 #include "check/prove_equiv.h"
 #include "check/prove_equiv_heap.h"
 #include "check/prove_equiv_sym.h"
@@ -54,6 +55,7 @@ bool sameModuleInit(const il::Module& a, const il::Module& b);
 bool stringsMayMeetPlus(const il::Module& mod, const il::Function& fn);
 void nullTestedFieldKeys(const il::Module& mod, std::set<std::string>& out);
 brass::verify::SolveOutcome solveDeep(const brass::verify::BVContext& ctx, brass::verify::BVNodeId cond);
+CertifiedSolveSummary solveDeepCertified(const brass::verify::BVContext& ctx, brass::verify::BVNodeId cond);
 bool callsDivergeUnder(const brass::verify::BVContext& ctx, brass::verify::BVNodeId oldW,
                        brass::verify::BVNodeId newW, brass::verify::BVNodeId start,
                        brass::verify::BVNodeId oldStart, brass::verify::BVNodeId newStart,

@@ -153,10 +153,14 @@ void nullTestedFieldKeys(const il::Module& mod, std::set<std::string>& out) {
 // The solver on a stack of its own: lowering arrays and UFs recurses as deep
 // as a term (a module's objects compared after a call outside nest tens of
 // thousands deep).
+CertifiedSolveSummary solveDeepCertified(const brass::verify::BVContext& ctx, brass::verify::BVNodeId cond) {
+    CertifiedSolveSummary sum;
+    runOnStack(kSymbolicEvalStack, [&] { sum = solveNonzeroCertifiedFirst(ctx, cond); });
+    return sum;
+}
+
 brass::verify::SolveOutcome solveDeep(const brass::verify::BVContext& ctx, brass::verify::BVNodeId cond) {
-    brass::verify::SolveOutcome out;
-    runOnStack(kSymbolicEvalStack, [&] { out = brass::verify::solve_nonzero(ctx, cond); });
-    return out;
+    return solveDeepCertified(ctx, cond).outcome;
 }
 
 // Whether, on the arguments `model` gives, the versions make different calls
@@ -569,9 +573,16 @@ static FunctionEquivResult compareIlFunctionPairKinds(const il::Module& oldMod,
         }
         res.status = EquivStatus::Unknown;
         res.bounds = {};
+        res.proofCertified = false;
+        res.proofCertKind.clear();
         const std::string np = "not proven: ";
         res.detail = "proven for numbers; where " + names + " is undefined or null, " +
                      (k.detail.rfind(np, 0) == 0 ? k.detail.substr(np.size()) : k.detail);
+    } else if (provenToo && res.status == EquivStatus::Equivalent) {
+        if (k.status != EquivStatus::Equivalent || !k.proofCertified) {
+            res.proofCertified = false;
+            res.proofCertKind = "heuristic_unchecked";
+        }
     }
     return res;
 }
@@ -675,6 +686,8 @@ static FunctionEquivResult compareIlFunctionPairAliasings(const il::Module& oldM
     // through the others.
     if (elementObject && !objs.written.empty()) {
         base.status = EquivStatus::Unknown;
+        base.proofCertified = false;
+        base.proofCertKind.clear();
         base.detail = "an object read at a computed index (a[i].x) may be any of the function's objects, "
                       "and that aliasing is not checked";
         return base;
@@ -684,6 +697,8 @@ static FunctionEquivResult compareIlFunctionPairAliasings(const il::Module& oldM
     constexpr size_t kMaxRuns = 128;
     if (nodes.size() > kMaxObjects) {
         base.status = EquivStatus::Unknown;
+        base.proofCertified = false;
+        base.proofCertKind.clear();
         base.detail = "equivalent with no two of its " + std::to_string(nodes.size()) +
                       " objects the same; their aliasing (more than " + std::to_string(kMaxObjects) +
                       " objects) is not checked";
@@ -755,6 +770,8 @@ static FunctionEquivResult compareIlFunctionPairAliasings(const il::Module& oldM
         if (!valid) continue;
         if (++runs > kMaxRuns) {
             base.status = EquivStatus::Unknown;
+            base.proofCertified = false;
+            base.proofCertKind.clear();
             base.detail = "equivalent with no two of its " + std::to_string(k) +
                           " objects the same; their aliasing (more than " + std::to_string(kMaxRuns) +
                           " groupings) is not checked";
@@ -803,6 +820,8 @@ static FunctionEquivResult compareIlFunctionPairAliasings(const il::Module& oldM
         for (const std::string& rcv : runObjs.receivers) {
             if (runObjs.strings.count(rcv) || !isInputObjectPath(rcv) || known.count(rcv)) continue;
             r.status = EquivStatus::Unknown;
+            r.proofCertified = false;
+            r.proofCertKind.clear();
             r.detail = "an aliasing reaches " + display(rcv) + ", an object the unaliased run does not use; "
                        "its aliasing is not checked";
             break;
@@ -814,9 +833,19 @@ static FunctionEquivResult compareIlFunctionPairAliasings(const il::Module& oldM
         }
         if (r.status == EquivStatus::Bounded) {
             anyBounded = true;
+            base.proofCertified = false;
+            base.proofCertKind.clear();
             continue;
         }
-        if (r.status == EquivStatus::Equivalent) continue;
+        if (r.status == EquivStatus::Equivalent) {
+            if (!r.proofCertified) {
+                base.proofCertified = false;
+                base.proofCertKind = "heuristic_unchecked";
+            }
+            continue;
+        }
+        r.proofCertified = false;
+        r.proofCertKind.clear();
         r.detail = "with " + together1 + " the same object: " + r.detail;
         if (r.status == EquivStatus::Counterexample) {
             r.sameObjectAs.assign(numParams, std::string());
@@ -840,7 +869,11 @@ static FunctionEquivResult compareIlFunctionPairAliasings(const il::Module& oldM
         }
         return r;
     }
-    if (anyBounded) base.status = EquivStatus::Bounded;
+    if (anyBounded) {
+        base.status = EquivStatus::Bounded;
+        base.proofCertified = false;
+        base.proofCertKind.clear();
+    }
     base.detail += " (each aliasing of its " + std::to_string(k) + " objects checked)";
     return base;
 }

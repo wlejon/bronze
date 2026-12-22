@@ -804,3 +804,68 @@ TEST_CASE("an object module init makes is no call's to change until it escapes")
         CHECK_MESSAGE(f->status != check::EquivStatus::Bounded, escape, ": ", f->detail);
     }
 }
+
+TEST_CASE("certified proof-carrying solving flows through solveJsFunction and proveJsFunction") {
+    // 1. solveJsFunction UNSAT produces an independently verified certificate (LRAT/Farkas/ConstantFalse)
+    check::SolveOptions sopts;
+    sopts.domainMin = -1000;
+    sopts.domainMax = 1000;
+    sopts.requireCertifiedProof = true;
+    auto unsatRes = check::solveJsFunction(
+        "function impossible(x, y) { return ((x + y) === (y + x + 1)) ? 1 : 0; }", sopts);
+    CHECK(unsatRes.unsat());
+    CHECK(unsatRes.proofCertified);
+    CHECK(!unsatRes.proofCertKind.empty());
+    CHECK(unsatRes.proofCertKind != "heuristic_unchecked");
+
+    // 2. solveJsFunction SAT returns a concrete-verified model
+    auto satRes = check::solveJsFunction(
+        "function findSum(x, y) { return (x + y === 42 && x > 10 && y > 10) ? 1 : 0; }", sopts);
+    CHECK(satRes.sat());
+    CHECK(satRes.proofCertified);
+    CHECK(satRes.proofCertKind == "sat_model_verified");
+
+    // 3. proveJsFunction equivalence & round-trip propagate smtProofCertified into ProofCertificateReport & JSON
+    check::ProveOptions popts;
+    popts.domainMin = -10000;
+    popts.domainMax = 10000;
+    popts.synthesizeTests = false;
+    popts.equivalentToSource = "function f(x) { return (x << 1) + x; }";
+    auto eqRep = check::proveJsFunction("function f(x) { return (x * 3) | 0; }", popts);
+    CHECK(eqRep.verified);
+    CHECK(eqRep.equivalent);
+    CHECK(eqRep.smtProofCertified);
+    CHECK(eqRep.certificateJson.find("\"smtProofCertified\":true") != std::string::npos);
+
+    check::ProveOptions rtOpts;
+    rtOpts.domainMin = -10000;
+    rtOpts.domainMax = 10000;
+    rtOpts.synthesizeTests = false;
+    rtOpts.inverseFnSource = "function dec(y) { return (y ^ 0x5A5A) | 0; }";
+    auto rtRep = check::proveJsFunction("function enc(x) { return (x ^ 0x5A5A) | 0; }", rtOpts);
+    CHECK(rtRep.verified);
+    CHECK(rtRep.roundTripProven);
+    CHECK(rtRep.smtProofCertified);
+    CHECK(rtRep.certificateJson.find("\"smtProofCertified\":true") != std::string::npos);
+
+    // 4. Regression (C5): round-trip exceeding unroll bound MUST NOT falsely claim proven/certified!
+    check::ProveOptions truncRtOpts;
+    truncRtOpts.domainMin = -100;
+    truncRtOpts.domainMax = 100;
+    truncRtOpts.synthesizeTests = false;
+    truncRtOpts.inverseFnSource =
+        "function dec(y) { let s = y; for (let i = 0; i < 8; i++) s = (s - 1) | 0; return s; }";
+    auto truncRt = check::proveJsFunction(
+        "function enc(x) { let s = x; for (let i = 0; i < 10; i++) s = (s + 1) | 0; return s; }",
+        truncRtOpts);
+    CHECK(!truncRt.roundTripProven);
+    CHECK(!truncRt.smtProofCertified);
+
+    // 5. Regression (H5): requireCertifiedProof rejects uncertified timeoutMs incremental path
+    check::SolveOptions timedCertOpts = sopts;
+    timedCertOpts.timeoutMs = 100;
+    auto timedRes = check::solveJsFunction(
+        "function impossible(x, y) { return ((x + y) === (y + x + 1)) ? 1 : 0; }", timedCertOpts);
+    CHECK(timedRes.status == check::SolveStatus::Unknown);
+    CHECK(!timedRes.proofCertified);
+}

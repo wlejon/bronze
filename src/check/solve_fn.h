@@ -79,6 +79,7 @@ struct SolveOptions {
     std::string fnName;
     uint32_t maxConflicts = 10000;
     uint64_t timeoutMs = 0;
+    bool requireCertifiedProof = false;
 };
 
 struct SolveResult {
@@ -101,6 +102,9 @@ struct SolveResult {
     std::vector<std::string> violatedSoft;
     std::vector<std::string> unsatCore;
     double solveTimeMs = 0.0;
+    bool proofCertified = false;
+    std::string proofCertKind;
+    uint64_t proofStepsChecked = 0;
     std::string error;
 
     bool sat() const { return status == SolveStatus::Sat; }

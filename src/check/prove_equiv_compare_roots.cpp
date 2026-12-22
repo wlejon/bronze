@@ -369,21 +369,30 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
         for (const std::string& n : heapTable.opaqueCallNames()) callsNote += " " + n;
         callsNote += ")";
     }
-    auto finalizeNoCounterexample = [&](std::string unbDetail) -> FunctionEquivResult {
+    auto finalizeNoCounterexample = [&](std::string unbDetail, bool baseCertified,
+                                        std::string baseCertKind) -> FunctionEquivResult {
+        res.proofCertified = false;
+        res.proofCertKind.clear();
         // As integers an undefined parameter's bits are any int32: a proof
         // holds only where none is used for its value (NaN in JS).
         BVNodeId undefUse = oldUndefUse == 0 ? newUndefUse
                           : newUndefUse == 0 ? oldUndefUse : ctx.make_binary(BVOp::Or, oldUndefUse, newUndefUse, 1);
-        if (kindedParams && !floatMode && undefUse != 0 &&
-            solveDeep(ctx, applyDomainConstraints(undefUse)).status != SolveOutcome::Unsat) {
-            res.status = EquivStatus::Unknown;
-            res.detail = "an undefined parameter may be used for its value (NaN in JS)";
-            return res;
+        if (kindedParams && !floatMode && undefUse != 0) {
+            CertifiedSolveSummary undefSum = solveDeepCertified(ctx, applyDomainConstraints(undefUse));
+            if (undefSum.outcome.status != SolveOutcome::Unsat) {
+                res.status = EquivStatus::Unknown;
+                res.detail = "an undefined parameter may be used for its value (NaN in JS)";
+                return res;
+            }
+            baseCertified = baseCertified && undefSum.certified;
         }
         unbDetail += callsNote;
         if (!isBounded) {
             res.status = EquivStatus::Equivalent;
             res.detail = std::move(unbDetail);
+            // A proof resting on unverified external host-call assumptions is not self-certified.
+            res.proofCertified = baseCertified && callsNote.empty();
+            res.proofCertKind = res.proofCertified ? std::move(baseCertKind) : "heuristic_unchecked";
             return res;
         }
         if (oExc != nExc) {
@@ -485,7 +494,8 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
 
     if (oldRetNode == newRetNode && oldKind == newKind && heapMismatch == 0 &&
         oldThrewNode == newThrewNode) {
-        return finalizeNoCounterexample("proven equivalent by structural BV hash-consing");
+        return finalizeNoCounterexample("proven equivalent by structural BV hash-consing",
+                                        true, "constant_false");
     }
 
     BVNodeId valMismatch = 0;
@@ -549,11 +559,13 @@ FunctionEquivResult compareIlFunctionPairRoots(const il::Module& oldMod,
             return res;
         }
     }
-    SolveOutcome satRes = solveDeep(ctx, badCond);
+    CertifiedSolveSummary satSum = solveDeepCertified(ctx, badCond);
+    SolveOutcome& satRes = satSum.outcome;
 
     if (satRes.status == SolveOutcome::Unsat) {
         return finalizeNoCounterexample(
-            "proven equivalent across all symbolic inputs and post-states via CDCL bit-blasting");
+            "proven equivalent across all symbolic inputs and post-states via CDCL bit-blasting",
+            satSum.certified, certKindTag(satSum.certKind));
     }
 
     if (satRes.status == SolveOutcome::Sat) {
