@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -98,11 +99,150 @@ bool isPurePrimitiveIlOp(il::Op op) noexcept {
         case il::Op::Jump:
         case il::Op::Branch:
         case il::Op::KeepAlive:
-        case il::Op::MathFn:
             return true;
         default:
             return false;
     }
+}
+
+bool isSupportedPureMathMethodForIlPass(std::string_view m) noexcept {
+    return m == "abs" || m == "min" || m == "max" || m == "imul" ||
+           m == "clz32" || m == "sign" || m == "fround" || m == "trunc" ||
+           m == "floor" || m == "ceil" || m == "round";
+}
+
+bool checkPureIlForPassTv(const il::Module& mod, const il::Function& fn,
+                          bool floatMode, std::unordered_set<uint32_t>& visiting, uint32_t depth,
+                          std::string& reasonOut) {
+    if (fn.isExternal || fn.isEntryPoint || fn.blocks.empty()) {
+        reasonOut = "IL function is external, entry-point, or empty";
+        return false;
+    }
+    if (fn.hasRestParam) {
+        reasonOut = "rest parameters are unsupported in pure-primitive certified TV";
+        return false;
+    }
+    if (fn.needsArguments) {
+        reasonOut = "arguments object is unsupported in pure-primitive certified TV";
+        return false;
+    }
+    if (depth > 0 && (fn.needsEnv || fn.needsThis)) {
+        reasonOut = "helper function captures env/this";
+        return false;
+    }
+    const size_t firstSrc = fn.firstSourceParam();
+    auto usesImplicit = [&](const std::vector<il::ValueId>& ids) {
+        for (il::ValueId id : ids) if (id < firstSrc) return true;
+        return false;
+    };
+    std::unordered_set<il::ValueId> mathGlobals;
+    std::unordered_map<il::ValueId, uint32_t> funcRefTargets;
+    auto checkCallee = [&](uint32_t calleeIdx) -> bool {
+        if (depth >= 4) {
+            reasonOut = "helper call depth exceeds bound in certified IL pass TV";
+            return false;
+        }
+        if (calleeIdx >= mod.functions.size()) {
+            reasonOut = "invalid callee index in certified IL pass TV";
+            return false;
+        }
+        if (!visiting.insert(calleeIdx).second) {
+            reasonOut = "recursive helper call unsupported in certified IL pass TV";
+            return false;
+        }
+        const bool ok = checkPureIlForPassTv(mod, mod.functions[calleeIdx], floatMode, visiting, depth + 1, reasonOut);
+        visiting.erase(calleeIdx);
+        return ok;
+    };
+    // Pass 1: validate ops, implicit params, handlers, and collect Math / FunctionRef tokens.
+    for (const auto& blk : fn.blocks) {
+        if (blk.handler != il::kNoBlock) {
+            reasonOut = "exception handler blocks unsupported in certified IL pass TV";
+            return false;
+        }
+        for (const auto& ins : blk.instructions) {
+            if (usesImplicit(ins.operands) || usesImplicit(ins.target.args) || usesImplicit(ins.elseTarget.args)) {
+                reasonOut = "references to implicit env/this parameters are unsupported in certified TV";
+                return false;
+            }
+            if (ins.op == il::Op::GlobalGet) {
+                if (floatMode && mod.mathPinned && ins.keyIndex < mod.keyConstants.size() &&
+                    mod.keyConstants[ins.keyIndex] == "Math") {
+                    if (ins.result != il::kNoValue) mathGlobals.insert(ins.result);
+                    continue;
+                }
+                reasonOut = "unpinned, non-Math, or non-floatMode global.get unsupported in pure-primitive certified TV";
+                return false;
+            }
+            if (ins.op == il::Op::FunctionRef) {
+                if (ins.result == il::kNoValue || ins.calleeIndex >= mod.functions.size()) {
+                    reasonOut = "invalid func.ref in pure-primitive certified TV";
+                    return false;
+                }
+                funcRefTargets[ins.result] = ins.calleeIndex;
+                continue;
+            }
+            if (ins.op == il::Op::MethodCall || ins.op == il::Op::Call || ins.op == il::Op::DynamicCall) {
+                continue;
+            }
+            if (!isPurePrimitiveIlOp(ins.op) || (ins.op == il::Op::Box && ins.operands.empty())) {
+                reasonOut = std::string("non-primitive IL opcode unsupported in pure-primitive certified TV: ") +
+                            il::opName(ins.op);
+                return false;
+            }
+        }
+    }
+    // Pass 2: validate calls and ensure Math / FunctionRef tokens never escape into non-callee operands or phi args.
+    auto isSpecialToken = [&](il::ValueId id) {
+        return mathGlobals.count(id) > 0 || funcRefTargets.count(id) > 0;
+    };
+    for (const auto& blk : fn.blocks) {
+        for (const auto& ins : blk.instructions) {
+            for (il::ValueId id : ins.target.args) {
+                if (isSpecialToken(id)) {
+                    reasonOut = "Math/func.ref token passed across branch edge unsupported in certified IL pass TV";
+                    return false;
+                }
+            }
+            for (il::ValueId id : ins.elseTarget.args) {
+                if (isSpecialToken(id)) {
+                    reasonOut = "Math/func.ref token passed across branch edge unsupported in certified IL pass TV";
+                    return false;
+                }
+            }
+            size_t allowedSpecialIdx = SIZE_MAX;
+            if (ins.op == il::Op::MethodCall) {
+                if (!floatMode || ins.operands.empty() || !mathGlobals.count(ins.operands[0]) ||
+                    ins.keyIndex >= mod.keyConstants.size() ||
+                    !isSupportedPureMathMethodForIlPass(mod.keyConstants[ins.keyIndex])) {
+                    reasonOut = "non-primitive method.call unsupported in pure-primitive certified TV";
+                    return false;
+                }
+                allowedSpecialIdx = 0;
+            } else if (ins.op == il::Op::Call) {
+                if (!checkCallee(ins.calleeIndex)) return false;
+            } else if (ins.op == il::Op::DynamicCall) {
+                if (ins.operands.size() < 2) {
+                    reasonOut = "unsupported dynamic call in pure-primitive certified TV";
+                    return false;
+                }
+                auto fit = funcRefTargets.find(ins.operands[0]);
+                if (fit == funcRefTargets.end() || !checkCallee(fit->second)) {
+                    if (reasonOut.empty()) reasonOut = "unsupported dynamic call in pure-primitive certified TV";
+                    return false;
+                }
+                allowedSpecialIdx = 0;
+            }
+            for (size_t oi = 0; oi < ins.operands.size(); ++oi) {
+                if (oi == allowedSpecialIdx) continue;
+                if (isSpecialToken(ins.operands[oi])) {
+                    reasonOut = "Math/func.ref token used as non-callee value unsupported in certified IL pass TV";
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 bool checkPurePrimitiveIlFunction(const il::Function& fn, std::string& reasonOut) {
@@ -291,12 +431,19 @@ BuiltIlPassQuery buildIlPassQuery(
         return q;
     }
     std::string preReason;
-    if (!checkPurePrimitiveIlFunction(beforeFn, preReason)) {
+    std::unordered_set<uint32_t> visBefore, visAfter;
+    for (uint32_t fi = 0; fi < beforeMod.functions.size(); ++fi) {
+        if (&beforeMod.functions[fi] == &beforeFn) { visBefore.insert(fi); break; }
+    }
+    for (uint32_t fi = 0; fi < afterMod.functions.size(); ++fi) {
+        if (&afterMod.functions[fi] == &afterFn) { visAfter.insert(fi); break; }
+    }
+    if (!checkPureIlForPassTv(beforeMod, beforeFn, opts.floatMode, visBefore, 0, preReason)) {
         q.earlyStatus = BrassEquivStatus::Unsupported;
         q.earlyDiag = "pre-pass " + preReason;
         return q;
     }
-    if (!checkPurePrimitiveIlFunction(afterFn, preReason)) {
+    if (!checkPureIlForPassTv(afterMod, afterFn, opts.floatMode, visAfter, 0, preReason)) {
         q.earlyStatus = BrassEquivStatus::Unsupported;
         q.earlyDiag = "post-pass " + preReason;
         return q;
@@ -321,20 +468,25 @@ BuiltIlPassQuery buildIlPassQuery(
     }
     q.domainGuard = buildDomainGuard(q.ctx, q.raw32Vars, opts.domainMin, opts.domainMax);
 
-    SymbolicHeapTable heapTable(q.ctx);
-    heapTable.setFloatMode(opts.floatMode);
-    heapTable.setNumericParams(true);
-    heapTable.setDomainBounds(opts.domainMin, opts.domainMax);
+    SymbolicHeapTable beforeHeap(q.ctx);
+    beforeHeap.setFloatMode(opts.floatMode);
+    beforeHeap.setNumericParams(true);
+    beforeHeap.setDomainBounds(opts.domainMin, opts.domainMax);
+
+    SymbolicHeapTable afterHeap(q.ctx);
+    afterHeap.setFloatMode(opts.floatMode);
+    afterHeap.setNumericParams(true);
+    afterHeap.setDomainBounds(opts.domainMin, opts.domainMax);
 
     std::string reason;
     if (!runPurePrimitiveIlSymbolic(q.ctx, beforeMod, beforeFn, argNodes, opts.strictJs32Bitwise,
-                                    heapTable, q.oldRet, q.oldKind, q.oldThrew, q.oldExceed, reason)) {
+                                    beforeHeap, q.oldRet, q.oldKind, q.oldThrew, q.oldExceed, reason)) {
         q.earlyStatus = BrassEquivStatus::Unsupported;
         q.earlyDiag = "pre-pass IL symbolic execution unsupported: " + reason;
         return q;
     }
     if (!runPurePrimitiveIlSymbolic(q.ctx, afterMod, afterFn, argNodes, opts.strictJs32Bitwise,
-                                    heapTable, q.newRet, q.newKind, q.newThrew, q.newExceed, reason)) {
+                                    afterHeap, q.newRet, q.newKind, q.newThrew, q.newExceed, reason)) {
         q.earlyStatus = BrassEquivStatus::Unsupported;
         q.earlyDiag = "post-pass IL symbolic execution unsupported: " + reason;
         return q;

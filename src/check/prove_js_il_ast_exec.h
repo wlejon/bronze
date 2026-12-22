@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <verify/bv_solver.hpp>
@@ -32,6 +34,10 @@ class JsAstSymExec {
 public:
     JsAstSymExec(brass::verify::BVContext& ctx, bool floatMode, uint32_t loopBound);
 
+    /// Register the enclosing AST module so pure top-level helper calls can be
+    /// resolved and top-level shadowing/mutations of `Math` or helpers fail closed.
+    void setTopLevelModule(const ast::Module* mod);
+
     bool executeFunction(const ast::FunctionDecl& fn,
                          const std::vector<brass::verify::BVNodeId>& argNodes,
                          std::string& err);
@@ -49,6 +55,14 @@ private:
     JsSymVal retVal_{};
     brass::verify::BVNodeId hasReturned_ = 0;
     brass::verify::BVNodeId exceeded_ = 0;
+
+    static constexpr uint32_t kMaxCallDepth = 4;
+    std::map<std::string, const ast::FunctionDecl*> topLevelFns_;
+    std::set<std::string> ambiguousTopLevelFns_;
+    std::set<std::string> shadowedTopLevel_;
+    bool topLevelMayMutateGlobals_ = false;
+    std::unordered_set<const ast::FunctionDecl*> activeCalls_;
+    uint32_t callDepth_ = 0;
 
     JsSymVal makeNum(brass::verify::BVNodeId v) const;
     JsSymVal makeBool(brass::verify::BVNodeId b1) const;
@@ -71,6 +85,7 @@ private:
     BindingSlot* lookupBinding(const std::string& name);
     bool checkInitialized(const std::string& name, const BindingSlot& slot,
                           brass::verify::BVNodeId guard, std::string& err) const;
+    bool checkNoHoistedDecls(const std::vector<ast::StmtPtr>& stmts, std::string& err) const;
     bool preinstantiateStmts(const std::vector<ast::StmtPtr>& stmts, std::string& err);
     bool preinstantiateSwitch(const std::vector<ast::SwitchCase>& cases, std::string& err);
     std::vector<ScopeFrame> snapshotScopes() const;
@@ -80,6 +95,15 @@ private:
 
     bool evalBinaryOp(ast::BinaryOp op, const JsSymVal& lv, const JsSymVal& rv,
                       JsSymVal& out, std::string& err);
+    bool evalMathIntrinsic(const std::string& method,
+                           const std::vector<JsSymVal>& args,
+                           JsSymVal& out,
+                           std::string& err);
+    bool evalHelperCall(const ast::FunctionDecl& callee,
+                        const std::vector<JsSymVal>& args,
+                        brass::verify::BVNodeId guard,
+                        JsSymVal& out,
+                        std::string& err);
     bool evalExpr(const ast::Expr& expr, brass::verify::BVNodeId guard,
                   JsSymVal& out, std::string& err);
     bool execStmtList(const std::vector<ast::StmtPtr>& stmts,

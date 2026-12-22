@@ -607,13 +607,35 @@ function nested_diamond_loop(a, b) {
         }
     }
 
-    // Negative check: non-primitive `global.get Math` (e.g. Math.imul) is rejected fail-closed as Unsupported.
+    // M34: Pure `Math.*` intrinsics (e.g. Math.imul) now certify in Stage 2 (IL pass TV)
+    // while Stage 3 (IL -> MIR) remains fail-closed Unsupported when lowered via runtime helpers,
+    // and non-Math globals (`globalThis.foo`) remain fail-closed Unsupported in Stage 2.
     {
         il::Module mMod;
         REQUIRE(lowerSourceToIl("function g(a, b) { return Math.imul(a | 0, b | 0); }", mMod));
-        const il::Function* gFn = findIlFn(mMod, "g");
-        REQUIRE(gFn != nullptr);
-        CHECK(check::proveIlPassEquivCertified(mMod, *gFn, mMod, *gFn, opts).equiv.status ==
+        il::Module mModOpt = mMod;
+        REQUIRE(optimizeIlModule(mModOpt));
+        const il::Function* gPre = findIlFn(mMod, "g");
+        const il::Function* gPost = findIlFn(mModOpt, "g");
+        REQUIRE(gPre != nullptr);
+        REQUIRE(gPost != nullptr);
+        auto mathPassCert = check::proveIlPassEquivCertified(mMod, *gPre, mModOpt, *gPost, opts);
+        CHECK(mathPassCert.is_equivalent());
+        std::string mperr;
+        CHECK_MESSAGE(check::verifyIlPassCertificate(mMod, *gPre, mModOpt, *gPost, mathPassCert, opts, &mperr),
+                      mperr.c_str());
+
+        auto mMir = translateIlToBrassMir(mModOpt, false);
+        const brass::Function* gMir = findMirFn(*mMir, *gPost);
+        REQUIRE(gMir != nullptr);
+        CHECK(check::proveIlToBrassMirEquivCertified(mModOpt, *gPost, *gMir, opts).equiv.status ==
+              brass::verify::EquivStatus::Unsupported);
+
+        il::Module gMod;
+        REQUIRE(lowerSourceToIl("function g_nonmath(a) { return globalThis.foo + a; }", gMod));
+        const il::Function* gnmFn = findIlFn(gMod, "g_nonmath");
+        REQUIRE(gnmFn != nullptr);
+        CHECK(check::proveIlPassEquivCertified(gMod, *gnmFn, gMod, *gnmFn, opts).equiv.status ==
               brass::verify::EquivStatus::Unsupported);
     }
 }

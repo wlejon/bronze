@@ -108,7 +108,13 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
     }
 
     if (globalName == "Math") {
-        if (method == "abs" && opVals.size() >= 2) {
+        BVNodeId nan64 = floatMode ? makeF64ConstNode(ctx, std::numeric_limits<double>::quiet_NaN()) : zero64;
+        if (method == "abs") {
+            if (opVals.size() < 2) {
+                if (!floatMode) return false;
+                outVal = nan64;
+                return true;
+            }
             BVNodeId a = opVals[1];
             if (floatMode) {
                 outVal = ctx.make_unary(BVOp::FAbs, a, 64);
@@ -118,11 +124,23 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
                                   ctx.make_unary(BVOp::Neg, a), a);
             return true;
         }
-        if ((method == "min" || method == "max") && opVals.size() >= 3) {
+        if (method == "min" || method == "max") {
+            if (opVals.size() < 2) {
+                if (!floatMode) return false;
+                const double inf = std::numeric_limits<double>::infinity();
+                outVal = makeF64ConstNode(ctx, (method == "min") ? inf : -inf);
+                return true;
+            }
             BVNodeId acc = opVals[1];
             for (size_t k = 2; k < opVals.size(); ++k) {
                 if (floatMode) {
-                    acc = ctx.make_binary((method == "min") ? BVOp::FMin : BVOp::FMax, acc, opVals[k], 64);
+                    // ECMA-262 §21.3.2.24/25: NaN propagates (unlike IEEE-754 minNum/maxNum);
+                    // -0.0 < +0.0 is already handled by BVOp::FMin/FMax.
+                    BVNodeId anyNan = ctx.make_binary(
+                        BVOp::Or, ctx.make_binary(BVOp::FNe, acc, acc, 1),
+                        ctx.make_binary(BVOp::FNe, opVals[k], opVals[k], 1), 1);
+                    BVNodeId ord = ctx.make_binary((method == "min") ? BVOp::FMin : BVOp::FMax, acc, opVals[k], 64);
+                    acc = ctx.make_ite(anyNan, nan64, ord);
                 } else {
                     BVNodeId pick = (method == "min")
                                         ? ctx.make_binary(BVOp::Slt, opVals[k], acc)
@@ -133,14 +151,20 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
             outVal = acc;
             return true;
         }
-        if (method == "imul" && opVals.size() >= 3) {
+        if (method == "imul") {
+            if (opVals.size() < 3) { outVal = zero64; return true; }
             BVNodeId a32 = floatMode ? evalFloatToInt32Node(ctx, opVals[1]) : ctx.make_extract(opVals[1], 31, 0);
             BVNodeId b32 = floatMode ? evalFloatToInt32Node(ctx, opVals[2]) : ctx.make_extract(opVals[2], 31, 0);
             BVNodeId prod32 = ctx.make_binary(BVOp::Mul, a32, b32);
             outVal = floatMode ? ctx.make_unary(BVOp::SiToFp, prod32, 64) : ctx.make_sext(prod32, 32);
             return true;
         }
-        if (method == "sign" && opVals.size() >= 2) {
+        if (method == "sign") {
+            if (opVals.size() < 2) {
+                if (!floatMode) return false;
+                outVal = nan64;
+                return true;
+            }
             BVNodeId a = opVals[1];
             if (floatMode) {
                 outVal = ctx.make_ite(
@@ -155,7 +179,11 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
             outVal = ctx.make_ite(isNeg, allOnes64, ctx.make_ite(isPos, one64, zero64));
             return true;
         }
-        if (method == "clz32" && opVals.size() >= 2) {
+        if (method == "clz32") {
+            if (opVals.size() < 2) {
+                outVal = floatMode ? makeF64ConstNode(ctx, 32.0) : ctx.make_const(32, 64);
+                return true;
+            }
             BVNodeId in64 = floatMode ? ctx.make_sext(evalFloatToInt32Node(ctx, opVals[1]), 32) : opVals[1];
             BVNodeId clz = makeClz32Symbolic(ctx, in64);
             outVal = floatMode ? ctx.make_unary(BVOp::SiToFp, ctx.make_extract(clz, 31, 0), 64) : clz;
@@ -174,7 +202,12 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
             if (!ok && outErr) *outErr = "unsupported symbolic Math.pow";
             return true;
         }
-        if ((method == "floor" || method == "ceil") && opVals.size() >= 2) {
+        if (method == "floor" || method == "ceil") {
+            if (opVals.size() < 2) {
+                if (!floatMode) return false;
+                outVal = nan64;
+                return true;
+            }
             if (floatMode) {
                 outVal = (method == "ceil") ? evalFloatCeilSymbolic(ctx, opVals[1])
                                             : evalFloatFloorSymbolic(ctx, opVals[1]);
@@ -184,7 +217,12 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
                                              heapTable.domainMin(), heapTable.domainMax());
             return true;
         }
-        if (method == "trunc" && opVals.size() >= 2) {
+        if (method == "trunc") {
+            if (opVals.size() < 2) {
+                if (!floatMode) return false;
+                outVal = nan64;
+                return true;
+            }
             if (floatMode) {
                 outVal = evalFloatTruncSymbolic(ctx, opVals[1]);
                 return true;
@@ -192,7 +230,12 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
             outVal = opVals[1];
             return true;
         }
-        if (method == "round" && opVals.size() >= 2) {
+        if (method == "round") {
+            if (opVals.size() < 2) {
+                if (!floatMode) return false;
+                outVal = nan64;
+                return true;
+            }
             if (floatMode) {
                 outVal = evalFloatRoundSymbolic(ctx, opVals[1]);
                 return true;
@@ -204,7 +247,12 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
             outVal = opVals[1];
             return true;
         }
-        if (method == "fround" && opVals.size() >= 2) {
+        if (method == "fround") {
+            if (opVals.size() < 2) {
+                if (!floatMode) return false;
+                outVal = nan64;
+                return true;
+            }
             if (floatMode) {
                 outVal = ctx.make_unary(BVOp::FpExt, ctx.make_unary(BVOp::FpTrunc, opVals[1], 32), 64);
                 return true;
@@ -353,8 +401,39 @@ bool SymbolicIlBuilder::tryEvalGlobalCall(const std::string& gName,
         setKind(state, inst.result, kindConst(kKindBool));
         return true;
     }
+    const bool isMathCall = (gName == "Math") || (method.empty() && gName.rfind("Math.", 0) == 0);
+    const size_t firstMathArgIdx = (gName == "Math") ? 1u : 2u;
     std::vector<BVNodeId> opVals;
-    for (il::ValueId opId : inst.operands) opVals.push_back(toBV64(getVal(state, opId)));
+    opVals.reserve(inst.operands.size());
+    for (size_t idx = 0; idx < inst.operands.size(); ++idx) {
+        const il::ValueId opId = inst.operands[idx];
+        BVNodeId v = toBV64(getVal(state, opId));
+        // ECMA-262 Math.* intrinsics apply ToNumber to every argument:
+        // Number passes through unchanged; Bool -> 1.0/0.0; Null -> +0.0; Undefined -> NaN.
+        if (isMathCall && floatMode_ && idx >= firstMathArgIdx) {
+            auto kit = state.valueKind.find(opId);
+            if (kit != state.valueKind.end()) {
+                BVNodeId k = kit->second;
+                const auto& kn = ctx_.nodes()[k];
+                if (!(kn.op == BVOp::Const && kn.imm == kKindNumber)) {
+                    BVNodeId isNum = ctx_.make_binary(BVOp::Eq, k, kindConst(kKindNumber), 1);
+                    BVNodeId isBool = ctx_.make_binary(BVOp::Eq, k, kindConst(kKindBool), 1);
+                    BVNodeId isNull = ctx_.make_binary(BVOp::Eq, k, kindConst(kKindNull), 1);
+                    BVNodeId bTruth = ctx_.make_binary(
+                        BVOp::And, ctx_.make_binary(BVOp::FEq, v, v, 1),
+                        ctx_.make_binary(BVOp::FNe, v, zero64_, 1), 1);
+                    BVNodeId boolNum = ctx_.make_ite(bTruth, f64One_, zero64_);
+                    BVNodeId nanNum = makeF64ConstNode(ctx_, std::numeric_limits<double>::quiet_NaN());
+                    BVNodeId coerced = ctx_.make_ite(isNull, zero64_, nanNum);
+                    coerced = ctx_.make_ite(isBool, boolNum, coerced);
+                    v = ctx_.make_ite(isNum, v, coerced);
+                }
+            } else if (state.undefValues.count(opId)) {
+                v = makeF64ConstNode(ctx_, std::numeric_limits<double>::quiet_NaN());
+            }
+        }
+        opVals.push_back(v);
+    }
     BVNodeId gOut = zero64_;
     std::vector<BVNodeId> gArr;
     if (!evalGlobalMethodCallSymbolic(ctx_, heapTable_, state.heap, gName, method,
@@ -364,6 +443,10 @@ bool SymbolicIlBuilder::tryEvalGlobalCall(const std::string& gName,
     if (outErr.empty()) {
         state.values[inst.result] = gOut;
         if (!gArr.empty()) state.arrayValues[inst.result] = std::move(gArr);
+        if (isMathCall) {
+            setKind(state, inst.result, kindConst(kKindNumber));
+            state.undefValues.erase(inst.result);
+        }
         // The builtins whose result is a boolean, which the bit-vector alone
         // would leave a number.
         static const char* const kBoolBuiltins[] = {

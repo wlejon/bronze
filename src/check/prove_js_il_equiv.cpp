@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace bronze::check {
@@ -88,14 +90,21 @@ bool isPurePrimitiveIlOp(il::Op op) noexcept {
         case il::Op::Jump:
         case il::Op::Branch:
         case il::Op::KeepAlive:
-        case il::Op::MathFn:
             return true;
         default:
             return false;
     }
 }
 
-bool checkPureIlFunction(const il::Function& fn, std::string& reasonOut) {
+bool isSupportedPureMathMethod(std::string_view m) noexcept {
+    return m == "abs" || m == "min" || m == "max" || m == "imul" ||
+           m == "clz32" || m == "sign" || m == "fround" || m == "trunc" ||
+           m == "floor" || m == "ceil" || m == "round";
+}
+
+bool checkPureIlFunction(const il::Module& ilMod, const il::Function& fn,
+                         std::unordered_set<uint32_t>& visiting, uint32_t depth,
+                         std::string& reasonOut) {
     if (fn.isExternal || fn.isEntryPoint || fn.blocks.empty()) {
         reasonOut = "IL function is external, entry-point, or empty";
         return false;
@@ -104,24 +113,119 @@ bool checkPureIlFunction(const il::Function& fn, std::string& reasonOut) {
         reasonOut = "IL function uses rest/arguments";
         return false;
     }
+    if (depth > 0 && (fn.needsEnv || fn.needsThis)) {
+        reasonOut = "helper IL function captures env or this";
+        return false;
+    }
     const size_t firstSrc = fn.firstSourceParam();
     auto usesImplicit = [&](const std::vector<il::ValueId>& ids) {
         for (il::ValueId id : ids) if (id < firstSrc) return true;
         return false;
     };
+    std::unordered_set<il::ValueId> mathGlobals;
+    std::unordered_map<il::ValueId, uint32_t> funcRefTargets;
+    auto checkCallee = [&](uint32_t calleeIdx) -> bool {
+        if (depth >= 4) {
+            reasonOut = "helper call depth exceeds bound in pure JS->IL TV";
+            return false;
+        }
+        if (calleeIdx >= ilMod.functions.size()) {
+            reasonOut = "invalid callee index in pure JS->IL TV";
+            return false;
+        }
+        if (!visiting.insert(calleeIdx).second) {
+            reasonOut = "recursive helper call unsupported in pure JS->IL TV";
+            return false;
+        }
+        const bool calleeOk = checkPureIlFunction(
+            ilMod, ilMod.functions[calleeIdx], visiting, depth + 1, reasonOut);
+        visiting.erase(calleeIdx);
+        return calleeOk;
+    };
+    // Pass 1: validate ops, implicit params, handlers, and collect Math / FunctionRef tokens.
     for (const auto& blk : fn.blocks) {
         if (blk.handler != il::kNoBlock) {
             reasonOut = "exception handler blocks unsupported in JS->IL TV";
             return false;
         }
         for (const auto& inst : blk.instructions) {
+            if (usesImplicit(inst.operands) || usesImplicit(inst.target.args) || usesImplicit(inst.elseTarget.args)) {
+                reasonOut = "implicit env/this references unsupported in pure JS->IL TV";
+                return false;
+            }
+            if (inst.op == il::Op::GlobalGet) {
+                if (ilMod.mathPinned && inst.keyIndex < ilMod.keyConstants.size() &&
+                    ilMod.keyConstants[inst.keyIndex] == "Math") {
+                    if (inst.result != il::kNoValue) mathGlobals.insert(inst.result);
+                    continue;
+                }
+                reasonOut = "unpinned or non-Math global.get unsupported in pure JS->IL TV";
+                return false;
+            }
+            if (inst.op == il::Op::FunctionRef) {
+                if (inst.result == il::kNoValue || inst.calleeIndex >= ilMod.functions.size()) {
+                    reasonOut = "invalid func.ref in pure JS->IL TV";
+                    return false;
+                }
+                funcRefTargets[inst.result] = inst.calleeIndex;
+                continue;
+            }
+            if (inst.op == il::Op::MethodCall || inst.op == il::Op::Call || inst.op == il::Op::DynamicCall) {
+                continue;
+            }
             if (!isPurePrimitiveIlOp(inst.op) || (inst.op == il::Op::Box && inst.operands.empty())) {
                 reasonOut = std::string("unsupported IL op in pure JS->IL TV: ") + il::opName(inst.op);
                 return false;
             }
-            if (usesImplicit(inst.operands) || usesImplicit(inst.target.args) || usesImplicit(inst.elseTarget.args)) {
-                reasonOut = "implicit env/this references unsupported in pure JS->IL TV";
-                return false;
+        }
+    }
+    // Pass 2: validate calls and ensure Math / FunctionRef tokens never escape into non-callee operands or phi args.
+    auto isSpecialToken = [&](il::ValueId id) {
+        return mathGlobals.count(id) > 0 || funcRefTargets.count(id) > 0;
+    };
+    for (const auto& blk : fn.blocks) {
+        for (const auto& inst : blk.instructions) {
+            for (il::ValueId id : inst.target.args) {
+                if (isSpecialToken(id)) {
+                    reasonOut = "Math/func.ref token passed across branch edge unsupported in pure JS->IL TV";
+                    return false;
+                }
+            }
+            for (il::ValueId id : inst.elseTarget.args) {
+                if (isSpecialToken(id)) {
+                    reasonOut = "Math/func.ref token passed across branch edge unsupported in pure JS->IL TV";
+                    return false;
+                }
+            }
+            size_t allowedSpecialIdx = SIZE_MAX;
+            if (inst.op == il::Op::MethodCall) {
+                if (inst.operands.empty() || !mathGlobals.count(inst.operands[0]) ||
+                    inst.keyIndex >= ilMod.keyConstants.size() ||
+                    !isSupportedPureMathMethod(ilMod.keyConstants[inst.keyIndex])) {
+                    reasonOut = "unsupported method.call in pure JS->IL TV";
+                    return false;
+                }
+                allowedSpecialIdx = 0;
+            } else if (inst.op == il::Op::Call) {
+                if (!checkCallee(inst.calleeIndex)) return false;
+            } else if (inst.op == il::Op::DynamicCall) {
+                if (inst.operands.size() < 2) {
+                    reasonOut = "unsupported dynamic call in pure JS->IL TV";
+                    return false;
+                }
+                auto fit = funcRefTargets.find(inst.operands[0]);
+                if (fit == funcRefTargets.end() || !checkCallee(fit->second)) {
+                    if (reasonOut.empty()) reasonOut = "unsupported dynamic call in pure JS->IL TV";
+                    return false;
+                }
+                allowedSpecialIdx = 0;
+            }
+            for (size_t oi = 0; oi < inst.operands.size(); ++oi) {
+                if (oi == allowedSpecialIdx) continue;
+                if (isSpecialToken(inst.operands[oi])) {
+                    reasonOut = "Math/func.ref token used as non-callee value unsupported in pure JS->IL TV";
+                    return false;
+                }
             }
         }
     }
@@ -167,7 +271,8 @@ struct BuiltJsIlQuery {
     std::string earlyDiag;
 };
 
-BuiltJsIlQuery buildJsToIlQuery(const ast::FunctionDecl& astFn,
+BuiltJsIlQuery buildJsToIlQuery(const ast::Module* astMod,
+                                const ast::FunctionDecl& astFn,
                                 const il::Module& ilMod,
                                 const il::Function& ilFn,
                                 const CertifiedIlTvOptions& opts) {
@@ -183,7 +288,11 @@ BuiltJsIlQuery buildJsToIlQuery(const ast::FunctionDecl& astFn,
         return q;
     }
     std::string reason;
-    if (!checkPureIlFunction(ilFn, reason)) {
+    std::unordered_set<uint32_t> visiting;
+    for (uint32_t fi = 0; fi < ilMod.functions.size(); ++fi) {
+        if (&ilMod.functions[fi] == &ilFn) { visiting.insert(fi); break; }
+    }
+    if (!checkPureIlFunction(ilMod, ilFn, visiting, 0, reason)) {
         q.earlyStatus = BrassEquivStatus::Unsupported;
         q.earlyDiag = reason;
         return q;
@@ -209,6 +318,7 @@ BuiltJsIlQuery buildJsToIlQuery(const ast::FunctionDecl& astFn,
 
     // 1. Run independent direct-AST reference interpreter
     js_il_detail::JsAstSymExec astExec(q.ctx, opts.floatMode, opts.loopUnrollBound);
+    astExec.setTopLevelModule(astMod);
     if (!astExec.executeFunction(astFn, argNodes, reason)) {
         q.earlyStatus = BrassEquivStatus::Unsupported;
         q.earlyDiag = "JS AST symbolic execution unsupported: " + reason;
@@ -325,7 +435,7 @@ const ast::FunctionDecl* findAstFnForIl(const ast::Module& astMod,
 CertifiedMirEquivResult proveJsToIlEquivCertified(
     const ast::FunctionDecl& astFn, const il::Module& ilMod,
     const il::Function& ilFn, const CertifiedIlTvOptions& opts) {
-    BuiltJsIlQuery q = buildJsToIlQuery(astFn, ilMod, ilFn, opts);
+    BuiltJsIlQuery q = buildJsToIlQuery(nullptr, astFn, ilMod, ilFn, opts);
     if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
         CertifiedMirEquivResult res;
         res.equiv = {q.earlyStatus, {}, q.earlyDiag};
@@ -341,7 +451,7 @@ bool verifyJsToIlCertificate(
     const ast::FunctionDecl& astFn, const il::Module& ilMod,
     const il::Function& ilFn, const CertifiedMirEquivResult& cert,
     const CertifiedIlTvOptions& opts, std::string* errOut) {
-    BuiltJsIlQuery q = buildJsToIlQuery(astFn, ilMod, ilFn, opts);
+    BuiltJsIlQuery q = buildJsToIlQuery(nullptr, astFn, ilMod, ilFn, opts);
     if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
         return fail_cert(errOut, "failed to re-derive JS->IL query: " + q.earlyDiag);
     }
@@ -375,7 +485,16 @@ CertifiedMirEquivResult proveJsSourceToIlEquivCertified(
         res.equiv = {BrassEquivStatus::Unsupported, {}, findErr};
         return res;
     }
-    return proveJsToIlEquivCertified(*astFn, ilMod, ilFn, opts);
+    BuiltJsIlQuery q = buildJsToIlQuery(astMod.get(), *astFn, ilMod, ilFn, opts);
+    if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
+        CertifiedMirEquivResult res;
+        res.equiv = {q.earlyStatus, {}, q.earlyDiag};
+        res.constructed_without_rewrites = opts.rawNoRewrite;
+        return res;
+    }
+    return solve_vc_list_certified_result(
+        q.ctx, buildJsIlVcs(q), "JS AST == Bronze IL @" + astFn->name, toBrassOpts(opts),
+        [&](const std::vector<uint64_t>& model) { return formatJsIlCex(ilFn, q, model); });
 }
 
 bool verifyJsSourceToIlCertificate(
@@ -392,7 +511,13 @@ bool verifyJsSourceToIlCertificate(
     std::string findErr;
     const ast::FunctionDecl* astFn = findAstFnForIl(*astMod, ilFn, findErr);
     if (!astFn) return fail_cert(errOut, findErr);
-    return verifyJsToIlCertificate(*astFn, ilMod, ilFn, cert, opts, errOut);
+    BuiltJsIlQuery q = buildJsToIlQuery(astMod.get(), *astFn, ilMod, ilFn, opts);
+    if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
+        return fail_cert(errOut, "failed to re-derive JS->IL query: " + q.earlyDiag);
+    }
+    return verify_vc_list_result_zero_sat(
+        q.ctx, buildJsIlVcs(q), "JS AST == Bronze IL @" + astFn->name,
+        cert, toBrassOpts(opts), errOut);
 }
 
 }  // namespace bronze::check

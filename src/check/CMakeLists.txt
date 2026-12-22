@@ -23,6 +23,7 @@ bronze_add_module(check
         prove_equiv_seq.cpp
         prove_equiv_seq_ret.cpp
         prove_il_mir_equiv.cpp
+        prove_js_il_ast_calls.cpp
         prove_js_il_ast_exec.cpp
         prove_js_il_equiv.cpp
         big_stack.cpp

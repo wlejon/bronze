@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 namespace bronze::check::js_il_detail {
@@ -45,6 +46,9 @@ bool JsAstSymExec::executeFunction(const ast::FunctionDecl& fn,
     }
     scopes_.clear();
     scopes_.push_back({});
+    activeCalls_.clear();
+    activeCalls_.insert(&fn);
+    callDepth_ = 0;
     if (fn.params.size() != argNodes.size()) {
         err = "AST parameter count differs from IL parameter count";
         return false;
@@ -61,6 +65,10 @@ bool JsAstSymExec::executeFunction(const ast::FunctionDecl& fn,
         }
         scopes_.back().bindings[p.name] = BindingSlot{JsSymVal{argNodes[i], kNum_}, false, one1_};
     }
+
+    // Reject any hoisted nested `function` or `var` declarations anywhere in the body
+    // (including after an unconditional `return`), before pre-instantiating lexical TDZ slots.
+    if (!checkNoHoistedDecls(fn.body, err)) return false;
 
     // ECMA-262 §15.2.1: top-level lexical declarations share the function body scope
     // (cannot redeclare parameter names) and enter TDZ before any statement executes.
@@ -352,9 +360,16 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
             out = slot->value;
             return true;
         }
-        if (id->name == "undefined") { out = makeUndef(); return true; }
-        if (id->name == "NaN" && floatMode_) { out = makeNum(ctx_.make_const(kCanonicalNanBits, 64)); return true; }
-        if (id->name == "Infinity" && floatMode_) { out = makeF64Lit(INFINITY); return true; }
+        if (id->name == "undefined" || id->name == "NaN" || id->name == "Infinity") {
+            if (shadowedTopLevel_.count(id->name) || topLevelFns_.count(id->name) ||
+                topLevelMayMutateGlobals_) {
+                err = "shadowed or potentially mutated global identifier '" + id->name + "' unsupported in pure JS->IL TV";
+                return false;
+            }
+            if (id->name == "undefined") { out = makeUndef(); return true; }
+            if (id->name == "NaN" && floatMode_) { out = makeNum(ctx_.make_const(kCanonicalNanBits, 64)); return true; }
+            if (id->name == "Infinity" && floatMode_) { out = makeF64Lit(INFINITY); return true; }
+        }
         err = "unresolved or free identifier '" + id->name + "' unsupported in pure JS->IL TV";
         return false;
     }
@@ -478,6 +493,60 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
         if (!evalExpr(*b->lhs, guard, lv, err)) return false;
         if (!evalExpr(*b->rhs, guard, rv, err)) return false;
         return evalBinaryOp(b->op, lv, rv, out, err);
+    }
+    if (const auto* call = dynamic_cast<const ast::Call*>(&expr)) {
+        if (call->optional || call->isObjectRest || !call->callee) {
+            err = "optional or synthetic call unsupported in JS->IL TV";
+            return false;
+        }
+        std::vector<JsSymVal> evalArgs;
+        evalArgs.reserve(call->args.size());
+        for (const auto& ap : call->args) {
+            if (!ap || dynamic_cast<const ast::SpreadElement*>(ap.get())) {
+                err = "spread call argument unsupported in JS->IL TV";
+                return false;
+            }
+            JsSymVal av;
+            if (!evalExpr(*ap, guard, av, err)) return false;
+            evalArgs.push_back(av);
+        }
+        if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(call->callee.get())) {
+            if (mem->optional || mem->isPrivate || !mem->object) {
+                err = "optional or private member call unsupported in JS->IL TV";
+                return false;
+            }
+            if (const auto* objId = dynamic_cast<const ast::Ident*>(mem->object.get())) {
+                if (objId->name == "Math") {
+                    if (lookupBinding("Math") != nullptr ||
+                        shadowedTopLevel_.count("Math") ||
+                        topLevelFns_.count("Math") ||
+                        topLevelMayMutateGlobals_) {
+                        err = "shadowed or potentially mutated global Math unsupported in JS->IL TV";
+                        return false;
+                    }
+                    return evalMathIntrinsic(mem->property, evalArgs, out, err);
+                }
+            }
+            err = "unsupported method call in pure JS->IL TV";
+            return false;
+        }
+        if (const auto* fnId = dynamic_cast<const ast::Ident*>(call->callee.get())) {
+            if (lookupBinding(fnId->name) != nullptr ||
+                shadowedTopLevel_.count(fnId->name) ||
+                ambiguousTopLevelFns_.count(fnId->name) ||
+                topLevelMayMutateGlobals_) {
+                err = "shadowed, ambiguous, or mutable callee '" + fnId->name + "' unsupported in JS->IL TV";
+                return false;
+            }
+            auto it = topLevelFns_.find(fnId->name);
+            if (it != topLevelFns_.end() && it->second) {
+                return evalHelperCall(*it->second, evalArgs, guard, out, err);
+            }
+            err = "unresolved callee '" + fnId->name + "' unsupported in pure JS->IL TV";
+            return false;
+        }
+        err = "dynamic or indirect call expression unsupported in pure JS->IL TV";
+        return false;
     }
     err = "unsupported JS AST expression in pure JS->IL TV";
     return false;
