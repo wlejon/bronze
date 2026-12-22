@@ -151,15 +151,21 @@ SymbolicIlBuilder::InstStep SymbolicIlBuilder::evalPropOrConstInst(const il::Fun
                         return kn.op == BVOp::Const && kn.imm == kKindNumber;
                     };
                     const bool isIntMath =
-                        (intr == il::Intrinsic::MathImul) ||
+                        (intr == il::Intrinsic::MathImul || intr == il::Intrinsic::MathClz32) ||
                         ((intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
                          inst.type == il::Type::I32);
                     const bool isFloatMath =
                         (intr == il::Intrinsic::MathAbs || intr == il::Intrinsic::MathFloor ||
-                         intr == il::Intrinsic::MathCeil ||
+                         intr == il::Intrinsic::MathCeil || intr == il::Intrinsic::MathTrunc ||
+                         intr == il::Intrinsic::MathRound || intr == il::Intrinsic::MathSign ||
+                         intr == il::Intrinsic::MathFround ||
                          ((intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
                           inst.type != il::Type::I32));
                     if (isIntMath) {
+                        if (inst.type != il::Type::I32) {
+                            out = {false, "i32 math.* intrinsic requires I32 result type", false, zero64_, {}, {}, zero1_};
+                            return InstStep::Return;
+                        }
                         for (size_t idx = 0; idx < wantOps; ++idx) {
                             if (ilValueStaticType(fn, inst.operands[idx]) != il::Type::I32 || !isKnownNumOp(idx)) {
                                 out = {false, "i32 math.* intrinsic requires I32 known-Number operands", false, zero64_, {}, {}, zero1_};
@@ -167,6 +173,10 @@ SymbolicIlBuilder::InstStep SymbolicIlBuilder::evalPropOrConstInst(const il::Fun
                             }
                         }
                     } else if (isFloatMath) {
+                        if (inst.type != il::Type::F64) {
+                            out = {false, "f64 math.* intrinsic requires F64 result type", false, zero64_, {}, {}, zero1_};
+                            return InstStep::Return;
+                        }
                         for (size_t idx = 0; idx < wantOps; ++idx) {
                             const il::Type ty = ilValueStaticType(fn, inst.operands[idx]);
                             if ((ty != il::Type::F64 && ty != il::Type::I32) || !isKnownNumOp(idx)) {
@@ -202,6 +212,52 @@ SymbolicIlBuilder::InstStep SymbolicIlBuilder::evalPropOrConstInst(const il::Fun
                             state.values[inst.result] = ctx_.make_unary(BVOp::FCeil, a, 64);
                             setKind(state, inst.result, kindConst(kKindNumber));
                             break;
+                        case il::Intrinsic::MathTrunc:
+                            if (!floatMode_) {
+                                out = {false, "math.trunc requires floatMode", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                            state.values[inst.result] = evalFloatTruncSymbolic(ctx_, a);
+                            setKind(state, inst.result, kindConst(kKindNumber));
+                            break;
+                        case il::Intrinsic::MathRound:
+                            if (!floatMode_) {
+                                out = {false, "math.round requires floatMode", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                            state.values[inst.result] = evalFloatRoundSymbolic(ctx_, a);
+                            setKind(state, inst.result, kindConst(kKindNumber));
+                            break;
+                        case il::Intrinsic::MathSign:
+                            if (!floatMode_) {
+                                out = {false, "math.sign requires floatMode", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                            state.values[inst.result] = ctx_.make_ite(
+                                ctx_.make_binary(BVOp::FNe, a, a, 1), a,
+                                ctx_.make_ite(ctx_.make_binary(BVOp::FEq, a, zero64_, 1), a,
+                                              ctx_.make_ite(ctx_.make_binary(BVOp::FLt, a, zero64_, 1),
+                                                            makeF64ConstNode(ctx_, -1.0),
+                                                            makeF64ConstNode(ctx_, 1.0))));
+                            setKind(state, inst.result, kindConst(kKindNumber));
+                            break;
+                        case il::Intrinsic::MathFround:
+                            if (!floatMode_) {
+                                out = {false, "math.fround requires floatMode", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                            state.values[inst.result] =
+                                ctx_.make_unary(BVOp::FpExt, ctx_.make_unary(BVOp::FpTrunc, a, 32), 64);
+                            setKind(state, inst.result, kindConst(kKindNumber));
+                            break;
+                        case il::Intrinsic::MathClz32: {
+                            BVNodeId a32 = floatMode_ ? evalFloatToInt32Node(ctx_, a) : ctx_.make_extract(a, 31, 0);
+                            BVNodeId clz32 = ctx_.make_unary(BVOp::Clz, a32, 32);
+                            state.values[inst.result] = floatMode_ ? ctx_.make_unary(BVOp::SiToFp, clz32, 64)
+                                                                   : ctx_.make_zext(clz32, 32);
+                            setKind(state, inst.result, kindConst(kKindNumber));
+                            break;
+                        }
                         case il::Intrinsic::MathMin:
                         case il::Intrinsic::MathMax: {
                             const bool isMin = (intr == il::Intrinsic::MathMin);

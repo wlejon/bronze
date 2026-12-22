@@ -395,3 +395,240 @@ function too_deep(x) { return d1(x) + 1; }
         }
     }
 }
+
+TEST_CASE("M40 Formal 3-Stage TV: Remaining 5 Pure Math.* Intrinsics (clz32/trunc/round/sign/fround) — All 11/11") {
+    constexpr const char* kSrc = R"JS(
+function clz32_mix(a) {
+    const x = a | 0;
+    return (Math.clz32(x) + Math.clz32(x ^ -1)) | 0;
+}
+
+function trunc_half(a) {
+    return Math.trunc((a | 0) * 0.5);
+}
+
+function round_half(a) {
+    return Math.round((a | 0) * 0.5);
+}
+
+function sign_step(a) {
+    return Math.sign((a | 0) * 0.5);
+}
+
+function fround_half(a) {
+    return Math.fround((a | 0) * 0.5);
+}
+
+function round_trunc_sign_edges() {
+    const rNegHalf = Math.round(-0.5);
+    const rPosAlmostHalf = Math.round(0.49999999999999994);
+    const rNeg25 = Math.round(-2.5);
+    const rPos25 = Math.round(2.5);
+    const tNegHalf = Math.trunc(-0.5);
+    const sNegZero = Math.sign(-0);
+    const cZero = Math.clz32(0);
+    const cNeg1 = Math.clz32(-1);
+    const fr = Math.fround(1.5);
+    return (1 / rNegHalf === -Infinity ? 1 : 0) +
+           (1 / rPosAlmostHalf === Infinity ? 2 : 0) +
+           (rNeg25 === -2 ? 4 : 0) +
+           (rPos25 === 3 ? 8 : 0) +
+           (1 / tNegHalf === -Infinity ? 16 : 0) +
+           (1 / sNegZero === -Infinity ? 32 : 0) +
+           (cZero === 32 && cNeg1 === 0 ? 64 : 0) +
+           (fr === 1.5 ? 128 : 0);
+}
+
+function all_eleven_math(a, b, mode) {
+    const x = a | 0;
+    const y = b | 0;
+    const h = x * 0.5;
+    const k = mode | 0;
+    if (k === 0) return Math.imul(x, y);
+    if (k === 1) return Math.clz32(x);
+    if (k === 2) return Math.min(Math.max(Math.abs(x), 0), 100);
+    if (k === 3) return Math.floor(h);
+    if (k === 4) return Math.ceil(h);
+    if (k === 5) return Math.trunc(h);
+    if (k === 6) return Math.round(h);
+    if (k === 7) return Math.sign(h);
+    return Math.fround(h);
+}
+)JS";
+
+    il::Module preMod;
+    REQUIRE(lowerSourceToIlM36(kSrc, preMod));
+    REQUIRE(preMod.mathPinned);
+    il::Module postMod = preMod;
+    REQUIRE(optimizeIlModuleM36(postMod));
+
+    auto mirUnopt = translateIlToBrassMirM36(postMod, false);
+    auto mirOpt = translateIlToBrassMirM36(postMod, true);
+
+    check::CertifiedIlTvOptions opts;
+    opts.floatMode = true;
+    opts.preferLratOnly = true;
+    opts.retainSatProof = true;
+    opts.domainMin = -1000;
+    opts.domainMax = 1000;
+
+    // Verify every single one of the 5 newly lowered intrinsics actually emitted Op::MathFn
+    // (non-vacuous: proves pinned_math lowered them to inline Brass MIR, not MethodCall!).
+    for (const auto& [fname, wantIntr] : std::vector<std::pair<const char*, il::Intrinsic>>{
+             {"clz32_mix", il::Intrinsic::MathClz32},
+             {"trunc_half", il::Intrinsic::MathTrunc},
+             {"round_half", il::Intrinsic::MathRound},
+             {"sign_step", il::Intrinsic::MathSign},
+             {"fround_half", il::Intrinsic::MathFround},
+         }) {
+        const il::Function* postFn = findIlFnM36(postMod, fname);
+        REQUIRE(postFn != nullptr);
+        bool sawIntr = false;
+        for (const auto& blk : postFn->blocks) {
+            for (const auto& ins : blk.instructions) {
+                if (ins.op == il::Op::MathFn && static_cast<il::Intrinsic>(ins.immI32) == wantIntr) {
+                    sawIntr = true;
+                }
+            }
+        }
+        INFO("Expected pinned MathFn in " << fname);
+        CHECK(sawIntr);
+    }
+
+    for (const char* fname : {"clz32_mix", "trunc_half", "round_half", "sign_step",
+                              "fround_half", "round_trunc_sign_edges", "all_eleven_math"}) {
+        const il::Function* preFn = findIlFnM36(preMod, fname);
+        const il::Function* postFn = findIlFnM36(postMod, fname);
+        REQUIRE(preFn != nullptr);
+        REQUIRE(postFn != nullptr);
+
+        // Stage 1: JS AST == Unopt Bronze IL
+        auto jsCert = check::proveJsSourceToIlEquivCertified(kSrc, preMod, *preFn, opts);
+        INFO("Stage 1 fn=" << fname << " diag=" << jsCert.equiv.diagnostic);
+        CHECK(jsCert.is_equivalent());
+        CHECK(jsCert.independently_verified);
+        std::string jerr;
+        CHECK_MESSAGE(check::verifyJsSourceToIlCertificate(kSrc, preMod, *preFn, jsCert, opts, &jerr), jerr.c_str());
+
+        // Stage 2: Unopt Bronze IL == Opt Bronze IL
+        auto passCert = check::proveIlPassEquivCertified(preMod, *preFn, postMod, *postFn, opts);
+        INFO("Stage 2 fn=" << fname << " diag=" << passCert.equiv.diagnostic);
+        CHECK(passCert.is_equivalent());
+        CHECK(passCert.independently_verified);
+        std::string perr;
+        CHECK_MESSAGE(check::verifyIlPassCertificate(preMod, *preFn, postMod, *postFn, passCert, opts, &perr), perr.c_str());
+
+        // Stage 3: Opt Bronze IL == Brass MIR (both unopt & mir-opt!)
+        for (const brass::Module* mMod : {mirUnopt.get(), mirOpt.get()}) {
+            const brass::Function* mirFn = findMirFnM36(*mMod, *postFn);
+            REQUIRE(mirFn != nullptr);
+            auto mirCert = check::proveIlToBrassMirEquivCertified(postMod, *postFn, *mirFn, opts);
+            INFO("Stage 3 fn=" << fname << " mirOpt=" << (mMod == mirOpt.get()) << " diag=" << mirCert.equiv.diagnostic);
+            CHECK(mirCert.is_equivalent());
+            CHECK(mirCert.independently_verified);
+            std::string merr;
+            CHECK_MESSAGE(check::verifyIlToBrassMirCertificate(postMod, *postFn, *mirFn, mirCert, opts, &merr), merr.c_str());
+        }
+    }
+
+    // Negative 1 (IL mutations on trunc/round/sign/fround): MUST be caught as Counterexample in Stage 3!
+    const struct {
+        const char* fn;
+        il::Intrinsic from;
+        il::Intrinsic to;
+    } ilMuts[] = {
+        {"trunc_half", il::Intrinsic::MathTrunc, il::Intrinsic::MathFloor},
+        {"round_half", il::Intrinsic::MathRound, il::Intrinsic::MathFloor},
+        {"sign_step", il::Intrinsic::MathSign, il::Intrinsic::MathAbs},
+        {"fround_half", il::Intrinsic::MathFround, il::Intrinsic::MathFloor},
+    };
+    for (const auto& m : ilMuts) {
+        il::Module badIl = postMod;
+        il::Function* badFn = findIlFnMutM36(badIl, m.fn);
+        REQUIRE(badFn != nullptr);
+        bool mutated = false;
+        for (auto& blk : badFn->blocks) {
+            for (auto& ins : blk.instructions) {
+                if (ins.op == il::Op::MathFn && static_cast<il::Intrinsic>(ins.immI32) == m.from) {
+                    ins.immI32 = static_cast<int32_t>(m.to);
+                    mutated = true;
+                    break;
+                }
+            }
+            if (mutated) break;
+        }
+        REQUIRE(mutated);
+        const brass::Function* mirFn = findMirFnM36(*mirUnopt, *badFn);
+        REQUIRE(mirFn != nullptr);
+        auto badCert = check::proveIlToBrassMirEquivCertified(badIl, *badFn, *mirFn, opts);
+        INFO("Expected Counterexample for IL mutation in " << m.fn);
+        CHECK(badCert.equiv.status == brass::verify::EquivStatus::Counterexample);
+    }
+
+    // Negative 2 (Brass MIR mutation on clz32_mix): mutating Opcode::clz -> Opcode::not_ MUST fail!
+    {
+        auto badMir = translateIlToBrassMirM36(postMod, false);
+        const il::Function* clzFn = findIlFnM36(postMod, "clz32_mix");
+        REQUIRE(clzFn != nullptr);
+        brass::Function* mirClz = findMirFnMutM36(*badMir, *clzFn);
+        REQUIRE(mirClz != nullptr);
+        bool mutated = false;
+        for (auto& bbp : mirClz->blocks()) {
+            for (brass::Instruction* ins = bbp->head(); ins; ins = ins->next()) {
+                if (ins->opcode() == brass::Opcode::clz) {
+                    ins->set_opcode(brass::Opcode::not_);
+                    mutated = true;
+                    break;
+                }
+            }
+            if (mutated) break;
+        }
+        REQUIRE(mutated);
+        auto badCert = check::proveIlToBrassMirEquivCertified(postMod, *clzFn, *mirClz, opts);
+        CHECK(badCert.equiv.status == brass::verify::EquivStatus::Counterexample);
+    }
+
+    // Negative 3 (C1 soundness: MathClz32 on Dynamic/non-I32 & float intrinsics on null/bool):
+    // Stage 2 MUST fail closed as Unsupported!
+    {
+        const struct {
+            const char* src;
+            const char* name;
+            il::Intrinsic intr;
+            il::Type resTy;
+        } badCases[] = {
+            {"function bad_clz_dyn(a) { return Math.clz32(a); }", "bad_clz_dyn", il::Intrinsic::MathClz32, il::Type::I32},
+            {"function bad_trunc_bool() { return Math.trunc(true); }", "bad_trunc_bool", il::Intrinsic::MathTrunc, il::Type::F64},
+            {"function bad_round_null() { return Math.round(null); }", "bad_round_null", il::Intrinsic::MathRound, il::Type::F64},
+            {"function bad_sign_bool() { return Math.sign(true); }", "bad_sign_bool", il::Intrinsic::MathSign, il::Type::F64},
+            {"function bad_fround_null() { return Math.fround(null); }", "bad_fround_null", il::Intrinsic::MathFround, il::Type::F64},
+        };
+        for (const auto& tc : badCases) {
+            il::Module pre;
+            REQUIRE(lowerSourceToIlM36(tc.src, pre));
+            il::Module badPost = pre;
+            il::Function* badFn = findIlFnMutM36(badPost, tc.name);
+            const il::Function* preFn = findIlFnM36(pre, tc.name);
+            REQUIRE(badFn != nullptr);
+            REQUIRE(preFn != nullptr);
+            bool rewritten = false;
+            for (auto& blk : badFn->blocks) {
+                for (auto& ins : blk.instructions) {
+                    if (ins.op == il::Op::MethodCall && ins.operands.size() == 2) {
+                        ins.op = il::Op::MathFn;
+                        ins.type = tc.resTy;
+                        ins.immI32 = static_cast<int32_t>(tc.intr);
+                        ins.operands = {ins.operands[1]};
+                        rewritten = true;
+                        break;
+                    }
+                }
+                if (rewritten) break;
+            }
+            REQUIRE(rewritten);
+            auto badCert = check::proveIlPassEquivCertified(pre, *preFn, badPost, *badFn, opts);
+            CHECK_FALSE(badCert.is_equivalent());
+            CHECK(badCert.equiv.status == brass::verify::EquivStatus::Unsupported);
+        }
+    }
+}

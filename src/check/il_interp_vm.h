@@ -25,8 +25,10 @@ inline int32_t jsToInt32(double d) {
 
 inline double jsMathRound(double a) {
     if (std::isnan(a) || !std::isfinite(a) || a == 0.0) return a;
-    if (a < 0.0 && a >= -0.5) return -0.0;
-    return std::floor(a + 0.5);
+    double f = std::floor(a);
+    if (a - f >= 0.5) f += 1.0;
+    if (f == 0.0 && std::signbit(a)) return -0.0;
+    return f;
 }
 
 inline double jsMathMinMax(double a, double b, bool isMin) {

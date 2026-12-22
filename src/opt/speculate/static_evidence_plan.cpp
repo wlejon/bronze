@@ -630,7 +630,8 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 const std::string& gname = module_.keyConstants[defs[recv]->keyIndex];
                                 const int32_t intr = pinnedIntrinsicForKey(gname, key);
                                 if (intr >= 0) {
-                                    setTag(r, static_cast<il::Intrinsic>(intr) == il::Intrinsic::MathImul ? TagProvenInt : TagProvenDouble);
+                                    const auto it = static_cast<il::Intrinsic>(intr);
+                                    setTag(r, (it == il::Intrinsic::MathImul || it == il::Intrinsic::MathClz32) ? TagProvenInt : TagProvenDouble);
                                 } else if (inst.operands.size() >= 3 && inst.operands[1] < n) {
                                     if (const uint8_t at = pinnedAtomicsTag(gname, key, inst.operands.size() - 1, out.viewKind[inst.operands[1]]);
                                         at != TagUnknown) setTag(r, at);
@@ -681,8 +682,9 @@ StaticEvidence::FunctionFacts StaticEvidence::analyzeFunction(uint32_t fnIndex) 
                                 out.fromCall[r] = tgt;
                             }
                             if (out.knownMath[callee] >= 0) {
-                                setTag(r, static_cast<il::Intrinsic>(out.knownMath[callee]) ==
-                                                  il::Intrinsic::MathImul ? TagProvenInt : TagProvenDouble);
+                                const auto it = static_cast<il::Intrinsic>(out.knownMath[callee]);
+                                setTag(r, (it == il::Intrinsic::MathImul || it == il::Intrinsic::MathClz32)
+                                                  ? TagProvenInt : TagProvenDouble);
                             } else if (defs[callee] != nullptr && defs[callee]->op == il::Op::GlobalGet &&
                                        defs[callee]->keyIndex < module_.keyConstants.size() &&
                                        module_.keyConstants[defs[callee]->keyIndex] == "String") {

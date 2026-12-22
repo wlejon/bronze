@@ -1,9 +1,10 @@
 // PINNED MATH INTRINSIC LOWERING (deterministic, zero-guard):
 // When `module.mathPinned` is true (lockdown froze `Math` and made the global
 // binding read-only) and every argument to a 1- or 2-arg pure `Math.*` call
-// (`imul`, `abs`, `floor`, `ceil`, `min`, `max`) is statically proven to be a
-// JS Number, lower `method.call %Math, <key>, args...` directly to `math.*` +
-// `box` without speculative guards or deopt exits.
+// (`imul`, `clz32`, `abs`, `floor`, `ceil`, `trunc`, `round`, `sign`,
+// `fround`, `min`, `max`) is statically proven to be a JS Number, lower
+// `method.call %Math, <key>, args...` directly to `math.*` + `box` without
+// speculative guards or deopt exits.
 
 #include "opt/redundancy/jobs.h"
 
@@ -27,9 +28,14 @@ bool isPinnedMathMethodReturningNumber(std::string_view m) noexcept {
 
 bool matchLowerableMathMethod(std::string_view m, size_t argc, il::Intrinsic& outIntr) noexcept {
     if (m == "imul" && argc == 2) { outIntr = il::Intrinsic::MathImul; return true; }
+    if (m == "clz32" && argc == 1) { outIntr = il::Intrinsic::MathClz32; return true; }
     if (m == "abs" && argc == 1) { outIntr = il::Intrinsic::MathAbs; return true; }
     if (m == "floor" && argc == 1) { outIntr = il::Intrinsic::MathFloor; return true; }
     if (m == "ceil" && argc == 1) { outIntr = il::Intrinsic::MathCeil; return true; }
+    if (m == "trunc" && argc == 1) { outIntr = il::Intrinsic::MathTrunc; return true; }
+    if (m == "round" && argc == 1) { outIntr = il::Intrinsic::MathRound; return true; }
+    if (m == "sign" && argc == 1) { outIntr = il::Intrinsic::MathSign; return true; }
+    if (m == "fround" && argc == 1) { outIntr = il::Intrinsic::MathFround; return true; }
     if (m == "min" && argc == 2) { outIntr = il::Intrinsic::MathMin; return true; }
     if (m == "max" && argc == 2) { outIntr = il::Intrinsic::MathMax; return true; }
     return false;
@@ -207,13 +213,13 @@ bool runPinnedMathLowering(JobContext& ctx) {
                 continue;
             }
             const il::Intrinsic intr = pit->second.intr;
-            const bool isImul = (intr == il::Intrinsic::MathImul);
+            const bool isIntIntr = (intr == il::Intrinsic::MathImul || intr == il::Intrinsic::MathClz32);
             std::vector<il::ValueId> mathArgs;
             mathArgs.reserve(pit->second.args.size());
             for (const auto& [origA, origTy] : pit->second.args) {
                 il::ValueId a = origA;
                 il::Type aty = origTy;
-                if (isImul) {
+                if (isIntIntr) {
                     if (aty != il::Type::I32) {
                         il::Instruction conv;
                         conv.op = il::Op::ToInt32;
@@ -249,7 +255,7 @@ bool runPinnedMathLowering(JobContext& ctx) {
                 mathArgs.push_back(a);
             }
 
-            const il::Type resType = isImul ? il::Type::I32 : il::Type::F64;
+            const il::Type resType = isIntIntr ? il::Type::I32 : il::Type::F64;
             il::Instruction mf;
             mf.op = il::Op::MathFn;
             mf.type = resType;

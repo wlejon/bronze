@@ -221,7 +221,9 @@ const IntrinsicInfo* intrinsicInfo(int32_t i) {
     static const IntrinsicInfo kInfo[kIntrinsicCount] = {
         {"abs", 1, "bronze_math_abs"},     {"floor", 1, "bronze_math_floor"}, {"ceil", 1, "bronze_math_ceil"},
         {"round", 1, "bronze_math_round"}, {"sqrt", 1, "bronze_math_sqrt"},   {"min", 2, "bronze_math_min"},
-        {"max", 2, "bronze_math_max"},     {"imul", 2, "bronze_math_imul"},   {"sin", 1, "bronze_math_sin"},
+        {"max", 2, "bronze_math_max"},     {"imul", 2, "bronze_math_imul"},   {"clz32", 1, "bronze_math_clz32"},
+        {"trunc", 1, "bronze_math_trunc"}, {"sign", 1, "bronze_math_sign"},   {"fround", 1, "bronze_math_fround"},
+        {"sin", 1, "bronze_math_sin"},
         {"cos", 1, "bronze_math_cos"},     {"tan", 1, "bronze_math_tan"},     {"asin", 1, "bronze_math_asin"},
         {"acos", 1, "bronze_math_acos"},   {"atan", 1, "bronze_math_atan"},   {"atan2", 2, "bronze_math_atan2"},
         {"exp", 1, "bronze_math_exp"},     {"log", 1, "bronze_math_log"},

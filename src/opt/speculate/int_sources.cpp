@@ -245,7 +245,7 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         }
         if (p.kind == SiteKind::MathCall) {
             const auto intr = static_cast<il::Intrinsic>(p.intrinsic);
-            return intr == il::Intrinsic::MathImul ||
+            return intr == il::Intrinsic::MathImul || intr == il::Intrinsic::MathClz32 ||
                    ((intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
                     p.form == ArithForm::Int);
         }
@@ -323,7 +323,7 @@ void demoteUnsourcedInts(const il::Function& fn, FunctionPlan& plan) {
         }
         if (p.kind == SiteKind::MathCall) {
             const auto intr = static_cast<il::Intrinsic>(p.intrinsic);
-            return intr == il::Intrinsic::MathImul ||
+            return intr == il::Intrinsic::MathImul || intr == il::Intrinsic::MathClz32 ||
                    ((intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
                     p.form == ArithForm::Int);
         }

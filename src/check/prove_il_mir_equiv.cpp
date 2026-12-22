@@ -120,9 +120,14 @@ bool isSupportedPureMathFnForTv(int32_t imm) noexcept {
         case il::Intrinsic::MathAbs:
         case il::Intrinsic::MathFloor:
         case il::Intrinsic::MathCeil:
+        case il::Intrinsic::MathTrunc:
+        case il::Intrinsic::MathRound:
+        case il::Intrinsic::MathSign:
+        case il::Intrinsic::MathFround:
         case il::Intrinsic::MathMin:
         case il::Intrinsic::MathMax:
         case il::Intrinsic::MathImul:
+        case il::Intrinsic::MathClz32:
             return true;
         default:
             return false;

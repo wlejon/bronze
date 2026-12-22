@@ -348,8 +348,8 @@ const MathFn kMathFunctions[] = {
     // site can dispatch directly; the registration here is what makes the
     // guard's pointer compare mean "still the intrinsic".
     {"abs", bronze_math_abs, 1, 1},         {"floor", bronze_math_floor, 1, 1},
-    {"ceil", bronze_math_ceil, 1, 1},       {"trunc", mathUnary<unaryTrunc>, 1, 1},
-    {"round", bronze_math_round, 1, 1},     {"sign", mathUnary<jsSign>, 1, 1},
+    {"ceil", bronze_math_ceil, 1, 1},       {"trunc", bronze_math_trunc, 1, 1},
+    {"round", bronze_math_round, 1, 1},     {"sign", bronze_math_sign, 1, 1},
     {"sqrt", bronze_math_sqrt, 1, 1},       {"cbrt", mathUnary<unaryCbrt>, 1, 1},
     {"exp", bronze_math_exp, 1, 1},     {"expm1", mathUnary<unaryExpm1>, 1, 1},
     {"log", bronze_math_log, 1, 1},     {"log1p", mathUnary<unaryLog1p>, 1, 1},
@@ -360,9 +360,9 @@ const MathFn kMathFunctions[] = {
     {"sinh", mathUnary<unarySinh>, 1, 1},   {"cosh", mathUnary<unaryCosh>, 1, 1},
     {"tanh", mathUnary<unaryTanh>, 1, 1},   {"asinh", mathUnary<unaryAsinh>, 1, 1},
     {"acosh", mathUnary<unaryAcosh>, 1, 1}, {"atanh", mathUnary<unaryAtanh>, 1, 1},
-    {"fround", mathUnary<unaryFround>, 1, 1},
+    {"fround", bronze_math_fround, 1, 1},
     {"f16round", mathUnary<unaryF16round>, 1, 1},
-    {"clz32", mathClz32, 1, 1},             {"imul", bronze_math_imul, 2, 2},
+    {"clz32", bronze_math_clz32, 1, 1},     {"imul", bronze_math_imul, 2, 2},
     {"atan2", bronze_math_atan2, 2, 2},             {"pow", mathPow, 2, 2},
     // Arity 0 is not "takes nothing": FunctionHeader::arity is the count a
     // short call is PADDED with undefined up to, and a variadic builtin
@@ -499,6 +499,22 @@ extern "C" uint64_t bronze_math_max(uint64_t e, uint64_t t, uint32_t argc, const
 
 extern "C" uint64_t bronze_math_imul(uint64_t e, uint64_t t, uint32_t argc, const uint64_t* argv) {
     return mathImul(e, t, argc, argv);
+}
+
+extern "C" uint64_t bronze_math_clz32(uint64_t e, uint64_t t, uint32_t argc, const uint64_t* argv) {
+    return mathClz32(e, t, argc, argv);
+}
+
+extern "C" uint64_t bronze_math_trunc(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    return Value::fromDouble(unaryTrunc(argAt(argc, argv, 0))).rawBits();
+}
+
+extern "C" uint64_t bronze_math_sign(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    return Value::fromDouble(jsSign(argAt(argc, argv, 0))).rawBits();
+}
+
+extern "C" uint64_t bronze_math_fround(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    return Value::fromDouble(unaryFround(argAt(argc, argv, 0))).rawBits();
 }
 
 extern "C" uint64_t bronze_math_floor(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {

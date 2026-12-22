@@ -735,9 +735,9 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
 bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const std::vector<Value*>& opd,
                                Value*& res_val) {
     // il::Intrinsic, in its order.
-    enum : int64_t { kAbs, kFloor, kCeil, kRound, kSqrt, kMin, kMax, kImul, kSin, kCos, kTan, kAsin, kAcos, kAtan,
-                     kAtan2, kExp, kLog, kNumberIsFinite, kNumberIsNaN, kGlobalIsFinite, kGlobalIsNaN,
-                     kArrayIsArray };
+    enum : int64_t { kAbs, kFloor, kCeil, kRound, kSqrt, kMin, kMax, kImul, kClz32, kTrunc, kSign, kFround,
+                     kSin, kCos, kTan, kAsin, kAcos, kAtan, kAtan2, kExp, kLog,
+                     kNumberIsFinite, kNumberIsNaN, kGlobalIsFinite, kGlobalIsNaN, kArrayIsArray };
     const size_t arity = (inst.imm_i64 == kMin || inst.imm_i64 == kMax || inst.imm_i64 == kImul ||
                           inst.imm_i64 == kAtan2) ? 2 : 1;
     if (opd.size() != arity) return inst_error(inst, "math with the wrong number of operands");
@@ -816,6 +816,10 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
         res_val = b.build_mul(ensure_type(opd[0], Type::i32(), b), ensure_type(opd[1], Type::i32(), b));
         return true;
     }
+    if (inst.imm_i64 == kClz32) {
+        res_val = b.build_clz(ensure_type(opd[0], Type::i32(), b));
+        return true;
+    }
     if ((inst.imm_i64 == kMin || inst.imm_i64 == kMax) && inst.result_type == BronzeType::I32) {
         Value* xi = ensure_type(opd[0], Type::i32(), b);
         Value* yi = ensure_type(opd[1], Type::i32(), b);
@@ -871,7 +875,66 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
         case kFloor: res_val = b.build_floor_f64(x); return true;
         case kCeil: res_val = b.build_ceil_f64(x); return true;
         case kSqrt: res_val = b.build_sqrt_f64(x); return true;
-        case kRound: return kernel("bronze_math_round_f64");
+        case kTrunc: {
+            Value* bits = box_f64_bits(b, x);
+            Value* is_neg = b.build_slt(bits, iconst64(b, 0));
+            res_val = b.build_select(is_neg, b.build_ceil_f64(x), b.build_floor_f64(x));
+            return true;
+        }
+        case kSign: {
+            Value* zero = b.build_fconst_f64(0.0);
+            Value* is_lt = b.build_slt(x, zero);
+            Value* is_gt = b.build_sgt(x, zero);
+            Value* s = b.build_select(is_gt, b.build_fconst_f64(1.0), x);
+            res_val = b.build_select(is_lt, b.build_fconst_f64(-1.0), s);
+            return true;
+        }
+        case kFround:
+            res_val = b.build_fpext_f64_f32(b.build_fptrunc_f32_f64(x));
+            return true;
+        case kRound: {
+            // Exact ECMA-262 §21.3.2.28 Math.round(x): ties toward +Infinity,
+            // preserving -0.0, NaN, ±Inf, and avoiding 0.49999999999999994 + 0.5 == 1.0.
+            Value* bits = box_f64_bits(b, x);
+            Value* sign_bit = b.build_and(bits, iconst64(b, uint64_t{1} << 63));
+            Value* is_neg = b.build_ne(sign_bit, iconst64(b, 0));
+            Value* mag = b.build_and(bits, iconst64(b, 0x7FFFFFFFFFFFFFFFULL));
+            Value* exp = b.build_lshr(mag, iconst64(b, 52));
+            Value* mant = b.build_and(bits, iconst64(b, 0x000FFFFFFFFFFFFFULL));
+
+            Value* zero64 = iconst64(b, 0);
+            Value* neg_zero = iconst64(b, uint64_t{1} << 63);
+            Value* pos_one = iconst64(b, 0x3FF0000000000000ULL);
+            Value* neg_one = iconst64(b, 0xBFF0000000000000ULL);
+
+            Value* is_zero_or_large = b.build_or(b.build_eq(mag, zero64),
+                                                 b.build_uge(exp, iconst64(b, 1075)));
+            Value* is_lt_half = b.build_ult(exp, iconst64(b, 1022));
+            Value* lt_half_res = b.build_select(is_neg, neg_zero, zero64);
+
+            Value* is_half_to_one = b.build_eq(exp, iconst64(b, 1022));
+            Value* neg_half_res = b.build_select(b.build_eq(mant, zero64), neg_zero, neg_one);
+            Value* half_to_one_res = b.build_select(is_neg, neg_half_res, pos_one);
+
+            Value* is_mid = b.build_and(b.build_uge(exp, iconst64(b, 1023)),
+                                        b.build_ult(exp, iconst64(b, 1075)));
+            Value* k = b.build_select(is_mid, b.build_sub(iconst64(b, 1075), exp), iconst64(b, 1));
+            Value* ulp = b.build_shl(iconst64(b, 1), k);
+            Value* half_ulp = b.build_shl(iconst64(b, 1), b.build_sub(k, iconst64(b, 1)));
+            Value* frac_mask = b.build_sub(ulp, iconst64(b, 1));
+            Value* frac_bits = b.build_and(bits, frac_mask);
+            Value* trunc_bits = b.build_and(bits, b.build_not(frac_mask));
+            Value* round_away = b.build_select(is_neg, b.build_ugt(frac_bits, half_ulp),
+                                               b.build_uge(frac_bits, half_ulp));
+            Value* mid_res = b.build_select(round_away, b.build_add(trunc_bits, ulp), trunc_bits);
+
+            Value* r_bits = b.build_select(
+                is_zero_or_large, bits,
+                b.build_select(is_lt_half, lt_half_res,
+                               b.build_select(is_half_to_one, half_to_one_res, mid_res)));
+            res_val = b.build_bitcast_f64_i64(r_bits);
+            return true;
+        }
         case kMin: return emit_minmax(/*is_min=*/true);
         case kMax: return emit_minmax(/*is_min=*/false);
         case kSin: return kernel("brass_sin_f64");

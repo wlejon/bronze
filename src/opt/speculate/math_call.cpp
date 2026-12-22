@@ -65,7 +65,7 @@ void rewriteMathValueCall(RewriteContext& ctx, GuardBuilder& b, const SitePlan& 
     const ValueId callee = operands[0];
     const std::vector<ValueId> args(operands.begin() + 2, operands.end());
     const il::Intrinsic intr = static_cast<il::Intrinsic>(plan.intrinsic);
-    const bool imul = intr == il::Intrinsic::MathImul;
+    const bool imul = (intr == il::Intrinsic::MathImul || intr == il::Intrinsic::MathClz32);
     const bool intMinMax =
         (intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
         plan.form == ArithForm::Int;
@@ -174,7 +174,7 @@ void rewriteMathCall(RewriteContext& ctx, const SitePlan& plan) {
     const std::vector<ValueId> args(site.operands.begin() + (value ? 2 : 1), site.operands.end());
     assert(il::intrinsicInfo(plan.intrinsic) != nullptr && args.size() == il::intrinsicInfo(plan.intrinsic)->arity);
     const il::Intrinsic intr = static_cast<il::Intrinsic>(plan.intrinsic);
-    const bool imul = intr == il::Intrinsic::MathImul;
+    const bool imul = (intr == il::Intrinsic::MathImul || intr == il::Intrinsic::MathClz32);
     const bool intMinMax =
         (intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
         plan.form == ArithForm::Int;

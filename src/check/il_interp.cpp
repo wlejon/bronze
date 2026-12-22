@@ -199,7 +199,27 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                         case il::Intrinsic::MathAbs: vals[inst.result] = CVal::makeF64(std::fabs(a)); break;
                         case il::Intrinsic::MathFloor: vals[inst.result] = CVal::makeF64(std::floor(a)); break;
                         case il::Intrinsic::MathCeil: vals[inst.result] = CVal::makeF64(std::ceil(a)); break;
+                        case il::Intrinsic::MathTrunc: vals[inst.result] = CVal::makeF64(std::trunc(a)); break;
                         case il::Intrinsic::MathRound: vals[inst.result] = CVal::makeF64(jsMathRound(a)); break;
+                        case il::Intrinsic::MathSign:
+                            vals[inst.result] = CVal::makeF64((std::isnan(a) || a == 0.0) ? a : (a < 0.0 ? -1.0 : 1.0));
+                            break;
+                        case il::Intrinsic::MathFround:
+                            vals[inst.result] = CVal::makeF64(static_cast<double>(static_cast<float>(a)));
+                            break;
+                        case il::Intrinsic::MathClz32: {
+                            const uint32_t ua = static_cast<uint32_t>(jsToInt32(a));
+                            int32_t clz = 32;
+                            if (ua != 0u) {
+                                clz = 0;
+                                for (int bit = 31; bit >= 0; --bit) {
+                                    if ((ua & (1u << bit)) != 0u) break;
+                                    ++clz;
+                                }
+                            }
+                            vals[inst.result] = CVal::makeI64(clz);
+                            break;
+                        }
                         case il::Intrinsic::MathSqrt: vals[inst.result] = CVal::makeF64(std::sqrt(a)); break;
                         case il::Intrinsic::MathMin: vals[inst.result] = CVal::makeF64(jsMathMinMax(a, b, true)); break;
                         case il::Intrinsic::MathMax: vals[inst.result] = CVal::makeF64(jsMathMinMax(a, b, false)); break;

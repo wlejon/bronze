@@ -157,7 +157,11 @@ BVNodeId evalFloatFloorSymbolic(BVContext& ctx, BVNodeId a) {
     BVNodeId isSubUnit = ctx.make_binary(BVOp::Ult, exp64, ctx.make_const(1023, 64), 1);
     BVNodeId subUnitRes = ctx.make_ite(sign1, makeF64ConstNode(ctx, -1.0), ctx.make_const(0, 64));
 
-    BVNodeId k = ctx.make_binary(BVOp::Sub, ctx.make_const(1075, 64), exp64);
+    BVNodeId isMid = ctx.make_binary(
+        BVOp::And, ctx.make_binary(BVOp::Uge, exp64, ctx.make_const(1023, 64), 1),
+        ctx.make_binary(BVOp::Ult, exp64, ctx.make_const(1075, 64), 1), 1);
+    BVNodeId k = ctx.make_ite(isMid, ctx.make_binary(BVOp::Sub, ctx.make_const(1075, 64), exp64),
+                              ctx.make_const(1, 64));
     BVNodeId ulp = ctx.make_binary(BVOp::Shl, ctx.make_const(1, 64), k);
     BVNodeId fracMask = ctx.make_binary(BVOp::Sub, ulp, ctx.make_const(1, 64));
     BVNodeId truncBits = ctx.make_binary(BVOp::And, a, ctx.make_unary(BVOp::Not, fracMask));
@@ -172,7 +176,7 @@ BVNodeId evalFloatCeilSymbolic(BVContext& ctx, BVNodeId a) {
 }
 
 BVNodeId evalFloatTruncSymbolic(BVContext& ctx, BVNodeId a) {
-    return ctx.make_ite(ctx.make_extract(a, 63, 63), evalFloatCeilSymbolic(ctx, a), evalFloatFloorSymbolic(ctx, a));
+    return ctx.make_unary(BVOp::FTrunc, a, 64);
 }
 
 BVNodeId evalFloatRoundSymbolic(BVContext& ctx, BVNodeId a) {
@@ -194,7 +198,11 @@ BVNodeId evalFloatRoundSymbolic(BVContext& ctx, BVNodeId a) {
     BVNodeId negHalfToOne = ctx.make_ite(ctx.make_binary(BVOp::Eq, mant64, posZero, 1), negZero, negOne);
     BVNodeId halfToOneRes = ctx.make_ite(sign1, negHalfToOne, posOne);
 
-    BVNodeId k = ctx.make_binary(BVOp::Sub, ctx.make_const(1075, 64), exp64);
+    BVNodeId isMid = ctx.make_binary(
+        BVOp::And, ctx.make_binary(BVOp::Uge, exp64, ctx.make_const(1023, 64), 1),
+        ctx.make_binary(BVOp::Ult, exp64, ctx.make_const(1075, 64), 1), 1);
+    BVNodeId k = ctx.make_ite(isMid, ctx.make_binary(BVOp::Sub, ctx.make_const(1075, 64), exp64),
+                              ctx.make_const(1, 64));
     BVNodeId ulp = ctx.make_binary(BVOp::Shl, ctx.make_const(1, 64), k);
     BVNodeId halfUlp = ctx.make_binary(BVOp::Shl, ctx.make_const(1, 64), ctx.make_binary(BVOp::Sub, k, ctx.make_const(1, 64)));
     BVNodeId fracMask = ctx.make_binary(BVOp::Sub, ulp, ctx.make_const(1, 64));
