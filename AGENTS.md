@@ -26,6 +26,16 @@ The `dev` preset configures Ninja + `Release` into `build/dev` (always use `Rele
   - With `BRONZE_BUILD_TESTS=ON`: `check` (label `check`), `eval` (label `eval`), `shared_workstreams`.
   - Keep both `oracle` and `oracle_pixi` in every pre-commit run.
 
+## Formal Verification Gates (Agent Inner Loop)
+
+Always run with `BRASS_VERIFY_SAT_PROOFS=1` so every `bronze_check` proof certificate (`solveJsFunction`, `solveJsFunctionExtended`, `proveJsFunction`, `proveSourceEquiv`, `package_audit`) is independently re-checked via LRAT/Farkas/concrete replay (requires configuring with `-DBRONZE_BUILD_TESTS=ON`; replace `build/dev` with `build` if using a non-preset build dir):
+
+| If you touched... | Run immediately |
+|---|---|
+| `src/check/` (`solve_fn*`, `prove_fn*`, `prove_equiv*`, `package_audit*`, `static_checker*`, `il_verifier_tests.cpp`) or `src/il/verifier*` | `cmake --build --preset dev --target bronze_check_tests --parallel 4 && BRASS_VERIFY_SAT_PROOFS=1 ./build/dev/src/check/bronze_check_tests` |
+| `src/lower/`, `src/opt/`, `src/codegen-brass/` (IR/lowering/codegen soundness) | `BRASS_VERIFY_SAT_PROOFS=1 ./build/dev/src/check/bronze_check_tests && ../bro/scripts/verify-formal.sh --repo all` |
+| `../brass/src/verify/` (upstream solver/verifier changes) | `../bro/scripts/verify-formal.sh --build --repo all` |
+
 ## CMake Options, Dependencies & Layout
 - **Options:** `BRONZE_BUILD_TESTS` (`OFF`), `BRONZE_BUILD_CLI` (`ON` top-level), `BRONZE_BUILD_SHARED_RUNTIME` (`ON` top-level), `BRONZE_INSTALL` (`ON` top-level), `BRONZE_SHARED_INITIAL_EXEC_TLS` (`ON`), `BRONZE_STAGE0_EXECUTABLE` (`""`).
 - **Dependencies (`cmake/bro_deps.cmake`):** `brass` (`../brass` or `wlejon/brass` `main`; edit `brass` in `../brass`, never `_deps/`); `doctest` via vcpkg only when `BRONZE_BUILD_TESTS=ON`.
