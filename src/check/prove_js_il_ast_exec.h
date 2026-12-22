@@ -1,0 +1,104 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+#include <verify/bv_solver.hpp>
+
+#include "ast/ast.h"
+
+namespace bronze::check::js_il_detail {
+
+struct JsSymVal {
+    brass::verify::BVNodeId val = 0;   // 64-bit IEEE-754 double (floatMode) or signed i64; Bool uses 0/1
+    brass::verify::BVNodeId kind = 0;  // kKindWidth-bit tag: kKindNumber / kKindBool / kKindNullish / kKindNull
+};
+
+struct BindingSlot {
+    JsSymVal value;
+    bool isConst = false;
+    brass::verify::BVNodeId initialized = 0;  // 1-bit BV: path condition under which binding left TDZ
+};
+
+struct ScopeFrame {
+    std::map<std::string, BindingSlot> bindings;
+};
+
+/// Independent direct-AST symbolic reference interpreter for ECMA-262 core
+/// primitive coercions and structured control flow.
+class JsAstSymExec {
+public:
+    JsAstSymExec(brass::verify::BVContext& ctx, bool floatMode, uint32_t loopBound);
+
+    bool executeFunction(const ast::FunctionDecl& fn,
+                         const std::vector<brass::verify::BVNodeId>& argNodes,
+                         std::string& err);
+
+    JsSymVal returnValue() const noexcept { return retVal_; }
+    brass::verify::BVNodeId exceededBound() const noexcept { return exceeded_; }
+
+private:
+    brass::verify::BVContext& ctx_;
+    bool floatMode_ = true;
+    uint32_t loopBound_ = 8;
+    brass::verify::BVNodeId zero1_ = 0, one1_ = 0, zero64_ = 0;
+    brass::verify::BVNodeId kNum_ = 0, kBool_ = 0, kUndef_ = 0, kNull_ = 0;
+    std::vector<ScopeFrame> scopes_;
+    JsSymVal retVal_{};
+    brass::verify::BVNodeId hasReturned_ = 0;
+    brass::verify::BVNodeId exceeded_ = 0;
+
+    JsSymVal makeNum(brass::verify::BVNodeId v) const;
+    JsSymVal makeBool(brass::verify::BVNodeId b1) const;
+    JsSymVal makeUndef() const;
+    JsSymVal makeNull() const;
+    JsSymVal makeF64Lit(double d) const;
+    JsSymVal selectVal(brass::verify::BVNodeId cond, const JsSymVal& t, const JsSymVal& f) const;
+    brass::verify::BVNodeId bAnd(brass::verify::BVNodeId a, brass::verify::BVNodeId b) const;
+    brass::verify::BVNodeId bOr(brass::verify::BVNodeId a, brass::verify::BVNodeId b) const;
+    brass::verify::BVNodeId bNot(brass::verify::BVNodeId a) const;
+
+    brass::verify::BVNodeId toBoolean(const JsSymVal& v) const;
+    brass::verify::BVNodeId toNumber(const JsSymVal& v) const;
+    brass::verify::BVNodeId toInt32(const JsSymVal& v) const;
+    JsSymVal fromInt32(brass::verify::BVNodeId v32) const;
+    JsSymVal fromUint32(brass::verify::BVNodeId v32) const;
+    brass::verify::BVNodeId strictEq(const JsSymVal& a, const JsSymVal& b) const;
+    brass::verify::BVNodeId abstractEq(const JsSymVal& a, const JsSymVal& b) const;
+
+    BindingSlot* lookupBinding(const std::string& name);
+    bool checkInitialized(const std::string& name, const BindingSlot& slot,
+                          brass::verify::BVNodeId guard, std::string& err) const;
+    bool preinstantiateStmts(const std::vector<ast::StmtPtr>& stmts, std::string& err);
+    bool preinstantiateSwitch(const std::vector<ast::SwitchCase>& cases, std::string& err);
+    std::vector<ScopeFrame> snapshotScopes() const;
+    void mergeScopes(brass::verify::BVNodeId cond,
+                     const std::vector<ScopeFrame>& thenScopes,
+                     const std::vector<ScopeFrame>& elseScopes);
+
+    bool evalBinaryOp(ast::BinaryOp op, const JsSymVal& lv, const JsSymVal& rv,
+                      JsSymVal& out, std::string& err);
+    bool evalExpr(const ast::Expr& expr, brass::verify::BVNodeId guard,
+                  JsSymVal& out, std::string& err);
+    bool execStmtList(const std::vector<ast::StmtPtr>& stmts,
+                      brass::verify::BVNodeId& alive,
+                      brass::verify::BVNodeId* brokeFlag,
+                      brass::verify::BVNodeId* contFlag,
+                      std::string& err);
+    bool execStmt(const ast::Stmt& stmt,
+                  brass::verify::BVNodeId& alive,
+                  brass::verify::BVNodeId* brokeFlag,
+                  brass::verify::BVNodeId* contFlag,
+                  std::string& err);
+    bool execBoundedLoop(const std::vector<ast::StmtPtr>* initStmts,
+                         const ast::Expr* condExpr,
+                         const ast::Expr* updateExpr,
+                         const std::vector<ast::StmtPtr>& body,
+                         bool isDoWhile,
+                         brass::verify::BVNodeId& alive,
+                         std::string& err);
+};
+
+}  // namespace bronze::check::js_il_detail

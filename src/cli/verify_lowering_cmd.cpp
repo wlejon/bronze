@@ -2,6 +2,7 @@
 
 #include "check/prove_equiv.h"
 #include "check/prove_il_mir_equiv.h"
+#include "check/prove_js_il_equiv.h"
 #include "codegen-brass/il_to_brass_ast.h"
 #include "codegen-brass/il2mir/il_translator.h"
 #include "il/verifier.h"
@@ -127,6 +128,11 @@ const brass::Function* findMirFnForIl(const brass::Module& mod, const il::Functi
 struct FnVerifyRecord {
     std::string name;
     bool ok = false;
+    bool checkJsAst = false;
+    brass::verify::EquivStatus jsIlStatus = brass::verify::EquivStatus::Unknown;
+    brass::verify::ProofCertificateKind jsIlCert = brass::verify::ProofCertificateKind::None;
+    bool jsIlRechecked = false;
+    uint64_t jsIlSteps = 0;
     brass::verify::EquivStatus ilPassStatus = brass::verify::EquivStatus::Unknown;
     brass::verify::ProofCertificateKind ilPassCert = brass::verify::ProofCertificateKind::None;
     bool ilPassRechecked = false;
@@ -140,6 +146,8 @@ struct FnVerifyRecord {
 
 struct StagedCertPair {
     std::string fnName;
+    bool hasJsIl = false;
+    brass::verify::CertifiedMirEquivResult jsIlCert;
     brass::verify::CertifiedMirEquivResult passCert;
     brass::verify::CertifiedMirEquivResult mirCert;
 };
@@ -149,10 +157,11 @@ void printUsage(FILE* out) {
         "Usage: bronze verify-lowering <file.js> [options]\n"
         "Options:\n"
         "  --fn <name>                    Verify only the named function\n"
+        "  --verify-js-ast                Also certify JS AST -> pre-opt Bronze IL lowering\n"
         "  --mir-opts                     Run Brass MIR optimization passes before IL==MIR TV\n"
         "  --raw                          Disable BVContext algebraic rewrites (raw_no_rewrite)\n"
         "  --domain <min>:<max>           Constrain 32-bit integer inputs to [min, max]\n"
-        "  --emit-proof-bundle=<dir>      Export certified IL+MIR LRAT proof bundle (manifest.json)\n"
+        "  --emit-proof-bundle=<dir>      Export certified LRAT proof bundle (manifest.json)\n"
         "  --json                         Emit machine-readable JSON report to stdout\n"
         "  -h, --help                     Show this help\n",
         out);
@@ -178,6 +187,7 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
     bool hasFnFilter = false;
     bool hasDomain = false;
     bool mirOpts = false;
+    bool verifyJsAst = false;
     bool rawNoRewrite = false;
     bool jsonOut = false;
     int32_t domainMin = INT32_MIN;
@@ -207,6 +217,8 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
             return 0;
         } else if (arg == "--mir-opts") {
             mirOpts = true;
+        } else if (arg == "--verify-js-ast") {
+            verifyJsAst = true;
         } else if (arg == "--raw") {
             rawNoRewrite = true;
         } else if (arg == "--json") {
@@ -360,6 +372,20 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
                 continue;
             }
 
+            brass::verify::CertifiedMirEquivResult jsIlCert;
+            std::string jsIlRecheckErr;
+            rec.checkJsAst = verifyJsAst;
+            if (verifyJsAst) {
+                jsIlCert = check::proveJsSourceToIlEquivCertified(src, preMod, preFn, tvOpts);
+                rec.jsIlStatus = jsIlCert.equiv.status;
+                rec.jsIlCert = jsIlCert.cert_kind;
+                rec.jsIlSteps = jsIlCert.proof_steps_checked;
+                if (jsIlCert.is_equivalent()) {
+                    rec.jsIlRechecked = check::verifyJsSourceToIlCertificate(
+                        src, preMod, preFn, jsIlCert, tvOpts, &jsIlRecheckErr);
+                }
+            }
+
             auto passCert = check::proveIlPassEquivCertified(preMod, preFn, postMod, *postFn, tvOpts);
             rec.ilPassStatus = passCert.equiv.status;
             rec.ilPassCert = passCert.cert_kind;
@@ -380,17 +406,23 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
                     postMod, *postFn, *mirFn, mirCert, tvOpts, &mirRecheckErr);
             }
 
-            rec.ok = passCert.is_equivalent() && passCert.independently_verified && rec.ilPassRechecked &&
+            const bool jsOk = !verifyJsAst || (jsIlCert.is_equivalent() && jsIlCert.independently_verified && rec.jsIlRechecked);
+            rec.ok = jsOk &&
+                     passCert.is_equivalent() && passCert.independently_verified && rec.ilPassRechecked &&
                      mirCert.is_equivalent() && mirCert.independently_verified && rec.ilMirRechecked;
             if (!rec.ok) {
                 allOk = false;
-                if (!passCert.is_equivalent()) {
+                if (!jsOk) {
+                    if (!jsIlCert.equiv.is_equivalent()) rec.diagnostic = "js_to_il: " + jsIlCert.equiv.diagnostic;
+                    else if (!jsIlCert.independently_verified) rec.diagnostic = "js_to_il: certificate unverified";
+                    else rec.diagnostic = "js_to_il zero-SAT recheck: " + jsIlRecheckErr;
+                } else if (!passCert.equiv.is_equivalent()) {
                     rec.diagnostic = "il_pass: " + passCert.equiv.diagnostic;
                 } else if (!passCert.independently_verified) {
                     rec.diagnostic = "il_pass: certificate not marked independently_verified";
                 } else if (!rec.ilPassRechecked) {
                     rec.diagnostic = "il_pass zero-SAT recheck: " + passRecheckErr;
-                } else if (!mirCert.is_equivalent()) {
+                } else if (!mirCert.equiv.is_equivalent()) {
                     rec.diagnostic = "il_to_brass_mir: " + mirCert.equiv.diagnostic;
                 } else if (!mirCert.independently_verified) {
                     rec.diagnostic = "il_to_brass_mir: certificate not marked independently_verified";
@@ -398,7 +430,8 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
                     rec.diagnostic = "il_to_brass_mir zero-SAT recheck: " + mirRecheckErr;
                 }
             } else if (!bundleDir.empty()) {
-                staged.push_back(StagedCertPair{displayName, std::move(passCert), std::move(mirCert)});
+                staged.push_back(StagedCertPair{displayName, verifyJsAst, std::move(jsIlCert),
+                                                std::move(passCert), std::move(mirCert)});
             }
             records.push_back(std::move(rec));
         }
@@ -429,6 +462,11 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
             std::vector<brass::verify::ProofBundleEntry> entries;
             bool exportOk = true;
             for (const auto& item : staged) {
+                if (item.hasJsIl && !brass::verify::export_certified_equiv_bundle(
+                        bundleDir, "js_ast_to_bronze_il", item.fnName, item.jsIlCert, entries, &bundleErr)) {
+                    exportOk = false;
+                    break;
+                }
                 if (!brass::verify::export_certified_equiv_bundle(
                         bundleDir, "bronze_il_pass", item.fnName, item.passCert, entries, &bundleErr) ||
                     !brass::verify::export_certified_equiv_bundle(
@@ -455,6 +493,7 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
             std::ostringstream js;
             js << "{\"ok\":" << (allOk ? "true" : "false")
                << ",\"file\":\"" << jsonEsc(filePath) << "\""
+               << ",\"verifyJsAst\":" << (verifyJsAst ? "true" : "false")
                << ",\"mirOpts\":" << (mirOpts ? "true" : "false")
                << ",\"rawNoRewrite\":" << (rawNoRewrite ? "true" : "false");
             if (!bundleDir.empty()) {
@@ -467,8 +506,14 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
                 const auto& r = records[i];
                 if (i) js << ",";
                 js << "{\"name\":\"" << jsonEsc(r.name) << "\""
-                   << ",\"ok\":" << (r.ok ? "true" : "false")
-                   << ",\"ilPassStatus\":\"" << equivStatusName(r.ilPassStatus) << "\""
+                   << ",\"ok\":" << (r.ok ? "true" : "false");
+                if (r.checkJsAst) {
+                    js << ",\"jsIlStatus\":\"" << equivStatusName(r.jsIlStatus) << "\""
+                       << ",\"jsIlCert\":\"" << certKindName(r.jsIlCert) << "\""
+                       << ",\"jsIlRechecked\":" << (r.jsIlRechecked ? "true" : "false")
+                       << ",\"jsIlSteps\":" << r.jsIlSteps;
+                }
+                js << ",\"ilPassStatus\":\"" << equivStatusName(r.ilPassStatus) << "\""
                    << ",\"ilPassCert\":\"" << certKindName(r.ilPassCert) << "\""
                    << ",\"ilPassRechecked\":" << (r.ilPassRechecked ? "true" : "false")
                    << ",\"ilPassSteps\":" << r.ilPassSteps
@@ -483,8 +528,13 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
             std::fputs(js.str().c_str(), stdout);
         } else {
             for (const auto& r : records) {
-                std::printf("[%s] @%s  il_pass=%s(%s, steps=%llu)  il_to_mir=%s(%s, steps=%llu)%s%s\n",
-                            r.ok ? "PASS" : "FAIL", r.name.c_str(),
+                std::printf("[%s] @%s", r.ok ? "PASS" : "FAIL", r.name.c_str());
+                if (r.checkJsAst) {
+                    std::printf("  js_to_il=%s(%s, steps=%llu)",
+                                equivStatusName(r.jsIlStatus), certKindName(r.jsIlCert),
+                                static_cast<unsigned long long>(r.jsIlSteps));
+                }
+                std::printf("  il_pass=%s(%s, steps=%llu)  il_to_mir=%s(%s, steps=%llu)%s%s\n",
                             equivStatusName(r.ilPassStatus), certKindName(r.ilPassCert),
                             static_cast<unsigned long long>(r.ilPassSteps),
                             equivStatusName(r.ilMirStatus), certKindName(r.ilMirCert),

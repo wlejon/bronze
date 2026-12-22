@@ -74,6 +74,8 @@ struct PackageAuditReport {
     std::string entryPath;
     bool isDiffMode = false;
     std::string secondEntryPath;
+    bool loadFailed = false;
+    std::string loadError;
 
     uint32_t totalPublicFunctions = 0;
     uint32_t analyzedFunctions = 0;
@@ -103,6 +105,11 @@ bool discoverPackageAuditTarget(const std::string& targetPath,
                                 std::vector<std::string>& outEntryFiles,
                                 std::map<std::string, FunctionDocMeta>& outDocMeta,
                                 std::string& outError);
+
+// Internal helpers shared between package_audit.cpp and package_audit_meta.cpp.
+bool isAuditPathWithinRoot(const std::string& rootDir, const std::string& candidatePath);
+bool areMorphologicalInverseNames(std::string_view encFull, std::string_view decFull);
+bool areSiblingAgreementNames(std::string_view aFull, std::string_view bFull);
 
 // Runs the generic mechanical audit on a package directory or JS file.
 PackageAuditReport auditPackage(const std::string& targetPath,

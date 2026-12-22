@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -12,12 +13,44 @@ namespace {
 
 namespace fs = std::filesystem;
 
+constexpr size_t kMaxAuditFileBytes = 16u * 1024u * 1024u;
+
 std::string readFileString(const fs::path& p) {
-    std::ifstream ifs(p, std::ios::binary);
+    std::ifstream ifs(p, std::ios::binary | std::ios::ate);
     if (!ifs) return {};
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    return ss.str();
+    const std::streamoff sz = ifs.tellg();
+    if (sz < 0 || static_cast<size_t>(sz) > kMaxAuditFileBytes) return {};
+    std::string out(static_cast<size_t>(sz), '\0');
+    ifs.seekg(0, std::ios::beg);
+    if (sz > 0 && !ifs.read(out.data(), sz)) return {};
+    if (out.find('\0') != std::string::npos) return {};
+    return out;
+}
+
+bool isSafeRelativePackagePath(std::string_view rel) {
+    if (rel.empty() || rel.find('\0') != std::string_view::npos || rel.find('\\') != std::string_view::npos) {
+        return false;
+    }
+    const fs::path p(rel);
+    if (p.is_absolute() || p.has_root_name() || p.has_root_directory()) return false;
+    for (const auto& part : p) {
+        if (part == "..") return false;
+    }
+    return true;
+}
+
+bool isPathWithinRoot(const fs::path& canonRoot, const fs::path& candidate, fs::path& outCanon) {
+    std::error_code ec;
+    if (!fs::exists(candidate, ec)) return false;
+    const fs::path resolved = fs::canonical(candidate, ec);
+    if (ec) return false;
+    auto rit = canonRoot.begin();
+    auto cit = resolved.begin();
+    for (; rit != canonRoot.end(); ++rit, ++cit) {
+        if (cit == resolved.end() || *rit != *cit) return false;
+    }
+    outCanon = resolved;
+    return true;
 }
 
 std::string trimStr(std::string_view sv) {
@@ -39,35 +72,96 @@ std::string toLowerAscii(std::string_view sv) {
 std::string jsonEscapeStr(std::string_view s) {
     std::string out;
     out.reserve(s.size() + 8);
-    for (char c : s) {
+    for (unsigned char c : s) {
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
             case '\n': out += "\\n"; break;
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
-            default: out.push_back(c); break;
+            default:
+                if (c < 0x20u) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
         }
     }
     return out;
 }
 
-std::string extractJsonStringField(const std::string& jsonText, const std::string& key) {
-    std::string pat = "\"" + key + "\"";
-    size_t pos = jsonText.find(pat);
-    if (pos == std::string::npos) return {};
-    size_t colon = jsonText.find(':', pos + pat.size());
-    if (colon == std::string::npos) return {};
-    size_t q1 = colon + 1;
-    while (q1 < jsonText.size() && std::isspace(static_cast<unsigned char>(jsonText[q1]))) ++q1;
-    if (q1 >= jsonText.size() || jsonText[q1] != '"') return {};
-    size_t q2 = q1 + 1;
-    while (q2 < jsonText.size() && jsonText[q2] != '"') {
-        if (jsonText[q2] == '\\') ++q2;
-        ++q2;
+// Scans only depth-1 keys of the top-level JSON object and decodes JSON escapes,
+// avoiding false matches inside nested objects ("author", "dependencies", "exports")
+// or string literal values.
+bool parseJsonStringAt(const std::string& s, size_t& pos, std::string& out) {
+    out.clear();
+    if (pos >= s.size() || s[pos] != '"') return false;
+    ++pos;
+    while (pos < s.size()) {
+        const char c = s[pos++];
+        if (c == '"') return true;
+        if (c == '\\') {
+            if (pos >= s.size()) return false;
+            const char e = s[pos++];
+            switch (e) {
+                case '"':  out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/':  out.push_back('/'); break;
+                case 'b':  out.push_back('\b'); break;
+                case 'f':  out.push_back('\f'); break;
+                case 'n':  out.push_back('\n'); break;
+                case 'r':  out.push_back('\r'); break;
+                case 't':  out.push_back('\t'); break;
+                case 'u':
+                    if (pos + 4 > s.size()) return false;
+                    pos += 4;
+                    out.push_back('?');
+                    break;
+                default: out.push_back(e); break;
+            }
+        } else {
+            out.push_back(c);
+        }
     }
-    if (q2 >= jsonText.size()) return {};
-    return jsonText.substr(q1 + 1, q2 - (q1 + 1));
+    return false;
+}
+
+std::string extractJsonStringField(const std::string& jsonText, const std::string& key) {
+    size_t i = 0;
+    int depth = 0;
+    bool expectKey = false;
+    while (i < jsonText.size()) {
+        const char c = jsonText[i];
+        if (std::isspace(static_cast<unsigned char>(c))) { ++i; continue; }
+        if (c == '{') { ++depth; expectKey = (depth == 1); ++i; continue; }
+        if (c == '}') { if (depth > 0) --depth; expectKey = false; ++i; continue; }
+        if (c == '[') { ++depth; expectKey = false; ++i; continue; }
+        if (c == ']') { if (depth > 0) --depth; expectKey = false; ++i; continue; }
+        if (c == ',') { if (depth == 1) expectKey = true; ++i; continue; }
+        if (c == '"') {
+            std::string str;
+            if (!parseJsonStringAt(jsonText, i, str)) return {};
+            if (depth == 1 && expectKey) {
+                expectKey = false;
+                while (i < jsonText.size() && std::isspace(static_cast<unsigned char>(jsonText[i]))) ++i;
+                if (i < jsonText.size() && jsonText[i] == ':') {
+                    ++i;
+                    while (i < jsonText.size() && std::isspace(static_cast<unsigned char>(jsonText[i]))) ++i;
+                    if (str == key && i < jsonText.size() && jsonText[i] == '"') {
+                        std::string val;
+                        if (parseJsonStringAt(jsonText, i, val)) return val;
+                        return {};
+                    }
+                }
+            }
+            continue;
+        }
+        ++i;
+    }
+    return {};
 }
 
 DocValType classifyTypeToken(std::string_view rawType) {
@@ -459,25 +553,43 @@ bool discoverPackageAuditTarget(const std::string& targetPath,
     }
 
     if (fs::is_regular_file(root, ec)) {
-        outPkgName = root.stem().string();
+        const fs::path canonFile = fs::canonical(root, ec);
+        if (ec) {
+            outError = "cannot canonicalize target file: " + targetPath;
+            return false;
+        }
+        const fs::path canonDir = canonFile.parent_path();
+        outPkgName = canonFile.stem().string();
         outPkgVersion = "local";
-        outEntryFiles.push_back(root.generic_string());
-        std::string src = readFileString(root);
+        outEntryFiles.push_back(canonFile.generic_string());
+        std::string src = readFileString(canonFile);
         parseJsDocComments(src, outDocMeta);
-        fs::path dts = root;
+        fs::path dts = canonFile;
         dts.replace_extension(".d.ts");
-        if (fs::exists(dts, ec)) {
-            parseDtsSignatures(readFileString(dts), outDocMeta);
+        fs::path canonDts;
+        if (isPathWithinRoot(canonDir, dts, canonDts) && fs::is_regular_file(canonDts, ec)) {
+            parseDtsSignatures(readFileString(canonDts), outDocMeta);
         }
         return true;
     }
 
-    outPkgName = root.filename().string();
+    if (!fs::is_directory(root, ec)) {
+        outError = "target path is neither a regular file nor a directory: " + targetPath;
+        return false;
+    }
+    const fs::path canonRoot = fs::canonical(root, ec);
+    if (ec) {
+        outError = "cannot canonicalize target directory: " + targetPath;
+        return false;
+    }
+
+    outPkgName = canonRoot.filename().string();
     outPkgVersion = "0.0.0";
-    fs::path pkgJsonPath = root / "package.json";
+    fs::path pkgJsonPath = canonRoot / "package.json";
+    fs::path canonPkgJson;
     std::vector<std::string> candidateRelPaths;
-    if (fs::exists(pkgJsonPath, ec)) {
-        std::string pkgText = readFileString(pkgJsonPath);
+    if (isPathWithinRoot(canonRoot, pkgJsonPath, canonPkgJson) && fs::is_regular_file(canonPkgJson, ec)) {
+        std::string pkgText = readFileString(canonPkgJson);
         std::string n = extractJsonStringField(pkgText, "name");
         std::string v = extractJsonStringField(pkgText, "version");
         if (!n.empty()) outPkgName = n;
@@ -485,14 +597,14 @@ bool discoverPackageAuditTarget(const std::string& targetPath,
 
         for (const char* field : {"module", "jsnext:main", "import", "main", "browser"}) {
             std::string rel = extractJsonStringField(pkgText, field);
-            if (!rel.empty()) candidateRelPaths.push_back(rel);
+            if (isSafeRelativePackagePath(rel)) candidateRelPaths.push_back(rel);
         }
         for (const char* tfield : {"types", "typings"}) {
             std::string trel = extractJsonStringField(pkgText, tfield);
-            if (!trel.empty()) {
-                fs::path tp = root / trel;
-                if (fs::exists(tp, ec) && fs::is_regular_file(tp, ec)) {
-                    parseDtsSignatures(readFileString(tp), outDocMeta);
+            if (isSafeRelativePackagePath(trel)) {
+                fs::path canonTp;
+                if (isPathWithinRoot(canonRoot, canonRoot / trel, canonTp) && fs::is_regular_file(canonTp, ec)) {
+                    parseDtsSignatures(readFileString(canonTp), outDocMeta);
                 }
             }
         }
@@ -504,49 +616,58 @@ bool discoverPackageAuditTarget(const std::string& targetPath,
     };
     for (const char* fb : kFallbackEntries) candidateRelPaths.push_back(fb);
 
-    auto addFileIfExists = [&](const fs::path& p) {
-        if (!fs::exists(p, ec) || !fs::is_regular_file(p, ec)) return;
-        std::string s = p.generic_string();
+    auto addFileIfContained = [&](const fs::path& p) {
+        fs::path canonP;
+        if (!isPathWithinRoot(canonRoot, p, canonP) || !fs::is_regular_file(canonP, ec)) return;
+        std::string s = canonP.generic_string();
         if (std::find(outEntryFiles.begin(), outEntryFiles.end(), s) == outEntryFiles.end()) {
             outEntryFiles.push_back(s);
         }
     };
 
     for (const std::string& rel : candidateRelPaths) {
-        fs::path p = root / rel;
-        if (fs::exists(p, ec) && fs::is_directory(p, ec)) {
-            addFileIfExists(p / "index.js");
-            addFileIfExists(p / "index.mjs");
+        if (!isSafeRelativePackagePath(rel)) continue;
+        fs::path canonCand;
+        if (!isPathWithinRoot(canonRoot, canonRoot / rel, canonCand)) continue;
+        if (fs::is_directory(canonCand, ec)) {
+            addFileIfContained(canonCand / "index.js");
+            addFileIfContained(canonCand / "index.mjs");
         } else {
-            addFileIfExists(p);
+            addFileIfContained(canonCand);
         }
     }
 
     // Also scan sub-modules in esm/ or src/ or root if the package is a multi-module directory.
     for (const char* subdir : {"esm", "src", "."}) {
-        fs::path sd = ( std::string(subdir) == "." ) ? root : (root / subdir);
-        if (!fs::exists(sd, ec) || !fs::is_directory(sd, ec)) continue;
+        fs::path sd = (std::string(subdir) == ".") ? canonRoot : (canonRoot / subdir);
+        fs::path canonSd;
+        if (!isPathWithinRoot(canonRoot, sd, canonSd) || !fs::is_directory(canonSd, ec)) continue;
         std::vector<fs::path> dirFiles;
-        for (const auto& entry : fs::directory_iterator(sd, ec)) {
-            if (!entry.is_regular_file(ec)) continue;
-            std::string ext = entry.path().extension().string();
-            std::string fname = entry.path().filename().string();
+        std::error_code iterEc;
+        for (fs::directory_iterator it(canonSd, iterEc), end; !iterEc && it != end; it.increment(iterEc)) {
+            std::error_code entryEc;
+            fs::path canonEntry;
+            if (!isPathWithinRoot(canonRoot, it->path(), canonEntry) || !fs::is_regular_file(canonEntry, entryEc)) {
+                continue;
+            }
+            std::string ext = it->path().extension().string();
+            std::string fname = it->path().filename().string();
             if (fname.find(".min.") != std::string::npos || fname.find(".test.") != std::string::npos ||
                 fname.find(".spec.") != std::string::npos || fname.find("rollup") != std::string::npos ||
                 fname.find("webpack") != std::string::npos || fname.find("gulpfile") != std::string::npos) {
                 continue;
             }
             if (fname.size() > 5 && fname.substr(fname.size() - 5) == ".d.ts") {
-                parseDtsSignatures(readFileString(entry.path()), outDocMeta);
+                parseDtsSignatures(readFileString(canonEntry), outDocMeta);
                 continue;
             }
             if (ext == ".js" || ext == ".mjs") {
-                dirFiles.push_back(entry.path());
+                dirFiles.push_back(canonEntry);
             }
         }
         std::sort(dirFiles.begin(), dirFiles.end());
         for (const auto& df : dirFiles) {
-            if (outEntryFiles.size() < 16) addFileIfExists(df);
+            if (outEntryFiles.size() < 16) addFileIfContained(df);
         }
     }
 
@@ -566,6 +687,9 @@ std::string PackageAuditReport::renderText() const {
     os << "=== bronze audit: " << packageName << "@" << packageVersion;
     if (isDiffMode) os << " (diff -> " << secondEntryPath << ")";
     os << " ===\n";
+    if (loadFailed) {
+        os << "ERROR: " << (loadError.empty() ? std::string("failed to load audit target") : loadError) << "\n";
+    }
     double pct = (totalPublicFunctions > 0)
                      ? (100.0 * static_cast<double>(analyzedFunctions) / static_cast<double>(totalPublicFunctions))
                      : 0.0;
@@ -631,6 +755,8 @@ std::string PackageAuditReport::renderJson() const {
        << "\"version\":\"" << jsonEscapeStr(packageVersion) << "\","
        << "\"entry\":\"" << jsonEscapeStr(entryPath) << "\","
        << "\"diffMode\":" << (isDiffMode ? "true" : "false") << ","
+       << "\"loadFailed\":" << (loadFailed ? "true" : "false") << ","
+       << "\"loadError\":\"" << jsonEscapeStr(loadError) << "\","
        << "\"totalPublicFunctions\":" << totalPublicFunctions << ","
        << "\"analyzedFunctions\":" << analyzedFunctions << ","
        << "\"equivalentCount\":" << equivalentCount << ","
@@ -712,6 +838,142 @@ std::string PackageAuditReport::renderJson() const {
     }
     os << "]}\n";
     return os.str();
+}
+
+bool isAuditPathWithinRoot(const std::string& rootDir, const std::string& candidatePath) {
+    std::error_code ec;
+    const fs::path canonRoot = fs::canonical(fs::path(rootDir), ec);
+    if (ec) return false;
+    fs::path unused;
+    return isPathWithinRoot(canonRoot, fs::path(candidatePath), unused);
+}
+
+bool areMorphologicalInverseNames(std::string_view encFull, std::string_view decFull) {
+    if (encFull == decFull) return false;
+    auto owner = [](std::string_view s) {
+        auto d = s.rfind('.');
+        return (d == std::string_view::npos) ? std::string_view{} : s.substr(0, d);
+    };
+    auto shortN = [](std::string_view s) {
+        auto d = s.rfind('.');
+        return (d == std::string_view::npos) ? s : s.substr(d + 1);
+    };
+    if (owner(encFull) != owner(decFull)) return false;
+    std::string a(shortN(encFull)), b(shortN(decFull));
+    std::string la = toLowerAscii(a), lb = toLowerAscii(b);
+    if (la.rfind("encode", 0) == 0 && lb.rfind("decode", 0) == 0 && la.substr(6) == lb.substr(6)) return true;
+    if (a.size() > 2 && b.size() > 4 && a.rfind("to", 0) == 0 && b.rfind("from", 0) == 0 &&
+        (std::isupper(static_cast<unsigned char>(a[2])) || a[2] == '_') && a.substr(2) == b.substr(4)) {
+        return true;
+    }
+    if (la.size() >= 3 && (lb == "un" + la || lb == "de" + la)) return true;
+    auto toPosA = a.find("To"), toPosB = b.find("To");
+    if (toPosA != std::string::npos && toPosA > 0 && toPosA + 2 < a.size() &&
+        toPosB != std::string::npos && toPosB > 0 && toPosB + 2 < b.size()) {
+        std::string ax = toLowerAscii(a.substr(0, toPosA)), ay = toLowerAscii(a.substr(toPosA + 2));
+        std::string bx = toLowerAscii(b.substr(0, toPosB)), by = toLowerAscii(b.substr(toPosB + 2));
+        if (ax == by && ay == bx && ax != ay) return true;
+    }
+    return false;
+}
+
+bool areSiblingAgreementNames(std::string_view aFull, std::string_view bFull) {
+    if (aFull >= bFull) return false;
+    auto dA = aFull.rfind('.'), dB = bFull.rfind('.');
+    if (((dA == std::string_view::npos) ? std::string_view{} : aFull.substr(0, dA)) !=
+        ((dB == std::string_view::npos) ? std::string_view{} : bFull.substr(0, dB))) {
+        return false;
+    }
+    std::string a = toLowerAscii(dA == std::string_view::npos ? aFull : aFull.substr(dA + 1));
+    std::string b = toLowerAscii(dB == std::string_view::npos ? bFull : bFull.substr(dB + 1));
+    for (const char* sfx : {"sync", "fast", "slow", "fallback", "alt", "ref"}) {
+        if (b == a + sfx || a == b + sfx) return true;
+    }
+    return false;
+}
+
+int runAuditCli(int argc, char** argv, std::ostream& out, std::ostream& err) {
+    bool diffMode = false;
+    bool jsonOutput = false;
+    std::string fnFilter;
+    std::vector<std::string> positional;
+    std::vector<modules::ModuleRoot> moduleRoots;
+    std::string importMapPath;
+
+    auto addModuleRoot = [&](const std::string& val) -> bool {
+        auto eq = val.find('=');
+        if (eq == std::string::npos || eq == 0 || eq + 1 >= val.size()) {
+            err << "error: invalid --module-root (expected <prefix>=<dir>): " << val << "\n";
+            return false;
+        }
+        moduleRoots.push_back({val.substr(0, eq), val.substr(eq + 1)});
+        return true;
+    };
+
+    for (int i = 2; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--diff") diffMode = true;
+        else if (arg == "--json") jsonOutput = true;
+        else if (arg == "--fn") {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0' || argv[i + 1][0] == '-') {
+                err << "error: --fn requires a non-empty function name\n";
+                return 1;
+            }
+            fnFilter = argv[++i];
+        } else if (arg.rfind("--fn=", 0) == 0) {
+            fnFilter = arg.substr(5);
+            if (fnFilter.empty() || fnFilter[0] == '-') {
+                err << "error: --fn requires a non-empty function name\n";
+                return 1;
+            }
+        } else if (arg == "--module-root") {
+            if (i + 1 >= argc) { err << "error: --module-root requires <prefix>=<dir>\n"; return 1; }
+            if (!addModuleRoot(argv[++i])) return 1;
+        } else if (arg.rfind("--module-root=", 0) == 0) {
+            if (!addModuleRoot(arg.substr(14))) return 1;
+        } else if (arg == "--import-map") {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0' || argv[i + 1][0] == '-') {
+                err << "error: --import-map requires a non-empty path\n";
+                return 1;
+            }
+            importMapPath = argv[++i];
+        } else if (arg.rfind("--import-map=", 0) == 0) {
+            importMapPath = arg.substr(13);
+            if (importMapPath.empty() || importMapPath[0] == '-') {
+                err << "error: --import-map requires a non-empty path\n";
+                return 1;
+            }
+        } else if (!arg.empty() && arg[0] != '-') {
+            positional.push_back(arg);
+        } else {
+            err << "error: unknown audit option: " << arg << "\n";
+            return 1;
+        }
+    }
+
+    auto exitCodeFor = [&](const PackageAuditReport& rep) -> int {
+        if (rep.loadFailed || rep.counterexampleCount > 0) return 1;
+        if (!fnFilter.empty() && rep.totalPublicFunctions == 0 && rep.internalHelperCount == 0) return 1;
+        return 0;
+    };
+
+    if (diffMode) {
+        if (positional.size() != 2) {
+            err << "usage: bronze audit --diff <old_dir_or_file> <new_dir_or_file> [--json] [--fn <name>]\n";
+            return 1;
+        }
+        PackageAuditReport rep = auditPackageDiff(positional[0], positional[1], fnFilter, moduleRoots, importMapPath);
+        out << (jsonOutput ? rep.renderJson() : rep.renderText());
+        return exitCodeFor(rep);
+    }
+
+    if (positional.size() != 1) {
+        err << "usage: bronze audit <pkg_dir_or_file> [--json] [--fn <name>]\n";
+        return 1;
+    }
+    PackageAuditReport rep = auditPackage(positional[0], fnFilter, moduleRoots, importMapPath);
+    out << (jsonOutput ? rep.renderJson() : rep.renderText());
+    return exitCodeFor(rep);
 }
 
 }  // namespace bronze::check

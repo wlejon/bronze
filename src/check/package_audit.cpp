@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <sstream>
 
 #include "lower/lower.h"
@@ -32,19 +33,6 @@ std::string shortMethodName(std::string_view fullName) {
     return (dot == std::string_view::npos) ? std::string(fullName) : std::string(fullName.substr(dot + 1));
 }
 
-std::string ownerPrefixName(std::string_view fullName) {
-    auto dot = fullName.rfind('.');
-    return (dot == std::string_view::npos) ? std::string{} : std::string(fullName.substr(0, dot));
-}
-
-std::string toLowerCopy(std::string_view sv) {
-    std::string out(sv);
-    for (char& c : out) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-    }
-    return out;
-}
-
 bool isCandidateAuditFunction(const il::Function& fn) {
     if (fn.isExternal || fn.isEntryPoint || fn.blocks.empty()) return false;
     std::string name = effectiveAuditFnName(fn);
@@ -53,14 +41,35 @@ bool isCandidateAuditFunction(const il::Function& fn) {
     return !shortMethodName(name).empty();
 }
 
+std::string auditAllowedRootForTarget(const std::string& targetPath) {
+    std::error_code ec;
+    const auto canon = std::filesystem::canonical(std::filesystem::path(targetPath), ec);
+    if (ec) return {};
+    return std::filesystem::is_regular_file(canon, ec)
+        ? canon.parent_path().generic_string()
+        : canon.generic_string();
+}
+
 bool lowerEntryFileForAudit(const std::string& path,
+                            const std::string& allowedRoot,
                             const std::vector<modules::ModuleRoot>& moduleRoots,
                             const std::string& importMapPath,
                             il::Module& outMod,
                             std::string& outErr) {
     SourceSet sources;
     DiagnosticSink diags;
-    auto astMod = modules::loadProgram(path, sources, diags, {moduleRoots, importMapPath});
+    modules::ModuleOptions mopts;
+    mopts.moduleRoots = moduleRoots;
+    mopts.importMapPath = importMapPath;
+    mopts.accessCheck = [allowedRoot, moduleRoots](const std::filesystem::path& resolved) -> std::string {
+        const std::string cand = resolved.generic_string();
+        if (!allowedRoot.empty() && isAuditPathWithinRoot(allowedRoot, cand)) return {};
+        for (const auto& mr : moduleRoots) {
+            if (isAuditPathWithinRoot(mr.target.generic_string(), cand)) return {};
+        }
+        return "package_audit: refused module import escaping package root: " + cand;
+    };
+    auto astMod = modules::loadProgram(path, sources, diags, mopts);
     if (!astMod) {
         outErr = diags.render(sources);
         return false;
@@ -193,54 +202,6 @@ std::unordered_set<uint32_t> collectPublicExportIndices(
     return pubSet;
 }
 
-bool areMorphologicalInverseNames(std::string_view encFull, std::string_view decFull) {
-    if (encFull == decFull) return false;
-    if (ownerPrefixName(encFull) != ownerPrefixName(decFull)) return false;
-    std::string a = shortMethodName(encFull);
-    std::string b = shortMethodName(decFull);
-    std::string la = toLowerCopy(a);
-    std::string lb = toLowerCopy(b);
-
-    // 1. encode<Stem> -> decode<Stem>
-    if (la.rfind("encode", 0) == 0 && lb.rfind("decode", 0) == 0 &&
-        la.substr(6) == lb.substr(6)) {
-        return true;
-    }
-    // 2. to<Stem> -> from<Stem> (non-empty Stem starting with uppercase or '_')
-    if (a.size() > 2 && b.size() > 4 && a.rfind("to", 0) == 0 && b.rfind("from", 0) == 0 &&
-        (std::isupper(static_cast<unsigned char>(a[2])) || a[2] == '_') &&
-        a.substr(2) == b.substr(4)) {
-        return true;
-    }
-    // 3. <stem> -> un<stem> or de<stem>
-    if (la.size() >= 3 && (lb == "un" + la || lb == "de" + la)) {
-        return true;
-    }
-    // 4. <X>To<Y> -> <Y>To<X>
-    auto toPosA = a.find("To");
-    auto toPosB = b.find("To");
-    if (toPosA != std::string::npos && toPosA > 0 && toPosA + 2 < a.size() &&
-        toPosB != std::string::npos && toPosB > 0 && toPosB + 2 < b.size()) {
-        std::string ax = toLowerCopy(a.substr(0, toPosA));
-        std::string ay = toLowerCopy(a.substr(toPosA + 2));
-        std::string bx = toLowerCopy(b.substr(0, toPosB));
-        std::string by = toLowerCopy(b.substr(toPosB + 2));
-        if (ax == by && ay == bx && ax != ay) return true;
-    }
-    return false;
-}
-
-bool areSiblingAgreementNames(std::string_view aFull, std::string_view bFull) {
-    if (aFull >= bFull) return false;
-    if (ownerPrefixName(aFull) != ownerPrefixName(bFull)) return false;
-    std::string a = toLowerCopy(shortMethodName(aFull));
-    std::string b = toLowerCopy(shortMethodName(bFull));
-    for (const char* sfx : {"sync", "fast", "slow", "fallback", "alt", "ref"}) {
-        if (b == a + sfx || a == b + sfx) return true;
-    }
-    return false;
-}
-
 bool areTypesRoundTripCompatible(const FunctionDocMeta& encMeta, const FunctionDocMeta& decMeta) {
     DocValType encIn = !encMeta.params.empty() ? encMeta.params[0].type : DocValType::Unknown;
     DocValType encOut = encMeta.returnType;
@@ -263,7 +224,7 @@ bool areTypesRoundTripCompatible(const FunctionDocMeta& encMeta, const FunctionD
 
 std::string formatDomainRange(int32_t dMin, int32_t dMax, bool floatMode, bool stringMode) {
     if (stringMode) return "string(len<=8)";
-    if (floatMode && dMin == INT32_MIN && dMax == INT32_MAX) return "float64";
+    if (floatMode && dMin == INT32_MIN && dMax == INT32_MAX) return "finite float64";
     if (dMin == INT32_MIN && dMax == INT32_MAX) return "int32";
     return "[" + std::to_string(dMin) + ", " + std::to_string(dMax) + "]";
 }
@@ -298,7 +259,7 @@ AuditPropertyCheck checkFunctionDomainSafety(const il::Module& mod,
                    (!docMeta.params.empty() && docMeta.params[0].type == DocValType::String);
     std::string domStr = formatDomainRange(dMin, dMax, floatMode, strMode);
     chk.formalProperty = "forall x in " + domStr + ": !throws(" + chk.functionName + "(x)) && !isNaN(" + chk.functionName + "(x))";
-    if (docMeta.hasReturnMin && !floatMode) {
+    if (docMeta.hasReturnMin) {
         chk.formalProperty += " && " + chk.functionName + "(x) >= " + std::to_string(docMeta.returnMin);
     }
 
@@ -348,6 +309,13 @@ AuditPropertyCheck checkFunctionDomainSafety(const il::Module& mod,
     BVNodeId domGuard = ctx.make_const(1, 1);
     BVNodeId seqCond = heapTable.buildBoundedSeqConstraintCond();
     if (seqCond != 0) domGuard = ctx.make_binary(BVOp::And, domGuard, seqCond, 1);
+    if (floatMode) {
+        BVNodeId expMask = ctx.make_const(0x7FF0000000000000ULL, 64);
+        for (BVNodeId a : argNodes) {
+            BVNodeId isFinite = ctx.make_binary(BVOp::Ne, ctx.make_binary(BVOp::And, a, expMask, 64), expMask, 1);
+            domGuard = ctx.make_binary(BVOp::And, domGuard, isFinite, 1);
+        }
+    }
     bool hasScalarExplicitRange = docMeta.hasExplicitRange && !floatMode && !strMode;
     if (hasScalarExplicitRange && (dMin > INT32_MIN || dMax < INT32_MAX)) {
         BVNodeId minN = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(dMin)), 64);
@@ -369,35 +337,64 @@ AuditPropertyCheck checkFunctionDomainSafety(const il::Module& mod,
         }
     }
     BVNodeId retMinFail = zero1;
-    if (docMeta.hasReturnMin && !floatMode) {
-        BVNodeId minRetN = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(docMeta.returnMin)), 64);
-        retMinFail = ctx.make_binary(BVOp::Slt, retNode, minRetN, 1);
+    if (docMeta.hasReturnMin) {
+        if (floatMode) {
+            BVNodeId minRetF = makeF64ConstNode(ctx, static_cast<double>(docMeta.returnMin));
+            retMinFail = ctx.make_binary(BVOp::FLt, retNode, minRetF, 1);
+        } else {
+            BVNodeId minRetN = ctx.make_const(static_cast<uint64_t>(static_cast<int64_t>(docMeta.returnMin)), 64);
+            retMinFail = ctx.make_binary(BVOp::Slt, retNode, minRetN, 1);
+        }
     }
-    if (tNode == zero1 && retMinFail == zero1) {
+    BVNodeId nanFail = floatMode ? ctx.make_unary(BVOp::Not, ctx.make_binary(BVOp::FEq, retNode, retNode, 1), 1) : zero1;
+    BVNodeId retFail = (nanFail == zero1) ? retMinFail
+        : (retMinFail == zero1 ? nanFail : ctx.make_binary(BVOp::Or, nanFail, retMinFail, 1));
+    if (tNode == zero1 && retFail == zero1) {
         chk.status = isBounded ? EquivStatus::Bounded : EquivStatus::Equivalent;
         chk.smtCertified = true;
-        chk.detail = "proven no-throw across all symbolic inputs in domain";
+        chk.detail = "proven no-throw and no-NaN across all symbolic inputs in domain";
         return chk;
     }
 
-    BVNodeId errOrRetFail = (retMinFail == zero1)
+    BVNodeId noThrowRetFail = (retFail == zero1)
+        ? zero1
+        : ctx.make_binary(BVOp::And, ctx.make_binary(BVOp::And, ctx.make_unary(BVOp::Not, tNode, 1), retFail, 1), domGuard, 1);
+    if (eNode != zero1 && noThrowRetFail != zero1) {
+        noThrowRetFail = ctx.make_binary(BVOp::And, noThrowRetFail, ctx.make_unary(BVOp::Not, eNode, 1), 1);
+    }
+
+    BVNodeId errOrRetFail = (retFail == zero1)
         ? tNode
-        : ctx.make_binary(BVOp::Or, tNode, ctx.make_binary(BVOp::And, ctx.make_unary(BVOp::Not, tNode, 1), retMinFail, 1), 1);
+        : ctx.make_binary(BVOp::Or, tNode, ctx.make_binary(BVOp::And, ctx.make_unary(BVOp::Not, tNode, 1), retFail, 1), 1);
     BVNodeId badCond = ctx.make_binary(BVOp::And, errOrRetFail, domGuard, 1);
     if (eNode != zero1) {
         badCond = ctx.make_binary(BVOp::And, badCond, ctx.make_unary(BVOp::Not, eNode, 1), 1);
     }
 
-    const auto satRes = solveNonzeroCertifiedFirst(ctx, badCond);
+    // Prioritize non-throwing return-value failures (NaN / @returns min) before checking throws,
+    // so an explicit guard throw on bad inputs can never mask a genuine NaN/@returns bug!
+    BVNodeId activeQuery = badCond;
+    auto satRes = (noThrowRetFail != zero1 && !hasScalarExplicitRange)
+        ? solveNonzeroCertifiedFirst(ctx, noThrowRetFail)
+        : solveNonzeroCertifiedFirst(ctx, badCond);
+    if (noThrowRetFail != zero1 && !hasScalarExplicitRange) {
+        if (satRes.outcome.status == SolveOutcome::Sat) {
+            activeQuery = noThrowRetFail;
+        } else if (satRes.outcome.status == SolveOutcome::Unsat) {
+            satRes = solveNonzeroCertifiedFirst(ctx, badCond);
+            activeQuery = badCond;
+        }
+    }
     if (satRes.outcome.status == SolveOutcome::Unsat) {
         chk.status = isBounded ? EquivStatus::Bounded : EquivStatus::Equivalent;
         chk.smtCertified = satRes.certified;
-        chk.detail = "proven no-throw inside documented domain";
+        chk.detail = "proven no-throw and no-NaN inside documented domain";
         return chk;
     }
     const SolveOutcome& sat = satRes.outcome;
     if (sat.status == SolveOutcome::Sat) {
-        if (!hasScalarExplicitRange && !docMeta.hasReturnMin) {
+        const bool isReturnBugQuery = (activeQuery == noThrowRetFail && noThrowRetFail != zero1);
+        if (!hasScalarExplicitRange && !isReturnBugQuery && !docMeta.hasReturnMin && !floatMode) {
             chk.inPreconditionBucket = true;
             chk.status = EquivStatus::Equivalent;
             chk.detail = "explicit guard throw outside unrefined type domain (precondition bucket)";
@@ -406,13 +403,13 @@ AuditPropertyCheck checkFunctionDomainSafety(const il::Module& mod,
         size_t totalVars = numParams + heapTable.varNodes().size();
         std::vector<uint64_t> model = sat.model;
         if (model.size() < totalVars) model.resize(totalVars, 0);
-        if (!floatMode) {
+        if (!floatMode && numParams > 0) {
             static constexpr int32_t kCands[] = {0, 1, -1, 47, 48, 64, 65, 96, 97, 127, 255, INT32_MAX, INT32_MIN};
             for (int32_t c : kCands) {
                 if (c < dMin || c > dMax) continue;
                 std::vector<uint64_t> tryM = model;
                 tryM[0] = static_cast<uint64_t>(static_cast<uint32_t>(c));
-                if (ctx.eval_concrete(badCond, tryM) != 0) {
+                if (ctx.eval_concrete(activeQuery, tryM) != 0) {
                     model = std::move(tryM);
                     break;
                 }
@@ -430,13 +427,20 @@ AuditPropertyCheck checkFunctionDomainSafety(const il::Module& mod,
                                            : static_cast<int64_t>(static_cast<int32_t>(model[numParams + i])));
         }
         InterpResult run = runIlFunctionConcrete(mod, fn, replayNames, replayArgs, 50000, floatMode);
-        bool violatedRetMin = docMeta.hasReturnMin && run.completed && !run.threw && (run.returnI64 < docMeta.returnMin);
-        if (run.completed && !run.threw && !violatedRetMin) {
+        if (!run.completed) {
+            chk.status = EquivStatus::Unknown;
+            chk.detail = "concrete replay did not complete";
+            return chk;
+        }
+        bool violatedNan = floatMode && !run.threw && std::isnan(run.returnNum);
+        bool violatedRetMin = docMeta.hasReturnMin && !run.threw &&
+            (floatMode ? (run.returnNum < static_cast<double>(docMeta.returnMin)) : (run.returnI64 < docMeta.returnMin));
+        if (!run.threw && !violatedRetMin && !violatedNan) {
             chk.status = EquivStatus::Unknown;
             chk.detail = "prover/replay mismatch";
             return chk;
         }
-        if (run.completed && run.threw && !hasScalarExplicitRange) {
+        if (run.threw && !hasScalarExplicitRange && !violatedNan && !violatedRetMin) {
             chk.inPreconditionBucket = true;
             chk.status = EquivStatus::Equivalent;
             chk.detail = "explicit guard throw outside unrefined type domain (precondition bucket)";
@@ -446,9 +450,21 @@ AuditPropertyCheck checkFunctionDomainSafety(const il::Module& mod,
         chk.paramNames = std::move(replayNames);
         chk.counterexampleArgs = std::move(replayArgs);
         chk.newThrows = run.threw;
-        if (violatedRetMin) {
+        if (violatedNan) {
+            chk.detail = "returns NaN on finite float64 input and confirmed by concrete replay";
+        } else if (violatedRetMin) {
             chk.expectedValue = docMeta.returnMin;
-            chk.actualValue = run.returnI64;
+            if (floatMode) {
+                if (std::isnan(run.returnNum) || run.returnNum <= -9223372036854775808.0) {
+                    chk.actualValue = INT64_MIN;
+                } else if (run.returnNum >= 9223372036854775808.0) {
+                    chk.actualValue = INT64_MAX;
+                } else {
+                    chk.actualValue = static_cast<int64_t>(run.returnNum);
+                }
+            } else {
+                chk.actualValue = run.returnI64;
+            }
             chk.detail = "return value violates documented @returns range and confirmed by concrete replay";
         } else {
             chk.detail = "throws inside documented domain";
@@ -695,11 +711,18 @@ void checkBinaryAlgebraicLaws(const il::Module& mod,
     const SolveOutcome& antiSat = antiRes.outcome;
 
     if ((docMeta.documentedAntisymmetric || docMeta.documentedCompare) && antiSat.status == SolveOutcome::Sat) {
-        int64_t aVal = !antiSat.model.empty() ? static_cast<int64_t>(static_cast<int32_t>(antiSat.model[0])) : 0;
-        int64_t bVal = (antiSat.model.size() >= 2) ? static_cast<int64_t>(static_cast<int32_t>(antiSat.model[1])) : 0;
+        int64_t aVal = !antiSat.model.empty()
+            ? (floatMode ? static_cast<int64_t>(antiSat.model[0])
+                         : static_cast<int64_t>(static_cast<int32_t>(antiSat.model[0])))
+            : 0;
+        int64_t bVal = (antiSat.model.size() >= 2)
+            ? (floatMode ? static_cast<int64_t>(antiSat.model[1])
+                         : static_cast<int64_t>(static_cast<int32_t>(antiSat.model[1])))
+            : 0;
         InterpResult rAB = runIlFunctionConcrete(mod, fn, {"a", "b"}, {aVal, bVal}, 50000, floatMode);
         InterpResult rBA = runIlFunctionConcrete(mod, fn, {"a", "b"}, {bVal, aVal}, 50000, floatMode);
-        if (rAB.completed && rBA.completed && !rAB.threw && !rBA.threw && rAB.returnI64 != -rBA.returnI64) {
+        const bool diverged = floatMode ? (rAB.returnNum != -rBA.returnNum) : (rAB.returnI64 != -rBA.returnI64);
+        if (rAB.completed && rBA.completed && !rAB.threw && !rBA.threw && diverged) {
             AuditPropertyCheck chk;
             chk.functionName = fnName;
             chk.propertyKind = "compare-antisymmetry";
@@ -727,20 +750,25 @@ PackageAuditReport auditPackage(const std::string& targetPath,
     std::map<std::string, FunctionDocMeta> docMeta;
     std::string err;
     if (!discoverPackageAuditTarget(targetPath, report.packageName, report.packageVersion, entryFiles, docMeta, err)) {
+        report.loadFailed = true;
+        report.loadError = err;
         report.unknownCount = 1;
         report.unknownReasons[err] = 1;
         return report;
     }
     report.entryPath = entryFiles.front();
 
+    const std::string allowedRoot = auditAllowedRootForTarget(targetPath);
     std::vector<il::Module> loadedModules;
     for (const std::string& ef : entryFiles) {
         il::Module m;
         std::string loadErr;
-        if (lowerEntryFileForAudit(ef, moduleRoots, importMapPath, m, loadErr)) {
+        if (lowerEntryFileForAudit(ef, allowedRoot, moduleRoots, importMapPath, m, loadErr)) {
             loadedModules.push_back(std::move(m));
             if (loadedModules.size() >= 8) break;
         } else if (loadedModules.empty() && ef == entryFiles.back()) {
+            report.loadFailed = true;
+            report.loadError = loadErr.empty() ? "module load/lower failed" : loadErr;
             report.unknownCount = 1;
             report.unknownReasons["module load/lower failed"] = 1;
             return report;
@@ -860,6 +888,8 @@ PackageAuditReport auditPackageDiff(const std::string& oldTargetPath,
     std::map<std::string, FunctionDocMeta> oldDoc, newDoc;
     if (!discoverPackageAuditTarget(oldTargetPath, report.packageName, report.packageVersion, oldEntries, oldDoc, err) ||
         !discoverPackageAuditTarget(newTargetPath, newPkgName, newPkgVer, newEntries, newDoc, err)) {
+        report.loadFailed = true;
+        report.loadError = err;
         report.unknownCount = 1;
         report.unknownReasons[err] = 1;
         return report;
@@ -867,22 +897,26 @@ PackageAuditReport auditPackageDiff(const std::string& oldTargetPath,
     report.entryPath = oldEntries.front();
     report.secondEntryPath = newPkgName + "@" + newPkgVer;
 
+    const std::string oldAllowedRoot = auditAllowedRootForTarget(oldTargetPath);
+    const std::string newAllowedRoot = auditAllowedRootForTarget(newTargetPath);
     il::Module oldMod, newMod;
     bool oldLoaded = false, newLoaded = false;
     for (const std::string& ef : oldEntries) {
-        if (lowerEntryFileForAudit(ef, moduleRoots, importMapPath, oldMod, err)) {
+        if (lowerEntryFileForAudit(ef, oldAllowedRoot, moduleRoots, importMapPath, oldMod, err)) {
             report.entryPath = ef;
             oldLoaded = true;
             break;
         }
     }
     for (const std::string& ef : newEntries) {
-        if (lowerEntryFileForAudit(ef, moduleRoots, importMapPath, newMod, err)) {
+        if (lowerEntryFileForAudit(ef, newAllowedRoot, moduleRoots, importMapPath, newMod, err)) {
             newLoaded = true;
             break;
         }
     }
     if (!oldLoaded || !newLoaded) {
+        report.loadFailed = true;
+        report.loadError = err.empty() ? "diff module load/lower failed" : err;
         report.unknownCount = 1;
         report.unknownReasons["diff module load/lower failed"] = 1;
         return report;
@@ -946,48 +980,6 @@ PackageAuditReport auditPackageDiff(const std::string& oldTargetPath,
     }
 
     return report;
-}
-
-int runAuditCli(int argc, char** argv, std::ostream& out, std::ostream& err) {
-    bool diffMode = false;
-    bool jsonOutput = false;
-    std::string fnFilter;
-    std::vector<std::string> positional;
-    std::vector<modules::ModuleRoot> moduleRoots;
-    std::string importMapPath;
-
-    for (int i = 2; i < argc; ++i) {
-        std::string arg = argv[i];
-        if (arg == "--diff") diffMode = true;
-        else if (arg == "--json") jsonOutput = true;
-        else if (arg == "--fn" && i + 1 < argc) fnFilter = argv[++i];
-        else if (arg.rfind("--fn=", 0) == 0) fnFilter = arg.substr(5);
-        else if (arg == "--module-root" && i + 1 < argc) {
-            std::string val = argv[++i];
-            auto eq = val.find('=');
-            if (eq != std::string::npos) moduleRoots.push_back({val.substr(0, eq), val.substr(eq + 1)});
-        } else if (arg == "--import-map" && i + 1 < argc) importMapPath = argv[++i];
-        else if (!arg.empty() && arg[0] != '-') positional.push_back(arg);
-        else { err << "error: unknown audit option: " << arg << "\n"; return 1; }
-    }
-
-    if (diffMode) {
-        if (positional.size() < 2) {
-            err << "usage: bronze audit --diff <old_dir_or_file> <new_dir_or_file> [--json] [--fn <name>]\n";
-            return 1;
-        }
-        PackageAuditReport rep = auditPackageDiff(positional[0], positional[1], fnFilter, moduleRoots, importMapPath);
-        out << (jsonOutput ? rep.renderJson() : rep.renderText());
-        return (rep.counterexampleCount > 0) ? 1 : 0;
-    }
-
-    if (positional.empty()) {
-        err << "usage: bronze audit <pkg_dir_or_file> [--json] [--fn <name>]\n";
-        return 1;
-    }
-    PackageAuditReport rep = auditPackage(positional[0], fnFilter, moduleRoots, importMapPath);
-    out << (jsonOutput ? rep.renderJson() : rep.renderText());
-    return (rep.counterexampleCount > 0) ? 1 : 0;
 }
 
 }  // namespace bronze::check
