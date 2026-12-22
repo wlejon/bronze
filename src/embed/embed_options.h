@@ -30,11 +30,15 @@ namespace bronze::embed {
 // code.
 BRONZE_EMBED_API std::optional<std::string> firstKeyNotIn(Value obj, std::span<const std::string_view> known);
 
+// Throws the TypeError Options does when `obj` has a key that is not in `known`:
+// for a function that shares its option readers, or its names, with others.
+BRONZE_EMBED_API void requireKnownKeys(Value obj, std::string_view fn, std::span<const std::string_view> known);
+
 class Options {
 public:
     Options(Value opts, std::string_view fn, std::initializer_list<std::string_view> known)
         : obj_(opts), fn_(fn), known_(known) {
-        if (auto key = firstKeyNotIn(opts, known_)) throwUnknown(*key);
+        requireKnownKeys(opts, fn_, known_);
     }
 
     // The object itself, for a value that is handed on whole.
@@ -70,17 +74,6 @@ private:
             if (k == key) return;
         }
         throwError(fn_ + ": reads option '" + std::string(key) + "' without declaring it");
-    }
-    [[noreturn]] void throwUnknown(const std::string& key) const {
-        std::string msg = fn_ + ": no option '" + key + "'";
-        const char* sep = " (it takes ";
-        for (std::string_view k : known_) {
-            msg += sep;
-            msg += k;
-            sep = ", ";
-        }
-        if (!known_.empty()) msg += ")";
-        throwTypeError(msg);
     }
 
     Persistent obj_;

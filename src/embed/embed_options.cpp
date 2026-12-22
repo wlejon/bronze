@@ -35,4 +35,18 @@ std::optional<std::string> firstKeyNotIn(Value obj, std::span<const std::string_
     return std::nullopt;
 }
 
+void requireKnownKeys(Value obj, std::string_view fn, std::span<const std::string_view> known) {
+    const auto key = firstKeyNotIn(obj, known);
+    if (!key) return;
+    std::string msg = std::string(fn) + ": no option '" + *key + "'";
+    const char* sep = " (it takes ";
+    for (std::string_view k : known) {
+        msg += sep;
+        msg += k;
+        sep = ", ";
+    }
+    if (!known.empty()) msg += ")";
+    throwTypeError(msg);
+}
+
 }  // namespace bronze::embed
