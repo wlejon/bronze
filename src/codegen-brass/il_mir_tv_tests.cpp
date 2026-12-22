@@ -15,11 +15,23 @@
 #include <brass/mir/module.hpp>
 #include <brass/verify/sat_proof.hpp>
 
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 using namespace bronze;
 
@@ -457,3 +469,315 @@ TEST_CASE("Formal Bronze IL == Brass MIR Lowering TV: certified il2mir with LRAT
         CHECK_MESSAGE(check::verifyIlToBrassMirCertificate(ilMod, *ilFn, *mirFn, cert, rawOpts, &err), err.c_str());
     }
 }
+
+TEST_CASE("Formal Bronze IL == Brass MIR Expanded Corpus: CFG diamonds, switch, short-circuit, bitwise shifts, Math.imul/clz32") {
+    constexpr const char* kExpandedJs = R"JS(
+function ternary_clamp(a, b) {
+    const x = a | 0;
+    const y = b | 0;
+    return x < y ? x : y;
+}
+
+function logic_chain(a, b) {
+    const x = a | 0;
+    const y = b | 0;
+    return (x > 0 && y > 0) ? ((x + y) | 0) : (x || y);
+}
+
+function nullish_coalesce(a, b) {
+    const t = (a === 0) ? null : ((a < 0) ? undefined : a);
+    return t ?? (b | 0);
+}
+
+function bool_ops(a, b) {
+    return !(a < b) && (a !== b);
+}
+
+function multi_branch(a, b) {
+    const x = a | 0;
+    const y = b | 0;
+    if (x < -10) return (x ^ y) | 0;
+    else if (x < 0) return (x & y) | 0;
+    else if (x < 10) return (x | y) | 0;
+    else return (x - y) | 0;
+}
+
+function switch_dispatch(a, b) {
+    const x = b | 0;
+    switch (a & 3) {
+        case 0: return (x + 1) | 0;
+        case 1: return (x - 1) | 0;
+        case 2: return (~x) | 0;
+        default: return (x ^ 0x55) | 0;
+    }
+}
+
+function shifts_const_and_not(a, b) {
+    const x = a | 0;
+    const y = b | 0;
+    return (((x << 3) ^ (y >> 2) ^ (x >>> 1) ^ (~y)) | 0);
+}
+
+function var_shift_left(a, b) {
+    const x = a | 0;
+    const s = b & 7;
+    return (x << s) | 0;
+}
+
+function var_shift_arith_right(a, b) {
+    const x = a | 0;
+    const s = b & 7;
+    return (x >> s) | 0;
+}
+
+function ushr_positive(a, b) {
+    return (a >>> (b & 31));
+}
+
+function abs_sign_branch(a, b) {
+    const x = a | 0;
+    const y = b | 0;
+    const mag = x < 0 ? ((-x) | 0) : x;
+    return (mag ^ (y >>> 1)) | 0;
+}
+
+function strict_loose_eq(a, b) {
+    return (a === b) === (a == b);
+}
+
+function nested_diamond_loop(a, b) {
+    const n = a & 3;
+    const y = b | 0;
+    let acc = 0;
+    for (let i = 0; i < n; i = (i + 1) | 0) {
+        if ((i & 1) === 0) acc = (acc + y) | 0;
+        else acc = (acc ^ i) | 0;
+    }
+    return acc;
+}
+)JS";
+
+    il::Module preMod;
+    REQUIRE(lowerSourceToIl(kExpandedJs, preMod));
+    il::Module postMod = preMod;
+    REQUIRE(optimizeIlModule(postMod));
+    auto mirModUnopt = translateIlToBrassMir(postMod, false);
+    auto mirModOpt = translateIlToBrassMir(postMod, true);
+
+    check::CertifiedIlTvOptions opts;
+    opts.floatMode = true;
+    opts.rawNoRewrite = false;
+    opts.preferLratOnly = true;
+    opts.retainSatProof = true;
+
+    const char* fns[] = {
+        "ternary_clamp", "logic_chain", "nullish_coalesce", "bool_ops",
+        "multi_branch", "switch_dispatch", "shifts_const_and_not",
+        "var_shift_left", "var_shift_arith_right", "ushr_positive",
+        "abs_sign_branch", "strict_loose_eq", "nested_diamond_loop"
+    };
+    for (const char* fname : fns) {
+        const il::Function* preFn = findIlFn(preMod, fname);
+        const il::Function* postFn = findIlFn(postMod, fname);
+        REQUIRE(preFn != nullptr);
+        REQUIRE(postFn != nullptr);
+
+        auto passCert = check::proveIlPassEquivCertified(preMod, *preFn, postMod, *postFn, opts);
+        if (!passCert.is_equivalent()) {
+            std::cerr << "[expanded IL pass] " << fname << " -> " << passCert.equiv.diagnostic << "\n";
+        }
+        CHECK(passCert.is_equivalent());
+        std::string perr;
+        CHECK_MESSAGE(check::verifyIlPassCertificate(preMod, *preFn, postMod, *postFn, passCert, opts, &perr),
+                      perr.c_str());
+
+        for (const brass::Module* mirMod : {mirModUnopt.get(), mirModOpt.get()}) {
+            const brass::Function* mirFn = findMirFn(*mirMod, *postFn);
+            REQUIRE(mirFn != nullptr);
+            auto mirCert = check::proveIlToBrassMirEquivCertified(postMod, *postFn, *mirFn, opts);
+            if (!mirCert.is_equivalent()) {
+                std::cerr << "[expanded IL==MIR] " << fname << " (mirOpt=" << (mirMod == mirModOpt.get())
+                          << ") status=" << static_cast<int>(mirCert.equiv.status)
+                          << " -> " << mirCert.equiv.diagnostic << "\n";
+            }
+            CHECK(mirCert.is_equivalent());
+            std::string merr;
+            CHECK_MESSAGE(check::verifyIlToBrassMirCertificate(postMod, *postFn, *mirFn, mirCert, opts, &merr),
+                          merr.c_str());
+        }
+    }
+
+    // Negative check: non-primitive `global.get Math` (e.g. Math.imul) is rejected fail-closed as Unsupported.
+    {
+        il::Module mMod;
+        REQUIRE(lowerSourceToIl("function g(a, b) { return Math.imul(a | 0, b | 0); }", mMod));
+        const il::Function* gFn = findIlFn(mMod, "g");
+        REQUIRE(gFn != nullptr);
+        CHECK(check::proveIlPassEquivCertified(mMod, *gFn, mMod, *gFn, opts).equiv.status ==
+              brass::verify::EquivStatus::Unsupported);
+    }
+}
+
+#if defined(BRONZE_CLI_PATH)
+namespace {
+
+struct ScopedCliTempDir {
+    std::filesystem::path path;
+    explicit ScopedCliTempDir(const std::string& tag) {
+        static std::atomic<uint64_t> counter{0};
+#if defined(_WIN32)
+        const uint64_t pid = static_cast<uint64_t>(_getpid());
+#else
+        const uint64_t pid = static_cast<uint64_t>(getpid());
+#endif
+        path = std::filesystem::temp_directory_path() /
+               ("bronze_vl_" + tag + "_" + std::to_string(pid) + "_" +
+                std::to_string(counter.fetch_add(1, std::memory_order_relaxed)));
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+        std::filesystem::create_directories(path, ec);
+        REQUIRE(!ec);
+    }
+    ~ScopedCliTempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+std::string quoteCliArg(const std::string& s) {
+#if defined(_WIN32)
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"') out += "\\\"";
+        else out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+#else
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') out += "'\\''";
+        else out.push_back(c);
+    }
+    out.push_back('\'');
+    return out;
+#endif
+}
+
+int runCliExit(std::string cmd) {
+#if defined(_WIN32)
+    cmd = "\"" + cmd + " >NUL 2>&1\"";
+#else
+    cmd += " >/dev/null 2>&1";
+#endif
+    int rc = std::system(cmd.c_str());
+    if (rc < 0) return -1;
+#if !defined(_WIN32)
+    return WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
+#else
+    return rc;
+#endif
+}
+
+}  // namespace
+
+TEST_CASE("Formal Bronze CLI: verify-lowering exports certified LRAT proof bundles and fails closed on errors") {
+    ScopedCliTempDir tmp("cli");
+    auto jsFile = tmp.path / "sample.js";
+    auto unsupFile = tmp.path / "unsup.js";
+    auto bundleDir = tmp.path / "bundle";
+    auto jsonOutFile = tmp.path / "report.json";
+    {
+        std::ofstream f(jsFile, std::ios::binary);
+        REQUIRE(f.is_open());
+        f << "function clamp(a, b) { const x = a | 0, y = b | 0; return x < y ? x : y; }\n"
+             "function mix(a, b) { return ((a | 0) ^ ((b | 0) >>> 1)) | 0; }\n";
+    }
+    {
+        std::ofstream f(unsupFile, std::ios::binary);
+        REQUIRE(f.is_open());
+        f << "function bad() { return 'non_primitive_string_literal'; }\n";
+    }
+
+    const std::string cli = quoteCliArg(BRONZE_CLI_PATH);
+
+    // 1) Full certified lowering + LRAT proof bundle export
+    CHECK_EQ(runCliExit(cli + " verify-lowering " + quoteCliArg(jsFile.string()) +
+                        " --mir-opts --emit-proof-bundle=" + quoteCliArg(bundleDir.string())),
+             0);
+    REQUIRE(std::filesystem::exists(bundleDir / "manifest.json"));
+    std::string manifestText;
+    {
+        std::ifstream mf(bundleDir / "manifest.json", std::ios::binary);
+        std::ostringstream ss;
+        ss << mf.rdbuf();
+        manifestText = ss.str();
+    }
+    CHECK(manifestText.find("\"format\": \"brass-proof-bundle-v1\"") != std::string::npos);
+    CHECK(manifestText.find("\"stage\": \"bronze_il_pass\"") != std::string::npos);
+    CHECK(manifestText.find("\"stage\": \"bronze_il_to_brass_mir\"") != std::string::npos);
+    CHECK(manifestText.find("\"cert_kind\": \"LratSatProof\"") != std::string::npos);
+
+    // 2) Filtered --fn + --domain + --json produces valid JSON summary
+    {
+        std::string cmd = cli + " verify-lowering " + quoteCliArg(jsFile.string()) +
+                          " --fn clamp --domain -100:100 --json > " + quoteCliArg(jsonOutFile.string()) +
+                          " 2>/dev/null";
+#if defined(_WIN32)
+        cmd = "\"" + cli + " verify-lowering " + quoteCliArg(jsFile.string()) +
+              " --fn clamp --domain -100:100 --json > " + quoteCliArg(jsonOutFile.string()) + " 2>NUL\"";
+#endif
+        int rc = std::system(cmd.c_str());
+#if !defined(_WIN32)
+        CHECK_EQ(WIFEXITED(rc) ? WEXITSTATUS(rc) : -1, 0);
+#else
+        CHECK_EQ(rc, 0);
+#endif
+        std::ifstream jf(jsonOutFile, std::ios::binary);
+        std::ostringstream ss;
+        ss << jf.rdbuf();
+        const std::string j = ss.str();
+        CHECK(j.find("\"ok\":true") != std::string::npos);
+        CHECK(j.find("\"name\":\"clamp\"") != std::string::npos);
+        CHECK(j.find("\"ilMirRechecked\":true") != std::string::npos);
+    }
+
+    // 3) Failing file invalidates pre-existing manifest.json and exits 1
+    CHECK_EQ(runCliExit(cli + " verify-lowering " + quoteCliArg(unsupFile.string()) +
+                        " --emit-proof-bundle=" + quoteCliArg(bundleDir.string())),
+             1);
+    CHECK_FALSE(std::filesystem::exists(bundleDir / "manifest.json"));
+
+    // 4) Invalid CLI options fail closed with exit 1, and --json emits valid JSON on early errors
+    CHECK_EQ(runCliExit(cli + " verify-lowering " + quoteCliArg(jsFile.string()) + " --fn nonexistent"), 1);
+    CHECK_EQ(runCliExit(cli + " verify-lowering " + quoteCliArg(jsFile.string()) + " --fn \"\""), 1);
+    CHECK_EQ(runCliExit(cli + " verify-lowering " + quoteCliArg(jsFile.string()) + " --fn clamp --fn mix"), 1);
+    CHECK_EQ(runCliExit(cli + " verify-lowering " + quoteCliArg(jsFile.string()) + " --domain 50:10"), 1);
+    CHECK_EQ(runCliExit(cli + " verify-lowering " + quoteCliArg(jsFile.string()) + " --domain 0:10 --domain 0:20"), 1);
+    CHECK_EQ(runCliExit(cli + " verify-lowering " + quoteCliArg(jsFile.string()) + " --emit-proof-bundle="), 1);
+    CHECK_EQ(runCliExit(cli + " verify-lowering " + quoteCliArg(jsFile.string()) + " --emit-proof-bundle --json"), 1);
+    CHECK_EQ(runCliExit(cli + " verify-lowering " + quoteCliArg(jsFile.string()) + " --unknown-flag"), 1);
+    CHECK_EQ(runCliExit(cli + " verify-lowering --help"), 0);
+    {
+        auto errJsonFile = tmp.path / "err.json";
+        std::string cmd = cli + " verify-lowering " + quoteCliArg((tmp.path / "missing.js").string()) +
+                          " --json > " + quoteCliArg(errJsonFile.string()) + " 2>/dev/null";
+#if defined(_WIN32)
+        cmd = "\"" + cli + " verify-lowering " + quoteCliArg((tmp.path / "missing.js").string()) +
+              " --json > " + quoteCliArg(errJsonFile.string()) + " 2>NUL\"";
+#endif
+        int rc = std::system(cmd.c_str());
+#if !defined(_WIN32)
+        CHECK_EQ(WIFEXITED(rc) ? WEXITSTATUS(rc) : -1, 1);
+#else
+        CHECK_EQ(rc, 1);
+#endif
+        std::ifstream jf(errJsonFile, std::ios::binary);
+        std::ostringstream ss;
+        ss << jf.rdbuf();
+        const std::string j = ss.str();
+        CHECK(j.find("\"ok\":false") != std::string::npos);
+        CHECK(j.find("\"error\":") != std::string::npos);
+    }
+}
+#endif

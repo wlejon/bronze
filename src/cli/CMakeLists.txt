@@ -1,4 +1,4 @@
-add_library(bronze_cli STATIC driver.cpp driver_build_cache.cpp driver_merge_feedback.cpp link.cpp driver_helpers.cpp tfb_inspect.cpp inspect_cmd.cpp)
+add_library(bronze_cli STATIC driver.cpp driver_build_cache.cpp driver_merge_feedback.cpp link.cpp driver_helpers.cpp tfb_inspect.cpp inspect_cmd.cpp verify_lowering_cmd.cpp)
 add_library(bronze::cli ALIAS bronze_cli)
 target_include_directories(bronze_cli PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
@@ -20,4 +20,11 @@ if(MSVC)
     # near 7,000 frames before the runtime's stack-limit check turns it
     # into a RangeError.
     target_link_options(bronze PRIVATE /STACK:8388608)
+endif()
+
+if(TARGET bronze_il_mir_tv_tests)
+    target_compile_definitions(bronze_il_mir_tv_tests PRIVATE
+        BRONZE_CLI_PATH="$<TARGET_FILE:bronze>"
+    )
+    add_dependencies(bronze_il_mir_tv_tests bronze)
 endif()

@@ -345,10 +345,10 @@ BVNodeId evalFloatToInt32Node(BVContext& ctx, BVNodeId f64) {
                 const brass::verify::BVNode a = ctx.nodes()[n.a];
                 if (a.width == 32) return n.a;
                 if (a.width > 0 && a.width < 32) return ctx.make_sext(n.a, 32 - a.width);
-                if (a.width == 64 && a.op == BVOp::SExt && a.a < ctx.nodes().size()) {
+                if (a.width == 64 && (a.op == BVOp::SExt || a.op == BVOp::ZExt) && a.a < ctx.nodes().size()) {
                     const uint32_t iw = ctx.nodes()[a.a].width;
                     if (iw == 32) return a.a;
-                    if (iw > 0 && iw < 32) return ctx.make_sext(a.a, 32 - iw);
+                    if (iw > 0 && iw < 32) return a.op == BVOp::SExt ? ctx.make_sext(a.a, 32 - iw) : ctx.make_zext(a.a, 32 - iw);
                 }
             }
             if (n.op == BVOp::Ite) {
@@ -361,11 +361,13 @@ BVNodeId evalFloatToInt32Node(BVContext& ctx, BVNodeId f64) {
         if (exact32 != UINT32_MAX) return exact32;
         if (f64 < ctx.nodes().size()) {
             const brass::verify::BVNode n = ctx.nodes()[f64];
+            if (n.op == BVOp::FNeg && n.width == 64) {
+                if (BVNodeId a32 = extractI32(extractI32, n.a, 8); a32 != UINT32_MAX) return ctx.make_unary(BVOp::Neg, a32, 32);
+            }
             if ((n.op == BVOp::FAdd || n.op == BVOp::FSub) && n.width == 64) {
                 BVNodeId a32 = extractI32(extractI32, n.a, 8), b32 = extractI32(extractI32, n.b, 8);
-                if (a32 != UINT32_MAX && b32 != UINT32_MAX) {
+                if (a32 != UINT32_MAX && b32 != UINT32_MAX)
                     return ctx.make_binary(n.op == BVOp::FAdd ? BVOp::Add : BVOp::Sub, a32, b32, 32);
-                }
             }
         }
     }

@@ -27,6 +27,7 @@
 #include "cli/run.h"
 #include "cli/tfb_inspect.h"
 #include "cli/usage.h"
+#include "cli/verify_lowering_cmd.h"
 #include "codegen/backend.h"
 #include "codegen-brass/brass_backend.h"
 #include "codegen-brass/codegen_report.h"
@@ -692,6 +693,7 @@ int runDriver(int argc, char** argv) {
     }
 
     if (command == "prove-equiv") return dispatchProveEquivArgs(argc, argv);
+    if (command == "verify-lowering") return dispatchVerifyLoweringArgs(argc, argv);
     if (command == "synth-tests") return dispatchSynthTestsArgs(argc, argv);
     if (command == "tfb-inspect") return dispatchTfbInspectArgs(argc, argv);
     if (command == "inspect") return dispatchInspectArgs(argc, argv);
