@@ -147,7 +147,10 @@ else()
 endif()
 
 if(BRONZE_BUILD_TESTS)
-    add_executable(bronze_il_mir_tv_tests il_mir_tv_tests.cpp)
+    add_executable(bronze_il_mir_tv_tests
+        il_mir_tv_tests.cpp
+        il_mir_tv_math_calls_tests.cpp
+    )
     target_link_libraries(bronze_il_mir_tv_tests PRIVATE
         bronze::check
         bronze::codegen_brass

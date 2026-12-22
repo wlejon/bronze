@@ -45,6 +45,10 @@ bool runGuardStrengthening(JobContext& ctx);
 
 bool runValueWalk(JobContext& ctx);
 
+// Deterministic pinned-Math lowering (pinned_math.cpp): rewrites provably-numeric
+// `Math.{imul,abs,floor,ceil,min,max}` calls into `math.*` when `module.mathPinned`.
+bool runPinnedMathLowering(JobContext& ctx);
+
 // Job 4 (licm.cpp): loop-invariant code motion, guards included.
 bool runLoopHoisting(JobContext& ctx);
 // Job 4b (masked_bounds.cpp): hoist small masked `in.bounds` checks to preheaders.

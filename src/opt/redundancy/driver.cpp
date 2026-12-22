@@ -46,6 +46,7 @@ constexpr size_t kMinInstructionsPerThread = 20000;
 bool runCleanup(JobContext& ctx) {
     bool changed = redundancy::runGuardStrengthening(ctx);
     changed |= redundancy::runBoundsWidening(ctx);
+    changed |= redundancy::runPinnedMathLowering(ctx);
     changed |= redundancy::runValueWalk(ctx);
     changed |= redundancy::runDeadStores(ctx);
     changed |= redundancy::runDeadCode(ctx);

@@ -209,8 +209,7 @@ bool evalGlobalMethodCallSymbolic(BVContext& ctx,
                 return true;
             }
             if (floatMode) {
-                outVal = (method == "ceil") ? evalFloatCeilSymbolic(ctx, opVals[1])
-                                            : evalFloatFloorSymbolic(ctx, opVals[1]);
+                outVal = ctx.make_unary((method == "ceil") ? BVOp::FCeil : BVOp::FFloor, opVals[1], 64);
                 return true;
             }
             outVal = evalFloorOrCeilSymbolic(ctx, heap, operands[1], opVals[1], method == "ceil",

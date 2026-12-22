@@ -607,9 +607,10 @@ function nested_diamond_loop(a, b) {
         }
     }
 
-    // M34: Pure `Math.*` intrinsics (e.g. Math.imul) now certify in Stage 2 (IL pass TV)
-    // while Stage 3 (IL -> MIR) remains fail-closed Unsupported when lowered via runtime helpers,
-    // and non-Math globals (`globalThis.foo`) remain fail-closed Unsupported in Stage 2.
+    // M36: Pinned `Math.imul` now certifies end-to-end across BOTH Stage 2 (IL pass TV)
+    // and Stage 3 (Bronze IL == Brass MIR), while unmodeled transcendentals (`Math.sin`)
+    // remain fail-closed Unsupported in Stage 3 and non-Math globals (`globalThis.foo`)
+    // remain fail-closed Unsupported in Stage 2.
     {
         il::Module mMod;
         REQUIRE(lowerSourceToIl("function g(a, b) { return Math.imul(a | 0, b | 0); }", mMod));
@@ -628,7 +629,22 @@ function nested_diamond_loop(a, b) {
         auto mMir = translateIlToBrassMir(mModOpt, false);
         const brass::Function* gMir = findMirFn(*mMir, *gPost);
         REQUIRE(gMir != nullptr);
-        CHECK(check::proveIlToBrassMirEquivCertified(mModOpt, *gPost, *gMir, opts).equiv.status ==
+        auto mathMirCert = check::proveIlToBrassMirEquivCertified(mModOpt, *gPost, *gMir, opts);
+        CHECK(mathMirCert.is_equivalent());
+        std::string mmerr;
+        CHECK_MESSAGE(check::verifyIlToBrassMirCertificate(mModOpt, *gPost, *gMir, mathMirCert, opts, &mmerr),
+                      mmerr.c_str());
+
+        il::Module sinMod;
+        REQUIRE(lowerSourceToIl("function g_sin(a) { return Math.sin(a | 0); }", sinMod));
+        il::Module sinModOpt = sinMod;
+        REQUIRE(optimizeIlModule(sinModOpt));
+        const il::Function* sinPost = findIlFn(sinModOpt, "g_sin");
+        REQUIRE(sinPost != nullptr);
+        auto sinMir = translateIlToBrassMir(sinModOpt, false);
+        const brass::Function* sinMirFn = findMirFn(*sinMir, *sinPost);
+        REQUIRE(sinMirFn != nullptr);
+        CHECK(check::proveIlToBrassMirEquivCertified(sinModOpt, *sinPost, *sinMirFn, opts).equiv.status ==
               brass::verify::EquivStatus::Unsupported);
 
         il::Module gMod;

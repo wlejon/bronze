@@ -163,12 +163,12 @@ bool JsAstSymExec::evalMathIntrinsic(const std::string& method,
     }
     if (method == "floor") {
         if (args.empty()) { out = makeNum(nan64); return true; }
-        out = makeNum(evalFloatFloorSymbolic(ctx_, toNumber(args[0])));
+        out = makeNum(ctx_.make_unary(BVOp::FFloor, toNumber(args[0]), 64));
         return true;
     }
     if (method == "ceil") {
         if (args.empty()) { out = makeNum(nan64); return true; }
-        out = makeNum(evalFloatCeilSymbolic(ctx_, toNumber(args[0])));
+        out = makeNum(ctx_.make_unary(BVOp::FCeil, toNumber(args[0]), 64));
         return true;
     }
     if (method == "round") {

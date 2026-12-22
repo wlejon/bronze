@@ -10,6 +10,24 @@ using brass::verify::BVContext;
 using brass::verify::BVNodeId;
 using brass::verify::BVOp;
 
+namespace {
+
+il::Type ilValueStaticType(const il::Function& fn, il::ValueId id) {
+    if (id == il::kNoValue) return il::Type::Void;
+    if (id < fn.params.size()) return fn.params[id].type;
+    for (const auto& blk : fn.blocks) {
+        for (const auto& p : blk.params) {
+            if (p.id == id) return p.type;
+        }
+        for (const auto& ins : blk.instructions) {
+            if (ins.result == id) return ins.type;
+        }
+    }
+    return il::Type::Void;
+}
+
+}  // namespace
+
 SymbolicIlBuilder::InstStep SymbolicIlBuilder::evalPropOrConstInst(const il::Function& fn,
                                                                    const il::Instruction& inst,
                                                                    SymState& state,
@@ -60,7 +78,215 @@ SymbolicIlBuilder::InstStep SymbolicIlBuilder::evalPropOrConstInst(const il::Fun
                 }
                 case Op::ToInt32:
                     state.values[inst.result] = toSInt32In64(inst.operands.empty() ? zero64_ : getVal(state, inst.operands[0]));
+                    setKind(state, inst.result, kindConst(kKindNumber));
                     break;
+                case Op::UnboxF64:
+                case Op::I32ToF64: {
+                    if (!floatMode_ || inst.operands.empty()) {
+                        out = {false, "unbox.f64/i32.to.f64 requires floatMode", false, zero64_, {}, {}, zero1_};
+                        return InstStep::Return;
+                    }
+                    const il::Type opTy = ilValueStaticType(fn, inst.operands[0]);
+                    const BVNodeId k = effKind(state, inst.operands[0]);
+                    const auto& kn = ctx_.nodes()[k];
+                    if (!(kn.op == BVOp::Const && kn.imm == kKindNumber)) {
+                        out = {false, "unbox.f64/i32.to.f64 requires known-Number operand", false, zero64_, {}, {}, zero1_};
+                        return InstStep::Return;
+                    }
+                    if (inst.op == Op::UnboxF64 && opTy != il::Type::Dynamic) {
+                        out = {false, "unbox.f64 requires Dynamic operand type", false, zero64_, {}, {}, zero1_};
+                        return InstStep::Return;
+                    }
+                    if (inst.op == Op::I32ToF64 && opTy != il::Type::I32) {
+                        out = {false, "i32.to.f64 requires I32 operand type", false, zero64_, {}, {}, zero1_};
+                        return InstStep::Return;
+                    }
+                    state.values[inst.result] = toBV64(getVal(state, inst.operands[0]));
+                    setKind(state, inst.result, kindConst(kKindNumber));
+                    state.undefValues.erase(inst.result);
+                    break;
+                }
+                case Op::UnboxI32: {
+                    if (inst.operands.empty()) {
+                        out = {false, "unbox.i32 missing operand", false, zero64_, {}, {}, zero1_};
+                        return InstStep::Return;
+                    }
+                    const il::Type opTy = ilValueStaticType(fn, inst.operands[0]);
+                    if (opTy != il::Type::Dynamic && opTy != il::Type::F64) {
+                        out = {false, "unbox.i32 requires Dynamic or F64 operand type", false, zero64_, {}, {}, zero1_};
+                        return InstStep::Return;
+                    }
+                    const BVNodeId k = effKind(state, inst.operands[0]);
+                    const auto& kn = ctx_.nodes()[k];
+                    if (!(kn.op == BVOp::Const && kn.imm == kKindNumber)) {
+                        out = {false, "unbox.i32 requires known-Number operand", false, zero64_, {}, {}, zero1_};
+                        return InstStep::Return;
+                    }
+                    if (floatMode_) {
+                        // Matches il2mir: trunc.i32(fptosi.i64(x)) — distinct from JS ToInt32
+                        // for out-of-range doubles so unsound ToInt32->UnboxI32 rewrites are caught.
+                        BVNodeId a = toBV64(getVal(state, inst.operands[0]));
+                        BVNodeId i64v = ctx_.make_unary(BVOp::FpToSi, a, 64);
+                        BVNodeId i32v = ctx_.make_extract(i64v, 31, 0);
+                        state.values[inst.result] = ctx_.make_unary(BVOp::SiToFp, i32v, 64);
+                    } else {
+                        state.values[inst.result] = toSInt32In64(getVal(state, inst.operands[0]));
+                    }
+                    setKind(state, inst.result, kindConst(kKindNumber));
+                    state.undefValues.erase(inst.result);
+                    break;
+                }
+                case Op::MathFn: {
+                    const auto intr = static_cast<il::Intrinsic>(inst.immI32);
+                    const bool isBinary = (intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax ||
+                                           intr == il::Intrinsic::MathImul);
+                    const size_t wantOps = isBinary ? 2u : 1u;
+                    if (inst.operands.size() != wantOps) {
+                        out = {false, "math.* intrinsic arity mismatch", false, zero64_, {}, {}, zero1_};
+                        return InstStep::Return;
+                    }
+                    auto isKnownNumOp = [&](size_t idx) -> bool {
+                        const BVNodeId k = effKind(state, inst.operands[idx]);
+                        const auto& kn = ctx_.nodes()[k];
+                        return kn.op == BVOp::Const && kn.imm == kKindNumber;
+                    };
+                    const bool isIntMath =
+                        (intr == il::Intrinsic::MathImul) ||
+                        ((intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
+                         inst.type == il::Type::I32);
+                    const bool isFloatMath =
+                        (intr == il::Intrinsic::MathAbs || intr == il::Intrinsic::MathFloor ||
+                         intr == il::Intrinsic::MathCeil ||
+                         ((intr == il::Intrinsic::MathMin || intr == il::Intrinsic::MathMax) &&
+                          inst.type != il::Type::I32));
+                    if (isIntMath) {
+                        for (size_t idx = 0; idx < wantOps; ++idx) {
+                            if (ilValueStaticType(fn, inst.operands[idx]) != il::Type::I32 || !isKnownNumOp(idx)) {
+                                out = {false, "i32 math.* intrinsic requires I32 known-Number operands", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                        }
+                    } else if (isFloatMath) {
+                        for (size_t idx = 0; idx < wantOps; ++idx) {
+                            const il::Type ty = ilValueStaticType(fn, inst.operands[idx]);
+                            if ((ty != il::Type::F64 && ty != il::Type::I32) || !isKnownNumOp(idx)) {
+                                out = {false, "f64 math.* intrinsic requires F64/I32 known-Number operands", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                        }
+                    }
+                    BVNodeId a = toBV64(getVal(state, inst.operands[0]));
+                    BVNodeId b = isBinary ? toBV64(getVal(state, inst.operands[1])) : zero64_;
+                    BVNodeId nan64 = floatMode_ ? makeF64ConstNode(ctx_, std::numeric_limits<double>::quiet_NaN()) : zero64_;
+                    switch (intr) {
+                        case il::Intrinsic::MathAbs:
+                            state.values[inst.result] = floatMode_
+                                ? ctx_.make_unary(BVOp::FAbs, a, 64)
+                                : ctx_.make_ite(ctx_.make_binary(BVOp::Slt, a, zero64_, 1),
+                                                ctx_.make_unary(BVOp::Neg, a, 64), a);
+                            setKind(state, inst.result, kindConst(kKindNumber));
+                            break;
+                        case il::Intrinsic::MathFloor:
+                            if (!floatMode_) {
+                                out = {false, "math.floor requires floatMode", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                            state.values[inst.result] = ctx_.make_unary(BVOp::FFloor, a, 64);
+                            setKind(state, inst.result, kindConst(kKindNumber));
+                            break;
+                        case il::Intrinsic::MathCeil:
+                            if (!floatMode_) {
+                                out = {false, "math.ceil requires floatMode", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                            state.values[inst.result] = ctx_.make_unary(BVOp::FCeil, a, 64);
+                            setKind(state, inst.result, kindConst(kKindNumber));
+                            break;
+                        case il::Intrinsic::MathMin:
+                        case il::Intrinsic::MathMax: {
+                            const bool isMin = (intr == il::Intrinsic::MathMin);
+                            if (inst.type == il::Type::I32) {
+                                BVNodeId a32 = floatMode_ ? evalFloatToInt32Node(ctx_, a) : ctx_.make_extract(a, 31, 0);
+                                BVNodeId b32 = floatMode_ ? evalFloatToInt32Node(ctx_, b) : ctx_.make_extract(b, 31, 0);
+                                BVNodeId pick = ctx_.make_binary(isMin ? BVOp::Slt : BVOp::Sgt, a32, b32, 1);
+                                BVNodeId r32 = ctx_.make_ite(pick, a32, b32);
+                                state.values[inst.result] = floatMode_ ? ctx_.make_unary(BVOp::SiToFp, r32, 64)
+                                                                       : ctx_.make_sext(r32, 32);
+                            } else {
+                                if (!floatMode_) {
+                                    out = {false, "math.min/max f64 requires floatMode", false, zero64_, {}, {}, zero1_};
+                                    return InstStep::Return;
+                                }
+                                BVNodeId anyNan = ctx_.make_binary(
+                                    BVOp::Or, ctx_.make_binary(BVOp::FNe, a, a, 1),
+                                    ctx_.make_binary(BVOp::FNe, b, b, 1), 1);
+                                BVNodeId ord = ctx_.make_binary(isMin ? BVOp::FMin : BVOp::FMax, a, b, 64);
+                                state.values[inst.result] = ctx_.make_ite(anyNan, nan64, ord);
+                            }
+                            setKind(state, inst.result, kindConst(kKindNumber));
+                            break;
+                        }
+                        case il::Intrinsic::MathImul: {
+                            BVNodeId a32 = floatMode_ ? evalFloatToInt32Node(ctx_, a) : ctx_.make_extract(a, 31, 0);
+                            BVNodeId b32 = floatMode_ ? evalFloatToInt32Node(ctx_, b) : ctx_.make_extract(b, 31, 0);
+                            BVNodeId prod32 = ctx_.make_binary(BVOp::Mul, a32, b32, 32);
+                            state.values[inst.result] = floatMode_ ? ctx_.make_unary(BVOp::SiToFp, prod32, 64)
+                                                                   : ctx_.make_sext(prod32, 32);
+                            setKind(state, inst.result, kindConst(kKindNumber));
+                            break;
+                        }
+                        case il::Intrinsic::NumberIsFinite:
+                        case il::Intrinsic::GlobalIsFinite: {
+                            if (!floatMode_) {
+                                out = {false, "math.isFinite requires floatMode", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                            const BVNodeId k = effKind(state, inst.operands[0]);
+                            const auto& kn = ctx_.nodes()[k];
+                            if (intr == il::Intrinsic::GlobalIsFinite &&
+                                !(kn.op == BVOp::Const && kn.imm == kKindNumber)) {
+                                out = {false, "global isFinite requires known-Number operand", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                            BVNodeId posInf = makeF64ConstNode(ctx_, std::numeric_limits<double>::infinity());
+                            BVNodeId isFin = ctx_.make_binary(BVOp::FLt, ctx_.make_unary(BVOp::FAbs, a, 64), posInf, 1);
+                            if (intr == il::Intrinsic::NumberIsFinite) {
+                                BVNodeId isNum = ctx_.make_binary(BVOp::Eq, k, kindConst(kKindNumber), 1);
+                                isFin = ctx_.make_binary(BVOp::And, isNum, isFin, 1);
+                            }
+                            state.values[inst.result] = ctx_.make_ite(isFin, f64One_, zero64_);
+                            setKind(state, inst.result, kindConst(kKindBool));
+                            break;
+                        }
+                        case il::Intrinsic::NumberIsNaN:
+                        case il::Intrinsic::GlobalIsNaN: {
+                            if (!floatMode_) {
+                                out = {false, "math.isNaN requires floatMode", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                            const BVNodeId k = effKind(state, inst.operands[0]);
+                            const auto& kn = ctx_.nodes()[k];
+                            if (intr == il::Intrinsic::GlobalIsNaN &&
+                                !(kn.op == BVOp::Const && kn.imm == kKindNumber)) {
+                                out = {false, "global isNaN requires known-Number operand", false, zero64_, {}, {}, zero1_};
+                                return InstStep::Return;
+                            }
+                            BVNodeId isNan = ctx_.make_binary(BVOp::FNe, a, a, 1);
+                            if (intr == il::Intrinsic::NumberIsNaN) {
+                                BVNodeId isNum = ctx_.make_binary(BVOp::Eq, k, kindConst(kKindNumber), 1);
+                                isNan = ctx_.make_binary(BVOp::And, isNum, isNan, 1);
+                            }
+                            state.values[inst.result] = ctx_.make_ite(isNan, f64One_, zero64_);
+                            setKind(state, inst.result, kindConst(kKindBool));
+                            break;
+                        }
+                        default:
+                            out = {false, "unsupported math.* intrinsic in symbolic IL evaluator", false, zero64_, {}, {}, zero1_};
+                            return InstStep::Return;
+                    }
+                    state.undefValues.erase(inst.result);
+                    break;
+                }
                 case Op::NumTruthy:
                     state.values[inst.result] = toBV64(toBool1(inst.operands.empty() ? zero64_ : getVal(state, inst.operands[0])));
                     break;

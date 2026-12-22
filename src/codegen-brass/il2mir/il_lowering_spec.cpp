@@ -242,7 +242,7 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
                 res_val = double_is_int32(b, opd[0]);
                 return true;
             }
-            if (Value* f = boxed_f64_source(opd[0])) {
+            if (Value* f = boxed_f64_source(opd[0], b.current_block())) {
                 res_val = double_is_int32(b, f);
                 return true;
             }
@@ -258,7 +258,7 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
                 res_val = b.build_trunc_i32(b.build_fptosi_i64(opd[0]));
                 return true;
             }
-            if (Value* f = boxed_f64_source(opd[0])) {
+            if (Value* f = boxed_f64_source(opd[0], b.current_block())) {
                 res_val = b.build_trunc_i32(b.build_fptosi_i64(f));
                 return true;
             }
@@ -268,9 +268,10 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
         // f64 = unbox.f64.unchecked %v: the bits as a double (movq).
         case BronzeOp::UnboxF64: {
             if (!need(1)) return false;
-            // A box made of a double here (box.f64, a NUMBERS element) is
-            // that double.
-            if (Value* f = boxed_f64_source(opd[0])) {
+            // A box made of a double in this block (box.f64, a NUMBERS element) is
+            // that double; stop at the current block so resume twins never reach
+            // across a resume.point.
+            if (Value* f = boxed_f64_source(opd[0], b.current_block())) {
                 res_val = f;
                 return true;
             }
@@ -412,7 +413,8 @@ bool IlLowering::lower_spec_instruction(const BronzeInstruction& inst, Builder& 
             Value* direct_f64 = nullptr;
             if (opd[2]->type() == Type::f64()) {
                 direct_f64 = opd[2];
-            } else if (v->is_instruction() && v->defining_instruction()->opcode() == Opcode::bitcast_i64_f64 &&
+            } else if (v->is_instruction() && v->defining_instruction()->parent() == b.current_block() &&
+                       v->defining_instruction()->opcode() == Opcode::bitcast_i64_f64 &&
                        v->defining_instruction()->operand_count() >= 1 &&
                        v->defining_instruction()->operand(0)->type() == Type::f64()) {
                 direct_f64 = v->defining_instruction()->operand(0);

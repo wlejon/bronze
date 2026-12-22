@@ -85,6 +85,9 @@ bool isPurePrimitiveIlOp(il::Op op) noexcept {
         case il::Op::IsNumber:
         case il::Op::Box:
         case il::Op::Unbox:
+        case il::Op::UnboxF64:
+        case il::Op::UnboxI32:
+        case il::Op::I32ToF64:
         case il::Op::Ret:
         case il::Op::Throw:
         case il::Op::Jump:
@@ -100,6 +103,20 @@ bool isSupportedPureMathMethod(std::string_view m) noexcept {
     return m == "abs" || m == "min" || m == "max" || m == "imul" ||
            m == "clz32" || m == "sign" || m == "fround" || m == "trunc" ||
            m == "floor" || m == "ceil" || m == "round";
+}
+
+bool isSupportedPureMathFn(int32_t imm) noexcept {
+    switch (static_cast<il::Intrinsic>(imm)) {
+        case il::Intrinsic::MathAbs:
+        case il::Intrinsic::MathFloor:
+        case il::Intrinsic::MathCeil:
+        case il::Intrinsic::MathMin:
+        case il::Intrinsic::MathMax:
+        case il::Intrinsic::MathImul:
+            return true;
+        default:
+            return false;
+    }
 }
 
 bool checkPureIlFunction(const il::Module& ilMod, const il::Function& fn,
@@ -169,6 +186,11 @@ bool checkPureIlFunction(const il::Module& ilMod, const il::Function& fn,
                 }
                 funcRefTargets[inst.result] = inst.calleeIndex;
                 continue;
+            }
+            if (inst.op == il::Op::MathFn) {
+                if (isSupportedPureMathFn(inst.immI32)) continue;
+                reasonOut = "unsupported math.* intrinsic in pure JS->IL TV";
+                return false;
             }
             if (inst.op == il::Op::MethodCall || inst.op == il::Op::Call || inst.op == il::Op::DynamicCall) {
                 continue;

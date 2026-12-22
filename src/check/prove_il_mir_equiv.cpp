@@ -9,6 +9,7 @@
 #include "check/prove_equiv_sym.h"
 
 #include <brass/mir/instruction.hpp>
+#include <brass/mir/module.hpp>
 #include <brass/mir/types.hpp>
 #include <verify/certified_vc_internal.hpp>
 #include <verify/mir_sym_exec.hpp>
@@ -94,6 +95,9 @@ bool isPurePrimitiveIlOp(il::Op op) noexcept {
         case il::Op::IsNumber:
         case il::Op::Box:
         case il::Op::Unbox:
+        case il::Op::UnboxF64:
+        case il::Op::UnboxI32:
+        case il::Op::I32ToF64:
         case il::Op::Ret:
         case il::Op::Throw:
         case il::Op::Jump:
@@ -109,6 +113,20 @@ bool isSupportedPureMathMethodForIlPass(std::string_view m) noexcept {
     return m == "abs" || m == "min" || m == "max" || m == "imul" ||
            m == "clz32" || m == "sign" || m == "fround" || m == "trunc" ||
            m == "floor" || m == "ceil" || m == "round";
+}
+
+bool isSupportedPureMathFnForTv(int32_t imm) noexcept {
+    switch (static_cast<il::Intrinsic>(imm)) {
+        case il::Intrinsic::MathAbs:
+        case il::Intrinsic::MathFloor:
+        case il::Intrinsic::MathCeil:
+        case il::Intrinsic::MathMin:
+        case il::Intrinsic::MathMax:
+        case il::Intrinsic::MathImul:
+            return true;
+        default:
+            return false;
+    }
 }
 
 bool checkPureIlForPassTv(const il::Module& mod, const il::Function& fn,
@@ -182,6 +200,11 @@ bool checkPureIlForPassTv(const il::Module& mod, const il::Function& fn,
                 funcRefTargets[ins.result] = ins.calleeIndex;
                 continue;
             }
+            if (ins.op == il::Op::MathFn) {
+                if (floatMode && isSupportedPureMathFnForTv(ins.immI32)) continue;
+                reasonOut = "unsupported or non-floatMode math.* intrinsic in certified IL pass TV";
+                return false;
+            }
             if (ins.op == il::Op::MethodCall || ins.op == il::Op::Call || ins.op == il::Op::DynamicCall) {
                 continue;
             }
@@ -245,7 +268,13 @@ bool checkPureIlForPassTv(const il::Module& mod, const il::Function& fn,
     return true;
 }
 
-bool checkPurePrimitiveIlFunction(const il::Function& fn, std::string& reasonOut) {
+bool checkPureIlForMirTv(const il::Module& mod, const il::Function& fn,
+                         std::unordered_set<uint32_t>& visiting, uint32_t depth,
+                         std::string& reasonOut) {
+    if (fn.isExternal || fn.isEntryPoint || fn.blocks.empty()) {
+        reasonOut = "IL function is external, entry-point, or empty";
+        return false;
+    }
     if (fn.hasRestParam) {
         reasonOut = "rest parameters are unsupported in pure-primitive certified TV";
         return false;
@@ -254,24 +283,47 @@ bool checkPurePrimitiveIlFunction(const il::Function& fn, std::string& reasonOut
         reasonOut = "arguments object is unsupported in pure-primitive certified TV";
         return false;
     }
-    // In Bronze IL (verifier.cpp), function parameters are ValueId(0 .. fn.params.size()-1),
-    // with implicit parameters [__env, __this, __arguments] occupying [0 .. firstSrc - 1].
+    if (depth > 0 && (fn.needsEnv || fn.needsThis)) {
+        reasonOut = "helper function captures env/this in certified IL==MIR TV";
+        return false;
+    }
     const size_t firstSrc = fn.firstSourceParam();
     auto usesImplicit = [&](const std::vector<il::ValueId>& ids) {
-        for (il::ValueId id : ids) {
-            if (id < firstSrc) return true;
-        }
+        for (il::ValueId id : ids) if (id < firstSrc) return true;
         return false;
     };
     for (const auto& blk : fn.blocks) {
+        if (blk.handler != il::kNoBlock) {
+            reasonOut = "exception handler blocks unsupported in certified IL==MIR TV";
+            return false;
+        }
         for (const auto& ins : blk.instructions) {
+            if (usesImplicit(ins.operands) || usesImplicit(ins.target.args) || usesImplicit(ins.elseTarget.args)) {
+                reasonOut = "references to implicit env/this parameters are unsupported in certified TV";
+                return false;
+            }
+            if (ins.op == il::Op::MathFn) {
+                if (isSupportedPureMathFnForTv(ins.immI32)) continue;
+                reasonOut = "unsupported math.* intrinsic in certified IL==MIR TV";
+                return false;
+            }
+            if (ins.op == il::Op::Call) {
+                if (depth >= 4 || ins.calleeIndex >= mod.functions.size()) {
+                    reasonOut = "helper call depth or callee index invalid in certified IL==MIR TV";
+                    return false;
+                }
+                if (!visiting.insert(ins.calleeIndex).second) {
+                    reasonOut = "recursive helper call unsupported in certified IL==MIR TV";
+                    return false;
+                }
+                const bool ok = checkPureIlForMirTv(mod, mod.functions[ins.calleeIndex], visiting, depth + 1, reasonOut);
+                visiting.erase(ins.calleeIndex);
+                if (!ok) return false;
+                continue;
+            }
             if (!isPurePrimitiveIlOp(ins.op) || (ins.op == il::Op::Box && ins.operands.empty())) {
                 reasonOut = std::string("non-primitive IL opcode unsupported in pure-primitive certified TV: ") +
                             il::opName(ins.op);
-                return false;
-            }
-            if (usesImplicit(ins.operands) || usesImplicit(ins.target.args) || usesImplicit(ins.elseTarget.args)) {
-                reasonOut = "references to implicit env/this parameters are unsupported in certified TV";
                 return false;
             }
         }
@@ -572,7 +624,11 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
         return q;
     }
     std::string preReason;
-    if (!checkPurePrimitiveIlFunction(ilFn, preReason)) {
+    std::unordered_set<uint32_t> visMir;
+    for (uint32_t fi = 0; fi < ilMod.functions.size(); ++fi) {
+        if (&ilMod.functions[fi] == &ilFn) { visMir.insert(fi); break; }
+    }
+    if (!checkPureIlForMirTv(ilMod, ilFn, visMir, 0, preReason)) {
         q.earlyStatus = BrassEquivStatus::Unsupported;
         q.earlyDiag = preReason;
         return q;
@@ -654,29 +710,101 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
     }
 
     q.slowPathReached = q.ctx.make_const(0, 1);
-    SymExecRegionConfig rcfg;
-    rcfg.forbid_solver_rewrites = true;
-    rcfg.model_call = [&](const brass::Instruction* call, const std::vector<BVNodeId>&,
-                          BVNodeId cond, BVNodeId& scalar, std::vector<BVNodeId>&) -> bool {
-        // Any call to a runtime slow-path helper (e.g. `bronze_add`, `bronze_stack_overflow`)
-        // is tracked in `slowPathReached` and formally proved UNSAT via `il_mir_no_slow_path`!
-        q.slowPathReached = q.ctx.make_binary(BVOp::Or, q.slowPathReached, cond, 1);
-        uint32_t rw = call->type().is_void() ? 0u : brass::verify::type_bv_width(call->type());
-        scalar = rw > 0 ? q.ctx.make_const(0, rw) : UINT32_MAX;
-        return true;
-    };
+    BVNodeId activeCallCond = q.ctx.make_const(1, 1);
+    BVNodeId nestedTrap = q.ctx.make_const(0, 1);
+    BVNodeId nestedIncomplete = q.ctx.make_const(0, 1);
+    BVNodeId nestedMissingRet = q.ctx.make_const(0, 1);
+    BVNodeId nestedExtStore = q.ctx.make_const(0, 1);
+    const brass::Module* mirMod = mirFn.parent();
+    std::unordered_set<const brass::Function*> activeMirCalls = {&mirFn};
+    uint32_t mirCallDepth = 0;
+    std::string mirCallErr;
 
     EquivOptions eopts;
     eopts.max_sat_conflicts = opts.maxSatConflicts;
     eopts.loop_unroll_bound = opts.loopUnrollBound;
+
+    SymExecRegionConfig rcfg;
+    rcfg.forbid_solver_rewrites = true;
+    rcfg.model_call = [&](const brass::Instruction* call, const std::vector<BVNodeId>& callArgs,
+                          BVNodeId cond, BVNodeId& scalar, std::vector<BVNodeId>&) -> bool {
+        BVNodeId effCond = q.ctx.make_binary(BVOp::And, activeCallCond, cond, 1);
+        const bool isPatchable = (call->opcode() == brass::Opcode::patchable_call);
+        const brass::Function* calleeMir =
+            (!isPatchable && mirMod && !call->symbol().empty()) ? mirMod->get_function(call->symbol()) : nullptr;
+        if (!calleeMir || calleeMir->blocks().empty()) {
+            // Runtime slow-path helper (e.g. `bronze_add`, `bronze_stack_overflow`) or patchable call:
+            // tracked in `slowPathReached` and formally proved UNSAT via `il_mir_no_slow_path`!
+            q.slowPathReached = q.ctx.make_binary(BVOp::Or, q.slowPathReached, effCond, 1);
+            uint32_t rw = call->type().is_void() ? 0u : brass::verify::type_bv_width(call->type());
+            scalar = rw > 0 ? q.ctx.make_const(0, rw) : UINT32_MAX;
+            return true;
+        }
+        if (mirCallDepth >= 4 || activeMirCalls.count(calleeMir) > 0) {
+            mirCallErr = "recursive or too-deep Brass MIR helper call '" + std::string(call->symbol()) + "'";
+            return false;
+        }
+        if (!calleeMir->return_type().is_void() && brass::verify::type_bv_width(calleeMir->return_type()) == 0) {
+            mirCallErr = "non-scalar Brass MIR helper return type unsupported for '" + std::string(call->symbol()) + "'";
+            return false;
+        }
+        if (callArgs.size() != calleeMir->param_count() || call->type() != calleeMir->return_type()) {
+            mirCallErr = "Brass MIR helper call signature mismatch for '" + std::string(call->symbol()) + "'";
+            return false;
+        }
+        for (size_t p = 0; p < callArgs.size(); ++p) {
+            const uint32_t pw = brass::verify::type_bv_width(calleeMir->param_type(p));
+            if (pw == 0 || q.ctx.width(callArgs[p]) != pw) {
+                mirCallErr = "Brass MIR helper call argument width mismatch";
+                return false;
+            }
+        }
+        const BVNodeId savedCond = activeCallCond;
+        activeCallCond = effCond;
+        activeMirCalls.insert(calleeMir);
+        ++mirCallDepth;
+        SymExecOutput subOut =
+            brass::verify::symbolically_execute_mir_region(q.ctx, *calleeMir, callArgs, initMem, eopts, rcfg);
+        --mirCallDepth;
+        activeMirCalls.erase(calleeMir);
+        activeCallCond = savedCond;
+        if (!subOut.supported || subOut.has_type_error || !subOut.guard_exits.empty()) {
+            mirCallErr = !subOut.guard_exits.empty()
+                ? "Brass MIR helper guard exit unsupported in IL==MIR TV"
+                : ("Brass MIR helper symbolic execution unsupported: " + subOut.error_msg);
+            return false;
+        }
+        nestedTrap = q.ctx.make_binary(BVOp::Or, nestedTrap, q.ctx.make_binary(BVOp::And, effCond, subOut.trapped, 1), 1);
+        nestedIncomplete = q.ctx.make_binary(
+            BVOp::Or, nestedIncomplete,
+            q.ctx.make_binary(BVOp::And, effCond, q.ctx.make_unary(BVOp::Not, subOut.completed, 1), 1), 1);
+        BVNodeId subNoRet = q.ctx.make_binary(
+            BVOp::And, q.ctx.make_unary(BVOp::Not, subOut.trapped, 1),
+            q.ctx.make_unary(BVOp::Not, subOut.returned, 1), 1);
+        nestedMissingRet = q.ctx.make_binary(
+            BVOp::Or, nestedMissingRet, q.ctx.make_binary(BVOp::And, effCond, subNoRet, 1), 1);
+        for (const auto& s : subOut.stores) {
+            if (!s.is_local_alloca && !s.is_synthetic_stack_arg) {
+                nestedExtStore = q.ctx.make_binary(
+                    BVOp::Or, nestedExtStore, q.ctx.make_binary(BVOp::And, effCond, s.guard, 1), 1);
+            }
+        }
+        scalar = calleeMir->return_type().is_void() ? UINT32_MAX : subOut.ret_val;
+        return true;
+    };
+
     q.mirOut = brass::verify::symbolically_execute_mir_region(q.ctx, mirFn, mirParamVars, initMem, eopts, rcfg);
-    if (!q.mirOut.supported || q.mirOut.has_type_error || !q.mirOut.guard_exits.empty()) {
+    if (!mirCallErr.empty() || !q.mirOut.supported || q.mirOut.has_type_error || !q.mirOut.guard_exits.empty()) {
         q.earlyStatus = BrassEquivStatus::Unsupported;
-        q.earlyDiag = !q.mirOut.guard_exits.empty()
-            ? "Brass MIR guard exits unsupported in Bronze IL == Brass MIR TV"
-            : ("Brass MIR symbolic execution unsupported: " + q.mirOut.error_msg);
+        q.earlyDiag = !mirCallErr.empty() ? mirCallErr
+            : (!q.mirOut.guard_exits.empty()
+                ? "Brass MIR guard exits unsupported in Bronze IL == Brass MIR TV"
+                : ("Brass MIR symbolic execution unsupported: " + q.mirOut.error_msg));
         return q;
     }
+    q.mirOut.trapped = q.ctx.make_binary(BVOp::Or, q.mirOut.trapped, nestedTrap, 1);
+    q.mirOut.completed = q.ctx.make_binary(BVOp::And, q.mirOut.completed, q.ctx.make_unary(BVOp::Not, nestedIncomplete, 1), 1);
+    q.mirOut.returned = q.ctx.make_binary(BVOp::And, q.mirOut.returned, q.ctx.make_unary(BVOp::Not, nestedMissingRet, 1), 1);
 
     // 3) Compare throw/trap behavior & return value under exact Bronze NaN-boxing ABI
     //    and ECMA-262 SameValue (-0.0 != +0.0) semantics.
@@ -736,7 +864,7 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
     q.retDiff = q.ctx.make_binary(
         BVOp::Or, mirMissingRet,
         q.ctx.make_binary(BVOp::And, q.ctx.make_binary(BVOp::And, noTrap, q.mirOut.returned, 1), valNe, 1), 1);
-    q.externalStoreReached = q.ctx.make_const(0, 1);
+    q.externalStoreReached = nestedExtStore;
     for (const auto& s : q.mirOut.stores) {
         if (!s.is_local_alloca && !s.is_synthetic_stack_arg) {
             q.externalStoreReached = q.ctx.make_binary(BVOp::Or, q.externalStoreReached, s.guard, 1);

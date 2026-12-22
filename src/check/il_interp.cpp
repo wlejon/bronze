@@ -151,6 +151,82 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                     break;
                 }
                 case Op::ToInt32: vals[inst.result] = CVal::makeI64(jsToInt32(opV(0).num)); break;
+                case Op::UnboxF64:
+                case Op::I32ToF64: {
+                    CVal v = opV(0);
+                    if (v.kind != CVal::Kind::Number) {
+                        res.failReason = "unbox.f64/i32.to.f64 on non-Number operand";
+                        return res;
+                    }
+                    vals[inst.result] = CVal::makeF64(v.num);
+                    break;
+                }
+                case Op::UnboxI32: {
+                    CVal v = opV(0);
+                    if (v.kind != CVal::Kind::Number) {
+                        res.failReason = "unbox.i32 on non-Number operand";
+                        return res;
+                    }
+                    const double d = v.num;
+                    int32_t v32 = 0;
+                    if (std::isnan(d)) {
+                        v32 = 0;
+                    } else if (d >= 9223372036854775808.0) {
+                        v32 = static_cast<int32_t>(static_cast<uint64_t>(INT64_MAX));
+                    } else if (d <= -9223372036854775808.0) {
+                        v32 = static_cast<int32_t>(static_cast<uint64_t>(INT64_MIN));
+                    } else {
+                        v32 = static_cast<int32_t>(static_cast<uint64_t>(static_cast<int64_t>(std::trunc(d))));
+                    }
+                    vals[inst.result] = CVal::makeI64(v32);
+                    break;
+                }
+                case Op::MathFn: {
+                    const auto intr = static_cast<il::Intrinsic>(inst.immI32);
+                    CVal v0 = opV(0);
+                    CVal v1 = (inst.operands.size() > 1) ? opV(1) : CVal::makeF64(0.0);
+                    const bool isPred =
+                        (intr == il::Intrinsic::NumberIsFinite || intr == il::Intrinsic::NumberIsNaN ||
+                         intr == il::Intrinsic::GlobalIsFinite || intr == il::Intrinsic::GlobalIsNaN);
+                    if (!isPred && (v0.kind != CVal::Kind::Number ||
+                                    (inst.operands.size() > 1 && v1.kind != CVal::Kind::Number))) {
+                        res.failReason = "math.* intrinsic on non-Number operand";
+                        return res;
+                    }
+                    const double a = v0.num;
+                    const double b = v1.num;
+                    switch (intr) {
+                        case il::Intrinsic::MathAbs: vals[inst.result] = CVal::makeF64(std::fabs(a)); break;
+                        case il::Intrinsic::MathFloor: vals[inst.result] = CVal::makeF64(std::floor(a)); break;
+                        case il::Intrinsic::MathCeil: vals[inst.result] = CVal::makeF64(std::ceil(a)); break;
+                        case il::Intrinsic::MathRound: vals[inst.result] = CVal::makeF64(jsMathRound(a)); break;
+                        case il::Intrinsic::MathSqrt: vals[inst.result] = CVal::makeF64(std::sqrt(a)); break;
+                        case il::Intrinsic::MathMin: vals[inst.result] = CVal::makeF64(jsMathMinMax(a, b, true)); break;
+                        case il::Intrinsic::MathMax: vals[inst.result] = CVal::makeF64(jsMathMinMax(a, b, false)); break;
+                        case il::Intrinsic::MathImul: {
+                            const uint32_t ua = static_cast<uint32_t>(jsToInt32(a));
+                            const uint32_t ub = static_cast<uint32_t>(jsToInt32(b));
+                            vals[inst.result] = CVal::makeI64(static_cast<int32_t>(ua * ub));
+                            break;
+                        }
+                        case il::Intrinsic::NumberIsFinite:
+                            vals[inst.result] = CVal::makeBool(opV(0).kind == CVal::Kind::Number && std::isfinite(a));
+                            break;
+                        case il::Intrinsic::NumberIsNaN:
+                            vals[inst.result] = CVal::makeBool(opV(0).kind == CVal::Kind::Number && std::isnan(a));
+                            break;
+                        case il::Intrinsic::GlobalIsFinite:
+                            vals[inst.result] = CVal::makeBool(std::isfinite(a));
+                            break;
+                        case il::Intrinsic::GlobalIsNaN:
+                            vals[inst.result] = CVal::makeBool(std::isnan(a));
+                            break;
+                        default:
+                            res.failReason = "unsupported math intrinsic in concrete IL interpreter";
+                            return res;
+                    }
+                    break;
+                }
                 case Op::Box:
                     vals[inst.result] = (inst.operands.empty() && inst.keyIndex < mod.keyConstants.size())
                                             ? CVal::makeStr(mod.keyConstants[inst.keyIndex]) : opV(0);
