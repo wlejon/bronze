@@ -23,7 +23,7 @@ The `dev` preset configures Ninja + `Release` into `build/dev` (always use `Rele
   - `oracle` (unlabeled; runs `run,aot,profile,switch,adversarial,threejs`)
   - `oracle_pixi` (label `pixi`; includes GC-stress re-runs of pixi.js v8)
   - `oracle_fast` (label `fast`; runs `tests/oracle/fast_manifest.txt`)
-  - With `BRONZE_BUILD_TESTS=ON`: `check` (label `check`), `eval` (label `eval`), `shared_workstreams`.
+  - With `BRONZE_BUILD_TESTS=ON`: `check` (label `check`), `eval` (label `eval`), `shared_workstreams`, `bronze_il_mir_tv_tests`.
   - Keep both `oracle` and `oracle_pixi` in every pre-commit run.
 
 ## Formal Verification Gates (Agent Inner Loop)
@@ -32,8 +32,8 @@ Always run with `BRASS_VERIFY_SAT_PROOFS=1` so every `bronze_check` proof certif
 
 | If you touched... | Run immediately |
 |---|---|
-| `src/check/` (`solve_fn*`, `prove_fn*`, `prove_equiv*`, `package_audit*`, `static_checker*`, `il_verifier_tests.cpp`) or `src/il/verifier*` | `cmake --build --preset dev --target bronze_check_tests --parallel 4 && BRASS_VERIFY_SAT_PROOFS=1 ./build/dev/src/check/bronze_check_tests` |
-| `src/lower/`, `src/opt/`, `src/codegen-brass/` (IR/lowering/codegen soundness) | `BRASS_VERIFY_SAT_PROOFS=1 ./build/dev/src/check/bronze_check_tests && ../bro/scripts/verify-formal.sh --repo all` |
+| `src/check/` (`solve_fn*`, `prove_fn*`, `prove_equiv*`, `prove_il_mir_equiv*`, `package_audit*`, `static_checker*`, `il_verifier_tests.cpp`) or `src/il/verifier*` | `cmake --build --preset dev --target bronze_check_tests bronze_il_mir_tv_tests --parallel 4 && BRASS_VERIFY_SAT_PROOFS=1 ./build/dev/src/check/bronze_check_tests && BRASS_VERIFY_SAT_PROOFS=1 ./build/dev/src/codegen-brass/bronze_il_mir_tv_tests` |
+| `src/lower/`, `src/opt/`, `src/codegen-brass/` (IL pass TV & IL-to-Brass-MIR lowering soundness) | `../bro/scripts/verify-formal.sh --build --repo bronze` (or `--repo all`) |
 | `../brass/src/verify/` (upstream solver/verifier changes) | `../bro/scripts/verify-formal.sh --build --repo all` |
 
 ## CMake Options, Dependencies & Layout
