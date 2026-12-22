@@ -10,6 +10,7 @@ bronze_add_module(check
         prove_equiv_heap.cpp
         prove_equiv_heap_ops.cpp
         prove_equiv_builtins.cpp
+        prove_equiv_float.cpp
         prove_equiv_bitwise.cpp
         prove_equiv_inst_props.cpp
         prove_equiv_inst_env.cpp
