@@ -1,0 +1,86 @@
+#pragma once
+
+#include <brass/mir/function.hpp>
+#include <brass/verify/smt_equiv.hpp>
+
+#include <climits>
+#include <cstdint>
+#include <string>
+
+#include "il/il.h"
+
+namespace bronze::check {
+
+/// Options for certified Bronze IL pass TV (`IL_before == IL_after`) and
+/// certified Bronze IL == Brass MIR lowering TV (`codegen-brass` / `il2mir`).
+struct CertifiedIlTvOptions {
+    bool strictJs32Bitwise = true;
+    /// Use IEEE-754 double (JS Number) symbolic semantics on the Bronze IL side.
+    /// Required when comparing against `il2mir`-lowered NaN-boxed Brass MIR.
+    bool floatMode = true;
+    /// Build BV queries without algebraic rewrites (`BVContext(raw_no_rewrite)`).
+    bool rawNoRewrite = false;
+    /// Require pure LRAT proofs (or genuine ConstantFalse) for every UNSAT VC.
+    bool preferLratOnly = true;
+    /// Retain canonical SAT proof payloads so zero-SAT certificate recheck succeeds.
+    bool retainSatProof = true;
+    /// Constrain symbolic 32-bit integer inputs to `[domainMin, domainMax]`.
+    int32_t domainMin = INT32_MIN;
+    int32_t domainMax = INT32_MAX;
+    uint32_t maxSatConflicts = 50000;
+    /// Maximum backedge unroll bound for Brass MIR symbolic execution.
+    /// (Bronze IL symbolic execution uses its own internal loop bound, and both
+    /// sides' completeness is formally checked via `*_no_truncation` VCs.)
+    uint32_t loopUnrollBound = 8;
+};
+
+/// Certified Bronze IL optimizer pass translation validation (`beforeFn == afterFn`)
+/// over shared symbolic inputs inside one `brass::verify::BVContext`, emitting
+/// independently verified LRAT/ConstantFalse certificates for return value
+/// (exact IEEE-754 SameValue distinguishing -0.0 from +0.0), JS value kind,
+/// throw behavior, and loop-unroll completeness. Restricted to pure primitive
+/// functions (no heap/string/object/closure/global/rest/arguments effects).
+brass::verify::CertifiedMirEquivResult proveIlPassEquivCertified(
+    const il::Module& beforeMod,
+    const il::Function& beforeFn,
+    const il::Module& afterMod,
+    const il::Function& afterFn,
+    const CertifiedIlTvOptions& opts = {});
+
+/// Zero-SAT-search certificate re-verifier for `proveIlPassEquivCertified`:
+/// re-derives the exact same Bronze IL pass VCs and checks every VC's SMT-LIB2
+/// SHA-256, canonical DIMACS CNF SHA-256, and LRAT proof with zero SAT search.
+bool verifyIlPassCertificate(
+    const il::Module& beforeMod,
+    const il::Function& beforeFn,
+    const il::Module& afterMod,
+    const il::Function& afterFn,
+    const brass::verify::CertifiedMirEquivResult& cert,
+    const CertifiedIlTvOptions& opts = {},
+    std::string* errOut = nullptr);
+
+/// Certified Bronze IL == Brass MIR (`il2mir`) lowering translation validation:
+/// symbolically executes `ilFn` via `SymbolicIlBuilder` and `mirFn` via
+/// `brass::verify::symbolically_execute_mir_region` in the SAME `BVContext`,
+/// proving return value (under exact Bronze NaN-boxing ABI and SameValue
+/// `-0.0 != +0.0` semantics), exception/trap behavior, unreachability of
+/// unmodeled runtime slow paths, absence of non-local memory stores, and
+/// loop-unroll completeness with LRAT certificates.
+/// Requires `opts.floatMode == true`. Pre-seeds `tls->stack_limit = 0` to model
+/// normal non-stack-overflow execution.
+brass::verify::CertifiedMirEquivResult proveIlToBrassMirEquivCertified(
+    const il::Module& ilMod,
+    const il::Function& ilFn,
+    const brass::Function& mirFn,
+    const CertifiedIlTvOptions& opts = {});
+
+/// Zero-SAT-search certificate re-verifier for `proveIlToBrassMirEquivCertified`.
+bool verifyIlToBrassMirCertificate(
+    const il::Module& ilMod,
+    const il::Function& ilFn,
+    const brass::Function& mirFn,
+    const brass::verify::CertifiedMirEquivResult& cert,
+    const CertifiedIlTvOptions& opts = {},
+    std::string* errOut = nullptr);
+
+}  // namespace bronze::check

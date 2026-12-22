@@ -145,3 +145,24 @@ else()
         target_compile_options(bronze_codegen_brass PRIVATE -Wno-restrict -Wno-error=array-bounds -Wno-error=stringop-overflow)
     endif()
 endif()
+
+if(BRONZE_BUILD_TESTS)
+    add_executable(bronze_il_mir_tv_tests il_mir_tv_tests.cpp)
+    target_link_libraries(bronze_il_mir_tv_tests PRIVATE
+        bronze::check
+        bronze::codegen_brass
+        bronze::runtime
+        doctest::doctest
+    )
+    if(MSVC)
+        target_compile_options(bronze_il_mir_tv_tests PRIVATE /W4 /WX /permissive- /wd4324 /wd4702)
+    else()
+        target_compile_options(bronze_il_mir_tv_tests PRIVATE
+            -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-trigraphs
+            $<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof>)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            target_compile_options(bronze_il_mir_tv_tests PRIVATE -Wno-restrict -Wno-error=array-bounds -Wno-error=stringop-overflow)
+        endif()
+    endif()
+    add_test(NAME bronze_il_mir_tv_tests COMMAND bronze_il_mir_tv_tests)
+endif()

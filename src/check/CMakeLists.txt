@@ -21,6 +21,7 @@ bronze_add_module(check
         prove_equiv_globals.cpp
         prove_equiv_seq.cpp
         prove_equiv_seq_ret.cpp
+        prove_il_mir_equiv.cpp
         big_stack.cpp
         prove_loop_induction.cpp
         prove_loop_relational.cpp
@@ -45,7 +46,7 @@ bronze_add_module(check
         layout_solver.cpp
         package_audit.cpp
         package_audit_meta.cpp
-    DEPS ast il lower modules opt_core opt_inline opt_pipeline opt_redundancy support types
+    DEPS abi ast il lower modules opt_core opt_inline opt_pipeline opt_redundancy support types
     TEST_SOURCES
         check_foundation_tests.cpp
         check_foundation_equiv_tests.cpp
