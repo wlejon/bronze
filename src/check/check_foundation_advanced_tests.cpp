@@ -668,4 +668,79 @@ TEST_CASE("Solver Improvements: Sound Loop Unroll, u32, ArrayLiteral, Diamond, S
         INFO("error=" << modRes.error);
         CHECK(modRes.status == check::SolveStatus::Unsat);
     }
+
+    // 9. Certified named hard constraints in solveJsFunctionExtended (UNSAT proof + SAT replay + non-cert rejection)
+    {
+        check::SolveOptions uopts;
+        uopts.domainMin = -100;
+        uopts.domainMax = 100;
+        uopts.requireCertifiedProof = true;
+        uopts.namedConstraints.push_back({"lo_bound", "(x) => x >= 20"});
+        uopts.namedConstraints.push_back({"hi_bound", "(x) => x <= 10"});
+        auto unsatRes = check::solveJsFunction("(x) => true", uopts);
+        INFO("error=" << unsatRes.error);
+        CHECK(unsatRes.status == check::SolveStatus::Unsat);
+        CHECK(unsatRes.proofCertified);
+        CHECK(!unsatRes.proofCertKind.empty());
+        CHECK(unsatRes.proofCertKind != "none");
+        CHECK(unsatRes.proofCertKind != "heuristic_unchecked");
+        CHECK(!unsatRes.unsatCore.empty());
+
+        check::SolveOptions sopts;
+        sopts.domainMin = -100;
+        sopts.domainMax = 100;
+        sopts.requireCertifiedProof = true;
+        sopts.namedConstraints.push_back({"c1", "(x, y) => x + y === 15"});
+        sopts.namedConstraints.push_back({"c2", "(x, y) => x > 10 && y > 0"});
+        auto satRes = check::solveJsFunction("(x, y) => true", sopts);
+        INFO("error=" << satRes.error);
+        CHECK(satRes.status == check::SolveStatus::Sat);
+        CHECK(satRes.proofCertified);
+        CHECK(satRes.proofCertKind == "sat_model_verified");
+        REQUIRE(satRes.args.size() == 2);
+        CHECK(satRes.args[0] + satRes.args[1] == 15);
+        CHECK(satRes.args[0] > 10);
+        CHECK(satRes.args[1] > 0);
+
+        // Non-certified extended modes (float ICP, timeoutMs, UF/callback SAT) honestly refuse requireCertifiedProof.
+        check::SolveOptions fopts;
+        fopts.floatParams = true;
+        fopts.requireCertifiedProof = true;
+        auto fpRes = check::solveJsFunction("(x) => x > 1.0", fopts);
+        CHECK(fpRes.status == check::SolveStatus::Unknown);
+        CHECK(!fpRes.proofCertified);
+
+        check::SolveOptions topts;
+        topts.domainMin = -10;
+        topts.domainMax = 10;
+        topts.timeoutMs = 500;
+        topts.requireCertifiedProof = true;
+        topts.namedConstraints.push_back({"lo", "(x) => x > 5"});
+        auto tRes = check::solveJsFunction("(x) => x < 0", topts);
+        CHECK(tRes.status == check::SolveStatus::Unknown);
+        CHECK(!tRes.proofCertified);
+
+        // UF/callback SAT in named constraints must NEVER be falsely certified via eval_concrete!
+        check::SolveOptions ufOpts;
+        ufOpts.domainMin = 0;
+        ufOpts.domainMax = 10;
+        ufOpts.callbackParams.insert("cb");
+        ufOpts.requireCertifiedProof = true;
+        ufOpts.namedConstraints.push_back({"zero_cb", "(x, cb) => cb(x) === 0"});
+        auto ufRes = check::solveJsFunction("(x, cb) => x >= 0", ufOpts);
+        CHECK(ufRes.status == check::SolveStatus::Unknown);
+        CHECK(!ufRes.proofCertified);
+
+        // Named constraint with a loop exceeding unroll cap must return Unknown (not false Unsat)!
+        check::SolveOptions loopOpts;
+        loopOpts.domainMin = 0;
+        loopOpts.domainMax = 200;
+        loopOpts.requireCertifiedProof = true;
+        loopOpts.namedConstraints.push_back({
+            "big_loop",
+            "(n) => { let s = 0; for (let i = 0; i < n; i++) s += 1; return s === 150; }"});
+        auto loopRes = check::solveJsFunction("(n) => n >= 0", loopOpts);
+        CHECK(loopRes.status == check::SolveStatus::Unknown);
+        CHECK(!loopRes.proofCertified);
+    }
 }

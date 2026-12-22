@@ -529,9 +529,22 @@ bool lowerExtraPredicate(PreparedSolverContext& prep,
         else callArgs.push_back(prep.ctx.make_const(0, 64));
     }
     std::string reason;
-    if (!evalIlFunctionSymbolic(prep.ctx, mod, *fn, callArgs, true, &outRetNode, &reason, prep.heapTable.get())) {
+    bool extraHitBound = false;
+    BVNodeId extraExceeded = 0;
+    if (!evalIlFunctionSymbolic(prep.ctx, mod, *fn, callArgs, true, &outRetNode, &reason, prep.heapTable.get(),
+                                nullptr, &extraHitBound, nullptr, &extraExceeded)) {
         errOut = "function not symbolically decidable: " + reason;
         return false;
+    }
+    if (extraHitBound) {
+        prep.hitLoopUnrollBound = true;
+        if (extraExceeded != 0) {
+            if (prep.exceededBoundNode == 0) {
+                prep.exceededBoundNode = extraExceeded;
+            } else {
+                prep.exceededBoundNode = prep.ctx.make_binary(BVOp::Or, prep.exceededBoundNode, extraExceeded, 1);
+            }
+        }
     }
     return true;
 }

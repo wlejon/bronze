@@ -1,4 +1,5 @@
 #include "check/solve_fn.h"
+#include "check/certified_solve_helper.h"
 #include "check/solve_fn_internal.h"
 
 #include <chrono>
@@ -13,20 +14,58 @@
 
 namespace bronze::check {
 
+using brass::verify::BVContext;
 using brass::verify::BVIncrementalSolver;
 using brass::verify::BVNodeId;
 using brass::verify::BVOp;
 using brass::verify::MaxSmtResult;
+using brass::verify::ProofCertificateKind;
 using brass::verify::SoftConstraint;
 using brass::verify::SolveOutcome;
+
+namespace {
+
+bool coneHasArraysOrUf(const BVContext& ctx, BVNodeId root) {
+    const auto& nodes = ctx.nodes();
+    if (root >= nodes.size()) return false;
+    std::vector<uint8_t> vis(nodes.size(), 0);
+    std::vector<BVNodeId> stack = {root};
+    vis[root] = 1;
+    while (!stack.empty()) {
+        const BVNodeId id = stack.back();
+        stack.pop_back();
+        const auto& n = nodes[id];
+        if (n.op == BVOp::ArrayVar || n.op == BVOp::Select || n.op == BVOp::Store || n.op == BVOp::UF) {
+            return true;
+        }
+        for (BVNodeId child : {n.a, n.b, n.c}) {
+            if (child < nodes.size() && !vis[child]) {
+                vis[child] = 1;
+                stack.push_back(child);
+            }
+        }
+    }
+    return false;
+}
+
+}  // namespace
 
 SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOptions& opts) {
     auto t0 = std::chrono::steady_clock::now();
     SolveResult result;
-    if (opts.requireCertifiedProof) {
+
+    const bool hasObjective = !opts.minimizeExprSource.empty() || !opts.maximizeExprSource.empty();
+    const bool usesNonCertifiedMode = opts.floatParams || !opts.softConstraints.empty() || hasObjective;
+    if (opts.requireCertifiedProof && usesNonCertifiedMode) {
         result.status = SolveStatus::Unknown;
         result.proofCertified = false;
-        result.error = "certified proof mode is not supported for float/MaxSMT/extended solver paths";
+        result.error = "certified proof mode is not supported for float/MaxSMT/objective solver paths";
+        return result;
+    }
+    if (opts.requireCertifiedProof && opts.timeoutMs > 0) {
+        result.status = SolveStatus::Unknown;
+        result.proofCertified = false;
+        result.error = "certified proof mode does not support wall-clock timeoutMs";
         return result;
     }
 
@@ -81,11 +120,12 @@ SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOption
 
     BVNodeId zero64 = prep.ctx.make_const(0, 64);
 
-    // Lower named hard constraints (for unsat-core reporting)
-    BVNodeId effMainGoal = effectiveGoalWithLoopGuard(prep, prep.goalCond);
+    // Lower named hard constraints FIRST so any loop-unroll exceededBoundNode
+    // in a named constraint is accumulated into `prep.exceededBoundNode` before
+    // building the guarded main goal!
     std::vector<std::pair<BVNodeId, uint32_t>> hardTracked;
     std::vector<std::string> hardLabels;
-    hardTracked.push_back({effMainGoal, 0u});
+    hardTracked.push_back({prep.goalCond, 0u});
     hardLabels.push_back("__main__");
 
     for (size_t i = 0; i < opts.namedConstraints.size(); ++i) {
@@ -101,9 +141,9 @@ SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOption
         hardTracked.push_back({cCond, tag});
         hardLabels.push_back(label.empty() ? ("constraint_" + std::to_string(i)) : label);
     }
+    hardTracked[0].first = effectiveGoalWithLoopGuard(prep, prep.goalCond);
 
     // Lower optional custom objective expression
-    bool hasObjective = !opts.minimizeExprSource.empty() || !opts.maximizeExprSource.empty();
     bool minimizeObj = !opts.minimizeExprSource.empty();
     BVNodeId objNode = 0;
     if (hasObjective) {
@@ -175,6 +215,11 @@ SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOption
     }
 
     // 3. Tracked hard constraints and/or custom objective optimization
+    BVNodeId combinedHard = hardTracked[0].first;
+    for (size_t i = 1; i < hardTracked.size(); ++i) {
+        combinedHard = prep.ctx.make_binary(BVOp::And, combinedHard, hardTracked[i].first, 1);
+    }
+
     BVIncrementalSolver inc(prep.ctx);
     std::vector<uint32_t> activeTags;
     activeTags.reserve(hardTracked.size());
@@ -185,16 +230,55 @@ SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOption
 
     auto trackedRes = inc.solve_tracked(activeTags, opts.maxConflicts, opts.timeoutMs);
     if (trackedRes.status == SolveOutcome::Unsat) {
-        if (isLoopUnrollDomainExhausted(prep, opts)) {
+        bool domCert = false;
+        if (isLoopUnrollDomainExhausted(prep, opts, &domCert)) {
             auto t1 = std::chrono::steady_clock::now();
             result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
             result.status = SolveStatus::Unknown;
             result.error = "loop unroll bound exceeded on domain";
             return result;
         }
+
+        // Honor wall-clock timeoutMs: only invoke untimed certified prover when timeoutMs == 0.
+        bool fullyCertified = false;
+        std::string certTag = certKindTag(ProofCertificateKind::HeuristicUnchecked);
+        uint64_t stepsChecked = 0;
+
+        if (opts.timeoutMs == 0) {
+            CertifiedSolveSummary csum = solveNonzeroCertifiedFirst(
+                prep.ctx, combinedHard, opts.maxConflicts, opts.requireCertifiedProof);
+            if (csum.outcome.status == SolveOutcome::Sat) {
+                auto t1 = std::chrono::steady_clock::now();
+                result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                result.status = SolveStatus::Unknown;
+                result.proofCertified = false;
+                result.error = "incremental/certified solver disagreement on tracked hard constraints";
+                return result;
+            }
+            const bool boundCheckCertified = !prep.hitLoopUnrollBound || domCert;
+            fullyCertified =
+                (csum.outcome.status == SolveOutcome::Unsat) && csum.certified && boundCheckCertified;
+            if (fullyCertified) {
+                certTag = certKindTag(csum.certKind);
+                stepsChecked = csum.proofStepsChecked;
+            }
+        }
+
         auto t1 = std::chrono::steady_clock::now();
         result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+        if (opts.requireCertifiedProof && !fullyCertified) {
+            result.status = SolveStatus::Unknown;
+            result.proofCertified = false;
+            result.error = "certified UNSAT proof required but solver could not produce a checked certificate";
+            return result;
+        }
+
         result.status = SolveStatus::Unsat;
+        result.proofCertified = fullyCertified;
+        result.proofCertKind = std::move(certTag);
+        result.proofStepsChecked = stepsChecked;
+
         bool mainNonTrivial = !(prep.ctx.nodes()[prep.goalCond].op == BVOp::Const &&
                                 prep.ctx.nodes()[prep.goalCond].imm == 1ULL);
         for (uint32_t tag : trackedRes.unsat_core_tags) {
@@ -231,8 +315,26 @@ SolveResult solveJsFunctionExtended(std::string_view fnSource, const SolveOption
 
     auto t1 = std::chrono::steady_clock::now();
     result.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    result.status = SolveStatus::Sat;
     if (model.size() < prep.ctx.vars().size()) model.resize(prep.ctx.vars().size(), 0);
+    if (!hasObjective) {
+        // Never trust eval_concrete on Array/UF nodes (eval_concrete maps them to 0);
+        // match brass::verify::solve_nonzero_certified's cone_has_arrays_or_uf guard.
+        const bool hasTheory = coneHasArraysOrUf(prep.ctx, combinedHard);
+        const bool verifiedSat = !hasTheory && (prep.ctx.eval_concrete(combinedHard, model) != 0);
+        if (!verifiedSat && opts.requireCertifiedProof) {
+            result.status = SolveStatus::Unknown;
+            result.proofCertified = false;
+            result.error = hasTheory
+                ? "certified SAT replay not supported when named constraints use arrays or uninterpreted functions"
+                : "SAT model failed concrete replay verification under certified mode";
+            return result;
+        }
+        result.proofCertified = verifiedSat;
+        result.proofCertKind = certKindTag(
+            verifiedSat ? ProofCertificateKind::SatModelVerified
+                        : ProofCertificateKind::HeuristicUnchecked);
+    }
+    result.status = SolveStatus::Sat;
     populateSolverResultModels(prep, model, result);
     return result;
 }
