@@ -6,10 +6,27 @@
 #include <climits>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "il/il.h"
 
 namespace bronze::check {
+
+/// TypedArray element kinds supported by 3-stage certified JS->IL->MIR TV.
+enum class CertifiedTypedArrayKind : uint8_t {
+    Int32 = 0,
+    Uint32 = 1,
+    Float32 = 2,
+    Uint8 = 3,
+};
+
+/// Contract declaring that source parameter `paramIndex` is a non-aliasing
+/// TypedArray of element kind `kind` and fixed element length `length` (`1..32`).
+struct CertifiedTypedArrayParam {
+    uint32_t paramIndex = 0;
+    CertifiedTypedArrayKind kind = CertifiedTypedArrayKind::Int32;
+    uint32_t length = 0;
+};
 
 /// Options for certified Bronze IL pass TV (`IL_before == IL_after`) and
 /// certified Bronze IL == Brass MIR lowering TV (`codegen-brass` / `il2mir`).
@@ -28,10 +45,11 @@ struct CertifiedIlTvOptions {
     int32_t domainMin = INT32_MIN;
     int32_t domainMax = INT32_MAX;
     uint32_t maxSatConflicts = 50000;
-    /// Maximum backedge unroll bound for Brass MIR symbolic execution.
-    /// (Bronze IL symbolic execution uses its own internal loop bound, and both
-    /// sides' completeness is formally checked via `*_no_truncation` VCs.)
+    /// Maximum backedge unroll bound across JS AST, Bronze IL (TypedArray mode),
+    /// and Brass MIR symbolic execution.
     uint32_t loopUnrollBound = 8;
+    /// Optional TypedArray parameter contracts (0-based source parameter index).
+    std::vector<CertifiedTypedArrayParam> typedArrayParams;
 };
 
 /// Certified Bronze IL optimizer pass translation validation (`beforeFn == afterFn`)

@@ -63,7 +63,12 @@ bool JsAstSymExec::executeFunction(const ast::FunctionDecl& fn,
             err = "duplicate parameter name unsupported in JS->IL TV";
             return false;
         }
-        scopes_.back().bindings[p.name] = BindingSlot{JsSymVal{argNodes[i], kNum_}, false, one1_};
+        size_t taSlot = 0;
+        if (taState_ && taState_->findByParam(static_cast<uint32_t>(i), &taSlot)) {
+            scopes_.back().bindings[p.name] = BindingSlot{JsSymVal{zero64_, kNum_, static_cast<int>(taSlot)}, false, one1_};
+        } else {
+            scopes_.back().bindings[p.name] = BindingSlot{JsSymVal{argNodes[i], kNum_, -1}, false, one1_};
+        }
     }
 
     // Reject any hoisted nested `function` or `var` declarations anywhere in the body
@@ -75,7 +80,12 @@ bool JsAstSymExec::executeFunction(const ast::FunctionDecl& fn,
     if (!preinstantiateStmts(fn.body, err)) return false;
 
     BVNodeId alive = one1_;
-    return execStmtList(fn.body, alive, nullptr, nullptr, err);
+    if (!execStmtList(fn.body, alive, nullptr, nullptr, err)) return false;
+    if (taError_) {
+        err = taErrorMsg_;
+        return false;
+    }
+    return true;
 }
 
 JsSymVal JsAstSymExec::makeNum(BVNodeId v) const { return JsSymVal{v, kNum_}; }
@@ -91,7 +101,13 @@ JsSymVal JsAstSymExec::makeF64Lit(double d) const {
 JsSymVal JsAstSymExec::selectVal(BVNodeId cond, const JsSymVal& t, const JsSymVal& f) const {
     if (cond == one1_) return t;
     if (cond == zero1_) return f;
-    return JsSymVal{ctx_.make_ite(cond, t.val, f.val), ctx_.make_ite(cond, t.kind, f.kind)};
+    if (t.taSlot >= 0 || f.taSlot >= 0) {
+        if (t.taSlot == f.taSlot) return t;
+        const_cast<JsAstSymExec*>(this)->taError_ = true;
+        const_cast<JsAstSymExec*>(this)->taErrorMsg_ = "TypedArray handle merged with distinct value across branch";
+        return t;
+    }
+    return JsSymVal{ctx_.make_ite(cond, t.val, f.val), ctx_.make_ite(cond, t.kind, f.kind), -1};
 }
 
 BVNodeId JsAstSymExec::bAnd(BVNodeId a, BVNodeId b) const {
@@ -198,6 +214,9 @@ bool JsAstSymExec::checkInitialized(const std::string& name, const BindingSlot& 
         if (pn.op == BVOp::And && pn.width == 1) {
             if (self(self, pn.a, concl, depth - 1) || self(self, pn.b, concl, depth - 1)) return true;
         }
+        if (pn.op == BVOp::Or && pn.width == 1) {
+            if (self(self, pn.a, concl, depth - 1) && self(self, pn.b, concl, depth - 1)) return true;
+        }
         const auto& cn = ctx_.nodes()[concl];
         if (cn.op == BVOp::Or && cn.width == 1) {
             if (self(self, premise, cn.a, depth - 1) || self(self, premise, cn.b, depth - 1)) return true;
@@ -257,6 +276,7 @@ void JsAstSymExec::mergeScopes(BVNodeId cond, const std::vector<ScopeFrame>& the
 
 bool JsAstSymExec::evalBinaryOp(ast::BinaryOp op, const JsSymVal& lv, const JsSymVal& rv,
                                 JsSymVal& out, std::string& err) {
+    if (!rejectIfTa(lv, "binary expression", err) || !rejectIfTa(rv, "binary expression", err)) return false;
     switch (op) {
         case ast::BinaryOp::Add: {
             BVNodeId a = toNumber(lv), b = toNumber(rv);
@@ -373,17 +393,70 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
         err = "unresolved or free identifier '" + id->name + "' unsupported in pure JS->IL TV";
         return false;
     }
+    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(&expr)) {
+        if (!taState_ || mem->optional || mem->isPrivate || !mem->object || mem->property != "length") {
+            err = "unsupported member access in pure JS->IL TV";
+            return false;
+        }
+        JsSymVal ov;
+        if (!evalExpr(*mem->object, guard, ov, err)) return false;
+        if (ov.taSlot < 0 || static_cast<size_t>(ov.taSlot) >= taState_->buffers.size()) {
+            err = "only certified TypedArray .length access is supported in JS->IL TV";
+            return false;
+        }
+        out = makeF64Lit(static_cast<double>(taState_->buffers[ov.taSlot].length));
+        return true;
+    }
+    if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(&expr)) {
+        if (!taState_ || idx->optional || idx->isFieldDefine || !idx->object || !idx->index) {
+            err = "unsupported index access in pure JS->IL TV";
+            return false;
+        }
+        JsSymVal ov, iv;
+        if (!evalExpr(*idx->object, guard, ov, err)) return false;
+        if (ov.taSlot < 0 || static_cast<size_t>(ov.taSlot) >= taState_->buffers.size()) {
+            err = "index access receiver must be a certified TypedArray in JS->IL TV";
+            return false;
+        }
+        if (!evalExpr(*idx->index, guard, iv, err)) return false;
+        if (!rejectIfTa(iv, "index operand", err)) return false;
+        out = makeNum(taState_->readElementF64(ctx_, static_cast<size_t>(ov.taSlot), iv.val, iv.kind, guard));
+        return true;
+    }
     if (const auto* u = dynamic_cast<const ast::Unary*>(&expr)) {
         if (u->op == ast::UnaryOp::PreInc || u->op == ast::UnaryOp::PreDec ||
             u->op == ast::UnaryOp::PostInc || u->op == ast::UnaryOp::PostDec) {
+            const ast::BinaryOp bop = (u->op == ast::UnaryOp::PreInc || u->op == ast::UnaryOp::PostInc)
+                                          ? ast::BinaryOp::Add : ast::BinaryOp::Sub;
+            if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(u->operand.get())) {
+                if (!taState_ || idx->optional || idx->isFieldDefine || !idx->object || !idx->index) {
+                    err = "unsupported indexed ++/-- in JS->IL TV";
+                    return false;
+                }
+                JsSymVal ov, iv;
+                if (!evalExpr(*idx->object, guard, ov, err)) return false;
+                if (ov.taSlot < 0 || static_cast<size_t>(ov.taSlot) >= taState_->buffers.size()) {
+                    err = "indexed ++/-- receiver must be a certified TypedArray in JS->IL TV";
+                    return false;
+                }
+                if (!evalExpr(*idx->index, guard, iv, err)) return false;
+                if (!rejectIfTa(iv, "index operand", err)) return false;
+                const JsSymVal oldNum = makeNum(taState_->readElementF64(
+                    ctx_, static_cast<size_t>(ov.taSlot), iv.val, iv.kind, guard));
+                JsSymVal nextVal;
+                if (!evalBinaryOp(bop, oldNum, makeF64Lit(1.0), nextVal, err)) return false;
+                taState_->writeElementF64(ctx_, static_cast<size_t>(ov.taSlot), iv.val, iv.kind,
+                                          nextVal.val, nextVal.kind, guard);
+                out = (u->op == ast::UnaryOp::PreInc || u->op == ast::UnaryOp::PreDec) ? nextVal : oldNum;
+                return true;
+            }
             const auto* target = dynamic_cast<const ast::Ident*>(u->operand.get());
             if (!target) { err = "non-identifier ++/-- unsupported in JS->IL TV"; return false; }
             BindingSlot* slot = lookupBinding(target->name);
             if (!slot || slot->isConst) { err = "unknown or const target for ++/-- in JS->IL TV"; return false; }
             if (!checkInitialized(target->name, *slot, guard, err)) return false;
+            if (!rejectIfTa(slot->value, "++/--", err)) return false;
             const JsSymVal oldNum = makeNum(toNumber(slot->value));
-            const ast::BinaryOp bop = (u->op == ast::UnaryOp::PreInc || u->op == ast::UnaryOp::PostInc)
-                                          ? ast::BinaryOp::Add : ast::BinaryOp::Sub;
             JsSymVal nextVal;
             if (!evalBinaryOp(bop, oldNum, makeF64Lit(1.0), nextVal, err)) return false;
             slot->value = selectVal(guard, nextVal, slot->value);
@@ -392,6 +465,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
         }
         JsSymVal ov;
         if (!evalExpr(*u->operand, guard, ov, err)) return false;
+        if (!rejectIfTa(ov, "unary expression", err)) return false;
         switch (u->op) {
             case ast::UnaryOp::Not: out = makeBool(bNot(toBoolean(ov))); return true;
             case ast::UnaryOp::BitNot: out = fromInt32(ctx_.make_unary(BVOp::Not, toInt32(ov), 32)); return true;
@@ -411,17 +485,23 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
     if (const auto* t = dynamic_cast<const ast::Ternary*>(&expr)) {
         JsSymVal cv;
         if (!evalExpr(*t->condition, guard, cv, err)) return false;
+        if (!rejectIfTa(cv, "ternary condition", err)) return false;
         BVNodeId c1 = toBoolean(cv);
         auto pre = snapshotScopes();
+        auto preTa = taState_ ? taState_->snapshotElems() : std::vector<std::vector<BVNodeId>>{};
         JsSymVal tv, ev;
         if (!evalExpr(*t->thenExpr, bAnd(guard, c1), tv, err)) return false;
         auto thenScopes = snapshotScopes();
+        auto thenTa = taState_ ? taState_->snapshotElems() : std::vector<std::vector<BVNodeId>>{};
         scopes_ = pre;
+        if (taState_) taState_->restoreElems(preTa);
         if (!evalExpr(*t->elseExpr, bAnd(guard, bNot(c1)), ev, err)) return false;
         auto elseScopes = snapshotScopes();
+        auto elseTa = taState_ ? taState_->snapshotElems() : std::vector<std::vector<BVNodeId>>{};
         mergeScopes(c1, thenScopes, elseScopes);
+        if (taState_) taState_->mergeElems(ctx_, c1, thenTa, elseTa);
         out = selectVal(c1, tv, ev);
-        return true;
+        return !taError_ ? true : (err = taErrorMsg_, false);
     }
     if (const auto* b = dynamic_cast<const ast::Binary*>(&expr)) {
         if (b->op == ast::BinaryOp::Comma) {
@@ -433,19 +513,62 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
             b->op == ast::BinaryOp::NullishCoalescing) {
             JsSymVal lv;
             if (!evalExpr(*b->lhs, guard, lv, err)) return false;
+            if (!rejectIfTa(lv, "logical operator", err)) return false;
             BVNodeId evalRhs = (b->op == ast::BinaryOp::LogicalAnd) ? toBoolean(lv)
                              : (b->op == ast::BinaryOp::LogicalOr)  ? bNot(toBoolean(lv))
                              : bOr(ctx_.make_binary(BVOp::Eq, lv.kind, kNull_, 1),
                                    ctx_.make_binary(BVOp::Eq, lv.kind, kUndef_, 1));
             auto pre = snapshotScopes();
+            auto preTa = taState_ ? taState_->snapshotElems() : std::vector<std::vector<BVNodeId>>{};
             JsSymVal rv;
             if (!evalExpr(*b->rhs, bAnd(guard, evalRhs), rv, err)) return false;
+            if (!rejectIfTa(rv, "logical operator", err)) return false;
             auto rhsScopes = snapshotScopes();
+            auto rhsTa = taState_ ? taState_->snapshotElems() : std::vector<std::vector<BVNodeId>>{};
             mergeScopes(evalRhs, rhsScopes, pre);
+            if (taState_) taState_->mergeElems(ctx_, evalRhs, rhsTa, preTa);
             out = selectVal(evalRhs, rv, lv);
-            return true;
+            return !taError_ ? true : (err = taErrorMsg_, false);
         }
         if (ast::isAssignOp(b->op)) {
+            if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(b->lhs.get())) {
+                if (!taState_ || idx->optional || idx->isFieldDefine || !idx->object || !idx->index) {
+                    err = "unsupported indexed assignment in JS->IL TV";
+                    return false;
+                }
+                if (b->op == ast::BinaryOp::LogicalAndAssign || b->op == ast::BinaryOp::LogicalOrAssign ||
+                    b->op == ast::BinaryOp::NullishAssign) {
+                    err = "logical assignment to TypedArray element unsupported in JS->IL TV";
+                    return false;
+                }
+                JsSymVal ov, iv;
+                if (!evalExpr(*idx->object, guard, ov, err)) return false;
+                if (ov.taSlot < 0 || static_cast<size_t>(ov.taSlot) >= taState_->buffers.size()) {
+                    err = "indexed assignment receiver must be a certified TypedArray in JS->IL TV";
+                    return false;
+                }
+                if (!evalExpr(*idx->index, guard, iv, err)) return false;
+                if (!rejectIfTa(iv, "index operand", err)) return false;
+                if (b->op == ast::BinaryOp::Assign) {
+                    JsSymVal rv;
+                    if (!evalExpr(*b->rhs, guard, rv, err)) return false;
+                    if (!rejectIfTa(rv, "TypedArray element store", err)) return false;
+                    taState_->writeElementF64(ctx_, static_cast<size_t>(ov.taSlot), iv.val, iv.kind,
+                                              rv.val, rv.kind, guard);
+                    out = rv;
+                    return true;
+                }
+                const JsSymVal lv = makeNum(taState_->readElementF64(
+                    ctx_, static_cast<size_t>(ov.taSlot), iv.val, iv.kind, guard));
+                JsSymVal rv, computed;
+                if (!evalExpr(*b->rhs, guard, rv, err)) return false;
+                if (!rejectIfTa(rv, "TypedArray element compound assignment", err)) return false;
+                if (!evalBinaryOp(ast::compoundAssignBase(b->op), lv, rv, computed, err)) return false;
+                taState_->writeElementF64(ctx_, static_cast<size_t>(ov.taSlot), iv.val, iv.kind,
+                                          computed.val, computed.kind, guard);
+                out = computed;
+                return true;
+            }
             const auto* target = dynamic_cast<const ast::Ident*>(b->lhs.get());
             if (!target) { err = "non-identifier assignment target unsupported in JS->IL TV"; return false; }
             BindingSlot* slot = lookupBinding(target->name);
@@ -465,20 +588,25 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
             if (b->op == ast::BinaryOp::LogicalAndAssign || b->op == ast::BinaryOp::LogicalOrAssign ||
                 b->op == ast::BinaryOp::NullishAssign) {
                 const JsSymVal lv = slot->value;
+                if (!rejectIfTa(lv, "logical assignment", err)) return false;
                 BVNodeId takeRhs = (b->op == ast::BinaryOp::LogicalAndAssign) ? toBoolean(lv)
                                  : (b->op == ast::BinaryOp::LogicalOrAssign)  ? bNot(toBoolean(lv))
                                  : bOr(ctx_.make_binary(BVOp::Eq, lv.kind, kNull_, 1),
                                        ctx_.make_binary(BVOp::Eq, lv.kind, kUndef_, 1));
                 auto pre = snapshotScopes();
+                auto preTa = taState_ ? taState_->snapshotElems() : std::vector<std::vector<BVNodeId>>{};
                 JsSymVal rv;
                 if (!evalExpr(*b->rhs, bAnd(guard, takeRhs), rv, err)) return false;
+                if (!rejectIfTa(rv, "logical assignment", err)) return false;
                 auto rhsScopes = snapshotScopes();
+                auto rhsTa = taState_ ? taState_->snapshotElems() : std::vector<std::vector<BVNodeId>>{};
                 mergeScopes(takeRhs, rhsScopes, pre);
+                if (taState_) taState_->mergeElems(ctx_, takeRhs, rhsTa, preTa);
                 slot = lookupBinding(target->name);
                 JsSymVal merged = selectVal(takeRhs, rv, lv);
                 slot->value = selectVal(bAnd(guard, takeRhs), rv, slot->value);
                 out = merged;
-                return true;
+                return !taError_ ? true : (err = taErrorMsg_, false);
             }
             const JsSymVal lv = slot->value;
             JsSymVal rv, computed;
@@ -601,6 +729,7 @@ bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
     if (const auto* ret = dynamic_cast<const ast::ReturnStmt*>(&stmt)) {
         JsSymVal rv = makeUndef();
         if (ret->value && !evalExpr(*ret->value, alive, rv, err)) return false;
+        if (!rejectIfTa(rv, "return value", err)) return false;
         retVal_ = selectVal(bAnd(alive, bNot(hasReturned_)), rv, retVal_);
         hasReturned_ = bOr(hasReturned_, alive);
         alive = zero1_;
@@ -627,8 +756,10 @@ bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
     if (const auto* ifs = dynamic_cast<const ast::IfStmt*>(&stmt)) {
         JsSymVal cv;
         if (!evalExpr(*ifs->condition, alive, cv, err)) return false;
+        if (!rejectIfTa(cv, "if condition", err)) return false;
         BVNodeId c1 = toBoolean(cv);
         auto pre = snapshotScopes();
+        auto preTa = taState_ ? taState_->snapshotElems() : std::vector<std::vector<BVNodeId>>{};
         BVNodeId thenAlive = bAnd(alive, c1);
         BVNodeId elseAlive = bAnd(alive, bNot(c1));
         scopes_.push_back({});
@@ -636,19 +767,24 @@ bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
             !execStmtList(ifs->thenBody, thenAlive, brokeFlag, contFlag, err)) return false;
         scopes_.pop_back();
         auto thenScopes = snapshotScopes();
+        auto thenTa = taState_ ? taState_->snapshotElems() : std::vector<std::vector<BVNodeId>>{};
         scopes_ = pre;
+        if (taState_) taState_->restoreElems(preTa);
         scopes_.push_back({});
         if (!preinstantiateStmts(ifs->elseBody, err) ||
             !execStmtList(ifs->elseBody, elseAlive, brokeFlag, contFlag, err)) return false;
         scopes_.pop_back();
         auto elseScopes = snapshotScopes();
+        auto elseTa = taState_ ? taState_->snapshotElems() : std::vector<std::vector<BVNodeId>>{};
         mergeScopes(c1, thenScopes, elseScopes);
+        if (taState_) taState_->mergeElems(ctx_, c1, thenTa, elseTa);
         alive = bOr(thenAlive, elseAlive);
-        return true;
+        return !taError_ ? true : (err = taErrorMsg_, false);
     }
     if (const auto* sw = dynamic_cast<const ast::SwitchStmt*>(&stmt)) {
         JsSymVal disc;
         if (!evalExpr(*sw->discriminant, alive, disc, err)) return false;
+        if (!rejectIfTa(disc, "switch discriminant", err)) return false;
         scopes_.push_back({});
         if (!preinstantiateSwitch(sw->cases, err)) { scopes_.pop_back(); return false; }
         const size_t n = sw->cases.size();
@@ -662,6 +798,7 @@ bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
                 scopes_.pop_back();
                 return false;
             }
+            if (!rejectIfTa(tv, "switch case", err)) { scopes_.pop_back(); return false; }
             BVNodeId eq = bAnd(bNot(anyMatched), strictEq(disc, tv));
             matchCase[i] = eq;
             anyMatched = bOr(anyMatched, eq);
@@ -713,6 +850,7 @@ bool JsAstSymExec::execBoundedLoop(const std::vector<ast::StmtPtr>* initStmts,
         if (!isDoWhile && condExpr) {
             JsSymVal cv;
             if (!evalExpr(*condExpr, loopActive, cv, err)) return false;
+            if (!rejectIfTa(cv, "loop condition", err)) return false;
             BVNodeId c1 = toBoolean(cv);
             exited = bOr(exited, bAnd(loopActive, bNot(c1)));
             loopActive = bAnd(loopActive, c1);
@@ -735,6 +873,7 @@ bool JsAstSymExec::execBoundedLoop(const std::vector<ast::StmtPtr>* initStmts,
         if (isDoWhile && condExpr && loopActive != zero1_) {
             JsSymVal cv;
             if (!evalExpr(*condExpr, loopActive, cv, err)) return false;
+            if (!rejectIfTa(cv, "loop condition", err)) return false;
             BVNodeId c1 = toBoolean(cv);
             exited = bOr(exited, bAnd(loopActive, bNot(c1)));
             loopActive = bAnd(loopActive, c1);
@@ -744,6 +883,7 @@ bool JsAstSymExec::execBoundedLoop(const std::vector<ast::StmtPtr>* initStmts,
         if (!isDoWhile && condExpr) {
             JsSymVal cv;
             if (!evalExpr(*condExpr, loopActive, cv, err)) return false;
+            if (!rejectIfTa(cv, "loop condition", err)) return false;
             BVNodeId c1 = toBoolean(cv);
             exited = bOr(exited, bAnd(loopActive, bNot(c1)));
             exceeded_ = bOr(exceeded_, bAnd(loopActive, c1));

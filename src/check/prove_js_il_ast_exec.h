@@ -10,12 +10,14 @@
 #include <verify/bv_solver.hpp>
 
 #include "ast/ast.h"
+#include "check/prove_typed_array.h"
 
 namespace bronze::check::js_il_detail {
 
 struct JsSymVal {
     brass::verify::BVNodeId val = 0;   // 64-bit IEEE-754 double (floatMode) or signed i64; Bool uses 0/1
     brass::verify::BVNodeId kind = 0;  // kKindWidth-bit tag: kKindNumber / kKindBool / kKindNullish / kKindNull
+    int taSlot = -1;                   // >= 0 iff this value is a certified TypedArray handle
 };
 
 struct BindingSlot {
@@ -37,6 +39,10 @@ public:
     /// Register the enclosing AST module so pure top-level helper calls can be
     /// resolved and top-level shadowing/mutations of `Math` or helpers fail closed.
     void setTopLevelModule(const ast::Module* mod);
+
+    /// Attach a certified TypedArray state so parameter TypedArrays support
+    /// `.length`, indexed loads/stores, compound assignments, and `++`/`--`.
+    void setTypedArrayState(CertifiedTaState* taState) noexcept { taState_ = taState; }
 
     bool executeFunction(const ast::FunctionDecl& fn,
                          const std::vector<brass::verify::BVNodeId>& argNodes,
@@ -63,6 +69,17 @@ private:
     bool topLevelMayMutateGlobals_ = false;
     std::unordered_set<const ast::FunctionDecl*> activeCalls_;
     uint32_t callDepth_ = 0;
+    CertifiedTaState* taState_ = nullptr;
+    bool taError_ = false;
+    std::string taErrorMsg_;
+
+    bool rejectIfTa(const JsSymVal& v, const char* ctxName, std::string& err) const {
+        if (v.taSlot >= 0) {
+            err = std::string("TypedArray handle cannot escape into ") + ctxName;
+            return false;
+        }
+        return true;
+    }
 
     JsSymVal makeNum(brass::verify::BVNodeId v) const;
     JsSymVal makeBool(brass::verify::BVNodeId b1) const;

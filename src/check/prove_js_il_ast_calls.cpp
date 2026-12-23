@@ -101,6 +101,9 @@ bool JsAstSymExec::evalMathIntrinsic(const std::string& method,
                                      const std::vector<JsSymVal>& args,
                                      JsSymVal& out,
                                      std::string& err) {
+    for (const auto& av : args) {
+        if (!rejectIfTa(av, "Math intrinsic argument", err)) return false;
+    }
     BVNodeId nan64 = ctx_.make_const(kCanonicalNanBits, 64);
     if (method == "abs") {
         if (args.empty()) { out = makeNum(nan64); return true; }
@@ -233,7 +236,7 @@ bool JsAstSymExec::evalHelperCall(const ast::FunctionDecl& callee,
         ok = preinstantiateStmts(callee.body, err);
     }
     if (ok) {
-        BVNodeId subAlive = one1_;
+        BVNodeId subAlive = guard;
         ok = execStmtList(callee.body, subAlive, nullptr, nullptr, err);
     }
 

@@ -7,6 +7,7 @@
 #include "check/prove_equiv.h"
 #include "check/prove_equiv_heap.h"
 #include "check/prove_equiv_sym.h"
+#include "check/prove_typed_array.h"
 
 #include <brass/mir/instruction.hpp>
 #include <brass/mir/module.hpp>
@@ -52,288 +53,6 @@ CertifiedMirEquivOptions toBrassCertOpts(const CertifiedIlTvOptions& opts) {
     c.equiv_opts.max_sat_conflicts = opts.maxSatConflicts;
     c.equiv_opts.loop_unroll_bound = opts.loopUnrollBound;
     return c;
-}
-
-bool isPurePrimitiveIlOp(il::Op op) noexcept {
-    switch (op) {
-        case il::Op::ConstF64:
-        case il::Op::ConstI32:
-        case il::Op::ConstBool:
-        case il::Op::ConstUndefined:
-        case il::Op::ConstNull:
-        case il::Op::Add:
-        case il::Op::Sub:
-        case il::Op::Neg:
-        case il::Op::Mul:
-        case il::Op::Div:
-        case il::Op::Mod:
-        case il::Op::Pow:
-        case il::Op::ToNumeric:
-        case il::Op::NumericStep:
-        case il::Op::ToInt32:
-        case il::Op::BitAnd:
-        case il::Op::BitOr:
-        case il::Op::BitXor:
-        case il::Op::Shl:
-        case il::Op::Shr:
-        case il::Op::UShr:
-        case il::Op::BitNot:
-        case il::Op::CmpLt:
-        case il::Op::CmpGt:
-        case il::Op::CmpLe:
-        case il::Op::CmpGe:
-        case il::Op::CmpEq:
-        case il::Op::CmpNe:
-        case il::Op::NumTruthy:
-        case il::Op::StrictEq:
-        case il::Op::LooseEq:
-        case il::Op::RelLt:
-        case il::Op::RelGt:
-        case il::Op::RelLe:
-        case il::Op::RelGe:
-        case il::Op::IsNullish:
-        case il::Op::IsNumber:
-        case il::Op::Box:
-        case il::Op::Unbox:
-        case il::Op::UnboxF64:
-        case il::Op::UnboxI32:
-        case il::Op::I32ToF64:
-        case il::Op::Ret:
-        case il::Op::Throw:
-        case il::Op::Jump:
-        case il::Op::Branch:
-        case il::Op::KeepAlive:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool isSupportedPureMathMethodForIlPass(std::string_view m) noexcept {
-    return m == "abs" || m == "min" || m == "max" || m == "imul" ||
-           m == "clz32" || m == "sign" || m == "fround" || m == "trunc" ||
-           m == "floor" || m == "ceil" || m == "round";
-}
-
-bool isSupportedPureMathFnForTv(int32_t imm) noexcept {
-    switch (static_cast<il::Intrinsic>(imm)) {
-        case il::Intrinsic::MathAbs:
-        case il::Intrinsic::MathFloor:
-        case il::Intrinsic::MathCeil:
-        case il::Intrinsic::MathTrunc:
-        case il::Intrinsic::MathRound:
-        case il::Intrinsic::MathSign:
-        case il::Intrinsic::MathFround:
-        case il::Intrinsic::MathMin:
-        case il::Intrinsic::MathMax:
-        case il::Intrinsic::MathImul:
-        case il::Intrinsic::MathClz32:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool checkPureIlForPassTv(const il::Module& mod, const il::Function& fn,
-                          bool floatMode, std::unordered_set<uint32_t>& visiting, uint32_t depth,
-                          std::string& reasonOut) {
-    if (fn.isExternal || fn.isEntryPoint || fn.blocks.empty()) {
-        reasonOut = "IL function is external, entry-point, or empty";
-        return false;
-    }
-    if (fn.hasRestParam) {
-        reasonOut = "rest parameters are unsupported in pure-primitive certified TV";
-        return false;
-    }
-    if (fn.needsArguments) {
-        reasonOut = "arguments object is unsupported in pure-primitive certified TV";
-        return false;
-    }
-    if (depth > 0 && (fn.needsEnv || fn.needsThis)) {
-        reasonOut = "helper function captures env/this";
-        return false;
-    }
-    const size_t firstSrc = fn.firstSourceParam();
-    auto usesImplicit = [&](const std::vector<il::ValueId>& ids) {
-        for (il::ValueId id : ids) if (id < firstSrc) return true;
-        return false;
-    };
-    std::unordered_set<il::ValueId> mathGlobals;
-    std::unordered_map<il::ValueId, uint32_t> funcRefTargets;
-    auto checkCallee = [&](uint32_t calleeIdx) -> bool {
-        if (depth >= 4) {
-            reasonOut = "helper call depth exceeds bound in certified IL pass TV";
-            return false;
-        }
-        if (calleeIdx >= mod.functions.size()) {
-            reasonOut = "invalid callee index in certified IL pass TV";
-            return false;
-        }
-        if (!visiting.insert(calleeIdx).second) {
-            reasonOut = "recursive helper call unsupported in certified IL pass TV";
-            return false;
-        }
-        const bool ok = checkPureIlForPassTv(mod, mod.functions[calleeIdx], floatMode, visiting, depth + 1, reasonOut);
-        visiting.erase(calleeIdx);
-        return ok;
-    };
-    // Pass 1: validate ops, implicit params, handlers, and collect Math / FunctionRef tokens.
-    for (const auto& blk : fn.blocks) {
-        if (blk.handler != il::kNoBlock) {
-            reasonOut = "exception handler blocks unsupported in certified IL pass TV";
-            return false;
-        }
-        for (const auto& ins : blk.instructions) {
-            if (usesImplicit(ins.operands) || usesImplicit(ins.target.args) || usesImplicit(ins.elseTarget.args)) {
-                reasonOut = "references to implicit env/this parameters are unsupported in certified TV";
-                return false;
-            }
-            if (ins.op == il::Op::GlobalGet) {
-                if (floatMode && mod.mathPinned && ins.keyIndex < mod.keyConstants.size() &&
-                    mod.keyConstants[ins.keyIndex] == "Math") {
-                    if (ins.result != il::kNoValue) mathGlobals.insert(ins.result);
-                    continue;
-                }
-                reasonOut = "unpinned, non-Math, or non-floatMode global.get unsupported in pure-primitive certified TV";
-                return false;
-            }
-            if (ins.op == il::Op::FunctionRef) {
-                if (ins.result == il::kNoValue || ins.calleeIndex >= mod.functions.size()) {
-                    reasonOut = "invalid func.ref in pure-primitive certified TV";
-                    return false;
-                }
-                funcRefTargets[ins.result] = ins.calleeIndex;
-                continue;
-            }
-            if (ins.op == il::Op::MathFn) {
-                if (floatMode && isSupportedPureMathFnForTv(ins.immI32)) continue;
-                reasonOut = "unsupported or non-floatMode math.* intrinsic in certified IL pass TV";
-                return false;
-            }
-            if (ins.op == il::Op::MethodCall || ins.op == il::Op::Call || ins.op == il::Op::DynamicCall) {
-                continue;
-            }
-            if (!isPurePrimitiveIlOp(ins.op) || (ins.op == il::Op::Box && ins.operands.empty())) {
-                reasonOut = std::string("non-primitive IL opcode unsupported in pure-primitive certified TV: ") +
-                            il::opName(ins.op);
-                return false;
-            }
-        }
-    }
-    // Pass 2: validate calls and ensure Math / FunctionRef tokens never escape into non-callee operands or phi args.
-    auto isSpecialToken = [&](il::ValueId id) {
-        return mathGlobals.count(id) > 0 || funcRefTargets.count(id) > 0;
-    };
-    for (const auto& blk : fn.blocks) {
-        for (const auto& ins : blk.instructions) {
-            for (il::ValueId id : ins.target.args) {
-                if (isSpecialToken(id)) {
-                    reasonOut = "Math/func.ref token passed across branch edge unsupported in certified IL pass TV";
-                    return false;
-                }
-            }
-            for (il::ValueId id : ins.elseTarget.args) {
-                if (isSpecialToken(id)) {
-                    reasonOut = "Math/func.ref token passed across branch edge unsupported in certified IL pass TV";
-                    return false;
-                }
-            }
-            size_t allowedSpecialIdx = SIZE_MAX;
-            if (ins.op == il::Op::MethodCall) {
-                if (!floatMode || ins.operands.empty() || !mathGlobals.count(ins.operands[0]) ||
-                    ins.keyIndex >= mod.keyConstants.size() ||
-                    !isSupportedPureMathMethodForIlPass(mod.keyConstants[ins.keyIndex])) {
-                    reasonOut = "non-primitive method.call unsupported in pure-primitive certified TV";
-                    return false;
-                }
-                allowedSpecialIdx = 0;
-            } else if (ins.op == il::Op::Call) {
-                if (!checkCallee(ins.calleeIndex)) return false;
-            } else if (ins.op == il::Op::DynamicCall) {
-                if (ins.operands.size() < 2) {
-                    reasonOut = "unsupported dynamic call in pure-primitive certified TV";
-                    return false;
-                }
-                auto fit = funcRefTargets.find(ins.operands[0]);
-                if (fit == funcRefTargets.end() || !checkCallee(fit->second)) {
-                    if (reasonOut.empty()) reasonOut = "unsupported dynamic call in pure-primitive certified TV";
-                    return false;
-                }
-                allowedSpecialIdx = 0;
-            }
-            for (size_t oi = 0; oi < ins.operands.size(); ++oi) {
-                if (oi == allowedSpecialIdx) continue;
-                if (isSpecialToken(ins.operands[oi])) {
-                    reasonOut = "Math/func.ref token used as non-callee value unsupported in certified IL pass TV";
-                    return false;
-                }
-            }
-        }
-    }
-    return true;
-}
-
-bool checkPureIlForMirTv(const il::Module& mod, const il::Function& fn,
-                         std::unordered_set<uint32_t>& visiting, uint32_t depth,
-                         std::string& reasonOut) {
-    if (fn.isExternal || fn.isEntryPoint || fn.blocks.empty()) {
-        reasonOut = "IL function is external, entry-point, or empty";
-        return false;
-    }
-    if (fn.hasRestParam) {
-        reasonOut = "rest parameters are unsupported in pure-primitive certified TV";
-        return false;
-    }
-    if (fn.needsArguments) {
-        reasonOut = "arguments object is unsupported in pure-primitive certified TV";
-        return false;
-    }
-    if (depth > 0 && (fn.needsEnv || fn.needsThis)) {
-        reasonOut = "helper function captures env/this in certified IL==MIR TV";
-        return false;
-    }
-    const size_t firstSrc = fn.firstSourceParam();
-    auto usesImplicit = [&](const std::vector<il::ValueId>& ids) {
-        for (il::ValueId id : ids) if (id < firstSrc) return true;
-        return false;
-    };
-    for (const auto& blk : fn.blocks) {
-        if (blk.handler != il::kNoBlock) {
-            reasonOut = "exception handler blocks unsupported in certified IL==MIR TV";
-            return false;
-        }
-        for (const auto& ins : blk.instructions) {
-            if (usesImplicit(ins.operands) || usesImplicit(ins.target.args) || usesImplicit(ins.elseTarget.args)) {
-                reasonOut = "references to implicit env/this parameters are unsupported in certified TV";
-                return false;
-            }
-            if (ins.op == il::Op::MathFn) {
-                if (isSupportedPureMathFnForTv(ins.immI32)) continue;
-                reasonOut = "unsupported math.* intrinsic in certified IL==MIR TV";
-                return false;
-            }
-            if (ins.op == il::Op::Call) {
-                if (depth >= 4 || ins.calleeIndex >= mod.functions.size()) {
-                    reasonOut = "helper call depth or callee index invalid in certified IL==MIR TV";
-                    return false;
-                }
-                if (!visiting.insert(ins.calleeIndex).second) {
-                    reasonOut = "recursive helper call unsupported in certified IL==MIR TV";
-                    return false;
-                }
-                const bool ok = checkPureIlForMirTv(mod, mod.functions[ins.calleeIndex], visiting, depth + 1, reasonOut);
-                visiting.erase(ins.calleeIndex);
-                if (!ok) return false;
-                continue;
-            }
-            if (!isPurePrimitiveIlOp(ins.op) || (ins.op == il::Op::Box && ins.operands.empty())) {
-                reasonOut = std::string("non-primitive IL opcode unsupported in pure-primitive certified TV: ") +
-                            il::opName(ins.op);
-                return false;
-            }
-        }
-    }
-    return true;
 }
 
 bool mirUsesImplicitParams(const brass::Function& mirFn, size_t firstSrc) {
@@ -471,6 +190,7 @@ struct BuiltIlPassQuery {
     BVNodeId domainGuard = 0;
     BVNodeId oldRet = 0, oldKind = 0, oldThrew = 0, oldExceed = 0;
     BVNodeId newRet = 0, newKind = 0, newThrew = 0, newExceed = 0;
+    BVNodeId taBoundsViol = 0, taValRangeViol = 0, taBufDiff = 0;
     BVNodeId threwDiff = 0, kindDiff = 0, valDiff = 0, mismatch = 0, truncated = 0;
     BrassEquivStatus earlyStatus = BrassEquivStatus::ProvenEquivalent;
     std::string earlyDiag;
@@ -487,24 +207,6 @@ BuiltIlPassQuery buildIlPassQuery(
         q.earlyDiag = "invalid input domain: domainMin > domainMax";
         return q;
     }
-    std::string preReason;
-    std::unordered_set<uint32_t> visBefore, visAfter;
-    for (uint32_t fi = 0; fi < beforeMod.functions.size(); ++fi) {
-        if (&beforeMod.functions[fi] == &beforeFn) { visBefore.insert(fi); break; }
-    }
-    for (uint32_t fi = 0; fi < afterMod.functions.size(); ++fi) {
-        if (&afterMod.functions[fi] == &afterFn) { visAfter.insert(fi); break; }
-    }
-    if (!checkPureIlForPassTv(beforeMod, beforeFn, opts.floatMode, visBefore, 0, preReason)) {
-        q.earlyStatus = BrassEquivStatus::Unsupported;
-        q.earlyDiag = "pre-pass " + preReason;
-        return q;
-    }
-    if (!checkPureIlForPassTv(afterMod, afterFn, opts.floatMode, visAfter, 0, preReason)) {
-        q.earlyStatus = BrassEquivStatus::Unsupported;
-        q.earlyDiag = "post-pass " + preReason;
-        return q;
-    }
     const size_t nBefore = beforeFn.callerParamCount();
     const size_t nAfter = afterFn.callerParamCount();
     if (nBefore != nAfter) {
@@ -513,11 +215,48 @@ BuiltIlPassQuery buildIlPassQuery(
                       std::to_string(nBefore) + " vs " + std::to_string(nAfter) + ")";
         return q;
     }
+    std::string preReason;
+    if (!validateTypedArrayParams(opts, nBefore, preReason)) {
+        q.earlyStatus = BrassEquivStatus::Unsupported;
+        q.earlyDiag = preReason;
+        return q;
+    }
+    const bool hasTa = !opts.typedArrayParams.empty();
+    if (hasTa) {
+        if (!checkTypedArrayIlFunction(beforeMod, beforeFn, opts.typedArrayParams, true, preReason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = "pre-pass " + preReason;
+            return q;
+        }
+        if (!checkTypedArrayIlFunction(afterMod, afterFn, opts.typedArrayParams, true, preReason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = "post-pass " + preReason;
+            return q;
+        }
+    } else {
+        if (!checkPureIlForTv(beforeMod, beforeFn, opts.floatMode, true, preReason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = "pre-pass " + preReason;
+            return q;
+        }
+        if (!checkPureIlForTv(afterMod, afterFn, opts.floatMode, true, preReason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = "post-pass " + preReason;
+            return q;
+        }
+    }
+
+    CertifiedTaState initTa;
+    if (hasTa) initTa.initFromSpecs(q.ctx, opts.typedArrayParams);
 
     std::vector<BVNodeId> argNodes;
     argNodes.reserve(nBefore);
     q.raw32Vars.reserve(nBefore);
     for (size_t i = 0; i < nBefore; ++i) {
+        if (hasTa && initTa.findByParam(static_cast<uint32_t>(i)) != nullptr) {
+            argNodes.push_back(q.ctx.make_const(0, 64));
+            continue;
+        }
         BVNodeId v32 = q.ctx.make_var("arg_" + std::to_string(i), 32, false);
         q.raw32Vars.push_back(v32);
         BVNodeId s64 = q.ctx.make_sext(v32, 32);
@@ -525,28 +264,50 @@ BuiltIlPassQuery buildIlPassQuery(
     }
     q.domainGuard = buildDomainGuard(q.ctx, q.raw32Vars, opts.domainMin, opts.domainMax);
 
-    SymbolicHeapTable beforeHeap(q.ctx);
-    beforeHeap.setFloatMode(opts.floatMode);
-    beforeHeap.setNumericParams(true);
-    beforeHeap.setDomainBounds(opts.domainMin, opts.domainMax);
-
-    SymbolicHeapTable afterHeap(q.ctx);
-    afterHeap.setFloatMode(opts.floatMode);
-    afterHeap.setNumericParams(true);
-    afterHeap.setDomainBounds(opts.domainMin, opts.domainMax);
-
     std::string reason;
-    if (!runPurePrimitiveIlSymbolic(q.ctx, beforeMod, beforeFn, argNodes, opts.strictJs32Bitwise,
-                                    beforeHeap, q.oldRet, q.oldKind, q.oldThrew, q.oldExceed, reason)) {
-        q.earlyStatus = BrassEquivStatus::Unsupported;
-        q.earlyDiag = "pre-pass IL symbolic execution unsupported: " + reason;
-        return q;
-    }
-    if (!runPurePrimitiveIlSymbolic(q.ctx, afterMod, afterFn, argNodes, opts.strictJs32Bitwise,
-                                    afterHeap, q.newRet, q.newKind, q.newThrew, q.newExceed, reason)) {
-        q.earlyStatus = BrassEquivStatus::Unsupported;
-        q.earlyDiag = "post-pass IL symbolic execution unsupported: " + reason;
-        return q;
+    q.taBoundsViol = q.ctx.make_const(0, 1);
+    q.taValRangeViol = q.ctx.make_const(0, 1);
+    q.taBufDiff = q.ctx.make_const(0, 1);
+    if (hasTa) {
+        CertifiedTaState oldTa, newTa;
+        if (!runTypedArrayIlSymbolic(q.ctx, beforeMod, beforeFn, argNodes, initTa, opts,
+                                     q.oldRet, q.oldKind, q.oldThrew, q.oldExceed, oldTa, reason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = "pre-pass TypedArray IL symbolic execution unsupported: " + reason;
+            return q;
+        }
+        if (!runTypedArrayIlSymbolic(q.ctx, afterMod, afterFn, argNodes, initTa, opts,
+                                     q.newRet, q.newKind, q.newThrew, q.newExceed, newTa, reason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = "post-pass TypedArray IL symbolic execution unsupported: " + reason;
+            return q;
+        }
+        q.taBoundsViol = q.ctx.make_binary(BVOp::Or, oldTa.oob, newTa.oob, 1);
+        q.taValRangeViol = q.ctx.make_binary(BVOp::Or, oldTa.badVal, newTa.badVal, 1);
+        q.taBufDiff = buildTaBuffersDiff(q.ctx, oldTa, newTa);
+    } else {
+        SymbolicHeapTable beforeHeap(q.ctx);
+        beforeHeap.setFloatMode(opts.floatMode);
+        beforeHeap.setNumericParams(true);
+        beforeHeap.setDomainBounds(opts.domainMin, opts.domainMax);
+
+        SymbolicHeapTable afterHeap(q.ctx);
+        afterHeap.setFloatMode(opts.floatMode);
+        afterHeap.setNumericParams(true);
+        afterHeap.setDomainBounds(opts.domainMin, opts.domainMax);
+
+        if (!runPurePrimitiveIlSymbolic(q.ctx, beforeMod, beforeFn, argNodes, opts.strictJs32Bitwise,
+                                        beforeHeap, q.oldRet, q.oldKind, q.oldThrew, q.oldExceed, reason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = "pre-pass IL symbolic execution unsupported: " + reason;
+            return q;
+        }
+        if (!runPurePrimitiveIlSymbolic(q.ctx, afterMod, afterFn, argNodes, opts.strictJs32Bitwise,
+                                        afterHeap, q.newRet, q.newKind, q.newThrew, q.newExceed, reason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = "post-pass IL symbolic execution unsupported: " + reason;
+            return q;
+        }
     }
 
     q.threwDiff = q.ctx.make_binary(BVOp::Xor, q.oldThrew, q.newThrew, 1);
@@ -570,17 +331,31 @@ BuiltIlPassQuery buildIlPassQuery(
         q.ctx.make_binary(BVOp::And, isBool, boolDiff, 1), 1);
     q.valDiff = q.ctx.make_binary(BVOp::And, q.ctx.make_binary(BVOp::And, noThrow, sameKind, 1), payloadDiff, 1);
 
+    BVNodeId anyTrunc = q.ctx.make_binary(BVOp::Or, q.oldExceed, q.newExceed, 1);
+    BVNodeId noTrunc = q.ctx.make_unary(BVOp::Not, anyTrunc, 1);
+    BVNodeId noTaViol = q.ctx.make_unary(
+        BVOp::Not, q.ctx.make_binary(BVOp::Or, q.taBoundsViol, q.taValRangeViol, 1), 1);
+    BVNodeId taDiffNoThrow = q.ctx.make_binary(BVOp::And, noThrow, q.taBufDiff, 1);
     BVNodeId rawMismatch = q.ctx.make_binary(
-        BVOp::Or, q.threwDiff, q.ctx.make_binary(BVOp::Or, q.kindDiff, q.valDiff, 1), 1);
-    q.mismatch = q.ctx.make_binary(BVOp::And, q.domainGuard, rawMismatch, 1);
-    q.truncated = q.ctx.make_binary(BVOp::And, q.domainGuard, q.ctx.make_binary(BVOp::Or, q.oldExceed, q.newExceed, 1), 1);
+        BVOp::Or, q.threwDiff,
+        q.ctx.make_binary(BVOp::Or, q.kindDiff, q.ctx.make_binary(BVOp::Or, q.valDiff, taDiffNoThrow, 1), 1), 1);
+    BVNodeId activeDom = q.ctx.make_binary(BVOp::And, q.domainGuard, noTrunc, 1);
+    q.taBoundsViol = q.ctx.make_binary(BVOp::And, activeDom, q.taBoundsViol, 1);
+    q.taValRangeViol = q.ctx.make_binary(BVOp::And, activeDom, q.taValRangeViol, 1);
+    q.mismatch = q.ctx.make_binary(BVOp::And, q.ctx.make_binary(BVOp::And, activeDom, noTaViol, 1), rawMismatch, 1);
+    q.truncated = q.ctx.make_binary(BVOp::And, q.domainGuard, anyTrunc, 1);
     return q;
 }
 
 std::vector<ExpectedVcItem> buildIlPassVcs(const BuiltIlPassQuery& q) {
-    std::vector<ExpectedVcItem> vcs = {{"il_pass_mismatch", q.mismatch}};
+    std::vector<ExpectedVcItem> vcs = {{"il_pass_mismatch", q.mismatch, true}};
+    const bool noTaViolConst = q.ctx.nodes()[q.taBoundsViol].op == BVOp::Const && q.ctx.nodes()[q.taBoundsViol].imm == 0;
+    if (!noTaViolConst) vcs.push_back({"il_pass_ta_bounds", q.taBoundsViol, true});
+    const bool noTaValRangeConst =
+        q.ctx.nodes()[q.taValRangeViol].op == BVOp::Const && q.ctx.nodes()[q.taValRangeViol].imm == 0;
+    if (!noTaValRangeConst) vcs.push_back({"il_pass_ta_value_range", q.taValRangeViol, false});
     const bool notTrunc = q.ctx.nodes()[q.truncated].op == BVOp::Const && q.ctx.nodes()[q.truncated].imm == 0;
-    if (!notTrunc) vcs.push_back({"il_pass_no_truncation", q.truncated});
+    if (!notTrunc) vcs.push_back({"il_pass_no_truncation", q.truncated, false});
     return vcs;
 }
 
@@ -607,7 +382,9 @@ struct BuiltIlMirQuery {
     BVNodeId ilRet = 0, ilKind = 0, ilThrew = 0, ilExceed = 0;
     SymExecOutput mirOut;
     BVNodeId slowPathReached = 0;
+    std::vector<std::pair<std::string, BVNodeId>> slowCallSites;
     BVNodeId externalStoreReached = 0;
+    BVNodeId taBoundsViol = 0, taValRangeViol = 0, taBufDiff = 0;
     BVNodeId trapDiff = 0, retDiff = 0, mismatch = 0, truncated = 0;
     BrassEquivStatus earlyStatus = BrassEquivStatus::ProvenEquivalent;
     std::string earlyDiag;
@@ -628,18 +405,28 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
         q.earlyDiag = "invalid input domain: domainMin > domainMax";
         return q;
     }
+    const size_t firstSrc = ilFn.firstSourceParam();
+    const size_t nSrc = ilFn.callerParamCount();
     std::string preReason;
-    std::unordered_set<uint32_t> visMir;
-    for (uint32_t fi = 0; fi < ilMod.functions.size(); ++fi) {
-        if (&ilMod.functions[fi] == &ilFn) { visMir.insert(fi); break; }
-    }
-    if (!checkPureIlForMirTv(ilMod, ilFn, visMir, 0, preReason)) {
+    if (!validateTypedArrayParams(opts, nSrc, preReason)) {
         q.earlyStatus = BrassEquivStatus::Unsupported;
         q.earlyDiag = preReason;
         return q;
     }
-    const size_t firstSrc = ilFn.firstSourceParam();
-    const size_t nSrc = ilFn.callerParamCount();
+    const bool hasTa = !opts.typedArrayParams.empty();
+    if (hasTa) {
+        if (!checkTypedArrayIlFunction(ilMod, ilFn, opts.typedArrayParams, false, preReason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = preReason;
+            return q;
+        }
+    } else {
+        if (!checkPureIlForTv(ilMod, ilFn, true, false, preReason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = preReason;
+            return q;
+        }
+    }
     if (mirFn.param_count() != ilFn.params.size() || firstSrc + nSrc != ilFn.params.size()) {
         q.earlyStatus = BrassEquivStatus::Counterexample;
         q.earlyDiag = "Bronze IL param count (" + std::to_string(ilFn.params.size()) +
@@ -650,6 +437,23 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
         q.earlyStatus = BrassEquivStatus::Unsupported;
         q.earlyDiag = "Brass MIR reads implicit env/this parameter unsupported in certified IL == MIR TV";
         return q;
+    }
+
+    InitMemEnv initMem;
+    // Seed TLS stack-limit word = 0 so `il2mir`'s prologue check (`sp < tls->stack_limit`)
+    // evaluates to false during normal non-overflow execution.
+    const uint64_t limitAddr = kMirSymTlsBase + static_cast<uint64_t>(BRONZE_TLS_STACK_LIMIT_OFF);
+    for (uint32_t b = 0; b < 8; ++b) {
+        BVNodeId ba = q.ctx.make_const(limitAddr + b, 64);
+        BVNodeId z8 = q.ctx.make_const(0, 8);
+        initMem.bytes.push_back({ba, z8, z8, {{}, limitAddr + b}});
+    }
+
+    CertifiedTaState initTa;
+    std::vector<BVNodeId> boxedTaParams;
+    if (hasTa) {
+        initTa.initFromSpecs(q.ctx, opts.typedArrayParams);
+        boxedTaParams = seedMirTypedArrayEnv(q.ctx, initTa, initMem);
     }
 
     std::vector<BVNodeId> ilArgNodes;
@@ -670,13 +474,24 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
 
     for (size_t i = 0; i < nSrc; ++i) {
         const size_t pIdx = firstSrc + i;
+        const brass::Type pt = mirFn.param_type(pIdx);
+        size_t taSlot = 0;
+        if (hasTa && initTa.findByParam(static_cast<uint32_t>(i), &taSlot) != nullptr) {
+            if (pt != brass::Type::i64() && !pt.is_tagged()) {
+                q.earlyStatus = BrassEquivStatus::Unsupported;
+                q.earlyDiag = "TypedArray parameter in Brass MIR must be i64/tagged";
+                return q;
+            }
+            ilArgNodes.push_back(q.ctx.make_const(0, 64));
+            mirParamVars[pIdx] = boxedTaParams[taSlot];
+            continue;
+        }
         BVNodeId v32 = q.ctx.make_var("arg_" + std::to_string(i), 32, false);
         q.raw32Vars.push_back(v32);
         BVNodeId s64 = q.ctx.make_sext(v32, 32);
         BVNodeId f64 = q.ctx.make_unary(BVOp::SiToFp, s64, 64);
         ilArgNodes.push_back(f64);
 
-        const brass::Type pt = mirFn.param_type(pIdx);
         if (pt == brass::Type::i32()) {
             mirParamVars[pIdx] = v32;
         } else if (pt == brass::Type::f64() || pt == brass::Type::i64() || pt.is_tagged()) {
@@ -690,37 +505,46 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
     q.domainGuard = buildDomainGuard(q.ctx, q.raw32Vars, opts.domainMin, opts.domainMax);
 
     // 1) Symbolically execute Bronze IL in IEEE-754 float mode (exact JS Number semantics).
-    SymbolicHeapTable heapTable(q.ctx);
-    heapTable.setFloatMode(true);
-    heapTable.setNumericParams(true);
-    heapTable.setDomainBounds(opts.domainMin, opts.domainMax);
-
+    CertifiedTaState ilTa;
+    q.taBoundsViol = q.ctx.make_const(0, 1);
+    q.taValRangeViol = q.ctx.make_const(0, 1);
+    q.taBufDiff = q.ctx.make_const(0, 1);
     std::string reason;
-    if (!runPurePrimitiveIlSymbolic(q.ctx, ilMod, ilFn, ilArgNodes, opts.strictJs32Bitwise,
-                                    heapTable, q.ilRet, q.ilKind, q.ilThrew, q.ilExceed, reason)) {
-        q.earlyStatus = BrassEquivStatus::Unsupported;
-        q.earlyDiag = "Bronze IL symbolic execution unsupported: " + reason;
-        return q;
+    if (hasTa) {
+        if (!runTypedArrayIlSymbolic(q.ctx, ilMod, ilFn, ilArgNodes, initTa, opts,
+                                     q.ilRet, q.ilKind, q.ilThrew, q.ilExceed, ilTa, reason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = "Bronze IL TypedArray symbolic execution unsupported: " + reason;
+            return q;
+        }
+        q.taBoundsViol = ilTa.oob;
+        q.taValRangeViol = ilTa.badVal;
+    } else {
+        SymbolicHeapTable heapTable(q.ctx);
+        heapTable.setFloatMode(true);
+        heapTable.setNumericParams(true);
+        heapTable.setDomainBounds(opts.domainMin, opts.domainMax);
+        if (!runPurePrimitiveIlSymbolic(q.ctx, ilMod, ilFn, ilArgNodes, opts.strictJs32Bitwise,
+                                        heapTable, q.ilRet, q.ilKind, q.ilThrew, q.ilExceed, reason)) {
+            q.earlyStatus = BrassEquivStatus::Unsupported;
+            q.earlyDiag = "Bronze IL symbolic execution unsupported: " + reason;
+            return q;
+        }
     }
 
     // 2) Symbolically execute lowered Brass MIR in the EXACT SAME BVContext.
-    InitMemEnv initMem;
-    // Seed TLS stack-limit word = 0 so `il2mir`'s prologue check (`sp < tls->stack_limit`)
-    // evaluates to false during normal non-overflow execution.
-    const uint64_t limitAddr = kMirSymTlsBase + static_cast<uint64_t>(BRONZE_TLS_STACK_LIMIT_OFF);
-    for (uint32_t b = 0; b < 8; ++b) {
-        BVNodeId ba = q.ctx.make_const(limitAddr + b, 64);
-        BVNodeId z8 = q.ctx.make_const(0, 8);
-        initMem.bytes.push_back({ba, z8, z8, {{}, limitAddr + b}});
-    }
-
     q.slowPathReached = q.ctx.make_const(0, 1);
     BVNodeId activeCallCond = q.ctx.make_const(1, 1);
     BVNodeId nestedTrap = q.ctx.make_const(0, 1);
     BVNodeId nestedIncomplete = q.ctx.make_const(0, 1);
     BVNodeId nestedMissingRet = q.ctx.make_const(0, 1);
     BVNodeId nestedExtStore = q.ctx.make_const(0, 1);
+    bool nestedHitTrunc = false;
     const brass::Module* mirMod = mirFn.parent();
+    std::unordered_set<std::string> definedIlFnNames;
+    for (const auto& f : ilMod.functions) {
+        if (!f.isExternal && !f.isEntryPoint && !f.name.empty()) definedIlFnNames.insert(f.name);
+    }
     std::unordered_set<const brass::Function*> activeMirCalls = {&mirFn};
     uint32_t mirCallDepth = 0;
     std::string mirCallErr;
@@ -731,16 +555,23 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
 
     SymExecRegionConfig rcfg;
     rcfg.forbid_solver_rewrites = true;
-    rcfg.model_call = [&](const brass::Instruction* call, const std::vector<BVNodeId>& callArgs,
-                          BVNodeId cond, BVNodeId& scalar, std::vector<BVNodeId>&) -> bool {
+    rcfg.model_call_with_mem = [&](const brass::Instruction* call, const std::vector<BVNodeId>& callArgs,
+                                   BVNodeId& cond, std::vector<brass::verify::SymStore>& callerStores,
+                                   BVNodeId& scalar, std::vector<BVNodeId>&) -> bool {
         BVNodeId effCond = q.ctx.make_binary(BVOp::And, activeCallCond, cond, 1);
         const bool isPatchable = (call->opcode() == brass::Opcode::patchable_call);
+        const std::string_view sym = call->symbol();
+        const bool isAllowedCallee =
+            !sym.empty() &&
+            (definedIlFnNames.count(std::string(sym)) > 0 ||
+             (hasTa && (sym == "__bronze_view_get_stub" || sym == "__bronze_view_set_stub")));
         const brass::Function* calleeMir =
-            (!isPatchable && mirMod && !call->symbol().empty()) ? mirMod->get_function(call->symbol()) : nullptr;
+            (!isPatchable && isAllowedCallee && mirMod) ? mirMod->get_function(sym) : nullptr;
         if (!calleeMir || calleeMir->blocks().empty()) {
-            // Runtime slow-path helper (e.g. `bronze_add`, `bronze_stack_overflow`) or patchable call:
+            // Runtime slow-path helper (e.g. `bronze_add`, `bronze_elem_get`, `bronze_stack_overflow`):
             // tracked in `slowPathReached` and formally proved UNSAT via `il_mir_no_slow_path`!
             q.slowPathReached = q.ctx.make_binary(BVOp::Or, q.slowPathReached, effCond, 1);
+            q.slowCallSites.emplace_back(std::string(call->symbol()), effCond);
             uint32_t rw = call->type().is_void() ? 0u : brass::verify::type_bv_width(call->type());
             scalar = rw > 0 ? q.ctx.make_const(0, rw) : UINT32_MAX;
             return true;
@@ -768,8 +599,13 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
         activeCallCond = effCond;
         activeMirCalls.insert(calleeMir);
         ++mirCallDepth;
+        SymExecRegionConfig subCfg = rcfg;
+        subCfg.initial_stores = callerStores;
+        subCfg.initial_alloca_addr = brass::verify::kSymAllocaRegionBase +
+                                     static_cast<uint64_t>(mirCallDepth) * 0x100000ULL;
+        const size_t prevStoreCount = callerStores.size();
         SymExecOutput subOut =
-            brass::verify::symbolically_execute_mir_region(q.ctx, *calleeMir, callArgs, initMem, eopts, rcfg);
+            brass::verify::symbolically_execute_mir_region(q.ctx, *calleeMir, callArgs, initMem, eopts, subCfg);
         --mirCallDepth;
         activeMirCalls.erase(calleeMir);
         activeCallCond = savedCond;
@@ -788,8 +624,27 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
             q.ctx.make_unary(BVOp::Not, subOut.returned, 1), 1);
         nestedMissingRet = q.ctx.make_binary(
             BVOp::Or, nestedMissingRet, q.ctx.make_binary(BVOp::And, effCond, subNoRet, 1), 1);
-        for (const auto& s : subOut.stores) {
-            if (!s.is_local_alloca && !s.is_synthetic_stack_arg) {
+        if (subOut.hit_truncation) nestedHitTrunc = true;
+        // Narrow the caller's live path condition when the callee may trap or
+        // hit loop truncation so subsequent caller instructions do not run on
+        // aborted paths (avoid wrapping `cond` in tautological diamond `completed`
+        // expressions when the callee neither traps nor truncates).
+        const auto& ns = q.ctx.nodes();
+        const bool subMayTrap = !(ns[subOut.trapped].op == BVOp::Const && ns[subOut.trapped].imm == 0);
+        if (subMayTrap) {
+            cond = q.ctx.make_binary(BVOp::And, cond, q.ctx.make_unary(BVOp::Not, subOut.trapped, 1), 1);
+        }
+        if (subOut.hit_truncation) {
+            cond = q.ctx.make_binary(BVOp::And, cond, subOut.completed, 1);
+        }
+        for (size_t si = prevStoreCount; si < subOut.stores.size(); ++si) {
+            const auto& s = subOut.stores[si];
+            if (s.is_local_alloca || s.is_synthetic_stack_arg) continue;
+            if (hasTa) {
+                brass::verify::SymStore ns = s;
+                ns.guard = q.ctx.make_binary(BVOp::And, effCond, s.guard, 1);
+                callerStores.push_back(ns);
+            } else {
                 nestedExtStore = q.ctx.make_binary(
                     BVOp::Or, nestedExtStore, q.ctx.make_binary(BVOp::And, effCond, s.guard, 1), 1);
             }
@@ -870,31 +725,51 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
         BVOp::Or, mirMissingRet,
         q.ctx.make_binary(BVOp::And, q.ctx.make_binary(BVOp::And, noTrap, q.mirOut.returned, 1), valNe, 1), 1);
     q.externalStoreReached = nestedExtStore;
-    for (const auto& s : q.mirOut.stores) {
-        if (!s.is_local_alloca && !s.is_synthetic_stack_arg) {
-            q.externalStoreReached = q.ctx.make_binary(BVOp::Or, q.externalStoreReached, s.guard, 1);
+    if (hasTa) {
+        checkMirTypedArrayFinalState(q.ctx, ilTa, initMem, q.mirOut.stores, q.externalStoreReached, q.taBufDiff);
+    } else {
+        for (const auto& s : q.mirOut.stores) {
+            if (!s.is_local_alloca && !s.is_synthetic_stack_arg) {
+                q.externalStoreReached = q.ctx.make_binary(BVOp::Or, q.externalStoreReached, s.guard, 1);
+            }
         }
     }
+    BVNodeId anyTrunc = q.ctx.make_binary(BVOp::Or, q.ilExceed, q.ctx.make_unary(BVOp::Not, q.mirOut.completed, 1), 1);
+    const bool mirTruncated = q.mirOut.hit_truncation || nestedHitTrunc;
+    const bool ilMayExceed = !(q.ctx.nodes()[q.ilExceed].op == BVOp::Const && q.ctx.nodes()[q.ilExceed].imm == 0);
+    BVNodeId mismatchTrunc = mirTruncated ? anyTrunc : (ilMayExceed ? q.ilExceed : q.ctx.make_const(0, 1));
+    BVNodeId noTrunc = q.ctx.make_unary(BVOp::Not, mismatchTrunc, 1);
     BVNodeId noSlow = q.ctx.make_unary(BVOp::Not, q.slowPathReached, 1);
+    BVNodeId noTaViol = q.ctx.make_unary(
+        BVOp::Not, q.ctx.make_binary(BVOp::Or, q.taBoundsViol, q.taValRangeViol, 1), 1);
+    BVNodeId taDiffNoTrap = q.ctx.make_binary(BVOp::And, noTrap, q.taBufDiff, 1);
+    BVNodeId anyMismatch = q.ctx.make_binary(
+        BVOp::Or, q.trapDiff, q.ctx.make_binary(BVOp::Or, q.retDiff, taDiffNoTrap, 1), 1);
+    BVNodeId activeDom = q.ctx.make_binary(BVOp::And, q.domainGuard, noTrunc, 1);
+    q.taBoundsViol = q.ctx.make_binary(BVOp::And, activeDom, q.taBoundsViol, 1);
+    q.taValRangeViol = q.ctx.make_binary(BVOp::And, activeDom, q.taValRangeViol, 1);
     q.mismatch = q.ctx.make_binary(
-        BVOp::And, q.ctx.make_binary(BVOp::And, q.domainGuard, noSlow, 1),
-        q.ctx.make_binary(BVOp::Or, q.trapDiff, q.retDiff, 1), 1);
-    q.truncated = q.ctx.make_binary(
-        BVOp::And, q.domainGuard,
-        q.ctx.make_binary(BVOp::Or, q.ilExceed, q.ctx.make_unary(BVOp::Not, q.mirOut.completed, 1), 1), 1);
+        BVOp::And, q.ctx.make_binary(BVOp::And, q.ctx.make_binary(BVOp::And, activeDom, noSlow, 1), noTaViol, 1),
+        anyMismatch, 1);
+    q.truncated = q.ctx.make_binary(BVOp::And, q.domainGuard, anyTrunc, 1);
     return q;
 }
 
 std::vector<ExpectedVcItem> buildIlMirVcs(BuiltIlMirQuery& q) {
     BVNodeId slowInDom = q.ctx.make_binary(BVOp::And, q.domainGuard, q.slowPathReached, 1);
     BVNodeId extStoreInDom = q.ctx.make_binary(BVOp::And, q.domainGuard, q.externalStoreReached, 1);
-    std::vector<ExpectedVcItem> vcs = {{"il_mir_mismatch", q.mismatch}};
+    std::vector<ExpectedVcItem> vcs = {{"il_mir_mismatch", q.mismatch, true}};
+    const bool noTaViolConst = q.ctx.nodes()[q.taBoundsViol].op == BVOp::Const && q.ctx.nodes()[q.taBoundsViol].imm == 0;
+    if (!noTaViolConst) vcs.push_back({"il_mir_ta_bounds", q.taBoundsViol, true});
+    const bool noTaValRangeConst =
+        q.ctx.nodes()[q.taValRangeViol].op == BVOp::Const && q.ctx.nodes()[q.taValRangeViol].imm == 0;
+    if (!noTaValRangeConst) vcs.push_back({"il_mir_ta_value_range", q.taValRangeViol, false});
     const bool noSlowConst = q.ctx.nodes()[slowInDom].op == BVOp::Const && q.ctx.nodes()[slowInDom].imm == 0;
-    if (!noSlowConst) vcs.push_back({"il_mir_no_slow_path", slowInDom});
+    if (!noSlowConst) vcs.push_back({"il_mir_no_slow_path", slowInDom, false});
     const bool noExtStoreConst = q.ctx.nodes()[extStoreInDom].op == BVOp::Const && q.ctx.nodes()[extStoreInDom].imm == 0;
-    if (!noExtStoreConst) vcs.push_back({"il_mir_no_external_store", extStoreInDom});
+    if (!noExtStoreConst) vcs.push_back({"il_mir_no_external_store", extStoreInDom, false});
     const bool notTrunc = q.ctx.nodes()[q.truncated].op == BVOp::Const && q.ctx.nodes()[q.truncated].imm == 0;
-    if (!notTrunc) vcs.push_back({"il_mir_no_truncation", q.truncated});
+    if (!notTrunc) vcs.push_back({"il_mir_no_truncation", q.truncated, false});
     return vcs;
 }
 
@@ -903,8 +778,16 @@ std::string formatIlMirCex(const il::Function& fn, const BuiltIlMirQuery& q, con
     d << "Bronze IL != Brass MIR counterexample in @" << (fn.displayName.empty() ? fn.name : fn.displayName)
       << " (trap_diff=" << q.ctx.eval_concrete(q.trapDiff, model)
       << ", ret_diff=" << q.ctx.eval_concrete(q.retDiff, model)
-      << ", slow_path=" << q.ctx.eval_concrete(q.slowPathReached, model)
-      << ", il_ret=0x" << std::hex << q.ctx.eval_concrete(q.ilRet, model)
+      << ", ta_bounds=" << q.ctx.eval_concrete(q.taBoundsViol, model)
+      << ", ta_buf_diff=" << q.ctx.eval_concrete(q.taBufDiff, model)
+      << ", slow_path=" << q.ctx.eval_concrete(q.slowPathReached, model);
+    for (const auto& [sym, sc] : q.slowCallSites) {
+        if (q.ctx.eval_concrete(sc, model) != 0) {
+            d << ", slow_call=@" << sym;
+            break;
+        }
+    }
+    d << ", il_ret=0x" << std::hex << q.ctx.eval_concrete(q.ilRet, model)
       << ", mir_ret=0x" << q.ctx.eval_concrete(q.mirOut.ret_val, model) << std::dec << ")";
     return d.str();
 }

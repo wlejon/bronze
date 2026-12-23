@@ -26,6 +26,9 @@ bronze_add_module(check
         prove_js_il_ast_calls.cpp
         prove_js_il_ast_exec.cpp
         prove_js_il_equiv.cpp
+        prove_typed_array.cpp
+        prove_typed_array_il.cpp
+        prove_typed_array_validate.cpp
         big_stack.cpp
         prove_loop_induction.cpp
         prove_loop_relational.cpp

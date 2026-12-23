@@ -329,6 +329,8 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
         topts.verify_lowered_module = true;
         topts.pin_tls_register = true;
         topts.per_thread_module_data = false;
+        topts.key_constants = postMod.keyConstants;
+        topts.ic_site_count = postMod.icSiteCount;
         brass::DiagnosticReporter brassDiag;
         il2mir::TranslationResult tr = il2mir::translate_bronze_ast(ast, topts, &brassDiag);
         if (!tr.success || !tr.module) {
