@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include "abi/bronze_abi.h"
+#include "check/doctest_counterexample_lines.h"
 #include "check/prove_equiv.h"
 #include "check/prove_il_mir_equiv.h"
 #include "codegen-brass/il_to_brass_ast.h"

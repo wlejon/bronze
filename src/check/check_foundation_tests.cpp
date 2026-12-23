@@ -10,6 +10,7 @@
 #include <doctest/doctest.h>
 
 #include "check/aot_roundtrip.h"
+#include "check/doctest_counterexample_lines.h"
 #include "check/il_interp.h"
 #include "check/il_to_js.h"
 #include "check/prove_equiv.h"
