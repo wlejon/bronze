@@ -641,9 +641,9 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
             const auto& s = subOut.stores[si];
             if (s.is_local_alloca || s.is_synthetic_stack_arg) continue;
             if (hasTa) {
-                brass::verify::SymStore ns = s;
-                ns.guard = q.ctx.make_binary(BVOp::And, effCond, s.guard, 1);
-                callerStores.push_back(ns);
+                brass::verify::SymStore guarded = s;
+                guarded.guard = q.ctx.make_binary(BVOp::And, effCond, s.guard, 1);
+                callerStores.push_back(guarded);
             } else {
                 nestedExtStore = q.ctx.make_binary(
                     BVOp::Or, nestedExtStore, q.ctx.make_binary(BVOp::And, effCond, s.guard, 1), 1);
