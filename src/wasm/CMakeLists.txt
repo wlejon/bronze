@@ -1,0 +1,13 @@
+bronze_add_module(wasm
+    SOURCES
+        opcodes.cpp
+        reader.cpp
+        module.cpp
+        module_decoder.cpp
+        module_segments.cpp
+        names.cpp
+        function_decoder.cpp
+        function_ops.cpp
+    TEST_SOURCES
+        wasm_tests.cpp
+)

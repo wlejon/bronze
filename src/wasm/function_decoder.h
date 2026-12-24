@@ -1,0 +1,125 @@
+#pragma once
+
+#include "wasm/module.h"
+#include "wasm/reader.h"
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace bronze::wasm {
+
+// Validates one function body at a time, by the core specification's
+// algorithm, and writes its reachable instructions to a FunctionBody. Its
+// stacks are kept from one body to the next.
+class FunctionDecoder {
+public:
+    FunctionDecoder(const Module& source, FunctionBody& out, CompileError& error)
+        : m_(source), out_(out), error_(error) {}
+
+    // `function` is defined, not imported.
+    bool decode(uint32_t function);
+
+private:
+    struct Frame {
+        ControlKind kind = ControlKind::Block;
+        bool hasElse = false;
+        // The rest of the frame is after an unconditional transfer: its stack
+        // is polymorphic.
+        bool unreachable = false;
+        // Reachable code branches to the end of the construct.
+        bool endTargeted = false;
+        // The operand stack below the frame's parameters.
+        uint32_t height = 0;
+        // Its entry in FunctionBody::controls, or kNoIndex for a construct
+        // in dead code.
+        uint32_t control = kNoIndex;
+        // The last br_table that named the frame.
+        uint32_t brTable = 0;
+        std::span<const ValType> params;
+        std::span<const ValType> results;
+
+        std::span<const ValType> labelTypes() const {
+            return kind == ControlKind::Loop ? params : results;
+        }
+    };
+
+    struct BlockType {
+        std::span<const ValType> params;
+        std::span<const ValType> results;
+    };
+
+    // function_decoder.cpp
+    bool locals(std::span<const ValType> params);
+    bool instruction();
+    bool control(Op op);
+    bool blockType(BlockType& out);
+    bool enter(ControlKind kind, const BlockType& type);
+    void pushFrame(ControlKind kind, const BlockType& type);
+    bool tryTable();
+    bool elseArm();
+    bool end();
+    bool fallthrough(const Frame& frame);
+    void closeArm(const Frame& frame, uint32_t& at);
+    bool label(uint32_t& frame);
+    void noteBranch(uint32_t frame);
+    bool brTable();
+    bool callFunction(bool tail);
+    bool callIndirect(bool tail);
+    bool finishCall(uint32_t type, bool tail);
+    // The rest of the frame is dead.
+    void transfer();
+
+    // function_ops.cpp
+    bool simple(const OpInfo& info);
+    bool special(Op op);
+    bool memoryImmediate(const OpInfo& info);
+    bool laneImmediate(uint32_t lanes);
+    bool requireMemory();
+    bool zeroByte(const char* what);
+    bool dataIndex();
+    bool select(bool typed);
+    bool localOp(Op op);
+    bool globalOp(Op op);
+    bool tableOp(Op op);
+    bool tableIndex(uint32_t& out);
+    bool elementIndex();
+    void bytes16();
+
+    // The operand stack (function_ops.cpp).
+    bool fail(std::string message) { return r_->fail(cur_.offset, std::move(message)); }
+    bool push(ValType t);
+    bool push(std::span<const ValType> types);
+    // Pops any type: the operand at `position` of the `need` that the
+    // instruction takes.
+    bool popAny(uint32_t position, uint32_t need, ValType& out);
+    bool pop(ValType expected, uint32_t position, uint32_t need);
+    // Checks that `types` are on top, `what` naming who wants them, and
+    // leaves the stack as it is.
+    bool checkTop(std::span<const ValType> types, const char* what);
+    // Takes off the `count` operands that checkTop accepted.
+    void dropTop(size_t count);
+    // Puts the current instruction in the stream, if it is reachable.
+    void emit();
+
+    const Module& m_;
+    FunctionBody& out_;
+    CompileError& error_;
+    std::optional<Reader> r_;
+    std::span<const ValType> functionResults_;
+    std::vector<ValType> stack_;
+    std::vector<Frame> frames_;
+    // The instruction being decoded.
+    Instr cur_;
+    // Whether the current point is reachable from the function's entry. Dead
+    // code need not have a polymorphic stack: past the end of a block nothing
+    // branches to, whose last instruction transfers away, the types are known
+    // again and the code is still dead.
+    bool live_ = true;
+    uint32_t brTables_ = 0;
+};
+
+}  // namespace bronze::wasm

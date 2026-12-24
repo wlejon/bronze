@@ -40,7 +40,7 @@ Always run with `BRASS_VERIFY_SAT_PROOFS=1` so every `bronze_check` proof certif
 - **Options:** `BRONZE_BUILD_TESTS` (`OFF`), `BRONZE_BUILD_CLI` (`ON` top-level), `BRONZE_BUILD_SHARED_RUNTIME` (`ON` top-level), `BRONZE_INSTALL` (`ON` top-level), `BRONZE_SHARED_INITIAL_EXEC_TLS` (`ON`), `BRONZE_STAGE0_EXECUTABLE` (`""`).
 - **Dependencies (`cmake/bro_deps.cmake`):** `brass` (`../brass` or `wlejon/brass` `main`; edit `brass` in `../brass`, never `_deps/`); `doctest` via vcpkg only when `BRONZE_BUILD_TESTS=ON`.
 - **Key targets:** `bronze` (CLI), `bronze_host`, `bronze_stage0` / `bronze_selfhost`, `bronze_runtime_shared` (`bronze::runtime_shared`), `bronze_oracle`, and static module libraries `bronze::<module>`.
-- **Layout:** `include/bronze/bronze_c_api.h` (pure C11 API), `src/<module>/` (`abi`, `support`, `lex`, `ast`, `parse`, `il`, `json`, `regex`, `modules`, `types`, `lower`, `opt/*`, `check`, `codegen`, `codegen-brass`, `rt`, `runtime`, `embed`, `eval`, `cli`, `host`, `selfhost`), `tests/oracle/`, `bench/`, `tools/`, `examples/`, `docs/`.
+- **Layout:** `include/bronze/bronze_c_api.h` (pure C11 API), `src/<module>/` (`abi`, `support`, `lex`, `ast`, `parse`, `il`, `json`, `regex`, `wasm`, `modules`, `types`, `lower`, `opt/*`, `check`, `codegen`, `codegen-brass`, `rt`, `runtime`, `embed`, `eval`, `cli`, `host`, `selfhost`), `tests/oracle/`, `bench/`, `tools/`, `examples/`, `docs/`.
 
 ## Hard Rules
 - **Brass is the sole native backend.** All machine code goes through Brass (`src/codegen-brass/`).
