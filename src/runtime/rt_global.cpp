@@ -26,6 +26,7 @@
 #include "runtime/rt_receivers.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/selfhost_objects.h"
 #include "runtime/shape.h"
 #include "runtime/string.h"
 #include "runtime/symbol.h"
@@ -100,6 +101,8 @@ bool rtResolveBuiltinGlobal(const std::string& keyStr, Value& out) {
         out = rtDateConstructor();
     } else if (keyStr == "Intl") {
         out = rtIntlNamespace();
+    } else if (keyStr == "Temporal") {
+        out = rtSelfHostedObject(SelfHostedObject::Temporal);
     } else if (keyStr == "Symbol") {
         out = rtSymbolFunction();
     } else if (Value bigint = rtBigIntConstructor(keyStr); bigint.isObject()) {
@@ -201,12 +204,9 @@ void rtNoteGlobalObjectWrite(const ObjectHeader* obj, PropertyKey key) {
     // in this realm from now on (host_globals.h) — `performance` and `Intl`,
     // which are builtin names too, included.
     rtNoteHostGlobalOverridden(Value::fromObject(const_cast<ObjectHeader*>(obj)), name);
-    for (const char* builtin : rtBuiltinGlobalNames()) {
-        if (name == builtin) {
-            t_builtinBindingWritten = true;
-            rtInvalidateGlobalReadCells();
-            return;
-        }
+    if (rtIsBuiltinGlobalName(name)) {
+        t_builtinBindingWritten = true;
+        rtInvalidateGlobalReadCells();
     }
 }
 

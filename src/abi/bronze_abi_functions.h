@@ -336,6 +336,30 @@
     X(bronze_sh_throw_range_error, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
     X(bronze_sh_array_species_create, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_sh_length_of_array_like, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    /* Those of the objects written so (runtime/selfhost_objects.cpp). */ \
+    X(bronze_sh_provide, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_sh_freeze, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    X(bronze_sh_class, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_sh_namespace, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_sh_try, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_sh_symbol, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    X(bronze_sh_regexp, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    X(bronze_sh_bigint, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    X(bronze_sh_number, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    X(bronze_sh_to_bigint, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    X(bronze_sh_to_primitive, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    X(bronze_sh_quotient, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_sh_now_ms, BRONZE_ABI_U64, (void)) \
+    X(bronze_sh_default_zone, BRONZE_ABI_U64, (void)) \
+    X(bronze_sh_zone_name, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    X(bronze_sh_same_zone, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_sh_zone_offset, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_sh_locale_date, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_sh_locale, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    X(bronze_sh_locales, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
+    X(bronze_sh_next_break, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_sh_line_start, BRONZE_ABI_U64, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_sh_word_like, BRONZE_ABI_U64, (BRONZE_ABI_U64)) \
     X(bronze_array_spread,        BRONZE_ABI_VOID, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_object_spread,       BRONZE_ABI_VOID, (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_object_rest,         BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64)) \

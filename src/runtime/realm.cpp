@@ -24,6 +24,7 @@
 #include "runtime/rt_property.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/selfhost_objects.h"
 #include "runtime/shape.h"
 #include "runtime/stack_locals.h"
 #include "runtime/string.h"
@@ -72,7 +73,10 @@ static void assignSlot(Realm* r) {
 // stack switch that moves the top goes through), the default realm's creation,
 // and the thread's teardown. A stale copy that matched a callee's slot would
 // run that callee outside its realm, which is why there is no other writer.
+static thread_local uint32_t t_realmless = 0;
+
 static uint32_t currentRealmSlotOf() noexcept {
+    if (t_realmless != 0) return 0;
     if (!g_realmTlsGone && !g_realmTls.realmStack.empty()) return g_realmTls.realmStack.back()->slot();
     return g_defaultRealm ? g_defaultRealm->slot() : 0;
 }
@@ -126,6 +130,16 @@ static const int g_realmStackLocal = [] {  // NOLINT: registered for its effect
     local.release = [](void* value) { delete static_cast<std::vector<Realm*>*>(value); };
     return brass::gc::register_stack_local(local);
 }();
+
+RealmlessScope::RealmlessScope() noexcept {
+    ++t_realmless;
+    syncTlsRealmSlot();
+}
+
+RealmlessScope::~RealmlessScope() {
+    --t_realmless;
+    syncTlsRealmSlot();
+}
 
 uint32_t rtCurrentRealmSlot() noexcept { return currentRealmSlotOf(); }
 
@@ -186,6 +200,34 @@ static const char* const kGlobalObjectNames[] = {
 };
 
 std::span<const char* const> rtBuiltinGlobalNames() { return kGlobalObjectNames; }
+
+// The builtin globals no thread makes until it reads one (selfhost_objects.h):
+// on a global object, an accessor that answers the object, and that an
+// assignment replaces by the property any other builtin's name has.
+static const char* const kLazyGlobalNames[] = {"Temporal"};
+
+bool rtIsBuiltinGlobalName(std::string_view name) {
+    const auto same = [&](const char* n) { return name == n; };
+    return std::any_of(std::begin(kGlobalObjectNames), std::end(kGlobalObjectNames), same) ||
+           std::any_of(std::begin(kLazyGlobalNames), std::end(kLazyGlobalNames), same);
+}
+
+static uint64_t getTemporal(uint64_t, uint64_t, uint32_t, const uint64_t*) {
+    return runtime::rtSelfHostedObject(runtime::SelfHostedObject::Temporal).rawBits();
+}
+
+static uint64_t setTemporal(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    runtime::RootedArgs args(argc, argv);
+    Rooted<Value> glob{Value(thisBits)};
+    if (!rtRealmOfGlobal(glob.get())) return Value::fromUndefined().rawBits();
+    Rooted<Value> value{args[0]};
+    Rooted<Value> key{runtime::rtMakeString("Temporal")};
+    bronze_elem_delete(glob.get().rawBits(), key.get().rawBits(), /*strict=*/false);
+    glob.get().asObject<ObjectHeader>()->setProp(runtime::rtHeap(), runtime::rtArena(), key, value, nullptr,
+                                                 /*enumerable=*/false, /*defineOwn=*/true);
+    runtime::rtNoteGlobalObjectWrite(glob.get().asObject<ObjectHeader>(), PropertyKey::fromValue(key.get()));
+    return Value::fromUndefined().rawBits();
+}
 
 // The builtin globals lockdown pins: after it the global BINDING is read-only
 // and not configurable in every realm of the thread, as the object it names
@@ -277,6 +319,13 @@ void Realm::initGlobalObject(Value customGlobal) {
             runtime::rtHeap(), runtime::rtArena(), key, val, nullptr,
             /*enumerable=*/false, /*defineOwn=*/true, nullptr, nullptr,
             /*writable=*/!pinned, /*configurable=*/!pinned);
+    }
+    {
+        Rooted<Value> key{runtime::rtMakeString("Temporal")};
+        Rooted<Value> getter{runtime::rtNativeFunction(getTemporal, 0, "get Temporal", 0)};
+        Rooted<Value> setter{runtime::rtNativeFunction(setTemporal, 0, "set Temporal", 1)};
+        ObjectHeader::defineAccessor(runtime::rtHeap(), runtime::rtArena(), globRoot, key, getter, setter,
+                                     /*enumerable=*/false);
     }
 
     for (const auto& entry : hostGlobals_) {

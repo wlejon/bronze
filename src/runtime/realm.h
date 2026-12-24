@@ -171,6 +171,8 @@ private:
 // The builtin names every realm's global object is populated with, each one a
 // name `rtResolveBuiltinGlobal` answers. Lockdown starts its walk here.
 std::span<const char* const> rtBuiltinGlobalNames();
+// Whether `name` is one of them, or one a thread makes when it is first read.
+bool rtIsBuiltinGlobalName(std::string_view name);
 // Lockdown's last step (lockdown.cpp): the pinned builtin globals (`Math`,
 // `Number`) made read-only, non-configurable bindings on the global object of
 // every live realm of the thread. realm.cpp says what that buys.
@@ -209,6 +211,16 @@ bool rtRealmSlotDestroyed(uint32_t slot) noexcept;
 // same-realm. Slot 0 (a native, an intrinsic) and the current realm's own
 // slot enter nothing. A function whose realm was destroyed cannot run:
 // dead() answers true and the caller throws kDeadRealmCall.
+// While one stands, compiled code makes functions that belong to no realm, as
+// the natives do: a self-hosted library's entry (selfhost_objects.h).
+class RealmlessScope {
+public:
+    RealmlessScope() noexcept;
+    ~RealmlessScope();
+    RealmlessScope(const RealmlessScope&) = delete;
+    RealmlessScope& operator=(const RealmlessScope&) = delete;
+};
+
 class CalleeRealmScope {
 public:
     explicit CalleeRealmScope(uint32_t slot);

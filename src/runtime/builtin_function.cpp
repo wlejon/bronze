@@ -376,6 +376,11 @@ uint64_t functionToString(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*
     if (!fn->isNativeCode()) {
         const std::string_view text = rtFunctionSourceText(reinterpret_cast<void*>(fn->code));
         if (!text.empty()) return rtMakeString(text).rawBits();
+        // One of the library's own, written in JavaScript (selfhost_objects.h).
+        if (fn->realmSlot() == 0) {
+            const std::string own = fn->name ? rtUtf8Chars(fn->name) : std::string();
+            return rtMakeString("function " + own + "() { [native code] }").rawBits();
+        }
         // Compiled, and its text was left out of the image. That is what
         // `--no-fn-source` does, and saying so by name is the point: the
         // alternative is the `[native code]` answer this function exists to

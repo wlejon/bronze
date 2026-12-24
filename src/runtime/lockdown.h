@@ -1,5 +1,7 @@
 #pragma once
 
+#include "runtime/value.h"
+
 // Lockdown: freezing every intrinsic the realms of a thread share.
 //
 // The builtins are per THREAD, not per realm: every realm's `Object` is the one
@@ -53,6 +55,10 @@ namespace bronze::runtime {
 // nothing else needs to. `Error.stackTraceLimit` freezes at
 // its default (10) along with the rest of `Error`.
 void rtLockdown();
+
+// The same freeze for an intrinsic made after lockdown, when a program first
+// asks for it (selfhost_objects.h): `root` and all it reaches.
+void rtHardenGraph(Value root);
 
 // Whether rtLockdown has run on the calling thread.
 bool rtLockedDown();

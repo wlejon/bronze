@@ -155,11 +155,7 @@ void rememberSlot(Realm* realm, uint32_t keyIndex) {
     e.writable = false;
     if (info.writable) {
         const std::string& text = rtKeyString(keyIndex);
-        bool special = realm->hostGlobalNames().count(text) != 0;
-        for (const char* builtin : rtBuiltinGlobalNames()) {
-            if (special) break;
-            special = text == builtin;
-        }
+        const bool special = realm->hostGlobalNames().count(text) != 0 || rtIsBuiltinGlobalName(text);
         e.writable = !special;
     }
     auto* mutableObj = const_cast<ObjectHeader*>(obj);

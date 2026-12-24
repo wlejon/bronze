@@ -34,6 +34,7 @@
 #include "runtime/rt_convert.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/selfhost_objects.h"
 #include "runtime/shape.h"
 #include "runtime/string.h"
 #include "runtime/symbol.h"
@@ -297,7 +298,17 @@ uint64_t dateToLocaleText(uint64_t, uint64_t thisBits, uint32_t argc, const uint
     return out.rawBits();
 }
 
+// Temporal's addition to Date (Temporal 14.4.1): its time as a Temporal.Instant.
+uint64_t dateToTemporalInstant(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    double t = 0.0;
+    if (!rtDateThisTimeValue(Value(thisBits), "toTemporalInstant", t)) return Value::fromUndefined().rawBits();
+    const uint64_t ms = Value::fromDouble(t).rawBits();
+    return bronze_dynamic_call(rtSelfHostedObject(SelfHostedObject::TemporalInstantOf).rawBits(),
+                               Value::fromUndefined().rawBits(), 1, &ms);
+}
+
 const NativeMethod kStringMembers[] = {
+    {"toTemporalInstant", dateToTemporalInstant, 0, 0},
     {"toString", dateToText<dt::dateTimeString>, 0, 0},
     {"toDateString", dateToText<dt::dateOnlyString>, 0, 0},
     {"toTimeString", dateToText<dt::timeOnlyString>, 0, 0},

@@ -12,7 +12,11 @@
 #include "selfhost/selfhost_library.h"
 
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "codegen-brass/brass_backend.h"
 #include "lower/lower.h"
@@ -23,13 +27,13 @@
 
 namespace bronze::selfhost {
 
-int runSelfHostBuild(const std::string& outputPath) {
+namespace {
+
+int build(const std::string& outputPath, const std::string& entry, std::string text, const std::string& name) {
     SourceSet sources;
     DiagnosticSink diags;
     modules::ModuleOptions moduleOptions{{}, {}};
-    // The text the compiler carries (selfhost_library.h), which is also what
-    // a program compiles in: one source, one meaning.
-    auto astModule = modules::loadProgramSource(std::string(librarySource()), "bronze:selfhost/builtins.js",
+    auto astModule = modules::loadProgramSource(std::move(text), name,
                                                 sources, diags, moduleOptions);
     const auto fail = [&]() {
         std::fputs(diags.render(sources).c_str(), stderr);
@@ -46,10 +50,31 @@ int runSelfHostBuild(const std::string& outputPath) {
     ilModule->sourceTexts.clear();
 
     BrassBackend backend;
-    backend.setEntrySymbol("bronze_selfhost_main");
+    backend.setEntrySymbol(entry);
     backend.setDirectJsCalls(true);
     if (!backend.emitObject(*ilModule, outputPath, diags)) return fail();
     return 0;
+}
+
+}  // namespace
+
+int runSelfHostBuild(const std::string& outputPath) {
+    // The text the compiler carries (selfhost_library.h), which is also what
+    // a program compiles in: one source, one meaning.
+    return build(outputPath, "bronze_selfhost_main", std::string(librarySource()), "bronze:selfhost/builtins.js");
+}
+
+int runSelfHostBuild(const std::string& outputPath, const std::string& entry, const std::vector<std::string>& sources) {
+    std::string text;
+    for (const std::string& path : sources) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) {
+            std::fprintf(stderr, "bronze_stage0: cannot read %s\n", path.c_str());
+            return 1;
+        }
+        text.append(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    return build(outputPath, entry, std::move(text), "bronze:selfhost/" + entry + ".js");
 }
 
 }  // namespace bronze::selfhost

@@ -14,12 +14,14 @@
 #include "runtime/fn.h"
 #include "runtime/gc.h"
 #include "runtime/number_format.h"
+#include "runtime/locale_tag.h"
 #include "runtime/object.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/selfhost_objects.h"
 #include "runtime/shape.h"
 #include "runtime/string.h"
 #include "runtime/symbol.h"
@@ -161,6 +163,13 @@ bool parseDateTimeFormatOptions(uint32_t argc, const uint64_t* argv, bool defaul
         if (!readStringOption(optsObj, "timeStyle", {"full", "long", "medium", "short"}, out.timeStyle)) return false;
         if (!readStringOption(optsObj, "hourCycle", {"h11", "h12", "h23", "h24"}, out.hourCycle)) return false;
 
+        // 11.1.2 step 43: a style says all of the fields.
+        if ((!out.dateStyle.empty() || !out.timeStyle.empty()) &&
+            !(out.weekday + out.year + out.month + out.day + out.hour + out.minute + out.second + out.timeZoneName)
+                 .empty()) {
+            rtThrowTypeError("Intl.DateTimeFormat: dateStyle and timeStyle cannot be used with the fields they set");
+        }
+
         Rooted<Value> h12Val{getOptionProp(optsObj, "hour12")};
         if (!h12Val.get().isUndefined()) {
             out.hasHour12 = true;
@@ -218,7 +227,38 @@ dt::DateTimeFormatOptions readOptionsFromInstance(Value dtfVal) {
     return opts;
 }
 
-bool extractFormatTimeValue(uint32_t argc, const uint64_t* argv, double& tvOut) {
+// Of a Temporal object: its time value, and `opts` cut down to the fields it
+// has, in UTC for one that names no exact time. A format made with no fields
+// shows all of the object's.
+bool temporalFormatValue(Value arg, dt::DateTimeFormatOptions& opts, double& tvOut) {
+    TemporalParts has;
+    if (!rtTemporalParts(arg, has)) return false;
+    tvOut = has.ms;
+    if (!has.exact) opts.timeZone = "UTC";
+
+    const bool unset = opts.dateStyle.empty() && opts.timeStyle.empty() && opts.weekday.empty() &&
+                       opts.year == "numeric" && opts.month == "numeric" && opts.day == "numeric" &&
+                       opts.hour.empty() && opts.minute.empty() && opts.second.empty();
+    if (unset && has.time) {
+        opts.hour = opts.minute = opts.second = "numeric";
+        if (opts.hourCycle.empty()) opts.hourCycle = opts.hour12 ? "h12" : "h23";
+    }
+    if (!has.time) opts.hour.clear(), opts.minute.clear(), opts.second.clear(), opts.timeStyle.clear();
+    if (!has.exact) opts.timeZoneName.clear();
+    if (!has.month) opts.month.clear(), opts.dateStyle.clear();
+    if (!has.year) opts.year.clear();
+    if (!has.day) opts.day.clear();
+    if (!has.year || !has.day) opts.weekday.clear();
+    if ((opts.weekday + opts.year + opts.month + opts.day + opts.hour + opts.minute + opts.second).empty()) {
+        rtThrowTypeError("Intl.DateTimeFormat: the format shows none of the fields this Temporal object has");
+    }
+    return true;
+}
+
+// What to show for `format`'s argument: its time value, `opts` made to fit it.
+bool extractFormatTimeValue(uint32_t argc, const uint64_t* argv, dt::DateTimeFormatOptions& opts, double& tvOut) {
+    if (argc != 0 && temporalFormatValue(Value(argv[0]), opts, tvOut)) return true;
+
     if (argc == 0 || Value(argv[0]).isUndefined()) {
         tvOut = nowMs();
         return true;
@@ -251,10 +291,10 @@ uint64_t dtfFormatMethod(uint64_t envBits, uint64_t thisBits, uint32_t argc, con
     }
     Rooted<Value> dtfRoot{target};
     double tv = 0.0;
-    if (!extractFormatTimeValue(argc, argv, tv)) {
+    dt::DateTimeFormatOptions opts = readOptionsFromInstance(dtfRoot.get());
+    if (!extractFormatTimeValue(argc, argv, opts, tv)) {
         return Value::fromUndefined().rawBits();
     }
-    const dt::DateTimeFormatOptions opts = readOptionsFromInstance(dtfRoot.get());
     std::string formatted;
     if (!dt::formatDateTime(tv, opts, formatted)) {
         return rtThrowRangeError("Invalid time value").rawBits();
@@ -277,10 +317,10 @@ uint64_t dtfFormatToParts(uint64_t envBits, uint64_t thisBits, uint32_t argc,
     }
     Rooted<Value> dtfRoot{target};
     double tv = 0.0;
-    if (!extractFormatTimeValue(argc, argv, tv)) {
+    dt::DateTimeFormatOptions opts = readOptionsFromInstance(dtfRoot.get());
+    if (!extractFormatTimeValue(argc, argv, opts, tv)) {
         return Value::fromUndefined().rawBits();
     }
-    const dt::DateTimeFormatOptions opts = readOptionsFromInstance(dtfRoot.get());
     std::vector<dt::DateTimePart> parts;
     if (!dt::formatDateTimeParts(tv, opts, parts)) {
         return rtThrowRangeError("Invalid time value").rawBits();
@@ -471,14 +511,11 @@ uint64_t collatorCtor(uint64_t, uint64_t, uint32_t, const uint64_t*) {
 }
 
 uint64_t getCanonicalLocales(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
-    if (argc == 0 || Value(argv[0]).isUndefined()) {
-        return Value::fromObject(ArrayHeader::create(rtHeap(), 0)).rawBits();
-    }
-    const std::string loc = resolveLocaleArg(Value(argv[0]));
-    Rooted<Value> arr{Value::fromObject(ArrayHeader::create(rtHeap(), 1))};
-    Rooted<Value> item{rtMakeString(loc)};
-    arr.get().asObject<ArrayHeader>()->setElem(rtHeap(), 0, item);
-    return arr.get().rawBits();
+    return rtLocaleArray(rtCanonicalLocaleList(argc == 0 ? Value::fromUndefined() : Value(argv[0]))).rawBits();
+}
+
+uint64_t getSegmenter(uint64_t, uint64_t, uint32_t, const uint64_t*) {
+    return rtSelfHostedObject(SelfHostedObject::IntlSegmenter).rawBits();
 }
 
 void ensureIntlIntrinsics() {
@@ -546,6 +583,12 @@ void ensureIntlIntrinsics() {
 
     Rooted<Value> gclFn{rtNativeFunction(getCanonicalLocales, 0, "getCanonicalLocales", 1)};
     defineOnIntl("getCanonicalLocales", gclFn);
+
+    // An accessor, so that a thread makes it when it is first read.
+    Rooted<Value> segKey{rtMakeString("Segmenter")};
+    Rooted<Value> segGet{rtNativeFunction(getSegmenter, 0, "get Segmenter", 0)};
+    Rooted<Value> none{Value::fromUndefined()};
+    ObjectHeader::defineAccessor(rtHeap(), rtArena(), intl, segKey, segGet, none, /*enumerable=*/false);
 
     rtDefineToStringTag(intl, "Intl");
 }

@@ -70,7 +70,7 @@ bool FlowAnalyzer::receiverNamesNoClass(const ast::Expr* e) const {
     if (id == nullptr || resolvesToUserBinding(id->name)) return false;
     static const char* kBuiltinNamespaces[] = {
         "Math", "Object", "Array", "Number", "String", "Boolean", "Symbol", "JSON",
-        "console", "performance", "Promise", "Date", "Intl", "Atomics",
+        "console", "performance", "Promise", "Date", "Intl", "Temporal", "Atomics",
     };
     for (const char* n : kBuiltinNamespaces) {
         if (id->name == n) return true;

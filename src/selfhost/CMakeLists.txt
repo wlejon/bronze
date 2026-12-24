@@ -39,23 +39,38 @@ set(BRONZE_STAGE0_EXECUTABLE "" CACHE FILEPATH
 set(BRONZE_SELFHOST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/bronze_selfhost${CMAKE_CXX_OUTPUT_EXTENSION}"
     CACHE INTERNAL "The compiled self-hosted builtins")
 if(BRONZE_STAGE0_EXECUTABLE AND EXISTS "${BRONZE_STAGE0_EXECUTABLE}")
-    add_custom_command(
-        OUTPUT "${BRONZE_SELFHOST_OBJECT}"
-        COMMAND "${BRONZE_STAGE0_EXECUTABLE}" "${BRONZE_SELFHOST_OBJECT}"
-        DEPENDS "${BRONZE_STAGE0_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/builtins.js"
-        COMMENT "Compiling the self-hosted builtins (using BRONZE_STAGE0_EXECUTABLE)"
-        VERBATIM)
+    set(stage0 "${BRONZE_STAGE0_EXECUTABLE}")
 else()
-    add_custom_command(
-        OUTPUT "${BRONZE_SELFHOST_OBJECT}"
-        COMMAND bronze_stage0 "${BRONZE_SELFHOST_OBJECT}"
-        DEPENDS bronze_stage0 "${CMAKE_CURRENT_SOURCE_DIR}/builtins.js"
-        COMMENT "Compiling the self-hosted builtins"
-        VERBATIM)
+    set(stage0 bronze_stage0)
 endif()
-set_source_files_properties("${BRONZE_SELFHOST_OBJECT}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+add_custom_command(
+    OUTPUT "${BRONZE_SELFHOST_OBJECT}"
+    COMMAND ${stage0} "${BRONZE_SELFHOST_OBJECT}"
+    DEPENDS ${stage0} "${CMAKE_CURRENT_SOURCE_DIR}/builtins.js"
+    COMMENT "Compiling the self-hosted builtins"
+    VERBATIM)
 
-add_library(bronze_selfhost STATIC "${BRONZE_SELFHOST_OBJECT}")
+# The builtin objects (runtime/selfhost_objects.h): a library each, of its
+# files in order, entered through bronze_<name>_main.
+set(selfhost_objects "${BRONZE_SELFHOST_OBJECT}")
+function(bronze_selfhost_objects name)
+    set(object "${CMAKE_CURRENT_BINARY_DIR}/bronze_${name}${CMAKE_CXX_OUTPUT_EXTENSION}")
+    list(TRANSFORM ARGN PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" OUTPUT_VARIABLE sources)
+    add_custom_command(
+        OUTPUT "${object}"
+        COMMAND ${stage0} "${object}" bronze_${name}_main ${sources}
+        DEPENDS ${stage0} ${sources}
+        COMMENT "Compiling the self-hosted ${name}"
+        VERBATIM)
+    set(selfhost_objects ${selfhost_objects} "${object}" PARENT_SCOPE)
+endfunction()
+bronze_selfhost_objects(temporal
+    temporal/iso.js temporal/duration.js temporal/plain.js temporal/zoned.js)
+bronze_selfhost_objects(segmenter segmenter.js)
+set(BRONZE_SELFHOST_OBJECTS "${selfhost_objects}" CACHE INTERNAL "The compiled self-hosted libraries")
+set_source_files_properties(${BRONZE_SELFHOST_OBJECTS} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+
+add_library(bronze_selfhost STATIC ${BRONZE_SELFHOST_OBJECTS})
 set_target_properties(bronze_selfhost PROPERTIES LINKER_LANGUAGE CXX)
 # The library calls the runtime (its helpers, the ABI); the runtime calls the
 # library's entry. A cycle of two archives, which CMake repeats on the link

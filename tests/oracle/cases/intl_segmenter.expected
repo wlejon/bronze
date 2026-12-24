@@ -1,0 +1,15 @@
+["é","a","👨‍👩‍👧","🇫🇷","🇩🇪","👍🏽","\r\n","क्षि","한"]
+["Don't"," ","pay"," ","$","3.50",","," ","naïve_one"," ","漢","字"," ","か","な","!"]
+0:It's 5:3.50 11:ok
+["Hello there. ","\"Why?\" ","he said. ","It cost 3.5 dollars.\n","A new line"]
+[]
+["\ud83d","a","\udc4d"]
+0:a 2:🇫🇷 6:🇩🇪 10:c undefined undefined 0:a 0:a
+false true
+a true [object Segmenter String Iterator] [object Intl.Segmenter]
+{"locale":"de-AT","granularity":"word"} en-US,fr
+RangeError
+RangeError
+TypeError
+TypeError
+20000 en-Latn-US,sr-Cyrl

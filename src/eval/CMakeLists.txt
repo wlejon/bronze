@@ -32,6 +32,7 @@ bronze_add_module(eval
         gc_rooting_tests.cpp
         profiler_loader_tests.cpp
         threads_ending_tests.cpp
+        selfhosted_objects_tests.cpp
     TEST_DEPS
         codegen_brass
 )

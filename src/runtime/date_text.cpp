@@ -4,8 +4,8 @@
 // `Date.parse` lives in `date_parse.cpp`.
 
 #include "runtime/date.h"
+#include "runtime/time_zone.h"
 
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -170,8 +170,7 @@ struct IanaZoneEntry {
 
 // Built-in canonical & alias table so case-insensitive matching and fallback
 // offsets work even on minimal systems without `/usr/share/zoneinfo`, while
-// C++20 `std::chrono::locate_zone` supplies full historical + DST transitions
-// when tzdata is present.
+// the system's database (time_zone.h) gives a zone's changes where there is one.
 constexpr IanaZoneEntry kKnownIanaZones[] = {
     {"Asia/Tokyo", "Asia/Tokyo", 540},
     {"Japan", "Asia/Tokyo", 540},
@@ -332,42 +331,14 @@ bool resolveTimeZone(std::string_view input, std::string& canonicalOut) {
         return true;
     }
 
-    // 5. System IANA tzdb via C++20 `std::chrono::locate_zone`.
-#if !defined(_LIBCPP_VERSION) && defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
-    try {
-        const auto& tzdb = std::chrono::get_tzdb();
-        for (const auto& z : tzdb.zones) {
-            if (iequals(input, z.name())) {
-                canonicalOut = std::string(z.name());
-                return true;
-            }
-        }
-        for (const auto& link : tzdb.links) {
-            if (iequals(input, link.name())) {
-                canonicalOut = std::string(link.target());
-                return true;
-            }
-        }
-    } catch (...) {
-        // Fall through if platform tzdb is unavailable.
-    }
-#endif
-
-    return false;
+    // 5. The system's database.
+    return systemZoneName(input, canonicalOut);
 }
 
 std::string defaultTimeZone() {
-#if !defined(_LIBCPP_VERSION) && defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
-    try {
-        const auto* z = std::chrono::current_zone();
-        if (z) {
-            std::string canonical;
-            if (resolveTimeZone(z->name(), canonical)) return canonical;
-            if (!z->name().empty()) return std::string(z->name());
-        }
-    } catch (...) {
-    }
-#endif
+    std::string canonical;
+    const std::string name = systemDefaultZone();
+    if (!name.empty() && resolveTimeZone(name, canonical)) return canonical;
     return "UTC";
 }
 
@@ -385,31 +356,32 @@ double timeZoneOffsetMs(double tUtc, std::string_view canonicalZone) {
         return fixedOffsetMs;
     }
 
-#if !defined(_LIBCPP_VERSION) && defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
-    // Clamp query instant into [-2208988800, 4102444800] (1900-01-01 .. 2100-01-01)
-    // so extreme JavaScript dates (±275760) do not overflow chrono sys_seconds.
-    double secs = std::floor(tUtc / kMsPerSecond);
-    constexpr double kMinTzdbSeconds = -2208988800.0;
-    constexpr double kMaxTzdbSeconds = 4102444800.0;
-    if (secs < kMinTzdbSeconds) secs = kMinTzdbSeconds;
-    if (secs > kMaxTzdbSeconds) secs = kMaxTzdbSeconds;
-
-    try {
-        const auto* z = std::chrono::locate_zone(canonicalZone);
-        if (z) {
-            const auto tp = std::chrono::sys_seconds{
-                std::chrono::seconds{static_cast<int64_t>(secs)}};
-            const auto info = z->get_info(tp);
-            return static_cast<double>(info.offset.count()) * kMsPerSecond;
-        }
-    } catch (...) {
-    }
-#endif
+    double offsetMs = 0.0;
+    if (systemZoneOffset(canonicalZone, tUtc, offsetMs)) return offsetMs;
 
     if (const IanaZoneEntry* known = findKnownIanaZone(canonicalZone)) {
         return static_cast<double>(known->fallbackStandardOffsetMinutes) * kMsPerMinute;
     }
     return 0.0;
+}
+
+std::string timeZoneAbbreviation(double tUtc, std::string_view canonicalZone) {
+    if (canonicalZone == "UTC") return "UTC";
+    if (!std::isfinite(tUtc)) tUtc = 0.0;
+    double offsetMs = 0.0;
+    std::string letters;
+    if (systemZoneOffset(canonicalZone, tUtc, offsetMs, &letters)) {
+        const bool named = letters.size() >= 3 && letters != "LMT" &&
+                           letters.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == std::string::npos;
+        if (named) return letters;
+    } else {
+        offsetMs = timeZoneOffsetMs(tUtc, canonicalZone);
+    }
+    if (offsetMs == 0.0) return "GMT";
+    const int minutes = static_cast<int>(std::abs(offsetMs) / kMsPerMinute);
+    std::string out = (offsetMs < 0 ? "GMT-" : "GMT+") + std::to_string(minutes / 60);
+    if (minutes % 60 != 0) out += (minutes % 60 < 10 ? ":0" : ":") + std::to_string(minutes % 60);
+    return out;
 }
 
 double zonedTime(double tUtc, std::string_view canonicalZone) {

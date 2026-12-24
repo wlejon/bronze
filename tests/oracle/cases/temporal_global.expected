@@ -1,0 +1,11 @@
+false true true false
+object true [object Temporal] 0
+Duration,Instant,Now,PlainDate,PlainDateTime,PlainMonthDay,PlainTime,PlainYearMonth,ZonedDateTime
+PlainDate 3 1 function PlainDate() { [native code] }
+[object Temporal.PlainTime] [object Temporal.Now]
+true true 2026-12-26 false
+true true
+TypeError
+TypeError
+true true false
+2026-01-01

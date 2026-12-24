@@ -24,6 +24,10 @@
 // thread's, runtime/lockdown.h). Every other function of
 // the library is a HIDDEN frame: part of a builtin's algorithm, which a stack
 // trace leaves out as it leaves out a C++ builtin's own calls.
+//
+// A library whose builtins are OBJECTS (runtime/selfhost_objects.h) registers
+// none: `$Provide("Temporal", value)` hands one over, and its classes are
+// ordinary ones.
 
 #include <algorithm>
 #include <string>
@@ -35,8 +39,8 @@ namespace bronze::lower {
 
 namespace {
 
-// The helpers an intrinsic calls: the runtime's (src/runtime/selfhost.cpp),
-// each taking and returning Value bits. `argc` is the exact count.
+// The helpers an intrinsic calls: the runtime's (src/runtime/selfhost.cpp and
+// selfhost_objects.cpp), each taking and returning Value bits. `argc` is the exact count.
 struct IntrinsicHelper {
     const char* name;
     const char* symbol;
@@ -51,6 +55,30 @@ constexpr IntrinsicHelper kHelpers[] = {
     {"$ArraySpeciesCreate", "bronze_sh_array_species_create", 2},
     {"$LengthOfArrayLike", "bronze_sh_length_of_array_like", 1},
     {"$Builtin", "bronze_sh_register", 2},
+    // For the objects of runtime/selfhost_objects.cpp.
+    {"$Provide", "bronze_sh_provide", 2},
+    {"$Freeze", "bronze_sh_freeze", 1},
+    {"$Class", "bronze_sh_class", 2},
+    {"$Namespace", "bronze_sh_namespace", 2},
+    {"$Try", "bronze_sh_try", 2},
+    {"$Symbol", "bronze_sh_symbol", 1},
+    {"$RegExp", "bronze_sh_regexp", 1},
+    {"$BigInt", "bronze_sh_bigint", 1},
+    {"$Number", "bronze_sh_number", 1},
+    {"$ToBigInt", "bronze_sh_to_bigint", 1},
+    {"$ToPrimitive", "bronze_sh_to_primitive", 1},
+    {"$Quotient", "bronze_sh_quotient", 2},
+    {"$NowMs", "bronze_sh_now_ms", 0},
+    {"$DefaultZone", "bronze_sh_default_zone", 0},
+    {"$ZoneName", "bronze_sh_zone_name", 1},
+    {"$SameZone", "bronze_sh_same_zone", 2},
+    {"$ZoneOffset", "bronze_sh_zone_offset", 2},
+    {"$LocaleDate", "bronze_sh_locale_date", 3},
+    {"$Locale", "bronze_sh_locale", 1},
+    {"$Locales", "bronze_sh_locales", 1},
+    {"$NextBreak", "bronze_sh_next_break", 3},
+    {"$LineStart", "bronze_sh_line_start", 2},
+    {"$WordLike", "bronze_sh_word_like", 1},
 };
 
 const ast::Call* builtinRow(const ast::Stmt* stmt) {

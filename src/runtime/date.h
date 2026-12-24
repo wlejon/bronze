@@ -133,6 +133,9 @@ std::string defaultTimeZone();
 // Milliseconds to ADD to a UTC time value to obtain wall-clock time in
 // `canonicalZone` (or local time when `canonicalZone` is empty).
 double timeZoneOffsetMs(double tUtc, std::string_view canonicalZone);
+// The short name of the time a zone's clocks show then: the database's letters
+// ("EST", "CEST"), else the offset ("GMT+3", "GMT+5:30"); "UTC" for UTC.
+std::string timeZoneAbbreviation(double tUtc, std::string_view canonicalZone);
 double zonedTime(double tUtc, std::string_view canonicalZone = {});
 
 struct DateTimeFormatOptions {

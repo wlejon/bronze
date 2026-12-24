@@ -69,7 +69,9 @@ int main(int argc, char** argv) {
                                    "PropList.txt",      "emoji-data.txt",
                                    "emoji-sequences.txt", "emoji-zwj-sequences.txt",
                                    "DerivedBinaryProperties.txt",
-                                   "DerivedNormalizationProps.txt"};
+                                   "DerivedNormalizationProps.txt",
+                                   "GraphemeBreakProperty.txt", "WordBreakProperty.txt",
+                                   "SentenceBreakProperty.txt"};
     bool haveInputs = !ucdDir.empty() && !outDir.empty();
     for (const char* name : kInputs) {
         if (!haveInputs) break;
@@ -89,6 +91,7 @@ int main(int argc, char** argv) {
     gen::generateStringPropertyTables(ucdDir, outDir);
     gen::generateRuntimeTables(ucdDir, outDir);
     gen::generateNormTables(ucdDir, outDir);
+    gen::generateBreakTables(ucdDir, outDir);
 
     std::cout << "Done.\n";
     return 0;

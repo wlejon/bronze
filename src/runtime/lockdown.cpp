@@ -55,7 +55,41 @@ void enqueueMembers(Rooted<Value>& work, Rooted<Value>& obj, Rooted<Value>& keys
     }
 }
 
+// Freezes what `work` lists and everything reached from it.
+void hardenAll(Rooted<Value>& work) {
+    Rooted<Value> valueKey{rtMakeString("value")};
+    Rooted<Value> getKey{rtMakeString("get")};
+    Rooted<Value> setKey{rtMakeString("set")};
+    Rooted<Value>* const fields[3] = {&valueKey, &getKey, &setKey};
+
+    while (work.get().asObject<ArrayHeader>()->length > 0) {
+        const uint32_t last = work.get().asObject<ArrayHeader>()->length - 1;
+        Rooted<Value> obj{work.get().asObject<ArrayHeader>()->getElem(last)};
+        ArrayHeader::setLength(rtHeap(), work, last);
+        if (rtIsHardened(obj.get())) continue;
+
+        const uint64_t namesArg[1] = {obj.get().rawBits()};
+        Rooted<Value> names{Value(rtObjectGetOwnPropertyNames(0, 0, 1, namesArg))};
+        enqueueMembers(work, obj, names, fields);
+        const uint64_t symbolsArg[1] = {obj.get().rawBits()};
+        Rooted<Value> symbols{Value(objectGetOwnPropertySymbols(0, 0, 1, symbolsArg))};
+        enqueueMembers(work, obj, symbols, fields);
+        const uint64_t protoArg[1] = {obj.get().rawBits()};
+        enqueue(work, Value(objectGetPrototypeOf(0, 0, 1, protoArg)));
+
+        rtHarden(obj.get());
+    }
+}
+
 }  // namespace
+
+void rtHardenGraph(Value root) {
+    ShadowStackFrame frame;
+    Rooted<Value> held{root};
+    Rooted<Value> work{Value(bronze_create_array(0))};
+    enqueue(work, held.get());
+    hardenAll(work);
+}
 
 void rtLockdown() {
     if (g_lockedDown) return;
@@ -82,28 +116,7 @@ void rtLockdown() {
     enqueue(work, rtIteratorSharedPrototype());
     for (uint32_t i = 0; i < 3; ++i) enqueue(work, rtFunctionKindIntrinsic(i));
 
-    Rooted<Value> valueKey{rtMakeString("value")};
-    Rooted<Value> getKey{rtMakeString("get")};
-    Rooted<Value> setKey{rtMakeString("set")};
-    Rooted<Value>* const fields[3] = {&valueKey, &getKey, &setKey};
-
-    while (work.get().asObject<ArrayHeader>()->length > 0) {
-        const uint32_t last = work.get().asObject<ArrayHeader>()->length - 1;
-        Rooted<Value> obj{work.get().asObject<ArrayHeader>()->getElem(last)};
-        ArrayHeader::setLength(rtHeap(), work, last);
-        if (rtIsHardened(obj.get())) continue;
-
-        const uint64_t namesArg[1] = {obj.get().rawBits()};
-        Rooted<Value> names{Value(rtObjectGetOwnPropertyNames(0, 0, 1, namesArg))};
-        enqueueMembers(work, obj, names, fields);
-        const uint64_t symbolsArg[1] = {obj.get().rawBits()};
-        Rooted<Value> symbols{Value(objectGetOwnPropertySymbols(0, 0, 1, symbolsArg))};
-        enqueueMembers(work, obj, symbols, fields);
-        const uint64_t protoArg[1] = {obj.get().rawBits()};
-        enqueue(work, Value(objectGetPrototypeOf(0, 0, 1, protoArg)));
-
-        rtHarden(obj.get());
-    }
+    hardenAll(work);
     rtTypedArrayIntrinsicsHardened();
     rtArrayBufferIntrinsicsHardened();
     g_lockedDown = true;

@@ -116,6 +116,10 @@ bronze_add_module(runtime
         unicode_case_data_full.cpp
         unicode_norm.cpp
         unicode_norm_data.cpp
+        text_segments.cpp
+        unicode_break_data_grapheme.cpp
+        unicode_break_data_word.cpp
+        unicode_break_data_sentence.cpp
         builtin_string_iterator.cpp
         builtin_function.cpp
         builtin_function_kinds.cpp
@@ -152,6 +156,7 @@ bronze_add_module(runtime
         module_registry.cpp
         module_instance.cpp
         selfhost.cpp
+        selfhost_objects.cpp
         rt_global.cpp
         rt_reflect.cpp
         rt_instanceof.cpp
@@ -205,6 +210,8 @@ bronze_add_module(runtime
         builtin_intl.cpp
         date_math.cpp
         date_text.cpp
+        time_zone.cpp
+        locale_tag.cpp
         date_parse.cpp
         builtin_weak_map.cpp
         weak_ref.cpp
@@ -240,7 +247,12 @@ bronze_add_module(runtime
         abi
         json
         regex
+    TEST_SOURCES
+        text_segments_tests.cpp
 )
+if(TARGET bronze_runtime_tests)
+    target_compile_definitions(bronze_runtime_tests PRIVATE BRONZE_UCD_DIR="${PROJECT_SOURCE_DIR}/tools/ucd")
+endif()
 
 if(DEFINED BRASS_ROOT AND EXISTS "${BRASS_ROOT}/include")
     target_include_directories(bronze_runtime PUBLIC "${BRASS_ROOT}/include")

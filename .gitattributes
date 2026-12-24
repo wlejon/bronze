@@ -28,6 +28,12 @@ tools/ucd/DerivedCoreProperties.txt -text
 tools/ucd/Scripts.txt -text
 tools/ucd/ScriptExtensions.txt -text
 tools/ucd/PropertyValueAliases.txt -text
+tools/ucd/GraphemeBreakProperty.txt -text
+tools/ucd/GraphemeBreakTest.txt -text
+tools/ucd/WordBreakProperty.txt -text
+tools/ucd/WordBreakTest.txt -text
+tools/ucd/SentenceBreakProperty.txt -text
+tools/ucd/SentenceBreakTest.txt -text
 # Vendored pixi.js bundle; byte-for-byte identity with upstream is checked.
 tests/oracle/pixi/** -text
 
