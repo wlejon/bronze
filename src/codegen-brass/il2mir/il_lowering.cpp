@@ -829,6 +829,18 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
     }
     route_exception_edges(b, block_map);
 
+    // Where a function with a loop holds its IL's values: what code entering
+    // it halfway is given (eval/jit_osr_entry.cpp).
+    if (options_.in_process && std::find(loop_headers.begin(), loop_headers.end(), 1) != loop_headers.end()) {
+        std::vector<std::pair<uint32_t, uint32_t>> held;
+        held.reserve(val_map.size());
+        for (const auto& [id, v] : val_map) {
+            if (v) held.emplace_back(id, v->id());
+        }
+        std::sort(held.begin(), held.end());
+        fn->set_source_values(std::move(held));
+    }
+
     if (stack_check_entry_bb_ != nullptr) {
         // A function that calls nothing cannot recurse, and its frame is the
         // one the prologue elides when nothing forces it — so the check goes

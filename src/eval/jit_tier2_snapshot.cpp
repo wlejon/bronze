@@ -10,8 +10,8 @@ namespace bronze::eval::detail {
 
 namespace {
 
-constexpr size_t kMaxRootBlocks = 140;
-constexpr size_t kMaxRootInsts = 1000;
+// Of a function entered halfway: its evidence is read on the program's thread.
+constexpr size_t kMaxHalfwayInsts = 6000;
 constexpr size_t kMaxInlineCalleeBlocks = 32;
 constexpr size_t kMaxInlineCalleeInsts = 160;
 constexpr size_t kMaxInlineCallees = 16;
@@ -53,21 +53,22 @@ std::vector<std::pair<uint32_t, uint32_t>> mergeRanges(std::vector<std::pair<uin
 
 }  // namespace
 
-std::any SpecializerState::snapshotOnMutator(std::string_view fnName) const {
+std::any SpecializerState::snapshotOnMutator(std::string_view fnName, bool halfway) const {
     if (!baseIl || !icTable || !dispatchTable) return {};
     if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) return {};
-    if (fnName == "main" || fnName == entrySymbol || fnName.rfind("main.seg", 0) == 0) return {};
+    if (!halfway && (fnName == "main" || fnName == entrySymbol || fnName.rfind("main.seg", 0) == 0)) return {};
     ensureInitialized();
-    auto it = nameToIdx.find(std::string(fnName));
+    // The top level is named for its module once lowered (BrassBackend).
+    auto it = nameToIdx.find(fnName == entrySymbol ? std::string("main") : std::string(fnName));
     if (it == nameToIdx.end()) return {};
     const uint32_t rootIdx = it->second;
     const il::Function& rootFn = baseIl->functions[rootIdx];
     if (rootFn.isExternal || rootFn.blocks.empty() || rootFn.isCoroutineBody() ||
-        rootFn.blocks.size() > kMaxRootBlocks || hasDisqualifyingOp(rootFn)) {
+        (!halfway && rootFn.blocks.size() > kMaxRootBlocks) || hasDisqualifyingOp(rootFn)) {
         return {};
     }
     const size_t rootInsts = fnInstCount(rootFn);
-    if (rootInsts > kMaxRootInsts) return {};
+    if (rootInsts > (halfway ? kMaxHalfwayInsts : kMaxRootInsts)) return {};
 
     std::vector<uint32_t> selected;
     selected.push_back(rootIdx);

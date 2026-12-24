@@ -6,6 +6,7 @@ bronze_add_module(eval
         aot_module.cpp
         jit_tier2_specializer.cpp
         jit_tier2_snapshot.cpp
+        jit_osr_entry.cpp
         code_cache.cpp
         code_cache_trim.cpp
         code_cache_native.cpp

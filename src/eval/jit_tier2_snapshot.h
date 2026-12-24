@@ -50,9 +50,25 @@ struct SpecializerState {
     bool entersDirectly = false;
 
     void ensureInitialized() const;
-    std::any snapshotOnMutator(std::string_view fnName) const;
+    // `halfway`: for a frame of it in a loop, so a program's top level too,
+    // and a function whose rest alone is what is built.
+    std::any snapshotOnMutator(std::string_view fnName, bool halfway = false) const;
+    // `entered`: the function to build in place of the snapshot's root, one
+    // made to enter it at a loop (opt/core/osr_entry.h).
     brass::runtime::MultiTierPipeline::Tier2BuiltModule buildOnWorker(
-        std::string_view fnName, std::any snapshotAny) const;
+        std::string_view fnName, std::any snapshotAny, const il::Function* entered = nullptr) const;
+    // The loop of a frame and the rest of its function (jit_osr_entry.cpp).
+    brass::runtime::MultiTierPipeline::OsrBuiltModule buildOsrOnWorker(
+        const brass::runtime::MultiTierPipeline::OsrRequest& request, std::any snapshotAny) const;
 };
+
+/// brass's Tier2ModuleProvider::osr_argument: the word that carries a value
+/// held as an opt::OsrHeld, false for one it cannot.
+bool osrArgument(uint8_t held, uint64_t bits, uint64_t& out);
+
+/// The most a tier-2 root may hold, for its IL and for what is left of one
+/// entered halfway.
+inline constexpr size_t kMaxRootBlocks = 140;
+inline constexpr size_t kMaxRootInsts = 1000;
 
 }  // namespace bronze::eval::detail

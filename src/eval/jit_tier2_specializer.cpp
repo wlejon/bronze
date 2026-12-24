@@ -105,7 +105,7 @@ struct Tier2Resources {
 namespace detail {
 
     brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWorker(
-    std::string_view fnName, std::any snapshotAny) const {
+    std::string_view fnName, std::any snapshotAny, const il::Function* entered) const {
         brass::runtime::MultiTierPipeline::Tier2BuiltModule empty;
         const auto cancelled = [&] { return cancelFlag && cancelFlag->load(std::memory_order_acquire); };
         if (cancelled()) return empty;
@@ -139,7 +139,15 @@ namespace detail {
             return it->second;
         };
 
-        for (uint32_t fi : snap->selected) ensureSliceFn(fi, /*withBody=*/true);
+        // A function made to enter the root at a loop stands in its place; what
+        // calls the root calls the program's.
+        if (entered) {
+            sliceToOrig.push_back(snap->rootIdx);
+            slice.functions.push_back(*entered);
+        }
+        for (uint32_t fi : snap->selected) {
+            if (!entered || fi != snap->rootIdx) ensureSliceFn(fi, /*withBody=*/true);
+        }
         const size_t numSelectedInSlice = slice.functions.size();
         for (uint32_t di : snap->extraDecls) ensureSliceFn(di, /*withBody=*/false);
         std::vector<uint32_t> usedKeys(specialKeyIndices);
@@ -201,11 +209,11 @@ namespace detail {
             }
         }
 
-        const uint32_t sliceRootIdx = origToSlice[snap->rootIdx];
+        const uint32_t sliceRootIdx = entered ? 0u : origToSlice[snap->rootIdx];
         const size_t sliceBaseN = slice.functions.size();
         std::unordered_map<std::string, uint32_t> localCalleeByName;
         localCalleeByName.reserve(sliceBaseN);
-        for (size_t si = 0; si < sliceBaseN; ++si) {
+        for (size_t si = entered ? 1 : 0; si < sliceBaseN; ++si) {
             localCalleeByName.emplace("@jit:" + baseUniqueNames[sliceToOrig[si]], static_cast<uint32_t>(si));
         }
 
@@ -268,7 +276,7 @@ namespace detail {
                                      st.propProtoReads + st.methodCalls + st.plainCalls + st.constructs +
                                      st.arithmetic + st.elementReads + st.elementWrites + st.arrayLengths +
                                      st.arrayPushes + st.collectionCalls + st.mathCalls;
-        if (usefulSites == 0) return empty;
+        if (usefulSites == 0 && !entered) return empty;
 
         // Locate the speculated copy S_root of sliceRootIdx.
         uint32_t sRootIdx = UINT32_MAX;
@@ -278,6 +286,9 @@ namespace detail {
                 break;
             }
         }
+        // One entered at a loop is worth building with nothing speculated: its
+        // other choice is the interpreter's MIR.
+        if (sRootIdx == UINT32_MAX && entered) sRootIdx = sliceRootIdx;
         if (sRootIdx == UINT32_MAX) return empty;
 
         // Redirect non-root speculated callees back to their generic slice index.
@@ -757,6 +768,14 @@ void installLiveTier2Specializer(BrassTieredProgram& program,
     provider.build_on_worker = [state](std::string_view fnName, std::any snap) {
         return state->buildOnWorker(fnName, std::move(snap));
     };
+    provider.snapshot_osr_on_mutator = [state](std::string_view fnName) {
+        return state->snapshotOnMutator(fnName, /*halfway=*/true);
+    };
+    provider.build_osr_on_worker = [state](const brass::runtime::MultiTierPipeline::OsrRequest& request,
+                                           std::any snap) {
+        return state->buildOsrOnWorker(request, std::move(snap));
+    };
+    provider.osr_argument = &detail::osrArgument;
     program.dispatchTable().pipeline().set_tier2_module_provider(std::move(provider));
     program.setTier2SpecializerOwner(std::move(state));
 }

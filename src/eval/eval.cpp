@@ -264,6 +264,19 @@ struct CacheStore {
     const modules::DependencyLog* deps = nullptr;
 };
 
+// A block some later one goes back to.
+bool hasLoop(const il::Function& fn) {
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& inst : b.instructions) {
+            if ((inst.target.block != il::kNoBlock && inst.target.block <= b.id) ||
+                (inst.elseTarget.block != il::kNoBlock && inst.elseTarget.block <= b.id)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // The one compile path: the program lowered to IL (or the IL a cache hit
 // supplies), then handed to the tiered engine at the options' tier (the
 // process default when unset). With shareAcrossThreads, a program compiled
@@ -380,7 +393,10 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     bool hasSpeculableFn = false;
     if (!evidence && !share && !smallUpfrontOpt) {
         for (const auto& fn : ilModule->functions) {
-            if (!fn.isExternal && !fn.blocks.empty() && !fn.isEntryPoint && !fn.isCoroutineBody()) {
+            if (fn.isExternal || fn.blocks.empty() || fn.isCoroutineBody()) continue;
+            // The top level runs once: rebuilt only where it has a loop to
+            // enter (jit_osr_entry.cpp).
+            if (!fn.isEntryPoint || hasLoop(fn)) {
                 hasSpeculableFn = true;
                 break;
             }
