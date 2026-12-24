@@ -162,10 +162,18 @@ std::string tier1RejectionOf(std::string_view mirName) {
 
 // runtime/fn_source.h's lazy fallback for Function.prototype.toString in
 // tiered in-process images (zero upfront relocations or registration loops).
-bool lookupTieredFnSource(const void* code, std::string_view& outText, uint32_t& outBegin) {
+bool lookupTieredFnSource(const void* code, std::string_view& outFile, uint32_t& outBegin, uint32_t& outLength) {
     std::lock_guard<std::mutex> lock(registryMutex());
     for (const auto& [module, image] : registry()) {
-        if (image->lookupFnSource(code, outText, outBegin)) return true;
+        if (image->lookupFnSource(code, outFile, outBegin, outLength)) return true;
+    }
+    return false;
+}
+
+bool lookupTieredFileText(const char* file, std::string_view& outText) {
+    std::lock_guard<std::mutex> lock(registryMutex());
+    for (const auto& [module, image] : registry()) {
+        if (image->lookupFileText(file, outText)) return true;
     }
     return false;
 }
@@ -280,6 +288,7 @@ void TieredProgramImage::observe(const brass::Module& module, const il::Module& 
             }
         }
         runtime::setFnSourceFallback(&lookupTieredFnSource);
+        runtime::setFileTextFallback(&lookupTieredFileText);
     }
 
     // The file table and the MIR's file ids of its files, as
@@ -329,8 +338,18 @@ void* TieredProgramImage::symbolAddress(std::string_view name) const {
     return lookup_ ? lookup_(name) : nullptr;
 }
 
-bool TieredProgramImage::lookupFnSource(const void* code, std::string_view& outText,
-                                        uint32_t& outBegin) const {
+bool TieredProgramImage::lookupFileText(const char* file, std::string_view& outText) const {
+    if (!files_) return false;
+    for (uint32_t i = 0; i < fileCount_ && i < sourceTexts_.size(); ++i) {
+        if (files_[i] != file) continue;
+        outText = sourceTexts_[i];
+        return true;
+    }
+    return false;
+}
+
+bool TieredProgramImage::lookupFnSource(const void* code, std::string_view& outFile, uint32_t& outBegin,
+                                        uint32_t& outLength) const {
     if (!pipeline_ || sourceTexts_.empty() || !code) return false;
     std::string sym = pipeline_->dispatch_table().function_name_at(code);
     if (sym.empty()) return false;
@@ -346,8 +365,9 @@ bool TieredProgramImage::lookupFnSource(const void* code, std::string_view& outT
     if (m.sourceFile >= sourceTexts_.size()) return false;
     const std::string& text = sourceTexts_[m.sourceFile];
     if (m.sourceEnd > text.size()) return false;
-    outText = std::string_view(text).substr(m.sourceBegin, m.sourceEnd - m.sourceBegin);
+    outFile = text;
     outBegin = m.sourceBegin;
+    outLength = m.sourceEnd - m.sourceBegin;
     return true;
 }
 

@@ -23,8 +23,16 @@ std::string_view rtFunctionSourceText(const void* code);
 // Where that text starts in its file (the IL function's `sourceBegin`); 0 when
 // nothing registered one.
 uint32_t rtFunctionSourceBegin(const void* code);
-using FnSourceFallback = bool (*)(const void* code, std::string_view& outText, uint32_t& outBegin);
+// The whole text of the file that function is in, or an empty view.
+std::string_view rtFunctionFileText(const void* code);
+// `outFile` is the whole file's text, the function's `outLength` bytes from `outBegin` in it.
+using FnSourceFallback = bool (*)(const void* code, std::string_view& outFile, uint32_t& outBegin, uint32_t& outLength);
 void setFnSourceFallback(FnSourceFallback cb);
+// The text of a file by the pointer its image names it with (a stack position's), for a position in no function
+// of its own: asked of tiered images; a built program's is found through any function of the file.
+using FileTextFallback = bool (*)(const char* file, std::string_view& outText);
+void setFileTextFallback(FileTextFallback cb);
+std::string_view rtFileText(const char* file);
 void rtDropModuleFnSources(uint64_t epoch);
 void rtTeardownThreadFnSources();
 

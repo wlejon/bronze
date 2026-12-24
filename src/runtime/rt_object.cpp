@@ -22,6 +22,7 @@
 #include "runtime/array.h"
 #include "runtime/bigint.h"
 #include "runtime/env.h"
+#include "runtime/callee_text.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
@@ -84,7 +85,7 @@ Value NewTargetScope::current() {
 // The kind of a value, named. Diagnostics print this rather than raw bits:
 // "attempted to call undefined" bisects to a construct, `fff6000000000000`
 // bisects to nothing.
-static const char* valueKindName(Value v) {
+const char* valueKindName(Value v) {
     if (v.isNumber() || v.isInt32()) return "a number";
     if (v.isString()) return "a string";
     if (v.isBool()) return "a boolean";
@@ -579,8 +580,7 @@ uint64_t bronze_construct(uint64_t fnBits, uint32_t argc, const uint64_t* argvBi
         return rtProxyConstruct(fnVal, argc, argvBits, fnVal);
     }
     if (!fnVal.isObject() || fnVal.asObject<HeapObjectHeader>()->flags != HeapKind::Function) {
-        return rtThrowTypeError(std::string(valueKindName(fnVal)) + " is not a constructor")
-            .rawBits();
+        return rtThrowNotConstructor(fnVal).rawBits();
     }
     // A compiled function this helper already took the plain path for (the
     // vet byte, below): every probe between here and there answers by facts

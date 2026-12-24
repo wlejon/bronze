@@ -1,6 +1,8 @@
 #include "abi/bronze_abi.h"
 #include "runtime/array.h"
+#include "runtime/callee_text.h"
 #include "runtime/exception.h"
+#include "runtime/proxy.h"
 #include "runtime/fn.h"
 #include "runtime/selfhost.h"
 #include "runtime/gc.h"
@@ -701,6 +703,7 @@ uint64_t bronze_call_method(uint64_t thisBits, uint32_t keyIndex, uint32_t argc,
     Rooted<Value> fnRoot{Value(fnBits)};
     latchMethodIcAndNote(icEntry, thisRoot.get(), fnRoot.get(), scratch.ways[0], keyIndex);
 
+    if (!rtIsCallableValue(fnRoot.get())) return rtThrowNotCallable(fnRoot.get()).rawBits();
     return bronze_dynamic_call(fnRoot.get().rawBits(), thisRoot.get().rawBits(), argc, argvBits);
 }
 

@@ -53,6 +53,18 @@ struct SourceSpan {
 // of `unit` before; empty forgets it. Process-wide, any thread.
 void setSourceSpans(const std::string& unit, std::vector<SourceSpan> spans);
 
+// Where the innermost frame of the calling thread is, when that is JS of the program's own (false in a builtin):
+// in `file`, which is one of its image's own pointers, at a 1-based line and byte column.
+struct JsPosition {
+    const bronze_fn_desc* desc = nullptr;
+    const char* file = nullptr;
+    uint32_t line = 0;
+    uint32_t col = 0;
+};
+bool rtInnermostJsPosition(JsPosition& out);
+// A registered function of `file` (the same pointer) whose code `has` answers for, or null.
+const bronze_fn_desc* rtDescInFile(const char* file, bool (*has)(const void* code));
+
 std::string bronze_format_stack_trace(Value errorObj, Value skipFn = Value::fromUndefined());
 void bronze_install_stack(Value errorObj, Value skipFn = Value::fromUndefined());
 

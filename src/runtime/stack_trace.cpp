@@ -141,6 +141,15 @@ struct CodeRangeRegistry {
         }
         return nullptr;
     }
+
+    // A descriptor of a function in `file` (its own pointer) whose code `has` answers for.
+    const bronze_fn_desc* descInFile(const char* file, bool (*has)(const void*)) {
+        std::lock_guard<std::mutex> lock(mu);
+        for (const RangeEntry& e : entries) {
+            if (e.range->desc && e.range->desc->file == file && has(e.range->desc->code)) return e.range->desc;
+        }
+        return nullptr;
+    }
 };
 
 // Descriptors of one source function: its generic code, its speculated
@@ -428,34 +437,18 @@ void setSourceSpans(const std::string& unit, std::vector<SourceSpan> spans) {
     g_haveSpans.store(!sourceSpans().empty(), std::memory_order_release);
 }
 
-std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
-    std::string nameStr = "Error";
-    std::string msgStr = "";
+namespace {
+struct StackFrameInfo {
+    const bronze_fn_desc* desc = nullptr;
+    uint32_t line = 0;
+    uint32_t col = 0;
+    const void* code = nullptr;
+    const char* builtin_name = nullptr;
+    const char* file = nullptr;  // the position's file (CodeSite::file)
+};
 
-    if (errorObj.isObject() && errorObj.asObject<HeapObjectHeader>()->flags == HeapKind::Plain) {
-        ObjectHeader* obj = errorObj.asObject<ObjectHeader>();
-        Value nameVal;
-        if (lookupProp(obj, "name", nameVal) && nameVal.isString()) {
-            nameStr = rtUtf8Chars(nameVal.asString<StringHeader>());
-        }
-        Value msgVal;
-        if (lookupProp(obj, "message", msgVal) && msgVal.isString()) {
-            msgStr = rtUtf8Chars(msgVal.asString<StringHeader>());
-        }
-    }
-
-    std::string header;
-    if (nameStr.empty()) {
-        header = msgStr;
-    } else if (msgStr.empty()) {
-        header = nameStr;
-    } else {
-        header = nameStr + ": " + msgStr;
-    }
-
-    const uint32_t limit = getStackTraceLimit();
-    if (limit == 0) return header;
-
+// The calling thread's JS frames, innermost first, up to `cap` of them.
+std::vector<StackFrameInfo> collectFrames(size_t cap) {
     uintptr_t stack_low = 0, stack_high = 0;
     get_stack_bounds(stack_low, stack_high);
 
@@ -464,14 +457,6 @@ std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
         return (a & 7) == 0 && a >= stack_low && a + sz <= stack_high;
     };
 
-    struct StackFrameInfo {
-        const bronze_fn_desc* desc = nullptr;
-        uint32_t line = 0;
-        uint32_t col = 0;
-        const void* code = nullptr;
-        const char* builtin_name = nullptr;
-        const char* file = nullptr;  // the position's file (CodeSite::file)
-    };
     std::vector<StackFrameInfo> frames;
 
     // Compiled frames are found by walking the native stack; interpreted ones
@@ -480,7 +465,6 @@ std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
     // interpreted frame whose record lies below a native frame's stack
     // pointer is more recent than that native frame. The walk ends at the
     // first top-level frame of either kind, the program's outermost.
-    const size_t cap = limit + 10;
     const std::vector<InterpretedFrame> interpreted = interpretedFrames();
     size_t nextInterpreted = 0;
     bool reachedTop = false;
@@ -632,6 +616,52 @@ std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
 #endif
     // Interpreted frames older than every native frame the walk reached.
     flushInterpreted(UINTPTR_MAX);
+    return frames;
+}
+}  // namespace
+
+bool rtInnermostJsPosition(JsPosition& out) {
+    const std::vector<StackFrameInfo> frames = collectFrames(1);
+    if (frames.empty() || !frames[0].desc || frames[0].line == 0 || frames[0].col == 0) return false;
+    const StackFrameInfo& f = frames[0];
+    if (f.desc->flags & (BRONZE_FN_DESC_BUILTIN | BRONZE_FN_DESC_HIDDEN)) return false;
+    out = {f.desc, f.file ? f.file : f.desc->file, f.line, f.col};
+    return true;
+}
+
+const bronze_fn_desc* rtDescInFile(const char* file, bool (*has)(const void* code)) {
+    return g_code_ranges.descInFile(file, has);
+}
+
+std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
+    std::string nameStr = "Error";
+    std::string msgStr = "";
+
+    if (errorObj.isObject() && errorObj.asObject<HeapObjectHeader>()->flags == HeapKind::Plain) {
+        ObjectHeader* obj = errorObj.asObject<ObjectHeader>();
+        Value nameVal;
+        if (lookupProp(obj, "name", nameVal) && nameVal.isString()) {
+            nameStr = rtUtf8Chars(nameVal.asString<StringHeader>());
+        }
+        Value msgVal;
+        if (lookupProp(obj, "message", msgVal) && msgVal.isString()) {
+            msgStr = rtUtf8Chars(msgVal.asString<StringHeader>());
+        }
+    }
+
+    std::string header;
+    if (nameStr.empty()) {
+        header = msgStr;
+    } else if (msgStr.empty()) {
+        header = nameStr;
+    } else {
+        header = nameStr + ": " + msgStr;
+    }
+
+    const uint32_t limit = getStackTraceLimit();
+    if (limit == 0) return header;
+
+    const std::vector<StackFrameInfo> frames = collectFrames(limit + 10);
 
     size_t start_idx = 0;
     if (skipFn.isObject() && skipFn.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {

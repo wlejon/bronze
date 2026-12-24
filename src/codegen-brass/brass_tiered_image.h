@@ -90,7 +90,10 @@ public:
 
     // Resolves a function wrapper code pointer back to its source slice
     // lazily (20.2.3.5 Function.prototype.toString).
-    bool lookupFnSource(const void* code, std::string_view& outText, uint32_t& outBegin) const;
+    // `outFile` is the whole file's text, the slice `outLength` bytes from `outBegin` in it.
+    bool lookupFnSource(const void* code, std::string_view& outFile, uint32_t& outBegin, uint32_t& outLength) const;
+    // The text of the file `file` points to the name of (fileName).
+    bool lookupFileText(const char* file, std::string_view& outText) const;
 
     // Is found by no lookup from here on, and stops asking the pipeline it was
     // loaded into: the program is about to destroy both that and its module.

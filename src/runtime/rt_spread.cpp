@@ -19,6 +19,7 @@
 #include "runtime/native_base.h"
 #include "runtime/array.h"
 #include "runtime/builtin_object.h"
+#include "runtime/callee_text.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
@@ -914,6 +915,7 @@ uint64_t bronze_dynamic_call_spread(uint64_t calleeBits, uint64_t thisBits, uint
     auto* args = argsVal.asObject<ArrayHeader>();
     RootedBlock block(args->length);
     for (uint32_t i = 0; i < args->length; ++i) block.set(i, args->getElem(i));
+    if (!rtIsCallableValue(calleeVal)) return rtThrowNotCallable(calleeVal).rawBits();
     return bronze_dynamic_call(calleeBits, thisBits, block.count(), block.data());
 }
 

@@ -1,0 +1,20 @@
+TypeError: o.a.foo is not a function
+TypeError: u is not a function
+TypeError: o.a.K is not a constructor
+TypeError: u is not a constructor
+TypeError: o.a.baz is not a function
+TypeError: o.a.chain is not a function
+TypeError: o.a.tag is not a function
+TypeError: o.a.née is not a function
+TypeError: o.a.foo is not a function
+TypeError: o.a[0] is not a function
+TypeError: o.a.spread is not a function
+TypeError: u is not a function
+TypeError: this.q is not a function
+TypeError: undefined is not a function
+TypeError: undefined is not a function
+60000
+TypeError: x.go is not a function
+TypeError: g is not a function
+TypeError: g is not a function
+u is not a function

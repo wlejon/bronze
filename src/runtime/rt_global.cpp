@@ -12,7 +12,9 @@
 #include "runtime/atomic_ref.h"
 #include "runtime/bigint.h"
 #include "runtime/builtin_web.h"
+#include "runtime/callee_text.h"
 #include "runtime/exception.h"
+#include "runtime/proxy.h"
 #include "runtime/fatal.h"
 #include "runtime/gc.h"
 #include "runtime/host_globals.h"
@@ -280,6 +282,7 @@ extern "C" uint64_t bronze_create_func(bronze_fn_code code, int32_t param_count,
 // A call generated code could not enter itself (il_call_entry.cpp); argv is
 // the caller's rooted argv block.
 extern "C" uint64_t bronze_call_dynamic_n(uint64_t callee, uint64_t thisVal, uint32_t argc, const uint64_t* argv) {
+    if (!rtIsCallableValue(Value(callee))) return rtThrowNotCallable(Value(callee)).rawBits();
     return bronze_dynamic_call(callee, thisVal, argv ? argc : 0, argv);
 }
 

@@ -4,6 +4,7 @@
 #include <unordered_map>
 
 #include "runtime/rt_state.h"
+#include "runtime/stack_trace.h"
 
 namespace bronze::runtime {
 
@@ -13,6 +14,7 @@ struct SourceSlice {
     const char* text;
     uint32_t begin;
     uint32_t length;
+    uint32_t fileLength;
     uint64_t epoch;
 };
 
@@ -23,6 +25,18 @@ struct SourceSlice {
 // entry per function per thread and nothing more.
 thread_local std::unordered_map<const void*, SourceSlice> g_fnSources;
 std::atomic<FnSourceFallback> g_fnSourceFallback{nullptr};
+std::atomic<FileTextFallback> g_fileTextFallback{nullptr};
+
+bool findSource(const void* code, std::string_view& file, uint32_t& begin, uint32_t& length) {
+    if (auto it = g_fnSources.find(code); it != g_fnSources.end()) {
+        file = std::string_view(it->second.text, it->second.fileLength);
+        begin = it->second.begin;
+        length = it->second.length;
+        return true;
+    }
+    const auto cb = g_fnSourceFallback.load(std::memory_order_acquire);
+    return cb && cb(code, file, begin, length);
+}
 
 }  // namespace
 
@@ -31,27 +45,31 @@ void setFnSourceFallback(FnSourceFallback cb) {
 }
 
 std::string_view rtFunctionSourceText(const void* code) {
-    auto it = g_fnSources.find(code);
-    if (it != g_fnSources.end()) {
-        return std::string_view(it->second.text + it->second.begin, it->second.length);
-    }
-    if (auto cb = g_fnSourceFallback.load(std::memory_order_acquire)) {
-        std::string_view text;
-        uint32_t begin = 0;
-        if (cb(code, text, begin)) return text;
-    }
-    return {};
+    std::string_view file;
+    uint32_t begin = 0, length = 0;
+    return findSource(code, file, begin, length) ? file.substr(begin, length) : std::string_view{};
 }
 
 uint32_t rtFunctionSourceBegin(const void* code) {
-    auto it = g_fnSources.find(code);
-    if (it != g_fnSources.end()) return it->second.begin;
-    if (auto cb = g_fnSourceFallback.load(std::memory_order_acquire)) {
-        std::string_view text;
-        uint32_t begin = 0;
-        if (cb(code, text, begin)) return begin;
-    }
-    return 0;
+    std::string_view file;
+    uint32_t begin = 0, length = 0;
+    return findSource(code, file, begin, length) ? begin : 0;
+}
+
+std::string_view rtFunctionFileText(const void* code) {
+    std::string_view file;
+    uint32_t begin = 0, length = 0;
+    return findSource(code, file, begin, length) ? file : std::string_view{};
+}
+
+void setFileTextFallback(FileTextFallback cb) { g_fileTextFallback.store(cb, std::memory_order_release); }
+
+std::string_view rtFileText(const char* file) {
+    if (!file) return {};
+    std::string_view text;
+    if (auto cb = g_fileTextFallback.load(std::memory_order_acquire); cb && cb(file, text)) return text;
+    const bronze_fn_desc* d = rtDescInFile(file, [](const void* code) { return g_fnSources.count(code) != 0; });
+    return d ? rtFunctionFileText(d->code) : std::string_view{};
 }
 
 void rtDropModuleFnSources(uint64_t epoch) {
@@ -81,7 +99,7 @@ extern "C" void bronze_register_fn_sources(const char* text, uint32_t textLen,
         // back neighbouring rodata.
         if (begin > textLen || length > textLen - begin) continue;
         g_fnSources.insert_or_assign(reinterpret_cast<const void*>(static_cast<uintptr_t>(code)),
-                                     SourceSlice{text, begin, length, epoch});
+                                     SourceSlice{text, begin, length, textLen, epoch});
     }
 }
 
