@@ -53,7 +53,7 @@ struct SpecializerState {
     uint64_t* specCells = nullptr;
     uint32_t maxSpecCells = 0;
     mutable std::atomic<uint32_t> nextSpecCell{0};
-    std::shared_ptr<std::atomic<bool>> cancelFlag;
+    std::shared_ptr<BuildCancel> cancel;
     bool entersDirectly = false;
 
     void ensureInitialized() const;
@@ -64,6 +64,9 @@ struct SpecializerState {
     // made to enter it at a loop (opt/core/osr_entry.h).
     brass::runtime::MultiTierPipeline::Tier2BuiltModule buildOnWorker(
         std::string_view fnName, std::any snapshotAny, const il::Function* entered = nullptr) const;
+    // The build itself, which does not say why it made nothing.
+    brass::runtime::MultiTierPipeline::Tier2BuiltModule build(
+        std::string_view fnName, std::any snapshotAny, const il::Function* entered) const;
     // The loop of a frame and the rest of its function (jit_osr_entry.cpp).
     brass::runtime::MultiTierPipeline::OsrBuiltModule buildOsrOnWorker(
         const brass::runtime::MultiTierPipeline::OsrRequest& request, std::any snapshotAny) const;

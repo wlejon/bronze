@@ -56,7 +56,6 @@ std::vector<std::pair<uint32_t, uint32_t>> mergeRanges(std::vector<std::pair<uin
 
 std::any SpecializerState::snapshotOnMutator(std::string_view fnName, bool halfway) const {
     if (!baseIl || !icTable || !dispatchTable) return {};
-    if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) return {};
     if (!halfway && (fnName == "main" || fnName == entrySymbol || fnName.rfind("main.seg", 0) == 0)) return {};
     ensureInitialized();
     // The top level is named for its module once lowered (BrassBackend).

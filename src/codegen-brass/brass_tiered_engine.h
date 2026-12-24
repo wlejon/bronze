@@ -53,6 +53,14 @@ struct TieredEngineConfig {
     bool enableLiveTier2Spec = false;
 };
 
+// Tells a program's builds to give up (stopBackgroundCompilation). `raised` is
+// taken back when the stop is over, and `times` counts the stops, after `raised`
+// is up: by the two a build that failed knows whether one ended it.
+struct BuildCancel {
+    std::atomic<bool> raised{false};
+    std::atomic<uint64_t> times{0};
+};
+
 class BrassTieredProgram {
 public:
     ~BrassTieredProgram();
@@ -125,7 +133,7 @@ public:
         std::thread::id id{};
     };
     std::shared_ptr<MutatorThreadSlot> mutatorThreadSlot() const noexcept { return mutatorThread_; }
-    std::shared_ptr<std::atomic<bool>> tier2CancelFlag() const noexcept { return tier2Cancel_; }
+    std::shared_ptr<BuildCancel> tier2Cancel() const noexcept { return tier2Cancel_; }
     // Total property IC slots allocated in `__bronze_ic_table` (base + live Tier-2 slack).
     uint32_t icSiteCapacity() const noexcept { return icSiteCapacity_; }
     // Words of the module's per-thread data for the cells of live Tier-2 code
@@ -149,7 +157,7 @@ private:
     uint32_t icSiteCapacity_ = 0;
     uint32_t specCellWords_ = 0;
     std::shared_ptr<MutatorThreadSlot> mutatorThread_;
-    std::shared_ptr<std::atomic<bool>> tier2Cancel_;
+    std::shared_ptr<BuildCancel> tier2Cancel_;
     std::mutex stopMutex_;
     std::vector<const void*> codeTokens_;
 

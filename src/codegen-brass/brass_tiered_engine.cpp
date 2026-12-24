@@ -100,7 +100,7 @@ brass::runtime::TieringConfig defaultTieringConfig(bool liveTier2Spec) {
 BrassTieredProgram::BrassTieredProgram(std::string entrySymbol)
     : entrySymbol_(std::move(entrySymbol)),
       mutatorThread_(std::make_shared<MutatorThreadSlot>()),
-      tier2Cancel_(std::make_shared<std::atomic<bool>>(false)),
+      tier2Cancel_(std::make_shared<BuildCancel>()),
       dispatchTable_(std::make_unique<brass::runtime::FunctionDispatchTable>()) {}
 
 // Member order does the teardown (the header says which way).
@@ -136,10 +136,11 @@ void BrassTieredProgram::stopBackgroundCompilation() {
     // the next one's, whose flags it would take back.
     std::lock_guard<std::mutex> lock(stopMutex_);
     dispatchTable_->osr().stop_compiles([this] {
-        tier2Cancel_->store(true, std::memory_order_release);
+        tier2Cancel_->raised.store(true, std::memory_order_release);
+        tier2Cancel_->times.fetch_add(1, std::memory_order_acq_rel);
         dispatchTable_->pipeline().stop_background_compiles();
     });
-    tier2Cancel_->store(false, std::memory_order_release);
+    tier2Cancel_->raised.store(false, std::memory_order_release);
 }
 
 void BrassTieredProgram::leaveHeap(Heap& heap) {
@@ -250,11 +251,14 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     if (liveSpec) backend.setLiveTier2Evidence(true);
     const uint32_t extraIcSites =
         liveSpec ? std::min<uint32_t>(perThreadData ? 1024u : 4096u,
-                                      std::max<uint32_t>(perThreadData ? 128u : 256u, module.icSiteCount * 2u))
+                                      std::max<uint32_t>(512u, module.icSiteCount * 2u))
                  : 0u;
     if (extraIcSites != 0) backend.setExtraIcSites(extraIcSites);
-    // Every thread that runs the program has a copy of both.
-    const uint32_t specCellWords = liveSpec && perThreadData ? extraIcSites * 4u : 0u;
+    // Every thread that runs the program has a copy of both. The cells are never
+    // given back, and a build that finds none left is refused for good, which
+    // leaves its loop to be compiled from the interpreter's MIR: the least there
+    // is, of them as of the sites above, is what a small program's builds take.
+    const uint32_t specCellWords = liveSpec && perThreadData ? std::max(extraIcSites * 4u, 4096u) : 0u;
     backend.setSpecCellWords(specCellWords);
 
     bool hasEscapable = false;

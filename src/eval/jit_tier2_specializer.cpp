@@ -107,12 +107,34 @@ struct Tier2Resources {
 namespace detail {
 
     brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::buildOnWorker(
+        std::string_view fnName, std::any snapshotAny, const il::Function* entered) const {
+        const uint64_t times = cancel->times.load(std::memory_order_acquire);
+        const bool raised = cancel->raised.load(std::memory_order_acquire);
+        auto built = build(fnName, std::move(snapshotAny), entered);
+        built.cancelled = !built.module && (raised || cancel->raised.load(std::memory_order_acquire) ||
+                                            cancel->times.load(std::memory_order_acquire) != times);
+        return built;
+    }
+
+    brass::runtime::MultiTierPipeline::Tier2BuiltModule SpecializerState::build(
     std::string_view fnName, std::any snapshotAny, const il::Function* entered) const {
         brass::runtime::MultiTierPipeline::Tier2BuiltModule empty;
-        const auto cancelled = [&] { return cancelFlag && cancelFlag->load(std::memory_order_acquire); };
+        const auto cancelled = [&] { return cancel->raised.load(std::memory_order_acquire); };
         if (cancelled()) return empty;
         auto* snap = std::any_cast<LiveSnapshot>(&snapshotAny);
         if (!snap || !baseIl) return empty;
+
+        // The IC sites a build took, given back when it makes no code: a thread's
+        // end stops builds for as long as the program runs, and one left without
+        // sites is refused for good. (Not when another took some since.)
+        struct Sites {
+            std::atomic<uint32_t>& next;
+            uint32_t base = 0, end = 0;
+            bool kept = false;
+            ~Sites() {
+                if (!kept && end != base) next.compare_exchange_strong(end, base, std::memory_order_relaxed);
+            }
+        } sites{nextIcSite};
 
         const size_t baseN = baseIl->functions.size();
 
@@ -268,7 +290,7 @@ namespace detail {
         optOpts.inlining.enabled = (numSelectedInSlice > 1 && snap->rootInsts <= 900);
         optOpts.redundancyOnlySpeculated = true;
         optOpts.threads = 1;
-        optOpts.cancel = cancelFlag.get();
+        optOpts.cancel = &cancel->raised;
         const opt::OptimizeResult optRes =
             opt::optimizeModule(slice, profile ? &*profile : nullptr, optOpts);
         if (!optRes.ok || cancelled()) return empty;
@@ -499,6 +521,8 @@ namespace detail {
         if (!propIcRemap.empty()) {
             const uint32_t need = static_cast<uint32_t>(propIcRemap.size());
             const uint32_t base = nextIcSite.fetch_add(need, std::memory_order_relaxed);
+            sites.base = base;
+            sites.end = base + need;
             if (base > maxIcSites || need > maxIcSites - base) return empty;
             uint32_t cursor = base;
             for (auto& kv : propIcRemap) kv.second = cursor++;
@@ -734,6 +758,7 @@ namespace detail {
         built.extra_symbols = std::move(extraSyms);
         built.resource_owner = std::move(res);
         built.self_contained_resumes = true;
+        sites.kept = true;
         return built;
     }
 
@@ -792,7 +817,7 @@ void installLiveTier2Specializer(BrassTieredProgram& program,
     state->dispatchTable = &program.dispatchTable();
     state->mutatorThreadId = std::this_thread::get_id();
     state->mutatorThreadSlot = program.mutatorThreadSlot();
-    state->cancelFlag = program.tier2CancelFlag();
+    state->cancel = program.tier2Cancel();
     state->entersDirectly = program.entersDirectly();
     state->nextIcSite.store(state->baseIl->icSiteCount, std::memory_order_relaxed);
     state->maxIcSites = program.icSiteCapacity();
