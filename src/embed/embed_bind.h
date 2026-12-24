@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "embed/embed.h"
+#include "embed/embed_bind_watch.h"
 #include "embed/embed_fast_call.h"
 #include "embed/embed_host_class.h"
 #include "embed/embed_object_builder.h"
@@ -534,17 +535,26 @@ uint64_t encodeReturn(CallFn&& call) {
     }
 }
 
+inline std::span<const Value> argSpan(uint32_t argc, const uint64_t* argv) {
+    static_assert(sizeof(Value) == sizeof(uint64_t) && std::is_trivially_copyable_v<Value>);
+    return {reinterpret_cast<const Value*>(argv), argc};
+}
+
 template <auto FnPtr, bool RequireAllArgs>
 uint64_t freeFnThunk(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     using Traits = FnTraits<decltype(FnPtr)>;
     return invokeGuarded<Traits::isNoexcept>([&]() -> uint64_t {
         auto args = decodeArgs<RequireAllArgs, typename Traits::Params>(
             argc, argv, std::make_index_sequence<Traits::arity>{});
-        return encodeReturn<typename Traits::Return>([&]() {
-            return std::apply(
-                [](auto&... a) { return (*FnPtr)(a.get()...); },
-                args);
-        });
+        const auto call = [&]() {
+            return encodeReturn<typename Traits::Return>([&]() {
+                return std::apply(
+                    [](auto&... a) { return (*FnPtr)(a.get()...); },
+                    args);
+            });
+        };
+        if constexpr (kTakesValue<typename Traits::Params>) return watchBound<FnPtr>(argSpan(argc, argv), call);
+        else return call();
     });
 }
 
@@ -582,11 +592,16 @@ uint64_t methodThunk(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
         T* self = unwrapSelf<T, HcPtr>(thisBits);
         auto args = decodeArgs<RequireAllArgs, typename Traits::Params>(
             argc, argv, std::make_index_sequence<Traits::arity>{});
-        const uint64_t ret = encodeReturn<typename Traits::Return>([&]() {
-            return std::apply(
-                [self](auto&... a) { return (self->*MethodPtr)(a.get()...); },
-                args);
-        });
+        const auto call = [&]() {
+            return encodeReturn<typename Traits::Return>([&]() {
+                return std::apply(
+                    [self](auto&... a) { return (self->*MethodPtr)(a.get()...); },
+                    args);
+            });
+        };
+        uint64_t ret;
+        if constexpr (kTakesValue<typename Traits::Params>) ret = watchBound<MethodPtr>(argSpan(argc, argv), call);
+        else ret = call();
         (void)keepThis;
         return ret;
     });
@@ -689,6 +704,7 @@ public:
                                    ? static_cast<uint32_t>(jsLengthOverride)
                                    : detail::leadingRequiredCount<typename Traits::Params>();
         detail::tryRegisterFastFree<Fn, false>(nsName_, name, "fn", &detail::freeFnThunk<Fn, false>);
+        detail::nameBound<Fn>(name);
         builder_.defDirect(name, jsLen, &detail::freeFnThunk<Fn, false>);
         return *this;
     }
@@ -700,6 +716,7 @@ public:
                                    ? static_cast<uint32_t>(jsLengthOverride)
                                    : detail::leadingRequiredCount<typename Traits::Params>();
         detail::tryRegisterFastFree<Fn, true>(nsName_, name, "fn", &detail::freeFnThunk<Fn, true>);
+        detail::nameBound<Fn>(name);
         builder_.defDirect(name, jsLen, &detail::freeFnThunk<Fn, true>);
         return *this;
     }
@@ -865,6 +882,7 @@ public:
                                    : detail::leadingRequiredCount<typename Traits::Params>();
         detail::tryRegisterFastMethod<T, MethodPtr, false>(hc_, name_, name, "method",
                                                            &detail::methodThunk<T, HcPtr, MethodPtr, false>);
+        detail::nameBound<MethodPtr>(name);
         steps_.push_back([name, jsLen](ObjectBuilder& proto) {
             proto.defDirect(name, jsLen, &detail::methodThunk<T, HcPtr, MethodPtr, false>);
         });
@@ -881,6 +899,7 @@ public:
                                    : detail::leadingRequiredCount<typename Traits::Params>();
         detail::tryRegisterFastMethod<T, MethodPtr, true>(hc_, name_, name, "method",
                                                           &detail::methodThunk<T, HcPtr, MethodPtr, true>);
+        detail::nameBound<MethodPtr>(name);
         steps_.push_back([name, jsLen](ObjectBuilder& proto) {
             proto.defDirect(name, jsLen, &detail::methodThunk<T, HcPtr, MethodPtr, true>);
         });

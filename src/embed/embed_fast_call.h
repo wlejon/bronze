@@ -23,6 +23,7 @@
 #include "abi/bronze_abi_layout.h"
 #include "abi/bronze_host_fast.h"
 #include "embed/embed.h"
+#include "embed/embed_bind_watch.h"
 #include "embed/embed_typed_array.h"
 
 namespace bronze::embed {
@@ -298,6 +299,24 @@ auto invokeFastGuarded(Fn&& fn) -> typename FastAbiType<R>::Abi {
     }
 }
 
+template <typename Abi>
+Value asWatched(Abi bits) {
+    if constexpr (std::is_same_v<Abi, uint64_t>) return Value::fromRawBits(bits);
+    else return Value::fromUndefined();
+}
+
+/// A typed call, watched for options it leaves unread when it takes a Value.
+template <auto Fn, typename Params, typename R, typename Call, typename... Abi>
+decltype(auto) watchFast(Call& call, [[maybe_unused]] Abi... args) {
+    if constexpr (!kTakesValue<Params> || !(std::is_void_v<R> || std::is_default_constructible_v<R>)) {
+        return call();
+    } else {
+        // A word for each argument: only a JsValue's is a Value's bits.
+        const Value given[] = {asWatched<Abi>(args)...};
+        return watchBound<Fn>(given, [&]() -> R { return call(); });
+    }
+}
+
 template <auto FnPtr, typename ParamsTuple>
 struct FastFreeThunkBuilder;
 
@@ -311,7 +330,10 @@ struct FastFreeThunkBuilder<FnPtr, std::tuple<Args...>> {
         return invokeFastGuarded<Traits::isNoexcept, R>([&]() -> decltype(auto) {
             // std::invoke, not FnPtr(...): MSVC rejects a call through a
             // function-pointer template parameter inside this lambda (C2102).
-            return std::invoke(FnPtr, FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
+            const auto call = [&]() -> decltype(auto) {
+                return std::invoke(FnPtr, FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
+            };
+            return watchFast<FnPtr, std::tuple<Args...>, R>(call, args...);
         });
     }
 };
@@ -328,7 +350,10 @@ struct FastMethodThunkBuilder<T, MethodPtr, std::tuple<Args...>> {
     static RetAbi thunk(void* selfRaw, typename FastAbiType<std::remove_cvref_t<Args>>::Abi... args) {
         auto* self = static_cast<typename Traits::Class*>(static_cast<T*>(selfRaw));
         return invokeFastGuarded<Traits::isNoexcept, R>([&]() -> decltype(auto) {
-            return std::invoke(MethodPtr, self, FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
+            const auto call = [&]() -> decltype(auto) {
+                return std::invoke(MethodPtr, self, FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
+            };
+            return watchFast<MethodPtr, std::tuple<Args...>, R>(call, args...);
         });
     }
 };

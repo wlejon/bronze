@@ -116,6 +116,10 @@ endif()
 # BRONZE_ABI_FINGERPRINT, copied off the target that computes it rather than
 # recomputed: two hashes of one header are two chances to disagree.
 get_target_property(_bronze_abi_defs bronze_abi INTERFACE_COMPILE_DEFINITIONS)
+# Its C++ interface hands strings and vectors over, so what links it deletes
+# blocks made here: they share one operator new.
+target_link_libraries(bronze_runtime_shared PUBLIC brass::fast_new)
+
 target_compile_definitions(bronze_runtime_shared PUBLIC ${_bronze_abi_defs})
 
 # The export macro's two states (src/embed/embed.h has the contract): the

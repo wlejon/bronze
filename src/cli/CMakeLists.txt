@@ -11,7 +11,7 @@ if(MSVC)
 endif()
 
 add_executable(bronze main.cpp run.cpp ../host/cli_sys.cpp ../host/cli_proc.cpp)
-target_link_libraries(bronze PRIVATE bronze::cli bronze::eval)
+target_link_libraries(bronze PRIVATE bronze::cli bronze::eval brass::fast_new)
 if(MSVC)
     target_compile_options(bronze PRIVATE /W4 /WX /permissive- /wd4324 /wd4702)
     target_compile_definitions(bronze PRIVATE _CRT_SECURE_NO_WARNINGS)

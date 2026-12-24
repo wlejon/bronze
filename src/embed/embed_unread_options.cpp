@@ -5,6 +5,7 @@
 #include <mutex>
 #include <set>
 
+#include "embed/embed_bind_watch.h"
 #include "embed/embed_watch.h"
 #include "runtime/heap.h"
 #include "runtime/host_property_watch.h"
@@ -109,14 +110,14 @@ void noteOptionElement(Value array, Value value) {
     }
 }
 
-Value callWatched(FastNativeFn fn, void* data, const std::string& name, Value self, std::span<const Value> args) {
+namespace {
+template <typename Call>
+void watched(const std::string& name, std::span<const Value> args, Call&& call) {
     std::vector<UnreadOptions> found;
-    ShadowStackFrame frame;
-    Rooted<Value> result{Value::fromUndefined()};
     {
         OptionWatch watch;
         for (Value v : args) watch.add(v, "");
-        result.set(fn(data, self, args));
+        call();
         for (int i = 0; i < watch.count; ++i) {
             if (watch.taken[i] || watch.read[i].empty()) continue;
             const ObjectHeader* o = barePlain(watch.objects[i]);
@@ -128,7 +129,7 @@ Value callWatched(FastNativeFn fn, void* data, const std::string& name, Value se
             if (!names.empty()) found.push_back({name, watch.paths[i], std::move(names), watch.read[i]});
         }
     }
-    if (found.empty()) return result.get();
+    if (found.empty()) return;
     std::shared_ptr<const UnreadOptionHandler> handler;
     {
         std::lock_guard lock(g_mu);
@@ -141,7 +142,24 @@ Value callWatched(FastNativeFn fn, void* data, const std::string& name, Value se
     }
     if (handler && *handler)
         for (const UnreadOptions& u : found) (*handler)(u);
+}
+}  // namespace
+
+Value callWatched(FastNativeFn fn, void* data, const std::string& name, Value self, std::span<const Value> args) {
+    ShadowStackFrame frame;
+    Rooted<Value> result{Value::fromUndefined()};
+    watched(name, args, [&] { result.set(fn(data, self, args)); });
     return result.get();
+}
+
+bool watchesBound(BoundCalls& calls, std::span<const Value> args) {
+    if (!g_watchOptions.load(std::memory_order_relaxed) || !holdsPlainObject(args)) return false;
+    calls.watched.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+void callBoundWatched(const char* name, std::span<const Value> args, void (*call)(void*), void* data) {
+    watched(name ? name : "", args, [&] { call(data); });
 }
 
 }  // namespace detail
