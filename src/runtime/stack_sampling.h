@@ -6,7 +6,7 @@
 // finds without a lock (brass/debug/jit_unwind_registry.hpp): never by
 // RtlLookupFunctionEntry, whose locks the suspended thread may hold.
 //
-// Windows x64, and arm64 macOS by the frame-pointer chain (Arm64Context);
+// Windows x64, Linux x64, and arm64 macOS by the frame-pointer chain (Arm64Context);
 // elsewhere the walk finds nothing.
 
 #include <cstdint>
@@ -26,13 +26,17 @@ struct Arm64Context {
     bool lrFrame = false;               // out
 };
 
-// Linux x64: what walkStack takes for `context`. Follows the 16-byte-aligned
-// %rbp frame-pointer chain ([fp] = caller's fp, [fp + 8] = return address)
-// within [stackLo, stackHi).
+// Linux x64: what walkStack takes for `context`. Walked by the unwind tables
+// (stack_walk_linux.cpp), and by frame pointers where code has none.
 struct LinuxX64Context {
-    uint64_t pc = 0, sp = 0, fp = 0;
+    uint64_t pc = 0;
+    uint64_t reg[16] = {};  // as DWARF numbers them: rax rdx rcx rbx rsi rdi rbp rsp r8..r15
     uint64_t stackLo = 0, stackHi = 0;
 };
+
+// Whether thread `tid` of this process takes `signal`, and does not block it (as
+// the graphics driver's threads do): one that does would be waited for in vain.
+bool answersSignal(uint64_t tid, int signal);
 
 // Walks the suspended thread whose context `context` (Windows x64: a CONTEXT
 // captured with CONTEXT_CONTROL | CONTEXT_INTEGER; arm64 macOS: an

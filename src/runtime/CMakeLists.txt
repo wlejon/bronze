@@ -19,6 +19,7 @@ bronze_add_module(runtime
         symbolize.cpp
         sampler.cpp
         stack_sampling.cpp
+        stack_walk_linux.cpp
         profiler.cpp
         profiler_names.cpp
         profiler_report.cpp

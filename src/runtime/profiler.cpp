@@ -44,8 +44,8 @@
 
 #include <thread>
 #elif defined(__linux__) && defined(__x86_64__)
-// Linux x64: tgkill(SIGPROF) + SA_SIGINFO ucontext_t capture, the %rbp
-// frame-pointer chain (stack_sampling.cpp), CLOCK_MONOTONIC.
+// Linux x64: tgkill(SIGPROF) + SA_SIGINFO ucontext_t capture, walked by the unwind
+// tables (stack_walk_linux.cpp), CLOCK_MONOTONIC.
 #define BRONZE_PROFILER_SUPPORTED 1
 #define BRONZE_PROFILER_LINUX 1
 #define BRONZE_PROFILER_POSIX 1
@@ -485,14 +485,16 @@ void sigprofHandler(int, siginfo_t*, void* uctx) {
     auto* uc = static_cast<ucontext_t*>(uctx);
     sampling::LinuxX64Context ctx;
     ctx.pc = static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RIP]);
-    ctx.sp = static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RSP]);
-    ctx.fp = static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RBP]);
+    static constexpr int kDwarfOrder[16] = {REG_RAX, REG_RDX, REG_RCX, REG_RBX, REG_RSI, REG_RDI, REG_RBP, REG_RSP,
+                                            REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};
+    for (int i = 0; i < 16; ++i) ctx.reg[i] = static_cast<uint64_t>(uc->uc_mcontext.gregs[kDwarfOrder[i]]);
+    const uint64_t sp = ctx.reg[7];
     if (g_linuxReq.stackHi > g_linuxReq.stackLo) {
         ctx.stackLo = g_linuxReq.stackLo;
         ctx.stackHi = g_linuxReq.stackHi;
     } else {
-        ctx.stackLo = ctx.sp;
-        ctx.stackHi = (ctx.sp & ~0xFFFULL) + (64ull << 10);
+        ctx.stackLo = sp;
+        ctx.stackHi = (sp & ~0xFFFULL) + (64ull << 10);
     }
 
     Raw* raw = g_linuxReq.raw;
@@ -580,7 +582,7 @@ void refreshOthers(Session& s, std::vector<std::pair<uint64_t, uint64_t>>& bound
     while (struct dirent* ent = ::readdir(dir)) {
         if (ent->d_name[0] < '1' || ent->d_name[0] > '9') continue;
         const uint64_t tid = std::strtoull(ent->d_name, nullptr, 10);
-        if (tid == 0 || skip.count(tid)) continue;
+        if (tid == 0 || skip.count(tid) || !sampling::answersSignal(tid, SIGPROF)) continue;
         s.others.emplace_back(tid, tid);
         bounds.emplace_back(0, 0);
     }
@@ -780,6 +782,10 @@ void samplerBody(Session& s) {
             break;
         }
         for (size_t i = 0; i < used; ++i) record(s, s.raws[i], static_cast<uint64_t>(relMs));
+        // A pass that overran rests as long as it took: threads come and go, and
+        // programs are freed, only between passes.
+        const double endMs = 1000.0 * double(qpcNow() - s.qpcStart) / double(s.qpcFreq);
+        if (nextDue < endMs) nextDue = endMs + (endMs - relMs);
     }
     for (auto& [id, h] : s.others) releaseThread(h);
     s.others.clear();
