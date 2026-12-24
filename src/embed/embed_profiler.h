@@ -28,6 +28,9 @@ BRONZE_EMBED_API void profilerUnregisterThread();
 
 BRONZE_EMBED_API bool profilerStart(const runtime::ProfilerOptions& options, std::string* error);
 BRONZE_EMBED_API bool profilerRunning();
+/// A thread's return addresses, innermost first, from its context while it is
+/// suspended (runtime/stack_sampling.h, walkStack): takes no lock it may hold.
+BRONZE_EMBED_API uint32_t walkSuspendedStack(const void* context, uint64_t* pcs, uint32_t maxFrames);
 BRONZE_EMBED_API bool profilerStop(const runtime::ProfilerStopOptions& options, runtime::ProfilerResult& out,
                                    std::string* error);
 

@@ -1,6 +1,7 @@
 // Unit tests for moving-GC runtime hardening: Rooted<PropertyKey>, NoGcScope,
 // and defineAccessor rooting across forced minor/full collections under poison.
 
+#include <ostream>
 #include <string>
 #include <string_view>
 

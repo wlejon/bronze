@@ -20,6 +20,7 @@ bronze_add_module(runtime
         sampler.cpp
         stack_sampling.cpp
         profiler.cpp
+        profiler_names.cpp
         profiler_report.cpp
         shape_naming.cpp
         slot_repr.cpp

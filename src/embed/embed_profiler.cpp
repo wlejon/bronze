@@ -1,4 +1,6 @@
 #include "embed/embed_profiler.h"
+
+#include "runtime/stack_sampling.h"
 #include "runtime/sampler.h"
 
 namespace bronze::embed {
@@ -9,6 +11,10 @@ void profilerUnregisterThread() { runtime::unregisterProfilerThread(); }
 
 bool profilerStart(const runtime::ProfilerOptions& options, std::string* error) {
     return runtime::profilerStart(options, error);
+}
+
+uint32_t walkSuspendedStack(const void* context, uint64_t* pcs, uint32_t maxFrames) {
+    return runtime::sampling::walkStack(context, pcs, nullptr, maxFrames);
 }
 
 bool profilerRunning() { return runtime::profilerRunning(); }

@@ -60,4 +60,8 @@ struct Collected {
 // Aggregates `c` into `out` (profiler_report.cpp).
 void aggregate(Collected& c, const ProfilerStopOptions& options, ProfilerResult& out);
 
+// What setMirNameDescriber and setInterpretedLine were given (profiler_names.cpp).
+MirNameDescriber mirNameDescriber() noexcept;
+InterpretedLine interpretedLine() noexcept;
+
 }  // namespace bronze::runtime::profiler_detail

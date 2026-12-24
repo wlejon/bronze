@@ -58,9 +58,6 @@ struct SamplerState {
     // Appended by the sampler thread only, read after join; no lock needed.
     std::vector<uint64_t> log;
     bool truncated = false;
-    // Loaded-module ranges, refreshed off the hot path (stack_sampling.h).
-    sampling::ModuleRanges modules;
-    uint64_t lastModuleRefreshMs = 0;
     // BRONZE_SAMPLE=all: the process's other threads, re-listed each second.
     bool allThreads = false;
     DWORD samplerId = 0;
@@ -75,8 +72,6 @@ uint64_t qpcNow() {
     ::QueryPerformanceCounter(&li);
     return static_cast<uint64_t>(li.QuadPart);
 }
-
-void refreshModuleRanges(SamplerState& st) { st.modules.refresh(); }
 
 void refreshOtherThreads(SamplerState& st) {
     for (HANDLE h : st.others) ::CloseHandle(h);
@@ -99,7 +94,6 @@ DWORD WINAPI samplerLoop(LPVOID param) {
     auto& st = *static_cast<SamplerState*>(param);
     st.samplerId = ::GetCurrentThreadId();
     ::timeBeginPeriod(1);
-    refreshModuleRanges(st);
     const double periodMs = 1000.0 / st.hz;
     double nextDue = 0.0;
     uint64_t pcs[kMaxFrames];
@@ -116,10 +110,6 @@ DWORD WINAPI samplerLoop(LPVOID param) {
             continue;
         }
         nextDue = relMs + periodMs;
-        if (relMs - st.lastModuleRefreshMs > 1000.0) {
-            st.lastModuleRefreshMs = static_cast<uint64_t>(relMs);
-            refreshModuleRanges(st);
-        }
         if (st.allThreads && relMs - st.lastThreadRefreshMs > 1000.0) {
             st.lastThreadRefreshMs = static_cast<uint64_t>(relMs);
             refreshOtherThreads(st);
@@ -135,7 +125,7 @@ DWORD WINAPI samplerLoop(LPVOID param) {
             ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
             uint32_t n = 0;
             if (::GetThreadContext(thread, &ctx)) {
-                n = sampling::walkStack(st.modules, &ctx, pcs, nullptr, kMaxFrames);
+                n = sampling::walkStack(&ctx, pcs, nullptr, kMaxFrames);
             }
             ::ResumeThread(thread);
             if (n > 0) {

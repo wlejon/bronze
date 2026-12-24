@@ -70,28 +70,6 @@
 
 namespace bronze::runtime {
 
-namespace {
-std::atomic<MirNameDescriber> g_describer{nullptr};
-std::atomic<MirNameTier1Rejection> g_tier1Rejection{nullptr};
-std::atomic<InterpretedLine> g_interpretedLine{nullptr};
-}  // namespace
-
-void setMirNameDescriber(MirNameDescriber describer) noexcept {
-    g_describer.store(describer, std::memory_order_release);
-}
-
-void setMirNameTier1Rejection(MirNameTier1Rejection lookup) noexcept {
-    g_tier1Rejection.store(lookup, std::memory_order_release);
-}
-
-void setInterpretedLine(InterpretedLine lookup) noexcept {
-    g_interpretedLine.store(lookup, std::memory_order_release);
-}
-
-MirNameTier1Rejection mirNameTier1Rejection() noexcept {
-    return g_tier1Rejection.load(std::memory_order_acquire);
-}
-
 #if !defined(BRONZE_PROFILER_SUPPORTED)
 
 void registerProfilerThread(uint32_t, std::string_view) {}
@@ -191,7 +169,6 @@ struct Session {
     uint64_t qpcFreq = 0;
     uint64_t qpcStart = 0;
     ThreadId samplerId = 0;
-    sampling::ModuleRanges modules;
     Collected c;
     std::unordered_map<uint64_t, uint64_t> pcSym;  // the log's sym word
     // A pc inside a call compiled in place: the frames around its innermost
@@ -296,7 +273,7 @@ uint64_t symForPc(Session& s, uint64_t lookup) {
             sym.mirName = jit.name;
             const bronze_fn_desc* desc = range ? range->desc : nullptr;
             if (!desc) {
-                if (MirNameDescriber d = g_describer.load(std::memory_order_acquire)) desc = d(jit.name);
+                if (MirNameDescriber d = mirNameDescriber()) desc = d(jit.name);
             }
             if (desc) fillFromDesc(sym, desc);
             id = addSym(s, std::move(sym));
@@ -378,7 +355,7 @@ uint32_t symForFunction(Session& s, const brass::Function* fn) {
         const std::string_view mir = fn->name();
         sym.name = mir.empty() ? "<anonymous>" : std::string(mir);
         sym.mirName = std::string(mir);
-        if (MirNameDescriber d = g_describer.load(std::memory_order_acquire)) {
+        if (MirNameDescriber d = mirNameDescriber()) {
             if (const bronze_fn_desc* desc = d(mir)) fillFromDesc(sym, desc);
         }
     } else {
@@ -390,7 +367,7 @@ uint32_t symForFunction(Session& s, const brass::Function* fn) {
 }
 
 uint32_t siteForInterpreted(Session& s, const brass::Function* fn, const brass::FastInterpreter::SuspendedPosition& at) {
-    const InterpretedLine lookup = g_interpretedLine.load(std::memory_order_acquire);
+    const InterpretedLine lookup = interpretedLine();
     if (!fn || !at.code || !lookup) return 0;
     auto [it, fresh] = s.interpSite[at.code].try_emplace(at.pc, 0);
     if (fresh) {
@@ -416,7 +393,7 @@ void stackBounds(pthread_t pt, uint64_t& lo, uint64_t& hi) {
     lo = hi - pthread_get_stacksize_np(pt);
 }
 
-void capture(Session& s, ThreadHandle thread, brass::FastFrame* const* topSlot, Raw& raw, uint64_t stackLo,
+void capture(ThreadHandle thread, brass::FastFrame* const* topSlot, Raw& raw, uint64_t stackLo,
              uint64_t stackHi) {
     raw.nNative = 0;
     raw.nInterp = 0;
@@ -433,7 +410,7 @@ void capture(Session& s, ThreadHandle thread, brass::FastFrame* const* topSlot, 
         ctx.sp = arm_thread_state64_get_sp(st);
         ctx.stackLo = stackLo;
         ctx.stackHi = stackHi;
-        raw.nNative = sampling::walkStack(s.modules, &ctx, raw.pcs, raw.sps, kMaxNative);
+        raw.nNative = sampling::walkStack(&ctx, raw.pcs, raw.sps, kMaxNative);
         raw.lrFrame = ctx.lrFrame;
         if (topSlot) {
             raw.nInterp = static_cast<uint32_t>(
@@ -492,7 +469,6 @@ struct LinuxSampleRequest {
     uint64_t stackLo = 0;
     uint64_t stackHi = 0;
     brass::FastFrame* const* topSlot = nullptr;
-    const sampling::ModuleRanges* modules = nullptr;
     Raw* raw = nullptr;
     // 0 = idle, 1 = armed, 2 = in_handler, 3 = done
     std::atomic<int> state{0};
@@ -520,8 +496,8 @@ void sigprofHandler(int, siginfo_t*, void* uctx) {
     }
 
     Raw* raw = g_linuxReq.raw;
-    if (raw && g_linuxReq.modules) {
-        raw->nNative = sampling::walkStack(*g_linuxReq.modules, &ctx, raw->pcs, raw->sps, kMaxNative);
+    if (raw) {
+        raw->nNative = sampling::walkStack(&ctx, raw->pcs, raw->sps, kMaxNative);
         if (g_linuxReq.topSlot) {
             raw->nInterp = static_cast<uint32_t>(
                 brass::FastInterpreter::read_suspended_frames(*g_linuxReq.topSlot, raw->frameAddrs, raw->fns, raw->positions,
@@ -542,7 +518,7 @@ void ensureSigprofHandler() {
     });
 }
 
-void capture(Session& s, ThreadHandle threadTid, brass::FastFrame* const* topSlot, Raw& raw, uint64_t stackLo,
+void capture(ThreadHandle threadTid, brass::FastFrame* const* topSlot, Raw& raw, uint64_t stackLo,
              uint64_t stackHi) {
     raw.nNative = 0;
     raw.nInterp = 0;
@@ -552,7 +528,6 @@ void capture(Session& s, ThreadHandle threadTid, brass::FastFrame* const* topSlo
     g_linuxReq.stackLo = stackLo;
     g_linuxReq.stackHi = stackHi;
     g_linuxReq.topSlot = topSlot;
-    g_linuxReq.modules = &s.modules;
     g_linuxReq.raw = &raw;
     g_linuxReq.targetTid.store(threadTid, std::memory_order_release);
     g_linuxReq.state.store(1, std::memory_order_release);
@@ -612,7 +587,7 @@ void refreshOthers(Session& s, std::vector<std::pair<uint64_t, uint64_t>>& bound
     ::closedir(dir);
 }
 #else
-void capture(Session& s, HANDLE thread, brass::FastFrame* const* topSlot, Raw& raw) {
+void capture(HANDLE thread, brass::FastFrame* const* topSlot, Raw& raw) {
     raw.nNative = 0;
     raw.nInterp = 0;
     if (::SuspendThread(thread) == static_cast<DWORD>(-1)) return;
@@ -620,7 +595,7 @@ void capture(Session& s, HANDLE thread, brass::FastFrame* const* topSlot, Raw& r
     std::memset(&ctx, 0, sizeof(ctx));
     ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
     if (::GetThreadContext(thread, &ctx)) {
-        raw.nNative = sampling::walkStack(s.modules, &ctx, raw.pcs, raw.sps, kMaxNative);
+        raw.nNative = sampling::walkStack(&ctx, raw.pcs, raw.sps, kMaxNative);
         if (topSlot) {
             raw.nInterp = static_cast<uint32_t>(
                 brass::FastInterpreter::read_suspended_frames(*topSlot, raw.frameAddrs, raw.fns, raw.positions, kMaxInterp));
@@ -719,10 +694,8 @@ void samplerBody(Session& s) {
     s.samplerId = currentThreadId();
     std::vector<std::pair<uint64_t, uint64_t>> otherBounds;  // each other thread's stack
 #endif
-    s.modules.refresh();
     const double periodMs = 1000.0 / s.hz;
     double nextDue = 0.0;
-    double lastModuleRefresh = 0.0;
     double lastThreadRefresh = -1e9;
     s.c.log.reserve(1 << 20);
     s.qpcStart = qpcNow();
@@ -762,10 +735,6 @@ void samplerBody(Session& s) {
         if (nextDue <= relMs) {
             nextDue = relMs + periodMs;
         }
-        if (relMs - lastModuleRefresh > 1000.0) {
-            lastModuleRefresh = relMs;
-            s.modules.refresh();
-        }
         if (s.processThreads && relMs - lastThreadRefresh > 1000.0) {
             lastThreadRefresh = relMs;
 #if BRONZE_PROFILER_WIN32
@@ -787,9 +756,9 @@ void samplerBody(Session& s) {
                 raw.threadId = t.id;
                 raw.kind = t.kind;
 #if BRONZE_PROFILER_WIN32
-                capture(s, t.handle, t.topSlot, raw);
+                capture(t.handle, t.topSlot, raw);
 #else
-                capture(s, t.handle, t.topSlot, raw, t.stackLo, t.stackHi);
+                capture(t.handle, t.topSlot, raw, t.stackLo, t.stackHi);
 #endif
                 if (raw.nNative || raw.nInterp) raw.nameCopy = t.name;
             }
@@ -800,9 +769,9 @@ void samplerBody(Session& s) {
             raw.kind = kProfilerThreadOther;
             raw.nameCopy.clear();
 #if BRONZE_PROFILER_WIN32
-            capture(s, s.others[o].second, nullptr, raw);
+            capture(s.others[o].second, nullptr, raw);
 #else
-            capture(s, s.others[o].second, nullptr, raw, otherBounds[o].first, otherBounds[o].second);
+            capture(s.others[o].second, nullptr, raw, otherBounds[o].first, otherBounds[o].second);
 #endif
         }
         if (s.c.log.size() + used * (1 + 2 * (kMaxNative + kMaxInterp)) > kMaxWords) {

@@ -29,6 +29,7 @@ bronze_add_module(eval
         bronze_c_api_tests.cpp
         bridge_verifier_tests.cpp
         gc_rooting_tests.cpp
+        profiler_loader_tests.cpp
     TEST_DEPS
         codegen_brass
 )
