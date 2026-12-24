@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "embed/embed_unread_options.h"
+
 #include "runtime/heap.h"
 #include "runtime/key_list.h"
 #include "runtime/object.h"
@@ -36,6 +38,7 @@ std::optional<std::string> firstKeyNotIn(Value obj, std::span<const std::string_
 }
 
 void requireKnownKeys(Value obj, std::string_view fn, std::span<const std::string_view> known) {
+    noteOptionsTaken(obj);   // looked at here, so not again (embed_unread_options.h)
     const auto key = firstKeyNotIn(obj, known);
     if (!key) return;
     std::string msg = std::string(fn) + ": no option '" + *key + "'";

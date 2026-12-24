@@ -11,6 +11,8 @@
 // HOST holds across a call is the host's to keep alive (embed.h, Persistent).
 
 #include "embed/embed.h"
+#include "embed/embed_unread_options.h"
+#include "embed/embed_watch.h"
 #include "runtime/tls_block.h"
 
 #include <string>
@@ -211,6 +213,8 @@ CallResult call(Value fn, Value thisValue, std::span<const Value> args) {
     // so nothing else roots these.
     runtime::RootedBlock block(static_cast<uint32_t>(args.size()));
     for (uint32_t i = 0; i < args.size(); ++i) block.set(i, args[i]);
+    if (detail::t_optionWatch)
+        for (Value v : args) noteOptionsTaken(v);
 
     // The host boundary is where propagation ends: the throw is caught here
     // and handed back as a value, so the host never sees a C++ exception.
@@ -238,6 +242,8 @@ CallResult construct(Value fn, std::span<const Value> args) {
     // the instance allocation may collect.
     runtime::RootedBlock block(static_cast<uint32_t>(args.size()));
     for (uint32_t i = 0; i < args.size(); ++i) block.set(i, args[i]);
+    if (detail::t_optionWatch)
+        for (Value v : args) noteOptionsTaken(v);
 
     Value out = Value::fromUndefined();
     const bool threw = runtime::rtTryCatch(
@@ -276,13 +282,17 @@ Value getProperty(Value obj, std::string_view key) {
     // Receiver rooted before the key string is allocated — setProperty's
     // discipline, mirrored.
     Rooted<Value> keyRoot{runtime::rtMakeString(key)};
-    return elemGetAtHostBoundary(self.get().rawBits(), keyRoot.get().rawBits());
+    const Value value = elemGetAtHostBoundary(self.get().rawBits(), keyRoot.get().rawBits());
+    if (detail::t_optionWatch) [[unlikely]] detail::noteOptionRead(self.get(), key, value);
+    return value;
 }
 
 Value getElement(Value obj, uint32_t index) {
     if (obj.isObject() && index <= 4294967294u &&
         obj.asObject<HeapObjectHeader>()->flags == HeapKind::Array) {
-        return obj.asObject<ArrayHeader>()->getElem(index);
+        const Value value = obj.asObject<ArrayHeader>()->getElem(index);
+        if (detail::t_optionWatch) [[unlikely]] detail::noteOptionElement(obj, value);
+        return value;
     }
     ShadowStackFrame frame;
     Rooted<Value> self{obj};

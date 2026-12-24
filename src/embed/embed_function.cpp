@@ -18,6 +18,7 @@
 
 #include "abi/bronze_abi.h"
 #include "embed/embed.h"
+#include "embed/embed_watch.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
@@ -59,6 +60,8 @@ struct FastHost {
     FastNativeFn fn;
     void* data;
     HandleDestructor dataDtor;
+    std::string name;
+    uint16_t watched = 0;   // calls of it watched so far (embed_unread_options.h)
 };
 
 void destroyFastHost(void* p) {
@@ -80,7 +83,13 @@ inline FastHost* fastHostOf(uint64_t env_bits) {
 Value callFastHost(FastHost* host, Value self, const Value* args, uint32_t argc) {
     std::string* failure = nullptr;  // null after a bad_alloc
     try {
-        return host->fn(host->data, self, std::span<const Value>(args, argc));
+        const std::span<const Value> given(args, argc);
+        if (detail::g_watchOptions.load(std::memory_order_relaxed) && host->watched < detail::kWatchedCalls &&
+            detail::holdsPlainObject(given)) [[unlikely]] {
+            ++host->watched;
+            return detail::callWatched(host->fn, host->data, host->name, self, given);
+        }
+        return host->fn(host->data, self, given);
     } catch (const std::bad_alloc&) {
     } catch (const std::exception& e) {
         const char* what = e.what();
@@ -239,7 +248,7 @@ Value makeFunction(FastNativeFn fn, void* data, HandleDestructor dataDtor, uint3
     ShadowStackFrame frame;
     // The handle-cell env owns FastHost: the collector forwards it with the
     // function, and its finalizer releases the host's data once the function is garbage.
-    auto* host = new FastHost{fn, data, dataDtor};
+    auto* host = new FastHost{fn, data, dataDtor, std::string(name)};
     Rooted<Value> env{makeHandle(host, destroyFastHost)};
     return makeHostFunctionObject(fastHostTrampoline, env, arity, name);
 }
