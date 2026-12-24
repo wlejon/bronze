@@ -32,3 +32,4 @@ spec_bounds_widen_partway
 wave50_class_fields_slotkeys_bind
 wave51_collection_set_shape_cells_headroom
 wave65_mod_const_string_switch
+keyword_property_divides

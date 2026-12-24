@@ -491,6 +491,12 @@ Token Lexer::lexTemplatePart(bool isHead) {
 //    otherwise it ends a block or body, so `/` starts a regular expression.
 bool Lexer::regexAllowedAfter(const std::vector<Token>& tokens) {
     if (tokens.empty()) return true;
+    // After a dot any word is a property's name, a keyword too: `x.in / 2`.
+    const auto isPropertyName = [&](size_t i) {
+        return i > 0 && (tokens[i - 1].kind == TokenKind::Dot || tokens[i - 1].kind == TokenKind::QuestionDot);
+    };
+    if (isPropertyName(tokens.size() - 1) && tokens.back().kind != TokenKind::LParen && tokens.back().kind != TokenKind::LBracket)
+        return false;
     switch (tokens.back().kind) {
         case TokenKind::Identifier: {
             const auto text = tokens.back().text;
@@ -523,7 +529,7 @@ bool Lexer::regexAllowedAfter(const std::vector<Token>& tokens) {
                 } else if (tokens[i].kind == TokenKind::LParen) {
                     --depth;
                     if (depth == 0) {
-                        if (i > 0) {
+                        if (i > 0 && !isPropertyName(static_cast<size_t>(i - 1))) {
                             TokenKind pk = tokens[i - 1].kind;
                             if (pk == TokenKind::KwIf || pk == TokenKind::KwWhile ||
                                 pk == TokenKind::KwFor ||
