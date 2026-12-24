@@ -108,7 +108,9 @@ public:
     const void* icIdentity() const;
 
     // Drops the optimizations queued for this program and waits out the one
-    // being compiled; later tier-ups queue again. For a host about to exit.
+    // being compiled; later tier-ups queue again, and a loop whose code was
+    // being built asks for it again. For a host about to exit, and for a
+    // thread that ends while others run on.
     void stopBackgroundCompilation();
     // The calling thread is ending and `heap`, its heap, is about to go: what
     // the program keeps on it is dropped. Other threads may go on running it.
@@ -148,6 +150,7 @@ private:
     uint32_t specCellWords_ = 0;
     std::shared_ptr<MutatorThreadSlot> mutatorThread_;
     std::shared_ptr<std::atomic<bool>> tier2Cancel_;
+    std::mutex stopMutex_;
     std::vector<const void*> codeTokens_;
 
     // Destroyed in reverse: the dispatch table first

@@ -132,10 +132,14 @@ void* BrassTieredProgram::symbolAddress(std::string_view name) const {
 }
 
 void BrassTieredProgram::stopBackgroundCompilation() {
-    if (tier2Cancel_) tier2Cancel_->store(true, std::memory_order_release);
-    dispatchTable_->pipeline().stop_background_compiles();
-    dispatchTable_->osr().stop_compiles();
-    if (tier2Cancel_) tier2Cancel_->store(false, std::memory_order_release);
+    // Threads that run the program may end at once: one's stop is over before
+    // the next one's, whose flags it would take back.
+    std::lock_guard<std::mutex> lock(stopMutex_);
+    dispatchTable_->osr().stop_compiles([this] {
+        tier2Cancel_->store(true, std::memory_order_release);
+        dispatchTable_->pipeline().stop_background_compiles();
+    });
+    tier2Cancel_->store(false, std::memory_order_release);
 }
 
 void BrassTieredProgram::leaveHeap(Heap& heap) {
