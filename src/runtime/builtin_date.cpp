@@ -15,7 +15,6 @@
 // `Promise.prototype`'s instances are arranged.
 
 #include <cmath>
-#include <chrono>
 #include <cstddef>
 #include <iterator>
 #include <limits>
@@ -40,6 +39,8 @@
 #include "runtime/symbol.h"
 #include "runtime/value.h"
 
+#include "runtime/wall_clock.h"
+
 namespace bronze::runtime {
 
 namespace {
@@ -60,11 +61,7 @@ void ensureDateIntrinsics();
 // not a compiled program's: a program that reads the clock reads the clock,
 // exactly as it would under node, and an oracle case that printed this value
 // would be wrong for a reason no fixed constant could fix.
-double nowMs() {
-    const auto since = std::chrono::system_clock::now().time_since_epoch();
-    return static_cast<double>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(since).count());
-}
+double nowMs() { return rtWallClockMs(); }
 
 // Did `new` build this receiver? Both construct paths — `bronze_construct` and
 // the inline `new` fast path generated code takes once the constructor is

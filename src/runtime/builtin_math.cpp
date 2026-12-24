@@ -36,6 +36,8 @@
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
 
+#include "runtime/wall_clock.h"
+
 namespace bronze::runtime {
 
 namespace {
@@ -219,6 +221,10 @@ struct Xoshiro256pp {
         seed ^= static_cast<uint64_t>(
             std::chrono::high_resolution_clock::now().time_since_epoch().count());
         seed ^= static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&seed));
+        fill(seed);
+    }
+
+    void fill(uint64_t seed) {
         for (uint64_t& word : s) {
             seed += 0x9E3779B97F4A7C15ULL;
             uint64_t z = seed;
@@ -249,6 +255,13 @@ Xoshiro256pp& prng() {
     static thread_local Xoshiro256pp g;
     return g;
 }
+
+}  // namespace
+
+void rtSeedRandom(uint64_t seed) { prng().fill(seed); }
+uint64_t rtRandomBits() { return prng().next(); }
+
+namespace {
 
 double randomUnit() {
     // 53 bits — a double's whole mantissa — over 2^53, which is every

@@ -67,6 +67,7 @@ bronze_add_module(runtime
         fn.cpp
         fn_source.cpp
         builtin_math.cpp
+        wall_clock.cpp
         builtin_performance.cpp
         builtin_web.cpp
         builtin_web_fetch.cpp

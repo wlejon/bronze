@@ -1,7 +1,6 @@
 // The `Intl` namespace (ECMA-402) and `Intl.DateTimeFormat` with IANA / offset
 // `timeZone` support.
 
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iterator>
@@ -25,6 +24,8 @@
 #include "runtime/string.h"
 #include "runtime/symbol.h"
 #include "runtime/value.h"
+
+#include "runtime/wall_clock.h"
 
 namespace bronze::runtime {
 
@@ -61,11 +62,7 @@ thread_local SymbolHeader* g_dtfBrand = nullptr;
 
 void ensureIntlIntrinsics();
 
-double nowMs() {
-    const auto since = std::chrono::system_clock::now().time_since_epoch();
-    return static_cast<double>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(since).count());
-}
+double nowMs() { return rtWallClockMs(); }
 
 bool isDateTimeFormatObject(Value v) {
     if (!g_dtfBrand || !v.isObject()) return false;
