@@ -73,6 +73,7 @@ namespace bronze::runtime {
 namespace {
 std::atomic<MirNameDescriber> g_describer{nullptr};
 std::atomic<MirNameTier1Rejection> g_tier1Rejection{nullptr};
+std::atomic<InterpretedLine> g_interpretedLine{nullptr};
 }  // namespace
 
 void setMirNameDescriber(MirNameDescriber describer) noexcept {
@@ -81,6 +82,10 @@ void setMirNameDescriber(MirNameDescriber describer) noexcept {
 
 void setMirNameTier1Rejection(MirNameTier1Rejection lookup) noexcept {
     g_tier1Rejection.store(lookup, std::memory_order_release);
+}
+
+void setInterpretedLine(InterpretedLine lookup) noexcept {
+    g_interpretedLine.store(lookup, std::memory_order_release);
 }
 
 MirNameTier1Rejection mirNameTier1Rejection() noexcept {
@@ -165,6 +170,7 @@ struct Raw {
     uint64_t sps[kMaxNative];
     const void* frameAddrs[kMaxInterp];
     const brass::Function* fns[kMaxInterp];
+    brass::FastInterpreter::SuspendedPosition positions[kMaxInterp];
     // arm64: frame 1 is the link register, which a frameless leaf's caller
     // is only in; dropped at record when it names frame 0's own function
     // (a stale LR from a call the function made earlier).
@@ -187,16 +193,19 @@ struct Session {
     ThreadId samplerId = 0;
     sampling::ModuleRanges modules;
     Collected c;
-    std::unordered_map<uint64_t, uint32_t> pcSym;
+    std::unordered_map<uint64_t, uint64_t> pcSym;  // the log's sym word
     // A pc inside a call compiled in place: the frames around its innermost
     // one (symForPc's answer), innermost out, each a frame of its own as it
     // would have been had the call been made.
-    std::unordered_map<uint64_t, std::vector<uint32_t>> pcOuter;
+    std::unordered_map<uint64_t, std::vector<uint64_t>> pcOuter;
     std::unordered_map<uintptr_t, uint32_t> jitSym;  // by code start + tier
     // An inlined callee's frame in JIT code, by its descriptor + tier.
     std::unordered_map<uintptr_t, uint32_t> jitInlinedSym;
     std::unordered_map<const void*, uint32_t> descSym;
     std::unordered_map<const void*, uint32_t> fnSym;
+    std::unordered_map<std::string, std::unordered_map<uint32_t, uint32_t>> siteIds;  // by file and line
+    // An interpreted frame's, by its bytecode: pc to site.
+    std::unordered_map<const void*, std::unordered_map<uint32_t, uint32_t>> interpSite;
     std::unordered_map<ThreadId, uint32_t> threadIndex;
     std::vector<std::pair<ThreadId, ThreadHandle>> others;
     std::vector<Raw> raws;
@@ -247,6 +256,19 @@ uint32_t addSym(Session& s, Sym sym) {
     return static_cast<uint32_t>(s.c.syms.size() - 1);
 }
 
+uint32_t siteId(Session& s, const char* file, uint32_t line) {
+    if (!file || !file[0] || line == 0) return 0;
+    auto [it, fresh] = s.siteIds[file].try_emplace(line, uint32_t(s.c.sites.size()));
+    if (fresh) s.c.sites.push_back({file, line});
+    return it->second;
+}
+
+uint64_t withSite(uint32_t sym, uint32_t site) { return uint64_t(site) << 32 | sym; }
+
+uint64_t withSite(Session& s, uint32_t sym, const CodeSite& site) {
+    return withSite(sym, siteId(s, site.file ? site.file : site.desc ? site.desc->file : nullptr, site.line));
+}
+
 void fillFromDesc(Sym& sym, const bronze_fn_desc* desc) {
     if (desc->name && desc->name[0]) sym.name = desc->name;
     if (desc->file && desc->file[0]) sym.file = desc->file;
@@ -254,8 +276,9 @@ void fillFromDesc(Sym& sym, const bronze_fn_desc* desc) {
 }
 
 // A pc of a sampled frame to its symbol. `lookup` is the instruction's own
-// address (a return address minus one). Called with the target resumed.
-uint32_t symForPc(Session& s, uint64_t lookup) {
+// address (a return address minus one). Called with the target resumed. With
+// the line it is at, as the log has the two.
+uint64_t symForPc(Session& s, uint64_t lookup) {
     if (auto it = s.pcSym.find(lookup); it != s.pcSym.end()) return it->second;
     uint32_t id;
     brass::debug::JitCodeInfo jit;
@@ -302,8 +325,10 @@ uint32_t symForPc(Session& s, uint64_t lookup) {
                 return made;
             };
             id = inlinedSym(site.desc);
-            std::vector<uint32_t> outer;
-            while (outer_code_site(site)) outer.push_back(site.inline_frame != 0 ? inlinedSym(site.desc) : own);
+            std::vector<uint64_t> outer;
+            while (outer_code_site(site)) {
+                outer.push_back(withSite(s, site.inline_frame != 0 ? inlinedSym(site.desc) : own, site));
+            }
             s.pcOuter.emplace(lookup, std::move(outer));
         }
     } else if (range && range->desc) {
@@ -323,8 +348,8 @@ uint32_t symForPc(Session& s, uint64_t lookup) {
         if (range->inline_frame_count != 0 && find_code_site(reinterpret_cast<const void*>(static_cast<uintptr_t>(lookup)), site) &&
             site.inline_frame != 0) {
             id = aotSym(site.desc);
-            std::vector<uint32_t> outer;
-            while (outer_code_site(site)) outer.push_back(aotSym(site.desc));
+            std::vector<uint64_t> outer;
+            while (outer_code_site(site)) outer.push_back(withSite(s, aotSym(site.desc), site));
             s.pcOuter.emplace(lookup, std::move(outer));
         } else {
             id = aotSym(range->desc);
@@ -336,8 +361,11 @@ uint32_t symForPc(Session& s, uint64_t lookup) {
         sym.pc = lookup;
         id = addSym(s, std::move(sym));
     }
-    s.pcSym.emplace(lookup, id);
-    return id;
+    CodeSite at;
+    const bool known = range && find_code_site(reinterpret_cast<const void*>(static_cast<uintptr_t>(lookup)), at);
+    const uint64_t word = known ? withSite(s, id, at) : id;
+    s.pcSym.emplace(lookup, word);
+    return word;
 }
 
 uint32_t symForFunction(Session& s, const brass::Function* fn) {
@@ -359,6 +387,19 @@ uint32_t symForFunction(Session& s, const brass::Function* fn) {
     const uint32_t id = addSym(s, std::move(sym));
     s.fnSym.emplace(fn, id);
     return id;
+}
+
+uint32_t siteForInterpreted(Session& s, const brass::Function* fn, const brass::FastInterpreter::SuspendedPosition& at) {
+    const InterpretedLine lookup = g_interpretedLine.load(std::memory_order_acquire);
+    if (!fn || !at.code || !lookup) return 0;
+    auto [it, fresh] = s.interpSite[at.code].try_emplace(at.pc, 0);
+    if (fresh) {
+        const brass::DebugLoc loc = at.loc();
+        const char* file = nullptr;
+        uint32_t line = 0;
+        if (lookup(fn, &loc, file, line)) it->second = siteId(s, file, line);
+    }
+    return it->second;
 }
 
 // Suspends `thread`, captures its stack and interpreter frames into `raw`,
@@ -396,7 +437,7 @@ void capture(Session& s, ThreadHandle thread, brass::FastFrame* const* topSlot, 
         raw.lrFrame = ctx.lrFrame;
         if (topSlot) {
             raw.nInterp = static_cast<uint32_t>(
-                brass::FastInterpreter::read_suspended_frames(*topSlot, raw.frameAddrs, raw.fns, kMaxInterp));
+                brass::FastInterpreter::read_suspended_frames(*topSlot, raw.frameAddrs, raw.fns, raw.positions, kMaxInterp));
         }
     }
     thread_resume(thread);
@@ -483,7 +524,8 @@ void sigprofHandler(int, siginfo_t*, void* uctx) {
         raw->nNative = sampling::walkStack(*g_linuxReq.modules, &ctx, raw->pcs, raw->sps, kMaxNative);
         if (g_linuxReq.topSlot) {
             raw->nInterp = static_cast<uint32_t>(
-                brass::FastInterpreter::read_suspended_frames(*g_linuxReq.topSlot, raw->frameAddrs, raw->fns, kMaxInterp));
+                brass::FastInterpreter::read_suspended_frames(*g_linuxReq.topSlot, raw->frameAddrs, raw->fns, raw->positions,
+                                                              kMaxInterp));
         }
     }
     g_linuxReq.state.store(3, std::memory_order_release);
@@ -581,7 +623,7 @@ void capture(Session& s, HANDLE thread, brass::FastFrame* const* topSlot, Raw& r
         raw.nNative = sampling::walkStack(s.modules, &ctx, raw.pcs, raw.sps, kMaxNative);
         if (topSlot) {
             raw.nInterp = static_cast<uint32_t>(
-                brass::FastInterpreter::read_suspended_frames(*topSlot, raw.frameAddrs, raw.fns, kMaxInterp));
+                brass::FastInterpreter::read_suspended_frames(*topSlot, raw.frameAddrs, raw.fns, raw.positions, kMaxInterp));
         }
     }
     ::ResumeThread(thread);
@@ -628,7 +670,7 @@ void record(Session& s, const Raw& raw, uint64_t relMs) {
     const uint32_t thread = threadSlot(s, raw);
     s.c.threads[thread].samples++;
     auto& log = s.c.log;
-    uint32_t syms[kMaxNative];
+    uint64_t syms[kMaxNative];
     uint64_t lookups[kMaxNative];
     for (uint32_t i = 0; i < raw.nNative; ++i) {
         lookups[i] = i == 0 ? raw.pcs[i] : raw.pcs[i] - 1;
@@ -636,16 +678,16 @@ void record(Session& s, const Raw& raw, uint64_t relMs) {
     }
     // A link register that names frame 0's own function was left by a call
     // it made earlier, not by its caller: no frame.
-    const bool dropLr = raw.lrFrame && raw.nNative > 1 && syms[1] == syms[0];
+    const bool dropLr = raw.lrFrame && raw.nNative > 1 && uint32_t(syms[1]) == uint32_t(syms[0]);
     // Each native frame, and after it the frames a call compiled in place
     // stands for, which share its stack pointer.
-    std::vector<std::pair<uint64_t, uint32_t>> frames;
+    std::vector<std::pair<uint64_t, uint64_t>> frames;
     frames.reserve(raw.nNative);
     for (uint32_t i = 0; i < raw.nNative; ++i) {
         if (dropLr && i == 1) continue;
         frames.emplace_back(raw.sps[i], syms[i]);
         if (auto it = s.pcOuter.find(lookups[i]); it != s.pcOuter.end()) {
-            for (uint32_t outer : it->second) frames.emplace_back(raw.sps[i], outer);
+            for (uint64_t outer : it->second) frames.emplace_back(raw.sps[i], outer);
         }
     }
     // The header's frame count is a byte; past it the outermost frames go, as
@@ -658,7 +700,7 @@ void record(Session& s, const Raw& raw, uint64_t relMs) {
     }
     for (uint32_t i = 0; i < raw.nInterp; ++i) {
         log.push_back(reinterpret_cast<uintptr_t>(raw.frameAddrs[i]));
-        log.push_back(symForFunction(s, raw.fns[i]));
+        log.push_back(withSite(symForFunction(s, raw.fns[i]), siteForInterpreted(s, raw.fns[i], raw.positions[i])));
     }
 }
 

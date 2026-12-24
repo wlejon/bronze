@@ -498,6 +498,23 @@ namespace detail {
             }
         }
 
+        // The code's positions: without them an Error.stack frame and a
+        // profile's line in it are the function's first line.
+        compact.sourceFiles = baseIl->sourceFiles;
+        compact.lineTables.resize(baseIl->lineTables.size());
+        std::vector<bool> positioned(baseIl->lineTables.size(), false);
+        const auto position = [&](uint32_t file) {
+            if (file >= positioned.size() || positioned[file]) return;
+            positioned[file] = true;
+            compact.lineTables[file] = baseIl->lineTables[file];
+        };
+        for (const il::Function& fn : compact.functions) {
+            for (const il::Block& blk : fn.blocks) {
+                for (const il::Instruction& inst : blk.instructions) position(inst.span.file);
+            }
+            for (const il::Function::InlineScope& sc : fn.inlineScopes) position(sc.call.file);
+        }
+
         // Resolve shape cells up front: abort if any actually-used shape cell
         // cannot be resolved (a zero cell would exit to the twin immediately).
         auto res = std::make_shared<Tier2Resources>();

@@ -34,6 +34,7 @@
 // Windows x64 only; elsewhere start() reports that it is unsupported.
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -61,6 +62,24 @@ struct ProfilerStopOptions {
     bool callers = false;  // caller -> callee edges
     bool text = false;     // a text table, the shape BRONZE_SAMPLE prints
     uint32_t top = 40;     // rows per text table
+    // Per function (functions, edges, text). Without them nothing is
+    // symbolized, and any thread may stop.
+    bool functions = true;
+    // Per source line (lineStacks), of the files this accepts; none when empty.
+    std::function<bool(std::string_view file)> lines;
+};
+
+struct ProfilerLine {
+    std::string file;
+    uint32_t line = 0;
+};
+
+// The JS source lines some samples were at, innermost first: each line that of
+// the call in progress there. A line repeated by recursion is there once in a
+// row, and the outermost of a deep stack are left out.
+struct ProfilerLineStack {
+    std::vector<ProfilerLine> lines;
+    uint64_t count = 0;
 };
 
 struct ProfilerFunction {
@@ -97,6 +116,7 @@ struct ProfilerResult {
     std::vector<ProfilerFunction> functions;  // by self, then total, descending
     std::vector<ProfilerEdge> edges;          // by count, descending
     std::vector<ProfilerThread> threads;
+    std::vector<ProfilerLineStack> lineStacks;  // by count, descending
     std::string text;
 };
 
@@ -115,6 +135,13 @@ bool profilerStop(const ProfilerStopOptions& options, ProfilerResult& out, std::
 // the sampler thread, never while a target is suspended.
 using MirNameDescriber = const bronze_fn_desc* (*)(std::string_view mirName);
 void setMirNameDescriber(MirNameDescriber describer) noexcept;
+
+// The JS source line an interpreted frame is at, by its brass::Function and
+// brass::DebugLoc: the innermost, inside a call compiled in place. Installed by
+// the same engine, called from the sampler thread. False when it is in no
+// loaded program.
+using InterpretedLine = bool (*)(const void* function, const void* debugLoc, const char*& file, uint32_t& line);
+void setInterpretedLine(InterpretedLine lookup) noexcept;
 
 // A MIR function name to why the baseline tier rejected it ("" if it did
 // not), installed by the same engine. Called at stop, on the stopping thread.

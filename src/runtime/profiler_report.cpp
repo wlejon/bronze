@@ -43,6 +43,39 @@ struct Frame {
     bool internal;
 };
 
+// The samples by the lines they were at (ProfilerLineStack).
+void aggregateLines(const Collected& c, const ProfilerStopOptions& options, ProfilerResult& out) {
+    constexpr size_t kDeepest = 12;
+    std::vector<bool> wanted(c.sites.size(), false);
+    for (size_t i = 1; i < c.sites.size(); ++i) wanted[i] = options.lines(c.sites[i].file);
+    std::map<std::vector<uint32_t>, uint64_t> stacks;
+    std::vector<std::pair<uint64_t, uint32_t>> at;  // address, site
+    std::vector<uint32_t> stack;
+    for (size_t i = 0; i < c.log.size();) {
+        const uint64_t h = c.log[i++];
+        const uint32_t frames = headerNative(h) + headerInterp(h);
+        at.clear();
+        for (uint32_t k = 0; k < frames; ++k, i += 2) {
+            const uint32_t site = uint32_t(c.log[i + 1] >> 32);
+            if (wanted[site]) at.emplace_back(c.log[i], site);
+        }
+        std::stable_sort(at.begin(), at.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        stack.clear();
+        for (const auto& [address, site] : at) {
+            if (stack.size() < kDeepest && (stack.empty() || stack.back() != site)) stack.push_back(site);
+        }
+        ++stacks[stack];
+    }
+    for (const auto& [sites, count] : stacks) {
+        ProfilerLineStack s;
+        s.count = count;
+        for (const uint32_t site : sites) s.lines.push_back({c.sites[site].file, c.sites[site].line});
+        out.lineStacks.push_back(std::move(s));
+    }
+    std::stable_sort(out.lineStacks.begin(), out.lineStacks.end(),
+                     [](const ProfilerLineStack& a, const ProfilerLineStack& b) { return a.count > b.count; });
+}
+
 }  // namespace
 
 void aggregate(Collected& c, const ProfilerStopOptions& options, ProfilerResult& out) {
@@ -51,6 +84,11 @@ void aggregate(Collected& c, const ProfilerStopOptions& options, ProfilerResult&
     out.durationMs = c.durationMs;
     out.truncated = c.truncated;
     out.threads = c.threads;
+    if (options.lines) aggregateLines(c, options, out);
+    if (!options.functions) {
+        for (const ProfilerThread& t : c.threads) out.samples += t.samples;
+        return;
+    }
 
     // Symbols to rows. A native pc is named now, and pcs of one function
     // merge by its start; a JS function merges by name, tier and source.

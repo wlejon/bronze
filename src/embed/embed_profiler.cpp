@@ -21,6 +21,8 @@ void setMirNameDescriber(runtime::MirNameDescriber describer) { runtime::setMirN
 
 void setMirNameTier1Rejection(runtime::MirNameTier1Rejection lookup) { runtime::setMirNameTier1Rejection(lookup); }
 
+void setInterpretedLine(runtime::InterpretedLine lookup) { runtime::setInterpretedLine(lookup); }
+
 void samplerReportNow() { runtime::samplerReportNow(); }
 
 }  // namespace bronze::embed

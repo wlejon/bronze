@@ -33,6 +33,8 @@ struct Sym {
 //   header  (relMs << 32) | (threadIndex << 16) | (nativeCount << 8) | interpCount
 //   nativeCount x (sp, sym)      innermost first
 //   interpCount x (address, sym) innermost first
+// A frame's sym word has the source line it is at in its upper half: an index
+// into Collected::sites, 0 for none.
 inline uint64_t packHeader(uint64_t relMs, uint32_t thread, uint32_t nNative, uint32_t nInterp) {
     return (relMs << 32) | (uint64_t(thread & 0xFFFF) << 16) | (uint64_t(nNative & 0xFF) << 8) | (nInterp & 0xFF);
 }
@@ -40,12 +42,18 @@ inline uint32_t headerThread(uint64_t h) { return uint32_t(h >> 16) & 0xFFFF; }
 inline uint32_t headerNative(uint64_t h) { return uint32_t(h >> 8) & 0xFF; }
 inline uint32_t headerInterp(uint64_t h) { return uint32_t(h) & 0xFF; }
 
+struct Site {
+    std::string file;
+    uint32_t line = 0;
+};
+
 struct Collected {
     uint32_t hz = 0;
     double durationMs = 0;
     bool truncated = false;
     std::vector<uint64_t> log;
     std::vector<Sym> syms;
+    std::vector<Site> sites{Site{}};
     std::vector<ProfilerThread> threads;
 };
 

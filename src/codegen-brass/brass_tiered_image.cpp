@@ -128,6 +128,25 @@ const bronze_fn_desc* describeMirName(std::string_view mirName) {
     return nullptr;
 }
 
+// runtime/profiler.h's line of an interpreted frame, as walkInterpretedFrames
+// has it.
+bool lineOfInterpreted(const void* function, const void* debugLoc, const char*& file, uint32_t& line) {
+    const auto* fn = static_cast<const brass::Function*>(function);
+    std::lock_guard<std::mutex> lock(registryMutex());
+    auto it = registry().find(fn->parent());
+    if (it == registry().end()) return false;
+    const TieredProgramImage& image = *it->second;
+    const bronze_fn_desc* desc = image.descriptorOf(fn->name());
+    if (!desc) return false;
+    std::vector<TieredProgramImage::JsFrame> js;
+    image.expandInlined(*static_cast<const brass::DebugLoc*>(debugLoc), fn->parent()->debug_context(), *desc, js);
+    const TieredProgramImage::JsFrame& at = js.front();
+    file = image.fileName(at.pos.file);
+    if (!file) file = at.desc->file;
+    line = at.pos.line;
+    return file != nullptr;
+}
+
 // runtime/profiler.h's tier-1 rejection lookup: why the baseline tier
 // rejected the program function of that MIR name, in the first loaded
 // program that has one.
@@ -289,6 +308,7 @@ void TieredProgramImage::observe(const brass::Module& module, const il::Module& 
     embed::setInterpretedFrameWalker(&walkInterpretedFrames);
     embed::setMirNameDescriber(&describeMirName);
     embed::setMirNameTier1Rejection(&tier1RejectionOf);
+    embed::setInterpretedLine(&lineOfInterpreted);
 }
 
 void TieredProgramImage::detachPipeline() {
