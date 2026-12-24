@@ -232,8 +232,13 @@ bool resolveSpecifier(const std::string& specifier, const std::filesystem::path&
 
     if (!isRelative(specifier)) {
         if (const char* kind = unsupportedSpecifierKind(specifier)) {
-            diags.error(span, "unsupported module specifier \"" + specifier + "\": it is " +
-                                  kind + ", which bronze does not resolve");
+            std::string known;
+            for (const ModuleRoot& root : moduleRoots) known += (known.empty() ? "" : ", ") + root.prefix;
+            diags.error(span, "unsupported module specifier \"" + specifier + "\": it is " + kind +
+                                  ", which bronze does not resolve" +
+                                  (known.empty() ? "; a relative path (./ or ../) does"
+                                                 : "; what does: a relative path (./ or ../), or one "
+                                                   "that begins " + known));
             return false;
         }
         return resolvePackageSpecifier(specifier, importerPath, span, diags, out, extraExtensions);
