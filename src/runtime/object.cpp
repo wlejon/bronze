@@ -6,6 +6,8 @@
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
+#include "runtime/host_property_watch.h"
+#include "runtime/native_handle.h"
 #include "runtime/ic_harvest.h"
 #include "runtime/proxy.h"
 #include "runtime/lockdown.h"
@@ -889,6 +891,11 @@ ObjectHeader* ObjectHeader::setProp(Heap& heap, NonMovingArena& arena, Rooted<Va
         }
     }
     live->setSlot(new_slot, val.get());
+    if (const auto watch = runtime::g_hostPropertyWatch.load(std::memory_order_relaxed);
+        watch && !defineOwn && live->internalSlotCount() != 0 && runtime::rtIsHandle(self.get())) [[unlikely]] {
+        watch(self, key);
+        return self.get().asObject<ObjectHeader>();
+    }
     return live;
 }
 

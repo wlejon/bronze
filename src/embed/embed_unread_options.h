@@ -19,6 +19,7 @@
 #include <functional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "embed/embed.h"
@@ -39,6 +40,11 @@ using UnreadOptionHandler = std::function<void(const UnreadOptions&)>;
 /// to `handler`, on the thread that made the call and before it returns: once
 /// for a function and the names it left. An empty handler stops it.
 BRONZE_EMBED_API void setUnreadOptionHandler(UnreadOptionHandler handler);
+
+/// A property a script put on a host's object that its class does not have
+/// (`el.innerHtml = '...'`): told of once for a shape and name, after it is set.
+using NewHostPropertyHandler = void (*)(Value object, std::string_view name);
+BRONZE_EMBED_API void setNewHostPropertyHandler(NewHostPropertyHandler handler);
 
 /// The object is read by a way getProperty does not see (its keys listed, or
 /// kept to be read later): none of it is reported. An object handed on to a

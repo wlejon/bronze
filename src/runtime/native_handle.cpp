@@ -6,6 +6,8 @@
 
 #include "runtime/native_handle.h"
 
+#include "runtime/host_property_watch.h"
+
 #include <cstdint>
 #include <string>
 #include <thread>
@@ -269,6 +271,8 @@ void* rtHandleDataAndBrand(Value handle, const void** brand, bool requireHostCla
     }
     return data;
 }
+
+std::atomic<HostPropertyWatch> g_hostPropertyWatch{nullptr};
 
 bool rtIsHandle(Value handle) { return handleCell(handle) != nullptr; }
 

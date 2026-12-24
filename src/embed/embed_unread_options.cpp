@@ -7,6 +7,7 @@
 
 #include "embed/embed_watch.h"
 #include "runtime/heap.h"
+#include "runtime/host_property_watch.h"
 #include "runtime/key_list.h"
 #include "runtime/object.h"
 #include "runtime/rt_convert.h"
@@ -150,6 +151,20 @@ void setUnreadOptionHandler(UnreadOptionHandler handler) {
     std::lock_guard lock(detail::g_mu);
     detail::g_handler = any ? std::make_shared<const UnreadOptionHandler>(std::move(handler)) : nullptr;
     detail::g_watchOptions.store(any, std::memory_order_relaxed);
+}
+
+namespace {
+std::atomic<NewHostPropertyHandler> g_newProperty{nullptr};
+
+void newProperty(Rooted<Value>& object, Rooted<Value>& key) {
+    if (!isString(key.get())) return;
+    if (const auto handler = g_newProperty.load(std::memory_order_relaxed)) handler(object.get(), toUtf8(key.get()));
+}
+}  // namespace
+
+void setNewHostPropertyHandler(NewHostPropertyHandler handler) {
+    g_newProperty.store(handler, std::memory_order_relaxed);
+    runtime::g_hostPropertyWatch.store(handler ? &newProperty : nullptr, std::memory_order_relaxed);
 }
 
 void noteOptionsTaken(Value obj) {
