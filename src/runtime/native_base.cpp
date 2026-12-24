@@ -9,6 +9,7 @@
 #include <string>
 
 #include "runtime/array.h"
+#include "runtime/builtin_object.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
@@ -18,6 +19,7 @@
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_receivers.h"
 #include "runtime/rt_roots.h"
+#include "runtime/rt_convert.h"
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
 #include "runtime/stack_locals.h"
@@ -105,6 +107,47 @@ void rtRealizeNativeStatics(Rooted<Value>& ctor) {
     rtInstallGlobalConstructorStatics(ctor);
 }
 
+namespace {
+
+// An instance with `proto` for its [[Prototype]], from that prototype's root
+// shape (an array's is `proto` itself, attached after).
+Value allocateNativeBase(uint8_t kind, Rooted<Value>& proto, Shape* shape);
+
+// The builtin constructor a subclass comes from: itself for a builtin.
+Value nativeConstructorUnder(Value fn) {
+    Rooted<Value> at{fn};
+    while (isFunctionObject(at.get()) && !at.get().asObject<FunctionHeader>()->isNativeCode()) {
+        const uint64_t bits = at.get().rawBits();
+        at.set(Value(objectGetPrototypeOf(0, 0, 1, &bits)));
+    }
+    if (!isFunctionObject(at.get())) fatal("internal: a subclass of a native with no native above it");
+    return at.get();
+}
+
+}  // namespace
+
+Value rtAllocateNativeBaseInstance(uint8_t kind, Rooted<Value>& target, Rooted<Value>& newTarget) {
+    Value boundTarget, boundThis, boundArgs;
+    if (isFunctionObject(newTarget.get()) &&
+        !rtBoundFunctionState(newTarget.get(), boundTarget, boundThis, boundArgs)) {
+        rtEnsureFunctionPrototype(newTarget);
+        if (newTarget.get().asObject<FunctionHeader>()->prototype.isObject()) {
+            return rtAllocateNativeBaseInstance(kind, newTarget);
+        }
+    } else {
+        // 10.1.14 for a proxy, whose `get` trap this runs, and for a bound
+        // function, which has no `prototype` unless it was given one.
+        Rooted<Value> key{rtMakeString("prototype")};
+        Rooted<Value> proto{Value(bronze_elem_get(newTarget.get().rawBits(), key.get().rawBits()))};
+        if (proto.get().isObject()) {
+            return allocateNativeBase(kind, proto, rtDefaultRootShapeForPrototype(proto.get()));
+        }
+    }
+    // Step 4: the intrinsic's own prototype.
+    Rooted<Value> native{nativeConstructorUnder(target.get())};
+    return rtAllocateNativeBaseInstance(kind, native);
+}
+
 Value rtAllocateNativeBaseInstance(uint8_t kind, Rooted<Value>& ctor) {
     // 10.1.14 GetPrototypeFromConstructor is `Get(constructor, "prototype")`,
     // and for a class that is the object `extends` built; for the intrinsic
@@ -122,9 +165,15 @@ Value rtAllocateNativeBaseInstance(uint8_t kind, Rooted<Value>& ctor) {
     if (shape != nullptr && shape->inline_slots != Shape::kDefaultInlineSlots) {
         shape = rtDefaultRootShapeForPrototype(shape->prototypeValue());
     }
+    Rooted<Value> proto{ctor.get().asObject<FunctionHeader>()->prototype};
+    return allocateNativeBase(kind, proto, shape);
+}
+
+namespace {
+
+Value allocateNativeBase(uint8_t kind, Rooted<Value>& proto, Shape* shape) {
     switch (kind) {
         case NativeBase::Array: {
-            Rooted<Value> proto{ctor.get().asObject<FunctionHeader>()->prototype};
             Rooted<Value> self{Value::fromObject(ArrayHeader::create(rtHeap()))};
             attachSubclassPrototype(self, proto);
             return self.get();
@@ -166,7 +215,6 @@ Value rtAllocateNativeBaseInstance(uint8_t kind, Rooted<Value>& ctor) {
     }
 }
 
-namespace {
 thread_local NativeReceiverScope* g_topNativeReceiver = nullptr;
 // Per stack (runtime/stack_locals.h): the scopes nest with one stack's frames.
 NativeReceiverScope*& topNativeReceiverRef() { return g_topNativeReceiver; }

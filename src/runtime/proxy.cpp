@@ -63,10 +63,8 @@ ProxyHeader* ProxyHeader::create(Heap& heap, Rooted<Value>& target, Rooted<Value
         const uint16_t kind = target.get().asObject<HeapObjectHeader>()->flags;
         if (kind == HeapKind::Function) {
             callable = true;
-            // 10.5.14 step 7: [[Construct]] only if the target has one —
-            // which 10.2.2 denies an arrow, a method, an accessor, a
-            // generator and an async function.
-            constructible = target.get().asObject<FunctionHeader>()->hasConstruct();
+            // 10.5.14 step 7: [[Construct]] only if the target has one.
+            constructible = runtime::rtIsConstructorValue(target.get());
         } else if (kind == kFlags) {
             // A proxy over a proxy inherits both answers, as the inner
             // proxy's own creation decided them.
@@ -184,6 +182,10 @@ bool rtIsConstructorValue(Value v) {
     const HeapObjectHeader* h = v.asObject<HeapObjectHeader>();
     if (h->flags == ProxyHeader::kFlags) return v.asObject<ProxyHeader>()->constructible.asBool();
     if (h->flags != HeapKind::Function) return false;
+    // 10.4.1.3: a bound function has the [[Construct]] of its target.
+    if (Value target, boundThis, boundArgs; rtBoundFunctionState(v, target, boundThis, boundArgs)) {
+        return rtIsConstructorValue(target);
+    }
     // 21.2.1.1: `BigInt` is callable and carries no [[Construct]], and it is
     // the one native whose function object says otherwise.
     return v.asObject<FunctionHeader>()->hasConstruct() && !rtIsBigIntConstructor(v);

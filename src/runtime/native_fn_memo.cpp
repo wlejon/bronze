@@ -1,5 +1,7 @@
 #include "runtime/native_fn_memo.h"
 
+#include <cstring>
+
 #include "runtime/fn.h"
 #include "runtime/heap.h"
 #include "runtime/profile.h"
@@ -42,6 +44,14 @@ namespace {
 // is a mutex and a string-keyed map probe, and the memo exists so that a
 // repeat interning costs a hash and two loads — paying the key probe on every
 // memo collision would put a good part of that bill back.
+// Whether the builtin of this name is a constructor. ECMA-262 clause 18 denies
+// every other builtin function a [[Construct]] and a `prototype`, and spells
+// constructors, and nothing else but `Date.UTC`, with a capital. A native with
+// no name is no program-visible builtin and keeps both.
+bool namesConstructor(const char* name) {
+    return !name || (name[0] >= 'A' && name[0] <= 'Z' && std::strcmp(name, "UTC") != 0);
+}
+
 Value internedOrCreate(bronze_fn_code code, uint32_t arity, const char* name, uint32_t length) {
     if (const uint32_t idx = rtFunctionSingletonIndexOf(code); idx != UINT32_MAX) {
         const Value hit = rtFunctionSingletonAt(idx, code);
@@ -49,7 +59,8 @@ Value internedOrCreate(bronze_fn_code code, uint32_t arity, const char* name, ui
     }
     const uint32_t nameKey = name ? bronze_register_key_string(name) : BRONZE_ABI_FN_NAME_NONE;
     return Value(bronze_function_singleton(code, arity, name ? length : 0, nameKey,
-                                           BRONZE_ABI_FN_FLAGS_ORDINARY | BRONZE_ABI_FN_FLAG_NATIVE,
+                                           (namesConstructor(name) ? BRONZE_ABI_FN_FLAGS_ORDINARY : 0) |
+                                               BRONZE_ABI_FN_FLAG_NATIVE,
                                            /*slotCell=*/nullptr));
 }
 

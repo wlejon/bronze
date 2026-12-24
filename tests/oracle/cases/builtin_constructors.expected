@@ -1,0 +1,16 @@
+TypeError TypeError TypeError
+TypeError TypeError TypeError
+false false false
+true true true
+false,false,false,false,false
+true,true,true,true,true,true,true,true,true
+TypeError
+true false false
+42 42 Pair
+42 Other true false
+43 TypeError
+true 2
+true
+false 3
+true one prototype
+4 3

@@ -101,13 +101,9 @@ void ensureFunctionIntrinsics() {
     if (g_functionPrototype.isObject()) return;
 
     // 20.2.3: Function.prototype is a callable function object, with 20.2.3's
-    // own `name` "" and `length` 0 — and NO `prototype` property and no
-    // [[Construct]], which is what the two flags cleared here say: a native
-    // is built constructible because its table cannot say otherwise, and
-    // this is the one native whose clause does.
+    // own `name` "" and `length` 0, and no `prototype` property and no
+    // [[Construct]], as every native that is not named as a constructor.
     Rooted<Value> proto{rtNativeFunction(functionPrototypeBody, 0, "", 0)};
-    proto.get().asObject<FunctionHeader>()->function_flags &=
-        ~(BRONZE_ABI_FN_FLAG_PROTOTYPE | BRONZE_ABI_FN_FLAG_CONSTRUCT);
 
     // 20.2.1: Function constructor object.
     Rooted<Value> ctor{rtNativeFunction(functionConstructorBody, 1, "Function", 1)};

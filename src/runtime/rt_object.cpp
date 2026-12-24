@@ -683,6 +683,7 @@ uint64_t bronze_construct(uint64_t fnBits, uint32_t argc, const uint64_t* argvBi
                                ? "an async generator function"
                            : nonCtor->isGeneratorFunction() ? "a generator function"
                            : nonCtor->isAsyncFunction()     ? "an async function"
+                           : nonCtor->isNativeCode()        ? "a builtin function"
                                                             : "an arrow function or a method";
         std::string named =
             nonCtor->name ? ("`" + rtUtf8Chars(nonCtor->name) + "`") : std::string("this value");

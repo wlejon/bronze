@@ -40,6 +40,7 @@
 #include "runtime/object.h"
 #include "runtime/proxy.h"
 #include "runtime/realm.h"
+#include "runtime/env.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
@@ -658,6 +659,19 @@ uint64_t rtConstructWithNewTarget(Rooted<Value>& targetRoot, uint32_t count, con
         return bronze_construct(targetRoot.get().rawBits(), count, argv);
     }
 
+    // 10.4.1.2: a bound function constructs its target, its own arguments first.
+    if (Value target, boundThis, boundArgs;
+        rtBoundFunctionState(targetRoot.get(), target, boundThis, boundArgs)) {
+        Rooted<Value> inner{target};
+        Rooted<Value> cell{boundArgs};
+        const uint32_t bound = cell.get().asObject<EnvHeader>()->slotCount() - 2;
+        RootedBlock block(bound + count);
+        const HeapValue* const slots = cell.get().asObject<EnvHeader>()->slotsData();
+        for (uint32_t i = 0; i < bound; ++i) block.set(i, slots[2 + i]);
+        for (uint32_t i = 0; i < count; ++i) block.set(bound + i, Value(argv[i]));
+        return rtConstructWithNewTarget(inner, bound + count, block.data(), newTargetRoot);
+    }
+
     // Proxy target with different newTarget
     if (targetRoot.get().isObject() &&
         targetRoot.get().asObject<HeapObjectHeader>()->flags == ProxyHeader::kFlags) {
@@ -668,7 +682,7 @@ uint64_t rtConstructWithNewTarget(Rooted<Value>& targetRoot, uint32_t count, con
     // Native exotic constructor target with different newTarget
     if (const uint8_t nativeBase = rtNativeBaseOf(targetRoot.get());
         nativeBase != NativeBase::None) {
-        Rooted<Value> self{rtAllocateNativeBaseInstance(nativeBase, newTargetRoot)};
+        Rooted<Value> self{rtAllocateNativeBaseInstance(nativeBase, targetRoot, newTargetRoot)};
         NativeReceiverScope receiverScope(self.get());
         FunctionHeader* live = targetRoot.get().asObject<FunctionHeader>();
         Value result = live->call(self.get(), count, args);

@@ -121,6 +121,10 @@ void rtRealizeNativeStatics(Rooted<Value>& ctor);
 // which is NewTarget at every call site. ALLOCATES, so `ctor` is a root and
 // the result must be rooted by the caller before anything else runs.
 Value rtAllocateNativeBaseInstance(uint8_t kind, Rooted<Value>& ctor);
+// The same for a construct of `target` whose NewTarget is another constructor:
+// a function, a bound function or a proxy. The [[Prototype]] is the NewTarget's
+// `prototype`, or the builtin's own when that is no object.
+Value rtAllocateNativeBaseInstance(uint8_t kind, Rooted<Value>& target, Rooted<Value>& newTarget);
 
 // The native object the construction CURRENTLY RUNNING allocated, held for as
 // long as its constructor body — and every derived body above it — is on the
