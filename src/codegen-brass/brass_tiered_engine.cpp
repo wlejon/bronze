@@ -108,8 +108,10 @@ BrassTieredProgram::~BrassTieredProgram() {
     if (const brass::ModuleStackMap* maps = stackMaps(); maps && brass::brass_get_active_stack_maps() == maps) {
         brass::brass_set_active_stack_maps(nullptr);
     }
-    // The image outlives the dispatch table that owns the pipeline.
-    if (image_) image_->detachPipeline();
+    // The image outlives the dispatch table that owns the pipeline, and the
+    // MIR module: whoever looks a function up in the loaded images (a
+    // profile's sampler, on its own thread) must not find this one by then.
+    if (image_) image_->leaveRegistry();
 }
 
 const brass::ModuleStackMap* BrassTieredProgram::stackMaps() const noexcept {

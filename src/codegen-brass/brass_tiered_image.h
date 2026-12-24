@@ -92,9 +92,9 @@ public:
     // lazily (20.2.3.5 Function.prototype.toString).
     bool lookupFnSource(const void* code, std::string_view& outText, uint32_t& outBegin) const;
 
-    // Stops asking the pipeline the image was loaded into, which is about
-    // to go (the program destroys its dispatch table before its image).
-    void detachPipeline();
+    // Is found by no lookup from here on, and stops asking the pipeline it was
+    // loaded into: the program is about to destroy both that and its module.
+    void leaveRegistry();
     // That pipeline until then; read under the image registry's lock.
     brass::runtime::MultiTierPipeline* loadedPipeline() const { return pipeline_; }
 

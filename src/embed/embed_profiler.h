@@ -36,6 +36,7 @@ BRONZE_EMBED_API bool profilerStop(const runtime::ProfilerStopOptions& options, 
 
 // How the profiler names a function it saw by its MIR name (interpreted, or
 // in brass's JIT registry): installed by the engine that loads programs.
+BRONZE_EMBED_API std::unique_lock<std::mutex> holdProfilerSamples();
 BRONZE_EMBED_API void setMirNameDescriber(runtime::MirNameDescriber describer);
 // The source line of an interpreted frame (runtime/profiler.h): installed by
 // the same engine.

@@ -35,6 +35,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -133,6 +134,11 @@ bool profilerStop(const ProfilerStopOptions& options, ProfilerResult& out, std::
 // function by) to the descriptor of the JS function it compiles, installed by
 // the engine that loads programs (codegen-brass's tiered image). Called from
 // the sampler thread, never while a target is suspended.
+/// Held while samples are taken and named. A program that is to be freed takes
+/// it to leave what the namers below search, as a sampled frame is only the
+/// address of its function until it is named.
+std::unique_lock<std::mutex> holdProfilerSamples();
+
 using MirNameDescriber = const bronze_fn_desc* (*)(std::string_view mirName);
 void setMirNameDescriber(MirNameDescriber describer) noexcept;
 

@@ -744,6 +744,7 @@ void samplerBody(Session& s) {
 #endif
         }
         size_t used = 0;
+        const auto held = holdProfilerSamples();
         {
             // Under the registry lock, so a registered thread cannot exit
             // (its handle closed, its thread-local slot freed) mid-capture.

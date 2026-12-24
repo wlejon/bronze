@@ -23,6 +23,7 @@ bool profilerStop(const runtime::ProfilerStopOptions& options, runtime::Profiler
     return runtime::profilerStop(options, out, error);
 }
 
+std::unique_lock<std::mutex> holdProfilerSamples() { return runtime::holdProfilerSamples(); }
 void setMirNameDescriber(runtime::MirNameDescriber describer) { runtime::setMirNameDescriber(describer); }
 
 void setMirNameTier1Rejection(runtime::MirNameTier1Rejection lookup) { runtime::setMirNameTier1Rejection(lookup); }

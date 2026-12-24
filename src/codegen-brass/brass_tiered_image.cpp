@@ -311,17 +311,16 @@ void TieredProgramImage::observe(const brass::Module& module, const il::Module& 
     embed::setInterpretedLine(&lineOfInterpreted);
 }
 
-void TieredProgramImage::detachPipeline() {
+void TieredProgramImage::leaveRegistry() {
+    const auto noSample = embed::holdProfilerSamples();
     std::lock_guard<std::mutex> lock(registryMutex());
     pipeline_ = nullptr;
+    auto it = registry().find(module_);
+    if (it != registry().end() && it->second == this) registry().erase(it);
 }
 
 TieredProgramImage::~TieredProgramImage() {
-    {
-        std::lock_guard<std::mutex> lock(registryMutex());
-        auto it = registry().find(module_);
-        if (it != registry().end() && it->second == this) registry().erase(it);
-    }
+    leaveRegistry();
     std::lock_guard<std::mutex> lock(rangesMutex_);
     for (RangeRecord& r : ranges_) bronze_unregister_code_ranges(&r.range, 1);
 }
