@@ -50,9 +50,6 @@ let top = 0, topd = 0.5; for (let i = 0; i < N * 2; i++) { top = (top * 31 + i) 
 out.push('top ' + top + ':' + topd);
 { const seen = new Map(); let miss = 0; for (let i = 0; i < N; i++) { const k = 'k' + (i % 500); if (!seen.has(k)) { miss++; seen.set(k, i); } } out.push('top map ' + miss + ':' + seen.size); }
 for (const l of out) console.log(l);
-// 301030000
-// 296497600
-// 934182600
 out.length = 0;
 T('of in try', () => { let s = 0, c = 0; for (const x of Array.from({ length: N }, (_, i) => i)) { try { if (x % 1001 === 0) throw x; s += x; } catch (e) { c += e; } } return s + ':' + c; });
 T('of break', () => { let n = 0; const it = { [Symbol.iterator]() { let i = 0; return { next() { return { value: i++, done: false }; }, return() { n += 1000000; return {}; } }; } }; for (const x of it) { if (x > N) break; n += 1; } return n; });
@@ -62,7 +59,8 @@ T('try outer var', () => { let s = 0, log = 0; for (let a = 0; a < 5; a++) { let
 T('map entries', () => { const m = new Map(); for (let i = 0; i < 3000; i++) m.set(i, i * 2); let s = 0; for (let r = 0; r < 20; r++) for (const [k, v] of m) s += k * v + r; return s; });
 T('return in finally loop', () => { let s = 0; for (let i = 0; i < N; i++) { try { s += i; if (i === 50000) return 'at ' + s; } finally { s -= 1; } } return s; });
 for (const l of out) console.log(l);
-// 423270800
-// 239883000
-// 357059900
-// 302333000
+// Who called whom, for a throw from code entered halfway: each function once.
+function boom(i) { if (i > 59990) throw new Error('at ' + i); return i & 3; }
+function outer() { let s = 0; for (let i = 0; i < N; i++) s += boom(i); return s; }
+function deep() { let s = 0; for (let i = 0; i < N; i++) { s += i; if (i === N - 1) s += outer(); } return s; }
+try { deep(); } catch (e) { console.log(e.stack.match(/at [a-z]+ /g).slice(0, 3).join('')); }

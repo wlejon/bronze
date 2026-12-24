@@ -307,6 +307,9 @@ namespace detail {
                 forEachFnRef(inst, /*includeResume=*/false, unspec);
             }
         }
+        // A copy compiled in place is the function it was copied from, to a
+        // profile and an error's stack.
+        for (il::Function::InlineScope& sc : slice.functions[sRootIdx].inlineScopes) unspec(sc.callee);
         for (il::Module::MemberCell& mc : slice.memberCells) {
             if (mc.kind != il::Module::MemberKind::Data && mc.kind != il::Module::MemberKind::Absent) {
                 unspec(mc.callee);
