@@ -63,6 +63,7 @@ enum class AccessKind : uint8_t {
     Net,           // subject: the endpoint's URL (http(s), ws(s), tcp://, udp://,
                    // tcp-listen://, udp-bind://, ipc://<path>)
     Capture,       // subject: what is recorded ("record from the microphone")
+    Camera,        // subject: what is seen ("see through the camera")
     EnvRead,       // subject: an environment variable's name, "" for all of them
     EnvWrite,      // subject: an environment variable's name
     DesktopRead,   // subject: the user's desktop configuration read ("the recent files")

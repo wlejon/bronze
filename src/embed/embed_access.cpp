@@ -73,6 +73,7 @@ const char* accessKindName(AccessKind kind) {
         case AccessKind::Spawn: return "spawn";
         case AccessKind::Net: return "net";
         case AccessKind::Capture: return "capture";
+        case AccessKind::Camera: return "camera";
         case AccessKind::EnvRead: return "env-read";
         case AccessKind::EnvWrite: return "env-write";
         case AccessKind::DesktopRead: return "desktop-read";
