@@ -18,6 +18,10 @@ std::string timeZoneAbbreviation(double ms, std::string_view zone) {
     return runtime::datetime::timeZoneAbbreviation(ms, zone);
 }
 
+std::string timeZoneLongName(double ms, std::string_view zone) {
+    return runtime::datetime::timeZoneLongName(ms, zone);
+}
+
 bool temporalParts(Value v, TemporalParts& out) {
     ShadowStackFrame frame;
     runtime::TemporalParts parts;

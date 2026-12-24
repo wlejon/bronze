@@ -211,6 +211,7 @@ bronze_add_module(runtime
         date_math.cpp
         date_text.cpp
         time_zone.cpp
+        time_zone_names.cpp
         locale_tag.cpp
         date_parse.cpp
         builtin_weak_map.cpp

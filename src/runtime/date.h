@@ -103,12 +103,9 @@ bool isoString(double t, std::string& out);
 // 21.4.4.41 Date.prototype.toString, .35 toDateString, .42 toTimeString,
 // .43 toUTCString. "Invalid Date" for NaN, which is what all four answer.
 //
-// DEVIATION, stated where it lives: 21.4.4.41.3 TimeZoneString ends with an
-// implementation-defined zone NAME, and bronze emits none — the string stops
-// after `GMT+HHMM`. Windows' zone names are localized and differ between
-// machines, so printing one would make a program's output depend on the
-// operator's display language. The offset is the part that carries meaning and
-// it is fully determined by the zone.
+// 21.4.4.41.3 TimeZoneString ends with an implementation-defined zone name,
+// which is timeZoneLongName in brackets, as in browsers: "GMT-0500 (Central
+// Daylight Time)". It is English on every machine.
 std::string dateTimeString(double t);
 std::string dateOnlyString(double t);
 std::string timeOnlyString(double t);
@@ -136,6 +133,9 @@ double timeZoneOffsetMs(double tUtc, std::string_view canonicalZone);
 // The short name of the time a zone's clocks show then: the database's letters
 // ("EST", "CEST"), else the offset ("GMT+3", "GMT+5:30"); "UTC" for UTC.
 std::string timeZoneAbbreviation(double tUtc, std::string_view canonicalZone);
+// The long English name of it ("Central Daylight Time"), else the offset
+// ("GMT+03:00"). An empty zone is the system's (time_zone_names.cpp).
+std::string timeZoneLongName(double tUtc, std::string_view canonicalZone);
 double zonedTime(double tUtc, std::string_view canonicalZone = {});
 
 struct DateTimeFormatOptions {

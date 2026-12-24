@@ -26,6 +26,10 @@ BRONZE_EMBED_API double timeZoneOffsetMs(double ms, std::string_view zone);
 /// "GMT+5:30" where the zone's times have no letters. "UTC" for UTC.
 BRONZE_EMBED_API std::string timeZoneAbbreviation(double ms, std::string_view zone);
 
+/// The long English name of it: "Central Daylight Time", or "GMT+03:00" for a
+/// time that has no name.
+BRONZE_EMBED_API std::string timeZoneLongName(double ms, std::string_view zone);
+
 /// A Temporal object as a DateTimeFormat shows it.
 struct TemporalParts {
     double ms = 0;     // since 1970, in UTC

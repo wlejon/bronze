@@ -114,8 +114,8 @@ console.log(isoRound, utcRound, stringRound);
 // And `toString` carries the local offset, so only its SHAPE can be pinned.
 {
   const text = new Date(0).toString();
-  console.log(/^[A-Z][a-z]{2} [A-Z][a-z]{2} \d{2} \d{4} \d{2}:\d{2}:\d{2} GMT[+-]\d{4}$/.test(text));
-  console.log(new Date(0).toDateString().length, new Date(0).toTimeString().length);
+  console.log(/^[A-Z][a-z]{2} [A-Z][a-z]{2} \d{2} \d{4} \d{2}:\d{2}:\d{2} GMT[+-]\d{4} \([^()]+\)$/.test(text));
+  console.log(new Date(0).toDateString().length, new Date(0).toTimeString().indexOf(' ('));
   console.log(text.startsWith(new Date(0).toDateString()));
   console.log(text.endsWith(new Date(0).toTimeString()));
 }

@@ -73,14 +73,14 @@ std::string timeString(double t) {
            pad(secFromTime(t), 2) + " GMT";
 }
 
-// 21.4.4.41.3 TimeZoneString, minus its implementation-defined zone name. The
-// header of date.h says why bronze emits none.
+// 21.4.4.41.3 TimeZoneString, with the zone's long name in brackets.
 std::string timeZoneString(double tv) {
     const double offset = localOffsetMs(tv);
     const char sign = offset >= 0.0 ? '+' : '-';
     const double abs = std::abs(offset);
     return std::string(1, sign) + pad(std::floor(abs / kMsPerHour), 2) +
-           pad(std::floor(modulo(abs, kMsPerHour) / kMsPerMinute), 2);
+           pad(std::floor(modulo(abs, kMsPerHour) / kMsPerMinute), 2) +
+           " (" + timeZoneLongName(tv, {}) + ")";
 }
 
 char asciiToLower(char c) {
@@ -624,9 +624,9 @@ bool formatDateTimeParts(double tUtc, const DateTimeFormatOptions& rawOpts,
 
     if (!opts.timeZoneName.empty()) {
         if (emittedAny) push("literal", " ");
-        const bool longOffset =
-            (opts.timeZoneName == "longOffset" || opts.timeZoneName == "long");
-        push("timeZoneName", formatGmtOffsetName(offsetMs, longOffset));
+        push("timeZoneName", opts.timeZoneName == "long"
+                                 ? timeZoneLongName(clipped, opts.timeZone)
+                                 : formatGmtOffsetName(offsetMs, opts.timeZoneName == "longOffset"));
     }
 
     return true;
