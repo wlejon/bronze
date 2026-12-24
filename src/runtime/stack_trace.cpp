@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -394,6 +396,38 @@ static void appendAsyncFrames(std::string& out, uint32_t& count, uint32_t limit)
     }
 }
 
+namespace {
+std::shared_mutex g_spansMutex;
+std::atomic<bool> g_haveSpans{false};
+std::unordered_map<std::string, std::vector<SourceSpan>>& sourceSpans() {
+    static auto* spans = new std::unordered_map<std::string, std::vector<SourceSpan>>();
+    return *spans;
+}
+
+void toSourceSpan(std::string& file, uint32_t& line, uint32_t& col) {
+    if (!g_haveSpans.load(std::memory_order_acquire)) return;
+    std::shared_lock lock(g_spansMutex);
+    const auto unit = sourceSpans().find(file);
+    if (unit == sourceSpans().end()) return;
+    const SourceSpan* in = nullptr;
+    for (const SourceSpan& s : unit->second) {
+        if (s.line > line) break;
+        in = &s;
+    }
+    if (!in) return;
+    if (line == in->line && col > in->cols) col -= in->cols;
+    line = in->fileLine + (line - in->line);
+    file = std::string(in->file);
+}
+}  // namespace
+
+void setSourceSpans(const std::string& unit, std::vector<SourceSpan> spans) {
+    std::unique_lock lock(g_spansMutex);
+    if (spans.empty()) sourceSpans().erase(unit);
+    else sourceSpans()[unit] = std::move(spans);
+    g_haveSpans.store(!sourceSpans().empty(), std::memory_order_release);
+}
+
 std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
     std::string nameStr = "Error";
     std::string msgStr = "";
@@ -658,6 +692,7 @@ std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
         uint32_t col = fi.col ? fi.col : desc->def_col;
         if (line == 0) line = 1;
         if (col == 0) col = 1;
+        toSourceSpan(fileStr, line, col);
 
         if (desc->flags & BRONZE_FN_DESC_BUILTIN) {
             lineStr = "    at " + std::string(desc->name ? desc->name : "<anonymous>") +

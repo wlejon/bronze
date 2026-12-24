@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include "abi/bronze_abi.h"
 #include "runtime/value.h"
 
@@ -37,6 +38,20 @@ bool find_code_site(const void* pc, CodeSite& out);
 // at the call's position. False for a range's own code, which has none.
 bool outer_code_site(CodeSite& site);
 
+
+// A run of a unit's lines that came from another file: from `line` on (until
+// the next span), the text is `file`'s from `fileLine` on. `cols` is how much
+// of the span's first line the unit itself put before it.
+struct SourceSpan {
+    uint32_t line = 1;
+    std::string file;
+    uint32_t fileLine = 1;
+    uint32_t cols = 0;
+};
+// The files a unit an embedder joined of several (a page's classic scripts)
+// is made of, in line order: a stack trace names those. Replaces what was said
+// of `unit` before; empty forgets it. Process-wide, any thread.
+void setSourceSpans(const std::string& unit, std::vector<SourceSpan> spans);
 
 std::string bronze_format_stack_trace(Value errorObj, Value skipFn = Value::fromUndefined());
 void bronze_install_stack(Value errorObj, Value skipFn = Value::fromUndefined());

@@ -40,6 +40,10 @@ uint32_t abiFingerprint() { return BRONZE_ABI_FINGERPRINT; }
 
 void setEnterJsHook(EnterJsHook hook) { bronze::rtSetEnterJsHook(hook); }
 
+void setSourceSpans(const std::string& unit, std::vector<runtime::SourceSpan> spans) {
+    runtime::setSourceSpans(unit, std::move(spans));
+}
+
 void setInterpretedFrameWalker(runtime::InterpretedFrameWalker walker) {
     runtime::rtSetInterpretedFrameWalker(walker);
 }

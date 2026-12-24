@@ -13,6 +13,7 @@
 #include "runtime/host_globals.h"
 #include "runtime/host_interrupt.h"
 #include "runtime/interpreted_frames.h"
+#include "runtime/stack_trace.h"
 #include "runtime/value.h"
 #include "embed/embed_handle.h"
 
@@ -228,6 +229,10 @@ BRONZE_EMBED_API void setEnterJsHook(EnterJsHook hook);
 // tiered engine is interpreting, which have no native code to find. On this
 // surface for the reason setEnterJsHook is: it must reach the ONE runtime.
 BRONZE_EMBED_API void setInterpretedFrameWalker(runtime::InterpretedFrameWalker walker);
+
+// The files a unit joined of several is made of (runtime/stack_trace.h): an
+// error's stack names those files and their lines.
+BRONZE_EMBED_API void setSourceSpans(const std::string& unit, std::vector<runtime::SourceSpan> spans);
 
 // Install (or, with nullptr, remove) the calling thread's promise-rejection
 // hook: HostPromiseRejectionTracker as an embedder with an event loop wants it
