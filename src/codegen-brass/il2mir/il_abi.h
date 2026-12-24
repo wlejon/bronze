@@ -276,6 +276,11 @@ inline constexpr uint32_t kLastCalleeBit = 62;
 // `__bronze_shape_cell_keys`, read-only, each cell's key as a u32 byte length
 // and its bytes, one after another (brass_backend_sections.cpp).
 inline constexpr std::string_view kShapeCellsSymbol = "__bronze_shape_cells";
+// THE SPECIALIZED CODE'S CELLS (eval/jit_tier2_specializer.cpp): words of the
+// module's per-thread data, zero, that the code a running program is given
+// takes its shape, transition, member and element cells from, so that each
+// thread running it has its own.
+inline constexpr std::string_view kSpecCellsSymbol = "__bronze_spec_cells";
 inline constexpr std::string_view kFnSlotsSymbol = "__bronze_fn_slots";
 // THE COLD ENTRIES (TranslatorOptions::cold_entry_count): `__bronze_cold_entries`,
 // one u64 per function of the module by its IL index, in the module's data:

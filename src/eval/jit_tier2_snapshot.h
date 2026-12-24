@@ -46,6 +46,13 @@ struct SpecializerState {
     brass::runtime::FunctionDispatchTable* dispatchTable = nullptr;
     std::thread::id mutatorThreadId;
     std::shared_ptr<BrassTieredProgram::MutatorThreadSlot> mutatorThreadSlot;
+    // For a program many threads run (BrassTieredProgram::perThreadData), null
+    // otherwise: its slot cell, and the cells its specialized code takes, as
+    // the image has them (each thread's are its delta away).
+    const uint64_t* moduleSlotCell = nullptr;
+    uint64_t* specCells = nullptr;
+    uint32_t maxSpecCells = 0;
+    mutable std::atomic<uint32_t> nextSpecCell{0};
     std::shared_ptr<std::atomic<bool>> cancelFlag;
     bool entersDirectly = false;
 

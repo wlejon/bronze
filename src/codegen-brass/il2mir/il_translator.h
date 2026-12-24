@@ -204,6 +204,11 @@ struct TranslatorOptions {
     // the cell names. A table's address is then `symbol + delta`. Off (the
     // default, and every standalone brass test) keeps the plain addresses.
     bool per_thread_module_data = false;
+    // Every function registers the module's shape cells the first time a
+    // thread enters it, in place of the module's entry, which has run: code
+    // added to a running program that many threads share. The word after the
+    // last cell says that this thread's are registered.
+    bool shape_cells_on_entry = false;
     // The module runs in this process (brass's tiered pipeline), so its code
     // may hold this process's addresses (il_property.h set_in_process).
     bool in_process = false;

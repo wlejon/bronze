@@ -183,15 +183,18 @@ Value* IlLowering::alloc_memento(Builder& b, uint32_t site) {
     if (!options_.cache_evidence || site == BronzeInstruction::kNoSlowSite || site + kAllocTenuredArm >= options_.slow_site_count) {
         return nullptr;
     }
-    const auto word = [&](uint32_t index) {
+    // The count is the thread's, as every count is. The other word is the
+    // image's own, for the collector may write it when a thread's copy is gone.
+    const auto word = [&](uint32_t index, bool ofThread) {
         if (options_.slow_armed) options_.slow_armed->mark(index);
-        return b.build_add(b.build_func_addr(module_sym("__bronze_ic_table")),
-                           b.build_iconst_i64(ic_slow_count_offset(index, options_.slow_site_count)));
+        Value* table = ofThread ? module_data_addr(b, "__bronze_ic_table")
+                                : b.build_func_addr(module_sym("__bronze_ic_table"));
+        return b.build_add(table, b.build_iconst_i64(ic_slow_count_offset(index, options_.slow_site_count)));
     };
-    Value* count = word(site + kAllocCountArm);
+    Value* count = word(site + kAllocCountArm, true);
     Value* n = with_alias_class(b.build_load(Type::i64(), count, 0), kSlowCountAliasClass);
     with_alias_class(b.build_store(Type::i64(), count, 0, b.build_add(n, b.build_iconst_i64(1))), kSlowCountAliasClass);
-    return word(site + kAllocTenuredArm);
+    return word(site + kAllocTenuredArm, false);
 }
 
 Value* IlLowering::pretenure_site(Builder& b, uint32_t site) {
@@ -492,6 +495,25 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
             } else {
                 current_module_delta_ = load_module_delta(b);
             }
+        }
+        if (options_.shape_cells_on_entry && options_.shape_cell_count > 0 && fn_name != "main") {
+            BasicBlock* from = b.current_block();
+            BasicBlock* first = b.append_block("shape_cells_first");
+            BasicBlock* known = b.append_block("shape_cells_known");
+            first->set_cold();
+            block_map[fn_ast.blocks[0].id] = known;
+            b.position_at_end(from);
+            Value* cells = module_data_addr(b, std::string(kShapeCellsSymbol));
+            const int32_t doneAt = static_cast<int32_t>(options_.shape_cell_count * 8);
+            Value* done = with_alias_class(b.build_load(Type::i64(), cells, doneAt), kRuntimeWordAliasClass);
+            b.build_br_if(b.build_eq(done, b.build_iconst_i64(0)), first, known);
+            b.position_at_end(first);
+            b.build_call("bronze_register_shape_cells", Type::void_type(),
+                         {cells, b.build_func_addr(module_sym(std::string(kShapeCellKeysSymbol))),
+                          b.build_iconst_i32(static_cast<int32_t>(options_.shape_cell_count))});
+            with_alias_class(b.build_store(Type::i64(), cells, doneAt, b.build_iconst_i64(1)), kRuntimeWordAliasClass);
+            b.build_br(known);
+            b.position_at_end(known);
         }
         if (!cur_fn_has_resume_points_ && has_module_env) {
             current_module_env_addr_ = module_data_addr(b, "__bronze_module_env");

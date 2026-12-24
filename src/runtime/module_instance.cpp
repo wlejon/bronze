@@ -202,6 +202,12 @@ bool rtThreadHasModuleInstance(const uint64_t* slotCell) {
     return slot != 0 && slot < inst.deltaCapacity && inst.deltas[slot] != kNoDelta;
 }
 
+bool rtThreadModuleDelta(const uint64_t* slotCell, uint64_t& delta) {
+    if (!rtThreadHasModuleInstance(slotCell)) return false;
+    delta = active().deltas[AtomicRef<uint64_t>(*const_cast<uint64_t*>(slotCell)).load(std::memory_order_acquire)];
+    return true;
+}
+
 void rtForgetModuleImage(const uint64_t* slotCell) {
     if (!slotCell) return;
     const uint64_t slot = AtomicRef<uint64_t>(*const_cast<uint64_t*>(slotCell)).load(std::memory_order_acquire);

@@ -9,6 +9,8 @@ namespace bronze::runtime {
 // `bronze_module_instance`): it has run the module's entry, so its copy of the
 // module's data is no longer the pristine one a first run starts from.
 bool rtThreadHasModuleInstance(const uint64_t* slotCell);
+// Then also how far that instance is from the image's own data.
+bool rtThreadModuleDelta(const uint64_t* slotCell, uint64_t& delta);
 // The image whose slot cell is `slotCell` is about to be freed, and no thread
 // will enter it again: what is kept of its data to start instances from goes.
 void rtForgetModuleImage(const uint64_t* slotCell);

@@ -554,7 +554,8 @@ void emitPcTablesAndCodeRanges(
 
 void emitDataSection(ObjectFile& obj, const std::string& entrySymbol, const il::Module& module,
                      size_t globalCacheCount, const std::vector<uint64_t>* slowArmed, size_t deoptWords,
-                     const std::vector<std::string>& entryCells, uint32_t extraIcSites) {
+                     const std::vector<std::string>& entryCells, uint32_t extraIcSites,
+                     uint32_t specCellWords) {
     const std::string dataSecName = ".data";
     Section& dataSec = obj.get_or_create_section(
         dataSecName,
@@ -746,6 +747,15 @@ void emitDataSection(ObjectFile& obj, const std::string& entrySymbol, const il::
                      cellOffset, cellBytes, SymbolBinding::Local);
     }
 
+    // The specialized code's cells (il2mir::kSpecCellsSymbol): zero, per thread.
+    if (specCellWords != 0) {
+        dataSec.align_to(8);
+        const size_t at = dataSec.data.size();
+        dataSec.data.resize(at + specCellWords * sizeof(uint64_t), 0);
+        defineSymbol(obj, moduleSymbolName(entrySymbol, std::string(il2mir::kSpecCellsSymbol)), dataIdx, at,
+                     specCellWords * sizeof(uint64_t), SymbolBinding::Local);
+    }
+
     // The deopt counters (codegen-brass/deopt_sites.h): zero, per thread.
     if (deoptWords != 0) {
         dataSec.align_to(8);
@@ -925,7 +935,7 @@ void emitBronzeSections(ObjectFile& obj, const brass::Target& target, const Sect
     for (const uint32_t s : deopt.retirable) entryCells.push_back(in.uniqueNames[s]);
     emitDataSection(obj, entrySymbol, in.module, in.globalCacheCount, in.slowArmed,
                     deopt.sites.empty() ? 0 : 2 * deopt.generics.size() + deopt.sites.size(), entryCells,
-                    in.extraIcSites);
+                    in.extraIcSites, in.specCellWords);
     demoteInternalSymbols(obj, entrySymbol);
     timer.mark("data section");
 

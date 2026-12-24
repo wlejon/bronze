@@ -787,7 +787,8 @@ std::string rtIcHarvestText(const void* identity) {
 }
 
 LiveHarvestSnapshot rtIcHarvestSnapshotLive(
-    const uint64_t* icTable, uint64_t moduleIcSites, uint32_t moduleSlowSites, uint64_t digest,
+    const uint64_t* icTable, const uint64_t* imageIcTable, uint64_t moduleIcSites, uint32_t moduleSlowSites,
+    uint64_t digest,
     const std::vector<uint64_t>& methodSites,
     const std::vector<std::pair<uint32_t, uint32_t>>& icRanges,
     const std::vector<std::pair<uint32_t, uint32_t>>& slowRanges,
@@ -825,7 +826,7 @@ LiveHarvestSnapshot rtIcHarvestSnapshotLive(
     if (moduleSlowSites != 0) {
         const uint64_t* counts = icTable - moduleSlowSites;
         const size_t armedWords = (moduleSlowSites + 63) / 64;
-        const uint64_t* armed = counts - armedWords;
+        const uint64_t* armed = imageIcTable - moduleSlowSites - armedWords;
         for (const auto& [lo, hi] : slowRanges) {
             const uint32_t end = std::min(hi, moduleSlowSites);
             for (uint32_t i = lo; i < end; ++i) {

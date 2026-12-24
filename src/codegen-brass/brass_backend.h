@@ -133,6 +133,8 @@ public:
     // Reserve extra zeroed IC sites in `__bronze_ic_table` / `__bronze_ic_hot`
     // for live Tier-2 specialization fallback arms.
     void setExtraIcSites(uint32_t extra) { extraIcSites_ = extra; }
+    // Words of `__bronze_spec_cells` (il2mir::kSpecCellsSymbol).
+    void setSpecCellWords(uint32_t words) { specCellWords_ = words; }
     // The last buildMirModule's armed bitmap (il2mir::SlowArmedBits), null
     // when its code counts nothing: an in-process image attaches its own
     // words to it once loaded, since lazy bodies arm their sites later.
@@ -182,6 +184,7 @@ private:
     bool harvestEvidence_ = false;
     bool liveTier2Evidence_ = false;
     uint32_t extraIcSites_ = 0;
+    uint32_t specCellWords_ = 0;
     size_t buildThreads_ = 0;
     brass::Target target_ = brass::Target::host();
     brass::object::MachOBuildVersion machoVersion_;

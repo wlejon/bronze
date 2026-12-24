@@ -391,7 +391,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     }
 
     bool hasSpeculableFn = false;
-    if (!evidence && !share && !smallUpfrontOpt) {
+    if (!evidence && !smallUpfrontOpt) {
         for (const auto& fn : ilModule->functions) {
             if (fn.isExternal || fn.blocks.empty() || fn.isCoroutineBody()) continue;
             // The top level runs once: rebuilt only where it has a loop to
@@ -404,14 +404,14 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     }
     config.livesForProcess = options.moduleHandleOut != nullptr || share || options.livesForProcess;
     config.harvestEvidence = evidence;
-    config.enableLiveTier2Spec = !evidence && !share && !smallUpfrontOpt && hasSpeculableFn;
+    config.enableLiveTier2Spec = !evidence && !smallUpfrontOpt && hasSpeculableFn;
     std::shared_ptr<const il::Module> sharedIl(ilModule.release());
     config.sharedIlModule = sharedIl;
 
     support::PhaseTimer codegenTimer(detail::evalTimingsEnabled(), 1);
     std::unique_ptr<BrassTieredProgram> compiled = BrassTieredEngine(config).compile(*sharedIl, diags);
     if (!compiled) return nullptr;
-    if (config.enableLiveTier2Spec && !config.perThreadModuleData) {
+    if (config.enableLiveTier2Spec) {
         installLiveTier2Specializer(*compiled, sharedIl, entrySym);
     }
     std::shared_ptr<BrassTieredProgram> program(

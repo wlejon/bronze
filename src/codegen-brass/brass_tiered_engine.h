@@ -126,6 +126,9 @@ public:
     std::shared_ptr<std::atomic<bool>> tier2CancelFlag() const noexcept { return tier2Cancel_; }
     // Total property IC slots allocated in `__bronze_ic_table` (base + live Tier-2 slack).
     uint32_t icSiteCapacity() const noexcept { return icSiteCapacity_; }
+    // Words of the module's per-thread data for the cells of live Tier-2 code
+    // (il2mir::kSpecCellsSymbol); 0 when !perThreadData().
+    uint32_t specCellWords() const noexcept { return specCellWords_; }
 
 private:
     friend class BrassTieredEngine;
@@ -142,6 +145,7 @@ private:
     bool hasEscapableCode_ = true;
     bool entersDirectly_ = false;
     uint32_t icSiteCapacity_ = 0;
+    uint32_t specCellWords_ = 0;
     std::shared_ptr<MutatorThreadSlot> mutatorThread_;
     std::shared_ptr<std::atomic<bool>> tier2Cancel_;
     std::vector<const void*> codeTokens_;

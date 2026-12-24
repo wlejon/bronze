@@ -911,7 +911,8 @@ brass::object::ObjectFile BrassBackend::buildDataImage(const il::Module& module,
     codegen::SectionInputs sectionInputs{module, uniqueNames, entrySymbol_, hostGlobals_,
                                          globalCacheCount, methodIcSites,
                                          slowArmed_ ? &slowArmed_->words : nullptr, nullptr, extraIcSites_,
-                                         /*emitDescriptors=*/false, /*emitSourceEntries=*/false};
+                                         specCellWords_, /*emitDescriptors=*/false,
+                                         /*emitSourceEntries=*/false};
     codegen::emitBronzeSections(obj, target_, sectionInputs, timer);
     return obj;
 }

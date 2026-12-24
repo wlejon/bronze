@@ -98,6 +98,8 @@ struct Tier2Resources {
     std::vector<uint64_t> protoCells;
     std::vector<uint64_t> memberCells;
     std::vector<uint64_t> elemCells;
+    // The shape cells' names, as bronze_register_shape_cells reads them.
+    std::vector<uint8_t> shapeKeys;
 };
 
 }  // namespace
@@ -546,7 +548,17 @@ namespace detail {
                     return empty;
                 }
             }
-            extraSyms.emplace_back(modSym(il2mir::kShapeCellsSymbol), res->shapeCells.data());
+            if (moduleSlotCell) {
+                for (const auto& cell : compact.shapeCells) {
+                    const auto len = static_cast<uint32_t>(cell.key.size());
+                    const auto* lenBytes = reinterpret_cast<const uint8_t*>(&len);
+                    res->shapeKeys.insert(res->shapeKeys.end(), lenBytes, lenBytes + sizeof len);
+                    res->shapeKeys.insert(res->shapeKeys.end(), cell.key.begin(), cell.key.end());
+                }
+                extraSyms.emplace_back(modSym(il2mir::kShapeCellKeysSymbol), res->shapeKeys.data());
+            } else {
+                extraSyms.emplace_back(modSym(il2mir::kShapeCellsSymbol), res->shapeCells.data());
+            }
         }
 
         // Lower compacted IL module to Brass MIR without running the AOT MIR
@@ -560,7 +572,8 @@ namespace detail {
         tOpts.key_constants = compact.keyConstants;
         tOpts.entry_symbol = entrySymbol;
         tOpts.template_site_count = compact.templateSiteCount;
-        tOpts.per_thread_module_data = false;
+        tOpts.per_thread_module_data = moduleSlotCell != nullptr;
+        tOpts.shape_cells_on_entry = moduleSlotCell != nullptr;
         tOpts.verify_lowered_module = [] {
             auto envOn = [](const char* name) {
                 const char* v = std::getenv(name);
@@ -653,7 +666,8 @@ namespace detail {
                 codegen::tryEmitHostFastImportThunk(*tres.module, imp, decl, thunk, ptypes, rtype,
                                                     entrySymbol, importsSym,
                                                     static_cast<int32_t>(8 + i * sizeof(uint64_t)),
-                                                    /*perThread=*/false, /*inProcess=*/true, i, &extraSyms);
+                                                    /*perThread=*/moduleSlotCell != nullptr, /*inProcess=*/true, i,
+                                                    &extraSyms);
             }
         }
         std::vector<brass::Function*> toRemove;
@@ -683,15 +697,34 @@ namespace detail {
             if (!tres.module->get_function(sym)) tres.module->add_external_symbol(sym);
         }
 
-        if (!compact.protoCells.empty()) {
+        if (moduleSlotCell) {
+            // A thread's own, out of the module's data: shapes and epochs are a
+            // thread's. (One word more than the shape cells: shape_cells_on_entry.)
+            const size_t shapes = compact.shapeCells.empty() ? 0 : compact.shapeCells.size() + 1;
+            const size_t protos = compact.protoCells.size();
+            const size_t members = compact.memberCells.size() * 3;
+            const size_t elems = elemSites.size() * BRONZE_ABI_ELEM_CELL_WORDS;
+            const size_t words = shapes + protos + members + elems;
+            uint32_t at = nextSpecCell.load(std::memory_order_relaxed);
+            do {
+                if (words > maxSpecCells - at) return empty;
+            } while (!nextSpecCell.compare_exchange_weak(at, at + static_cast<uint32_t>(words),
+                                                         std::memory_order_relaxed));
+            uint64_t* cells = specCells + at;
+            if (shapes) extraSyms.emplace_back(modSym(il2mir::kShapeCellsSymbol), cells);
+            if (protos) extraSyms.emplace_back(modSym(il2mir::kProtoCellsSymbol), cells + shapes);
+            if (members) extraSyms.emplace_back(modSym(il2mir::kMemberCellsSymbol), cells + shapes + protos);
+            if (elems) extraSyms.emplace_back(modSym(il2mir::kElemCellsSymbol), cells + shapes + protos + members);
+        }
+        if (!moduleSlotCell && !compact.protoCells.empty()) {
             res->protoCells.assign(compact.protoCells.size(), 0);
             extraSyms.emplace_back(modSym(il2mir::kProtoCellsSymbol), res->protoCells.data());
         }
-        if (!compact.memberCells.empty()) {
+        if (!moduleSlotCell && !compact.memberCells.empty()) {
             res->memberCells.assign(compact.memberCells.size() * 3, 0);
             extraSyms.emplace_back(modSym(il2mir::kMemberCellsSymbol), res->memberCells.data());
         }
-        if (!elemSites.empty()) {
+        if (!moduleSlotCell && !elemSites.empty()) {
             res->elemCells.assign(elemSites.size() * BRONZE_ABI_ELEM_CELL_WORDS, 0);
             extraSyms.emplace_back(modSym(il2mir::kElemCellsSymbol), res->elemCells.data());
         }
@@ -745,7 +778,7 @@ namespace detail {
 void installLiveTier2Specializer(BrassTieredProgram& program,
                                  std::shared_ptr<const il::Module> baseIl,
                                  const std::string& entrySymbol) {
-    if (!baseIl || program.perThreadData()) return;
+    if (!baseIl) return;
     auto* icTable = static_cast<const uint64_t*>(
         program.symbolAddress(codegen::moduleSymbolName(entrySymbol, "__bronze_ic_table")));
     if (!icTable) return;
@@ -763,6 +796,13 @@ void installLiveTier2Specializer(BrassTieredProgram& program,
     state->entersDirectly = program.entersDirectly();
     state->nextIcSite.store(state->baseIl->icSiteCount, std::memory_order_relaxed);
     state->maxIcSites = program.icSiteCapacity();
+    if (program.perThreadData()) {
+        state->moduleSlotCell = program.moduleSlotCell();
+        state->specCells = static_cast<uint64_t*>(
+            program.symbolAddress(codegen::moduleSymbolName(entrySymbol, std::string(il2mir::kSpecCellsSymbol))));
+        state->maxSpecCells = state->specCells ? program.specCellWords() : 0;
+        if (!state->moduleSlotCell) return;
+    }
 
     brass::runtime::MultiTierPipeline::Tier2ModuleProvider provider;
     provider.snapshot_on_mutator = [state](std::string_view fnName) {

@@ -1,6 +1,7 @@
 #include "eval/jit_tier2_snapshot.h"
 
 #include "il/feedback_site.h"
+#include "runtime/module_instance.h"
 
 #include <algorithm>
 #include <unordered_set>
@@ -103,11 +104,15 @@ std::any SpecializerState::snapshotOnMutator(std::string_view fnName, bool halfw
     };
 
     // Fallback when called off the mutator thread: static-only 1-hop slice.
+    // Any thread that runs a shared program is the mutator of its own data.
+    uint64_t delta = 0;
+    const bool runsShared = moduleSlotCell && runtime::rtThreadModuleDelta(moduleSlotCell, delta);
+    const auto* ownIcTable = reinterpret_cast<const uint64_t*>(reinterpret_cast<uintptr_t>(icTable) + delta);
     const std::thread::id effectiveMutator =
         (mutatorThreadSlot && mutatorThreadSlot->bound.load(std::memory_order_acquire))
             ? mutatorThreadSlot->id
             : mutatorThreadId;
-    if (std::this_thread::get_id() != effectiveMutator) {
+    if (moduleSlotCell ? !runsShared : std::this_thread::get_id() != effectiveMutator) {
         std::vector<uint32_t> dummy;
         scanDirectCalls(selected, dummy);
         LiveSnapshot snap;
@@ -159,7 +164,7 @@ std::any SpecializerState::snapshotOnMutator(std::string_view fnName, bool halfw
         if (icRanges.empty() && slowRanges.empty()) return {};
         const uint32_t slowN = hasSlowCounts ? baseIl->slowSiteCount : 0u;
         const uint32_t hotSite = hasSlowCounts ? rootFn.entrySlowSite : UINT32_MAX;
-        return runtime::rtIcHarvestSnapshotLive(icTable, baseIl->icSiteCount, slowN, baseDigest,
+        return runtime::rtIcHarvestSnapshotLive(ownIcTable, icTable, baseIl->icSiteCount, slowN, baseDigest,
                                                 methodSites, icRanges, slowRanges, hotSite,
                                                 extraCalleeName);
     };

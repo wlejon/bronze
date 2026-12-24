@@ -114,8 +114,11 @@ struct LiveHarvestSnapshot {
     std::vector<std::pair<uint32_t, std::string>> slowLast;
     std::vector<std::pair<uint32_t, std::string>> slowCallees;
 };
+// `icTable` is the calling thread's; `imageIcTable` the image's own, before
+// which the armed bitmap is kept for every thread (il2mir::SlowArmedBits).
 LiveHarvestSnapshot rtIcHarvestSnapshotLive(
-    const uint64_t* icTable, uint64_t moduleIcSites, uint32_t moduleSlowSites, uint64_t digest,
+    const uint64_t* icTable, const uint64_t* imageIcTable, uint64_t moduleIcSites, uint32_t moduleSlowSites,
+    uint64_t digest,
     const std::vector<uint64_t>& methodSites,
     const std::vector<std::pair<uint32_t, uint32_t>>& icRanges,
     const std::vector<std::pair<uint32_t, uint32_t>>& slowRanges,
