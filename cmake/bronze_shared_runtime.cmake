@@ -118,7 +118,7 @@ endif()
 get_target_property(_bronze_abi_defs bronze_abi INTERFACE_COMPILE_DEFINITIONS)
 # Its C++ interface hands strings and vectors over, so what links it deletes
 # blocks made here: they share one operator new.
-target_link_libraries(bronze_runtime_shared PUBLIC brass::fast_new)
+target_link_libraries(bronze_runtime_shared PUBLIC "$<BUILD_INTERFACE:brass::fast_new>")
 
 target_compile_definitions(bronze_runtime_shared PUBLIC ${_bronze_abi_defs})
 
