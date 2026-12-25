@@ -174,6 +174,8 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
                            job.options.retainSource);
             timer.mark("native module: storing it");
         }
+        // What parsing and optimizing left, before the back end takes its own.
+        brass::give_back_freed_memory(/*at_once=*/true);
     }
     const auto stopped = [&] {
         if (!cancelled()) return false;
@@ -316,6 +318,8 @@ struct NativeBuilder {
             busy = true;
             lock.unlock();
             buildOneNativeModule(job, &cancelCurrent);
+            // (A build called off is the process ending.)
+            if (!cancelCurrent.load(std::memory_order_acquire)) brass::give_back_freed_memory(/*at_once=*/true);
             lock.lock();
             busy = false;
             cv.notify_all();
