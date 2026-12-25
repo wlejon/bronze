@@ -203,8 +203,9 @@ Value functionObject(const Func* func, uint32_t nameIndex = 0);
 // The function an exported function object stands for, or null.
 const Func* functionOf(Value value);
 
-// A host function calling the JS callable `target`, for an import of the type.
-Pinned<HostFunction> importFunction(const Signature* signature, Rooted<Value>& target);
+// A host function calling the JS callable `target`, for an import of the type,
+// whose id is `typeId` (HostFunction::create).
+Pinned<HostFunction> importFunction(const Signature* signature, Rooted<Value>& target, uint32_t typeId = kNoIndex);
 
 // Throws a value that left WebAssembly to the JS caller: an exception of the
 // JSTag as the value it carries.

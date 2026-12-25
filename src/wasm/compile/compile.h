@@ -35,7 +35,7 @@ class CompiledModule {
 public:
     const Module& module() const { return *module_; }
     const InstanceLayout& layout() const { return layout_; }
-    // Per type index of the module.
+    // Per type index of the module; null for a struct or array.
     const Signature* signature(uint32_t type) const { return signatures_[type]; }
     const Signature* functionSignature(uint32_t function) const {
         return signatures_[module_->functions[function].type];

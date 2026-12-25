@@ -152,7 +152,7 @@ void compileSignatureThunks(std::span<const Signature* const> signatures) {
     std::vector<const Signature*> missing;
     std::unordered_set<const Signature*> seen;
     for (const Signature* signature : signatures) {
-        if (!signature->drain.load(std::memory_order_acquire) && seen.insert(signature).second) {
+        if (signature && !signature->drain.load(std::memory_order_acquire) && seen.insert(signature).second) {
             missing.push_back(signature);
         }
     }

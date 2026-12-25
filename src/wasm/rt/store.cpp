@@ -3,6 +3,7 @@
 #include "runtime/exception.h"
 #include "runtime/gc.h"
 #include "runtime/heap.h"
+#include "runtime/integrity.h"
 #include "runtime/native_handle.h"
 #include "runtime/rt_state.h"
 
@@ -13,6 +14,10 @@ namespace bronze::wasm {
 namespace {
 
 constexpr uint64_t kCleared = kUndefinedBits;
+
+// Marks the handles that stand for cells. A class tag's low bits are the
+// handle's own.
+alignas(8) const char kCellObjectClass = 0;
 
 thread_local Store* t_store = nullptr;
 thread_local bool t_ended = false;
@@ -78,6 +83,7 @@ Store::Store() { traps_.fill(kCleared); }
 Store::~Store() {
     for (Entity* entity : entities_) delete entity;
     for (ExceptionData* exception : exceptions_) delete exception;
+    for (CellObject* object : cellObjects_) delete object;
 }
 
 Store* Store::existing() { return t_store; }
@@ -129,6 +135,51 @@ void Store::destroyException(void* data) {
     delete exception;
 }
 
+void Store::destroyCellObject(void* data) {
+    Store* store = t_store;
+    if (!store) return;
+    auto* object = static_cast<CellObject*>(data);
+    std::vector<CellObject*>& all = store->cellObjects_;
+    all[object->position] = all.back();
+    all[object->position]->position = object->position;
+    all.pop_back();
+    store->objectsStale_ = true;
+    delete object;
+}
+
+Value Store::objectForCell(Value cell) {
+    const uint64_t epoch = runtime::rtHeap().relocation_epoch();
+    if (objectsStale_ || epoch != objectsEpoch_) {
+        objectByCell_.clear();
+        for (CellObject* made : cellObjects_) {
+            if (made->object != kCleared) objectByCell_.emplace(made->cell, made);
+        }
+        objectsStale_ = false;
+        objectsEpoch_ = epoch;
+    }
+    const auto found = objectByCell_.find(cell.rawBits());
+    if (found != objectByCell_.end() && found->second->object != kCleared) return Value(found->second->object);
+
+    ShadowStackFrame frame;
+    Rooted<Value> kept{cell};
+    auto made = std::make_unique<CellObject>();
+    cellObjects_.reserve(cellObjects_.size() + 1);
+    Rooted<Value> object{runtime::rtMakeHandle(made.get(), &Store::destroyCellObject, runtime::Finalize::InSweep,
+                                               Value::fromNull(), &kCellObjectClass)};
+    made->object = object.get().rawBits();
+    made->cell = kept.get().rawBits();
+    made->position = static_cast<uint32_t>(cellObjects_.size());
+    cellObjects_.push_back(made.release());
+    objectsStale_ = true;
+    runtime::rtFreezeObject(object.get());
+    return object.get();
+}
+
+Value Store::cellOfObject(Value object) {
+    if (!object.isObject() || runtime::rtHandleClassTag(object) != &kCellObjectClass) return Value::fromUndefined();
+    return Value(static_cast<const CellObject*>(runtime::rtHandleDataAnyRealm(object))->cell);
+}
+
 void Store::trace(brass::gc::Tracer& tracer) {
     using Purpose = brass::gc::Tracer::Purpose;
     const Purpose purpose = tracer.purpose();
@@ -148,6 +199,9 @@ void Store::trace(brass::gc::Tracer& tracer) {
             for (size_t i = 0; i < types.size(); ++i) {
                 if (isTaggedType(types[i])) tracer.visit(&exception->payload[i].lo);
             }
+        }
+        for (CellObject* object : cellObjects_) {
+            if (object->object != kCleared) tracer.visit(&object->cell);
         }
         return;
     }
@@ -177,7 +231,7 @@ void Store::trace(brass::gc::Tracer& tracer) {
         for (size_t i = 0; i < types.size(); ++i) {
             if (isTaggedType(types[i])) {
                 edges_.push_back({exception->handle, 0, &exception->payload[i].lo});
-            } else if (types[i] == ValType::FuncRef && purpose == Purpose::Full) {
+            } else if (isFuncFamily(types[i]) && purpose == Purpose::Full) {
                 const auto* func = reinterpret_cast<const Func*>(exception->payload[i].lo);
                 if (func) edges_.push_back({exception->handle, func->owner->anchor_, nullptr});
             }
@@ -187,10 +241,15 @@ void Store::trace(brass::gc::Tracer& tracer) {
         }
     }
 
+    for (CellObject* object : cellObjects_) {
+        if (object->object != kCleared) edges_.push_back({object->object, 0, &object->cell});
+    }
+
     for (Edge& edge : edges_) {
         tracer.visit_ephemeron(&edge.key, edge.slot ? edge.slot : &edge.copy, kCleared, kCleared);
     }
     for (ExceptionData* exception : exceptions_) tracer.visit_weak(&exception->handle, kCleared);
+    for (CellObject* object : cellObjects_) tracer.visit_weak(&object->object, kCleared);
     if (purpose == Purpose::Full) {
         for (Entity* entity : entities_) tracer.visit_weak(&entity->anchor_, kCleared);
     }

@@ -39,9 +39,12 @@ constexpr uint32_t kSectionOrder[kSectionCount] = {0, 1, 2, 3, 4, 5, 7, 8, 9, 10
 }  // namespace
 
 ModuleDecoder::ModuleDecoder(Module& out, CompileError& error)
-    : m_(out), r_(out.bytes.data(), 0, static_cast<uint32_t>(out.bytes.size()), error) {}
+    : m_(out), r_(out.bytes.data(), 0, static_cast<uint32_t>(out.bytes.size()), error) {
+    r_.setTypes(&m_);
+}
 
 bool ModuleDecoder::run() {
+    const TypeNaming naming(m_);
     if (!checkHeader()) return false;
     const uint32_t moduleEnd = r_.end();
     while (r_.ok() && !r_.atEnd()) {
@@ -175,7 +178,10 @@ bool ModuleDecoder::index(uint32_t& out, size_t size, const char* what) {
 }
 
 bool ModuleDecoder::funcTypeIndex(uint32_t& out) {
-    return index(out, m_.types.size(), "type index");
+    const uint32_t at = r_.pos();
+    if (!index(out, m_.types.size(), "type index")) return false;
+    if (m_.types[out].kind == TypeKind::Func) return true;
+    return r_.fail(at, formatMessage("type index %u is not a signature definition", out));
 }
 
 void ModuleDecoder::customSection() {
@@ -185,49 +191,6 @@ void ModuleDecoder::customSection() {
     section.payload = r_.bytes(r_.remaining(), "custom section");
     if (nameSection_.size == 0 && m_.text(section.name) == "name") nameSection_ = section.payload;
     m_.customSections.push_back(section);
-}
-
-void ModuleDecoder::typeSection() {
-    const uint32_t n = count("types count", kMaxTypes);
-    m_.types.reserve(n);
-    for (uint32_t i = 0; i < n && r_.ok(); ++i) {
-        const uint32_t at = r_.pos();
-        const uint8_t form = r_.u8("type kind");
-        if (!r_.ok()) return;
-        if (form != 0x60) {
-            r_.fail(at, formatMessage("unknown type form: 0x%02x, expected 0x60",
-                                      static_cast<unsigned>(form)));
-            return;
-        }
-        FuncType type;
-        type.first = static_cast<uint32_t>(m_.typePool.size());
-        type.paramCount = count("param count", kMaxParams);
-        for (uint32_t k = 0; k < type.paramCount && r_.ok(); ++k) {
-            m_.typePool.push_back(r_.valType());
-        }
-        type.resultCount = count("return count", kMaxResults);
-        for (uint32_t k = 0; k < type.resultCount && r_.ok(); ++k) {
-            m_.typePool.push_back(r_.valType());
-        }
-        if (r_.ok()) m_.types.push_back(type);
-    }
-    if (r_.ok()) assignCanonicalTypes();
-}
-
-void ModuleDecoder::assignCanonicalTypes() {
-    const auto less = [this](uint32_t a, uint32_t b) {
-        const FuncType& x = m_.types[a];
-        const FuncType& y = m_.types[b];
-        if (x.paramCount != y.paramCount) return x.paramCount < y.paramCount;
-        if (x.resultCount != y.resultCount) return x.resultCount < y.resultCount;
-        const uint32_t size = x.paramCount + x.resultCount;
-        if (size == 0) return false;
-        return std::memcmp(m_.typePool.data() + x.first, m_.typePool.data() + y.first, size) < 0;
-    };
-    std::set<uint32_t, decltype(less)> seen(less);
-    for (uint32_t i = 0; i < m_.types.size(); ++i) {
-        m_.types[i].canonical = *seen.insert(i).first;
-    }
 }
 
 bool ModuleDecoder::limits(Limits& out, bool isMemory) {
@@ -384,7 +347,21 @@ void ModuleDecoder::tableSection() {
     const uint32_t n = count("tables count", kMaxTables - m_.importedTables);
     for (uint32_t i = 0; i < n && r_.ok(); ++i) {
         Table t;
-        if (tableType(t)) m_.tables.push_back(t);
+        const uint32_t at = r_.pos();
+        if (r_.peek() == 0x40) {
+            r_.u8("table type");
+            const uint32_t reservedAt = r_.pos();
+            if (r_.u8("table reserved byte") != 0) r_.fail(reservedAt, "invalid table reserved byte, expected 0");
+            t.hasInit = true;
+        }
+        if (!tableType(t)) return;
+        if (t.hasInit) {
+            if (!constExpr(t.element, t.init)) return;
+        } else if (isNonNull(t.element)) {
+            r_.fail(at, formatMessage("table of non-nullable type %s needs an initializer", valTypeName(t.element)));
+            return;
+        }
+        m_.tables.push_back(t);
     }
 }
 

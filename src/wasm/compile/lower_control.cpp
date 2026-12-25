@@ -46,6 +46,10 @@ void FunctionLowering::dropWrittenFirst(const Control& loop, std::vector<uint32_
         if (in.op == Op::Block || in.op == Op::Drop || in.op == Op::Select) continue;
         // Control and calls are numbered below the variable instructions.
         if (static_cast<uint16_t>(in.op) < static_cast<uint16_t>(Op::LocalGet)) break;
+        // Branches numbered elsewhere.
+        if (in.op == Op::BrOnNull || in.op == Op::BrOnNonNull || in.op == Op::BrOnCast || in.op == Op::BrOnCastFail) {
+            break;
+        }
         if (in.op != Op::LocalGet && in.op != Op::LocalSet && in.op != Op::LocalTee) continue;
         uint32_t& seen = seen_[in.index];
         if (seen == read || seen == written) continue;
@@ -109,21 +113,22 @@ void FunctionLowering::branchTo(uint32_t control) {
     addEdge(control, b_.build_br(endBlock(control)), Edge::Side::Only, values);
 }
 
-void FunctionLowering::lowerBrIf(const Instr& in) {
-    Ir* cond = condition(pop());
+void FunctionLowering::lowerBrIf(const Instr& in) { branchIf(condition(pop()), in.index); }
+
+void FunctionLowering::branchIf(Ir* cond, uint32_t control) {
     IrBlock* next = newBlock();
-    if (in.index == 0) {
+    if (control == 0) {
         IrBlock* leave = newBlock();
         b_.build_br_if(cond, leave, next);
         startBlock(leave);
         emitReturn();
     } else {
-        const std::vector<Ir*> values = edgeValues(in.index);
-        if (body_->controls[in.index].kind == ControlKind::Loop) {
-            b_.build_br_if(cond, frames_[in.index].block, brass::Span<Ir* const>(values.data(), values.size()), next,
+        const std::vector<Ir*> values = edgeValues(control);
+        if (body_->controls[control].kind == ControlKind::Loop) {
+            b_.build_br_if(cond, frames_[control].block, brass::Span<Ir* const>(values.data(), values.size()), next,
                            brass::Span<Ir* const>());
         } else {
-            addEdge(in.index, b_.build_br_if(cond, endBlock(in.index), next), Edge::Side::True, values);
+            addEdge(control, b_.build_br_if(cond, endBlock(control), next), Edge::Side::True, values);
         }
     }
     startBlock(next);
@@ -132,7 +137,8 @@ void FunctionLowering::lowerBrIf(const Instr& in) {
 void FunctionLowering::lowerBrTable(const Instr& in) {
     Ir* index = pop();
     const uint32_t* targets = body_->branchTargets.data() + in.index;
-    const auto count = static_cast<uint32_t>(in.value);
+    // The default is after the ones an index selects.
+    const auto count = static_cast<uint32_t>(in.value) - 1;
     if (count == 0) return branchTo(targets[0]);
 
     // Each target gets one block that branches there.

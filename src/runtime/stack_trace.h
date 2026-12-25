@@ -52,6 +52,9 @@ struct SourceSpan {
 // is made of, in line order: a stack trace names those. Replaces what was said
 // of `unit` before; empty forgets it. Process-wide, any thread.
 void setSourceSpans(const std::string& unit, std::vector<SourceSpan> spans);
+// A position in a unit by the one in the file it came from; unchanged when
+// nothing was said of the unit.
+void toSourceSpan(std::string& file, uint32_t& line, uint32_t& col);
 
 // Where the innermost frame of the calling thread is, when that is JS of the program's own (false in a builtin):
 // in `file`, which is one of its image's own pointers, at a 1-based line and byte column.

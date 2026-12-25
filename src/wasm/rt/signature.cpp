@@ -1,5 +1,6 @@
 #include "wasm/rt/signature.h"
 
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -24,10 +25,15 @@ SignatureTable& signatureTable() {
 
 const Signature* internSignature(std::span<const ValType> params, std::span<const ValType> results) {
     std::string key;
-    key.reserve(params.size() + results.size() + 1);
-    for (ValType t : params) key.push_back(static_cast<char>(t));
-    key.push_back('\0');  // ValType::Bottom, which no signature holds
-    for (ValType t : results) key.push_back(static_cast<char>(t));
+    key.reserve((params.size() + results.size() + 1) * sizeof(ValType));
+    const auto append = [&key](ValType t) {
+        char bytes[sizeof(ValType)];
+        std::memcpy(bytes, &t, sizeof(bytes));
+        key.append(bytes, sizeof(bytes));
+    };
+    for (ValType t : params) append(t);
+    append(ValType::Bottom);  // which no signature holds
+    for (ValType t : results) append(t);
 
     SignatureTable& table = signatureTable();
     std::lock_guard<std::mutex> lock(table.mu);

@@ -94,6 +94,9 @@ std::unique_ptr<il::Module> lowerProgram(ast::Module& astModule, const EvalOptio
 // global object properties, instantiated at each script's start.
 void instantiateClassicScripts(ast::Module& astModule, const std::string& marker);
 
+// Gives the debugger (embed/embed_debug.h) its evaluator (debug_eval.cpp).
+void installSnippetCompiler();
+
 // Platform dynamic-image loader shared by aot_module.cpp and code_cache_native.cpp.
 void* openModuleImage(const std::filesystem::path& path, std::string& error);
 void* moduleImageSymbol(void* image, const std::string& name);

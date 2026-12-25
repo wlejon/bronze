@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <span>
@@ -71,8 +72,8 @@ using V128 = std::array<uint8_t, 16>;
 //   extract_lane replace_lane               lane
 struct Instr {
     Op op = Op::Nop;
-    uint8_t aux = 0;
     uint8_t lane = 0;
+    uint32_t aux = 0;
     uint32_t offset = 0;  // of the opcode, from the module's start
     // Values on the operand stack before the instruction takes its operands.
     uint32_t height = 0;
@@ -80,6 +81,7 @@ struct Instr {
     uint64_t value = 0;
 
     ValType type() const { return static_cast<ValType>(aux); }
+    void setType(ValType t) { aux = static_cast<uint32_t>(t); }
     // Of Else and End: whether the code just before reaches here, leaving the
     // arm's results on the stack. When not, `height` is the control's.
     bool fallsThrough() const { return aux != 0; }
@@ -165,7 +167,8 @@ struct FunctionBody {
     std::vector<CatchClause> catches;
     std::vector<LocalWrite> localWrites;  // each local.set and local.tee, in code order
     std::vector<V128> v128s;
-    uint32_t maxHeight = 0;  // of the operand stack
+    std::deque<ValType> blockTypes;  // results of controls that no type index gives
+    uint32_t maxHeight = 0;          // of the operand stack
     bool hasCalls = false;   // of any kind, tail calls included
     bool usesMemory = false;
     bool hasTry = false;
@@ -173,18 +176,24 @@ struct FunctionBody {
     void clear();
 };
 
+// A declared type. A struct or array has no parameters or results here; its
+// fields are in typeInfo(id).
 struct FuncType {
     uint32_t first = 0;  // in Module::typePool: the parameters, then the results
     uint32_t paramCount = 0;
     uint32_t resultCount = 0;
-    // The lowest index of a type with the same parameters and results: two
-    // types of the module are the same signature exactly when these are equal.
+    // Of a function, the lowest index of one with the same parameters and
+    // results: two have the same signature exactly when these are equal. Whether
+    // they are the same type is for `id` to say.
     uint32_t canonical = 0;
+    uint32_t id = 0;  // type_registry.h
+    TypeKind kind = TypeKind::Func;
 };
 
 // Instructions of Module::constCode, evaluated in order on a stack that ends
-// with one value: constants, global.get, ref.null, ref.func, and i32/i64 add,
-// sub, mul. v128.const indexes Module::constV128s.
+// with one value: constants, global.get, ref.null, ref.func, i32/i64 add, sub,
+// mul, struct.new(_default), array.new(_default, _fixed), ref.i31 and the
+// extern conversions. v128.const indexes Module::constV128s.
 struct ConstExpr {
     uint32_t first = 0;
     uint32_t count = 0;
@@ -222,6 +231,9 @@ struct Table {
     ValType element = ValType::FuncRef;
     Limits limits;
     bool imported = false;
+    // Whether `init` gives every element's first value; null without one.
+    bool hasInit = false;
+    ConstExpr init;
 };
 
 struct Memory {

@@ -23,6 +23,7 @@
 #include "il/verifier.h"
 #include "codegen-brass/brass_backend.h"
 #include "embed/embed.h"
+#include "embed/embed_debug.h"
 #include "eval/code_cache.h"
 #include "eval/eval_internal.h"
 #include "eval/jit_tier2_specializer.h"
@@ -530,11 +531,16 @@ embed::CallResult runProgramAndCollectResult(
     // retains drops its spans, which name cells of the code `program` frees
     // as the unwind leaves this frame.
     try {
+        embed::Persistent outcome;
         {
             bronze::ShadowStackFrame stackFrame;
+            embed::debug::ProgramRun debugged;
             threw = runtime::rtTryCatch(
                 [&] { entryOut = Value(programPtr->run().as_u64()); }, entryOut);
+            outcome.set(entryOut);
+            if (threw) debugged.threw(outcome.get());
         }
+        entryOut = outcome.get();
         embed::Persistent entryVal{entryOut};
         embed::drainMicrotasks();
         entryOut = entryVal.get();
@@ -692,6 +698,14 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
         return res;
     }
     modules::ModuleOptions modOpts = moduleOptionsFor(options);
+    if (DebugScriptSink sink = embed::debug::scriptSink()) {
+        detail::installSnippetCompiler();
+        modOpts.debugScripts = std::move(sink);
+        // Made for the thread that runs the program, as it starts.
+        if (std::find(in.hostGlobals.begin(), in.hostGlobals.end(), kDebuggerGlobal) == in.hostGlobals.end()) {
+            in.hostGlobals.push_back(kDebuggerGlobal);
+        }
+    }
     modules::DependencyLog deps;
     // A compile to be harvested lowers as a module build does (compileUnit)
     // and names its result as that build names it; its cache entry is keyed
@@ -766,6 +780,17 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
     return res;
 }
 
+// What a compile for the debugger leaves out: neither its code nor what its
+// run measures is the program's own.
+bool withoutDebugged(const EvalOptions& options, EvalOptions& out) {
+    if (options.codeCacheDir.empty() && options.harvestOutPath.empty()) return false;
+    if (!embed::debug::scriptSink()) return false;
+    out = options;
+    out.codeCacheDir.clear();
+    out.harvestOutPath.clear();
+    return true;
+}
+
 }  // namespace
 
 std::unique_ptr<CompiledScript> compileScript(std::string_view source, const EvalOptions& options) {
@@ -774,10 +799,12 @@ std::unique_ptr<CompiledScript> compileScript(std::string_view source, const Eva
         res->success = true;
         return res;
     }
+    if (EvalOptions uncached; withoutDebugged(options, uncached)) return compileScript(source, uncached);
     return compileEntry(source, /*entryKnown=*/true, /*fromFile=*/false, options.filename, options);
 }
 
 std::unique_ptr<CompiledScript> compileFile(const std::string& filePath, const EvalOptions& options) {
+    if (EvalOptions uncached; withoutDebugged(options, uncached)) return compileFile(filePath, uncached);
     std::string text;
     bool known = false;
     if (!options.codeCacheDir.empty() || !options.harvestOutPath.empty()) {

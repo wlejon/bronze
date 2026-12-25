@@ -86,7 +86,8 @@ private:
                 if (const Func* func = functionOf(value.get())) return Extern::of(func);
                 if (!runtime::rtIsCallableValue(value.get())) refuse(i, "function import requires a callable");
                 const Pinned<HostFunction> function =
-                    importFunction(data_.compiled->functionSignature(import.index), value);
+                    importFunction(data_.compiled->functionSignature(import.index), value,
+                                   module_.types[module_.functions[import.index].type].id);
                 made_.emplace_back(function.get());
                 return Extern::of(function->func());
             }

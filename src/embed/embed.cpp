@@ -177,7 +177,14 @@ GlobalValue globalValue(std::string_view name) {
             return {Value::fromUndefined(), false};
         }
     }
-    if (runtime::rtResolveBuiltinGlobal(key, out)) return {out, true};
+    if (runtime::rtResolveBuiltinGlobal(key, out)) {
+        // The global object's property of a builtin's name: a class that
+        // JavaScript put there (`Blob`, `ReadableStream`) in its place.
+        bool cacheable = false;
+        if (runtime::rtGlobalObjectBinding(key, out, cacheable)) return {out, true};
+        // (Asking allocates where any binding was written.)
+        if (runtime::rtResolveBuiltinGlobal(key, out)) return {out, true};
+    }
     if (runtime::rtHostGlobalLookup(key, out)) return {out, true};
     if (runtime::rtGlobalThisOwnLookup(key, out)) return {out, true};
     return {Value::fromUndefined(), false};

@@ -2,6 +2,7 @@
 
 #include "wasm/module.h"
 #include "wasm/reader.h"
+#include "wasm/type_registry.h"
 
 #include <cstdint>
 #include <string>
@@ -25,8 +26,16 @@ private:
     // Fails for what a missing section leaves inconsistent.
     void finish();
 
-    void customSection();
+    // module_types.cpp
     void typeSection();
+    void typeGroup();
+    // `self` is the type's index; `super` is set to its supertype's.
+    void typeDefinition(TypeDefinition& out, uint32_t self, uint32_t& super);
+    void compositeType(uint8_t form, uint32_t at, TypeDefinition& out);
+    FieldType fieldType();
+    void assignCanonicalTypes();
+
+    void customSection();
     void importSection();
     void functionSection();
     void tableSection();
@@ -35,7 +44,6 @@ private:
     void exportSection();
     void startSection();
     void codeSection();
-    void assignCanonicalTypes();
 
     // module_segments.cpp
     void globalSection();
@@ -44,6 +52,11 @@ private:
     void dataSection();
     bool constExpr(ValType expected, ConstExpr& out);
     bool constInstr(Op op, Instr& in);
+    // struct.new, array.new and their variants.
+    bool constAggregate(Op op, Instr& in);
+    // Takes the `need` operands of `op`, whose types `typeAt` gives.
+    template <typename TypeAt>
+    bool popConst(Op op, uint32_t at, uint32_t need, TypeAt typeAt);
     void elementSegment();
     void dataSegment();
 

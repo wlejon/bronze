@@ -55,7 +55,8 @@ public:
         out->module_ = std::move(module);
         out->layout_ = InstanceLayout::of(m);
         for (uint32_t i = 0; i < m.types.size(); ++i) {
-            out->signatures_.push_back(internSignature(m.params(i), m.results(i)));
+            out->signatures_.push_back(
+                m.types[i].kind == TypeKind::Func ? internSignature(m.params(i), m.results(i)) : nullptr);
         }
         compileSignatureThunks(out->signatures_);
         out->code_.assign(m.functions.size(), nullptr);

@@ -101,9 +101,24 @@ Ir* FunctionLowering::checkedFunc(const Instr& in) {
     Ir* func = b_.build_load_indexed(IrType::i64(), elements, index, 8);
     func->defining_instruction()->set_alias_class(kAliasTables);
     trapIf(b_.build_eq(func, i64(0)), Trap::SignatureMismatch);
+    const TypeInfo& expected = typeInfo(module_.types[in.index].id);
+    // The table's own type may say it all.
+    const ValType element = module_.tables[in.value].element;
+    if (isDeclaredRef(element) && isSubtypeId(typeIdOf(element), expected.id)) return func;
     Ir* typeId = loadFixed(IrType::i32(), func, offsetof(Func, typeId));
-    const uint32_t expected = batch_.compiled.signature(in.index)->id;
-    trapIf(b_.build_ne(typeId, i32(static_cast<int32_t>(expected))), Trap::SignatureMismatch);
+    Ir* wanted = i32(static_cast<int32_t>(expected.id));
+    Ir* differs = b_.build_ne(typeId, wanted);
+    if (expected.isFinal) {
+        trapIf(differs, Trap::SignatureMismatch);
+        return func;
+    }
+    IrBlock* search = newBlock();
+    IrBlock* found = newBlock();
+    b_.build_br_if(differs, search, found);
+    startBlock(search);
+    Ir* matches = helper("typeTest", IrType::i32(), {typeId, wanted});
+    b_.build_br_if(condition(matches), found, trapBlock(Trap::SignatureMismatch));
+    startBlock(found);
     return func;
 }
 
@@ -186,7 +201,6 @@ void FunctionLowering::lowerThrowRef() {
 // ---------------------------------------------------------------- Tables and globals
 
 void FunctionLowering::lowerTable(const Instr& in) {
-    const auto bitsOf = [&](Ir* v) { return v->type() == IrType::tagged() ? b_.build_bitcast_i64_tagged(v) : v; };
     const auto wide = [&](Ir* v) { return b_.build_zext_i64(v); };
     const auto index = [&](uint64_t v) { return i32(static_cast<int32_t>(v)); };
     const auto addressResult = [&](Ir* v) {

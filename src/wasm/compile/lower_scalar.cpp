@@ -13,6 +13,19 @@ namespace {
 
 constexpr uint32_t code(Op op) { return static_cast<uint32_t>(op); }
 
+// Whether `v` is the literal 1.0, which f32Bits and f64Bits make of its bits.
+bool isOne(const Ir* v) {
+    const brass::Instruction* cast = v->is_instruction() ? v->defining_instruction() : nullptr;
+    if (!cast) return false;
+    const bool single = cast->opcode() == brass::Opcode::bitcast_f32_i32;
+    if (!single && cast->opcode() != brass::Opcode::bitcast_f64_i64) return false;
+    const Ir* bits = cast->operand(0);
+    const brass::Instruction* literal = bits->is_instruction() ? bits->defining_instruction() : nullptr;
+    if (!literal) return false;
+    return single ? literal->opcode() == brass::Opcode::iconst_i32 && literal->imm_i32() == 0x3F800000
+                  : literal->opcode() == brass::Opcode::iconst_i64 && literal->imm_i64() == 0x3FF0000000000000;
+}
+
 }  // namespace
 
 Ir* FunctionLowering::compareInts(uint32_t relation, Ir* a, Ir* b) {
@@ -230,9 +243,14 @@ void FunctionLowering::lowerScalar(const Instr& in) {
         case Op::F32Sub:
         case Op::F64Sub: return push(b_.build_sub(a, b));
         case Op::I32Mul:
-        case Op::I64Mul:
+        case Op::I64Mul: return push(b_.build_mul(a, b));
         case Op::F32Mul:
-        case Op::F64Mul: return push(b_.build_mul(a, b));
+        case Op::F64Mul:
+            // brass takes x * 1 and x / 1 for x, which would leave a signalling
+            // NaN as it is. x - 0 is the same number and quiets one.
+            if (isOne(b)) return push(b_.build_sub(a, floatConst(a->type(), 0.0)));
+            if (isOne(a)) return push(b_.build_sub(b, floatConst(b->type(), 0.0)));
+            return push(b_.build_mul(a, b));
         case Op::I32DivS:
         case Op::I32DivU:
         case Op::I32RemS:
@@ -273,7 +291,9 @@ void FunctionLowering::lowerScalar(const Instr& in) {
         case Op::F32Sqrt:
         case Op::F64Sqrt: return push(b_.build_sqrt(a));
         case Op::F32Div:
-        case Op::F64Div: return push(b_.build_sdiv(a, b));
+        case Op::F64Div:
+            if (isOne(b)) return push(b_.build_sub(a, floatConst(a->type(), 0.0)));
+            return push(b_.build_sdiv(a, b));
         case Op::F32Min:
         case Op::F64Min: return push(floatMinMax(a, b, false));
         case Op::F32Max:

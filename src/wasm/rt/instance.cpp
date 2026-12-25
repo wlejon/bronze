@@ -1,7 +1,10 @@
 #include "runtime/exception.h"
 #include "runtime/gc.h"
+#include "runtime/rt_roots.h"
+#include "wasm/rt/cells.h"
 #include "wasm/rt/runtime.h"
 #include "wasm/rt/store.h"
+#include "wasm/type_registry.h"
 
 #include <algorithm>
 #include <cstring>
@@ -160,7 +163,7 @@ void Instance::link(std::span<const Extern> imports) {
         if (given.kind != import.kind) refuse(kindError(import.kind));
         switch (import.kind) {
             case ExternKind::Function: {
-                if (given.func->typeId != module_->functionSignature(import.index)->id) {
+                if (!isSubtypeId(given.func->typeId, module.types[module.functions[import.index].type].id)) {
                     refuse("imported function does not match the expected type");
                 }
                 held_.push_back(given.func->owner);
@@ -196,14 +199,16 @@ void Instance::link(std::span<const Extern> imports) {
                 if (global->isMutable() != declared.isMutable) {
                     refuse("imported global does not match the expected mutability");
                 }
-                if (global->type() != declared.type) refuse("imported global does not match the expected type");
+                const bool fits = declared.isMutable ? global->type() == declared.type
+                                                     : isSubtype(global->type(), declared.type);
+                if (!fits) refuse("imported global does not match the expected type");
                 globals_.push_back(global);
                 array<Slot*>(layout.importedGlobals)[import.index] = global->cell();
                 break;
             }
             case ExternKind::Tag: {
                 auto* tag = static_cast<TagObject*>(given.entity);
-                if (&tag->signature() != module_->signature(module.tags[import.index].type)) {
+                if (tag->typeId() != module.types[module.tags[import.index].type].id) {
                     refuse("imported tag does not match the expected type");
                 }
                 tags_.push_back(tag);
@@ -229,7 +234,7 @@ void Instance::define() {
         if (!needsFunc(i)) continue;
         Func& func = funcs_.emplace_back();
         func.signature = module_->functionSignature(i);
-        func.typeId = func.signature->id;
+        func.typeId = module.types[module.functions[i].type].id;
         func.index = i;
         func.instance = data_;
         func.code = module_->code(i);
@@ -239,7 +244,8 @@ void Instance::define() {
     }
 
     for (uint32_t i = module.importedTags; i < module.tags.size(); ++i) {
-        tags_.push_back(TagObject::create(module_->signature(module.tags[i].type)).get());
+        const uint32_t type = module.tags[i].type;
+        tags_.push_back(TagObject::create(module_->signature(type), module.types[type].id).get());
     }
     for (uint32_t i = 0; i < tags_.size(); ++i) array<TagObject*>(layout.tags)[i] = tags_[i];
 
@@ -266,37 +272,131 @@ void Instance::define() {
 
     for (uint32_t i = module.importedTables; i < module.tables.size(); ++i) {
         const Table& table = module.tables[i];
-        const Pinned<TableObject> made =
-            TableObject::create(table.element, table.limits, nullRefBits(table.element));
+        const uint64_t initial = table.hasInit ? evaluate(table.init).lo : nullRefBits(table.element);
+        const Pinned<TableObject> made = TableObject::create(table.element, table.limits, initial);
         if (!made) runtime::rtThrowRangeError("WebAssembly.Instance(): Out of memory: Cannot allocate Wasm table for new instance");
         tables_.push_back(made.get());
     }
     for (uint32_t i = 0; i < tables_.size(); ++i) array<TableData*>(layout.tables)[i] = tables_[i]->data();
 }
 
-// A constant expression runs no code and allocates nothing.
+// The values of a constant expression, its references kept over allocations.
+// `most` is as many as there can be.
+class Instance::ConstStack {
+public:
+    explicit ConstStack(uint32_t most) : references_(most) { slots_.reserve(most); }
+
+    void push(const Slot& value) { slots_.push_back({value, false}); }
+    void pushRef(ValType type, uint64_t bits) {
+        const bool tagged = isTaggedType(type);
+        if (tagged) references_.set(static_cast<uint32_t>(slots_.size()), Value(bits));
+        slots_.push_back({Slot::fromBits(bits), tagged});
+    }
+    size_t size() const { return slots_.size(); }
+    Slot at(size_t i) {
+        Slot value = slots_[i].value;
+        if (slots_[i].tagged) value.lo = references_.slots()[i].rawBits();
+        return value;
+    }
+    Slot top() { return at(slots_.size() - 1); }
+    void drop(size_t count) { slots_.resize(slots_.size() - count); }
+
+private:
+    struct Entry {
+        Slot value;
+        bool tagged;
+    };
+    std::vector<Entry> slots_;
+    runtime::RootedBlock references_;
+};
+
+void Instance::evaluateAggregate(const Instr& in, ConstStack& stack) const {
+    const FuncType& type = module_->module().types[in.index];
+    const ValType result = refTo(type.kind, type.id, false);
+    if (type.kind == TypeKind::Struct) {
+        const uint64_t cell = newStruct(type.id);
+        if (in.op == Op::StructNew) {
+            const auto count = static_cast<uint32_t>(typeInfo(type.id).fields.size());
+            const size_t first = stack.size() - count;
+            for (uint32_t i = 0; i < count; ++i) setField(Value(cell), i, stack.at(first + i));
+            stack.drop(count);
+        }
+        return stack.pushRef(result, cell);
+    }
+    const bool fixed = in.op == Op::ArrayNewFixed;
+    const uint32_t length = fixed ? static_cast<uint32_t>(in.value) : static_cast<uint32_t>(stack.top().lo);
+    if (!fixed) stack.drop(1);
+    const uint64_t cell = newArray(type.id, length);
+    if (fixed) {
+        const size_t first = stack.size() - length;
+        for (uint32_t i = 0; i < length; ++i) {
+            const Slot value = stack.at(first + i);
+            arrayFill(cell, i, value.lo, value.hi, 1);
+        }
+        stack.drop(length);
+    } else if (in.op == Op::ArrayNew) {
+        const Slot value = stack.top();
+        arrayFill(cell, 0, value.lo, value.hi, length);
+        stack.drop(1);
+    }
+    stack.pushRef(result, cell);
+}
+
+// The result's reference is good until the next allocation.
 Slot Instance::evaluate(const ConstExpr& expression) const {
     const Module& module = module_->module();
-    std::vector<Slot> stack;
+    ShadowStackFrame frame;
+    ConstStack stack(expression.count);
     auto binary = [&stack](auto apply) {
-        const uint64_t right = stack.back().lo;
-        stack.pop_back();
-        stack.back().lo = apply(stack.back().lo, right);
+        const uint64_t right = stack.top().lo;
+        stack.drop(1);
+        const uint64_t left = stack.top().lo;
+        stack.drop(1);
+        stack.push(Slot::fromBits(apply(left, right)));
     };
     auto wrapped = [](uint64_t v) { return v & 0xFFFFFFFFu; };
     for (const Instr& in : module.code(expression)) {
         switch (in.op) {
-            case Op::I32Const: stack.push_back(Slot::fromI32(static_cast<int32_t>(in.value))); break;
+            case Op::I32Const: stack.push(Slot::fromI32(static_cast<int32_t>(in.value))); break;
             case Op::I64Const:
             case Op::F32Const:
-            case Op::F64Const: stack.push_back(Slot::fromBits(in.value)); break;
-            case Op::V128Const: stack.push_back(Slot::fromV128(module.constV128s[in.index])); break;
-            case Op::GlobalGet: stack.push_back(*globalCell(in.index)); break;
-            case Op::RefNull: stack.push_back(Slot::fromBits(nullRefBits(in.type()))); break;
+            case Op::F64Const: stack.push(Slot::fromBits(in.value)); break;
+            case Op::V128Const: stack.push(Slot::fromV128(module.constV128s[in.index])); break;
+            case Op::GlobalGet:
+                if (isRefType(in.type())) {
+                    stack.pushRef(in.type(), globalCell(in.index)->lo);
+                } else {
+                    stack.push(*globalCell(in.index));
+                }
+                break;
+            case Op::RefNull: stack.pushRef(in.type(), nullRefBits(in.type())); break;
             case Op::RefFunc:
-                stack.push_back(Slot::fromBits(reinterpret_cast<uint64_t>(
+                stack.push(Slot::fromBits(reinterpret_cast<uint64_t>(
                     array<const Func*>(module_->layout().functions)[in.index])));
                 break;
+            case Op::StructNew:
+            case Op::StructNewDefault:
+            case Op::ArrayNew:
+            case Op::ArrayNewDefault:
+            case Op::ArrayNewFixed: evaluateAggregate(in, stack); break;
+            case Op::RefI31: {
+                const Value number = i31Value(stack.top().i32());
+                stack.drop(1);
+                stack.pushRef(ValType::I31Ref, number.rawBits());
+                break;
+            }
+            case Op::AnyConvertExtern: {
+                const uint64_t bits = internalize(stack.top().lo);
+                stack.drop(1);
+                stack.pushRef(ValType::AnyRef, bits);
+                break;
+            }
+            case Op::ExternConvertAny: {
+                const uint64_t bits = externalize(stack.top().lo);
+                stack.drop(1);
+                stack.pushRef(ValType::ExternRef, bits);
+                break;
+            }
             case Op::I32Add: binary([&](uint64_t a, uint64_t b) { return wrapped(a + b); }); break;
             case Op::I32Sub: binary([&](uint64_t a, uint64_t b) { return wrapped(a - b); }); break;
             case Op::I32Mul: binary([&](uint64_t a, uint64_t b) { return wrapped(a * b); }); break;
@@ -306,7 +406,7 @@ Slot Instance::evaluate(const ConstExpr& expression) const {
             default: break;  // End; the validator admits nothing else
         }
     }
-    return stack.back();
+    return stack.top();
 }
 
 void Instance::initialize() {

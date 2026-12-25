@@ -181,8 +181,8 @@ const Func* functionOf(Value value) {
     return reinterpret_cast<const Func*>(static_cast<uintptr_t>(env.rawBits()));
 }
 
-Pinned<HostFunction> importFunction(const Signature* signature, Rooted<Value>& target) {
-    return HostFunction::create(signature, &callImported, target.get());
+Pinned<HostFunction> importFunction(const Signature* signature, Rooted<Value>& target, uint32_t typeId) {
+    return HostFunction::create(signature, &callImported, target.get(), nullptr, nullptr, typeId);
 }
 
 }  // namespace bronze::wasm::api

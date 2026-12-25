@@ -1,8 +1,6 @@
 #include "wasm/function_decoder.h"
 
 #include <algorithm>
-#include <cstring>
-#include <iterator>
 #include <string>
 
 // The body as a whole and its control flow.
@@ -11,31 +9,26 @@ namespace bronze::wasm {
 
 namespace {
 
-constexpr ValType kValTypes[] = {
-    ValType::I32,  ValType::I64,     ValType::F32,       ValType::F64,
-    ValType::V128, ValType::FuncRef, ValType::ExternRef, ValType::ExnRef,
-};
-constexpr ValType kExnRef[] = {ValType::ExnRef};
+// What the catch clauses that hand on the exception give.
+constexpr ValType kCaught[] = {asNonNull(ValType::ExnRef)};
 
-// The type as a sequence of one, in static storage.
-std::span<const ValType> oneType(ValType t) {
-    const ValType* at = std::find(std::begin(kValTypes), std::end(kValTypes), t);
-    return {at, 1};
-}
-
-bool sameTypes(std::span<const ValType> a, std::span<const ValType> b) {
-    return a.size() == b.size() &&
-           (a.empty() || std::memcmp(a.data(), b.data(), a.size()) == 0);
+// Whether values of the types `a` serve where `b` are wanted.
+bool matchTypes(std::span<const ValType> a, std::span<const ValType> b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                      [](ValType x, ValType y) { return isSubtype(x, y); });
 }
 
 }  // namespace
 
 bool FunctionDecoder::decode(uint32_t function) {
     const Function& f = m_.functions[function];
+    const TypeNaming naming(m_);
     out_.clear();
     out_.function = function;
     out_.type = f.type;
     r_.emplace(m_.bytes.data(), f.body.offset, f.body.offset + f.body.size, error_);
+    r_->setTypes(&m_);
+    inits_.clear();
     functionResults_ = m_.results(f.type);
     stack_.clear();
     frames_.clear();
@@ -64,6 +57,7 @@ bool FunctionDecoder::decode(uint32_t function) {
 bool FunctionDecoder::locals(std::span<const ValType> params) {
     out_.paramCount = static_cast<uint32_t>(params.size());
     out_.locals.assign(params.begin(), params.end());
+    readable_.assign(params.size(), true);
     const uint32_t groups = r_->u32("local decls count");
     for (uint32_t i = 0; i < groups && r_->ok(); ++i) {
         const uint32_t at = r_->pos();
@@ -75,6 +69,7 @@ bool FunctionDecoder::locals(std::span<const ValType> params) {
                                               kMaxLocals));
         }
         out_.locals.insert(out_.locals.end(), n, type);
+        readable_.insert(readable_.end(), n, !isNonNull(type));
     }
     return r_->ok();
 }
@@ -199,18 +194,22 @@ bool FunctionDecoder::blockType(BlockType& out) {
     const uint32_t at = r_->pos();
     const int first = r_->peek();
     if (first >= 0 && (first & 0xC0) == 0x40) {
-        const uint8_t byte = r_->u8("block type");
-        if (byte == 0x40) return true;
-        if (!isValTypeByte(byte)) {
-            return r_->fail(at, formatMessage("invalid block type 0x%x",
-                                              static_cast<unsigned>(byte)));
+        if (first == 0x40) {
+            r_->u8("block type");
+            return true;
         }
-        out.results = oneType(static_cast<ValType>(byte));
+        if (!isValTypeByte(static_cast<uint8_t>(first))) {
+            return r_->fail(at, formatMessage("invalid block type 0x%x", static_cast<unsigned>(first)));
+        }
+        const ValType type = r_->valType();
+        if (!r_->ok()) return false;
+        out.results = {&out_.blockTypes.emplace_back(type), 1};
         return true;
     }
     const int64_t index = r_->s33("block type index");
     if (!r_->ok()) return false;
-    if (index < 0 || static_cast<uint64_t>(index) >= m_.types.size()) {
+    if (index < 0 || static_cast<uint64_t>(index) >= m_.types.size() ||
+        m_.types[static_cast<size_t>(index)].kind != TypeKind::Func) {
         return r_->fail(at, formatMessage("block type index %lld is not a signature definition",
                                           static_cast<long long>(index)));
     }
@@ -236,6 +235,7 @@ void FunctionDecoder::pushFrame(ControlKind kind, const BlockType& type) {
     Frame frame;
     frame.kind = kind;
     frame.height = static_cast<uint32_t>(stack_.size());
+    frame.firstInit = static_cast<uint32_t>(inits_.size());
     frame.params = type.params;
     frame.results = type.results;
     if (live_) {
@@ -291,8 +291,8 @@ bool FunctionDecoder::tryTable() {
         if (!label(frame)) return false;
         const std::span<const ValType> want = frames_[frame].labelTypes();
         const size_t carried = tagTypes.size() + (withRef ? 1 : 0);
-        if (want.size() != carried || !sameTypes(want.first(tagTypes.size()), tagTypes) ||
-            (withRef && !sameTypes(want.last(1), kExnRef))) {
+        if (want.size() != carried || !matchTypes(tagTypes, want.first(tagTypes.size())) ||
+            (withRef && !matchTypes(kCaught, want.last(1)))) {
             return r_->fail(at, formatMessage("catch clause %u does not match the types of its "
                                               "target label",
                                               i));
@@ -309,6 +309,10 @@ bool FunctionDecoder::tryTable() {
         out_.hasTry = true;
     }
     return true;
+}
+
+void FunctionDecoder::forgetInits(const Frame& frame) {
+    for (; inits_.size() > frame.firstInit; inits_.pop_back()) readable_[inits_.back()] = false;
 }
 
 bool FunctionDecoder::fallthrough(const Frame& frame) {
@@ -341,6 +345,7 @@ bool FunctionDecoder::elseArm() {
         frame.endTargeted = frame.endTargeted || live_;
     }
     live_ = frame.control != kNoIndex;
+    forgetInits(frame);
     frame.hasElse = true;
     frame.unreachable = false;
     stack_.resize(frame.height);
@@ -351,7 +356,7 @@ bool FunctionDecoder::end() {
     const Frame frame = frames_.back();
     if (!fallthrough(frame)) return false;
     const bool elseless = frame.kind == ControlKind::If && !frame.hasElse;
-    if (elseless && !sameTypes(frame.params, frame.results)) {
+    if (elseless && !matchTypes(frame.params, frame.results)) {
         return fail("if without else must have the same parameter and result types");
     }
     bool reachable = false;
@@ -363,6 +368,7 @@ bool FunctionDecoder::end() {
         c.endLocalWrite = static_cast<uint32_t>(out_.localWrites.size());
     }
     live_ = reachable;
+    forgetInits(frame);
     stack_.resize(frame.height);
     frames_.pop_back();
     if (frames_.empty()) {
@@ -447,16 +453,20 @@ bool FunctionDecoder::callFunction(bool tail) {
     return finishCall(type, tail);
 }
 
-bool FunctionDecoder::callIndirect(bool tail) {
+bool FunctionDecoder::typeIndex(uint32_t& out, TypeKind kind) {
     const uint32_t at = r_->pos();
-    cur_.index = r_->u32("signature index");
+    out = r_->u32("type index");
     if (!r_->ok()) return false;
-    if (cur_.index >= m_.types.size()) {
-        return r_->fail(at, formatMessage("invalid signature index: #%u", cur_.index));
-    }
+    if (out < m_.types.size() && m_.types[out].kind == kind) return true;
+    const char* what = kind == TypeKind::Func ? "signature" : kind == TypeKind::Struct ? "struct" : "array";
+    return r_->fail(at, formatMessage("invalid %s index: #%u", what, out));
+}
+
+bool FunctionDecoder::callIndirect(bool tail) {
+    if (!typeIndex(cur_.index, TypeKind::Func)) return false;
     uint32_t table = 0;
     if (!tableIndex(table)) return false;
-    if (m_.tables[table].element != ValType::FuncRef) {
+    if (!isFuncFamily(m_.tables[table].element)) {
         return fail(formatMessage("%s: table %u is of type %s, not a function table",
                                   opName(cur_.op), table, valTypeName(m_.tables[table].element)));
     }
@@ -470,7 +480,7 @@ bool FunctionDecoder::finishCall(uint32_t type, bool tail) {
     const std::span<const ValType> params = m_.params(type);
     const std::span<const ValType> results = m_.results(type);
     if (!checkTop(params, opName(cur_.op))) return false;
-    if (tail && !sameTypes(results, functionResults_)) {
+    if (tail && !matchTypes(results, functionResults_)) {
         return fail(formatMessage("%s: tail call type error", opName(cur_.op)));
     }
     dropTop(params.size());

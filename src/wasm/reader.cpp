@@ -4,7 +4,17 @@
 #include <cstdio>
 #include <utility>
 
+#include "wasm/type_registry.h"
+
 namespace bronze::wasm {
+
+namespace {
+
+bool isAbstractHeapByte(uint8_t b) {
+    return b >= typeBits(ValType::ExnRef) && b <= typeBits(ValType::NoExnRef);
+}
+
+}  // namespace
 
 std::string formatMessage(const char* format, ...) {
     va_list args;
@@ -129,6 +139,7 @@ ValType Reader::valType() {
     const uint32_t at = pos_;
     const uint8_t b = u8("value type");
     if (failed_) return ValType::Bottom;
+    if (b == kRefNullPrefix || b == kRefPrefix) return heapType(b == kRefNullPrefix);
     if (!isValTypeByte(b)) {
         fail(at, formatMessage("invalid value type 0x%x", static_cast<unsigned>(b)));
         return ValType::Bottom;
@@ -140,27 +151,44 @@ ValType Reader::refType() {
     const uint32_t at = pos_;
     const uint8_t b = u8("reference type");
     if (failed_) return ValType::Bottom;
-    if (!isRefType(static_cast<ValType>(b))) {
+    if (b == kRefNullPrefix || b == kRefPrefix) return heapType(b == kRefNullPrefix);
+    if (!isAbstractHeapByte(b)) {
         fail(at, formatMessage("invalid reference type 0x%x", static_cast<unsigned>(b)));
         return ValType::Bottom;
     }
     return static_cast<ValType>(b);
 }
 
-bool isValTypeByte(uint8_t byte) {
-    switch (static_cast<ValType>(byte)) {
-        case ValType::I32:
-        case ValType::I64:
-        case ValType::F32:
-        case ValType::F64:
-        case ValType::V128:
-        case ValType::FuncRef:
-        case ValType::ExternRef:
-        case ValType::ExnRef:
-            return true;
-        default:
-            return false;
+ValType Reader::heapType(bool nullable) {
+    const uint32_t at = pos_;
+    const int64_t code = s33("heap type");
+    if (failed_) return ValType::Bottom;
+    if (code < 0) {
+        // A type byte, read as the one-byte signed number it also is.
+        const int64_t byte = code + 0x80;
+        if (byte >= 0 && pos_ - at == 1 && isAbstractHeapByte(static_cast<uint8_t>(byte))) {
+            const auto type = static_cast<ValType>(byte);
+            return nullable ? type : asNonNull(type);
+        }
+        fail(at, formatMessage("invalid heap type %lld", static_cast<long long>(code)));
+        return ValType::Bottom;
     }
+    return declaredType(static_cast<uint32_t>(code), at, nullable);
+}
+
+ValType Reader::declaredType(uint32_t index, uint32_t at, bool nullable) {
+    if (index >= firstOpen_ && index - firstOpen_ < open_) return relativeRef(index - firstOpen_, nullable);
+    if (!types_ || index >= types_->types.size()) {
+        fail(at, formatMessage("type index %u is out of bounds", index));
+        return ValType::Bottom;
+    }
+    const FuncType& type = types_->types[index];
+    return refTo(type.kind, type.id, nullable);
+}
+
+bool isValTypeByte(uint8_t byte) {
+    return (byte >= typeBits(ValType::V128) && byte <= typeBits(ValType::I32)) || byte == kRefNullPrefix ||
+           byte == kRefPrefix || isAbstractHeapByte(byte);
 }
 
 bool isValidUtf8(const uint8_t* data, uint32_t size) {

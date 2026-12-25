@@ -387,11 +387,6 @@ void ensureErrorClasses() {
         FunctionHeader* fn = ctor.get().asObject<FunctionHeader>();
         fn->prototype = proto.get();
         fn->instance_shape = rtNewRootShape(proto.get());
-        // 20.5.6.2: a NativeError constructor's own [[Prototype]] is %Error%,
-        // which `Object.getPrototypeOf(TypeError) === Error` reads.
-        if (&cls != &g_errorClasses[0]) {
-            ctor.get().asObject<FunctionHeader>()->parent = g_errorClasses[0].constructor;
-        }
         cls.constructor = ctor.get();
         cls.prototype = proto.get();
     }

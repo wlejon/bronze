@@ -69,23 +69,38 @@ public:
             report(e.line, e.what());
             return std::move(result_);
         }
-        for (const Node& node : root.items) {
-            ShadowStackFrame frame;
-            try {
-                command(node);
-                ++result_.passed;
-            } catch (const Failure& f) {
-                report(node.line, std::string(node.head()) + ": " + f.why);
-            } catch (const TextError& e) {
-                report(e.line, std::string(node.head()) + ": " + e.what());
-            } catch (const Skipped&) {
-                ++result_.skipped;
-            }
+        if (!root.items.empty() && isField(root.items[0])) {
+            // The whole script is one module's fields.
+            counted(root.items[0], [&] { instantiateAs(std::string(), compile(root, 0)); });
+            return std::move(result_);
         }
+        for (const Node& node : root.items) counted(node, [&] { command(node); });
         return std::move(result_);
     }
 
 private:
+    static bool isField(const Node& node) {
+        static constexpr std::string_view kFields[] = {"type",  "rec",    "import", "func",  "table", "memory",
+                                                       "global", "export", "start",  "elem",  "data",  "tag"};
+        return std::find(std::begin(kFields), std::end(kFields), node.head()) != std::end(kFields);
+    }
+
+    // Does one command and counts how it went.
+    template <typename Body>
+    void counted(const Node& node, Body body) {
+        ShadowStackFrame frame;
+        try {
+            body();
+            ++result_.passed;
+        } catch (const Failure& f) {
+            report(node.line, std::string(node.head()) + ": " + f.why);
+        } catch (const TextError& e) {
+            report(e.line, std::string(node.head()) + ": " + e.what());
+        } catch (const Skipped&) {
+            ++result_.skipped;
+        }
+    }
+
     void report(uint32_t line, const std::string& what) {
         ++result_.failed;
         result_.failures.push_back(std::to_string(line) + ": " + what);
@@ -174,9 +189,10 @@ private:
         const bool isTrap = Store::current().isTrap(thrown.rawBits());
         const bool isException = exceptionOf(thrown) != nullptr;
         if (!runtime::rtErrorText(thrown, message)) message = "not an error";
-        if (isTrap) return Outcome::Trapped;
         if (isException) return Outcome::Threw;
+        // As a trap too, for no clause may catch it.
         if (message.find("Maximum call stack") != std::string::npos) return Outcome::Exhausted;
+        if (isTrap) return Outcome::Trapped;
         if (message.find("Import #") != std::string::npos) return Outcome::Unlinkable;
         // A segment out of bounds.
         if (message.find("WebAssembly.Instance():") != std::string::npos) return Outcome::Trapped;

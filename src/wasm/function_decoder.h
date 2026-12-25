@@ -2,6 +2,7 @@
 
 #include "wasm/module.h"
 #include "wasm/reader.h"
+#include "wasm/type_registry.h"
 
 #include <cstdint>
 #include <optional>
@@ -39,6 +40,8 @@ private:
         uint32_t control = kNoIndex;
         // The last br_table that named the frame.
         uint32_t brTable = 0;
+        // What inits_ held at its start.
+        uint32_t firstInit = 0;
         std::span<const ValType> params;
         std::span<const ValType> results;
 
@@ -72,6 +75,30 @@ private:
     bool finishCall(uint32_t type, bool tail);
     // The rest of the frame is dead.
     void transfer();
+    // Forgets which locals the frame's code has set.
+    void forgetInits(const Frame& frame);
+    // The index of a declared type of the kind.
+    bool typeIndex(uint32_t& out, TypeKind kind);
+
+    // function_gc.cpp
+    // Whether `op` is one of its instructions is for `special` to know.
+    bool gc(Op op);
+    bool callRef(bool tail);
+    bool branchOnNull(bool branchIfNull);
+    bool branchOnCast(bool branchIfFails);
+    bool structOp(Op op);
+    bool arrayOp(Op op);
+    bool newArray(Op op);
+    bool initArray(Op op);
+    bool castOp(Op op);
+    // Checks the label's types but the last against the stack, takes the
+    // branch and leaves those types, then `result`.
+    bool branchKeeping(uint32_t frame, size_t kept, ValType result);
+    // Pops a reference of any type.
+    bool popRef(uint32_t position, uint32_t need, ValType& out);
+    ValType declaredRef(uint32_t type, bool nullable) const {
+        return refTo(m_.types[type].kind, m_.types[type].id, nullable);
+    }
 
     // function_ops.cpp
     bool simple(const OpInfo& info);
@@ -115,6 +142,10 @@ private:
     std::span<const ValType> functionResults_;
     std::vector<ValType> stack_;
     std::vector<Frame> frames_;
+    // Per local, whether it may be read: a local that cannot be null has no
+    // value before it is set. inits_ are those set so far, by frame.
+    std::vector<bool> readable_;
+    std::vector<uint32_t> inits_;
     // The instruction being decoded.
     Instr cur_;
     // Whether the current point is reachable from the function's entry. Dead

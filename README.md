@@ -26,8 +26,9 @@ bronze eval "2 + 2"          # evaluate an expression on the fly
 - **Host embedding:** embed via C11 (`<bronze/bronze_c_api.h>`) or C++20 (`src/embed`), link objects (`--emit-obj --host-globals`), load shared modules (`--emit-shared`), or build/load profile-guided modules in process (`eval::buildModule` / `eval::loadModule`).
 - **Shared memory & TypeScript:** process-wide `SharedArrayBuffer` and `Atomics.wait`/`notify`/`waitAsync` across workers. `.ts`/`.mts`/`.cts` erase types and transform enums, namespaces, and parameter properties; `.js` keeps strict JS grammar while accepting plain type annotations as hints.
 - **JSX & decorators:** `.jsx` and `.tsx` compile with the automatic runtime (`<package>/jsx-runtime`) or the classic one (`React.createElement`), chosen by `tsconfig.json`, by `@jsx*` pragma comments, or by `--jsx`. Standard decorators and auto-accessors work in every file; `experimentalDecorators` and `emitDecoratorMetadata` select TypeScript's own.
-- **Modules as npm ships them:** `node_modules` with `exports` and `imports` maps, conditions, patterns and self references; CommonJS files beside ES modules, `require` of either included; `with { type: "json" | "text" | "bytes" }`; `import.meta.url`, `filename`, `dirname`, `main` and `resolve`. The nearest `tsconfig.json` or `jsconfig.json` gives `paths`, `baseUrl`, `extends`, `resolveJsonModule`, `useDefineForClassFields` and the JSX settings. Node's built-in modules are not provided; an import map entry can stand for one.
+- **Modules as npm ships them:** `node_modules` with `exports` and `imports` maps, conditions, patterns and self references; packages without `exports` by their `browser`, `module` (for an import) and `main` fields, a `browser` map's replacements and `false` entries included; CommonJS files beside ES modules, `require` of either included, with TypeScript's `import x = require("y")` and `export =`; `with { type: "json" | "text" | "bytes" }`, where one file may be imported in several ways; `import.meta.url`, `filename`, `dirname`, `main` and `resolve` (of a package's name too, in programs run in memory). The nearest `tsconfig.json` or `jsconfig.json` gives `paths`, `baseUrl`, `extends`, `resolveJsonModule`, `useDefineForClassFields` and the JSX settings. Node's built-in modules are not provided; an import map entry can stand for one.
 - **Source maps:** a script's `sourceMappingURL`, inline or beside the file, is read when an error's stack or a profile first names a position in it.
+- **Debugger:** `bronze debug` serves the Debug Adapter Protocol for an editor (`editors/vscode-bronze` for VS Code), or prints what a program holds where it is told to stop. Breakpoints with conditions, logs and tables of what a line saw; stepping; stacks that go on through waiting `async` functions; variables read, set and evaluated in any frame; stops on exceptions and on writes to a property. Hosts use `src/embed/embed_debug.h`. Only code compiled while a debugger is attached has checks in it; everything else runs as it always does.
 - **WebAssembly (`src/wasm`):** the `WebAssembly` namespace in every realm, compiled to native code by Brass, with shared memories, exceptions, tail calls, SIMD, memory64 and `wasm:js-string` builtins; `import { f } from "./file.wasm"` works as well.
 - **Static verification & equivalence proving (`src/check`):** `bronze check` finds null/div-by-zero/bounds/determinism hazards, and `bronze prove-equiv` formally compares function pairs over Brass's `BVSolver`. See [docs/verification.md](docs/verification.md).
 
@@ -42,6 +43,8 @@ The performance target is concrete: harvest-guided AOT output beats Node.js on t
 ```
 bronze run   <entry.js>                   run JS directly in memory via JIT
 bronze eval  <code> (or -e <code>)        evaluate JS code via JIT
+bronze debug <flags> <entry.js> [args]    run it and print what it holds at a place
+bronze debug                              debug adapter for editors, on stdin and stdout
 bronze build <entry.js> -o <exe>          compile to a native program
 bronze build <entry.js> -o <obj> --emit-obj --host-globals <manifest>
 bronze build <entry.js> -o <lib> --emit-shared
@@ -57,6 +60,30 @@ bronze lex / bronze parse / bronze version
 ```
 
 `run` (ahead of the file), `build`, `types` and `il` also take `--tsconfig <path>`, `--jsx automatic|classic`, `--jsx-import-source <package>`, `--jsx-factory <name>`, `--jsx-fragment <name>`, `--conditions <a,b>` and `--development`, which selects the `development` condition, `NODE_ENV` and JSX runtime in packages.
+
+### Looking inside a running program
+
+```bash
+bronze debug --break "app.js:12?count > 3" app.js     # each stop: the stack and the variables
+bronze debug --record app.js:12 app.js                # a table: what line 12 read and wrote, every time
+bronze debug --record "app.js:12=x,y.length" app.js   # a table of these expressions
+bronze debug --log "app.js:12=x is {x}" app.js        # a line of text each time
+bronze debug --break parseHeader app.js               # on entry to a function
+bronze debug --script steps.json                      # a list of steps
+```
+
+Exceptions nothing catches stop as well (`--exceptions none|uncaught|all`). A script of steps is JSON; the steps are taken in order, over as many stops as they last:
+
+```json
+{
+  "program": "app.js",
+  "breakpoints": [{ "file": "app.js", "line": 12, "condition": "count > 3" }],
+  "steps": ["locals", "next", { "eval": "items.length" }, { "until": "total > 10" },
+            { "set": "total", "to": "0" }, { "watch": "state.mode" }, "continue", "stack"]
+}
+```
+
+A breakpoint has `file` and `line` or a `function`, and may have `column`, `condition`, `ignore`, `log`, `record` (`true` or a list of expressions) and `maxRows`. The other steps are `in`, `out` and `source`; the other members `args`, `stopOnEntry`, `maxStops` and `exceptions`.
 
 ## Getting & Building
 

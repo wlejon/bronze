@@ -27,6 +27,10 @@ bronze_add_module(embed
         embed_access.cpp
         embed_access_path.cpp
         embed_compartment.cpp
+        embed_debug.cpp
+        embed_debug_paused.cpp
+        embed_debug_prelude.cpp
+        embed_debug_thread.cpp
     DEPS
         runtime
         abi

@@ -2,12 +2,15 @@ bronze_add_module(wasm
     SOURCES
         opcodes.cpp
         reader.cpp
+        type_registry.cpp
         module.cpp
         module_decoder.cpp
+        module_types.cpp
         module_segments.cpp
         names.cpp
         function_decoder.cpp
         function_ops.cpp
+        function_gc.cpp
     TEST_SOURCES
         wasm_tests.cpp
 )
@@ -31,6 +34,7 @@ bronze_add_module(wasm_text
 bronze_add_module(wasm_rt
     SOURCES
         rt/signature.cpp
+        rt/cells.cpp
         rt/store.cpp
         rt/memory.cpp
         rt/objects.cpp
@@ -39,6 +43,7 @@ bronze_add_module(wasm_rt
         compile/lower.cpp
         compile/lower_control.cpp
         compile/lower_calls.cpp
+        compile/lower_gc.cpp
         compile/lower_scalar.cpp
         compile/lower_memory.cpp
         compile/lower_simd.cpp

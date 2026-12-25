@@ -11,6 +11,7 @@ bronze_add_module(eval
         code_cache_trim.cpp
         code_cache_native.cpp
         bronze_c_api.cpp
+        debug_eval.cpp
     DEPS
         lex
         parse
@@ -34,6 +35,7 @@ bronze_add_module(eval
         profiler_loader_tests.cpp
         threads_ending_tests.cpp
         selfhosted_objects_tests.cpp
+        debug_tests.cpp
     TEST_DEPS
         codegen_brass
 )

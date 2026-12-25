@@ -148,6 +148,7 @@ if(BRONZE_INSTALL)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_access.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_bind.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_clone.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_debug.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_fast_call.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_gc.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_handle.h"
@@ -160,6 +161,9 @@ if(BRONZE_INSTALL)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_value.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_wasm.h"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/embed")
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/support/debug_script.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/support")
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/compartment.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/host_globals.h"

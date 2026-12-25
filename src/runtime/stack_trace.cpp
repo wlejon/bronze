@@ -413,6 +413,7 @@ std::unordered_map<std::string, std::vector<SourceSpan>>& sourceSpans() {
     static auto* spans = new std::unordered_map<std::string, std::vector<SourceSpan>>();
     return *spans;
 }
+}  // namespace
 
 void toSourceSpan(std::string& file, uint32_t& line, uint32_t& col) {
     if (!g_haveSpans.load(std::memory_order_acquire)) return;
@@ -429,7 +430,6 @@ void toSourceSpan(std::string& file, uint32_t& line, uint32_t& col) {
     line = in->fileLine + (line - in->line);
     file = std::string(in->file);
 }
-}  // namespace
 
 void setSourceSpans(const std::string& unit, std::vector<SourceSpan> spans) {
     std::unique_lock lock(g_spansMutex);

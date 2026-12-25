@@ -8,6 +8,7 @@
 #include "wasm/rt/helpers.h"
 #include "wasm/rt/runtime.h"
 #include "wasm/rt/store.h"
+#include "wasm/type_registry.h"
 
 #include <algorithm>
 #include <memory>
@@ -43,6 +44,10 @@ const char* trapMessage(Trap trap) {
         case Trap::ElementSegmentOutOfBounds: return "element segment out of bounds";
         case Trap::RethrowNull: return "rethrowing null value";
         case Trap::WaitNotAllowed: return "Atomics.wait cannot be called in this context";
+        case Trap::NullReference: return "dereferencing a null pointer";
+        case Trap::IllegalCast: return "illegal cast";
+        case Trap::ArrayOutOfBounds: return "array element access out of bounds";
+        case Trap::ArrayTooLarge: return "requested new array is too large";
     }
     return "unreachable";
 }
@@ -66,7 +71,7 @@ constexpr uint64_t kMaxTableSize = 10'000'000;
 void visitSlot(EdgeVisitor& visitor, ValType type, uint64_t* bits) {
     if (isTaggedType(type)) {
         visitor.value(bits);
-    } else if (type == ValType::FuncRef && *bits != 0) {
+    } else if (isFuncFamily(type) && *bits != 0) {
         visitor.entity(reinterpret_cast<const Func*>(*bits)->owner);
     }
 }
@@ -119,8 +124,9 @@ void GlobalObject::visitEdges(EdgeVisitor& visitor) {
     }
 }
 
-Pinned<TagObject> TagObject::create(const Signature* signature) {
-    return Store::current().adopt(new TagObject(signature));
+Pinned<TagObject> TagObject::create(const Signature* signature, uint32_t typeId) {
+    if (typeId == kNoIndex) typeId = plainFunctionType(signature->params, signature->results);
+    return Store::current().adopt(new TagObject(signature, typeId));
 }
 
 // ---------------------------------------------------------------- Functions
@@ -129,7 +135,7 @@ const Signature& HostCall::signature() const { return *function_.func_.signature
 void* HostCall::user() const { return function_.user_; }
 
 Pinned<HostFunction> HostFunction::create(const Signature* signature, HostCallback callback, Value target,
-                                          void* user, void (*freeUser)(void*)) {
+                                          void* user, void (*freeUser)(void*), uint32_t typeId) {
     ShadowStackFrame frame;
     Rooted<Value> targetRoot{target};
     if (!signature->host.load(std::memory_order_acquire)) compileSignatureThunks({&signature, 1});
@@ -142,7 +148,7 @@ Pinned<HostFunction> HostFunction::create(const Signature* signature, HostCallba
     made->target_ = targetRoot.get().rawBits();
     made->instance_ = {store.context(), made};
     Func& func = made->func_;
-    func.typeId = signature->id;
+    func.typeId = typeId != kNoIndex ? typeId : plainFunctionType(signature->params, signature->results);
     func.index = kNoIndex;
     func.instance = &made->instance_;
     func.code = signature->host.load(std::memory_order_acquire);

@@ -43,19 +43,4 @@ constexpr std::array<OpInfo, kOpTableSize> buildOpTable() {
 
 constinit const std::array<OpInfo, kOpTableSize> kOpTable = buildOpTable();
 
-const char* valTypeName(ValType t) {
-    switch (t) {
-        case ValType::I32: return "i32";
-        case ValType::I64: return "i64";
-        case ValType::F32: return "f32";
-        case ValType::F64: return "f64";
-        case ValType::V128: return "v128";
-        case ValType::FuncRef: return "funcref";
-        case ValType::ExternRef: return "externref";
-        case ValType::ExnRef: return "exnref";
-        case ValType::Bottom: break;
-    }
-    return "<bot>";
-}
-
 }  // namespace bronze::wasm

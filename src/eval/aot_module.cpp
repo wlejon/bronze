@@ -20,6 +20,7 @@
 #include "codegen-brass/cold_companion.h"
 #include "codegen-brass/module_image.h"
 #include "embed/embed.h"
+#include "embed/embed_debug.h"
 #include "embed/embed_native.h"
 #include "eval/code_cache.h"
 #include "eval/eval_internal.h"
@@ -261,6 +262,10 @@ ModuleBuildResult buildModule(std::string_view source, const EvalOptions& option
 
 LoadedModule loadModule(std::string_view source, const EvalOptions& options, const std::string& recordPath) {
     LoadedModule out;
+    if (embed::debug::attached()) {
+        out.why = "a debugger is attached, and a module built ahead of time cannot be debugged";
+        return out;
+    }
     DiagnosticSink diags;
     detail::CompileInputs in;
     if (!detail::gatherInputs(options, in, diags, /*keyOnly=*/true)) {

@@ -29,7 +29,7 @@ enum class Imm : uint8_t {
 
 // Stands in OpInfo::params for the memory's address type (i32, or i64 for a
 // 64-bit memory).
-inline constexpr ValType kAddressOperand = static_cast<ValType>(1);
+inline constexpr ValType kAddressOperand = static_cast<ValType>(0xFF);
 
 // What an instruction's opcode alone says of it. For Imm::Special the operand
 // and result fields are empty.

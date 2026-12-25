@@ -64,8 +64,21 @@ public:
     // A length-prefixed UTF-8 name.
     ByteRange name(const char* what);
 
+    // The module whose declared types an index names. While one of its groups is
+    // read, the indices [firstOpen, firstOpen + open) are the group's members,
+    // which come out as relativeRefs.
+    void setTypes(const Module* source, uint32_t firstOpen = 0, uint32_t open = 0) {
+        types_ = source;
+        firstOpen_ = firstOpen;
+        open_ = open;
+    }
+
     ValType valType();
     ValType refType();
+    // A heap type, as the reference to it.
+    ValType heapType(bool nullable);
+    // A declared type by its index, as the reference to it.
+    ValType declaredType(uint32_t index, uint32_t at, bool nullable);
 
     // The next byte without taking it, or -1 at the end.
     int peek() const { return pos_ < end_ ? data_[pos_] : -1; }
@@ -79,12 +92,19 @@ private:
     uint32_t pos_;
     uint32_t end_;
     CompileError* error_;
+    const Module* types_ = nullptr;
+    uint32_t firstOpen_ = 0;
+    uint32_t open_ = 0;
     bool failed_ = false;
 };
 
 bool isValidUtf8(const uint8_t* data, uint32_t size);
 
-// Whether `byte` encodes a value type.
+// Whether `byte` begins a value type.
 bool isValTypeByte(uint8_t byte);
+
+// The bytes before a heap type that make a nullable and a non-null reference.
+inline constexpr uint8_t kRefNullPrefix = 0x63;
+inline constexpr uint8_t kRefPrefix = 0x64;
 
 }  // namespace bronze::wasm

@@ -1,0 +1,10 @@
+TypeError true true false true
+RangeError true true false true
+SyntaxError true true false true
+ReferenceError true true false true
+EvalError true true false true
+URIError true true false true
+AggregateError true true false true
+true
+true function
+true true

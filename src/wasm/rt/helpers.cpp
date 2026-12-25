@@ -5,6 +5,7 @@
 #include "runtime/exception.h"
 #include "runtime/gc.h"
 #include "runtime/rt_roots.h"
+#include "wasm/rt/cells.h"
 #include "wasm/rt/runtime.h"
 #include "wasm/rt/store.h"
 
@@ -218,6 +219,21 @@ std::span<const Helper> runtimeHelpers() {
         {"vectorShuffle", address(&vectorShuffle), HelperKind::NoCollect},
         {"vectorSwizzle", address(&vectorSwizzle), HelperKind::NoCollect},
         {"interruptPoll", address(&bronze_interrupt_poll), HelperKind::Collects},
+        {"newStruct", address(&newStruct), HelperKind::Collects},
+        {"newArray", address(&newArray), HelperKind::Collects},
+        {"newArrayData", address(&newArrayData), HelperKind::Collects},
+        {"newArrayElem", address(&newArrayElem), HelperKind::Collects},
+        {"storeRef", address(&storeRef), HelperKind::NoCollect},
+        {"storeFunc", address(&storeFunc), HelperKind::NoCollect},
+        {"arrayFill", address(&arrayFill), HelperKind::Collects},
+        {"arrayCopy", address(&arrayCopy), HelperKind::Collects},
+        {"arrayInitData", address(&arrayInitData), HelperKind::Collects},
+        {"arrayInitElem", address(&arrayInitElem), HelperKind::Collects},
+        {"refTest", address(&refTest), HelperKind::NoCollect},
+        {"funcTest", address(&funcTest), HelperKind::NoCollect},
+        {"typeTest", address(&typeTest), HelperKind::NoCollect},
+        {"externalize", address(&externalize), HelperKind::Collects},
+        {"internalize", address(&internalize), HelperKind::NoCollect},
     };
     return helpers;
 }

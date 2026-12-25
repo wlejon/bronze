@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 // The thread's entities and what the collector is told of them. Internal to
@@ -64,6 +65,11 @@ public:
     }
     static void destroyException(void* exception);
 
+    // The object JS code sees for a struct or array, made when there is none.
+    Value objectForCell(Value cell);
+    // The struct or array such an object stands for, or undefined.
+    static Value cellOfObject(Value object);
+
     // The errors traps made, the newest few: the ones no catch clause of
     // WebAssembly sees, however far JS code carried them before.
     void noteTrap(Value error);
@@ -86,12 +92,27 @@ private:
     class Strong;
     class Ephemerons;
 
+    // An object for a cell. The object keeps the cell, not the other way round:
+    // it is frozen, so once JS code has let go of it another is as good.
+    struct CellObject {
+        uint64_t object = 0;
+        uint64_t cell = 0;
+        uint32_t position = 0;
+    };
+    static void destroyCellObject(void* object);
+
     void adoptEntity(Entity* entity);
     static void destroyEntity(void* entity);
     void trace(brass::gc::Tracer& tracer);
 
     std::vector<Entity*> entities_;
     std::vector<ExceptionData*> exceptions_;
+    std::vector<CellObject*> cellObjects_;
+    // Those by their cell's bits, made anew once a collection has moved objects
+    // or one of them is gone.
+    std::unordered_map<uint64_t, CellObject*> objectByCell_;
+    uint64_t objectsEpoch_ = 0;
+    bool objectsStale_ = false;
     // The current collection's ephemerons. Their keys and copied values live
     // here, one pair to each, because a dead key overwrites both.
     std::vector<Edge> edges_;

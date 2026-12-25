@@ -1,0 +1,70 @@
+{
+  "name": "vscode-bronze",
+  "displayName": "bronze",
+  "description": "Debugs JavaScript and TypeScript programs run by bronze.",
+  "version": "0.1.0",
+  "publisher": "bronze",
+  "license": "MIT",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Debuggers"],
+  "main": "./extension.js",
+  "activationEvents": ["onDebugResolve:bronze", "onDebugDynamicConfigurations:bronze"],
+  "contributes": {
+    "configuration": {
+      "title": "bronze",
+      "properties": {
+        "bronze.path": {
+          "type": "string",
+          "default": "bronze",
+          "description": "The bronze executable."
+        }
+      }
+    },
+    "breakpoints": [
+      { "language": "javascript" },
+      { "language": "javascriptreact" },
+      { "language": "typescript" },
+      { "language": "typescriptreact" }
+    ],
+    "debuggers": [
+      {
+        "type": "bronze",
+        "label": "bronze",
+        "languages": ["javascript", "javascriptreact", "typescript", "typescriptreact"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": { "type": "string", "description": "The file to run." },
+              "args": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "What the program is given on its command line."
+              },
+              "cwd": { "type": "string", "description": "The directory to run it in." },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Stop at the first statement."
+              },
+              "bronzeArgs": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Settings for the compiler: --tsconfig, --jsx, --conditions, --development."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "bronze",
+            "request": "launch",
+            "name": "Debug this file with bronze",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}"
+          }
+        ]
+      }
+    ]
+  }
+}

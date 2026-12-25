@@ -17,9 +17,11 @@
 //   (i64 instance, parameters...) -> first result
 //
 // `instance` is Func::instance. i32, i64, f32 and f64 travel as themselves, a
-// funcref as the `const Func*` in an i64 (0 for null), an externref or exnref
-// as the bits of a JS value in a `tagged` (which is what lets the collector
-// find and update it in a frame), and a v128 parameter as two i64. The results
+// function reference as the `const Func*` in an i64 (0 for null), any other
+// reference as the bits of a JS value in a `tagged` (which is what lets the
+// collector find and update it in a frame), and a v128 parameter as two i64.
+// An i31 is its number, and a struct or array its cell (type_registry.h), which
+// JS code never gets: it sees the object externalize() makes. The results
 // after the first are left in ThreadContext::results, each at its own index; a
 // function whose first result is a v128 returns nothing and leaves all of them
 // there. The caller reads them before anything else runs.
@@ -55,16 +57,22 @@ struct alignas(16) Slot {
 };
 static_assert(sizeof(Slot) == 16);
 
-// A null externref is JS null; a null exnref is the hole, which no JS code can
-// throw.
+// A null of the extern and any families is JS null; a null exnref is the hole,
+// which no JS code can throw.
 inline constexpr uint64_t kNullExternBits = 0xFFFF000000000002ull;
 inline constexpr uint64_t kNullExnBits = 0xFFFF000000000007ull;
 
 constexpr uint64_t nullRefBits(ValType t) {
-    return t == ValType::ExternRef ? kNullExternBits : t == ValType::ExnRef ? kNullExnBits : 0;
+    switch (familyOf(t)) {
+        case RefFamily::Extern:
+        case RefFamily::Any: return kNullExternBits;
+        case RefFamily::Exn: return kNullExnBits;
+        default: return 0;
+    }
 }
-// Whether values of the type are JS values the collector must see.
-constexpr bool isTaggedType(ValType t) { return t == ValType::ExternRef || t == ValType::ExnRef; }
+// Whether values of the type are JS values the collector must see: every
+// reference but a function's.
+constexpr bool isTaggedType(ValType t) { return isRefType(t) && !isFuncFamily(t); }
 
 class Entity;
 class Instance;
@@ -87,7 +95,7 @@ struct ThreadContext {
 // A function reference's target. It is owned by the Instance that defines it
 // or by a HostFunction, and never moves.
 struct Func {
-    uint32_t typeId = 0;  // Signature::id
+    uint32_t typeId = 0;  // of its declared type (type_registry.h)
     uint32_t index = 0;   // in the defining module's function index space
     void* instance = nullptr;
     const void* code = nullptr;
@@ -158,8 +166,12 @@ enum class Trap : uint32_t {
     ElementSegmentOutOfBounds,
     RethrowNull,
     WaitNotAllowed,
+    NullReference,
+    IllegalCast,
+    ArrayOutOfBounds,
+    ArrayTooLarge,
 };
-inline constexpr uint32_t kTrapCount = 13;
+inline constexpr uint32_t kTrapCount = 17;
 
 // V8's message for the trap.
 const char* trapMessage(Trap trap);

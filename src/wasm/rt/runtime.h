@@ -92,6 +92,10 @@ public:
     Value wrapper() const { return Value(wrapper_); }
     void setWrapper(Value object) { wrapper_ = object.rawBits(); }
 
+    // The JS value that stands for the entity: what the JS heap holds it by. No
+    // JS code may get it.
+    Value anchor() const { return Value(anchor_); }
+
     // Counts of C++ holders; Pinned<> is the usual way.
     void retain() { ++pins_; }
     void release() { --pins_; }
@@ -272,14 +276,18 @@ private:
 
 class TagObject final : public Entity {
 public:
-    static Pinned<TagObject> create(const Signature* signature);
+    // `typeId` as HostFunction::create has it.
+    static Pinned<TagObject> create(const Signature* signature, uint32_t typeId = kNoIndex);
     // The payload's types are its parameters.
     const Signature& signature() const { return *signature_; }
+    uint32_t typeId() const { return typeId_; }
 
 private:
     friend class Store;
-    explicit TagObject(const Signature* signature) : Entity(Kind::Tag), signature_(signature) {}
+    TagObject(const Signature* signature, uint32_t typeId)
+        : Entity(Kind::Tag), signature_(signature), typeId_(typeId) {}
     const Signature* signature_;
+    uint32_t typeId_;
 };
 
 // ---------------------------------------------------------------- Functions
@@ -322,8 +330,11 @@ public:
     // JS value kept with it, the imported callable for the JS API's use.
     // `user` is passed through; `freeUser`, if given, gets it when the function
     // dies, inside a collection, so it may not touch the JS heap.
+    // `typeId` is the function's declared type (type_registry.h); kNoIndex is
+    // the plain one of the signature.
     static Pinned<HostFunction> create(const Signature* signature, HostCallback callback, Value target,
-                                       void* user = nullptr, void (*freeUser)(void*) = nullptr);
+                                       void* user = nullptr, void (*freeUser)(void*) = nullptr,
+                                       uint32_t typeId = kNoIndex);
 
     const Func* func() const { return &func_; }
     Value target() const { return Value(target_); }
@@ -408,7 +419,9 @@ private:
     void link(std::span<const Extern> imports);
     void define();
     void initialize();
+    class ConstStack;
     Slot evaluate(const ConstExpr& expression) const;
+    void evaluateAggregate(const Instr& in, ConstStack& stack) const;
     Slot* globalCell(uint32_t index) const;
     template <typename T>
     T* array(uint32_t offset) const {

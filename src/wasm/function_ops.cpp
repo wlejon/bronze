@@ -68,7 +68,7 @@ bool FunctionDecoder::popAny(uint32_t position, uint32_t need, ValType& out) {
 bool FunctionDecoder::pop(ValType expected, uint32_t position, uint32_t need) {
     ValType got = ValType::Bottom;
     if (!popAny(position, need, got)) return false;
-    if (got == expected || got == ValType::Bottom) return true;
+    if (isSubtype(got, expected)) return true;
     return fail(formatMessage("%s[%u] expected type %s, found type %s", opName(cur_.op), position,
                               valTypeName(expected), valTypeName(got)));
 }
@@ -79,7 +79,7 @@ bool FunctionDecoder::checkTop(std::span<const ValType> types, const char* what)
     const size_t want = types.size();
     if (want == 0) return true;
     if (have >= want &&
-        std::memcmp(stack_.data() + (stack_.size() - want), types.data(), want) == 0) {
+        std::memcmp(stack_.data() + (stack_.size() - want), types.data(), want * sizeof(ValType)) == 0) {
         return true;
     }
     if (have < want && !frame.unreachable) {
@@ -90,7 +90,7 @@ bool FunctionDecoder::checkTop(std::span<const ValType> types, const char* what)
     const size_t known = std::min(have, want);
     for (size_t i = want - known; i < want; ++i) {
         const ValType got = stack_[stack_.size() - want + i];
-        if (got != types[i] && got != ValType::Bottom) {
+        if (!isSubtype(got, types[i])) {
             return fail(formatMessage("type error in %s[%u] (expected %s, got %s)", what,
                                       static_cast<uint32_t>(i), valTypeName(types[i]),
                                       valTypeName(got)));
@@ -143,7 +143,7 @@ bool FunctionDecoder::memoryImmediate(const OpInfo& info) {
                                           info.imm == Imm::AtomicMemory ? "" : "maximum ",
                                           static_cast<unsigned>(info.arg), align));
     }
-    cur_.aux = static_cast<uint8_t>(align);
+    cur_.aux = align;
     cur_.value = m_.memories[cur_.index].limits.is64 ? r_->u64("offset") : r_->u32("offset");
     return r_->ok();
 }
@@ -267,7 +267,7 @@ bool FunctionDecoder::select(bool typed) {
         }
         type = first == ValType::Bottom ? second : first;
     }
-    cur_.aux = static_cast<uint8_t>(type);
+    cur_.setType(type);
     emit();
     return push(type);
 }
@@ -280,9 +280,17 @@ bool FunctionDecoder::localOp(Op op) {
         return r_->fail(at, formatMessage("invalid local index: %u", cur_.index));
     }
     const ValType type = out_.locals[cur_.index];
-    cur_.aux = static_cast<uint8_t>(type);
-    if (op != Op::LocalGet) {
+    cur_.setType(type);
+    if (op == Op::LocalGet) {
+        if (!readable_[cur_.index]) {
+            return r_->fail(at, formatMessage("uninitialized non-defaultable local: %u", cur_.index));
+        }
+    } else {
         if (!pop(type, 0, 1)) return false;
+        if (!readable_[cur_.index]) {
+            readable_[cur_.index] = true;
+            inits_.push_back(cur_.index);
+        }
         if (live_) {
             out_.localWrites.push_back({static_cast<uint32_t>(out_.code.size()), cur_.index});
         }
@@ -299,7 +307,7 @@ bool FunctionDecoder::globalOp(Op op) {
         return r_->fail(at, formatMessage("Invalid global index: %u", cur_.index));
     }
     const Global& global = m_.globals[cur_.index];
-    cur_.aux = static_cast<uint8_t>(global.type);
+    cur_.setType(global.type);
     if (op == Op::GlobalGet) {
         emit();
         return push(global.type);
@@ -318,7 +326,7 @@ bool FunctionDecoder::tableOp(Op op) {
         if (!elementIndex() || !tableIndex(table)) return false;
         cur_.value = table;
         const ValType type = m_.elements[cur_.index].type;
-        if (type != m_.tables[table].element) {
+        if (!isSubtype(type, m_.tables[table].element)) {
             return fail(formatMessage("table.init: segment of type %s does not match table %u "
                                       "(type %s)",
                                       valTypeName(type), table,
@@ -337,7 +345,7 @@ bool FunctionDecoder::tableOp(Op op) {
         cur_.value = from;
         const Table& dst = m_.tables[cur_.index];
         const Table& src = m_.tables[from];
-        if (src.element != dst.element) {
+        if (!isSubtype(src.element, dst.element)) {
             return fail(formatMessage("table.copy: table %u (type %s) does not match table %u "
                                       "(type %s)",
                                       from, valTypeName(src.element), cur_.index,
@@ -355,7 +363,7 @@ bool FunctionDecoder::tableOp(Op op) {
     if (!tableIndex(cur_.index)) return false;
     const ValType type = m_.tables[cur_.index].element;
     const ValType address = m_.tables[cur_.index].limits.addressType();
-    cur_.aux = static_cast<uint8_t>(type);
+    cur_.setType(type);
     ValType result = ValType::Bottom;
     switch (op) {
         case Op::TableGet:
@@ -385,7 +393,7 @@ bool FunctionDecoder::special(Op op) {
         case Op::Drop: {
             ValType type = ValType::Bottom;
             if (!popAny(0, 1, type)) return false;
-            cur_.aux = static_cast<uint8_t>(type);
+            cur_.setType(type);
             emit();
             return true;
         }
@@ -429,9 +437,9 @@ bool FunctionDecoder::special(Op op) {
             return push(ValType::F64);
 
         case Op::RefNull: {
-            const ValType type = r_->refType();
+            const ValType type = r_->heapType(true);
             if (!r_->ok()) return false;
-            cur_.aux = static_cast<uint8_t>(type);
+            cur_.setType(type);
             emit();
             return push(type);
         }
@@ -442,7 +450,7 @@ bool FunctionDecoder::special(Op op) {
                 return fail(formatMessage("ref.is_null[0] expected reference type, found type %s",
                                           valTypeName(type)));
             }
-            cur_.aux = static_cast<uint8_t>(type);
+            cur_.setType(type);
             emit();
             return push(kI32);
         }
@@ -459,7 +467,7 @@ bool FunctionDecoder::special(Op op) {
                                                   cur_.index));
             }
             emit();
-            return push(ValType::FuncRef);
+            return push(declaredRef(m_.functions[cur_.index].type, false));
         }
 
         case Op::MemorySize:

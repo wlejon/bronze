@@ -7,6 +7,61 @@
 
 namespace bronze::wasm {
 
+template <typename TypeAt>
+bool ModuleDecoder::popConst(Op op, uint32_t at, uint32_t need, TypeAt typeAt) {
+    const size_t have = constStack_.size();
+    if (have < need) {
+        return r_.fail(at, formatMessage("not enough arguments on the stack for %s (need %u, got %u)", opName(op),
+                                         need, static_cast<uint32_t>(have)));
+    }
+    for (uint32_t i = 0; i < need; ++i) {
+        const ValType want = typeAt(i);
+        const ValType got = constStack_[have - need + i];
+        if (!isSubtype(got, want)) {
+            return r_.fail(at, formatMessage("%s[%u] expected type %s, found type %s", opName(op), i,
+                                             valTypeName(want), valTypeName(got)));
+        }
+    }
+    constStack_.resize(have - need);
+    return true;
+}
+
+bool ModuleDecoder::constAggregate(Op op, Instr& in) {
+    const uint32_t at = in.offset;
+    const bool isStruct = op == Op::StructNew || op == Op::StructNewDefault;
+    const uint32_t typeAt = r_.pos();
+    if (!index(in.index, m_.types.size(), "type index")) return false;
+    const FuncType& type = m_.types[in.index];
+    if (type.kind != (isStruct ? TypeKind::Struct : TypeKind::Array)) {
+        return r_.fail(typeAt, formatMessage("invalid %s index: #%u", isStruct ? "struct" : "array", in.index));
+    }
+    const std::vector<FieldType>& fields = typeInfo(type.id).fields;
+    const auto count = static_cast<uint32_t>(fields.size());
+    if (op == Op::StructNewDefault || op == Op::ArrayNewDefault) {
+        for (const FieldType& field : fields) {
+            if (!isNonNull(field.type)) continue;
+            return r_.fail(at, formatMessage("%s: type %s has no default value", opName(op), valTypeName(field.type)));
+        }
+    }
+    const auto elements = [&](uint32_t) { return fields[0].type; };
+    bool popped = true;
+    if (op == Op::StructNew) {
+        popped = popConst(op, at, count, [&](uint32_t i) { return fields[i].type; });
+    } else if (op == Op::ArrayNew) {
+        popped = popConst(op, at, 2, [&](uint32_t i) { return i == 0 ? fields[0].type : ValType::I32; });
+    } else if (op == Op::ArrayNewDefault) {
+        popped = popConst(op, at, 1, [](uint32_t) { return ValType::I32; });
+    } else if (op == Op::ArrayNewFixed) {
+        const uint32_t length = r_.u32("array length");
+        if (!r_.ok()) return false;
+        in.value = length;
+        popped = popConst(op, at, length, elements);
+    }
+    if (!popped) return false;
+    constStack_.push_back(refTo(type.kind, type.id, false));
+    return r_.ok();
+}
+
 bool ModuleDecoder::constInstr(Op op, Instr& in) {
     const uint32_t at = in.offset;
     const auto push = [&](ValType t) {
@@ -62,18 +117,34 @@ bool ModuleDecoder::constInstr(Op op, Instr& in) {
                                                  "expressions",
                                                  in.index));
             }
-            in.aux = static_cast<uint8_t>(g.type);
+            in.setType(g.type);
             return push(g.type);
         }
         case Op::RefNull: {
-            const ValType t = r_.refType();
-            in.aux = static_cast<uint8_t>(t);
+            const ValType t = r_.heapType(true);
+            in.setType(t);
             return push(t);
         }
         case Op::RefFunc:
             if (!index(in.index, m_.functions.size(), "function index")) return false;
             m_.functions[in.index].referenced = true;
-            return push(ValType::FuncRef);
+            return push(refTo(TypeKind::Func, m_.types[m_.functions[in.index].type].id, false));
+        case Op::StructNew:
+        case Op::StructNewDefault:
+        case Op::ArrayNew:
+        case Op::ArrayNewDefault:
+        case Op::ArrayNewFixed:
+            return constAggregate(op, in);
+        case Op::RefI31:
+            return popConst(op, at, 1, [](uint32_t) { return ValType::I32; }) && push(asNonNull(ValType::I31Ref));
+        case Op::AnyConvertExtern:
+        case Op::ExternConvertAny: {
+            const bool toAny = op == Op::AnyConvertExtern;
+            const bool never = !constStack_.empty() && isNonNull(constStack_.back());
+            const ValType from = toAny ? ValType::ExternRef : ValType::AnyRef;
+            const ValType to = toAny ? ValType::AnyRef : ValType::ExternRef;
+            return popConst(op, at, 1, [&](uint32_t) { return from; }) && push(never ? asNonNull(to) : to);
+        }
         case Op::I32Add:
         case Op::I32Sub:
         case Op::I32Mul:
@@ -115,7 +186,7 @@ bool ModuleDecoder::constExpr(ValType expected, ConstExpr& out) {
                                                         "constant expression, found %u",
                                                         in.height));
             }
-            if (constStack_[0] != expected) {
+            if (!isSubtype(constStack_[0], expected)) {
                 return r_.fail(in.offset, formatMessage("type error in constant expression[0] "
                                                         "(expected %s, got %s)",
                                                         valTypeName(expected),
@@ -156,6 +227,7 @@ void ModuleDecoder::elementSegment() {
     const bool explicitIndex = (flags & 2) != 0;  // declarative, when not active
     ElementSegment segment;
     segment.usesExprs = (flags & 4) != 0;
+    if (!segment.usesExprs) segment.type = asNonNull(ValType::FuncRef);
     segment.mode = !notActive     ? SegmentMode::Active
                    : explicitIndex ? SegmentMode::Declarative
                                    : SegmentMode::Passive;
@@ -178,7 +250,7 @@ void ModuleDecoder::elementSegment() {
         }
         if (!r_.ok()) return;
     }
-    if (!notActive && segment.type != m_.tables[segment.table].element) {
+    if (!notActive && !isSubtype(segment.type, m_.tables[segment.table].element)) {
         r_.fail(tableAt, formatMessage("element segment of type %s is not a subtype of referenced "
                                        "table %u (type %s)",
                                        valTypeName(segment.type), segment.table,

@@ -29,7 +29,7 @@ int32_t toInt32(double number) {
 }  // namespace
 
 Slot toSlot(Rooted<Value>& value, ValType type) {
-    switch (type) {
+    switch (asNullable(type)) {
         case ValType::I32: return Slot::fromI32(toInt32(rtToNumber(value.get())));
         case ValType::I64: {
             uint64_t bits = 0;
@@ -47,9 +47,7 @@ Slot toSlot(Rooted<Value>& value, ValType type) {
             }
             return Slot::fromBits(reinterpret_cast<uintptr_t>(func));
         }
-        case ValType::V128:
-        case ValType::ExnRef:
-        case ValType::Bottom: break;
+        default: break;
     }
     rtThrowTypeError("type incompatibility when transforming from/to JS");
 }
@@ -65,9 +63,7 @@ Value fromSlot(const Slot& slot, ValType type) {
             const auto* func = reinterpret_cast<const Func*>(static_cast<uintptr_t>(slot.lo));
             return func ? functionObject(func) : Value::fromNull();
         }
-        case ValType::V128:
-        case ValType::ExnRef:
-        case ValType::Bottom: break;
+        default: break;
     }
     rtThrowTypeError("type incompatibility when transforming from/to JS");
 }

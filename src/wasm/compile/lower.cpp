@@ -7,18 +7,15 @@
 namespace bronze::wasm {
 
 IrType irType(ValType type) {
+    if (isRefType(type)) return isFuncFamily(type) ? IrType::i64() : IrType::tagged();
     switch (type) {
         case ValType::I32: return IrType::i32();
-        case ValType::I64:
-        case ValType::FuncRef: return IrType::i64();
+        case ValType::I64: return IrType::i64();
         case ValType::F32: return IrType::f32();
         case ValType::F64: return IrType::f64();
         case ValType::V128: return IrType::i32x4();
-        case ValType::ExternRef:
-        case ValType::ExnRef: return IrType::tagged();
-        case ValType::Bottom: break;
+        default: return IrType::void_type();
     }
-    return IrType::void_type();
 }
 
 std::vector<IrType> irParams(const Signature& signature) {
@@ -61,7 +58,8 @@ std::string tailCodeSymbol(uint32_t function) { return "t" + std::to_string(func
 bool makesTailCalls(const FunctionBody& body) {
     if (!body.hasCalls) return false;
     return std::any_of(body.code.begin(), body.code.end(), [&](const Instr& in) {
-        return in.op == Op::ReturnCallIndirect || (in.op == Op::ReturnCall && in.index != body.function);
+        return in.op == Op::ReturnCallIndirect || in.op == Op::ReturnCallRef ||
+               (in.op == Op::ReturnCall && in.index != body.function);
     });
 }
 
@@ -94,10 +92,10 @@ const std::string& Batch::indirectStub(uint32_t type) {
 // ---------------------------------------------------------------- Shared pieces
 
 Ir* FunctionLowering::zeroOf(ValType type) {
+    if (isFuncFamily(type)) return i64(0);
     switch (type) {
         case ValType::I32: return i32(0);
-        case ValType::I64:
-        case ValType::FuncRef: return i64(0);
+        case ValType::I64: return i64(0);
         case ValType::F32: return b_.build_fconst_f32(0.0f);
         case ValType::F64: return b_.build_fconst_f64(0.0);
         case ValType::V128: return b_.build_vzero(IrType::i32x4());
@@ -237,7 +235,7 @@ void FunctionLowering::lower(const FunctionBody& body) {
 }
 
 bool FunctionLowering::clobbersBound(const Instr& in) const {
-    if (in.op == Op::Call || in.op == Op::CallIndirect || in.op == Op::MemoryGrow) return true;
+    if (in.op == Op::Call || in.op == Op::CallIndirect || in.op == Op::CallRef || in.op == Op::MemoryGrow) return true;
     const auto code = static_cast<uint16_t>(in.op);
     return code >= 0x300 && code < 0x400 && !module_.memories.empty() &&
            module_.memories[0].limits.shared;
@@ -322,11 +320,13 @@ void FunctionLowering::prologue() {
     Ir* zeros[8] = {};
     for (size_t i = params.size(); i < body_->locals.size(); ++i) {
         const ValType type = body_->locals[i];
-        // I32 to V128 are 0x7F down to 0x7B.
-        const uint32_t key = type == ValType::FuncRef     ? 5u
-                             : type == ValType::ExternRef ? 6u
-                             : type == ValType::ExnRef    ? 7u
-                                                          : 0x7Fu - static_cast<uint32_t>(type);
+        // I32 to V128 are 0x7F down to 0x7B. The two families that share a null
+        // share a key.
+        const RefFamily family = familyOf(type);
+        const uint32_t key = family == RefFamily::None   ? 0x7Fu - typeBits(type)
+                             : family == RefFamily::Func ? 5u
+                             : family == RefFamily::Exn  ? 7u
+                                                         : 6u;
         if (!zeros[key]) zeros[key] = zeroOf(type);
         locals_[i] = zeros[key];
     }
@@ -374,6 +374,7 @@ void FunctionLowering::lowerCode() {
 void FunctionLowering::lowerInstr(const Instr& in) {
     const auto code = static_cast<uint16_t>(in.op);
     if (code >= 0x500) return lowerRelaxed(in);
+    if (code >= 0x400) return lowerGc(in);
     if (code >= 0x300) return lowerAtomic(in);
     if (code >= 0x200) return lowerSimd(in);
     switch (in.op) {
@@ -393,6 +394,10 @@ void FunctionLowering::lowerInstr(const Instr& in) {
         case Op::CallIndirect: return lowerCallIndirect(in);
         case Op::ReturnCall: return lowerReturnCall(in);
         case Op::ReturnCallIndirect: return lowerReturnCallIndirect(in);
+        case Op::CallRef:
+        case Op::ReturnCallRef: return lowerCallRef(in);
+        case Op::BrOnNull: return lowerBrOnNull(in);
+        case Op::BrOnNonNull: return lowerBrOnNonNull(in);
         case Op::Throw: return lowerThrow(in);
         case Op::ThrowRef: return lowerThrowRef();
 
@@ -420,6 +425,11 @@ void FunctionLowering::lowerInstr(const Instr& in) {
             return push(b_.build_eq(bits, u64(nullRefBits(in.type()))));
         }
         case Op::RefFunc: return push(funcOf(in.index));
+        case Op::RefAsNonNull: return lowerRefAsNonNull(in);
+        case Op::RefEq: {
+            Ir* second = bitsOf(pop());
+            return push(b_.build_eq(bitsOf(pop()), second));
+        }
 
         case Op::MemorySize:
         case Op::MemoryGrow:

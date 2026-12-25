@@ -4,6 +4,7 @@
 #include "wasm/module.h"
 #include "wasm/rt/abi.h"
 #include "wasm/rt/helpers.h"
+#include "wasm/type_registry.h"
 
 #include <brass/mir/builder.hpp>
 #include <brass/mir/module.hpp>
@@ -44,6 +45,7 @@ enum AliasClass : uint8_t {
     kAliasMemorySize = 3,
     kAliasGlobals = 4,
     kAliasTables = 5,
+    kAliasCells = 6,
 };
 
 IrType irType(ValType type);
@@ -154,6 +156,8 @@ private:
     void lowerBrIf(const Instr& in);
     void lowerBrTable(const Instr& in);
     void branchTo(uint32_t control);
+    // Branches where the comparison `cond` is true and goes on where it is not.
+    void branchIf(Ir* cond, uint32_t control);
     void emitReturn();
     Frame& enter(uint32_t control);
     // Fills in frames_[control].carried.
@@ -243,6 +247,40 @@ private:
     void lowerMemoryOp(const Instr& in);
     void lowerAtomic(const Instr& in);
     Ir* atomicPointer(const Instr& in, Ir* address);
+
+    // lower_gc.cpp
+    // Where a field or an element is: at `at` + `offset`. For an element, that
+    // is `along` + `offset` from the cell's start.
+    struct Place {
+        Ir* cell = nullptr;  // the reference's bits
+        Ir* at = nullptr;
+        int32_t offset = 0;
+        Ir* along = nullptr;
+    };
+    void lowerGc(const Instr& in);
+    void lowerStruct(const Instr& in);
+    void lowerArray(const Instr& in);
+    void lowerBrOnNull(const Instr& in);
+    void lowerBrOnNonNull(const Instr& in);
+    void lowerRefAsNonNull(const Instr& in);
+    void lowerCallRef(const Instr& in);
+    // A reference as an i64: its value's bits, or its `const Func*`.
+    Ir* bitsOf(Ir* v);
+    Ir* isNull(Ir* reference, ValType type);
+    // The bits of a reference that must not be null.
+    Ir* cellBits(Ir* reference, bool neverNull);
+    Place fieldPlace(Ir* cell, const TypeInfo& info, uint32_t field);
+    Ir* elementOffset(const TypeInfo& info, Ir* index);
+    // `checked` when the index is known to be in bounds.
+    Place elementPlace(Ir* cell, const TypeInfo& info, Ir* index, bool checked);
+    Ir* loadCell(IrType type, Ir* base, int32_t offset);
+    void storeCell(IrType type, Ir* base, int32_t offset, Ir* value);
+    Ir* loadField(const Place& place, const FieldType& field, bool traced, bool isSigned);
+    void storeField(const Place& place, const FieldType& field, bool traced, Ir* value);
+    // A value as a Slot's halves.
+    void slotBits(ValType type, Ir* value, Ir*& low, Ir*& high);
+    // Whether the reference is of the type, as an i32.
+    Ir* matchesType(Ir* reference, ValType target);
 
     // lower_simd.cpp: each lowers its own instructions and answers whether `in`
     // is one.
