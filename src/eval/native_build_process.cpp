@@ -45,6 +45,10 @@ namespace {
 
 constexpr uint32_t kJobMagic = 0x314A4E42u;  // "BNJ1"
 
+// How the build's process ends when there is no module and it has said why
+// itself. Not 1: on Windows that is the status of one that was killed.
+constexpr int kNotBuilt = 3;
+
 std::string& buildArgument() {
     static auto* s = new std::string();
     return *s;
@@ -290,7 +294,7 @@ bool NativeBuildProcess::run(const NativeBuildJob& job, std::string& err) {
     state_->cv.wait(lock, [&] { return state_->ended || state_->stopped; });
     if (state_->stopped) return false;
     if (state_->status >= 256) err = "its process was ended (" + std::to_string(state_->status - 256) + ")";
-    else if (state_->status < 0 || state_->status > 1) err = "its process ended with status " + std::to_string(state_->status);
+    else if (state_->status != 0 && state_->status != kNotBuilt) err = "its process ended with status " + std::to_string(state_->status);
     return state_->status == 0;
 }
 
@@ -512,7 +516,7 @@ int buildReceivedJob() {
     NativeBuildJob job;
     if (!unpackNativeBuildJob(bytes, job)) {
         std::fprintf(stderr, "bronze: code cache: a native module's build could not be read\n");
-        return 1;
+        return kNotBuilt;
     }
     bytes = {};
     // The key is of everything a compile reads, this binary included: another
@@ -522,9 +526,9 @@ int buildReceivedJob() {
         job.key) {
         std::fprintf(stderr, "bronze: code cache: native module for %s not built: its process sees another program\n",
                      job.options.filename.c_str());
-        return 1;
+        return kNotBuilt;
     }
-    return buildNativeModuleHere(job, nullptr) ? 0 : 1;
+    return buildNativeModuleHere(job, nullptr) ? 0 : kNotBuilt;
 }
 
 }  // namespace
@@ -541,6 +545,7 @@ void serveNativeBuilds(int argc, char** argv, const char* argument) {
             status = d::buildReceivedJob();
         } catch (const std::exception& e) {
             std::fprintf(stderr, "bronze: code cache: native module not built: %s\n", e.what());
+            status = d::kNotBuilt;
         } catch (...) {
         }
         d::leave(status);
