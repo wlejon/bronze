@@ -858,6 +858,9 @@ struct ImportDecl final : Stmt {
     // The import attribute `type` (`with { type: "json" }`), which says what
     // the file is read as; empty when the import has none.
     std::string attributeType;
+    // TypeScript's `import x = require("./y")`: its one specifier is the
+    // module's `module.exports`, or its namespace when it exports no such name.
+    bool isRequire = false;
     // Empty for `import "./x.js"`, which binds nothing and exists only for
     // the side effects of evaluating the module.
     std::vector<ImportSpecifier> specifiers;

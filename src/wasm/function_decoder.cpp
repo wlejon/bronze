@@ -88,7 +88,9 @@ bool FunctionDecoder::instruction() {
     if (byte == 0xFC || byte == 0xFD || byte == 0xFE) {
         const uint32_t sub = r_->u32("prefixed opcode index");
         if (!r_->ok()) return false;
-        code = sub < 0x100 ? 0x100 * (byte - 0xFB) + sub : kOpTableSize;
+        code = sub < 0x100                    ? 0x100 * (byte - 0xFB) + sub
+               : byte == 0xFD && sub < 0x200 ? 0x400 + sub
+                                             : kOpTableSize;
         if (code >= kOpTableSize || kOpTable[code].name == nullptr) {
             return fail(formatMessage("invalid opcode 0x%02x%02x", byte, sub));
         }

@@ -14,6 +14,20 @@
 
 namespace bronze::modules {
 
+namespace {
+
+bool exportsModuleValue(const ModuleFile& file) {
+    if (file.commonjs) return true;
+    for (const auto* exp : file.exports) {
+        for (const auto& spec : exp->specifiers) {
+            if (spec.exported == "module.exports") return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 bool Linker::addExport(ModuleFile& file, const std::string& exported, ExportEntry entry) {
     ModuleInfo& mi = info_[file.id];
     auto existing = mi.exports.find(exported);
@@ -42,7 +56,7 @@ bool Linker::collectLocals(ModuleFile& file) {
 bool Linker::collectImports(ModuleFile& file) {
     ModuleInfo& mi = info_[file.id];
     for (const auto* imp : file.imports) {
-        const uint16_t target = file.deps.at(imp->specifier);
+        const uint16_t target = file.deps.at(edgeKey(*imp));
         for (const auto& spec : imp->specifiers) {
             if (mi.imports.count(spec.local)) {
                 diags_.error(spec.span, "duplicate import binding '" + spec.local + "' in " +
@@ -58,9 +72,17 @@ bool Linker::collectImports(ModuleFile& file) {
             binding.module = target;
             binding.exportName = spec.imported;
             binding.isNamespace = spec.isNamespace;
+            // `import x = require("./y")` is `module.exports`, which every
+            // CommonJS file has and an ES module may export by that name.
+            if (imp->isRequire) {
+                const ModuleFile& required = *graph_.modules[target];
+                binding.isNamespace = !exportsModuleValue(required);
+                binding.exportName =
+                    required.commonjs && required.commonjs->data ? "default" : "module.exports";
+            }
             binding.span = spec.span;
             mi.imports.emplace(spec.local, binding);
-            if (spec.isNamespace) mi.namespaceLocals.emplace_back(spec.local, target);
+            if (binding.isNamespace) mi.namespaceLocals.emplace_back(spec.local, target);
         }
     }
 
@@ -83,7 +105,7 @@ bool Linker::collectImports(ModuleFile& file) {
         using IdentVisitor::visit;
         void visit(const ast::DynamicImportExpr& di) override {
             if (const auto* str = dynamic_cast<const ast::StringLit*>(di.specifier.get())) {
-                auto it = file.deps.find(str->value);
+                auto it = file.deps.find(edgeKey(str->value, di.attributeType));
                 if (it != file.deps.end()) {
                     const uint16_t target = it->second;
                     bool exists = false;
@@ -117,7 +139,7 @@ bool Linker::collectImports(ModuleFile& file) {
         picker.head = pattern.head;
         picker.tail = pattern.tail;
         for (const std::string& specifier : pattern.specifiers) {
-            auto dep = file.deps.find(specifier);
+            auto dep = file.deps.find(edgeKey(specifier, pattern.attributeType));
             if (dep == file.deps.end()) continue;
             const uint16_t target = dep->second;
             std::string local;
@@ -148,7 +170,7 @@ bool Linker::collectExports(ModuleFile& file) {
             // object this file owns. Its local name is deliberately
             // unspellable — no source can name it, and it exists only so that
             // the namespace has somewhere to live.
-            const uint16_t target = file.deps.at(exp->fromSpecifier);
+            const uint16_t target = file.deps.at(edgeKey(exp->fromSpecifier, exp->attributeType));
             const std::string local = "*ns" + std::to_string(syntheticCounter_++) + "*";
             mi.namespaceLocals.emplace_back(local, target);
             ExportEntry entry;
@@ -159,7 +181,7 @@ bool Linker::collectExports(ModuleFile& file) {
         }
 
         if (exp->hasFrom) {
-            const uint16_t target = file.deps.at(exp->fromSpecifier);
+            const uint16_t target = file.deps.at(edgeKey(exp->fromSpecifier, exp->attributeType));
             for (const auto& spec : exp->specifiers) {
                 // A re-exported type binds no value; linkTypes exported it.
                 if (!info_[target].exports.count(spec.local) && exportsType(target, spec.local)) {
@@ -213,7 +235,7 @@ bool Linker::expandStarExports(ModuleFile& file, bool& changed) {
     ModuleInfo& mi = info_[file.id];
     for (const auto* exp : file.exports) {
         if (!exp->isStar || !exp->starAlias.empty()) continue;
-        const uint16_t target = file.deps.at(exp->fromSpecifier);
+        const uint16_t target = file.deps.at(edgeKey(exp->fromSpecifier, exp->attributeType));
         // 16.2.3.7: `export *` does not re-export `default`. The target's
         // table may still be GROWING — a cycle can put a star edge between two
         // modules that each star from the other — so the caller runs this to a

@@ -97,6 +97,13 @@ std::string CompileSettings::key() const {
 std::string contextFingerprint(const std::filesystem::path& file, const ProjectConfig* config) {
     uint64_t hash = 0xcbf29ce484222325ULL;
     mix(hash, packageType(file));
+    // A `browser` map moves the relative imports no edge is recorded for.
+    std::filesystem::path manifest;
+    std::string package;
+    if (packageScope(file, manifest) && readTextFile(manifest, package) &&
+        package.find("\"browser\"") != std::string::npos) {
+        mix(hash, package);
+    }
     if (config) {
         for (const std::string& read : config->filesRead) {
             std::string text;

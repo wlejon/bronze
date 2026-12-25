@@ -344,6 +344,35 @@ bool FunctionLowering::lowerSimdWiden(const Instr& in) {
     }
 }
 
+void FunctionLowering::lowerRelaxed(const Instr& in) {
+    Ir* c = pop();
+    Ir* b = pop();
+    if (in.op == Op::I16x8RelaxedDotI8x16I7x16S || in.op == Op::I32x4RelaxedDotI8x16I7x16AddS) {
+        const bool adds = in.op == Op::I32x4RelaxedDotI8x16I7x16AddS;
+        Ir* left = adds ? pop() : b;
+        Ir* right = adds ? b : c;
+        const IrType bytes = IrType::i8x16();
+        const IrType shorts = IrType::i16x8();
+        const auto product = [&](bool odd) {
+            Ir* x = extendAlternate(bytes, left, odd, true);
+            return b_.build_vmul(x, extendAlternate(bytes, right, odd, true));
+        };
+        Ir* even = product(false);
+        Ir* sum = b_.build_vadd(even, product(true));
+        if (!adds) return push(sum);
+        Ir* low = extendAlternate(shorts, sum, false, true);
+        Ir* pairs = b_.build_vadd(low, extendAlternate(shorts, sum, true, true));
+        return push(b_.build_vadd(pairs, as(IrType::i32x4(), c)));
+    }
+    // Multiply and add, rounding twice.
+    const bool isSingle = in.op == Op::F32x4RelaxedMadd || in.op == Op::F32x4RelaxedNmadd;
+    const bool negated = in.op == Op::F32x4RelaxedNmadd || in.op == Op::F64x2RelaxedNmadd;
+    const IrType shape = isSingle ? IrType::f32x4() : IrType::f64x2();
+    Ir* product = b_.build_vmul(as(shape, pop()), as(shape, b));
+    c = as(shape, c);
+    push(negated ? b_.build_vsub(c, product) : b_.build_vadd(product, c));
+}
+
 bool FunctionLowering::lowerSimdInteger(const Instr& in) {
     if (lowerSimdWiden(in)) return true;
     if (in.op == Op::I8x16Popcnt) {

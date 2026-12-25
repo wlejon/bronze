@@ -276,6 +276,7 @@ private:
     // False on a diagnosed error.
     bool parseFromClause(std::string& outSpecifier, Span& outSpan,
                          std::string* attributeType = nullptr);
+    bool parseImportEquals(ast::ImportDecl& decl);
     // `with { type: "json" }` after a specifier, or nothing.
     bool parseImportAttributes(std::string* attributeType);
     // `import(` has been read, `import` being at `kw`: the rest of the call.

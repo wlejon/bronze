@@ -99,6 +99,9 @@ bool ModuleDecoder::constExpr(ValType expected, ConstExpr& out) {
         if (code == 0xFD) {
             const uint32_t sub = r_.u32("prefixed opcode index");
             code = sub < 0x100 ? 0x200 + sub : kOpTableSize;
+        } else if (code == 0xFB) {
+            const uint32_t sub = r_.u32("prefixed opcode index");
+            code = sub < 0x100 ? 0x400 + sub : kOpTableSize;
         }
         if (!r_.ok()) return false;
         if (code >= kOpTableSize || kOpTable[code].name == nullptr) {
@@ -248,6 +251,7 @@ void ModuleDecoder::dataSegment() {
                                             static_cast<uint32_t>(m_.memories.size())));
             return;
         }
+        segment.memory = memory;
         if (!constExpr(m_.memories[memory].limits.addressType(), segment.offset)) return;
     }
     const uint32_t size = r_.u32("source size");

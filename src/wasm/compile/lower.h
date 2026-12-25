@@ -224,9 +224,16 @@ private:
         // behind it, and not be moved out of the loop.
         bool checkedInLoop = false;
     };
-    Address addressOf(Ir* address, uint64_t offset, uint32_t bytes);
-    Address operandAddress(const Instr& in) { return addressOf(pop(), in.value, opInfo(in.op).accessBytes()); }
-    Ir* bound();
+    // What is known of an address, and of a memory's length, is kept for memory
+    // 0 alone. The others' are read again at each access.
+    Address addressOf(Ir* address, uint64_t offset, uint32_t bytes, uint32_t memory);
+    Address operandAddress(const Instr& in) {
+        return addressOf(pop(), in.value, opInfo(in.op).accessBytes(), in.index);
+    }
+    Ir* memoryData(uint32_t memory);
+    Ir* memoryBase(uint32_t memory);
+    // The memory's length in bytes.
+    Ir* bound(uint32_t memory);
     void forgetBound() { bound_ = nullptr; }
     bool clobbersBound(const Instr& in) const;
     Ir* loadMemory(IrType type, const Address& at);
@@ -253,6 +260,9 @@ private:
     Ir* truncateLanes(Ir* v, bool isSigned);
 
     // lower_simd_int.cpp
+    // The relaxed operations with no equal among the others; the decoder has
+    // turned the rest into those.
+    void lowerRelaxed(const Instr& in);
     enum class Shift : uint8_t { Left, Logical, Arithmetic };
     bool lowerSimdInteger(const Instr& in);
     bool lowerSimdShape(IrType shape, uint32_t offset);
@@ -343,9 +353,10 @@ private:
     uint32_t seenMark_ = 0;
 
     Ir* instance_ = nullptr;
+    // Memory 0's.
     Ir* memoryBase_ = nullptr;
     Ir* memoryData_ = nullptr;
-    Ir* bound_ = nullptr;     // the memory's length in bytes, where known current
+    Ir* bound_ = nullptr;     // its length in bytes, where known current
     IrBlock* restart_ = nullptr;  // where a tail call to the function itself goes
     IrBlock* trapBlocks_[kTrapCount] = {};
     Ir* scratch_ = nullptr;   // 32 bytes for the byte shuffles

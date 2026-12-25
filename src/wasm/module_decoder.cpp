@@ -280,10 +280,7 @@ bool ModuleDecoder::tableType(Table& out) {
 }
 
 bool ModuleDecoder::memoryType(Memory& out) {
-    if (!m_.memories.empty()) {
-        return r_.fail(r_.pos(), "multiple memories are not allowed");
-    }
-    return limits(out.limits, true);
+    return room(m_.memories.size(), kMaxMemories, "memories count") && limits(out.limits, true);
 }
 
 bool ModuleDecoder::globalType(Global& out) {
@@ -392,7 +389,7 @@ void ModuleDecoder::tableSection() {
 }
 
 void ModuleDecoder::memorySection() {
-    const uint32_t n = count("memories count", 1);
+    const uint32_t n = count("memories count", kMaxMemories);
     for (uint32_t i = 0; i < n && r_.ok(); ++i) {
         Memory mem;
         if (memoryType(mem)) m_.memories.push_back(mem);

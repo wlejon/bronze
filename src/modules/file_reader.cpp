@@ -83,7 +83,8 @@ bool FileReader::read(const SourceBuffer& buffer, const std::filesystem::path& p
         out.commonJs = ext == ".cjs" || ext == ".cts";
         return true;
     }
-    out.commonJs = isCommonJs(out.tokens, path, arrival);
+    out.commonJs = (Parser::isTypeScriptPath(buffer.name()) && rewriteTypeScriptCommonJs(out.tokens)) ||
+                   isCommonJs(out.tokens, path, arrival);
     out.foldsNodeEnv = out.commonJs || isJsx || isInNodeModules(path);
     if (out.foldsNodeEnv) foldNodeEnv(out.tokens, settings.development);
     out.hasTokens = true;

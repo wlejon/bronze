@@ -146,9 +146,14 @@ std::string joinModuleUrl(const std::string& base, const std::string& reference)
     return out + tail;
 }
 
+// The URL lowering would give a module at `path`.
+std::string moduleUrlOfPath(const std::string& path) {
+    return (path[0] == '/' ? "file://" : "file:///") + path;
+}
+
 // `import.meta.resolve(specifier)`; the environment is the module's URL. A
-// package's name was resolved when the program was compiled, for the imports
-// it writes; there is no resolver here to ask about another.
+// package's name is the evaluator's to resolve; a built program has only what
+// its build resolved.
 uint64_t importMetaResolve(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
     Rooted<Value> base{Value::fromRawBits(env)};
     RootedArgs args{argc, argv};
@@ -165,9 +170,14 @@ uint64_t importMetaResolve(uint64_t env, uint64_t, uint32_t argc, const uint64_t
     if (colon != std::string::npos && colon > 1 && specifier.find('/') > colon) {
         return given.get().rawBits();
     }
-    return rtThrowTypeError("import.meta.resolve(\"" + specifier +
-                            "\"): only a relative path or a URL can be resolved at run time")
-        .rawBits();
+    std::string why = "only a relative path or a URL can be resolved in a built program";
+    if (const ModuleResolveHost& host = rtModuleResolveHost()) {
+        why.clear();
+        const std::string path =
+            host(specifier, pathOfModuleUrl(rtUtf8Chars(base.get().asString<StringHeader>())), why);
+        if (!path.empty()) return rtMakeString(moduleUrlOfPath(path)).rawBits();
+    }
+    return rtThrowTypeError("import.meta.resolve(\"" + specifier + "\"): " + why).rawBits();
 }
 
 }  // namespace

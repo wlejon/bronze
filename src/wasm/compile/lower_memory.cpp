@@ -29,22 +29,33 @@ constexpr AtomicForm kAtomicForms[7] = {{4, false}, {8, true}, {1, false}, {2, f
 
 }  // namespace
 
-Ir* FunctionLowering::bound() {
-    const Limits& limits = module_.memories[0].limits;
-    if (limits.hasMax && limits.min == limits.max) return u64(pagesToBytes(limits.min));
-    if (bound_) return bound_;
-    if (limits.shared) {
-        Ir* length = loadFixed(IrType::ptr(), memoryData_, offsetof(MemoryData, sharedBytes));
-        bound_ = b_.build_zext_i64(b_.build_atomic_load(IrType::i32(), length));
-    } else {
-        bound_ = loadAlias(IrType::i64(), memoryData_, offsetof(MemoryData, bytes), kAliasMemorySize);
-    }
-    return bound_;
+Ir* FunctionLowering::memoryData(uint32_t memory) {
+    return memory == 0 ? memoryData_ : instanceWord(IrType::i64(), layout_.memories + memory * sizeof(void*));
 }
 
-FunctionLowering::Address FunctionLowering::addressOf(Ir* address, uint64_t offset, uint32_t bytes) {
+Ir* FunctionLowering::memoryBase(uint32_t memory) {
+    return memory == 0 ? memoryBase_ : loadFixed(IrType::ptr(), memoryData(memory), offsetof(MemoryData, base));
+}
+
+Ir* FunctionLowering::bound(uint32_t memory) {
+    const Limits& limits = module_.memories[memory].limits;
+    if (limits.hasMax && limits.min == limits.max) return u64(pagesToBytes(limits.min));
+    if (memory == 0 && bound_) return bound_;
+    Ir* length = nullptr;
+    if (limits.shared) {
+        Ir* cell = loadFixed(IrType::ptr(), memoryData(memory), offsetof(MemoryData, sharedBytes));
+        length = b_.build_zext_i64(b_.build_atomic_load(IrType::i32(), cell));
+    } else {
+        length = loadAlias(IrType::i64(), memoryData(memory), offsetof(MemoryData, bytes), kAliasMemorySize);
+    }
+    if (memory == 0) bound_ = length;
+    return length;
+}
+
+FunctionLowering::Address FunctionLowering::addressOf(Ir* address, uint64_t offset, uint32_t bytes,
+                                                      uint32_t memory) {
     constexpr uint64_t kMaxDisplacement = std::numeric_limits<int32_t>::max() - 16;
-    const Limits& limits = module_.memories[0].limits;
+    const Limits& limits = module_.memories[memory].limits;
     const uint64_t least = pagesToBytes(limits.min);
     const bool inLoop = frames_[control_].inLoop;
     const auto displaced = [&](Ir* pointer, uint64_t by, bool checkedInLoop) -> Address {
@@ -59,17 +70,17 @@ FunctionLowering::Address FunctionLowering::addressOf(Ir* address, uint64_t offs
     if (end < offset || (known && at + end < end)) {
         // Past any memory: the trap is unconditional, the access after it dead.
         trapIf(b_.build_eq(i32(0), i32(0)), Trap::MemoryOutOfBounds);
-        return {memoryBase_, 0, true};
+        return {memoryBase(memory), 0, true};
     }
     if (known) {
         const bool checked = at + end > least;
-        if (checked) trapIf(b_.build_ugt(u64(at + end), bound()), Trap::MemoryOutOfBounds);
-        return displaced(memoryBase_, at + offset, checked && inLoop);
+        if (checked) trapIf(b_.build_ugt(u64(at + end), bound(memory)), Trap::MemoryOutOfBounds);
+        return displaced(memoryBase(memory), at + offset, checked && inLoop);
     }
 
     Ir* pointer = nullptr;
     const size_t oldest = facts_.size() > kFactWindow ? facts_.size() - kFactWindow : 0;
-    for (size_t i = facts_.size(); i > oldest; --i) {
+    for (size_t i = memory == 0 ? facts_.size() : oldest; i > oldest; --i) {
         const Fact& fact = facts_[i - 1];
         if (fact.address != address) continue;
         if (fact.end >= end) return displaced(fact.pointer, offset, fact.inLoop);
@@ -81,15 +92,15 @@ FunctionLowering::Address FunctionLowering::addressOf(Ir* address, uint64_t offs
     Ir* outside = nullptr;
     if (end <= least) {
         // No memory is shorter than `end`, so the subtraction cannot wrap.
-        outside = b_.build_ugt(wide, b_.build_sub(bound(), u64(end)));
+        outside = b_.build_ugt(wide, b_.build_sub(bound(memory), u64(end)));
     } else {
         Ir* limit = b_.build_add(wide, u64(end));
-        outside = b_.build_ugt(limit, bound());
+        outside = b_.build_ugt(limit, bound(memory));
         if (limits.is64) outside = b_.build_or(b_.build_ult(limit, wide), outside);
     }
     trapIf(outside, Trap::MemoryOutOfBounds);
-    if (!pointer) pointer = b_.build_add(memoryBase_, wide);
-    facts_.push_back({address, pointer, end, inLoop});
+    if (!pointer) pointer = b_.build_add(memoryBase(memory), wide);
+    if (memory == 0) facts_.push_back({address, pointer, end, inLoop});
     return displaced(pointer, offset, inLoop);
 }
 
@@ -147,13 +158,14 @@ void FunctionLowering::lowerMemoryAccess(const Instr& in) {
 void FunctionLowering::lowerMemoryOp(const Instr& in) {
     const auto wide = [&](Ir* v) { return b_.build_zext_i64(v); };
     const auto addressResult = [&](Ir* v) {
-        push(module_.memories[0].limits.is64 ? v : b_.build_trunc_i32(v));
+        push(module_.memories[in.index].limits.is64 ? v : b_.build_trunc_i32(v));
     };
+    const auto number = [&](uint64_t v) { return i32(static_cast<int32_t>(v)); };
     const IrType none = IrType::void_type();
     switch (in.op) {
-        case Op::MemorySize: return addressResult(b_.build_lshr(bound(), i64(16)));
+        case Op::MemorySize: return addressResult(b_.build_lshr(bound(in.index), i64(16)));
         case Op::MemoryGrow: {
-            Ir* pages = helper("memoryGrow", IrType::i64(), {instance_, wide(pop())});
+            Ir* pages = helper("memoryGrow", IrType::i64(), {instance_, number(in.index), wide(pop())});
             forgetBound();
             return addressResult(pages);
         }
@@ -166,11 +178,11 @@ void FunctionLowering::lowerMemoryOp(const Instr& in) {
     Ir* second = pop();
     Ir* to = wide(pop());
     if (in.op == Op::MemoryFill) {
-        helper("memoryFill", none, {instance_, to, second, count});
+        helper("memoryFill", none, {instance_, number(in.index), to, second, count});
     } else if (in.op == Op::MemoryCopy) {
-        helper("memoryCopy", none, {instance_, to, wide(second), count});
+        helper("memoryCopy", none, {instance_, number(in.index), number(in.value), to, wide(second), count});
     } else {
-        helper("memoryInit", none, {instance_, i32(static_cast<int32_t>(in.index)), to, wide(second), count});
+        helper("memoryInit", none, {instance_, number(in.value), number(in.index), to, wide(second), count});
     }
 }
 
@@ -179,7 +191,7 @@ void FunctionLowering::lowerMemoryOp(const Instr& in) {
 // The checked and aligned address in one register.
 Ir* FunctionLowering::atomicPointer(const Instr& in, Ir* address) {
     const uint32_t bytes = opInfo(in.op).accessBytes();
-    const Address at = addressOf(address, in.value, bytes);
+    const Address at = addressOf(address, in.value, bytes, in.index);
     if (bytes > 1) {
         Ir* effective = b_.build_zext_i64(address);
         if (in.value % bytes != 0) effective = b_.build_add(effective, u64(in.value));
@@ -197,13 +209,14 @@ void FunctionLowering::lowerAtomic(const Instr& in) {
         b_.build_atomic_add(IrType::i64(), cell, i64(0));
     } else if (in.op == Op::AtomicNotify) {
         Ir* count = pop();
-        push(helper("atomicNotify", IrType::i32(), {instance_, atomicPointer(in, pop()), count}));
+        Ir* at = atomicPointer(in, pop());
+        push(helper("atomicNotify", IrType::i32(), {instance_, i32(static_cast<int32_t>(in.index)), at, count}));
     } else if (in.op == Op::AtomicWait32 || in.op == Op::AtomicWait64) {
         Ir* timeout = pop();
         Ir* expected = pop();
         Ir* at = atomicPointer(in, pop());
         push(helper(in.op == Op::AtomicWait32 ? "atomicWait32" : "atomicWait64", IrType::i32(),
-                    {instance_, at, expected, timeout}));
+                    {instance_, i32(static_cast<int32_t>(in.index)), at, expected, timeout}));
     } else if (op < static_cast<uint32_t>(Op::I32AtomicStore)) {
         const AtomicForm form = kAtomicForms[from(Op::I32AtomicLoad)];
         Ir* at = atomicPointer(in, pop());

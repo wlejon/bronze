@@ -13,6 +13,7 @@
 #include "modules/decorator_runtime.h"
 #include "modules/file_reader.h"
 #include "modules/graph.h"
+#include "modules/instrument.h"
 #include "modules/modules.h"
 #include "modules/resolve.h"
 #include "modules/wasm_file.h"
@@ -270,6 +271,29 @@ public:
         return addFile(std::move(file), key, outId);
     }
 
+    // What a package's `browser` map leaves out: one module for the program,
+    // whose exports are an empty object.
+    bool loadEmpty(Span importSpan, uint16_t& outId) {
+        const std::string key = kEmptyModulePath;
+        auto known = byPath_.find(key);
+        if (known != byPath_.end()) {
+            outId = known->second;
+            return true;
+        }
+        if (!hasRoomForFile(importSpan)) return false;
+        const SourceBuffer& buffer = sources_.add(key, "");
+        auto file = std::make_unique<ModuleFile>();
+        file->id = buffer.fileId();
+        file->path = key;
+        file->displayName = key;
+        file->commonjs = std::make_unique<CommonJsFile>();
+        file->commonjs->empty = true;
+        file->commonjs->published = isPublished(key);
+        std::vector<SyntheticTokens> keep;
+        if (!parseCommonJs(*file, {}, {}, buffer, keep)) return false;
+        return addFile(std::move(file), key, outId);
+    }
+
     bool loadSource(const std::filesystem::path& path, const std::string& text, Span importSpan, uint16_t& outId,
                     Arrival arrival = Arrival::Entry) {
         const std::string key = path.generic_string();
@@ -315,6 +339,7 @@ public:
             if (file->commonjs->published) file->commonjs->specifiers = file->commonjs->reexports;
             std::vector<SyntheticTokens> keep;
             if (!parseCommonJs(*file, std::move(tokens), reading.source, buffer, keep)) return false;
+            if (!file->commonjs->published) instrument(*file, buffer);
             return addFile(std::move(file), key, outId);
         }
 
@@ -379,11 +404,23 @@ public:
             }
         }
 
+        // Text no file holds has no source to show, and an external module's
+        // code is the unit's that ran it.
+        if (arrival != Arrival::Generated && !file->isExternal) instrument(*file, buffer);
         return addFile(std::move(file), key, outId);
     }
 
 private:
     static constexpr size_t kMaxModules = 4000;
+
+    void instrument(ModuleFile& file, const SourceBuffer& buffer) {
+        if (!options_.debugScripts) return;
+        InstrumentOptions how;
+        how.commonJs = file.commonjs != nullptr;
+        how.isModule = file.id != 0 || hasModuleDeclaration(*file.ast);
+        if (file.id == 0) how.classicScriptMarker = options_.classicScriptMarker;
+        instrumentForDebugging(*file.ast, buffer, file.displayName, how, options_.debugScripts);
+    }
 
     bool hasRoomForFile(Span importSpan) {
         if (sources_.size() <= kMaxModules) return true;
@@ -444,7 +481,10 @@ private:
         // are edges: a re-export needs the target instantiated exactly as an
         // import does.
         for (const auto* imp : file.imports) {
-            if (!follow(file, imp->specifier, imp->specifierSpan, imp->attributeType)) return false;
+            if (!follow(file, imp->specifier, imp->specifierSpan, imp->attributeType, edgeKey(*imp),
+                        imp->isRequire ? RequestKind::Require : RequestKind::Import)) {
+                return false;
+            }
         }
         for (const auto* exp : file.exports) {
             if (!exp->hasFrom) continue;
@@ -634,17 +674,13 @@ private:
 
     bool follow(ModuleFile& file, const std::string& specifier, Span span,
                 const std::string& attributeType) {
-        // The edges are keyed by specifier, and an attribute is part of what a
-        // specifier names.
-        const auto written = attributeTypes_.emplace(std::pair(file.id, specifier), attributeType);
-        if (!written.second && written.first->second != attributeType) {
-            diags_.error(span, "\"" + specifier + "\" is imported here with " + describe(attributeType) +
-                                   " and elsewhere in this file with " +
-                                   describe(written.first->second) +
-                                   "; one file may ask for it in one way");
-            return false;
-        }
-        if (file.deps.count(specifier)) return true;  // the same specifier twice is one edge
+        return follow(file, specifier, span, attributeType, edgeKey(specifier, attributeType),
+                      RequestKind::Import);
+    }
+
+    bool follow(ModuleFile& file, const std::string& specifier, Span span,
+                const std::string& attributeType, const std::string& edge, RequestKind how) {
+        if (file.deps.count(edge)) return true;  // the same import twice is one edge
 
         uint16_t targetId = 0;
         if (specifier == kDecoratorRuntimeSpecifier) {
@@ -652,42 +688,41 @@ private:
                             Arrival::Generated)) {
                 return false;
             }
-            file.deps[specifier] = targetId;
+            file.deps[edge] = targetId;
             return true;
         }
 
         DataKind kind = DataKind::Json;
         const bool attributed = !attributeType.empty();
         if (attributed && !dataKindOfType(attributeType, kind)) {
-            diags_.error(span, "\"" + specifier + "\" is imported with " + describe(attributeType) +
-                                   ", which bronze does not read; it reads json, text and bytes");
+            diags_.error(span, "\"" + specifier + "\" is imported with type \"" + attributeType +
+                                   "\", which bronze does not read; it reads json, text and bytes");
             return false;
         }
         const ProjectConfig* config = nullptr;
         if (!reader_.configure(resolvesFrom(file), span, diags_, config)) return false;
-        Request request = reader_.request(specifier, resolvesFrom(file), RequestKind::Import, config);
+        Request request = reader_.request(specifier, resolvesFrom(file), how, config);
         request.anyFile = attributed;
         std::filesystem::path target;
         if (!resolveSpecifier(request, options_.moduleRoots, span, diags_, target)) return false;
         logEdge(request, target);
         const bool json = !attributed && isJsonModule(target);
-        if (json && !(config && config->resolveJson)) {
+        if (json && how == RequestKind::Import && !(config && config->resolveJson)) {
             diags_.error(span, "\"" + specifier +
                                    "\" is a JSON file, which an import must say: add with { type: "
                                    "\"json\" }, or set resolveJsonModule in the tsconfig.json");
             return false;
         }
-        if (attributed || json) {
+        if (isEmptyModule(target)) {
+            if (!loadEmpty(span, targetId)) return false;
+        } else if (attributed || json) {
             if (!loadData(target, kind, span, targetId)) return false;
-        } else if (!load(target, span, targetId, Arrival::Import)) {
+        } else if (!load(target, span, targetId,
+                         how == RequestKind::Require ? Arrival::Require : Arrival::Import)) {
             return false;
         }
-        file.deps[specifier] = targetId;
+        file.deps[edge] = targetId;
         return true;
-    }
-
-    static std::string describe(const std::string& attributeType) {
-        return attributeType.empty() ? "no attributes" : "type \"" + attributeType + "\"";
     }
 
     // A .json file no host loader has claimed the extension of.
@@ -716,7 +751,8 @@ private:
             logEdge(request, {});
         } else {
             logEdge(request, target);
-            const bool loaded = isJsonModule(target)
+            const bool loaded = isEmptyModule(target) ? loadEmpty(span, edge.module)
+                                : isJsonModule(target)
                                     ? loadData(target, DataKind::Json, span, edge.module)
                                     : load(target, span, edge.module, Arrival::Require);
             if (!loaded) return false;
@@ -732,8 +768,6 @@ private:
     const ModuleOptions& options_;
     FileReader reader_;
     std::map<std::string, uint16_t> byPath_;
-    // The attribute type each file's specifiers were first written with.
-    std::map<std::pair<uint16_t, std::string>, std::string> attributeTypes_;
 };
 
 }  // namespace

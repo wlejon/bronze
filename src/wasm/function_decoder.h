@@ -78,7 +78,10 @@ private:
     bool special(Op op);
     bool memoryImmediate(const OpInfo& info);
     bool laneImmediate(uint32_t lanes);
-    bool requireMemory();
+    bool checkMemory(uint32_t memory, uint32_t at);
+    // Reads the index of a memory there is.
+    bool memoryIndex(uint32_t& out);
+    ValType addressType(uint32_t memory) const { return m_.memories[memory].limits.addressType(); }
     bool zeroByte(const char* what);
     bool dataIndex();
     bool select(bool typed);

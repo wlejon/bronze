@@ -1,14 +1,19 @@
 bronze_add_module(modules
     SOURCES
         resolve.cpp
+        resolve_at.cpp
         import_map.cpp
         node_resolve.cpp
+        browser_field.cpp
         project_config.cpp
         json_file.cpp
         graph.cpp
+        instrument.cpp
+        instrument_paths.cpp
         file_reader.cpp
         commonjs.cpp
         commonjs_scan.cpp
+        ts_commonjs.cpp
         decorator_runtime.cpp
         link.cpp
         link_commonjs.cpp

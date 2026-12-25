@@ -173,7 +173,7 @@ void FunctionLowering::lowerLoop(const Instr& in) {
 
     // Reads the memory's length once outside a loop that cannot change it.
     const bool changes = clobbers_[c.end] != clobbers_[c.begin];
-    if (!changes && accesses_[c.end] != accesses_[c.begin]) bound();
+    if (!changes && accesses_[c.end] != accesses_[c.begin]) bound(0);
 
     const std::vector<Ir*> values = edgeValues(in.index);
     frame.block = newBlock();

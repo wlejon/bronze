@@ -26,6 +26,11 @@ namespace {
 int targetOf(const ModuleFile& file, const std::string& specifier) {
     auto dep = file.deps.find(specifier);
     if (dep != file.deps.end()) return dep->second;
+    // Imported only with an attribute: one of the data modules it is.
+    dep = file.deps.lower_bound(specifier + '\n');
+    if (dep != file.deps.end() && dep->first.compare(0, specifier.size() + 1, specifier + '\n') == 0) {
+        return dep->second;
+    }
     auto typeDep = file.typeDeps.find(specifier);
     if (typeDep != file.typeDeps.end()) return typeDep->second;
     return -1;

@@ -119,6 +119,7 @@ struct TableData {
 struct InstanceData {
     ThreadContext* ctx = nullptr;
     Instance* self = nullptr;
+    // Of memory 0.
     MemoryData* memory = nullptr;
     uint8_t* memoryBase = nullptr;
 };
@@ -132,6 +133,7 @@ static_assert(offsetof(HostInstance, ctx) == offsetof(InstanceData, ctx));
 
 // Byte offsets of an instance's arrays from its InstanceData.
 struct InstanceLayout {
+    uint32_t memories = 0;         // MemoryData*, one per memory
     uint32_t tables = 0;           // TableData*, one per table
     uint32_t functions = 0;        // const Func*, null for one no reference names
     uint32_t tags = 0;             // TagObject*, one per tag

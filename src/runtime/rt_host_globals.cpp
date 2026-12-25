@@ -376,6 +376,12 @@ void rtSetDynamicImportHost(DynamicImportHost host) { g_dynamicImportHost = std:
 
 const DynamicImportHost& rtDynamicImportHost() { return g_dynamicImportHost; }
 
+static thread_local ModuleResolveHost g_moduleResolveHost;
+
+void rtSetModuleResolveHost(ModuleResolveHost host) { g_moduleResolveHost = std::move(host); }
+
+const ModuleResolveHost& rtModuleResolveHost() { return g_moduleResolveHost; }
+
 const std::vector<std::pair<std::string, Value>>& rtHostGlobalEntries() {
     return hostGlobalTables().values;
 }

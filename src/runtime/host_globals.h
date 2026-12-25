@@ -249,4 +249,13 @@ void rtSetDynamicImportHost(DynamicImportHost host);
 // is the signal to reject.
 const DynamicImportHost& rtDynamicImportHost();
 
+// `import.meta.resolve` of a package's name: the path of the file it names for
+// a module at `referrerPath`, or "" with `error` saying why there is none. Per
+// thread; the evaluator sets it for the program it runs. A built program has
+// none, and the call throws.
+using ModuleResolveHost = std::function<std::string(
+    const std::string& specifier, const std::string& referrerPath, std::string& error)>;
+void rtSetModuleResolveHost(ModuleResolveHost host);
+const ModuleResolveHost& rtModuleResolveHost();
+
 }  // namespace bronze::runtime

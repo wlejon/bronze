@@ -62,6 +62,7 @@ InstanceLayout InstanceLayout::of(const Module& module) {
         at += static_cast<uint32_t>(count * sizeof(void*));
         return start;
     };
+    out.memories = pointers(module.memories.size());
     out.tables = pointers(module.tables.size());
     out.tags = pointers(module.tags.size());
     out.importedGlobals = pointers(module.importedGlobals);
@@ -96,7 +97,7 @@ void Instance::visitEdges(EdgeVisitor& visitor) {
     for (TableObject* table : tables_) visitor.entity(table);
     for (TagObject* tag : tags_) visitor.entity(tag);
     for (GlobalObject* global : globals_) visitor.entity(global);
-    visitor.entity(memory_);
+    for (MemoryObject* memory : memories_) visitor.entity(memory);
 
     const Module& module = module_->module();
     for (uint32_t index : refGlobals_) {
@@ -186,7 +187,7 @@ void Instance::link(std::span<const Extern> imports) {
                 const std::string why =
                     limitsError(declared, memory->limits(), memory->pages(), "memory", "pages");
                 if (!why.empty()) refuse(why);
-                memory_ = memory;
+                memories_.push_back(memory);
                 break;
             }
             case ExternKind::Global: {
@@ -242,14 +243,15 @@ void Instance::define() {
     }
     for (uint32_t i = 0; i < tags_.size(); ++i) array<TagObject*>(layout.tags)[i] = tags_[i];
 
-    if (!module.memories.empty() && !module.memories[0].imported) {
-        const Pinned<MemoryObject> memory = MemoryObject::create(module.memories[0].limits);
+    for (uint32_t i = module.importedMemories; i < module.memories.size(); ++i) {
+        const Pinned<MemoryObject> memory = MemoryObject::create(module.memories[i].limits);
         if (!memory) runtime::rtThrowRangeError("WebAssembly.Instance(): Out of memory: Cannot allocate Wasm memory for new instance");
-        memory_ = memory.get();
+        memories_.push_back(memory.get());
     }
-    if (memory_) {
-        data_->memory = &memory_->data_;
-        data_->memoryBase = memory_->data_.base;
+    for (uint32_t i = 0; i < memories_.size(); ++i) array<MemoryData*>(layout.memories)[i] = &memories_[i]->data_;
+    if (!memories_.empty()) {
+        data_->memory = &memories_[0]->data_;
+        data_->memoryBase = memories_[0]->data_.base;
     }
 
     globals_.resize(module.globals.size(), nullptr);
@@ -343,7 +345,8 @@ void Instance::initialize() {
         const DataSegment& segment = module.data[i];
         if (segment.mode != SegmentMode::Active) continue;
         const uint64_t offset = evaluate(segment.offset).lo;
-        const uint64_t size = memory_->byteLength();
+        const MemoryObject& memory = *memories_[segment.memory];
+        const uint64_t size = memory.byteLength();
         if (offset > size || segment.bytes.size > size - offset) {
             throwError(ErrorClass::RuntimeError,
                        "WebAssembly.Instance(): data segment " + std::to_string(i) +
@@ -351,7 +354,7 @@ void Instance::initialize() {
                            std::to_string(segment.bytes.size) + ", memory size " + std::to_string(size) + ")");
         }
         if (segment.bytes.size != 0) {
-            std::memcpy(memory_->base() + offset, module.range(segment.bytes).data(), segment.bytes.size);
+            std::memcpy(memory.base() + offset, module.range(segment.bytes).data(), segment.bytes.size);
         }
         droppedData_[i] = true;
     }
@@ -364,7 +367,7 @@ Extern Instance::exportAt(uint32_t i) {
         case ExternKind::Function:
             return Extern::of(array<const Func*>(module_->layout().functions)[item.index]);
         case ExternKind::Table: return Extern::of(tables_[item.index]);
-        case ExternKind::Memory: return Extern::of(memory_);
+        case ExternKind::Memory: return Extern::of(memories_[item.index]);
         case ExternKind::Tag: return Extern::of(tags_[item.index]);
         case ExternKind::Global: break;
     }

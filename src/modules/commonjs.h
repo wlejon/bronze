@@ -49,6 +49,9 @@ struct CommonJsFile {
     std::vector<std::string> reexports;
     // A generated module (JSON, text, bytes): `default` is its only export.
     bool data = false;
+    // What a `browser` map puts in place of a file it says to leave out: any
+    // name asked of it is undefined.
+    bool empty = false;
     // An earlier unit of the realm ran it; `*require*` reads the registry.
     bool published = false;
     // An ES module, or the program's start, runs it at its place in
@@ -83,6 +86,11 @@ bool usesCommonJs(const std::vector<Token>& tokens, bool inPackage);
 // so that a package's development build is not compiled beside its production
 // one.
 void foldNodeEnv(std::vector<Token>& tokens, bool development);
+
+// Turns a TypeScript file whose only imports and exports are
+// `import x = require("y")` and `export = v` into the CommonJS file those
+// stand for. False, and `tokens` as they were, for any other file.
+bool rewriteTypeScriptCommonJs(std::vector<Token>& tokens);
 
 void scanCommonJs(const std::vector<Token>& tokens, CommonJsFile& out);
 

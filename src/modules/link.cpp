@@ -284,7 +284,7 @@ ast::ExprPtr Linker::rewriteDynamicImport(uint16_t id, ast::DynamicImportExpr& d
         return n;
     };
     if (const auto* str = dynamic_cast<const ast::StringLit*>(di.specifier.get())) {
-        auto it = file.deps.find(str->value);
+        auto it = file.deps.find(edgeKey(str->value, di.attributeType));
         if (it == file.deps.end()) return nullptr;
         for (const auto& ns : mi.namespaceLocals) {
             if (ns.second != it->second) continue;

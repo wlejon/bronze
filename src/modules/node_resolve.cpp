@@ -286,8 +286,9 @@ bool splitPackageName(const std::string& specifier, std::string& package, std::s
            package.find('%') == std::string::npos;
 }
 
-// A package without an exports map: `main` as the CommonJS loader completes
-// it, then an index file; a subpath is a path.
+// A package without an exports map: its entry (`browser`, `module` for an
+// import, `main`) as the CommonJS loader completes it, then an index file; a
+// subpath is a path.
 Resolution resolveLegacy(const fs::path& dir, const Manifest& manifest, const std::string& subpath,
                          const Request& request) {
     Resolution r;
@@ -305,9 +306,17 @@ Resolution resolveLegacy(const fs::path& dir, const Manifest& manifest, const st
         }
         return fail("ERR_MODULE_NOT_FOUND", message);
     }
-    const std::string main = manifest.json ? jsonText(jsonMember(*manifest.json, "main")) : "";
-    if (!main.empty()) {
-        fs::path path = realPath(dir / main);
+    const auto field = [&](const char* name) {
+        return manifest.json ? jsonText(jsonMember(*manifest.json, name)) : std::string();
+    };
+    const std::string main = field("main");
+    // A require() keeps to `main`: beside an ES module it would be a second
+    // instance of the package.
+    const std::string entries[] = {
+        field("browser"), request.kind == RequestKind::Import ? field("module") : std::string(), main};
+    for (const std::string& entry : entries) {
+        if (entry.empty()) continue;
+        fs::path path = realPath(dir / entry);
         if (isFile(path) || sourceForOutput(path) || completePath(path, request.extraExtensions)) {
             r.path = realPath(path);
             return r;
@@ -505,7 +514,8 @@ bool completePath(fs::path& path, const std::vector<std::string>& extraExtension
 
 bool completes(const Request& request) {
     return request.kind == RequestKind::Require ||
-           (request.config != nullptr && request.config->completesPaths);
+           (request.config != nullptr && request.config->completesPaths) ||
+           isBundledPackage(request.importer);
 }
 
 bool resolveConfiguredPath(const Request& request, fs::path& out) {

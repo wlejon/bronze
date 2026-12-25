@@ -238,7 +238,8 @@ void FunctionLowering::lower(const FunctionBody& body) {
 
 bool FunctionLowering::clobbersBound(const Instr& in) const {
     if (in.op == Op::Call || in.op == Op::CallIndirect || in.op == Op::MemoryGrow) return true;
-    return static_cast<uint16_t>(in.op) >= 0x300 && !module_.memories.empty() &&
+    const auto code = static_cast<uint16_t>(in.op);
+    return code >= 0x300 && code < 0x400 && !module_.memories.empty() &&
            module_.memories[0].limits.shared;
 }
 
@@ -372,6 +373,7 @@ void FunctionLowering::lowerCode() {
 
 void FunctionLowering::lowerInstr(const Instr& in) {
     const auto code = static_cast<uint16_t>(in.op);
+    if (code >= 0x500) return lowerRelaxed(in);
     if (code >= 0x300) return lowerAtomic(in);
     if (code >= 0x200) return lowerSimd(in);
     switch (in.op) {

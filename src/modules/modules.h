@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ast/ast.h"
+#include "support/debug_script.h"
 #include "support/diagnostics.h"
 #include "support/source.h"
 
@@ -181,6 +182,9 @@ struct ModuleOptions {
     CustomModuleLoader customLoader;
     ModuleAccessCheck accessCheck;
     CompileSettings settings;
+    // Set, the program is compiled for debugging (modules/instrument.h) and
+    // each file's description goes here.
+    DebugScriptSink debugScripts;
 };
 
 // Loads an import map from a JSON file, resolving relative target paths relative
@@ -219,6 +223,13 @@ bool resolveSpecifier(const std::string& specifier, const std::filesystem::path&
                       Span span, DiagnosticSink& diags, std::filesystem::path& out,
                       const std::vector<ModuleRoot>& moduleRoots = {},
                       const std::vector<std::string>& extraExtensions = {});
+
+// `specifier` as an import in `importer` would resolve it, for a program that
+// asks as it runs: the file's generic path, or "" with `error` set.
+std::string resolveForProgram(const std::string& specifier, const std::filesystem::path& importer,
+                              const std::vector<ModuleRoot>& moduleRoots,
+                              const std::vector<std::string>& extraExtensions,
+                              const CompileSettings& settings, std::string& error);
 
 // The DIRECTORY a specifier prefix names — `./panels/`, `three/addons/loaders/`
 // — honouring module roots and the import map exactly as a full specifier

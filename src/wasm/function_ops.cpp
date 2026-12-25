@@ -11,6 +11,27 @@ namespace {
 
 constexpr ValType kI32 = ValType::I32;
 
+// The instruction of fixed meaning a relaxed one may be, where there is one.
+Op strictForm(Op op) {
+    switch (op) {
+        case Op::I8x16RelaxedSwizzle: return Op::I8x16Swizzle;
+        case Op::I32x4RelaxedTruncF32x4S: return Op::I32x4TruncSatF32x4S;
+        case Op::I32x4RelaxedTruncF32x4U: return Op::I32x4TruncSatF32x4U;
+        case Op::I32x4RelaxedTruncF64x2SZero: return Op::I32x4TruncSatF64x2SZero;
+        case Op::I32x4RelaxedTruncF64x2UZero: return Op::I32x4TruncSatF64x2UZero;
+        case Op::I8x16RelaxedLaneselect:
+        case Op::I16x8RelaxedLaneselect:
+        case Op::I32x4RelaxedLaneselect:
+        case Op::I64x2RelaxedLaneselect: return Op::V128Bitselect;
+        case Op::F32x4RelaxedMin: return Op::F32x4Min;
+        case Op::F32x4RelaxedMax: return Op::F32x4Max;
+        case Op::F64x2RelaxedMin: return Op::F64x2Min;
+        case Op::F64x2RelaxedMax: return Op::F64x2Max;
+        case Op::I16x8RelaxedQ15mulrS: return Op::I16x8Q15mulrSatS;
+        default: return op;
+    }
+}
+
 }  // namespace
 
 bool FunctionDecoder::push(ValType t) {
@@ -89,19 +110,33 @@ void FunctionDecoder::emit() {
     out_.code.push_back(cur_);
 }
 
-bool FunctionDecoder::requireMemory() {
-    if (!m_.memories.empty()) {
+bool FunctionDecoder::checkMemory(uint32_t memory, uint32_t at) {
+    if (memory < m_.memories.size()) {
         out_.usesMemory = out_.usesMemory || live_;
         return true;
     }
-    return fail("memory index 0 exceeds number of declared memories (0)");
+    return r_->fail(at, formatMessage("memory index %u exceeds number of declared memories (%u)", memory,
+                                      static_cast<uint32_t>(m_.memories.size())));
+}
+
+bool FunctionDecoder::memoryIndex(uint32_t& out) {
+    const uint32_t at = r_->pos();
+    out = r_->u32("memory index");
+    return r_->ok() && checkMemory(out, at);
 }
 
 bool FunctionDecoder::memoryImmediate(const OpInfo& info) {
-    if (!requireMemory()) return false;
+    if (m_.memories.empty()) return checkMemory(0, cur_.offset);
     const uint32_t at = r_->pos();
-    const uint32_t align = r_->u32("alignment");
+    uint32_t align = r_->u32("alignment");
     if (!r_->ok()) return false;
+    // Bit 6 says that a memory's index follows.
+    if (align >= 0x40 && align < 0x80) {
+        align -= 0x40;
+        if (!memoryIndex(cur_.index)) return false;
+    } else if (!checkMemory(0, cur_.offset)) {
+        return false;
+    }
     if (info.imm == Imm::AtomicMemory ? align != info.arg : align > info.arg) {
         return r_->fail(at, formatMessage("invalid alignment; expected %salignment is %u, actual "
                                           "alignment is %u",
@@ -109,7 +144,7 @@ bool FunctionDecoder::memoryImmediate(const OpInfo& info) {
                                           static_cast<unsigned>(info.arg), align));
     }
     cur_.aux = static_cast<uint8_t>(align);
-    cur_.value = m_.memories[0].limits.is64 ? r_->u64("offset") : r_->u32("offset");
+    cur_.value = m_.memories[cur_.index].limits.is64 ? r_->u64("offset") : r_->u32("offset");
     return r_->ok();
 }
 
@@ -164,10 +199,11 @@ bool FunctionDecoder::simple(const OpInfo& info) {
     }
     for (uint32_t k = info.paramCount; k-- > 0;) {
         ValType t = info.params[k];
-        if (t == kAddressOperand) t = m_.memories[0].limits.addressType();
+        if (t == kAddressOperand) t = addressType(cur_.index);
         if (!pop(t, k, info.paramCount)) return false;
     }
     if (info.result != ValType::Bottom && !push(info.result)) return false;
+    cur_.op = strictForm(cur_.op);
     emit();
     return true;
 }
@@ -427,40 +463,42 @@ bool FunctionDecoder::special(Op op) {
         }
 
         case Op::MemorySize:
-            if (!requireMemory() || !zeroByte("memory index")) return false;
+            if (!memoryIndex(cur_.index)) return false;
             emit();
-            return push(m_.memories[0].limits.addressType());
+            return push(addressType(cur_.index));
         case Op::MemoryGrow: {
-            if (!requireMemory() || !zeroByte("memory index")) return false;
-            const ValType address = m_.memories[0].limits.addressType();
+            if (!memoryIndex(cur_.index)) return false;
+            const ValType address = addressType(cur_.index);
             if (!pop(address, 0, 1)) return false;
             emit();
             return push(address);
         }
-        case Op::MemoryInit:
-            if (!dataIndex() || !requireMemory() || !zeroByte("memory index")) return false;
-            if (!pop(kI32, 2, 3) || !pop(kI32, 1, 3) ||
-                !pop(m_.memories[0].limits.addressType(), 0, 3)) {
-                return false;
-            }
+        case Op::MemoryInit: {
+            uint32_t memory = 0;
+            if (!dataIndex() || !memoryIndex(memory)) return false;
+            cur_.value = memory;
+            if (!pop(kI32, 2, 3) || !pop(kI32, 1, 3) || !pop(addressType(memory), 0, 3)) return false;
             emit();
             return true;
+        }
         case Op::DataDrop:
             if (!dataIndex()) return false;
             emit();
             return true;
         case Op::MemoryCopy: {
-            if (!requireMemory() || !zeroByte("memory index") || !zeroByte("memory index")) {
-                return false;
-            }
-            const ValType address = m_.memories[0].limits.addressType();
-            if (!pop(address, 2, 3) || !pop(address, 1, 3) || !pop(address, 0, 3)) return false;
+            uint32_t source = 0;
+            if (!memoryIndex(cur_.index) || !memoryIndex(source)) return false;
+            cur_.value = source;
+            const ValType to = addressType(cur_.index);
+            const ValType from = addressType(source);
+            const ValType length = to == from ? to : kI32;
+            if (!pop(length, 2, 3) || !pop(from, 1, 3) || !pop(to, 0, 3)) return false;
             emit();
             return true;
         }
         case Op::MemoryFill: {
-            if (!requireMemory() || !zeroByte("memory index")) return false;
-            const ValType address = m_.memories[0].limits.addressType();
+            if (!memoryIndex(cur_.index)) return false;
+            const ValType address = addressType(cur_.index);
             if (!pop(address, 2, 3) || !pop(kI32, 1, 3) || !pop(address, 0, 3)) return false;
             emit();
             return true;

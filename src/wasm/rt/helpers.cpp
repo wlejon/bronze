@@ -40,28 +40,34 @@ void stackCheck() {
 
 // ---------------------------------------------------------------- Memory
 
-int64_t memoryGrow(InstanceData* instance, uint64_t delta) { return instance->self->memory()->grow(delta); }
-
-void memoryCopy(InstanceData* instance, uint64_t to, uint64_t from, uint64_t count) {
-    const MemoryObject& memory = *instance->self->memory();
-    const uint64_t size = memory.byteLength();
-    if (!fits(to, count, size) || !fits(from, count, size)) raiseTrap(Trap::MemoryOutOfBounds);
-    std::memmove(memory.base() + to, memory.base() + from, static_cast<size_t>(count));
+int64_t memoryGrow(InstanceData* instance, uint32_t memory, uint64_t delta) {
+    return instance->self->memory(memory)->grow(delta);
 }
 
-void memoryFill(InstanceData* instance, uint64_t to, uint32_t value, uint64_t count) {
-    const MemoryObject& memory = *instance->self->memory();
-    if (!fits(to, count, memory.byteLength())) raiseTrap(Trap::MemoryOutOfBounds);
-    std::memset(memory.base() + to, static_cast<int>(value & 0xFF), static_cast<size_t>(count));
-}
-
-void memoryInit(InstanceData* instance, uint32_t segment, uint64_t to, uint64_t from, uint64_t count) {
-    const MemoryObject& memory = *instance->self->memory();
-    const std::span<const uint8_t> bytes = instance->self->dataSegment(segment);
-    if (!fits(to, count, memory.byteLength()) || !fits(from, count, bytes.size())) {
+void memoryCopy(InstanceData* instance, uint32_t toMemory, uint32_t fromMemory, uint64_t to, uint64_t from,
+                uint64_t count) {
+    const MemoryObject& target = *instance->self->memory(toMemory);
+    const MemoryObject& source = *instance->self->memory(fromMemory);
+    if (!fits(to, count, target.byteLength()) || !fits(from, count, source.byteLength())) {
         raiseTrap(Trap::MemoryOutOfBounds);
     }
-    if (count != 0) std::memcpy(memory.base() + to, bytes.data() + from, static_cast<size_t>(count));
+    std::memmove(target.base() + to, source.base() + from, static_cast<size_t>(count));
+}
+
+void memoryFill(InstanceData* instance, uint32_t memory, uint64_t to, uint32_t value, uint64_t count) {
+    const MemoryObject& target = *instance->self->memory(memory);
+    if (!fits(to, count, target.byteLength())) raiseTrap(Trap::MemoryOutOfBounds);
+    std::memset(target.base() + to, static_cast<int>(value & 0xFF), static_cast<size_t>(count));
+}
+
+void memoryInit(InstanceData* instance, uint32_t memory, uint32_t segment, uint64_t to, uint64_t from,
+                uint64_t count) {
+    const MemoryObject& target = *instance->self->memory(memory);
+    const std::span<const uint8_t> bytes = instance->self->dataSegment(segment);
+    if (!fits(to, count, target.byteLength()) || !fits(from, count, bytes.size())) {
+        raiseTrap(Trap::MemoryOutOfBounds);
+    }
+    if (count != 0) std::memcpy(target.base() + to, bytes.data() + from, static_cast<size_t>(count));
 }
 
 void dataDrop(InstanceData* instance, uint32_t segment) { instance->self->dropData(segment); }
@@ -103,24 +109,31 @@ void elemDrop(InstanceData* instance, uint32_t segment) { instance->self->dropEl
 
 namespace {
 
-uint32_t atomicWait(InstanceData* instance, const void* at, uint32_t width, int64_t expected, int64_t timeoutNs) {
-    if (!instance->memory->sharedBytes) raiseTrap(Trap::WaitNotAllowed);
+bool isShared(const InstanceData* instance, uint32_t memory) {
+    return instance->self->memory(memory)->data()->sharedBytes != nullptr;
+}
+
+uint32_t atomicWait(const void* at, uint32_t width, int64_t expected, int64_t timeoutNs) {
     return static_cast<uint32_t>(runtime::rtAtomicsWaitAddress(at, width, expected, timeoutNs));
 }
 
 }  // namespace
 
-uint32_t atomicWait32(InstanceData* instance, const void* at, uint32_t expected, int64_t timeoutNs) {
-    return atomicWait(instance, at, 4, static_cast<int32_t>(expected), timeoutNs);
+uint32_t atomicWait32(InstanceData* instance, uint32_t memory, const void* at, uint32_t expected,
+                      int64_t timeoutNs) {
+    if (!isShared(instance, memory)) raiseTrap(Trap::WaitNotAllowed);
+    return atomicWait(at, 4, static_cast<int32_t>(expected), timeoutNs);
 }
 
-uint32_t atomicWait64(InstanceData* instance, const void* at, uint64_t expected, int64_t timeoutNs) {
-    return atomicWait(instance, at, 8, static_cast<int64_t>(expected), timeoutNs);
+uint32_t atomicWait64(InstanceData* instance, uint32_t memory, const void* at, uint64_t expected,
+                      int64_t timeoutNs) {
+    if (!isShared(instance, memory)) raiseTrap(Trap::WaitNotAllowed);
+    return atomicWait(at, 8, static_cast<int64_t>(expected), timeoutNs);
 }
 
-uint32_t atomicNotify(InstanceData* instance, const void* at, uint32_t count) {
+uint32_t atomicNotify(InstanceData* instance, uint32_t memory, const void* at, uint32_t count) {
     // No other thread can wait on a memory no other thread has.
-    return instance->memory->sharedBytes ? runtime::rtAtomicsNotifyAddress(at, count) : 0;
+    return isShared(instance, memory) ? runtime::rtAtomicsNotifyAddress(at, count) : 0;
 }
 
 uint64_t atomicLoad(const uint8_t* at, uint32_t width) { return runtime::rtAtomicLoadBytes(at, width); }

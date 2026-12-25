@@ -15,7 +15,7 @@ enum class Op : uint16_t {
 #undef X
 };
 
-inline constexpr uint32_t kOpTableSize = 0x400;
+inline constexpr uint32_t kOpTableSize = 0x600;
 
 enum class Imm : uint8_t {
     None,

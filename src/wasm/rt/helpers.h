@@ -36,11 +36,13 @@ void hostCall(HostInstance* instance, Slot* slots);
 void stackCheck();
 
 // "memoryGrow", "memoryCopy", "memoryFill", "memoryInit", "dataDrop". The copies
-// trap on a range out of bounds before writing anything.
-int64_t memoryGrow(InstanceData* instance, uint64_t delta);
-void memoryCopy(InstanceData* instance, uint64_t to, uint64_t from, uint64_t count);
-void memoryFill(InstanceData* instance, uint64_t to, uint32_t value, uint64_t count);
-void memoryInit(InstanceData* instance, uint32_t segment, uint64_t to, uint64_t from, uint64_t count);
+// trap on a range out of bounds before writing anything. Memories by index.
+int64_t memoryGrow(InstanceData* instance, uint32_t memory, uint64_t delta);
+void memoryCopy(InstanceData* instance, uint32_t toMemory, uint32_t fromMemory, uint64_t to, uint64_t from,
+                uint64_t count);
+void memoryFill(InstanceData* instance, uint32_t memory, uint64_t to, uint32_t value, uint64_t count);
+void memoryInit(InstanceData* instance, uint32_t memory, uint32_t segment, uint64_t to, uint64_t from,
+                uint64_t count);
 void dataDrop(InstanceData* instance, uint32_t segment);
 
 // "tableGrow", "tableFill", "tableCopy", "tableInit", "elemDrop"; tables by index.
@@ -53,9 +55,11 @@ void tableInit(InstanceData* instance, uint32_t table, uint32_t segment, uint64_
 void elemDrop(InstanceData* instance, uint32_t segment);
 
 // "atomicWait32", "atomicWait64", "atomicNotify", on a checked, aligned address.
-uint32_t atomicWait32(InstanceData* instance, const void* address, uint32_t expected, int64_t timeoutNs);
-uint32_t atomicWait64(InstanceData* instance, const void* address, uint64_t expected, int64_t timeoutNs);
-uint32_t atomicNotify(InstanceData* instance, const void* address, uint32_t count);
+uint32_t atomicWait32(InstanceData* instance, uint32_t memory, const void* address, uint32_t expected,
+                      int64_t timeoutNs);
+uint32_t atomicWait64(InstanceData* instance, uint32_t memory, const void* address, uint64_t expected,
+                      int64_t timeoutNs);
+uint32_t atomicNotify(InstanceData* instance, uint32_t memory, const void* address, uint32_t count);
 // "atomicLoad", "atomicStore", "atomicRmw", "atomicCmpxchg": of 1 or 2 bytes,
 // zero-extended. `op` is add, sub, and, or, xor, exchange from 0.
 uint64_t atomicLoad(const uint8_t* address, uint32_t width);

@@ -35,11 +35,22 @@ struct DynamicImportPattern {
     std::string tail;                   // specifier text after it
     Span span;
     std::string attributeType;          // of `{ with: { type: … } }`, or ""
-    // Every concrete specifier the glob found, in directory order. These are
-    // keys of `ModuleFile::deps`, so the linker reaches each target through
+    // Every concrete specifier the glob found, in directory order. Each is an
+    // edge of `ModuleFile::deps`, so the linker reaches its target through
     // the same table an ordinary specifier uses.
     std::vector<std::string> specifiers;
 };
+
+// An import's edge: its specifier and its attribute's type, which is part of
+// what a specifier names. One file may import "./a.json" as JSON and as text.
+inline std::string edgeKey(const std::string& specifier, const std::string& attributeType) {
+    return attributeType.empty() ? specifier : specifier + '\n' + attributeType;
+}
+// `import x = require("y")` resolves as a require does, which may be to
+// another file than `import "y"` in the same text.
+inline std::string edgeKey(const ast::ImportDecl& decl) {
+    return edgeKey(decl.specifier, decl.isRequire ? std::string("=require") : decl.attributeType);
+}
 
 struct ModuleFile {
     uint16_t id = 0;
@@ -61,9 +72,9 @@ struct ModuleFile {
     // an iteration order to reach an output path).
     std::vector<const ast::ImportDecl*> imports;
     std::vector<const ast::ExportNamesDecl*> exports;
-    // Specifier text as written -> the module it resolved to. An ordered map:
-    // it is only ever looked up, but a graph is exactly the kind of thing
-    // that grows an iteration over it later.
+    // What an import names (`edgeKey`) -> the module it resolved to. An
+    // ordered map: it is only ever looked up, but a graph is exactly the kind
+    // of thing that grows an iteration over it later.
     std::map<std::string, uint16_t> deps;
     // The specifiers only TYPE imports and exports name (`import type`,
     // `export type … from`), resolved to a module the graph loaded for some

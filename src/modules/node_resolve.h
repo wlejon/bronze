@@ -13,7 +13,7 @@
 // Node's module resolution (its ESM and CommonJS algorithms, which share the
 // package half): `node_modules`, a package.json's `exports` and `imports` maps
 // with conditions, patterns and fallback arrays, self references, and the
-// legacy `main`.
+// legacy `main`; and the two fields bundlers added, `browser` and `module`.
 namespace bronze::modules {
 
 enum class RequestKind : uint8_t { Import, Require };
@@ -56,9 +56,29 @@ bool sourceForOutput(std::filesystem::path& path);
 // directory with a package.json `main` or an index file.
 bool completePath(std::filesystem::path& path, const std::vector<std::string>& extraExtensions);
 
-// Whether require() semantics, or the project's configuration, let this
-// request leave an extension or an index file unsaid.
+// Whether require() semantics, the project's configuration, or an importer
+// written for bundlers (`isBundledPackage`) let this request leave an
+// extension or an index file unsaid.
 bool completes(const Request& request);
+
+// Whether `file` is in an installed package with a `module` entry. That field
+// is one bundlers read and node does not, so its files are written to their
+// rules.
+bool isBundledPackage(const std::filesystem::path& file);
+
+// The path of the module a `browser` map's `false` stands for: an empty
+// object. No file system holds it.
+inline constexpr const char* kEmptyModulePath = "(empty module)";
+bool isEmptyModule(const std::filesystem::path& path);
+
+// The `browser` map of the package `path` is in, applied to it.
+void replaceFileForBrowser(std::filesystem::path& path);
+
+// The `browser` map of the importer's package, applied to a bare specifier:
+// another package's name in `specifier`, or a file in `path`.
+enum class BrowserPackage : uint8_t { Same, Renamed, File };
+BrowserPackage replacePackageForBrowser(const Request& request, std::string& specifier,
+                                        std::filesystem::path& path);
 
 // The configuration's `paths` and `baseUrl` applied to a specifier that is
 // not relative. False when neither leads to a file.

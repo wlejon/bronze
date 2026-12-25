@@ -61,7 +61,7 @@ std::string builtinMessage(const std::string& specifier, std::string_view name) 
 // TypeScript reads it.
 void complete(const Request& request, std::filesystem::path& path) {
     if (sourceForOutput(path) || !completes(request)) return;
-    if (request.kind == RequestKind::Import) {
+    if (request.kind == RequestKind::Import && request.config) {
         std::error_code ec;
         for (const char* ext : {".ts", ".tsx"}) {
             const std::filesystem::path source = std::filesystem::path(path).concat(ext);
@@ -288,7 +288,16 @@ bool resolveSpecifier(const Request& request, const std::vector<ModuleRoot>& mod
                                                    "that begins " + known));
             return false;
         }
-        Resolution found = resolvePackage(request);
+        Request asked = request;
+        Resolution found;
+        if (replacePackageForBrowser(request, asked.specifier, found.path) != BrowserPackage::File) {
+            found = resolvePackage(asked);
+            if (found.ok() && !request.anyFile) replaceFileForBrowser(found.path);
+        }
+        if (isEmptyModule(found.path)) {
+            out = std::move(found.path);
+            return true;
+        }
         if (!found.ok()) {
             // A package of a built-in module's name (`buffer`, `events`) is the
             // package; only where there is none does the name mean node's.
@@ -315,6 +324,11 @@ bool resolveSpecifier(const Request& request, const std::vector<ModuleRoot>& mod
     std::filesystem::path resolved = std::filesystem::weakly_canonical(candidate, ec);
     if (ec) resolved = candidate;
     complete(request, resolved);
+    if (!request.anyFile) replaceFileForBrowser(resolved);
+    if (isEmptyModule(resolved)) {
+        out = std::move(resolved);
+        return true;
+    }
 
     if (!requireExistingFile(resolved, said, span, diags, request.extraExtensions,
                              request.anyFile)) {

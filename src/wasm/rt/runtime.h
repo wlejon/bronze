@@ -396,7 +396,7 @@ public:
     void dropData(uint32_t i) { droppedData_[i] = true; }
     void dropElements(uint32_t i) { elements_[i] = {}; }
     TableObject* table(uint32_t i) const { return tables_[i]; }
-    MemoryObject* memory() const { return memory_; }
+    MemoryObject* memory(uint32_t i) const { return memories_[i]; }
 
 private:
     friend class Store;
@@ -419,7 +419,7 @@ private:
     InstanceData* data_ = nullptr;
     std::vector<Entity*> held_;  // imported functions' owners
     std::vector<TableObject*> tables_;
-    MemoryObject* memory_ = nullptr;
+    std::vector<MemoryObject*> memories_;
     std::vector<TagObject*> tags_;
     std::vector<GlobalObject*> globals_;  // null for a defined one not yet exported
     std::vector<uint32_t> refGlobals_;    // defined globals of reference type

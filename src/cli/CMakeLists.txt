@@ -10,8 +10,9 @@ if(MSVC)
     target_compile_definitions(bronze_cli PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_executable(bronze main.cpp run.cpp ../host/cli_sys.cpp ../host/cli_proc.cpp)
-target_link_libraries(bronze PRIVATE bronze::cli bronze::eval brass::fast_new)
+add_executable(bronze main.cpp run.cpp wasm_cmd.cpp ../host/cli_sys.cpp ../host/cli_proc.cpp)
+target_link_libraries(bronze PRIVATE bronze::cli bronze::wasm_wast bronze::wasm_wasi bronze::wasm_text
+    bronze::eval brass::fast_new)
 if(MSVC)
     target_compile_options(bronze PRIVATE /W4 /WX /permissive- /wd4324 /wd4702)
     target_compile_definitions(bronze PRIVATE _CRT_SECURE_NO_WARNINGS)

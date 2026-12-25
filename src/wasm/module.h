@@ -15,9 +15,9 @@
 // A WebAssembly module decoded from its binary form and validated: the 2.0
 // core (multi-value, reference types, bulk memory, sign extension, saturating
 // conversions, 128-bit SIMD) with threads and atomics, tail calls, exception
-// handling (tags, try_table, exnref), memory64 with 64-bit tables, and
-// constant expressions with integer arithmetic and any earlier immutable
-// global.
+// handling (tags, try_table, exnref), memory64 with 64-bit tables, several
+// memories, relaxed SIMD, and constant expressions with integer arithmetic and
+// any earlier immutable global.
 //
 // decodeModule() answers a Module every byte of which is valid. A function's
 // body is not kept decoded: decodeFunction() makes its FunctionBody when the
@@ -57,14 +57,17 @@ using V128 = std::array<uint8_t, 16>;
 //   table.init                                    element segment  table
 //   table.copy                                    destination table  source table
 //   elem.drop                                     element segment
-//   memory.init data.drop                         data segment
+//   memory.size grow fill                         memory
+//   memory.copy                                   destination memory  source memory
+//   memory.init                                   data segment    memory
+//   data.drop                                     data segment
 //   ref.null                   its type
 //   ref.is_null                operand type
 //   ref.func                                      function
 //   i32.const i64.const                                           value, sign-extended
 //   f32.const f64.const                                           bits
 //   v128.const i8x16.shuffle                      FunctionBody::v128s
-//   loads, stores, atomics     log2 align   lane                  offset
+//   loads, stores, atomics     log2 align   lane  memory          offset
 //   extract_lane replace_lane               lane
 struct Instr {
     Op op = Op::Nop;
@@ -254,7 +257,8 @@ struct ElementSegment {
 
 struct DataSegment {
     SegmentMode mode = SegmentMode::Active;
-    ConstExpr offset;  // Active; of the memory's address type
+    uint32_t memory = 0;  // Active
+    ConstExpr offset;     // Active; of the memory's address type
     ByteRange bytes;
 };
 
@@ -305,7 +309,7 @@ struct Module {
     std::vector<Export> exports;
     std::vector<Function> functions;
     std::vector<Table> tables;
-    std::vector<Memory> memories;  // at most one
+    std::vector<Memory> memories;
     std::vector<Global> globals;
     std::vector<Tag> tags;
     std::vector<ElementSegment> elements;

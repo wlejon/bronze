@@ -792,8 +792,28 @@ std::unique_ptr<CompiledScript> compileFile(const std::string& filePath, const E
     return compileEntry(text, known, /*fromFile=*/true, filePath, options);
 }
 
+namespace {
+
+// `import.meta.resolve` answers with the import map and settings of the
+// program last started here that has any; an eval() inside it has none.
+void answerModuleResolve(const EvalOptions& options) {
+    const bool program = options.livesForProcess || options.moduleRegistry || options.moduleHandleOut ||
+                         options.shareAcrossThreads;
+    if (!program && runtime::rtModuleResolveHost()) return;
+    runtime::rtSetModuleResolveHost(
+        [roots = options.moduleRoots, extensions = options.extraModuleExtensions, settings = options.settings,
+         as = options.entryResolvesAs, entry = options.filename](
+            const std::string& specifier, const std::string& referrer, std::string& error) {
+            const std::filesystem::path from = !as.empty() && referrer == entry ? as : std::filesystem::path(referrer);
+            return modules::resolveForProgram(specifier, from, roots, extensions, settings, error);
+        });
+}
+
+}  // namespace
+
 embed::CallResult runCompiledScript(std::unique_ptr<CompiledScript> script, const EvalOptions& options) {
     bronze::ShadowStackFrame rootFrame;
+    answerModuleResolve(options);
     if (!script) {
         return embed::CallResult{embed::undefined(), false};
     }

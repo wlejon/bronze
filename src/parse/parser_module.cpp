@@ -120,6 +120,37 @@ bool Parser::parseFromClause(std::string& outSpecifier, Span& outSpan,
     return parseImportAttributes(attributeType);
 }
 
+// `= require("./y")` of TypeScript's `import x = require("./y")`. A file with
+// no other kind of import or export never gets here: it is CommonJS, and the
+// loader reads it so (modules/ts_commonjs.cpp).
+bool Parser::parseImportEquals(ImportDecl& decl) {
+    if (!typescript_) {
+        error("'import x = require(...)' is TypeScript; a JavaScript file writes "
+              "'import x from ...'");
+        return false;
+    }
+    advance();  // '='
+    if (!isContextual(peek(), "require") || peek(1).kind != TokenKind::LParen) {
+        error("unsupported construct: 'import x = A.B' (TypeScript's import alias); write "
+              "'const x = A.B', or 'type x = A.B' for a type");
+        return false;
+    }
+    advance();  // 'require'
+    advance();  // '('
+    if (!check(TokenKind::StringLiteral)) {
+        error("expected a module specifier string in 'import x = require(...)'");
+        return false;
+    }
+    const Token& tok = advance();
+    decl.isRequire = true;
+    decl.specifierSpan = tok.span;
+    decl.specifier = decodeStringLiteral(tok.text.substr(1, tok.text.size() - 2), tok.span);
+    if (!expect(TokenKind::RParen, "')' after a module specifier")) return false;
+    if (!consumeSemicolon("an import declaration")) return false;
+    decl.span.end = peek().span.begin;
+    return true;
+}
+
 bool Parser::parseImportDecl(std::vector<StmtPtr>& out) {
     const Token& kw = advance();  // 'import'
 
@@ -172,15 +203,16 @@ bool Parser::parseImportDecl(std::vector<StmtPtr>& out) {
         std::vector<TypeImport> typeImports;
         if (check(TokenKind::Identifier) || check(TokenKind::KwOf)) {
             const Token& nameTok = advance();
-            if (check(TokenKind::Assign)) {
-                error("unsupported construct: 'import x = require(...)' (TypeScript import "
-                      "assignment); bronze reads ES module syntax only");
-                return false;
-            }
             TypeImport imp;
             imp.imported = "default";
             imp.local = std::string(nameTok.text);
             imp.span = nameTok.span;
+            if (check(TokenKind::Assign)) {
+                if (!parseImportEquals(*decl)) return false;
+                imp.specifier = decl->specifier;
+                currentModule_->typeImports.push_back(std::move(imp));
+                return true;
+            }
             typeImports.push_back(std::move(imp));
         } else if (check(TokenKind::Star)) {
             advance();
@@ -244,9 +276,14 @@ bool Parser::parseImportDecl(std::vector<StmtPtr>& out) {
     if (check(TokenKind::Identifier) || check(TokenKind::KwOf)) {
         const Token& nameTok = advance();
         if (check(TokenKind::Assign)) {
-            error("unsupported construct: 'import x = require(...)' (TypeScript import "
-                  "assignment); bronze reads ES module syntax only");
-            return false;
+            ImportSpecifier spec;
+            spec.imported = "module.exports";
+            spec.local = std::string(nameTok.text);
+            spec.span = nameTok.span;
+            if (!parseImportEquals(*decl)) return false;
+            decl->specifiers.push_back(std::move(spec));
+            out.push_back(std::move(decl));
+            return true;
         }
         ImportSpecifier spec;
         spec.isDefault = true;
@@ -341,9 +378,33 @@ bool Parser::parseExportDecl(std::vector<StmtPtr>& out) {
     names->span.begin = kw.span.begin;
 
     if (check(TokenKind::Assign)) {
-        error("unsupported construct: 'export =' (TypeScript export assignment); bronze reads "
-              "ES module syntax only");
-        return false;
+        if (!typescript_) {
+            error("'export =' is TypeScript; a JavaScript file writes 'export default'");
+            return false;
+        }
+        // In a file with ES imports as well (parseImportEquals says where the
+        // others go): the value is what an import of the default and what a
+        // require() of the file get.
+        advance();
+        auto expr = parseAssign();
+        if (!expr) return false;
+        auto value = std::make_unique<VarDecl>();
+        value->span = expr->span;
+        value->isConst = true;
+        value->name = "default";
+        value->init = std::move(expr);
+        for (const char* exported : {"default", "module.exports"}) {
+            ExportSpecifier spec;
+            spec.local = "default";
+            spec.exported = exported;
+            spec.span = value->span;
+            names->specifiers.push_back(std::move(spec));
+        }
+        out.push_back(std::move(value));
+        if (!consumeSemicolon("an export assignment")) return false;
+        names->span.end = peek().span.begin;
+        out.push_back(std::move(names));
+        return true;
     }
 
     // TypeScript `export type * from './x'` or `export type { ... } [from './x']`

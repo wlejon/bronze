@@ -274,8 +274,8 @@ std::string dataModuleSource(DataKind kind, std::string_view text) {
 
 bool finishCommonJs(Graph& graph, DiagnosticSink& diags) {
     std::map<uint16_t, Asked> asked;
-    const auto target = [&](const ModuleFile& file, const std::string& specifier) -> ModuleFile* {
-        const auto dep = file.deps.find(specifier);
+    const auto target = [&](const ModuleFile& file, const std::string& edge) -> ModuleFile* {
+        const auto dep = file.deps.find(edge);
         if (dep == file.deps.end()) return nullptr;
         ModuleFile* found = graph.modules[dep->second].get();
         return found && found->commonjs ? found : nullptr;
@@ -297,18 +297,19 @@ bool finishCommonJs(Graph& graph, DiagnosticSink& diags) {
                 return false;
             }
             Wanted& wanted = asked[to->id].names[name];
-            wanted.required = wanted.required || !typescript;
+            wanted.required = wanted.required || !(typescript || to->commonjs->empty);
             return true;
         };
         for (const auto* imp : file.imports) {
-            ModuleFile* to = target(file, imp->specifier);
+            ModuleFile* to = target(file, edgeKey(*imp));
             if (!to) continue;
             for (const auto& spec : imp->specifiers) {
                 if (!spec.isNamespace && !want(to, spec.imported, spec.span)) return false;
             }
         }
         for (const auto* exp : file.exports) {
-            ModuleFile* to = exp->hasFrom ? target(file, exp->fromSpecifier) : nullptr;
+            ModuleFile* to =
+                exp->hasFrom ? target(file, edgeKey(exp->fromSpecifier, exp->attributeType)) : nullptr;
             if (!to) continue;
             for (const auto& spec : exp->specifiers) {
                 if (!want(to, spec.local, spec.span)) return false;

@@ -12,6 +12,21 @@ bronze_add_module(wasm
         wasm_tests.cpp
 )
 
+# The text format, to the binary one and back.
+bronze_add_module(wasm_text
+    SOURCES
+        text/code_writer.cpp
+        text/module_writer.cpp
+        text/numbers.cpp
+        text/printer.cpp
+        text/sexpr.cpp
+        text/type_writer.cpp
+    DEPS
+        wasm
+    TEST_SOURCES
+        text/text_tests.cpp
+)
+
 # The compiler of decoded modules (compile/) and the runtime under it (rt/).
 bronze_add_module(wasm_rt
     SOURCES
@@ -45,6 +60,27 @@ bronze_add_module(wasm_rt
 target_include_directories(bronze_wasm_rt PUBLIC
     $<TARGET_PROPERTY:bronze_runtime,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(bronze_wasm_rt PUBLIC brass Threads::Threads)
+
+# The specification's test scripts, for the CLI.
+bronze_add_module(wasm_wast
+    SOURCES
+        text/wast.cpp
+    DEPS
+        wasm_text
+        wasm_rt
+)
+
+# WASI preview 1, for the CLI: no realm has it, since it reaches files.
+bronze_add_module(wasm_wasi
+    SOURCES
+        wasi/files.cpp
+        wasi/host_files.cpp
+        wasi/host_paths.cpp
+        wasi/paths.cpp
+        wasi/wasi.cpp
+    DEPS
+        wasm_rt
+)
 
 # The `WebAssembly` namespace. bronze::eval brings it to an executable of the
 # static libraries; the shared runtime compiles these sources into itself.
