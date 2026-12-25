@@ -1,0 +1,43 @@
+55 705082704 2880067194370816120
+-2147483648 -1 12 0 0 1661992960
+true 0.1 NaN true
+true true true
+i64(1) TypeError
+i64() TypeError
+i32(1n) TypeError
+true null undefined s 5
+null true
+func(JS) TypeError
+func() TypeError
+v128 TypeError
+undefined false,7,1.5, null
+32
+true 3 true
+pair of one TypeError
+pair of a number TypeError
+give a BigInt TypeError
+true
+true 55
+import of another type LinkError
+513 -3 -3
+unreachable trap: unreachable
+div by zero trap: divide by zero
+div overflow trap: divide result unrepresentable
+trunc NaN trap: float unrepresentable in integer range
+load trap: memory access out of bounds
+load(-1) trap: memory access out of bounds
+null function trap: null function or function signature mismatch
+no function trap: table index is out of bounds
+guarded trap: unreachable
+start trap: unreachable
+true true 9
+true
+null 0
+33
+true
+0
+hello world 4 98 cd true
+-1 1 0 true
+length(5) trap: illegal cast
+at(3) trap: string offset out of bounds
+wrong signature CompileError

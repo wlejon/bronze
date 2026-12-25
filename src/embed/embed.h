@@ -564,6 +564,23 @@ BRONZE_EMBED_API void forceLazyGlobal(std::string_view name);
 // something other than a global name, such as a namespace accessor.
 BRONZE_EMBED_API void runAsLazyInit(const std::function<void()>& init);
 
+// Names nobody registered that the host can still answer: a page's elements by
+// their id (HTML's named access on the Window object). `hook` is asked last, in
+// the current realm, by a bare read and by `globalThis.name`, when neither the
+// registry nor the global object nor its prototypes hold the name. On a miss,
+// `settled` says the name stays absent until forgetAbsentGlobals(), so bare
+// reads of it may be cached as absent; a name found is never cached.
+// Process-wide, called on the thread that reads; null clears it.
+struct NamedGlobal {
+    Value value;  // undefined when !found
+    bool found{false};
+    bool settled{true};
+};
+using NamedGlobalHook = NamedGlobal (*)(std::string_view name);
+BRONZE_EMBED_API void setNamedGlobalHook(NamedGlobalHook hook);
+// The bare reads cached so far on this thread are asked again.
+BRONZE_EMBED_API void forgetAbsentGlobals() noexcept;
+
 // Is `name` in the host-global registry? Pending lazy names count; asking
 // does not force one. The load-time half of a manifest
 // check: a module's `<entry>_host_globals` manifest names every global the

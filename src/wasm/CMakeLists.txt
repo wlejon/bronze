@@ -45,3 +45,26 @@ bronze_add_module(wasm_rt
 target_include_directories(bronze_wasm_rt PUBLIC
     $<TARGET_PROPERTY:bronze_runtime,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(bronze_wasm_rt PUBLIC brass Threads::Threads)
+
+# The `WebAssembly` namespace. bronze::eval brings it to an executable of the
+# static libraries; the shared runtime compiles these sources into itself.
+bronze_add_module(wasm_api
+    SOURCES
+        api/clone.cpp
+        api/compile.cpp
+        api/functions.cpp
+        api/instance.cpp
+        api/js_string.cpp
+        api/memory.cpp
+        api/module.cpp
+        api/objects.cpp
+        api/realm.cpp
+        api/table_global.cpp
+        api/tag_exception.cpp
+        api/values.cpp
+    DEPS
+        wasm
+        wasm_rt
+        runtime
+        embed
+)

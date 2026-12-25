@@ -48,6 +48,7 @@
 #include "runtime/symbol.h"
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
+#include "runtime/wasm_hooks.h"
 
 namespace bronze::runtime {
 
@@ -183,6 +184,9 @@ uint64_t sharedArrayBufferGrow(uint64_t, uint64_t thisBits, uint32_t argc, const
     auto* buf = selfRoot.get().asObject<ArrayBufferHeader>();
     if (newLen > buf->maxByteLength) {
         return rtThrowRangeError("Invalid byte length: exceeds maxByteLength").rawBits();
+    }
+    if (const WasmHooks* wasm = rtWasmHooks(); wasm && wasm->resizeBuffer(selfRoot, newLen)) {
+        return Value::fromUndefined().rawBits();
     }
     if (SharedBufferBlock* block = rtFindSharedStore(buf->externalPtrBits)) {
         const bool ok = rtGrowSharedStore(block, newLen);

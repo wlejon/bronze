@@ -36,7 +36,75 @@ void Parser::declaredNamesOf(const Stmt& stmt, std::vector<std::string>& out) {
     }
 }
 
-bool Parser::parseFromClause(std::string& outSpecifier, Span& outSpan) {
+// ECMA-262 16.2.2 WithClause, and its older spelling `assert`. `type` is the
+// one attribute any host defines, so any other is refused by name.
+bool Parser::parseImportAttributes(std::string* attributeType) {
+    const bool isWith = isContextual(peek(), "with");
+    if (!isWith && !(isContextual(peek(), "assert") && !peek().newlineBefore)) return true;
+    if (peek(1).kind != TokenKind::LBrace) return true;
+    advance();
+    advance();  // '{'
+    while (!check(TokenKind::RBrace)) {
+        const Token& key = peek();
+        std::string name;
+        if (check(TokenKind::StringLiteral)) {
+            advance();
+            name = decodeStringLiteral(key.text.substr(1, key.text.size() - 2), key.span);
+        } else {
+            if (!expectPropertyName("an import attribute's name")) return false;
+            name = std::string(key.text);
+        }
+        if (name != "type") {
+            diags_.error(key.span, "unknown import attribute '" + name + "': only 'type' is defined");
+            return false;
+        }
+        if (!expect(TokenKind::Colon, "':' after an import attribute's name")) return false;
+        if (!check(TokenKind::StringLiteral)) {
+            error("an import attribute's value must be a string");
+            return false;
+        }
+        const Token& value = advance();
+        if (attributeType) {
+            *attributeType =
+                decodeStringLiteral(value.text.substr(1, value.text.size() - 2), value.span);
+        }
+        if (!match(TokenKind::Comma)) break;
+    }
+    return expect(TokenKind::RBrace, "'}' to close import attributes") != nullptr;
+}
+
+ExprPtr Parser::parseImportCallTail(Span kw) {
+    auto node = std::make_unique<DynamicImportExpr>();
+    node->span = kw;
+    node->specifier = parseAssign();
+    if (!node->specifier) return nullptr;
+    if (match(TokenKind::Comma) && !check(TokenKind::RParen)) {
+        const Span at = peek().span;
+        auto options = parseAssign();
+        if (!options) return nullptr;
+        // Which file an import() reads is decided when the program is built,
+        // so what it is read as has to be written out.
+        const auto valueOf = [](const Expr* e, std::string_view key) -> const Expr* {
+            const auto* obj = dynamic_cast<const ObjectLit*>(e);
+            if (!obj || obj->props.size() != 1 || obj->props[0].key != key) return nullptr;
+            return obj->props[0].value.get();
+        };
+        const Expr* with = valueOf(options.get(), "with");
+        const auto* type = dynamic_cast<const StringLit*>(valueOf(with, "type"));
+        if (!type) {
+            diags_.error(at, "unsupported construct: import() options other than a literal "
+                             "'{ with: { type: \"...\" } }'");
+            return nullptr;
+        }
+        node->attributeType = type->value;
+        match(TokenKind::Comma);
+    }
+    if (!expect(TokenKind::RParen, "')' after dynamic import specifier")) return nullptr;
+    return node;
+}
+
+bool Parser::parseFromClause(std::string& outSpecifier, Span& outSpan,
+                             std::string* attributeType) {
     if (!isContextual(peek(), "from")) {
         error("expected 'from' after an import or export clause");
         return false;
@@ -49,7 +117,7 @@ bool Parser::parseFromClause(std::string& outSpecifier, Span& outSpan) {
     const Token& tok = advance();
     outSpan = tok.span;
     outSpecifier = decodeStringLiteral(tok.text.substr(1, tok.text.size() - 2), tok.span);
-    return true;
+    return parseImportAttributes(attributeType);
 }
 
 bool Parser::parseImportDecl(std::vector<StmtPtr>& out) {
@@ -57,13 +125,9 @@ bool Parser::parseImportDecl(std::vector<StmtPtr>& out) {
 
     if (check(TokenKind::LParen)) {
         advance();  // '('
-        auto spec = parseAssign();
-        if (!spec) return false;
-        if (!expect(TokenKind::RParen, "')' after dynamic import specifier")) return false;
+        auto node = parseImportCallTail(kw.span);
+        if (!node) return false;
         consumeSemicolon("a dynamic import expression");
-        auto node = std::make_unique<DynamicImportExpr>();
-        node->span = kw.span;
-        node->specifier = std::move(spec);
         auto stmt = std::make_unique<ExprStmt>();
         stmt->span = node->span;
         stmt->expr = std::move(node);
@@ -89,6 +153,7 @@ bool Parser::parseImportDecl(std::vector<StmtPtr>& out) {
         const Token& tok = advance();
         decl->specifierSpan = tok.span;
         decl->specifier = decodeStringLiteral(tok.text.substr(1, tok.text.size() - 2), tok.span);
+        if (!parseImportAttributes(&decl->attributeType)) return false;
         if (!consumeSemicolon("an import declaration")) return false;
         decl->span.end = peek().span.begin;
         out.push_back(std::move(decl));
@@ -256,7 +321,7 @@ bool Parser::parseImportDecl(std::vector<StmtPtr>& out) {
         return false;
     }
 
-    if (!parseFromClause(decl->specifier, decl->specifierSpan)) return false;
+    if (!parseFromClause(decl->specifier, decl->specifierSpan, &decl->attributeType)) return false;
     if (!consumeSemicolon("an import declaration")) return false;
     for (auto& imp : inlineTypeImports) {
         imp.specifier = decl->specifier;
@@ -365,7 +430,9 @@ bool Parser::parseExportDecl(std::vector<StmtPtr>& out) {
             if (!aliasTok) return false;
             names->starAlias = std::string(aliasTok->text);
         }
-        if (!parseFromClause(names->fromSpecifier, names->fromSpan)) return false;
+        if (!parseFromClause(names->fromSpecifier, names->fromSpan, &names->attributeType)) {
+            return false;
+        }
         names->hasFrom = true;
         if (!consumeSemicolon("an export declaration")) return false;
         names->span.end = peek().span.begin;
@@ -412,7 +479,9 @@ bool Parser::parseExportDecl(std::vector<StmtPtr>& out) {
         }
         if (!expect(TokenKind::RBrace, "'}' to close an export clause")) return false;
         if (isContextual(peek(), "from")) {
-            if (!parseFromClause(names->fromSpecifier, names->fromSpan)) return false;
+            if (!parseFromClause(names->fromSpecifier, names->fromSpan, &names->attributeType)) {
+                return false;
+            }
             names->hasFrom = true;
         }
         for (auto& exp : inlineTypeExports) {
@@ -462,11 +531,15 @@ bool Parser::parseExportDecl(std::vector<StmtPtr>& out) {
             if (!fn) return lastFunctionWasOverload_;
             spec.local = static_cast<const FunctionDecl*>(fn.get())->name;
             out.push_back(std::move(fn));
-        } else if (check(TokenKind::KwClass) || isAbstractClassDeclStart()) {
+        } else if (check(TokenKind::KwClass) || check(TokenKind::At) ||
+                   isAbstractClassDeclStart()) {
+            if (check(TokenKind::At) && !parseClassDecorators(/*allowExport=*/false)) return false;
             if (isAbstractClassDeclStart()) advance();  // 'abstract'
             auto cls = parseClass("default");
             if (!cls) return false;
-            spec.local = static_cast<const ClassDecl*>(cls.get())->name;
+            std::vector<std::string> declared;
+            declaredNamesOf(*cls, declared);
+            spec.local = declared.at(0);
             out.push_back(std::move(cls));
         } else {
             // `export default <expr>;` binds an anonymous constant that only
@@ -504,7 +577,8 @@ bool Parser::parseExportDecl(std::vector<StmtPtr>& out) {
         auto fn = parseAsyncFunctionDecl(/*isExported=*/true);
         if (!fn) return lastFunctionWasOverload_;
         out.push_back(std::move(fn));
-    } else if (check(TokenKind::KwClass) || isAbstractClassDeclStart()) {
+    } else if (check(TokenKind::KwClass) || check(TokenKind::At) || isAbstractClassDeclStart()) {
+        if (check(TokenKind::At) && !parseClassDecorators(/*allowExport=*/false)) return false;
         if (isAbstractClassDeclStart()) advance();  // 'abstract'
         auto cls = parseClass();
         if (!cls) return false;

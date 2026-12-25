@@ -1,0 +1,69 @@
+42
+true 65536 true
+1 0 false 131072 77
+grow past maximum RangeError
+transfer TypeError
+transfer list DataCloneError
+131072
+Memory() TypeError
+Memory({}) TypeError
+initial -1 TypeError
+initial NaN TypeError
+max < initial RangeError
+too many pages RangeError
+shared without maximum TypeError
+grow receiver TypeError
+true 1 65536 131072 false
+true 196608
+i64 grow(1) TypeError
+i64 initial 1 TypeError
+address i16 TypeError
+0 true 65536 196608 true true
+131072 131072 true
+196608 196608 196608
+shrink RangeError
+part of a page RangeError
+transfer resizable TypeError
+false 196608 0 true true
+no maximum TypeError
+2 null
+true 42
+set a JS function TypeError
+get(2) RangeError
+set(2) RangeError
+null 2 3 true
+grow past maximum RangeError
+true
+undefined null
+true x true y
+Table i32 TypeError
+Table no element TypeError
+Table no initial TypeError
+Table max < initial RangeError
+Table too large RangeError
+7 7
+2147483647
+16
+i32 = 1n TypeError
+i32 = symbol TypeError
+true
+true
+i64 = 1 TypeError
+true 0.1 0 true
+undefined null null true
+immutable TypeError
+v128 TypeError
+unknown type TypeError
+true false [object WebAssembly.Exception]
+true false 42 true undefined
+getArg(tag, 2) RangeError
+getArg(other, 0) TypeError
+too few TypeError
+not a tag TypeError
+JSTag TypeError
+is() TypeError
+string
+true true s
+true true
+Tag() TypeError
+Tag type TypeError

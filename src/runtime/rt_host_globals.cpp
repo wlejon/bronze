@@ -3,6 +3,7 @@
 // heap Values of its own beyond the pre-realm registrations, which
 // rt_state.cpp's root source visits through rtVisitPreRealmHostGlobals.
 
+#include <atomic>
 #include <functional>
 #include <string>
 #include <utility>
@@ -320,6 +321,17 @@ static LazyGlobalAccessorHook g_lazyGlobalAccessorHook = nullptr;
 void rtSetLazyGlobalAccessorHook(LazyGlobalAccessorHook hook) { g_lazyGlobalAccessorHook = hook; }
 
 LazyGlobalAccessorHook rtLazyGlobalAccessorHook() { return g_lazyGlobalAccessorHook; }
+
+static std::atomic<NamedGlobalHook> g_namedGlobalHook{nullptr};
+
+void rtSetNamedGlobalHook(NamedGlobalHook hook) {
+    g_namedGlobalHook.store(hook, std::memory_order_release);
+}
+
+NamedGlobalAnswer rtNamedGlobalLookup(std::string_view name) {
+    const NamedGlobalHook hook = g_namedGlobalHook.load(std::memory_order_acquire);
+    return hook ? hook(name) : NamedGlobalAnswer{};
+}
 
 // The host's CreateDynamicFunction, if it has one (host_globals.h says why the
 // runtime offers the seam at all). Not a root source: whatever the host closed

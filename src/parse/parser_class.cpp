@@ -19,6 +19,7 @@
 #include <atomic>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "parse/parser.h"
@@ -192,7 +193,7 @@ static std::string superExpressionName(const Expr* expr) {
 bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* superClass,
                                   const std::string& superName,
                                   std::vector<ast::ClassMethod>& methods, Span span,
-                                  std::string& homeSuffix) {
+                                  std::string& homeSuffix, ClassExtras& extras) {
     // Before the brace is consumed: the scan indexes tokens, and the body's
     // own `{` is where it starts.
     // The scope is popped however the body is left. Every failure path below
@@ -234,6 +235,39 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
         return expectPropertyName(what);
     };
 
+    // What was written on the member being read that a ClassMethod does not
+    // hold, given to the member once it is in `methods` (`pendingAt`).
+    struct ParamDecoratorScope {
+        std::vector<std::pair<size_t, ast::ExprPtr>>& live;
+        std::vector<std::pair<size_t, ast::ExprPtr>> saved;
+        ~ParamDecoratorScope() { live = std::move(saved); }
+    };
+    const ParamDecoratorScope paramScope{paramDecorators_, std::exchange(paramDecorators_, {})};
+    MemberExtras pending;
+    size_t pendingAt = methods.size();
+    const auto settleMember = [&]() -> bool {
+        const bool produced = methods.size() > pendingAt;
+        pending.params = std::exchange(paramDecorators_, {});
+        if (produced && methods[pendingAt].isConstructor && !pending.params.empty()) {
+            extras.ctorParams = std::exchange(pending.params, {});
+        }
+        if (!pending.decorators.empty() || !pending.params.empty() || pending.isAccessor) {
+            if (!produced) {
+                diags_.error(pending.span, "a decorated member or an 'accessor' must have an "
+                                           "implementation: this one is a signature");
+                return false;
+            }
+            pending.index = pendingAt;
+            if (pending.span.end == 0 && methods[pendingAt].fn) {
+                pending.span = methods[pendingAt].fn->span;
+            }
+            extras.members.push_back(std::move(pending));
+        }
+        pending = MemberExtras{};
+        pendingAt = methods.size();
+        return true;
+    };
+
     bool ok = true;
     while (!check(TokenKind::RBrace)) {
         if (check(TokenKind::EndOfFile)) {
@@ -242,6 +276,17 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
             break;
         }
         if (match(TokenKind::Semicolon)) continue;  // a stray `;` between members is legal
+        if (!settleMember()) {
+            ok = false;
+            break;
+        }
+        if (check(TokenKind::At)) {
+            pending.span = peek().span;
+            if (!parseDecorators(pending.decorators)) {
+                ok = false;
+                break;
+            }
+        }
 
         ClassMethod member;
         bool isDeclareMember = false;
@@ -273,6 +318,15 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
             if (w == "static") member.isStatic = true;
             else if (w == "declare") isDeclareMember = true;
             else if (w == "abstract") isAbstractMember = true;
+        }
+        // `accessor x = 1`. Contextual as the words above are: a member's name
+        // on the same line is what makes it a modifier.
+        if (check(TokenKind::Identifier) && peek().text == "accessor" && !peek(1).newlineBefore &&
+            (isIdentifierName(peek(1).kind) || peek(1).kind == TokenKind::PrivateName ||
+             peek(1).kind == TokenKind::LBracket || peek(1).kind == TokenKind::NumberLiteral)) {
+            const Span word = advance().span;
+            if (pending.decorators.empty()) pending.span = word;
+            pending.isAccessor = true;
         }
         inStaticElement_ = member.isStatic;
         // `static { ... }` — a ClassStaticBlockDefinition (15.7). Its body is
@@ -438,7 +492,8 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
             member.isField = true;
             if (typescript_ && !match(TokenKind::Question)) match(TokenKind::Bang);
             if (match(TokenKind::Colon)) {
-                if (!parseTypeAnnotation()) {
+                pending.type = parseTypeAnnotation();
+                if (!pending.type) {
                     ok = false;
                     break;
                 }
@@ -617,7 +672,8 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
             member.isField = true;
             if (typescript_ && !hadQuestion) match(TokenKind::Bang);
             if (match(TokenKind::Colon)) {
-                if (!parseTypeAnnotation()) {
+                pending.type = parseTypeAnnotation();
+                if (!pending.type) {
                     ok = false;
                     break;
                 }
@@ -665,11 +721,14 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
         }
         if (!checkStrictParams(fn->params, fn->strict)) return false;
         if (diags_.hasErrors()) return false;
-        if (member.isConstructor && !insertParameterProperties(*fn)) return false;
         fn->span.end = previous().span.end;
+        if (member.isConstructor && options_.defineClassFields && !insertParameterProperties(*fn)) {
+            return false;
+        }
         member.fn = std::move(fn);
         methods.push_back(std::move(member));
     }
+    ok = ok && settleMember();
 
     currentClassSuper_ = savedSuper;
     currentClassHome_ = savedHome;
@@ -679,6 +738,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
     superBindingKind_ = savedSuperKind;
     if (!ok) return false;
     if (!expect(TokenKind::RBrace, "'}' to close a class body")) return false;
+    if (!lowerClassElements(name, methods, extras, span)) return false;
 
     // Lowering wants exactly one constructor, always, so a class that writes
     // none gets the one ECMA-262 15.7.14 says it has — synthesized here, in
@@ -738,6 +798,16 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
     // transform TypeScript and node both run: `x;` is declared ahead of the
     // class's own fields, and the constructor assigns it after `super()`
     // (parser_ts_params.cpp). So its key comes first, as it does there.
+    if (!options_.defineClassFields) {
+        // The standard decorators' initializers run in the fields' order,
+        // which only definitions keep, so a class they decorate defines.
+        if (!extras.wrap || options_.legacyDecorators) {
+            return assignClassFields(name, methods, span);
+        }
+        for (auto& m : methods) {
+            if (m.isConstructor && m.fn && !insertParameterProperties(*m.fn)) return false;
+        }
+    }
     for (const auto& m : methods) {
         if (!m.isConstructor || !m.fn) continue;
         std::vector<ClassMethod> declared;
@@ -766,6 +836,8 @@ ast::StmtPtr Parser::parseClass(const std::string& defaultName) {
     // one for each of the six ways a member can be written.
     StrictScopeGuard strictGuard(*this);
     strict_ = true;
+    ClassExtras extras;
+    extras.decorators = std::exchange(pendingClassDecorators_, {});
     auto cls = std::make_unique<ClassDecl>();
     cls->span.begin = kw.span.begin;
     if (!defaultName.empty() && !(check(TokenKind::Identifier) || check(TokenKind::KwOf))) {
@@ -805,15 +877,32 @@ ast::StmtPtr Parser::parseClass(const std::string& defaultName) {
     }
 
     if (!parseClassBodyCommon(cls->name, cls->superClass.get(), cls->superName, cls->methods, cls->span,
-                              cls->homeSuffix)) return nullptr;
+                              cls->homeSuffix, extras)) return nullptr;
     cls->span.end = previous().span.end;
-    return cls;
+    if (!extras.wrap) return cls;
+
+    // A decorated class is the value of an expression, bound as a `let`: the
+    // dead zone of a class declaration, and a binding that may be assigned.
+    auto decl = std::make_unique<VarDecl>();
+    decl->span = cls->span;
+    decl->name = cls->name;
+    auto expr = std::make_unique<ClassExpr>();
+    expr->span = cls->span;
+    expr->name = std::move(cls->name);
+    expr->superName = std::move(cls->superName);
+    expr->superClass = std::move(cls->superClass);
+    expr->homeSuffix = std::move(cls->homeSuffix);
+    expr->methods = std::move(cls->methods);
+    decl->init = wrapDecoratedClass(std::move(expr), extras);
+    return decl;
 }
 
 ast::ExprPtr Parser::parseClassExpr() {
     const Token& kw = advance();  // 'class'
     StrictScopeGuard strictGuard(*this);
     strict_ = true;
+    ClassExtras extras;
+    extras.decorators = std::exchange(pendingClassDecorators_, {});
     auto cls = std::make_unique<ClassExpr>();
     cls->span.begin = kw.span.begin;
     if (check(TokenKind::Identifier) || check(TokenKind::KwOf)) {
@@ -846,8 +935,9 @@ ast::ExprPtr Parser::parseClassExpr() {
     }
 
     if (!parseClassBodyCommon(cls->name, cls->superClass.get(), cls->superName, cls->methods, cls->span,
-                              cls->homeSuffix)) return nullptr;
+                              cls->homeSuffix, extras)) return nullptr;
     cls->span.end = previous().span.end;
+    if (extras.wrap) return wrapDecoratedClass(std::move(cls), extras);
     return cls;
 }
 

@@ -10,12 +10,14 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <string>
 #if defined(_MSC_VER)
 #include <intrin.h>
 #endif
 
 #include "abi/bronze_abi.h"
+#include "runtime/builtin_object.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
 #include "runtime/gc.h"
@@ -385,6 +387,11 @@ void ensureErrorClasses() {
         FunctionHeader* fn = ctor.get().asObject<FunctionHeader>();
         fn->prototype = proto.get();
         fn->instance_shape = rtNewRootShape(proto.get());
+        // 20.5.6.2: a NativeError constructor's own [[Prototype]] is %Error%,
+        // which `Object.getPrototypeOf(TypeError) === Error` reads.
+        if (&cls != &g_errorClasses[0]) {
+            ctor.get().asObject<FunctionHeader>()->parent = g_errorClasses[0].constructor;
+        }
         cls.constructor = ctor.get();
         cls.prototype = proto.get();
     }
@@ -432,6 +439,16 @@ void ensureErrorClasses() {
             /*ic=*/nullptr, /*enumerable=*/false, /*defineOwn=*/true,
             /*receiver=*/nullptr, /*refused=*/nullptr,
             /*writable=*/true, /*configurable=*/true);
+    }
+
+    // 20.5.6.2 (and 20.5.7.2 for AggregateError): the [[Prototype]] of every
+    // other class's constructor is %Error%. Last, once each class has its
+    // constructor, so a re-entry from here finds them all built.
+    for (size_t i = 1; i < std::size(g_errorClasses); ++i) {
+        Rooted<Value> ctor{g_errorClasses[i].constructor};
+        Rooted<Value> base{g_errorClasses[0].constructor};
+        rtObjectSetPrototypeOfOrdinary(ctor, base);
+        g_errorClasses[i].constructor = ctor.get();
     }
 
     // The two keys the error prototype was just given, recovered as the
@@ -673,9 +690,11 @@ uint64_t bronze_resolve_name(uint32_t keyIndex, bool soft) {
         rtRememberGlobalSlot(keyIndex);
         return fromGlobalObject.rawBits();
     }
+    const NamedGlobalAnswer named = rtNamedGlobalLookup(name);
+    if (named.found) return named.value.rawBits();
     // A miss answers the next read from the cache too: a feature test
     // (`typeof VideoFrame`) runs per call.
-    rtRememberGlobalAbsent(keyIndex);
+    if (named.settled) rtRememberGlobalAbsent(keyIndex);
     if (soft) return Value::fromUndefined().rawBits();
     return rtThrowReferenceError(name + " is not defined").rawBits();
 }

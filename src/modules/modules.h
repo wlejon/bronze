@@ -3,7 +3,9 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "ast/ast.h"
@@ -11,8 +13,8 @@
 #include "support/source.h"
 
 // The module graph. A bronze build used to be one file; it is now an entry file
-// plus everything it reaches through relative `import` and `export... from`
-// specifiers.
+// plus everything it reaches through `import`, `export ... from` and, from a
+// CommonJS file, `require`.
 //
 // Everything modules mean stops at this boundary. What comes out is ONE
 // `ast::Module` — the graph flattened in evaluation order, with every non-entry
@@ -34,12 +36,39 @@ struct ModuleRoot {
     std::filesystem::path target;
 };
 
+// What the command line or the host says about a program's files, over what
+// their tsconfig.json or jsconfig.json says and under a file's own pragma
+// comments.
+struct CompileSettings {
+    // The configuration every file outside node_modules uses; empty looks for
+    // a tsconfig.json or jsconfig.json beside each file and then upward.
+    std::string tsconfigPath;
+    // Conditions tried in `exports` and `imports` maps beside bronze's own.
+    std::vector<std::string> conditions;
+    // A development build: the `development` condition in place of
+    // `production`, `process.env.NODE_ENV` as "development" in packages, and
+    // jsxDEV from the development JSX runtime.
+    bool development = false;
+    // An entry that uses `require` and `module` is a CommonJS module whatever
+    // its extension. Off, only a `.cjs` or `.cts` entry is one: a host's
+    // script may have a `require` of the host's own.
+    bool commonJsEntry = false;
+    std::optional<bool> classicJsx;
+    std::string jsxImportSource;
+    std::string jsxFactory;
+    std::string jsxFragmentFactory;
+
+    // Everything above as one string, for the key of a compile.
+    std::string key() const;
+};
+
 // What a load's OUTPUT depends on beyond the text of the files it read (which
 // the SourceSet already holds): the directory listings behind a template-literal
-// `import()` glob, and every non-relative specifier's resolution, which reads
-// module roots, `node_modules` and `package.json` files along the way. A
-// relative specifier needs no entry: it is joined, never searched for
-// (resolve.cpp), so only its target's text can change it.
+// `import()` glob, the configuration that governs each directory, and every
+// resolution that searched for its file, which reads module roots,
+// `node_modules` and `package.json` files along the way. A relative import that
+// was only joined (resolve.cpp) needs no entry: only its target's text can
+// change it.
 //
 // Filled by a load when `ModuleOptions::dependencyLog` is set, and re-checked by
 // `dependenciesUnchanged` — the on-disk code cache's proof that a program it
@@ -55,13 +84,26 @@ struct DependencyLog {
     struct Edge {
         std::string specifier;
         std::string importer;
-        std::string target;  // generic_string of the resolved path
+        // generic_string of the resolved path; empty for a `require` that
+        // found nothing, which is an error only when the program runs it.
+        std::string target;
+        bool require = false;
+        bool anyFile = false;  // the import had an attribute
+    };
+    // One directory of the program, as one of its files saw it.
+    struct Context {
+        std::string file;
+        std::string configuration;  // the tsconfig.json governing it, or ""
+        std::string fingerprint;    // of that configuration's texts and the package's type
     };
     std::vector<Glob> globs;
     std::vector<Edge> edges;
+    std::vector<Context> contexts;
+    CompileSettings settings;
     // The SourceSet names of the buffers read from disk. Every other buffer
     // (the in-memory entry, text the linker synthesizes) is not a file.
     std::vector<std::string> filesRead;
+    // Which non-code extensions a specifier could name (ModuleOptions).
     std::vector<std::string> extraExtensions;
     bool usedCustomLoader = false;
 };
@@ -80,9 +122,15 @@ using CustomModuleLoader = std::function<CustomModuleResult(const std::filesyste
 // import's specifier, and not the specifier's text.
 using ModuleAccessCheck = std::function<std::string(const std::filesystem::path& resolvedPath)>;
 
-// True when every glob in `log` still lists the same names and every edge still
-// resolves to the same file. The file TEXTS are the caller's to compare.
+// True when every glob in `log` still lists the same names, every directory is
+// configured as it was and every edge still resolves to the same file. The file
+// TEXTS are the caller's to compare.
 bool dependenciesUnchanged(const DependencyLog& log, const std::vector<ModuleRoot>& moduleRoots);
+
+// A log's edges, contexts and settings as bytes, and back. False for bytes that
+// are not whole.
+std::string packResolutions(const DependencyLog& log);
+bool unpackResolutions(std::string_view bytes, DependencyLog& log);
 
 struct ModuleOptions {
     std::vector<ModuleRoot> moduleRoots;
@@ -132,6 +180,7 @@ struct ModuleOptions {
     std::vector<std::string> extraExtensions;
     CustomModuleLoader customLoader;
     ModuleAccessCheck accessCheck;
+    CompileSettings settings;
 };
 
 // Loads an import map from a JSON file, resolving relative target paths relative
@@ -161,11 +210,11 @@ std::unique_ptr<ast::Module> loadProgramSource(const std::string& code,
                                                const ModuleOptions& options = {});
 
 // A specifier as written, and the file it was written in, to the file it names.
-// Relative (`./x.js`) or BARE (`lib`, `@scope/pkg/sub.js`, resolved by walking
-// `node_modules` upward and reading the package's `package.json`); an absolute
-// path, a URL and a `#` import are each a named error, as is every step of
-// package resolution that has more than one answer — see `resolve.h`. False on
-// a diagnosed error.
+// Relative (`./x.js`), BARE (`lib`, `@scope/pkg/sub.js`, resolved by walking
+// `node_modules` upward and reading the package's `package.json`) or `#name`, a
+// key of the importing package's `imports` map; an absolute path, a URL and a
+// `node:` module are each a named error — see `resolve.h`. False on a diagnosed
+// error.
 bool resolveSpecifier(const std::string& specifier, const std::filesystem::path& importerPath,
                       Span span, DiagnosticSink& diags, std::filesystem::path& out,
                       const std::vector<ModuleRoot>& moduleRoots = {},

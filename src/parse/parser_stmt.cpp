@@ -85,7 +85,7 @@ bool Parser::isTypeScriptPath(std::string_view path) {
         return path.size() >= suffix.size() &&
                path.substr(path.size() - suffix.size()) == suffix;
     };
-    return endsWith(".ts") || endsWith(".mts") || endsWith(".cts");
+    return endsWith(".ts") || endsWith(".tsx") || endsWith(".mts") || endsWith(".cts");
 }
 
 std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) {
@@ -127,6 +127,8 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
     }
     if (bindsUndefined_ && !ts_rewrite::bindUndefinedReferences(mod->body, diags_)) return nullptr;
     rebindableFunctionsToVars(mod->body);
+    insertDecoratorImport(*mod);
+    insertJsxImports(*mod);
     return mod;
 }
 
@@ -248,6 +250,12 @@ bool Parser::parseStatement(std::vector<StmtPtr>& out) {
     // expression is, so neither may be routed to the ModuleItem parser — a
     // nested `import.meta.url` was reported as a misplaced import declaration
     // before this second exclusion.
+    if (check(TokenKind::At)) {
+        if (!parseClassDecorators(/*allowExport=*/atModuleTop)) return false;
+        if (check(TokenKind::KwExport)) return parseExportDecl(out);
+        if (isAbstractClassDeclStart()) advance();  // 'abstract'
+        return one(out, parseClass());
+    }
     if (check(TokenKind::KwExport) ||
         (check(TokenKind::KwImport) && peek(1).kind != TokenKind::LParen &&
          peek(1).kind != TokenKind::Dot)) {

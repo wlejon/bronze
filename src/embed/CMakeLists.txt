@@ -22,6 +22,7 @@ bronze_add_module(embed
         embed_time.cpp
         embed_gc.cpp
         embed_clone.cpp
+        embed_events.cpp
         embed_host_class.cpp
         embed_access.cpp
         embed_access_path.cpp

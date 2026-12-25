@@ -2,13 +2,21 @@ bronze_add_module(modules
     SOURCES
         resolve.cpp
         import_map.cpp
-        package.cpp
+        node_resolve.cpp
+        project_config.cpp
+        json_file.cpp
         graph.cpp
+        file_reader.cpp
+        commonjs.cpp
+        commonjs_scan.cpp
+        decorator_runtime.cpp
         link.cpp
+        link_commonjs.cpp
         link_exports.cpp
         link_types.cpp
         bundled_spread.cpp
         rename.cpp
         deps.cpp
-    DEPS parse lex ast support json
+        wasm_file.cpp
+    DEPS parse lex ast support json wasm
 )

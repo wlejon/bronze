@@ -49,7 +49,7 @@ inline bool isLocalRoot(const std::string& root) { return root.rfind("__local_",
 inline bool isBuiltinRoot(const std::string& g) {
     static const std::set<std::string> kRoots = {
         "Math", "JSON", "Number", "String", "Object", "Array", "Reflect", "Date", "Promise", "Symbol", "BigInt",
-        "Boolean", "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "Proxy", "Atomics", "Intl", "Temporal", "RegExp", "Function",
+        "Boolean", "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "Proxy", "Atomics", "Intl", "Temporal", "WebAssembly", "RegExp", "Function",
         "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError",
         "ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array",
         "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array",

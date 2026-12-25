@@ -16,6 +16,7 @@
 
 #include <brass/debug/jit_code_registry.hpp>
 
+#include "runtime/source_map.h"
 #include "runtime/stack_sampling.h"
 #include "runtime/stack_trace.h"
 #include "runtime/symbolize.h"
@@ -294,6 +295,8 @@ void dumpSamplerReport() {
                 lr.function = (desc->name && desc->name[0]) ? desc->name : "<anonymous>";
                 lr.file = (site.file && site.file[0]) ? site.file : "<anonymous>";
                 lr.line = site.line ? site.line : 1;
+                uint32_t column = 0;
+                toOriginalPosition(lr.file, lr.line, column);
             }
             lr.self++;
             if (inTail) lr.selfTail++;

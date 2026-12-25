@@ -110,10 +110,12 @@ bool runOptimizer(il::Module& module, const std::optional<spec::TypeProfile>& pr
 
 int runTypes(const std::string& sourcePath, std::string* outString,
              const std::vector<modules::ModuleRoot>& moduleRoots,
-             const std::string& importMapPath) {
+             const std::string& importMapPath, const modules::CompileSettings& settings) {
     SourceSet sources;
     DiagnosticSink diags;
-    auto astModule = modules::loadProgram(sourcePath, sources, diags, {moduleRoots, importMapPath});
+    modules::ModuleOptions moduleOptions{moduleRoots, importMapPath};
+    moduleOptions.settings = settings;
+    auto astModule = modules::loadProgram(sourcePath, sources, diags, moduleOptions);
     if (!astModule) {
         std::string msg = diags.render(sources);
         if (outString) *outString = msg;
@@ -221,7 +223,9 @@ int runIl(const std::string& sourcePath, std::string* outString,
     // merged AST module every later stage already understands.
     SourceSet sources;
     DiagnosticSink diags;
-    auto astModule = modules::loadProgram(sourcePath, sources, diags, {moduleRoots, importMapPath});
+    modules::ModuleOptions moduleOptions{moduleRoots, importMapPath};
+    moduleOptions.settings = extra.settings;
+    auto astModule = modules::loadProgram(sourcePath, sources, diags, moduleOptions);
     if (!astModule) {
         std::string msg = diags.render(sources);
         if (outString) *outString = msg;
@@ -379,6 +383,7 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
     // CAN do is leave its own behind, which is what lets a JIT-compiled unit
     // later in the same realm bind them.
     moduleOptions.publishModules = publishModules;
+    moduleOptions.settings = extra.settings;
 
     std::optional<spec::TypeProfile> feedbackProfile;
     if (std::string err; !loadFeedbackProfile(feedbackInPath, feedbackProfile, err)) {
@@ -539,11 +544,10 @@ static int runEval(std::string_view code, bool emitDebugInfo = false) {
 
 static int runFileInJit(const std::string& filePath, const std::vector<std::string>& hostGlobals,
                         bool emitDebugInfo, const std::optional<std::string>& classic,
-                        const std::vector<std::string>& scriptArgs, bool profileRuntime) {
-    if (profileRuntime) return s_runFileInJitFn ? s_runFileInJitFn(filePath, hostGlobals, emitDebugInfo, classic, scriptArgs, true)
-                                                : fail("error: run not supported in this build\n");
-    if (s_runFileInJitFn) return s_runFileInJitFn(filePath, hostGlobals, emitDebugInfo, classic, scriptArgs, false);
-    return fail("error: run not supported in this build\n");
+                        const std::vector<std::string>& scriptArgs, bool profileRuntime,
+                        const modules::CompileSettings& settings) {
+    if (!s_runFileInJitFn) return fail("error: run not supported in this build\n");
+    return s_runFileInJitFn(filePath, hostGlobals, emitDebugInfo, classic, scriptArgs, profileRuntime, settings);
 }
 
 int runMergeFeedback(int argc, const char* const* argv);
@@ -608,11 +612,19 @@ int runDriver(int argc, char** argv) {
         bool emitDebugInfo = false;
         bool profileRuntime = false;
         std::vector<std::string> scriptArgs;
+        modules::CompileSettings settings = commandLineSettings();
+        std::string flagErr;
         for (int i = 2; i < argc; ++i) {
             std::string_view arg = argv[i];
             if (arg == "--") {
                 for (int j = i + 1; j < argc; ++j) scriptArgs.emplace_back(argv[j]);
                 break;
+            }
+            // Before `<file>` only: after it these are the script's.
+            if (sourcePath.empty() &&
+                takeCompileSetting(std::string(arg), i, argc, argv, settings, flagErr)) {
+                if (!flagErr.empty()) return fail(flagErr);
+                continue;
             }
             if (!sourcePath.empty()) {
                 // Once `<file>` is named, remaining flags/arguments belong to
@@ -665,7 +677,8 @@ int runDriver(int argc, char** argv) {
             }
         }
         if (!hasBronze) hostGlobals.push_back("Bronze");
-        return runFileInJit(sourcePath, hostGlobals, emitDebugInfo, classic, scriptArgs, profileRuntime);
+        if (classic) settings.commonJsEntry = false;
+        return runFileInJit(sourcePath, hostGlobals, emitDebugInfo, classic, scriptArgs, profileRuntime, settings);
     }
 
 
@@ -675,7 +688,12 @@ int runDriver(int argc, char** argv) {
         if (!readFile(argv[2], text)) return fail(std::string("error: cannot read ") + argv[2] + "\n");
         SourceBuffer buffer(argv[2], std::move(text));
         DiagnosticSink diags;
-        auto tokens = Lexer(buffer, diags).lex();
+        SourceOptions sourceOptions;
+        const bool isJsx = isJsxPath(argv[2]);
+        if (isJsx) applyJsxPragmas(buffer.text(), sourceOptions.jsx);
+        Lexer lexer(buffer, diags);
+        lexer.setJsx(isJsx, Parser::isTypeScriptPath(argv[2]));
+        auto tokens = lexer.lex();
         if (diags.hasErrors()) return fail(diags.render(buffer));
 
         if (command == "lex") {
@@ -686,7 +704,9 @@ int runDriver(int argc, char** argv) {
             return 0;
         }
 
-        auto module = Parser(std::move(tokens), diags).parseModule(argv[2]);
+        Parser parser(std::move(tokens), diags);
+        parser.setSourceOptions(sourceOptions, &buffer);
+        auto module = parser.parseModule(argv[2]);
         if (diags.hasErrors() || !module) return fail(diags.render(buffer));
         std::fputs(ast::dump(*module).c_str(), stdout);
         return 0;
@@ -706,10 +726,14 @@ int runDriver(int argc, char** argv) {
         std::string importMapPath;
         std::vector<modules::ModuleRoot> moduleRoots;
         bool deterministic = false;
+        modules::CompileSettings settings = commandLineSettings();
+        std::string flagErr;
         for (int i = 2; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--deterministic" && command == "check") {
                 deterministic = true;
+            } else if (command == "types" && takeCompileSetting(arg, i, argc, argv, settings, flagErr)) {
+                if (!flagErr.empty()) return fail(flagErr);
             } else if (arg == "--module-root") {
                 if (i + 1 < argc) {
                     std::string val = argv[++i];
@@ -743,7 +767,7 @@ int runDriver(int argc, char** argv) {
         if (command == "check") {
             return runCheck(sourcePath, nullptr, moduleRoots, importMapPath, deterministic);
         }
-        return runTypes(sourcePath, nullptr, moduleRoots, importMapPath);
+        return runTypes(sourcePath, nullptr, moduleRoots, importMapPath, settings);
     }
 
     if (command == "il") {
@@ -758,10 +782,13 @@ int runDriver(int argc, char** argv) {
         bool optStats = false;
         IlExtraOptions ilExtra;
         std::string flagErr;
+        ilExtra.settings = commandLineSettings();
         for (int i = 2; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--lowered") {
                 printLowered = true;
+            } else if (takeCompileSetting(arg, i, argc, argv, ilExtra.settings, flagErr)) {
+                if (!flagErr.empty()) return fail(flagErr);
             } else if (arg == "--opt-stats") {
                 optStats = true;
             } else if (arg == "--report-unproven-guards") {
@@ -846,11 +873,14 @@ int runDriver(int argc, char** argv) {
         std::string jobsText;
         std::string flagErr;
         BuildExtraOptions buildExtra;
+        buildExtra.settings = commandLineSettings();
 
         for (int i = 2; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "-g" || arg == "--debug") {
                 emitDebugInfo = true;
+            } else if (takeCompileSetting(arg, i, argc, argv, buildExtra.settings, flagErr)) {
+                if (!flagErr.empty()) return fail(flagErr);
             } else if (arg == "--dump-mir") {
                 buildExtra.dumpMir = true;
             } else if (arg == "--dump-lir") {

@@ -15,6 +15,9 @@
 // A `super()` inside an arrow function is the one placement left out: the
 // assignments would have to run when the arrow is called, which is a rewrite
 // of a different kind, so it is refused by name.
+//
+// With useDefineForClassFields off, the class's fields are assigned at the
+// same places, after the parameter properties.
 
 #include "parse/parser.h"
 #include "parse/parser_ts_rewrite.h"
@@ -26,7 +29,17 @@ using namespace ts_rewrite;
 
 namespace {
 
-std::vector<ExprPtr> propertyAssignments(const std::vector<Param>& params) {
+// What runs once `this` exists: the parameter properties, and then the class's
+// assigned fields, which live in the private method `fields` when it is named
+// (parser_decorators.cpp, assignClassFields).
+struct AfterSuper {
+    const std::vector<Param>& params;
+    const std::string& fields;
+    Span span;
+};
+
+std::vector<ExprPtr> propertyAssignments(const AfterSuper& after) {
+    const std::vector<Param>& params = after.params;
     std::vector<ExprPtr> out;
     for (const auto& p : params) {
         if (!p.isParameterProperty || p.name.empty()) continue;
@@ -35,14 +48,27 @@ std::vector<ExprPtr> propertyAssignments(const std::vector<Param>& params) {
         out.push_back(makeBinary(BinaryOp::Assign, makeMember(std::move(self), p.name, p.span),
                                  makeIdent(p.name, p.span), p.span));
     }
+    if (!after.fields.empty()) {
+        auto self = std::make_unique<ThisExpr>();
+        self->span = after.span;
+        auto method = std::make_unique<MemberAccess>();
+        method->span = after.span;
+        method->object = std::move(self);
+        method->property = after.fields;
+        method->isPrivate = true;
+        auto call = std::make_unique<Call>();
+        call->span = after.span;
+        call->callee = std::move(method);
+        out.push_back(std::move(call));
+    }
     return out;
 }
 
 // The super calls nested inside expressions.
 class NestedSuperCalls final : public ScopedWalk {
 public:
-    NestedSuperCalls(DiagnosticSink& diags, const std::vector<Param>& params)
-        : ScopedWalk(diags), params_(params) {}
+    NestedSuperCalls(DiagnosticSink& diags, const AfterSuper& after)
+        : ScopedWalk(diags), after_(after) {}
     size_t found = 0;
 
 private:
@@ -52,13 +78,14 @@ private:
         if (arrowDepth_ > 0) {
             fail(sc->span,
                  "unsupported construct: a super() call inside an arrow function in a "
-                 "constructor with parameter properties; call super() in the constructor body");
+                 "constructor with parameter properties or assigned fields; call super() in the "
+                 "constructor body");
             return true;
         }
         ++found;
         const Span span = sc->span;
         ExprPtr seq = std::move(p);
-        for (auto& assign : propertyAssignments(params_)) {
+        for (auto& assign : propertyAssignments(after_)) {
             seq = makeBinary(BinaryOp::Comma, std::move(seq), std::move(assign), span);
         }
         auto self = std::make_unique<ThisExpr>();
@@ -78,14 +105,14 @@ private:
     }
     bool enterClassBody() override { return false; }
 
-    const std::vector<Param>& params_;
+    const AfterSuper& after_;
     size_t arrowDepth_ = 0;
 };
 
 class SuperCallPlacer {
 public:
-    SuperCallPlacer(DiagnosticSink& diags, const std::vector<Param>& params)
-        : params_(params), nested_(diags, params) {}
+    SuperCallPlacer(DiagnosticSink& diags, const AfterSuper& after)
+        : after_(after), nested_(diags, after) {}
 
     bool run(std::vector<StmtPtr>& body) {
         place(body);
@@ -103,7 +130,7 @@ private:
 
     // The assignments as statements, at `at` in `list`. Returns how many.
     size_t insertAfter(std::vector<StmtPtr>& list, size_t at, Span span) {
-        auto assigns = propertyAssignments(params_);
+        auto assigns = propertyAssignments(after_);
         for (size_t k = 0; k < assigns.size(); ++k) {
             const Span s = span.end ? span : assigns[k]->span;
             list.insert(list.begin() + static_cast<std::ptrdiff_t>(at + k),
@@ -188,7 +215,7 @@ private:
         }
     }
 
-    const std::vector<Param>& params_;
+    const AfterSuper& after_;
     NestedSuperCalls nested_;
     size_t found_ = 0;
     bool ok_ = true;
@@ -196,11 +223,12 @@ private:
 
 }  // namespace
 
-bool Parser::insertParameterProperties(FunctionExpr& ctor) {
-    bool any = false;
+bool Parser::insertParameterProperties(FunctionExpr& ctor, const std::string& fieldsMethod) {
+    bool any = !fieldsMethod.empty();
     for (const auto& p : ctor.params) any = any || (p.isParameterProperty && !p.name.empty());
     if (!any) return true;
-    return SuperCallPlacer(diags_, ctor.params).run(ctor.body);
+    const AfterSuper after{ctor.params, fieldsMethod, ctor.span};
+    return SuperCallPlacer(diags_, after).run(ctor.body);
 }
 
 }  // namespace bronze

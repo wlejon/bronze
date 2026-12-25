@@ -275,17 +275,23 @@ bool Parser::parseNamespaceBody(std::vector<StmtPtr>& body, const std::string& p
             const Span span = fn->span;
             body.push_back(std::move(fn));
             exportLocal(fname, span);
-        } else if (check(TokenKind::KwClass) || isAbstractClassDeclStart()) {
+        } else if (check(TokenKind::KwClass) || check(TokenKind::At) ||
+                   isAbstractClassDeclStart()) {
+            if (check(TokenKind::At) && !parseClassDecorators(/*allowExport=*/false)) {
+                ok = false;
+                continue;
+            }
             if (isAbstractClassDeclStart()) advance();  // 'abstract'
             auto cls = parseClass();
             if (!cls) {
                 ok = false;
                 continue;
             }
-            const std::string cname = static_cast<const ClassDecl*>(cls.get())->name;
+            std::vector<std::string> cname;
+            declaredNamesOf(*cls, cname);
             const Span span = cls->span;
             body.push_back(std::move(cls));
-            exportLocal(cname, span);
+            exportLocal(cname.at(0), span);
         } else {
             diags_.error(exportSpan, "unsupported export inside a namespace: only declarations "
                                      "can be exported from one");

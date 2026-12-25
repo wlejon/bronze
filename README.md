@@ -25,6 +25,10 @@ bronze eval "2 + 2"          # evaluate an expression on the fly
 - **Multi-tier in-memory JIT (`src/eval`):** `bronze run`, `bronze eval`, `eval()`, and `new Function` (including generators/async) run on Brass's Auto pipeline (fast Tier-0 interpreter, background Tier-1/Tier-2, and OSR) with compartment-isolated abort handling.
 - **Host embedding:** embed via C11 (`<bronze/bronze_c_api.h>`) or C++20 (`src/embed`), link objects (`--emit-obj --host-globals`), load shared modules (`--emit-shared`), or build/load profile-guided modules in process (`eval::buildModule` / `eval::loadModule`).
 - **Shared memory & TypeScript:** process-wide `SharedArrayBuffer` and `Atomics.wait`/`notify`/`waitAsync` across workers. `.ts`/`.mts`/`.cts` erase types and transform enums, namespaces, and parameter properties; `.js` keeps strict JS grammar while accepting plain type annotations as hints.
+- **JSX & decorators:** `.jsx` and `.tsx` compile with the automatic runtime (`<package>/jsx-runtime`) or the classic one (`React.createElement`), chosen by `tsconfig.json`, by `@jsx*` pragma comments, or by `--jsx`. Standard decorators and auto-accessors work in every file; `experimentalDecorators` and `emitDecoratorMetadata` select TypeScript's own.
+- **Modules as npm ships them:** `node_modules` with `exports` and `imports` maps, conditions, patterns and self references; CommonJS files beside ES modules, `require` of either included; `with { type: "json" | "text" | "bytes" }`; `import.meta.url`, `filename`, `dirname`, `main` and `resolve`. The nearest `tsconfig.json` or `jsconfig.json` gives `paths`, `baseUrl`, `extends`, `resolveJsonModule`, `useDefineForClassFields` and the JSX settings. Node's built-in modules are not provided; an import map entry can stand for one.
+- **Source maps:** a script's `sourceMappingURL`, inline or beside the file, is read when an error's stack or a profile first names a position in it.
+- **WebAssembly (`src/wasm`):** the `WebAssembly` namespace in every realm, compiled to native code by Brass, with shared memories, exceptions, tail calls, SIMD, memory64 and `wasm:js-string` builtins; `import { f } from "./file.wasm"` works as well.
 - **Static verification & equivalence proving (`src/check`):** `bronze check` finds null/div-by-zero/bounds/determinism hazards, and `bronze prove-equiv` formally compares function pairs over Brass's `BVSolver`. See [docs/verification.md](docs/verification.md).
 
 ## Status & Testing
@@ -51,6 +55,8 @@ bronze types <entry.js>                   show inferred types
 bronze il    <entry.js>                   dump typed IL
 bronze lex / bronze parse / bronze version
 ```
+
+`run` (ahead of the file), `build`, `types` and `il` also take `--tsconfig <path>`, `--jsx automatic|classic`, `--jsx-import-source <package>`, `--jsx-factory <name>`, `--jsx-fragment <name>`, `--conditions <a,b>` and `--development`, which selects the `development` condition, `NODE_ENV` and JSX runtime in packages.
 
 ## Getting & Building
 

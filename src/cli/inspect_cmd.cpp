@@ -78,7 +78,9 @@ int dispatchInspectArgs(int argc, char** argv) {
 
     SourceSet sources;
     DiagnosticSink diags;
-    auto astMod = modules::loadProgram(sourcePath, sources, diags, {});
+    modules::ModuleOptions moduleOptions;
+    moduleOptions.settings = commandLineSettings();
+    auto astMod = modules::loadProgram(sourcePath, sources, diags, moduleOptions);
     if (!astMod) return fail(diags.render(sources));
 
     auto inferred = types::inferModule(*astMod, diags, nullptr);

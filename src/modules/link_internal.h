@@ -115,6 +115,12 @@ public:
                          const std::map<std::string, std::string>& renames,
                          std::vector<ast::StmtPtr>& out);
 
+    // CommonJS (link_commonjs.cpp)
+    std::string requiredNamespaceName(uint16_t target) const;
+    ast::ExprPtr rewriteRequire(uint16_t id, const std::string& name, ast::Call& call);
+    bool declareRequired(uint16_t id, std::vector<ast::StmtPtr>& out);
+    bool synthesizeCommonJsPublish(uint16_t id, std::vector<ast::StmtPtr>& out);
+
     Graph& graph_;
     SourceSet& sources_;
     DiagnosticSink& diags_;
@@ -129,6 +135,9 @@ public:
     // declared at the first place any file needs it and every other asker
     // binds that one.
     std::set<uint16_t> namespaceDeclared_;
+    // The ES modules whose view for require() (`requiredNamespaceName`) the
+    // merge has declared.
+    std::set<uint16_t> requiredDeclared_;
     size_t syntheticCounter_ = 0;
     // By module id: its type exports, and the one declaration standing for
     // the module in a namespace import (`import * as ns`, whose `ns.T` reads

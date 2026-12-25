@@ -38,6 +38,7 @@
 #include "runtime/symbol.h"
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
+#include "runtime/wasm_hooks.h"
 
 namespace bronze::runtime {
 
@@ -175,6 +176,9 @@ uint64_t arrayBufferResize(uint64_t, uint64_t thisBits, uint32_t argc, const uin
     if (newLen > buf->maxByteLength) {
         return rtThrowRangeError("Invalid byte length: exceeds maxByteLength").rawBits();
     }
+    if (const WasmHooks* wasm = rtWasmHooks(); wasm && wasm->resizeBuffer(self, newLen)) {
+        return Value::fromUndefined().rawBits();
+    }
     if (newLen > buf->byteLength) {
         std::memset(buf->data() + buf->byteLength, 0, newLen - buf->byteLength);
     }
@@ -200,6 +204,9 @@ uint64_t copyAndDetach(Rooted<Value>& self, Value lengthArg, bool preserveResiza
     auto* buf = self.get().asObject<ArrayBufferHeader>();
     if (buf->isDetached()) {
         return rtThrowTypeError("Cannot transfer a detached ArrayBuffer").rawBits();
+    }
+    if (rtIsWasmMemoryBuffer(self.get())) {
+        return rtThrowTypeError("Cannot transfer the buffer of a WebAssembly.Memory").rawBits();
     }
     const bool resizable = preserveResizability && buf->isResizable();
     const uint32_t maxByteLen = buf->maxByteLength;

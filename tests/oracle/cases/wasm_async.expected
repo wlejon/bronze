@@ -1,0 +1,26 @@
+true
+true 1
+true
+module,instance true 11
+true 12
+compile() TypeError
+compile(garbage) CompileError
+instantiate(garbage) CompileError
+instantiate without imports TypeError
+instantiate(module, {m}) LinkError
+instantiate(bytes, 5) TypeError
+0,1,2,3,4,5,6,7
+true
+11
+text/plain TypeError
+with a parameter TypeError
+404 TypeError
+bytes TypeError
+rejected RangeError
+used body TypeError
+true true false 11
+true 99 1 131072
+clone unshared memory DataCloneError
+clone instance DataCloneError
+clone function DataCloneError
+done

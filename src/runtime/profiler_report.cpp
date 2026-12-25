@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "runtime/profiler_internal.h"
+#include "runtime/source_map.h"
 #include "runtime/symbolize.h"
 
 namespace bronze::runtime::profiler_detail {
@@ -123,6 +124,13 @@ void aggregate(Collected& c, const ProfilerStopOptions& options, ProfilerResult&
         return;
     }
 
+    // To the sources a build's output maps back to; `lines` above stays with
+    // the files that ran, which its caller named.
+    for (Sym& s : c.syms) {
+        uint32_t column = 0;
+        if (!s.file.empty()) toOriginalPosition(s.file, s.line, column);
+    }
+
     // Symbols to rows. A native pc is named now, and pcs of one function
     // merge by its start; a JS function merges by name, tier and source.
     std::vector<uint32_t> symRow(c.syms.size(), 0);
@@ -183,7 +191,11 @@ void aggregate(Collected& c, const ProfilerStopOptions& options, ProfilerResult&
     std::unordered_set<uint64_t> seenEdges;
     PathTable paths(out);
     if (options.paths) {
-        for (const Site& s : c.sites) out.sites.push_back({s.file, s.line});
+        for (Site s : c.sites) {
+            uint32_t column = 0;
+            if (!s.file.empty()) toOriginalPosition(s.file, s.line, column);
+            out.sites.push_back({s.file, s.line});
+        }
     }
     for (size_t i = 0; i < c.log.size();) {
         const uint64_t h = c.log[i++];

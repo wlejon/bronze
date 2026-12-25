@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@lib/*": ["absent/*", "lib/*"],
+      "settings": ["lib/settings.ts"]
+    }
+  }
+}

@@ -160,7 +160,7 @@ public:
     // cannot grow by `deltaPages`. On success, 0 pages included, the memory's
     // ArrayBuffer is detached and the next buffer() makes another over the same
     // bytes, now longer. A shared memory's buffer keeps its length instead and
-    // is replaced.
+    // is replaced. A resizable buffer is kept and takes the new length.
     int64_t grow(uint64_t deltaPages);
 
     // The `buffer` property: one ArrayBuffer (SharedArrayBuffer for a shared
@@ -170,7 +170,13 @@ public:
     // detach it by other means (`transfer`, a postMessage transfer list):
     // isMemoryBuffer says whether a buffer is one of these.
     Value buffer();
-    bool ownsBuffer(Value buffer) const { return !shared_ && buffer.rawBits() == buffer_; }
+    // Makes buffer() a resizable ArrayBuffer (a growable SharedArrayBuffer),
+    // which lasts through growth, or one of fixed length again. A change
+    // detaches the unshared buffer there was. The program may resize a
+    // resizable one, which the JS API answers with grow().
+    void setResizable(bool resizable);
+    bool isResizable() const { return resizable_; }
+    bool ownsBuffer(Value buffer) const { return buffer.rawBits() == buffer_; }
 
     // Of a shared memory, for postMessage; the reference is this object's.
     runtime::SharedBufferBlock* sharedBlock() const { return shared_; }
@@ -183,15 +189,21 @@ private:
     explicit MemoryObject(const Limits& limits) : Entity(Kind::Memory), limits_(limits) {}
     ~MemoryObject() override;
     void visitEdges(EdgeVisitor& visitor) override;
-    void detachBuffer();
+    // Lets go of the buffer, detaching it unless it is shared.
+    void dropBuffer();
+    // Brings the resizable buffer to the memory's length.
+    void refreshBuffer();
 
     MemoryData data_;
     Limits limits_;
     MemoryBlock* block_ = nullptr;
     runtime::SharedBufferBlock* shared_ = nullptr;
     uint64_t buffer_ = 0xFFFF000000000003ull;
+    bool resizable_ = false;
 };
 
+// The memory whose buffer() is `buffer` at present, or null.
+MemoryObject* memoryOfBuffer(Value buffer);
 // Whether `buffer` is an unshared ArrayBuffer some memory's buffer() returned
 // and growth has not detached.
 bool isMemoryBuffer(Value buffer);

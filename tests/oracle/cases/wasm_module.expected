@@ -1,0 +1,48 @@
+[object WebAssembly] true
+JSTag,compile,compileStreaming,instantiate,instantiateStreaming,validate
+Module true false true 1 Module WebAssembly.Module true
+Instance true false true 1 Instance WebAssembly.Instance true
+Memory true false true 1 Memory WebAssembly.Memory true
+Table true false true 1 Table WebAssembly.Table true
+Global true false true 1 Global WebAssembly.Global true
+Tag true false true 1 Tag WebAssembly.Tag true
+Exception true false true 1 Exception WebAssembly.Exception true
+true true CompileError boom 7 CompileError: boom 1 true string
+true true LinkError boom 7 LinkError: boom 1 true string
+true true RuntimeError boom 7 RuntimeError: boom 1 true string
+get exports undefined true true
+[object WebAssembly.Module] [{"name":"add","kind":"function"},{"name":"plus","kind":"function"}]
+[]
+true:1,2,3 true:9
+0
+true true true false false
+validate(5) TypeError true
+Module() TypeError true
+Module without new TypeError true
+Module(empty) CompileError true
+Module(garbage) CompileError true
+Module(ill-typed) CompileError true
+exports({}) TypeError true
+customSections(m) TypeError true
+true true null true add,plus
+5 true 0 2 function
+new add TypeError true
+Instance({}) TypeError true
+exports getter TypeError true
+true true 2
+[{"module":"m","name":"f","kind":"function"},{"module":"m","name":"g","kind":"global"},{"module":"m","name":"mem","kind":"memory"},{"module":"m","name":"tab","kind":"table"},{"module":"m","name":"t","kind":"tag"}]
+f:function g:global mem:memory tab:table t:tag
+no imports TypeError true
+imports 5 TypeError true
+no m TypeError true
+bad f LinkError true
+bad g LinkError true
+bad g type LinkError true
+bad g mutable LinkError true
+bad mem LinkError true
+small mem LinkError true
+bad tab LinkError true
+bad t LinkError true
+getter RangeError true
+true true true 5 true false 0
+true

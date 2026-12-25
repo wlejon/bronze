@@ -158,6 +158,7 @@ if(BRONZE_INSTALL)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_profiler.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_typed_array.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_value.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_wasm.h"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/embed")
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/compartment.h"

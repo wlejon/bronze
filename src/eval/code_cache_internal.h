@@ -16,7 +16,7 @@
 namespace bronze::eval::cache::detail {
 
 constexpr uint32_t kMagic = 0x315A4342u;  // "BCZ1"
-constexpr uint32_t kCacheLayout = 2;      // bumped with native .mod + ISA key material
+constexpr uint32_t kCacheLayout = 3;      // bumped with what a payload or its key holds
 constexpr uint32_t kVersion = (kCacheLayout << 16) | il::kFormatVersion;
 constexpr size_t kHeaderSize = 48;
 constexpr const char* kExt = ".bzc";

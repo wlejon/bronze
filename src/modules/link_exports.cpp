@@ -8,6 +8,7 @@
 
 #include "ast/queries.h"
 #include "ast/query_walk.h"
+#include "modules/commonjs.h"
 #include "modules/graph.h"
 #include "modules/link_internal.h"
 
@@ -282,6 +283,9 @@ bool Linker::resolveExport(uint16_t moduleId, const std::string& name, Span span
 bool Linker::buildRenames(ModuleFile& file) {
     ModuleInfo& mi = info_[file.id];
     for (const auto& name : mi.localNames) mi.renames[name] = canonicalName(file.id, name);
+    // The wrapper's `require` is the file's own. An entry's names keep their
+    // spelling, and that one would become a global another file could see.
+    if (file.commonjs) mi.renames["require"] = canonicalName(file.id, "*requirer*");
     for (const auto& entry : mi.imports) {
         const std::string& local = entry.first;
         const ImportBinding& binding = entry.second;
