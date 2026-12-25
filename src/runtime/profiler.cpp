@@ -1,7 +1,9 @@
 #include "runtime/profiler.h"
 
+#include <array>
 #include <atomic>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -149,7 +151,7 @@ struct Raw {
     uint64_t sps[kMaxNative];
     const void* frameAddrs[kMaxInterp];
     const brass::Function* fns[kMaxInterp];
-    brass::FastInterpreter::SuspendedPosition positions[kMaxInterp];
+    brass::DebugLoc locs[kMaxInterp];
     // arm64: frame 1 is the link register, which a frameless leaf's caller
     // is only in; dropped at record when it names frame 0's own function
     // (a stale LR from a call the function made earlier).
@@ -184,8 +186,8 @@ struct Session {
     std::unordered_map<const void*, uint32_t> descSym;
     std::unordered_map<const void*, uint32_t> fnSym;
     std::unordered_map<std::string, std::unordered_map<uint32_t, uint32_t>> siteIds;  // by file and line
-    // An interpreted frame's, by its bytecode: pc to site.
-    std::unordered_map<const void*, std::unordered_map<uint32_t, uint32_t>> interpSite;
+    // An interpreted frame's, by its function and source position.
+    std::map<std::pair<const void*, std::array<uint32_t, 4>>, uint32_t> interpSite;
     std::unordered_map<ThreadId, uint32_t> threadIndex;
     std::vector<std::pair<ThreadId, ThreadHandle>> others;
     std::vector<Raw> raws;
@@ -369,12 +371,11 @@ uint32_t symForFunction(Session& s, const brass::Function* fn) {
     return id;
 }
 
-uint32_t siteForInterpreted(Session& s, const brass::Function* fn, const brass::FastInterpreter::SuspendedPosition& at) {
+uint32_t siteForInterpreted(Session& s, const brass::Function* fn, const brass::DebugLoc& loc) {
     const InterpretedLine lookup = interpretedLine();
-    if (!fn || !at.code || !lookup) return 0;
-    auto [it, fresh] = s.interpSite[at.code].try_emplace(at.pc, 0);
+    if (!fn || !loc.is_valid() || !lookup) return 0;
+    auto [it, fresh] = s.interpSite.try_emplace({fn, {loc.file_id, loc.line, loc.column, loc.inlined_at_id}}, 0);
     if (fresh) {
-        const brass::DebugLoc loc = at.loc();
         const char* file = nullptr;
         uint32_t line = 0;
         if (lookup(fn, &loc, file, line)) it->second = siteId(s, file, line);
@@ -417,7 +418,7 @@ void capture(ThreadHandle thread, brass::FastFrame* const* topSlot, Raw& raw, ui
         raw.lrFrame = ctx.lrFrame;
         if (topSlot) {
             raw.nInterp = static_cast<uint32_t>(
-                brass::FastInterpreter::read_suspended_frames(*topSlot, raw.frameAddrs, raw.fns, raw.positions, kMaxInterp));
+                brass::FastInterpreter::read_suspended_frames(*topSlot, raw.frameAddrs, raw.fns, raw.locs, kMaxInterp));
         }
     }
     thread_resume(thread);
@@ -511,7 +512,7 @@ void sigprofHandler(int, siginfo_t*, void* uctx) {
         raw->nNative = sampling::walkStack(&ctx, raw->pcs, raw->sps, kMaxNative);
         if (g_linuxReq.topSlot) {
             raw->nInterp = static_cast<uint32_t>(
-                brass::FastInterpreter::read_suspended_frames(*g_linuxReq.topSlot, raw->frameAddrs, raw->fns, raw->positions,
+                brass::FastInterpreter::read_suspended_frames(*g_linuxReq.topSlot, raw->frameAddrs, raw->fns, raw->locs,
                                                               kMaxInterp));
         }
     }
@@ -605,7 +606,7 @@ void capture(HANDLE thread, brass::FastFrame* const* topSlot, Raw& raw) {
         raw.nNative = sampling::walkStack(&ctx, raw.pcs, raw.sps, kMaxNative);
         if (topSlot) {
             raw.nInterp = static_cast<uint32_t>(
-                brass::FastInterpreter::read_suspended_frames(*topSlot, raw.frameAddrs, raw.fns, raw.positions, kMaxInterp));
+                brass::FastInterpreter::read_suspended_frames(*topSlot, raw.frameAddrs, raw.fns, raw.locs, kMaxInterp));
         }
     }
     ::ResumeThread(thread);
@@ -683,7 +684,7 @@ void record(Session& s, const Raw& raw, double relMs) {
     }
     for (uint32_t i = 0; i < raw.nInterp; ++i) {
         log.push_back(reinterpret_cast<uintptr_t>(raw.frameAddrs[i]));
-        log.push_back(withSite(symForFunction(s, raw.fns[i]), siteForInterpreted(s, raw.fns[i], raw.positions[i])));
+        log.push_back(withSite(symForFunction(s, raw.fns[i]), siteForInterpreted(s, raw.fns[i], raw.locs[i])));
     }
 }
 
