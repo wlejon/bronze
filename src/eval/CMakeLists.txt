@@ -13,6 +13,7 @@ bronze_add_module(eval
         code_cache_native.cpp
         bronze_c_api.cpp
         debug_eval.cpp
+        scoped_function.cpp
     DEPS
         lex
         parse
@@ -39,6 +40,7 @@ bronze_add_module(eval
         debug_tests.cpp
         debug_report_tests.cpp
         named_global_tests.cpp
+        scoped_function_tests.cpp
         script_scope_tests.cpp
     TEST_DEPS
         codegen_brass

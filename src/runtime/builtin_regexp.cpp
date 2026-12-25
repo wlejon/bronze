@@ -92,13 +92,34 @@ uint64_t regexpToString(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) 
         .rawBits();
 }
 
-// Annex B.2.4.1 `RegExp.prototype.compile`: defined so the name is a
-// function, as node has it, but its body is a refusal — re-initialising a
-// pattern in place is a legacy path nothing in the milestones takes.
-uint64_t regexpCompileRefusal(uint64_t, uint64_t, uint32_t, const uint64_t*) {
-    return rtThrowTypeError(
-               "unsupported: RegExp.prototype.compile (Annex B.2.4.1; build a new RegExp instead)")
-        .rawBits();
+// Annex B.2.4.1 `RegExp.prototype.compile`: the receiver given another pattern
+// in place.
+uint64_t regexpCompile(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    Rooted<Value> self{Value(thisBits)};
+    if (!isInitializedRegExp(self.get())) {
+        return rtThrowTypeError("RegExp.prototype.compile called on an incompatible receiver").rawBits();
+    }
+    Rooted<Value> pattern{args[0]};
+    Rooted<Value> flags{args[1]};
+    Rooted<Value> source;
+    std::string flagsText;
+    if (isInitializedRegExp(pattern.get())) {
+        if (!flags.get().isUndefined()) {
+            return rtThrowTypeError("RegExp.prototype.compile takes no flags with a RegExp pattern").rawBits();
+        }
+        source.set(pattern.get().asObject<RegExpHeader>()->source);
+        flagsText = rtUtf8Chars(pattern.get().asObject<RegExpHeader>()->flagsText.asString<StringHeader>());
+    } else {
+        source.set(pattern.get().isUndefined() ? rtMakeString("") : rtValueToString(pattern.get()));
+        if (!flags.get().isUndefined()) {
+            flagsText = rtUtf8Chars(rtValueToString(flags.get()).asString<StringHeader>());
+        }
+    }
+    // Throws on a frozen receiver, before anything of it changes.
+    rtRegExpSetLastIndex(self, 0.0);
+    rtInitializeRegExp(self, source, flagsText);
+    return self.get().rawBits();
 }
 
 // ---- the constructor (22.2.4.1) --------------------------------------------------
@@ -238,7 +259,7 @@ const NativeMethod kRegExpMethods[] = {
     {"exec", rtRegExpExecBody, 1, 1},
     {"test", rtRegExpTestBody, 1, 1},
     {"toString", regexpToString, 0, 0},
-    {"compile", regexpCompileRefusal, 0, 2},
+    {"compile", regexpCompile, 2, 2},
 };
 
 void ensureRegExpIntrinsics() {

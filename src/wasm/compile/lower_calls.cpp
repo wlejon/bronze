@@ -8,6 +8,7 @@ namespace bronze::wasm {
 Ir* FunctionLowering::callSymbol(std::string_view symbol, IrType result, const std::vector<Ir*>& args) {
     const uint32_t scope = body_->controls[control_].tryScope;
     const brass::Span<Ir* const> span(args.data(), args.size());
+    const CallSite site(*this, here());
     if (scope == kNoIndex) return b_.build_call(symbol, result, span);
     IrBlock* pad = padFor(scope);
     const std::vector<Ir*> kept = padArguments(scope);
@@ -21,6 +22,7 @@ Ir* FunctionLowering::callSymbol(std::string_view symbol, IrType result, const s
 Ir* FunctionLowering::callPointer(Ir* code, uint32_t type, std::vector<Ir*> args) {
     const IrType result = irReturn(*batch_.compiled.signature(type));
     if (body_->controls[control_].tryScope == kNoIndex) {
+        const CallSite site(*this, here());
         return b_.build_call_indirect(code, result, brass::Span<Ir* const>(args.data(), args.size()));
     }
     args.insert(args.begin(), code);

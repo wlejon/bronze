@@ -12,6 +12,7 @@
 #include "ast/mutate.h"
 #include "ast/queries.h"
 #include "modules/instrument_paths.h"
+#include "parse/with_scope.h"
 
 namespace bronze::modules {
 
@@ -352,7 +353,9 @@ private:
     }
 
     // `(%i, %w, %v) => { switch (%i) { case 0: if (%w) x = %v; return x; … } }`
-    ast::ExprPtr closure(uint32_t index, const std::string& parentVar, Span span) {
+    // `object` is the constant of a With's.
+    ast::ExprPtr closure(uint32_t index, const std::string& parentVar, Span span,
+                         const std::string& object = std::string()) {
         auto choose = node<ast::SwitchStmt>(span);
         choose->discriminant = ident("%i", span);
         const auto addCase = [&](int value) -> Statements& {
@@ -364,6 +367,7 @@ private:
         };
         addCase(kDebugScopeThis).push_back(returned(node<ast::ThisExpr>(span), span));
         if (!parentVar.empty()) addCase(kDebugScopeParent).push_back(returned(ident(parentVar, span), span));
+        if (!object.empty()) addCase(kDebugScopeObject).push_back(returned(ident(object, span), span));
         const std::vector<DebugName>& names = script_.scopes[index].names;
         for (size_t i = 0; i < names.size(); ++i) {
             Statements& body = addCase(static_cast<int>(i));
@@ -387,12 +391,13 @@ private:
 
     // Opens a scope over `names`: the constant with its closure goes to `out`,
     // and everything until `scope_` is put back is in it.
-    void open(DebugScope::Kind kind, std::vector<DebugName> names, Span span, Statements& out) {
+    void open(DebugScope::Kind kind, std::vector<DebugName> names, Span span, Statements& out,
+              const std::string& object = std::string()) {
         const std::string parent = scope_.var;
         const uint32_t index = addScope(kind, std::move(names));
         const std::string var = "%s" + std::to_string(index);
         const bool isVar = kind == DebugScope::Kind::Module && options_.isModule;
-        out.push_back(declare(var, closure(index, parent, span), isVar, span));
+        out.push_back(declare(var, closure(index, parent, span, object), isVar, span));
         scope_ = {index, var};
     }
 
@@ -422,7 +427,14 @@ private:
         out.reserve(stmts.size() * 2 + 2);
         if (whole || !own.list.empty()) open(kind, std::move(own.list), at, out);
         if (head) before(*head, out, {}, DebugSiteKind::LoopHead);
-        for (auto& s : stmts) statement(std::move(s), out, true);
+        for (auto& s : stmts) {
+            statement(std::move(s), out, true);
+            const std::string* object = out.empty() ? nullptr : with_scope::objectBinding(out.back().get());
+            if (object) {
+                const std::string name = *object;
+                open(DebugScope::Kind::With, {}, out.back()->span, out, name);
+            }
+        }
         if (end && !ends) before(*end, out, {}, DebugSiteKind::End);
         scope_ = outer;
         stmts = std::move(out);

@@ -26,7 +26,9 @@ inline constexpr uint32_t kFlagAppend = 1;
 // What a descriptor is of: a file or stream, or a folder.
 struct Descriptor {
     HostFile file;
-    std::filesystem::path folder;  // of a directory
+    std::filesystem::path folder;  // of a directory: canonical
+    std::filesystem::path root;    // the folder given that it is in
+    std::filesystem::path opened;  // of a file: where it was; empty for a stream
     std::string preopenName;
     bool isPreopen = false;
     FileType type = FileType::Unknown;
@@ -56,6 +58,7 @@ struct Process::State {
     std::vector<std::string> args;
     std::vector<std::string> environment;  // "NAME=value"
     std::map<uint32_t, Descriptor> descriptors;
+    std::function<bool(const std::string& path, bool write)> allows;
     MemoryObject* memory = nullptr;
     std::optional<uint32_t> exitCode;
     std::map<std::string, Bound, std::less<>> functions;
@@ -101,8 +104,37 @@ struct Process::State {
         if ((d.rights & rights) != rights) throw Errno::BadFd;
         return d;
     }
-    std::filesystem::path path(uint32_t fd, uint32_t address, uint32_t size, bool followLast) {
-        return resolveBelow(folder(fd).folder, text(address, size), followLast);
+    // What a path is wanted for, as `allows` is asked.
+    enum class Reach { Read, Write, Both };
+    void ask(const std::filesystem::path& wanted, Reach reach) const {
+        if (!allows) return;
+        const std::u8string spelled = wanted.u8string();
+        const std::string subject(spelled.begin(), spelled.end());
+        if (reach != Reach::Write && !allows(subject, false)) throw Errno::Access;
+        if (reach != Reach::Read && !allows(subject, true)) throw Errno::Access;
+    }
+    // The folder of an open descriptor, still where it was opened.
+    const std::filesystem::path& place(uint32_t fd, Reach reach) {
+        const std::filesystem::path& base = folder(fd).folder;
+        requireUnmoved(base);
+        ask(base, reach);
+        return base;
+    }
+    // The place a path of the program's names, which it may reach.
+    std::filesystem::path path(uint32_t fd, uint32_t address, uint32_t size, bool followLast,
+                               Reach reach = Reach::Read) {
+        const std::filesystem::path& base = folder(fd).folder;
+        requireUnmoved(base);
+        std::filesystem::path found = resolveBelow(base, text(address, size), followLast);
+        ask(found, reach);
+        return found;
+    }
+    // A name in a folder that is to be made, moved or removed: not the folder
+    // itself.
+    std::filesystem::path name(uint32_t fd, uint32_t address, uint32_t size) {
+        std::filesystem::path found = path(fd, address, size, false, Reach::Write);
+        if (samePlace(found, folder(fd).folder)) throw Errno::Invalid;
+        return found;
     }
     // The lowest number not in use.
     uint32_t add(Descriptor made);

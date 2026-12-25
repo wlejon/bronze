@@ -11,6 +11,7 @@ bronze_add_module(wasm
         function_decoder.cpp
         function_ops.cpp
         function_gc.cpp
+        function_legacy.cpp
     TEST_SOURCES
         wasm_tests.cpp
 )
@@ -49,6 +50,7 @@ bronze_add_module(wasm_rt
         compile/lower_memory.cpp
         compile/lower_simd.cpp
         compile/lower_simd_int.cpp
+        compile/frames.cpp
         compile/jit.cpp
         compile/thunks.cpp
         compile/compile.cpp
@@ -86,6 +88,10 @@ bronze_add_module(wasm_wasi
         wasi/wasi.cpp
     DEPS
         wasm_rt
+    TEST_SOURCES
+        wasi/wasi_tests.cpp
+    TEST_DEPS
+        runtime
 )
 
 # The `WebAssembly` namespace. bronze::eval brings it to an executable of the

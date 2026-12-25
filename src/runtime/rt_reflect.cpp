@@ -695,14 +695,25 @@ uint64_t rtConstructWithNewTarget(Rooted<Value>& targetRoot, uint32_t count, con
     // bits read first can be stale once a collection has moved newTarget.
     Rooted<Value> key{rtMakeString("prototype")};
     Rooted<Value> proto{Value(bronze_elem_get(newTargetRoot.get().rawBits(), key.get().rawBits()))};
+    // Step 4 of 10.1.14: the target's own intrinsic prototype, for a builtin.
+    const bool native = targetRoot.get().asObject<FunctionHeader>()->isNativeCode();
+    if (!proto.get().isObject() && native) {
+        proto.set(targetRoot.get().asObject<FunctionHeader>()->prototype);
+    }
     if (!proto.get().isObject()) {
         proto.set(rtObjectPrototype());
     }
     Rooted<Value> self{Value::fromObject(ObjectHeader::create(rtHeap(), rtArena(), rtRootShapeForPrototype(proto.get())))};
     self.get().asObject<HeapObjectHeader>()->flags = BRONZE_ABI_OBJ_FLAGS_PLAIN;
-    FunctionHeader* fn = targetRoot.get().asObject<FunctionHeader>();
-    Value result = fn->call(self.get(), count, args);
-    return result.isObject() ? result.rawBits() : self.get().rawBits();
+    Value result = Value::fromUndefined();
+    if (!native || !rtConstructValueBuiltin(targetRoot.get(), count, argv, result)) {
+        result = targetRoot.get().asObject<FunctionHeader>()->call(self.get(), count, args);
+    }
+    if (!result.isObject()) return self.get().rawBits();
+    if (!native) return result.rawBits();
+    Rooted<Value> made{result};
+    rtAdoptReceiverPrototype(targetRoot, self, made);
+    return made.get().rawBits();
 }
 
 static uint64_t reflectGetOwnPropertyDescriptor(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {

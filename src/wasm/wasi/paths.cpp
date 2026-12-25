@@ -9,11 +9,12 @@ namespace bronze::wasm::wasi {
 namespace {
 
 using State = Process::State;
+using Reach = State::Reach;
 
 constexpr uint32_t kFollow = 1;
 
 void pathCreateDirectory(State& s, const Slot* a) {
-    makeDirectory(s.path(u32(a[0]), u32(a[1]), u32(a[2]), false));
+    makeDirectory(s.path(u32(a[0]), u32(a[1]), u32(a[2]), false, Reach::Write));
 }
 
 void pathFilestatGet(State& s, const Slot* a) {
@@ -22,14 +23,26 @@ void pathFilestatGet(State& s, const Slot* a) {
 }
 
 void pathFilestatSetTimes(State& s, const Slot* a) {
-    const auto path = s.path(u32(a[0]), u32(a[2]), u32(a[3]), (u32(a[1]) & kFollow) != 0);
+    const auto path = s.path(u32(a[0]), u32(a[2]), u32(a[3]), (u32(a[1]) & kFollow) != 0, Reach::Write);
     HostFile file = HostFile::openForInfo(path, true);
     setTimes(file, a[4].lo, a[5].lo, u32(a[6]));
 }
 
+// A symbolic link's target is counted from where the link is, so one given
+// another place may there lead out of the folder.
+void requireStaysBelow(State& s, const std::filesystem::path& existing, uint32_t fd,
+                       const std::filesystem::path& to) {
+    std::error_code error;
+    if (!std::filesystem::is_symlink(std::filesystem::symlink_status(existing, error))) return;
+    requireTargetBelow(s.folder(fd).root, to, readSymbolicLink(existing));
+}
+
+// The file is then another name's too, by which it may be written.
 void pathLink(State& s, const Slot* a) {
-    const auto existing = s.path(u32(a[0]), u32(a[2]), u32(a[3]), (u32(a[1]) & kFollow) != 0);
-    makeHardLink(existing, s.path(u32(a[4]), u32(a[5]), u32(a[6]), false));
+    const auto existing = s.path(u32(a[0]), u32(a[2]), u32(a[3]), (u32(a[1]) & kFollow) != 0, Reach::Both);
+    const auto made = s.name(u32(a[4]), u32(a[5]), u32(a[6]));
+    requireStaysBelow(s, existing, u32(a[4]), made);
+    makeHardLink(existing, made);
 }
 
 void pathOpen(State& s, const Slot* a) {
@@ -42,11 +55,14 @@ void pathOpen(State& s, const Slot* a) {
     const uint32_t result = u32(a[8]);
     s.at(result, 4);
     const bool follow = (u32(a[1]) & kFollow) != 0 && (how & kExclusive) == 0;
+    // Asked about reading it first, since what it is tells whether it is
+    // written: a folder may be asked for with every right.
     const auto path = s.path(u32(a[0]), u32(a[2]), u32(a[3]), follow);
 
     std::error_code error;
     const auto status = std::filesystem::symlink_status(path, error);
     Descriptor made;
+    made.root = from.root;
     made.flags = flags & 31;
     made.rights = rights;
     made.inheriting = inheriting;
@@ -69,8 +85,10 @@ void pathOpen(State& s, const Slot* a) {
     options.truncate = (how & kTruncate) != 0;
     // Making or emptying a file is writing, whatever the descriptor may do.
     if (options.truncate) options.write = true;
+    if (options.write || options.create) s.ask(path, Reach::Write);
     made.file = HostFile::open(path, options);
     made.type = made.file.info().type;
+    made.opened = path;
     s.store(result, s.add(std::move(made)));
 }
 
@@ -82,20 +100,23 @@ void pathReadlink(State& s, const Slot* a) {
     s.store(u32(a[5]), size);
 }
 
-void pathRemoveDirectory(State& s, const Slot* a) {
-    removeDirectory(s.path(u32(a[0]), u32(a[1]), u32(a[2]), false));
-}
+void pathRemoveDirectory(State& s, const Slot* a) { removeDirectory(s.name(u32(a[0]), u32(a[1]), u32(a[2]))); }
 
 void pathRename(State& s, const Slot* a) {
-    const auto from = s.path(u32(a[0]), u32(a[1]), u32(a[2]), false);
-    renamePath(from, s.path(u32(a[3]), u32(a[4]), u32(a[5]), false));
+    const auto from = s.name(u32(a[0]), u32(a[1]), u32(a[2]));
+    const auto to = s.name(u32(a[3]), u32(a[4]), u32(a[5]));
+    requireStaysBelow(s, from, u32(a[3]), to);
+    renamePath(from, to);
 }
 
 void pathSymlink(State& s, const Slot* a) {
-    makeSymbolicLink(s.text(u32(a[0]), u32(a[1])), s.path(u32(a[2]), u32(a[3]), u32(a[4]), false));
+    const std::string target = s.text(u32(a[0]), u32(a[1]));
+    const auto made = s.name(u32(a[2]), u32(a[3]), u32(a[4]));
+    requireTargetBelow(s.folder(u32(a[2])).root, made, target);
+    makeSymbolicLink(target, made);
 }
 
-void pathUnlinkFile(State& s, const Slot* a) { removeFile(s.path(u32(a[0]), u32(a[1]), u32(a[2]), false)); }
+void pathUnlinkFile(State& s, const Slot* a) { removeFile(s.name(u32(a[0]), u32(a[1]), u32(a[2]))); }
 
 }  // namespace
 

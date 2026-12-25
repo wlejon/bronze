@@ -1,0 +1,17 @@
+pop -> 4 | -3 length=3 | 1,2,3
+shift -> 1 | 0=2 1=3 -2 length=2 | 2,3
+unshift -> 4 | 3=3 2=2 0=8 1=9 length=4 | 8,9,2,3
+splice -> 9,2 | 2=3 -3 1=x length=3 | 8,x,3
+reverse -> the proxy | 0=3 2=8 | 3,x,8
+fill -> the proxy | 1=0 2=0 | 3,0,0
+copyWithin -> the proxy | 2=0 1=3 | 3,3,0
+sort -> the proxy | 0=0 1=3 2=3 | 0,3,3
+push -> 4 | 3=5 length=4 | 0,3,3,5
+true true
+true
+0,3,3,5 0,3,3,5,1 3 true
+3,5 0-3-3-5 0,3,3,5 true 5 4
+true
+true
+true
+1,2

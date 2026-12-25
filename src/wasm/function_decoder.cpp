@@ -32,6 +32,10 @@ bool FunctionDecoder::decode(uint32_t function) {
     functionResults_ = m_.results(f.type);
     stack_.clear();
     frames_.clear();
+    labels_.clear();
+    plans_.clear();
+    tries_.clear();
+    nextPlan_ = 0;
     live_ = true;
     brTables_ = 0;
     cur_ = Instr{};
@@ -40,9 +44,13 @@ bool FunctionDecoder::decode(uint32_t function) {
     bool good = locals(m_.params(f.type));
     if (good) pushFrame(ControlKind::Function, {{}, functionResults_});
     while (good && !frames_.empty()) {
-        good = r_->atEnd()
-                   ? r_->fail(r_->pos(), "function body must end with \"end\" opcode")
-                   : instruction();
+        if (!r_->atEnd()) {
+            good = instruction();
+        } else if (frames_.size() > 1) {
+            good = r_->fail(frames_.back().at, "unterminated control structure");
+        } else {
+            good = r_->fail(r_->pos(), "function body must end with \"end\" opcode");
+        }
     }
     if (good) return true;
 
@@ -91,18 +99,7 @@ bool FunctionDecoder::instruction() {
             return fail(formatMessage("invalid opcode 0x%02x%02x", byte, sub));
         }
     } else if (kOpTable[code].name == nullptr) {
-        switch (byte) {
-            case 0x06:
-            case 0x07:
-            case 0x09:
-            case 0x18:
-            case 0x19:
-                return fail(formatMessage("invalid opcode 0x%02x: the legacy exception handling "
-                                          "instructions are not supported, only try_table",
-                                          byte));
-            default:
-                return fail(formatMessage("invalid opcode 0x%02x", byte));
-        }
+        return fail(formatMessage("invalid opcode 0x%02x", byte));
     }
     cur_.op = static_cast<Op>(code);
     const OpInfo& info = kOpTable[code];
@@ -130,6 +127,11 @@ bool FunctionDecoder::control(Op op) {
             return blockType(type) && pop(ValType::I32, 0, 1) && enter(ControlKind::If, type);
         }
         case Op::TryTable: return tryTable();
+        case Op::Try: return legacyTry();
+        case Op::Catch: return legacyCatch(false);
+        case Op::CatchAll: return legacyCatch(true);
+        case Op::Rethrow: return legacyRethrow();
+        case Op::Delegate: return legacyDelegate();
         case Op::Else: return elseArm();
         case Op::End: return end();
         case Op::Br: {
@@ -169,7 +171,7 @@ bool FunctionDecoder::control(Op op) {
             if (cur_.index >= m_.tags.size()) {
                 return r_->fail(at, formatMessage("Invalid tag index: %u", cur_.index));
             }
-            if (!checkTop(m_.params(m_.tags[cur_.index].type), "throw")) return false;
+            if (!checkArguments(m_.params(m_.tags[cur_.index].type))) return false;
             emit();
             transfer();
             return true;
@@ -220,7 +222,7 @@ bool FunctionDecoder::blockType(BlockType& out) {
 }
 
 bool FunctionDecoder::enter(ControlKind kind, const BlockType& type) {
-    if (!checkTop(type.params, opName(cur_.op))) return false;
+    if (!checkArguments(type.params)) return false;
     if (frames_.size() >= kMaxControlDepth) {
         return fail(formatMessage("control nesting exceeds internal limit of %u",
                                   kMaxControlDepth));
@@ -235,6 +237,7 @@ bool FunctionDecoder::enter(ControlKind kind, const BlockType& type) {
 void FunctionDecoder::pushFrame(ControlKind kind, const BlockType& type) {
     Frame frame;
     frame.kind = kind;
+    frame.at = cur_.offset;
     frame.height = static_cast<uint32_t>(stack_.size());
     frame.firstInit = static_cast<uint32_t>(inits_.size());
     frame.params = type.params;
@@ -257,6 +260,7 @@ void FunctionDecoder::pushFrame(ControlKind kind, const BlockType& type) {
         c.firstLocalWrite = static_cast<uint32_t>(out_.localWrites.size());
         out_.controls.push_back(c);
     }
+    labels_.push_back(static_cast<uint32_t>(frames_.size()));
     frames_.push_back(frame);
 }
 
@@ -270,8 +274,7 @@ bool FunctionDecoder::tryTable() {
         const uint8_t kind = r_->u8("catch kind");
         if (!r_->ok()) return false;
         if (kind > static_cast<uint8_t>(CatchKind::CatchAllRef)) {
-            return r_->fail(at, formatMessage("invalid catch kind 0x%x in try_table",
-                                              static_cast<unsigned>(kind)));
+            return r_->fail(at, "invalid catch kind in try table");
         }
         CatchClause clause;
         clause.kind = static_cast<CatchKind>(kind);
@@ -337,9 +340,8 @@ void FunctionDecoder::closeArm(const Frame& frame, uint32_t& at) {
 
 bool FunctionDecoder::elseArm() {
     Frame& frame = frames_.back();
-    if (frame.kind != ControlKind::If || frame.hasElse) {
-        return fail("else does not match an if");
-    }
+    if (frame.kind != ControlKind::If) return fail("else does not match an if");
+    if (frame.hasElse) return fail("else already present for if");
     if (!fallthrough(frame)) return false;
     if (frame.control != kNoIndex) {
         closeArm(frame, out_.controls[frame.control].elseAt);
@@ -357,8 +359,13 @@ bool FunctionDecoder::end() {
     const Frame frame = frames_.back();
     if (!fallthrough(frame)) return false;
     const bool elseless = frame.kind == ControlKind::If && !frame.hasElse;
-    if (elseless && !matchTypes(frame.params, frame.results)) {
-        return fail("if without else must have the same parameter and result types");
+    if (elseless && frame.params.size() != frame.results.size()) {
+        return r_->fail(frame.at, "start-arity and end-arity of one-armed if must match");
+    }
+    for (size_t i = 0; elseless && i < frame.params.size(); ++i) {
+        if (isSubtype(frame.params[i], frame.results[i])) continue;
+        return fail(formatMessage("type error in merge[%u] (expected %s, got %s)", static_cast<uint32_t>(i),
+                                  valTypeName(frame.results[i]), valTypeName(frame.params[i])));
     }
     bool reachable = false;
     if (frame.control != kNoIndex) {
@@ -372,21 +379,25 @@ bool FunctionDecoder::end() {
     forgetInits(frame);
     stack_.resize(frame.height);
     frames_.pop_back();
+    if (!frame.hidden) {
+        labels_.pop_back();
+        if (frame.legacy != kNoIndex) tries_.pop_back();
+    }
     if (frames_.empty()) {
         if (r_->atEnd()) return true;
-        return r_->fail(r_->pos(), "operators remaining after end of function");
+        return r_->fail(r_->pos(), "trailing code after function end");
     }
-    return push(frame.results);
+    return push(frame.results, frame.at);
 }
 
 bool FunctionDecoder::label(uint32_t& frame) {
     const uint32_t at = r_->pos();
     const uint32_t depth = r_->u32("branch depth");
     if (!r_->ok()) return false;
-    if (depth >= frames_.size()) {
+    if (depth >= labels_.size()) {
         return r_->fail(at, formatMessage("invalid branch depth: %u", depth));
     }
-    frame = static_cast<uint32_t>(frames_.size()) - 1 - depth;
+    frame = labels_[labels_.size() - 1 - depth];
     return true;
 }
 
@@ -460,7 +471,7 @@ bool FunctionDecoder::typeIndex(uint32_t& out, TypeKind kind) {
     if (!r_->ok()) return false;
     if (out < m_.types.size() && m_.types[out].kind == kind) return true;
     const char* what = kind == TypeKind::Func ? "signature" : kind == TypeKind::Struct ? "struct" : "array";
-    return r_->fail(at, formatMessage("invalid %s index: #%u", what, out));
+    return r_->fail(at, formatMessage("invalid %s index: %u", what, out));
 }
 
 bool FunctionDecoder::callIndirect(bool tail) {
@@ -468,8 +479,7 @@ bool FunctionDecoder::callIndirect(bool tail) {
     uint32_t table = 0;
     if (!tableIndex(table)) return false;
     if (!isFuncFamily(m_.tables[table].element)) {
-        return fail(formatMessage("%s: table %u is of type %s, not a function table",
-                                  opName(cur_.op), table, valTypeName(m_.tables[table].element)));
+        return fail(formatMessage("%s: immediate table #%u is not of a function type", opName(cur_.op), table));
     }
     cur_.value = table;
     const uint32_t params = m_.types[cur_.index].paramCount;
@@ -480,7 +490,7 @@ bool FunctionDecoder::callIndirect(bool tail) {
 bool FunctionDecoder::finishCall(uint32_t type, bool tail) {
     const std::span<const ValType> params = m_.params(type);
     const std::span<const ValType> results = m_.results(type);
-    if (!checkTop(params, opName(cur_.op))) return false;
+    if (!checkArguments(params)) return false;
     if (tail && !matchTypes(results, functionResults_)) {
         return fail(formatMessage("%s: tail call type error", opName(cur_.op)));
     }

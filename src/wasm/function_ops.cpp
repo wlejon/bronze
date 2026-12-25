@@ -38,15 +38,48 @@ bool FunctionDecoder::push(ValType t) {
     if (stack_.size() >= kMaxOperandStack) {
         return fail(formatMessage("operand stack exceeds internal limit of %u", kMaxOperandStack));
     }
+    if (origins_.size() <= stack_.size()) origins_.resize(stack_.size() * 2 + 16);
+    origins_[stack_.size()] = cur_.offset;
     stack_.push_back(t);
     return true;
 }
 
-bool FunctionDecoder::push(std::span<const ValType> types) {
+bool FunctionDecoder::push(std::span<const ValType> types, uint32_t origin) {
     if (types.size() > kMaxOperandStack - stack_.size()) {
         return fail(formatMessage("operand stack exceeds internal limit of %u", kMaxOperandStack));
     }
+    const size_t height = stack_.size();
     stack_.insert(stack_.end(), types.begin(), types.end());
+    if (origins_.size() < stack_.size()) origins_.resize(stack_.size() * 2);
+    for (size_t i = height; i < stack_.size(); ++i) origins_[i] = origin;
+    return true;
+}
+
+bool FunctionDecoder::typeError(uint32_t position, const std::string& expected, ValType got, uint32_t origin) {
+    return r_->fail(origin, formatMessage("%s[%u] expected %s, found %s of type %s", opName(cur_.op), position,
+                                          expected.c_str(), nameAt(origin), valTypeName(got)));
+}
+
+bool FunctionDecoder::checkArguments(std::span<const ValType> types) {
+    const Frame& frame = frames_.back();
+    const size_t have = stack_.size() - frame.height;
+    const size_t want = types.size();
+    if (want == 0) return true;
+    if (have < want && !frame.unreachable) {
+        return fail(formatMessage("not enough arguments on the stack for %s (need %u, got %u)", opName(cur_.op),
+                                  static_cast<uint32_t>(want), static_cast<uint32_t>(have)));
+    }
+    const size_t known = std::min(have, want);
+    if (known == want &&
+        std::memcmp(stack_.data() + (stack_.size() - want), types.data(), want * sizeof(ValType)) == 0) {
+        return true;
+    }
+    for (size_t i = want - known; i < want; ++i) {
+        const size_t at = stack_.size() - want + i;
+        if (isSubtype(stack_[at], types[i])) continue;
+        return typeError(static_cast<uint32_t>(i), std::string("type ") + valTypeName(types[i]), stack_[at],
+                         origins_[at]);
+    }
     return true;
 }
 
@@ -69,8 +102,7 @@ bool FunctionDecoder::pop(ValType expected, uint32_t position, uint32_t need) {
     ValType got = ValType::Bottom;
     if (!popAny(position, need, got)) return false;
     if (isSubtype(got, expected)) return true;
-    return fail(formatMessage("%s[%u] expected type %s, found type %s", opName(cur_.op), position,
-                              valTypeName(expected), valTypeName(got)));
+    return typeError(position, std::string("type ") + valTypeName(expected), got, origins_[stack_.size()]);
 }
 
 bool FunctionDecoder::checkTop(std::span<const ValType> types, const char* what) {
@@ -126,21 +158,25 @@ bool FunctionDecoder::memoryIndex(uint32_t& out) {
 }
 
 bool FunctionDecoder::memoryImmediate(const OpInfo& info) {
-    if (m_.memories.empty()) return checkMemory(0, cur_.offset);
     const uint32_t at = r_->pos();
+    if (m_.memories.empty()) return checkMemory(0, at);
     uint32_t align = r_->u32("alignment");
     if (!r_->ok()) return false;
     // Bit 6 says that a memory's index follows.
     if (align >= 0x40 && align < 0x80) {
         align -= 0x40;
         if (!memoryIndex(cur_.index)) return false;
-    } else if (!checkMemory(0, cur_.offset)) {
+    } else if (!checkMemory(0, at)) {
         return false;
     }
-    if (info.imm == Imm::AtomicMemory ? align != info.arg : align > info.arg) {
-        return r_->fail(at, formatMessage("invalid alignment; expected %salignment is %u, actual "
+    if (info.imm == Imm::AtomicMemory && align != info.arg) {
+        return fail(formatMessage("invalid alignment for atomic operation; expected alignment is %u, actual "
+                                  "alignment is %u",
+                                  static_cast<unsigned>(info.arg), align));
+    }
+    if (align > info.arg) {
+        return r_->fail(at, formatMessage("invalid alignment; expected maximum alignment is %u, actual "
                                           "alignment is %u",
-                                          info.imm == Imm::AtomicMemory ? "" : "maximum ",
                                           static_cast<unsigned>(info.arg), align));
     }
     cur_.aux = align;
@@ -151,10 +187,8 @@ bool FunctionDecoder::memoryImmediate(const OpInfo& info) {
 bool FunctionDecoder::laneImmediate(uint32_t lanes) {
     const uint32_t at = r_->pos();
     cur_.lane = r_->u8("lane");
-    if (!r_->ok()) return false;
-    if (cur_.lane < lanes) return true;
-    return r_->fail(at, formatMessage("invalid lane index %u (%u lanes)",
-                                      static_cast<unsigned>(cur_.lane), lanes));
+    if (!r_->ok() || cur_.lane < lanes) return r_->ok();
+    return r_->fail(at, "invalid lane index");
 }
 
 void FunctionDecoder::bytes16() {
@@ -188,11 +222,7 @@ bool FunctionDecoder::simple(const OpInfo& info) {
             if (!r_->ok()) return false;
             if (cur_.op == Op::I8x16Shuffle) {
                 for (uint32_t i = 0; i < 16; ++i) {
-                    const uint8_t lane = m_.bytes[at + i];
-                    if (lane >= 32) {
-                        return r_->fail(at + i, formatMessage("invalid shuffle lane %u (32 lanes)",
-                                                              static_cast<unsigned>(lane)));
-                    }
+                    if (m_.bytes[at + i] >= 32) return r_->fail(at, "invalid shuffle mask");
                 }
             }
             break;
@@ -220,8 +250,8 @@ bool FunctionDecoder::dataIndex() {
     const uint32_t at = r_->pos();
     cur_.index = r_->u32("data segment index");
     if (!r_->ok()) return false;
-    if (!m_.dataCount.has_value()) return r_->fail(at, "data count section required");
-    if (cur_.index < *m_.dataCount) return true;
+    // Without a data count section, none is declared this far.
+    if (cur_.index < m_.dataCount.value_or(0)) return true;
     return r_->fail(at, formatMessage("invalid data segment index: %u", cur_.index));
 }
 
@@ -238,7 +268,7 @@ bool FunctionDecoder::tableIndex(uint32_t& out) {
     out = r_->u32("table index");
     if (!r_->ok()) return false;
     if (out < m_.tables.size()) return true;
-    return r_->fail(at, formatMessage("table index %u out of bounds (%u entries)", out,
+    return r_->fail(at, formatMessage("table index %u exceeds number of tables (%u)", out,
                                       static_cast<uint32_t>(m_.tables.size())));
 }
 
@@ -249,7 +279,7 @@ bool FunctionDecoder::select(bool typed) {
         const uint32_t at = r_->pos();
         const uint32_t n = r_->u32("number of select types");
         if (r_->ok() && n != 1) {
-            r_->fail(at, "invalid number of types; select accepts exactly one type");
+            r_->fail(at, "Invalid number of types. Select accepts exactly one type");
         }
         type = r_->valType();
         if (!r_->ok()) return false;
@@ -259,11 +289,10 @@ bool FunctionDecoder::select(bool typed) {
         ValType first = ValType::Bottom;
         if (!pop(kI32, 2, 3) || !popAny(1, 3, second) || !popAny(0, 3, first)) return false;
         if (isRefType(first) || isRefType(second) || first == kBottomRef || second == kBottomRef) {
-            return fail("select without type is restricted to number and simd types");
+            return fail("select without type is only valid for value type inputs");
         }
         if (first != second && first != ValType::Bottom && second != ValType::Bottom) {
-            return fail(formatMessage("select[1] expected type %s, found type %s",
-                                      valTypeName(first), valTypeName(second)));
+            return typeError(1, std::string("type ") + valTypeName(first), second, origins_[stack_.size() + 1]);
         }
         type = first == ValType::Bottom ? second : first;
     }
@@ -276,14 +305,14 @@ bool FunctionDecoder::localOp(Op op) {
     const uint32_t at = r_->pos();
     cur_.index = r_->u32("local index");
     if (!r_->ok()) return false;
-    if (cur_.index >= out_.locals.size()) {
+    if (cur_.index >= readable_.size()) {
         return r_->fail(at, formatMessage("invalid local index: %u", cur_.index));
     }
     const ValType type = out_.locals[cur_.index];
     cur_.setType(type);
     if (op == Op::LocalGet) {
         if (!readable_[cur_.index]) {
-            return r_->fail(at, formatMessage("uninitialized non-defaultable local: %u", cur_.index));
+            return fail(formatMessage("uninitialized non-defaultable local: %u", cur_.index));
         }
     } else {
         if (!pop(type, 0, 1)) return false;
@@ -321,16 +350,14 @@ bool FunctionDecoder::globalOp(Op op) {
 }
 
 bool FunctionDecoder::tableOp(Op op) {
+    const uint32_t at = r_->pos();
     if (op == Op::TableInit) {
         uint32_t table = 0;
         if (!elementIndex() || !tableIndex(table)) return false;
         cur_.value = table;
         const ValType type = m_.elements[cur_.index].type;
         if (!isSubtype(type, m_.tables[table].element)) {
-            return fail(formatMessage("table.init: segment of type %s does not match table %u "
-                                      "(type %s)",
-                                      valTypeName(type), table,
-                                      valTypeName(m_.tables[table].element)));
+            return r_->fail(at, formatMessage("table %u is not a super-type of %s", table, valTypeName(type)));
         }
         if (!pop(kI32, 2, 3) || !pop(kI32, 1, 3) ||
             !pop(m_.tables[table].limits.addressType(), 0, 3)) {
@@ -346,10 +373,8 @@ bool FunctionDecoder::tableOp(Op op) {
         const Table& dst = m_.tables[cur_.index];
         const Table& src = m_.tables[from];
         if (!isSubtype(src.element, dst.element)) {
-            return fail(formatMessage("table.copy: table %u (type %s) does not match table %u "
-                                      "(type %s)",
-                                      from, valTypeName(src.element), cur_.index,
-                                      valTypeName(dst.element)));
+            return r_->fail(at, formatMessage("table %u is not a super-type of %s", cur_.index,
+                                              valTypeName(src.element)));
         }
         const bool bothWide = src.limits.is64 && dst.limits.is64;
         if (!pop(bothWide ? ValType::I64 : kI32, 2, 3) ||
@@ -447,8 +472,7 @@ bool FunctionDecoder::special(Op op) {
             ValType type = ValType::Bottom;
             if (!popAny(0, 1, type)) return false;
             if (type != ValType::Bottom && !isRefType(type)) {
-                return fail(formatMessage("ref.is_null[0] expected reference type, found type %s",
-                                          valTypeName(type)));
+                return typeError(0, "reference type", type, origins_[stack_.size()]);
             }
             cur_.setType(type);
             emit();

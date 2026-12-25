@@ -16,6 +16,7 @@
 #include "runtime/exception.h"
 #include "runtime/proxy.h"
 #include "runtime/fatal.h"
+#include "runtime/function_naming.h"
 #include "runtime/gc.h"
 #include "runtime/host_globals.h"
 #include "runtime/iterator.h"
@@ -37,6 +38,7 @@
 #include "runtime/value.h"
 #include "runtime/wasm_hooks.h"
 #include "runtime/weak_ref.h"
+#include "runtime/with_scope.h"
 
 namespace bronze::runtime {
 
@@ -145,6 +147,10 @@ bool rtResolveBuiltinGlobal(const std::string& keyStr, Value& out) {
     } else if (Value moduleIntrinsic = rtModuleRegistryIntrinsic(keyStr);
                moduleIntrinsic.isObject()) {
         out = moduleIntrinsic;
+    } else if (Value withIntrinsic = rtWithIntrinsic(keyStr); withIntrinsic.isObject()) {
+        out = withIntrinsic;
+    } else if (Value naming = rtFunctionNamingIntrinsic(keyStr); naming.isObject()) {
+        out = naming;
     } else if (Value scopeIntrinsic = rtScriptScopeIntrinsic(keyStr); scopeIntrinsic.isObject()) {
         out = scopeIntrinsic;
     } else {

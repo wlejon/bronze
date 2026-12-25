@@ -33,6 +33,7 @@ private:
         bool unreachable = false;
         // Reachable code branches to the end of the construct.
         bool endTargeted = false;
+        uint32_t at = 0;  // the offset of the instruction that begins it
         // The operand stack below the frame's parameters.
         uint32_t height = 0;
         // Its entry in FunctionBody::controls, or kNoIndex for a construct
@@ -42,6 +43,11 @@ private:
         uint32_t brTable = 0;
         // What inits_ held at its start.
         uint32_t firstInit = 0;
+        // Of a `try` of the older kind: its place in tries_. The frames made
+        // inside it that the program does not know of, and no label counts,
+        // are hidden.
+        uint32_t legacy = kNoIndex;
+        bool hidden = false;
         std::span<const ValType> params;
         std::span<const ValType> results;
 
@@ -53,6 +59,24 @@ private:
     struct BlockType {
         std::span<const ValType> params;
         std::span<const ValType> results;
+    };
+
+    // What the instructions of a `try` say after it begins.
+    struct TryPlan {
+        struct Clause {
+            uint32_t tag = kNoIndex;  // kNoIndex for catch_all
+            uint32_t at = 0;
+        };
+        std::vector<Clause> clauses;
+        uint32_t delegate = kNoIndex;
+        bool rethrown = false;  // whether a rethrow names it
+    };
+    struct OpenTry {
+        uint32_t first = 0;  // its own frame
+        uint32_t plan = 0;
+        uint32_t next = 0;  // the clause the next catch is
+        bool caughtAll = false;
+        uint32_t exception = kNoIndex;  // the local that keeps what it caught
     };
 
     // function_decoder.cpp
@@ -80,6 +104,19 @@ private:
     // The index of a declared type of the kind.
     bool typeIndex(uint32_t& out, TypeKind kind);
 
+    // function_legacy.cpp
+    bool legacyTry();
+    bool legacyCatch(bool all);
+    bool legacyRethrow();
+    bool legacyDelegate();
+    // Reads the plans of the tries from this one on, in the order they begin.
+    void planTries();
+    // The arm before a catch, and the block that ends where the catch begins.
+    bool leaveArm(const OpenTry& open);
+    // Makes the current instruction one the program does not have.
+    void become(Op op);
+    void hideFrame(uint32_t legacy);
+
     // function_gc.cpp
     // Whether `op` is one of its instructions is for `special` to know.
     bool gc(Op op);
@@ -90,6 +127,8 @@ private:
     bool arrayOp(Op op);
     bool newArray(Op op);
     bool initArray(Op op);
+    // Whether the segment cur_.index names gives the elements of array `type`.
+    bool segmentMatches(const char* what, const FieldType& element, uint32_t type);
     bool castOp(Op op);
     // Checks the label's types but the last against the stack, takes the
     // branch and leaves those types, then `result`.
@@ -122,7 +161,16 @@ private:
     // The operand stack (function_ops.cpp).
     bool fail(std::string message) { return r_->fail(cur_.offset, std::move(message)); }
     bool push(ValType t);
-    bool push(std::span<const ValType> types);
+    bool push(std::span<const ValType> types) { return push(types, cur_.offset); }
+    // Values the instruction at `origin` gave.
+    bool push(std::span<const ValType> types, uint32_t origin);
+    // Fails for an operand of the current instruction that is not what it
+    // `expected` ("type i32"), where the value came from.
+    bool typeError(uint32_t position, const std::string& expected, ValType got, uint32_t origin);
+    // The name of the instruction at `offset`.
+    const char* nameAt(uint32_t offset) const;
+    // Checks the top of the stack as an instruction's operands, and leaves it.
+    bool checkArguments(std::span<const ValType> types);
     // Pops any type: the operand at `position` of the `need` that the
     // instruction takes.
     bool popAny(uint32_t position, uint32_t need, ValType& out);
@@ -141,8 +189,15 @@ private:
     std::optional<Reader> r_;
     std::span<const ValType> functionResults_;
     std::vector<ValType> stack_;
+    // Where each value came from, by its place on the stack. Longer than the
+    // stack: a value taken off is known until another is put there.
+    std::vector<uint32_t> origins_;
     std::vector<Frame> frames_;
-    // Per local, whether it may be read: a local that cannot be null has no
+    std::vector<uint32_t> labels_;  // the frames that are not hidden
+    std::vector<TryPlan> plans_;
+    std::vector<OpenTry> tries_;
+    size_t nextPlan_ = 0;
+    // Per declared local, whether it may be read: a local that cannot be null has no
     // value before it is set. inits_ are those set so far, by frame.
     std::vector<bool> readable_;
     std::vector<uint32_t> inits_;

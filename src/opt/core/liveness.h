@@ -46,6 +46,19 @@ private:
     Bits in_;   // block-major: block b's set is words [b * words_, (b + 1) * words_)
     Bits out_;
     std::vector<uint8_t> needed_;
+
+    // The sets of the long block liveBefore was last asked about, in front of
+    // every `stride`-th instruction: a query walks back from the nearest one
+    // instead of from the block's end, which over the points of one long block
+    // (a program's top level) is quadratic. One thread asks at a time.
+    struct Marks {
+        BlockId block = il::kNoBlock;
+        size_t count = 0;  // the block's instructions
+        size_t stride = 0;
+        Bits sets;
+    };
+    void markBlock(const il::Function& fn, BlockId b) const;
+    mutable Marks marks_;
 };
 
 // One-shot form: builds the Cfg and the Liveness and answers one query. A

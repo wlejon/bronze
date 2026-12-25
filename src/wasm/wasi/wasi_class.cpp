@@ -1,6 +1,7 @@
 #include "wasm/wasi/wasi_class.h"
 
 #include "embed/embed.h"
+#include "embed/embed_access.h"
 #include "embed/embed_host_class.h"
 #include "runtime/exception.h"
 #include "runtime/gc.h"
@@ -109,7 +110,9 @@ Value construct(Value, std::span<const Value> args) {
     Options read;
     read.args = readList(options, "args");
     read.env = readRecord(options, "env");
-    read.preopens = readRecord(options, "preopens");
+    for (const auto& [name, folder] : readRecord(options, "preopens")) {
+        read.preopens.emplace_back(name, std::filesystem::path(std::u8string(folder.begin(), folder.end())));
+    }
     requireOwnStream(options, "stdin", 0);
     requireOwnStream(options, "stdout", 1);
     requireOwnStream(options, "stderr", 2);
@@ -119,6 +122,18 @@ Value construct(Value, std::span<const Value> args) {
     }
     const bool returns = returnOnExit.isUndefined() || returnOnExit.asBool();
 
+    // The host's gate, as every native that reaches a file asks it. What it
+    // refuses of the folders is thrown here, and later answered by EACCES.
+    struct Refused {
+        std::string why;
+        std::string path;
+    };
+    const auto refused = std::make_shared<Refused>();
+    read.allows = [refused](const std::string& path, bool write) {
+        refused->why = embed::checkAccess(write ? embed::AccessKind::Write : embed::AccessKind::Read, path);
+        refused->path = path;
+        return refused->why.empty();
+    };
     std::unique_ptr<Host> host;
     std::string error;
     try {
@@ -126,6 +141,7 @@ Value construct(Value, std::span<const Value> args) {
     } catch (const std::runtime_error& e) {
         error = e.what();
     }
+    if (!host && !refused->why.empty()) embed::throwAccessError(refused->why, "EACCES", refused->path);
     if (!host) embed::throwError("WASI: " + error);
     host->returnOnExit = returns;
     Process& process = host->process;

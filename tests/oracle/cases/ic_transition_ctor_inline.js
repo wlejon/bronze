@@ -73,8 +73,8 @@ u.a = 9; console.log(child.a);
 class A2 extends Array { constructor() { super(); this.tag = "a"; this.length = 3; } }
 for (let i = 0; i < 20; i++) new A2();
 const a2 = new A2(); console.log(a2.length, a2.tag, Array.isArray(a2));
-// (`extends String` is refused by bronze outright, so a constructor's `this`
-// is never a String wrapper; a class method's can be.)
+// (A constructor's `this` is a String wrapper only in a class that extends
+// String: class_extends_exotics.js. A class method's can be any.)
 class Str { constructor() { this.extra = 1; } static setLen(w) { "use strict"; w.extra = 2; w.length = 9; } }
 for (let i = 0; i < 20; i++) new Str();
 const st = new String("abc");

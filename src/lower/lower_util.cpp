@@ -218,6 +218,12 @@ bool Lowerer::isProvidedGlobal(const std::string& name) const {
            // functions, which is what keeps `modules/link.cpp` generating
            // SOURCE rather than hand-built AST.
            name == "__bronze_module_publish" || name == "__bronze_module_lookup" ||
+           // What a `with` statement's names ask of its object
+           // (runtime/with_scope.h), called the same way.
+           name == "__bronze_with_object" || name == "__bronze_with_has" ||
+           name == "__bronze_with_find" || name == "__bronze_with_bind" ||
+           // Names a function by a computed key (runtime/function_naming.h).
+           name == "__bronze_name_function" ||
            // A classic script's calls to the realm's script scope
            // (runtime/script_scope.h).
            name == "__bronze_script_declare" || name == "__bronze_script_const" ||

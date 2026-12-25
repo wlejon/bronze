@@ -266,7 +266,8 @@ private:
         const Op op = static_cast<Op>(code);
         const OpInfo& info = opInfo(op);
         if (op == Op::End && depth_ == outer) return;  // the function's own
-        if ((op == Op::End || op == Op::Else) && depth_ > outer) --depth_;
+        const bool isArm = op == Op::Else || op == Op::Catch || op == Op::CatchAll;
+        if ((isArm || op == Op::End || op == Op::Delegate) && depth_ > outer) --depth_;
         std::string text = info.name;
         switch (info.imm) {
             case Imm::None: break;
@@ -291,14 +292,18 @@ private:
             case Imm::Special: text += special(op, r); break;
         }
         line(text);
-        if (op == Op::Block || op == Op::Loop || op == Op::If || op == Op::TryTable || op == Op::Else) ++depth_;
+        if (isArm || op == Op::Block || op == Op::Loop || op == Op::If || op == Op::TryTable || op == Op::Try) {
+            ++depth_;
+        }
     }
 
     std::string special(Op op, Reader& r) const {
         switch (op) {
             case Op::Block:
             case Op::Loop:
+            case Op::Try:
             case Op::If: return blockType(r);
+            case Op::CatchAll: return {};
             case Op::TryTable: {
                 std::string out = blockType(r);
                 static constexpr const char* kKinds[4] = {"catch", "catch_ref", "catch_all", "catch_all_ref"};
@@ -316,6 +321,9 @@ private:
             case Op::ReturnCall:
             case Op::RefFunc:
             case Op::Throw:
+            case Op::Catch:
+            case Op::Rethrow:
+            case Op::Delegate:
             case Op::LocalGet:
             case Op::LocalSet:
             case Op::LocalTee:

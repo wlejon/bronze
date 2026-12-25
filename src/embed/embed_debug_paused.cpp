@@ -15,6 +15,7 @@ namespace {
 
 constexpr uint32_t kMaxFrames = 256;
 constexpr size_t kMaxSnippets = 512;
+constexpr uint32_t kMaxWithNames = 200;
 
 // A frame's name for a scope's closure `depth` scopes out.
 Value outward(Value closure, size_t depth) {
@@ -46,6 +47,24 @@ bool resolve(const DebugScript& data, uint32_t from, const std::string& name, Bi
     return false;
 }
 
+// How far out of `from` each `with` around it is, the innermost first.
+std::vector<uint32_t> withsAround(const DebugScript& data, uint32_t from) {
+    std::vector<uint32_t> out;
+    uint32_t depth = 0;
+    for (uint32_t s = from; s < data.scopes.size(); s = data.scopes[s].parent, ++depth) {
+        if (data.scopes[s].kind == DebugScope::Kind::With) out.push_back(depth);
+    }
+    return out;
+}
+
+// The object of the `with` whose scope `closure` is.
+Value withObject(Value closure) {
+    if (!isFunction(closure)) return undefined();
+    const Value args[] = {fromDouble(kDebugScopeObject)};
+    const CallResult r = call(closure, undefined(), args);
+    return r.thrown ? undefined() : r.value;
+}
+
 // `await v` where nothing can be waited for: the promise's value or its throw.
 Value settledValue(Value, std::span<const Value> args) {
     const Value v = args.empty() ? undefined() : args[0];
@@ -62,9 +81,11 @@ void compile(CompiledSnippet& out, const DebugScript* data, uint32_t scope, cons
         out.error = "no evaluator is linked in";
         return;
     }
+    // Inside a `with` any name may be its object's.
+    const std::vector<uint32_t> withs = data ? withsAround(*data, scope) : std::vector<uint32_t>{};
     const auto known = [&](const std::string& name) {
         Binding b;
-        return data && resolve(*data, scope, name, b);
+        return data && (resolve(*data, scope, name, b) || (!withs.empty() && name.find('.') == std::string::npos));
     };
     Snippet snippet;
     if (!compiler->rewrite(text, known, snippet, out.error)) {
@@ -84,11 +105,19 @@ void compile(CompiledSnippet& out, const DebugScript* data, uint32_t scope, cons
     uint32_t n = 0;
     for (const std::string& name : snippet.names) {
         Binding b;
-        if (!data || !resolve(*data, scope, name, b)) continue;
-        bindings = setElement(bindings, n++, fromUtf8(b.name));
-        bindings = setElement(bindings, n++, fromDouble(b.depth));
+        if (!data) continue;
+        const bool bound = resolve(*data, scope, name, b);
+        Value around = makeArray();
+        uint32_t objects = 0;
+        for (const uint32_t depth : withs) {
+            if (!bound || depth < b.depth) around = setElement(around, objects++, fromDouble(depth));
+        }
+        if (!bound && objects == 0) continue;
+        bindings = setElement(bindings, n++, fromUtf8(name));
+        bindings = setElement(bindings, n++, fromDouble(bound ? static_cast<double>(b.depth) : -1.0));
         bindings = setElement(bindings, n++, fromDouble(b.index));
         bindings = setElement(bindings, n++, fromBool(b.constant));
+        bindings = setElement(bindings, n++, around);
     }
     out.bindings.set(bindings);
 }
@@ -235,6 +264,9 @@ std::vector<Scope> Paused::scopes(size_t frame) {
         Scope scope;
         scope.kind = data->scopes[s].kind;
         for (const DebugName& n : data->scopes[s].names) scope.names.push_back(n.name);
+        if (scope.kind == DebugScope::Kind::With) {
+            for (const Variable& v : variables(frame, out.size())) scope.names.push_back(v.name);
+        }
         out.push_back(std::move(scope));
     }
     return out;
@@ -249,6 +281,11 @@ std::vector<Variable> Paused::variables(size_t frame, size_t scope) {
     if (index >= data->scopes.size()) return out;
     const Value closure = outward(impl_.scopeOf(frame), scope);
     if (!isFunction(closure)) return out;
+    if (data->scopes[index].kind == DebugScope::Kind::With) {
+        out = properties(withObject(closure), kMaxWithNames);
+        std::erase_if(out, [](const Variable& v) { return v.name == "[[Prototype]]"; });
+        return out;
+    }
     const std::vector<DebugName>& names = data->scopes[index].names;
     for (size_t i = 0; i < names.size(); ++i) {
         Variable v;
@@ -275,6 +312,9 @@ CallResult Paused::setVariable(size_t frame, size_t scope, const std::string& na
     uint32_t index = 0;
     const DebugScript* data = impl_.dataOf(frame, index);
     for (size_t i = 0; data && i < scope && index < data->scopes.size(); ++i) index = data->scopes[index].parent;
+    if (data && index < data->scopes.size() && data->scopes[index].kind == DebugScope::Kind::With) {
+        return setProperty(withObject(outward(impl_.scopeOf(frame), scope)), name, value);
+    }
     Binding b;
     if (!data || !resolve(*data, index, name, b)) return failure("no variable '" + name + "' here");
     if (b.constant) return failure("'" + name + "' cannot be written");

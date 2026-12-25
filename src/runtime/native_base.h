@@ -149,14 +149,27 @@ struct NativeReceiverScope {
 // so a plain call — which has no receiver at all — never matches.
 bool rtIsNativeConstructReceiver(Value v);
 
-// `class D extends <native>` for a native whose instances bronze cannot
-// produce through the mechanism above: refused BY NAME, because the alternative
-// is a derived constructor handing back a plain object that answers `undefined`
-// to every method of the thing it claims to be. Returns normally when `base` is
-// subclassable (a native this file handles, or any ordinary function).
-//
-// Rooted, because the refusal list is a run of identity probes and each one may
-// BUILD the intrinsic it compares against.
+// THE OTHER BUILTINS build an object of their own instead of filling the
+// receiver: a Function's comes from the host's compiler, a Date and the three
+// primitive wrappers hold their data from the moment they exist. `super()` in a
+// subclass of one, and `Reflect.construct` of one with another NewTarget, take
+// that object for `this` and give it the [[Prototype]] the receiver was
+// allocated with, which is NewTarget's.
+
+// Constructs `ctor` when it is a builtin whose body, called on a receiver,
+// would answer as if it had been called as a function: `Date` (a string) and
+// `String`, `Number`, `Boolean` (a primitive). False for any other.
+bool rtConstructValueBuiltin(Value ctor, uint32_t argc, const uint64_t* argv, Value& out);
+
+// `made`, the object the builtin `ctor` built while `receiver` was the instance
+// a construction allocated: when it still has the builtin's own prototype and
+// the receiver has another, it gets the receiver's. An object the builtin gave
+// a prototype of its own choosing is left alone.
+void rtAdoptReceiverPrototype(Rooted<Value>& ctor, Rooted<Value>& receiver, Rooted<Value>& made);
+
+// `class D extends Proxy` is a TypeError at the definition (15.7.14 step 8.h):
+// `Proxy` has no `prototype` property, and bronze's constructor object is given
+// one by the generic path. Every other builtin can be extended.
 void rtCheckNativeBaseExtends(Rooted<Value>& base);
 
 // The [[Prototype]] a subclass instance of an array carries, or `undefined`.

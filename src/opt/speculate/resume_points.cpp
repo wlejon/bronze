@@ -40,8 +40,9 @@ bool ResumePoints::has(BlockId block, uint32_t index, bool optimistic) const {
 }
 
 const std::vector<ValueId>& ResumePoints::state(uint32_t id) const {
-    for (const Point& p : points_) {
-        if (p.id == id) return p.state;
+    // The ids are given out in the order of points_, one after another.
+    if (!points_.empty() && id >= points_.front().id && id - points_.front().id < points_.size()) {
+        return points_[id - points_.front().id].state;
     }
     assert(false && "state of a resume point this function never made");
     static const std::vector<ValueId> none;
@@ -51,30 +52,39 @@ const std::vector<ValueId>& ResumePoints::state(uint32_t id) const {
 void ResumePoints::insertInto(il::Function& generic) {
     assert(&generic == &generic_ && !inserted_);
     inserted_ = true;
-    // Back to front within a block, so an insertion never moves a location
-    // still to be filled; at one location the optimistic point first, so the
-    // ordinary one, inserted in front of it, ends up first. The order among
-    // blocks does not matter.
+    // Each block with points is written once, its points merged in by their
+    // indices; at one location the ordinary point comes before the optimistic.
     std::vector<const Point*> order;
     order.reserve(points_.size());
     for (const Point& p : points_) order.push_back(&p);
     std::sort(order.begin(), order.end(), [](const Point* a, const Point* b) {
         if (a->block != b->block) return a->block < b->block;
-        if (a->index != b->index) return a->index > b->index;
-        return a->optimistic && !b->optimistic;
+        if (a->index != b->index) return a->index < b->index;
+        return !a->optimistic && b->optimistic;
     });
-    for (const Point* p : order) {
-        il::Block& block = generic.blocks[p->block];
-        il::Instruction rp;
-        rp.op = il::Op::ResumePoint;
-        rp.type = il::Type::Void;
-        rp.result = il::kNoValue;
-        rp.immI32 = static_cast<int32_t>(p->id);
-        rp.keyIndex = p->optimistic ? il::kResumeOptimistic : 0;
-        rp.operands = p->state;
-        rp.span = block.instructions[p->index].span;
-        block.instructions.insert(block.instructions.begin() + static_cast<std::ptrdiff_t>(p->index),
-                                  std::move(rp));
+    for (size_t first = 0; first < order.size();) {
+        size_t last = first;
+        while (last < order.size() && order[last]->block == order[first]->block) ++last;
+        auto& insts = generic.blocks[order[first]->block].instructions;
+        std::vector<il::Instruction> merged;
+        merged.reserve(insts.size() + (last - first));
+        for (uint32_t i = 0; i < insts.size(); ++i) {
+            for (; first < last && order[first]->index == i; ++first) {
+                const Point& p = *order[first];
+                il::Instruction rp;
+                rp.op = il::Op::ResumePoint;
+                rp.type = il::Type::Void;
+                rp.result = il::kNoValue;
+                rp.immI32 = static_cast<int32_t>(p.id);
+                rp.keyIndex = p.optimistic ? il::kResumeOptimistic : 0;
+                rp.operands = p.state;
+                rp.span = insts[i].span;
+                merged.push_back(std::move(rp));
+            }
+            merged.push_back(std::move(insts[i]));
+        }
+        insts = std::move(merged);
+        first = last;
     }
 }
 

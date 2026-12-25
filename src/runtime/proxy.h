@@ -287,11 +287,5 @@ void rtProxyCheckOwnKeys(Rooted<Value>& target, Rooted<Value>& keys);
 // extensible target and must answer the truth for one that is not.
 void rtProxyCheckPrototype(Rooted<Value>& target, Rooted<Value>& trapResult);
 
-// What a forwarded read of an array MEMBER hands back, for a proxy whose
-// target is an array (proxy_array.cpp). Public because [[Get]] is the only
-// caller and the two live in different files.
-Value rtProxyAdaptArrayMember(Rooted<Value>& targetRoot, Rooted<Value>& keyRoot,
-                              Value forwarded);
-
 }  // namespace runtime
 }  // namespace bronze

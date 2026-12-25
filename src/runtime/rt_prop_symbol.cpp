@@ -257,6 +257,13 @@ Value rtSymbolReadStart(Value v) {
     // `Object.prototype.toString.call(1n)` reads @@toStringTag off the
     // receiver, and 21.2.3.5 puts "BigInt" on `BigInt.prototype`.
     if (v.isBigInt()) return rtBigIntPrototype();
+    // An ordinary array's shape names no prototype (array.h), and its own
+    // symbol keys are asked before this: its chain starts at
+    // %Array.prototype%, which holds @@unscopables.
+    if (v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Array &&
+        !(v.asObject<ArrayHeader>()->reserved & ArrayHeader::kHasCustomPrototype)) {
+        return rtArrayPrototypeObject();
+    }
     ObjectHeader* holder = rtSymbolKeyHolder(v);
     return holder ? Value::fromObject(holder) : Value::fromUndefined();
 }

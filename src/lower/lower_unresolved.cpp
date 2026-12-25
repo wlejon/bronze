@@ -19,11 +19,6 @@
 // A compile-time WARNING names each unresolved identifier once, so the build
 // still tells you about `document`; it just does not refuse the program over
 // it.
-//
-// The line this does NOT cross is a member of something bronze knows:
-// `console.table` stays a compile error by name, dead code and `typeof`
-// included, because bronze knows what `console` has. Provable is diagnosed
-// now; unprovable gets the spec's runtime behaviour and a warning.
 
 #include <algorithm>
 #include <string>
@@ -70,15 +65,6 @@ bool Lowerer::writesGlobalObject(const std::string& name) const {
 // warning stream is too.
 void Lowerer::warnUnresolved(const std::string& name, Span span) {
     if (!warnedUnresolved_.insert(name).second) return;
-    // A folded console member is not a missing global: the parser folded it
-    // knowing what it is, and the warning has to say so or the reader goes
-    // looking for a binding that was never the problem.
-    if (name.rfind("console.", 0) == 0) {
-        diags_.warning(span, "unsupported: " + name +
-                                 " is not implemented (console provides log, info, debug, warn "
-                                 "and error); a ReferenceError if it is evaluated");
-        return;
-    }
     diags_.warning(span, "unresolved name '" + name +
                              "': resolved against the global object at run time, and a "
                              "ReferenceError if it is not there either (bare `typeof " + name +

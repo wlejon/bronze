@@ -163,10 +163,8 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
     // member expression into one `Ident`, so the name is the only thing to
     // ask, and `consoleStreamOf` is the one table that answers.
     auto consoleStream = ast::ConsoleStream::None;
-    std::string consoleName;
     if (const auto* calleeIdent = dynamic_cast<const ast::Ident*>(call->callee.get())) {
         consoleStream = ast::consoleStreamOf(calleeIdent->name);
-        consoleName = calleeIdent->name;
         // A syntactically direct `eval(...)` of the GLOBAL eval. The call
         // compiles — `eval` is a provided global whose body defers to the
         // host (builtin_function.cpp) — but 19.2.1's direct form evaluates in
@@ -194,14 +192,8 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
     } else if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(call->callee.get())) {
         if (const auto* baseIdent = dynamic_cast<const ast::Ident*>(mem->object.get())) {
             if (baseIdent->name == "console" && !hostGlobals_.contains("console")) {
+                // Any other member is an ordinary method call on the console.
                 consoleStream = ast::consoleStreamOf("console." + mem->property);
-                consoleName = "console." + mem->property;
-                if (consoleStream == ast::ConsoleStream::None &&
-                    mem->property != "time" && mem->property != "timeEnd" &&
-                    mem->property != "timeLog") {
-                    warnUnresolved(consoleName, call->span);
-                    return emitReferenceError(consoleName, call->span, ilFn);
-                }
             }
         }
     }

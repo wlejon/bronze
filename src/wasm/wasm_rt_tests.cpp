@@ -4,8 +4,10 @@
 #include "runtime/exception.h"
 #include "runtime/gc.h"
 #include "runtime/heap.h"
+#include "runtime/pc_table.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_state.h"
+#include "runtime/stack_trace.h"
 #include "runtime/string.h"
 #include "runtime/typed_array.h"
 #include "wasm/compile/compile.h"
@@ -261,6 +263,34 @@ TEST_CASE("exceptions are caught by tag, and traps are not") {
     CHECK(thrownBy(trapped->exportAt(0).func) == "Error: unreachable");
 }
 
+TEST_CASE("the older try, catch, rethrow and delegate") {
+    ShadowStackFrame frame;
+    const Pinned<Instance> instance = instantiate(
+        wasm({section(1, {0x02, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x01, 0x7F, 0x00}),
+              section(3, {0x04, 0x00, 0x01, 0x00, 0x00}), section(13, {0x01, 0x00, 0x01}),
+              section(7, {0x03, 0x01, 'f', 0x00, 0x00, 0x01, 'h', 0x00, 0x02, 0x01, 'd', 0x00, 0x03}),
+              code({// f: try g(n); -1 catch 0 (payload + 100) catch_all -2 end
+                    {0x00, 0x06, 0x7F, 0x20, 0x00, 0x10, 0x01, 0x41, 0x7F, 0x07, 0x00, 0x41, 0xE4, 0x00, 0x6A,
+                     0x19, 0x41, 0x7E, 0x0B, 0x0B},
+                    // g: throws a nonzero n
+                    {0x00, 0x20, 0x00, 0x04, 0x40, 0x20, 0x00, 0x08, 0x00, 0x0B, 0x0B},
+                    // h: try (try g(n); 1 catch_all rethrow 0 end) catch 0 (payload + 10) end
+                    {0x00, 0x06, 0x7F, 0x06, 0x7F, 0x20, 0x00, 0x10, 0x01, 0x41, 0x01, 0x19, 0x09, 0x00, 0x0B,
+                     0x07, 0x00, 0x41, 0x0A, 0x6A, 0x0B, 0x0B},
+                    // d: try (try (try g(n); 1 delegate 1) catch_all -5 end) catch 0 (payload + 20) end
+                    {0x00, 0x06, 0x7F, 0x06, 0x7F, 0x06, 0x7F, 0x20, 0x00, 0x10, 0x01, 0x41, 0x01, 0x18, 0x01,
+                     0x19, 0x41, 0x7B, 0x0B, 0x07, 0x00, 0x41, 0x14, 0x6A, 0x0B, 0x0B}})}));
+    const Func* caught = instance->exportAt(0).func;
+    const Func* rethrown = instance->exportAt(1).func;
+    const Func* delegated = instance->exportAt(2).func;
+    CHECK(callI32(caught, {0}) == -1);
+    CHECK(callI32(caught, {5}) == 105);
+    CHECK(callI32(rethrown, {0}) == 1);
+    CHECK(callI32(rethrown, {7}) == 17);
+    CHECK(callI32(delegated, {0}) == 1);
+    CHECK(callI32(delegated, {3}) == 23);
+}
+
 TEST_CASE("vectors") {
     ShadowStackFrame frame;
     // Lane 0 of 0..15 reversed.
@@ -314,4 +344,23 @@ TEST_CASE("endless recursion is a stack overflow") {
     const Pinned<Instance> instance = instantiate(
         wasm({kToI32, kOneFunction, kExportFirst, code({{0x00, 0x10, 0x00, 0x41, 0x01, 0x6A, 0x0B}})}));
     CHECK(thrownBy(instance->exportAt(0).func) == "RangeError: Maximum call stack size exceeded");
+}
+
+TEST_CASE("a frame has its function's name, index and offset") {
+    ShadowStackFrame frame;
+    // Module "m", whose f is `unreachable` at offset 31.
+    const Pinned<Instance> instance = instantiate(
+        wasm({kToI32, kOneFunction, kExportFirst, code({{0x00, 0x00, 0x0B}}),
+              section(0, {0x04, 'n', 'a', 'm', 'e', 0x00, 0x02, 0x01, 'm', 0x01, 0x04, 0x01, 0x00, 0x01, 'f'})}));
+    runtime::CodeSite site;
+    REQUIRE(runtime::find_code_site(instance->exportAt(0).func->code, site));
+    CHECK((std::string_view(site.desc->name) == "m.f"));
+    const std::string_view file = site.file;
+    CHECK(file.starts_with("wasm://wasm/m-"));
+    CHECK(file.ends_with(":wasm-function[0]"));
+    bronze::pctable::Reader positions(site.range->pc_table, site.range->pc_count);
+    bronze_pc_entry position{};
+    bool trapFound = false;
+    while (positions.next(position)) trapFound = trapFound || position.line == 31;
+    CHECK(trapFound);
 }

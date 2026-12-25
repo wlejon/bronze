@@ -76,7 +76,7 @@ NewTargetScope::~NewTargetScope() {
     g_topNewTarget = prev_;
 }
 
-// A native that reads this must say so (FunctionHeader::readsNewTarget):
+// A native that reads this must be named in rtEntersWithoutScope (fn.cpp):
 // compiled code enters the natives that do not without pushing a scope.
 Value NewTargetScope::current() {
     return g_topNewTarget ? g_topNewTarget->targetRoot_.get() : Value::fromUndefined();
@@ -328,6 +328,21 @@ uint64_t throwSuperNotConstructor(Value base) {
         .rawBits();
 }
 
+// A builtin base run on the receiver a construction allocated: the receiver it
+// filled, or the object it built of its own, on the receiver's prototype
+// (native_base.h).
+Value constructNativeOn(Rooted<Value>& base, Rooted<Value>& self, uint32_t argc, const uint64_t* argv) {
+    Value result = Value::fromUndefined();
+    if (!rtConstructValueBuiltin(base.get(), argc, argv, result)) {
+        result = base.get().asObject<FunctionHeader>()->call(
+            self.get(), argc, const_cast<Value*>(reinterpret_cast<const Value*>(argv)));
+    }
+    if (!result.isObject()) return self.get();
+    Rooted<Value> made{result};
+    rtAdoptReceiverPrototype(base, self, made);
+    return made.get();
+}
+
 // 13.3.7.1 step 6, Construct(base, args, NewTarget), on the receiver this
 // constructor already allocated: a proxy's `construct` trap (whose object
 // replaces the receiver), a bound function's target with the bound arguments
@@ -357,8 +372,11 @@ uint64_t superConstruct(Rooted<Value>& base, Rooted<Value>& self, uint32_t argc,
         return rtProxyConstruct(base.get(), argc, argv, NewTargetScope::current());
     }
     auto* fn = base.get().asObject<FunctionHeader>();
-    const Value result = fn->call(self.get(), argc, const_cast<Value*>(reinterpret_cast<const Value*>(argv)));
-    return result.isObject() ? result.rawBits() : self.get().rawBits();
+    if (!fn->isNativeCode()) {
+        const Value result = fn->call(self.get(), argc, const_cast<Value*>(reinterpret_cast<const Value*>(argv)));
+        return result.isObject() ? result.rawBits() : self.get().rawBits();
+    }
+    return constructNativeOn(base, self, argc, argv).rawBits();
 }
 
 }  // namespace
@@ -502,17 +520,7 @@ void bronze_class_extends(uint64_t derivedBits, uint64_t baseBits) {
             return;
         }
     }
-    // A native base whose instances bronze cannot allocate from NewTarget is
-    // refused BY NAME here, before a single link is made — the alternative is a
-    // derived constructor that hands back an ordinary plain object answering
-    // `undefined` to every member of the thing it claims to be.
-    // runtime/native_base.h owns both halves of that decision: which natives
-    // ARE subclassable, and what each refusal says.
-    //
-    // AFTER the roots, not before: the refusal list probes an identity per
-    // native, and the first probe of one BUILDS it. Asking before rooting made
-    // the two `Rooted` constructors below capture pre-collection addresses,
-    // which showed up as a class whose methods were all `undefined`.
+    // `extends Proxy`, whose constructor has no `prototype` in the language.
     rtCheckNativeBaseExtends(base);
     rtEnsureFunctionPrototype(base);
     rtEnsureFunctionProperties(base);

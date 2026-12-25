@@ -129,6 +129,9 @@ struct StringLit final : Expr {
 struct TemplateLit final : Expr {
     std::vector<std::string> quasis;
     std::vector<std::string> rawQuasis;
+    // Pieces of a tagged template with an escape no string has, as a path's
+    // `C:\users`: the tag is handed undefined for them (13.2.8.4).
+    std::vector<uint32_t> uncooked;
     std::vector<ExprPtr> exprs;
     void accept(Visitor& v) const override;
 };
@@ -909,6 +912,9 @@ struct Module final : Node {
     // Top-level code from a marker on is lowered in that script's mode; its
     // functions were parsed in it.
     std::vector<std::pair<const Stmt*, bool>> scriptStrictness;
+    // Holds a `with` statement whose names are not looked for in its object
+    // yet (parse/with_scope.h resolveNames).
+    bool hasOpenWith = false;
     // TypeScript's type declarations, by lexical scope (see ast/type.h).
     // `typeScopes[0]` is the module's top level; every other scope the parser
     // opened is here too, because a reference holds a pointer to the scope it

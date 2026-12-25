@@ -796,9 +796,8 @@ static uint64_t elemGetHelperBody(uint64_t objBits, uint64_t idxBits) {
             if (rtFunctionStaticsGet(recv, key, recv, found)) return found.rawBits();
         }
         Rooted<Value> holderRoot{rtSymbolReadStart(recv.get())};
-        // A receiver with neither own symbol-keyed storage nor a chain: an
-        // array, a Map, a RegExp. Those have no own symbol-keyed property and
-        // no prototype object here to inherit one from.
+        // A receiver with neither own symbol-keyed storage nor a chain, such
+        // as a module namespace: nothing here to inherit one from.
         if (!holderRoot.get().isObject()) return Value::fromUndefined().rawBits();
         return holderRoot.get()
             .asObject<ObjectHeader>()

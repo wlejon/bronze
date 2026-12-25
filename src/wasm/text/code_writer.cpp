@@ -66,7 +66,7 @@ uint32_t CodeWriter::label(const Node& index) const {
 
 void CodeWriter::openLabel(Cursor& c, bool isIf) {
     const Node* id = c.takeId();
-    labels_.push_back({id ? id->text : std::string(), isIf});
+    labels_.push_back({id ? id->text : std::string(), isIf, false});
 }
 
 void CodeWriter::blockType(Cursor& c) {
@@ -131,9 +131,24 @@ void CodeWriter::plain(Cursor& c, std::vector<size_t>& open) {
     const Node& name = c.next("an instruction");
     if (!name.isAtom()) fail(name, "unexpected token: expected an instruction");
     const bool isIf = name.text == "if";
-    if (isIf || name.text == "block" || name.text == "loop" || name.text == "try_table") {
+    const bool isTry = name.text == "try";
+    if (!open.empty() && labels_.back().isTry) {
+        if (name.text == "catch" || name.text == "catch_all") {
+            out_->op(opsByName().at(name.text));
+            if (name.text == "catch") out_->u32(needIndex(c, m_.tags_));
+            return;
+        }
+        if (name.text == "delegate") {
+            open.pop_back();
+            labels_.pop_back();
+            out_->op(Op::Delegate);
+            return out_->u32(label(c.next("a label")));
+        }
+    }
+    if (isIf || isTry || name.text == "block" || name.text == "loop" || name.text == "try_table") {
         out_->op(opsByName().at(name.text));
         openLabel(c, isIf);
+        labels_.back().isTry = isTry;
         open.push_back(labels_.size());
         blockType(c);
         if (name.text == "try_table") catches(c);
@@ -190,12 +205,46 @@ void CodeWriter::foldedIf(const Node& node) {
     labels_.pop_back();
 }
 
+void CodeWriter::foldedTry(const Node& node) {
+    Cursor c(node);
+    out_->op(Op::Try);
+    openLabel(c, false);
+    blockType(c);
+    const Node* body = c.takeList("do");
+    if (!body) fail(node, "unexpected token: a try without (do");
+    Cursor bodyItems(*body);
+    instructions(bodyItems);
+    if (const Node* outer = c.takeList("delegate")) {
+        labels_.pop_back();
+        Cursor items(*outer);
+        out_->op(Op::Delegate);
+        out_->u32(label(items.next("a label")));
+        items.finish();
+        return c.finish();
+    }
+    while (const Node* clause = c.takeList("catch")) {
+        Cursor items(*clause);
+        out_->op(Op::Catch);
+        out_->u32(needIndex(items, m_.tags_));
+        instructions(items);
+    }
+    if (const Node* clause = c.takeList("catch_all")) {
+        Cursor items(*clause);
+        out_->op(Op::CatchAll);
+        instructions(items);
+    }
+    c.finish();
+    out_->op(Op::End);
+    labels_.pop_back();
+}
+
 void CodeWriter::folded(const Node& node) {
     if (!node.isList() || node.items.empty() || !node.items[0].isAtom()) {
         fail(node, "unexpected token: expected an instruction");
     }
     const Node& name = node.items[0];
     if (name.text == "if") return foldedIf(node);
+    if (name.text == "try") return foldedTry(node);
     if (name.text == "end" || name.text == "else" || name.text == "then") fail(name, "unexpected token " + name.text);
     Cursor c(node);
     if (name.text == "block" || name.text == "loop" || name.text == "try_table") {
@@ -305,6 +354,7 @@ void CodeWriter::instruction(const Node& name, Cursor& c) {
     const auto found = opsByName().find(name.text);
     if (found == opsByName().end()) fail(name, "unknown operator " + name.text);
     const Op op = found->second;
+    if (op == Op::Catch || op == Op::CatchAll || op == Op::Delegate) fail(name, "unexpected token " + name.text);
     const OpInfo& info = opInfo(op);
     const auto number = static_cast<uint32_t>(op);
     if (number >= static_cast<uint32_t>(Op::RefTest) && number <= static_cast<uint32_t>(Op::BrOnCastFail)) {
@@ -356,6 +406,7 @@ void CodeWriter::instruction(const Node& name, Cursor& c) {
     switch (op) {
         case Op::Br:
         case Op::BrIf:
+        case Op::Rethrow:
         case Op::BrOnNull:
         case Op::BrOnNonNull: return out_->u32(label(c.next("a label")));
         case Op::BrTable: {

@@ -235,53 +235,39 @@ bool rtIsNativeConstructReceiver(Value v) {
     return g_topNativeReceiver->receiver_.get().rawBits() == v.rawBits();
 }
 
-void rtCheckNativeBaseExtends(Rooted<Value>& base) {
-    if (rtNativeBaseOf(base.get()) != NativeBase::None) return;
+bool rtConstructValueBuiltin(Value ctor, uint32_t argc, const uint64_t* argv, Value& out) {
+    if (rtIsDateConstructor(ctor)) {
+        out = rtConstructDate(argc, argv);
+        return true;
+    }
+    return rtConstructPrimitiveWrapper(ctor, argc, argv, out);
+}
 
-    // Everything below is a native whose instances are built by the runtime
-    // and which this file has no allocation for. Each is refused BY NAME
-    // rather than left to produce a derived instance that is an ordinary plain
-    // object: `new (class extends Date)()` would answer TypeError to every one
-    // of 21.4.4's members, which is a wrong answer where this is a missing one.
-    //
-    // The message names the SLOT the subclass would be missing, because that is
-    // what a reader has to know to judge the workaround (composition holds a
-    // real one; `extends` cannot).
-    if (const char* name = rtIntrinsicConstructorName(base.get())) {
-        // `String`, `Boolean`, `Number` and `Proxy`. `Array` never reaches
-        // here — `rtNativeBaseOf` answered for it above — which is why this
-        // list is a refusal and not a table of everything in that file.
-        //
-        // A Proxy is not a wrapper and gets its own sentence: 28.2.1.1 makes
-        // its [[ProxyTarget]] and [[ProxyHandler]] the object, not slots ON an
-        // ordinary object, and every internal method it has is the handler's.
-        if (std::string(name) == "Proxy") {
-            rtThrowTypeError("extending `Proxy` is unsupported (a Proxy IS its target and handler pair "
-                             "rather than an object carrying them, so a subclass would inherit no "
-                             "internal method at all)");
-            return;
-        }
-        rtThrowTypeError(std::string("extending the native constructor `") + name +
-                         "` is unsupported (its instances are the primitive WRAPPER its body builds from "
-                         "the argument, not an object created from NewTarget, so a subclass's would "
-                         "carry no wrapped value)");
+void rtAdoptReceiverPrototype(Rooted<Value>& ctor, Rooted<Value>& receiver, Rooted<Value>& made) {
+    if (!isFunctionObject(ctor.get()) || !receiver.get().isObject() || !made.get().isObject() ||
+        made.get().rawBits() == receiver.get().rawBits()) {
         return;
     }
-    if (rtIsDateConstructor(base.get())) {
-        rtThrowTypeError("extending `Date` is unsupported (a Date's [[DateValue]] is created by the "
-                         "runtime's own constructor, so a subclass's instances would not carry one)");
-        return;
-    }
-    // `%TypedArray%` itself is subclassable in the language — `class V extends
-    // TypedArray {}` is legal, and `new V()` is the TypeError 23.2.1.1 throws
-    // — but bronze has no instance to allocate for it (its byte is None) and
-    // the twelve views are what a program extends. Refused by name rather
-    // than left to build a plain object that answers `undefined` to 23.2.3.
-    if (rtIsTypedArrayIntrinsic(base.get())) {
-        rtThrowTypeError("extending the abstract `%TypedArray%` is unsupported (23.2.1.1 makes its "
-                         "constructor throw, so a subclass could never be instantiated; extend one of "
-                         "the twelve views instead)");
-        return;
+    // The kinds a builtin body makes for itself. An array, a view, a buffer and
+    // a RegExp are allocated from NewTarget above.
+    const uint16_t kind = made.get().asObject<HeapObjectHeader>()->flags;
+    if (kind != HeapKind::Plain && kind != HeapKind::Function) return;
+    const auto prototypeOf = [](Rooted<Value>& of) {
+        const uint64_t bits = of.get().rawBits();
+        return Value(objectGetPrototypeOf(0, 0, 1, &bits));
+    };
+    Rooted<Value> wanted{prototypeOf(receiver)};
+    if (!wanted.get().isObject()) return;
+    Rooted<Value> has{prototypeOf(made)};
+    const uint64_t own = ctor.get().asObject<FunctionHeader>()->prototype.rawBits();
+    if (has.get().rawBits() != own || wanted.get().rawBits() == own) return;
+    rtObjectSetPrototypeOfOrdinary(made, wanted);
+}
+
+void rtCheckNativeBaseExtends(Rooted<Value>& base) {
+    const char* name = rtIntrinsicConstructorName(base.get());
+    if (name && std::strcmp(name, "Proxy") == 0) {
+        rtThrowTypeError("Class extends value does not have valid prototype property undefined");
     }
 }
 

@@ -41,6 +41,7 @@ void FunctionBody::clear() {
     localWrites.clear();
     v128s.clear();
     blockTypes.clear();
+    blockLists.clear();
     maxHeight = 0;
     hasCalls = false;
     usesMemory = false;

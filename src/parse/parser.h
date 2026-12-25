@@ -77,6 +77,14 @@ public:
         return *this;
     }
 
+    // Leaves the names inside a `with` statement as written, for a caller that
+    // changes the tree before with_scope::resolveNames
+    // (ast::Module::hasOpenWith).
+    Parser& setKeepsWithNames(bool on) {
+        keepsWithNames_ = on;
+        return *this;
+    }
+
 private:
     std::vector<Token> tokens_;
     DiagnosticSink& diags_;
@@ -153,6 +161,10 @@ private:
     // (parseForAssignmentHead). File-qualified: two files' first such heads
     // must not name one temporary.
     size_t forHeadOrdinal_ = 0;
+    // `with` statements parsed so far, which numbers the constants that hold
+    // their objects (with_scope.h).
+    size_t withOrdinal_ = 0;
+    bool keepsWithNames_ = false;
     // Async state, the shape of the generator flag above: `await` is not a
     // reserved word — it is contextual, and only inside an async function
     // BODY — so this one flag decides whether the identifier spelled `await`
@@ -317,6 +329,7 @@ private:
     };
     bool parseForBindingHead(ForBindingHead& head, bool hasDecl = true);
     ast::StmtPtr parseTry();
+    ast::StmtPtr parseWith();
     ast::StmtPtr parseThrow();
     // --- parser_class.cpp: class bodies and private elements --------------
     struct ClassExtras;
@@ -794,7 +807,9 @@ private:
     // The characters a string literal denotes, escapes resolved (see the
     // definition: the lexer finds the literal's end, the parser decides what
     // it means).
-    std::string decodeStringLiteral(std::string_view raw, Span span);
+    std::string decodeStringLiteral(std::string_view raw, Span span, bool isTemplate = false);
+    // The same, with a malformed escape told in `error` instead of diagnosed.
+    std::string decodeEscapes(std::string_view raw, bool isTemplate, std::string& error) const;
     // The Number a NumericLiteral denotes, radix prefixes and separators
     // resolved (see the definition: the lexer finds the literal's end, the
     // parser decides what it means). False on a diagnosed error.
@@ -809,7 +824,7 @@ private:
     // attaches only to an INTEGER (`1.5n` and `1e3n` are not literals) and
     // never to a legacy octal (`0123n`).
     bool decodeBigIntLiteral(std::string_view raw, Span span, std::string& out);
-    ast::ExprPtr parseTemplateLiteral();
+    ast::ExprPtr parseTemplateLiteral(bool tagged = false);
     // `/ab+/gi`. Splits the one token into its pattern and its flags and
     // COMPILES the pattern, so a malformed regular expression is a compile
     // error at the position it was written rather than a hard error the first

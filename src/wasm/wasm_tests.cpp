@@ -122,7 +122,10 @@ TEST_CASE("dead code is validated and left out") {
     CHECK(errorOf(wasm({kI32Result, kOneFunction,
                         code({0x00, 0x00, 0x42, 0x00, 0x6A, 0x0B})})) ==
           "WebAssembly.Module(): Compiling function #0 failed: "
-          "i32.add[1] expected type i32, found type i64 @+27");
+          "i32.add[1] expected type i32, found i64.const of type i64 @+25");
+    // An open construct is named by where it begins.
+    CHECK(errorOf(wasm({kVoidType, kOneFunction, code({0x00, 0x02, 0x40})})) ==
+          "WebAssembly.Module(): Compiling function #0 failed: unterminated control structure @+23");
 }
 
 TEST_CASE("an if joins its arms, and br_table names controls") {
@@ -161,6 +164,30 @@ TEST_CASE("exception handlers name their targets") {
     CHECK(d.body.controls[1].endReachable);
 }
 
+TEST_CASE("the older exception instructions come out as a try_table") {
+    // try; nop; catch_all; br 0; end. Labels count the try alone.
+    const Decoded d = decode(wasm({kVoidType, kOneFunction,
+                                   code({0x00, 0x06, 0x40, 0x01, 0x19, 0x0C, 0x00, 0x0B, 0x0B})}));
+    CHECK((ops(d.body) == std::vector<Op>{Op::Block, Op::Block, Op::TryTable, Op::End, Op::Br, Op::End, Op::Br,
+                                          Op::End, Op::End}));
+    REQUIRE(d.body.catches.size() == 1u);
+    CHECK(d.body.catches[0].target == 2u);
+    CHECK(d.body.code[6].index == 1u);
+
+    const auto refusal = [](const Bytes& body) { return errorOf(wasm({kVoidType, kOneFunction, code(body)})); };
+    const auto says = [&](const Bytes& body, const char* what) {
+        return refusal(body).find(what) != std::string::npos;
+    };
+    CHECK(says({0x00, 0x19, 0x0B}, "catch-all does not match a try"));
+    CHECK(says({0x00, 0x06, 0x40, 0x19, 0x19, 0x0B, 0x0B}, "catch-all already present for try"));
+    CHECK(says({0x00, 0x06, 0x40, 0x07, 0x00, 0x0B, 0x0B}, "Invalid tag index: 0"));
+    CHECK(says({0x00, 0x06, 0x40, 0x09, 0x00, 0x19, 0x0B, 0x0B}, "rethrow not targeting catch or catch-all"));
+    CHECK(says({0x00, 0x06, 0x40, 0x18, 0x01, 0x0B}, "invalid branch depth: 1"));
+    CHECK(says({0x00, 0x18, 0x00, 0x0B}, "delegate does not match a try"));
+    // The local a rethrow uses is not the program's to name.
+    CHECK(says({0x00, 0x06, 0x40, 0x19, 0x20, 0x00, 0x09, 0x00, 0x0B, 0x0B}, "invalid local index: 0"));
+}
+
 TEST_CASE("vector and 64-bit memory instructions") {
     const auto load = [](uint8_t constOp) {
         return wasm({kVoidType, kOneFunction, section(5, {0x01, 0x04, 0x01}),
@@ -176,7 +203,7 @@ TEST_CASE("vector and 64-bit memory instructions") {
     CHECK(d.body.usesMemory);
     CHECK(errorOf(load(0x41)) ==
           "WebAssembly.Module(): Compiling function #0 failed: "
-          "v128.load[0] expected type i64, found type i32 @+30");
+          "v128.load[0] expected type i64, found i32.const of type i32 @+28");
 }
 
 TEST_CASE("module errors name the fault and its offset") {

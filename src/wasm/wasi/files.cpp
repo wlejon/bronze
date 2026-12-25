@@ -45,8 +45,10 @@ void setTimes(HostFile& file, uint64_t accessed, uint64_t modified, uint32_t fla
 
 namespace {
 
-FileInfo infoOf(const Descriptor& d) {
-    return d.type == FileType::Directory ? HostFile::openForInfo(d.folder, false).info() : d.file.info();
+FileInfo infoOf(State& s, uint32_t fd) {
+    const Descriptor& d = s.descriptor(fd);
+    if (d.type != FileType::Directory) return d.file.info();
+    return HostFile::openForInfo(s.place(fd, State::Reach::Read), false).info();
 }
 
 // Each buffer of an iovec array in turn, until one is not used whole.
@@ -148,7 +150,7 @@ void fdFdstatSetRights(State& s, const Slot* a) {
     d.inheriting = a[2].lo;
 }
 
-void fdFilestatGet(State& s, const Slot* a) { storeInfo(s, u32(a[1]), infoOf(s.descriptor(u32(a[0])))); }
+void fdFilestatGet(State& s, const Slot* a) { storeInfo(s, u32(a[1]), infoOf(s, u32(a[0]))); }
 
 void fdFilestatSetSize(State& s, const Slot* a) {
     if (a[1].lo > INT64_MAX) throw Errno::Invalid;
@@ -157,8 +159,12 @@ void fdFilestatSetSize(State& s, const Slot* a) {
 
 void fdFilestatSetTimes(State& s, const Slot* a) {
     Descriptor& d = s.descriptor(u32(a[0]));
-    if (d.type != FileType::Directory) return setTimes(d.file, a[1].lo, a[2].lo, u32(a[3]));
-    HostFile folder = HostFile::openForInfo(d.folder, true);
+    if (d.type != FileType::Directory) {
+        // Some systems let a file open for reading alone have its times set.
+        if (!d.opened.empty()) s.ask(d.opened, State::Reach::Write);
+        return setTimes(d.file, a[1].lo, a[2].lo, u32(a[3]));
+    }
+    HostFile folder = HostFile::openForInfo(s.place(u32(a[0]), State::Reach::Write), true);
     setTimes(folder, a[1].lo, a[2].lo, u32(a[3]));
 }
 
@@ -183,7 +189,7 @@ void fdReaddir(State& s, const Slot* a) {
     const uint32_t size = u32(a[2]);
     uint8_t* to = s.at(u32(a[1]), size);
     const uint64_t cookie = a[3].lo;
-    if (cookie == 0) d.entries = listDirectory(d.folder);
+    if (cookie == 0) d.entries = listDirectory(s.place(u32(a[0]), State::Reach::Read));
     uint32_t used = 0;
     const auto put = [&](const void* from, size_t count) {
         const auto n = static_cast<uint32_t>(std::min<size_t>(count, size - used));

@@ -24,6 +24,8 @@ class JitExecutionEngine;
 
 namespace bronze::wasm {
 
+class CodeFrames;  // frames.h
+
 struct CompileOptions {
     // 0 is one per hardware thread. A small module uses fewer.
     uint32_t threads = 0;
@@ -60,6 +62,7 @@ private:
     std::vector<const void*> code_;
     std::vector<const void*> tailCode_;
     std::vector<std::unique_ptr<brass::codegen::JitExecutionEngine>> engines_;
+    std::unique_ptr<const CodeFrames> frames_;  // gone before the code is
 };
 
 // Null with `error` set when brass cannot compile it. Any thread, no JS heap.

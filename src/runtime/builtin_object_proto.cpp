@@ -515,8 +515,7 @@ uint64_t objectProtoValueOf(uint64_t, uint64_t thisBits, uint32_t, const uint64_
 //     chain to it, so the walk is the brand.
 //   - [[BooleanData]], [[StringData]] and [[NumberData]] are the wrappers'
 //     internal slots, read through the same accessors `valueOf` uses.
-//   - [[DateValue]] cannot occur: bronze has no `Date`, so no receiver can have
-//     one, and a branch for it would name a kind nothing can produce.
+//   - [[DateValue]] is the Date's branded slot (builtin_date.cpp).
 const char* builtinTag(Value self) {
     if (self.isNumber()) return "Number";   // step 9, via the box that is not built
     if (self.isString()) return "String";   // step 10

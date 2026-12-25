@@ -20,6 +20,7 @@
 #include "runtime/number_format.h"
 #include "runtime/object.h"
 #include "runtime/namespace.h"
+#include "runtime/proxy.h"
 #include "runtime/regexp.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
@@ -37,7 +38,7 @@ namespace {
 
 // node's default `depth: 2`: a container nested deeper than this prints as
 // `[Array]` / `[Object]` rather than being expanded.
-constexpr int kMaxDepth = 2;
+constexpr int kDefaultDepth = 2;
 
 // The one UTF-8 encoder lives in rt_convert.cpp, next to rtAsciiChars: two
 // of them drifting is how a printed string and a printed error message start
@@ -118,7 +119,8 @@ std::string numberText(double num) {
 
 class Inspector {
 public:
-    explicit Inspector(bool withStack = false) : withStack_(withStack) {}
+    explicit Inspector(bool withStack = false, int maxDepth = kDefaultDepth)
+        : withStack_(withStack), maxDepth_(maxDepth) {}
 
     std::string run(Value v) {
         std::string body = format(v, 0);
@@ -131,6 +133,7 @@ private:
     std::vector<const void*> ancestors_;
     bool sawCircular_ = false;
     bool withStack_ = false;
+    int maxDepth_ = kDefaultDepth;
 
     bool enter(const void* p) {
         if (std::find(ancestors_.begin(), ancestors_.end(), p) != ancestors_.end()) return false;
@@ -267,6 +270,12 @@ private:
             // `/ab+/gi`, with no quotes, which is what distinguishes it in
             // output from the string of the same characters.
             case RegExpHeader::kFlags: return rtRegExpText(v);
+            // A proxy shows its TARGET, as node does: asking the traps would
+            // run user code.
+            case ProxyHeader::kFlags: {
+                const Value target = reinterpret_cast<ProxyHeader*>(hdr)->target;
+                return target.isObject() ? format(target, depth) : "<Revoked Proxy>";
+            }
             default:
                 fatal(("internal: console.log reached a heap object of an unknown kind (flags " +
                        std::to_string(hdr->flags) + ")")
@@ -285,7 +294,7 @@ private:
             sawCircular_ = true;
             return "[Circular *1]";
         }
-        if (depth > kMaxDepth) {
+        if (depth > maxDepth_) {
             leave();
             return std::string("[") + name + "]";
         }
@@ -309,7 +318,7 @@ private:
             sawCircular_ = true;
             return "[Circular *1]";
         }
-        if (depth > kMaxDepth) {
+        if (depth > maxDepth_) {
             leave();
             return "[Array]";
         }
@@ -357,7 +366,7 @@ private:
         // so all nine views print as themselves.
         std::string out = std::string(view->kindName()) + "(" + std::to_string(view->length) + ") ";
         if (view->length == 0) return out + "[]";
-        if (depth > kMaxDepth) return out + "[Array]";
+        if (depth > maxDepth_) return out + "[Array]";
         std::string body;
         const bool bigints = isBigIntElementKind(view->elementKind());
         for (uint32_t i = 0; i < view->length; ++i) {
@@ -388,7 +397,7 @@ private:
     // useful sense.
     std::string arrayBuffer(ArrayBufferHeader* buf, int depth) {
         static constexpr uint32_t kMaxBytes = 100;
-        if (depth > kMaxDepth) return "[ArrayBuffer]";
+        if (depth > maxDepth_) return "[ArrayBuffer]";
         const uint32_t length = buf->byteLength;
         const uint32_t shown = std::min(length, kMaxBytes);
         const uint8_t* data = buf->data();
@@ -418,7 +427,7 @@ private:
     // a DataView has no element type, so there is no list of values to show —
     // which is exactly the distinction from a typed array above.
     std::string dataView(DataViewHeader* view, int depth) {
-        if (depth > kMaxDepth) return "[DataView]";
+        if (depth > maxDepth_) return "[DataView]";
         // The buffer is one level deeper than the view that names it, on the
         // same terms as an object's property value — so a buffer nested past
         // the cut prints as `[ArrayBuffer]` while the view around it still
@@ -484,7 +493,7 @@ private:
             sawCircular_ = true;
             return "[Circular *1]";
         }
-        if (depth > kMaxDepth) {
+        if (depth > maxDepth_) {
             leave();
             return "[Object]";
         }
@@ -544,5 +553,8 @@ private:
 
 std::string rtInspect(Value v) { return Inspector(/*withStack=*/false).run(v); }
 std::string rtInspectErrorWithStack(Value v) { return Inspector(/*withStack=*/true).run(v); }
+std::string rtInspectToDepth(Value v, int maxDepth, bool withStack) {
+    return Inspector(withStack, maxDepth).run(v);
+}
 
 }  // namespace bronze::runtime

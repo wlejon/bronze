@@ -5,6 +5,7 @@
 // lower_expr_cond.cpp (short-circuit joins) and lower_object.cpp (objects,
 // property access, new, calls).
 
+#include <algorithm>
 #include <limits>
 #include <string>
 #include <vector>
@@ -408,15 +409,19 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         emitInst(ilFn, createCooked);
 
         for (size_t i = 0; i < tpl.quasis.size(); ++i) {
-            uint32_t keyIdx = getKeyConstantIndex(tpl.quasis[i]);
-            il::ValueId strId = ilFn.valueCount++;
-            il::Instruction sInst;
-            sInst.op = il::Op::Box;
-            sInst.type = il::Type::Dynamic;
-            sInst.boxType = il::Type::Str;
-            sInst.result = strId;
-            sInst.keyIndex = keyIdx;
-            emitInst(ilFn, sInst);
+            il::ValueId strId = il::kNoValue;
+            if (std::find(tpl.uncooked.begin(), tpl.uncooked.end(), i) != tpl.uncooked.end()) {
+                strId = emitConstUndefined(ilFn);
+            } else {
+                strId = ilFn.valueCount++;
+                il::Instruction sInst;
+                sInst.op = il::Op::Box;
+                sInst.type = il::Type::Dynamic;
+                sInst.boxType = il::Type::Str;
+                sInst.result = strId;
+                sInst.keyIndex = getKeyConstantIndex(tpl.quasis[i]);
+                emitInst(ilFn, sInst);
+            }
 
             il::Instruction setInst;
             setInst.op = il::Op::PropSet;

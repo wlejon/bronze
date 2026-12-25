@@ -84,7 +84,12 @@ constexpr const char* kindName(uint32_t slot) {
 // enum uses, which is why the enum was given those values.
 template <uint32_t Slot>
 uint64_t dynamicFunctionRefusal(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
-    if (rtDynamicFunctionHost()) return rtDynamicFunction(static_cast<DynamicFunctionKind>(Slot), argc, argv).rawBits();
+    if (const DynamicFunctionHost& host = rtDynamicFunctionHost()) {
+        RootedArgs args(argc, argv);
+        return host(static_cast<DynamicFunctionKind>(Slot),
+                    std::span<const Value>(args.data(), args.count()))
+            .rawBits();
+    }
     return rtThrowTypeError(
                std::string(kindName(Slot)) +
                ": dynamic code compilation from strings is out of scope for an AOT compiler")
@@ -135,7 +140,6 @@ void ensureKind(uint32_t slot) {
                                         : slot == kAsync    ? dynamicFunctionRefusal<kAsync>
                                                      : dynamicFunctionRefusal<kAsyncGenerator>,
                                         1, name, 1)};
-    ctor.get().asObject<FunctionHeader>()->readsNewTarget();
     ctor.get().asObject<FunctionHeader>()->prototype = proto.get();
     // 27.3.2.2: the `prototype` of each of these is non-writable and
     // non-configurable, unlike an ordinary function's.

@@ -1,7 +1,14 @@
 #include "wasm/wasi/host_files.h"
 
 #include <algorithm>
+#include <iterator>
 #include <system_error>
+
+#ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 // Paths: the walk that keeps a program below its folders, and what is done to
 // names rather than to open files.
@@ -111,15 +118,18 @@ fs::path resolveBelow(const fs::path& root, std::string_view guest, bool followL
         if (!isSafeName(name)) throw Errno::NoEntry;
         taken.push_back(fromUtf8(name));
         const bool last = pending.empty();
-        if (last && !followLast && !namesFolder) break;
         std::error_code error;
         const fs::path here = place();
         const fs::file_status status = fs::symlink_status(here, error);
+        // What cannot be looked at is not taken for missing.
+        if (status.type() == fs::file_type::none) throwErrno(error);
         if (!fs::exists(status)) {
             // Only what is to be made may be missing.
             if (last) break;
             throw Errno::NoEntry;
         }
+        taken.back() = trueName(here);
+        if (last && !followLast && !namesFolder) break;
         if (fs::is_symlink(status)) {
             if (++links > 40) throw Errno::Loop;
             const fs::path target = fs::read_symlink(here, error);
@@ -138,6 +148,30 @@ fs::path resolveBelow(const fs::path& root, std::string_view guest, bool followL
         if (!last && !fs::is_directory(status)) throw Errno::NotDirectory;
     }
     return place();
+}
+
+void requireUnmoved(const fs::path& folder) {
+    std::error_code error;
+    const fs::path now = fs::canonical(folder, error);
+    if (error) throwErrno(error);
+    if (!samePlace(now, folder)) throw Errno::NotCapable;
+}
+
+void requireTargetBelow(const fs::path& root, const fs::path& made, std::string_view target) {
+    const fs::path to = fromUtf8(target);
+    if (to.is_absolute() || to.has_root_path()) throw Errno::NotCapable;
+    const auto count = [](const fs::path& path) { return std::distance(path.begin(), path.end()); };
+    auto depth = count(made.parent_path()) - count(root);
+    bool named = false;
+    for (const fs::path& part : to) {
+        if (part.empty() || part == ".") continue;
+        if (part != "..") {
+            named = true;
+            continue;
+        }
+        // After a name, `..` is of wherever that name may come to lead.
+        if (named || --depth < 0) throw Errno::NotCapable;
+    }
 }
 
 std::vector<DirectoryEntry> listDirectory(const fs::path& folder) {
@@ -199,9 +233,16 @@ void renamePath(const fs::path& from, const fs::path& to) {
 }
 
 void makeHardLink(const fs::path& existing, const fs::path& made) {
+#ifdef _WIN32
     std::error_code error;
     fs::create_hard_link(existing, made, error);
     if (error) throwErrno(error);
+#else
+    // Of a symbolic link itself, where link() may follow it.
+    if (::linkat(AT_FDCWD, existing.c_str(), AT_FDCWD, made.c_str(), 0) != 0) {
+        throwErrno(std::error_code(errno, std::generic_category()));
+    }
+#endif
 }
 
 void makeSymbolicLink(std::string_view target, const fs::path& made) {

@@ -32,7 +32,7 @@
   let caught = "";
   try {
     const r = /a/;
-    r.exec = () => null;
+    r.exec = () => 5;
     "a".match(r);
   } catch (e) {
     caught = e.name;

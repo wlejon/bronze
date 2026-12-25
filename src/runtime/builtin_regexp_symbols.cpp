@@ -18,11 +18,9 @@
 //
 // Everything here drives the matcher DIRECTLY rather than through `exec`: a
 // `replace` over a long string builds one result from many matches, and a match
-// array per match would allocate an array per match. The consequence is stated
-// as a refusal rather than left implicit — a receiver whose `exec` is not the
-// intrinsic one (22.2.7.1 step 2 would call it) is refused BY NAME in each of
-// the five, because answering from the matcher would be a silently wrong
-// answer rather than a missing one.
+// array per match would allocate an array per match. A receiver whose `exec` is
+// not the intrinsic one (22.2.7.1 step 2 calls it) goes to
+// builtin_regexp_generic.cpp instead.
 
 #include <algorithm>
 #include <cmath>
@@ -144,6 +142,9 @@ void writeSlot(Rooted<Value>& obj, uint32_t slot, Value val) {
 
 Value iterResult(Rooted<Value>& value, bool done) { return rtCreateIterResult(value, done); }
 
+// The iterator of `[@@matchAll]` over a matcher of its own.
+Value matchAllIterator(Rooted<Value>& matcher, Rooted<Value>& str);
+
 uint64_t matchAllNext(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     Rooted<Value> self{Value(thisBits)};
     Rooted<Value> none;
@@ -158,6 +159,13 @@ uint64_t matchAllNext(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
 
     Rooted<Value> re{readSlot(self, RegExpStringIteratorSlot::IteratingRegExp)};
     Rooted<Value> input{readSlot(self, RegExpStringIteratorSlot::IteratedString)};
+    // The clone of a RegExp with the intrinsic `exec` is an intrinsic RegExp.
+    if (!rtIsRegExp(re.get()) || !rtRegExpChainPristine(re.get().asObject<RegExpHeader>())) {
+        bool last = false;
+        Rooted<Value> found{rtRegExpGenericNext(re, input, last)};
+        if (last) writeSlot(self, RegExpStringIteratorSlot::Done, Value::fromBool(true));
+        return found.get().isNull() ? iterResult(none, true).rawBits() : iterResult(found, false).rawBits();
+    }
     Value result = rtRegExpExec(re, input);
     if (result.isNull()) {
         writeSlot(self, RegExpStringIteratorSlot::Done, Value::fromBool(true));
@@ -279,7 +287,12 @@ Value rtRegExpMatchAll(Rooted<Value>& re, Rooted<Value>& str) {
     const double cursor = rtRegExpLastIndexLength(re, ok);
     if (!ok) return Value::fromUndefined();
     rtRegExpSetLastIndex(matcher, cursor);
+    return matchAllIterator(matcher, str);
+}
 
+namespace {
+
+Value matchAllIterator(Rooted<Value>& matcher, Rooted<Value>& str) {
     // %RegExpStringIteratorPrototype% (22.2.9.1), which is where the
     // `[Symbol.iterator]` self-hook lives — inherited from %IteratorPrototype%,
     // so this object has no own symbol-keyed property.
@@ -292,6 +305,8 @@ Value rtRegExpMatchAll(Rooted<Value>& re, Rooted<Value>& str) {
     writeSlot(it, RegExpStringIteratorSlot::Done, Value::fromBool(false));
     return it.get();
 }
+
+}  // namespace
 
 // ---- 22.2.6.11 [@@replace] --------------------------------------------------
 
@@ -476,73 +491,77 @@ Value rtRegExpSplit(Rooted<Value>& re, Rooted<Value>& str, Value limitArg) {
 
 namespace {
 
-// 22.2.6's opening step in every one of the five: `this` must be an Object with
-// a [[RegExpMatcher]], which for bronze is a RegExp heap object and nothing
-// else. `/x/[Symbol.replace].call("ax", "y")` is the TypeError this produces.
+// 22.2.6's opening step in every one of the five: `this` must be an Object.
+// `/x/[Symbol.replace].call("ax", "y")` is the TypeError this throws.
 //
-// Then the refusal the file comment states. A pristine receiver's `exec` is
-// the intrinsic by construction (`rtRegExpChainPristine` compares that slot);
-// any other receiver — a subclass instance, a RegExp with an own key — has
-// its `exec` READ, the Get of 22.2.7.1 step 1, and is refused by name unless
-// what it holds runs the intrinsic body. A subclass that leaves `exec` alone
-// therefore works; one that overrides it is told so rather than answered from
-// a matcher its `exec` never saw.
-bool receiverFor(Rooted<Value>& self, const char* member) {
-    if (!rtIsRegExp(self.get())) {
+// Then which algorithm. A pristine receiver's `exec` is the intrinsic by
+// construction (`rtRegExpChainPristine` compares that slot); any other RegExp
+// — a subclass instance, one with an own key — has its `exec` READ, and one
+// that leaves it alone keeps the direct walk. An `exec` of its own, or an
+// object that is no RegExp, takes the specification's steps.
+enum class Receiver : uint8_t { Intrinsic, OwnExec };
+
+Receiver receiverFor(Rooted<Value>& self, const char* member) {
+    if (!self.get().isObject()) {
         rtThrowTypeError(std::string("RegExp.prototype[Symbol.") + member +
                          "] called on a receiver that is not a RegExp");
-        return false;
     }
-    if (rtRegExpChainPristine(self.get().asObject<RegExpHeader>())) return true;
+    if (!rtIsRegExp(self.get())) return Receiver::OwnExec;
+    if (rtRegExpChainPristine(self.get().asObject<RegExpHeader>())) return Receiver::Intrinsic;
+    if (!self.get().asObject<RegExpHeader>()->programIndex.isNumber()) return Receiver::OwnExec;
     Rooted<Value> key{rtMakeString("exec")};
     const Value exec{bronze_elem_get(self.get().rawBits(), key.get().rawBits())};
-    if (exec.isObject() && exec.asObject<HeapObjectHeader>()->flags == HeapKind::Function &&
-        exec.asObject<FunctionHeader>()->code == rtRegExpExecBody) {
-        return true;
-    }
-    rtThrowTypeError(std::string("RegExp.prototype[Symbol.") + member +
-                     "] on a RegExp whose `exec` is not RegExp.prototype.exec is not supported");
-    return false;
+    const bool intrinsic = exec.isObject() && exec.asObject<HeapObjectHeader>()->flags == HeapKind::Function &&
+                           exec.asObject<FunctionHeader>()->code == rtRegExpExecBody;
+    return intrinsic ? Receiver::Intrinsic : Receiver::OwnExec;
 }
 
 uint64_t regexpSymbolMatch(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> re{Value(thisBits)};
-    if (!receiverFor(re, "match")) return Value::fromUndefined().rawBits();
+    const Receiver kind = receiverFor(re, "match");
     Rooted<Value> str{rtValueToString(args[0])};
+    if (kind == Receiver::OwnExec) return rtRegExpGenericMatch(re, str).rawBits();
     return rtRegExpMatch(re, str).rawBits();
 }
 
 uint64_t regexpSymbolMatchAll(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> re{Value(thisBits)};
-    if (!receiverFor(re, "matchAll")) return Value::fromUndefined().rawBits();
+    const Receiver kind = receiverFor(re, "matchAll");
     Rooted<Value> str{rtValueToString(args[0])};
+    if (kind == Receiver::OwnExec) {
+        Rooted<Value> matcher{rtRegExpGenericMatcher(re)};
+        return matchAllIterator(matcher, str).rawBits();
+    }
     return rtRegExpMatchAll(re, str).rawBits();
 }
 
 uint64_t regexpSymbolReplace(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> re{Value(thisBits)};
-    if (!receiverFor(re, "replace")) return Value::fromUndefined().rawBits();
+    const Receiver kind = receiverFor(re, "replace");
     Rooted<Value> str{rtValueToString(args[0])};
     Rooted<Value> replaceValue{args[1]};
+    if (kind == Receiver::OwnExec) return rtRegExpGenericReplace(re, str, replaceValue).rawBits();
     return rtRegExpReplace(re, str, replaceValue).rawBits();
 }
 
 uint64_t regexpSymbolSearch(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> re{Value(thisBits)};
-    if (!receiverFor(re, "search")) return Value::fromUndefined().rawBits();
+    const Receiver kind = receiverFor(re, "search");
     Rooted<Value> str{rtValueToString(args[0])};
+    if (kind == Receiver::OwnExec) return rtRegExpGenericSearch(re, str).rawBits();
     return rtRegExpSearch(re, str).rawBits();
 }
 
 uint64_t regexpSymbolSplit(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> re{Value(thisBits)};
-    if (!receiverFor(re, "split")) return Value::fromUndefined().rawBits();
+    const Receiver kind = receiverFor(re, "split");
     Rooted<Value> str{rtValueToString(args[0])};
+    if (kind == Receiver::OwnExec) return rtRegExpGenericSplit(re, str, args[1]).rawBits();
     return rtRegExpSplit(re, str, args[1]).rawBits();
 }
 

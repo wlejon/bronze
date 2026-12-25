@@ -24,11 +24,6 @@
 //    drift.
 // 4. Every one of them evaluates to `undefined`, like any call that returns
 //    nothing.
-//
-// DELIBERATE DIVERGENCE: `console.trace` and every other member is a compile
-// error naming itself rather than `undefined`, because a stack trace is not
-// something bronze can build. That refusal is pinned in
-// tests/parse/parser_expr_test.cpp, where a compile error can be observed.
 
 // 1 — the stdout three.
 console.log('log reaches stdout');

@@ -580,7 +580,7 @@ ExprPtr Parser::parsePostfixOps(ExprPtr expr) {
             call->span.end = peek().span.begin;
             expr = std::move(call);
         } else if (check(TokenKind::TemplateWhole) || check(TokenKind::TemplateHead)) {
-            auto tmpl = parseTemplateLiteral();
+            auto tmpl = parseTemplateLiteral(/*tagged=*/true);
             if (!tmpl) return nullptr;
             auto tagged = std::make_unique<TaggedTemplate>();
             tagged->span = {expr->span.begin, tmpl->span.end};
