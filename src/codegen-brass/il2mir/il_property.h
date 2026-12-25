@@ -226,7 +226,11 @@ public:
     // Whether the view at `ptr`, of element kind `kind` (an i64), answers
     // `length` from its header the way the runtime's read would
     // (rtTypedArrayChainPristine). An i32.
-    Value* typed_array_chain_pristine(Builder& b, Value* ptr, Value* kind);
+    Value* typed_array_chain_pristine(Builder& b, Value* ptr, Value* kind,
+                                      brass::Value** shape_is = nullptr);
+    // Whether the runtime has looked at the typed arrays' prototypes since one
+    // last changed anywhere, and found them as they were made.
+    brass::Value* typed_array_latch_current(brass::Builder& b);
 
     bool is_known_non_ref(Value* val) const;
     // Stores the Value bits `val` at `addr` (an access of `alias_class`), then,

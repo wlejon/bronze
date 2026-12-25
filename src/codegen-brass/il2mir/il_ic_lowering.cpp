@@ -165,7 +165,33 @@ Value* PropertyLoweringHelper::lower_length_get(Builder& b, Value* obj, uint32_t
     b.build_br_if(b.build_eq(header, b.build_iconst_i32(kViewLow)), bb_view, bb_other);
     b.position_at_end(bb_view);
     Value* kind = with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_KIND_OFFSET), kTypedArrayHeaderAliasClass);
-    b.build_br_if(typed_array_chain_pristine(b, ptr, b.build_zext_i64(kind)), bb_view_len, bb_other);
+    Value* shape_is = nullptr;
+    Value* pristine = typed_array_chain_pristine(b, ptr, b.build_zext_i64(kind), &shape_is);
+    if (!evidence_marked()) {
+        b.build_br_if(pristine, bb_view_len, bb_other);
+    } else {
+        // A change to any prototype anywhere leaves the latch stale, and the
+        // next length read goes to the runtime, which looks again. A read
+        // that did only that is a view's, not a slow one: counted as slow it
+        // would keep this site general in the build made from the harvest.
+        BasicBlock* bb_relatch = b.append_block(prefix + "_relatch");
+        BasicBlock* bb_was_view = b.append_block(prefix + "_was_view");
+        BasicBlock* bb_was_slow = b.append_block(prefix + "_was_slow");
+        BasicBlock* bb_stale = b.append_block(prefix + "_stale");
+        b.position_at_end(bb_view);
+        b.build_br_if(pristine, bb_view_len, bb_stale);
+        b.position_at_end(bb_stale);
+        b.build_br_if(shape_is, bb_relatch, bb_other);
+        b.position_at_end(bb_relatch);
+        Value* read = b.build_call(stub_sym(kPropGetStub), Type::i64(), {obj, runtime_key(b, key_index), site_ptr(b, site)});
+        b.build_br_if(typed_array_latch_current(b), bb_was_view, bb_was_slow);
+        b.position_at_end(bb_was_view);
+        arm_begin(b, kLengthArmView);
+        b.build_br(bb_merge, {read});
+        b.position_at_end(bb_was_slow);
+        slow_arm(b);
+        b.build_br(bb_merge, {read});
+    }
     b.position_at_end(bb_view_len);
     arm_begin(b, kLengthArmView);
     b.build_br(bb_merge, {number(with_alias_class(b.build_load(Type::i32(), ptr, BRONZE_ABI_TA_LENGTH_OFFSET),

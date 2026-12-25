@@ -770,7 +770,7 @@ Value* PropertyLoweringHelper::lower_is_dense_array(Builder& b, Value* obj, uint
 // (rtTypedArrayChainPristine): its kind's intrinsic instance shape, and the
 // family verified pristine at the current prototype-mutation epoch (TLS
 // ta_length_tbl). An i32.
-Value* PropertyLoweringHelper::typed_array_chain_pristine(Builder& b, Value* ptr, Value* kind) {
+Value* PropertyLoweringHelper::typed_array_chain_pristine(Builder& b, Value* ptr, Value* kind, Value** shape_is) {
     Module* mod = b.current_block()->parent()->parent();
     Value* tls = (mod && mod->pinned_tls_register()) ? b.build_pinned_tls_read()
                                                      : b.build_call("bronze_tls_block_addr", Type::i64(), {});
@@ -781,7 +781,17 @@ Value* PropertyLoweringHelper::typed_array_chain_pristine(Builder& b, Value* ptr
         b.build_load(Type::i64(), shape_addr, BRONZE_ABI_TA_LENGTH_TBL_SHAPES_OFFSET));
     Value* epoch_ok = b.build_eq(b.build_load(Type::i64(), tbl, BRONZE_ABI_TA_LENGTH_TBL_EPOCH_OFFSET),
                                  b.build_load(Type::i64(), tls, BRONZE_TLS_PROTO_EPOCH_OFF));
+    if (shape_is) *shape_is = shape_ok;
     return b.build_and(shape_ok, epoch_ok);
+}
+
+Value* PropertyLoweringHelper::typed_array_latch_current(Builder& b) {
+    Module* mod = b.current_block()->parent()->parent();
+    Value* tls = (mod && mod->pinned_tls_register()) ? b.build_pinned_tls_read()
+                                                     : b.build_call("bronze_tls_block_addr", Type::i64(), {});
+    Value* tbl = b.build_load(Type::i64(), tls, BRONZE_TLS_TA_LENGTH_TBL_OFF);
+    return b.build_eq(b.build_load(Type::i64(), tbl, BRONZE_ABI_TA_LENGTH_TBL_EPOCH_OFFSET),
+                      b.build_load(Type::i64(), tls, BRONZE_TLS_PROTO_EPOCH_OFF));
 }
 
 Value* PropertyLoweringHelper::lower_is_typed_array(Builder& b, Value* obj, int64_t imm) {
