@@ -406,6 +406,7 @@ bool FunctionDecoder::special(Op op) {
                 return fail(formatMessage("ref.is_null[0] expected reference type, found type %s",
                                           valTypeName(type)));
             }
+            cur_.aux = static_cast<uint8_t>(type);
             emit();
             return push(kI32);
         }

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -343,6 +344,16 @@ void initTimerAndBroadcastBuiltins() {
 }  // namespace web_detail
 
 bool rtWebTimersPending() { return !web_detail::g_timers.empty(); }
+
+double rtNextWebTimerMs() {
+    double soonest = std::numeric_limits<double>::infinity();
+    const auto now = web_detail::SteadyClock::now();
+    for (const auto& timer : web_detail::g_timers) {
+        const double ms = std::chrono::duration<double, std::milli>(timer.due - now).count();
+        soonest = ms < soonest ? ms : soonest;
+    }
+    return soonest > 0 ? soonest : 0;
+}
 
 void rtRunDueWebTimers() {
     using namespace web_detail;

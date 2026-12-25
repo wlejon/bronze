@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "runtime/atomics_wait.h"
+#include "runtime/background_task.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/gc.h"
@@ -147,7 +148,9 @@ void rtEnqueueThenableJob(Value promise, Value thenable, Value thenFn) {
     g_queue.push_back(Job{Job::Thenable, promise, thenable, thenFn});
 }
 
-bool rtMicrotasksPending() { return !g_queue.empty() || rtHasReadyAsyncAtomicsWaiters(); }
+bool rtMicrotasksPending() {
+    return !g_queue.empty() || rtHasReadyAsyncAtomicsWaiters() || rtBackgroundTaskReady();
+}
 
 void rtDrainMicrotasks() {
     // The synchronous half of the program is itself a job, and it has just
@@ -159,7 +162,7 @@ void rtDrainMicrotasks() {
     rtClearKeptObjects();
     rtDrainAsyncAtomicsWaiters();
     while (!g_queue.empty() || rtHasReadyAsyncAtomicsWaiters() || rtFinalizationCleanupPending() ||
-           rtWebTimersPending()) {
+           rtWebTimersPending() || rtBackgroundTaskReady() || rtBackgroundTasksHoldDrain()) {
         // A FinalizationRegistry cleanup job is a HOST job (26.2.1.2's caller is
         // the host, not the language), so it runs at a checkpoint the microtask
         // queue has already reached quiescence at — a cleanup callback must
@@ -174,7 +177,19 @@ void rtDrainMicrotasks() {
                 rtClearKeptObjects();
                 continue;
             }
-            if (!rtWebTimersPending()) break;
+            // A finished background task is a job of the host's as well. While
+            // one still runs that this drain waits for, a timer that comes due
+            // first goes first.
+            if (rtBackgroundTasksHoldDrain()) rtWaitForBackgroundTask(rtNextWebTimerMs());
+            if (rtBackgroundTaskReady()) {
+                rtFinishBackgroundTasks();
+                rtClearKeptObjects();
+                continue;
+            }
+            if (!rtWebTimersPending()) {
+                if (rtBackgroundTasksHoldDrain()) continue;
+                break;
+            }
             rtRunDueWebTimers();
             rtClearKeptObjects();
             continue;

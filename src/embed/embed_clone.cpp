@@ -11,6 +11,7 @@
 #include "abi/bronze_abi.h"
 #include "runtime/array.h"
 #include "runtime/builtin_date_internal.h"
+#include "runtime/builtin_web_internal.h"
 #include "runtime/exception.h"
 #include "runtime/gc.h"
 #include "runtime/heap.h"
@@ -274,6 +275,20 @@ double dateValue(Value date) noexcept {
 Value newDate(double t) {
     ShadowStackFrame frame;
     return runtime::rtMakeDateObject(t);
+}
+
+// ---- MessagePort -------------------------------------------------------------
+
+bool isMessagePort(Value v) noexcept { return runtime::web_detail::isMessagePortValue(v); }
+
+bool isDetachedMessagePort(Value v) noexcept { return runtime::web_detail::isMessagePortNeutered(v); }
+
+Value takeMessagePort(Value port) {
+    ShadowStackFrame frame;
+    Rooted<Value> from{port};
+    Rooted<Value> to{runtime::web_detail::createDetachedMessagePort()};
+    runtime::web_detail::completeMessagePortTransfer(from, to);
+    return to.get();
 }
 
 }  // namespace bronze::embed::clone

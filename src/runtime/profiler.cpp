@@ -141,6 +141,7 @@ const char* kindName(uint32_t kind) {
 struct Raw {
     ThreadId threadId = 0;
     uint32_t kind = kProfilerThreadOther;
+    uint32_t tag = 0;      // ProfilerOptions::tag, a main thread's
     std::string nameCopy;  // copied from the registry while its lock is held
     uint32_t nNative = 0;
     uint32_t nInterp = 0;
@@ -166,6 +167,8 @@ struct Session {
     uint32_t hz = 1000;
     uint32_t mask = kProfilerThreadMain;
     bool processThreads = false;
+    const std::atomic<uint32_t>* tag = nullptr;
+    uint32_t otherHz = 0;
     uint64_t qpcFreq = 0;
     uint64_t qpcStart = 0;
     ThreadId samplerId = 0;
@@ -642,7 +645,7 @@ uint32_t threadSlot(Session& s, const Raw& raw) {
 }
 
 // Resolves one capture and appends it to the log.
-void record(Session& s, const Raw& raw, uint64_t relMs) {
+void record(Session& s, const Raw& raw, double relMs) {
     if (raw.nNative == 0 && raw.nInterp == 0) return;
     const uint32_t thread = threadSlot(s, raw);
     s.c.threads[thread].samples++;
@@ -670,7 +673,8 @@ void record(Session& s, const Raw& raw, uint64_t relMs) {
     // The header's frame count is a byte; past it the outermost frames go, as
     // a stack deeper than the capture's frame limit loses them.
     if (frames.size() > 0xFF) frames.resize(0xFF);
-    log.push_back(packHeader(relMs, thread, static_cast<uint32_t>(frames.size()), raw.nInterp));
+    log.push_back(packHeader(static_cast<uint64_t>(relMs), thread, static_cast<uint32_t>(frames.size()), raw.nInterp));
+    log.push_back(packMoment(relMs, raw.tag));
     for (const auto& [sp, sym] : frames) {
         log.push_back(sp);
         log.push_back(sym);
@@ -698,6 +702,8 @@ void samplerBody(Session& s) {
 #endif
     const double periodMs = 1000.0 / s.hz;
     double nextDue = 0.0;
+    const double otherPeriodMs = s.otherHz ? 1000.0 / s.otherHz : 0.0;
+    double othersDue = 0.0;
     double lastThreadRefresh = -1e9;
     s.c.log.reserve(1 << 20);
     s.qpcStart = qpcNow();
@@ -763,13 +769,17 @@ void samplerBody(Session& s) {
 #else
                 capture(t.handle, t.topSlot, raw, t.stackLo, t.stackHi);
 #endif
+                raw.tag = s.tag && t.kind == kProfilerThreadMain ? s.tag->load(std::memory_order_relaxed) : 0;
                 if (raw.nNative || raw.nInterp) raw.nameCopy = t.name;
             }
         }
-        for (size_t o = 0; o < s.others.size(); ++o) {
+        const bool others = s.processThreads && relMs >= othersDue;
+        if (others) othersDue = relMs + otherPeriodMs;
+        for (size_t o = 0; others && o < s.others.size(); ++o) {
             Raw& raw = s.raws[used++];
             raw.threadId = s.others[o].first;
             raw.kind = kProfilerThreadOther;
+            raw.tag = 0;
             raw.nameCopy.clear();
 #if BRONZE_PROFILER_WIN32
             capture(s.others[o].second, nullptr, raw);
@@ -777,11 +787,13 @@ void samplerBody(Session& s) {
             capture(s.others[o].second, nullptr, raw, otherBounds[o].first, otherBounds[o].second);
 #endif
         }
-        if (s.c.log.size() + used * (1 + 2 * (kMaxNative + kMaxInterp)) > kMaxWords) {
+        if (s.c.log.size() + used * (2 + 2 * (kMaxNative + kMaxInterp)) > kMaxWords) {
             s.c.truncated = true;
             break;
         }
-        for (size_t i = 0; i < used; ++i) record(s, s.raws[i], static_cast<uint64_t>(relMs));
+        s.c.passes++;
+        if (others) s.c.otherPasses++;
+        for (size_t i = 0; i < used; ++i) record(s, s.raws[i], relMs);
         // A pass that overran rests as long as it took: threads come and go, and
         // programs are freed, only between passes.
         const double endMs = 1000.0 * double(qpcNow() - s.qpcStart) / double(s.qpcFreq);
@@ -856,6 +868,8 @@ bool profilerStart(const ProfilerOptions& options, std::string* error) {
     s->hz = options.hz < 50 ? 50 : options.hz > 4000 ? 4000 : options.hz;
     s->mask = options.threads;
     s->processThreads = options.processThreads;
+    s->tag = options.tag;
+    s->otherHz = options.otherHz;
     s->c.hz = s->hz;
     s->qpcFreq = qpcFrequency();
     s->qpcStart = qpcNow();
@@ -870,30 +884,6 @@ bool profilerStart(const ProfilerOptions& options, std::string* error) {
         std::this_thread::yield();
     }
     g_session = s;
-    return true;
-}
-
-bool profilerRunning() {
-    std::lock_guard<std::mutex> lock(g_sessionMu);
-    return g_session != nullptr;
-}
-
-bool profilerStop(const ProfilerStopOptions& options, ProfilerResult& out, std::string* error) {
-    Session* s = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_sessionMu);
-        s = g_session;
-        g_session = nullptr;
-    }
-    if (!s) {
-        if (error) *error = "no profile is running";
-        return false;
-    }
-    s->stop.store(true, std::memory_order_release);
-    s->thread.join();
-    s->c.durationMs = 1000.0 * double(qpcNow() - s->qpcStart) / double(s->qpcFreq);
-    aggregate(s->c, options, out);
-    delete s;
     return true;
 }
 
@@ -942,10 +932,10 @@ bool profilerStart(const ProfilerOptions& options, std::string* error) {
     s->hz = options.hz < 50 ? 50 : options.hz > 4000 ? 4000 : options.hz;
     s->mask = options.threads;
     s->processThreads = options.processThreads;
+    s->tag = options.tag;
+    s->otherHz = options.otherHz;
     s->c.hz = s->hz;
-    LARGE_INTEGER freq;
-    ::QueryPerformanceFrequency(&freq);
-    s->qpcFreq = static_cast<uint64_t>(freq.QuadPart);
+    s->qpcFreq = qpcFrequency();
     s->qpcStart = qpcNow();
     DWORD tid = 0;
     s->thread = ::CreateThread(nullptr, 0, samplerLoop, s, CREATE_SUSPENDED, &tid);
@@ -964,6 +954,8 @@ bool profilerStart(const ProfilerOptions& options, std::string* error) {
     return true;
 }
 
+#endif  // BRONZE_PROFILER_POSIX / WIN32
+
 bool profilerRunning() {
     std::lock_guard<std::mutex> lock(g_sessionMu);
     return g_session != nullptr;
@@ -981,15 +973,17 @@ bool profilerStop(const ProfilerStopOptions& options, ProfilerResult& out, std::
         return false;
     }
     s->stop.store(true, std::memory_order_release);
+#if BRONZE_PROFILER_WIN32
     ::WaitForSingleObject(s->thread, INFINITE);
     ::CloseHandle(s->thread);
+#else
+    s->thread.join();
+#endif
     s->c.durationMs = 1000.0 * double(qpcNow() - s->qpcStart) / double(s->qpcFreq);
     aggregate(s->c, options, out);
     delete s;
     return true;
 }
-
-#endif  // BRONZE_PROFILER_DARWIN / WIN32
 
 #endif  // BRONZE_PROFILER_SUPPORTED
 

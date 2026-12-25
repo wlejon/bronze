@@ -11,6 +11,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "runtime/profiler_internal.h"
 #include "runtime/symbolize.h"
@@ -41,6 +42,35 @@ struct Frame {
     uint64_t address;
     uint32_t row;
     bool internal;
+    uint32_t site;
+};
+
+// The paths of the samples, each distinct one once.
+class PathTable {
+public:
+    explicit PathTable(ProfilerResult& out) : out_(out) {}
+
+    // The path of `frames`, innermost first (never empty).
+    uint32_t pathOf(const std::vector<Frame>& frames) {
+        uint32_t at = kProfilerNoPath;
+        for (size_t f = frames.size(); f-- > 0;) {
+            const std::pair<uint32_t, uint64_t> key(at, (uint64_t(frames[f].row) << 32) | frames[f].site);
+            const auto [it, fresh] = nodes_.try_emplace(key, uint32_t(out_.paths.size()));
+            if (fresh) out_.paths.push_back({at, frames[f].row, frames[f].site});
+            at = it->second;
+        }
+        return at;
+    }
+
+private:
+    struct Hash {
+        size_t operator()(const std::pair<uint32_t, uint64_t>& k) const {
+            uint64_t h = (k.second ^ (uint64_t(k.first) << 17)) * 0x9E3779B97F4A7C15ull;
+            return size_t(h ^ (h >> 32));
+        }
+    };
+    ProfilerResult& out_;
+    std::unordered_map<std::pair<uint32_t, uint64_t>, uint32_t, Hash> nodes_;
 };
 
 // The samples by the lines they were at (ProfilerLineStack).
@@ -54,6 +84,7 @@ void aggregateLines(const Collected& c, const ProfilerStopOptions& options, Prof
     for (size_t i = 0; i < c.log.size();) {
         const uint64_t h = c.log[i++];
         const uint32_t frames = headerNative(h) + headerInterp(h);
+        ++i;  // the moment
         at.clear();
         for (uint32_t k = 0; k < frames; ++k, i += 2) {
             const uint32_t site = uint32_t(c.log[i + 1] >> 32);
@@ -82,6 +113,8 @@ void aggregate(Collected& c, const ProfilerStopOptions& options, ProfilerResult&
     out = ProfilerResult{};
     out.hz = c.hz;
     out.durationMs = c.durationMs;
+    out.passes = c.passes;
+    out.otherPasses = c.otherPasses;
     out.truncated = c.truncated;
     out.threads = c.threads;
     if (options.lines) aggregateLines(c, options, out);
@@ -148,18 +181,23 @@ void aggregate(Collected& c, const ProfilerStopOptions& options, ProfilerResult&
     std::vector<Frame> frames;
     std::unordered_set<uint32_t> seenRows;
     std::unordered_set<uint64_t> seenEdges;
+    PathTable paths(out);
+    if (options.paths) {
+        for (const Site& s : c.sites) out.sites.push_back({s.file, s.line});
+    }
     for (size_t i = 0; i < c.log.size();) {
         const uint64_t h = c.log[i++];
+        const uint64_t moment = c.log[i++];
         const uint32_t nNative = headerNative(h);
         const uint32_t nInterp = headerInterp(h);
         frames.clear();
         for (uint32_t k = 0; k < nNative; ++k, i += 2) {
             const uint32_t sym = static_cast<uint32_t>(c.log[i + 1]);
-            frames.push_back({c.log[i], symRow[sym], symInternal[sym]});
+            frames.push_back({c.log[i], symRow[sym], symInternal[sym], uint32_t(c.log[i + 1] >> 32)});
         }
         for (uint32_t k = 0; k < nInterp; ++k, i += 2) {
             const uint32_t sym = static_cast<uint32_t>(c.log[i + 1]);
-            frames.push_back({c.log[i], symRow[sym], false});
+            frames.push_back({c.log[i], symRow[sym], false, uint32_t(c.log[i + 1] >> 32)});
         }
         if (nInterp > 0) {
             std::stable_sort(frames.begin(), frames.end(),
@@ -169,6 +207,9 @@ void aggregate(Collected& c, const ProfilerStopOptions& options, ProfilerResult&
                      frames.end());
         if (frames.empty()) continue;
         ++out.samples;
+        if (options.paths) {
+            out.log.push_back({momentMs(h, moment), paths.pathOf(frames), headerThread(h), momentTag(moment)});
+        }
         out.functions[frames[0].row].self++;
         seenRows.clear();
         seenEdges.clear();
@@ -202,6 +243,7 @@ void aggregate(Collected& c, const ProfilerStopOptions& options, ProfilerResult&
         sorted.push_back(std::move(out.functions[r]));
     }
     out.functions = std::move(sorted);
+    for (ProfilerPath& p : out.paths) p.function = remap[p.function];
     for (const auto& [key, count] : edges) {
         ProfilerEdge e;
         e.caller = remap[uint32_t(key >> 32)];

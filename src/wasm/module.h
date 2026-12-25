@@ -59,6 +59,7 @@ using V128 = std::array<uint8_t, 16>;
 //   elem.drop                                     element segment
 //   memory.init data.drop                         data segment
 //   ref.null                   its type
+//   ref.is_null                operand type
 //   ref.func                                      function
 //   i32.const i64.const                                           value, sign-extended
 //   f32.const f64.const                                           bits

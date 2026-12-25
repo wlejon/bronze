@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 
 #include "runtime/value.h"
 
@@ -18,6 +19,15 @@ Value rtAtomicsNotify(Value viewVal, Value indexVal, Value countVal);
 
 // ECMA-262 25.4.3.15 Atomics.waitAsync(typedArray, index, value, timeout)
 Value rtAtomicsWaitAsync(Value viewVal, Value indexVal, Value expectedVal, Value timeoutVal);
+
+// The same table by address, for WebAssembly's memory.atomic.wait and notify.
+// The wait blocks while the aligned 4 or 8 bytes at `addr` are `expected`
+// (sign-extended), for `timeoutNs` or, if that is negative, until notified, and
+// services interrupts, so it may throw. 0 notified, 1 not equal, 2 timed out.
+// The caller keeps the memory alive.
+uint32_t rtAtomicsWaitAddress(const void* addr, uint32_t width, int64_t expected, int64_t timeoutNs);
+// How many waiters it woke, `count` at most.
+uint32_t rtAtomicsNotifyAddress(const void* addr, uint32_t count);
 
 // Settles any async waiters on the current thread that have been notified or
 // whose finite deadline has elapsed, enqueuing their promise reactions.
@@ -38,6 +48,10 @@ void rtWakeAllSyncAtomicsWaiters() noexcept;
 // on that thread is notified, so an idle Worker or event loop can wake at once.
 using AtomicsWaitWakeFn = void (*)(void* arg);
 void rtSetAtomicsWaitWakeCallback(AtomicsWaitWakeFn fn, void* arg) noexcept;
+// A call to that callback any thread may make for the calling thread, and one
+// that does nothing once the callback is replaced or the thread is gone. Empty
+// with no callback set.
+std::function<void()> rtAsyncWaker();
 
 // Remaining ms until the earliest finite Atomics.waitAsync deadline on the calling
 // thread, 0.0 if any async waiter is already ready/settling, or +infinity when none.

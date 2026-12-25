@@ -97,6 +97,8 @@ bronze_add_module(runtime
         builtin_generator.cpp
         builtin_async_generator.cpp
         microtask.cpp
+        background_task.cpp
+        wasm_hooks.cpp
         compartment.cpp
         host_interrupt.cpp
         promise.cpp

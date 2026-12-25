@@ -442,11 +442,22 @@ Value rtAtomicsWait(Value viewVal, Value indexVal, Value expectedVal, Value time
     const uint32_t width = target.isBigInt ? 8u : 4u;
     const void* addr = buf->data() + ta->byteOffset + static_cast<size_t>(target.index) * width;
     SharedBlockRetainer retain{rtFindSharedStore(buf->externalPtrBits)};
+    // parseTimeout has no deadline past 1e12 ms, so the product fits.
+    const int64_t timeoutNs = target.hasDeadline ? static_cast<int64_t>(target.timeoutMs * 1e6) : -1;
+    switch (rtAtomicsWaitAddress(addr, width, target.expected, timeoutNs)) {
+        case 0: return rtMakeString("ok");
+        case 1: return rtMakeString("not-equal");
+        default: return rtMakeString("timed-out");
+    }
+}
 
+uint32_t rtAtomicsWaitAddress(const void* addr, uint32_t width, int64_t expected, int64_t timeoutNs) {
+    // A deadline a century away is none, and could overflow the clock.
+    constexpr int64_t kLongestNs = int64_t{4'000'000'000'000'000'000};
+    const bool hasDeadline = timeoutNs >= 0 && timeoutNs < kLongestNs;
     const auto deadline =
-        target.hasDeadline ? Clock::now() + std::chrono::duration_cast<Clock::duration>(
-                                                std::chrono::duration<double, std::milli>(target.timeoutMs))
-                           : Clock::time_point::max();
+        hasDeadline ? Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(timeoutNs))
+                    : Clock::time_point::max();
 
     auto node = std::make_shared<WaiterNode>();
     node->kind = WaiterKind::Sync;
@@ -454,14 +465,8 @@ Value rtAtomicsWait(Value viewVal, Value indexVal, Value expectedVal, Value time
 
     WaitTable& wt = waitTable();
     std::unique_lock<std::mutex> lock(wt.mu);
-    if (loadSigned(addr, target.isBigInt) != target.expected) {
-        lock.unlock();
-        return rtMakeString("not-equal");
-    }
-    if (target.hasDeadline && target.timeoutMs <= 0.0) {
-        lock.unlock();
-        return rtMakeString("timed-out");
-    }
+    if (loadSigned(addr, width == 8) != expected) return 1;
+    if (hasDeadline && timeoutNs == 0) return 2;
 
     wt.queues[addr].push_back(node);
     struct QueueGuard {
@@ -481,10 +486,10 @@ Value rtAtomicsWait(Value viewVal, Value indexVal, Value expectedVal, Value time
             break;
         }
         const auto slice = Clock::now() + std::chrono::milliseconds(50);
-        const auto wakeAt = target.hasDeadline && deadline < slice ? deadline : slice;
+        const auto wakeAt = hasDeadline && deadline < slice ? deadline : slice;
         node->cv.wait_until(lock, wakeAt);
         if (node->notified.load(std::memory_order_acquire)) break;
-        if (target.hasDeadline && Clock::now() >= deadline) break;
+        if (hasDeadline && Clock::now() >= deadline) break;
         lock.unlock();
         rtServiceHostInterrupt();
         lock.lock();
@@ -495,7 +500,7 @@ Value rtAtomicsWait(Value viewVal, Value indexVal, Value expectedVal, Value time
     lock.unlock();
 
     if (terminated) rtServiceInterrupt();
-    return rtMakeString(woke ? "ok" : "timed-out");
+    return woke ? 0 : 2;
 }
 
 Value rtAtomicsNotify(Value viewVal, Value indexVal, Value countVal) {
@@ -522,13 +527,16 @@ Value rtAtomicsNotify(Value viewVal, Value indexVal, Value countVal) {
 
     const uint32_t width = target.isBigInt ? 8u : 4u;
     const void* addr = buf->data() + ta->byteOffset + static_cast<size_t>(target.index) * width;
+    return Value::fromDouble(static_cast<double>(rtAtomicsNotifyAddress(addr, count)));
+}
 
+uint32_t rtAtomicsNotifyAddress(const void* addr, uint32_t count) {
     WaitTable& wt = waitTable();
     std::vector<std::shared_ptr<WaiterNode>> toNotify;
     {
         std::lock_guard<std::mutex> lock(wt.mu);
         auto it = wt.queues.find(addr);
-        if (it == wt.queues.end()) return Value::fromDouble(0.0);
+        if (it == wt.queues.end()) return 0;
         auto& q = it->second;
         while (!q.empty() && toNotify.size() < count) {
             std::shared_ptr<WaiterNode> node = q.front();
@@ -547,7 +555,7 @@ Value rtAtomicsNotify(Value viewVal, Value indexVal, Value countVal) {
             if (node->wake->active && node->wake->fn) node->wake->fn(node->wake->arg);
         }
     }
-    return Value::fromDouble(static_cast<double>(toNotify.size()));
+    return static_cast<uint32_t>(toNotify.size());
 }
 
 Value rtAtomicsWaitAsync(Value viewVal, Value indexVal, Value expectedVal, Value timeoutVal) {
@@ -677,6 +685,14 @@ void rtSetAtomicsWaitWakeCallback(AtomicsWaitWakeFn fn, void* arg) noexcept {
         h->active = true;
         t_asyncWake = std::move(h);
     }
+}
+
+std::function<void()> rtAsyncWaker() {
+    if (!t_asyncWake) return {};
+    return [handle = t_asyncWake] {
+        std::lock_guard<std::mutex> lock(handle->mu);
+        if (handle->active && handle->fn) handle->fn(handle->arg);
+    };
 }
 
 double rtNextAsyncAtomicsTimeoutMs() noexcept {

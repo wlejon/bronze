@@ -31,6 +31,7 @@ struct Sym {
 
 // One sample in the log:
 //   header  (relMs << 32) | (threadIndex << 16) | (nativeCount << 8) | interpCount
+//   moment  (tag << 32) | microseconds past relMs
 //   nativeCount x (sp, sym)      innermost first
 //   interpCount x (address, sym) innermost first
 // A frame's sym word has the source line it is at in its upper half: an index
@@ -41,6 +42,13 @@ inline uint64_t packHeader(uint64_t relMs, uint32_t thread, uint32_t nNative, ui
 inline uint32_t headerThread(uint64_t h) { return uint32_t(h >> 16) & 0xFFFF; }
 inline uint32_t headerNative(uint64_t h) { return uint32_t(h >> 8) & 0xFF; }
 inline uint32_t headerInterp(uint64_t h) { return uint32_t(h) & 0xFF; }
+inline uint64_t packMoment(double relMs, uint32_t tag) {
+    return (uint64_t(tag) << 32) | uint32_t((relMs - double(uint64_t(relMs))) * 1000.0);
+}
+inline double momentMs(uint64_t header, uint64_t moment) {
+    return double(header >> 32) + double(uint32_t(moment)) / 1000.0;
+}
+inline uint32_t momentTag(uint64_t moment) { return uint32_t(moment >> 32); }
 
 struct Site {
     std::string file;
@@ -50,6 +58,8 @@ struct Site {
 struct Collected {
     uint32_t hz = 0;
     double durationMs = 0;
+    uint64_t passes = 0;
+    uint64_t otherPasses = 0;
     bool truncated = false;
     std::vector<uint64_t> log;
     std::vector<Sym> syms;

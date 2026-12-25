@@ -35,6 +35,8 @@ void rtEnqueueThenableJob(Value promise, Value thenable, Value thenFn);
 bool rtMicrotasksPending();
 bool rtWebTimersPending();
 void rtRunDueWebTimers();
+// Until the soonest web timer is due, 0 when it is; infinity with none set.
+double rtNextWebTimerMs();
 
 // Run jobs in FIFO order until none remain — jobs enqueued by jobs included —
 // then report every still-parked rejection. Idempotent when the queue is

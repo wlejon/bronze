@@ -31,8 +31,14 @@
 // dispatch loop, so a function the interpreter runs is billed for its
 // bytecode while a runtime helper it calls is billed to the helper.
 //
-// Windows x64 only; elsewhere start() reports that it is unsupported.
+// Each sample also keeps when it was taken and, for the main thread, the
+// host's tag at that moment (ProfilerOptions::tag: which part of its frame it
+// is in), so a stop with `paths` can give back every sample with its call path.
+//
+// Windows x64, Linux x64 and arm64 macOS; elsewhere start() reports that it
+// is unsupported.
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -57,6 +63,12 @@ struct ProfilerOptions {
     // Every other thread of the process too (compile workers, audio, the
     // host's), reported as kind "other".
     bool processThreads = false;
+    // How often those are looked at, when less often than `hz` (0: as often).
+    // There may be dozens, mostly asleep, and each is stopped for its sample.
+    uint32_t otherHz = 0;
+    // Read with each sample of a main thread, and kept with it
+    // (ProfilerSample::tag). Outlives the profile. Null: every tag is 0.
+    const std::atomic<uint32_t>* tag = nullptr;
 };
 
 struct ProfilerStopOptions {
@@ -66,6 +78,8 @@ struct ProfilerStopOptions {
     // Per function (functions, edges, text). Without them nothing is
     // symbolized, and any thread may stop.
     bool functions = true;
+    // Every sample with its call path (paths, sites, log). Needs `functions`.
+    bool paths = false;
     // Per source line (lineStacks), of the files this accepts; none when empty.
     std::function<bool(std::string_view file)> lines;
 };
@@ -109,15 +123,39 @@ struct ProfilerThread {
     uint64_t samples = 0;
 };
 
+// A call path is a node and its parents out to the thread's first frame. A
+// function called from two lines of its caller has a node for each.
+inline constexpr uint32_t kProfilerNoPath = UINT32_MAX;
+struct ProfilerPath {
+    uint32_t parent = kProfilerNoPath;  // index into paths, always a lower one
+    uint32_t function = 0;              // index into functions
+    uint32_t site = 0;                  // index into sites: the JS line it is at, 0 for none
+};
+
+struct ProfilerSample {
+    double timeMs = 0;    // since the start
+    uint32_t path = 0;    // index into paths: the innermost frame
+    uint32_t thread = 0;  // index into threads
+    uint32_t tag = 0;     // ProfilerOptions::tag, on a main thread
+};
+
 struct ProfilerResult {
     uint32_t hz = 0;
     double durationMs = 0;
+    // Times the sampler looked at its threads. A pass that overruns delays the
+    // next, so a sample stands for durationMs / passes, not for 1 / hz.
+    uint64_t passes = 0;
+    uint64_t otherPasses = 0;  // of those, the ones that took in kind "other" (otherHz)
     uint64_t samples = 0;
     bool truncated = false;
     std::vector<ProfilerFunction> functions;  // by self, then total, descending
     std::vector<ProfilerEdge> edges;          // by count, descending
     std::vector<ProfilerThread> threads;
     std::vector<ProfilerLineStack> lineStacks;  // by count, descending
+    // With ProfilerStopOptions::paths.
+    std::vector<ProfilerPath> paths;
+    std::vector<ProfilerLine> sites;  // [0] is no line
+    std::vector<ProfilerSample> log;  // in the order taken
     std::string text;
 };
 

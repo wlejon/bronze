@@ -140,4 +140,15 @@ BRONZE_EMBED_API double dateValue(Value date) noexcept;
 // A fresh Date holding `t`. ALLOCATES.
 BRONZE_EMBED_API Value newDate(double t);
 
+// ---- MessagePort ------------------------------------------------------------
+
+// A brand check, and whether a transfer has already detached the port.
+// Allocate nothing.
+BRONZE_EMBED_API bool isMessagePort(Value v) noexcept;
+BRONZE_EMBED_API bool isDetachedMessagePort(Value v) noexcept;
+// The transfer steps of a port: a fresh port entangled with `port`'s peer and
+// holding its queued messages, `port` left detached. What a host keeps on this
+// thread to carry the port's messages to another one. ALLOCATES.
+BRONZE_EMBED_API Value takeMessagePort(Value port);
+
 }  // namespace bronze::embed::clone
