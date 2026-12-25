@@ -1,7 +1,7 @@
 // The Proxy exotic object's internal methods (ECMA-262 10.5), plus the
-// constructor and 28.2.2.1's revocable pair. The receiver-generic
-// Array.prototype methods a proxy over an ARRAY needs are the other half and
-// live in proxy_array.cpp.
+// constructor and 28.2.2.1's revocable pair. An array's methods read through a
+// proxy are Array.prototype's own, which take any receiver and so go through
+// the traps element by element (builtin_array_mutators.cpp).
 //
 // Two rules run through everything here.
 //
@@ -297,11 +297,9 @@ Value rtProxyGet(Value proxyVal, Value keyVal, Value receiver) {
         // `this`, so a built-in accessor that wants its own kind of object —
         // a typed array's `length`, a Map's `size` — refuses a proxy as the
         // spec has it, and a user getter sees the proxy it was read through.
-        Value forwarded =
-            receiverRoot.get().rawBits() == targetRoot.get().rawBits()
-                ? Value(bronze_elem_get(targetRoot.get().rawBits(), keyRoot.get().rawBits()))
-                : rtGetWithReceiver(targetRoot, keyRoot, receiverRoot);
-        return rtProxyAdaptArrayMember(targetRoot, keyRoot, forwarded);
+        return receiverRoot.get().rawBits() == targetRoot.get().rawBits()
+                   ? Value(bronze_elem_get(targetRoot.get().rawBits(), keyRoot.get().rawBits()))
+                   : rtGetWithReceiver(targetRoot, keyRoot, receiverRoot);
     }
     Rooted<Value> trapRoot{trap};
     rtProxyTrapKey(keyRoot);

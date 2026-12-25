@@ -1,6 +1,7 @@
 #include "wasm/compile/compile.h"
 
 #include "abi/bronze_abi.h"
+#include "wasm/compile/frames.h"
 #include "wasm/compile/jit.h"
 #include "wasm/compile/lower.h"
 #include "wasm/compile/thunks.h"
@@ -62,6 +63,7 @@ public:
         out->code_.assign(m.functions.size(), nullptr);
         out->tailCode_.assign(m.functions.size(), nullptr);
         ModuleCompiler(*out, options).run();
+        out->frames_ = std::make_unique<const CodeFrames>(*out, out->engines_);
         return out;
     }
 

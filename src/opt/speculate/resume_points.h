@@ -8,8 +8,8 @@
 // index)`: the values the code from there on needs, ascending by id
 // (opt/core liveness.h). Every query is answered from G before any point is
 // inserted, so the indices and the liveness are G's own; the points then go
-// in back to front in each block, which keeps the indices of the ones still
-// to place valid. Two guards that resume at one location share one point.
+// into each block in one pass over it. Two guards that resume at one location
+// share one point.
 //
 // A location may hold two points: the ordinary one and an OPTIMISTIC one
 // (il_op.h kResumeOptimistic), which only the optimistic copy S+ leaves for

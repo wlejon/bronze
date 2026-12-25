@@ -125,24 +125,13 @@ double timeValueOfFields(RootedArgs& args, bool local) {
 
 uint64_t dateConstructor(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     ensureDateIntrinsics();
-    RootedArgs args(argc, argv);
     // 21.4.2.2: called as a FUNCTION, `Date` ignores every argument and answers
     // the current time as a String — the same bytes `toString` would produce.
     // It is not `new Date(...).toString()`: the arguments are not even read.
     if (!builtByNew(Value(thisBits))) {
         return rtMakeString(dt::dateTimeString(nowMs())).rawBits();
     }
-
-    double tv = 0.0;
-    if (argc == 0) {
-        tv = nowMs();
-    } else if (argc == 1) {
-        Rooted<Value> arg{args[0]};
-        tv = dt::timeClip(timeValueOfArgument(arg));
-    } else {
-        tv = timeValueOfFields(args, /*local=*/true);
-    }
-    return rtMakeDateObject(tv).rawBits();
+    return rtConstructDate(argc, argv).rawBits();
 }
 
 // ---- the statics (21.4.3) ---------------------------------------------------
@@ -449,6 +438,20 @@ void rtDateSetTimeValue(Value self, double t) {
 Value rtDateConstructor() {
     ensureDateIntrinsics();
     return g_dateCtor;
+}
+
+Value rtConstructDate(uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    double tv = 0.0;
+    if (argc == 0) {
+        tv = nowMs();
+    } else if (argc == 1) {
+        Rooted<Value> arg{args[0]};
+        tv = dt::timeClip(timeValueOfArgument(arg));
+    } else {
+        tv = timeValueOfFields(args, /*local=*/true);
+    }
+    return rtMakeDateObject(tv);
 }
 
 bool rtIsDateConstructor(Value fn) {

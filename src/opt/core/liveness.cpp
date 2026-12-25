@@ -264,11 +264,40 @@ bool Liveness::test(const Bits& bits, BlockId b, ValueId v) const {
     return (bits[b * words_ + (v >> 6)] >> (v & 63)) & 1;
 }
 
-std::vector<ValueId> Liveness::liveBefore(const il::Function& fn, BlockId b, size_t index) const {
-    std::vector<uint64_t> live(out_.begin() + static_cast<std::ptrdiff_t>(b * words_),
-                               out_.begin() + static_cast<std::ptrdiff_t>((b + 1) * words_));
+void Liveness::markBlock(const il::Function& fn, BlockId b) const {
+    // At most this many sets are kept, whatever the block's length.
+    constexpr size_t kMaxMarks = 128;
     const auto& insts = fn.blocks[b].instructions;
-    for (size_t i = insts.size(); i > index; --i) stepBack(live.data(), fn, insts[i - 1], needed_);
+    marks_.block = b;
+    marks_.count = insts.size();
+    marks_.stride = std::max<size_t>(64, insts.size() / kMaxMarks + 1);
+    marks_.sets.assign((insts.size() / marks_.stride + 1) * words_, 0);
+    Bits live(out_.begin() + static_cast<std::ptrdiff_t>(b * words_),
+              out_.begin() + static_cast<std::ptrdiff_t>((b + 1) * words_));
+    for (size_t i = insts.size(); i > 0; --i) {
+        if (i % marks_.stride == 0) {
+            std::copy(live.begin(), live.end(),
+                      marks_.sets.begin() + static_cast<std::ptrdiff_t>(i / marks_.stride * words_));
+        }
+        stepBack(live.data(), fn, insts[i - 1], needed_);
+    }
+}
+
+std::vector<ValueId> Liveness::liveBefore(const il::Function& fn, BlockId b, size_t index) const {
+    const auto& insts = fn.blocks[b].instructions;
+    size_t from = insts.size();
+    const uint64_t* set = out_.data() + b * words_;
+    if (insts.size() - std::min(index, insts.size()) > 64) {
+        if (marks_.block != b || marks_.count != insts.size()) markBlock(fn, b);
+        // The first mark at or after `index`; mark 0 is never written.
+        const size_t mark = std::max<size_t>(1, (index + marks_.stride - 1) / marks_.stride);
+        if (mark * marks_.stride <= insts.size()) {
+            from = mark * marks_.stride;
+            set = marks_.sets.data() + mark * words_;
+        }
+    }
+    Bits live(set, set + words_);
+    for (size_t i = from; i > index; --i) stepBack(live.data(), fn, insts[i - 1], needed_);
     std::vector<ValueId> out;
     for (size_t w = 0; w < words_; ++w) {
         uint64_t word = live[w];

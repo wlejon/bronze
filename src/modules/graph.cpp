@@ -18,6 +18,7 @@
 #include "modules/resolve.h"
 #include "modules/wasm_file.h"
 #include "parse/parser.h"
+#include "parse/with_scope.h"
 
 namespace bronze::modules {
 
@@ -374,7 +375,7 @@ public:
             reading.hasTokens = false;
             if (sink.hasErrors()) return std::unique_ptr<ast::Module>();
             Parser parser(std::move(tokens), sink, file->id);
-            parser.setSourceOptions(reading.source, &buffer);
+            parser.setSourceOptions(reading.source, &buffer).setKeepsWithNames(options_.debugScripts != nullptr);
             if (file->id == 0) parser.setClassicScriptMarker(options_.classicScriptMarker);
             return parser.parseModule(file->displayName, forceStrict);
         };
@@ -456,7 +457,7 @@ private:
                               file.id == 0, keep, diags_);
         if (diags_.hasErrors()) return false;
         Parser parser(std::move(tokens), diags_, file.id);
-        parser.setSourceOptions(source, &buffer);
+        parser.setSourceOptions(source, &buffer).setKeepsWithNames(options_.debugScripts != nullptr);
         file.ast = parser.parseModule(file.displayName);
         if (!file.ast || diags_.hasErrors()) return false;
         file.ast->strict = true;
@@ -464,6 +465,11 @@ private:
     }
 
     bool addFile(std::unique_ptr<ModuleFile> file, const std::string& key, uint16_t& outId) {
+        // Left open by the parser while the debugger's calls were written in.
+        if (file->ast->hasOpenWith) {
+            with_scope::resolveNames(file->ast->body, file->ast->strict, file->id);
+            file->ast->hasOpenWith = false;
+        }
         for (const auto& stmt : file->ast->body) {
             if (const auto* imp = dynamic_cast<const ast::ImportDecl*>(stmt.get())) {
                 file->imports.push_back(imp);

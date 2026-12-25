@@ -37,6 +37,7 @@
 #include "runtime/value.h"
 #include "runtime/wasm_hooks.h"
 #include "runtime/weak_ref.h"
+#include "runtime/with_scope.h"
 
 namespace bronze::runtime {
 
@@ -145,6 +146,8 @@ bool rtResolveBuiltinGlobal(const std::string& keyStr, Value& out) {
     } else if (Value moduleIntrinsic = rtModuleRegistryIntrinsic(keyStr);
                moduleIntrinsic.isObject()) {
         out = moduleIntrinsic;
+    } else if (Value withIntrinsic = rtWithIntrinsic(keyStr); withIntrinsic.isObject()) {
+        out = withIntrinsic;
     } else {
         return false;
     }

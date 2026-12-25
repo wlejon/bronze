@@ -62,6 +62,31 @@ TEST_CASE("printing and assembling again gives the same text") {
     CHECK(first.find("offset=4 align=4") != std::string::npos);
 }
 
+TEST_CASE("the older exception instructions, folded and flat") {
+    const std::vector<uint8_t> folded = wat::assemble(R"((tag $e (param i32))
+      (func (result i32)
+        (try $t (result i32)
+          (do (try (do (throw $e (i32.const 1))) (delegate $t)) (i32.const 2))
+          (catch $e)
+          (catch_all (rethrow $t)))))");
+    const std::vector<uint8_t> flat = wat::assemble(R"((tag $e (param i32))
+      (func (result i32)
+        try $t (result i32)
+          try
+            i32.const 1
+            throw $e
+          delegate $t
+          i32.const 2
+        catch $e
+        catch_all
+          rethrow $t
+        end))");
+    CHECK(folded == flat);
+    const std::string text = wat::disassemble(folded);
+    CHECK(wat::disassemble(wat::assemble(text)) == text);
+    CHECK(refusal("(func catch_all end)") == "unexpected token catch_all");
+}
+
 TEST_CASE("declared types print with the indices they have") {
     // The second group is the first again: its own indices must stay.
     const char* source = R"((module

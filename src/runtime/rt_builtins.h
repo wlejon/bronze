@@ -40,12 +40,15 @@ Value rtGlobalThisObject();
 Value rtReflectNamespace();
 Value rtDisposableConstructor(const std::string& name);
 // `Date` (builtin_date.cpp). The constructor object for the global ladder, its
-// identity for the `extends` refusal, and the two questions the printing paths
-// ask: is this a Date, and what does one print as. The BRAND itself and the
-// instance's internal slots are builtin_date_internal.h's, because only the two
-// Date translation units may read them.
+// identity and its construction for a subclass's `super()` (native_base.h), and
+// the two questions the printing paths ask: is this a Date, and what does one
+// print as. The BRAND itself and the instance's internal slots are
+// builtin_date_internal.h's, because only the two Date translation units may
+// read them.
 Value rtDateConstructor();
 bool rtIsDateConstructor(Value fn);
+// 21.4.2.1 with NewTarget present: a Date on %Date.prototype%.
+Value rtConstructDate(uint32_t argc, const uint64_t* argv);
 // True — with `out` filled — for a Date. Neither allocates a JS value nor runs
 // user code, which is what lets `console.log`'s inspect walk (whose whole
 // contract is that it cannot move the heap) ask.

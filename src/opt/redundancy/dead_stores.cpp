@@ -59,6 +59,16 @@ bool overwrittenBeforeRead(const std::vector<il::Instruction>& insts, size_t i, 
     return false;
 }
 
+// A store whose ONLY effect is a keyed write of one location class: what the
+// walks below look at. One that also throws, calls or orders against output is
+// kept whatever follows.
+bool isPlainKeyedStore(const il::Instruction& inst) {
+    const il::Effects e = il::effectsOf(inst);
+    if (e.throws || e.callsUnknown || e.observableOrder || e.barrier || e.allocates || e.writes.empty()) return false;
+    const Access store = writeOf(inst, e);
+    return store.where.place != Place::None && std::popcount(store.locs.bits()) == 1;
+}
+
 bool isDeadRemovableAlloc(il::Op op) {
     return op == il::Op::CreateThis || op == il::Op::CreateObject || op == il::Op::CreateArray ||
            op == il::Op::ObjectLiteral || op == il::Op::ArrayLiteral;
@@ -156,13 +166,11 @@ std::vector<uint8_t> exitOnlyBlocks(const il::Function& fn, const Cfg& cfg) {
 // `S` is overwritten by a later same-location store along a single-entry chain
 // whose only side branches are single-predecessor exit-only (`Leave`) blocks,
 // sink `S` into each crossed cold exit block and remove `S` from the hot path.
-bool sinkGuardedOverwrittenSlotStores(JobContext& ctx) {
+//
+// The four analyses are of the function as it is now.
+bool sinkGuardedOverwrittenSlotStores(JobContext& ctx, const Cfg& cfg, const DomTree& dom, const DefUse& defs,
+                                      const AliasInfo& alias) {
     il::Function& fn = ctx.fn;
-    if (!fn.isSpeculated() || fn.blocks.empty()) return false;
-    const Cfg cfg(fn);
-    const DomTree dom(cfg);
-    const DefUse defs(fn);
-    const AliasInfo alias(fn, &dom, ctx.moduleAlias);
     const std::vector<uint8_t> exit = exitOnlyBlocks(fn, cfg);
 
     std::vector<std::vector<uint8_t>> removeStore(fn.blocks.size());
@@ -314,7 +322,20 @@ bool sinkGuardedOverwrittenSlotStores(JobContext& ctx) {
 
 bool runDeadStores(JobContext& ctx) {
     il::Function& fn = ctx.fn;
-    if (fn.blocks.empty()) return false;
+    // Most functions have nothing here to remove: no analysis for those.
+    bool anyStore = false;
+    bool anySlotStore = false;
+    bool anyLeave = false;
+    bool anyAlloc = false;
+    for (const il::Block& block : fn.blocks) {
+        for (const il::Instruction& inst : block.instructions) {
+            anySlotStore |= inst.op == il::Op::SlotStore;
+            anyLeave |= inst.op == il::Op::Leave;
+            anyAlloc |= isDeadRemovableAlloc(inst.op);
+            anyStore = anyStore || isPlainKeyedStore(inst);
+        }
+    }
+    if (!anyStore && !anyAlloc) return false;
     const Cfg cfg(fn);
     const DomTree dom(cfg);
     const DefUse defs(fn);
@@ -322,7 +343,7 @@ bool runDeadStores(JobContext& ctx) {
     FactEnv facts;
     std::vector<std::vector<uint8_t>> dead(fn.blocks.size());
     bool anyBlocks = false;
-    walkWithFacts(fn, cfg, dom, defs, facts, [&](BlockId b, FactEnv& env) {
+    if (anyStore) walkWithFacts(fn, cfg, dom, defs, facts, [&](BlockId b, FactEnv& env) {
         const auto& insts = fn.blocks[b].instructions;
         for (size_t i = 0; i < insts.size(); ++i) {
             const il::Instruction& inst = insts[i];
@@ -361,7 +382,17 @@ bool runDeadStores(JobContext& ctx) {
             changed = true;
         }
     }
-    const bool sunk = sinkGuardedOverwrittenSlotStores(ctx);
+    // A store is sunk into exits that leave, past a branch.
+    bool sunk = false;
+    if (fn.isSpeculated() && anySlotStore && anyLeave) {
+        if (!anyBlocks) {
+            sunk = sinkGuardedOverwrittenSlotStores(ctx, cfg, dom, defs, alias);
+        } else {
+            const DefUse freshDefs(fn);
+            const AliasInfo freshAlias(fn, &dom, ctx.moduleAlias);
+            sunk = sinkGuardedOverwrittenSlotStores(ctx, cfg, dom, freshDefs, freshAlias);
+        }
+    }
     changed |= sunk;
     if (sunk) {
         const AliasInfo freshAlias(fn, nullptr, ctx.moduleAlias);

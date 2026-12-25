@@ -161,6 +161,30 @@ TEST_CASE("exception handlers name their targets") {
     CHECK(d.body.controls[1].endReachable);
 }
 
+TEST_CASE("the older exception instructions come out as a try_table") {
+    // try; nop; catch_all; br 0; end. Labels count the try alone.
+    const Decoded d = decode(wasm({kVoidType, kOneFunction,
+                                   code({0x00, 0x06, 0x40, 0x01, 0x19, 0x0C, 0x00, 0x0B, 0x0B})}));
+    CHECK((ops(d.body) == std::vector<Op>{Op::Block, Op::Block, Op::TryTable, Op::End, Op::Br, Op::End, Op::Br,
+                                          Op::End, Op::End}));
+    REQUIRE(d.body.catches.size() == 1u);
+    CHECK(d.body.catches[0].target == 2u);
+    CHECK(d.body.code[6].index == 1u);
+
+    const auto refusal = [](const Bytes& body) { return errorOf(wasm({kVoidType, kOneFunction, code(body)})); };
+    const auto says = [&](const Bytes& body, const char* what) {
+        return refusal(body).find(what) != std::string::npos;
+    };
+    CHECK(says({0x00, 0x19, 0x0B}, "catch-all does not match a try"));
+    CHECK(says({0x00, 0x06, 0x40, 0x19, 0x19, 0x0B, 0x0B}, "catch-all already present for try"));
+    CHECK(says({0x00, 0x06, 0x40, 0x07, 0x00, 0x0B, 0x0B}, "Invalid tag index: 0"));
+    CHECK(says({0x00, 0x06, 0x40, 0x09, 0x00, 0x19, 0x0B, 0x0B}, "rethrow not targeting catch or catch-all"));
+    CHECK(says({0x00, 0x06, 0x40, 0x18, 0x01, 0x0B}, "invalid branch depth: 1"));
+    CHECK(says({0x00, 0x18, 0x00, 0x0B}, "delegate does not match a try"));
+    // The local a rethrow uses is not the program's to name.
+    CHECK(says({0x00, 0x06, 0x40, 0x19, 0x20, 0x00, 0x09, 0x00, 0x0B, 0x0B}, "invalid local index: 0"));
+}
+
 TEST_CASE("vector and 64-bit memory instructions") {
     const auto load = [](uint8_t constOp) {
         return wasm({kVoidType, kOneFunction, section(5, {0x01, 0x04, 0x01}),

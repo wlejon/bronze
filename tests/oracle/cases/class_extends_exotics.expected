@@ -1,0 +1,36 @@
+2020-02-29 day 1582934400000
+true true true
+Day [object Date] tag
+"2020-02-29T00:00:00.000Z" true true
+2021-03-04 86400000 number
+later 1970-01-01 true day true
+2024-02-29 true string
+ADA! a 3 d ada adax
+true true object true
+0,1,2 a-d-a {"n":"ada"} true
+0 A [object String]
+TypeError 3 1
+13.5 12.5m 12.50 m true true 9007199254740991
+true false truthy true
+true true true false
+E_Error why 7 true true true true Error: why
+E_TypeError why 7 true true true true TypeError: why
+E_RangeError why 7 true true true true RangeError: why
+E_SyntaxError why 7 true true true true SyntaxError: why
+E_EvalError why 7 true true true true EvalError: why
+E_URIError why 7 true true true true URIError: why
+E_ReferenceError why 7 true true true true ReferenceError: why
+3 several true true
+Date hello [object Date] true false
+String hello [object String] true false
+Number hello [object Number] true false
+Boolean hello [object Boolean] true false
+Map hello [object Object] true false
+5
+ab
+true
+1970 true
+TypeError
+true
+TypeError
+true true

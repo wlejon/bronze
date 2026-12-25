@@ -7,6 +7,7 @@
 #include "ast/queries.h"
 #include "parse/parser.h"
 #include "parse/parser_ts_rewrite.h"
+#include "parse/with_scope.h"
 
 namespace bronze {
 
@@ -127,6 +128,11 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
     }
     if (bindsUndefined_ && !ts_rewrite::bindUndefinedReferences(mod->body, diags_)) return nullptr;
     rebindableFunctionsToVars(mod->body);
+    mod->hasOpenWith = withOrdinal_ > 0;
+    if (mod->hasOpenWith && !keepsWithNames_) {
+        with_scope::resolveNames(mod->body, mod->strict, fileId_);
+        mod->hasOpenWith = false;
+    }
     insertDecoratorImport(*mod);
     insertJsxImports(*mod);
     return mod;
@@ -359,17 +365,9 @@ bool Parser::parseStatement(std::vector<StmtPtr>& out) {
         blk->stmts = std::move(stmts);
         return one(out, std::move(blk));
     }
-    // `with (o) stmt`. Not a keyword in bronze's lexer, so without this it
-    // parsed as a CALL of a variable named `with` followed by a block, and a
-    // program that used it got a wrong answer rather than a diagnostic.
-    // ECMA-262 14.11.1 makes it an early SyntaxError in strict code; bronze has
-    // not built its object environment record in either mode, so both readings
-    // are named errors and the strict one cites the rule.
     if (check(TokenKind::Identifier) && peek().text == "with" &&
         peek(1).kind == TokenKind::LParen) {
-        error(strict_ ? "strict mode: the 'with' statement is not allowed (ECMA-262 14.11.1)"
-                      : "unsupported construct: the 'with' statement");
-        return false;
+        return one(out, parseWith());
     }
     // `name:` at the head of a statement is a label and can be nothing else —
     // no expression statement begins with an identifier followed by a colon,
@@ -704,6 +702,26 @@ StmtPtr Parser::parseTry() {
     }
     stmt->span.end = peek().span.begin;
     return stmt;
+}
+
+// `with (object) statement`. A keyword only here, at the head of a statement,
+// so a name of that spelling is an ordinary one everywhere else. An early
+// SyntaxError in strict code (ECMA-262 14.11.1).
+StmtPtr Parser::parseWith() {
+    if (strict_) {
+        error("strict mode: the 'with' statement is not allowed (ECMA-262 14.11.1)");
+        return nullptr;
+    }
+    const Span span = advance().span;
+    if (!expect(TokenKind::LParen, "'(' after 'with'")) return nullptr;
+    ExprPtr object = parseExpr();
+    if (!object) return nullptr;
+    if (!expect(TokenKind::RParen, "')' after the object of 'with'")) return nullptr;
+    std::vector<StmtPtr> body = parseBlockOrSingleStmt();
+    if (diags_.hasErrors()) return nullptr;
+    const std::string ordinal = std::to_string(withOrdinal_++);
+    return with_scope::makeStatement(std::move(object), std::move(body),
+                                     fileId_ == 0 ? ordinal : std::to_string(fileId_) + "." + ordinal, span);
 }
 
 StmtPtr Parser::parseThrow() {

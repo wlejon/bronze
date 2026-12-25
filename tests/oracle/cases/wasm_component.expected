@@ -1,0 +1,31 @@
+echo "héllo ✓"
+echo nothing ""
+all {"color":"green","marks":{"aB":true,"c":false},"shape":{"tag":"number","val":1.5},"name":{"tag":"some"},"outcome":{"tag":"err","val":"no"},"pair":[255,"-3n"],"nums":[1,65535],"words":["a","","ü"],"letter":"é","ratio":0.1}
+letter 2
+two letters TypeError: "ab" is not one character
+color "red"
+no color TypeError: expected one of red, green, not blue
+long "-5n"
+join ["0n","1069547520n","7n"]
+nested "z"
+true Counter 41 0
+1
+disposed of TypeError: the resource was given away or disposed of
+my:pkg/things@1.2.0 instance,log func run
+missing LinkError: component: the import "my:pkg/things@1.2.0" was not given
+log hi
+dropped
+ok 7
+log hi
+dropped
+err 1004
+log hi
+thrown RangeError: mine
+after a trap RuntimeError: the component instance trapped earlier and cannot be called
+log hi
+a promise TypeError: "my:pkg/things@1.2.0" "[method]thing.get" answered with a promise, for which the component must be instantiated with { suspends: true }
+log hi
+dropped
+8
+fd 1 "hello\n"
+exit code 0

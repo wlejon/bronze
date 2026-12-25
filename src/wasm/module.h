@@ -16,7 +16,7 @@
 // A WebAssembly module decoded from its binary form and validated: the 2.0
 // core (multi-value, reference types, bulk memory, sign extension, saturating
 // conversions, 128-bit SIMD) with threads and atomics, tail calls, exception
-// handling (tags, try_table, exnref), typed references and garbage collection
+// handling (tags, try_table, exnref, and the older try and catch), typed references and garbage collection
 // (structs, arrays, i31, casts, recursion groups), memory64 with 64-bit tables,
 // several memories, relaxed SIMD, and constant expressions with integer
 // arithmetic and any earlier immutable global.
@@ -109,7 +109,8 @@ struct Control {
     bool endReachable = false;
     uint32_t parent = kNoIndex;
     // The nearest TryTable whose handlers cover the construct's body (the
-    // construct itself for a TryTable). The next one out is
+    // construct itself for a TryTable; one further out for a `try` that
+    // delegates to it). The next one out is
     // controls[controls[t].parent].tryScope.
     uint32_t tryScope = kNoIndex;
     // Indices into FunctionBody::code. `begin` is 0 for the Function, which has
@@ -168,11 +169,16 @@ struct LocalWrite {
 //
 // The body ends with the End of controls[0], the Function, which returns the
 // results; a branch to controls[0] returns too.
+//
+// The older exception instructions (try, catch, catch_all, rethrow, delegate)
+// are never here: function_legacy.cpp gives them as blocks and a try_table.
 struct FunctionBody {
     uint32_t function = kNoIndex;
     uint32_t type = kNoIndex;
     uint32_t paramCount = 0;
-    std::vector<ValType> locals;  // the parameters, then the declared locals
+    // The parameters, then the declared locals, then those that keep what a
+    // `rethrow` throws again.
+    std::vector<ValType> locals;
     std::vector<Instr> code;
     std::vector<Control> controls;  // in order of `begin`
     std::vector<uint32_t> branchTargets;  // br_table's, as control indices
@@ -180,6 +186,7 @@ struct FunctionBody {
     std::vector<LocalWrite> localWrites;  // each local.set and local.tee, in code order
     std::vector<V128> v128s;
     std::deque<ValType> blockTypes;  // results of controls that no type index gives
+    std::deque<std::vector<ValType>> blockLists;  // the same, of more than one
     uint32_t maxHeight = 0;          // of the operand stack
     bool hasCalls = false;   // of any kind, tail calls included
     bool usesMemory = false;

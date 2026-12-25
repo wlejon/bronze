@@ -101,8 +101,15 @@ public:
     FileInfo info() const;
     // Null leaves a time as it is.
     void setTimes(const uint64_t* accessed, const uint64_t* modified);
+    // Where the open file is, by the system's own account. Empty where the
+    // system has none to give.
+    std::filesystem::path place() const;
 
 private:
+    // NotCapable unless the file is where its path said: a folder on the way
+    // may have been replaced by a link since the path was resolved.
+    void requirePlace(const std::filesystem::path& expected) const;
+
     static constexpr intptr_t kNone = -1;
     intptr_t handle_ = kNone;
     bool owned_ = false;
@@ -118,8 +125,18 @@ std::vector<DirectoryEntry> listDirectory(const std::filesystem::path& folder);
 
 // The place `guest` names below `root`, which need not exist. `..` and symbolic
 // links are followed here, one component at a time, and may not leave the root:
-// NotCapable. The last component is followed only with `followLast`.
+// NotCapable. The last component is followed only with `followLast`. What exists
+// is named as the system names it, not by a short name or in another case.
 std::filesystem::path resolveBelow(const std::filesystem::path& root, std::string_view guest, bool followLast);
+// The last component of a path that exists, as its folder lists it.
+std::filesystem::path trueName(const std::filesystem::path& path);
+// Whether two canonical paths are one.
+bool samePlace(const std::filesystem::path& a, const std::filesystem::path& b);
+// NotCapable when a canonical path of a folder now leads elsewhere, a link
+// having taken the place of a folder on it.
+void requireUnmoved(const std::filesystem::path& folder);
+// NotCapable when a link of this target at `made` would lead out of `root`.
+void requireTargetBelow(const std::filesystem::path& root, const std::filesystem::path& made, std::string_view target);
 
 void makeDirectory(const std::filesystem::path& path);
 void removeDirectory(const std::filesystem::path& path);

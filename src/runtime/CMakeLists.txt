@@ -160,6 +160,7 @@ bronze_add_module(runtime
         locale_hooks.cpp
         module_registry.cpp
         module_instance.cpp
+        with_scope.cpp
         selfhost.cpp
         selfhost_objects.cpp
         rt_global.cpp
@@ -236,6 +237,7 @@ bronze_add_module(runtime
         builtin_regexp.cpp
         builtin_regexp_exec.cpp
         builtin_regexp_escape.cpp
+        builtin_regexp_generic.cpp
         builtin_regexp_symbols.cpp
         builtin_string_regexp.cpp
         json_stringify.cpp
@@ -245,9 +247,9 @@ bronze_add_module(runtime
         rt_spread.cpp
         spread_plain.cpp
         rt_print.cpp
+        builtin_console.cpp
         namespace.cpp
         proxy.cpp
-        proxy_array.cpp
         proxy_invariant.cpp
         proxy_reflect.cpp
     DEPS

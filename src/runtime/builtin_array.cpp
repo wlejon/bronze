@@ -260,6 +260,25 @@ Value rtArrayPrototypeObject() {
         obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, fn, /*ic=*/nullptr,
                                                     /*enumerable=*/false, /*defineOwn=*/true);
     }
+    {
+        // 23.1.3.41: the names a `with (array)` does not take from the array,
+        // on an object without a prototype.
+        Rooted<Value> hidden{Value::fromObject(
+            ObjectHeader::create(rtHeap(), rtArena(), rtNewRootShape(Value::fromNull())))};
+        Rooted<Value> yes{Value::fromBool(true)};
+        for (const char* name : {"at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast",
+                                 "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed",
+                                 "toSorted", "toSpliced", "values"}) {
+            Rooted<Value> key{rtMakeString(name)};
+            hidden.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, yes, /*ic=*/nullptr,
+                                                           /*enumerable=*/true, /*defineOwn=*/true);
+        }
+        Rooted<Value> key{Value::fromSymbol(rtSymbolUnscopables())};
+        obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, hidden, /*ic=*/nullptr,
+                                                    /*enumerable=*/false, /*defineOwn=*/true,
+                                                    /*receiver=*/nullptr, /*refused=*/nullptr,
+                                                    /*writable=*/false, /*configurable=*/true);
+    }
     g_arrayPrototype = obj.get();
     bronze_tls_block_addr()->array_proto_bits = g_arrayPrototype.rawBits();
     return g_arrayPrototype;

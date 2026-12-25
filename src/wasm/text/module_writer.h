@@ -233,6 +233,7 @@ private:
     struct Label {
         std::string id;
         bool isIf = false;
+        bool isTry = false;
     };
 
     void plain(Cursor& c, std::vector<size_t>& open);
@@ -243,6 +244,9 @@ private:
     void openLabel(Cursor& c, bool isIf);
     void catches(Cursor& c);
     void foldedIf(const Node& node);
+    // `(try (do ...) (catch x ...)* (catch_all ...)?)`, or `(delegate l)` in
+    // place of the catches.
+    void foldedTry(const Node& node);
     uint32_t label(const Node& index) const;
     void memoryAccess(const Node& name, const OpInfo& info, Cursor& c);
     // Takes the next item as an index of the space if it is one.

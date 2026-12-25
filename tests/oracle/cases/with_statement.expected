@@ -1,0 +1,19 @@
+1 2 outer true
+number undefined true false
+{"a":11} changed
+from parent
+property
+changed
+own now from parent changed
+1 2 3
+1 1 1
+1  {"taken":2}
+7 8 9 3 12 12 10
+{"zero":7,"one":10,"nil":9}
+back again global p
+1 2 3,4 5
+{"first":1,"rest":[3,4],"k":"only","i":14} 2
+4 o
+true
+true
+b

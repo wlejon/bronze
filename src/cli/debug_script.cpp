@@ -38,6 +38,7 @@ const char* scopeText(DebugScope::Kind kind) {
         case DebugScope::Kind::Function: return "function";
         case DebugScope::Kind::Block: return "block";
         case DebugScope::Kind::Catch: return "catch";
+        case DebugScope::Kind::With: return "with";
     }
     return "";
 }

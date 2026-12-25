@@ -16,6 +16,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/attr.h>
+#endif
 #endif
 
 // Open files, on Windows handles and elsewhere descriptors.
@@ -29,6 +32,11 @@ HostFile& HostFile::operator=(HostFile&& other) noexcept {
     std::swap(handle_, other.handle_);
     std::swap(owned_, other.owned_);
     return *this;
+}
+
+void HostFile::requirePlace(const std::filesystem::path& expected) const {
+    const std::filesystem::path at = place();
+    if (!at.empty() && !samePlace(at, expected)) throw Errno::NotCapable;
 }
 
 #ifdef _WIN32
@@ -61,6 +69,34 @@ constexpr DWORD kShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELE
 
 }  // namespace
 
+bool samePlace(const std::filesystem::path& a, const std::filesystem::path& b) {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+std::filesystem::path trueName(const std::filesystem::path& path) {
+    WIN32_FIND_DATAW found;
+    const HANDLE search = FindFirstFileW(path.c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE) throwLast();
+    FindClose(search);
+    return found.cFileName;
+}
+
+std::filesystem::path HostFile::place() const {
+    std::wstring text(512, L'\0');
+    while (true) {
+        const DWORD size = GetFinalPathNameByHandleW(native(handle_), text.data(), static_cast<DWORD>(text.size()),
+                                                     FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (size == 0) throwLast();
+        const bool fits = size < text.size();
+        text.resize(size);
+        if (fits) break;
+    }
+    // As std::filesystem::canonical spells it.
+    if (text.rfind(LR"(\\?\UNC\)", 0) == 0) return LR"(\\)" + text.substr(8);
+    if (text.rfind(LR"(\\?\)", 0) == 0) return text.substr(4);
+    return text;
+}
+
 HostFile HostFile::open(const std::filesystem::path& path, const OpenOptions& options) {
     DWORD access = 0;
     if (options.read) access |= GENERIC_READ;
@@ -74,6 +110,7 @@ HostFile HostFile::open(const std::filesystem::path& path, const OpenOptions& op
     file.handle_ = reinterpret_cast<intptr_t>(made);
     file.owned_ = true;
     if (file.info().type == FileType::SymbolicLink) throw Errno::Loop;
+    file.requirePlace(path);
     if (options.truncate) file.truncate(0);
     return file;
 }
@@ -86,6 +123,7 @@ HostFile HostFile::openForInfo(const std::filesystem::path& path, bool setsTimes
     HostFile file;
     file.handle_ = reinterpret_cast<intptr_t>(made);
     file.owned_ = true;
+    file.requirePlace(path);
     return file;
 }
 
@@ -197,6 +235,13 @@ int native(intptr_t handle) { return static_cast<int>(handle); }
 
 [[noreturn]] void throwLast() { throwErrno(std::error_code(errno, std::generic_category())); }
 
+// Refuses a link anywhere on the path, where the system can.
+#ifdef O_NOFOLLOW_ANY
+constexpr int kNoLinks = O_NOFOLLOW_ANY;
+#else
+constexpr int kNoLinks = O_NOFOLLOW;
+#endif
+
 // The call again for as long as a signal interrupts it.
 template <typename Call>
 auto checked(Call call) {
@@ -214,15 +259,42 @@ uint64_t nanoseconds(const timespec& t) {
 }  // namespace
 
 HostFile HostFile::open(const std::filesystem::path& path, const OpenOptions& options) {
-    int flags = O_CLOEXEC | O_NOFOLLOW | O_NOCTTY;
+    int flags = O_CLOEXEC | kNoLinks | O_NOCTTY;
     flags |= options.write ? (options.read ? O_RDWR : O_WRONLY) : O_RDONLY;
     if (options.create) flags |= O_CREAT;
     if (options.exclusive) flags |= O_EXCL;
-    if (options.truncate) flags |= O_TRUNC;
     HostFile file;
     file.handle_ = checked([&] { return ::open(path.c_str(), flags, 0666); });
     file.owned_ = true;
+    file.requirePlace(path);
+    if (options.truncate && file.info().type == FileType::Regular) file.truncate(0);
     return file;
+}
+
+bool samePlace(const std::filesystem::path& a, const std::filesystem::path& b) { return a.native() == b.native(); }
+
+#ifdef __APPLE__
+// Its file systems find a name in any case.
+std::filesystem::path trueName(const std::filesystem::path& path) {
+    struct {
+        uint32_t size;
+        attrreference_t name;
+        char text[1024];
+    } found{};
+    attrlist wanted{};
+    wanted.bitmapcount = ATTR_BIT_MAP_COUNT;
+    wanted.commonattr = ATTR_CMN_NAME;
+    if (::getattrlist(path.c_str(), &wanted, &found, sizeof found, FSOPT_NOFOLLOW) != 0) throwLast();
+    return reinterpret_cast<const char*>(&found.name) + found.name.attr_dataoffset;
+}
+#else
+std::filesystem::path trueName(const std::filesystem::path& path) { return path.filename(); }
+#endif
+
+std::filesystem::path HostFile::place() const {
+    // Empty without a /proc, as on macOS, whose open() refuses links itself.
+    std::error_code ignored;
+    return std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(handle_), ignored);
 }
 
 HostFile HostFile::openForInfo(const std::filesystem::path& path, bool) {
@@ -234,6 +306,7 @@ HostFile HostFile::openForInfo(const std::filesystem::path& path, bool) {
     file.handle_ = checked([&] { return ::open(path.c_str(), O_CLOEXEC | O_SYMLINK | O_NONBLOCK | O_RDONLY); });
 #endif
     file.owned_ = true;
+    file.requirePlace(path);
     return file;
 }
 

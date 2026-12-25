@@ -23,6 +23,9 @@ namespace bronze::runtime {
 // the caller writes it.
 std::string rtInspect(Value v);
 std::string rtInspectErrorWithStack(Value v);
+// The same with containers open to `maxDepth` levels below the value itself
+// (node's `depth`); -1 names even the outermost.
+std::string rtInspectToDepth(Value v, int maxDepth, bool withStack = false);
 
 // A heap string from UTF-8 bytes, and JS ToString (7.1.17) / ToNumber (7.1.4)
 // entire — step 1 of each, ToPrimitive, included.

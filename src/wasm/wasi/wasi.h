@@ -3,6 +3,8 @@
 #include "wasm/rt/runtime.h"
 
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,7 +25,11 @@ struct Options {
     std::vector<std::string> args;  // the program's name first
     std::vector<std::pair<std::string, std::string>> env;
     // The name in the program, and the folder.
-    std::vector<std::pair<std::string, std::string>> preopens;
+    std::vector<std::pair<std::string, std::filesystem::path>> preopens;
+    // Asked about each path below the folders, and each folder itself, before
+    // it is reached: an absolute path with no link, `.` or `..` in it, and
+    // whether it is changed or only read. Without it all of them are allowed.
+    std::function<bool(const std::string& path, bool write)> allows;
 };
 
 class Process {

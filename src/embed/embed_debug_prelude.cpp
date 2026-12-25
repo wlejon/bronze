@@ -20,6 +20,7 @@ const char* const kHelperSource = R"JS((function (flags, control, native) {
 const ownKeys = Reflect.ownKeys, getOwn = Reflect.getOwnPropertyDescriptor;
 const define = Reflect.defineProperty, getPrototype = Reflect.getPrototypeOf;
 const create = Object.create, same = Object.is, text = String;
+const has = Reflect.has, unscopables = Symbol.unscopables;
 const mapEntries = Map.prototype.entries, setValues = Set.prototype.values;
 const reported = new WeakSet(), watchedGetters = new WeakSet();
 const kRunning = 0, kSuspended = 1, kLeft = 2;
@@ -126,23 +127,44 @@ return {
     return f.caller !== null && f.caller.state === kSuspended ? f.caller : null;
   },
   // An object whose properties are the names of a scope closure and of those
-  // around it: `bindings` is [name, depth, index, constant, …].
+  // around it: `bindings` is [name, depth, index, constant, withs, …], `withs`
+  // the depths of the `with` objects a name is looked for in first. A name of
+  // no scope, which only such an object can have, has depth -1.
   scope(closure, bindings) {
     const out = create(null);
-    for (let i = 0; i < bindings.length; i += 4) {
+    const at = (depth) => {
+      let c = closure;
+      for (let k = 0; k < depth; k++) c = c(-2);
+      return c;
+    };
+    for (let i = 0; i < bindings.length; i += 5) {
       const name = bindings[i], depth = bindings[i + 1], index = bindings[i + 2], constant = bindings[i + 3];
-      const find = () => {
-        let c = closure;
-        for (let k = 0; k < depth; k++) c = c(-2);
-        return c;
+      const withs = bindings[i + 4];
+      const holder = () => {
+        for (let k = 0; k < withs.length; k++) {
+          const object = at(withs[k])(-3);
+          if (!has(object, name)) continue;
+          const hidden = object[unscopables];
+          if (typeof hidden !== "object" || hidden === null || !hidden[name]) return object;
+        }
+        return null;
       };
       define(out, name, {
         enumerable: true,
         configurable: true,
-        get() { return find()(index, false); },
+        get() {
+          const object = holder();
+          if (object !== null) return object[name];
+          if (depth >= 0) return at(depth)(index, false);
+          if (!has(globalThis, name)) throw new ReferenceError(name + " is not defined");
+          return globalThis[name];
+        },
         set(v) {
-          if (constant) throw new TypeError("Assignment to constant variable '" + name + "'.");
-          find()(index, true, v);
+          const object = holder();
+          if (object !== null) object[name] = v;
+          else if (depth < 0) globalThis[name] = v;
+          else if (constant) throw new TypeError("Assignment to constant variable '" + name + "'.");
+          else at(depth)(index, true, v);
         },
       });
     }

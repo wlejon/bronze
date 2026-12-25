@@ -357,8 +357,23 @@ private:
     Ir* loadSlot(ValType type, Ir* base, size_t offset);
     brass::Instruction& storeSlot(ValType type, Ir* base, size_t offset, Ir* value);
     Ir* helper(std::string_view name, IrType result, std::initializer_list<Ir*> args) {
+        const CallSite site(*this, here());
         return b_.build_call(name, result, args);
     }
+    // The offset in the module of the instruction being lowered.
+    uint32_t here() const { return body_->code[at_].offset; }
+    // While one lives, what is built is at an offset: a stack trace asks where
+    // a call is. The other instructions have no position, to keep tables short.
+    class CallSite {
+    public:
+        CallSite(FunctionLowering& lowering, uint32_t offset) : b_(lowering.b_) { b_.set_current_loc(0, offset); }
+        ~CallSite() { b_.clear_current_loc(); }
+        CallSite(const CallSite&) = delete;
+        CallSite& operator=(const CallSite&) = delete;
+
+    private:
+        brass::Builder& b_;
+    };
     // Goes on where `cond` is false; the trap is raised where it is true.
     void trapIf(Ir* cond, Trap trap);
     void trapNow(Trap trap) { b_.build_br(trapBlock(trap)); }
@@ -396,7 +411,14 @@ private:
     Ir* memoryData_ = nullptr;
     Ir* bound_ = nullptr;     // its length in bytes, where known current
     IrBlock* restart_ = nullptr;  // where a tail call to the function itself goes
-    IrBlock* trapBlocks_[kTrapCount] = {};
+    // One for each trap an instruction may raise, so that its call is at the
+    // instruction's offset.
+    struct TrapSite {
+        IrBlock* block = nullptr;
+        Trap trap{};
+        uint32_t offset = 0;
+    };
+    std::vector<TrapSite> trapSites_;
     Ir* scratch_ = nullptr;   // 32 bytes for the byte shuffles
     IrBlock* entry_ = nullptr;
 };

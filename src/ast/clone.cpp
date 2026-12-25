@@ -122,6 +122,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         res->parenthesized = tl->parenthesized;
         res->quasis = tl->quasis;
         res->rawQuasis = tl->rawQuasis;
+        res->uncooked = tl->uncooked;
         for (const auto& e : tl->exprs) res->exprs.push_back(cloneExpr(*e, origins));
         return res;
     }

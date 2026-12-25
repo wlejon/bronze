@@ -631,6 +631,7 @@ private:
             if (all[i].kind == DebugScope::Kind::Function) name = "Function";
             if (all[i].kind == DebugScope::Kind::Catch) name = "Catch";
             if (all[i].kind == DebugScope::Kind::Module) name = "Module";
+            if (all[i].kind == DebugScope::Kind::With) name = "With";
             Handle h;
             h.frame = frame;
             h.scope = i;

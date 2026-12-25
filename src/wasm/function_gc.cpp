@@ -10,6 +10,10 @@ constexpr ValType kI32 = ValType::I32;
 
 bool hasDefault(const FieldType& field) { return !isNonNull(field.type); }
 
+const char* storageName(const FieldType& field) {
+    return field.packedBytes == 0 ? valTypeName(field.type) : field.packedBytes == 1 ? "i8" : "i16";
+}
+
 // The widest type of the reference's family.
 ValType topOf(ValType t) {
     switch (familyOf(t)) {
@@ -26,8 +30,7 @@ bool FunctionDecoder::popRef(uint32_t position, uint32_t need, ValType& out) {
     if (!popAny(position, need, out)) return false;
     if (out == ValType::Bottom) out = kBottomRef;
     if (out == kBottomRef || isRefType(out)) return true;
-    return fail(formatMessage("%s[%u] expected reference type, found type %s", opName(cur_.op), position,
-                              valTypeName(out)));
+    return typeError(position, "reference type", out, origins_[stack_.size()]);
 }
 
 bool FunctionDecoder::gc(Op op) {
@@ -62,8 +65,7 @@ bool FunctionDecoder::gc(Op op) {
             if (!popRef(0, 1, type)) return false;
             const ValType wanted = toAny ? ValType::ExternRef : ValType::AnyRef;
             if (!isSubtype(type, wanted)) {
-                return fail(formatMessage("%s[0] expected type %s, found type %s", opName(op),
-                                          valTypeName(wanted), valTypeName(type)));
+                return typeError(0, std::string("type ") + valTypeName(wanted), type, origins_[stack_.size()]);
             }
             emit();
             const ValType result = toAny ? ValType::AnyRef : ValType::ExternRef;
@@ -126,8 +128,10 @@ bool FunctionDecoder::branchOnNull(bool branchIfNull) {
         if (!branchKeeping(frame, types.size(), ValType::Bottom)) return false;
         return push(asNonNull(type));
     }
-    if (types.empty() || !isRefType(types.back()) || !isSubtype(asNonNull(type), types.back())) {
-        return fail(formatMessage("br_on_non_null: the label does not take a %s last",
+    if (types.empty()) return fail("br_on_non_null must target a branch of arity at least 1");
+    if (!isRefType(types.back()) || !isSubtype(asNonNull(type), types.back())) {
+        return fail(formatMessage("type error in branch[%u] (expected %s, got %s)",
+                                  static_cast<uint32_t>(types.size() - 1), valTypeName(types.back()),
                                   valTypeName(asNonNull(type))));
     }
     return branchKeeping(frame, types.size() - 1, ValType::Bottom);
@@ -138,13 +142,13 @@ bool FunctionDecoder::branchOnCast(bool branchIfFails) {
     const uint8_t flags = r_->u8("cast flags");
     uint32_t frame = 0;
     if (!r_->ok()) return false;
-    if (flags > 3) return r_->fail(at, formatMessage("invalid %s flags %u", opName(cur_.op), unsigned{flags}));
+    if (flags > 3) return r_->fail(at, formatMessage("invalid br_on_cast flags %u", unsigned{flags}));
     if (!label(frame)) return false;
     const ValType from = r_->heapType((flags & 1) != 0);
     const ValType to = r_->heapType((flags & 2) != 0);
     if (!r_->ok()) return false;
     if (!isSubtype(to, from)) {
-        return fail(formatMessage("%s: target type %s is not a subtype of source type %s", opName(cur_.op),
+        return fail(formatMessage("invalid types for %s: %s is not a subtype of %s", opName(cur_.op),
                                   valTypeName(to), valTypeName(from)));
     }
     if (!pop(from, 0, 1)) return false;
@@ -152,8 +156,11 @@ bool FunctionDecoder::branchOnCast(bool branchIfFails) {
     const ValType rest = isNonNull(to) ? from : asNonNull(from);
     const ValType carried = branchIfFails ? rest : to;
     const std::span<const ValType> types = frames_[frame].labelTypes();
-    if (types.empty() || !isSubtype(carried, types.back())) {
-        return fail(formatMessage("%s: the label does not take a %s last", opName(cur_.op), valTypeName(carried)));
+    if (types.empty()) return fail(formatMessage("%s must target a branch of arity at least 1", opName(cur_.op)));
+    if (!isSubtype(carried, types.back())) {
+        return fail(formatMessage("type error in branch[%u] (expected %s, got %s)",
+                                  static_cast<uint32_t>(types.size() - 1), valTypeName(types.back()),
+                                  valTypeName(carried)));
     }
     cur_.setType(to);
     return branchKeeping(frame, types.size() - 1, branchIfFails ? to : rest);
@@ -176,8 +183,8 @@ bool FunctionDecoder::structOp(Op op) {
         for (uint32_t i = count; i-- > 0;) {
             if (op == Op::StructNewDefault) {
                 if (hasDefault(fields[i])) continue;
-                return fail(formatMessage("struct.new_default: field %u of type %s has no default", i,
-                                          valTypeName(fields[i].type)));
+                return fail(formatMessage("struct.new_default: struct type %u has field %u of non-defaultable type %s",
+                                          cur_.index, i, valTypeName(fields[i].type)));
             }
             if (!pop(fields[i].type, i, count)) return false;
         }
@@ -193,17 +200,32 @@ bool FunctionDecoder::structOp(Op op) {
     cur_.value = index;
     cur_.setType(field.type);
     if (op == Op::StructSet) {
-        if (!field.isMutable) return fail(formatMessage("struct.set: field %u is immutable", index));
+        if (!field.isMutable) {
+            return fail(formatMessage("struct.set: Field %u of type %u is immutable.", index, cur_.index));
+        }
         if (!pop(field.type, 1, 2) || !pop(declaredRef(cur_.index, true), 0, 2)) return false;
         emit();
         return true;
     }
     if ((op == Op::StructGet) != (field.packedBytes == 0)) {
-        return fail(formatMessage("%s: field %u is %spacked", opName(op), index, field.packedBytes ? "" : "not "));
+        return fail(formatMessage("%s: Field %u of type %u has type %s. Use %s instead.", opName(op), index,
+                                  cur_.index, storageName(field),
+                                  field.packedBytes != 0 ? "struct.get_s or struct.get_u" : "struct.get"));
     }
     if (!pop(declaredRef(cur_.index, true), 0, 1)) return false;
     emit();
     return push(field.type);
+}
+
+bool FunctionDecoder::segmentMatches(const char* what, const FieldType& element, uint32_t type) {
+    if (!isRefType(element.type)) {
+        return fail(formatMessage("%s can only be used with reference-type arrays, found array type #%u instead",
+                                  what, type));
+    }
+    const ValType given = m_.elements[cur_.index].type;
+    if (isSubtype(given, element.type)) return true;
+    return fail(formatMessage("%s: segment type %s is not a subtype of array element type %s", what,
+                              valTypeName(given), valTypeName(element.type)));
 }
 
 bool FunctionDecoder::newArray(Op op) {
@@ -214,14 +236,13 @@ bool FunctionDecoder::newArray(Op op) {
         // Each reads its segment's index into cur_.index.
         if (op == Op::ArrayNewData) {
             if (!dataIndex()) return false;
-            if (isRefType(element.type)) return fail("array.new_data: the elements are references");
-        } else {
-            if (!elementIndex()) return false;
-            const ValType given = m_.elements[cur_.index].type;
-            if (!isSubtype(given, element.type)) {
-                return fail(formatMessage("array.new_elem: segment of type %s does not match elements of type %s",
-                                          valTypeName(given), valTypeName(element.type)));
+            if (isRefType(element.type)) {
+                return fail(formatMessage("array.new_data can only be used with numeric-type arrays, "
+                                          "found array type #%u instead",
+                                          type));
             }
+        } else if (!elementIndex() || !segmentMatches("array.new_elem", element, type)) {
+            return false;
         }
         cur_.value = cur_.index;
         cur_.index = type;
@@ -237,8 +258,8 @@ bool FunctionDecoder::newArray(Op op) {
         const uint32_t count = r_->u32("array length");
         if (!r_->ok()) return false;
         if (count > kMaxFixedArray) {
-            return r_->fail(at, formatMessage("array.new_fixed: length %u exceeds internal limit of %u", count,
-                                              kMaxFixedArray));
+            return r_->fail(at, formatMessage("Requested length %u for array.new_fixed too large, maximum is %u",
+                                              count, kMaxFixedArray));
         }
         for (uint32_t i = count; i-- > 0;) {
             if (!pop(element.type, i, count)) return false;
@@ -248,7 +269,7 @@ bool FunctionDecoder::newArray(Op op) {
         if (!pop(kI32, 1, 2) || !pop(element.type, 0, 2)) return false;
     } else {
         if (!hasDefault(element)) {
-            return fail(formatMessage("array.new_default: elements of type %s have no default",
+            return fail(formatMessage("array.new_default: array type %u has non-defaultable element type %s", type,
                                       valTypeName(element.type)));
         }
         if (!pop(kI32, 0, 1)) return false;
@@ -261,17 +282,19 @@ bool FunctionDecoder::initArray(Op op) {
     uint32_t type = 0;
     if (!typeIndex(type, TypeKind::Array)) return false;
     const FieldType& element = typeInfo(m_.types[type].id).fields[0];
-    if (!element.isMutable) return fail(formatMessage("%s: the elements are immutable", opName(op)));
+    if (!element.isMutable) {
+        return fail(formatMessage("%s can only be used with mutable arrays, found array type #%u instead",
+                                  opName(op), type));
+    }
     if (op == Op::ArrayInitData) {
         if (!dataIndex()) return false;
-        if (isRefType(element.type)) return fail("array.init_data: the elements are references");
-    } else {
-        if (!elementIndex()) return false;
-        const ValType given = m_.elements[cur_.index].type;
-        if (!isSubtype(given, element.type)) {
-            return fail(formatMessage("array.init_elem: segment of type %s does not match elements of type %s",
-                                      valTypeName(given), valTypeName(element.type)));
+        if (isRefType(element.type)) {
+            return fail(formatMessage("array.init_data can only be used with numeric-type arrays, "
+                                      "found array type #%u instead",
+                                      type));
         }
+    } else if (!elementIndex() || !segmentMatches("array.init_elem", element, type)) {
+        return false;
     }
     cur_.value = cur_.index;
     cur_.index = type;

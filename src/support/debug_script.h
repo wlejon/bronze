@@ -52,7 +52,9 @@ struct DebugName {
 };
 
 struct DebugScope {
-    enum class Kind : uint8_t { Module, Function, Block, Catch };
+    // A With has no names of its own: its object has whichever it has when
+    // it is asked, by the closure's kDebugScopeObject.
+    enum class Kind : uint8_t { Module, Function, Block, Catch, With };
     static constexpr uint32_t kNoParent = UINT32_MAX;
     Kind kind = Kind::Block;
     uint32_t parent = kNoParent;
@@ -63,6 +65,7 @@ struct DebugScope {
 // What a scope's closure takes in place of a name's index.
 inline constexpr int kDebugScopeThis = -1;
 inline constexpr int kDebugScopeParent = -2;
+inline constexpr int kDebugScopeObject = -3;
 
 struct DebugScript {
     std::string file;

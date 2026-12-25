@@ -143,17 +143,8 @@ PatternPtr Parser::parseObjectPattern() {
             // same shape the object-literal parser gives `{ 0: v }`, so the
             // one ToPropertyKey in the lowering serves both and a hand-rolled
             // canonical spelling here cannot drift from it.
-            const Token& numTok = advance();
-            if (hasBigIntSuffix(numTok.text)) {
-                diags_.error(numTok.span,
-                             "unsupported: a BigInt literal as an object pattern key (write "
-                             "[" + std::string(numTok.text) + "] to compute the key)");
-                return nullptr;
-            }
-            auto lit = std::make_unique<NumberLit>();
-            lit->span = numTok.span;
-            if (!decodeNumericLiteral(numTok.text, numTok.span, lit->value)) return nullptr;
-            elem.keyExpr = std::move(lit);
+            elem.keyExpr = parsePrimary();
+            if (!elem.keyExpr) return nullptr;
             if (!expect(TokenKind::Colon, "':' after a numeric key in an object pattern")) {
                 return nullptr;
             }

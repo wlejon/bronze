@@ -229,15 +229,16 @@ Value callMethod(Rooted<Value>& object, const char* name, std::span<const uint64
 }
 
 // The response has arrived. A host may bring its own Response class, so one is
-// known by what is read of it here.
+// known by what is read of it here. The words are those of Chrome, which names
+// `compile` for both functions.
 uint64_t streamResponse(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
     Rooted<Value> state{Value(env)};
     RootedArgs args{argc, argv};
     Rooted<Value> promise{listAt(state.get(), kPromise)};
     settling(promise, [&] {
-        const std::string api = streamingApi(wantedOf(state.get()));
+        const std::string failed = "Failed to execute 'compile' on 'WebAssembly': ";
         const std::string notResponse =
-            api + ": Argument 0 must be a Response or a Promise resolving to a Response";
+            failed + "An argument must be provided, which must be a Response or Promise<Response> object";
         if (!args[0].isObject()) rtThrowTypeError(notResponse);
         Rooted<Value> response{args[0]};
         Rooted<Value> headers{get(response, "headers")};
@@ -247,11 +248,15 @@ uint64_t streamResponse(uint64_t env, uint64_t, uint32_t argc, const uint64_t* a
         Rooted<Value> type{callMethod(headers, "get", {name.data(), 1})};
         if (!runtime::rtIsCallableValue(get(response, "arrayBuffer"))) rtThrowTypeError(notResponse);
         const std::string mime = type.get().isString() ? utf8(type.get()) : std::string();
-        if (!isWasmType(mime)) {
-            rtThrowTypeError(api + ": Incorrect response MIME type. Expected 'application/wasm'.");
-        }
         const Value ok = get(response, "ok");
-        if (!bronze_truthy(ok.rawBits())) rtThrowTypeError(api + ": HTTP status code is not ok");
+        if (!bronze_truthy(ok.rawBits())) rtThrowTypeError(failed + "HTTP status code is not ok");
+        if (!isWasmType(mime)) {
+            rtThrowTypeError(failed + "Incorrect response MIME type. Expected 'application/wasm'.");
+        }
+        const Value used = get(response, "bodyUsed");
+        if (bronze_truthy(used.rawBits())) {
+            rtThrowTypeError(failed + "Cannot compile WebAssembly.Module from an already read Response");
+        }
         Rooted<Value> body{callMethod(response, "arrayBuffer", {})};
         chain(state, body, &streamBody);
     });

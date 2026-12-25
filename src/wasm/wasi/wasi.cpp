@@ -239,6 +239,7 @@ std::vector<Entry> systemEntries() {
 Process::Process(const Options& options) : state_(std::make_unique<State>()) {
     State& s = *state_;
     s.args = options.args;
+    s.allows = options.allows;
     for (const auto& [name, value] : options.env) s.environment.push_back(name + "=" + value);
     for (int stream = 0; stream < 3; ++stream) {
         Descriptor made;
@@ -256,10 +257,17 @@ Process::Process(const Options& options) : state_(std::make_unique<State>()) {
     for (const auto& [name, folder] : options.preopens) {
         std::error_code error;
         Descriptor made;
-        made.folder = std::filesystem::canonical(folder, error);
+        const std::filesystem::path given(folder);
+        const std::u8string text = given.u8string();
+        made.folder = std::filesystem::canonical(given, error);
         if (error || !std::filesystem::is_directory(made.folder, error)) {
-            throw std::runtime_error("cannot open the folder " + folder);
+            throw std::runtime_error("cannot open the folder " + std::string(text.begin(), text.end()));
         }
+        const std::u8string spelled = made.folder.u8string();
+        if (s.allows && !s.allows(std::string(spelled.begin(), spelled.end()), false)) {
+            throw std::runtime_error("the folder " + std::string(text.begin(), text.end()) + " may not be read");
+        }
+        made.root = made.folder;
         made.preopenName = name;
         made.isPreopen = true;
         made.type = FileType::Directory;

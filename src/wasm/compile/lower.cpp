@@ -178,9 +178,12 @@ brass::Instruction& FunctionLowering::storeSlot(ValType type, Ir* base, size_t o
 }
 
 IrBlock* FunctionLowering::trapBlock(Trap trap) {
-    IrBlock*& block = trapBlocks_[static_cast<uint32_t>(trap)];
-    if (!block) block = newBlock();
-    return block;
+    const uint32_t offset = here();
+    for (auto site = trapSites_.rbegin(); site != trapSites_.rend() && site->offset == offset; ++site) {
+        if (site->trap == trap) return site->block;
+    }
+    trapSites_.push_back({newBlock(), trap, offset});
+    return trapSites_.back().block;
 }
 
 void FunctionLowering::trapIf(Ir* cond, Trap trap) {
@@ -190,10 +193,10 @@ void FunctionLowering::trapIf(Ir* cond, Trap trap) {
 }
 
 void FunctionLowering::finishTraps() {
-    for (uint32_t i = 0; i < kTrapCount; ++i) {
-        if (!trapBlocks_[i]) continue;
-        startBlock(trapBlocks_[i]);
-        helper("trap", IrType::void_type(), {i32(static_cast<int32_t>(i))});
+    for (const TrapSite& trap : trapSites_) {
+        startBlock(trap.block);
+        const CallSite site(*this, trap.offset);
+        b_.build_call("trap", IrType::void_type(), {i32(static_cast<int32_t>(trap.trap))});
         b_.build_unreachable();
     }
 }
@@ -224,7 +227,7 @@ void FunctionLowering::lower(const FunctionBody& body) {
     bound_ = nullptr;
     restart_ = nullptr;
     scratch_ = nullptr;
-    std::fill(std::begin(trapBlocks_), std::end(trapBlocks_), nullptr);
+    trapSites_.clear();
 
     scan();
     prologue();

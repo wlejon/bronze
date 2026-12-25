@@ -43,6 +43,19 @@ uint64_t rtRegExpEscapeBody(uint64_t env, uint64_t thisBits, uint32_t argc, cons
 // in the clause's order.
 void rtInstallRegExpSymbolMethods(Rooted<Value>& proto);
 
+// The same five for a receiver with an `exec` of its own, step by step as the
+// specification has them (builtin_regexp_generic.cpp). `rtRegExpExecOf` is
+// 22.2.7.1 RegExpExec: the receiver's `exec`, else the intrinsic one. `Matcher`
+// is the copy `[@@matchAll]` iterates with, and `Next` its next match or null;
+// `last` says that there is none after it.
+Value rtRegExpExecOf(Rooted<Value>& re, Rooted<Value>& str);
+Value rtRegExpGenericMatch(Rooted<Value>& re, Rooted<Value>& str);
+Value rtRegExpGenericReplace(Rooted<Value>& re, Rooted<Value>& str, Rooted<Value>& replaceValue);
+Value rtRegExpGenericSearch(Rooted<Value>& re, Rooted<Value>& str);
+Value rtRegExpGenericSplit(Rooted<Value>& re, Rooted<Value>& str, Value limitArg);
+Value rtRegExpGenericMatcher(Rooted<Value>& re);
+Value rtRegExpGenericNext(Rooted<Value>& matcher, Rooted<Value>& str, bool& last);
+
 // Cache inspection for testing.
 size_t rtRegExpCacheSize();
 

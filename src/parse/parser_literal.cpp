@@ -3,6 +3,7 @@
 // TEXT into a value, which is why the escape decoder and the numeric decoder
 // live here with them.
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <cstdlib>
@@ -87,7 +88,14 @@ const char* radixName(int radix) {
 // The lexer deliberately does not do this: it only has to find the end of
 // the literal, and a token that carried a decoded value would make the
 // source span and the token text disagree about what they describe.
-std::string Parser::decodeStringLiteral(std::string_view raw, Span span) {
+std::string Parser::decodeStringLiteral(std::string_view raw, Span span, bool isTemplate) {
+    std::string error;
+    std::string out = decodeEscapes(raw, isTemplate, error);
+    if (!error.empty()) diags_.error(span, error);
+    return out;
+}
+
+std::string Parser::decodeEscapes(std::string_view raw, bool isTemplate, std::string& error) const {
     std::string out;
     out.reserve(raw.size());
     for (size_t i = 0; i < raw.size(); ++i) {
@@ -113,16 +121,31 @@ std::string Parser::decodeStringLiteral(std::string_view raw, Span span) {
             case 'b': out.push_back('\b'); break;
             case 'f': out.push_back('\f'); break;
             case 'v': out.push_back('\v'); break;
-            // \0 is the NUL character, but only when no digit follows it:
-            // `\01` is a legacy octal escape, which strict-mode JS rejects
-            // outright rather than guessing at.
-            case '0':
-                if (i + 1 < raw.size() && raw[i + 1] >= '0' && raw[i + 1] <= '9') {
-                    diags_.error(span, "unsupported construct: legacy octal escape in a string");
+            // \0 is the NUL character when no digit follows it. Any other is a
+            // legacy octal escape (B.1.2), up to \377, which only a string of
+            // sloppy code may have.
+            case '0': case '1': case '2': case '3':
+            case '4': case '5': case '6': case '7': {
+                const bool digitFollows = i + 1 < raw.size() && isDecimalDigit(raw[i + 1]);
+                if (raw[i] == '0' && !digitFollows) {
+                    out.push_back('\0');
+                    break;
+                }
+                if (strict_ || isTemplate) {
+                    error = isTemplate ? "octal escape sequences are not allowed in template strings"
+                                       : "octal escape sequences are not allowed in strict mode";
                     return out;
                 }
-                out.push_back('\0');
+                uint32_t cp = 0;
+                const size_t most = raw[i] <= '3' ? 3 : 2;
+                size_t at = i;
+                while (at < raw.size() && at - i < most && raw[at] >= '0' && raw[at] <= '7') {
+                    cp = cp * 8 + static_cast<uint32_t>(raw[at++] - '0');
+                }
+                appendUtf8(out, cp);
+                i = at - 1;
                 break;
+            }
             case '\n': break;  // line continuation: denotes nothing
             case '\r':
                 if (i + 1 < raw.size() && raw[i + 1] == '\n') ++i;
@@ -130,7 +153,7 @@ std::string Parser::decodeStringLiteral(std::string_view raw, Span span) {
             case 'x': {
                 uint32_t cp = 0;
                 if (!readHex(raw, i + 1, 2, cp)) {
-                    diags_.error(span, "invalid '\\x' escape: two hex digits expected");
+                    error = "invalid '\\x' escape: two hex digits expected";
                     return out;
                 }
                 appendUtf8(out, cp);
@@ -143,13 +166,13 @@ std::string Parser::decodeStringLiteral(std::string_view raw, Span span) {
                     size_t close = raw.find('}', i + 2);
                     if (close == std::string_view::npos || close == i + 2 ||
                         !readHex(raw, i + 2, close - (i + 2), cp) || cp > 0x10FFFF) {
-                        diags_.error(span, "invalid '\\u{...}' escape");
+                        error = "invalid '\\u{...}' escape";
                         return out;
                     }
                     i = close;
                 } else {
                     if (!readHex(raw, i + 1, 4, cp)) {
-                        diags_.error(span, "invalid '\\u' escape: four hex digits expected");
+                        error = "invalid '\\u' escape: four hex digits expected";
                         return out;
                     }
                     i += 4;
@@ -191,9 +214,7 @@ std::string Parser::decodeStringLiteral(std::string_view raw, Span span) {
 //    `1_.5` are not numbers;
 //  - a digit the radix does not have (`0b19`) is not a number; and
 //  - `017` is a LegacyOctalIntegerLiteral, which strict mode forbids
-//    outright. Reading it as decimal 17 or as octal 15 are both defensible
-//    and they differ, which is exactly the situation to diagnose rather
-//    than choose.
+//    outright; in sloppy code it is octal 15.
 bool Parser::hasBigIntSuffix(std::string_view raw) {
     // `N` is not the suffix — the grammar spells it lowercase — but it is
     // recognized here so that `10N` reaches decodeBigIntLiteral and is refused
@@ -309,7 +330,15 @@ bool Parser::decodeNumericLiteral(std::string_view raw, Span span, double& out) 
                 // A leading zero followed by a digit or a separator is a
                 // legacy octal (or a NonOctalDecimalIntegerLiteral like `08`);
                 // `0.5`, `0e3` and a bare `0` are ordinary decimals.
-                if (isDecimalDigit(raw[1]) || raw[1] == '_') {
+                // Sloppy code has both (B.1.1): octal unless a digit is 8 or
+                // 9, which makes the whole of it decimal.
+                if (!strict_ && raw.find('_') == std::string_view::npos && isDecimalDigit(raw[1])) {
+                    const size_t integerEnd = std::min(raw.find_first_not_of("0123456789"), raw.size());
+                    if (raw.substr(0, integerEnd).find_first_of("89") == std::string_view::npos) {
+                        radix = 8;
+                        digitsBegin = 1;
+                    }
+                } else if (isDecimalDigit(raw[1]) || raw[1] == '_') {
                     diags_.error(span, "legacy octal literal '" + std::string(raw) +
                                            "': a numeric literal may not start with '0' "
                                            "followed by a digit (write 0o" +
@@ -396,7 +425,7 @@ bool Parser::decodeNumericLiteral(std::string_view raw, Span span, double& out) 
 // arithmetic: a head is `...${ (backtick plus two), a middle is }...${ and
 // a tail is }...` — so every piece drops one leading and two-or-one
 // trailing characters, and what is left is decoded like any string.
-ExprPtr Parser::parseTemplateLiteral() {
+ExprPtr Parser::parseTemplateLiteral(bool tagged) {
     auto lit = std::make_unique<TemplateLit>();
     const Token& headTok = peek();
     lit->span = headTok.span;
@@ -419,7 +448,12 @@ ExprPtr Parser::parseTemplateLiteral() {
         return out;
     };
     auto cook = [&](const Token& tok, size_t trailing) {
-        return decodeStringLiteral(tok.text.substr(1, tok.text.size() - 1 - trailing), tok.span);
+        const std::string_view text = tok.text.substr(1, tok.text.size() - 1 - trailing);
+        if (!tagged) return decodeStringLiteral(text, tok.span, /*isTemplate=*/true);
+        std::string malformed;
+        std::string cooked = decodeEscapes(text, /*isTemplate=*/true, malformed);
+        if (!malformed.empty()) lit->uncooked.push_back(static_cast<uint32_t>(lit->quasis.size()));
+        return cooked;
     };
 
     if (check(TokenKind::TemplateWhole)) {
