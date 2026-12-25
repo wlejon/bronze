@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <random>
 #include <string>
@@ -213,6 +214,13 @@ struct Xoshiro256pp {
         // mixed in as well so that a platform whose `random_device` is a
         // deterministic fallback still differs from run to run rather than
         // silently repeating one sequence forever.
+        //
+        // BRONZE_RANDOM_SEED makes the sequence that seed's, for a run to be
+        // compared with another one (`bronze check --against-tiers --seeds`).
+        if (const char* given = std::getenv("BRONZE_RANDOM_SEED"); given && *given) {
+            fill(std::strtoull(given, nullptr, 10));
+            return;
+        }
         std::random_device rd;
         uint64_t seed = 0x9E3779B97F4A7C15ULL;
         for (int i = 0; i < 8; ++i) {

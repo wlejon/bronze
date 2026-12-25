@@ -8,6 +8,7 @@
 #include "runtime/exception.h"
 #include "runtime/fn.h"
 #include "runtime/gc.h"
+#include "runtime/integrity.h"
 #include "runtime/iterator.h"
 #include "runtime/microtask.h"
 #include "runtime/object.h"
@@ -116,6 +117,20 @@ bool isChannel(Value v) noexcept {
 
 // ---- MessageEvent -----------------------------------------------------------
 
+// A `sequence<MessagePort>` argument, read into `out`, an array of our own.
+void readPorts(Rooted<Value>& source, Rooted<Value>& out) {
+    Rooted<Value> rec{rtOpenIterator(source.get())};
+    rtCloseIteratorOnThrow(rec, [&] {
+        while (bronze_iter_step(rec.get().rawBits())) {
+            Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
+            if (!isPort(item.get())) rtThrowTypeError("a MessageEvent's ports must be MessagePorts");
+            const uint32_t idx = out.get().asObject<ArrayHeader>()->length;
+            out.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, item);
+        }
+    });
+}
+
+// `portsArr` is an array nothing else holds; reading `ports` freezes it.
 Value createMessageEventObj(Rooted<Value>& typeStr, Rooted<Value>& dataVal,
                             Rooted<Value>& originStr, Rooted<Value>& lastEventIdStr,
                             Rooted<Value>& sourceVal, Rooted<Value>& portsArr, bool bubbles,
@@ -202,19 +217,7 @@ uint64_t messageEventCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const 
         {
             Rooted<Value> k{rtMakeString("ports")};
             Rooted<Value> pv{Value(bronze_elem_get(init.get().rawBits(), k.get().rawBits()))};
-            if (!pv.get().isUndefined()) {
-                Rooted<Value> rec{rtOpenIterator(pv.get())};
-                rtCloseIteratorOnThrow(rec, [&] {
-                    while (bronze_iter_step(rec.get().rawBits())) {
-                        Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
-                        if (!isPort(item.get())) {
-                            rtThrowTypeError("MessageEventInit.ports must contain MessagePort");
-                        }
-                        const uint32_t idx = portsArr.get().asObject<ArrayHeader>()->length;
-                        portsArr.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, item);
-                    }
-                });
-            }
+            if (!pv.get().isUndefined()) readPorts(pv, portsArr);
         }
     }
     return createMessageEventObj(typeStr, dataVal, originStr, lastEventIdStr, sourceVal, portsArr,
@@ -243,8 +246,15 @@ uint64_t msgEventGetLastEventId(uint64_t, uint64_t t, uint32_t, const uint64_t*)
 uint64_t msgEventGetSource(uint64_t, uint64_t t, uint32_t, const uint64_t*) {
     return msgEventGetSlot(t, MsgEventSlot::Source, "source");
 }
+// A FrozenArray: one array, the same at every read. Frozen when first read,
+// because a frozen array's shape is never freed and most events are never asked.
 uint64_t msgEventGetPorts(uint64_t, uint64_t t, uint32_t, const uint64_t*) {
-    return msgEventGetSlot(t, MsgEventSlot::Ports, "ports");
+    Rooted<Value> ports{Value(msgEventGetSlot(t, MsgEventSlot::Ports, "ports"))};
+    if (ports.get().isObject() && ports.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array &&
+        rtIntegrityLevel(ports.get()) != IntegrityLevel::Frozen) {
+        rtFreezeObject(ports.get());
+    }
+    return ports.get().rawBits();
 }
 
 // initMessageEvent(type, bubbles, cancelable, data, origin, lastEventId,
@@ -257,6 +267,11 @@ uint64_t msgEventInit(uint64_t, uint64_t t, uint32_t argc, const uint64_t* argv)
     Rooted<Value> typeStr{rtValueToString(args[0])};
     Rooted<Value> originStr{args[4].isUndefined() ? rtMakeString("") : rtValueToString(args[4])};
     Rooted<Value> idStr{args[5].isUndefined() ? rtMakeString("") : rtValueToString(args[5])};
+    Rooted<Value> ports{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
+    if (args[7].isObject()) {
+        Rooted<Value> given{args[7]};
+        readPorts(given, ports);
+    }
     if ((eventStateBits(self.get()) & kEventDispatching) != 0) return Value::fromUndefined().rawBits();
     setSlot(self, MsgEventSlot::Type, typeStr.get());
     setSlot(self, MsgEventSlot::Target, Value::fromNull());
@@ -269,12 +284,7 @@ uint64_t msgEventInit(uint64_t, uint64_t t, uint32_t argc, const uint64_t* argv)
     setSlot(self, MsgEventSlot::Origin, originStr.get());
     setSlot(self, MsgEventSlot::LastEventId, idStr.get());
     setSlot(self, MsgEventSlot::Source, args[6].isUndefined() ? Value::fromNull() : args[6]);
-    if (args[7].isObject()) {
-        setSlot(self, MsgEventSlot::Ports, args[7]);
-    } else {
-        Rooted<Value> none{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
-        setSlot(self, MsgEventSlot::Ports, none.get());
-    }
+    setSlot(self, MsgEventSlot::Ports, ports.get());
     return Value::fromUndefined().rawBits();
 }
 
@@ -288,6 +298,23 @@ bool portQueueEmpty(Rooted<Value>& port) noexcept {
 
 void schedulePortDrain(Rooted<Value>& port);
 
+// Takes the oldest queued message off a port whose queue is not empty.
+void takeQueued(Rooted<Value>& port, Rooted<Value>& data, Rooted<Value>& ports) {
+    Rooted<Value> q{getSlot(port, PortSlot::Queue)};
+    const uint32_t head = static_cast<uint32_t>(getNum(port, PortSlot::QueueHead));
+    data.set(q.get().asObject<ArrayHeader>()->getElem(head));
+    ports.set(q.get().asObject<ArrayHeader>()->getElem(head + 1));
+    const uint32_t nextHead = head + 2;
+    if (nextHead >= q.get().asObject<ArrayHeader>()->length) {
+        Rooted<Value> empty{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
+        setSlot(port, PortSlot::Queue, empty.get());
+        setSlot(port, PortSlot::QueueHead, Value::fromDouble(0.0));
+    } else {
+        setSlot(port, PortSlot::QueueHead, Value::fromDouble(static_cast<double>(nextHead)));
+        schedulePortDrain(port);
+    }
+}
+
 uint64_t drainPortTask(uint64_t envBits, uint64_t, uint32_t, const uint64_t*) {
     Rooted<Value> port{Value(envBits)};
     setSlot(port, PortSlot::DrainScheduled, Value::fromBool(false));
@@ -298,19 +325,9 @@ uint64_t drainPortTask(uint64_t envBits, uint64_t, uint32_t, const uint64_t*) {
     }
     if (portQueueEmpty(port)) return Value::fromUndefined().rawBits();
 
-    Rooted<Value> q{getSlot(port, PortSlot::Queue)};
-    const uint32_t head = static_cast<uint32_t>(getNum(port, PortSlot::QueueHead));
-    Rooted<Value> dataVal{q.get().asObject<ArrayHeader>()->getElem(head)};
-    Rooted<Value> portsArr{q.get().asObject<ArrayHeader>()->getElem(head + 1)};
-    const uint32_t nextHead = head + 2;
-    if (nextHead >= q.get().asObject<ArrayHeader>()->length) {
-        Rooted<Value> empty{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
-        setSlot(port, PortSlot::Queue, empty.get());
-        setSlot(port, PortSlot::QueueHead, Value::fromDouble(0.0));
-    } else {
-        setSlot(port, PortSlot::QueueHead, Value::fromDouble(static_cast<double>(nextHead)));
-        schedulePortDrain(port);
-    }
+    Rooted<Value> dataVal{Value::fromUndefined()};
+    Rooted<Value> portsArr{Value::fromUndefined()};
+    takeQueued(port, dataVal, portsArr);
 
     Rooted<Value> typeStr{rtMakeString("message")};
     Rooted<Value> emptyStr{rtMakeString("")};
@@ -541,6 +558,16 @@ uint64_t channelGetPort2(uint64_t, uint64_t t, uint32_t, const uint64_t*) {
 }  // namespace
 
 bool isMessagePortValue(Value v) noexcept { return isPort(v); }
+
+bool receiveMessageOnPort(Rooted<Value>& port, Rooted<Value>& message) {
+    if (!isPort(port.get()) || getBool(port, PortSlot::Closed) || getBool(port, PortSlot::Neutered) ||
+        portQueueEmpty(port)) {
+        return false;
+    }
+    Rooted<Value> ports{Value::fromUndefined()};
+    takeQueued(port, message, ports);
+    return true;
+}
 
 Value createMessageEventInstance(Rooted<Value>& typeStr, Rooted<Value>& dataVal,
                                  Rooted<Value>& originStr, Rooted<Value>& lastEventIdStr,

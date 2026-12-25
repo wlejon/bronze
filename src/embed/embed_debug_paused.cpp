@@ -6,6 +6,7 @@
 
 #include "embed/embed_debug_state.h"
 #include "runtime/exception.h"
+#include "runtime/promise.h"
 #include "runtime/rt_convert.h"
 
 namespace bronze::embed::debug {
@@ -45,6 +46,16 @@ bool resolve(const DebugScript& data, uint32_t from, const std::string& name, Bi
     return false;
 }
 
+// `await v` where nothing can be waited for: the promise's value or its throw.
+Value settledValue(Value, std::span<const Value> args) {
+    const Value v = args.empty() ? undefined() : args[0];
+    if (!runtime::rtIsPromiseObject(v)) return v;
+    const uint32_t state = runtime::rtPromiseStateOf(v);
+    if (state == runtime::PromiseState::Fulfilled) return runtime::rtPromiseResultOf(v);
+    if (state == runtime::PromiseState::Rejected) throwValue(runtime::rtPromiseResultOf(v));
+    throwError("the promise is still pending, and it cannot settle while the program is stopped");
+}
+
 void compile(CompiledSnippet& out, const DebugScript* data, uint32_t scope, const std::string& text) {
     const SnippetCompiler* compiler = snippetCompiler();
     if (!compiler) {
@@ -67,6 +78,8 @@ void compile(CompiledSnippet& out, const DebugScript* data, uint32_t scope, cons
         return;
     }
     out.function.set(made.value);
+    out.awaits = snippet.awaits;
+    if (out.awaits) out.settled.set(makeFunction(NativeFn(&settledValue), 1));
     Value bindings = makeArray();
     uint32_t n = 0;
     for (const std::string& name : snippet.names) {
@@ -106,8 +119,8 @@ CallResult evaluateAt(RealmHelper& helper, uint32_t site, Value scope, const std
     // Whatever the text runs is off the stack again however it ends.
     const Value top = helper.invoke("top", {});
     const Value names = helper.invoke("scope", {scope, bindings});
-    const Value args[] = {names};
-    const CallResult result = call(function, self, args);
+    const Value args[] = {names, entry->settled.get()};
+    const CallResult result = call(function, self, std::span<const Value>(args, entry->awaits ? size_t{2} : size_t{1}));
     helper.invoke("setTop", {top});
     return result;
 }

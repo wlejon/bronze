@@ -44,6 +44,7 @@
 #include "support/diagnostics.h"
 #include "support/timings.h"
 #include "codegen-brass/size_report.h"
+#include "codegen-brass/tier_functions.h"
 #include "types/dump.h"
 #include "types/infer.h"
 
@@ -101,6 +102,7 @@ bool runOptimizer(il::Module& module, const std::optional<spec::TypeProfile>& pr
     }
     options.reportUnprovenGuards = reportUnprovenGuards;
     options.reportFnFilter = reportFnFilter;
+    options.speculate.mayOptimize = codegen::tierFilter(module);
     const opt::OptimizeResult result = opt::optimizeModule(module, profile ? &*profile : nullptr, options);
     if (optStats) std::fputs(opt::formatOptimizeStats(result).c_str(), stderr);
     if (!result.unprovenGuardsReport.empty()) std::fputs(result.unprovenGuardsReport.c_str(), stderr);

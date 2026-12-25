@@ -272,6 +272,9 @@ typedef uint64_t (*bronze_fn_code)(uint64_t env_bits, uint64_t this_bits, uint32
 #define BRONZE_ABI_RESUME_NEXT          0u
 #define BRONZE_ABI_RESUME_THROW         1u
 #define BRONZE_ABI_RESUME_RETURN        2u
+/* Not a resumption: `iter.delegate` in this mode answers the value it is given,
+ * an awaited iterator result, and throws the TypeError when that is no object. */
+#define BRONZE_ABI_DELEGATE_CHECK       3u
 
 #include "abi/bronze_abi_functions.h"
 #include "abi/bronze_abi_layout.h"

@@ -150,5 +150,9 @@ BRONZE_EMBED_API bool isDetachedMessagePort(Value v) noexcept;
 // holding its queued messages, `port` left detached. What a host keeps on this
 // thread to carry the port's messages to another one. ALLOCATES.
 BRONZE_EMBED_API Value takeMessagePort(Value port);
+// Takes the oldest message queued on `port`, without an event and whether or
+// not the port was started: what node:worker_threads' receiveMessageOnPort
+// does. False when none is waiting, or `port` is closed or is no port. ALLOCATES.
+BRONZE_EMBED_API bool receiveMessageOnPort(Value port, Value& message);
 
 }  // namespace bronze::embed::clone

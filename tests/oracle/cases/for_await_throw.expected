@@ -1,0 +1,9 @@
+generator closed
+caught generator
+return called
+caught by hand
+caught return rejects
+caught return throws
+caught no return
+caught next
+break closed

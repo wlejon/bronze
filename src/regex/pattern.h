@@ -104,11 +104,10 @@ struct Node {
     uint32_t firstCapture = 0;
     uint32_t captureCount = 0;
     // Whether the atom consumes exactly one CHARACTER and captures nothing, so
-    // the repetition can be counted and backtracked over ITERATIVELY. Without
-    // this every `.*` would recurse once per input character and blow the stack
-    // on a string of any size. A character is not a fixed number of units under
-    // `u`, so the count is walked back one character at a time rather than
-    // subtracted from the index.
+    // the repetition is a scan that keeps one place to go back to, however far
+    // it ran. A character is not a fixed number of units under `u`, so the scan
+    // is walked back one character at a time rather than subtracted from the
+    // index.
     bool simpleAtom = false;
 
     std::vector<NodePtr> children;
@@ -117,6 +116,7 @@ struct Node {
 // A compiled pattern: the tree, the flags it was compiled with, and the group
 // bookkeeping `exec` needs to build a match array.
 class RegexJitPlan;
+struct Program;
 
 class Pattern {
 public:
@@ -136,6 +136,11 @@ public:
     FirstUnits firstUnits;
     // Optional native DFA JIT plan compiled via brass GrammarBuilder & run_mir_superopt.
     std::shared_ptr<const RegexJitPlan> jitPlan;
+    // What the matcher runs (program.h). It points into `root`.
+    std::shared_ptr<const Program> program;
 };
+
+// The instructions of a pattern whose tree, flags and group count are set.
+std::shared_ptr<const Program> makeProgram(const Pattern& pattern);
 
 }  // namespace bronze::regex

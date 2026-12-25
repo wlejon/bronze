@@ -291,4 +291,13 @@ Value takeMessagePort(Value port) {
     return to.get();
 }
 
+bool receiveMessageOnPort(Value port, Value& message) {
+    ShadowStackFrame frame;
+    Rooted<Value> from{port};
+    Rooted<Value> data{Value::fromUndefined()};
+    if (!runtime::web_detail::receiveMessageOnPort(from, data)) return false;
+    message = data.get();
+    return true;
+}
+
 }  // namespace bronze::embed::clone

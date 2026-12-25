@@ -101,6 +101,8 @@ struct Binding {
 struct CompiledSnippet {
     Persistent function;
     Persistent bindings;  // the array the helper's `scope` takes
+    bool awaits = false;  // the function takes `settled` too
+    Persistent settled;
     std::string error;    // why there is no function
 };
 

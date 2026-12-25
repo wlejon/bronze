@@ -86,6 +86,35 @@ write('bad.test.js', [
   expect('check --fix', r.status === 0 && fs.readText(file).includes('i < a.length'), r.all);
 }
 
+// ---- bronze check --against-tiers
+
+write('steady.js', [
+  'function area(w, h) { return w * h; }',
+  'let total = 0;',
+  'for (let i = 0; i < 200; i++) total += area(i, 0.5);',
+  'console.log(total);',
+].join('\n') + '\n');
+{
+  const r = bronze('check', '--against-tiers', '--json', 'steady.js');
+  let report = {};
+  try { report = JSON.parse(r.stdout); } catch { /* reported below */ }
+  expect('check --against-tiers: agrees', r.status === 0 && report.ok && !report.files[0].notBuilt, r.all);
+}
+{
+  write('clock.js', 'console.log(Date.now(), new Error().stack.length);\nfor (let t = Date.now(); Date.now() < t + 5;);\n');
+  const r = bronze('check', '--against-tiers', '--no-build', 'clock.js');
+  expect('check --against-tiers: says when a program does not repeat', r.status === 1 && r.all.includes('two interpreted runs'), r.all);
+}
+{
+  write('random.js', 'console.log(Math.random());\n');
+  const r = bronze('check', '--against-tiers', '--no-build', '--seeds', '3', 'random.js');
+  expect('check --against-tiers: --seeds', r.status === 0, r.all);
+}
+{
+  const r = bronze('test', '--tiers', '--json', 'good.test.js');
+  expect('test --tiers', r.status === 0 && JSON.parse(r.stdout).ok, r.all);
+}
+
 // ---- the heap
 
 {

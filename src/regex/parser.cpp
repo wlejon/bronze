@@ -220,8 +220,8 @@ NodePtr PatternParser::parseTerm() {
     node->firstCapture = capturesBefore + 1;
     node->captureCount = captureCounter_ - capturesBefore;
     // "Simple" means the atom consumes exactly one character whenever it
-    // matches, which is what lets `matchSimpleRepeat` count matches in a loop
-    // instead of recursing. A `v`-mode class with a member that is not one
+    // matches, which is what makes the repetition one scan (Op::RepeatOne)
+    // rather than a loop of instructions. A `v`-mode class with a member that is not one
     // character is precisely the Class that breaks that: `/[\q{ab|a}]*/v` has to
     // be able to take two characters at one step and to give them back.
     const bool classOfCharacters = atom->kind == NodeKind::Class && atom->strings.empty() &&
@@ -878,6 +878,7 @@ PatternPtr compile(UnitsView source, const Flags& flags, std::string& error) {
     pattern->firstUnits =
         pattern->hasInlineModifiers ? FirstUnits{} : computeFirstUnits(*pattern->root, flags);
     pattern->jitPlan = RegexJitPlan::tryCompile(*pattern);
+    pattern->program = makeProgram(*pattern);
     return pattern;
 }
 

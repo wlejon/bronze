@@ -153,7 +153,8 @@ public:
     CallResult setVariable(size_t frame, size_t scope, const std::string& name, Value value);
     // An expression, or statements whose last expression is the answer. Names
     // are the frame's, and assigning to one changes it there. No breakpoint
-    // stops it.
+    // stops it. `await` gives what a promise is settled with; one still
+    // pending is an error, since nothing else of the program runs here.
     CallResult evaluate(std::string_view text, size_t frame = 0);
 
     // The names and plain member paths the frame's statement itself reads and
@@ -227,9 +228,11 @@ BRONZE_EMBED_API void nameThread(std::string name);
 // must not depend on.
 struct Snippet {
     // The source of `(function (%scope name%) { … })`, called with the
-    // frame's `this` and an object that has `names`.
+    // frame's `this` and an object that has `names`; one that `awaits` takes
+    // a second argument, a function that gives a promise's value at once.
     std::string source;
     std::vector<std::string> names;
+    bool awaits = false;
 };
 struct SnippetCompiler {
     // Rewrites `text` to read each name `known` accepts from the object.

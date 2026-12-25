@@ -4,6 +4,7 @@
 #include "wasm/wasi/wasi.h"
 
 #include <cstring>
+#include <deque>
 #include <map>
 
 // A Process's inside, shared by the files that define its functions.
@@ -58,6 +59,8 @@ struct Process::State {
     MemoryObject* memory = nullptr;
     std::optional<uint32_t> exitCode;
     std::map<std::string, Bound, std::less<>> functions;
+    // What makeFunction's calls belong to; their `function` is empty.
+    std::deque<Bound> made;
 
     // ------------------------------------------------------------ Memory
 

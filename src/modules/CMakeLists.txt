@@ -4,6 +4,7 @@ bronze_add_module(modules
         resolve_at.cpp
         import_map.cpp
         node_resolve.cpp
+        page_path.cpp
         browser_field.cpp
         project_config.cpp
         json_file.cpp

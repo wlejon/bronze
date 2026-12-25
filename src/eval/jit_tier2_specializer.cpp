@@ -28,6 +28,7 @@
 #include <any>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -661,7 +662,15 @@ namespace detail {
         ast.global_read_keys = baseGlobalReadKeys;
         brass::DiagnosticReporter reporter;
         il2mir::TranslationResult tres = il2mir::translate_bronze_ast(ast, tOpts, &reporter);
-        if (!tres.success || !tres.module || reporter.has_errors() || cancelled()) return empty;
+        if (!tres.success || !tres.module || reporter.has_errors()) {
+            // The function stays in the tier it is in.
+            if (tOpts.verify_lowered_module) {
+                std::fprintf(stderr, "bronze: tier 2 did not build '%s': %s\n", std::string(fnName).c_str(),
+                             reporter.has_errors() ? reporter.format_all().c_str() : tres.error_message.c_str());
+            }
+            return empty;
+        }
+        if (cancelled()) return empty;
 
         // Keep `fnName`, `*__twin` resume twins, and any host fast-call helper
         // thunks so Brass's Tier-2 MIR inliner folds them directly into `fnName`.

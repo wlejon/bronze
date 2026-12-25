@@ -201,6 +201,7 @@ bronze_add_module(runtime
         iterator.cpp
         iterator_records.cpp
         iterator_delegate.cpp
+        iterator_async_from_sync.cpp
         iterator_helpers.cpp
         iterator_terminal.cpp
         map.cpp

@@ -64,10 +64,8 @@ struct IterRecordHeader {
         ArrayIterator = 7,
         // An ASYNC iterator (7.4.3 GetIterator with kind async, through
         // @@asyncIterator): `target` and `nextFn` as for Protocol, but `next`
-        // answers a promise, so only `for await` ever steps one. A sync
-        // iterable opened for `for await` stays a sync record of one of the
-        // kinds above, and `bronze_async_iter_next` is its
-        // CreateAsyncFromSyncIterator (27.1.6).
+        // answers a promise, so only `for await` and an async generator's
+        // `yield*` ever step one.
         AsyncProtocol = 8,
         // A plain object inheriting %Array.prototype.values% with no own or
         // intervening [Symbol.iterator] override: stepped directly by index
@@ -77,6 +75,10 @@ struct IterRecordHeader {
         // allocating {value, done} result objects or calling .next()/.return()
         // through bronze_dynamic_call.
         Generator = 10,
+        // A sync iterable opened for one of those two: `target` is its sync
+        // RECORD, of any other kind, and the async helpers do with it what the
+        // object CreateAsyncFromSyncIterator (27.1.6) builds would.
+        AsyncFromSync = 11,
     };
 
     static IterRecordHeader* create(Heap& heap, uint32_t kind);

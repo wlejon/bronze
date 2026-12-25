@@ -37,6 +37,7 @@ bronze_add_module(eval
         selfhosted_objects_tests.cpp
         debug_tests.cpp
         debug_report_tests.cpp
+        named_global_tests.cpp
     TEST_DEPS
         codegen_brass
 )

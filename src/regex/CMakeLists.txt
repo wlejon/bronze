@@ -16,6 +16,7 @@ bronze_add_module(regex
         parser.cpp
         parser_class.cpp
         matcher.cpp
+        program.cpp
         regex_jit.cpp
         unicode.cpp
         unicode_data_binary.cpp

@@ -407,6 +407,34 @@ bool Parser::parseExportDecl(std::vector<StmtPtr>& out) {
         return true;
     }
 
+    // TypeScript `export import x = require("./y")`: the import, and its
+    // binding exported under its own name.
+    if (typescript_ && check(TokenKind::KwImport)) {
+        const size_t name = isContextual(peek(1), "type") && peek(2).kind != TokenKind::Assign ? 2 : 1;
+        if ((peek(name).kind == TokenKind::Identifier || peek(name).kind == TokenKind::KwOf) &&
+            peek(name + 1).kind == TokenKind::Assign) {
+            const std::string bound(peek(name).text);
+            const Span boundSpan = peek(name).span;
+            if (!parseImportDecl(out)) return false;
+            if (name == 2) {
+                TypeExport exp;
+                exp.local = bound;
+                exp.exported = bound;
+                exp.span = boundSpan;
+                currentModule_->typeExports.push_back(std::move(exp));
+                return true;
+            }
+            ExportSpecifier spec;
+            spec.local = bound;
+            spec.exported = bound;
+            spec.span = boundSpan;
+            names->specifiers.push_back(std::move(spec));
+            names->span.end = peek().span.begin;
+            out.push_back(std::move(names));
+            return true;
+        }
+    }
+
     // TypeScript `export type * from './x'` or `export type { ... } [from './x']`
     if (typescript_ && isContextual(peek(), "type") && !peek(1).newlineBefore &&
         (peek(1).kind == TokenKind::Star || peek(1).kind == TokenKind::LBrace)) {

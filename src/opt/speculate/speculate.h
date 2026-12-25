@@ -73,6 +73,10 @@ struct SpeculateOptions {
     const std::unordered_map<std::string, uint32_t>* precomputedCalleeByName = nullptr;
     // Optional lookup for host C++ fast-call callees (`"host:..."` harvest names).
     abi::HostFastLookupFn hostFastLookup = nullptr;
+    // Asked of each function as lowered, by its index: one it refuses gets no
+    // speculated copy and is compiled as code that seldom runs (il.h
+    // Heat::Entered), which brass's passes leave alone. Several threads call it.
+    std::function<bool(uint32_t fn)> mayOptimize;
     // Optional cooperative cancellation flag (background native cache / live Tier-2).
     const std::atomic<bool>* cancel = nullptr;
 };

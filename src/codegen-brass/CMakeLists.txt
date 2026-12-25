@@ -27,6 +27,7 @@ add_library(bronze_codegen_brass STATIC
     codegen_report.cpp
     mir_extract.cpp
     size_report.cpp
+    tier_functions.cpp
     brass_symbol_registration.cpp
     brass_tiered_engine.cpp
     brass_tiered_image.cpp

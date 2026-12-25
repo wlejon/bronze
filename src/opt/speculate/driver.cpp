@@ -129,12 +129,14 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
         for (uint32_t f = 0; f < lowered; ++f) {
             il::Function& fn = module.functions[f];
             fn.heat = evidence.heat(f, fn.harvestEntries);
+            if (options.mayOptimize && !options.mayOptimize(f)) fn.heat = il::Function::Heat::Entered;
         }
         std::vector<std::optional<FunctionPlan>> rawPlans(lowered);
         stats.functionsConsidered += lowered;
         auto planOne = [&](size_t f) {
             if (cancelled()) return;
             const auto fi = static_cast<uint32_t>(f);
+            if (options.mayOptimize && !options.mayOptimize(fi)) return;
             std::optional<FunctionPlan> plan = evidence.plan(fi);
             if (plan && !plan->sites.empty()) {
                 if (!plan->fromStaticFallback && !options.liveTier2Conservative) {

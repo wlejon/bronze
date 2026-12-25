@@ -21,6 +21,7 @@
 
 #include "modules/modules.h"
 #include "modules/node_resolve.h"
+#include "modules/page_path.h"
 #include "modules/resolve.h"
 
 namespace bronze::modules {
@@ -281,11 +282,14 @@ bool resolveSpecifier(const Request& request, const std::vector<ModuleRoot>& mod
         if (const char* kind = unsupportedSpecifierKind(specifier)) {
             std::string known;
             for (const ModuleRoot& root : moduleRoots) known += (known.empty() ? "" : ", ") + root.prefix;
+            const bool served = specifier[0] == '/' && specifier.rfind("//", 0) != 0;
+            const std::string hint = served ? "; " + servedPathHint(specifier, request.importer) : "";
             diags.error(span, "unsupported module specifier \"" + specifier + "\": it is " + kind +
                                   ", which bronze does not resolve" +
                                   (known.empty() ? "; a relative path (./ or ../) does"
                                                  : "; what does: a relative path (./ or ../), or one "
-                                                   "that begins " + known));
+                                                   "that begins " + known) +
+                                  hint);
             return false;
         }
         Request asked = request;

@@ -11,11 +11,13 @@
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
 #include "runtime/gc.h"
+#include "runtime/host_globals.h"
 #include "runtime/intrinsic_additions.h"
 #include "runtime/namespace.h"
 #include "runtime/object.h"
 #include "runtime/profile.h"
 #include "runtime/proxy.h"
+#include "runtime/realm.h"
 #include "runtime/regexp.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
@@ -235,12 +237,14 @@ bool hasPropertyWalk(uint64_t keyBits, uint64_t objBits) {
     return hasNamedProperty(objRoot, keyText(Value(keyBits)));
 }
 
-}  // namespace
+// The running realm's global object, whose absent names the host is asked for.
+bool isCurrentGlobal(Value obj) {
+    if (!obj.isObject() || obj.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return false;
+    const Shape* shape = obj.asObject<ObjectHeader>()->shape;
+    return shape != nullptr && rtMaybeGlobalObjectShape(shape) && rtRealmOfGlobal(obj) == rtCurrentRealm();
+}
 
-extern "C" {
-
-bool bronze_has_property(uint64_t keyBits, uint64_t objBits) {
-    recordHelperCall("bronze_has_property");
+bool hasProperty(uint64_t keyBits, uint64_t objBits) {
     const Value keyVal(keyBits);
     const Value objVal(objBits);
     if (objVal.isObject() && keyVal.isString() &&
@@ -286,6 +290,21 @@ bool bronze_has_property(uint64_t keyBits, uint64_t objBits) {
         keyRoot.set(rtValueToString(keyRoot.get()));
     }
     return rtIntrinsicAdditionHas(objRoot, PropertyKey::fromValue(keyRoot.get()));
+}
+
+}  // namespace
+
+extern "C" {
+
+bool bronze_has_property(uint64_t keyBits, uint64_t objBits) {
+    recordHelperCall("bronze_has_property");
+    if (!isCurrentGlobal(Value(objBits))) return hasProperty(keyBits, objBits);
+    Rooted<Value> obj{Value(objBits)};
+    Rooted<Value> key{Value(keyBits)};
+    key.set(rtToPropertyKey(key));
+    if (hasProperty(key.get().rawBits(), obj.get().rawBits())) return true;
+    // The named globals (host_globals.h), as a read of the name finds them.
+    return key.get().isString() && rtNamedGlobalLookup(rtUtf8Chars(key.get().asString<StringHeader>())).found;
 }
 
 bool bronze_has_property_cell(uint64_t keyBits, uint64_t objBits, uint64_t* cell) {

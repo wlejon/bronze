@@ -37,6 +37,12 @@ public:
     // The import of that name, null when there is none. It may be called for as
     // long as the Process lives.
     const Func* function(std::string_view name);
+    // The names of them all.
+    static std::vector<std::string_view> functionNames();
+    // The import of that name as a function that keeps `owner` alive, and that
+    // the Process does not keep: for one that `owner` itself owns. Null when
+    // there is none.
+    Pinned<HostFunction> makeFunction(std::string_view name, Value owner);
     // The memory the functions read and write: the program's export "memory".
     // The caller keeps it alive.
     void setMemory(MemoryObject* memory);

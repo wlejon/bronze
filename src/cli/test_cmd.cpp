@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "cli/driver_helpers.h"
+#include "cli/tiers_compare.h"
 #include "host/cli_proc.h"
 #include "host/cli_sys.h"
 
@@ -37,6 +38,9 @@ constexpr const char* kUsage =
     "  --verbose             name the tests that pass, and show all output\n"
     "  --timeout <ms>        for a file (default 120000; 0: none)\n"
     "  --jobs <n>            files at once (default: up to 4)\n"
+    "  --tiers               run each file interpreted, with every function optimized\n"
+    "                        early and as usual, and compare; where they differ, name the\n"
+    "                        function whose optimized code is to blame\n"
     "  --plain               compile as `bronze run` does: faster code, and no values\n"
     "                        in failures\n";
 
@@ -46,6 +50,7 @@ struct Plan {
     TestReportOptions report;
     unsigned jobs = 1;
     bool watch = false;
+    bool tiers = false;
 };
 
 bool startsWith(const std::string& s, std::string_view head) { return s.rfind(head, 0) == 0; }
@@ -58,6 +63,8 @@ bool isTestFile(const fs::path& path, bool inTestFolder) {
     if (extensions.count(path.extension().string()) == 0) return false;
     const std::string stem = path.stem().string();
     if (endsWith(stem, ".d")) return false;
+    // What comparing tiers writes beside a program.
+    if (stem.find(".tiers-") != std::string::npos) return false;
     return inTestFolder || stem == "test" || startsWith(stem, "test-") || endsWith(stem, ".test") ||
            endsWith(stem, "-test") || endsWith(stem, "_test");
 }
@@ -155,6 +162,20 @@ bool runAndReport(const Plan& plan, const std::vector<std::string>& files, std::
     results = runFiles(plan, files);
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
     return reportTests(results, plan.report, ms);
+}
+
+int compareTestTiers(const Plan& plan, const std::vector<std::string>& files) {
+    TierOptions options;
+    options.timeoutMs = plan.report.timeoutMs;
+    std::vector<TierReport> reports;
+    for (const std::string& file : files) {
+        TierProgram program;
+        program.file = file;
+        program.flags = plan.forwarded;
+        program.test = true;
+        reports.push_back(compareTiers(program, options));
+    }
+    return printTierReports(reports, plan.report.json);
 }
 
 // Runs what is there, and again whatever reads a file that has changed, until
@@ -266,6 +287,8 @@ std::optional<int> runTestCommand(int argc, char** argv) {
             forward();
         } else if (arg == "--watch") {
             plan.watch = true;
+        } else if (arg == "--tiers") {
+            plan.tiers = true;
         } else if (arg == "--json") {
             plan.report.json = true;
         } else if (arg == "--verbose") {
@@ -280,6 +303,9 @@ std::optional<int> runTestCommand(int argc, char** argv) {
     if (worker.coverage && worker.plain) {
         return fail("error: --coverage counts with the checks --plain leaves out\n");
     }
+    if (plan.tiers && (worker.coverage || plan.watch)) {
+        return fail("error: --tiers goes with neither --coverage nor --watch\n");
+    }
     if (!worker.eventsPath.empty()) {
         if (plan.asked.size() != 1) return fail("error: --worker runs one file\n");
         worker.file = plan.asked.front();
@@ -293,6 +319,7 @@ std::optional<int> runTestCommand(int argc, char** argv) {
                     "named test\n");
     }
     if (plan.watch) return watchTests(plan, std::move(files));
+    if (plan.tiers) return compareTestTiers(plan, files);
     std::vector<TestFileResult> results;
     return runAndReport(plan, files, results) ? 0 : 1;
 }

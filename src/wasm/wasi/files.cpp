@@ -9,13 +9,13 @@ namespace bronze::wasm::wasi {
 
 using State = Process::State;
 
-uint32_t State::add(Descriptor made) {
+uint32_t State::add(Descriptor opened) {
     uint32_t fd = 0;
     for (const auto& [used, ignored] : descriptors) {
         if (used != fd) break;
         ++fd;
     }
-    descriptors.emplace(fd, std::move(made));
+    descriptors.emplace(fd, std::move(opened));
     return fd;
 }
 

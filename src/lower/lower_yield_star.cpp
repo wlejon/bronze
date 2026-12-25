@@ -12,7 +12,7 @@
 //                %res = iter.delegate %rec, %mode, %recv
 //                br %mode == return -> bRet, else -> bResult
 //     bRet:      br is.nullish %res -> bPass, else -> bResult
-//     bResult:   (async: %res = await %res)
+//     bResult:   (async: %res = await %res, then iter.delegate %rec, check, %res)
 //                br truthy %res.done -> bDone, else -> bSuspend
 //     bSuspend:  %sent = coro.suspend delegate %res   (async: yield %res.value)
 //                jump bHead(coro.mode, %sent)
@@ -129,7 +129,22 @@ std::optional<Lowerer::Value> Lowerer::lowerYieldStar(const ast::YieldExpr& yiel
         // An async iterator's methods answer promises of their results.
         auto awaited = lowerAwaitValue(result, yield.span, ilFn);
         if (!awaited) return std::nullopt;
-        result = *awaited;
+        // What it resolved to is only now known to be an object or not.
+        il::ValueId checkMode = ilFn.valueCount++;
+        il::Instruction checkConst;
+        checkConst.op = il::Op::ConstI32;
+        checkConst.type = il::Type::I32;
+        checkConst.result = checkMode;
+        checkConst.immI32 = BRONZE_ABI_DELEGATE_CHECK;
+        emitInst(ilFn, checkConst);
+        const Value boxedCheck = boxValueIfNeeded(Value{checkMode, il::Type::I32}, ilFn);
+        il::Instruction check;
+        check.op = il::Op::IterDelegate;
+        check.type = il::Type::Dynamic;
+        check.result = ilFn.valueCount++;
+        check.operands = {record, boxedCheck.id, awaited->id};
+        emitInst(ilFn, check);
+        result = Value{check.result, il::Type::Dynamic};
     }
     il::ValueId doneProp = ilFn.valueCount++;
     il::Instruction readDone;

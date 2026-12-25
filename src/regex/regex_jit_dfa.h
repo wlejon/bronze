@@ -21,7 +21,7 @@ inline bool isLineTerminatorAscii(uint32_t u) noexcept {
 }
 
 // Builds a 128-bit ASCII membership mask (two uint64_t words for [0..63] and [64..127])
-// matching the exact semantics of `Matcher::singleCharMatches` in `matcher.cpp`.
+// matching the exact semantics of `admitsCharacter` in `program.h`.
 struct AsciiMask {
     uint64_t lo = 0;
     uint64_t hi = 0;

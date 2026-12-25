@@ -9,6 +9,7 @@
 #include "runtime/heap.h"
 
 #include "support/diagnostics.h"
+#include "support/tier_policy.h"
 #include "support/timings.h"
 
 #include <brass/runtime/multi_tier_pipeline.hpp>
@@ -92,7 +93,40 @@ brass::runtime::TieringConfig defaultTieringConfig(bool liveTier2Spec) {
     // (a loop in it interpreted to the end), and code whose guards failed
     // twice is dropped rather than paying three more.
     config.deopt_threshold = 2;
+    // One tier only, for a comparison of them (support/tier_policy.h). The
+    // interpreter's still leaves the module's stubs their baseline code.
+    using Tiers = support::TierPolicy::Tiers;
+    const Tiers tiers = support::tierPolicy().tiers;
+    if (tiers == Tiers::Interpreted) {
+        config.native_call_requests_tier1 = false;
+        config.invocation_tier1_threshold = UINT64_MAX;
+        config.max_tier = brass::runtime::TierLevel::Tier1_Baseline;
+    } else if (tiers == Tiers::Optimized) {
+        // Enough calls for a site's cache to have seen what it is given.
+        config.enable_background_tier1 = false;
+        config.native_call_requests_tier1 = true;
+        config.invocation_tier1_threshold = 2;
+        config.invocation_tier2_threshold = 12;
+        config.tier1_backedge_threshold = 48;
+    }
     return config;
+}
+
+// The same of what the pipeline asks for on its own.
+void applyTierPolicy(brass::runtime::FunctionDispatchTable& table, const std::string& entrySymbol) {
+    using Tiers = support::TierPolicy::Tiers;
+    const support::TierPolicy& policy = support::tierPolicy();
+    if (policy.tiers == Tiers::Interpreted) table.osr().set_enabled(false);
+    if (policy.tiers == Tiers::Optimized) {
+        table.osr().set_threshold(24);
+        table.pipeline().set_wait_for_optimized(true);
+    }
+    if (!policy.skipped.empty()) {
+        // The top level is named for its module once lowered.
+        table.pipeline().set_optimize_filter([&policy, entrySymbol](std::string_view name) {
+            return policy.mayOptimize(name == entrySymbol ? std::string_view("main") : name);
+        });
+    }
 }
 
 }  // namespace
@@ -305,6 +339,7 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     brass::runtime::OsrCoordinator& osr = prog->dispatchTable().osr();
     osr.set_threshold(kOsrBackedgeThreshold);
     osr.set_enabled(true);
+    applyTierPolicy(prog->dispatchTable(), entrySymbol);
 
     ptimer.mark("pipeline");
     brass::object::ObjectFile dataImage = backend.buildDataImage(module, globalReadKeys.size());

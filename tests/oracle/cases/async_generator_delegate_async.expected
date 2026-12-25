@@ -1,0 +1,26 @@
+1 false
+inner got x
+2 false
+inner caught boom
+3 false
+inner finally
+delegation value inner result
+a false
+b false
+end true
+undefined true
+inner finally
+stop true
+1 false
+2 false
+r! true
+next:undefined next:q return:r outer finally
+closed
+no throw method true
+not an object true
+sync closed
+rejected no
+inner got undefined
+inner finally
+delegation value inner result
+1,2,a,b

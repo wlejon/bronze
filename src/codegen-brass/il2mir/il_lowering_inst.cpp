@@ -88,6 +88,26 @@ Value* lower_global_read(IlLowering* lowering, Builder& b, const BronzeInstructi
     return result;
 }
 
+// Whether ensure_type gives a call's argument of IL type `arg` to a parameter
+// held as `param` with its value kept: a number is converted or boxed, a
+// boolean is the same 0 or 1 in a narrower or wider word. An integer or a
+// boolean widened to a Value's word is no Value, and a Value's word cut to a
+// number is no number.
+bool call_argument_fits(BronzeType arg, Type param) {
+    const bool value_word = param.is_tagged() || param == Type::i64();
+    switch (arg) {
+        case BronzeType::Void: return false;
+        case BronzeType::Bool: return param == Type::i8() || param == Type::i32();
+        case BronzeType::I32: return param == Type::i32() || param == Type::f64();
+        case BronzeType::F64: return param == Type::f64() || value_word;
+        case BronzeType::Str: return param == Type::ptr() || param == Type::i64();
+        case BronzeType::Ptr: return param == Type::i64();
+        case BronzeType::Dynamic:
+        case BronzeType::Unknown: return value_word;
+    }
+    return false;
+}
+
 } // namespace
 
 bool IlLowering::lower_instruction(
@@ -693,6 +713,15 @@ bool IlLowering::lower_instruction(
                     arg = b.build_call("bronze_env_ancestor", Type::i64(), {env_val, hops_val});
                 }
                 if (expected_params && i < expected_params->size()) {
+                    if (const Type want = (*expected_params)[i]; arg && arg->type() != want) {
+                        const auto declared = il_types().find(inst_ast.operands[i]);
+                        if (declared != il_types().end() && !call_argument_fits(declared->second, want)) {
+                            return inst_error(inst_ast, "function '" + std::string(fn->name()) + "' passes argument " +
+                                                            std::to_string(i) + " of '" + callee_name + "' as " +
+                                                            bronze_type_name(declared->second) +
+                                                            ", which is not the parameter's type");
+                        }
+                    }
                     arg = ensure_type(arg, (*expected_params)[i], b);
                 }
                 if (arg) args.push_back(arg);

@@ -23,6 +23,7 @@ bronze_add_module(wasm_text
         text/numbers.cpp
         text/printer.cpp
         text/sexpr.cpp
+        text/type_printer.cpp
         text/type_writer.cpp
     DEPS
         wasm
@@ -106,6 +107,17 @@ bronze_add_module(wasm_api
     DEPS
         wasm
         wasm_rt
+        runtime
+        embed
+)
+
+# Node's `WASI` class over wasm_wasi, for a host to hand to code it trusts.
+bronze_add_module(wasm_wasi_class
+    SOURCES
+        wasi/wasi_class.cpp
+    DEPS
+        wasm_wasi
+        wasm_api
         runtime
         embed
 )

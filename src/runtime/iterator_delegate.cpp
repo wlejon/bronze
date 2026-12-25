@@ -31,7 +31,9 @@
 #include "runtime/gc.h"
 #include "runtime/heap.h"
 #include "runtime/iterator.h"
+#include "runtime/iterator_internal.h"
 #include "runtime/object.h"
+#include "runtime/promise.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_state.h"
@@ -39,8 +41,6 @@
 
 namespace bronze::runtime {
 namespace {
-
-bool isCallable(Value v) { return rtIsCallableValue(v); }
 
 // 7.4.1 CreateIterResultObject, in the spec's field order — `value` then
 // `done`, which is the order `Object.keys` of one reports.
@@ -84,11 +84,17 @@ Value requireResultObject(Value result) {
 // argument. `method` and `receiver` are already rooted by the caller; the
 // argument array is not, and does not need to be — `FunctionHeader::call`
 // publishes it as the callee's argument frame, which is a root source.
-Value callWithReceived(Rooted<Value>& method, Rooted<Value>& receiver, Rooted<Value>& sent) {
+Value callUnchecked(Rooted<Value>& method, Rooted<Value>& receiver, Rooted<Value>& sent) {
     uint64_t args[1] = {sent.get().rawBits()};
-    Value result(bronze_dynamic_call(method.get().rawBits(), receiver.get().rawBits(), 1, args));
-    return requireResultObject(result);
+    return Value(bronze_dynamic_call(method.get().rawBits(), receiver.get().rawBits(), 1, args));
 }
+
+Value callWithReceived(Rooted<Value>& method, Rooted<Value>& receiver, Rooted<Value>& sent) {
+    return requireResultObject(callUnchecked(method, receiver, sent));
+}
+
+constexpr const char* kNoThrowMethod =
+    "the delegated iterator has no `throw` method, so the exception cannot be forwarded into it";
 
 IterRecordHeader* recordOf(Value recVal) {
     if (!recVal.isObject() ||
@@ -137,9 +143,7 @@ Value delegateThrow(Rooted<Value>& recRoot, Rooted<Value>& sent) {
         // 7.4.9 propagates an error the `return` method raised, and it replaces
         // the TypeError below rather than being replaced by it: step 5 of
         // IteratorClose returns that completion before 5.b.iii.5 is reached.
-        return rtThrowTypeError(
-            "the delegated iterator has no `throw` method, so the exception cannot be forwarded "
-            "into it");
+        return rtThrowTypeError(kNoThrowMethod);
     }
     return callWithReceived(thrower, iterObj, sent);
 }
@@ -161,6 +165,80 @@ Value delegateReturn(Rooted<Value>& recRoot, Rooted<Value>& sent) {
     return callWithReceived(returner, iterObj, sent);
 }
 
+// ---- an async generator's `yield*` ------------------------------------------
+//
+// The body awaits what these answer and then has it checked
+// (BRONZE_ABI_DELEGATE_CHECK), so a method's result goes back as it came.
+
+uint64_t rejectWithNoThrowMethod(uint64_t env, uint64_t, uint32_t, const uint64_t*) {
+    Rooted<Value> promise{Value(env)};
+    Rooted<Value> reason{rtNewErrorValue(ErrorKind::TypeError, kNoThrowMethod)};
+    rtRejectPromise(promise, reason);
+    return Value::fromUndefined().rawBits();
+}
+
+uint64_t rejectWithReason(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
+    Rooted<Value> promise{Value(env)};
+    Rooted<Value> reason{argc > 0 ? Value(argv[0]) : Value::fromUndefined()};
+    rtRejectPromise(promise, reason);
+    return Value::fromUndefined().rawBits();
+}
+
+// 5.b.iii: AsyncIteratorClose waits for what `return` answers, and only then
+// is the missing `throw` reported.
+Value closeThenReport(Rooted<Value>& recRoot) {
+    Rooted<Value> closing{Value(bronze_async_iter_close(recRoot.get().rawBits(), /*suppress=*/false))};
+    if (closing.get().isUndefined()) return rtThrowTypeError(kNoThrowMethod);
+    Rooted<Value> closed{rtPromiseResolveValue(closing)};
+    Rooted<Value> promise{rtNewPromise()};
+    Rooted<Value> onClosed{rtMakeNativeClosure(rejectWithNoThrowMethod, promise, 0)};
+    Rooted<Value> onRejected{rtMakeNativeClosure(rejectWithReason, promise, 1)};
+    Rooted<Value> noCapability{Value::fromUndefined()};
+    rtPerformPromiseThen(closed, onClosed, onRejected, noCapability);
+    return promise.get();
+}
+
+Value delegateToAsync(Rooted<Value>& recRoot, uint32_t mode, Rooted<Value>& sent) {
+    Rooted<Value> iterObj{recordOf(recRoot.get())->target};
+    if (mode == GeneratorResumeMode::Next) {
+        Rooted<Value> nextFn{recordOf(recRoot.get())->nextFn};
+        return callUnchecked(nextFn, iterObj, sent);
+    }
+    const bool isThrow = mode == GeneratorResumeMode::Throw;
+    Rooted<Value> method{getMethod(iterObj, isThrow ? "throw" : "return")};
+    if (!isCallable(method.get())) {
+        return isThrow ? closeThenReport(recRoot) : Value::fromUndefined();
+    }
+    return callUnchecked(method, iterObj, sent);
+}
+
+// 27.1.6.2: the sync iterator's own answer, or its throw, becomes a promise.
+Value delegateToSync(Rooted<Value>& syncRoot, uint32_t mode, Rooted<Value>& sent) {
+    Rooted<Value> result{Value::fromUndefined()};
+    Value thrown;
+    const bool threw = rtTryCatch(
+        [&] {
+            if (mode == GeneratorResumeMode::Next) {
+                result.set(delegateNext(syncRoot, sent));
+            } else if (mode == GeneratorResumeMode::Throw) {
+                result.set(delegateThrow(syncRoot, sent));
+            } else {
+                result.set(delegateReturn(syncRoot, sent));
+            }
+        },
+        thrown);
+    if (threw) {
+        Rooted<Value> reason{thrown};
+        Rooted<Value> promise{rtNewPromise()};
+        rtRejectPromise(promise, reason);
+        return promise.get();
+    }
+    // An iterator with no `return` ends the delegation with the value sent,
+    // which `undefined` says to the body.
+    if (result.get().isUndefined()) return Value::fromUndefined();
+    return asyncFromSyncContinue(syncRoot, result, mode != GeneratorResumeMode::Return);
+}
+
 }  // namespace
 
 extern "C" {
@@ -174,6 +252,15 @@ uint64_t bronze_iter_delegate(uint64_t recBits, uint64_t modeBits, uint64_t sent
     const Value modeValue(modeBits);
     const auto mode = modeValue.isInt32() ? static_cast<uint32_t>(modeValue.payload() & 0xFFFFFFFFu)
                                           : static_cast<uint32_t>(modeValue.asNumber());
+    if (mode == BRONZE_ABI_DELEGATE_CHECK) return requireResultObject(sent.get()).rawBits();
+    const uint32_t kind = recordOf(recRoot.get())->kindOf();
+    if (mode <= GeneratorResumeMode::Return && kind == IterRecordHeader::AsyncProtocol) {
+        return delegateToAsync(recRoot, mode, sent).rawBits();
+    }
+    if (mode <= GeneratorResumeMode::Return && kind == IterRecordHeader::AsyncFromSync) {
+        Rooted<Value> syncRoot{recordOf(recRoot.get())->target};
+        return delegateToSync(syncRoot, mode, sent).rawBits();
+    }
     switch (mode) {
         case GeneratorResumeMode::Next: return delegateNext(recRoot, sent).rawBits();
         case GeneratorResumeMode::Throw: return delegateThrow(recRoot, sent).rawBits();

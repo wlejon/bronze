@@ -22,6 +22,7 @@
 #include "il/print.h"
 #include "il/verifier.h"
 #include "codegen-brass/brass_backend.h"
+#include "codegen-brass/tier_functions.h"
 #include "embed/embed.h"
 #include "embed/embed_debug.h"
 #include "eval/code_cache.h"
@@ -47,6 +48,7 @@
 #include "runtime/value.h"
 #include "support/diagnostics.h"
 #include "support/source.h"
+#include "support/tier_policy.h"
 #include "support/timings.h"
 #include "types/infer.h"
 #include "wasm/api/install.h"
@@ -367,7 +369,10 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     config.perThreadModuleData = share;
     // The programs runProgramAndCollectResult retains: what a host loads as a
     // module, or shares across threads, or asks to keep.
-    const bool forceLiveTier2 = std::getenv("BRONZE_FORCE_LIVE_TIER2") != nullptr;
+    using Tiers = support::TierPolicy::Tiers;
+    const Tiers tiers = support::tierPolicy().tiers;
+    const bool forceLiveTier2 = tiers != Tiers::AsUsual || std::getenv("BRONZE_FORCE_LIVE_TIER2") != nullptr;
+    const std::function<bool(uint32_t)> mayOptimize = codegen::tierFilter(*ilModule);
     size_t totalIlInsts = 0;
     if (standaloneJit && !evidence && !forceLiveTier2 && ilModule->functions.size() <= 48) {
         for (const auto& fn : ilModule->functions) {
@@ -384,6 +389,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
         optOpts.speculate.staticFallback = true;
         optOpts.speculate.compactStaticForJit = true;
         optOpts.speculate.hostFastLookup = &runtime::rtLookupHostFastDesc;
+        optOpts.speculate.mayOptimize = mayOptimize;
         optOpts.inlining.enabled = true;
         const opt::OptimizeResult optRes = opt::optimizeModule(*ilModule, nullptr, optOpts);
         if (!optRes.ok) return nullptr;
@@ -407,7 +413,8 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     }
     config.livesForProcess = options.moduleHandleOut != nullptr || share || options.livesForProcess;
     config.harvestEvidence = evidence;
-    config.enableLiveTier2Spec = !evidence && !smallUpfrontOpt && hasSpeculableFn;
+    config.enableLiveTier2Spec =
+        !evidence && !smallUpfrontOpt && hasSpeculableFn && tiers != Tiers::Interpreted;
     std::shared_ptr<const il::Module> sharedIl(ilModule.release());
     config.sharedIlModule = sharedIl;
 

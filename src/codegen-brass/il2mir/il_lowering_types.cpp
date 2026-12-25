@@ -26,6 +26,20 @@ Type lower_type(BronzeType t) {
     return Type::i64();
 }
 
+const char* bronze_type_name(BronzeType t) {
+    switch (t) {
+        case BronzeType::Void: return "void";
+        case BronzeType::Bool: return "bool";
+        case BronzeType::I32: return "i32";
+        case BronzeType::F64: return "f64";
+        case BronzeType::Str: return "str";
+        case BronzeType::Dynamic: return "dynamic";
+        case BronzeType::Ptr: return "ptr";
+        case BronzeType::Unknown: return "unknown";
+    }
+    return "unknown";
+}
+
 Type lower_abi_type(BronzeType t) {
     if (t == BronzeType::Dynamic || t == BronzeType::Unknown) return Type::tagged();
     return lower_type(t);

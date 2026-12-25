@@ -514,97 +514,10 @@ namespace bronze::runtime {
 
 namespace {
 
-// 27.1.6 CreateAsyncFromSyncIterator, without the wrapper object: `for await`
-// over a sync iterable holds the sync record, and each step does what the
-// wrapper's `next` (27.1.6.2.1) and AsyncFromSyncIteratorContinuation
-// (27.1.6.4) would. Nothing a program can reach ever sees the wrapper, so
-// building one per loop would be an allocation with no observer.
-namespace AsyncFromSyncSlot {
-enum : uint32_t { Promise, Record, kCount };
-}
-
-Value makeIterResult(Rooted<Value>& value, bool done) {
-    Rooted<Value> resObj{Value(bronze_create_object())};
-    Rooted<Value> keyValue{rtMakeString("value")};
-    resObj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), keyValue, value);
-    Rooted<Value> keyDone{rtMakeString("done")};
-    Rooted<Value> doneVal{Value::fromBool(done)};
-    resObj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), keyDone, doneVal);
-    return resObj.get();
-}
-
-// IfAbruptRejectPromise: the caught throw becomes the rejection.
-void rejectWithThrown(Rooted<Value>& promise, Value thrown) {
-    Rooted<Value> reason{thrown};
-    rtRejectPromise(promise, reason);
-}
-
-// 27.1.6.4 step 8, the fulfilled half: `{ value: v, done: false }`.
-uint64_t asyncFromSyncOnValue(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
-    Rooted<Value> state{Value(env)};
-    Rooted<Value> value{argc > 0 ? Value(argv[0]) : Value::fromUndefined()};
-    Rooted<Value> result{makeIterResult(value, false)};
-    Rooted<Value> promise{
-        state.get().asObject<ObjectHeader>()->internalSlot(AsyncFromSyncSlot::Promise)};
-    rtResolvePromise(promise, result);
-    return Value::fromUndefined().rawBits();
-}
-
-// 27.1.6.4 step 10-11 (ES2025's closeOnRejection): a value that REJECTS closes
-// the sync iterator — its `return` runs, and anything that throws is discarded
-// in favour of the rejection, as IteratorClose with a throw completion does —
-// and then rejects the step, which the loop throws.
-uint64_t asyncFromSyncOnRejected(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
-    Rooted<Value> state{Value(env)};
-    Rooted<Value> reason{argc > 0 ? Value(argv[0]) : Value::fromUndefined()};
-    Rooted<Value> record{
-        state.get().asObject<ObjectHeader>()->internalSlot(AsyncFromSyncSlot::Record)};
-    bronze_iter_close(record.get().rawBits(), /*suppress=*/true);
-    Rooted<Value> promise{
-        state.get().asObject<ObjectHeader>()->internalSlot(AsyncFromSyncSlot::Promise)};
-    rtRejectPromise(promise, reason);
-    return Value::fromUndefined().rawBits();
-}
-
-// One step, answered as a promise for the iterator result. The sync step
-// itself is not wrapped: its throw is the iterator's own, so it rejects the
-// step without closing anything (27.1.6.2.1 step 5, IfAbruptRejectPromise).
-Value asyncFromSyncNext(Rooted<Value>& recRoot) {
-    Rooted<Value> promise{rtNewPromise()};
-    bool more = false;
-    Value thrown;
-    if (rtTryCatch([&] { more = bronze_iter_step(recRoot.get().rawBits()); }, thrown)) {
-        rejectWithThrown(promise, thrown);
-        return promise.get();
-    }
-    if (!more) {
-        Rooted<Value> undef{Value::fromUndefined()};
-        Rooted<Value> result{makeIterResult(undef, true)};
-        rtResolvePromise(promise, result);
-        return promise.get();
-    }
-    Rooted<Value> value{Value(bronze_iter_value(recRoot.get().rawBits()))};
-    // PromiseResolve(%Promise%, value): a thenable's `then` getter may throw,
-    // and that too closes the iterator (27.1.6.4 step 6).
-    Rooted<Value> wrapper{Value::fromUndefined()};
-    if (rtTryCatch([&] { wrapper.set(rtPromiseResolveValue(value)); }, thrown)) {
-        Rooted<Value> reason{thrown};
-        bronze_iter_close(recRoot.get().rawBits(), /*suppress=*/true);
-        rejectWithThrown(promise, reason.get());
-        return promise.get();
-    }
-    Rooted<Value> state{Value::fromObject(ObjectHeader::createWithInternalSlots(
-        rtHeap(), rtArena(), rtPlainObjectShape(), AsyncFromSyncSlot::kCount))};
-    state.get().asObject<ObjectHeader>()->header.flags = HeapKind::Plain;
-    state.get().asObject<ObjectHeader>()->setInternalSlot(AsyncFromSyncSlot::Promise,
-                                                          promise.get());
-    state.get().asObject<ObjectHeader>()->setInternalSlot(AsyncFromSyncSlot::Record,
-                                                          recRoot.get());
-    Rooted<Value> onFulfilled{rtMakeNativeClosure(asyncFromSyncOnValue, state, 1)};
-    Rooted<Value> onRejected{rtMakeNativeClosure(asyncFromSyncOnRejected, state, 1)};
-    Rooted<Value> noCapability{Value::fromUndefined()};
-    rtPerformPromiseThen(wrapper, onFulfilled, onRejected, noCapability);
-    return promise.get();
+// The sync record an AsyncFromSync one holds; any other as it is.
+Value syncRecordOf(Value record) {
+    auto* rec = record.asObject<IterRecordHeader>();
+    return rec->kindOf() == IterRecordHeader::AsyncFromSync ? Value(rec->target) : record;
 }
 
 uint64_t asyncCloseSuppressOnSettle(uint64_t, uint64_t, uint32_t, const uint64_t*) {
@@ -834,7 +747,8 @@ uint64_t bronze_async_iter_next(uint64_t recBits) {
         Rooted<Value> target{rec->target};
         return callMethod(nextFn, target).rawBits();
     }
-    return asyncFromSyncNext(recRoot).rawBits();
+    Rooted<Value> syncRoot{syncRecordOf(recRoot.get())};
+    return asyncFromSyncNext(syncRoot).rawBits();
 }
 
 uint64_t bronze_async_iter_close(uint64_t recBits, bool suppress) {
@@ -844,9 +758,10 @@ uint64_t bronze_async_iter_close(uint64_t recBits, bool suppress) {
         recVal.asObject<HeapObjectHeader>()->flags != IterRecordHeader::kFlags) {
         fatal("internal: async_iter.close on a value that is not an iteration record");
     }
-    Rooted<Value> recRoot{recVal};
+    Rooted<Value> recRoot{syncRecordOf(recVal)};
     auto* rec = recRoot.get().asObject<IterRecordHeader>();
-    if (rec->kindOf() < IterRecordHeader::Protocol || rec->done.asBool()) {
+    if (rec->kindOf() < IterRecordHeader::Protocol || rec->kindOf() == IterRecordHeader::PlainArrayLike ||
+        rec->done.asBool()) {
         return Value::fromUndefined().rawBits();
     }
     rec->done = Value::fromBool(true);
@@ -872,11 +787,11 @@ uint64_t bronze_async_iter_close(uint64_t recBits, bool suppress) {
         if (rtTryCatch([&] { wrapper.set(rtPromiseResolveValue(result)); }, ignored)) {
             return Value::fromUndefined().rawBits();
         }
-        Rooted<Value> settled{rtNewPromise()};
+        Rooted<Value> settled{rtNewPromiseCapabilityForIntrinsic()};
         Rooted<Value> undefEnv{Value::fromUndefined()};
         Rooted<Value> onSettle{rtMakeNativeClosure(asyncCloseSuppressOnSettle, undefEnv, 1)};
         rtPerformPromiseThen(wrapper, onSettle, onSettle, settled);
-        return settled.get().rawBits();
+        return rtCapabilityPromise(settled.get()).rawBits();
     }
     Rooted<Value> ret{namedProp(iterObj.get(), keyReturn())};
     if (ret.get().isUndefined() || ret.get().isNull()) {
@@ -929,9 +844,11 @@ Value rtOpenAsyncIterator(Value source, bool named) {
         rec->nextFn = next.get();
         return recRoot.get();
     }
-    // No @@asyncIterator: the SYNC record, which bronze_async_iter_next steps
-    // as CreateAsyncFromSyncIterator's `next` would (asyncFromSyncNext).
-    return rtOpenIterator(srcRoot.get(), named);
+    // No @@asyncIterator: CreateAsyncFromSyncIterator over the sync one.
+    Rooted<Value> syncRoot{rtOpenIterator(srcRoot.get(), named)};
+    IterRecordHeader* rec = IterRecordHeader::create(rtHeap(), IterRecordHeader::AsyncFromSync);
+    rec->target = syncRoot.get();
+    return Value::fromObject(rec);
 }
 
 }  // namespace bronze::runtime

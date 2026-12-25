@@ -62,6 +62,30 @@ TEST_CASE("printing and assembling again gives the same text") {
     CHECK(first.find("offset=4 align=4") != std::string::npos);
 }
 
+TEST_CASE("declared types print with the indices they have") {
+    // The second group is the first again: its own indices must stay.
+    const char* source = R"((module
+      (rec (type $a (sub (struct (field (mut i32)) (field (ref null $b))))) (type $b (array (mut i8))))
+      (rec (type $c (sub (struct (field (mut i32)) (field (ref null $d))))) (type $d (array (mut i8))))
+      (type $e (sub final $a (struct (field (mut i32)) (field (ref null $b)))))
+      (global $g (ref $a) (struct.new $a (i32.const 1) (ref.null $b)))
+      (table 1 (ref null $a) (ref.null $a))
+      (func (param (ref null $c)) (result i32)
+        (block $l (result (ref $e))
+          (br_on_cast $l (ref null $c) (ref $e) (local.get 0))
+          (drop)
+          (return (ref.test (ref null $a) (global.get $g))))
+        (struct.get $e 0))
+      (func (result (ref array)) (array.new_fixed $b 2 (i32.const 1) (i32.const 2)))))";
+    const std::vector<uint8_t> bytes = wat::assemble(source);
+    const std::string first = wat::disassemble(bytes);
+    CHECK(wat::disassemble(wat::assemble(first)) == first);
+    CHECK(first.find("(type (;2;) (sub (struct (field (mut i32)) (field (ref null 3)))))") != std::string::npos);
+    CHECK(first.find("(type (;4;) (sub final 0 (struct") != std::string::npos);
+    CHECK(first.find("br_on_cast 0 (ref null 2) (ref 4)") != std::string::npos);
+    CHECK(first.find("array.new_fixed 1 2") != std::string::npos);
+}
+
 TEST_CASE("malformed text is refused") {
     CHECK(refusal("(func (local.get $x))") == "unknown local $x");
     CHECK(refusal("(func $f) (func $f)") == "duplicate function $f");

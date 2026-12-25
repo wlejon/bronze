@@ -166,6 +166,38 @@ TEST_CASE("debugger: variables are seen and set") {
     CHECK(w.stops == 1);
 }
 
+TEST_CASE("debugger: patterns assign the frame's variables, and await reads a settled promise") {
+    bronze::ShadowStackFrame frame;
+    Watcher w;
+    debug::setBreakpoint(at("patterns.js", 6));
+    w.onPause = [&](debug::Paused& p) {
+        CHECK(!p.evaluate("[a, b] = [b, a]").thrown);
+        CHECK(number(p.evaluate("a * 10 + b")) == 21);
+        CHECK(!p.evaluate("({ a, k: b = 7, ...rest } = { a: 5, z: 1 })").thrown);
+        CHECK(number(p.evaluate("a * 100 + b * 10 + rest.z")) == 571);
+        CHECK(!p.evaluate("[a, ...rest] = [3, 4, 5]").thrown);
+        CHECK(number(p.evaluate("a * 10 + rest.length")) == 32);
+
+        CHECK(number(p.evaluate("await done")) == 9);
+        CHECK(number(p.evaluate("(await (done)) + await 1")) == 10);
+        CHECK(number(p.evaluate("const r = await done\nr + a")) == 12);
+        CHECK(p.evaluate("await pending").thrown);
+        CHECK(p.evaluate("await failed").thrown);
+        return Resume::Continue;
+    };
+    CHECK(number(run("patterns.js",
+                     "function f(a, b) {\n"                              // 1
+                     "  let rest = null;\n"                              // 2
+                     "  const done = Promise.resolve(9);\n"              // 3
+                     "  const pending = new Promise(() => {});\n"        // 4
+                     "  const failed = Promise.reject(new Error('x'));\n"  // 5
+                     "  failed.catch(() => {});\n"                       // 6
+                     "  return a + rest.length + (done === pending ? 1 : 0);\n"
+                     "}\n"
+                     "f(1, 2);\n")) == 5);
+    CHECK(w.stops == 1);
+}
+
 TEST_CASE("debugger: a line's records and logs stop nothing") {
     bronze::ShadowStackFrame frame;
     Watcher w;

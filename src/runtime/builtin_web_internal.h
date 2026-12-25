@@ -261,6 +261,8 @@ bool fillCsprngBytes(uint8_t* dst, size_t len);
 
 bool isMessagePortValue(Value v) noexcept;
 bool isMessagePortNeutered(Value v) noexcept;
+// The oldest message queued on a port, started or not; false when there is none.
+bool receiveMessageOnPort(Rooted<Value>& port, Rooted<Value>& message);
 Value createDetachedMessagePort();
 void completeMessagePortTransfer(Rooted<Value>& srcPort, Rooted<Value>& dstPort);
 Value structuredCloneWithTransfer(Rooted<Value>& input, Rooted<Value>& transferVal,

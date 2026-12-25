@@ -1,0 +1,17 @@
+block comment 1048582,1048580 @0
+line comments 1200000,1200000 @0
+unterminated null
+lazy, at least two 1048577 @0
+comments removed 40000
+greedy to the last b 2097153,1048576,1048576 @0
+one given back 1048577 @0
+alternatives given back 900001 @0
+nested groups 1050000,1,-,-,1 @0
+lookbehind 1,1048576 @1048579
+lookbehind giving back 1,1,1048575 @1048579
+negative lookbehind null
+backreference 2097153,1048576 @0
+repeated backreference 1048576,2 @0
+folded backreference 2097153,1048576 @0
+folded class 1048576 @0
+folded property 1048577 @0

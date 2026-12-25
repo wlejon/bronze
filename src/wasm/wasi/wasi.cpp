@@ -173,6 +173,20 @@ const std::vector<Entry>& allEntries() {
     return all;
 }
 
+const Entry* findEntry(std::string_view name) {
+    for (const Entry& entry : allEntries()) {
+        if (name == entry.name) return &entry;
+    }
+    return nullptr;
+}
+
+const Signature* entrySignature(const Entry& entry) {
+    std::vector<ValType> params;
+    for (const char* p = entry.params; *p != '\0'; ++p) params.push_back(*p == 'I' ? ValType::I64 : ValType::I32);
+    const ValType result[1] = {ValType::I32};
+    return internSignature(params, {result, entry.run == &procExit ? size_t{0} : size_t{1}});
+}
+
 void dispatch(HostCall& call) {
     const auto* bound = static_cast<const State::Bound*>(call.user());
     State& state = *bound->state;
@@ -258,19 +272,28 @@ Process::~Process() = default;
 const Func* Process::function(std::string_view name) {
     const auto known = state_->functions.find(name);
     if (known != state_->functions.end()) return known->second.function->func();
-    for (const Entry& entry : allEntries()) {
-        if (name != entry.name) continue;
-        std::vector<ValType> params;
-        for (const char* p = entry.params; *p != '\0'; ++p) params.push_back(*p == 'I' ? ValType::I64 : ValType::I32);
-        const ValType result[1] = {ValType::I32};
-        const std::span<const ValType> results(result, entry.run == &procExit ? 0 : 1);
-        State::Bound& bound = state_->functions[std::string(name)];
-        bound.state = state_.get();
-        bound.entry = entry;
-        bound.function = HostFunction::create(internSignature(params, results), &dispatch, Value::fromUndefined(), &bound);
-        return bound.function->func();
-    }
-    return nullptr;
+    const Entry* entry = findEntry(name);
+    if (!entry) return nullptr;
+    State::Bound& bound = state_->functions[std::string(name)];
+    bound.state = state_.get();
+    bound.entry = *entry;
+    bound.function = HostFunction::create(entrySignature(*entry), &dispatch, Value::fromUndefined(), &bound);
+    return bound.function->func();
+}
+
+std::vector<std::string_view> Process::functionNames() {
+    std::vector<std::string_view> names;
+    for (const Entry& entry : allEntries()) names.emplace_back(entry.name);
+    return names;
+}
+
+Pinned<HostFunction> Process::makeFunction(std::string_view name, Value owner) {
+    const Entry* entry = findEntry(name);
+    if (!entry) return {};
+    State::Bound& bound = state_->made.emplace_back();
+    bound.state = state_.get();
+    bound.entry = *entry;
+    return HostFunction::create(entrySignature(*entry), &dispatch, owner, &bound);
 }
 
 void Process::setMemory(MemoryObject* memory) { state_->memory = memory; }

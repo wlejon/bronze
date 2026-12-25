@@ -16,9 +16,10 @@
 // A WebAssembly module decoded from its binary form and validated: the 2.0
 // core (multi-value, reference types, bulk memory, sign extension, saturating
 // conversions, 128-bit SIMD) with threads and atomics, tail calls, exception
-// handling (tags, try_table, exnref), memory64 with 64-bit tables, several
-// memories, relaxed SIMD, and constant expressions with integer arithmetic and
-// any earlier immutable global.
+// handling (tags, try_table, exnref), typed references and garbage collection
+// (structs, arrays, i31, casts, recursion groups), memory64 with 64-bit tables,
+// several memories, relaxed SIMD, and constant expressions with integer
+// arithmetic and any earlier immutable global.
 //
 // decodeModule() answers a Module every byte of which is valid. A function's
 // body is not kept decoded: decodeFunction() makes its FunctionBody when the
@@ -70,6 +71,17 @@ using V128 = std::array<uint8_t, 16>;
 //   v128.const i8x16.shuffle                      FunctionBody::v128s
 //   loads, stores, atomics     log2 align   lane  memory          offset
 //   extract_lane replace_lane               lane
+//   call_ref return_call_ref                      type
+//   br_on_null br_on_non_null  operand type       control
+//   br_on_cast br_on_cast_fail target type        control
+//   ref.as_non_null            operand type
+//   ref.test ref.cast          target type
+//   struct.new new_default                        type
+//   struct.get set             field's type       type            field
+//   array.new new_default get set fill  element type  type
+//   array.new_fixed            element type       type            length
+//   array.copy                 element type       destination type  source type
+//   array.new_data new_elem init_data init_elem   type            segment
 struct Instr {
     Op op = Op::Nop;
     uint8_t lane = 0;

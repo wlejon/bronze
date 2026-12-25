@@ -1,5 +1,7 @@
 #include "wasm/reader.h"
+#include "wasm/text/type_printer.h"
 #include "wasm/text/wat.h"
+#include "wasm/type_registry.h"
 
 #include <bit>
 #include <cmath>
@@ -52,10 +54,6 @@ std::string vectorText(const uint8_t* bytes) {
     return out;
 }
 
-const char* heapName(ValType t) {
-    return t == ValType::ExternRef ? "extern" : t == ValType::ExnRef ? "exn" : "func";
-}
-
 class Printer {
 public:
     explicit Printer(const Module& module) : m_(module) {}
@@ -63,14 +61,16 @@ public:
     std::string run() {
         out_ = "(module";
         if (const std::string_view name = m_.text(m_.names.module); isPlainId(name)) out_ += " $" + std::string(name);
-        for (uint32_t i = 0; i < m_.types.size(); ++i) line(formatMessage("(type (;%u;) (func", i) + signature(i) + "))");
+        for (const std::string& definition : types_.definitions) line(definition);
         for (const Import& import : m_.imports) {
             line("(import " + quoted(m_.range(import.module)) + " " + quoted(m_.range(import.name)) + " (" +
                  kindName(import.kind) + formatMessage(" (;%u;) ", import.index) + externType(import) + "))");
         }
         for (uint32_t i = m_.importedFunctions; i < m_.functions.size(); ++i) function(i);
         for (uint32_t i = m_.importedTables; i < m_.tables.size(); ++i) {
-            line(formatMessage("(table (;%u;) ", i) + tableType(m_.tables[i]) + ")");
+            const Table& table = m_.tables[i];
+            line(formatMessage("(table (;%u;) ", i) + tableType(table) +
+                 (table.hasInit ? constant(table.init) : std::string()) + ")");
         }
         for (uint32_t i = m_.importedMemories; i < m_.memories.size(); ++i) {
             line(formatMessage("(memory (;%u;) ", i) + limits(m_.memories[i].limits) + ")");
@@ -119,18 +119,7 @@ private:
         return kind == ExternKind::Function ? "func" : externKindName(kind);
     }
 
-    std::string signature(uint32_t type) const {
-        std::string out;
-        const auto list = [&](const char* what, std::span<const ValType> types) {
-            if (types.empty()) return;
-            out += std::string(" (") + what;
-            for (const ValType t : types) out += std::string(" ") + valTypeName(t);
-            out += ')';
-        };
-        list("param", m_.params(type));
-        list("result", m_.results(type));
-        return out;
-    }
+    const std::string& signature(uint32_t type) const { return types_.signatures[type]; }
 
     static std::string limits(const Limits& l) {
         std::string out = (l.is64 ? "i64 " : "") + std::to_string(l.min);
@@ -167,9 +156,16 @@ private:
                 case Op::F32Const: out += " " + f32Text(static_cast<uint32_t>(in.value)); break;
                 case Op::F64Const: out += " " + f64Text(in.value); break;
                 case Op::V128Const: out += " " + vectorText(m_.constV128s[in.index].data()); break;
-                case Op::RefNull: out += std::string(" ") + heapName(in.type()); break;
+                case Op::RefNull: out += " " + heapTypeText(in.type()); break;
                 case Op::GlobalGet:
-                case Op::RefFunc: out += formatMessage(" %u", in.index); break;
+                case Op::RefFunc:
+                case Op::StructNew:
+                case Op::StructNewDefault:
+                case Op::ArrayNew:
+                case Op::ArrayNewDefault: out += formatMessage(" %u", in.index); break;
+                case Op::ArrayNewFixed:
+                    out += formatMessage(" %u %u", in.index, static_cast<uint32_t>(in.value));
+                    break;
                 default: break;
             }
             out += ')';
@@ -211,7 +207,7 @@ private:
         const uint32_t groups = r.u32("local count");
         for (uint32_t i = 0; i < groups && r.ok(); ++i) {
             const uint32_t count = r.u32("local count");
-            const std::string type = std::string(" ") + valTypeName(r.valType());
+            const std::string type = " " + valTypeText(r);
             std::string text = "(local";
             for (uint32_t n = 0; n < count && r.ok(); ++n) text += type;
             line(text + ")");
@@ -230,7 +226,7 @@ private:
             return {};
         }
         if (next >= 0 && isValTypeByte(static_cast<uint8_t>(next))) {
-            return std::string(" (result ") + valTypeName(r.valType()) + ")";
+            return " (result " + valTypeText(r) + ")";
         }
         return formatMessage(" (type %u)", static_cast<uint32_t>(r.s33("block type")));
     }
@@ -350,20 +346,22 @@ private:
             case Op::SelectTyped: {
                 std::string out = " (result";
                 const uint32_t count = r.u32("type count");
-                for (uint32_t i = 0; i < count && r.ok(); ++i) out += std::string(" ") + valTypeName(r.valType());
+                for (uint32_t i = 0; i < count && r.ok(); ++i) out += " " + valTypeText(r);
                 return out + ")";
             }
             case Op::AtomicFence: r.u8("fence"); return {};
-            case Op::RefNull: return std::string(" ") + heapName(r.refType());
+            case Op::RefNull: return " " + heapTypeText(r);
             case Op::I32Const: return formatMessage(" %d", r.s32("constant"));
             case Op::I64Const: return formatMessage(" %lld", static_cast<long long>(r.s64("constant")));
             case Op::F32Const: return " " + f32Text(r.fixed32("constant"));
             case Op::F64Const: return " " + f64Text(r.fixed64("constant"));
-            default: return {};
+            default: return gcImmediates(op, r);
         }
     }
 
     const Module& m_;
+    const TypeNaming naming_{m_};
+    const TypeText types_ = typeSectionText(m_);
     std::string out_;
     uint32_t depth_ = 1;
 };

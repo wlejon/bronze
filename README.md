@@ -53,6 +53,7 @@ bronze test  [files or folders]           run node:test files, each in its own p
 bronze heap  <entry.js> [args]            run it and report what is left on its heap
 bronze check <entry.js> [--deterministic] static & bitvector hazard checks
 bronze check <entry.js> --fix             correct in the files what has one correction
+bronze check --against-tiers <entry.js>   compare interpreted, optimized and built runs
 bronze prove-equiv <a.js> <b.js> --fn <f> prove equivalence of function pairs
 bronze synth-tests <entry.js>             synthesize branch-covering test inputs
 bronze optimize / bronze audit            bitvector rewrite & package/diff property audit
@@ -103,6 +104,8 @@ console.log(Bronze.heap.leaks(work, { runs: 10 }).text); // what every run leave
 ```
 
 `bronze check --fix` corrects a loop bound of `<=` a length, a read of `a[a.length]`, an import without the extension of the only file it can mean, and slips in the names of built-in members (`lenght`). It leaves `node_modules` alone.
+
+`bronze check --against-tiers app.js` looks for miscompilations. It runs the program interpreted, with every function optimized after a few calls, as `bronze run` does and built, and compares the output. Where one differs from the interpreter's it finds the function whose optimized code is to blame, by leaving functions unoptimized, and writes the fewest lines of the file that still show it to `app.tiers-smallest.js`. `Math.random` draws the same numbers in every run; `--seeds <n>` repeats it all with other ones. `bronze test --tiers` does the same with test files, without building them.
 
 ## Getting & Building
 

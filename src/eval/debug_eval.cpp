@@ -24,6 +24,7 @@ namespace bronze::eval::detail {
 namespace {
 
 constexpr const char* kScopeParameter = "__bronze_scope";
+constexpr const char* kSettledParameter = "__bronze_settled";
 
 using Names = std::set<std::string>;
 
@@ -77,14 +78,16 @@ struct Replacement {
     std::string text;
 };
 
-// Finds the free mentions of names the frame has.
+// Finds the free mentions of names the frame has, and the text's own awaits.
 class Mentions : public ast::Mutator {
 public:
-    Mentions(std::string_view text, const std::function<bool(const std::string&)>& known)
-        : text_(text), known_(known) {}
+    Mentions(std::string_view text, const std::vector<Token>& tokens,
+             const std::function<bool(const std::string&)>& known)
+        : text_(text), tokens_(tokens), known_(known) {}
 
     std::vector<Replacement> replacements;
     Names used;
+    bool awaits = false;
     std::string error;
 
     void program(std::vector<ast::StmtPtr>& body) {
@@ -98,6 +101,11 @@ public:
         if (!e) return;
         if (const auto* id = dynamic_cast<const ast::Ident*>(e.get())) {
             mention(*id, false, false);
+            return;
+        }
+        if (auto* suspend = ast::nodeAs<ast::YieldExpr*>(e.get()); suspend && suspend->isAwait && shadows_.size() == 1) {
+            settle(*suspend);
+            expr(suspend->argument);
             return;
         }
         if (auto* call = ast::nodeAs<ast::Call*>(e.get())) {
@@ -125,12 +133,22 @@ public:
         children(*e);
     }
 
+    void stmt(ast::StmtPtr& s) override {
+        if (s && shadows_.size() == 1) {
+            const auto* of = dynamic_cast<const ast::ForOfStmt*>(s.get());
+            const auto* declared = dynamic_cast<const ast::VarDecl*>(s.get());
+            if ((of && (of->isAwait || of->isAwaitUsing)) || (declared && declared->isAwaitUsing)) {
+                error = "'for await' and 'await using' need the program to run, and it is stopped";
+                return;
+            }
+        }
+        Mutator::stmt(s);
+    }
+
     void element(ast::PatternElement& element) override {
         // `[a, b] = pair` has its names in the pattern; a declaration's are
         // the text's own.
-        if (!element.name.empty() && isFree(element.name)) {
-            error = "assign to '" + element.name + "' by itself: a pattern cannot write the frame's variables";
-        }
+        if (!element.name.empty() && isFree(element.name)) patternName(element);
         Mutator::element(element);
     }
 
@@ -172,15 +190,66 @@ private:
         replacements.push_back({id.span.begin, id.span.begin + static_cast<uint32_t>(id.name.size()), std::move(to)});
     }
 
+    static bool blank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+    // A name an assignment pattern writes. An element's span starts at its
+    // target, or at the dots of a rest; `{ a }` is the property `a` too.
+    void patternName(const ast::PatternElement& element) {
+        uint32_t at = element.span.begin;
+        if (element.isRest && text_.substr(at, 3) == "...") {
+            at += 3;
+            while (at < text_.size() && blank(text_[at])) ++at;
+        }
+        if (text_.substr(at, element.name.size()) != element.name) {
+            error = "assign to '" + element.name + "' by itself: this pattern is not one that can write it here";
+            return;
+        }
+        std::string to = std::string(kScopeParameter) + "." + element.name;
+        if (!element.isRest && element.key == element.name) {
+            uint32_t before = at;
+            while (before > 0 && blank(text_[before - 1])) --before;
+            if (before == 0 || text_[before - 1] != ':') to = element.name + ": " + to;
+        }
+        used.insert(element.name);
+        replacements.push_back({at, at + static_cast<uint32_t>(element.name.size()), std::move(to)});
+    }
+
+    // `await x` as a call around `x`. Its end is a token's: a span may stop
+    // short of the parentheses that close the operand.
+    void settle(const ast::YieldExpr& suspend) {
+        constexpr std::string_view kAwait = "await";
+        const uint32_t begin = suspend.span.begin;
+        if (text_.substr(begin, kAwait.size()) != kAwait) {
+            error = "'await' is written with an escape";
+            return;
+        }
+        const uint32_t operand = begin + static_cast<uint32_t>(kAwait.size());
+        uint32_t end = operand;
+        int open = 0;
+        for (const Token& t : tokens_) {
+            if (t.span.begin < operand) continue;
+            if (t.kind == TokenKind::EndOfFile || (t.span.begin >= suspend.span.end && open <= 0)) break;
+            if (t.kind == TokenKind::LParen) ++open;
+            if (t.kind == TokenKind::RParen) --open;
+            end = t.span.end;
+        }
+        awaits = true;
+        replacements.push_back({begin, operand, std::string(kSettledParameter) + "("});
+        replacements.push_back({end, end, ")"});
+    }
+
     std::string_view text_;
+    const std::vector<Token>& tokens_;
     const std::function<bool(const std::string&)>& known_;
     std::vector<Names> shadows_;
 };
 
-std::unique_ptr<ast::Module> parse(const std::string& text, std::string& error) {
+// `read` gets the tokens, for their kinds and places: their text is gone.
+std::unique_ptr<ast::Module> parse(const std::string& text, std::vector<Token>& read, std::string& error) {
     const SourceBuffer buffer("<debugger expression>", text);
     DiagnosticSink diags;
     auto tokens = Lexer(buffer, diags).lex();
+    read = tokens;
     std::unique_ptr<ast::Module> module;
     if (!diags.hasErrors()) module = Parser(std::move(tokens), diags).parseModule("<debugger expression>", true);
     if (module && !diags.hasErrors()) return module;
@@ -209,15 +278,16 @@ bool rewrite(std::string_view text, const std::function<bool(const std::string&)
     // An expression first, so that `{ a, b }` is an object.
     std::string source = "(" + std::string(text) + "\n)";
     std::string ignored;
-    std::unique_ptr<ast::Module> module = parse(source, ignored);
+    std::vector<Token> tokens;
+    std::unique_ptr<ast::Module> module = parse(source, tokens, ignored);
     const bool expression = module && module->body.size() == 1 &&
                             dynamic_cast<const ast::ExprStmt*>(module->body.front().get()) != nullptr;
     if (!expression) {
         source = std::string(text) + "\n";
-        module = parse(source, error);
+        module = parse(source, tokens, error);
         if (!module) return false;
     }
-    Mentions mentions(source, known);
+    Mentions mentions(source, tokens, known);
     mentions.program(module->body);
     if (!mentions.error.empty()) {
         error = mentions.error;
@@ -238,7 +308,9 @@ bool rewrite(std::string_view text, const std::function<bool(const std::string&)
         return a.begin != b.begin ? a.begin > b.begin : a.end > b.end;
     });
     for (const Replacement& r : all) source.replace(r.begin, r.end - r.begin, r.text);
-    out.source = std::string("(function (") + kScopeParameter + ") { \"use strict\";\n" + source + "})";
+    out.awaits = mentions.awaits;
+    out.source = std::string("(function (") + kScopeParameter + (out.awaits ? ", " : "") +
+                 (out.awaits ? kSettledParameter : "") + ") { \"use strict\";\n" + source + "})";
     out.names.assign(mentions.used.begin(), mentions.used.end());
     return true;
 }
