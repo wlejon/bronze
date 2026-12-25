@@ -115,6 +115,24 @@ write('steady.js', [
   expect('test --tiers', r.status === 0 && JSON.parse(r.stdout).ok, r.all);
 }
 
+// ---- a build on a harvest
+
+{
+  // The first `length` a program reads of a typed array finds out that its
+  // prototypes are as they were made; its loop is as good as the next one.
+  const loop = (name) => `function ${name}(a) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return s; }\n`;
+  write('views.js', loop('first') + loop('second') +
+    'const a = new Uint32Array(1000).fill(3);\nlet n = 0;\nfor (let k = 0; k < 200; k++) n += first(a);\nfor (let k = 0; k < 200; k++) n += second(a);\nconsole.log(n);\n');
+  const program = path.join(folder, Bronze.platform === 'windows' ? 'views.exe' : 'views');
+  const built = bronze('build', 'views.js', '-o', program, '--harvest-out', 'views.tfb');
+  const ran = Bronze.exec([program], { cwd: folder, timeoutMs: 120000 });
+  expect('harvest: the program runs', built.status === 0 && ran.status === 0 && ran.stdout.trim() === '1200000', built.all + ran.stdout + ran.stderr);
+  for (const name of ['first', 'second']) {
+    const il = bronze('inspect', 'views.js', '--fn', name, '--feedback-in', 'views.tfb', '--il').all.split(`func ${name}$spec(`)[1]?.split('\n}')[0];
+    expect(`harvest: ${name} reads a view's length once`, il !== undefined && il.includes('typed.length') && !il.includes('prop.get'), String(il));
+  }
+}
+
 // ---- the heap
 
 {
