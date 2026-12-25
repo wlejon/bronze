@@ -54,9 +54,9 @@ struct ArrayBufferInfo {
 // The whole byte store of an ArrayBuffer value. bronze models the buffer and
 // its views as separate heap kinds (runtime/typed_array.h), so a host handed
 // a Float32Array must go through typedArrayInfo — this answers null for a
-// view, exactly as typedArrayInfo answers null for a bare buffer. A DataView
-// has no accessor here on purpose: nothing a host binding consumes arrives as
-// one, and exposing it would be surface without a caller.
+// view, exactly as typedArrayInfo answers null for a bare buffer.
+// decodeBufferView below takes any of them and a DataView, as Web IDL's
+// BufferSource does.
 BRONZE_EMBED_API ArrayBufferInfo arrayBufferInfo(Value v);
 
 // The largest ArrayBuffer there can be, in bytes (2 GiB less 64). A longer
