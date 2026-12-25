@@ -277,7 +277,12 @@ bool readProvenance(Cursor& c, Provenance& out) {
         for (auto& n : g.names) n = c.str();
     }
     if (!modules::unpackResolutions(c.str(), out.deps)) return false;
-    return c.ok() && !out.files.empty() && !out.files[0].embedded;
+    if (!c.ok() || out.files.empty() || out.files[0].embedded) return false;
+    // (The entry is the host's own to have read.)
+    for (size_t i = 1; i < out.files.size(); ++i) {
+        if (!out.files[i].embedded) out.deps.filesRead.emplace_back(out.files[i].name);
+    }
+    return true;
 }
 
 bool verifyProvenance(const Provenance& p, std::string_view entryText,
@@ -471,10 +476,12 @@ bool load(const std::string& dir, const Digest& key, std::string_view entryText,
     // (verifyProvenance reads them all): a grant taken back since the entry was
     // stored is a miss, not a program run from code the host now refuses.
     if (accessCheck) {
-        for (const std::string& read : prov.deps.filesRead) {
-            if (!accessCheck(std::filesystem::path(std::u8string(read.begin(), read.end()))).empty()) {
-                why = "a module it reads is refused";
-                return false;
+        for (const auto* list : {&prov.deps.filesRead, &prov.deps.typeFilesRead}) {
+            for (const std::string& read : *list) {
+                if (!accessCheck(std::filesystem::path(read)).empty()) {
+                    why = "a module it reads is refused";
+                    return false;
+                }
             }
         }
     }

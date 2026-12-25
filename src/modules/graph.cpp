@@ -642,6 +642,7 @@ private:
         if (options_.accessCheck && !options_.accessCheck(path).empty()) return false;
         std::string text;
         if (isWasmFile(path) || path.extension() == ".json" || !readFile(path, text)) return false;
+        if (options_.dependencyLog) options_.dependencyLog->typeFilesRead.push_back(path.generic_string());
         auto file = std::make_unique<ModuleFile>();
         file->id = static_cast<uint16_t>(id);
         file->path = path;

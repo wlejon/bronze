@@ -229,6 +229,15 @@ BRONZE_EMBED_API void endThreadPrograms();
 // launch): for a host's loading screens and work status.
 BRONZE_EMBED_API int nativeBuildsInFlight();
 
+// For a host's main() to call first, before it reads its arguments: the native
+// modules of large programs are then built by this executable run again as
+// `<executable> <argument>`, a process at the lowest priority that ends with
+// this one and holds the gigabytes such a build takes. In that process this
+// call does the build and does not return. A host that never calls it builds
+// them in its own process; one that calls it must do so on every path of its
+// main(), or the process it starts would be another copy of the program.
+BRONZE_EMBED_API void serveNativeBuilds(int argc, char** argv, const char* argument);
+
 // Destroys every retained program.
 BRONZE_EMBED_API void clearRetainedPrograms();
 

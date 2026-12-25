@@ -151,6 +151,7 @@ std::string packResolutions(const DependencyLog& log) {
         putText(out, c.configuration);
         putText(out, c.fingerprint);
     }
+    putTexts(out, log.typeFilesRead);
     putTexts(out, log.extraExtensions);
     // Only what resolution reads: the rest of the settings is in the key.
     putText(out, log.settings.tsconfigPath);
@@ -176,6 +177,7 @@ bool unpackResolutions(std::string_view bytes, DependencyLog& log) {
         c.configuration = in.text();
         c.fingerprint = in.text();
     }
+    log.typeFilesRead = readTexts(in);
     log.extraExtensions = readTexts(in);
     log.settings.tsconfigPath = in.text();
     log.settings.conditions = readTexts(in);

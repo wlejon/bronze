@@ -11,6 +11,7 @@ bronze_add_module(eval
         code_cache.cpp
         code_cache_trim.cpp
         code_cache_native.cpp
+        native_build_process.cpp
         code_cache_optimized.cpp
         bronze_c_api.cpp
         debug_eval.cpp
@@ -44,6 +45,7 @@ bronze_add_module(eval
         named_global_tests.cpp
         scoped_function_tests.cpp
         script_scope_tests.cpp
+        native_build_tests.cpp
     TEST_DEPS
         codegen_brass
 )

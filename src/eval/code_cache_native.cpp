@@ -31,9 +31,11 @@
 #include "codegen-brass/module_image.h"
 #include "eval/eval.h"
 #include "eval/eval_internal.h"
+#include "eval/native_build.h"
 #include "modules/modules.h"
 #include "opt/pipeline/pipeline.h"
 #include "runtime/host_fast_registry.h"
+#include "runtime/module_registry.h"
 #include "support/diagnostics.h"
 #include "support/source.h"
 #include "support/parallel.h"
@@ -79,21 +81,6 @@ bool readBzcChecksum(const fs::path& bzcPath, const Digest& expectedKey, uint64_
     return true;
 }
 
-// Programs of up to this many functions compile in ~15 ms.
-constexpr size_t kSmallProgram = 64;
-
-struct NativeBuildJob {
-    std::string dir;
-    uint64_t maxBytes = 0;
-    Digest key;
-    uint64_t bzcChecksum = 0;
-    std::string resName;
-    std::string entryText;
-    EvalOptions options;
-    bronze::eval::detail::CompileInputs inputs;
-    std::chrono::steady_clock::time_point readyAt{};
-};
-
 std::chrono::milliseconds nativeBuildGraceDelay(size_t functionCount) {
     if (const char* env = std::getenv("BRONZE_CODE_CACHE_NATIVE_DELAY_MS")) {
         char* end = nullptr;
@@ -111,6 +98,30 @@ std::chrono::milliseconds nativeBuildGraceDelay(size_t functionCount) {
 // (makeThreadBackground), so a quarter of the machine is left to them.
 size_t nativeBuildThreads() { return std::clamp<size_t>(std::thread::hardware_concurrency() / 4, 1, 8); }
 
+// Sets `check` to admit the files the cached program was built from and no
+// other: the host's own gate (EvalOptions::moduleAccessCheck) admitted those
+// when it was loaded, and answers only in the app. False when any of them has
+// changed since, so that the program would be another.
+bool admitCachedFiles(const NativeBuildJob& job, modules::ModuleAccessCheck& check, std::string& why) {
+    std::string bytes;
+    why = "its cache entry is gone or damaged";
+    if (!readWholeFile(entryFile(job.dir, job.key), bytes) || bytes.size() < kHeaderSize) return false;
+    Cursor c(std::string_view(bytes).substr(kHeaderSize));
+    (void)c.str();  // the result's name
+    Provenance prov;
+    if (!readProvenance(c, prov) || prov.files.empty()) return false;
+    if (!verifyProvenance(prov, job.entryText, job.options.moduleRoots, nullptr, why)) return false;
+    auto files = std::make_shared<std::unordered_set<std::string>>(prov.deps.filesRead.begin(),
+                                                                   prov.deps.filesRead.end());
+    files->insert(prov.deps.typeFilesRead.begin(), prov.deps.typeFilesRead.end());
+    check = [files](const fs::path& p) -> std::string {
+        std::error_code ec;
+        if (files->count(p.generic_string()) || fs::is_directory(p, ec)) return {};
+        return p.generic_string() + " is not one of the files the program was built from";
+    };
+    return true;
+}
+
 // The program of `job`, lowered and optimized as a module's; null when it was cancelled or is in error.
 std::unique_ptr<il::Module> optimizedProgram(const NativeBuildJob& job, const std::atomic<bool>* cancel,
                                              const std::vector<std::string>& warmNames, DiagnosticSink& diags,
@@ -118,6 +129,12 @@ std::unique_ptr<il::Module> optimizedProgram(const NativeBuildJob& job, const st
     const auto cancelled = [&] { return cancel && cancel->load(std::memory_order_acquire); };
     SourceSet sources;
     modules::ModuleOptions modOpts = bronze::eval::detail::moduleOptionsFor(job.options);
+    modOpts.customLoader = {};  // (a program that used it is not cached; it is the page thread's)
+    std::string why;
+    if (!admitCachedFiles(job, modOpts.accessCheck, why)) {
+        diags.error(Span{}, why);
+        return nullptr;
+    }
     auto astModule = modules::loadProgramSource(job.entryText, job.options.filename, sources, diags, modOpts);
     if (diags.hasErrors() || !astModule || cancelled()) return nullptr;
 
@@ -157,6 +174,18 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
     support::PhaseTimer timer(bronze::eval::detail::evalTimingsEnabled(), 2);
 
     DiagnosticSink diags;
+    // As a throw does (buildOneNativeModule): the reason goes to stderr, the
+    // first few errors of it.
+    const auto refused = [&] {
+        int shown = 0;
+        for (const Diagnostic& d : diags.all()) {
+            if (d.severity != Severity::Error) continue;
+            if (shown++ == 3) break;
+            std::fprintf(stderr, "bronze: code cache: native module for %s not built: %s\n",
+                         job.options.filename.c_str(), d.message.c_str());
+        }
+        return false;
+    };
     // By what the runs before this one called (the entry's warm list).
     const std::vector<std::string> warmNames = loadWarmList(job.dir, job.key);
     auto ilModule = std::make_unique<il::Module>();
@@ -164,7 +193,8 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
         timer.mark("native module: optimized before");
     } else {
         ilModule = optimizedProgram(job, cancel, warmNames, diags, timer);
-        if (!ilModule || cancelled()) return false;
+        if (cancelled()) return false;
+        if (!ilModule) return refused();
         const std::vector<std::string> texts = std::move(ilModule->sourceTexts);
         if (job.options.retainSource) ilModule->sourceTexts = texts;
         else ilModule->sourceTexts.clear();
@@ -195,18 +225,6 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
 
     std::optional<brass::object::ObjectFile> obj = backend.buildObjectFile(*ilModule, diags);
     if (stopped()) return false;
-    // As a throw does (buildOneNativeModule): the compiler's reason goes to
-    // stderr, the first few errors of it.
-    const auto refused = [&] {
-        int shown = 0;
-        for (const Diagnostic& d : diags.all()) {
-            if (d.severity != Severity::Error) continue;
-            if (shown++ == 3) break;
-            std::fprintf(stderr, "bronze: code cache: native module for %s not built: %s\n",
-                         job.options.filename.c_str(), d.message.c_str());
-        }
-        return false;
-    };
     if (!obj) return refused();
 
     timer.mark("native module: machine code");
@@ -276,6 +294,14 @@ bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* ca
     return false;
 }
 
+}  // namespace
+
+bool detail::buildNativeModuleHere(const NativeBuildJob& job, const std::atomic<bool>* cancel) {
+    return buildOneNativeModule(job, cancel);
+}
+
+namespace {
+
 struct NativeBuilder {
     std::mutex mutex;
     std::condition_variable cv;
@@ -283,9 +309,46 @@ struct NativeBuilder {
     std::unordered_set<std::string> seen;
     std::thread worker;
     std::atomic<bool> cancelCurrent{false};
+    std::shared_ptr<NativeBuildProcess> process;  // of the build going on, when it has one
     bool stopping = false;
     bool busy = false;
     bool waitAllOnStop = false;
+
+    // A large program's build goes to a process of its own, where there can be
+    // one. A small one is done sooner than a process has started.
+    void build(const NativeBuildJob& job) {
+        if (!job.small() && nativeBuildsHaveProcess()) {
+            std::string err;
+            const std::shared_ptr<NativeBuildProcess> child = NativeBuildProcess::start(err);
+            if (child) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (cancelCurrent.load(std::memory_order_acquire)) return;
+                    process = child;
+                }
+                if (child->run(job, err)) {
+                    std::error_code ec;
+                    protectKey(job.dir, job.key.hex());
+                    requestTrim(job.dir, job.maxBytes, job.key.hex(),
+                                diskBytes(fs::file_size(nativeModuleFile(job.dir, job.key), ec)));
+                }
+                std::lock_guard<std::mutex> lock(mutex);
+                process.reset();
+            }
+            // Not built here instead: the program runs without it, and the
+            // next launch tries again.
+            if (!err.empty()) {
+                std::fprintf(stderr, "bronze: code cache: native module for %s not built: %s\n",
+                             job.options.filename.c_str(), err.c_str());
+            }
+            return;
+        }
+        buildOneNativeModule(job, &cancelCurrent);
+        // (A build called off is the process ending.)
+        if (!job.small() && !cancelCurrent.load(std::memory_order_acquire)) {
+            brass::give_back_freed_memory(/*at_once=*/true);
+        }
+    }
 
     void run() {
         brass::make_thread_background();
@@ -317,9 +380,7 @@ struct NativeBuilder {
             queue.pop_front();
             busy = true;
             lock.unlock();
-            buildOneNativeModule(job, &cancelCurrent);
-            // (A build called off is the process ending.)
-            if (!cancelCurrent.load(std::memory_order_acquire)) brass::give_back_freed_memory(/*at_once=*/true);
+            build(job);
             lock.lock();
             busy = false;
             cv.notify_all();
@@ -334,6 +395,10 @@ NativeBuilder& nativeBuilder() {
 #endif
 
 }  // namespace
+
+#if !defined(BRONZE_EMBED_SHARED_BUILD)
+bool detail::buildNativeModuleHere(const NativeBuildJob&, const std::atomic<bool>*) { return false; }
+#endif
 
 bool nativeCodeCacheEnabled() {
 #if defined(BRONZE_EMBED_SHARED_BUILD)
@@ -436,14 +501,19 @@ void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const 
     job.bzcChecksum = bzcChecksum;
     job.resName = resName;
     job.entryText = std::string(entryText);
+    job.functionCount = functionCount;
     job.options = options;
     job.options.onProgress = {};
-    job.options.customModuleLoader = {};
+    // Of the realm of this thread, which the building one does not have.
+    if (options.moduleRegistry && options.externalModules.empty() && !options.externalModulesCaptured) {
+        job.options.externalModules = runtime::rtModuleRegistryPaths();
+    }
+    job.options.externalModulesCaptured = true;
     job.options.moduleHandleOut = nullptr;
     job.inputs = inputs;
 
     if (syncWait) {
-        buildOneNativeModule(job);
+        b.build(job);
         return;
     }
 
@@ -497,6 +567,7 @@ void stopNativeModuleBuilds(bool drainQueue) {
         if (!drainQueue) {
             b.queue.clear();
             b.cancelCurrent.store(true, std::memory_order_release);
+            if (b.process) b.process->stop();
         }
         b.cv.notify_all();
         toJoin = std::move(b.worker);

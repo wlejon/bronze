@@ -104,6 +104,9 @@ struct DependencyLog {
     // The SourceSet names of the buffers read from disk. Every other buffer
     // (the in-memory entry, text the linker synthesizes) is not a file.
     std::vector<std::string> filesRead;
+    // Files read only for the types they declare: none of their code is in
+    // the program, but the host is asked before each is read all the same.
+    std::vector<std::string> typeFilesRead;
     // Which non-code extensions a specifier could name (ModuleOptions).
     std::vector<std::string> extraExtensions;
     bool usedCustomLoader = false;
