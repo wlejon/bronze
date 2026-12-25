@@ -283,16 +283,20 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     backend.setHarvestEvidence(config_.harvestEvidence);
     const bool liveSpec = config_.enableLiveTier2Spec;
     if (liveSpec) backend.setLiveTier2Evidence(true);
+    // Every thread that runs a shared program has a copy of its sites and cells,
+    // so there they grow slower than the program (by a tenth or so of its data).
+    const uint32_t sites = module.icSiteCount;
     const uint32_t extraIcSites =
-        liveSpec ? std::min<uint32_t>(perThreadData ? 1024u : 4096u,
-                                      std::max<uint32_t>(512u, module.icSiteCount * 2u))
-                 : 0u;
+        !liveSpec       ? 0u
+        : perThreadData ? std::min(4096u, std::max({512u, std::min(sites, 512u) * 2u, sites / 8u}))
+                        : std::min(4096u, std::max(512u, std::min(sites, 2048u) * 2u));
     if (extraIcSites != 0) backend.setExtraIcSites(extraIcSites);
-    // Every thread that runs the program has a copy of both. The cells are never
-    // given back, and a build that finds none left is refused for good, which
-    // leaves its loop to be compiled from the interpreter's MIR: the least there
-    // is, of them as of the sites above, is what a small program's builds take.
-    const uint32_t specCellWords = liveSpec && perThreadData ? std::max(extraIcSites * 4u, 4096u) : 0u;
+    // The cells are never given back, and a build that finds none left is refused
+    // for good, which leaves its function to be compiled from the interpreter's
+    // MIR, several times slower. So they go by the program's size: one of 21,000
+    // sites took 13,000 cells for two of its jobs.
+    const uint32_t specCellWords =
+        liveSpec && perThreadData ? std::max(4096u, std::min(sites, 32768u) * 2u) : 0u;
     backend.setSpecCellWords(specCellWords);
 
     bool hasEscapable = false;
