@@ -559,7 +559,7 @@ bool rtInitializeRegExp(Rooted<Value>& re, Rooted<Value>& sourceStr, const std::
 
     const std::string written = rtUtf8Chars(writtenStr);
     const std::string sourceUtf8 = escapeRegExpPattern(written);
-    if (sourceUtf8 != written) sourceStr.set(rtMakeString(sourceUtf8.c_str()));
+    if (sourceUtf8 != written) sourceStr.set(rtMakeString(sourceUtf8));
     const regex::Units source = unitsOfString(sourceStr.get().asString<StringHeader>());
     uint64_t index = 0;
     regex::Flags flags;

@@ -1,0 +1,6 @@
+{
+  // Comments and trailing commas are part of the format.
+  "compilerOptions": {
+    "experimentalDecorators": true,
+  },
+}

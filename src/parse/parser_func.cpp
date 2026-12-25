@@ -158,6 +158,18 @@ bool Parser::parseParams(std::vector<ast::Param>& out) {
         }
         isFirst = false;
 
+        // Parameter decorators, TypeScript's own: the class the method belongs
+        // to picks them up (parser_class.cpp).
+        if (check(TokenKind::At)) {
+            if (!options_.legacyDecorators) {
+                error("a parameter decorator needs TypeScript's \"experimentalDecorators\"");
+                return false;
+            }
+            std::vector<ExprPtr> decorators;
+            if (!parseDecorators(decorators)) return false;
+            for (auto& d : decorators) paramDecorators_.emplace_back(out.size(), std::move(d));
+        }
+
         Param p;
         p.span.begin = peek().span.begin;
 

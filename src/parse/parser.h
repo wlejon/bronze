@@ -8,7 +8,9 @@
 #include "ast/ast.h"
 #include "ast/clone.h"
 #include "lex/token.h"
+#include "parse/source_options.h"
 #include "support/diagnostics.h"
+#include "support/source.h"
 
 namespace bronze {
 
@@ -48,7 +50,7 @@ public:
     // wrote in.
     std::unique_ptr<ast::Module> parseModule(std::string name, bool forceStrict = false);
 
-    // `.ts`, `.mts` and `.cts` — the extensions TypeScript itself reads as
+    // `.ts`, `.tsx`, `.mts` and `.cts` — the extensions TypeScript itself reads as
     // TypeScript source. Everything else, `.js` included, is JavaScript.
     static bool isTypeScriptPath(std::string_view path);
 
@@ -64,6 +66,14 @@ public:
     // Prologue decides its own strictness (ast::Module::scriptStrictness).
     Parser& setClassicScriptMarker(std::string marker) {
         classicScriptMarker_ = std::move(marker);
+        return *this;
+    }
+
+    // How the file is read where its text does not say (source_options.h).
+    // `buffer` is the file itself, for the positions jsxDEV is handed.
+    Parser& setSourceOptions(SourceOptions options, const SourceBuffer* buffer) {
+        options_ = std::move(options);
+        sourceBuffer_ = buffer;
         return *this;
     }
 
@@ -262,9 +272,14 @@ private:
     // with no bindings at all.
     bool parseImportDecl(std::vector<ast::StmtPtr>& out);
     bool parseExportDecl(std::vector<ast::StmtPtr>& out);
-    // The `from "spec"` tail, with the cursor on `from`. False on a
-    // diagnosed error.
-    bool parseFromClause(std::string& outSpecifier, Span& outSpan);
+    // The `from "spec"` tail and its attributes, with the cursor on `from`.
+    // False on a diagnosed error.
+    bool parseFromClause(std::string& outSpecifier, Span& outSpan,
+                         std::string* attributeType = nullptr);
+    // `with { type: "json" }` after a specifier, or nothing.
+    bool parseImportAttributes(std::string* attributeType);
+    // `import(` has been read, `import` being at `kw`: the rest of the call.
+    ast::ExprPtr parseImportCallTail(Span kw);
     // The names a statement declares, for `export <declaration>` — which
     // exports every name the declaration binds, patterns included.
     static void declaredNamesOf(const ast::Stmt& stmt, std::vector<std::string>& out);
@@ -303,13 +318,80 @@ private:
     ast::StmtPtr parseTry();
     ast::StmtPtr parseThrow();
     // --- parser_class.cpp: class bodies and private elements --------------
-    // `defaultName`, as for parseFunctionDecl: `export default class {}`.
+    struct ClassExtras;
+    // `defaultName`, as for parseFunctionDecl: `export default class {}`. A
+    // ClassDecl, or for a decorated class the VarDecl it becomes.
     ast::StmtPtr parseClass(const std::string& defaultName = "");
     ast::ExprPtr parseClassExpr();
     bool parseClassBodyCommon(const std::string& name, const ast::Expr* superClass,
                               const std::string& superName,
                               std::vector<ast::ClassMethod>& methods, Span span,
-                              std::string& homeSuffix);
+                              std::string& homeSuffix, ClassExtras& extras);
+
+    // --- parser_decorators.cpp: decorators, accessors, assigned fields ----
+    // What one class member was written with that ast::ClassMethod does not
+    // hold: `index` is its place in the class's list.
+    struct MemberExtras {
+        size_t index = 0;
+        std::vector<ast::ExprPtr> decorators;
+        // Parameter decorators, each with its parameter's index.
+        std::vector<std::pair<size_t, ast::ExprPtr>> params;
+        ast::TypeNodePtr type;
+        bool isAccessor = false;
+        Span span;
+    };
+    struct ClassExtras {
+        std::vector<ast::ExprPtr> decorators;
+        std::vector<MemberExtras> members;
+        std::vector<std::pair<size_t, ast::ExprPtr>> ctorParams;
+        // Statements ahead of and behind the class in the arrow a decorated
+        // class becomes, which `wrap` says this one is.
+        std::vector<ast::StmtPtr> before;
+        std::vector<ast::StmtPtr> after;
+        bool wrap = false;
+    };
+    // Decorators read ahead of a `class`, waiting for it to be parsed, and
+    // those of the parameter list just parsed.
+    std::vector<ast::ExprPtr> pendingClassDecorators_;
+    std::vector<std::pair<size_t, ast::ExprPtr>> paramDecorators_;
+    // The runtime functions the file calls, and where the first call is.
+    std::set<std::string> decoratorHelpers_;
+    Span decoratorSpan_;
+    bool parseDecorators(std::vector<ast::ExprPtr>& out);
+    // `@d class`, `@d abstract class` and `@d export class`, cursor on the
+    // `@`. Leaves the cursor on what follows the decorators.
+    bool parseClassDecorators(bool allowExport);
+    ast::ExprPtr memberKey(ast::ClassMethod& m, size_t index, ClassExtras& extras, Span span);
+    ast::ExprPtr runtimeHelper(const char* name, Span span);
+    void insertDecoratorImport(ast::Module& module);
+    bool lowerClassElements(const std::string& className, std::vector<ast::ClassMethod>& methods,
+                            ClassExtras& extras, Span span);
+    bool lowerStandardElements(const std::string& className,
+                               std::vector<ast::ClassMethod>& methods, ClassExtras& extras,
+                               Span span);
+    bool lowerLegacyElements(const std::string& className, std::vector<ast::ClassMethod>& methods,
+                             ClassExtras& extras, Span span);
+    ast::ExprPtr wrapDecoratedClass(std::unique_ptr<ast::ClassExpr> cls, ClassExtras& extras);
+    bool assignClassFields(const std::string& className, std::vector<ast::ClassMethod>& methods,
+                           Span span);
+
+    // --- parser_jsx.cpp ---------------------------------------------------
+    enum class JsxRuntimeName { Jsx, Jsxs, Fragment, JsxDev, CreateElement };
+    SourceOptions options_;
+    const SourceBuffer* sourceBuffer_ = nullptr;
+    // Which JsxRuntimeNames the file calls, a bit each, and where the first
+    // call is.
+    uint32_t jsxRuntimeUsed_ = 0;
+    Span jsxFirstSpan_;
+    ast::ExprPtr jsxRuntimeRef(JsxRuntimeName which, Span span);
+    void insertJsxImports(ast::Module& module);
+    bool parseJsxTagName(std::string& spelled, ast::ExprPtr* type);
+    bool parseJsxContainer(ast::ExprPtr& out, bool allowEmpty);
+    bool parseJsxAttributes(std::vector<ast::ObjectProp>& props, ast::ExprPtr& key,
+                            bool& keyAfterSpread);
+    bool parseJsxChildren(const std::string& openName, Span openSpan,
+                          std::vector<ast::ExprPtr>& children);
+    ast::ExprPtr parseJsxElement();
     // One class body's private names. ECMA-262 15.7.1 states BOTH private-name
     // early errors over the whole ClassBody rather than over one element: a
     // duplicate is a duplicate wherever the two spellings are, and a reference
@@ -700,8 +782,9 @@ private:
     };
     std::vector<EnumRecord> enumRecords_;
     // parser_ts_params.cpp: a constructor's `this.x = x` for each parameter
-    // property, placed after its super() call. False on a diagnosed error.
-    bool insertParameterProperties(ast::FunctionExpr& ctor);
+    // property, placed after its super() call, and then a call of the private
+    // method `fieldsMethod` when one is named. False on a diagnosed error.
+    bool insertParameterProperties(ast::FunctionExpr& ctor, const std::string& fieldsMethod = "");
     EnumRecord* findEnumRecord(const std::vector<ast::StmtPtr>& scope, const std::string& name);
     // `declare …`. `outTypeName` receives the type the statement declares
     // (a `declare class`, `declare type`, …) so that `export declare` can

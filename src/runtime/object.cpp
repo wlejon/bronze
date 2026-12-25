@@ -6,6 +6,7 @@
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
+#include "runtime/host_globals.h"
 #include "runtime/host_property_watch.h"
 #include "runtime/native_handle.h"
 #include "runtime/ic_harvest.h"
@@ -532,6 +533,12 @@ Value ObjectHeader::getProp(Heap& heap, Rooted<Value>& key, InlineCacheSite* sit
             // chain is where it would have been (intrinsic_additions.h). Not
             // cached either way, and no miss is witnessed.
             if (Value added; runtime::rtIntrinsicAdditionGet(this, prop_name, added)) return added;
+            // The realm's global object: the host's named globals
+            // (host_globals.h), whose absence is no fact about the shape.
+            if (shape && prop_name.isString() && runtime::rtMaybeGlobalObjectShape(shape) &&
+                rtRealmOfGlobal(Value::fromObject(this)) == rtCurrentRealm()) {
+                return runtime::rtNamedGlobalLookup(runtime::rtUtf8Chars(prop_name.string())).value;
+            }
             if (absentWitness) *absentWitness = true;
             return Value::fromUndefined();
         }

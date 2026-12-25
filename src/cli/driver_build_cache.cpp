@@ -28,7 +28,7 @@ namespace bronze::cli {
 namespace {
 
 constexpr uint64_t kMaxBuildIlCacheBytes = 512ULL * 1024 * 1024;  // 512 MiB
-constexpr uint32_t kProvMagic = 0x31565042u;                      // "BPV1"
+constexpr uint32_t kProvMagic = 0x32565042u;                      // "BPV2"
 
 bool envTrue(const char* name) {
     const char* v = std::getenv(name);
@@ -98,7 +98,7 @@ std::vector<std::string> sortedBronzeEnv() {
 }
 
 brass::cache::CacheKey computeKey(const AotIlCacheInputs& in, std::string_view entryBytes) {
-    brass::cache::KeyBuilder kb("bronze.cli.aot.il/1");
+    brass::cache::KeyBuilder kb("bronze.cli.aot.il/2");
     kb.add_brass_build();
     kb.add_u64("abi", BRONZE_ABI_FINGERPRINT);
     kb.add_u64("il_ver", il::kFormatVersion);
@@ -110,6 +110,7 @@ brass::cache::CacheKey computeKey(const AotIlCacheInputs& in, std::string_view e
     kb.add_digest("entry", digestOf(entryBytes));
     kb.add("entry_as", in.moduleOptions.entryResolvesAs.generic_string());
     kb.add_bool("pub", in.moduleOptions.publishModules);
+    kb.add("settings", in.moduleOptions.settings.key());
     kb.add("import_map_path", in.moduleOptions.importMapPath);
     if (!in.moduleOptions.importMapPath.empty()) {
         std::string mapBytes;
@@ -210,12 +211,7 @@ std::vector<uint8_t> encodeProvenance(const SourceSet& sources, const modules::D
         w.u32(static_cast<uint32_t>(g.names.size()));
         for (const auto& n : g.names) w.str(n);
     }
-    w.u32(static_cast<uint32_t>(deps.edges.size()));
-    for (const auto& e : deps.edges) {
-        w.str(e.specifier); w.str(e.importer); w.str(e.target);
-    }
-    w.u32(static_cast<uint32_t>(deps.extraExtensions.size()));
-    for (const auto& ext : deps.extraExtensions) w.str(ext);
+    w.str(modules::packResolutions(deps));
     w.u8(deps.usedCustomLoader ? 1u : 0u);
     return w.buf;
 }
@@ -258,18 +254,7 @@ bool decodeAndVerifyProvenance(std::span<const uint8_t> bytes, std::string_view 
         deps.globs[i].names.resize(nn);
         for (uint32_t j = 0; j < nn; ++j) deps.globs[i].names[j] = r.str();
     }
-    const uint32_t edgeN = r.u32();
-    if (!r.ok) return false;
-    deps.edges.resize(edgeN);
-    for (uint32_t i = 0; i < edgeN; ++i) {
-        deps.edges[i].specifier = r.str();
-        deps.edges[i].importer = r.str();
-        deps.edges[i].target = r.str();
-    }
-    const uint32_t extN = r.u32();
-    if (!r.ok) return false;
-    deps.extraExtensions.resize(extN);
-    for (uint32_t i = 0; i < extN; ++i) deps.extraExtensions[i] = r.str();
+    if (!modules::unpackResolutions(r.str(), deps)) return false;
     deps.usedCustomLoader = r.u8() != 0;
     if (!r.atEnd() || deps.usedCustomLoader) return false;
 

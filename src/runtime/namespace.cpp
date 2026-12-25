@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "abi/bronze_abi.h"
@@ -33,6 +34,7 @@
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
 #include "runtime/rt_receivers.h"
+#include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
 #include "runtime/string.h"
@@ -104,6 +106,68 @@ void ensureImportMetaRoots() {
             for (Value& v : g_importMetaObjects) visit(v);
         });
     }
+}
+
+// The path in a URL lowering made (Lowerer::moduleUrl): the scheme in front of
+// a path, with nothing encoded.
+std::string pathOfModuleUrl(const std::string& url) {
+    std::string path = url.substr(std::string_view("file://").size());
+    if (path.size() > 2 && path[2] == ':') path.erase(0, 1);  // "/D:/x"
+    return path;
+}
+
+// `reference` against the directory of `base`, dot segments resolved.
+std::string joinModuleUrl(const std::string& base, const std::string& reference) {
+    static constexpr std::string_view kScheme = "file://";
+    const size_t slash = base.find_last_of('/');
+    std::string path = reference[0] == '/' ? reference
+                                           : base.substr(kScheme.size(), slash + 1 - kScheme.size()) + reference;
+    // What follows the path is not split into segments.
+    const size_t tailAt = path.find_first_of("?#");
+    const std::string tail = tailAt == std::string::npos ? std::string() : path.substr(tailAt);
+    if (tailAt != std::string::npos) path.resize(tailAt);
+    std::vector<std::string> kept;
+    size_t begin = 1;
+    while (begin <= path.size()) {
+        size_t end = path.find('/', begin);
+        const bool last = end == std::string::npos;
+        if (last) end = path.size();
+        const std::string segment = path.substr(begin, end - begin);
+        if (segment == "..") {
+            if (!kept.empty()) kept.pop_back();
+        } else if (segment != "." && (last || !segment.empty())) {
+            kept.push_back(segment);
+        }
+        if (last && (segment == "." || segment == "..")) kept.emplace_back();
+        begin = end + 1;
+    }
+    std::string out(kScheme);
+    for (const std::string& segment : kept) out += "/" + segment;
+    return out + tail;
+}
+
+// `import.meta.resolve(specifier)`; the environment is the module's URL. A
+// package's name was resolved when the program was compiled, for the imports
+// it writes; there is no resolver here to ask about another.
+uint64_t importMetaResolve(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
+    Rooted<Value> base{Value::fromRawBits(env)};
+    RootedArgs args{argc, argv};
+    Rooted<Value> given{rtValueToString(argc > 0 ? args[0] : Value::fromUndefined())};
+    const std::string specifier = rtUtf8Chars(given.get().asString<StringHeader>());
+    const bool relative = specifier == "." || specifier == ".." || specifier.rfind("./", 0) == 0 ||
+                          specifier.rfind("../", 0) == 0 || specifier.rfind("/", 0) == 0;
+    if (relative) {
+        return rtMakeString(
+                   joinModuleUrl(rtUtf8Chars(base.get().asString<StringHeader>()), specifier))
+            .rawBits();
+    }
+    const size_t colon = specifier.find(':');
+    if (colon != std::string::npos && colon > 1 && specifier.find('/') > colon) {
+        return given.get().rawBits();
+    }
+    return rtThrowTypeError("import.meta.resolve(\"" + specifier +
+                            "\"): only a relative path or a URL can be resolved at run time")
+        .rawBits();
 }
 
 }  // namespace
@@ -266,9 +330,32 @@ uint64_t bronze_import_meta(uint32_t urlKeyIndex) {
     Rooted<Value> meta{Value::fromObject(
         ObjectHeader::create(rtHeap(), rtArena(), rtRootShapeForPrototype(Value::fromNull())))};
     meta.get().asObject<ObjectHeader>()->header.flags = BRONZE_ABI_OBJ_FLAGS_PLAIN;
+    // Lowering marks the program's entry with a word no URL begins with.
+    static constexpr std::string_view kMain = "main ";
+    std::string text(rtKeyString(urlKeyIndex));
+    const bool isMain = text.rfind(kMain, 0) == 0;
+    if (isMain) text.erase(0, kMain.size());
+
     Rooted<Value> key{rtMakeString("url")};
-    Rooted<Value> url{rtMakeString(rtKeyString(urlKeyIndex))};
+    Rooted<Value> url{rtMakeString(text)};
     meta.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, url);
+
+    // Node's own: `url` is the one a program enumerates.
+    const auto hidden = [&](const char* name, Value value) {
+        Rooted<Value> held{value};
+        Rooted<Value> named{rtMakeString(name)};
+        meta.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), named, held, nullptr,
+                                                     /*enumerable=*/false, /*defineOwn=*/true);
+    };
+    const std::string path = pathOfModuleUrl(text);
+    const size_t slash = path.find_last_of('/');
+    hidden("filename", rtMakeString(path));
+    // A root keeps its slash: "/x.js" is in "/", "D:/x.js" in "D:/".
+    const bool inRoot = slash == 0 || (slash == 2 && path[1] == ':');
+    hidden("dirname", rtMakeString(path.substr(0, slash == std::string::npos ? 0
+                                                                             : slash + (inRoot ? 1 : 0))));
+    hidden("main", Value::fromBool(isMain));
+    hidden("resolve", rtMakeNativeClosure(importMetaResolve, url, 1));
     cache[urlKeyIndex] = meta.get();
     return meta.get().rawBits();
 }

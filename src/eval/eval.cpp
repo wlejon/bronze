@@ -48,6 +48,7 @@
 #include "support/source.h"
 #include "support/timings.h"
 #include "types/infer.h"
+#include "wasm/api/install.h"
 
 namespace bronze::eval {
 
@@ -217,6 +218,7 @@ std::string sharedProgramKey(const EvalOptions& options,
     const modules::ModuleOptions modOpts = moduleOptionsFor(options);
     field(modOpts.publishModules ? (modOpts.publishEntry ? "pub+entry" : "pub") : "nopub");
     field(modOpts.customLoader ? "custom-loader" : "no-custom");
+    field(modOpts.settings.key());
     for (const auto& ext : modOpts.extraExtensions) field(ext);
     for (const auto& ext : modOpts.externalModules) field(ext);
     field("|globals");
@@ -903,7 +905,11 @@ Value evalFunction(std::span<const std::string> params, std::string_view body,
 // promises (builtin_function.cpp), not a JIT that happens to be in the same
 // DLL. A host that wants dynamic code asks for it, as bro does through
 // embed::setDynamicFunctionHook.
+//
+// `WebAssembly` comes with them for an executable of the static libraries; the
+// shared runtime has it from the start, for a built program and a host alike.
 void installDefaultDynamicHooks() {
+    wasm::installWebAssembly();
     auto evalHook = [](Value source) -> Value {
         if (!source.isString()) return source;
         std::string code = embed::toUtf8(source);

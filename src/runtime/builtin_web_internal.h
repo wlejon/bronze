@@ -130,8 +130,12 @@ void setCtorStaticMethod(Rooted<Value>& ctor, const char* name, bronze_fn_code c
                          uint32_t arity, uint32_t length);
 Value makeWebArrayIterator(Rooted<Value>& itemsArray);
 Shape* subclassShapeOr(uint64_t thisBits, Value baseCtor);
+// `arity`: what a call with fewer arguments is padded to (`ctorLength` when not
+// given). 0 for a constructor that tells a missing argument from `undefined`.
+inline constexpr uint32_t kArityIsLength = UINT32_MAX;
 void buildWebClass(const char* name, bronze_fn_code ctorCode, uint32_t ctorLength,
-                   Value& ctorSlot, Value& protoSlot, Value parentProto = Value::fromUndefined());
+                   Value& ctorSlot, Value& protoSlot, Value parentProto = Value::fromUndefined(),
+                   uint32_t arity = kArityIsLength);
 Value makeDomException(const char* message, const char* name);
 
 // The body of a constructor a program may not call (AbortSignal, Crypto,
@@ -145,6 +149,34 @@ inline uint64_t webIllegalConstructor(const char* className) {
     recordHelperCall(className);
     return rtThrowTypeError("Illegal constructor").rawBits();
 }
+
+// An event's flags. The first four are the State slot's own bits; the rest name
+// slots an event keeps apart (eventStateBits gathers them all).
+inline constexpr uint32_t kEventPassive = 1u << 0;        // in a passive listener
+inline constexpr uint32_t kEventTrusted = 1u << 1;
+inline constexpr uint32_t kEventDispatching = 1u << 2;
+inline constexpr uint32_t kEventUninitialized = 1u << 3;  // createEvent's, before init*Event
+inline constexpr uint32_t kEventBubbles = 1u << 4;
+inline constexpr uint32_t kEventCancelable = 1u << 5;
+inline constexpr uint32_t kEventComposed = 1u << 6;
+inline constexpr uint32_t kEventCanceled = 1u << 7;       // defaultPrevented
+inline constexpr uint32_t kEventStopped = 1u << 8;
+inline constexpr uint32_t kEventStoppedNow = 1u << 9;     // stopImmediatePropagation
+
+// The clock of `timeStamp` (event_hooks.h).
+double eventNowMs();
+// Gives a new event its own `isTrusted` accessor. ALLOCATES.
+void defineEventIsTrusted(Rooted<Value>& ev);
+bool isEventObj(Value v) noexcept;
+// The five below take an event (isEventObj); all but the last allocate nothing.
+uint32_t eventStateBits(Value ev) noexcept;
+// Sets or clears any of `bits` but bubbles, cancelable and composed.
+void setEventStateBits(Value ev, uint32_t bits, bool on) noexcept;
+void setEventStepSlots(Value ev, Value target, Value currentTarget, double phase) noexcept;
+Value eventTypeValue(Value ev) noexcept;
+// An event on `proto` (Event.prototype when it is no object), with the
+// bubbles, cancelable, composed, trusted and uninitialized flags of `bits`.
+Value createEventInstance(Rooted<Value>& proto, Rooted<Value>& typeStr, uint32_t bits);
 
 bool isEventTargetObj(Value v) noexcept;
 void initEventTargetSlots(Rooted<Value>& obj, double brand);

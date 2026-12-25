@@ -255,6 +255,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         res->span = di->span;
         res->parenthesized = di->parenthesized;
         if (di->specifier) res->specifier = cloneExpr(*di->specifier, origins);
+        res->attributeType = di->attributeType;
         return res;
     }
     if (const auto* obj = dynamic_cast<const ObjectLit*>(&expr)) {

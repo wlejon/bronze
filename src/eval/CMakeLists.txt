@@ -20,6 +20,7 @@ bronze_add_module(eval
         il
         opt_pipeline
         codegen_brass
+        wasm_api
         runtime
         embed
         support

@@ -43,7 +43,8 @@ int runEvalReal(std::string_view code, bool emitDebugInfo) {
 
 int runFileInJitReal(const std::string& filePath, const std::vector<std::string>& hostGlobals,
                      bool emitDebugInfo, const std::optional<std::string>& classic,
-                     const std::vector<std::string>& scriptArgs, bool profileRuntime) {
+                     const std::vector<std::string>& scriptArgs, bool profileRuntime,
+                     const modules::CompileSettings& settings) {
     embed::setupIo();
     if (profileRuntime) runtime::enableRuntimeProfile();
     // This thread runs the program's JIT-compiled JS: the same note the
@@ -64,7 +65,8 @@ int runFileInJitReal(const std::string& filePath, const std::vector<std::string>
                           // has run (`--classic` instantiates it properly).
                           .publishTopLevel = !classic.has_value(),
                           .livesForProcess = true,
-                          .emitDebugInfo = emitDebugInfo});
+                          .emitDebugInfo = emitDebugInfo,
+                          .settings = settings});
     eval::stopBackgroundCompiles();
     if (res.thrown) return reportUncaught(res.value);
     return 0;

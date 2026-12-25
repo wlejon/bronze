@@ -27,6 +27,7 @@
 #include "runtime/string.h"
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
+#include "runtime/wasm_hooks.h"
 
 namespace bronze::runtime::web_detail {
 
@@ -36,7 +37,15 @@ constexpr double kBrandAbortController = 9007199254740906.0;
 
 // Slots 0..1 MUST match TargetSlot in builtin_web_events.cpp identically.
 namespace SignalSlot {
-enum : uint32_t { Brand = 0, Listeners = 1, Aborted = 2, Reason = 3, Dependents = 4, kCount = 5 };
+enum : uint32_t {
+    Brand = 0,
+    Listeners = 1,
+    Aborted = 2,
+    Reason = 3,
+    Dependents = 4,  // the AbortSignal.any() signals that follow this one
+    Sources = 5,     // of an any() signal, the signals it follows; else undefined
+    kCount = 6
+};
 }
 
 namespace ControllerSlot {
@@ -83,41 +92,60 @@ Value createAbortSignal() {
     setSlotVal(sig, SignalSlot::Aborted, Value::fromBool(false));
     setSlotVal(sig, SignalSlot::Reason, Value::fromUndefined());
     setSlotVal(sig, SignalSlot::Dependents, deps.get());
+    setSlotVal(sig, SignalSlot::Sources, Value::fromUndefined());
     setOwnProp(sig, "onabort", nVal, /*enumerable=*/true);
     return sig.get();
 }
 
-void triggerAbort(Rooted<Value>& sig, Rooted<Value>& reasonIn) {
-    if (!isAbortSignal(sig)) return;
-    if (bronze_truthy(getSlotVal(sig, SignalSlot::Aborted).rawBits()) != 0) return;
+bool isAborted(Rooted<Value>& sig) noexcept {
+    return bronze_truthy(getSlotVal(sig, SignalSlot::Aborted).rawBits()) != 0;
+}
 
-    Rooted<Value> reason{reasonIn.get()};
+// Marks the signal aborted, with an AbortError when no reason was given; fires
+// nothing.
+void markAborted(Rooted<Value>& sig, Rooted<Value>& reason) {
     if (reason.get().isUndefined()) {
         reason.set(makeDomException("This operation was aborted", "AbortError"));
     }
     setSlotVal(sig, SignalSlot::Aborted, Value::fromBool(true));
     setSlotVal(sig, SignalSlot::Reason, reason.get());
+}
 
-    Rooted<Value> oldDeps{getSlotVal(sig, SignalSlot::Dependents)};
-    Rooted<Value> emptyDeps{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
-    setSlotVal(sig, SignalSlot::Dependents, emptyDeps.get());
-
-    RootedBlock evArgs(1);
-    evArgs.set(0, rtMakeString("abort"));
-    Rooted<Value> ev{
-        Value(bronze_construct(webBuiltins().eventCtor.rawBits(), 1, evArgs.data()))};
-
+void fireAbort(Rooted<Value>& sig) {
+    Rooted<Value> noProto{Value::fromUndefined()};
+    Rooted<Value> type{rtMakeString("abort")};
+    Rooted<Value> ev{createEventInstance(noProto, type, kEventTrusted)};
     Rooted<Value> onabortKey{rtMakeString("onabort")};
     Rooted<Value> onabortFn{Value(bronze_elem_get(sig.get().rawBits(), onabortKey.get().rawBits()))};
     dispatchEventOnTarget(sig, ev, onabortFn.get());
+}
 
-    if (oldDeps.get().isObject() &&
-        oldDeps.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array) {
-        const uint32_t len = oldDeps.get().asObject<ArrayHeader>()->length;
-        for (uint32_t i = 0; i < len; ++i) {
-            Rooted<Value> dep{oldDeps.get().asObject<ArrayHeader>()->getElem(i)};
-            triggerAbort(dep, reason);
-        }
+// DOM "signal abort": the signal and every signal that follows it are marked
+// before any event fires, so each listener sees all of them aborted with this
+// reason, and an abort from within one finds nothing left to do.
+void triggerAbort(Rooted<Value>& sig, Rooted<Value>& reasonIn) {
+    if (!isAbortSignal(sig) || isAborted(sig)) return;
+    Rooted<Value> reason{reasonIn.get()};
+    markAborted(sig, reason);
+
+    Rooted<Value> deps{getSlotVal(sig, SignalSlot::Dependents)};
+    Rooted<Value> emptyDeps{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
+    setSlotVal(sig, SignalSlot::Dependents, emptyDeps.get());
+    Rooted<Value> toFire{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
+    const uint32_t len = deps.get().asObject<ArrayHeader>()->length;
+    for (uint32_t i = 0; i < len; ++i) {
+        Rooted<Value> dep{deps.get().asObject<ArrayHeader>()->getElem(i)};
+        if (!isAbortSignal(dep) || isAborted(dep)) continue;
+        markAborted(dep, reason);
+        const uint32_t n = toFire.get().asObject<ArrayHeader>()->length;
+        toFire.get().asObject<ArrayHeader>()->setElem(rtHeap(), n, dep);
+    }
+
+    fireAbort(sig);
+    const uint32_t count = toFire.get().asObject<ArrayHeader>()->length;
+    for (uint32_t i = 0; i < count; ++i) {
+        Rooted<Value> dep{toFire.get().asObject<ArrayHeader>()->getElem(i)};
+        fireAbort(dep);
     }
 }
 
@@ -159,9 +187,22 @@ uint64_t abortSignalThrowIfAborted(uint64_t, uint64_t thisBits, uint32_t, const 
 uint64_t abortSignalStaticAbort(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args{argc, argv};
     Rooted<Value> sig{createAbortSignal()};
-    Rooted<Value> reason{argc > 0 ? args[0] : Value::fromUndefined()};
-    triggerAbort(sig, reason);
+    Rooted<Value> reason{args[0]};
+    markAborted(sig, reason);
     return sig.get().rawBits();
+}
+
+// Makes `result` follow `source`, once.
+void followSignal(Rooted<Value>& result, Rooted<Value>& source) {
+    Rooted<Value> sources{getSlotVal(result, SignalSlot::Sources)};
+    auto* arr = sources.get().asObject<ArrayHeader>();
+    for (uint32_t i = 0; i < arr->length; ++i) {
+        if (arr->getElem(i).rawBits() == source.get().rawBits()) return;
+    }
+    arr->setElem(rtHeap(), arr->length, source);
+    Rooted<Value> deps{getSlotVal(source, SignalSlot::Dependents)};
+    const uint32_t n = deps.get().asObject<ArrayHeader>()->length;
+    deps.get().asObject<ArrayHeader>()->setElem(rtHeap(), n, result);
 }
 
 uint64_t abortSignalStaticAny(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
@@ -187,17 +228,28 @@ uint64_t abortSignalStaticAny(uint64_t, uint64_t, uint32_t argc, const uint64_t*
     const uint32_t count = inputs.get().asObject<ArrayHeader>()->length;
     for (uint32_t i = 0; i < count; ++i) {
         Rooted<Value> src{inputs.get().asObject<ArrayHeader>()->getElem(i)};
-        if (bronze_truthy(getSlotVal(src, SignalSlot::Aborted).rawBits()) != 0) {
+        if (isAborted(src)) {
             Rooted<Value> reason{getSlotVal(src, SignalSlot::Reason)};
-            triggerAbort(result, reason);
+            markAborted(result, reason);
             return result.get().rawBits();
         }
     }
+    // Followed signals are always plain ones: an any() signal among the inputs
+    // stands for the signals it follows itself.
+    Rooted<Value> followed{Value::fromObject(ArrayHeader::create(rtHeap(), 2))};
+    setSlotVal(result, SignalSlot::Sources, followed.get());
     for (uint32_t i = 0; i < count; ++i) {
         Rooted<Value> src{inputs.get().asObject<ArrayHeader>()->getElem(i)};
-        Rooted<Value> deps{getSlotVal(src, SignalSlot::Dependents)};
-        const uint32_t idx = deps.get().asObject<ArrayHeader>()->length;
-        deps.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx, result);
+        Rooted<Value> via{getSlotVal(src, SignalSlot::Sources)};
+        if (!via.get().isObject()) {
+            followSignal(result, src);
+            continue;
+        }
+        const uint32_t n = via.get().asObject<ArrayHeader>()->length;
+        for (uint32_t k = 0; k < n; ++k) {
+            Rooted<Value> plain{via.get().asObject<ArrayHeader>()->getElem(k)};
+            followSignal(result, plain);
+        }
     }
     return result.get().rawBits();
 }
@@ -343,6 +395,14 @@ Value cloneValueRec(Rooted<Value>& v, CloneContext& ctx) {
     const uint16_t kind = v.get().asObject<HeapObjectHeader>()->flags;
     if (kind == HeapKind::Function || kind == HeapKind::Proxy) {
         throwDataCloneError("Value cannot be cloned");
+    }
+
+    if (const WasmHooks* wasm = rtWasmHooks(); wasm && kind == HeapKind::Plain) {
+        Rooted<Value> dst{Value::fromUndefined()};
+        if (wasm->clone(v, dst)) {
+            recordSeenClone(ctx, v, dst);
+            return dst.get();
+        }
     }
 
     if (kind == ArrayBufferHeader::kFlags) {
@@ -693,6 +753,9 @@ Value structuredCloneWithTransfer(Rooted<Value>& input, Rooted<Value>& transferV
                     const auto* buf = item.get().asObject<ArrayBufferHeader>();
                     if (buf->isShared() || buf->isDetached()) {
                         throwDataCloneError("Cannot transfer detached or shared ArrayBuffer");
+                    }
+                    if (rtIsWasmMemoryBuffer(item.get())) {
+                        throwDataCloneError("Cannot transfer the buffer of a WebAssembly.Memory");
                     }
                 } else {
                     if (isMessagePortNeutered(item.get())) {

@@ -37,6 +37,40 @@ bool takeFlagValue(const std::string& arg, const char* name, int& i, int argc, c
     return false;
 }
 
+modules::CompileSettings commandLineSettings() {
+    modules::CompileSettings settings;
+    settings.commonJsEntry = true;
+    return settings;
+}
+
+bool takeCompileSetting(const std::string& arg, int& i, int argc, char** argv,
+                        modules::CompileSettings& out, std::string& err) {
+    err.clear();
+    if (arg == "--development") {
+        out.development = true;
+        return true;
+    }
+    std::string value;
+    if (takeFlagValue(arg, "--jsx", i, argc, argv, value, err)) {
+        if (!err.empty()) return true;
+        if (value == "automatic" || value == "classic") out.classicJsx = value == "classic";
+        else err = "error: --jsx takes automatic or classic, not '" + value + "'\n";
+        return true;
+    }
+    if (takeFlagValue(arg, "--conditions", i, argc, argv, value, err)) {
+        std::istringstream names(value);
+        std::string name;
+        while (std::getline(names, name, ',')) {
+            if (!name.empty()) out.conditions.push_back(name);
+        }
+        return true;
+    }
+    return takeFlagValue(arg, "--jsx-import-source", i, argc, argv, out.jsxImportSource, err) ||
+           takeFlagValue(arg, "--jsx-factory", i, argc, argv, out.jsxFactory, err) ||
+           takeFlagValue(arg, "--jsx-fragment", i, argc, argv, out.jsxFragmentFactory, err) ||
+           takeFlagValue(arg, "--tsconfig", i, argc, argv, out.tsconfigPath, err);
+}
+
 bool loadFeedbackProfile(const std::string& feedbackInPath,
                          std::optional<spec::TypeProfile>& profile, std::string& err) {
     if (!feedbackInPath.empty()) {

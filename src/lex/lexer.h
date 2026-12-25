@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <vector>
 
 #include "lex/token.h"
@@ -19,6 +20,14 @@ class Lexer {
 public:
     Lexer(const SourceBuffer& buffer, DiagnosticSink& diags)
         : buffer_(buffer), diags_(diags) {}
+
+    // Reads `<name …>` where an operand may stand as a JSX element. With
+    // `typescript`, a type parameter list there is told apart from one.
+    Lexer& setJsx(bool on, bool typescript) {
+        jsx_ = on;
+        jsxTypeScript_ = on && typescript;
+        return *this;
+    }
 
     std::vector<Token> lex();
 
@@ -48,6 +57,26 @@ private:
     // the classic JavaScript ambiguity and the one place this lexer is not
     // context-free.
     static bool regexAllowedAfter(const std::vector<Token>& tokens);
+
+    // The token at `pos_`, which is past any trivia; a whole JSX element when
+    // one begins there.
+    void lexToken(std::vector<Token>& tokens, bool newlineBefore);
+
+    // JSX (lexer_jsx.cpp). Each pushes its tokens; false once it has diagnosed
+    // an error.
+    bool jsx_ = false;
+    bool jsxTypeScript_ = false;
+    uint32_t jsxDepth_ = 0;
+    bool jsxStartsHere(const std::vector<Token>& tokens) const;
+    void jsxPush(std::vector<Token>& tokens, TokenKind kind, uint32_t length);
+    bool jsxFail(uint32_t begin, const std::string& message);
+    bool lexJsxName(std::vector<Token>& tokens);
+    bool lexJsxTagName(std::vector<Token>& tokens);
+    bool lexJsxContainer(std::vector<Token>& tokens);
+    bool lexJsxAttributes(std::vector<Token>& tokens, uint32_t tagBegin, bool& selfClosed);
+    bool lexJsxTypeArguments(std::vector<Token>& tokens);
+    bool lexJsxChildren(std::vector<Token>& tokens, uint32_t tagBegin);
+    bool lexJsxElement(std::vector<Token>& tokens, bool newlineBefore);
 };
 
 }  // namespace bronze

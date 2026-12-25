@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "ast/ast.h"
+#include "modules/commonjs.h"
 #include "modules/modules.h"
 #include "support/diagnostics.h"
 #include "support/source.h"
@@ -33,6 +34,7 @@ struct DynamicImportPattern {
     std::string head;                   // specifier text before the first `${`
     std::string tail;                   // specifier text after it
     Span span;
+    std::string attributeType;          // of `{ with: { type: … } }`, or ""
     // Every concrete specifier the glob found, in directory order. These are
     // keys of `ModuleFile::deps`, so the linker reaches each target through
     // the same table an ordinary specifier uses.
@@ -77,6 +79,9 @@ struct ModuleFile {
     // A file of Graph::typeModules owns its text here rather than in the
     // program's SourceSet, since none of it is compiled.
     std::unique_ptr<SourceBuffer> typeSource;
+    // A CommonJS, JSON, text or bytes file (commonjs.h); null for an ES
+    // module. `deps` holds the files' imports only, a require's target is here.
+    std::unique_ptr<CommonJsFile> commonjs;
 };
 
 struct Graph {

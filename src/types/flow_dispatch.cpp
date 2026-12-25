@@ -71,6 +71,7 @@ bool FlowAnalyzer::receiverNamesNoClass(const ast::Expr* e) const {
     static const char* kBuiltinNamespaces[] = {
         "Math", "Object", "Array", "Number", "String", "Boolean", "Symbol", "JSON",
         "console", "performance", "Promise", "Date", "Intl", "Temporal", "Atomics",
+        "WebAssembly",
     };
     for (const char* n : kBuiltinNamespaces) {
         if (id->name == n) return true;

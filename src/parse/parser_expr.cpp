@@ -338,7 +338,8 @@ ExprPtr Parser::parseUnaryPrefix() {
         lastOperandIsUnary_ = false;
         return ne;
     }
-    if (typescript_ && check(TokenKind::Less)) {
+    if (typescript_ && check(TokenKind::Less) && peek(1).kind != TokenKind::JsxName &&
+        peek(1).kind != TokenKind::Greater) {
         // TypeScript prefix type assertion `<Type>expr` (generic arrow
         // functions `<T>(x) => ...` were already matched at `parseAssign()`).
         // No JavaScript expression starts with `<`, so in a `.js` file this
@@ -840,6 +841,16 @@ ExprPtr Parser::parsePrimary() {
         // `new` constructs too: `new class extends Base { … }()`.
         case TokenKind::KwClass:
             return parseClassExpr();
+        case TokenKind::At:
+            return parseClassDecorators(/*allowExport=*/false) ? parseClassExpr() : nullptr;
+        // An element, `<div>` or `<>`: only the lexer of a JSX file makes a
+        // JsxName, and nothing else that starts an operand with `<` is left.
+        case TokenKind::Less:
+            if (peek(1).kind == TokenKind::JsxName || peek(1).kind == TokenKind::Greater) {
+                return parseJsxElement();
+            }
+            error("expected expression");
+            return nullptr;
         // The two `import` forms that are EXPRESSIONS rather than declarations
         // (ECMA-262 13.3.10 and 13.3.12). Neither reaches the statement
         // production, so naming them there is not enough — an `import(...)` in
@@ -848,13 +859,7 @@ ExprPtr Parser::parsePrimary() {
             const Token& kw = advance();
             if (check(TokenKind::LParen)) {
                 advance();  // '('
-                auto spec = parseAssign();
-                if (!spec) return nullptr;
-                if (!expect(TokenKind::RParen, "')' after dynamic import specifier")) return nullptr;
-                auto node = std::make_unique<DynamicImportExpr>();
-                node->span = kw.span;
-                node->specifier = std::move(spec);
-                return node;
+                return parseImportCallTail(kw.span);
             } else if (check(TokenKind::Dot)) {
                 // 13.3.12 ImportMeta, and it is spelled out by the grammar
                 // rather than parsed as a member access: `import` is a keyword,

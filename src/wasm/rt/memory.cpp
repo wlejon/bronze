@@ -20,7 +20,7 @@ constexpr uint64_t kPageBytes = 65536;
 // The address space a memory64 whose maximum allows more asks for. Growth past
 // what was reserved fails, as the specification lets it.
 constexpr uint64_t kReserve64Pages = uint64_t{16} << 14;  // 16 GiB
-// A SharedArrayBuffer's length limit, in whole pages.
+// A JS buffer's length limit, in whole pages.
 constexpr uint64_t kMaxSharedPages = kMaxByteLength / kPageBytes;
 
 uint8_t* reserve(uint64_t bytes) {
@@ -111,13 +111,32 @@ uint64_t MemoryObject::byteLength() const {
     return data_.sharedBytes ? data_.sharedBytes->load(std::memory_order_seq_cst) : data_.bytes;
 }
 
-void MemoryObject::detachBuffer() {
+void MemoryObject::dropBuffer() {
     if (buffer_ == kUndefinedBits) return;
     ShadowStackFrame frame;
     Rooted<Value> old{Value(buffer_)};
     buffer_ = kUndefinedBits;
+    if (shared_) return;
     old.get().asObject<ArrayBufferHeader>()->setDetached();
     closeOrReopenViews(runtime::rtHeap(), old);
+}
+
+void MemoryObject::refreshBuffer() {
+    if (buffer_ == kUndefinedBits) return;
+    auto* header = Value(buffer_).asObject<ArrayBufferHeader>();
+    // Past what an ArrayBuffer can be, the buffer stays at the most it can.
+    const auto length = static_cast<uint32_t>(std::min<uint64_t>(byteLength(), header->maxByteLength));
+    if (header->byteLength == length) return;
+    header->byteLength = length;
+    ShadowStackFrame frame;
+    Rooted<Value> current{Value(buffer_)};
+    closeOrReopenViews(runtime::rtHeap(), current);
+}
+
+void MemoryObject::setResizable(bool resizable) {
+    if (resizable == resizable_) return;
+    dropBuffer();
+    resizable_ = resizable;
 }
 
 int64_t MemoryObject::grow(uint64_t deltaPages) {
@@ -129,7 +148,11 @@ int64_t MemoryObject::grow(uint64_t deltaPages) {
             if (deltaPages > room) return -1;
             const auto next = static_cast<uint32_t>((pages + deltaPages) * kPageBytes);
             if (shared_->byteLength.compare_exchange_weak(length, next, std::memory_order_seq_cst)) {
-                if (deltaPages != 0) buffer_ = kUndefinedBits;
+                if (resizable_) {
+                    refreshBuffer();
+                } else if (deltaPages != 0) {
+                    dropBuffer();
+                }
                 return static_cast<int64_t>(pages);
             }
         }
@@ -145,18 +168,29 @@ int64_t MemoryObject::grow(uint64_t deltaPages) {
         data_.bytes += added;
         runtime::rtAdjustExternalMemory(static_cast<int64_t>(added));
     }
-    detachBuffer();
+    if (resizable_) {
+        refreshBuffer();
+    } else {
+        dropBuffer();
+    }
     return static_cast<int64_t>(pages);
 }
 
 Value MemoryObject::buffer() {
-    if (buffer_ != kUndefinedBits) return Value(buffer_);
+    if (buffer_ != kUndefinedBits) {
+        if (resizable_) {
+            refreshBuffer();
+        } else if (shared_ && Value(buffer_).asObject<ArrayBufferHeader>()->byteLength != byteLength()) {
+            dropBuffer();  // another thread grew the memory
+        }
+        if (buffer_ != kUndefinedBits) return Value(buffer_);
+    }
     Value made;
     if (shared_) {
-        // Its length is the memory's now, for good: growth gives a new object.
+        // Unless resizable, its length is the memory's now, for good.
         made = runtime::rtAdoptSharedStore(shared_);
         auto* header = made.asObject<ArrayBufferHeader>();
-        header->maxByteLength = header->byteLength;
+        header->maxByteLength = resizable_ ? shared_->maxByteLength : header->byteLength;
     } else {
         if (data_.bytes > kMaxByteLength) {
             runtime::rtThrowRangeError("WebAssembly.Memory.buffer: the memory is longer than an ArrayBuffer can be");
@@ -165,19 +199,35 @@ Value MemoryObject::buffer() {
         made = runtime::rtCreateExternalArrayBuffer(
             data_.base, static_cast<uint32_t>(data_.bytes),
             [](void* block, uint8_t*) { static_cast<MemoryBlock*>(block)->drop(); }, block_);
+        if (resizable_ && limits_.hasMax) {
+            const uint64_t most = std::min(limits_.max, kMaxSharedPages) * kPageBytes;
+            made.asObject<ArrayBufferHeader>()->maxByteLength =
+                static_cast<uint32_t>(std::max(most, data_.bytes));
+        }
+    }
+    if (resizable_) {
+        auto* header = made.asObject<ArrayBufferHeader>();
+        header->bufferFlags |= ArrayBufferHeader::kFlagResizable;
+        trackBufferViews(runtime::rtHeap(), header);
     }
     buffer_ = made.rawBits();
     return made;
 }
 
-bool isMemoryBuffer(Value buffer) {
+MemoryObject* memoryOfBuffer(Value buffer) {
     Store* store = Store::existing();
-    if (!store || !buffer.isObject()) return false;
+    if (!store || !buffer.isObject()) return nullptr;
     for (Entity* entity : store->entities()) {
         if (entity->kind() != Entity::Kind::Memory) continue;
-        if (static_cast<MemoryObject*>(entity)->ownsBuffer(buffer)) return true;
+        auto* memory = static_cast<MemoryObject*>(entity);
+        if (memory->ownsBuffer(buffer)) return memory;
     }
-    return false;
+    return nullptr;
+}
+
+bool isMemoryBuffer(Value buffer) {
+    const MemoryObject* memory = memoryOfBuffer(buffer);
+    return memory && !memory->sharedBlock();
 }
 
 }  // namespace bronze::wasm

@@ -532,7 +532,9 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         inst.op = il::Op::ImportMeta;
         inst.type = il::Type::Dynamic;
         inst.result = res;
-        inst.keyIndex = getKeyConstantIndex(moduleUrl(meta->span.file));
+        // The entry is marked, for `import.meta.main` (bronze_import_meta).
+        inst.keyIndex = getKeyConstantIndex((meta->span.file == 0 ? "main " : "") +
+                                            moduleUrl(meta->span.file));
         emitInst(ilFn, inst);
         return Value{res, il::Type::Dynamic};
     }

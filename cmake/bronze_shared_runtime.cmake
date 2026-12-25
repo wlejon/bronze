@@ -17,7 +17,8 @@
 # compilation costs build time and nothing else.
 #
 # What is in the image: the runtime, the two libraries it owns (json, regex),
-# the ABI translation unit, and the embed API. embed belongs here because the
+# the ABI translation unit, the `WebAssembly` namespace (over the static
+# archives of its compiler and runtime) and the embed API. embed belongs here because the
 # host↔runtime boundary is a C++ one — embed calls the runtime through C++
 # types (ObjectHeader, Rooted, Heap&) that no export list can carry across a
 # library boundary. Inside the DLL those calls are ordinary internal calls, and
@@ -56,7 +57,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/bronze_abi_exports.cmake)
 # the same sequence with the entry passed in, which is what a loading host has.
 set(_bronze_shared_sources "")
 set(_bronze_shared_excluded embed_run.cpp)
-foreach(_mod IN ITEMS abi json regex runtime embed eval)
+foreach(_mod IN ITEMS abi json regex runtime embed eval wasm_api)
     get_target_property(_mod_dir bronze_${_mod} SOURCE_DIR)
     get_target_property(_mod_srcs bronze_${_mod} SOURCES)
     foreach(_src IN LISTS _mod_srcs)
@@ -104,6 +105,8 @@ target_link_libraries(bronze_runtime_shared PRIVATE
     bronze::il
     bronze::opt_pipeline
     bronze::codegen_brass
+    bronze::wasm_rt
+    bronze::wasm
     bronze::support
     bronze::modules
     bronze::selfhost_il

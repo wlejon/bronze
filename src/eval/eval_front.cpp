@@ -297,6 +297,7 @@ modules::ModuleOptions moduleOptionsFor(const EvalOptions& options) {
     modOpts.extraExtensions = options.extraModuleExtensions;
     modOpts.customLoader = options.customModuleLoader;
     modOpts.accessCheck = options.moduleAccessCheck;
+    modOpts.settings = options.settings;
     applyModuleRegistry(options, modOpts);
     return modOpts;
 }
@@ -318,6 +319,7 @@ cache::Digest programKey(std::string_view processMaterial, const EvalOptions& op
     k.field(options.publishTopLevel ? "publish-top" : "own-top");
     for (const auto& ext : modOpts.extraExtensions) k.field("ext:" + ext);
     if (modOpts.customLoader) k.field("custom-loader");
+    k.field(modOpts.settings.key());
     k.part("module roots");
     k.field("|roots");
     for (const auto& root : modOpts.moduleRoots) {

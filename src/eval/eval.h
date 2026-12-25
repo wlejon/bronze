@@ -163,6 +163,9 @@ struct EvalOptions {
     // Asked before each module file is read (ModuleOptions::accessCheck),
     // on a cache hit too, for every file the cached program was built from.
     modules::ModuleAccessCheck moduleAccessCheck = {};
+    // What the host says about JSX, conditions and development builds over
+    // what a tsconfig.json beside the program does (ModuleOptions::settings).
+    modules::CompileSettings settings = {};
 };
 
 struct CompiledScript {

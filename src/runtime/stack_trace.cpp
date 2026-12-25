@@ -45,6 +45,7 @@
 #include "runtime/rt_convert.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/source_map.h"
 #include "runtime/string.h"
 #include "runtime/tls_block.h"
 
@@ -723,6 +724,7 @@ std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
         if (line == 0) line = 1;
         if (col == 0) col = 1;
         toSourceSpan(fileStr, line, col);
+        toOriginalPosition(fileStr, line, col);
 
         if (desc->flags & BRONZE_FN_DESC_BUILTIN) {
             lineStr = "    at " + std::string(desc->name ? desc->name : "<anonymous>") +

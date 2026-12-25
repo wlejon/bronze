@@ -5,6 +5,7 @@
 #include <vector>
 #include <brass/object/macho_writer.hpp>
 #include <brass/target/target.hpp>
+#include "modules/modules.h"
 #include "support/diagnostics.h"
 #include "support/source.h"
 #include "opt/spec/profile.h"
@@ -26,6 +27,14 @@ bool parseTargetName(const std::string& name, brass::Target& out, std::string& e
 // consumes the value), with `err` set when the value is missing.
 bool takeFlagValue(const std::string& arg, const char* name, int& i, int argc, char** argv,
                    std::string& out, std::string& err);
+// The flags that say how a program's files are read: --jsx, --jsx-import-source,
+// --jsx-factory, --jsx-fragment, --tsconfig, --conditions and --development.
+// Answers as takeFlagValue does.
+bool takeCompileSetting(const std::string& arg, int& i, int argc, char** argv,
+                        modules::CompileSettings& out, std::string& err);
+// What a program named on the command line starts from: `require` in the entry
+// is node's.
+modules::CompileSettings commandLineSettings();
 // Loads `--feedback-in` and parses it into `profile`.
 bool loadFeedbackProfile(const std::string& feedbackInPath,
                          std::optional<spec::TypeProfile>& profile, std::string& err);

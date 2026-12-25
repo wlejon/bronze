@@ -15,6 +15,11 @@ const char* tokenKindName(TokenKind kind) {
         case TokenKind::TemplateTail: return "template-tail";
         case TokenKind::RegExpLiteral: return "regexp";
         case TokenKind::PrivateName: return "private-name";
+        case TokenKind::JsxName: return "jsx-name";
+        case TokenKind::JsxString: return "jsx-string";
+        case TokenKind::JsxText: return "jsx-text";
+        case TokenKind::JsxElementEnd: return ">";
+        case TokenKind::At: return "@";
         case TokenKind::KwBreak: return "break";
         case TokenKind::KwCase: return "case";
         case TokenKind::KwCatch: return "catch";
@@ -350,6 +355,7 @@ Token Lexer::lexPunctuation() {
         case ',': ++pos_; return make(TokenKind::Comma, begin);
         case ';': ++pos_; return make(TokenKind::Semicolon, begin);
         case ':': ++pos_; return make(TokenKind::Colon, begin);
+        case '@': ++pos_; return make(TokenKind::At, begin);
         case '.':
             // `...` is one token: rest and spread are the only things it
             // spells, and the parser can only name them if it sees them as
@@ -520,6 +526,7 @@ bool Lexer::regexAllowedAfter(const std::vector<Token>& tokens) {
         case TokenKind::KwNull:
         case TokenKind::KwUndefined:
         case TokenKind::PrivateName:
+        case TokenKind::JsxElementEnd:
             return false;
         case TokenKind::RParen: {
             int depth = 0;
@@ -654,6 +661,72 @@ Token Lexer::lexRegExp() {
     return make(TokenKind::RegExpLiteral, begin);
 }
 
+void Lexer::lexToken(std::vector<Token>& tokens, bool newlineBefore) {
+    const char c = peek();
+    if (c == '<' && jsxStartsHere(tokens)) {
+        lexJsxElement(tokens, newlineBefore);
+        return;
+    }
+    const auto dec = (static_cast<unsigned char>(c) < 0x80)
+        ? DecodedCodePoint{static_cast<uint32_t>(c), 1}
+        : peekCodePoint();
+    if (dec.len > 0 && isIdentStart(dec.cp)) {
+        tokens.push_back(lexIdentifierOrKeyword());
+    } else if (c == '#') {
+        const auto afterHash = peekCodePoint(1);
+        if (afterHash.len > 0 && isIdentStart(afterHash.cp)) {
+            const uint32_t begin = pos_;
+            pos_ += 1;  // '#'
+            for (;;) {
+                const char c2 = peek();
+                if (c2 != '\0' && static_cast<unsigned char>(c2) < 0x80) {
+                    if (isIdentPart(static_cast<uint32_t>(c2))) {
+                        ++pos_;
+                        continue;
+                    }
+                    break;
+                }
+                const auto nextDec = peekCodePoint();
+                if (nextDec.len > 0 && isIdentPart(nextDec.cp)) {
+                    pos_ += nextDec.len;
+                    continue;
+                }
+                break;
+            }
+            tokens.push_back(make(TokenKind::PrivateName, begin));
+        } else {
+            tokens.push_back(lexPunctuation());
+        }
+    } else if (isDigit(c) || (c == '.' && isDigit(peek(1)))) {
+        // A DecimalLiteral may begin with the point (`.5`). The digit
+        // lookahead is what keeps `...` a spread and `a.b` a member
+        // access.
+        tokens.push_back(lexNumber());
+    } else if (c == '"' || c == '\'') {
+        tokens.push_back(lexString());
+    } else if (c == '`') {
+        tokens.push_back(lexTemplatePart(/*isHead=*/true));
+    } else if (c == '/' && regexAllowedAfter(tokens)) {
+        // Comments are already gone: skipTrivia consumed `//` and `/*`
+        // before this saw anything, so a `/` here is either a
+        // division or the start of a literal.
+        tokens.push_back(lexRegExp());
+    } else if (c == '}' && !substitutionBraces_.empty() && substitutionBraces_.back() == 0) {
+        // This `}` closes the innermost template substitution rather
+        // than a block or an object literal, so the template it
+        // interrupted resumes here.
+        substitutionBraces_.pop_back();
+        tokens.push_back(lexTemplatePart(/*isHead=*/false));
+    } else {
+        if (!substitutionBraces_.empty()) {
+            if (c == '{') ++substitutionBraces_.back();
+            else if (c == '}') --substitutionBraces_.back();
+        }
+        tokens.push_back(lexPunctuation());
+    }
+    tokens.back().newlineBefore = newlineBefore;
+}
+
 std::vector<Token> Lexer::lex() {
     std::vector<Token> tokens;
     bool newlineBefore = false;
@@ -671,65 +744,7 @@ std::vector<Token> Lexer::lex() {
     for (;;) {
         newlineBefore = skipTrivia();
         if (atEnd() || diags_.hasErrors()) break;
-        const char c = peek();
-        const auto dec = (static_cast<unsigned char>(c) < 0x80)
-            ? DecodedCodePoint{static_cast<uint32_t>(c), 1}
-            : peekCodePoint();
-        if (dec.len > 0 && isIdentStart(dec.cp)) {
-            tokens.push_back(lexIdentifierOrKeyword());
-        } else if (c == '#') {
-            const auto afterHash = peekCodePoint(1);
-            if (afterHash.len > 0 && isIdentStart(afterHash.cp)) {
-                const uint32_t begin = pos_;
-                pos_ += 1;  // '#'
-                for (;;) {
-                    const char c2 = peek();
-                    if (c2 != '\0' && static_cast<unsigned char>(c2) < 0x80) {
-                        if (isIdentPart(static_cast<uint32_t>(c2))) {
-                            ++pos_;
-                            continue;
-                        }
-                        break;
-                    }
-                    const auto nextDec = peekCodePoint();
-                    if (nextDec.len > 0 && isIdentPart(nextDec.cp)) {
-                        pos_ += nextDec.len;
-                        continue;
-                    }
-                    break;
-                }
-                tokens.push_back(make(TokenKind::PrivateName, begin));
-            } else {
-                tokens.push_back(lexPunctuation());
-            }
-        } else if (isDigit(c) || (c == '.' && isDigit(peek(1)))) {
-            // A DecimalLiteral may begin with the point (`.5`). The digit
-            // lookahead is what keeps `...` a spread and `a.b` a member
-            // access.
-            tokens.push_back(lexNumber());
-        } else if (c == '"' || c == '\'') {
-            tokens.push_back(lexString());
-        } else if (c == '`') {
-            tokens.push_back(lexTemplatePart(/*isHead=*/true));
-        } else if (c == '/' && regexAllowedAfter(tokens)) {
-            // Comments are already gone: skipTrivia consumed `//` and `/*`
-            // before this loop saw anything, so a `/` here is either a
-            // division or the start of a literal.
-            tokens.push_back(lexRegExp());
-        } else if (c == '}' && !substitutionBraces_.empty() && substitutionBraces_.back() == 0) {
-            // This `}` closes the innermost template substitution rather
-            // than a block or an object literal, so the template it
-            // interrupted resumes here.
-            substitutionBraces_.pop_back();
-            tokens.push_back(lexTemplatePart(/*isHead=*/false));
-        } else {
-            if (!substitutionBraces_.empty()) {
-                if (c == '{') ++substitutionBraces_.back();
-                else if (c == '}') --substitutionBraces_.back();
-            }
-            tokens.push_back(lexPunctuation());
-        }
-        tokens.back().newlineBefore = newlineBefore;
+        lexToken(tokens, newlineBefore);
     }
     tokens.push_back(
         Token{TokenKind::EndOfFile, {pos_, pos_, buffer_.fileId()}, {}, newlineBefore});

@@ -9,13 +9,25 @@
 #include <sstream>
 
 #include "ast/query_walk.h"
-#include "lex/lexer.h"
+#include "modules/commonjs.h"
+#include "modules/decorator_runtime.h"
+#include "modules/file_reader.h"
 #include "modules/graph.h"
 #include "modules/modules.h"
 #include "modules/resolve.h"
+#include "modules/wasm_file.h"
 #include "parse/parser.h"
 
 namespace bronze::modules {
+
+namespace {
+
+// `import(`./text/${language}.json`, { with: { type: "json" } })`.
+bool isJsonTail(const std::string& tail) {
+    return tail.size() >= 5 && tail.compare(tail.size() - 5, 5, ".json") == 0;
+}
+
+}  // namespace
 
 // What makes a template-literal specifier globbable. The head is everything
 // before the FIRST interpolation and the tail everything after it — later
@@ -43,8 +55,7 @@ bool dynamicImportPattern(const ast::TemplateLit& tpl, std::string& head, std::s
     if (head.find('/') == std::string::npos) return false;
     if (head.find('\\') != std::string::npos) return false;
     if (tail.find('/') != std::string::npos || tail.find('\\') != std::string::npos) return false;
-    if (!isModuleFileName(tail)) return false;
-    return true;
+    return isModuleFileName(tail) || isJsonTail(tail);
 }
 
 // What the loader says at a dynamic `import()` it will not follow. The text
@@ -62,7 +73,8 @@ std::string unfollowedImportMessage(const ast::Expr& specifier) {
         if (t->exprs.size() == 1 && t->quasis.size() == 2 &&
             t->quasis[0].find('/') != std::string::npos && !isModuleFileName(t->quasis[1])) {
             what += ": the text after the interpolation does not end in a module extension "
-                    "(.js, .mjs, .ts, .mts), so the pattern names no bounded set of files";
+                    "(.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx), so the pattern names no "
+                    "bounded set of files";
         } else {
             what += ": only a template with one interpolation, a head naming a directory "
                     "and a tail ending in a module extension can be globbed";
@@ -102,7 +114,12 @@ bool readFile(const std::filesystem::path& path, std::string& out) {
 // own had already missed several of those places.
 class DynamicImportFinder : public ast::detail::IdentVisitor {
 public:
-    std::vector<std::pair<std::string, Span>> list;
+    struct Written {
+        std::string specifier;
+        Span span;
+        std::string attributeType;
+    };
+    std::vector<Written> list;
     // Template-literal specifiers, head and tail, in source order.
     std::vector<DynamicImportPattern> patterns;
     // The calls neither list above will answer — a non-constant specifier
@@ -117,12 +134,16 @@ public:
     using IdentVisitor::visit;
     void visit(const ast::DynamicImportExpr& di) override {
         if (const auto* s = dynamic_cast<const ast::StringLit*>(di.specifier.get())) {
-            list.emplace_back(s->value, di.span);
+            list.push_back({s->value, di.span, di.attributeType});
         } else {
             DynamicImportPattern p;
             const auto* t = dynamic_cast<const ast::TemplateLit*>(di.specifier.get());
-            if (t && dynamicImportPattern(*t, p.head, p.tail)) {
+            // Without its attribute a JSON import is an error, but only where
+            // a file is named; the pattern is the runtime's then.
+            if (t && dynamicImportPattern(*t, p.head, p.tail) &&
+                !(isJsonTail(p.tail) && di.attributeType.empty())) {
                 p.span = di.span;
+                p.attributeType = di.attributeType;
                 patterns.push_back(std::move(p));
             } else if (di.specifier) {
                 unfollowed.emplace_back(unfollowedImportMessage(*di.specifier), di.span);
@@ -147,9 +168,10 @@ bool hasModuleDeclaration(const ast::Module& mod) {
 class Loader {
 public:
     Loader(SourceSet& sources, DiagnosticSink& diags, Graph& graph, const ModuleOptions& options)
-        : sources_(sources), diags_(diags), graph_(graph), options_(options) {}
+        : sources_(sources), diags_(diags), graph_(graph), options_(options), reader_(options) {}
 
-    bool load(const std::filesystem::path& path, Span importSpan, uint16_t& outId) {
+    bool load(const std::filesystem::path& path, Span importSpan, uint16_t& outId,
+              Arrival arrival = Arrival::Entry) {
         const std::string key = path.generic_string();
         auto known = byPath_.find(key);
         if (known != byPath_.end()) {
@@ -185,22 +207,71 @@ public:
                         options_.dependencyLog->filesRead.push_back(extra);
                     }
                 }
-                return loadBuffer(path, buffer, importSpan, outId);
+                return loadBuffer(path, buffer, importSpan, outId, Arrival::Generated);
             }
         }
 
         std::string text;
         const bool read = readFile(path, text);
+        if (read && isWasmFile(path)) {
+            arrival = Arrival::Generated;
+            std::string source;
+            if (!wasmFileSource(text, path.generic_string(), importSpan, diags_, source)) {
+                sources_.add(path.generic_string(), "");
+                return false;
+            }
+            text = std::move(source);
+        }
         const SourceBuffer& buffer = sources_.add(path.generic_string(), read ? text : "");
         if (read && options_.dependencyLog) options_.dependencyLog->filesRead.push_back(path.generic_string());
         if (!read) {
             diags_.error(importSpan, "cannot read module " + path.generic_string());
             return false;
         }
-        return loadBuffer(path, buffer, importSpan, outId);
+        return loadBuffer(path, buffer, importSpan, outId, arrival);
     }
 
-    bool loadSource(const std::filesystem::path& path, const std::string& text, Span importSpan, uint16_t& outId) {
+    // A JSON, text or bytes file, as a CommonJS module whose body is its value.
+    // One file asked for in two ways is two modules; `?` ends no file's name,
+    // so the second's key is no path.
+    bool loadData(const std::filesystem::path& path, DataKind kind, Span importSpan, uint16_t& outId) {
+        std::string key = path.generic_string();
+        if (kind == DataKind::Text) key += "?text";
+        if (kind == DataKind::Bytes) key += "?bytes";
+        auto known = byPath_.find(key);
+        if (known != byPath_.end()) {
+            outId = known->second;
+            return true;
+        }
+        const std::string refused = options_.accessCheck ? options_.accessCheck(path) : std::string();
+        std::string text;
+        if (!refused.empty() || !readFile(path, text)) {
+            sources_.add(path.generic_string(), "");
+            diags_.error(importSpan,
+                         refused.empty() ? "cannot read module " + path.generic_string() : refused);
+            return false;
+        }
+        const SourceBuffer& buffer = sources_.add(path.generic_string(), std::move(text));
+        if (options_.dependencyLog) options_.dependencyLog->filesRead.push_back(path.generic_string());
+        if (!hasRoomForFile(importSpan)) return false;
+        std::string body;
+        if (!dataModuleBody(kind, path.string(), buffer.text(), importSpan, diags_, body)) return false;
+
+        auto file = std::make_unique<ModuleFile>();
+        file->id = buffer.fileId();
+        file->path = path;
+        file->displayName = key;
+        file->commonjs = std::make_unique<CommonJsFile>();
+        file->commonjs->data = true;
+        file->commonjs->published = isPublished(key);
+        std::vector<SyntheticTokens> keep;
+        keep.push_back(lexSynthetic(body, file->id, diags_));
+        if (!parseCommonJs(*file, std::vector<Token>(keep[0].tokens), {}, buffer, keep)) return false;
+        return addFile(std::move(file), key, outId);
+    }
+
+    bool loadSource(const std::filesystem::path& path, const std::string& text, Span importSpan, uint16_t& outId,
+                    Arrival arrival = Arrival::Entry) {
         const std::string key = path.generic_string();
         auto known = byPath_.find(key);
         if (known != byPath_.end()) {
@@ -209,15 +280,12 @@ public:
         }
 
         const SourceBuffer& buffer = sources_.add(path.generic_string(), text);
-        return loadBuffer(path, buffer, importSpan, outId);
+        return loadBuffer(path, buffer, importSpan, outId, arrival);
     }
 
-    bool loadBuffer(const std::filesystem::path& path, const SourceBuffer& buffer, Span importSpan, uint16_t& outId) {
-        if (sources_.size() > kMaxModules) {
-            diags_.error(importSpan, "module graph exceeds " + std::to_string(kMaxModules) +
-                                         " files; bronze numbers files in 16 bits");
-            return false;
-        }
+    bool loadBuffer(const std::filesystem::path& path, const SourceBuffer& buffer, Span importSpan, uint16_t& outId,
+                    Arrival arrival) {
+        if (!hasRoomForFile(importSpan)) return false;
 
         const std::string key = path.generic_string();
         auto file = std::make_unique<ModuleFile>();
@@ -227,10 +295,28 @@ public:
         // An instance of this file already exists in the realm. Only for a
         // non-entry file: the entry is the program being compiled now, and a
         // driver script run twice must run twice (graph.h states the rule).
-        file->isExternal =
-            buffer.fileId() != 0 &&
-            std::find(options_.externalModules.begin(), options_.externalModules.end(), key) !=
-                options_.externalModules.end();
+        file->isExternal = buffer.fileId() != 0 && isPublished(key);
+
+        FileReading reading;
+        if (!reader_.read(buffer, path, resolvesFrom(*file), arrival, importSpan, diags_, reading)) {
+            return false;
+        }
+        if (reading.commonJs) {
+            // What an earlier unit published of such a file is its exports
+            // object, which the wrapper reads: nothing else of an external
+            // module's treatment fits a file whose names are found at run time.
+            file->commonjs = std::make_unique<CommonJsFile>();
+            file->commonjs->published = file->isExternal;
+            file->isExternal = false;
+            std::vector<Token> tokens =
+                reading.hasTokens ? std::move(reading.tokens) : reader_.lex(buffer, reading, diags_);
+            if (diags_.hasErrors()) return false;
+            scanCommonJs(tokens, *file->commonjs);
+            if (file->commonjs->published) file->commonjs->specifiers = file->commonjs->reexports;
+            std::vector<SyntheticTokens> keep;
+            if (!parseCommonJs(*file, std::move(tokens), reading.source, buffer, keep)) return false;
+            return addFile(std::move(file), key, outId);
+        }
 
         // ECMA-262 11.2.2: module code is always strict mode code. Every file
         // but the entry is module code by construction — it was REACHED through
@@ -246,9 +332,13 @@ public:
         // during the parse that has already happened. It costs one extra parse
         // of one file per build.
         auto parse = [&](bool forceStrict, DiagnosticSink& sink) {
-            auto tokens = Lexer(buffer, sink).lex();
+            // The first parse takes the tokens the reading was decided from.
+            std::vector<Token> tokens =
+                reading.hasTokens ? std::move(reading.tokens) : reader_.lex(buffer, reading, sink);
+            reading.hasTokens = false;
             if (sink.hasErrors()) return std::unique_ptr<ast::Module>();
             Parser parser(std::move(tokens), sink, file->id);
+            parser.setSourceOptions(reading.source, &buffer);
             if (file->id == 0) parser.setClassicScriptMarker(options_.classicScriptMarker);
             return parser.parseModule(file->displayName, forceStrict);
         };
@@ -289,6 +379,43 @@ public:
             }
         }
 
+        return addFile(std::move(file), key, outId);
+    }
+
+private:
+    static constexpr size_t kMaxModules = 4000;
+
+    bool hasRoomForFile(Span importSpan) {
+        if (sources_.size() <= kMaxModules) return true;
+        diags_.error(importSpan, "module graph exceeds " + std::to_string(kMaxModules) +
+                                     " files; bronze numbers files in 16 bits");
+        return false;
+    }
+
+    // Whether an earlier unit of the realm left an instance under `key`.
+    bool isPublished(const std::string& key) const {
+        return std::find(options_.externalModules.begin(), options_.externalModules.end(), key) !=
+               options_.externalModules.end();
+    }
+
+    // Parses a CommonJS file inside its wrapper: sloppy unless it says
+    // otherwise, since it is function code rather than module code. The wrapper
+    // itself is a file of a module graph like any other, which is strict.
+    bool parseCommonJs(ModuleFile& file, std::vector<Token> tokens, const SourceOptions& source,
+                       const SourceBuffer& buffer, std::vector<SyntheticTokens>& keep) {
+        if (diags_.hasErrors()) return false;
+        tokens = wrapCommonJs(std::move(tokens), *file.commonjs, file.displayName, file.id,
+                              file.id == 0, keep, diags_);
+        if (diags_.hasErrors()) return false;
+        Parser parser(std::move(tokens), diags_, file.id);
+        parser.setSourceOptions(source, &buffer);
+        file.ast = parser.parseModule(file.displayName);
+        if (!file.ast || diags_.hasErrors()) return false;
+        file.ast->strict = true;
+        return true;
+    }
+
+    bool addFile(std::unique_ptr<ModuleFile> file, const std::string& key, uint16_t& outId) {
         for (const auto& stmt : file->ast->body) {
             if (const auto* imp = dynamic_cast<const ast::ImportDecl*>(stmt.get())) {
                 file->imports.push_back(imp);
@@ -312,26 +439,28 @@ public:
         return true;
     }
 
-private:
-    static constexpr size_t kMaxModules = 4000;
-
     bool loadDependencies(ModuleFile& file) {
         // Imports first, then `export ... from`, each in source order. Both
         // are edges: a re-export needs the target instantiated exactly as an
         // import does.
         for (const auto* imp : file.imports) {
-            if (!follow(file, imp->specifier, imp->specifierSpan)) return false;
+            if (!follow(file, imp->specifier, imp->specifierSpan, imp->attributeType)) return false;
         }
         for (const auto* exp : file.exports) {
             if (!exp->hasFrom) continue;
-            if (!follow(file, exp->fromSpecifier, exp->fromSpan)) return false;
+            if (!follow(file, exp->fromSpecifier, exp->fromSpan, exp->attributeType)) return false;
+        }
+        if (file.commonjs) {
+            for (const std::string& specifier : file.commonjs->specifiers) {
+                if (!followRequire(file, specifier)) return false;
+            }
         }
         DynamicImportFinder finder;
         for (const auto& stmt : file.ast->body) {
             finder.scan(stmt.get());
         }
         for (const auto& item : finder.list) {
-            if (!follow(file, item.first, item.second)) return false;
+            if (!follow(file, item.specifier, item.span, item.attributeType)) return false;
         }
         for (auto& pattern : finder.patterns) {
             if (!followPattern(file, pattern)) return false;
@@ -383,7 +512,7 @@ private:
 
         for (const std::string& name : names) {
             const std::string specifier = dirSpec + name;
-            if (!follow(file, specifier, pattern.span)) return false;
+            if (!follow(file, specifier, pattern.span, pattern.attributeType)) return false;
             pattern.specifiers.push_back(specifier);
         }
         file.dynPatterns.push_back(std::move(pattern));
@@ -407,8 +536,11 @@ public:
             }
             DiagnosticSink scratch;
             std::filesystem::path target;
-            if (!resolveSpecifier(specifier, resolvesFrom(file), Span{}, scratch, target,
-                                  options_.moduleRoots, options_.extraExtensions)) {
+            const ProjectConfig* config = nullptr;
+            if (!reader_.configure(resolvesFrom(file), Span{}, scratch, config)) return;
+            if (!resolveSpecifier(
+                    reader_.request(specifier, resolvesFrom(file), RequestKind::Import, config),
+                    options_.moduleRoots, Span{}, scratch, target)) {
                 return;
             }
             const std::string key = target.generic_string();
@@ -448,16 +580,21 @@ private:
         if (graph_.typeModules.size() >= kMaxModules || id >= UINT16_MAX) return false;
         if (options_.accessCheck && !options_.accessCheck(path).empty()) return false;
         std::string text;
-        if (!readFile(path, text)) return false;
+        if (isWasmFile(path) || path.extension() == ".json" || !readFile(path, text)) return false;
         auto file = std::make_unique<ModuleFile>();
         file->id = static_cast<uint16_t>(id);
         file->path = path;
         file->displayName = path.generic_string();
         file->typeSource = std::make_unique<SourceBuffer>(file->displayName, std::move(text));
         DiagnosticSink scratch;
-        auto tokens = Lexer(*file->typeSource, scratch).lex();
-        if (scratch.hasErrors()) return false;
-        file->ast = Parser(std::move(tokens), scratch).parseModule(file->displayName, true);
+        FileReading reading;
+        if (!reader_.read(*file->typeSource, path, path, Arrival::Import, Span{}, scratch, reading) ||
+            !reading.hasTokens || reading.commonJs) {
+            return false;
+        }
+        Parser parser(std::move(reading.tokens), scratch);
+        parser.setSourceOptions(reading.source, file->typeSource.get());
+        file->ast = parser.parseModule(file->displayName, true);
         if (!file->ast || scratch.hasErrors()) return false;
         for (const auto& stmt : file->ast->body) {
             if (const auto* imp = dynamic_cast<const ast::ImportDecl*>(stmt.get())) {
@@ -472,9 +609,6 @@ private:
         return true;
     }
 
-public:
-
-private:
     // The path a file's specifiers resolve from: its own, except for an entry
     // the host says lives elsewhere (see `ModuleOptions::entryResolvesAs`).
     const std::filesystem::path& resolvesFrom(const ModuleFile& file) const {
@@ -482,18 +616,113 @@ private:
         return file.path;
     }
 
-    bool follow(ModuleFile& file, const std::string& specifier, Span span) {
-        if (file.deps.count(specifier)) return true;  // the same specifier twice is one edge
-        std::filesystem::path target;
-        if (!resolveSpecifier(specifier, resolvesFrom(file), span, diags_, target,
-                              options_.moduleRoots, options_.extraExtensions)) return false;
-        if (options_.dependencyLog && specifier.rfind("./", 0) != 0 && specifier.rfind("../", 0) != 0) {
-            options_.dependencyLog->edges.push_back(
-                {specifier, resolvesFrom(file).generic_string(), target.generic_string()});
+    // Records a resolution that searched. An import joined to its importer's
+    // directory and found there could land nowhere else.
+    void logEdge(const Request& request, const std::filesystem::path& target) {
+        if (!options_.dependencyLog) return;
+        const std::string& s = request.specifier;
+        if (request.kind == RequestKind::Import && (s.rfind("./", 0) == 0 || s.rfind("../", 0) == 0)) {
+            std::error_code ec;
+            const std::filesystem::path joined =
+                std::filesystem::weakly_canonical(request.importer.parent_path() / s, ec);
+            if (!ec && joined == target) return;
         }
+        options_.dependencyLog->edges.push_back({s, request.importer.generic_string(),
+                                                 target.generic_string(),
+                                                 request.kind == RequestKind::Require, request.anyFile});
+    }
+
+    bool follow(ModuleFile& file, const std::string& specifier, Span span,
+                const std::string& attributeType) {
+        // The edges are keyed by specifier, and an attribute is part of what a
+        // specifier names.
+        const auto written = attributeTypes_.emplace(std::pair(file.id, specifier), attributeType);
+        if (!written.second && written.first->second != attributeType) {
+            diags_.error(span, "\"" + specifier + "\" is imported here with " + describe(attributeType) +
+                                   " and elsewhere in this file with " +
+                                   describe(written.first->second) +
+                                   "; one file may ask for it in one way");
+            return false;
+        }
+        if (file.deps.count(specifier)) return true;  // the same specifier twice is one edge
+
         uint16_t targetId = 0;
-        if (!load(target, span, targetId)) return false;
+        if (specifier == kDecoratorRuntimeSpecifier) {
+            if (!loadSource(specifier, std::string(decoratorRuntimeSource()), span, targetId,
+                            Arrival::Generated)) {
+                return false;
+            }
+            file.deps[specifier] = targetId;
+            return true;
+        }
+
+        DataKind kind = DataKind::Json;
+        const bool attributed = !attributeType.empty();
+        if (attributed && !dataKindOfType(attributeType, kind)) {
+            diags_.error(span, "\"" + specifier + "\" is imported with " + describe(attributeType) +
+                                   ", which bronze does not read; it reads json, text and bytes");
+            return false;
+        }
+        const ProjectConfig* config = nullptr;
+        if (!reader_.configure(resolvesFrom(file), span, diags_, config)) return false;
+        Request request = reader_.request(specifier, resolvesFrom(file), RequestKind::Import, config);
+        request.anyFile = attributed;
+        std::filesystem::path target;
+        if (!resolveSpecifier(request, options_.moduleRoots, span, diags_, target)) return false;
+        logEdge(request, target);
+        const bool json = !attributed && isJsonModule(target);
+        if (json && !(config && config->resolveJson)) {
+            diags_.error(span, "\"" + specifier +
+                                   "\" is a JSON file, which an import must say: add with { type: "
+                                   "\"json\" }, or set resolveJsonModule in the tsconfig.json");
+            return false;
+        }
+        if (attributed || json) {
+            if (!loadData(target, kind, span, targetId)) return false;
+        } else if (!load(target, span, targetId, Arrival::Import)) {
+            return false;
+        }
         file.deps[specifier] = targetId;
+        return true;
+    }
+
+    static std::string describe(const std::string& attributeType) {
+        return attributeType.empty() ? "no attributes" : "type \"" + attributeType + "\"";
+    }
+
+    // A .json file no host loader has claimed the extension of.
+    bool isJsonModule(const std::filesystem::path& path) const {
+        return path.extension() == ".json" &&
+               std::find(options_.extraExtensions.begin(), options_.extraExtensions.end(), ".json") ==
+                   options_.extraExtensions.end();
+    }
+
+    // A `require("…")` of a CommonJS file. One that finds nothing is not an
+    // error of the program: packages ask for optional ones inside a `try`, and
+    // the call throws what resolution said. A file it does find is part of the
+    // program and has to compile.
+    bool followRequire(ModuleFile& file, const std::string& specifier) {
+        Span span;
+        span.file = file.id;
+        const ProjectConfig* config = nullptr;
+        if (!reader_.configure(resolvesFrom(file), span, diags_, config)) return false;
+        const Request request =
+            reader_.request(specifier, resolvesFrom(file), RequestKind::Require, config);
+        RequireTarget edge;
+        DiagnosticSink scratch;
+        std::filesystem::path target;
+        if (!resolveSpecifier(request, options_.moduleRoots, span, scratch, target)) {
+            edge.error = scratch.all().empty() ? std::string() : scratch.all().front().message;
+            logEdge(request, {});
+        } else {
+            logEdge(request, target);
+            const bool loaded = isJsonModule(target)
+                                    ? loadData(target, DataKind::Json, span, edge.module)
+                                    : load(target, span, edge.module, Arrival::Require);
+            if (!loaded) return false;
+            edge.found = true;
+        }
+        file.commonjs->targets[specifier] = std::move(edge);
         return true;
     }
 
@@ -501,7 +730,10 @@ private:
     DiagnosticSink& diags_;
     Graph& graph_;
     const ModuleOptions& options_;
+    FileReader reader_;
     std::map<std::string, uint16_t> byPath_;
+    // The attribute type each file's specifiers were first written with.
+    std::map<std::pair<uint16_t, std::string>, std::string> attributeTypes_;
 };
 
 }  // namespace
@@ -532,9 +764,11 @@ bool loadGraph(const std::string& entryPath, SourceSet& sources, DiagnosticSink&
     out.publishEntry = effectiveOptions.publishModules && effectiveOptions.publishEntry;
     if (effectiveOptions.dependencyLog) {
         effectiveOptions.dependencyLog->extraExtensions = effectiveOptions.extraExtensions;
+        effectiveOptions.dependencyLog->settings = effectiveOptions.settings;
     }
     Loader loader(sources, diags, out, effectiveOptions);
     if (!loader.load(entry, Span{}, entryId)) return false;
+    if (!finishCommonJs(out, diags)) return false;
     loader.resolveTypeSpecifiers();
     return entryId == 0;
 }
@@ -577,8 +811,13 @@ bool loadGraphSource(const std::string& code, const std::string& entryPath,
         std::filesystem::path canonical = std::filesystem::weakly_canonical(entry, ec);
         if (!ec) entry = canonical;
     }
+    if (effectiveOptions.dependencyLog) {
+        effectiveOptions.dependencyLog->extraExtensions = effectiveOptions.extraExtensions;
+        effectiveOptions.dependencyLog->settings = effectiveOptions.settings;
+    }
     Loader loader(sources, diags, out, effectiveOptions);
     if (!loader.loadSource(entry, code, Span{}, entryId)) return false;
+    if (!finishCommonJs(out, diags)) return false;
     loader.resolveTypeSpecifiers();
     return entryId == 0;
 }

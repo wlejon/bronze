@@ -237,8 +237,9 @@ void callFunc(const Func* func, std::span<const Slot> args, std::span<Slot> resu
 // ---------------------------------------------------------------- Exceptions
 
 namespace {
-// Marks the handles that stand for ExceptionData.
-const char kExceptionClass = 0;
+// Marks the handles that stand for ExceptionData. A class tag's low bits are
+// the handle's own.
+alignas(8) const char kExceptionClass = 0;
 }  // namespace
 
 Value makeException(TagObject* tag, std::span<const Slot> payload) {

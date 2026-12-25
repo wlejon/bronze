@@ -307,6 +307,9 @@ uint64_t bcPostMessage(uint64_t, uint64_t t, uint32_t argc, const uint64_t* argv
         env.get().asObject<ArrayHeader>()->setElem(rtHeap(), 0, peer);
         env.get().asObject<ArrayHeader>()->setElem(rtHeap(), 1, cloned);
         Rooted<Value> thunk{rtMakeNativeClosure(bcDeliverThunk, env, 0)};
+        // A task of the host's, as a MessagePort's message is; a microtask
+        // without a host loop to take it.
+        if (rtPostHostTask(thunk.get())) continue;
         rtEnqueueReactionJob(thunk.get(), Value::fromUndefined(), Value::fromUndefined(),
                              /*rejected=*/false);
     }

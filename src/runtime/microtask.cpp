@@ -11,6 +11,7 @@
 
 #include "runtime/atomics_wait.h"
 #include "runtime/background_task.h"
+#include "runtime/event_hooks.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/gc.h"
@@ -228,10 +229,12 @@ void rtDrainMicrotasks() {
             caught);
         if (threw) {
             Rooted<Value> thrown{caught};
-            const std::string text = rtUncaughtText(thrown.get());
-            std::fflush(stdout);
-            std::fprintf(stderr, "%s in a microtask job\n", text.c_str());
-            std::fflush(stderr);
+            if (!rtReportUncaught(thrown.get())) {
+                const std::string text = rtUncaughtText(thrown.get());
+                std::fflush(stdout);
+                std::fprintf(stderr, "%s in a microtask job\n", text.c_str());
+                std::fflush(stderr);
+            }
         }
         // Between jobs is the other "no ECMAScript code is running" point, so
         // a target a reaction handler deref'd stops being kept here rather than

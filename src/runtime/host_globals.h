@@ -104,6 +104,24 @@ using LazyGlobalAccessorHook = Value (*)(Value globalObject, const std::string& 
 void rtSetLazyGlobalAccessorHook(LazyGlobalAccessorHook hook);
 LazyGlobalAccessorHook rtLazyGlobalAccessorHook();
 
+// ---- named globals ------------------------------------------------------------
+//
+// Names nobody registered that the host can still answer: a page's elements by
+// their id (HTML's named access on the Window object). Asked last, when neither
+// the registry nor the global object nor its prototypes hold the name, so an
+// ordinary global never pays for it. `settled` on a miss says the name stays
+// absent until rtBumpGlobalReadEpoch, so the read may be cached as absent; a
+// name found is never cached.
+struct NamedGlobalAnswer {
+    Value value;
+    bool found = false;
+    bool settled = true;
+};
+using NamedGlobalHook = NamedGlobalAnswer (*)(std::string_view name);
+void rtSetNamedGlobalHook(NamedGlobalHook hook);
+// The hook's answer for the current realm; not found with no hook.
+NamedGlobalAnswer rtNamedGlobalLookup(std::string_view name);
+
 // The builtins a host's registration REPLACES rather than loses to: namespaces
 // compiled code calls into but is never optimized against, where a host may
 // carry the fuller implementation. `performance` (a browser host's clock: bro's

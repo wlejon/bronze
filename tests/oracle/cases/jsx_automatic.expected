@@ -1,0 +1,7 @@
+text {"f":"jsx","type":"p","props":{"children":"one & two A"}}
+lines {"f":"jsxs","type":"p","props":{"children":["first second ","third"]}}
+none {"f":"jsx","type":"br","props":{}}
+spread {"f":"jsx","type":"Box","props":{"a":"1","id":"m","children":1,"b":true}}
+key {"f":"jsx","type":"i","props":{"x":2},"key":"k"}
+fragment {"f":"jsxs","type":"fragment","props":{"children":[{"f":"jsx","type":"b","props":{}},{"f":"jsx","type":"b","props":{}}]}}
+names {"f":"jsx","type":"svg:g","props":{"xlink:href":"#a","data-n":"\""}}

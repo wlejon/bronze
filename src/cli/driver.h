@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "modules/modules.h"
 #include "modules/resolve.h"
 
 namespace bronze::cli {
@@ -10,6 +11,7 @@ namespace bronze::cli {
 struct IlExtraOptions {
     std::string fnFilter;
     bool reportUnprovenGuards = false;
+    modules::CompileSettings settings;
 };
 
 struct BuildExtraOptions {
@@ -22,11 +24,13 @@ struct BuildExtraOptions {
     bool codegenStats = false;
     bool reportUnprovenGuards = false;
     bool profileRuntime = false;
+    modules::CompileSettings settings;
 };
 
 int runTypes(const std::string& sourcePath, std::string* outString = nullptr,
              const std::vector<modules::ModuleRoot>& moduleRoots = {},
-             const std::string& importMapPath = {});
+             const std::string& importMapPath = {},
+             const modules::CompileSettings& settings = {});
 
 int runCheck(const std::string& sourcePath, std::string* outString = nullptr,
              const std::vector<modules::ModuleRoot>& moduleRoots = {},

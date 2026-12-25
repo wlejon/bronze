@@ -439,6 +439,7 @@ struct DestructuringAssign final : Expr {
 // Evaluates to a Promise resolving to the module's namespace object.
 struct DynamicImportExpr final : Expr {
     ExprPtr specifier;
+    std::string attributeType;  // see ImportDecl
     void accept(Visitor& v) const override;
 };
 
@@ -854,6 +855,9 @@ struct ImportSpecifier {
 struct ImportDecl final : Stmt {
     std::string specifier;  // the module specifier text, decoded
     Span specifierSpan;
+    // The import attribute `type` (`with { type: "json" }`), which says what
+    // the file is read as; empty when the import has none.
+    std::string attributeType;
     // Empty for `import "./x.js"`, which binds nothing and exists only for
     // the side effects of evaluating the module.
     std::vector<ImportSpecifier> specifiers;
@@ -879,6 +883,7 @@ struct ExportNamesDecl final : Stmt {
     bool hasFrom = false;
     std::string fromSpecifier;
     Span fromSpan;
+    std::string attributeType;  // see ImportDecl
     // `export * from './x'` — every name the target exports except `default`,
     // decided at link time because it depends on the target's own table.
     // With `starAlias` non-empty it is `export * as ns from './x'`, which

@@ -249,12 +249,7 @@ void putProvenance(std::string& payload, const SourceSet& sources, const modules
         putU64(payload, g.names.size());
         for (const auto& n : g.names) putStr(payload, n);
     }
-    putU64(payload, deps.edges.size());
-    for (const auto& e : deps.edges) {
-        putStr(payload, e.specifier);
-        putStr(payload, e.importer);
-        putStr(payload, e.target);
-    }
+    putStr(payload, modules::packResolutions(deps));
 }
 
 bool readProvenance(Cursor& c, Provenance& out) {
@@ -281,12 +276,7 @@ bool readProvenance(Cursor& c, Provenance& out) {
         g.names.resize(c.count(8));
         for (auto& n : g.names) n = c.str();
     }
-    out.deps.edges.resize(c.count(24));
-    for (auto& e : out.deps.edges) {
-        e.specifier = c.str();
-        e.importer = c.str();
-        e.target = c.str();
-    }
+    if (!modules::unpackResolutions(c.str(), out.deps)) return false;
     return c.ok() && !out.files.empty() && !out.files[0].embedded;
 }
 

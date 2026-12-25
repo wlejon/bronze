@@ -30,6 +30,7 @@
 #include "runtime/string.h"
 #include "runtime/module_instance.h"
 #include "runtime/tls_block.h"
+#include "runtime/wasm_hooks.h"
 
 namespace bronze {
 
@@ -204,29 +205,40 @@ std::span<const char* const> rtBuiltinGlobalNames() { return kGlobalObjectNames;
 // The builtin globals no thread makes until it reads one (selfhost_objects.h):
 // on a global object, an accessor that answers the object, and that an
 // assignment replaces by the property any other builtin's name has.
-static const char* const kLazyGlobalNames[] = {"Temporal"};
-
+// `WebAssembly` is one only in an image that has the API (wasm_hooks.h).
 bool rtIsBuiltinGlobalName(std::string_view name) {
     const auto same = [&](const char* n) { return name == n; };
     return std::any_of(std::begin(kGlobalObjectNames), std::end(kGlobalObjectNames), same) ||
-           std::any_of(std::begin(kLazyGlobalNames), std::end(kLazyGlobalNames), same);
+           name == "Temporal" || (name == "WebAssembly" && runtime::rtWasmHooks() != nullptr);
 }
 
 static uint64_t getTemporal(uint64_t, uint64_t, uint32_t, const uint64_t*) {
     return runtime::rtSelfHostedObject(runtime::SelfHostedObject::Temporal).rawBits();
 }
 
-static uint64_t setTemporal(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+static uint64_t getWebAssembly(uint64_t, uint64_t, uint32_t, const uint64_t*) {
+    return runtime::rtWasmHooks()->namespaceObject().rawBits();
+}
+
+static uint64_t replaceLazyGlobal(const char* name, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     runtime::RootedArgs args(argc, argv);
     Rooted<Value> glob{Value(thisBits)};
     if (!rtRealmOfGlobal(glob.get())) return Value::fromUndefined().rawBits();
     Rooted<Value> value{args[0]};
-    Rooted<Value> key{runtime::rtMakeString("Temporal")};
+    Rooted<Value> key{runtime::rtMakeString(name)};
     bronze_elem_delete(glob.get().rawBits(), key.get().rawBits(), /*strict=*/false);
     glob.get().asObject<ObjectHeader>()->setProp(runtime::rtHeap(), runtime::rtArena(), key, value, nullptr,
                                                  /*enumerable=*/false, /*defineOwn=*/true);
     runtime::rtNoteGlobalObjectWrite(glob.get().asObject<ObjectHeader>(), PropertyKey::fromValue(key.get()));
     return Value::fromUndefined().rawBits();
+}
+
+static uint64_t setTemporal(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    return replaceLazyGlobal("Temporal", thisBits, argc, argv);
+}
+
+static uint64_t setWebAssembly(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    return replaceLazyGlobal("WebAssembly", thisBits, argc, argv);
 }
 
 // The builtin globals lockdown pins: after it the global BINDING is read-only
@@ -324,6 +336,13 @@ void Realm::initGlobalObject(Value customGlobal) {
         Rooted<Value> key{runtime::rtMakeString("Temporal")};
         Rooted<Value> getter{runtime::rtNativeFunction(getTemporal, 0, "get Temporal", 0)};
         Rooted<Value> setter{runtime::rtNativeFunction(setTemporal, 0, "set Temporal", 1)};
+        ObjectHeader::defineAccessor(runtime::rtHeap(), runtime::rtArena(), globRoot, key, getter, setter,
+                                     /*enumerable=*/false);
+    }
+    if (runtime::rtWasmHooks()) {
+        Rooted<Value> key{runtime::rtMakeString("WebAssembly")};
+        Rooted<Value> getter{runtime::rtNativeFunction(getWebAssembly, 0, "get WebAssembly", 0)};
+        Rooted<Value> setter{runtime::rtNativeFunction(setWebAssembly, 0, "set WebAssembly", 1)};
         ObjectHeader::defineAccessor(runtime::rtHeap(), runtime::rtArena(), globRoot, key, getter, setter,
                                      /*enumerable=*/false);
     }

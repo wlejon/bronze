@@ -40,6 +40,16 @@ enum class TokenKind {
     // the name the class body declared are the same string.
     PrivateName,
 
+    // JSX (lexer_jsx.cpp). A name in a tag, which may hold hyphens; an
+    // attribute's string, which has entities instead of escapes; the text
+    // between two tags; and the `>` that ends a whole element, a kind of its
+    // own because an operand ends there and at no other `>`.
+    JsxName,
+    JsxString,
+    JsxText,
+    JsxElementEnd,
+    At,  // @, which begins a decorator
+
     // Keywords (kept alphabetical).
     KwBreak,
     KwCase,

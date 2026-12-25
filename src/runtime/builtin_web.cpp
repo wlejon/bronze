@@ -695,7 +695,7 @@ Value makeDomException(const char* message, const char* name) {
 }
 
 void buildWebClass(const char* name, bronze_fn_code ctorCode, uint32_t ctorLength,
-                   Value& ctorSlot, Value& protoSlot, Value parentProto) {
+                   Value& ctorSlot, Value& protoSlot, Value parentProto, uint32_t arity) {
     // A class's constructor is no alias of anything, so its code pointer is
     // interned here first. Already interned means the linker folded its body
     // into another native's (`/OPT:ICF`), and the class would BE that
@@ -706,7 +706,8 @@ void buildWebClass(const char* name, bronze_fn_code ctorCode, uint32_t ctorLengt
                " shares its code with an interned native (identical bodies folded)")
                   .c_str());
     }
-    Rooted<Value> ctor{rtNativeFunction(ctorCode, ctorLength, name, ctorLength)};
+    Rooted<Value> ctor{
+        rtNativeFunction(ctorCode, arity == kArityIsLength ? ctorLength : arity, name, ctorLength)};
     Rooted<Value> parent{parentProto.isObject() ? parentProto : rtObjectPrototype()};
     ObjectHeader* protoObj =
         ObjectHeader::create(rtHeap(), rtArena(), rtNewRootShape(parent.get()));

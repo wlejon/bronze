@@ -15,6 +15,7 @@
 #include "embed/embed_watch.h"
 #include "runtime/tls_block.h"
 
+#include <atomic>
 #include <string>
 
 #include "abi/bronze_abi.h"
@@ -126,6 +127,30 @@ void registerLazyGlobal(std::string_view name, std::function<void()> init) {
 void forceLazyGlobal(std::string_view name) { runtime::rtForceLazyHostGlobal(std::string(name)); }
 
 void runAsLazyInit(const std::function<void()>& init) { runtime::rtRunAsLazyInit(init); }
+
+namespace {
+std::atomic<NamedGlobalHook> g_namedGlobalHook{nullptr};
+}  // namespace
+
+void setNamedGlobalHook(NamedGlobalHook hook) {
+    g_namedGlobalHook.store(hook, std::memory_order_release);
+    if (!hook) {
+        runtime::rtSetNamedGlobalHook(nullptr);
+        return;
+    }
+    runtime::rtSetNamedGlobalHook([](std::string_view name) {
+        runtime::NamedGlobalAnswer out;
+        if (const NamedGlobalHook ask = g_namedGlobalHook.load(std::memory_order_acquire)) {
+            const NamedGlobal answer = ask(name);
+            out.value = answer.value;
+            out.found = answer.found;
+            out.settled = answer.settled;
+        }
+        return out;
+    });
+}
+
+void forgetAbsentGlobals() noexcept { runtime::rtBumpGlobalReadEpoch(); }
 
 std::vector<std::string> hostGlobalNames() {
     const auto& entries = runtime::rtHostGlobalEntries();

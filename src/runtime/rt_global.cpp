@@ -35,6 +35,7 @@
 #include "runtime/typed_array.h"
 #include "runtime/realm.h"
 #include "runtime/value.h"
+#include "runtime/wasm_hooks.h"
 #include "runtime/weak_ref.h"
 
 namespace bronze::runtime {
@@ -105,6 +106,8 @@ bool rtResolveBuiltinGlobal(const std::string& keyStr, Value& out) {
         out = rtIntlNamespace();
     } else if (keyStr == "Temporal") {
         out = rtSelfHostedObject(SelfHostedObject::Temporal);
+    } else if (keyStr == "WebAssembly" && rtWasmHooks()) {
+        out = rtWasmHooks()->namespaceObject();
     } else if (keyStr == "Symbol") {
         out = rtSymbolFunction();
     } else if (Value bigint = rtBigIntConstructor(keyStr); bigint.isObject()) {

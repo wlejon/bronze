@@ -10,6 +10,7 @@
 #include "ast/queries.h"
 #include "ast/query_walk.h"
 #include "lex/lexer.h"
+#include "modules/commonjs.h"
 #include "modules/graph.h"
 #include "modules/link_internal.h"
 #include "parse/parser.h"
@@ -552,9 +553,12 @@ bool Linker::run(ast::Module& out) {
                 }
                 return true;
             }();
+        const ModuleCallRewrite requires_ = [this, id](const std::string& name, ast::Call& call) {
+            return rewriteRequire(id, name, call);
+        };
         if (!skipRename &&
             !renameModuleScope(file.ast->body, mi.renames, id, importedBindings, diags_,
-                               &liveReads_, &dynImports)) {
+                               &liveReads_, &dynImports, file.commonjs ? &requires_ : nullptr)) {
             return false;
         }
     }
@@ -642,6 +646,7 @@ bool Linker::run(ast::Module& out) {
         for (const auto& picker : info_[id].dynPickers) {
             if (!synthesizePicker(id, picker, out.body)) return false;
         }
+        if (file.commonjs && !declareRequired(id, out.body)) return false;
         for (auto& stmt : file.ast->body) {
             if (dynamic_cast<const ast::ImportDecl*>(stmt.get())) continue;
             if (dynamic_cast<const ast::ExportNamesDecl*>(stmt.get())) continue;
@@ -651,8 +656,12 @@ bool Linker::run(ast::Module& out) {
         // state once its top level has run. The entry (id 0) only when the
         // host said it is a module file (`publishEntry`): otherwise it is the
         // program being run, not an instance another unit imports.
-        if (graph_.publishModules && (id != 0 || graph_.publishEntry)) {
-            if (!synthesizePublish(id, out.body)) return false;
+        if (graph_.publishModules && (id != 0 || graph_.publishEntry) &&
+            !(file.commonjs && file.commonjs->published)) {
+            const bool ran = !file.commonjs || file.commonjs->evaluated;
+            if (!(ran ? synthesizePublish(id, out.body) : synthesizeCommonJsPublish(id, out.body))) {
+                return false;
+            }
         }
     }
     // Every file's type scopes, an external module's and a file read for its

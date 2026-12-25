@@ -1,6 +1,5 @@
 #include "runtime/builtin_web_internal.h"
 
-#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -44,7 +43,7 @@ enum : uint32_t {
     DefaultPrevented = 8,
     StopProp = 9,
     StopImmediate = 10,
-    InPassive = 11,
+    State = 11,
     TimeStamp = 12,
     Detail = 13,
     Data = 14,
@@ -115,11 +114,6 @@ bool isChannel(Value v) noexcept {
            o->internalSlot(0).rawBits() == Value::fromDouble(kBrandMessageChannel).rawBits();
 }
 
-double nowMs() {
-    static const auto t0 = std::chrono::steady_clock::now();
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-}
-
 // ---- MessageEvent -----------------------------------------------------------
 
 Value createMessageEventObj(Rooted<Value>& typeStr, Rooted<Value>& dataVal,
@@ -142,21 +136,28 @@ Value createMessageEventObj(Rooted<Value>& typeStr, Rooted<Value>& dataVal,
     setSlot(ev, MsgEventSlot::DefaultPrevented, Value::fromBool(false));
     setSlot(ev, MsgEventSlot::StopProp, Value::fromBool(false));
     setSlot(ev, MsgEventSlot::StopImmediate, Value::fromBool(false));
-    setSlot(ev, MsgEventSlot::InPassive, Value::fromBool(false));
-    setSlot(ev, MsgEventSlot::TimeStamp, Value::fromDouble(nowMs()));
+    setSlot(ev, MsgEventSlot::State, Value::fromDouble(0.0));
+    setSlot(ev, MsgEventSlot::TimeStamp, Value::fromDouble(eventNowMs()));
     setSlot(ev, MsgEventSlot::Detail, Value::fromNull());
     setSlot(ev, MsgEventSlot::Data, dataVal.get());
     setSlot(ev, MsgEventSlot::Origin, originStr.get());
     setSlot(ev, MsgEventSlot::LastEventId, lastEventIdStr.get());
     setSlot(ev, MsgEventSlot::Source, sourceVal.get());
     setSlot(ev, MsgEventSlot::Ports, portsArr.get());
+    defineEventIsTrusted(ev);
     return ev.get();
 }
 
 uint64_t messageEventCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args{argc, argv};
+    if (!Value(thisBits).isObject()) {
+        return rtThrowTypeError("Constructor MessageEvent requires 'new'").rawBits();
+    }
     if (argc < 1) {
         return rtThrowTypeError("MessageEvent constructor requires type argument").rawBits();
+    }
+    if (!args[1].isObject() && !args[1].isUndefined() && !args[1].isNull()) {
+        return rtThrowTypeError("MessageEvent constructor: the init argument is not an object").rawBits();
     }
     Shape* shape = subclassShapeOr(thisBits, webBuiltins().messageEventCtor);
     Rooted<Value> typeStr{rtValueToString(args[0])};
@@ -246,6 +247,37 @@ uint64_t msgEventGetPorts(uint64_t, uint64_t t, uint32_t, const uint64_t*) {
     return msgEventGetSlot(t, MsgEventSlot::Ports, "ports");
 }
 
+// initMessageEvent(type, bubbles, cancelable, data, origin, lastEventId,
+// source, ports), HTML's legacy initializer.
+uint64_t msgEventInit(uint64_t, uint64_t t, uint32_t argc, const uint64_t* argv) {
+    Rooted<Value> self{Value(t)};
+    if (!isMsgEvent(self.get())) return rtThrowTypeError("Illegal invocation").rawBits();
+    RootedArgs args{argc, argv};
+    if (argc < 1) return rtThrowTypeError("MessageEvent.initMessageEvent: 1 argument required").rawBits();
+    Rooted<Value> typeStr{rtValueToString(args[0])};
+    Rooted<Value> originStr{args[4].isUndefined() ? rtMakeString("") : rtValueToString(args[4])};
+    Rooted<Value> idStr{args[5].isUndefined() ? rtMakeString("") : rtValueToString(args[5])};
+    if ((eventStateBits(self.get()) & kEventDispatching) != 0) return Value::fromUndefined().rawBits();
+    setSlot(self, MsgEventSlot::Type, typeStr.get());
+    setSlot(self, MsgEventSlot::Target, Value::fromNull());
+    setSlot(self, MsgEventSlot::Bubbles, Value::fromBool(bronze_truthy(args[1].rawBits()) != 0));
+    setSlot(self, MsgEventSlot::Cancelable, Value::fromBool(bronze_truthy(args[2].rawBits()) != 0));
+    setEventStateBits(self.get(),
+                      kEventStopped | kEventStoppedNow | kEventCanceled | kEventUninitialized | kEventTrusted,
+                      false);
+    setSlot(self, MsgEventSlot::Data, args[3].isUndefined() ? Value::fromNull() : args[3]);
+    setSlot(self, MsgEventSlot::Origin, originStr.get());
+    setSlot(self, MsgEventSlot::LastEventId, idStr.get());
+    setSlot(self, MsgEventSlot::Source, args[6].isUndefined() ? Value::fromNull() : args[6]);
+    if (args[7].isObject()) {
+        setSlot(self, MsgEventSlot::Ports, args[7]);
+    } else {
+        Rooted<Value> none{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
+        setSlot(self, MsgEventSlot::Ports, none.get());
+    }
+    return Value::fromUndefined().rawBits();
+}
+
 // ---- MessagePort & MessageChannel -------------------------------------------
 
 bool portQueueEmpty(Rooted<Value>& port) noexcept {
@@ -286,13 +318,8 @@ uint64_t drainPortTask(uint64_t envBits, uint64_t, uint32_t, const uint64_t*) {
     Rooted<Value> ev{createMessageEventObj(typeStr, dataVal, emptyStr, emptyStr, nullVal, portsArr,
                                            /*bubbles=*/false, /*cancelable=*/false,
                                            /*composed=*/false)};
-    Rooted<Value> dk{rtMakeString("dispatchEvent")};
-    Rooted<Value> dfn{Value(bronze_elem_get(port.get().rawBits(), dk.get().rawBits()))};
-    if (rtIsCallableValue(dfn.get())) {
-        RootedBlock cargs(1);
-        cargs.set(0, ev.get());
-        bronze_dynamic_call(dfn.get().rawBits(), port.get().rawBits(), 1, cargs.data());
-    }
+    setEventStateBits(ev.get(), kEventTrusted, true);
+    dispatchEventOnTarget(port, ev);
     return Value::fromUndefined().rawBits();
 }
 
@@ -519,8 +546,10 @@ Value createMessageEventInstance(Rooted<Value>& typeStr, Rooted<Value>& dataVal,
                                  Rooted<Value>& originStr, Rooted<Value>& lastEventIdStr,
                                  Rooted<Value>& sourceVal, Rooted<Value>& portsArr, bool bubbles,
                                  bool cancelable, bool composed) {
-    return createMessageEventObj(typeStr, dataVal, originStr, lastEventIdStr, sourceVal, portsArr,
-                                 bubbles, cancelable, composed);
+    const Value ev = createMessageEventObj(typeStr, dataVal, originStr, lastEventIdStr, sourceVal, portsArr,
+                                           bubbles, cancelable, composed);
+    setEventStateBits(ev, kEventTrusted, true);
+    return ev;
 }
 
 bool isMessagePortNeutered(Value v) noexcept {
@@ -583,9 +612,10 @@ void completeMessagePortTransfer(Rooted<Value>& srcPort, Rooted<Value>& dstPort)
 void initMessagingBuiltins() {
     auto& w = webBuiltins();
     buildWebClass("MessageEvent", messageEventCtorImpl, 1, w.messageEventCtor, w.messageEventProto,
-                  w.eventProto);
+                  w.eventProto, /*arity=*/0);
     {
         Rooted<Value> proto{w.messageEventProto};
+        setProtoMethod(proto, "initMessageEvent", msgEventInit, 0, 1);
         setProtoGetter(proto, "data", msgEventGetData);
         setProtoGetter(proto, "origin", msgEventGetOrigin);
         setProtoGetter(proto, "lastEventId", msgEventGetLastEventId);

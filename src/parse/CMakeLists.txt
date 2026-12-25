@@ -19,6 +19,9 @@ bronze_add_module(parse
         parser_ts_namespace.cpp
         parser_ts_params.cpp
         parser_ts_rewrite.cpp
+        parser_jsx.cpp
+        parser_decorators.cpp
+        jsx_text.cpp
     # `support` is a direct dependency (parser.h includes
     # support/diagnostics.h), not one inherited through ast.
     # `regex` is a dependency of the PARSER and not of lowering, because a
