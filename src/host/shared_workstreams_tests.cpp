@@ -376,6 +376,27 @@ TEST_CASE("freedWithThreads: a shared program goes with the last thread that run
     CHECK(freed == 6);
 }
 
+TEST_CASE("a program held a moment longer than the thread that ran it is on none of that thread's heap") {
+    ensureInitialized();
+    // As a quitting host holds each one while it stops its compiles. The
+    // function may outlive the run, so the thread keeps the program.
+    for (int i = 0; i < 8; ++i) {
+        std::shared_ptr<bronze::BrassTieredProgram> held;
+        bool ok = false;
+        std::thread([&] {
+            bronze::eval::EvalOptions opts;
+            auto c = bronze::eval::compileScript("globalThis.f = () => 7; globalThis.out = f();", opts);
+            held = c->program;
+            ok = !bronze::eval::runCompiledScript(std::move(c), opts).thrown &&
+                 bronze::embed::toDouble(bronze::embed::globalValue("out").value) == 7;
+            bronze::eval::endThreadPrograms();
+        }).join();
+        CHECK(ok);
+        CHECK(held.use_count() == 1);
+        held.reset();
+    }
+}
+
 TEST_CASE("atCheckpoint: one call after the next drain, and one it asks for itself the drain after") {
     int calls = 0;
     bronze::embed::drainMicrotasks();

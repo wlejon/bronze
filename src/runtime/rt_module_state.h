@@ -73,8 +73,14 @@ ModuleCellRange moduleSpanRange(const ModuleSpan<Cell>& span) noexcept {
 }
 
 struct DynamicModule {
+    // Has the program let go of this thread's heap. Its owner may be held
+    // elsewhere for a moment (a quitting host stops every program's
+    // compiles) and so be destroyed after the heap, or on another thread.
+    ~DynamicModule();
+
     uint64_t epoch{0};
     std::shared_ptr<void> owner;
+    void (*leave)(void* owner, Heap& heap) = nullptr;
     std::vector<const void*> codeTokens;
     std::atomic<bool> marked{false};
 };

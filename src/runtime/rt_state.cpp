@@ -336,13 +336,19 @@ void rtDropModuleEpoch(uint64_t epoch) {
     rtEndModuleEpoch(epoch);
 }
 
+DynamicModule::~DynamicModule() {
+    if (leave && owner && rt_detail::t_threadHeap) leave(owner.get(), *rt_detail::t_threadHeap);
+}
+
 void rtRegisterDynamicModule(uint64_t epoch, std::shared_ptr<void> owner,
-                             const std::vector<const void*>& codeTokens) {
+                             const std::vector<const void*>& codeTokens,
+                             void (*leave)(void* owner, Heap& heap)) {
     if (epoch == 0 || !owner) return;
     ThreadModuleState& s = threadModules();
     auto mod = std::make_unique<DynamicModule>();
     mod->epoch = epoch;
     mod->owner = std::move(owner);
+    mod->leave = leave;
     mod->codeTokens = codeTokens;
     DynamicModule* raw = mod.get();
     for (const void* tok : raw->codeTokens) {
@@ -512,6 +518,7 @@ static void sweepDynamicModules() {
         dropModuleSpansAndSingletons(s, mod->epoch);
         rtForgetModuleInstancesOfEpoch(mod->epoch);
         g_totalDynamicModules.fetch_sub(1, std::memory_order_relaxed);
+        if (mod->leave) mod->leave(mod->owner.get(), *rt_detail::t_threadHeap);
         retiredOwners.push_back(std::move(mod->owner));
         return true;
     });

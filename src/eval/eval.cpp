@@ -482,14 +482,15 @@ embed::CallResult runProgramAndCollectResult(
         (moduleHandleOut != nullptr) || programPtr->perThreadData() || programPtr->entersDirectly();
     const bool escapable = programPtr->hasEscapableCode();
 
-    if (programPtr->perThreadData()) {
+    const auto leave = [](void* owner, Heap& heap) { static_cast<BrassTieredProgram*>(owner)->leaveHeap(heap); };
+    if (hostManaged) {
         void (*ending)(void*) = [](void* owner) {
             auto* p = static_cast<BrassTieredProgram*>(owner);
             p->stopBackgroundCompilation();
             p->dispatchTable().pipeline().bytecode_warmer().stop();
         };
         runtime::rtKeepForThread(
-            program, [](void* owner, Heap& heap) { static_cast<BrassTieredProgram*>(owner)->leaveHeap(heap); },
+            program, leave,
             freedWithThreads && !moduleHandleOut ? ending : nullptr);
     }
 
@@ -510,7 +511,7 @@ embed::CallResult runProgramAndCollectResult(
         epoch = runtime::rtBeginModuleEpoch();
         if (escapable) {
             trackDynamicProgram(program);
-            runtime::rtRegisterDynamicModule(epoch, program, programPtr->codeTokens());
+            runtime::rtRegisterDynamicModule(epoch, program, programPtr->codeTokens(), leave);
         }
     }
 

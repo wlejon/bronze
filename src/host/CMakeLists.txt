@@ -104,4 +104,6 @@ if(BRONZE_BUILD_TESTS)
         endif()
     endif()
     add_test(NAME shared_workstreams COMMAND bronze_shared_workstreams_tests)
+    # Freed memory is overwritten (glibc), so that a read of it is seen.
+    set_tests_properties(shared_workstreams PROPERTIES ENVIRONMENT "MALLOC_PERTURB_=165")
 endif()

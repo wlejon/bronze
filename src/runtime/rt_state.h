@@ -219,8 +219,10 @@ void rtLeavePermanentModuleScope();
 // may escape to the heap: kept alive only while at least one FunctionHeader or
 // CoroutineHeader referencing one of their code/dispatch tokens is reachable or
 // actively executing on the stack, and swept on full GC once unreachable.
+// `leave` is rtKeepForThread's, called as the module goes.
 void rtRegisterDynamicModule(uint64_t epoch, std::shared_ptr<void> owner,
-                             const std::vector<const void*>& codeTokens);
+                             const std::vector<const void*>& codeTokens,
+                             void (*leave)(void* owner, Heap& heap) = nullptr);
 // Keeps `owner` (a compiled program this thread runs) until the thread's
 // runtime state is torn down: let go of last, after its heap and arena, when
 // nothing of the thread's names the program's code any more. Just before the
