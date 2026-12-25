@@ -516,6 +516,22 @@ bool Lexer::regexAllowedAfter(const std::vector<Token>& tokens) {
             if (text == "await" || text == "yield") return true;
             return false;
         }
+        // `of` is a word of the grammar only behind what a for-of header binds:
+        // `for (const m of /a/g[Symbol.matchAll](s))`. Anywhere else it is a name.
+        case TokenKind::KwOf: {
+            if (tokens.size() < 2) return false;
+            switch (tokens[tokens.size() - 2].kind) {
+                case TokenKind::Identifier:
+                case TokenKind::KwOf:
+                case TokenKind::PrivateName:
+                case TokenKind::RParen:
+                case TokenKind::RBracket:
+                case TokenKind::RBrace:
+                    return true;
+                default:
+                    return false;
+            }
+        }
         case TokenKind::NumberLiteral:
         case TokenKind::StringLiteral:
         case TokenKind::TemplateWhole:
