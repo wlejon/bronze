@@ -21,6 +21,7 @@ bronze_add_module(runtime
         stack_sampling.cpp
         stack_walk_linux.cpp
         profiler.cpp
+        profiler_capture_win32.cpp
         profiler_names.cpp
         profiler_report.cpp
         shape_naming.cpp

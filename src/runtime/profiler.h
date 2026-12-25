@@ -176,6 +176,8 @@ bool profilerStop(const ProfilerStopOptions& options, ProfilerResult& out, std::
 /// it to leave what the namers below search, as a sampled frame is only the
 /// address of its function until it is named.
 std::unique_lock<std::mutex> holdProfilerSamples();
+/// The same without waiting: empty when another has them.
+std::unique_lock<std::mutex> tryHoldProfilerSamples();
 
 using MirNameDescriber = const bronze_fn_desc* (*)(std::string_view mirName);
 void setMirNameDescriber(MirNameDescriber describer) noexcept;

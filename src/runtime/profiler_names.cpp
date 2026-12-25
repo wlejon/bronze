@@ -12,9 +12,17 @@ std::atomic<MirNameTier1Rejection> g_tier1Rejection{nullptr};
 std::atomic<InterpretedLine> g_interpretedLine{nullptr};
 }  // namespace
 
-std::unique_lock<std::mutex> holdProfilerSamples() {
+namespace {
+std::mutex& samplesMutex() {
     static std::mutex mutex;
-    return std::unique_lock<std::mutex>(mutex);
+    return mutex;
+}
+}  // namespace
+
+std::unique_lock<std::mutex> holdProfilerSamples() { return std::unique_lock<std::mutex>(samplesMutex()); }
+
+std::unique_lock<std::mutex> tryHoldProfilerSamples() {
+    return std::unique_lock<std::mutex>(samplesMutex(), std::try_to_lock);
 }
 
 void setMirNameDescriber(MirNameDescriber describer) noexcept {
