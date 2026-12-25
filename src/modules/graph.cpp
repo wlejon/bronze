@@ -391,7 +391,7 @@ public:
             DiagnosticSink sloppySink;
             file->ast = parse(/*forceStrict=*/false, sloppySink);
             if (file->ast && !sloppySink.hasErrors()) {
-                if (!file->ast->strict && !options_.evalCode && hasModuleDeclaration(*file->ast)) {
+                if (!file->ast->strict && hasModuleDeclaration(*file->ast)) {
                     file->ast = parse(/*forceStrict=*/true, diags_);
                     if (!file->ast || diags_.hasErrors()) return false;
                 } else {
