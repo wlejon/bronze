@@ -345,10 +345,11 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
     if (const auto* e = dynamic_cast<const ExprStmt*>(&stmt)) {
         auto res = std::make_unique<ExprStmt>();
         res->span = e->span;
+        res->declares = e->declares;
         if (e->expr) res->expr = cloneExpr(*e->expr, origins);
         return res;
     }
-    if (const auto* ifs = dynamic_cast<const IfStmt*>(&stmt)) {
+    if (const auto* ifs =dynamic_cast<const IfStmt*>(&stmt)) {
         auto res = std::make_unique<IfStmt>();
         res->span = ifs->span;
         if (ifs->condition) res->condition = cloneExpr(*ifs->condition, origins);

@@ -144,6 +144,11 @@ struct ModuleOptions {
     // is affected — a module it imports is a real file and resolves from where
     // it is.
     std::filesystem::path entryResolvesAs;
+    // The entry is a classic script, or a joined unit of them
+    // (ast::Module::classicScript).
+    bool classicScript = false;
+    // The entry is the text of an `eval` (ast::Module::evalCode).
+    std::optional<std::string> evalCode;
     // The entry is a joined unit of classic scripts, each after a statement
     // `globalThis.<marker> = <n>;` (EvalOptions::classicScriptMarker): the
     // Directive Prologue right after each marker is that script's own, so a

@@ -95,6 +95,7 @@ std::vector<Token> FileReader::lex(const SourceBuffer& buffer, const FileReading
                                    DiagnosticSink& diags) const {
     Lexer lexer(buffer, diags);
     lexer.setJsx(isJsxPath(buffer.name()), Parser::isTypeScriptPath(buffer.name()));
+    lexer.setHtmlComments(buffer.fileId() == 0 && (options_.classicScript || options_.evalCode));
     std::vector<Token> tokens = lexer.lex();
     if (reading.foldsNodeEnv && !diags.hasErrors()) foldNodeEnv(tokens, options_.settings.development);
     return tokens;

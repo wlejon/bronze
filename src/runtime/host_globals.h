@@ -203,19 +203,17 @@ const DynamicFunctionHost& rtDynamicFunctionHost();
 // as the four dynamic-function constructors delegate to theirs, and refuses
 // with a catchable TypeError when no host installed one.
 //
-// What a host CANNOT be handed is the caller's scope: an AOT-compiled frame
-// has no environment record to reify. Both spellings therefore get the
-// INDIRECT semantics — the source evaluates against the global environment —
-// which is 19.2.1's own behavior for every call that is not syntactically
-// direct, and the only honest contract a compiled program can offer. The
-// lowering warns at a syntactically direct call site, since source that reads
-// the caller's locals would diverge silently.
+// `scope` is where the source evaluates: empty for the global environment, as
+// 19.2.1 has it for every call that is not of `eval` by its name, else the
+// caller's scope as such a call describes it (parse/with_scope.h). The host
+// compiles the source with it (EvalOptions::evalCode) and runs it before it
+// returns, which is while the caller's names can be reached.
 //
 // The runtime performs 19.2.1 step 2 itself (a non-string argument comes
 // straight back, never reaching the hook), so the hook only ever sees source
 // text. The argument is a ROOTED slot, current across anything the hook
 // allocates.
-using DynamicEvalHost = std::function<Value(Value source)>;
+using DynamicEvalHost = std::function<Value(Value source, const std::string& scope)>;
 
 // Install (or clear, with an empty function) the host's answer. Process-wide
 // and set once at startup, like the host globals beside it.

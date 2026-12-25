@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <typeinfo>
@@ -618,6 +619,9 @@ struct ReturnStmt final : Stmt {
 
 struct ExprStmt final : Stmt {
     ExprPtr expr;
+    // Written by the compiler for a declaration (ast/var_assign.h): it gives a
+    // script no completion value. No source syntax sets it.
+    bool declares = false;
     void accept(Visitor& v) const override;
 };
 
@@ -912,9 +916,16 @@ struct Module final : Node {
     // Top-level code from a marker on is lowered in that script's mode; its
     // functions were parsed in it.
     std::vector<std::pair<const Stmt*, bool>> scriptStrictness;
-    // Holds a `with` statement whose names are not looked for in its object
-    // yet (parse/with_scope.h resolveNames).
-    bool hasOpenWith = false;
+    // Its top-level `var`s and functions are the global object's
+    // (EvalOptions::classicScript).
+    bool classicScript = false;
+    // It is the text of an `eval`: where that was called, as the call describes
+    // it, or empty for the global scope (parse/with_scope.h).
+    std::optional<std::string> evalCode;
+    // Holds names that are looked for at run time and are not written so yet:
+    // a `with` statement, a direct `eval`, or eval code (parse/with_scope.h
+    // resolveNames).
+    bool hasOpenNames = false;
     // TypeScript's type declarations, by lexical scope (see ast/type.h).
     // `typeScopes[0]` is the module's top level; every other scope the parser
     // opened is here too, because a reference holds a pointer to the scope it

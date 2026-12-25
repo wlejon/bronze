@@ -7,6 +7,7 @@
 #include "ast/queries.h"
 #include "parse/parser.h"
 #include "parse/parser_ts_rewrite.h"
+#include "parse/rebindable.h"
 #include "parse/with_scope.h"
 
 namespace bronze {
@@ -98,7 +99,7 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
     // 11.2.2 first, because it is not a property of the text: module code is
     // strict whether or not it says so, and the caller is the only thing that
     // knows this file is module code.
-    if (forceStrict) strict_ = true;
+    if (forceStrict || (evalCode_ && with_scope::isStrictScope(*evalCode_))) strict_ = true;
     // The Script's own Directive Prologue, read before the first statement so
     // that every early error below is decided in the mode the file asked for.
     if (prologueSelectsStrict()) strict_ = true;
@@ -107,7 +108,8 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
         // The one position ECMA-262 16.2 allows an `import` or an `export`.
         // The flag is cleared by parseStatement itself, so every nested
         // production this reaches sees false.
-        atModuleTopLevel_ = true;
+        // (Eval code is a Script, which has neither.)
+        atModuleTopLevel_ = !evalCode_;
         const size_t before = mod->body.size();
         if (!parseStatement(mod->body)) break;
         // A classic script's marker: the next script starts here, sloppy
@@ -127,11 +129,14 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
         return nullptr;
     }
     if (bindsUndefined_ && !ts_rewrite::bindUndefinedReferences(mod->body, diags_)) return nullptr;
-    rebindableFunctionsToVars(mod->body);
-    mod->hasOpenWith = withOrdinal_ > 0;
-    if (mod->hasOpenWith && !keepsWithNames_) {
-        with_scope::resolveNames(mod->body, mod->strict, fileId_);
-        mod->hasOpenWith = false;
+    mod->classicScript = classicScript_;
+    mod->evalCode = evalCode_;
+    mod->hasOpenNames = withOrdinal_ > 0 || callsEval_ || evalCode_;
+    if (!mod->hasOpenNames) {
+        rebindableFunctionsToVars(mod->body);
+    } else if (!keepsOpenNames_) {
+        with_scope::resolveNames(*mod, fileId_, diags_);
+        if (diags_.hasErrors()) return nullptr;
     }
     insertDecoratorImport(*mod);
     insertJsxImports(*mod);
@@ -147,63 +152,6 @@ bool Parser::isClassicScriptMarker(const ast::Stmt* s) const {
     if (!m || m->property != classicScriptMarker_) return false;
     const auto* g = dynamic_cast<const ast::Ident*>(m->object.get());
     return g && g->name == "globalThis";
-}
-
-// A top-level function declaration is a MUTABLE binding (9.1.1.1.5 for a
-// module, 9.1.1.4 for a script): `function Ni() { return (Ni = …), Ni(…) }`,
-// Babel's `_extends` helper, replaces itself on first call. Lowering compiles a
-// top-level declaration as a static function, whose name nothing can rebind,
-// so one the file writes where no inner binding shadows it
-// (ts_rewrite::writesToTopLevelNames; a parameter or local of the same name
-// in some method is not a write) becomes `var Ni = function () {…}` at the head of the
-// body: initialized before any statement runs, as instantiation would, named
-// `Ni` by NamedEvaluation, and with no name binding of its own inside, so a
-// write in its body reaches the outer binding. An export of it is a live
-// binding as any exported variable is.
-void Parser::rebindableFunctionsToVars(std::vector<StmtPtr>& body) {
-    std::set<std::string> declared;
-    for (const auto& s : body) {
-        if (const auto* fn = dynamic_cast<const FunctionDecl*>(s.get()); fn && !fn->name.empty()) {
-            declared.insert(fn->name);
-        }
-    }
-    if (declared.empty()) return;
-    std::set<std::string> rebound;
-    if (auto written = ts_rewrite::writesToTopLevelNames(body, declared)) {
-        rebound = std::move(*written);
-    } else {
-        for (auto& n : ast::getDeeplyReboundNames(body)) {
-            if (declared.count(n) != 0) rebound.insert(std::move(n));
-        }
-    }
-    if (rebound.empty()) return;
-    std::vector<StmtPtr> hoisted;
-    for (auto& s : body) {
-        auto* fn = dynamic_cast<FunctionDecl*>(s.get());
-        if (!fn || fn->name.empty() || rebound.count(fn->name) == 0) continue;
-        auto expr = std::make_unique<FunctionExpr>();
-        expr->span = fn->span;
-        expr->params = std::move(fn->params);
-        expr->returnType = std::move(fn->returnType);
-        expr->body = std::move(fn->body);
-        expr->strict = fn->strict;
-        expr->isGenerator = fn->isGenerator;
-        expr->isAsync = fn->isAsync;
-        auto decl = std::make_unique<VarDecl>();
-        decl->span = fn->span;
-        decl->isVar = true;
-        decl->name = fn->name;
-        decl->init = std::move(expr);
-        hoisted.push_back(std::move(decl));
-        s.reset();
-    }
-    std::vector<StmtPtr> rest;
-    rest.reserve(body.size());
-    for (auto& s : body) {
-        if (s) rest.push_back(std::move(s));
-    }
-    body = std::move(hoisted);
-    for (auto& s : rest) body.push_back(std::move(s));
 }
 
 std::vector<StmtPtr> Parser::parseBlockOrSingleStmt() {

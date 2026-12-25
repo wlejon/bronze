@@ -146,6 +146,56 @@ TEST_CASE("Function and its siblings make instances of the class that extends th
     CHECK(other("[new Steps('yield 1; yield 2').count(), new Steps() instanceof Gen].join()") == "2,true");
 }
 
+TEST_CASE("what a script comes to is its last statement's, and no declaration has one") {
+    bronze::ShadowStackFrame frame;
+    const Page page;
+    const auto comesTo = [](const char* source) {
+        const embed::CallResult r = evaluate(source, true);
+        CHECK(!r.thrown);
+        return embed::toUtf8(r.value);
+    };
+    CHECK(comesTo("function comesToF() {}") == "undefined");
+    CHECK(comesTo("var comesToQ = 3") == "undefined");
+    CHECK(comesTo("let comesToL = 1; const comesToC = 2; class ComesToK {}") == "undefined");
+    CHECK(comesTo("4; var comesToR = 3; let comesToM = 5") == "4");
+    CHECK(comesTo("comesToR = 6") == "6");
+}
+
+TEST_CASE("a script's HTML-like comments, which a module has not") {
+    bronze::ShadowStackFrame frame;
+    const Page page;
+    script("<!-- hidden from old browsers\nvar htmlN = 3; <!-- the rest\n--> and this\nhtmlN = htmlN --> 0 ? 'above' : 'not';");
+    CHECK(other("htmlN") == "above");
+    CHECK(other("(0, eval)('5 <!-- five')") == "5");
+    CHECK(other("(() => { let y = 1, x = 0; return x<!--y; })()") == "false");
+}
+
+TEST_CASE("an accessor on another realm's global that closes over this one's names") {
+    bronze::ShadowStackFrame frame;
+    const Page page;
+    bronze::Realm* inner = embed::createRealm();
+    embed::Persistent innerGlobal;
+    {
+        const embed::RealmScope inside(inner);
+        const embed::CallResult r = evaluate("globalThis", false);
+        CHECK(!r.thrown);
+        innerGlobal.set(r.value);
+    }
+    const embed::CallResult define = evaluate(
+        "(() => { let captured = 5; return (g) => Object.defineProperty(g, 'seen', { get() { return captured++; }, configurable: true }); })()", false);
+    CHECK(!define.thrown);
+    const bronze::Value args[] = {innerGlobal.get()};
+    CHECK(!embed::call(define.value, bronze::Value::fromUndefined(), args).thrown);
+    {
+        const embed::RealmScope inside(inner);
+        CHECK(other("seen") == "5");
+        CHECK(other("typeof seen") == "number");
+        CHECK(other("globalThis.seen + (() => seen)()") == "15");
+    }
+    innerGlobal.set(bronze::Value::fromUndefined());
+    embed::destroyRealm(inner);
+}
+
 TEST_CASE("script scope: a page reloaded in its realm declares its names again") {
     bronze::ShadowStackFrame frame;
     const Page page;

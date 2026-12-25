@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/var_assign.h"
 #include "eval/eval_internal.h"
 
 namespace bronze::eval::detail {
@@ -74,9 +75,10 @@ ast::ExprPtr binary(ast::BinaryOp op, ast::ExprPtr lhs, ast::ExprPtr rhs, Span s
     return b;
 }
 
-ast::StmtPtr exprStmt(ast::ExprPtr e, Span span) {
+ast::StmtPtr declaring(ast::ExprPtr e, Span span) {
     auto s = node<ast::ExprStmt>(span);
     s->expr = std::move(e);
+    s->declares = true;
     return s;
 }
 
@@ -115,7 +117,7 @@ ast::StmtPtr declareGlobalVar(const std::string& name, Span span) {
     defArgs.push_back(str(name, span));
     defArgs.push_back(objectWith(std::move(desc), span));
     auto define = call(member(ident("Object", span), "defineProperty", span), std::move(defArgs), span);
-    return exprStmt(binary(ast::BinaryOp::LogicalOr, std::move(has), std::move(define), span), span);
+    return declaring(binary(ast::BinaryOp::LogicalOr, std::move(has), std::move(define), span), span);
 }
 
 // `Object.defineProperty(globalThis, "f", { value: ({ f: function (...) {...} }).f,
@@ -125,19 +127,8 @@ ast::StmtPtr declareGlobalVar(const std::string& name, Span span) {
 // a non-configurable property that is not a writable, enumerable one.
 ast::StmtPtr defineGlobalFunction(ast::FunctionDecl& fd) {
     const Span span = fd.span;
-    auto fn = node<ast::FunctionExpr>(span);
-    fn->params = std::move(fd.params);
-    fn->returnType = std::move(fd.returnType);
-    fn->body = std::move(fd.body);
-    fn->strict = fd.strict;
-    fn->isGenerator = fd.isGenerator;
-    fn->isAsync = fd.isAsync;
-    fn->kind = ast::FunctionKind::Normal;
-    std::vector<std::pair<std::string, ast::ExprPtr>> props;
-    props.emplace_back(fd.name, std::move(fn));
-    auto named = member(objectWith(std::move(props), span), fd.name, span);
     std::vector<std::pair<std::string, ast::ExprPtr>> desc;
-    desc.emplace_back("value", std::move(named));
+    desc.emplace_back("value", ast::declaredFunction(fd));
     for (const char* flag : {"writable", "enumerable"}) {
         auto t = node<ast::BoolLit>(span);
         t->value = true;
@@ -147,118 +138,9 @@ ast::StmtPtr defineGlobalFunction(ast::FunctionDecl& fd) {
     args.push_back(ident("globalThis", span));
     args.push_back(str(fd.name, span));
     args.push_back(objectWith(std::move(desc), span));
-    return exprStmt(call(member(ident("Object", span), "defineProperty", span), std::move(args), span),
+    return declaring(call(member(ident("Object", span), "defineProperty", span), std::move(args), span),
                     span);
 }
-
-class VarRewriter {
-public:
-    std::vector<std::string> names;  // in source order, each once
-
-    void list(std::vector<ast::StmtPtr>& stmts) {
-        for (auto& s : stmts) stmt(s);
-    }
-
-    void stmt(ast::StmtPtr& s) {
-        if (!s) return;
-        if (auto* vd = dynamic_cast<ast::VarDecl*>(s.get())) {
-            if (vd->isVar) s = declarator(*vd);
-            return;
-        }
-        if (auto* b = dynamic_cast<ast::BlockStmt*>(s.get())) return list(b->stmts);
-        if (auto* i = dynamic_cast<ast::IfStmt*>(s.get())) {
-            list(i->thenBody);
-            return list(i->elseBody);
-        }
-        if (auto* w = dynamic_cast<ast::WhileStmt*>(s.get())) return list(w->body);
-        if (auto* d = dynamic_cast<ast::DoWhileStmt*>(s.get())) return list(d->body);
-        if (auto* f = dynamic_cast<ast::ForStmt*>(s.get())) {
-            forInit(*f);
-            return list(f->body);
-        }
-        if (auto* f = dynamic_cast<ast::ForInStmt*>(s.get())) {
-            if (f->isVar) {
-                f->isVar = false;
-                note(f->name, f->pattern.get());
-            }
-            return list(f->body);
-        }
-        if (auto* f = dynamic_cast<ast::ForOfStmt*>(s.get())) {
-            if (f->isVar) {
-                f->isVar = false;
-                note(f->name, f->pattern.get());
-            }
-            return list(f->body);
-        }
-        if (auto* sw = dynamic_cast<ast::SwitchStmt*>(s.get())) {
-            for (auto& c : sw->cases) list(c.body);
-            return;
-        }
-        if (auto* l = dynamic_cast<ast::LabeledStmt*>(s.get())) return stmt(l->body);
-        if (auto* t = dynamic_cast<ast::TryStmt*>(s.get())) {
-            list(t->body);
-            list(t->catchBody);
-            return list(t->finallyBody);
-        }
-    }
-
-private:
-    std::unordered_set<std::string> seen_;
-
-    void note(const std::string& name, const ast::BindingPattern* pattern) {
-        if (pattern) {
-            for (auto& n : ast::patternBoundNames(*pattern)) add(n);
-        } else {
-            add(name);
-        }
-    }
-    void add(const std::string& n) {
-        if (!n.empty() && seen_.insert(n).second) names.push_back(n);
-    }
-
-    // The assignment a `var` declarator is once its name is the global's;
-    // an empty block for one with no initializer.
-    ast::ExprPtr assignment(ast::VarDecl& vd) {
-        note(vd.name, vd.pattern.get());
-        if (!vd.init) return nullptr;
-        if (vd.pattern) {
-            auto d = node<ast::DestructuringAssign>(vd.span);
-            d->pattern = std::move(vd.pattern);
-            d->value = std::move(vd.init);
-            return d;
-        }
-        return binary(ast::BinaryOp::Assign, ident(vd.name, vd.span), std::move(vd.init), vd.span);
-    }
-
-    ast::StmtPtr declarator(ast::VarDecl& vd) {
-        const Span span = vd.span;
-        if (auto e = assignment(vd)) return exprStmt(std::move(e), span);
-        return node<ast::BlockStmt>(span);
-    }
-
-    // `for (var i = 0, j = n; ...)`: the header's declarators become one
-    // comma expression, the single ExprStmt a ForStmt's init may be.
-    void forInit(ast::ForStmt& f) {
-        bool anyVar = false;
-        for (auto& s : f.init) {
-            if (auto* vd = dynamic_cast<ast::VarDecl*>(s.get()); vd && vd->isVar) anyVar = true;
-        }
-        if (!anyVar) return;
-        ast::ExprPtr combined;
-        Span span{};
-        for (auto& s : f.init) {
-            auto* vd = dynamic_cast<ast::VarDecl*>(s.get());
-            if (!vd) continue;
-            span = vd->span;
-            auto e = assignment(*vd);
-            if (!e) continue;
-            combined = combined ? binary(ast::BinaryOp::Comma, std::move(combined), std::move(e), span)
-                                : std::move(e);
-        }
-        f.init.clear();
-        if (combined) f.init.push_back(exprStmt(std::move(combined), span));
-    }
-};
 
 bool isMarker(const ast::Stmt* s, const std::string& marker) {
     if (marker.empty()) return false;
@@ -277,7 +159,6 @@ void instantiateScript(std::vector<ast::StmtPtr>& script, std::vector<ast::StmtP
                        const std::unordered_set<std::string>& reassigned, Span at) {
     std::vector<ast::StmtPtr> functions;
     std::vector<std::string> varNames, lexical;
-    VarRewriter vars;
     std::vector<ast::StmtPtr> body;
     for (auto& s : script) {
         for (std::string& n : lexicalNames(*s)) lexical.push_back(std::move(n));
@@ -290,14 +171,14 @@ void instantiateScript(std::vector<ast::StmtPtr>& script, std::vector<ast::StmtP
             functions.push_back(defineGlobalFunction(*fd));
             continue;
         }
-        vars.stmt(s);
         body.push_back(std::move(s));
     }
-    varNames.insert(varNames.end(), vars.names.begin(), vars.names.end());
+    const std::vector<std::string> vars = ast::varsToAssignments(body);
+    varNames.insert(varNames.end(), vars.begin(), vars.end());
     if (!lexical.empty() || !varNames.empty()) out.push_back(declareScriptNames(lexical, varNames, at));
     if (!lexical.empty()) publishScriptNames(body, reassigned);
     for (auto& f : functions) out.push_back(std::move(f));
-    for (const auto& n : vars.names) out.push_back(declareGlobalVar(n, at));
+    for (const auto& n : vars) out.push_back(declareGlobalVar(n, at));
     for (auto& s : body) out.push_back(std::move(s));
 }
 

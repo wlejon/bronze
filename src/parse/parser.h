@@ -1,6 +1,8 @@
 #pragma once
 #include <memory>
+#include <optional>
 #include <set>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -69,6 +71,19 @@ public:
         return *this;
     }
 
+    // The file is a classic script, or a joined unit of them
+    // (ast::Module::classicScript).
+    Parser& setClassicScript(bool on) {
+        classicScript_ = on;
+        return *this;
+    }
+
+    // The file is the text of an `eval` (ast::Module::evalCode).
+    Parser& setEvalCode(std::optional<std::string> scope) {
+        evalCode_ = std::move(scope);
+        return *this;
+    }
+
     // How the file is read where its text does not say (source_options.h).
     // `buffer` is the file itself, for the positions jsxDEV is handed.
     Parser& setSourceOptions(SourceOptions options, const SourceBuffer* buffer) {
@@ -77,11 +92,11 @@ public:
         return *this;
     }
 
-    // Leaves the names inside a `with` statement as written, for a caller that
-    // changes the tree before with_scope::resolveNames
-    // (ast::Module::hasOpenWith).
-    Parser& setKeepsWithNames(bool on) {
-        keepsWithNames_ = on;
+    // Leaves the names that are looked for at run time as written, for a caller
+    // that changes the tree before with_scope::resolveNames
+    // (ast::Module::hasOpenNames).
+    Parser& setKeepsOpenNames(bool on) {
+        keepsOpenNames_ = on;
         return *this;
     }
 
@@ -164,7 +179,10 @@ private:
     // `with` statements parsed so far, which numbers the constants that hold
     // their objects (with_scope.h).
     size_t withOrdinal_ = 0;
-    bool keepsWithNames_ = false;
+    bool callsEval_ = false;  // by its name
+    bool keepsOpenNames_ = false;
+    bool classicScript_ = false;
+    std::optional<std::string> evalCode_;
     // Async state, the shape of the generator flag above: `await` is not a
     // reserved word — it is contextual, and only inside an async function
     // BODY — so this one flag decides whether the identifier spelled `await`
@@ -688,7 +706,6 @@ private:
     ast::StmtPtr parseForAssignmentHead(const Token& kw, bool isAwait);
     std::vector<ast::StmtPtr> parseBlock();
     std::vector<ast::StmtPtr> parseBlockOrSingleStmt();
-    void rebindableFunctionsToVars(std::vector<ast::StmtPtr>& body);
     // --- parser_type*.cpp: TypeScript types ------------------------------
     // A type, as a tree (ast/type.h). Null on a diagnosed error.
     // `inArrowReturn` is set for an arrow function's return annotation, where

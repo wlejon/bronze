@@ -56,6 +56,12 @@ struct EvalOptions {
     // `"use strict"` there makes that script strict and no other.
     bool classicScript = false;
     std::string classicScriptMarker = {};
+    // The program is the text of an `eval`: what the host's DynamicEvalHook
+    // was given as its scope, empty for the global scope. Its `var`s and
+    // functions go where 19.2.1.3 puts them, its `let`, `const` and `class`
+    // are its own, and running it is no checkpoint for promise jobs. Not with
+    // classicScript.
+    std::optional<std::string> evalCode = std::nullopt;
     // When the unit's top level has run, each of its top-level `var`s and
     // function declarations is assigned to the global object property of
     // its name, so a later unit, or a page, sees what this one declared. The

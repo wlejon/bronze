@@ -146,8 +146,15 @@ Token Lexer::make(TokenKind kind, uint32_t begin) const {
 
 bool Lexer::skipTrivia() {
     bool sawNewline = false;
+    const bool first = pos_ == 0;
     for (;;) {
         const char c = peek();
+        if (htmlComments_ &&
+            ((c == '<' && peek(1) == '!' && peek(2) == '-' && peek(3) == '-') ||
+             ((sawNewline || first) && c == '-' && peek(1) == '-' && peek(2) == '>'))) {
+            while (!atEnd() && peek() != '\n' && peek() != '\r') ++pos_;
+            continue;
+        }
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
             // <CR> is a LineTerminator (ECMA-262 12.3), so a CRLF or lone-CR
             // file triggers ASI exactly as an LF file does.

@@ -1,7 +1,8 @@
 #pragma once
 
-// The `with` statement (ECMA-262 14.11), as a rewrite of the tree. The parser
-// keeps the object in a constant no source can name,
+// Names that are looked for at run time: the `with` statement (ECMA-262 14.11)
+// and `eval` called by name (19.2.1), as a rewrite of the tree. The parser
+// keeps the object of a `with` in a constant no source can name,
 //
 //     { const withobj.0 = __bronze_with_object(<expr>); { <body> } }
 //
@@ -14,13 +15,41 @@
 //     x(a)     ->  __bronze_with_bind(__bronze_with_find("x", withobj.0), <x>)(a)
 //
 // A name bound inside the statement, and all code outside one, stays as it was
-// written. The four functions are the runtime's (runtime/with_scope.h).
+// written.
+//
+// `eval(text)` hands over the scope it is called in:
+//
+//     __bronze_direct_eval(eval, <its this>, "n;a,!b|=|@|c", [access, evalvars.0, withobj.0], text)
+//
+// The string is the scope for the compile of the text (ast::Module::evalCode):
+// the names of the scopes around the call, innermost first, a `!` before one a
+// let, const or class declares; `@` where a `with` object comes between them;
+// `=` where the variables a sloppy text declares go. Before the `;`, an `s`
+// says that the caller is strict, which makes the text strict, and an `n` that
+// `new.target` means something there. `access` is an arrow function
+// that reads and writes the names by number, 0 being `this`, 1 `new.target`
+// and 2 the first name, and gives its caller what a closure there would see:
+// the dead zone, a constant's TypeError, `this` before `super()`.
+//
+// The variables go into an object of the function that calls `eval` in sloppy
+// code (`const evalvars.0 = { __proto__: null }`), which every name that is not
+// the function's own asks first, as if the function's body were in a `with` of
+// it. In a classic script's top level and in an indirect eval they are the
+// global object's.
+//
+// Eval code is compiled inside the objects its scope names, and inside one
+// more, `evalframe.N`, for each run of names between them: an accessor for each
+// of the names the text mentions. What it does not support is `super` and a
+// private name of the class around the call, which are SyntaxErrors in it.
+//
+// The functions are the runtime's (runtime/with_scope.h, runtime/eval_scope.h).
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
 #include "ast/ast.h"
+#include "support/diagnostics.h"
 #include "support/source.h"
 
 namespace bronze::with_scope {
@@ -34,7 +63,15 @@ ast::StmtPtr makeStatement(ast::ExprPtr object, std::vector<ast::StmtPtr> body, 
 // what follows it in its list is in the object's scope.
 const std::string* objectBinding(const ast::Stmt* s);
 
-// `strict` is the mode of the list itself; functions carry their own.
-void resolveNames(std::vector<ast::StmtPtr>& body, bool strict, uint16_t fileId);
+// Whether the call is of `eval` by its name, which is a direct eval unless the
+// name is bound to something else.
+bool namesEval(const ast::Call& call);
+
+// Whether the caller an ast::Module::evalCode describes is strict.
+bool isStrictScope(const std::string& evalCode);
+
+// Has every such name of the module ask, and makes eval code what it is in its
+// scope.
+void resolveNames(ast::Module& module, uint16_t fileId, DiagnosticSink& diags);
 
 }  // namespace bronze::with_scope

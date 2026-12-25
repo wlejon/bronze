@@ -42,6 +42,8 @@ bool rtScriptScopeRead(const std::string& name, Value& out, bool& cacheable);
 // Writes `name` where the current realm has it: ReferenceError in its dead
 // zone, TypeError for a constant.
 bool rtScriptScopeWrite(const std::string& name, Value value);
+// Whether the current realm has it.
+bool rtScriptScopeHas(const std::string& name);
 // The names, for a debugger.
 std::vector<std::string> rtScriptScopeNames();
 // Forgets every binding of the current realm: a page reloaded in it.

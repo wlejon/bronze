@@ -162,6 +162,7 @@ bronze_add_module(runtime
         script_scope.cpp
         module_instance.cpp
         with_scope.cpp
+        eval_scope.cpp
         function_naming.cpp
         selfhost.cpp
         selfhost_objects.cpp

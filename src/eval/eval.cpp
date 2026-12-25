@@ -218,6 +218,7 @@ std::string sharedProgramKey(const EvalOptions& options,
     field(options.entryResolvesAs.string());
     field(options.retainSource ? "src" : "nosrc");
     field(options.emitDebugInfo ? "dbg" : "nodbg");
+    field(options.evalCode ? "eval:" + *options.evalCode : "script");
     const modules::ModuleOptions modOpts = moduleOptionsFor(options);
     field(modOpts.publishModules ? (modOpts.publishEntry ? "pub+entry" : "pub") : "nopub");
     field(modOpts.customLoader ? "custom-loader" : "no-custom");
@@ -470,7 +471,8 @@ embed::CallResult runProgramAndCollectResult(
     std::shared_ptr<BrassTieredProgram> program,
     const std::string& resName,
     embed::ModuleHandle* moduleHandleOut,
-    bool freedWithThreads) {
+    bool freedWithThreads,
+    bool checkpoint) {  // for promise jobs, once it has run
 
     auto* programPtr = program.get();
     // A program whose functions are entered directly must outlive every thread
@@ -548,9 +550,11 @@ embed::CallResult runProgramAndCollectResult(
             if (threw) debugged.threw(outcome.get());
         }
         entryOut = outcome.get();
-        embed::Persistent entryVal{entryOut};
-        embed::drainMicrotasks();
-        entryOut = entryVal.get();
+        if (checkpoint) {
+            embed::Persistent entryVal{entryOut};
+            embed::drainMicrotasks();
+            entryOut = entryVal.get();
+        }
     } catch (...) {
         endEpoch();
         cleanupUnescaping();
@@ -902,7 +906,7 @@ embed::CallResult runCompiledScript(std::unique_ptr<CompiledScript> script, cons
     // Before the entry, whose init registers the caches the harvest reads.
     if (script->harvestIdentity) embed::harvestInlineCaches(script->harvestIdentity, script->harvestOutPath);
     return runProgramAndCollectResult(std::move(script->program), script->resName, options.moduleHandleOut,
-                                      options.freedWithThreads);
+                                      options.freedWithThreads, /*checkpoint=*/!options.evalCode);
 }
 
 embed::CallResult evalScript(std::string_view source, const EvalOptions& options) {
@@ -964,10 +968,8 @@ Value evalFunction(std::span<const std::string> params, std::string_view body,
 // shared runtime has it from the start, for a built program and a host alike.
 void installDefaultDynamicHooks() {
     wasm::installWebAssembly();
-    auto evalHook = [](Value source) -> Value {
-        if (!source.isString()) return source;
-        std::string code = embed::toUtf8(source);
-        return evalScriptDirect(code, EvalOptions{.filename = "<eval>"});
+    auto evalHook = [](Value source, const std::string& scope) -> Value {
+        return evalScriptDirect(embed::toUtf8(source), EvalOptions{.filename = "<eval>", .evalCode = scope});
     };
 
     auto funcHook = [](runtime::DynamicFunctionKind kind, std::span<const Value> args) -> Value {

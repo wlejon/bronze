@@ -1,0 +1,52 @@
+reads a local: 6
+writes a local: 6
+parameters and arguments: 16
+this: 7
+this in an arrow: 8
+new.target: true
+typeof a missing name: numberundefined
+missing name: ReferenceError
+a constant: TypeError
+the dead zone: ReferenceError
+a call has no object: true
+a name shadowed: innerinner
+a block's own: 0;1;4;5
+destructuring into locals: 1,4,5,6
+var goes to the function: 10number
+and not further: undefined
+a closure sees it: late
+var of a parameter's name: 2
+var without a value: 6
+it can be deleted: trueundefined
+a local can not: falsenumber
+let stays inside: undefinedundefinedundefined
+var over a let: SyntaxError
+a loop's var: 6
+a var in a block: 1undefined
+strict text: undefinedundefined
+strict caller: undefined
+strict text writes a local: 2
+strict missing name: ReferenceError
+strict eval is strict: true
+completions: undefined undefined undefined undefined 5 5 undefined undefined 20 a 4
+a closure over the caller: 2
+eval in eval: 6
+var from two evals down: 9
+this from two evals down: 3
+a function in the text: 10
+eval in with: 3true
+var in with: 5undefined6
+indirect: globalglobalglobal
+indirect this: true
+indirect var: numberundefined
+no string: true
+one argument: 1
+spread: 6
+another eval: a!
+a syntax error: SyntaxError
+what it throws: mine1
+a method of a class: 4
+a derived constructor: 42
+a generator: 2,5
+a default value: 42
+eval,after

@@ -654,10 +654,9 @@ BRONZE_EMBED_API void setDynamicFunctionHook(DynamicFunctionHook hook);
 // runtime performs 19.2.1 step 2 itself, so the hook only ever sees a string
 // value; what comes back is returned to the program uninspected.
 //
-// The one thing the hook is NOT given is the caller's scope: an AOT frame has
-// no environment record to reify, so both spellings carry the indirect
-// (global-environment) semantics, and the lowering warns at syntactically
-// direct call sites. `source` is a ROOTED slot, current across anything the
+// `scope` says where the source evaluates, for EvalOptions::evalCode: empty
+// for the global environment, else the scope of the function that called
+// `eval` by its name. `source` is a ROOTED slot, current across anything the
 // hook allocates; throwing works the way it does from a NativeFn.
 using DynamicEvalHook = runtime::DynamicEvalHost;
 BRONZE_EMBED_API void setDynamicEvalHook(DynamicEvalHook hook);

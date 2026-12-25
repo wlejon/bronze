@@ -18,9 +18,9 @@
 //       NAMING it, and the mention scan is built on the same complete walk the
 //       capture analysis uses (ast/query_walk.h `IdentVisitor`, whose base
 //       declares one pure virtual per node kind, so no form can be silently
-//       skipped). bronze has no `with`, and its direct `eval` runs with
-//       INDIRECT semantics against the global environment and says so with a
-//       warning — so there is no third way to name a binding.
+//       skipped). `with` and a direct `eval` are trees that name every binding
+//       they can reach (parse/with_scope.h) — so there is no third way to
+//       name one.
 //
 //   (2) Any OTHER reader is a closure over this record, and a closure over
 //       this record is created either by a function-or-class-building node

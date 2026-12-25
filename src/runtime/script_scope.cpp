@@ -135,6 +135,8 @@ bool rtScriptScopeWrite(const std::string& name, Value value) {
     return true;
 }
 
+bool rtScriptScopeHas(const std::string& name) { return find(name) != nullptr; }
+
 std::vector<std::string> rtScriptScopeNames() {
     std::vector<std::string> out;
     if (Realm* realm = rtCurrentRealm())

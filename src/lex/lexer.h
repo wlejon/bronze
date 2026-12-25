@@ -29,11 +29,19 @@ public:
         return *this;
     }
 
+    // Reads `<!--`, and `-->` at the head of a line, as comments to the end of
+    // the line (ECMA-262 B.1.1): a script's and eval's text, never a module's.
+    Lexer& setHtmlComments(bool on) {
+        htmlComments_ = on;
+        return *this;
+    }
+
     std::vector<Token> lex();
 
 private:
     const SourceBuffer& buffer_;
     DiagnosticSink& diags_;
+    bool htmlComments_ = false;
     uint32_t pos_ = 0;
     // One entry per template substitution currently open, counting the
     // braces opened inside it. Empty means `}` is just a `}`.

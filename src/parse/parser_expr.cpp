@@ -2,6 +2,7 @@
 // suffix forms, and the primary operands that are not literals.
 
 #include "parse/parser.h"
+#include "parse/with_scope.h"
 
 namespace bronze {
 
@@ -578,6 +579,7 @@ ExprPtr Parser::parsePostfixOps(ExprPtr expr) {
             call->callee = std::move(expr);
             if (!parseArgumentList(call->args)) return nullptr;
             call->span.end = peek().span.begin;
+            callsEval_ = callsEval_ || with_scope::namesEval(*call);
             expr = std::move(call);
         } else if (check(TokenKind::TemplateWhole) || check(TokenKind::TemplateHead)) {
             auto tmpl = parseTemplateLiteral(/*tagged=*/true);

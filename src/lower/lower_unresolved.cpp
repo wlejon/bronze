@@ -84,7 +84,7 @@ Lowerer::Value Lowerer::emitReferenceError(const std::string& name, Span span,
     // rtGlobalEvalBody). The compile-time refusal that used to sit here was
     // right when bronze had no such global; a host WITH an interpreter can
     // legitimately compile the string, so the refusal became the runtime's
-    // to make. The direct-call scope caveat is lowerCall's warning.
+    // to make.
     warnUnresolved(name, span);
     il::ValueId res = ilFn.valueCount++;
     il::Instruction inst;

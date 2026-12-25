@@ -375,8 +375,11 @@ public:
             reading.hasTokens = false;
             if (sink.hasErrors()) return std::unique_ptr<ast::Module>();
             Parser parser(std::move(tokens), sink, file->id);
-            parser.setSourceOptions(reading.source, &buffer).setKeepsWithNames(options_.debugScripts != nullptr);
-            if (file->id == 0) parser.setClassicScriptMarker(options_.classicScriptMarker);
+            parser.setSourceOptions(reading.source, &buffer).setKeepsOpenNames(options_.debugScripts != nullptr);
+            if (file->id == 0) {
+                parser.setClassicScript(options_.classicScript).setClassicScriptMarker(options_.classicScriptMarker);
+                parser.setEvalCode(options_.evalCode);
+            }
             return parser.parseModule(file->displayName, forceStrict);
         };
 
@@ -388,7 +391,7 @@ public:
             DiagnosticSink sloppySink;
             file->ast = parse(/*forceStrict=*/false, sloppySink);
             if (file->ast && !sloppySink.hasErrors()) {
-                if (!file->ast->strict && hasModuleDeclaration(*file->ast)) {
+                if (!file->ast->strict && !options_.evalCode && hasModuleDeclaration(*file->ast)) {
                     file->ast = parse(/*forceStrict=*/true, diags_);
                     if (!file->ast || diags_.hasErrors()) return false;
                 } else {
@@ -401,8 +404,9 @@ public:
                 // An entry file that fails its sloppy parse is retried strict
                 // into a scratch sink before reporting: a module whose
                 // strictness matters to an early error must be parsed in module mode.
+                // What `eval` is given is no module, and its error is one.
                 DiagnosticSink strictSink;
-                auto strictAst = parse(/*forceStrict=*/true, strictSink);
+                auto strictAst = options_.evalCode ? nullptr : parse(/*forceStrict=*/true, strictSink);
                 if (strictAst && !strictSink.hasErrors()) {
                     file->ast = std::move(strictAst);
                 } else {
@@ -457,7 +461,7 @@ private:
                               file.id == 0, keep, diags_);
         if (diags_.hasErrors()) return false;
         Parser parser(std::move(tokens), diags_, file.id);
-        parser.setSourceOptions(source, &buffer).setKeepsWithNames(options_.debugScripts != nullptr);
+        parser.setSourceOptions(source, &buffer).setKeepsOpenNames(options_.debugScripts != nullptr);
         file.ast = parser.parseModule(file.displayName);
         if (!file.ast || diags_.hasErrors()) return false;
         file.ast->strict = true;
@@ -466,9 +470,9 @@ private:
 
     bool addFile(std::unique_ptr<ModuleFile> file, const std::string& key, uint16_t& outId) {
         // Left open by the parser while the debugger's calls were written in.
-        if (file->ast->hasOpenWith) {
-            with_scope::resolveNames(file->ast->body, file->ast->strict, file->id);
-            file->ast->hasOpenWith = false;
+        if (file->ast->hasOpenNames) {
+            with_scope::resolveNames(*file->ast, file->id, diags_);
+            if (diags_.hasErrors()) return false;
         }
         for (const auto& stmt : file->ast->body) {
             if (const auto* imp = dynamic_cast<const ast::ImportDecl*>(stmt.get())) {

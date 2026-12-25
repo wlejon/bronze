@@ -70,6 +70,7 @@ ast::StmtPtr intrinsic(const char* name, std::vector<ast::ExprPtr> args, Span sp
     c->args = std::move(args);
     auto s = node<ast::ExprStmt>(span);
     s->expr = std::move(c);
+    s->declares = true;
     return s;
 }
 

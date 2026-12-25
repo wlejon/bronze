@@ -23,6 +23,8 @@ bronze_add_module(parse
         parser_decorators.cpp
         jsx_text.cpp
         with_scope.cpp
+        eval_code.cpp
+        rebindable.cpp
     # `support` is a direct dependency (parser.h includes
     # support/diagnostics.h), not one inherited through ast.
     # `regex` is a dependency of the PARSER and not of lowering, because a

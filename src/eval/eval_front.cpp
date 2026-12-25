@@ -37,7 +37,8 @@ bool isCompound(const ast::Stmt* s) {
 
 bool givesValue(const ast::Stmt* s) {
     if (s == nullptr) return false;
-    if (dynamic_cast<const ast::ExprStmt*>(s) || isCompound(s)) return true;
+    if (const auto* e = dynamic_cast<const ast::ExprStmt*>(s)) return !e->declares;
+    if (isCompound(s)) return true;
     if (const auto* b = dynamic_cast<const ast::BlockStmt*>(s)) {
         return std::any_of(b->stmts.begin(), b->stmts.end(), [](const ast::StmtPtr& p) { return givesValue(p.get()); });
     }
@@ -100,7 +101,7 @@ void recordCompletion(std::vector<ast::StmtPtr>& stmts, const std::string& resNa
     std::vector<ast::StmtPtr> out;
     out.reserve(stmts.size());
     for (ast::StmtPtr& s : stmts) {
-        if (auto* e = dynamic_cast<ast::ExprStmt*>(s.get())) {
+        if (auto* e = dynamic_cast<ast::ExprStmt*>(s.get()); e && !e->declares) {
             out.push_back(assignCompletion(resName, std::move(e->expr), s->span));
             continue;
         }
@@ -108,7 +109,7 @@ void recordCompletion(std::vector<ast::StmtPtr>& stmts, const std::string& resNa
         // is reset before the label.
         ast::Stmt* inner = s.get();
         while (auto* l = dynamic_cast<ast::LabeledStmt*>(inner)) {
-            if (auto* e = dynamic_cast<ast::ExprStmt*>(l->body.get())) {
+            if (auto* e = dynamic_cast<ast::ExprStmt*>(l->body.get()); e && !e->declares) {
                 l->body = assignCompletion(resName, std::move(e->expr), l->body->span);
                 inner = nullptr;
                 break;
@@ -293,7 +294,9 @@ modules::ModuleOptions moduleOptionsFor(const EvalOptions& options) {
     modules::ModuleOptions modOpts;
     modOpts.moduleRoots = options.moduleRoots;
     modOpts.entryResolvesAs = options.entryResolvesAs;
+    modOpts.classicScript = options.classicScript;
     if (options.classicScript) modOpts.classicScriptMarker = options.classicScriptMarker;
+    modOpts.evalCode = options.evalCode;
     modOpts.extraExtensions = options.extraModuleExtensions;
     modOpts.customLoader = options.customModuleLoader;
     modOpts.accessCheck = options.moduleAccessCheck;
@@ -317,6 +320,7 @@ cache::Digest programKey(std::string_view processMaterial, const EvalOptions& op
     k.field(modOpts.publishModules ? (modOpts.publishEntry ? "pub+entry" : "pub") : "nopub");
     k.field(options.classicScript ? "classic:" + options.classicScriptMarker : "unit");
     k.field(options.publishTopLevel ? "publish-top" : "own-top");
+    k.field(options.evalCode ? "eval:" + *options.evalCode : "script");
     for (const auto& ext : modOpts.extraExtensions) k.field("ext:" + ext);
     if (modOpts.customLoader) k.field("custom-loader");
     k.field(modOpts.settings.key());
