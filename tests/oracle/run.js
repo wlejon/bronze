@@ -10,6 +10,8 @@ import { Harvest, PROFILES, Rng, crc32, parseSlowSiteFunctions, splitLines } fro
 
 const EXE_EXT = Bronze.platform === 'windows' ? '.exe' : '';
 const MARKER = 'const TRAINING = Math.random() < 0.5;';
+// Of a case that compiles text as it runs, which an executable can not.
+const RUN_ONLY = '// oracle: run only';
 
 // ---- CLI parsing ------------------------------------------------------------
 
@@ -79,7 +81,7 @@ const manifestPath = takeOption('--manifest', '');
 const filters = rawArgs.slice();
 
 const casesDir = Bronze.path.join(oracleDir, 'cases');
-const caseModes = modes.filter(m => m !== 'threejs' && m !== 'pixi');
+const allModes = modes.filter(m => m !== 'threejs' && m !== 'pixi');
 const runThreeJs = modes.includes('threejs');
 const runPixi = modes.includes('pixi');
 
@@ -98,7 +100,7 @@ if (manifestPath) {
 }
 
 let names = [];
-if (caseModes.length > 0) {
+if (allModes.length > 0) {
   const entries = Bronze.fs.listDir(casesDir);
   const expectedSet = new Set(entries.filter(f => f.endsWith('.expected')));
   const every = entries
@@ -166,6 +168,10 @@ function hasTrainingLine(stderr) {
 
 function isSwitching(srcPath) {
   return Bronze.fs.readText(srcPath).includes(MARKER);
+}
+
+function isRunOnly(srcPath) {
+  return Bronze.fs.readText(srcPath).startsWith(RUN_ONLY);
 }
 
 async function runReal(cmd, cwd, switchingCase, env = null) {
@@ -261,6 +267,7 @@ async function runAdversarial(name, srcPath, srcDir, switchingCase, d, tfb, want
 
 async function runCase(name) {
   const srcPath = Bronze.path.join(casesDir, name + '.js');
+  const caseModes = isRunOnly(srcPath) ?allModes.filter(m => m === 'run') : allModes;
   const expPath = Bronze.path.join(casesDir, name + '.expected');
   const want = Bronze.fs.readText(expPath);
   const switchingCase = isSwitching(srcPath);
@@ -420,13 +427,14 @@ for (const [name, mode, why] of allFailed) {
   console.log(`FAIL ${mode.padEnd(8)} ${name}: ${why}`);
 }
 
-const switchCount = caseModes.includes('switch')
+const switchCount = allModes.includes('switch')
   ? names.filter(n => isSwitching(Bronze.path.join(casesDir, n + '.js'))).length
   : 0;
+const runOnlyCount = names.filter(n => isRunOnly(Bronze.path.join(casesDir, n + '.js'))).length;
 
 for (const mode of modes) {
   const bad = allFailed.filter(f => f[1] === mode).length;
-  let total = names.length;
+  let total = names.length - (mode === 'run' ? 0 : runOnlyCount);
   if (mode === 'switch') total = switchCount;
   else if (mode === 'threejs' || mode === 'pixi') total = 1;
   console.log(`${mode}: ${total - bad}/${total} pass`);

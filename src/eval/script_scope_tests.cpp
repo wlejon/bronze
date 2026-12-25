@@ -167,7 +167,7 @@ TEST_CASE("a script's HTML-like comments, which a module has not") {
     script("<!-- hidden from old browsers\nvar htmlN = 3; <!-- the rest\n--> and this\nhtmlN = htmlN --> 0 ? 'above' : 'not';");
     CHECK(other("htmlN") == "above");
     CHECK(other("(0, eval)('5 <!-- five')") == "5");
-    CHECK(other("(() => { let y = 1, x = 0; return x<!--y; })()") == "false");
+    CHECK(other("(() => { let y = 1, x = 0; return [x<!--y, y].join(); })()") == "true,0");
 }
 
 TEST_CASE("an accessor on another realm's global that closes over this one's names") {

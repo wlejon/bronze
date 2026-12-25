@@ -225,7 +225,6 @@ void build_elem_get_stub(Function* fn) {
     BasicBlock* arr_sym_bits = b.append_block("eg_arr_sym_bits");
     BasicBlock* arr_sym_iter_chk = b.append_block("eg_arr_sym_iter");
     BasicBlock* arr_sym_ret = b.append_block("eg_arr_sym_ret");
-    BasicBlock* arr_sym_undef = b.append_block("eg_arr_sym_undef");
     BasicBlock* not_obj = b.append_block("eg_not_obj");
     BasicBlock* str_recv = b.append_block("eg_str_recv");
     BasicBlock* str_num = b.append_block("eg_str_num");
@@ -320,7 +319,8 @@ void build_elem_get_stub(Function* fn) {
                                      b.build_iconst_i32(0));
     b.build_br_if(b.build_and(custom_clear, b.build_ne(sym_iter, imm(b, 0))), arr_sym_iter_chk, helper);
     b.position_at_end(arr_sym_iter_chk);
-    b.build_br_if(b.build_eq(key, sym_iter), arr_sym_ret, arr_sym_undef);
+    // Any other symbol may have been put on Array.prototype or Object.prototype.
+    b.build_br_if(b.build_eq(key, sym_iter), arr_sym_ret, helper);
     b.position_at_end(arr_sym_ret);
     Value* arr_vals = b.build_load(Type::i64(), tls_arr, BRONZE_TLS_ARRAY_VALUES_FN_BITS_OFF);
     BasicBlock* arr_sym_val_ret = b.append_block("eg_arr_sym_vret");
@@ -328,8 +328,6 @@ void build_elem_get_stub(Function* fn) {
     b.build_br_if(b.build_ne(arr_vals, imm(b, 0)), arr_sym_val_ret, helper);
     b.position_at_end(arr_sym_val_ret);
     b.build_ret(arr_vals);
-    b.position_at_end(arr_sym_undef);
-    b.build_ret(imm(b, static_cast<int64_t>(BRONZE_ABI_UNDEFINED_BITS)));
     b.position_at_end(plain);
     Value* shape = b.build_load(Type::i64(), ptr, BRONZE_ABI_OBJ_SHAPE_OFFSET);
 

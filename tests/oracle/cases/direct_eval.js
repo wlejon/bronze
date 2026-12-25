@@ -1,3 +1,4 @@
+// oracle: run only
 // `eval(text)` called by name runs in the caller's scope (ECMA-262 19.2.1.1);
 // called any other way, in the global one.
 function report(name, run) {
