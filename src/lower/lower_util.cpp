@@ -217,7 +217,11 @@ bool Lowerer::isProvidedGlobal(const std::string& name) const {
            // call because the generated source calls them as ordinary
            // functions, which is what keeps `modules/link.cpp` generating
            // SOURCE rather than hand-built AST.
-           name == "__bronze_module_publish" || name == "__bronze_module_lookup";
+           name == "__bronze_module_publish" || name == "__bronze_module_lookup" ||
+           // A classic script's calls to the realm's script scope
+           // (runtime/script_scope.h).
+           name == "__bronze_script_declare" || name == "__bronze_script_const" ||
+           name == "__bronze_script_let";
 }
 
 // The `file:` URL of one module of the graph, for `import.meta.url`

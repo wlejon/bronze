@@ -194,6 +194,11 @@ void rtSetDefaultDynamicFunctionHost(DynamicFunctionHost host);
 // is the signal to refuse.
 const DynamicFunctionHost& rtDynamicFunctionHost();
 
+// What `new Function(...)` and its three siblings are once a host is
+// installed: its answer, inheriting from the new.target's `prototype`
+// (builtin_function.cpp).
+Value rtDynamicFunction(DynamicFunctionKind kind, uint32_t argc, const uint64_t* argv);
+
 // ---- eval, delegated --------------------------------------------------------
 //
 // `eval` is `Function`'s sibling (19.2.1): a global function whose argument is

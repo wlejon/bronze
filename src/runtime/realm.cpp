@@ -414,6 +414,10 @@ void Realm::visitRoots(const Heap::RootVisitor& visit) {
     for (auto& entry : moduleRegistry_) {
         if (entry.second.isObject()) visit(entry.second);
     }
+    for (auto& [name, binding] : scriptScope_) {
+        visit(binding.read);
+        visit(binding.write);
+    }
     for (auto& entry : hostGlobals_) visit(entry.second);
     for (Value& replaced : replacedBuiltins_) visit(replaced);
     for (IntrinsicAddition& a : intrinsicAdditions_) {

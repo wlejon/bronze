@@ -21,6 +21,7 @@
 
 #include "abi/bronze_abi.h"
 #include "runtime/array.h"
+#include "runtime/builtin_object.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
@@ -51,16 +52,7 @@ namespace {
 // program; a host that runs an interpreter beside the compiled code can
 // legitimately do what bronze cannot.
 uint64_t functionConstructorBody(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
-    if (const DynamicFunctionHost& host = rtDynamicFunctionHost()) {
-        // Rooted before the call and read through the block, not copied out of
-        // it: the host allocates (it is building a function object), and a copy
-        // taken here would name a pre-collection address by the time the host
-        // read it.
-        RootedArgs args(argc, argv);
-        return host(DynamicFunctionKind::Ordinary,
-                    std::span<const Value>(args.data(), args.count()))
-            .rawBits();
-    }
+    if (rtDynamicFunctionHost()) return rtDynamicFunction(DynamicFunctionKind::Ordinary, argc, argv).rawBits();
     return rtThrowTypeError(
                "Function: dynamic code compilation from strings is out of scope for an AOT compiler")
         .rawBits();
@@ -107,6 +99,7 @@ void ensureFunctionIntrinsics() {
 
     // 20.2.1: Function constructor object.
     Rooted<Value> ctor{rtNativeFunction(functionConstructorBody, 1, "Function", 1)};
+    ctor.get().asObject<FunctionHeader>()->readsNewTarget();
     ctor.get().asObject<FunctionHeader>()->prototype = proto.get();
     ctor.get().asObject<FunctionHeader>()->instance_shape =
         rtRootShapeForPrototype(proto.get());
@@ -400,6 +393,22 @@ uint64_t functionToString(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*
 }
 
 }  // namespace
+
+Value rtDynamicFunction(DynamicFunctionKind kind, uint32_t argc, const uint64_t* argv) {
+    // Rooted before the call and read through the block, not copied out of it:
+    // the host allocates (it is building a function object), and a copy taken
+    // here would name a pre-collection address by the time the host read it.
+    RootedArgs args(argc, argv);
+    Rooted<Value> newTarget{NewTargetScope::current()};
+    Rooted<Value> made{rtDynamicFunctionHost()(kind, std::span<const Value>(args.data(), args.count()))};
+    if (!newTarget.get().isObject() || !made.get().isObject()) return made.get();
+    // 20.2.1.1.1 step 25: a class that extends one of the four, or
+    // Reflect.construct's third argument, says what the function inherits.
+    Rooted<Value> key{rtMakeString("prototype")};
+    Rooted<Value> proto{Value(bronze_elem_get(newTarget.get().rawBits(), key.get().rawBits()))};
+    if (proto.get().isObject()) rtObjectSetPrototypeOfOrdinary(made, proto);
+    return made.get();
+}
 
 Value rtFunctionConstructorObject() {
     ensureFunctionIntrinsics();

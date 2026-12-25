@@ -76,7 +76,7 @@ NewTargetScope::~NewTargetScope() {
     g_topNewTarget = prev_;
 }
 
-// A native that reads this must be named in rtEntersWithoutScope (fn.cpp):
+// A native that reads this must say so (FunctionHeader::readsNewTarget):
 // compiled code enters the natives that do not without pushing a scope.
 Value NewTargetScope::current() {
     return g_topNewTarget ? g_topNewTarget->targetRoot_.get() : Value::fromUndefined();

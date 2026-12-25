@@ -269,6 +269,11 @@ uint64_t bronze_global_get(uint32_t keyIndex, uint64_t* cacheCell) {
     if (keyStr == "globalThis") {
         return rtGlobalThisObject().rawBits();
     }
+    Value scoped = Value::fromUndefined();
+    if (bool constant = false; rtScriptScopeRead(keyStr, scoped, constant)) {
+        if (constant) rememberValue(realm, keyIndex, scoped);
+        return scoped.rawBits();
+    }
     if (rtHostShadowsBuiltin(keyStr)) {
         if (Value host = Value::fromUndefined(); rtHostGlobalLookup(keyStr, host)) {
             rememberValue(realm, keyIndex, host);
@@ -357,6 +362,8 @@ uint64_t bronze_global_get_cached(uint32_t keyIndex, uint64_t* cells, uint64_t c
     if (keyStr == "globalThis") {
         resolved = rtGlobalThisObject();
         cacheable = false;
+    } else if (rtScriptScopeRead(keyStr, resolved, cacheable)) {
+        // A `let` is asked each time; a `const` or a class never changes.
     } else if (rtHostShadowsBuiltin(keyStr) && rtHostGlobalLookup(keyStr, resolved)) {
         cacheable = true;
     } else if (rtResolveBuiltinGlobal(keyStr, resolved)) {

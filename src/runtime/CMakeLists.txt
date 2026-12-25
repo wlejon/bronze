@@ -159,6 +159,7 @@ bronze_add_module(runtime
         intrinsic_additions.cpp
         locale_hooks.cpp
         module_registry.cpp
+        script_scope.cpp
         module_instance.cpp
         selfhost.cpp
         selfhost_objects.cpp

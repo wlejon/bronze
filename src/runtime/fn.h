@@ -261,6 +261,9 @@ struct FunctionHeader {
     bool isNativeCode() const noexcept {
         return (function_flags & BRONZE_ABI_FN_FLAG_NATIVE) != 0;
     }
+    // Said of a native whose body asks NewTargetScope::current(): compiled code
+    // calls it by way of the runtime, which pushes the scope.
+    void readsNewTarget() noexcept { function_flags &= static_cast<uint8_t>(~BRONZE_ABI_FN_FLAG_DIRECT_CALL); }
     bool needsEnv() const noexcept {
         return (function_flags & BRONZE_ABI_FN_FLAG_NEEDS_ENV) != 0;
     }
@@ -316,9 +319,10 @@ static_assert(offsetof(FunctionHeader, statics_materialized) == BRONZE_ABI_FN_FL
 // The function says so in its flags (BRONZE_ABI_FN_FLAG_DIRECT_CALL, no
 // CLASS_CTOR, since a call of a class constructor must throw): set by the
 // compiler on a compiled function, and by FunctionHeader::create on every
-// native but the Object constructor, the one native that reads the
-// new.target scope a direct entry would leave at the enclosing
-// construction's (builtin_object_methods.cpp).
+// native but those that read the new.target scope, which a direct entry would
+// leave at the enclosing construction's: the Object constructor
+// (builtin_object_methods.cpp) and Function and its three siblings
+// (FunctionHeader::readsNewTarget).
 inline bool rtEntersWithoutScope(const FunctionHeader* fn) noexcept {
     if (!fn->code) return false;
     return (fn->function_flags & (BRONZE_ABI_FN_FLAG_DIRECT_CALL | BRONZE_ABI_FN_FLAG_CLASS_CTOR)) ==
