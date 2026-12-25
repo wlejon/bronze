@@ -154,6 +154,7 @@ struct TranslatorOptions {
     GvnPreStats* pre_stats_collector = nullptr;
     LoopOptStats* loop_transform_stats_collector = nullptr;
     bool enable_avx2 = false;
+    bool enable_neon = false;
     bool enable_fma = false;
     uint32_t vector_width = 0;
     bool dump_fma_stats = false;

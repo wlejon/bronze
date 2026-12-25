@@ -53,6 +53,7 @@ PassPipelineOptions pass_pipeline_options(const TranslatorOptions& options) {
     l.pea_stats = options.pea_stats_collector;
     l.demote_stats = options.demote_stats_collector;
     l.enable_avx2 = options.enable_avx2;
+    l.enable_neon = options.enable_neon;
     l.enable_fma = options.enable_fma;
     l.vector_width = options.vector_width;
     l.dump_fma_stats = options.dump_fma_stats;

@@ -429,6 +429,7 @@ void BrassBackend::setOptimizationOptions(il2mir::TranslatorOptions& options, bo
     options.enable_fma = false;
     if (target_.is_aarch64()) {
         options.vector_width = 128;
+        options.enable_neon = true;
     } else if (target_.is_x64()) {
         options.vector_width = 128;
         if (target_ == brass::Target::host() && brass::host_has_avx2()) {
