@@ -187,6 +187,20 @@ Value setElement(Value obj, uint32_t index, Value v) {
     return self.get();
 }
 
+CallResult assignProperty(Value obj, std::string_view key, Value v) {
+    ShadowStackFrame frame;
+    Rooted<Value> self{obj};
+    Rooted<Value> val{v};
+    Rooted<Value> keyRoot{runtime::rtMakeString(key)};
+    Value thrown = Value::fromUndefined();
+    const bool threw = runtime::rtTryCatch(
+        [&] {
+            bronze_elem_set(self.get().rawBits(), keyRoot.get().rawBits(), val.get().rawBits(), /*strict=*/true);
+        },
+        thrown);
+    return CallResult{thrown, threw};
+}
+
 Value defineAccessor(Value obj, std::string_view key, Value getter, Value setter,
                      bool enumerable) {
     ShadowStackFrame frame;

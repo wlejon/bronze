@@ -35,6 +35,12 @@ BRONZE_EMBED_API CallResult call(Value fn, Value thisValue, std::span<const Valu
 // `new fn(...args)` through the same machinery a compiled `new` uses.
 BRONZE_EMBED_API CallResult construct(Value fn, std::span<const Value> args);
 
+// `obj.key = v` as a program's strict code spells it: a setter on the object or
+// its prototypes runs, and what is read-only refuses. Not setProperty, which
+// DEFINES an own property and so hides a class's accessor behind a dead value.
+// What the assignment throws is the result's, as call()'s is. ALLOCATES.
+BRONZE_EMBED_API CallResult assignProperty(Value obj, std::string_view key, Value v);
+
 // Parse a UTF-8 JSON string into bronze heap values (objects, arrays, primitives).
 BRONZE_EMBED_API CallResult parseJson(std::string_view jsonUtf8);
 
