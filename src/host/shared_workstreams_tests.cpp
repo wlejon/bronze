@@ -376,6 +376,24 @@ TEST_CASE("freedWithThreads: a shared program goes with the last thread that run
     CHECK(freed == 6);
 }
 
+TEST_CASE("atCheckpoint: one call after the next drain, and one it asks for itself the drain after") {
+    int calls = 0;
+    bronze::embed::drainMicrotasks();
+    CHECK_FALSE(bronze::embed::microtasksPending());
+    bronze::embed::atCheckpoint([](void* p) {
+        if (++*static_cast<int*>(p) == 1)
+            bronze::embed::atCheckpoint([](void* q) { *static_cast<int*>(q) += 10; }, p);
+    }, &calls);
+    CHECK(calls == 0);
+    CHECK(bronze::embed::microtasksPending());
+    bronze::embed::drainMicrotasks();
+    CHECK(calls == 1);
+    bronze::embed::drainMicrotasks();
+    CHECK(calls == 11);
+    bronze::embed::drainMicrotasks();
+    CHECK(calls == 11);
+}
+
 TEST_CASE("Options: a key the function does not take, and one it does not declare, are named") {
     ensureInitialized();
     namespace ev = bronze::embed;

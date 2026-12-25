@@ -491,11 +491,18 @@ BRONZE_EMBED_API CompiledBodyStats getCompiledBodyStats();
 // safe to call from a stack with no bronze frame on it.
 BRONZE_EMBED_API void drainMicrotasks();
 
-// Is there anything queued? For a host that wants to know whether a frame's
-// work actually finished — and for a shutdown path that drains to quiescence
-// before tearing the runtime down. Never necessary before drainMicrotasks(),
-// which is a no-op on an empty queue.
+// Is there anything queued, a job or an atCheckpoint() call? For a host that
+// wants to know whether a frame's work actually finished — and for a shutdown
+// path that drains to quiescence before tearing the runtime down. Never
+// necessary before drainMicrotasks(), which is a no-op on an empty queue.
 BRONZE_EMBED_API bool microtasksPending();
+
+// Calls `fn(data)` once, on this thread, at the end of the next
+// drainMicrotasks(): for a host that gathers what a script changes, call by
+// call, and acts on it once when the script and its promise jobs are done.
+// Allocates nothing on the bronze heap, so a native may ask with raw Values in
+// hand.
+BRONZE_EMBED_API void atCheckpoint(void (*fn)(void*), void* data);
 
 // 9.13 ClearKeptObjects on its own, for a host at a point where no
 // ECMAScript code is running that is not the microtask checkpoint: a host

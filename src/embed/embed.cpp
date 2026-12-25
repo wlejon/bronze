@@ -428,6 +428,30 @@ CallResult catchThrow(const std::function<Value()>& body) {
 
 // ---- the microtask checkpoint ----------------------------------------------
 
+namespace {
+
+struct CheckpointCall {
+    void (*fn)(void*);
+    void* data;
+};
+
+std::vector<CheckpointCall>& checkpointCalls() {
+    static thread_local std::vector<CheckpointCall> calls;
+    return calls;
+}
+
+// Those asked for by these calls wait for the next checkpoint.
+void runCheckpointCalls() {
+    if (checkpointCalls().empty()) return;
+    std::vector<CheckpointCall> calls;
+    calls.swap(checkpointCalls());
+    for (const CheckpointCall& c : calls) c.fn(c.data);
+}
+
+}  // namespace
+
+void atCheckpoint(void (*fn)(void*), void* data) { checkpointCalls().push_back({fn, data}); }
+
 // The frame loop's half of the checkpoint. A host that keeps calling into
 // compiled code — a game loop invoking `update()` once a frame — has to pump
 // the queue between calls, or every promise the program made would settle only
@@ -446,6 +470,7 @@ void drainMicrotasks() {
         ShadowStackFrame frame;
         runtime::rtDrainMicrotasks();
     }
+    runCheckpointCalls();
     // Deferred handle destructors ride the same checkpoint (embed.h says why
     // they exist), AFTER the job queue: the frame's teardown notifications
     // come after the frame's work. Outside the frame above — the destructors
@@ -454,7 +479,7 @@ void drainMicrotasks() {
     drainFinalizers();
 }
 
-bool microtasksPending() { return runtime::rtMicrotasksPending(); }
+bool microtasksPending() { return runtime::rtMicrotasksPending() || !checkpointCalls().empty(); }
 
 void clearKeptObjects() { runtime::rtClearKeptObjects(); }
 
