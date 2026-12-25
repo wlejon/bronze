@@ -684,12 +684,22 @@ ObjectHeader* ObjectHeader::setProp(Heap& heap, NonMovingArena& arena, Rooted<Va
     if (shape && shape->lookupProperty(prop_name, own)) {
         if (own.accessor) {
             if (defineOwn) {
-                // CreateDataProperty over an accessor would have to strip the
-                // pair and hand the name a data slot at the same position.
-                // Dictionary mode can express that; nothing asks for it yet,
-                // so it is named rather than half-built.
-                runtime::rtThrowTypeError("redefining an accessor property as a data property is unsupported");
-                return this;
+                // CreateDataProperty over an accessor: the pair goes and the
+                // name keeps its place with a data slot, which a transition
+                // tree cannot say and a dictionary can.
+                if (!own.configurable) {
+                    runtime::rtThrowTypeError("Cannot redefine property: a getter or setter that is not configurable");
+                    return this;
+                }
+                if (shape && runtime::rtMaybeGlobalObjectShape(shape)) runtime::rtBumpGlobalReadEpoch();
+                Rooted<Value> self{Value::fromObject(this)};
+                toDictionary(arena, self);
+                uint32_t slot = 0;
+                ObjectHeader* live = dictDefine(heap, arena, self, PropertyKey::fromValue(key.get()), enumerable,
+                                                /*accessor=*/false, slot, configurable);
+                live->setSlot(slot, val.get());
+                live->shape->dict->find(PropertyKey::fromValue(key.get()))->writable = writable;
+                return live;
             }
             if ((setSite || ic) && !shape->isDictionary()) {
                 InlineCache* dst = setSite ? setSite->slotForSetInstall(shape) : ic;

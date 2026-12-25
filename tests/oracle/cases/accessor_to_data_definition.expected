@@ -1,0 +1,7 @@
+{"a":1,"b":4,"c":3} a,b,c 0
+{"value":4,"writable":true,"enumerable":true,"configurable":true}
+5 0
+spread k1
+20 value 1 value 39
+field {"value":"field","writable":true,"enumerable":true,"configurable":true}
+true
