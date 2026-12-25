@@ -7,7 +7,7 @@ if(NOT TARGET bronze_runtime_shared)
     return()
 endif()
 
-add_executable(bronze_host host_main.cpp cli_sys.cpp cli_proc.cpp)
+add_executable(bronze_host host_main.cpp cli_sys.cpp cli_heap.cpp cli_proc.cpp)
 # bronze::runtime_shared and NOTHING else from bronze: a second copy of the
 # runtime's state in this process is the two-heaps failure the shared runtime
 # exists to rule out (cmake/bronze_shared_runtime.cmake).

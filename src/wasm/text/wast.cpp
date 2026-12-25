@@ -4,6 +4,7 @@
 #include "runtime/gc.h"
 #include "wasm/compile/compile.h"
 #include "wasm/reader.h"
+#include "wasm/rt/cells.h"
 #include "wasm/rt/runtime.h"
 #include "wasm/rt/store.h"
 #include "wasm/text/module_writer.h"
@@ -275,17 +276,15 @@ private:
         throw Failure{"unknown export " + name};
     }
 
-    static Slot argument(const Node& node) {
+    // A host value by its number: a fraction, for a whole number is an i31.
+    static Slot hostReference(const Node& node) {
+        return Slot::fromBits(Value::fromDouble(static_cast<double>(number(node)) + 0.5).rawBits());
+    }
+
+    static Slot argument(const Node& node, ValType type) {
         const std::string_view head = node.head();
-        if (head == "ref.extern" || head == "ref.host") {
-            return Slot::fromBits(Value::fromDouble(static_cast<double>(number(node))).rawBits());
-        }
-        if (head == "ref.null") {
-            const Node* heap = node.items.size() > 1 ? &node.items[1] : nullptr;
-            if (heap && (heap->isAtom("extern") || heap->isAtom("noextern"))) return Slot::fromBits(kNullExternBits);
-            if (heap && (heap->isAtom("exn") || heap->isAtom("noexn"))) return Slot::fromBits(kNullExnBits);
-            return {};
-        }
+        if (head == "ref.extern" || head == "ref.host") return hostReference(node);
+        if (head == "ref.null") return Slot::fromBits(nullRefBits(type));
         if (head == "i32.const" || head == "i64.const") return Slot::fromBits(constantBits(node, 1, head == "i32.const" ? 4 : 8, false));
         if (head == "f32.const" || head == "f64.const") return Slot::fromBits(constantBits(node, 1, head == "f32.const" ? 4 : 8, true));
         if (head == "v128.const") {
@@ -320,10 +319,13 @@ private:
         }
         if (!action.isList("invoke")) throw Failure{"unknown action (" + std::string(action.head())};
         if (item.kind != ExternKind::Function) throw Failure{name + " is not a function"};
-        std::vector<Slot> args;
-        while (!c.done()) args.push_back(argument(c.next("an argument")));
         const Signature& signature = *item.func->signature;
-        if (args.size() != signature.params.size()) throw Failure{"wrong number of arguments"};
+        std::vector<Slot> args;
+        for (const ValType type : signature.params) {
+            if (c.done()) throw Failure{"wrong number of arguments"};
+            args.push_back(argument(c.next("an argument"), type));
+        }
+        if (!c.done()) throw Failure{"wrong number of arguments"};
         types = signature.results;
         results.assign(types.size(), Slot{});
         return attempt([&] { callFunc(item.func, args, results); }, message);
@@ -374,10 +376,22 @@ private:
         const bool isNull = slot.lo == nullRefBits(type);
         if (head == "ref.null") return isNull;
         if (isNull) return false;
-        if (head == "ref.func") return type == ValType::FuncRef;
+        const RefFamily family = familyOf(type);
+        if (head == "ref.func") return family == RefFamily::Func;
+        if (head == "ref.exn") return family == RefFamily::Exn;
         if (head == "ref.extern" || head == "ref.host") {
-            if (type != ValType::ExternRef) return false;
-            return expected.items.size() < 2 || slot.lo == argument(expected).lo;
+            if (family != (head == "ref.extern" ? RefFamily::Extern : RefFamily::Any)) return false;
+            return expected.items.size() < 2 || slot.lo == hostReference(expected).lo;
+        }
+        static constexpr struct {
+            std::string_view head;
+            ValType type;
+        } kKinds[] = {
+            {"ref.any", ValType::AnyRef},       {"ref.eq", ValType::EqRef},       {"ref.i31", ValType::I31Ref},
+            {"ref.struct", ValType::StructRef}, {"ref.array", ValType::ArrayRef},
+        };
+        for (const auto& kind : kKinds) {
+            if (kind.head == head) return family == RefFamily::Any && refTest(slot.lo, typeBits(kind.type)) != 0;
         }
         throw Failure{"unsupported expectation (" + std::string(head)};
     }

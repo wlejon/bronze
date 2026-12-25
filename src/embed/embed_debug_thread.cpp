@@ -172,6 +172,7 @@ void hit(ThreadState& t, const std::shared_ptr<RealmHelper>& helper, Value frame
     if (site == 0) return;
     const uint8_t* flags = siteFlags();
     const uint8_t wanted = flags && site < kMaxSites ? flags[site] : 0;
+    if (wanted & kCoverageFlag) flagSite(site, kCoverageFlag, false);
     std::vector<uint32_t> stopping;
     if (wanted & kBreakpointFlag) {
         for (const auto& b : breakpointsAt(site)) {

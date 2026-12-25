@@ -80,10 +80,11 @@ bool FunctionDecoder::instruction() {
     cur_.height = static_cast<uint32_t>(stack_.size());
     const uint32_t byte = r_->u8("opcode");
     uint32_t code = byte;
-    if (byte == 0xFC || byte == 0xFD || byte == 0xFE) {
+    if (byte >= 0xFB && byte <= 0xFE) {
         const uint32_t sub = r_->u32("prefixed opcode index");
         if (!r_->ok()) return false;
-        code = sub < 0x100                    ? 0x100 * (byte - 0xFB) + sub
+        // 0xFB's are at 0x400, and 0xFD's second 256 at 0x500.
+        code = sub < 0x100                    ? (byte == 0xFB ? 0x400 : 0x100 * (byte - 0xFB)) + sub
                : byte == 0xFD && sub < 0x200 ? 0x400 + sub
                                              : kOpTableSize;
         if (code >= kOpTableSize || kOpTable[code].name == nullptr) {

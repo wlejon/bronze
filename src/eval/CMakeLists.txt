@@ -36,6 +36,7 @@ bronze_add_module(eval
         threads_ending_tests.cpp
         selfhosted_objects_tests.cpp
         debug_tests.cpp
+        debug_report_tests.cpp
     TEST_DEPS
         codegen_brass
 )

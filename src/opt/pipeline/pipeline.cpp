@@ -230,6 +230,7 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
     redundancy.maxRounds = options.maxRounds;
     redundancy.hoistLoops = options.hoistLoops;
     redundancy.onlySpeculated = options.redundancyOnlySpeculated;
+    redundancy.recursiveWorkers = options.recursiveWorkers;
     redundancy.threads = options.threads;
     redundancy.cancel = options.cancel;
     // runRedundancyModule fills namedResumeIds per G from the surviving

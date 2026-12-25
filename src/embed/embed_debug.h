@@ -156,6 +156,13 @@ public:
     // stops it.
     CallResult evaluate(std::string_view text, size_t frame = 0);
 
+    // The names and plain member paths the frame's statement itself reads and
+    // writes (`x`, `this.items.length`).
+    std::vector<std::string> mentioned(size_t frame) const;
+    // The statement that gave one of them its value, as far as the text tells:
+    // the nearest before it in the function, else the only one elsewhere.
+    std::optional<Location> writtenAt(size_t frame, const std::string& path) const;
+
     // An object's own properties, a Map's and a Set's entries, and its
     // prototype as `[[Prototype]]`. Runs no getter.
     std::vector<Variable> properties(Value object, uint32_t limit = 1000);

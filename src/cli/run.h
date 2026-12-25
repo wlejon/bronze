@@ -22,6 +22,9 @@ using RunFileInJitFn = int (*)(const std::string&, const std::vector<std::string
                               const modules::CompileSettings&);
 
 void registerRunHooks(RunEvalFn evalFn, RunFileInJitFn fileFn);
+// `bronze run --explain`: the report of an uncaught error says what the names on
+// its line held. The program is compiled for the debugger, and runs slower.
+bool& runExplains();
 int runEvalReal(std::string_view code, bool emitDebugInfo = false);
 int runFileInJitReal(const std::string& filePath, const std::vector<std::string>& hostGlobals,
                      bool emitDebugInfo, const std::optional<std::string>& classic,

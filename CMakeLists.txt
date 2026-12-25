@@ -149,6 +149,8 @@ if(BRONZE_INSTALL)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_bind.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_clone.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_debug.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_coverage.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_heap_report.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_fast_call.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_gc.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/embed/embed_handle.h"

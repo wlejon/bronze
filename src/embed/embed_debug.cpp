@@ -285,6 +285,10 @@ std::vector<Location> breakpointLocations(const std::string& file, uint32_t from
 
 Delegate* currentDelegate() { return process().delegate.load(std::memory_order_acquire); }
 uint8_t* siteFlags() { return process().flags.load(std::memory_order_acquire); }
+void flagSite(uint32_t site, uint8_t flag, bool on) {
+    std::lock_guard<std::mutex> lock(process().mutex);
+    setFlag(site, flag, on);
+}
 ExceptionMode exceptionMode() { return process().exceptions.load(std::memory_order_acquire); }
 const SnippetCompiler* snippetCompiler() { return process().compiler.load(std::memory_order_acquire); }
 void setSnippetCompiler(const SnippetCompiler* compiler) {

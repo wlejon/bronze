@@ -82,7 +82,7 @@ uint64_t constructException(uint64_t env, uint64_t made, uint32_t argc, const ui
     // References are read last, since the conversions above run JS code that
     // may move them.
     for (uint32_t i = 0; i < count; ++i) {
-        if (types[i] == ValType::ExternRef) slots[i] = Slot::fromBits(listAt(list.get(), i).rawBits());
+        if (isTaggedType(types[i])) toReference(listAt(list.get(), i), types[i], slots[i]);
     }
     Rooted<Value> exception{makeException(tag, slots)};
     if (prototype.get().rawBits() != classPrototype(ClassId::Exception).rawBits()) {

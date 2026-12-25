@@ -3,6 +3,7 @@ bronze_add_module(check
         static_checker.cpp
         static_checker_math.cpp
         static_checker_domain.cpp
+        check_fix.cpp
         prove_equiv.cpp
         prove_equiv_report.cpp
         prove_equiv_compare.cpp
@@ -55,6 +56,7 @@ bronze_add_module(check
         package_audit_meta.cpp
     DEPS abi ast il lower modules opt_core opt_inline opt_pipeline opt_redundancy support types
     TEST_SOURCES
+        check_fix_tests.cpp
         check_foundation_tests.cpp
         check_foundation_equiv_tests.cpp
         check_foundation_advanced_tests.cpp

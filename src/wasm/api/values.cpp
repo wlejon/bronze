@@ -4,6 +4,7 @@
 #include "runtime/bigint.h"
 #include "runtime/rt_convert.h"
 #include "runtime/string.h"
+#include "wasm/rt/cells.h"
 
 #include <cmath>
 
@@ -28,8 +29,23 @@ int32_t toInt32(double number) {
 
 }  // namespace
 
+bool toReference(Value value, ValType type, Slot& out) {
+    switch (familyOf(type)) {
+        case RefFamily::Func: {
+            const Func* func = functionOf(value);
+            if (!func && !value.isNull()) return false;
+            out = Slot::fromBits(reinterpret_cast<uintptr_t>(func));
+            return funcTest(func, typeBits(type)) != 0;
+        }
+        case RefFamily::Extern: out = Slot::fromBits(value.rawBits()); break;
+        case RefFamily::Any: out = Slot::fromBits(internalize(value.rawBits())); break;
+        default: return false;
+    }
+    return refTest(out.lo, typeBits(type)) != 0;
+}
+
 Slot toSlot(Rooted<Value>& value, ValType type) {
-    switch (asNullable(type)) {
+    switch (type) {
         case ValType::I32: return Slot::fromI32(toInt32(rtToNumber(value.get())));
         case ValType::I64: {
             uint64_t bits = 0;
@@ -39,15 +55,12 @@ Slot toSlot(Rooted<Value>& value, ValType type) {
         case ValType::F32: return Slot::fromF32(static_cast<float>(rtToNumber(value.get())));
         case ValType::F64: return Slot::fromF64(rtToNumber(value.get()));
         case ValType::ExternRef: return Slot::fromBits(value.get().rawBits());
-        case ValType::FuncRef: {
-            if (value.get().isNull()) return Slot::fromBits(0);
-            const Func* func = functionOf(value.get());
-            if (!func) {
-                rtThrowTypeError("WebAssembly objects are opaque: a funcref is null or an exported function");
-            }
-            return Slot::fromBits(reinterpret_cast<uintptr_t>(func));
-        }
         default: break;
+    }
+    Slot slot;
+    if (toReference(value.get(), type, slot)) return slot;
+    if (type == ValType::FuncRef) {
+        rtThrowTypeError("WebAssembly objects are opaque: a funcref is null or an exported function");
     }
     rtThrowTypeError("type incompatibility when transforming from/to JS");
 }
@@ -58,11 +71,15 @@ Value fromSlot(const Slot& slot, ValType type) {
         case ValType::I64: return runtime::rtMakeBigIntFromInt64(slot.i64());
         case ValType::F32: return Value::fromDouble(static_cast<double>(slot.f32()));
         case ValType::F64: return Value::fromDouble(slot.f64());
-        case ValType::ExternRef: return Value(slot.lo);
-        case ValType::FuncRef: {
+        default: break;
+    }
+    switch (familyOf(type)) {
+        case RefFamily::Func: {
             const auto* func = reinterpret_cast<const Func*>(static_cast<uintptr_t>(slot.lo));
             return func ? functionObject(func) : Value::fromNull();
         }
+        case RefFamily::Extern: return Value(slot.lo);
+        case RefFamily::Any: return Value(externalize(slot.lo));
         default: break;
     }
     rtThrowTypeError("type incompatibility when transforming from/to JS");
@@ -70,8 +87,7 @@ Value fromSlot(const Slot& slot, ValType type) {
 
 Slot defaultSlot(ValType type) {
     if (type == ValType::ExternRef) return Slot::fromBits(Value::fromUndefined().rawBits());
-    if (type == ValType::ExnRef) return Slot::fromBits(kNullExnBits);
-    return {};
+    return isRefType(type) ? Slot::fromBits(nullRefBits(type)) : Slot{};
 }
 
 bool parseValType(std::string_view text, ValType& type) {
@@ -82,6 +98,8 @@ bool parseValType(std::string_view text, ValType& type) {
         {"i32", ValType::I32},   {"i64", ValType::I64},         {"f32", ValType::F32},
         {"f64", ValType::F64},   {"v128", ValType::V128},       {"externref", ValType::ExternRef},
         {"anyfunc", ValType::FuncRef}, {"funcref", ValType::FuncRef}, {"exnref", ValType::ExnRef},
+        {"anyref", ValType::AnyRef},   {"eqref", ValType::EqRef},     {"i31ref", ValType::I31Ref},
+        {"structref", ValType::StructRef}, {"arrayref", ValType::ArrayRef},
     };
     for (const auto& name : kNames) {
         if (name.text == text) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,10 @@ struct CliHostConfig {
     std::string exePath;
     void (*beforeExit)() = nullptr;
 };
+
+// The code the program gave `Bronze.exit`, for `beforeExit` to read; nothing
+// when it has not called that.
+std::optional<int> requestedExitCode();
 
 // Canonical path to the currently running executable.
 std::string ownExecutablePath();

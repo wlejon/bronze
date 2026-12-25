@@ -167,16 +167,19 @@ bool isApiObject(Value value);
 // ---------------------------------------------------------------- values.cpp
 
 // ToWebAssemblyValue. TypeError for a value of no such type, and for v128 and
-// exnref whatever it is. An externref's bits go stale at the next allocation.
+// exnref whatever it is. Any reference but a function's goes stale at the next
+// allocation; converting to one allocates nothing and runs no code.
 Slot toSlot(Rooted<Value>& value, ValType type);
+// The same for a reference type, false when the value is not of it.
+bool toReference(Value value, ValType type, Slot& out);
 // ToJSValue. `slot`'s reference is read before anything allocates.
 Value fromSlot(const Slot& slot, ValType type);
 // The value of an argument left out.
 Slot defaultSlot(ValType type);
 // Whether values of the type can cross to JS at all.
-constexpr bool crossesToJs(ValType type) { return type != ValType::V128 && type != ValType::ExnRef; }
+constexpr bool crossesToJs(ValType type) { return type != ValType::V128 && familyOf(type) != RefFamily::Exn; }
 
-// "i32", ..., "externref", "anyfunc", "exnref"; false for others.
+// "i32", ..., "externref", "anyfunc", "anyref", "exnref"; false for others.
 bool parseValType(std::string_view text, ValType& type);
 
 // A size, delta or index of an i32 or an i64 address type: an integer in
@@ -253,7 +256,8 @@ bool isJsStringBuiltin(std::string_view name);
 // Whether the import, one the options supply, has the type the engine's
 // function or constant has.
 bool builtinImportFits(const wasm::Module& module, const Import& import);
-Pinned<HostFunction> jsStringBuiltin(std::string_view name);
+// The function for an import that fits, of the type the module declares.
+Pinned<HostFunction> jsStringBuiltin(const CompiledModule& compiled, const Import& import);
 
 // ---------------------------------------------------------------- clone.cpp
 

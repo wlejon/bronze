@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "ast/dump.h"
+#include "check/check_fix.h"
 #include "check/deterministic_check.h"
 #include "check/js_source_rewriter.h"
 #include "check/package_audit.h"
@@ -537,6 +538,11 @@ void registerRunHooks(RunEvalFn evalFn, RunFileInJitFn fileFn) {
     s_runFileInJitFn = fileFn;
 }
 
+bool& runExplains() {
+    static bool explains = false;
+    return explains;
+}
+
 static int runEval(std::string_view code, bool emitDebugInfo = false) {
     if (s_runEvalFn) return s_runEvalFn(code, emitDebugInfo);
     return fail("error: eval not supported in this build\n");
@@ -647,6 +653,8 @@ int runDriver(int argc, char** argv) {
             }
             if (arg == "-g" || arg == "--debug") {
                 emitDebugInfo = true;
+            } else if (arg == "--explain") {
+                runExplains() = true;
             } else if (arg == "--profile-runtime") {
                 profileRuntime = true;
             } else if (arg == "--classic") {
@@ -726,12 +734,15 @@ int runDriver(int argc, char** argv) {
         std::string importMapPath;
         std::vector<modules::ModuleRoot> moduleRoots;
         bool deterministic = false;
+        bool fix = false;
         modules::CompileSettings settings = commandLineSettings();
         std::string flagErr;
         for (int i = 2; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--deterministic" && command == "check") {
                 deterministic = true;
+            } else if (arg == "--fix" && command == "check") {
+                fix = true;
             } else if (command == "types" && takeCompileSetting(arg, i, argc, argv, settings, flagErr)) {
                 if (!flagErr.empty()) return fail(flagErr);
             } else if (arg == "--module-root") {
@@ -764,6 +775,8 @@ int runDriver(int argc, char** argv) {
             }
         }
         if (sourcePath.empty()) return fail("error: missing <file>\n");
+        if (fix && deterministic) return fail("error: --fix does not go with --deterministic\n");
+        if (fix) return check::runCheckFix(sourcePath, nullptr, moduleRoots, importMapPath);
         if (command == "check") {
             return runCheck(sourcePath, nullptr, moduleRoots, importMapPath, deterministic);
         }

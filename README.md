@@ -42,13 +42,17 @@ The performance target is concrete: harvest-guided AOT output beats Node.js on t
 
 ```
 bronze run   <entry.js>                   run JS directly in memory via JIT
+bronze run   --explain <entry.js>         the same, slower: an uncaught error also says what its line's names held
 bronze eval  <code> (or -e <code>)        evaluate JS code via JIT
 bronze debug <flags> <entry.js> [args]    run it and print what it holds at a place
 bronze debug                              debug adapter for editors, on stdin and stdout
 bronze build <entry.js> -o <exe>          compile to a native program
 bronze build <entry.js> -o <obj> --emit-obj --host-globals <manifest>
 bronze build <entry.js> -o <lib> --emit-shared
+bronze test  [files or folders]           run node:test files, each in its own process
+bronze heap  <entry.js> [args]            run it and report what is left on its heap
 bronze check <entry.js> [--deterministic] static & bitvector hazard checks
+bronze check <entry.js> --fix             correct in the files what has one correction
 bronze prove-equiv <a.js> <b.js> --fn <f> prove equivalence of function pairs
 bronze synth-tests <entry.js>             synthesize branch-covering test inputs
 bronze optimize / bronze audit            bitvector rewrite & package/diff property audit
@@ -84,6 +88,21 @@ Exceptions nothing catches stop as well (`--exceptions none|uncaught|all`). A sc
 ```
 
 A breakpoint has `file` and `line` or a `function`, and may have `column`, `condition`, `ignore`, `log`, `record` (`true` or a list of expressions) and `maxRows`. The other steps are `in`, `out` and `source`; the other members `args`, `stopOnEntry`, `maxStops` and `exceptions`.
+
+### Tests, leaks and fixes
+
+`bronze test` runs `*.test.*`, `*-test.*`, `*_test.*`, `test-*.*`, `test.*` and everything in a folder named `test`. Files use `node:test` and `node:assert`; tests in a file run one after another. A failure shows the line it was thrown at, what the names on it held, and where an `undefined` was written. `--coverage` says which lines and functions did not run, `--watch` runs again what reads a changed file, `--json` prints one object, and `--help` lists the rest.
+
+`bronze heap app.js` runs a program and prints its objects by kind, each with the path of references that keeps one, and what would free the most. In a program run by bronze:
+
+```js
+const mark = Bronze.heap.mark();
+work();
+console.log(Bronze.heap.since(mark).text);              // what there is more of
+console.log(Bronze.heap.leaks(work, { runs: 10 }).text); // what every run leaves behind
+```
+
+`bronze check --fix` corrects a loop bound of `<=` a length, a read of `a[a.length]`, an import without the extension of the only file it can mean, and slips in the names of built-in members (`lenght`). It leaves `node_modules` alone.
 
 ## Getting & Building
 

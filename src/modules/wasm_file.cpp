@@ -112,7 +112,7 @@ bool wasmFileSource(const std::string& bytes, const std::string& displayName, Sp
         if (isGlobal) {
             // These have no JavaScript value.
             const wasm::ValType type = module->globals[entry.index].type;
-            if (type == wasm::ValType::V128 || type == wasm::ValType::ExnRef) continue;
+            if (type == wasm::ValType::V128 || wasm::familyOf(type) == wasm::RefFamily::Exn) continue;
         }
         const std::string local = "export" + std::to_string(i);
         source += "const " + local + " = instance.exports[" + quoted(name) + "]" + (isGlobal ? ".value" : "") + ";\n";

@@ -31,6 +31,7 @@
 #endif
 
 #include "embed/embed.h"
+#include "host/cli_heap.h"
 #include "host/cli_proc.h"
 
 namespace bronze::host {
@@ -438,6 +439,13 @@ embed::Value buildPathNamespace() {
 
 }  // namespace
 
+static std::optional<int>& exitCode() {
+    static std::optional<int> code;
+    return code;
+}
+
+std::optional<int> requestedExitCode() { return exitCode(); }
+
 std::string ownExecutablePath() {
 #if defined(_WIN32)
     wchar_t buffer[32768];
@@ -517,6 +525,7 @@ void installCliHost(CliHostConfig cfg) {
             std::fflush(stdout);
             std::fflush(stderr);
             embed::writeInlineCacheHarvests();
+            exitCode() = code;
             if (beforeExit) beforeExit();
             std::exit(code);
         });
@@ -538,6 +547,7 @@ void installCliHost(CliHostConfig cfg) {
         b.defineConstant("fs", buildFsNamespace());
         b.defineConstant("path", buildPathNamespace());
         b.defineConstant("stdin", buildStdinNamespace());
+        b.defineConstant("heap", buildHeapNamespace());
 
         b.def("exec", 2, [](embed::Value, std::span<const embed::Value> args) -> embed::Value {
             if (args.empty()) embed::throwTypeError("Bronze.exec: expected command array");

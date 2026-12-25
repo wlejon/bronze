@@ -1,0 +1,17 @@
+https://a.test/dir/ -> https://a.test/dir/
+https://a.test/dir -> https://a.test/dir
+https://a.test/ -> https://a.test/
+https://a.test/a//b// -> https://a.test/a//b//
+https://a.test/a/./b/../c/ -> https://a.test/a/c/
+https://a.test/a/b/.. -> https://a.test/a/
+https://a.test/a/b/. -> https://a.test/a/b/
+https://a.test/../../x -> https://a.test/x
+https://a.test/a/%2e%2E/b/%2e -> https://a.test/b/
+https://a.test/.../x -> https://a.test/.../x
+page.html -> https://a.test/dir/page.html
+page.html -> https://a.test/page.html
+../up/ -> https://a.test/dir/up/
+./ -> https://a.test/dir/
+.. -> https://a.test/dir/
+/root/ -> https://a.test/root/
+/set/ https://a.test/set/x

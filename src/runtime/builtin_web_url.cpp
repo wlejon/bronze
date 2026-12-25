@@ -229,36 +229,38 @@ std::string encodeHostname(std::string_view host) {
     return out;
 }
 
+// How many dots a path segment is, `%2e` counting as one; 0 for any other.
+int dotsOf(std::string_view seg) {
+    int dots = 0;
+    for (size_t i = 0; i < seg.size(); ++dots) {
+        if (seg[i] == '.') ++i;
+        else if (seg.substr(i, 3) == "%2e" || seg.substr(i, 3) == "%2E") i += 3;
+        else return 0;
+    }
+    return dots;
+}
+
+// The path's segments with `.` and `..` resolved. The last one may be empty,
+// which is what a path that names a directory ends in.
 std::string normalizePath(std::string_view raw) {
-    std::vector<std::string> segs;
-    size_t i = 0;
-    const bool leadingSlash = !raw.empty() && raw[0] == '/';
-    if (leadingSlash) ++i;
-    bool trailingSlash = false;
-    while (i <= raw.size()) {
-        size_t slash = raw.find('/', i);
-        const bool last = (slash == std::string_view::npos);
-        std::string_view seg = last ? raw.substr(i) : raw.substr(i, slash - i);
-        if (seg == ".") {
-            trailingSlash = true;
-        } else if (seg == "..") {
-            if (!segs.empty()) segs.pop_back();
-            trailingSlash = true;
-        } else {
-            trailingSlash = false;
-            if (!seg.empty() || !last) segs.emplace_back(seg);
-        }
+    std::vector<std::string_view> segs;
+    size_t i = !raw.empty() && raw[0] == '/' ? 1 : 0;
+    while (true) {
+        const size_t slash = raw.find('/', i);
+        const bool last = slash == std::string_view::npos;
+        const std::string_view seg = last ? raw.substr(i) : raw.substr(i, slash - i);
+        const int dots = dotsOf(seg);
+        if (dots == 2 && !segs.empty()) segs.pop_back();
+        if (dots != 1 && dots != 2) segs.push_back(seg);
+        else if (last) segs.push_back(std::string_view());
         if (last) break;
         i = slash + 1;
     }
     std::string out;
-    if (leadingSlash || !segs.empty()) out.push_back('/');
-    for (size_t k = 0; k < segs.size(); ++k) {
-        if (k > 0) out.push_back('/');
-        out += segs[k];
+    for (const std::string_view seg : segs) {
+        out.push_back('/');
+        out += seg;
     }
-    if (trailingSlash && (out.empty() || out.back() != '/')) out.push_back('/');
-    if (out.empty()) out = "/";
     return out;
 }
 

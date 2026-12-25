@@ -42,6 +42,8 @@ struct DebugFunction {
     uint32_t firstSite = 0;  // index into DebugScript::sites
     bool async = false;
     bool generator = false;
+    uint32_t endLine = 1;  // past its last character
+    uint32_t endColumn = 1;
 };
 
 struct DebugName {

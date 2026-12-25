@@ -274,6 +274,9 @@ private:
         f.name = name;
         f.line = at.line;
         f.column = at.column;
+        const SourceBuffer::LineCol end = lines_.lineCol(span.end);
+        f.endLine = end.line;
+        f.endColumn = end.column;
         f.async = async;
         f.generator = generator;
         script_.functions.push_back(std::move(f));

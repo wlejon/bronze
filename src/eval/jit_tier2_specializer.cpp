@@ -289,6 +289,7 @@ namespace detail {
         optOpts.speculate.hostFastLookup = &runtime::rtLookupHostFastDesc;
         optOpts.inlining.enabled = (numSelectedInSlice > 1 && snap->rootInsts <= 900);
         optOpts.redundancyOnlySpeculated = true;
+        optOpts.recursiveWorkers = false;
         optOpts.threads = 1;
         optOpts.cancel = &cancel->raised;
         const opt::OptimizeResult optRes =
@@ -320,6 +321,8 @@ namespace detail {
         for (size_t f = sliceBaseN; f < slice.functions.size(); ++f) {
             const uint32_t fi = static_cast<uint32_t>(f);
             if (fi != sRootIdx && slice.functions[f].isSpeculated()) {
+                // Its callers pass numbers its source does not take.
+                if (il::isUnboxedSpeculatedWorker(slice, slice.functions[f])) return empty;
                 specToGeneric[fi] = slice.functions[f].speculatedFrom;
             }
         }

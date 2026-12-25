@@ -36,6 +36,8 @@ enum HelperEvent : int {
 inline constexpr uint32_t kMaxSites = 1u << 21;
 inline constexpr uint8_t kBreakpointFlag = 1;
 inline constexpr uint8_t kDebuggerFlag = 2;
+// On a site that is counted and has not run yet (embed_coverage.cpp).
+inline constexpr uint8_t kCoverageFlag = 4;
 
 struct LoadedScript {
     uint32_t base = 0;  // the number of its first site, and its id
@@ -70,6 +72,8 @@ struct Breakpoint {
 
 Delegate* currentDelegate();
 uint8_t* siteFlags();  // null until a debugger was first attached
+// Sets or clears one flag of a site.
+void flagSite(uint32_t site, uint8_t flag, bool on);
 ExceptionMode exceptionMode();
 const SnippetCompiler* snippetCompiler();
 // Null for site 0 and for what no script has. Scripts are never let go of.

@@ -10,7 +10,9 @@ if(MSVC)
     target_compile_definitions(bronze_cli PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_executable(bronze main.cpp run.cpp wasm_cmd.cpp debug_cmd.cpp debug_dap.cpp debug_script.cpp ../host/cli_sys.cpp ../host/cli_proc.cpp)
+add_executable(bronze main.cpp run.cpp wasm_cmd.cpp debug_cmd.cpp debug_dap.cpp debug_script.cpp
+    explain.cpp heap_cmd.cpp test_cmd.cpp test_lib_assert.cpp test_lib_node.cpp test_report.cpp test_worker.cpp
+    ../host/cli_sys.cpp ../host/cli_heap.cpp ../host/cli_proc.cpp)
 target_link_libraries(bronze PRIVATE bronze::cli bronze::wasm_wast bronze::wasm_wasi bronze::wasm_text
     bronze::eval brass::fast_new)
 if(MSVC)

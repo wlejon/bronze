@@ -24,7 +24,7 @@ ValType typeProperty(Rooted<Value>& descriptor, const char* name, const std::str
 
 // An element from an optional argument.
 Slot elementOr(Value given, ValType type) {
-    if (given.isUndefined()) return defaultSlot(type);
+    if (given.isUndefined() && !isNonNull(type)) return defaultSlot(type);
     Rooted<Value> value{given};
     return toSlot(value, type);
 }

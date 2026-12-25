@@ -67,9 +67,10 @@ private:
     Extern builtin(const Import& import) {
         if (import.kind == ExternKind::Global) {
             const Value text = rtMakeString(module_.text(import.name));
-            return keep(GlobalObject::create(ValType::ExternRef, false, Slot::fromBits(text.rawBits())));
+            const ValType type = module_.globals[import.index].type;
+            return keep(GlobalObject::create(type, false, Slot::fromBits(text.rawBits())));
         }
-        const Pinned<HostFunction> function = jsStringBuiltin(module_.text(import.name));
+        const Pinned<HostFunction> function = jsStringBuiltin(*data_.compiled, import);
         made_.emplace_back(function.get());
         return Extern::of(function->func());
     }
@@ -122,8 +123,11 @@ private:
             if (!value.get().isNumber()) {
                 refuse(i, "global import must be a number, valid Wasm reference, or WebAssembly.Global object");
             }
-        } else if (declared.type == ValType::FuncRef && !value.get().isNull() && !functionOf(value.get())) {
-            refuse(i, "imported funcref global must be null or WebAssembly function (type 'funcref') object");
+        } else if (Slot slot; !toReference(value.get(), declared.type, slot)) {
+            if (declared.type == ValType::FuncRef) {
+                refuse(i, "imported funcref global must be null or WebAssembly function (type 'funcref') object");
+            }
+            refuse(i, std::string("global import must be a value of type ") + valTypeName(declared.type));
         }
         return keep(GlobalObject::create(declared.type, false, toSlot(value, declared.type)));
     }

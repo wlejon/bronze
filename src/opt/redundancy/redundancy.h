@@ -114,6 +114,8 @@ struct RedundancyOptions {
     // generic functions they resume into (skipping unspeculated cold functions
     // during interactive `bronze run` startup).
     bool onlySpeculated = false;
+    // OptimizeOptions::recursiveWorkers (repr/driver.cpp).
+    bool recursiveWorkers = true;
     // Threads runRedundancyModule may run functions on (0: the machine's).
     // The pass reads only the function it is given, the module's tables and,
     // for a speculated function, its generic function, which the module walk

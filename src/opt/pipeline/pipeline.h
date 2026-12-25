@@ -62,6 +62,10 @@ struct OptimizeOptions {
     uint32_t maxRounds = 3;
     bool hoistLoops = true;
     bool redundancyOnlySpeculated = false;
+    // Give a self-recursive copy a worker that takes its numbers unboxed
+    // (repr/recursive_worker.cpp). Off where only the copy itself is linked: a
+    // call of the worker cannot be handed to the function it came from.
+    bool recursiveWorkers = true;
     // Threads the per-function steps may use (0: the machine's); the
     // module they leave does not depend on it.
     size_t threads = 0;

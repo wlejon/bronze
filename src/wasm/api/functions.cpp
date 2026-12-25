@@ -46,7 +46,7 @@ Value resultsToJs(std::span<const Slot> results, const std::vector<ValType>& typ
     std::vector<Pinned<Entity>> functions;
     for (uint32_t i = 0; i < count; ++i) {
         if (isTaggedType(types[i])) references.set(i, Value(results[i].lo));
-        if (types[i] == ValType::FuncRef) {
+        if (isFuncFamily(types[i])) {
             functions.push_back(pinFunc(reinterpret_cast<const Func*>(static_cast<uintptr_t>(results[i].lo))));
         }
     }
@@ -83,7 +83,13 @@ uint64_t callExported(uint64_t env, uint64_t, uint32_t argc, const uint64_t* arg
     }
     // Last, since the conversions above may run code that moves them.
     for (uint32_t i = 0; i < count; ++i) {
-        if (signature.params[i] == ValType::ExternRef) slots[i] = Slot::fromBits(args[i].rawBits());
+        const ValType type = signature.params[i];
+        if (!isTaggedType(type)) continue;
+        if (type == ValType::ExternRef) {
+            slots[i] = Slot::fromBits(args[i].rawBits());
+        } else {
+            toReference(args[i], type, slots[i]);
+        }
     }
 
     SlotList returned(signature.results.size());
@@ -107,18 +113,19 @@ void callImported(HostCall& call) {
             RootedBlock args(count);
             for (uint32_t i = 0; i < count; ++i) {
                 const ValType type = signature.params[i];
-                const Value value = isTaggedType(type) ? call.argRef(i) : fromSlot(call.arg(i), type);
-                args.set(i, value);
+                const Slot slot = isTaggedType(type) ? Slot::fromBits(call.argRef(i).rawBits()) : call.arg(i);
+                args.set(i, fromSlot(slot, type));
             }
             Rooted<Value> result{Value(bronze_dynamic_call(
                 call.target().rawBits(), Value::fromUndefined().rawBits(), count, args.data()))};
 
             const auto setResult = [&](uint32_t i, Rooted<Value>& value) {
                 const ValType type = signature.results[i];
-                if (type == ValType::ExternRef) {
-                    call.setResultRef(i, value.get());
+                const Slot slot = toSlot(value, type);
+                if (isTaggedType(type)) {
+                    call.setResultRef(i, Value(slot.lo));
                 } else {
-                    call.setResult(i, toSlot(value, type));
+                    call.setResult(i, slot);
                 }
             };
             const auto wanted = static_cast<uint32_t>(signature.results.size());

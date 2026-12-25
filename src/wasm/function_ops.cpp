@@ -515,8 +515,17 @@ bool FunctionDecoder::special(Op op) {
             if (!zeroByte("fence ordering")) return false;
             emit();
             return true;
-        default:
-            return control(op);
+        case Op::CallRef:
+        case Op::ReturnCallRef:
+        case Op::RefEq:
+        case Op::RefAsNonNull:
+        case Op::BrOnNull:
+        case Op::BrOnNonNull:
+            return gc(op);
+        default: {
+            const auto code = static_cast<uint32_t>(op);
+            return code >= 0x400 && code < 0x500 ? gc(op) : control(op);
+        }
     }
 }
 

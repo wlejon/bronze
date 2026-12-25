@@ -30,6 +30,7 @@
 #include "cli/debug_cmd.h"
 #include "cli/debug_json.h"
 #include "embed/embed.h"
+#include "host/cli_sys.h"
 #include "modules/json_file.h"
 
 namespace bronze::cli {
@@ -134,9 +135,7 @@ public:
         embed::setupIo();
         std::setvbuf(stdout, nullptr, _IONBF, 0);
         if (stopOnEntry_) debug::pauseAtNextStatement();
-        const int code = runDebugged(program_, uncaught_, [this] { ended(); });
-        event("exited", JsonObject().number("exitCode", static_cast<uint64_t>(code)));
-        return code;
+        return runDebugged(program_, uncaught_, [this] { ended(); });
     }
 
     // ---- Delegate ----------------------------------------------------------
@@ -329,6 +328,10 @@ private:
         }
         readers_.clear();
         debug::detach();
+        // The system keeps the low byte of a code on the platforms that have
+        // signals, and all of it on Windows; the editor is told what was given.
+        const int code = host::requestedExitCode().value_or(uncaught_.empty() ? 0 : 1);
+        event("exited", JsonObject().raw("exitCode", std::to_string(code)));
         event("terminated");
     }
 

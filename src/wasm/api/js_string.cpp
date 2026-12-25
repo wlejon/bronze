@@ -4,14 +4,14 @@
 #include "runtime/rt_state.h"
 #include "runtime/string.h"
 #include "wasm/rt/store.h"
+#include "wasm/type_registry.h"
 
 #include <algorithm>
+#include <cstring>
 #include <iterator>
 
 // The "wasm:js-string" builtins a module compiled with `builtins:
-// ["js-string"]` imports, and the check of imported string constants. The two
-// that copy to and from a WebAssembly array are not here, since the compiler
-// has no array types; a module naming them gets them from its import object.
+// ["js-string"]` imports, and the check of imported string constants.
 
 namespace bronze::wasm::api {
 
@@ -122,14 +122,48 @@ void compare(HostCall& call) {
     setInt(call, first->lessThan(*second) ? -1 : second->lessThan(*first) ? 1 : 0);
 }
 
+// The units of argument `i`, an (array i16), and how many; a trap for null.
+uint16_t* arrayArg(const HostCall& call, uint32_t i, uint32_t& length) {
+    const Value array = call.argRef(i);
+    if (array.isNull()) trap("dereferencing a null pointer");
+    uint8_t* cell = array.asObject<uint8_t>();
+    std::memcpy(&length, cell + kCellLengthOffset, sizeof(length));
+    return reinterpret_cast<uint16_t*>(cell + kCellDataOffset);
+}
+
+void fromCharCodeArray(HostCall& call) {
+    uint32_t length = 0;
+    const uint16_t* units = arrayArg(call, 0, length);
+    const uint32_t start = unsignedArg(call, 1);
+    const uint32_t end = unsignedArg(call, 2);
+    if (start > end || end > length) trap("array element access out of bounds");
+    // Copied, since making the string may move the array.
+    const std::vector<uint16_t> text(units + start, units + end);
+    call.setResultRef(0, runtime::rtStringFromUnits(text));
+}
+
+void intoCharCodeArray(HostCall& call) {
+    const StringHeader* string = stringArg(call, 0);
+    uint32_t size = 0;
+    uint16_t* units = arrayArg(call, 1, size);
+    const uint32_t start = unsignedArg(call, 2);
+    const uint32_t length = string->getLength();
+    if (start > size || length > size - start) trap("array element access out of bounds");
+    for (uint32_t i = 0; i < length; ++i) units[start + i] = string->charCodeAt(i);
+    setInt(call, static_cast<int32_t>(length));
+}
+
 struct Builtin {
     std::string_view name;
     HostCallback callback;
-    // Parameters, then the result: 'r' an externref, 'i' an i32.
+    // Parameters, then the result: 'r' an externref, 'i' an i32, 'a' an
+    // (array (mut i16)) or null. No externref result is null.
     std::string_view params;
     char result;
 };
 constexpr Builtin kBuiltins[] = {
+    {"fromCharCodeArray", &fromCharCodeArray, "aii", 'r'},
+    {"intoCharCodeArray", &intoCharCodeArray, "rai", 'i'},
     {"cast", &cast, "r", 'r'},
     {"test", &test, "r", 'i'},
     {"fromCharCode", &fromCharCode, "i", 'r'},
@@ -149,13 +183,17 @@ const Builtin* find(std::string_view name) {
     return found == std::end(kBuiltins) ? nullptr : found;
 }
 
-constexpr ValType typeOf(char letter) { return letter == 'r' ? ValType::ExternRef : ValType::I32; }
+// Whether a module may declare the parameter so.
+bool paramFits(char letter, ValType declared) {
+    if (letter == 'i') return declared == ValType::I32;
+    if (letter == 'r') return isSubtype(declared, ValType::ExternRef);
+    if (!isDeclaredRef(declared)) return false;
+    const TypeInfo& info = typeInfo(typeIdOf(declared));
+    return info.kind == TypeKind::Array && info.fields[0].packedBytes == 2 && info.fields[0].isMutable;
+}
 
-const Signature* signatureOfBuiltin(const Builtin& builtin) {
-    std::vector<ValType> params;
-    for (const char letter : builtin.params) params.push_back(typeOf(letter));
-    const ValType result = typeOf(builtin.result);
-    return internSignature(params, {&result, 1});
+bool resultFits(char letter, ValType declared) {
+    return letter == 'i' ? declared == ValType::I32 : isSubtype(asNonNull(ValType::ExternRef), declared);
 }
 
 }  // namespace
@@ -165,15 +203,22 @@ bool isJsStringBuiltin(std::string_view name) { return find(name) != nullptr; }
 bool builtinImportFits(const wasm::Module& module, const Import& import) {
     if (import.kind == ExternKind::Global) {
         const wasm::Global& global = module.globals[import.index];
-        return global.type == ValType::ExternRef && !global.isMutable;
+        return asNullable(global.type) == ValType::ExternRef && !global.isMutable;
     }
     const Builtin* builtin = find(module.text(import.name));
-    return builtin && signatureOf(module, module.functions[import.index].type) == signatureOfBuiltin(*builtin);
+    if (!builtin) return false;
+    const uint32_t type = module.functions[import.index].type;
+    const std::span<const ValType> params = module.params(type);
+    const std::span<const ValType> results = module.results(type);
+    return results.size() == 1 && resultFits(builtin->result, results[0]) &&
+           std::equal(builtin->params.begin(), builtin->params.end(), params.begin(), params.end(), paramFits);
 }
 
-Pinned<HostFunction> jsStringBuiltin(std::string_view name) {
-    const Builtin* builtin = find(name);
-    return HostFunction::create(signatureOfBuiltin(*builtin), builtin->callback, Value::fromUndefined());
+Pinned<HostFunction> jsStringBuiltin(const CompiledModule& compiled, const Import& import) {
+    const wasm::Module& module = compiled.module();
+    return HostFunction::create(compiled.functionSignature(import.index), find(module.text(import.name))->callback,
+                                Value::fromUndefined(), nullptr, nullptr,
+                                module.types[module.functions[import.index].type].id);
 }
 
 }  // namespace bronze::wasm::api
