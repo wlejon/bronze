@@ -102,23 +102,11 @@ bool tryCachedPlainElemSet(Value objVal, uint64_t idxBits, uint64_t valBits, boo
             holder = obj->cachedProtoHolder(depth, crossedDictionary);
         }
         if (holder) {
-            Rooted<Value> holderRoot{Value::fromObject(holder)};
+            const Value setter = holder->getSlot(ic.cached_slot + 1);
             Rooted<Value> recv{objVal};
             Rooted<Value> valRoot{Value(valBits)};
-            Value setter = holderRoot.get().asObject<ObjectHeader>()->getSlot(ic.cached_slot + 1);
-            Rooted<Value> fnRoot{setter};
-            if (fnRoot.get().isObject() &&
-                fnRoot.get().asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-                FunctionHeader* fn = fnRoot.get().asObject<FunctionHeader>();
-                if (fn->code && fn->arity == 1 && !fn->isNativeCode() &&
-                    (fn->function_flags & BRONZE_ABI_FN_FLAG_CLASS_CTOR) == 0) {
-                    rtEnterJs(fn->code, fn->env_record.rawBits(), recv.get().rawBits(), 1,
-                              reinterpret_cast<const uint64_t*>(valRoot.slot_ptr()));
-                    return true;
-                }
-            }
             bool noSetter = false;
-            callSetter(fnRoot.get(), recv, valRoot, &noSetter);
+            callSetter(setter, recv, valRoot, &noSetter);
             if (noSetter) {
                 const std::string keyText =
                     matchedArenaKey

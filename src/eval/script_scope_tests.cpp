@@ -196,6 +196,44 @@ TEST_CASE("an accessor on another realm's global that closes over this one's nam
     embed::destroyRealm(inner);
 }
 
+TEST_CASE("an accessor runs in the realm it was made in, however it is reached") {
+    bronze::ShadowStackFrame frame;
+    const Page page;
+    bronze::Realm* inner = embed::createRealm();
+    embed::Persistent made;
+    {
+        const embed::RealmScope inside(inner);
+        script(
+            "globalThis.who = 'inner';\n"
+            "class K { get w() { return who; } static get s() { return globalThis.who; } set to(v) { got = v; } }\n"
+            "var got = 'none';\n"
+            "var mine = { K, get w() { return who; }, get g() { return globalThis; }, set to(v) { got = v; }, told() { return got; } };");
+        const embed::CallResult r = evaluate("mine", false);
+        CHECK(!r.thrown);
+        made.set(r.value);
+    }
+    const embed::CallResult take = evaluate("(o) => { globalThis.theirs = o; globalThis.who = 'outer'; }", false);
+    CHECK(!take.thrown);
+    const bronze::Value args[] = {made.get()};
+    CHECK(!embed::call(take.value, bronze::Value::fromUndefined(), args).thrown);
+    // Each more than once: found, and then from the site's cache.
+    const auto thrice = [](const std::string& read) {
+        return other("(() => { const out = []; for (let i = 0; i < 3; i++) out.push(" + read + "); return out.join(); })()");
+    };
+    CHECK(thrice("theirs.w") == "inner,inner,inner");
+    CHECK(thrice("theirs['w' + '']") == "inner,inner,inner");
+    CHECK(thrice("theirs.g === globalThis") == "false,false,false");
+    CHECK(thrice("Object.create(theirs).w") == "inner,inner,inner");
+    CHECK(thrice("new theirs.K().w + theirs.K.s") == "innerinner,innerinner,innerinner");
+    CHECK(thrice("(theirs.to = i, theirs.told())") == "0,1,2");
+    CHECK(thrice("(theirs['t' + 'o'] = i + 5, theirs.told())") == "5,6,7");
+    CHECK(thrice("(new theirs.K().to = i + 8, theirs.told())") == "8,9,10");
+    CHECK(other("[who, typeof got].join()") == "outer,undefined");
+    CHECK(!evaluate("delete globalThis.theirs, delete globalThis.who", false).thrown);
+    made.set(bronze::Value::fromUndefined());
+    embed::destroyRealm(inner);
+}
+
 TEST_CASE("script scope: a page reloaded in its realm declares its names again") {
     bronze::ShadowStackFrame frame;
     const Page page;

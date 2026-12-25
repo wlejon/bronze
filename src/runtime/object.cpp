@@ -459,13 +459,6 @@ Value ObjectHeader::getProp(Heap& heap, Rooted<Value>& key, InlineCacheSite* sit
             if (holder) {
                 Value getter = holder->getSlot(ic->cached_slot);
                 Rooted<Value> self{receiver ? *receiver : Value::fromObject(this)};
-                if (getter.isObject() &&
-                    getter.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-                    FunctionHeader* fn = getter.asObject<FunctionHeader>();
-                    if (fn->code && fn->arity == 0) {
-                        return Value(rtEnterJs(fn->code, fn->env_record.rawBits(), self.get().rawBits(), 0, nullptr));
-                    }
-                }
                 return callGetter(getter, self);
             }
         } else {
@@ -502,13 +495,6 @@ Value ObjectHeader::getProp(Heap& heap, Rooted<Value>& key, InlineCacheSite* sit
                 }
                 Rooted<Value> self{receiver ? *receiver : Value::fromObject(this)};
                 Value getter = holder->getSlot(info.slot);
-                if (getter.isObject() &&
-                    getter.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-                    FunctionHeader* fn = getter.asObject<FunctionHeader>();
-                    if (fn->code && fn->arity == 0) {
-                        return Value(rtEnterJs(fn->code, fn->env_record.rawBits(), self.get().rawBits(), 0, nullptr));
-                    }
-                }
                 return callGetter(getter, self);
             }
             bool crossedDictionary = false;
