@@ -14,6 +14,8 @@
 #include "opt/repr/rewrite.h"
 #include "support/parallel.h"
 
+#include <atomic>
+
 namespace bronze::opt {
 
 void ReprStats::add(const ReprStats& o) {
@@ -81,6 +83,7 @@ bool selectRepresentations(il::Module& module, il::Function& fn, ReprStats* stat
 
 ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOptions& cleanup) {
     ReprStats stats;
+    const auto cancelled = [&] { return cleanup.cancel && cleanup.cancel->load(std::memory_order_relaxed); };
     std::vector<size_t> specFns;
     std::vector<size_t> weights;
     size_t totalWeight = 0;
@@ -101,13 +104,16 @@ ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOption
         std::vector<ReprStats> each(n);
         const std::vector<size_t> order = heaviestFirst(weights);
         parallelForEach(order, threads, [&](size_t slot) {
+            if (cancelled()) return;
             selectRepresentations(module, module.functions[specFns[slot]], &each[slot]);
         });
         for (const ReprStats& s : each) stats.add(s);
     }
+    if (cancelled()) return stats;
     RedundancyOptions preSinkCleanup = cleanup;
     preSinkCleanup.removeUnnamedResumePoints = false;
     stats.redundancy.add(runRedundancyModule(module, preSinkCleanup));
+    if (cancelled()) return stats;
     bool anySunk = false;
     if (threads <= 1) {
         for (size_t fnIdx : specFns) {
@@ -123,6 +129,7 @@ ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOption
         std::vector<uint8_t> sunkFlags(n, 0);
         const std::vector<size_t> order = heaviestFirst(weights);
         parallelForEach(order, threads, [&](size_t slot) {
+            if (cancelled()) return;
             il::Function& fn = module.functions[specFns[slot]];
             repr::PhaseContext ctx{module, fn, each[slot]};
             const bool sunk = repr::sinkAllocations(ctx);
@@ -138,6 +145,7 @@ ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOption
             }
         }
     }
+    if (cancelled()) return stats;
     if (anySunk) {
         stats.redundancy.add(runRedundancyModule(module, cleanup));
         for (size_t fnIdx : specFns) {
@@ -151,6 +159,7 @@ ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOption
         pruneOnly.hoistLoops = false;
         stats.redundancy.add(runRedundancyModule(module, pruneOnly));
     }
+    if (cancelled()) return stats;
     if (cleanup.recursiveWorkers) repr::specializeRecursiveWorkers(module, cleanup, stats);
     return stats;
 }

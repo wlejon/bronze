@@ -96,6 +96,9 @@ struct TranslatorOptions {
     // hardware threads, 1 the calling thread alone. The module it leaves is
     // the same at any count.
     size_t build_threads = 0;
+    // Read between functions and phases: once set, translation ends without a module.
+    const std::atomic<bool>* cancel = nullptr;
+    bool cancelled() const { return cancel && cancel->load(std::memory_order_relaxed); }
     // Build each function's body when something first needs it (its first
     // call, or a tier-up that copies it) instead of up front: the module
     // declares every function, builds the entry and the coroutine bodies

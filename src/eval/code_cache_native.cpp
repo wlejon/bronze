@@ -19,6 +19,10 @@
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <vector>
+
+#include <brass/core/leave_behind.hpp>
+#include <brass/core/parallel_for.hpp>
 
 #include "abi/bronze_abi.h"
 #include "codegen-brass/brass_backend.h"
@@ -32,6 +36,8 @@
 #include "runtime/host_fast_registry.h"
 #include "support/diagnostics.h"
 #include "support/source.h"
+#include "support/parallel.h"
+#include "support/timings.h"
 
 namespace bronze::eval::cache {
 
@@ -73,6 +79,9 @@ bool readBzcChecksum(const fs::path& bzcPath, const Digest& expectedKey, uint64_
     return true;
 }
 
+// Programs of up to this many functions compile in ~15 ms.
+constexpr size_t kSmallProgram = 64;
+
 struct NativeBuildJob {
     std::string dir;
     uint64_t maxBytes = 0;
@@ -94,32 +103,32 @@ std::chrono::milliseconds nativeBuildGraceDelay(size_t functionCount) {
     // Small scripts (<= 64 functions) compile their native image in ~15 ms with
     // minimal CPU overhead; large multi-module app bundles wait past initial
     // first-frame startup so speculative AOT never contends with boot.
-    if (functionCount > 0 && functionCount <= 64) return std::chrono::milliseconds(0);
+    if (functionCount > 0 && functionCount <= kSmallProgram) return std::chrono::milliseconds(0);
     return std::chrono::milliseconds(5000);
 }
 
-bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<bool>* cancel) {
-    const auto cancelled = [&] { return cancel && cancel->load(std::memory_order_acquire); };
-    if (cancelled()) return false;
-    const fs::path finalPath = nativeModuleFile(job.dir, job.key);
-    const std::string entrySym = nativeEntrySymbolFor(job.bzcChecksum);
-    std::error_code ec;
+// Threads of a build, which nobody waits for: they are the system's last choice
+// (makeThreadBackground), so a quarter of the machine is left to them.
+size_t nativeBuildThreads() { return std::clamp<size_t>(std::thread::hardware_concurrency() / 4, 1, 8); }
 
+// The program of `job`, lowered and optimized as a module's; null when it was cancelled or is in error.
+std::unique_ptr<il::Module> optimizedProgram(const NativeBuildJob& job, const std::atomic<bool>* cancel,
+                                             const std::vector<std::string>& warmNames, DiagnosticSink& diags,
+                                             support::PhaseTimer& timer) {
+    const auto cancelled = [&] { return cancel && cancel->load(std::memory_order_acquire); };
     SourceSet sources;
-    DiagnosticSink diags;
     modules::ModuleOptions modOpts = bronze::eval::detail::moduleOptionsFor(job.options);
     auto astModule = modules::loadProgramSource(job.entryText, job.options.filename, sources, diags, modOpts);
-    if (diags.hasErrors() || !astModule || cancelled()) return false;
+    if (diags.hasErrors() || !astModule || cancelled()) return nullptr;
 
     std::unique_ptr<il::Module> ilModule = bronze::eval::detail::lowerProgram(
         *astModule, job.options, job.inputs, job.resName, diags, sources, /*aheadOfTime=*/true);
-    if (!ilModule || cancelled()) return false;
+    if (!ilModule || cancelled()) return nullptr;
+    timer.mark("native module: lowering");
 
-    // If a warm list exists from a previous run of a large bundle, mark
-    // never-entered functions cold so they ride in ColdCompanion instead of
-    // inflating background compile time and on-disk `.mod` size.
-    const std::vector<std::string> warmNames = loadWarmList(job.dir, job.key);
-    if (!warmNames.empty() && ilModule->functions.size() > 64) {
+    // Functions no run of a large bundle entered ride in ColdCompanion instead
+    // of inflating background compile time and on-disk `.mod` size.
+    if (!warmNames.empty() && ilModule->functions.size() > kSmallProgram) {
         std::unordered_set<std::string> warm(warmNames.begin(), warmNames.end());
         for (size_t i = 1; i < ilModule->functions.size(); ++i) {
             il::Function& fn = ilModule->functions[i];
@@ -128,32 +137,65 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
         }
     }
 
-    const size_t bgThreads = std::clamp<size_t>(std::thread::hardware_concurrency() / 8, 1, 2);
     opt::OptimizeOptions optOptions;
     optOptions.diags = &diags;
-    optOptions.threads = bgThreads;
+    optOptions.threads = nativeBuildThreads();
     optOptions.cancel = cancel;
     optOptions.speculate.staticFallback = true;
     optOptions.speculate.hostFastLookup = &runtime::rtLookupHostFastDesc;
-    const opt::OptimizeResult optimized = opt::optimizeModule(*ilModule, nullptr, optOptions);
-    if (!optimized.ok || cancelled()) return false;
+    if (!opt::optimizeModule(*ilModule, nullptr, optOptions).ok) return nullptr;
+    timer.mark("native module: optimizing");
+    return ilModule;
+}
 
-    if (!job.options.retainSource) ilModule->sourceTexts.clear();
+bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<bool>* cancel) {
+    const auto cancelled = [&] { return cancel && cancel->load(std::memory_order_acquire); };
+    if (cancelled()) return false;
+    const fs::path finalPath = nativeModuleFile(job.dir, job.key);
+    const std::string entrySym = nativeEntrySymbolFor(job.bzcChecksum);
+    std::error_code ec;
+    support::PhaseTimer timer(bronze::eval::detail::evalTimingsEnabled(), 2);
+
+    DiagnosticSink diags;
+    // By what the runs before this one called (the entry's warm list).
+    const std::vector<std::string> warmNames = loadWarmList(job.dir, job.key);
+    auto ilModule = std::make_unique<il::Module>();
+    if (loadOptimized(job.dir, job.key, job.bzcChecksum, warmNames.size(), *ilModule)) {
+        timer.mark("native module: optimized before");
+    } else {
+        ilModule = optimizedProgram(job, cancel, warmNames, diags, timer);
+        if (!ilModule || cancelled()) return false;
+        const std::vector<std::string> texts = std::move(ilModule->sourceTexts);
+        if (job.options.retainSource) ilModule->sourceTexts = texts;
+        else ilModule->sourceTexts.clear();
+        // A small one is built again sooner than it is read.
+        if (ilModule->functions.size() > kSmallProgram) {
+            storeOptimized(job.dir, job.maxBytes, job.key, job.bzcChecksum, warmNames.size(), *ilModule, texts,
+                           job.options.retainSource);
+            timer.mark("native module: storing it");
+        }
+    }
+    const auto stopped = [&] {
+        if (!cancelled()) return false;
+        brass::leave_behind(std::move(ilModule));
+        return true;
+    };
+    if (stopped()) return false;
 
     BrassBackend backend;
     backend.setEntrySymbol(entrySym);
     backend.setHostGlobals(job.inputs.hostGlobals);
     backend.setEmitDebugInfo(job.options.emitDebugInfo);
     backend.setDirectJsCalls(true);
-    backend.setBuildThreads(bgThreads);
+    backend.setBuildThreads(nativeBuildThreads());
     backend.setCancelFlag(cancel);
     backend.setHarvestEvidence(false);
 
     std::optional<brass::object::ObjectFile> obj = backend.buildObjectFile(*ilModule, diags);
-    if (cancelled()) return false;
-    if (!obj) {
-        // As a throw does (buildOneNativeModule): the compiler's reason goes
-        // to stderr, the first few errors of it.
+    if (stopped()) return false;
+    // As a throw does (buildOneNativeModule): the compiler's reason goes to
+    // stderr, the first few errors of it.
+    const auto refused = [&] {
         int shown = 0;
         for (const Diagnostic& d : diags.all()) {
             if (d.severity != Severity::Error) continue;
@@ -162,7 +204,10 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
                          job.options.filename.c_str(), d.message.c_str());
         }
         return false;
-    }
+    };
+    if (!obj) return refused();
+
+    timer.mark("native module: machine code");
 
     fs::create_directories(job.dir, ec);
     static std::atomic<uint64_t> counter{0};
@@ -171,7 +216,7 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
                              std::to_string(counter.fetch_add(1, std::memory_order_relaxed)) + kNativeModExt);
     if (!codegen::writeModuleImage(std::move(*obj), tmpPath.string(), diags, entrySym, {}, {})) {
         fs::remove(tmpPath, ec);
-        return false;
+        return refused();
     }
 
 #ifdef __APPLE__
@@ -196,6 +241,7 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
         return false;
     }
 
+    timer.mark("native module: writing");
     const uint64_t modSize = fs::file_size(tmpPath, ec);
     protectKey(job.dir, job.key.hex());
     fs::rename(tmpPath, finalPath, ec);
@@ -205,6 +251,7 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
         fs::remove(tmpPath, rmEc);
         return fs::is_regular_file(finalPath, rmEc);
     }
+    dropOptimized(job.dir, job.key);
     requestTrim(job.dir, job.maxBytes, job.key.hex(), diskBytes(modSize));
     return true;
 }
@@ -239,6 +286,8 @@ struct NativeBuilder {
     bool waitAllOnStop = false;
 
     void run() {
+        brass::make_thread_background();
+        makeThreadBackground(&brass::make_thread_background);
         std::unique_lock<std::mutex> lock(mutex);
         for (;;) {
             cv.wait(lock, [&] { return stopping || !queue.empty(); });
@@ -351,6 +400,7 @@ void invalidateNativeModule(const std::string& dir, const Digest& key) {
     if (dir.empty()) return;
     std::error_code ec;
     fs::remove(nativeModuleFile(dir, key), ec);
+    detail::dropOptimized(dir, key);
 }
 
 void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const Digest& key,

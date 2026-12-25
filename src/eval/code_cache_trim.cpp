@@ -33,7 +33,7 @@ uint64_t lowWater(uint64_t maxBytes) { return maxBytes - maxBytes / 8; }
 uint64_t trimDir(const std::string& dir, uint64_t maxBytes, const std::function<bool(const std::string&)>& kept) {
     struct Item {
         KeyName key;                  // <key>.bzc
-        uint64_t bytes = 0;           // .bzc + .bzw + .mod.<ext>
+        uint64_t bytes = 0;           // .bzc + .bzw + .bzo + .mod.<ext>
         bool hasNative = false;
         std::filesystem::file_time_type mtime;
     };
@@ -67,6 +67,8 @@ uint64_t trimDir(const std::string& dir, uint64_t maxBytes, const std::function<
         KeyName key;
         if (keyOfName(name, kWarmExt, key)) {
             sidecars.push_back({key, diskBytes(size), kWarmExt});
+        } else if (keyOfName(name, kOptimizedExt, key)) {
+            sidecars.push_back({key, diskBytes(size), kOptimizedExt});
         } else if (keyOfName(name, kNativeModExt, key)) {
             sidecars.push_back({key, diskBytes(size), kNativeModExt});
         } else if (keyOfName(name, kExt, key)) {
@@ -106,6 +108,7 @@ uint64_t trimDir(const std::string& dir, uint64_t maxBytes, const std::function<
         }
         if (!std::filesystem::remove(cacheFile(dir, item.key, kExt), e2)) continue;
         std::filesystem::remove(cacheFile(dir, item.key, kWarmExt), e2);
+        std::filesystem::remove(cacheFile(dir, item.key, kOptimizedExt), e2);
         total -= item.bytes;
     }
     return total;

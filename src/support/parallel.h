@@ -35,6 +35,12 @@ std::vector<size_t> heaviestFirst(const std::vector<size_t>& weights);
 // exception of the item with the smallest value is rethrown.
 void parallelForEach(const std::vector<size_t>& order, size_t threads, const std::function<void(size_t)>& body);
 
+// The calling thread, for good, does work nobody waits for: what it runs through
+// parallelForEach runs on threads kept apart for such work, and `lower` is
+// called on each of them, and here, to give the thread a lower priority
+// (brass's make_thread_background; this module does not link brass).
+void makeThreadBackground(void (*lower)() noexcept) noexcept;
+
 // Up to `threads` threads running tasks as they are submitted, in submission
 // order; the destructor runs what is queued and joins. With `threads` <= 1 a
 // task runs in submit(), on the calling thread. A task must not throw (hand

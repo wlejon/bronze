@@ -21,6 +21,7 @@ constexpr uint32_t kVersion = (kCacheLayout << 16) | il::kFormatVersion;
 constexpr size_t kHeaderSize = 48;
 constexpr const char* kExt = ".bzc";
 constexpr const char* kWarmExt = ".bzw";
+constexpr const char* kOptimizedExt = ".bzo";
 constexpr uint64_t kFileByDigest = 0;
 constexpr uint64_t kFileEmbedded = 1;
 
@@ -81,6 +82,14 @@ bool keyOfName(const std::string& name, const char* ext, KeyName& key);
 std::filesystem::path cacheFile(const std::string& dir, const KeyName& key, const char* ext);
 
 void protectKey(const std::string& dir, const std::string& keep);
+// `<key>.bzo` (code_cache_optimized.cpp): the optimized program of a native module that is not finished,
+// for the build that goes on with it. `warmNames`: how long the warm list was that it was optimized by.
+bool loadOptimized(const std::string& dir, const Digest& key, uint64_t bzcChecksum, size_t warmNames,
+                   il::Module& out);
+void storeOptimized(const std::string& dir, uint64_t maxBytes, const Digest& key, uint64_t bzcChecksum,
+                    size_t warmNames, const il::Module& module, const std::vector<std::string>& texts,
+                    bool retainTexts);
+void dropOptimized(const std::string& dir, const Digest& key);
 void requestTrim(const std::string& dir, uint64_t maxBytes, const std::string& keep, uint64_t storedBytes);
 
 }  // namespace bronze::eval::cache::detail

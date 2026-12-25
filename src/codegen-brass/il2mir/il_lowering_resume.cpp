@@ -307,6 +307,7 @@ bool IlLowering::build_resume_twins(Module& mod) {
     std::vector<brass::ResumeTwinDraft> drafts;
     std::vector<const Function*> drafted_from;
     for (Function* fn : generic) {
+        if (options_.cancelled()) return false;
         std::string why;
         // THE DEOPT COUNTERS (TranslatorOptions::deopt_generic): each entry a
         // failed guard reaches bumps its point's counter and the function's

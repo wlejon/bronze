@@ -97,6 +97,7 @@ bool run_bronze_module_prepass(
     }
     brass::PipelineRunOptions run;
     run.threads = options.build_threads;
+    run.cancel = options.cancel;
     const bool ok = pre.empty() ? true : brass::run_pipeline(mod, pre, hooks, run).completed;
     if (ok) mod.set_has_loop_optimizations(true);
     return ok;
@@ -157,6 +158,7 @@ bool run_bronze_optimization_pipeline(
     const brass::PassPipelineHooks& hooks) {
     brass::PipelineRunOptions run;
     run.threads = options.build_threads;
+    run.cancel = options.cancel;
     return brass::run_pipeline(mod, bronze_optimization_pipeline(options), hooks, run).completed;
 }
 

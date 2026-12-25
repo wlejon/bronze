@@ -14,6 +14,8 @@ namespace bronze {
 namespace {
 
 thread_local bool tInPoolWorker = false;
+// Set on a background thread: what lowers a thread (makeThreadBackground).
+thread_local void (*tLower)() noexcept = nullptr;
 
 size_t defaultCompileThreads() {
     if (const char* env = std::getenv("BRO_COMPILE_JOBS"); env != nullptr && *env != '\0') {
@@ -34,9 +36,11 @@ size_t defaultCompileThreads() {
 // A pool serves one run at a time, and a run may take seconds (a background
 // build of a large unit), so a run never waits for another: it has an idle
 // pool, a new one while there are fewer than kMostPools, or else the calling
-// thread alone.
+// thread alone. A background thread's pools are its kind's own.
 class PersistentPool {
 public:
+    explicit PersistentPool(void (*lower)() noexcept) : lower_(lower) {}
+
     static void runOnIdle(size_t workers, const std::function<void()>& task) {
         PersistentPool* pool = workers > 1 && !tInPoolWorker ? take() : nullptr;
         if (!pool) {
@@ -54,7 +58,7 @@ public:
     }
 
 private:
-    static constexpr size_t kMostPools = 4;
+    static constexpr std::ptrdiff_t kMostPools = 4;  // of each kind
     struct Pools {
         std::mutex mutex;
         std::vector<PersistentPool*> all;
@@ -67,13 +71,14 @@ private:
         Pools& p = pools();
         std::lock_guard<std::mutex> lock(p.mutex);
         for (PersistentPool* pool : p.all) {
-            if (!pool->taken_) {
+            if (!pool->taken_ && pool->lower_ == tLower) {
                 pool->taken_ = true;
                 return pool;
             }
         }
-        if (p.all.size() >= kMostPools) return nullptr;
-        p.all.push_back(new PersistentPool());
+        const auto same = [](const PersistentPool* pool) { return pool->lower_ == tLower; };
+        if (std::count_if(p.all.begin(), p.all.end(), same) >= kMostPools) return nullptr;
+        p.all.push_back(new PersistentPool(tLower));
         p.all.back()->taken_ = true;
         return p.all.back();
     }
@@ -115,6 +120,7 @@ private:
 
     void workerLoop(size_t idx, uint64_t seenGen) {
         tInPoolWorker = true;
+        if (lower_) makeThreadBackground(lower_);
         for (;;) {
             const std::function<void()>* task = nullptr;
             {
@@ -132,6 +138,7 @@ private:
         }
     }
 
+    void (*const lower_)() noexcept;
     bool taken_ = false;  // under pools().mutex
     std::mutex stateMutex_;
     std::condition_variable cvStart_;
@@ -144,6 +151,11 @@ private:
 };
 
 }  // namespace
+
+void makeThreadBackground(void (*lower)() noexcept) noexcept {
+    tLower = lower;
+    lower();
+}
 
 size_t threadsForWork(size_t requested, size_t items, size_t totalWeight, size_t minWeightPerThread) {
     size_t threads = requested != 0 ? requested : defaultCompileThreads();
@@ -187,7 +199,12 @@ void parallelForEach(const std::vector<size_t>& order, size_t threads, const std
 TaskPool::TaskPool(size_t threads) {
     if (threads <= 1) return;
     threads_.reserve(threads);
-    for (size_t t = 0; t < threads; ++t) threads_.emplace_back([this] { work(); });
+    for (size_t t = 0; t < threads; ++t) {
+        threads_.emplace_back([this, lower = tLower] {
+            if (lower) makeThreadBackground(lower);
+            work();
+        });
+    }
 }
 
 TaskPool::~TaskPool() {

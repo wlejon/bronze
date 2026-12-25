@@ -11,6 +11,7 @@ bronze_add_module(eval
         code_cache.cpp
         code_cache_trim.cpp
         code_cache_native.cpp
+        code_cache_optimized.cpp
         bronze_c_api.cpp
         debug_eval.cpp
         scoped_function.cpp

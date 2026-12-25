@@ -10,6 +10,7 @@
 #include "il_abi.h"
 #include "il_bridge_verifier.h"
 #include "il_pipeline.h"
+#include <brass/core/leave_behind.hpp>
 #include <brass/core/parallel_for.hpp>
 #include <brass/mir/coro_transform.hpp>
 #include <brass/mir/printer.hpp>
@@ -151,6 +152,13 @@ static void declare_data_symbols(Module& mod, size_t threads, bool local_data) {
 std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
     bronze::support::PhaseTimer ltimer(bronze::support::timingsEnabled(), 8);
     auto mod = std::make_unique<Module>(ast.name);
+    struct CalledOff {
+        std::unique_ptr<Module>& mod;
+        const TranslatorOptions& options;
+        ~CalledOff() {
+            if (mod && options.cancelled()) brass::leave_behind(std::move(mod));
+        }
+    } calledOff{mod, options_};
     mod->set_allow_fp_reassociation(options_.allow_fp_reassociation);
     mod->set_pinned_tls_register(options_.pin_tls_register);
     // A JS frame's roots are found through its stack maps. brass's collector
@@ -623,6 +631,7 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         return nullptr;
     }
     ltimer.mark("verify");
+    if (options_.cancelled()) return nullptr;
 
     // 4. Split every coroutine body at its suspends before anything
     // optimizes it: until then a suspend is an ordinary instruction to the
@@ -630,11 +639,13 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
     // it, where a resume re-enters the body and a collection may have run.
     brass::lower_coroutines(*mod, options_.build_threads);
     ltimer.mark("coroutines");
+    if (options_.cancelled()) return nullptr;
 
     // 5. Every generic function's resume twin, cut from its body as lowered
     // (il_lowering_resume.cpp), before anything optimizes either.
     if (!build_resume_twins(*mod)) return nullptr;
     ltimer.mark("twins");
+    if (options_.cancelled()) return nullptr;
 
     // 6. Optionally optimize module
     if (options_.enable_optimizations) {

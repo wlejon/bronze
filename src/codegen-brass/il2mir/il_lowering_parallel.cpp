@@ -114,6 +114,7 @@ bool IlLowering::lower_functions_parallel(const BronzeModuleAST& ast, Module& mo
         IlLowering worker(options_, &worker_diags[tid]);
         worker.init_worker_from(*this, ast);
         for (;;) {
+            if (options_.cancelled()) failed.store(true, std::memory_order_relaxed);
             if (failed.load(std::memory_order_relaxed)) return;
             const size_t pos = next.fetch_add(1, std::memory_order_relaxed);
             if (pos >= order.size()) return;
@@ -147,7 +148,12 @@ bool IlLowering::lower_functions_parallel(const BronzeModuleAST& ast, Module& mo
 
     std::vector<std::thread> pool;
     pool.reserve(threads - 1);
-    for (size_t t = 1; t < threads; ++t) pool.emplace_back(run_worker, t);
+    for (size_t t = 1; t < threads; ++t) {
+        pool.emplace_back([&, t, background = brass::thread_is_background()] {
+            if (background) brass::make_thread_background();
+            run_worker(t);
+        });
+    }
     run_worker(0);
     for (auto& th : pool) th.join();
 

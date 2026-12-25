@@ -17,6 +17,7 @@
 #include "support/timings.h"
 
 #include <brass/brass.hpp>
+#include <brass/core/leave_behind.hpp>
 #include <brass/codegen/jit_exec.hpp>
 #include "codegen-brass/il2mir/il_pipeline.h"
 #include "codegen-brass/il2mir/il_translator.h"
@@ -480,6 +481,7 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     options.per_thread_module_data = perThreadModuleData_;
     options.verify_lowered_module = verifyLowered_;
     options.build_threads = buildThreads_;
+    options.cancel = cancelFlag_;
     options.lazy_bodies = lazyBodies_ && !optimize;
     options.in_process = inProcess_;
     options.shape_cell_count = static_cast<uint32_t>(module.shapeCells.size());
@@ -743,6 +745,7 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
     auto mirMod = buildMirModule(module, diags, &globalReadKeys);
     deferPostInlineMirOpts_ = false;
     if (!mirMod || (cancelFlag_ && cancelFlag_->load(std::memory_order_acquire))) {
+        if (mirMod) brass::leave_behind(std::move(mirMod));
         return std::nullopt;
     }
     if (!inspect_.extractMirPattern.empty()) {
@@ -849,11 +852,12 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
         compiler.set_dump_options(std::move(dopts));
     }
     brass::object::ObjectFile obj = compiler.compile(*mirMod);
-    mirMod.reset();
     if (compiler.was_cancelled() || (cancelFlag_ && cancelFlag_->load(std::memory_order_acquire))) {
+        brass::leave_behind(std::move(mirMod));
         if (coldPlan.valid()) (void)coldPlan.get();
         return std::nullopt;
     }
+    mirMod.reset();
     if (!obj.dump_output.empty()) {
         std::fputs(obj.dump_output.c_str(), stderr);
         std::fflush(stderr);

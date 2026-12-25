@@ -452,6 +452,55 @@ TEST_CASE("nativeOnceReused: a unit has its native module from its second time o
     removeTempDir(root);
 }
 
+TEST_CASE("a native module's build that is stopped goes on from its optimized program") {
+    ensureInitialized();
+    const fs::path root = makeTempDir("bronze_native_resumed");
+    const fs::path cacheDir = root / "cache";
+    ScopedEnv onEnv("BRONZE_CODE_CACHE_NATIVE", "1");
+    ScopedEnv delayEnv("BRONZE_CODE_CACHE_NATIVE_DELAY_MS", "0");
+    ScopedEnv fnCacheEnv("BRONZE_FN_CACHE_DIR", (root / "fn").string().c_str());
+    std::string src = "let total = 0;\n";
+    for (int i = 0; i < 400; ++i) {
+        const std::string n = std::to_string(i);
+        src += "function f" + n + "(a, o) { let s = " + n + "; for (let i = 0; i < a.length; i++) { const v = a[i];"
+               " if (v > o.min && v < o.max) s += v * o.scale; else if (o.skip) continue; else s -= o.min; }"
+               " return s + a.map((x) => x + " + n + ").filter((x) => x % 2).length; }\n"
+               "total += f" + n + "([1, 2, 3], { min: 0, max: 9, scale: 2, skip: false });\n";
+    }
+    src += "globalThis.__nativeResumedOut = total;\n";
+    double want = 0;
+    for (int i = 0; i < 400; ++i) want += i + 12 + (i % 2 == 0 ? 2 : 1);
+
+    bronze::eval::EvalOptions opts;
+    opts.livesForProcess = true;
+    opts.codeCacheDir = cacheDir.string();
+    const auto run = [&](bool native) {
+        auto c = bronze::eval::compileScript(src, opts);
+        REQUIRE(c != nullptr);
+        REQUIRE(c->success);
+        CHECK((c->nativeModule != nullptr) == native);
+        REQUIRE(!bronze::eval::runCompiledScript(std::move(c), opts).thrown);
+        CHECK(bronze::embed::toDouble(bronze::embed::globalValue("__nativeResumedOut").value) == doctest::Approx(want));
+    };
+    run(false);
+    // The app is closed as soon as the program is optimized.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(2);
+    while (countFilesWithSuffix(cacheDir, ".bzo") == 0 && countFilesWithSuffix(cacheDir, nativeModExt()) == 0 &&
+           std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    bronze::eval::cache::stopNativeModuleBuilds();
+    CHECK(countFilesWithSuffix(cacheDir, ".bzo") == 1);
+    CHECK(countFilesWithSuffix(cacheDir, nativeModExt()) == 0);
+    // The next time is no other program, and its build ends.
+    run(false);
+    bronze::eval::cache::stopNativeModuleBuilds(/*drainQueue=*/true);
+    CHECK(countFilesWithSuffix(cacheDir, nativeModExt()) == 1);
+    CHECK(countFilesWithSuffix(cacheDir, ".bzo") == 0);
+    run(true);
+    removeTempDir(root);
+}
+
 TEST_CASE("TypedArray and BufferView fast calls work in Tier-2 JIT and PGO AOT with fallback") {
     ensureInitialized();
 
@@ -722,150 +771,6 @@ globalThis.__fastOut = runHot(400);
             bronze::eval::buildModule(changedSrc, staleOpts, (root / ("s" + nativeModExt())).string(),
                                       (root / "s.rec").string());
         CHECK(staleBuilt.profileStale);
-    }
-
-    removeTempDir(root);
-}
-
-TEST_CASE("TypedArray and BufferView fast calls work in Tier-2 JIT and PGO AOT with fallback") {
-    ensureInitialized();
-
-    const fs::path root = makeTempDir("bronze_ta_fast");
-    const std::string src = R"JS(
-function runTypedArrayFast(n) {
-    const v = new TestVec(0, 0);
-    const f32 = new Float32Array([1.5, 2.5, 3.5, 4.5, 5.5, 6.5]);
-    const f32Sub = f32.subarray(2, 5); // [3.5, 4.5, 5.5] -> sum 13.5
-    const i32 = new Int32Array([-10, 20, -30, 40]); // sum 20
-    const u32 = new Uint32Array([1, 2, 3, 4]); // sum 10
-    const u8 = new Uint8Array([10, 20, 30, 40, 50]); // sum 150
-    const ab = new ArrayBuffer(4);
-    const abView = new Uint8Array(ab);
-    abView[0] = 1; abView[1] = 2; abView[2] = 3; abView[3] = 4;
-    const f64 = new Float64Array([1.0, 2.0, 3.0, 4.0]);
-    const plain = [1, 2, 3, 4];
-
-    let f32Fast = 0;
-    let f32SubFast = 0;
-    let i32Fast = 0;
-    let u32Fast = 0;
-    let bufFast = 0;
-    let polySum = 0;
-    for (let i = 0; i < n; i++) {
-        f32Fast += v.sumF32(f32);
-        f32SubFast += v.sumF32(f32Sub, 1, 2); // 4.5 + 5.5 = 10
-        i32Fast += v.sumI32(i32);
-        u32Fast += v.sumU32(u32);
-        bufFast += v.sumBufBytes(u8, 1, 3); // 20 + 30 + 40 = 90
-        polySum += v.sumF32((i & 1) === 0 ? f32 : plain);
-    }
-
-    const plainF32 = v.sumF32(plain);
-    const f64F32 = v.sumF32(f64);
-    const plainI32 = v.sumI32([-5, 15, -2]);
-    const plainU32 = v.sumU32([1, 2, 3]);
-    const abBuf = v.sumBufBytes(ab);
-    const zeroLenBuf = v.sumBufBytes(u8, 1, 0);
-    const omittedF32 = v.sumF32();
-    const nullF32 = v.sumF32(null);
-    const emptyF32 = v.sumF32(new Float32Array(0));
-
-    const det = new Float32Array([7, 8, 9]);
-    TestFastMath.detach(det);
-    const detachedF32 = v.sumF32(det);
-    const detachedBuf = v.sumBufBytes(det);
-
-    return {
-        f32Fast,
-        f32SubFast,
-        i32Fast,
-        u32Fast,
-        bufFast,
-        polySum,
-        plainF32,
-        f64F32,
-        plainI32,
-        plainU32,
-        abBuf,
-        zeroLenBuf,
-        omittedF32,
-        nullF32,
-        emptyF32,
-        detachedF32,
-        detachedBuf,
-        f32Len: TestVec.prototype.sumF32.length,
-        bufLen: TestVec.prototype.sumBufBytes.length,
-    };
-}
-globalThis.__taFastOut = runTypedArrayFast(3000);
-)JS";
-
-    auto checkOut = [&] {
-        auto out = bronze::embed::globalValue("__taFastOut");
-        REQUIRE(out.found);
-        auto num = [&](const char* k) {
-            return bronze::embed::toDouble(bronze::embed::getProperty(out.value, k));
-        };
-        CHECK(num("f32Fast") == doctest::Approx(3000.0 * 24.0));
-        CHECK(num("f32SubFast") == doctest::Approx(3000.0 * 10.0));
-        CHECK(num("i32Fast") == doctest::Approx(3000.0 * 20.0));
-        CHECK(num("u32Fast") == doctest::Approx(3000.0 * 10.0));
-        CHECK(num("bufFast") == doctest::Approx(3000.0 * 90.0));
-        CHECK(num("polySum") == doctest::Approx(1500.0 * 24.0 + 1500.0 * 10.0));
-        CHECK(num("plainF32") == doctest::Approx(10.0));
-        CHECK(num("f64F32") == doctest::Approx(10.0));
-        CHECK(num("plainI32") == doctest::Approx(8.0));
-        CHECK(num("plainU32") == doctest::Approx(6.0));
-        CHECK(num("abBuf") == doctest::Approx(10.0));
-        CHECK(num("zeroLenBuf") == doctest::Approx(0.0));
-        CHECK(num("omittedF32") == doctest::Approx(-1.0));
-        CHECK(num("nullF32") == doctest::Approx(-1.0));
-        CHECK(num("emptyF32") == doctest::Approx(0.0));
-        CHECK(num("detachedF32") == doctest::Approx(-1.0));
-        CHECK(num("detachedBuf") == doctest::Approx(-1.0));
-        CHECK(num("f32Len") == doctest::Approx(1.0));
-        CHECK(num("bufLen") == doctest::Approx(1.0));
-    };
-
-    // 1. Live Tier-2 JIT run.
-    {
-        bronze::eval::EvalOptions opts;
-        opts.filename = (root / "ta_fast.js").string();
-        auto res = bronze::eval::evalScript(src, opts);
-        INFO("jit thrown: " << bronze::embed::uncaughtReport(res.value));
-        REQUIRE(!res.thrown);
-        checkOut();
-    }
-
-    // 2. Harvest .tfb, build PGO AOT module, load & run.
-    const fs::path tfb = root / "ta.tfb";
-    {
-        bronze::eval::EvalOptions hOpts;
-        hOpts.filename = (root / "ta_fast.js").string();
-        hOpts.livesForProcess = true;
-        hOpts.harvestOutPath = tfb.string();
-        auto res = bronze::eval::evalScript(src, hOpts);
-        REQUIRE(!res.thrown);
-        bronze::embed::writeInlineCacheHarvests();
-        REQUIRE(fs::is_regular_file(tfb));
-    }
-
-    const fs::path modPath = root / ("ta_fast" + nativeModExt());
-    const fs::path recPath = root / "ta_fast.rec";
-    {
-        bronze::eval::EvalOptions aotOpts;
-        aotOpts.filename = (root / "ta_fast.js").string();
-        aotOpts.feedbackInPath = tfb.string();
-        auto built = bronze::eval::buildModule(src, aotOpts, modPath.string(), recPath.string());
-        INFO("built error: " << built.errorMessage);
-        REQUIRE(built.success);
-        CHECK(built.feedbackApplied);
-
-        auto loaded = bronze::eval::loadModule(src, aotOpts, recPath.string());
-        REQUIRE(loaded.ok);
-        auto res = bronze::eval::runModule(loaded, aotOpts);
-        REQUIRE(!res.thrown);
-        checkOut();
     }
 
     removeTempDir(root);
