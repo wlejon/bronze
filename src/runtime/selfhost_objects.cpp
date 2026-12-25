@@ -170,7 +170,7 @@ uint64_t bronze_sh_namespace(uint64_t nameBits, uint64_t membersBits) {
     const std::string name = textOf(nameBits);
     Rooted<Value> members{Value(membersBits)};
     Rooted<Value> proto{rtObjectPrototype()};
-    ObjectHeader* made = ObjectHeader::create(rtHeap(), rtArena(), rtNewRootShape(proto.get()));
+    ObjectHeader* made = ObjectHeader::create(rtHeap(), rtArena(), rtNewProgramRootShape(proto.get()));
     made->header.flags = HeapKind::Plain;
     Rooted<Value> out{Value::fromObject(made)};
     const uint64_t arg[1] = {members.get().rawBits()};

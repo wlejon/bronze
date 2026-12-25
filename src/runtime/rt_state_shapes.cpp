@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "abi/bronze_abi.h"
@@ -31,9 +32,14 @@ namespace bronze::runtime {
 struct ThreadShapeTables {
     std::vector<Shape*> rootShapes;
     std::vector<Shape*> userPrototypeShapes;
+    // The roots a program's functions, classes and prototype objects each have
+    // to themselves (rtNewProgramRootShape): held weakly as the user roots
+    // are, and never handed out for a prototype by `userProtoCache`.
+    std::vector<Shape*> programShapes;
     UserProtoShapeCache userProtoCache;
     RootIndexSet youngRootShapes;
     RootIndexSet youngUserPrototypeShapes;
+    RootIndexSet youngProgramShapes;
 };
 
 static constinit thread_local ThreadShapeTables* g_shapeTables = nullptr;
@@ -47,14 +53,16 @@ static uint64_t* prototypeSlot(Shape* root) noexcept {
     return reinterpret_cast<uint64_t*>(&root->prototype);
 }
 
+static void enter(std::vector<Shape*>& table, RootIndexSet& young, Shape* root) {
+    table.push_back(root);
+    gcShadeEdge(root->prototype);
+    if (gcHoldsYoung(root->prototype)) young.add(static_cast<uint32_t>(table.size() - 1));
+    rtShapeCellsNoteShape(root);
+}
+
 static void pushRootShape(Shape* root) {
     ThreadShapeTables& st = shapeTables();
-    st.rootShapes.push_back(root);
-    gcShadeEdge(root->prototype);
-    if (gcHoldsYoung(root->prototype)) {
-        st.youngRootShapes.add(static_cast<uint32_t>(st.rootShapes.size() - 1));
-    }
-    rtShapeCellsNoteShape(root);
+    enter(st.rootShapes, st.youngRootShapes, root);
 }
 
 static thread_local Shape* g_arrayShape = nullptr;
@@ -66,6 +74,7 @@ void rtForEachRootShape(const std::function<void(Shape*)>& fn) {
     if (ThreadShapeTables* st = g_shapeTables) {
         for (Shape* root : st->rootShapes) fn(root);
         for (Shape* root : st->userPrototypeShapes) fn(root);
+        for (Shape* root : st->programShapes) fn(root);
     }
     if (g_functionShape != nullptr) fn(g_functionShape);
     if (g_arrayShape != nullptr) fn(g_arrayShape);
@@ -76,6 +85,23 @@ Shape* rtNewRootShape(Value proto, uint32_t inlineSlots) {
     Shape* root = Shape::createRoot(rtArena(), proto, inlineSlots);
     pushRootShape(root);
     return root;
+}
+
+Shape* rtNewProgramRootShape(Value proto, uint32_t inlineSlots) {
+    if (proto.isPointer()) (void)rtHeap();
+    Shape* root = Shape::createRoot(rtArena(), proto, inlineSlots);
+    rtRegisterProgramRootShape(root);
+    return root;
+}
+
+void rtRegisterProgramRootShape(Shape* root) {
+    // Over null there is nothing to forward or to clear.
+    if (!root->prototype.isPointer()) {
+        rtShapeCellsNoteShape(root);
+        return;
+    }
+    ThreadShapeTables& st = shapeTables();
+    enter(st.programShapes, st.youngProgramShapes, root);
 }
 
 // Every root shape's prototype, strongly: they are the builtins' and are
@@ -142,11 +168,11 @@ static Shape* rootShapeForPrototype(Value proto, bool bare, uint32_t inlineSlots
     return root;
 }
 
-size_t rtUserPrototypeShapeCount() {
-    return g_shapeTables ? g_shapeTables->userPrototypeShapes.size() : 0;
+size_t rtWeakRootShapeCount() {
+    return g_shapeTables ? g_shapeTables->userPrototypeShapes.size() + g_shapeTables->programShapes.size() : 0;
 }
 
-// The prototype slots of the user root shapes. A minor collection holds them
+// The prototype slots of the user and the program root shapes. A minor collection holds them
 // strongly (an old object built on one is not rescanned by it, so its young
 // prototype has no other visit that would move it); a full collection holds
 // an old prototype weakly and clears a dead one's slot to undefined, and the
@@ -168,17 +194,21 @@ void rtVisitUserPrototypeShapes(brass::gc::Tracer& t) {
     ThreadShapeTables* st = g_shapeTables;
     if (!st) return;
     st->userProtoCache.invalidate();
-    auto slotAt = [st](uint32_t i) { return prototypeSlot(st->userPrototypeShapes[i]); };
     if (rtRootRemsetPass(t)) {
-        st->youngUserPrototypeShapes.visitMinor(t, slotAt);
+        st->youngUserPrototypeShapes.visitMinor(
+            t, [st](uint32_t i) { return prototypeSlot(st->userPrototypeShapes[i]); });
+        st->youngProgramShapes.visitMinor(
+            t, [st](uint32_t i) { return prototypeSlot(st->programShapes[i]); });
         return;
     }
     const bool full = t.purpose() == brass::gc::Tracer::Purpose::Full;
     const uint64_t cleared = Value::fromUndefined().rawBits();
-    for (Shape* root : st->userPrototypeShapes) {
-        auto* slot = prototypeSlot(root);
-        if (full && !gcHoldsYoung(root->prototype)) t.visit_weak(slot, cleared);
-        else t.visit(slot);
+    for (const auto* table : {&st->userPrototypeShapes, &st->programShapes}) {
+        for (Shape* root : *table) {
+            auto* slot = prototypeSlot(root);
+            if (full && !gcHoldsYoung(root->prototype)) t.visit_weak(slot, cleared);
+            else t.visit(slot);
+        }
     }
 }
 
@@ -187,13 +217,31 @@ void rtSweepUserPrototypeShapes() {
     ThreadShapeTables* st = g_shapeTables;
     if (!st) return;
     st->userProtoCache.invalidate();
-    std::erase_if(st->userPrototypeShapes, [](Shape* root) { return root->prototype.isUndefined(); });
-    // The erase shifted the indices the set holds. After a full collection
+    const brass::gc::Heap& gc = rtHeap().gc();
+    // The erase shifts the indices a set holds. After a full collection
     // nothing is young and the rebuild finds the set empty; it rebuilds rather
     // than clears so that it says so itself.
-    const brass::gc::Heap& gc = rtHeap().gc();
-    st->youngUserPrototypeShapes.rebuild(st->userPrototypeShapes.size(), [st, &gc](size_t i) {
-        return gc.holds_young(st->userPrototypeShapes[i]->prototype.rawBits());
+    auto sweep = [&gc](std::vector<Shape*>& table, RootIndexSet& young, auto done) {
+        std::erase_if(table, done);
+        young.rebuild(table.size(), [&](size_t i) {
+            return gc.holds_young(table[i]->prototype.rawBits());
+        });
+    };
+    sweep(st->userPrototypeShapes, st->youngUserPrototypeShapes,
+          [](Shape* root) { return root->prototype.isUndefined(); });
+    // A builtin's prototype never dies, and once old never moves: a program's
+    // root over one (each class's own prototype object's is) has nothing left
+    // to be told, and would stay in the table for good.
+    std::unordered_set<uint64_t> settled;
+    auto lasting = [&](Value proto) {
+        if (!gc.holds_young(proto.rawBits())) settled.insert(proto.rawBits());
+    };
+    for (const Shape* root : st->rootShapes) lasting(root->prototype);
+    // An array and a function have no root over theirs.
+    lasting(rtArrayPrototypeObjectIfBuilt());
+    lasting(rtFunctionPrototypeIfBuilt());
+    sweep(st->programShapes, st->youngProgramShapes, [&settled](Shape* root) {
+        return root->prototype.isUndefined() || settled.contains(root->prototype.rawBits());
     });
 }
 
@@ -284,10 +332,6 @@ bool rtIsPlainObjectRoot(const Shape* root) {
     return n <= Shape::kOverflowSlot && g_plainObjectShapes[n] == root;
 }
 
-void rtRegisterRootShape(Shape* shape) {
-    if (shape) pushRootShape(shape);
-}
-
 // ---- ABI pins ---------------------------------------------------------------
 //
 // Generated code open-codes the boxing constants and the object test of the
@@ -346,6 +390,7 @@ std::string rtShapeTablesRemsetCheck(const brass::gc::Heap& heap) {
     const Table tables[] = {
         {"the root shapes' prototypes", &st->rootShapes, &st->youngRootShapes},
         {"the user prototype shapes' prototypes", &st->userPrototypeShapes, &st->youngUserPrototypeShapes},
+        {"the program shapes' prototypes", &st->programShapes, &st->youngProgramShapes},
     };
     for (const Table& table : tables) {
         table.young->normalize();

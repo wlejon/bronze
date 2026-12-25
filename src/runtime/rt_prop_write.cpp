@@ -393,7 +393,7 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
         // no instance shape (`new fn()` falls back to %Object.prototype% per
         // ECMA-262 10.1.13).
         if (valVal.isObject()) {
-            fn->instance_shape = rtNewRootShape(valVal, rtInstanceInlineSlots(fn));
+            fn->instance_shape = rtNewProgramRootShape(valVal, rtInstanceInlineSlots(fn));
         } else {
             fn->instance_shape = nullptr;
             fn->construct_vetted = false;

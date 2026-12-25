@@ -48,6 +48,14 @@ NonMovingArena& rtArena();
 // its tree have `inlineSlots` inline slots (Shape::createRoot).
 Shape* rtNewRootShape(Value proto, uint32_t inlineSlots = BRONZE_ABI_OBJ_INLINE_SLOTS);
 
+// A root shape one of a program's functions, classes or prototype objects has to
+// itself. The collector holds its prototype weakly: an object of the shape keeps
+// it alive, as does the function it is the `prototype` of, so a class nothing
+// names any more goes, and with a page's realm its classes. A root the runtime
+// itself keeps a pointer to is an rtNewRootShape one.
+Shape* rtNewProgramRootShape(Value proto, uint32_t inlineSlots = BRONZE_ABI_OBJ_INLINE_SLOTS);
+void rtRegisterProgramRootShape(Shape* root);
+
 // The root shape for objects whose prototype is `proto`, memoized on the
 // prototype's identity. `Object.create(p)` in a loop must not mint a hidden
 // class per object — every one of them would be a shape no inline cache had
@@ -65,8 +73,8 @@ Shape* rtInstanceRootShapeForPrototype(Value proto, uint32_t inlineSlots);
 // a function takes when its named properties inherit through `proto` — an
 // array subclass instance's, a derived class constructor's.
 Shape* rtBareRootShapeForPrototype(Value proto);
-size_t rtUserPrototypeShapeCount();
-// Every root shape of this thread: the builtins' and the user prototypes'.
+size_t rtWeakRootShapeCount();
+// Every root shape of this thread: the builtins', the user prototypes', the program's.
 void rtForEachRootShape(const std::function<void(Shape*)>& fn);
 
 // The shapes the kinds that are no plain object start at (heap.h
@@ -84,7 +92,6 @@ Shape* rtNamespaceShape();
 // seeing both would miss its inline cache every time.
 Shape* rtPlainObjectShape();
 Shape* rtCurrentPlainObjectShape();
-void rtRegisterRootShape(Shape* shape);
 
 // The same root for a literal whose objects have `inlineSlots` inline slots
 // (clamped as Shape::clampInlineSlots does): one per capacity, so literals of

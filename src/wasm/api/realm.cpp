@@ -108,7 +108,7 @@ StringHeader* arenaString(std::string_view text) {
 }
 
 Value newObject(Rooted<Value>& prototype) {
-    ObjectHeader* made = ObjectHeader::create(rtHeap(), rtArena(), runtime::rtNewRootShape(prototype.get()));
+    ObjectHeader* made = ObjectHeader::create(rtHeap(), rtArena(), runtime::rtNewProgramRootShape(prototype.get()));
     made->header.flags = HeapKind::Plain;
     return Value::fromObject(made);
 }
@@ -124,7 +124,7 @@ Value makeConstructor(bronze_fn_code code, const char* name, uint32_t length, Ro
     fn->length = length;
     fn->prototype = prototype.get();
     fn->prototype_readonly = true;
-    fn->instance_shape = runtime::rtNewRootShape(prototype.get());
+    fn->instance_shape = runtime::rtNewProgramRootShape(prototype.get());
     Rooted<Value> constructor{Value::fromObject(fn)};
     define(prototype, "constructor", constructor, /*enumerable=*/false);
     return constructor.get();

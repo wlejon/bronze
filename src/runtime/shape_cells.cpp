@@ -136,8 +136,15 @@ bool keyIs(const ShapeTransition& t, const std::string& spelled) {
     const StringHeader* s = t.key.string();
     if (s == nullptr) return false;
     const char mark = t.accessor ? '&' : !t.writable ? '!' : t.repr == SlotRepr::Double ? '%' : '\0';
-    if (mark == '\0') return rtUtf8Chars(s) == spelled;
-    return !spelled.empty() && spelled.front() == mark && rtUtf8Chars(s) == std::string_view(spelled).substr(1);
+    std::string_view key = spelled;
+    if (mark != '\0') {
+        if (key.empty() || key.front() != mark) return false;
+        key.remove_prefix(1);
+    }
+    // No character takes less than a byte, so a longer key cannot be it: most
+    // of the edges asked about end here, without a string made of them.
+    if (s->getLength() > key.size()) return false;
+    return rtUtf8Chars(s) == key;
 }
 
 // The eligible shape under `root` whose keys are `keys[at..]` added in order
@@ -360,6 +367,11 @@ extern "C" void bronze_register_shape_cells(uint64_t* cells, const uint8_t* keys
             bool named = false;
             for (uint32_t i = 0; i < count; ++i) {
                 if (!open[i] || cells[i] != 0 || root->inline_slots != parsed[i].inlineSlots) continue;
+                // The keys first: a thread has tens of thousands of roots (a
+                // thousand and more for each realm), nearly all without such a
+                // shape, and a prototype's name takes a walk and a string.
+                const Shape* found = descend(root, parsed[i].keys, 0);
+                if (found == nullptr) continue;
                 if (!named) {
                     // The root's own name, `<prototype>[#N]{}`, less its braces.
                     rootName = typeFeedbackShapeName(root, protoNames);
@@ -370,8 +382,7 @@ extern "C" void bronze_register_shape_cells(uint64_t* cells, const uint8_t* keys
                     }
                     named = true;
                 }
-                if (rootName != parsed[i].proto) continue;
-                if (const Shape* found = descend(root, parsed[i].keys, 0)) fill(&cells[i], found);
+                if (rootName == parsed[i].proto) fill(&cells[i], found);
             }
         });
     }

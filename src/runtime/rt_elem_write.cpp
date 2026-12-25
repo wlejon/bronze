@@ -453,7 +453,7 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
             fn->prototype = val.get();
             fn->prototype_assigned = true;
             if (val.get().isObject()) {
-                fn->instance_shape = rtNewRootShape(val.get(), rtInstanceInlineSlots(fn));
+                fn->instance_shape = rtNewProgramRootShape(val.get(), rtInstanceInlineSlots(fn));
             } else {
                 fn->instance_shape = nullptr;
                 fn->construct_vetted = false;

@@ -140,7 +140,7 @@ void Shape::markObjectAsPrototype(NonMovingArena& arena, ObjectHeader* obj) {
     // The object keeps its storage, so its new root keeps the capacity.
     fresh->copyInlineSlots(protoShape);
     fresh->used_as_prototype = true;
-    runtime::rtRegisterRootShape(fresh);
+    runtime::rtRegisterProgramRootShape(fresh);
     runtime::noteShapeLeave(protoShape, fresh, ShapeLeave::BecomePrototype);
     obj->shape = fresh;
 }

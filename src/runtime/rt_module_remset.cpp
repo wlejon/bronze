@@ -15,28 +15,34 @@ namespace {
 
 uint64_t* cellWord(Value* cell) noexcept { return reinterpret_cast<uint64_t*>(cell); }
 
-void rebuildRanges(ThreadModuleState& s) {
-    s.rememberedRanges.clear();
-    auto add = [&s](const void* begin, size_t bytes) {
-        const auto lo = reinterpret_cast<uintptr_t>(begin);
-        s.rememberedRanges.emplace_back(lo, lo + bytes);
-    };
-    for (const auto& span : s.moduleRememberedCells) add(span.cells, span.count * sizeof(Value));
-    for (const auto& span : s.globalCacheSpans) add(span.cells, span.count * sizeof(Value));
-    for (const auto& span : s.moduleFnSlots) add(span.cells, span.count * sizeof(FnSingletonSlot));
-    std::sort(s.rememberedRanges.begin(), s.rememberedRanges.end());
-    s.rememberedRangesStale = false;
+// Takes the ranges added since the last ask in among the sorted ones, and the
+// dropped ones, left empty, out. A program has tens of thousands of ranges and
+// a realm registers some fifty modules, each asked about before the next: only
+// what is new is sorted.
+void settleRanges(ThreadModuleState& s) {
+    if (s.addedRanges.empty()) return;
+    auto& ranges = s.rememberedRanges;
+    std::erase_if(ranges, [](const ModuleCellRange& r) { return r.first == r.second; });
+    std::sort(s.addedRanges.begin(), s.addedRanges.end());
+    const auto old = static_cast<std::ptrdiff_t>(ranges.size());
+    ranges.insert(ranges.end(), s.addedRanges.begin(), s.addedRanges.end());
+    std::inplace_merge(ranges.begin(), ranges.begin() + old, ranges.end());
+    s.addedRanges.clear();
+}
+
+// Whether `cell` lies in one of `ranges` (sorted). The one to look at is the last
+// that starts at or below the cell, since spans never overlap.
+bool inRanges(const std::vector<ModuleCellRange>& ranges, const uint64_t* cell) {
+    const auto a = reinterpret_cast<uintptr_t>(cell);
+    auto it = std::upper_bound(ranges.begin(), ranges.end(), std::make_pair(a, UINTPTR_MAX));
+    if (it == ranges.begin()) return false;
+    --it;
+    return a >= it->first && a < it->second;
 }
 
 bool inRememberedSpan(ThreadModuleState& s, const uint64_t* cell) {
-    if (s.rememberedRangesStale) rebuildRanges(s);
-    const auto a = reinterpret_cast<uintptr_t>(cell);
-    // The last range starting at or below the cell: spans never overlap.
-    auto it = std::upper_bound(s.rememberedRanges.begin(), s.rememberedRanges.end(),
-                               std::make_pair(a, UINTPTR_MAX));
-    if (it == s.rememberedRanges.begin()) return false;
-    --it;
-    return a >= it->first && a < it->second;
+    settleRanges(s);
+    return inRanges(s.rememberedRanges, cell);
 }
 
 }  // namespace
@@ -55,14 +61,14 @@ void moduleTablesVisitMinor(ThreadModuleState& s, brass::gc::Tracer& t) {
 }
 
 void moduleRemsetSpanAdded(ThreadModuleState& s, const ModuleSpan<Value>& span) {
-    s.rememberedRangesStale = true;
+    s.addedRanges.push_back(moduleSpanRange(span));
     for (uint64_t i = 0; i < span.count; ++i) {
         if (gcHoldsYoung(span.cells[i])) s.youngCells.add(cellWord(&span.cells[i]));
     }
 }
 
 void moduleRemsetFnSlotsAdded(ThreadModuleState& s, const ModuleSpan<FnSingletonSlot>& span) {
-    s.rememberedRangesStale = true;
+    s.addedRanges.push_back(moduleSpanRange(span));
     for (uint64_t i = 0; i < span.count; ++i) {
         if (span.cells[i].code && gcHoldsYoung(span.cells[i].value)) {
             s.youngCells.add(cellWord(&span.cells[i].value));
@@ -70,9 +76,17 @@ void moduleRemsetFnSlotsAdded(ThreadModuleState& s, const ModuleSpan<FnSingleton
     }
 }
 
-void moduleRemsetSpansDropped(ThreadModuleState& s) {
-    rebuildRanges(s);
-    s.youngCells.retainIf([&s](uint64_t* cell) { return inRememberedSpan(s, cell); });
+void moduleRemsetSpansDropped(ThreadModuleState& s, std::vector<ModuleCellRange> dropped) {
+    if (dropped.empty()) return;
+    settleRanges(s);
+    std::sort(dropped.begin(), dropped.end());
+    // Emptied where they stand, which keeps the order; the next ranges added
+    // take them out, before their memory can be another span's.
+    for (const ModuleCellRange& r : dropped) {
+        auto it = std::lower_bound(s.rememberedRanges.begin(), s.rememberedRanges.end(), r);
+        if (it != s.rememberedRanges.end() && *it == r) it->second = it->first;
+    }
+    s.youngCells.retainIf([&dropped](uint64_t* cell) { return !inRanges(dropped, cell); });
 }
 
 void moduleRemsetSingletonsChanged(ThreadModuleState& s) {

@@ -36,6 +36,7 @@ bronze_add_module(eval
         gc_rooting_tests.cpp
         profiler_loader_tests.cpp
         threads_ending_tests.cpp
+        realm_end_tests.cpp
         selfhosted_objects_tests.cpp
         debug_tests.cpp
         debug_report_tests.cpp

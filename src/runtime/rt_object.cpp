@@ -161,11 +161,11 @@ void rtEnsureFunctionPrototype(Rooted<Value>& fnVal) {
         const bool shareUserRoot = live->native_base == 0 && !live->prototype_readonly;
         live->instance_shape = shareUserRoot
                                    ? rtInstanceRootShapeForPrototype(proto.get(), rtInstanceInlineSlots(live))
-                                   : rtNewRootShape(proto.get(), rtInstanceInlineSlots(live));
+                                   : rtNewProgramRootShape(proto.get(), rtInstanceInlineSlots(live));
         return;
     }
 
-    Shape* protoShape = rtNewRootShape(rtObjectPrototype(), rtPrototypeInlineSlots(fn));
+    Shape* protoShape = rtNewProgramRootShape(rtObjectPrototype(), rtPrototypeInlineSlots(fn));
     protoShape->used_as_prototype = true;
     ObjectHeader* proto = ObjectHeader::create(rtHeap(), rtArena(), protoShape);
     proto->header.flags = HeapKind::Plain;
@@ -459,7 +459,7 @@ void bronze_class_extends(uint64_t derivedBits, uint64_t baseBits) {
     if (baseVal.isNull()) {
         ObjectHeader* proto = ObjectHeader::create(
             rtHeap(), rtArena(),
-            rtNewRootShape(Value::fromNull(), rtPrototypeInlineSlots(derived.get().asObject<FunctionHeader>())));
+            rtNewProgramRootShape(Value::fromNull(), rtPrototypeInlineSlots(derived.get().asObject<FunctionHeader>())));
         proto->header.flags = HeapKind::Plain;
         Rooted<Value> protoRoot{Value::fromObject(proto)};
         FunctionHeader* fn = derived.get().asObject<FunctionHeader>();
@@ -496,7 +496,7 @@ void bronze_class_extends(uint64_t derivedBits, uint64_t baseBits) {
         }
         ObjectHeader* proto = ObjectHeader::create(
             rtHeap(), rtArena(),
-            rtNewRootShape(protoParent.get(), rtPrototypeInlineSlots(derived.get().asObject<FunctionHeader>())));
+            rtNewProgramRootShape(protoParent.get(), rtPrototypeInlineSlots(derived.get().asObject<FunctionHeader>())));
         proto->header.flags = HeapKind::Plain;
         Rooted<Value> protoRoot{Value::fromObject(proto)};
         Shape* staticsRoot = rtBareRootShapeForPrototype(base.get());
@@ -547,7 +547,7 @@ void bronze_class_extends(uint64_t derivedBits, uint64_t baseBits) {
     if (!baseProto.get().isObject()) baseProto.set(Value::fromNull());
     ObjectHeader* proto = ObjectHeader::create(
         rtHeap(), rtArena(),
-        rtNewRootShape(baseProto.get(), rtPrototypeInlineSlots(derived.get().asObject<FunctionHeader>())));
+        rtNewProgramRootShape(baseProto.get(), rtPrototypeInlineSlots(derived.get().asObject<FunctionHeader>())));
     proto->header.flags = HeapKind::Plain;
     Rooted<Value> protoRoot{Value::fromObject(proto)};
 
@@ -562,7 +562,7 @@ void bronze_class_extends(uint64_t derivedBits, uint64_t baseBits) {
     // allocates exotic objects, which keep the default inline slots.
     fn->instance_shape = (fn->native_base == 0)
                              ? rtInstanceRootShapeForPrototype(protoRoot.get(), rtInstanceInlineSlots(fn))
-                             : rtNewRootShape(protoRoot.get(), rtInstanceInlineSlots(fn));
+                             : rtNewProgramRootShape(protoRoot.get(), rtInstanceInlineSlots(fn));
     // 15.7.14 step 6: the derived constructor's own [[Prototype]] IS the base
     // constructor. The statics root above is what makes an inherited static
     // RESOLVE; this is what makes `Object.getPrototypeOf(D)` say so, and the
@@ -743,7 +743,7 @@ uint64_t bronze_construct(uint64_t fnBits, uint32_t argc, const uint64_t* argvBi
         // ECMA-262 10.1.13 OrdinaryCreateFromConstructor: a non-object
         // `.prototype` falls back to %Object.prototype% without vetting inline
         // construction on null `instance_shape`.
-        instanceShape = rtNewRootShape(rtObjectPrototype(), rtInstanceInlineSlots(fn));
+        instanceShape = rtNewProgramRootShape(rtObjectPrototype(), rtInstanceInlineSlots(fn));
     }
     ObjectHeader* instance = ObjectHeader::create(rtHeap(), rtArena(), instanceShape);
     instance->header.flags = HeapKind::Plain;

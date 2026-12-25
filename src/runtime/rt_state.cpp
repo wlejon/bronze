@@ -213,6 +213,22 @@ void rtInvalidateModuleFnSlots() {
     });
 }
 
+// Drops the remembered spans `gone` accepts, and what the remembered set holds
+// of them.
+template <typename Gone>
+static void dropRememberedSpans(ThreadModuleState& s, Gone gone) {
+    std::vector<ModuleCellRange> dropped;
+    auto take = [&](const auto& sp) {
+        if (!gone(sp)) return false;
+        dropped.push_back(moduleSpanRange(sp));
+        return true;
+    };
+    std::erase_if(s.moduleRememberedCells, take);
+    std::erase_if(s.moduleFnSlots, take);
+    std::erase_if(s.globalCacheSpans, take);
+    moduleRemsetSpansDropped(s, std::move(dropped));
+}
+
 void rtDropModuleCellsWithin(const void* begin, size_t size) {
     if (begin && size != 0) rtIcHotDropWithin(begin, size);
     rtShapeCellsDropWithin(begin, size);
@@ -226,12 +242,7 @@ void rtDropModuleCellsWithin(const void* begin, size_t size) {
         return a >= lo && a < hi;
     };
     std::erase_if(s.moduleValueCells, [&](const ModuleSpan<Value>& sp) { return within(sp.cells); });
-    std::erase_if(s.moduleRememberedCells,
-                  [&](const ModuleSpan<Value>& sp) { return within(sp.cells); });
-    std::erase_if(s.moduleFnSlots,
-                  [&](const ModuleSpan<FnSingletonSlot>& sp) { return within(sp.cells); });
-    std::erase_if(s.globalCacheSpans, [&](const ModuleSpan<Value>& sp) { return within(sp.cells); });
-    moduleRemsetSpansDropped(s);
+    dropRememberedSpans(s, [&](const auto& sp) { return within(sp.cells); });
 }
 
 void rtDropRealmFunctionSingletons(uint32_t realmSlot) {
@@ -303,13 +314,7 @@ static void dropModuleSpansAndSingletons(ThreadModuleState& s, uint64_t epoch) {
     }
     std::erase_if(s.moduleValueCells,
                   [epoch](const ModuleSpan<Value>& sp) { return sp.epoch == epoch; });
-    std::erase_if(s.moduleRememberedCells,
-                  [epoch](const ModuleSpan<Value>& sp) { return sp.epoch == epoch; });
-    std::erase_if(s.moduleFnSlots,
-                  [epoch](const ModuleSpan<FnSingletonSlot>& sp) { return sp.epoch == epoch; });
-    std::erase_if(s.globalCacheSpans,
-                  [epoch](const ModuleSpan<Value>& sp) { return sp.epoch == epoch; });
-    moduleRemsetSpansDropped(s);
+    dropRememberedSpans(s, [epoch](const auto& sp) { return sp.epoch == epoch; });
     moduleRemsetSingletonsChanged(s);
     rtDropModuleFnSources(epoch);
 }

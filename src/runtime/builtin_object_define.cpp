@@ -591,7 +591,7 @@ static bool applyFunctionDescriptor(Rooted<Value>& self, PropertyKey name,
         fn->prototype = value.get();
         fn->prototype_assigned = true;
         if (value.get().isObject()) {
-            fn->instance_shape = rtNewRootShape(value.get(), rtInstanceInlineSlots(fn));
+            fn->instance_shape = rtNewProgramRootShape(value.get(), rtInstanceInlineSlots(fn));
         } else {
             fn->instance_shape = nullptr;
             fn->construct_vetted = false;

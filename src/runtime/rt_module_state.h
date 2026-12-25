@@ -64,6 +64,14 @@ struct ModuleSpan {
     uint64_t epoch;
 };
 
+// The addresses a span takes, from the first to the one after the last.
+using ModuleCellRange = std::pair<uintptr_t, uintptr_t>;
+template <typename Cell>
+ModuleCellRange moduleSpanRange(const ModuleSpan<Cell>& span) noexcept {
+    const auto lo = reinterpret_cast<uintptr_t>(span.cells);
+    return {lo, lo + static_cast<size_t>(span.count) * sizeof(Cell)};
+}
+
 struct DynamicModule {
     uint64_t epoch{0};
     std::shared_ptr<void> owner;
@@ -103,10 +111,10 @@ struct ThreadModuleState {
     RootIndexSet youngSingletons;
     // The remembered spans' address ranges, sorted, so a writer handed a bare
     // cell pointer can tell a registered cell from any other word (a stack
-    // scratch site, a site no module registered). Rebuilt on the first ask
-    // after a span is registered or dropped.
-    std::vector<std::pair<uintptr_t, uintptr_t>> rememberedRanges;
-    bool rememberedRangesStale = true;
+    // scratch site, a site no module registered). `addedRanges` are those of
+    // the spans registered since the last ask, which takes them in.
+    std::vector<ModuleCellRange> rememberedRanges;
+    std::vector<ModuleCellRange> addedRanges;
 };
 
 // rt_module_remset.cpp: the module tables' remembered sets.
@@ -116,12 +124,12 @@ struct ThreadModuleState {
 void moduleTablesVisitMinor(ThreadModuleState& s, brass::gc::Tracer& t);
 // After a remembered span is registered: its cells that already hold a young
 // reference go on the set (a module's data is fresh at its init, so this
-// normally finds none), and the range index is rebuilt at its next use.
+// normally finds none), and the range index takes it in at its next use.
 void moduleRemsetSpanAdded(ThreadModuleState& s, const ModuleSpan<Value>& span);
 void moduleRemsetFnSlotsAdded(ThreadModuleState& s, const ModuleSpan<FnSingletonSlot>& span);
-// After spans are dropped (their memory may be freed next): every
-// remembered cell outside the remaining spans leaves the set.
-void moduleRemsetSpansDropped(ThreadModuleState& s);
+// After remembered spans are dropped (their memory may be freed next), with
+// their ranges: every cell in them leaves the set.
+void moduleRemsetSpansDropped(ThreadModuleState& s, std::vector<ModuleCellRange> dropped);
 // After function singletons are erased (indices shift): the set rebuilt.
 void moduleRemsetSingletonsChanged(ThreadModuleState& s);
 // A cell written by a runtime writer: on the set if it now holds a young
