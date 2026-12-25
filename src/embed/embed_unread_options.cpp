@@ -51,8 +51,7 @@ std::set<std::string>& told() {
 
 }  // namespace
 
-// The objects one call was given. The Values are in the frame of callWatched,
-// which the collector reads and so leaves where they are.
+// The objects one call was given, which `watched` roots.
 struct OptionWatch {
     static constexpr int kMost = 16;
     Value objects[kMost];
@@ -116,6 +115,8 @@ void watched(const std::string& name, std::span<const Value> args, Call&& call) 
     std::vector<UnreadOptions> found;
     {
         OptionWatch watch;
+        ShadowStackFrame frame;
+        frame.rootSpan(watch.objects, OptionWatch::kMost);
         for (Value v : args) watch.add(v, "");
         call();
         for (int i = 0; i < watch.count; ++i) {

@@ -137,8 +137,8 @@ const char* receiverKindName(Value v) {
 const char* keyKindName(Value k) {
     if (k.isNumber()) {
         const double d = k.asNumber();
-        const uint32_t u = static_cast<uint32_t>(d);
-        const bool index = d >= 0.0 && d <= 4294967294.0 && static_cast<double>(u) == d;
+        const uint32_t u = d >= 0.0 && d <= 4294967294.0 ? static_cast<uint32_t>(d) : 0;
+        const bool index = d >= 0.0 && static_cast<double>(u) == d;
         return index ? "num-index" : "num-nonindex";
     }
     if (k.isString()) return "string";

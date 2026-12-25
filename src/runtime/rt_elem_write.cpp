@@ -167,8 +167,8 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
     // Fast path: numeric index write on an Array or TypedArray without side-effects.
     if (objVal.isObject() && idxBits <= kNumberMaxBits) {
         const double d = std::bit_cast<double>(idxBits);
-        const uint32_t idx = static_cast<uint32_t>(d);
-        if (d >= 0.0 && static_cast<double>(idx) == d && d <= 4294967294.0) {
+        const uint32_t idx = d >= 0.0 && d <= 4294967294.0 ? static_cast<uint32_t>(d) : 0;
+        if (d >= 0.0 && static_cast<double>(idx) == d) {
             HeapObjectHeader* hdr = objVal.asObject<HeapObjectHeader>();
             if (hdr->flags == HeapKind::Array) {
                 auto* arr = reinterpret_cast<ArrayHeader*>(hdr);
