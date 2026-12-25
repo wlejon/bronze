@@ -145,6 +145,8 @@ bool rtResolveBuiltinGlobal(const std::string& keyStr, Value& out) {
     } else if (Value moduleIntrinsic = rtModuleRegistryIntrinsic(keyStr);
                moduleIntrinsic.isObject()) {
         out = moduleIntrinsic;
+    } else if (Value scopeIntrinsic = rtScriptScopeIntrinsic(keyStr); scopeIntrinsic.isObject()) {
+        out = scopeIntrinsic;
     } else {
         return false;
     }
@@ -220,6 +222,7 @@ extern "C" uint64_t bronze_global_get_name(const char* name) {
         return rtGlobalThisObject().rawBits();
     }
     Value host = Value::fromUndefined();
+    if (bool constant = false; rtScriptScopeRead(name, host, constant)) return host.rawBits();
     if (rtHostGlobalLookup(name, host)) {
         return host.rawBits();
     }
@@ -246,6 +249,10 @@ extern "C" void bronze_put_unresolved(uint64_t nameBits, uint64_t valBits, bool 
     if (rtCachedGlobalWrite(Value(nameBits), Value(valBits))) return;
     Rooted<Value> name{Value(nameBits)};
     Rooted<Value> val{Value(valBits)};
+    // The scripts' own `let`s and `const`s come before the object's properties.
+    if (!rtCurrentRealm()->scriptScope().empty() &&
+        rtScriptScopeWrite(rtUtf8Chars(name.get().asString<StringHeader>()), val.get()))
+        return;
     Rooted<Value> glob{rtGlobalThisObject()};
     if (strict) {
         const std::string text = rtAsciiChars(name.get().asString<StringHeader>());

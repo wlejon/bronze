@@ -339,7 +339,8 @@ BRONZE_EMBED_API void unloadModule(ModuleHandle module);
 // module namespaces earlier units published so later units bind them. A host
 // reloading its page in the same realm calls this alongside unloadModule, so
 // the reloaded page compiles and evaluates its modules afresh rather than
-// binding the previous page's instances.
+// binding the previous page's instances. What the realm's classic scripts
+// declared with `let`, `const` and `class` (runtime/script_scope.h) goes too.
 BRONZE_EMBED_API void clearModuleRegistry();
 BRONZE_EMBED_API bool invalidateModuleRegistryEntry(const std::string& path);
 BRONZE_EMBED_API bool lookupModuleRegistryEntry(const std::string& path, Value& out);

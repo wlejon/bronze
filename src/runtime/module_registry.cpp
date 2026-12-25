@@ -104,6 +104,9 @@ bool rtModuleRegistryInvalidate(const std::string& path) {
 void rtModuleRegistryClear() {
     Realm* realm = rtCurrentRealm();
     if (realm) realm->moduleRegistry().clear();
+    // The old page's scripts go with its modules: the new one declares the
+    // same names again.
+    rtScriptScopeClear();
 }
 
 std::vector<std::string> rtModuleRegistryPaths() {

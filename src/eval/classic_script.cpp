@@ -17,7 +17,8 @@
 //     CreateGlobalVarBinding with D false); functions first, so a var of a
 //     function's name finds it.
 // Each `var` declarator becomes the assignment of its initializer, or nothing.
-// `let`, `const` and `class` are untouched: the unit's own bindings.
+// `let`, `const` and `class` stay the unit's own bindings, and are told to the
+// realm's script scope (script_scope.cpp), where other units find them.
 
 #include <memory>
 #include <string>
@@ -25,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "ast/assigned.h"
 #include "eval/eval_internal.h"
 
 namespace bronze::eval::detail {
@@ -272,11 +274,15 @@ bool isMarker(const ast::Stmt* s, const std::string& marker) {
 
 // One script: its statements, its declarations ahead of them.
 void instantiateScript(std::vector<ast::StmtPtr>& script, std::vector<ast::StmtPtr>& out,
-                       Span at) {
+                       const std::unordered_set<std::string>& reassigned, Span at) {
     std::vector<ast::StmtPtr> functions;
+    std::vector<std::string> varNames, lexical;
     VarRewriter vars;
     std::vector<ast::StmtPtr> body;
     for (auto& s : script) {
+        for (std::string& n : lexicalNames(*s)) lexical.push_back(std::move(n));
+        if (const auto* fd = dynamic_cast<const ast::FunctionDecl*>(s.get()); fd && !fd->name.empty())
+            varNames.push_back(fd->name);
         if (auto* fd = dynamic_cast<ast::FunctionDecl*>(s.get()); fd && !fd->name.empty()) {
             // A later declaration of one name replaces an earlier one
             // (16.1.7 step 10 keeps the last), and defining both in order
@@ -287,6 +293,9 @@ void instantiateScript(std::vector<ast::StmtPtr>& script, std::vector<ast::StmtP
         vars.stmt(s);
         body.push_back(std::move(s));
     }
+    varNames.insert(varNames.end(), vars.names.begin(), vars.names.end());
+    if (!lexical.empty() || !varNames.empty()) out.push_back(declareScriptNames(lexical, varNames, at));
+    if (!lexical.empty()) publishScriptNames(body, reassigned);
     for (auto& f : functions) out.push_back(std::move(f));
     for (const auto& n : vars.names) out.push_back(declareGlobalVar(n, at));
     for (auto& s : body) out.push_back(std::move(s));
@@ -295,12 +304,13 @@ void instantiateScript(std::vector<ast::StmtPtr>& script, std::vector<ast::StmtP
 }  // namespace
 
 void instantiateClassicScripts(ast::Module& astModule, const std::string& marker) {
+    const std::unordered_set<std::string> reassigned = ast::getDeeplyReboundNames(astModule.body);
     std::vector<ast::StmtPtr> out;
     std::vector<ast::StmtPtr> script;
     Span at = astModule.span;
     for (auto& s : astModule.body) {
         if (isMarker(s.get(), marker)) {
-            instantiateScript(script, out, at);
+            instantiateScript(script, out, reassigned, at);
             script.clear();
             at = s->span;
             out.push_back(std::move(s));
@@ -308,7 +318,7 @@ void instantiateClassicScripts(ast::Module& astModule, const std::string& marker
         }
         script.push_back(std::move(s));
     }
-    instantiateScript(script, out, at);
+    instantiateScript(script, out, reassigned, at);
     astModule.body = std::move(out);
 }
 
