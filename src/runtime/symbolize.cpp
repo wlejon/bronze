@@ -44,9 +44,33 @@ bool ensureSymInit() {
         // run at exit, when app.dll and the runtime are still mapped (bro
         // never FreeLibrary's a compiled app), so their PDBs sitting beside
         // them resolve compiled-JS and runtime frames alike.
-        ok = ::SymInitialize(::GetCurrentProcess(), nullptr, TRUE) != FALSE;
+        // They are looked for there first: left to itself dbghelp takes the
+        // path written into the image, which for a copy of a build is the
+        // build's own, perhaps being linked again just now.
+        char dir[MAX_PATH] = {0};
+        const DWORD n = ::GetModuleFileNameA(nullptr, dir, MAX_PATH);
+        char* slash = n > 0 && n < MAX_PATH ? std::strrchr(dir, '\\') : nullptr;
+        if (slash) *slash = 0;
+        ok = ::SymInitialize(::GetCurrentProcess(), slash ? dir : nullptr, TRUE) != FALSE;
     }
     return ok;
+}
+
+// SymFromAddr, whose reader of PDBs faults on one that is cut short or being
+// written: such a pc has no name.
+bool symbolAt(DWORD64 pc, SYMBOL_INFO* sym) {
+    DWORD64 disp = 0;
+#ifdef _MSC_VER
+    __try {
+        return ::SymFromAddr(::GetCurrentProcess(), pc, &disp, sym) != FALSE;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION || GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR
+                    ? EXCEPTION_EXECUTE_HANDLER
+                    : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+#else
+    return ::SymFromAddr(::GetCurrentProcess(), pc, &disp, sym) != FALSE;
+#endif
 }
 
 // Whether `path` lies under the Windows directory (a system DLL).
@@ -186,8 +210,7 @@ void symbolizePc(uint64_t pc, SymbolizedPc& out) {
     auto* sym = reinterpret_cast<SYMBOL_INFO*>(buf);
     sym->SizeOfStruct = sizeof(SYMBOL_INFO);
     sym->MaxNameLen = 511;
-    DWORD64 disp = 0;
-    const bool found = ::SymFromAddr(::GetCurrentProcess(), static_cast<DWORD64>(pc), &disp, sym) != FALSE;
+    const bool found = symbolAt(static_cast<DWORD64>(pc), sym);
     IMAGEHLP_MODULE64 modInfo{};
     modInfo.SizeOfStruct = sizeof(modInfo);
     bool exportsOnly = false;
