@@ -358,6 +358,12 @@ BufferView decodeBufferView(Value v) noexcept {
         const uint8_t* ptr = buf->data();
         return BufferView{ptr ? ptr : &kEmptyBufferSentinel, static_cast<size_t>(buf->byteLength), 1u};
     }
+    if (hdr->flags == HeapKind::DataView) {
+        auto* view = reinterpret_cast<DataViewHeader*>(hdr);
+        if (view->isOutOfBounds()) return {};
+        const size_t length = view->trackedByteLength();
+        return BufferView{length ? view->bytes() : &kEmptyBufferSentinel, length, 1u};
+    }
     return {};
 }
 
