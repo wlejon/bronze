@@ -468,22 +468,28 @@ void stackBounds(pthread_t pt, uint64_t& lo, uint64_t& hi) {
 }
 
 struct LinuxSampleRequest {
-    std::atomic<uint64_t> targetTid{0};
     uint64_t stackLo = 0;
     uint64_t stackHi = 0;
     brass::FastFrame* const* topSlot = nullptr;
     Raw* raw = nullptr;
-    // 0 = idle, 1 = armed, 2 = in_handler, 3 = done
-    std::atomic<int> state{0};
+    // Whom it asks and how far it is, in one word: a thread that was held up
+    // on its way into the handler until the sampler gave up on it must not
+    // take the request that has since gone to another, whose frames it would
+    // read while they run.
+    enum Stage : uint64_t { kIdle, kArmed, kInHandler, kDone };
+    static uint64_t word(uint64_t tid, Stage stage) { return tid << 2 | stage; }
+    std::atomic<uint64_t> state{kIdle};
 };
 
 LinuxSampleRequest g_linuxReq;
 
 void sigprofHandler(int, siginfo_t*, void* uctx) {
     const uint64_t myTid = static_cast<uint64_t>(::syscall(SYS_gettid));
-    if (g_linuxReq.targetTid.load(std::memory_order_acquire) != myTid) return;
-    int expected = 1;
-    if (!g_linuxReq.state.compare_exchange_strong(expected, 2, std::memory_order_acq_rel)) return;
+    uint64_t expected = LinuxSampleRequest::word(myTid, LinuxSampleRequest::kArmed);
+    if (!g_linuxReq.state.compare_exchange_strong(expected, LinuxSampleRequest::word(myTid, LinuxSampleRequest::kInHandler),
+                                                  std::memory_order_acq_rel)) {
+        return;
+    }
 
     auto* uc = static_cast<ucontext_t*>(uctx);
     sampling::LinuxX64Context ctx;
@@ -509,7 +515,7 @@ void sigprofHandler(int, siginfo_t*, void* uctx) {
                                                               kMaxInterp));
         }
     }
-    g_linuxReq.state.store(3, std::memory_order_release);
+    g_linuxReq.state.store(LinuxSampleRequest::word(myTid, LinuxSampleRequest::kDone), std::memory_order_release);
 }
 
 void ensureSigprofHandler() {
@@ -534,12 +540,12 @@ void capture(ThreadHandle threadTid, brass::FastFrame* const* topSlot, Raw& raw,
     g_linuxReq.stackHi = stackHi;
     g_linuxReq.topSlot = topSlot;
     g_linuxReq.raw = &raw;
-    g_linuxReq.targetTid.store(threadTid, std::memory_order_release);
-    g_linuxReq.state.store(1, std::memory_order_release);
+    const uint64_t armed = LinuxSampleRequest::word(threadTid, LinuxSampleRequest::kArmed);
+    const uint64_t done = LinuxSampleRequest::word(threadTid, LinuxSampleRequest::kDone);
+    g_linuxReq.state.store(armed, std::memory_order_release);
 
     if (::syscall(SYS_tgkill, ::getpid(), static_cast<pid_t>(threadTid), SIGPROF) != 0) {
-        g_linuxReq.state.store(0, std::memory_order_release);
-        g_linuxReq.targetTid.store(0, std::memory_order_release);
+        g_linuxReq.state.store(LinuxSampleRequest::kIdle, std::memory_order_release);
         return;
     }
 
@@ -547,29 +553,25 @@ void capture(ThreadHandle threadTid, brass::FastFrame* const* topSlot, Raw& raw,
     const uint64_t spinUntilNs = startNs + 50000ull;    // 50 us user-space spin before yielding CPU
     const uint64_t deadlineNs = startNs + 2000000ull;   // 2 ms max wait
     while (true) {
-        const int st = g_linuxReq.state.load(std::memory_order_acquire);
-        if (st == 3) break;
+        const uint64_t st = g_linuxReq.state.load(std::memory_order_acquire);
+        if (st == done) break;
         const uint64_t nowNs = qpcNow();
         if (nowNs >= deadlineNs) {
-            int exp = 1;
-            if (g_linuxReq.state.compare_exchange_strong(exp, 0, std::memory_order_acq_rel)) {
-                g_linuxReq.targetTid.store(0, std::memory_order_release);
-                return;
-            }
-            // State is 2 (handler is running right now) — spin briefly until it stores 3.
-            while (g_linuxReq.state.load(std::memory_order_acquire) != 3) {
+            uint64_t exp = armed;
+            if (g_linuxReq.state.compare_exchange_strong(exp, LinuxSampleRequest::kIdle, std::memory_order_acq_rel)) return;
+            // The handler is running right now: spin until it is done.
+            while (g_linuxReq.state.load(std::memory_order_acquire) != done) {
                 asm volatile("pause" ::: "memory");
             }
             break;
         }
-        if (st == 2 || nowNs < spinUntilNs) {
+        if (st != armed || nowNs < spinUntilNs) {
             asm volatile("pause" ::: "memory");
         } else {
             std::this_thread::yield();
         }
     }
-    g_linuxReq.targetTid.store(0, std::memory_order_release);
-    g_linuxReq.state.store(0, std::memory_order_release);
+    g_linuxReq.state.store(LinuxSampleRequest::kIdle, std::memory_order_release);
 }
 
 void refreshOthers(Session& s, std::vector<std::pair<uint64_t, uint64_t>>& bounds) {
