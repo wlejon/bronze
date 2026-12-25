@@ -128,8 +128,7 @@ bool deleteElementByIndex(Value objVal, Value idxVal, uint32_t& outIndex) {
     idx = 0;
     if (idxVal.isNumber()) {
         double d = idxVal.asNumber();
-        if (!(d >= 0.0) || d != static_cast<double>(static_cast<uint32_t>(d)) ||
-            d > 4294967294.0) {
+        if (!(d >= 0.0 && d <= 4294967294.0) || d != static_cast<double>(static_cast<uint32_t>(d))) {
             return true;  // not a canonical index: no such own property
         }
         idx = static_cast<uint32_t>(d);

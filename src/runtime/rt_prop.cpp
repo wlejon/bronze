@@ -657,8 +657,8 @@ static uint64_t elemGetHelperBody(uint64_t objBits, uint64_t idxBits) {
     // in compute and math kernels). Checked before symbol or string conversion.
     if (objVal.isObject() && idxBits <= kNumberMaxBits) {
         const double d = std::bit_cast<double>(idxBits);
-        const uint32_t idx = static_cast<uint32_t>(d);
-        if (d >= 0.0 && static_cast<double>(idx) == d && d <= 4294967294.0) {
+        const uint32_t idx = d >= 0.0 && d <= 4294967294.0 ? static_cast<uint32_t>(d) : 0;
+        if (d >= 0.0 && static_cast<double>(idx) == d) {
             HeapObjectHeader* hdr = objVal.asObject<HeapObjectHeader>();
             if (hdr->flags == HeapKind::Array) {
                 const auto* arr = reinterpret_cast<const ArrayHeader*>(hdr);
@@ -712,7 +712,7 @@ static uint64_t elemGetHelperBody(uint64_t objBits, uint64_t idxBits) {
 
     if (objVal.isString() && idxBits <= kNumberMaxBits) {
         const double d = std::bit_cast<double>(idxBits);
-        const uint32_t idx = static_cast<uint32_t>(d);
+        const uint32_t idx = d >= 0.0 && d <= 4294967294.0 ? static_cast<uint32_t>(d) : 0;
         if (d >= 0.0 && static_cast<double>(idx) == d) {
             const auto* s = objVal.asString<StringHeader>();
             if (idx < s->length && s->isLatin1()) {

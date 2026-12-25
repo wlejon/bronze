@@ -234,7 +234,8 @@ StringHeader* StringHeader::createUTF16(Heap& heap, const uint16_t* str, uint32_
     s->length = len;
     s->flags = kUTF16Flag;
     if (str && len > 0) {
-        std::memcpy(s->utf16Data(), str, len * sizeof(uint16_t));
+        // From bytes: a structured clone's are not always at an even address.
+        std::memcpy(s->utf16Data(), reinterpret_cast<const unsigned char*>(str), len * sizeof(uint16_t));
     }
     s->utf16Data()[len] = 0;
     return s;
