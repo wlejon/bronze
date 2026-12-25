@@ -29,6 +29,7 @@
 #include "runtime/rt_replaceable_builtins.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/script_scope.h"
 #include "runtime/shape.h"
 #include "runtime/string.h"
 #include "runtime/value.h"
@@ -667,8 +668,9 @@ extern "C" {
 // the string "undefined" and never a throw, and it still has to ASK, because
 // the answer is "number" once `globalThis.x = 1` has run.
 //
-// The lookup order is `bronze_global_get`'s tail, and deliberately the same
-// one: the host registry first — a host may register after the global object
+// The lookup order is `bronze_global_get`'s, and deliberately the same one:
+// what the realm's scripts declared with `let`, `const` and `class`
+// (script_scope.h), then the host registry — a host may register after the global object
 // was snapshotted — then the object's own properties. Neither is cached: both
 // can change under a running program, which is the whole reason the question
 // survives to run time.
@@ -679,6 +681,11 @@ uint64_t bronze_resolve_name(uint32_t keyIndex, bool soft) {
         return rtThrowReferenceError(rtKeyString(keyIndex) + " is not defined").rawBits();
     }
     const std::string& name = rtKeyString(keyIndex);
+    Value scoped = Value::fromUndefined();
+    if (bool constant = false; rtScriptScopeRead(name, scoped, constant)) {
+        if (constant) rtRememberGlobalValue(keyIndex, scoped);
+        return scoped.rawBits();
+    }
     if (Value host = Value::fromUndefined(); rtHostGlobalLookup(name, host)) {
         rtRememberGlobalValue(keyIndex, host);
         return host.rawBits();

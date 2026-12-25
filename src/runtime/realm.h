@@ -5,6 +5,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -12,6 +13,7 @@
 #include "abi/bronze_abi.h"
 #include "runtime/gc.h"
 #include "runtime/heap.h"
+#include "runtime/script_scope.h"
 #include "runtime/value.h"
 
 namespace bronze {
@@ -42,6 +44,10 @@ public:
     std::vector<std::pair<std::string, Value>>& moduleRegistry() noexcept {
         return moduleRegistry_;
     }
+
+    // The top-level `let`, `const` and `class` bindings of this realm's
+    // classic scripts, by name (runtime/script_scope.h).
+    std::unordered_map<std::string, runtime::ScriptBinding>& scriptScope() noexcept { return scriptScope_; }
 
     // The host globals this realm was given (host_globals.h): registered into
     // the realm that is current at the registration, and into no other. The
@@ -155,6 +161,7 @@ private:
     Value globalObject_{Value::fromUndefined()};
     Value globalEnv_{Value::fromUndefined()};
     std::vector<std::pair<std::string, Value>> moduleRegistry_;
+    std::unordered_map<std::string, runtime::ScriptBinding> scriptScope_;
     std::vector<std::pair<std::string, Value>> hostGlobals_;
     std::vector<std::pair<std::string, std::function<void()>>> lazyHostGlobals_;
     std::vector<std::pair<std::string, HostGlobalMeta>> hostGlobalMeta_;

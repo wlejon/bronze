@@ -3,6 +3,7 @@ bronze_add_module(eval
         eval.cpp
         eval_front.cpp
         classic_script.cpp
+        script_scope.cpp
         aot_module.cpp
         jit_tier2_specializer.cpp
         jit_tier2_snapshot.cpp
@@ -40,6 +41,7 @@ bronze_add_module(eval
         debug_report_tests.cpp
         named_global_tests.cpp
         scoped_function_tests.cpp
+        script_scope_tests.cpp
     TEST_DEPS
         codegen_brass
 )

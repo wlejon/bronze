@@ -12,6 +12,7 @@
 
 #include "abi/bronze_abi.h"
 #include "runtime/array.h"
+#include "runtime/builtin_object.h"
 #include "runtime/console_line.h"
 #include "runtime/gc.h"
 #include "runtime/heap.h"
@@ -286,7 +287,9 @@ uint64_t consoleTable(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
         for (uint32_t k = 0; k < keys.get().asObject<ArrayHeader>()->length; ++k) {
             Rooted<Value> key{rtValueToString(keys.get().asObject<ArrayHeader>()->getElem(k))};
             const size_t column = columnNamed(textOfString(key.get()));
-            if (!rtHasOwnPropertyNamed(item, key.get())) continue;
+            // The row's own keys are its own; a chosen one is asked for.
+            bool enumerable = false;
+            if (chosen && !rtOwnPropertyOf(item, key.get(), enumerable)) continue;
             Rooted<Value> cell{Value(bronze_elem_get(item.get().rawBits(), key.get().rawBits()))};
             std::string text = cellText(cell.get());
             setCell(columns[column], r, std::move(text));

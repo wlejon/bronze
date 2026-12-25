@@ -493,6 +493,17 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
         Rooted<Value> objRoot{objVal};
         Rooted<Value> val{Value(valBits)};
         Rooted<Value> key{rtElemKeyAsString(Value(idxBits))};
+        // `re["lastIndex"] = n`: the property is held in the header, not in
+        // the shape, as `bronze_prop_set` says of `re.lastIndex = n`.
+        if (objRoot.get().asObject<HeapObjectHeader>()->flags == HeapKind::RegExp &&
+            key.get().asString<StringHeader>()->equalsASCII("lastIndex")) {
+            if (rtIntegrityLevel(objRoot.get()) == IntegrityLevel::Frozen) {
+                rtReportSetRefusal(SetRefusal::NotWritable, strict, "lastIndex");
+                return;
+            }
+            rtRegExpRestoreLastIndex(objRoot.get(), val.get());
+            return;
+        }
         // `s[0] = "z"`, the spelling this bug actually arrives in. Same answer
         // as `bronze_prop_set`'s, for the reason the two TypeErrors above are
         // the same: one operation, two spellings. Asked of the WRAPPER first,

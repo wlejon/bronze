@@ -47,8 +47,9 @@ struct EvalOptions {
     // script's are instantiated at its start — a function declared in a later
     // script does not exist while an earlier one runs — and a `var` holds what
     // the global object holds, so another unit, an `eval`, or `window.x` sees
-    // and changes the same thing. `let`, `const` and `class` at top level stay
-    // the unit's own. In a joined unit each script after the first starts with
+    // and changes the same thing. `let`, `const` and `class` at top level are
+    // the unit's own bindings, which every other unit of the realm finds by
+    // name too (runtime/script_scope.h). In a joined unit each script after the first starts with
     // a statement `globalThis.<classicScriptMarker> = <n>;`, and the scripts
     // are what lies between them; without a marker the program is one script.
     // A Directive Prologue right after a marker is that script's own: a

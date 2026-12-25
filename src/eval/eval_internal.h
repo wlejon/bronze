@@ -94,6 +94,15 @@ std::unique_ptr<il::Module> lowerProgram(ast::Module& astModule, const EvalOptio
 // global object properties, instantiated at each script's start.
 void instantiateClassicScripts(ast::Module& astModule, const std::string& marker);
 
+// A classic script's top-level `let`, `const` and `class`, told to the realm's
+// script scope (script_scope.cpp): the statement that declares them, the names
+// one statement declares, and the calls that give them their values.
+// `reassigned` is every name the unit assigns to anywhere.
+ast::StmtPtr declareScriptNames(const std::vector<std::string>& lexical, const std::vector<std::string>& vars,
+                                Span span);
+std::vector<std::string> lexicalNames(const ast::Stmt& s);
+void publishScriptNames(std::vector<ast::StmtPtr>& script, const std::unordered_set<std::string>& reassigned);
+
 // Gives the debugger (embed/embed_debug.h) its evaluator (debug_eval.cpp).
 void installSnippetCompiler();
 

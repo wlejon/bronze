@@ -316,14 +316,20 @@ bool FunctionDecoder::arrayOp(Op op) {
     const ValType array = declaredRef(cur_.index, true);
     cur_.setType(element.type);
     const bool writes = op == Op::ArraySet || op == Op::ArrayFill || op == Op::ArrayCopy;
-    if (writes && !element.isMutable) return fail(formatMessage("%s: the elements are immutable", opName(op)));
+    if (writes && !element.isMutable) {
+        const char* format = op == Op::ArraySet    ? "array.set: Array type %u is immutable"
+                             : op == Op::ArrayFill ? "array.init: Array type #%u is immutable"
+                                                   : "array.copy: immediate destination array type #%u is immutable";
+        return fail(formatMessage(format, cur_.index));
+    }
     switch (op) {
         case Op::ArrayGet:
         case Op::ArrayGetS:
         case Op::ArrayGetU:
             if ((op == Op::ArrayGet) != (element.packedBytes == 0)) {
-                return fail(formatMessage("%s: the elements are %spacked", opName(op),
-                                          element.packedBytes ? "" : "not "));
+                return fail(formatMessage("%s: Array type %u has type %s. Use %s instead.", opName(op), cur_.index,
+                                          storageName(element),
+                                          element.packedBytes != 0 ? "array.get_s or array.get_u" : "array.get"));
             }
             if (!pop(kI32, 1, 2) || !pop(array, 0, 2)) return false;
             emit();
@@ -341,7 +347,9 @@ bool FunctionDecoder::arrayOp(Op op) {
             if (!typeIndex(source, TypeKind::Array)) return false;
             const FieldType& from = typeInfo(m_.types[source].id).fields[0];
             if (from.packedBytes != element.packedBytes || !isSubtype(from.type, element.type)) {
-                return fail("array.copy: the source's elements do not match the destination's");
+                return fail(formatMessage("array.copy: source array's #%u element type is not a subtype of "
+                                          "destination array's #%u element type",
+                                          source, cur_.index));
             }
             cur_.value = source;
             if (!pop(kI32, 4, 5) || !pop(kI32, 3, 5) || !pop(declaredRef(source, true), 2, 5) ||
@@ -351,7 +359,7 @@ bool FunctionDecoder::arrayOp(Op op) {
             break;
         }
         default:
-            return fail(formatMessage("invalid opcode 0x%x", static_cast<unsigned>(op)));
+            return fail(formatMessage("Invalid opcode 0x%x", static_cast<unsigned>(op)));
     }
     emit();
     return true;

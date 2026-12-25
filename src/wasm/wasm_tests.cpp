@@ -122,7 +122,10 @@ TEST_CASE("dead code is validated and left out") {
     CHECK(errorOf(wasm({kI32Result, kOneFunction,
                         code({0x00, 0x00, 0x42, 0x00, 0x6A, 0x0B})})) ==
           "WebAssembly.Module(): Compiling function #0 failed: "
-          "i32.add[1] expected type i32, found type i64 @+27");
+          "i32.add[1] expected type i32, found i64.const of type i64 @+25");
+    // An open construct is named by where it begins.
+    CHECK(errorOf(wasm({kVoidType, kOneFunction, code({0x00, 0x02, 0x40})})) ==
+          "WebAssembly.Module(): Compiling function #0 failed: unterminated control structure @+23");
 }
 
 TEST_CASE("an if joins its arms, and br_table names controls") {
@@ -200,7 +203,7 @@ TEST_CASE("vector and 64-bit memory instructions") {
     CHECK(d.body.usesMemory);
     CHECK(errorOf(load(0x41)) ==
           "WebAssembly.Module(): Compiling function #0 failed: "
-          "v128.load[0] expected type i64, found type i32 @+30");
+          "v128.load[0] expected type i64, found i32.const of type i32 @+28");
 }
 
 TEST_CASE("module errors name the fault and its offset") {

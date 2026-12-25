@@ -253,9 +253,9 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
         }
 
         // 13.2.5.5 PropertyDefinitionEvaluation: an anonymous function value
-        // takes the property's name. Only for a name the source WROTE — a
-        // computed key is not known here, and 8.6.2 would take it from the
-        // evaluated key rather than from anything this pass can see.
+        // takes the property's name. A name the source WROTE is given here; a
+        // computed key is known only to the run, which gives it
+        // (runtime/function_naming.h).
         //
         // A shorthand METHOD takes the key too, and needs saying separately:
         // its function already carries a name — the IL symbol the parser
@@ -278,6 +278,20 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
                 }
             } else {
                 valOpt = lowerExpr(*prop.value, ilFn);
+                const auto* fn = dynamic_cast<const ast::FunctionExpr*>(prop.value.get());
+                const auto* cls = dynamic_cast<const ast::ClassExpr*>(prop.value.get());
+                if (valOpt && (prop.isMethod || (fn && fn->name.empty()) || (cls && cls->name.empty()))) {
+                    const Value made = boxValueIfNeeded(*valOpt, ilFn);
+                    il::Instruction naming;
+                    naming.op = il::Op::GlobalGet;
+                    naming.type = il::Type::Dynamic;
+                    naming.result = ilFn.valueCount++;
+                    naming.keyIndex = getKeyConstantIndex("__bronze_name_function");
+                    emitInst(ilFn, naming);
+                    const Value none{emitConstUndefined(ilFn), il::Type::Dynamic};
+                    emitPrivateCall(Value{naming.result, il::Type::Dynamic}, none, {made.id, keyBoxed->id}, ilFn);
+                    valOpt = made;
+                }
             }
         } else if (prop.isMethod) {
             const auto& fn = static_cast<const ast::FunctionExpr&>(*prop.value);
@@ -445,14 +459,35 @@ std::optional<Lowerer::Value> Lowerer::lowerDeleteReference(const ast::Unary& de
 
     if (const auto* ident = dynamic_cast<const ast::Ident*>(&operand)) {
         // `delete x` names a BINDING, not a property. 13.5.1.1 makes it an
-        // early SyntaxError in strict mode, and the sloppy-mode reading — a
-        // no-op returning false for anything declared — is not one bronze can
-        // even express, since it has no global object to delete from.
-        diags_.error(del.span, "unsupported construct: `delete " + ident->name +
-                                   "` deletes a binding, which is a SyntaxError in strict "
-                                   "mode (delete removes a property: write `delete o." +
-                                   ident->name + "`)");
-        return std::nullopt;
+        // early SyntaxError in strict mode. In sloppy code a binding of the
+        // program stays and the answer is false; any other name is a property
+        // of the global object, removed as one (9.1.1.4.7 DeleteBinding).
+        if (strictFlag()) {
+            diags_.error(del.span, "`delete " + ident->name +
+                                       "` deletes a binding, which is a SyntaxError in strict "
+                                       "mode (delete removes a property: write `delete o." +
+                                       ident->name + "`)");
+            return std::nullopt;
+        }
+        il::Instruction inst;
+        inst.type = il::Type::Bool;
+        if (writesGlobalObject(ident->name)) {
+            il::Instruction global;
+            global.op = il::Op::GlobalGet;
+            global.type = il::Type::Dynamic;
+            global.result = ilFn.valueCount++;
+            global.keyIndex = getKeyConstantIndex("globalThis");
+            emitInst(ilFn, global);
+            inst.op = il::Op::PropDelete;
+            inst.operands = {global.result};
+            inst.keyIndex = getKeyConstantIndex(ident->name);
+        } else {
+            inst.op = il::Op::ConstBool;
+        }
+        inst.immI32 = 0;
+        inst.result = ilFn.valueCount++;
+        emitInst(ilFn, inst);
+        return Value{inst.result, il::Type::Bool};
     }
     if (dynamic_cast<const ast::SuperMember*>(&operand)) {
         diags_.error(del.span, "`delete super.x` is always a ReferenceError (ECMA-262 13.5.1.2)");

@@ -60,9 +60,10 @@ const many = new Many([1, 2, 3], "several");
 console.log(many.count(), many.message, many instanceof Many, many instanceof AggregateError);
 
 // Reflect.construct with another NewTarget, which is how transpiled classes do it.
+// The Map is given no entries: it would store them with a `set` that Wrapped has not.
 function Wrapped() {}
 Wrapped.prototype.hello = function () { return "hello " + Object.prototype.toString.call(this); };
-for (const [Base, args] of [[Date, [5]], [String, ["ab"]], [Number, [3]], [Boolean, [true]], [Map, [[[1, 2]]]]]) {
+for (const [Base, args] of [[Date, [5]], [String, ["ab"]], [Number, [3]], [Boolean, [true]], [Map, []]]) {
   const made = Reflect.construct(Base, args, Wrapped);
   console.log(Base.name, made.hello(), made instanceof Wrapped, made instanceof Base);
 }

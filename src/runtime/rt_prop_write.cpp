@@ -37,6 +37,7 @@
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
+#include "runtime/function_naming.h"
 #include "runtime/gc.h"
 #include "runtime/ic_harvest.h"
 #include "runtime/integrity.h"
@@ -553,21 +554,7 @@ namespace {
 // here, so the function the closure made carries the parser's placeholder
 // until now, and it is an arena string (fn.h). Not bronze's closure: left alone.
 void nameComputedMethod(Value fnVal, Value key, const char* prefix) {
-    if (!fnVal.isObject() || fnVal.asObject<HeapObjectHeader>()->flags != HeapKind::Function) return;
-    std::string name;
-    if (key.isSymbol()) {
-        const StringHeader* desc = key.asSymbol<SymbolHeader>()->description;
-        if (desc) name = "[" + rtUtf8Chars(desc) + "]";
-    } else if (key.isString()) {
-        name = rtUtf8Chars(key.asString<StringHeader>());
-    } else {
-        return;
-    }
-    if (prefix) name = std::string(prefix) + " " + name;
-    Rooted<Value> fnRoot{fnVal};
-    Rooted<Value> nameVal{rtMakeString(name)};
-    fnRoot.get().asObject<FunctionHeader>()->name =
-        StringHeader::internToArena(rtArena(), nameVal.get().asString<StringHeader>());
+    rtNameFunctionByKey(fnVal, key, prefix);
 }
 
 }  // namespace
