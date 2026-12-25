@@ -27,10 +27,7 @@
 // refused, and `delete` removes one. A program that freezes, seals or
 // prevents extensions of an intrinsic itself closes it in its realm: what it
 // added stays, and a new key is refused from then on, as the spec has it for
-// an object the program froze. A symbol-keyed addition to RegExp.prototype is
-// not read from a RegExp, whose symbol-keyed reads are answered by
-// rt_prop_symbol.cpp; one to Array.prototype, Object.prototype or a prototype
-// object that is walked as one is.
+// an object the program froze.
 
 #include "runtime/gc.h"
 #include "runtime/property_key.h"
