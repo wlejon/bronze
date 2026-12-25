@@ -21,7 +21,7 @@ namespace {
 const Dictionary* hardenedTable(const ObjectHeader* obj) {
     if (!obj || !obj->shape || !obj->shape->isDictionary()) return nullptr;
     const Dictionary* d = obj->shape->dict;
-    return d->hardened ? d : nullptr;
+    return d->hardened ? d->hardened_as : nullptr;
 }
 
 }  // namespace

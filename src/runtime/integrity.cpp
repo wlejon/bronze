@@ -469,6 +469,7 @@ void rtHardenNow(Value receiver) {
                   .c_str());
     }
     d->hardened = true;
+    d->hardened_as = d;
 }
 
 bool rtIsHardened(Value receiver) {

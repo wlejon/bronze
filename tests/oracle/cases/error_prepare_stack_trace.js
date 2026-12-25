@@ -66,3 +66,10 @@ console.log(stack.message, stack.some);
 
 Error.prepareStackTrace = undefined;
 console.log(new Error("after").stack.split("\n")[0]);
+
+// The hook stays when the limit is written after it, the first time too.
+Error.prepareStackTrace = (error, sites) => sites.length;
+Error.stackTraceLimit = 1;
+Error.captureStackTrace(held);
+console.log(held.stack, typeof Error.prepareStackTrace);
+Error.prepareStackTrace = undefined;

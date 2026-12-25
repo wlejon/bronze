@@ -27,3 +27,13 @@ console.log(dv instanceof Object);
 
 const nullProto = Object.create(null);
 console.log(nullProto instanceof Object);
+
+// A function's own chain counts, whatever made it.
+class Made extends Function {}
+const made = new Made("return 1");
+function Kind() {}
+Kind.prototype = Object.setPrototypeOf({}, Function.prototype);
+const given = Object.setPrototypeOf(function () {}, Kind.prototype);
+class Base {}
+class Derived extends Base {}
+console.log("functions", made instanceof Made, given instanceof Kind, given instanceof Function, Derived instanceof Base, Derived instanceof Object);

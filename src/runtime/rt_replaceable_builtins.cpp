@@ -103,7 +103,7 @@ bool rtReplaceBuiltinOnWrite(ObjectHeader* obj, PropertyKey name, Value val) {
     Realm* realm = rtCurrentRealm();
     if (realm && obj && obj->shape && obj->shape->isDictionary()) {
         const auto& closed = realm->closedIntrinsics();
-        if (std::find(closed.begin(), closed.end(), obj->shape->dict) != closed.end()) {
+        if (std::find(closed.begin(), closed.end(), obj->shape->dict->hardened_as) != closed.end()) {
             return false;
         }
     }

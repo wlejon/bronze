@@ -145,6 +145,9 @@ public:
     // `MyError.prototype.name = 'MyError'` keep working once
     // `Object.prototype` and `Error.prototype` are frozen.
     bool hardened{false};
+    // The table that was hardened: itself, or the one this is a copy of
+    // (ObjectHeader::reshapeDictionary). What realms add to it goes by this.
+    const Dictionary* hardened_as{nullptr};
 
     // A global object's table generated code reads slots of by address
     // (runtime/rt_global_cache.cpp, the inline global-read cells): every add,

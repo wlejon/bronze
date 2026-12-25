@@ -178,20 +178,24 @@ bool rtOrdinaryHasInstance(Value ctor, Value obj) {
             protoRoot.get().rawBits() == rtFunctionPrototypeObject().rawBits()) {
             return true;
         }
-        // A SUBCLASS instance of an exotic kind does have a chain, at its
-        // shape's root (runtime/native_base.h) — so `sub instanceof
-        // MySubArray` walks it here rather than answering the false that every
-        // other exotic receiver gets. An instance that is not a subclass has
-        // no such root and falls straight through, unchanged.
-        Rooted<Value> chain{rtExoticSubclassPrototype(objRoot.get())};
-        for (uint32_t depth = 0;
-             chain.get().isObject() && depth < ObjectHeader::kMaxPrototypeDepth; ++depth) {
-            if (protoRoot.get().rawBits() == chain.get().rawBits()) return true;
-            ObjectHeader* next = chain.get().asObject<ObjectHeader>()->protoAncestor(1);
-            if (!next) break;
-            chain.set(Value::fromObject(next));
+        // A function's is what its [[GetPrototypeOf]] says (a class's parent,
+        // what Object.setPrototypeOf gave it): the walk below.
+        if (objKind != HeapKind::Function) {
+            // A SUBCLASS instance of an exotic kind does have a chain, at its
+            // shape's root (runtime/native_base.h) — so `sub instanceof
+            // MySubArray` walks it here rather than answering the false that every
+            // other exotic receiver gets. An instance that is not a subclass has
+            // no such root and falls straight through, unchanged.
+            Rooted<Value> chain{rtExoticSubclassPrototype(objRoot.get())};
+            for (uint32_t depth = 0;
+                 chain.get().isObject() && depth < ObjectHeader::kMaxPrototypeDepth; ++depth) {
+                if (protoRoot.get().rawBits() == chain.get().rawBits()) return true;
+                ObjectHeader* next = chain.get().asObject<ObjectHeader>()->protoAncestor(1);
+                if (!next) break;
+                chain.set(Value::fromObject(next));
+            }
+            return false;  // arrays, typed arrays
         }
-        return false;  // arrays, functions, typed arrays
     }
 
     // The walk compares OBJECT IDENTITY at each link, which is why the
