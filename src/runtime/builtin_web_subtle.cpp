@@ -162,7 +162,7 @@ bool base64UrlDecode(std::string_view s, std::vector<uint8_t>& out) {
 bool readUsagesList(Value usagesVal, std::vector<std::string>& out) {
     out.clear();
     Rooted<Value> uv{usagesVal};
-    Rooted<Value> rec{Value(bronze_iter_open(uv.get().rawBits()))};
+    Rooted<Value> rec{rtOpenIterator(uv.get())};
     rtCloseIteratorOnThrow(rec, [&] {
         while (bronze_iter_step(rec.get().rawBits())) {
             Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};

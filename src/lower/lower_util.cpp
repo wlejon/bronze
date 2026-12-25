@@ -265,6 +265,13 @@ void Lowerer::setCurrentBlock(size_t blockIdx) {
     currentBlockIdx_ = blockIdx;
 }
 
+Span Lowerer::nameSpan(const ast::Expr& e) {
+    if (const auto* call = dynamic_cast<const ast::Call*>(&e); call && call->callee) return nameSpan(*call->callee);
+    const auto* member = dynamic_cast<const ast::MemberAccess*>(&e);
+    if (!member || e.span.end < member->property.length()) return e.span;
+    return Span{static_cast<uint32_t>(e.span.end - member->property.length()), e.span.end, e.span.file};
+}
+
 void Lowerer::emitInst(il::Function& ilFn, const il::Instruction& inst) {
     if (currentBlockIdx_ >= ilFn.blocks.size()) {
         ilFn.blocks.push_back(il::Block{.id = static_cast<il::BlockId>(currentBlockIdx_)});

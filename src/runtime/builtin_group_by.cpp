@@ -20,6 +20,7 @@
 #include <string>
 
 #include "abi/bronze_abi.h"
+#include "runtime/iterator.h"
 #include "runtime/array.h"
 #include "runtime/exception.h"
 #include "runtime/fn.h"
@@ -68,7 +69,7 @@ bool groupByWalk(Rooted<Value>& items, Rooted<Value>& callback, GroupSink& sink,
         return false;
     }
 
-    Rooted<Value> rec{Value(bronze_iter_open(items.get().rawBits()))};
+    Rooted<Value> rec{rtOpenIterator(items.get())};
 
     // Step 6.e.i / 6.f.i: a throw from the callback or the coercion closes
     // the iterator, with anything the close throws suppressed so the ORIGINAL

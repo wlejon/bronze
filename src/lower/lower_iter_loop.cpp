@@ -96,6 +96,7 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         openInst.type = il::Type::Dynamic;
         openInst.result = opened;
         openInst.operands = {iterVal.id};
+        if (const auto* forOf = dynamic_cast<const ast::ForOfStmt*>(&loopStmt)) openInst.span = nameSpan(*forOf->iterable);
         emitInst(ilFn, openInst);
         jumpTo(bJoin, {opened});
         // The record, or `undefined` on the array's side, where nothing reads it.
@@ -109,6 +110,7 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         openInst.type = il::Type::Dynamic;
         openInst.result = recVal;
         openInst.operands = {iterVal.id};
+        if (const auto* forOf = dynamic_cast<const ast::ForOfStmt*>(&loopStmt)) openInst.span = nameSpan(*forOf->iterable);
         emitInst(ilFn, openInst);
     }
 

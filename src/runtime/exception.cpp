@@ -1,6 +1,7 @@
 // The raise helpers and the `Error` family (exception.h says how a throw
 // travels).
 
+#include "runtime/iterator.h"
 #include "runtime/exception.h"
 #include "runtime/ic_harvest.h"
 #include "runtime/stack_trace.h"
@@ -234,7 +235,7 @@ uint64_t errorCtorAggregateError(uint64_t, uint64_t thisBits, uint32_t argc,
     // is the TypeError rtOpenIterator raises.
     Rooted<Value> source{args[0]};
     Rooted<Value> list{Value(bronze_create_array(0))};
-    Rooted<Value> rec{Value(bronze_iter_open(source.get().rawBits()))};
+    Rooted<Value> rec{rtOpenIterator(source.get())};
     rtCloseIteratorOnThrow(rec, [&] {
         while (bronze_iter_step(rec.get().rawBits())) {
             Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};

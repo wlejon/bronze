@@ -202,7 +202,7 @@ uint64_t messageEventCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const 
             Rooted<Value> k{rtMakeString("ports")};
             Rooted<Value> pv{Value(bronze_elem_get(init.get().rawBits(), k.get().rawBits()))};
             if (!pv.get().isUndefined()) {
-                Rooted<Value> rec{Value(bronze_iter_open(pv.get().rawBits()))};
+                Rooted<Value> rec{rtOpenIterator(pv.get())};
                 rtCloseIteratorOnThrow(rec, [&] {
                     while (bronze_iter_step(rec.get().rawBits())) {
                         Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};

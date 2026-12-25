@@ -103,7 +103,7 @@ uint64_t fileCtorImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     std::vector<uint8_t> bytes;
     if (!args[0].isUndefined() && !args[0].isNull()) {
         Rooted<Value> parts{args[0]};
-        Rooted<Value> rec{Value(bronze_iter_open(parts.get().rawBits()))};
+        Rooted<Value> rec{rtOpenIterator(parts.get())};
         rtCloseIteratorOnThrow(rec, [&] {
             while (bronze_iter_step(rec.get().rawBits())) {
                 Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};

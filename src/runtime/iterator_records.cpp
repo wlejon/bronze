@@ -18,6 +18,7 @@
 #include <string>
 
 #include "abi/bronze_abi.h"
+#include "runtime/callee_text.h"
 #include "runtime/array.h"
 #include "runtime/async_generator.h"
 #include "runtime/bigint.h"
@@ -239,10 +240,15 @@ void openProtocolFromMethod(Rooted<Value>& recRoot, Rooted<Value>& srcRoot,
     rec->nextFn = next.get();
 }
 
-void openProtocol(Rooted<Value>& recRoot, Rooted<Value>& srcRoot) {
+void throwNotIterable(Value source, bool named) {
+    if (named) rtThrowNotIterable(source);
+    else rtThrowTypeError(rtIterableKindName(source) + " is not iterable");
+}
+
+void openProtocol(Rooted<Value>& recRoot, Rooted<Value>& srcRoot, bool named) {
     Rooted<Value> method{iteratorMethodOf(srcRoot.get())};
     if (!isCallable(method.get())) {
-        rtThrowTypeError(rtIterableKindName(srcRoot.get()) + " is not iterable");
+        throwNotIterable(srcRoot.get(), named);
         return;
     }
     openProtocolFromMethod(recRoot, srcRoot, method);
@@ -410,7 +416,7 @@ std::string rtIterableKindName(Value v) {
     }
 }
 
-Value rtOpenIterator(Value source) {
+Value rtOpenIterator(Value source, bool named) {
     Rooted<Value> srcRoot{source};
     uint32_t kind = IterRecordHeader::Protocol;
     if (source.isString()) {
@@ -424,7 +430,7 @@ Value rtOpenIterator(Value source) {
                 }
                 Rooted<Value> method{iteratorMethodOf(srcRoot.get())};
                 if (!isCallable(method.get())) {
-                    rtThrowTypeError(rtIterableKindName(srcRoot.get()) + " is not iterable");
+                    throwNotIterable(srcRoot.get(), named);
                 }
                 return rtGetIteratorFromMethod(srcRoot, method);
             }
@@ -439,7 +445,7 @@ Value rtOpenIterator(Value source) {
                     break;
                 }
                 if (!isCallable(method.get())) {
-                    rtThrowTypeError(rtIterableKindName(srcRoot.get()) + " is not iterable");
+                    throwNotIterable(srcRoot.get(), named);
                 }
                 return rtGetIteratorFromMethod(srcRoot, method);
             }
@@ -452,7 +458,7 @@ Value rtOpenIterator(Value source) {
                         break;
                     }
                     if (!isCallable(method.get())) {
-                        rtThrowTypeError(rtIterableKindName(srcRoot.get()) + " is not iterable");
+                        throwNotIterable(srcRoot.get(), named);
                     }
                     return rtGetIteratorFromMethod(srcRoot, method);
                 }
@@ -476,7 +482,7 @@ Value rtOpenIterator(Value source) {
 
     Rooted<Value> recRoot{Value::fromObject(IterRecordHeader::create(rtHeap(), kind))};
     if (kind == IterRecordHeader::Protocol) {
-        openProtocol(recRoot, srcRoot);
+        openProtocol(recRoot, srcRoot, named);
     } else {
         recRoot.get().asObject<IterRecordHeader>()->target = srcRoot.get();
     }
@@ -614,7 +620,7 @@ uint64_t bronze_iter_open(uint64_t srcBits) {
     if (const Value forIn = rtOpenForInRecord(Value(srcBits)); !forIn.isUndefined()) {
         return forIn.rawBits();
     }
-    return rtOpenIterator(Value(srcBits)).rawBits();
+    return rtOpenIterator(Value(srcBits), /*named=*/true).rawBits();
 }
 
 bool bronze_iter_step(uint64_t recBits) {
@@ -811,7 +817,7 @@ uint64_t bronze_iter_rest(uint64_t recBits) {
 
 uint64_t bronze_async_iter_open(uint64_t srcBits) {
     recordHelperCall("bronze_async_iter_open");
-    return rtOpenAsyncIterator(Value(srcBits)).rawBits();
+    return rtOpenAsyncIterator(Value(srcBits), /*named=*/true).rawBits();
 }
 
 uint64_t bronze_async_iter_next(uint64_t recBits) {
@@ -902,7 +908,7 @@ Value asyncIteratorMethodOf(Value v) {
     return objRoot.get().asObject<ObjectHeader>()->getProp(rtHeap(), keyRoot);
 }
 
-Value rtOpenAsyncIterator(Value source) {
+Value rtOpenAsyncIterator(Value source, bool named) {
     Rooted<Value> srcRoot{source};
     Rooted<Value> asyncMethod{asyncIteratorMethodOf(srcRoot.get())};
     if (isCallable(asyncMethod.get())) {
@@ -925,7 +931,7 @@ Value rtOpenAsyncIterator(Value source) {
     }
     // No @@asyncIterator: the SYNC record, which bronze_async_iter_next steps
     // as CreateAsyncFromSyncIterator's `next` would (asyncFromSyncNext).
-    return rtOpenIterator(srcRoot.get());
+    return rtOpenIterator(srcRoot.get(), named);
 }
 
 }  // namespace bronze::runtime

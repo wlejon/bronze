@@ -283,7 +283,7 @@ uint64_t mathSumPrecise(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv)
     if (items.get().isNull() || items.get().isUndefined()) {
         return rtThrowTypeError("Math.sumPrecise requires an iterable object").rawBits();
     }
-    Rooted<Value> rec{Value(bronze_iter_open(items.get().rawBits()))};
+    Rooted<Value> rec{rtOpenIterator(items.get())};
 
     bool anyNaN = false;
     bool allMinusZero = true;

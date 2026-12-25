@@ -457,7 +457,6 @@ bool IlLowering::lower_instruction(
 
         case BronzeOp::PatternCheck: {
             Value* src = ensure_type(get_opd(0), Type::i64(), b);
-            uint32_t key_idx = inst_ast.string_literal.empty() ? inst_ast.index : find_key_constant(inst_ast.string_literal);
             BasicBlock* cur_bb = b.current_block();
             uint32_t cid = cont_counter ? ++(*cont_counter) : 1;
             BasicBlock* bad_bb = b.append_block("b" + std::to_string(block_id) + "_pat_bad" + std::to_string(cid));
@@ -470,8 +469,7 @@ bool IlLowering::lower_instruction(
             b.build_br_if(is_nullish, bad_bb, ok_bb);
 
             b.position_at_end(bad_bb);
-            Value* kidx = get_key_id(b, key_idx);
-            b.build_call("bronze_pattern_check", Type::i64(), {src, kidx});
+            b.build_call("bronze_pattern_check", Type::i64(), {src, b.build_iconst_i32(static_cast<int32_t>(inst_ast.imm_i64))});
             b.build_unreachable();
 
             b.position_at_end(ok_bb);

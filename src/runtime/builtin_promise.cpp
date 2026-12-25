@@ -20,6 +20,7 @@
 #include <string>
 
 #include "abi/bronze_abi.h"
+#include "runtime/iterator.h"
 #include "runtime/array.h"
 #include "runtime/exception.h"
 #include "runtime/fn.h"
@@ -388,7 +389,7 @@ uint64_t runCombinator(Rooted<Value>& ctor, uint32_t argc, const uint64_t* argv,
 
     Rooted<Value> rec{Value::fromUndefined()};
     if (!rtRejectCapabilityOnThrow(
-            cap, [&] { rec.set(Value(bronze_iter_open(source.get().rawBits()))); })) {
+            cap, [&] { rec.set(rtOpenIterator(source.get())); })) {
         return rtCapabilityPromise(cap.get()).rawBits();
     }
     const bool walked = rejectAndCloseOnThrow(cap, rec, [&] {
@@ -474,7 +475,7 @@ uint64_t staticRace(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
     Rooted<Value> cap{rtNewPromiseCapability(ctor)};
     Rooted<Value> rec{Value::fromUndefined()};
     if (!rtRejectCapabilityOnThrow(
-            cap, [&] { rec.set(Value(bronze_iter_open(source.get().rawBits()))); })) {
+            cap, [&] { rec.set(rtOpenIterator(source.get())); })) {
         return rtCapabilityPromise(cap.get()).rawBits();
     }
     rejectAndCloseOnThrow(cap, rec, [&] {

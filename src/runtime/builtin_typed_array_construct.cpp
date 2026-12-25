@@ -253,7 +253,7 @@ bool fillFromArrayLike(Rooted<Value>& view, ElementKind kind, Rooted<Value>& sou
 
     Rooted<Value> collected{Value(bronze_create_array(0))};
     Rooted<Value> rec{iterMethod.get().isUndefined()
-                          ? Value(bronze_iter_open(source.get().rawBits()))
+                          ? rtOpenIterator(source.get())
                           : rtGetIteratorFromMethod(source, iterMethod)};
     while (bronze_iter_step(rec.get().rawBits())) {
         Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
@@ -401,7 +401,7 @@ uint64_t rtTypedArrayFromBody(uint64_t, uint64_t thisBits, uint32_t argc, const 
 
     Rooted<Value> collected{Value(bronze_create_array(0))};
     Rooted<Value> rec{iterMethod.get().isUndefined()
-                          ? Value(bronze_iter_open(source.get().rawBits()))
+                          ? rtOpenIterator(source.get())
                           : rtGetIteratorFromMethod(source, iterMethod)};
     while (bronze_iter_step(rec.get().rawBits())) {
         Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};

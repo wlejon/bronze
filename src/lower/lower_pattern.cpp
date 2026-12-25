@@ -108,7 +108,7 @@ std::optional<Lowerer::Value> Lowerer::emitDefaultIfUndefined(Value current,
 // The source, checked once before any element is read. It is what lets every
 // read below assume a walkable value, and what lets the diagnostic name the
 // construct that asked rather than for-of.
-Lowerer::Value Lowerer::emitPatternCheck(Value source, bool isObject, il::Function& ilFn) {
+Lowerer::Value Lowerer::emitPatternCheck(Value source, bool isObject, Span at, il::Function& ilFn) {
     Value boxed = boxValueIfNeeded(source, ilFn);
     il::ValueId res = ilFn.valueCount++;
     il::Instruction inst;
@@ -117,6 +117,7 @@ Lowerer::Value Lowerer::emitPatternCheck(Value source, bool isObject, il::Functi
     inst.result = res;
     inst.operands = {boxed.id};
     inst.immI32 = isObject ? kPatternKindObject : kPatternKindArray;
+    inst.span = at;
     emitInst(ilFn, inst);
     return Value{res, il::Type::Dynamic};
 }
@@ -240,10 +241,11 @@ bool Lowerer::storePatternRef(const PatternRef& ref, Value value, il::Function& 
 }
 
 bool Lowerer::lowerPattern(const ast::BindingPattern& pattern, Value source,
-                           const PatternTarget& target, il::Function& ilFn) {
-    Value checked = emitPatternCheck(source, pattern.isObject, ilFn);
+                           const PatternTarget& target, il::Function& ilFn, Span at) {
+    if (at.end == 0) at = pattern.span;   // (no expression: it names none)
+    Value checked = emitPatternCheck(source, pattern.isObject, at, ilFn);
     return pattern.isObject ? lowerObjectPattern(pattern, checked, target, ilFn)
-                            : lowerArrayPattern(pattern, checked, target, ilFn);
+                            : lowerArrayPattern(pattern, checked, target, ilFn, at);
 }
 
 // `[a, b = 1, [c],...rest]` — 8.6.2 ArrayBindingPattern, which is defined over
@@ -257,7 +259,7 @@ bool Lowerer::lowerPattern(const ast::BindingPattern& pattern, Value source,
 // answers `undefined`, which is exactly what an element past the end of the
 // source must see so that its default can fire.
 bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source,
-                                const PatternTarget& target, il::Function& ilFn) {
+                                const PatternTarget& target, il::Function& ilFn, Span at) {
     const auto isSimplePositional = [&]() {
         if (pattern.elements.empty() || pattern.elements.size() > 8) return false;
         for (const auto& elem : pattern.elements) {
@@ -385,6 +387,7 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
         openInst.type = il::Type::Dynamic;
         openInst.result = recId;
         openInst.operands = {source.id};
+    openInst.span = at;
         emitInst(ilFn, openInst);
 
         std::vector<il::ValueId> slowArgs;
@@ -442,6 +445,7 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
     openInst.type = il::Type::Dynamic;
     openInst.result = recId;
     openInst.operands = {source.id};
+    openInst.span = at;
     emitInst(ilFn, openInst);
 
     bool sawRest = false;
@@ -628,14 +632,15 @@ std::optional<Lowerer::Value> Lowerer::lowerDestructuringAssign(
 
     PatternTarget target;
     target.declare = false;
-    if (!lowerPattern(*node->pattern, boxed, target, ilFn)) return std::nullopt;
+    if (!lowerPattern(*node->pattern, boxed, target, ilFn, nameSpan(*node->value))) return std::nullopt;
     // An assignment expression evaluates to the value assigned, which for a
     // destructuring assignment is the whole right-hand side.
     return boxed;
 }
 
-void Lowerer::emitContainerOp(il::Op op, Value container, Value value, il::Function& ilFn) {
+void Lowerer::emitContainerOp(il::Op op, Value container, Value value, il::Function& ilFn, Span at) {
     il::Instruction inst;
+    inst.span = at;
     inst.op = op;
     inst.type = il::Type::Void;
     inst.result = il::kNoValue;
@@ -716,8 +721,8 @@ std::optional<Lowerer::Value> Lowerer::lowerListToArray(const std::vector<ast::E
         const ast::Expr& source = spread ? *spread->argument : *elemPtr;
         auto valOpt = lowerExpr(source, ilFn);
         if (!valOpt) return std::nullopt;
-        emitContainerOp(spread ? il::Op::ArraySpread : il::Op::ArrayAppend, container, *valOpt,
-                        ilFn);
+        emitContainerOp(spread ? il::Op::ArraySpread : il::Op::ArrayAppend, container, *valOpt, ilFn,
+                        spread ? nameSpan(source) : Span{});
     }
     return container;
 }

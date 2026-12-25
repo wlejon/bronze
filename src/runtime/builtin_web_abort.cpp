@@ -171,7 +171,7 @@ uint64_t abortSignalStaticAny(uint64_t, uint64_t, uint32_t argc, const uint64_t*
     }
     Rooted<Value> iterable{args[0]};
     Rooted<Value> inputs{Value::fromObject(ArrayHeader::create(rtHeap(), 4))};
-    Rooted<Value> rec{Value(bronze_iter_open(iterable.get().rawBits()))};
+    Rooted<Value> rec{rtOpenIterator(iterable.get())};
     rtCloseIteratorOnThrow(rec, [&] {
         while (bronze_iter_step(rec.get().rawBits())) {
             Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
@@ -678,7 +678,7 @@ Value structuredCloneWithTransfer(Rooted<Value>& input, Rooted<Value>& transferV
     CloneContext ctx{seenOrig, seenClone, {}, 0, {}};
 
     if (!transferVal.get().isUndefined()) {
-        Rooted<Value> rec{Value(bronze_iter_open(transferVal.get().rawBits()))};
+        Rooted<Value> rec{rtOpenIterator(transferVal.get())};
         rtCloseIteratorOnThrow(rec, [&] {
             while (bronze_iter_step(rec.get().rawBits())) {
                 Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};

@@ -183,14 +183,14 @@ void fillHeadersFromInit(Rooted<Value>& self, Rooted<Value>& init) {
     Rooted<Value> symIt{Value::fromSymbol(rtSymbolIterator())};
     Rooted<Value> iterMethod{Value(bronze_elem_get(init.get().rawBits(), symIt.get().rawBits()))};
     if (rtIsCallableValue(iterMethod.get())) {
-        Rooted<Value> rec{Value(bronze_iter_open(init.get().rawBits()))};
+        Rooted<Value> rec{rtOpenIterator(init.get())};
         rtCloseIteratorOnThrow(rec, [&] {
             while (bronze_iter_step(rec.get().rawBits())) {
                 Rooted<Value> entry{Value(bronze_iter_value(rec.get().rawBits()))};
                 if (!entry.get().isObject()) {
                     rtThrowTypeError("Headers sequence item must be iterable");
                 }
-                Rooted<Value> inner{Value(bronze_iter_open(entry.get().rawBits()))};
+                Rooted<Value> inner{rtOpenIterator(entry.get())};
                 std::vector<std::string> kv;
                 rtCloseIteratorOnThrow(inner, [&] {
                     while (bronze_iter_step(inner.get().rawBits())) {

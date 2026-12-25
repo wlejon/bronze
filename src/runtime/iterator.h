@@ -91,7 +91,8 @@ namespace bronze::runtime {
 
 // GetIterator (ECMA-262 7.4.2), as a record. Throws the TypeError 7.4.2 step
 // 4 defines for a value with no @@iterator method.
-Value rtOpenIterator(Value source);
+// `named`: for generated code, the error names what the source text iterates (callee_text.h).
+Value rtOpenIterator(Value source, bool named = false);
 
 // A for-in's record (rt_enumerate.cpp): when `source` is the key array
 // `bronze_for_in_keys` just returned, an Array-kind record over it, reused
@@ -124,7 +125,7 @@ bool rtMapIteratorStep(Rooted<Value>& it, Value& produced);
 bool rtArrayIteratorStep(Rooted<Value>& it, Value& produced);
 bronze_fn_code rtMapIteratorNextCode();
 bronze_fn_code rtArrayIteratorNextCode();
-Value rtOpenAsyncIterator(Value source);
+Value rtOpenAsyncIterator(Value source, bool named = false);
 void rtForgetPlainIterCache() noexcept;
 bool rtIsIteratorProtoSelfCode(bronze_fn_code code) noexcept;
 

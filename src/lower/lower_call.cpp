@@ -359,12 +359,7 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
             inst.operands = {thisArgVal.id};
             inst.keyIndex = keyIdx;
             inst.icIndex = icIdx;
-            Span propSpan = {
-                static_cast<uint32_t>(mem->span.end >= mem->property.length() ? mem->span.end - mem->property.length() : mem->span.begin),
-                mem->span.end,
-                mem->span.file
-            };
-            inst.span = propSpan;
+            inst.span = nameSpan(*mem);
             emitInst(ilFn, inst);
             calleeVal = Value{getRes, il::Type::Dynamic};
         } else {
@@ -376,12 +371,7 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
             il::Instruction inst;
             inst.keyIndex = keyIdx;
             inst.icIndex = icIdx;
-            Span propSpan = {
-                static_cast<uint32_t>(mem->span.end >= mem->property.length() ? mem->span.end - mem->property.length() : mem->span.begin),
-                mem->span.end,
-                mem->span.file
-            };
-            inst.span = propSpan;
+            inst.span = nameSpan(*mem);
             inst.type = il::Type::Dynamic;
             inst.result = callRes;
 

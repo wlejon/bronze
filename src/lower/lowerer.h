@@ -341,10 +341,11 @@ private:
     static std::string sourceSpelling(const std::string& bindingName);
 
     // --- lower_pattern.cpp: binding patterns, defaults, spread ---
+    // `at`: of the expression whose value it is, if there is one.
     bool lowerPattern(const ast::BindingPattern& pattern, Value source,
-                      const PatternTarget& target, il::Function& ilFn);
+                      const PatternTarget& target, il::Function& ilFn, Span at = {});
     bool lowerArrayPattern(const ast::BindingPattern& pattern, Value source,
-                           const PatternTarget& target, il::Function& ilFn);
+                           const PatternTarget& target, il::Function& ilFn, Span at);
     bool lowerObjectPattern(const ast::BindingPattern& pattern, Value source,
                             const PatternTarget& target, il::Function& ilFn);
     bool bindPatternName(const std::string& name, Value value, const PatternTarget& target,
@@ -354,7 +355,9 @@ private:
     std::optional<Value> emitDefaultIfUndefined(Value current, const ast::Expr& defaultExpr,
                                                 const std::string& bindingName,
                                                 il::Function& ilFn);
-    Value emitPatternCheck(Value source, bool isObject, il::Function& ilFn);
+    Value emitPatternCheck(Value source, bool isObject, Span at, il::Function& ilFn);
+    // Where an error or a stack says `e` is: at its last member's name, or its start; of a call, its callee's.
+    static Span nameSpan(const ast::Expr& e);
     std::optional<Value> lowerDestructuringAssign(const ast::DestructuringAssign* node,
                                                   il::Function& ilFn);
     bool lowerParamBindings(const std::vector<ast::Param>& params, uint32_t paramBase,
@@ -370,7 +373,7 @@ private:
     Value emitValuesAsArray(const std::vector<il::ValueId>& values, il::Function& ilFn);
     std::optional<Value> lowerListToArray(const std::vector<ast::ExprPtr>& list,
                                           il::Function& ilFn);
-    void emitContainerOp(il::Op op, Value container, Value value, il::Function& ilFn);
+    void emitContainerOp(il::Op op, Value container, Value value, il::Function& ilFn, Span at = {});
 
     // --- lower_stmt.cpp: statements ---
     bool lowerStmtList(const std::vector<const ast::Stmt*>& stmts, il::Function& ilFn);

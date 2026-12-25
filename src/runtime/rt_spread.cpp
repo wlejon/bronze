@@ -401,9 +401,7 @@ uint64_t bronze_pattern_check(uint64_t vBits, uint32_t kind) {
     recordHelperCall("bronze_pattern_check");
     Value v(vBits);
     if (v.isUndefined() || v.isNull()) {
-        rtThrowTypeError(kind == kPatternArray
-                             ? "array destructuring of null or undefined"
-                             : "object destructuring of null or undefined");
+        kind == kPatternArray ? rtThrowNotIterable(v) : rtThrowNotDestructurable(v);
         return vBits;
     }
     // An array pattern's source no longer needs a kind test here: `iter.open`

@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <string_view>
+#include <utility>
 
 #include "runtime/exception.h"
 #include "runtime/fn_source.h"
+#include "runtime/iterator.h"
 #include "runtime/stack_trace.h"
 
 namespace bronze::runtime {
@@ -52,18 +54,24 @@ size_t bracketEnd(std::string_view t, size_t i) {
     return 0;
 }
 
+// Whether a member's dot stands before `i`: not the last of a spread's three.
+bool afterDot(std::string_view t, size_t i) { return i > 0 && t[i - 1] == '.' && (i < 2 || t[i - 2] != '.'); }
+
 constexpr size_t kLongest = 160;
 
 }  // namespace
 
-std::string calleeTextAt(std::string_view t, size_t at, bool construct) {
+namespace {
+
+// The chain of names and indexes at `at`, and where it ends.
+std::string chainAt(std::string_view t, size_t at, bool construct, size_t& end) {
     if (at >= t.size()) return {};
     std::string out;
     size_t i = at;
     if (construct) {
         if (t.substr(at, 3) != "new" || nameEnd(t, at) != at + 3) return {};
         i = skipSpace(t, at + 3);
-    } else if (const size_t dot = backSpace(t, at); dot > 0 && t[dot - 1] == '.' && nameEnd(t, at) > at) {
+    } else if (const size_t dot = backSpace(t, at); afterDot(t, dot) && nameEnd(t, at) > at) {
         // A member: what it is of stands before it.
         const size_t own = nameEnd(t, at);
         out = std::string(t.substr(at, own - at));
@@ -81,7 +89,7 @@ std::string calleeTextAt(std::string_view t, size_t at, bool construct) {
             }
             out.insert(0, t.substr(n, e - n));
             b = backSpace(t, n);
-            if (b == 0 || t[b - 1] != '.' || out.size() > kLongest) break;
+            if (!afterDot(t, b) || out.size() > kLongest) break;
         }
         i = own;
     }
@@ -110,17 +118,43 @@ std::string calleeTextAt(std::string_view t, size_t at, bool construct) {
         }
     }
     if (out.size() > kLongest) return {};
+    end = i;
+    return out;
+}
+
+}  // namespace
+
+std::string calleeTextAt(std::string_view t, size_t at, bool construct) {
+    size_t end = 0;
+    std::string out = chainAt(t, at, construct, end);
     // It is the callee if it is called: a position a pass moved may stand elsewhere.
-    if (!construct) {
-        const size_t s = skipSpace(t, i);
+    if (!out.empty() && !construct) {
+        const size_t s = skipSpace(t, end);
         if (s >= t.size() || (t[s] != '(' && t[s] != '`' && t.substr(s, 2) != "?.")) return {};
     }
     return out;
 }
 
+std::string sourceTextAt(std::string_view t, size_t at) {
+    size_t end = 0;
+    std::string out = chainAt(t, at, false, end);
+    if (out.empty()) return {};
+    size_t s = skipSpace(t, end);
+    if (s < t.size() && t[s] == '(') {
+        end = bracketEnd(t, s);
+        if (end == 0) return {};
+        out += t.substr(s, end - s);
+        s = skipSpace(t, end);
+    }
+    // It is all of the expression if that ends here: at a bracket, a comma, a semicolon, or a line's end before a name.
+    if (s >= t.size() || std::string_view(")]};,").find(t[s]) != std::string_view::npos) return out;
+    return t.substr(end, s - end).find('\n') != std::string_view::npos && inName(t[s]) ? out : std::string{};
+}
+
 namespace {
 
-std::string calleeHere(bool construct) {
+// The file's text and the place in it of the innermost JS frame; none, an empty text.
+std::pair<std::string_view, size_t> hereInText() {
     JsPosition at;
     if (!rtInnermostJsPosition(at)) return {};
     std::string_view text = at.file == at.desc->file ? rtFunctionFileText(at.desc->code) : std::string_view{};
@@ -131,7 +165,17 @@ std::string calleeHere(bool construct) {
         if (i == std::string_view::npos) return {};
         ++i;
     }
-    return calleeTextAt(text, i + at.col - 1, construct);
+    return {text, i + at.col - 1};
+}
+
+std::string calleeHere(bool construct) {
+    const auto [text, at] = hereInText();
+    return calleeTextAt(text, at, construct);
+}
+
+std::string sourceHere() {
+    const auto [text, at] = hereInText();
+    return sourceTextAt(text, at);
 }
 
 }  // namespace
@@ -146,6 +190,19 @@ Value rtThrowNotConstructor(Value callee) {
     std::string name = calleeHere(true);
     if (name.empty()) name = valueKindName(callee);
     return rtThrowTypeError(name + " is not a constructor");
+}
+
+Value rtThrowNotIterable(Value source) {
+    std::string name = sourceHere();
+    if (name.empty()) name = rtIterableKindName(source);
+    return rtThrowTypeError(name + " is not iterable");
+}
+
+Value rtThrowNotDestructurable(Value source) {
+    const std::string kind = source.isNull() ? "null" : "undefined";
+    std::string name = sourceHere();
+    if (name.empty()) name = kind;
+    return rtThrowTypeError("Cannot destructure '" + name + "' as it is " + kind + ".");
 }
 
 }  // namespace bronze::runtime

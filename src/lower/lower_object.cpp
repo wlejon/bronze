@@ -758,12 +758,7 @@ Lowerer::Value Lowerer::emitMemberRead(const ast::MemberAccess& memRef, Value ob
     inst.operands = {objBoxed.id};
     inst.keyIndex = keyIdx;
     inst.icIndex = icIdx;
-    Span propSpan = {
-        static_cast<uint32_t>(mem->span.end >= mem->property.length() ? mem->span.end - mem->property.length() : mem->span.begin),
-        mem->span.end,
-        mem->span.file
-    };
-    inst.span = propSpan;
+    inst.span = nameSpan(*mem);
     emitInst(ilFn, inst);
     return Value{res, il::Type::Dynamic};
 }

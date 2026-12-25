@@ -59,6 +59,7 @@ std::optional<Lowerer::Value> Lowerer::lowerYieldStar(const ast::YieldExpr& yiel
     openInst.type = il::Type::Dynamic;
     openInst.result = record;
     openInst.operands = {source.id};
+    openInst.span = nameSpan(*yield.argument);
     emitInst(ilFn, openInst);
 
     // Made before anything is emitted into them, so every branch below can

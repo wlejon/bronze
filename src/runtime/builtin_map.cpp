@@ -127,7 +127,7 @@ uint64_t buildCollection(Rooted<Value>& receiver, Rooted<Value>& arg, bool isSet
                         adder.get().asObject<FunctionHeader>()->code ==
                             (isSet ? rtSetAddBody : rtMapSetBody);
 
-    Rooted<Value> rec{Value(bronze_iter_open(arg.get().rawBits()))};
+    Rooted<Value> rec{rtOpenIterator(arg.get())};
     rtCloseIteratorOnThrow(rec, [&] {
         while (bronze_iter_step(rec.get().rawBits())) {
             Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};

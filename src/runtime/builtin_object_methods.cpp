@@ -158,7 +158,7 @@ uint64_t objectAssign(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
 uint64_t objectFromEntries(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> out{Value(bronze_create_object())};
-    Rooted<Value> rec{Value(bronze_iter_open(args[0].rawBits()))};
+    Rooted<Value> rec{rtOpenIterator(args[0])};
     rtCloseIteratorOnThrow(rec, [&] {
         while (bronze_iter_step(rec.get().rawBits())) {
             Rooted<Value> pair{Value(bronze_iter_value(rec.get().rawBits()))};

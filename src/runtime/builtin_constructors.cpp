@@ -207,7 +207,7 @@ uint64_t arrayFrom(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
         // the two halves of this member differ in what they hand the base.
         Rooted<Value> out{constructed ? constructThrough(ctor, nullptr) : newEmptyArray()};
         Rooted<Value> rec{iterMethod.get().isUndefined()
-                              ? Value(bronze_iter_open(src.get().rawBits()))
+                              ? rtOpenIterator(src.get())
                               : rtGetIteratorFromMethod(src, iterMethod)};
         uint32_t i = 0;
         // The mapper is user code, and so is the define on a constructed

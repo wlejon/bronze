@@ -27,6 +27,7 @@
 #include <string>
 
 #include "abi/bronze_abi.h"
+#include "runtime/iterator.h"
 #include "runtime/exception.h"
 #include "runtime/proxy.h"
 #include "runtime/fn.h"
@@ -216,7 +217,7 @@ uint64_t buildWeakCollection(Rooted<Value>& receiver, Rooted<Value>& arg, bool i
     Rooted<Value> self{receiver.get()};
     if (arg.get().isUndefined() || arg.get().isNull()) return self.get().rawBits();
 
-    Rooted<Value> rec{Value(bronze_iter_open(arg.get().rawBits()))};
+    Rooted<Value> rec{rtOpenIterator(arg.get())};
     rtCloseIteratorOnThrow(rec, [&] {
         while (bronze_iter_step(rec.get().rawBits())) {
             Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};

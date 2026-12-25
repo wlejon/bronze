@@ -197,7 +197,7 @@ bool Lowerer::lowerVarDecl(const ast::VarDecl* varDecl, il::Function& ilFn) {
                              .isConst = varDecl->isConst,
                              .isLet = !varDecl->isConst && !varDecl->isVar,
                              .isVar = varDecl->isVar};
-        return lowerPattern(*varDecl->pattern, boxValueIfNeeded(*initVal, ilFn), target, ilFn);
+        return lowerPattern(*varDecl->pattern, boxValueIfNeeded(*initVal, ilFn), target, ilFn, nameSpan(*varDecl->init));
     }
 
     // 14.3.2.1: `var x;` with no initializer evaluates to nothing. The

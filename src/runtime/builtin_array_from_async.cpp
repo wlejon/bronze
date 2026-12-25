@@ -360,7 +360,7 @@ uint64_t rtArrayFromAsyncBuiltin(uint64_t, uint64_t thisBits, uint32_t argc,
         Rooted<Value> syncMethod{Value::fromUndefined()};
         if (rtHasIteratorMethod(src, &syncMethod)) {
             Rooted<Value> rec{syncMethod.get().isUndefined()
-                                  ? Value(bronze_iter_open(src.get().rawBits()))
+                                  ? rtOpenIterator(src.get())
                                   : rtGetIteratorFromMethod(src, syncMethod)};
             Rooted<Value> out{constructed ? constructThrough(ctor, nullptr) : newEmptyArray()};
             setFromAsyncSlot(state, FromAsyncSlot::Mode, Value::fromDouble(1));

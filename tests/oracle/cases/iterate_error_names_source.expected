@@ -1,0 +1,35 @@
+TypeError: o.zz is not iterable
+TypeError: u is not iterable
+TypeError: n is not iterable
+TypeError: o.a is not iterable
+TypeError: o.a.list is not iterable
+TypeError: o.zz is not iterable
+TypeError: u is not iterable
+TypeError: o.a is not iterable
+TypeError: n is not iterable
+TypeError: o.zz is not iterable
+TypeError: u is not iterable
+TypeError: o.a is not iterable
+TypeError: n is not iterable
+TypeError: o.zz is not iterable
+TypeError: u is not iterable
+TypeError: o.a is not iterable
+TypeError: n is not iterable
+TypeError: undefined is not iterable
+TypeError: undefined is not iterable
+TypeError: o.zz is not iterable
+TypeError: Cannot destructure 'u' as it is undefined.
+TypeError: Cannot destructure 'null' as it is null.
+TypeError: Cannot destructure 'undefined' as it is undefined.
+TypeError: a number is not iterable
+TypeError: undefined is not iterable
+TypeError: f(1, 2) is not iterable
+TypeError: f() is not iterable
+TypeError: o['zz'] is not iterable
+TypeError: o.zz is not iterable
+TypeError: v.list is not iterable
+TypeError: o.a.b?.c is not iterable
+TypeError: o.zz is not iterable
+TypeError: undefined is not iterable
+TypeError: Cannot destructure 'null' as it is null.
+TypeError: Cannot destructure 'null' as it is null.
