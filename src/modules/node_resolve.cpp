@@ -581,6 +581,22 @@ std::string_view nodeBuiltinName(std::string_view specifier) {
     return {};
 }
 
+bool isHostPackage(std::string_view specifier) { return specifier == "better-sqlite3"; }
+
+namespace {
+constexpr std::string_view kHostModulePrefix = "(host module ";
+}
+
+fs::path hostModulePath(std::string_view name) {
+    return fs::path(std::string(kHostModulePrefix) + std::string(name) + ")");
+}
+
+std::string hostModuleName(const fs::path& path) {
+    const std::string text = path.generic_string();
+    if (!startsWith(text, kHostModulePrefix) || text.back() != ')') return {};
+    return text.substr(kHostModulePrefix.size(), text.size() - kHostModulePrefix.size() - 1);
+}
+
 bool packageScope(const fs::path& file, fs::path& manifest) {
     for (fs::path dir = file.parent_path();; dir = dir.parent_path()) {
         if (dir.empty() || dir.filename() == "node_modules") return false;

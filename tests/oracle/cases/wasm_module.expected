@@ -1,5 +1,5 @@
 [object WebAssembly] true
-JSTag,compile,compileStreaming,instantiate,instantiateStreaming,validate
+JSTag,compile,compileStreaming,instantiate,instantiateStreaming,promising,validate
 Module true false true 1 Module WebAssembly.Module true
 Instance true false true 1 Instance WebAssembly.Instance true
 Memory true false true 1 Memory WebAssembly.Memory true

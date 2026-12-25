@@ -41,7 +41,7 @@ RealmState* findRealm(uint32_t slot) {
 
 // ---------------------------------------------------------------- Errors
 
-constexpr const char* kErrorNames[] = {"CompileError", "LinkError", "RuntimeError"};
+constexpr const char* kErrorNames[] = {"CompileError", "LinkError", "RuntimeError", "SuspendError"};
 
 constexpr ClassId errorClassId(ErrorClass kind) {
     return static_cast<ClassId>(static_cast<uint32_t>(ClassId::CompileError) + static_cast<uint32_t>(kind));
@@ -137,10 +137,12 @@ void addMethods(Rooted<Value>& object, std::span<const Method> methods) {
     }
 }
 
-void addClass(RealmState& state, ClassId id, const ClassSpec& spec) {
+// `parentPrototype` is what the class's prototype inherits from.
+void addClass(RealmState& state, ClassId id, const ClassSpec& spec,
+              Value (*parentPrototype)() = &runtime::rtObjectPrototype) {
     ShadowStackFrame frame;
-    Rooted<Value> objectPrototype{runtime::rtObjectPrototype()};
-    Rooted<Value> prototype{newObject(objectPrototype)};
+    Rooted<Value> parent{parentPrototype()};
+    Rooted<Value> prototype{newObject(parent)};
     Rooted<Value> constructor{makeConstructor(spec.construct, spec.name, spec.length, prototype)};
     addMethods(prototype, spec.methods);
     for (const Attribute& attribute : spec.attributes) {
@@ -195,12 +197,14 @@ void prepareThread() {
         }
         visit(t_thread.exportsOf);
         visit(t_thread.stackOf);
+        visit(t_thread.suspendingOf);
     });
     setHooks({&makeErrorHook, &exceptionPrototypeHook});
 }
 
 void dropRealm(Realm* realm) {
     const uint32_t slot = realm->slot();
+    dropPromisingStacks(slot);
     std::erase_if(t_realms, [slot](const auto& state) { return state->slot == slot; });
 }
 
@@ -228,9 +232,12 @@ RealmState& realmState() {
     addClass(state, ClassId::Global, globalClass());
     addClass(state, ClassId::Tag, tagClass());
     addClass(state, ClassId::Exception, exceptionClass());
+    addClass(state, ClassId::Suspending, suspendingClass());
+    addClass(state, ClassId::Function, functionClass(), &runtime::rtFunctionPrototypeObject);
     addErrorClass(state, ErrorClass::CompileError, &constructError<ErrorClass::CompileError>);
     addErrorClass(state, ErrorClass::LinkError, &constructError<ErrorClass::LinkError>);
     addErrorClass(state, ErrorClass::RuntimeError, &constructError<ErrorClass::RuntimeError>);
+    addErrorClass(state, ErrorClass::SuspendError, &constructError<ErrorClass::SuspendError>);
 
     Rooted<Value> tagPrototype{state.prototypes[indexOf(ClassId::Tag)]};
     state.jsTag = jsTagHandle(tagPrototype);

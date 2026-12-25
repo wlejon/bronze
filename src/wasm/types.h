@@ -38,6 +38,10 @@ enum class ValType : uint32_t {
 };
 
 inline constexpr uint32_t kNonNullBit = 0x100;
+// What is known of a Bottom once an instruction has taken it as a reference: a
+// subtype of every reference type and of nothing else. Like Bottom, it is only
+// ever on the operand stack of unreachable code.
+inline constexpr ValType kBottomRef = static_cast<ValType>(kNonNullBit);
 inline constexpr uint32_t kTypeIdShift = 9;
 inline constexpr uint32_t kMaxTypeIds = 1u << (32 - kTypeIdShift);
 

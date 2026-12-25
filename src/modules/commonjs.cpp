@@ -45,11 +45,20 @@ std::string wrapperHead(const CommonJsFile& info, const std::string& path, bool 
         const std::string literal = jsStringLiteral(s);
         src += " case " + literal + ": return bz_where(" + literal + ");";
     }
-    src += " default: return bz_missing(bz_id); } }\n";
+    src += " default: return bz_missing(bz_id, undefined, true); } }\n";
 
-    src += "function bz_missing(bz_id, bz_why) {\n"
+    // A name no file answers for may be one the host has (`fs`): its own
+    // `require` is asked, and only what that has not either is missing.
+    src += "function bz_missing(bz_id, bz_why, bz_resolving) {\n"
            "    if (typeof bz_id !== \"string\") throw new TypeError(\"The \\\"id\\\" argument of "
            "require() must be a string\");\n"
+           "    const bz_host = globalThis.require;\n"
+           "    if (!bz_resolving && typeof bz_host === \"function\" && bz_id[0] !== \".\" && bz_id[0] !== \"/\" && "
+           "bz_id[1] !== \":\") {\n"
+           "        try { return bz_host(bz_id); } catch (bz_thrown) {\n"
+           "            if (!bz_thrown || bz_thrown.code !== \"MODULE_NOT_FOUND\") throw bz_thrown;\n"
+           "        }\n"
+           "    }\n"
            "    const bz_error = new Error(\"Cannot find module '\" + bz_id + \"' from \" + " +
            file + " + (bz_why ? \": \" + bz_why : \"\"));\n"
            "    bz_error.code = \"MODULE_NOT_FOUND\";\n"

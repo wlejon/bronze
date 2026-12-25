@@ -1,6 +1,7 @@
 #include "runtime/builtin_web_internal.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -385,6 +386,18 @@ bool isFastPlainCloneShape(CloneContext& ctx, const Shape* sh) {
 
 Value cloneErrorInstance(Rooted<Value>& src, CloneContext& ctx);
 
+constinit std::atomic<HostClone> g_hostClone{nullptr};
+
+// Whether a plain-kind object may be one of a host's classes: an object
+// literal, or one with no prototype, is not.
+bool mayBeHostObject(Value v) {
+    const auto* obj = v.asObject<ObjectHeader>();
+    if (obj->internalSlotCount() != 0) return true;
+    if (obj->shape == nullptr) return false;
+    const Value proto = obj->shape->prototypeValue();
+    return proto.isObject() && proto.rawBits() != rtObjectPrototype().rawBits();
+}
+
 Value cloneValueRec(Rooted<Value>& v, CloneContext& ctx) {
     if (v.get().isSymbol()) throwDataCloneError("Symbol cannot be cloned");
     if (!v.get().isObject()) return v.get();
@@ -593,6 +606,13 @@ Value cloneValueRec(Rooted<Value>& v, CloneContext& ctx) {
     if (isMessagePortValue(v.get())) {
         throwDataCloneError("MessagePort cannot be cloned without being transferred");
     }
+    if (const HostClone clone = g_hostClone.load(std::memory_order_acquire); clone && mayBeHostObject(v.get())) {
+        Rooted<Value> dst{clone(v.get())};
+        if (!dst.get().isUndefined()) {
+            recordSeenClone(ctx, v, dst);
+            return dst.get();
+        }
+    }
 
     // Fast path: bare Plain object on an ordinary Object.prototype transition
     // shape with all enumerable/writable/configurable non-index data properties.
@@ -727,6 +747,8 @@ uint64_t webStructuredClone(uint64_t, uint64_t, uint32_t argc, const uint64_t* a
 }
 
 }  // namespace
+
+void setHostClone(HostClone clone) noexcept { g_hostClone.store(clone, std::memory_order_release); }
 
 Value structuredCloneWithTransfer(Rooted<Value>& input, Rooted<Value>& transferVal,
                                   Value forbidden1, Value forbidden2,

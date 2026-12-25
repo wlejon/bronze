@@ -100,9 +100,11 @@ bronze_add_module(wasm_api
         api/memory.cpp
         api/module.cpp
         api/objects.cpp
+        api/promising.cpp
         api/realm.cpp
         api/table_global.cpp
         api/tag_exception.cpp
+        api/types.cpp
         api/values.cpp
     DEPS
         wasm

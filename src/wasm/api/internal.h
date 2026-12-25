@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "abi/bronze_abi.h"
@@ -45,8 +46,11 @@ enum class ClassId : uint32_t {
     CompileError,
     LinkError,
     RuntimeError,
+    SuspendError,
+    Suspending,
+    Function,
 };
-inline constexpr size_t kClassCount = 10;
+inline constexpr size_t kClassCount = 13;
 
 // ---------------------------------------------------------------- realm.cpp
 
@@ -64,9 +68,11 @@ Value classPrototype(ClassId id);
 
 // The thread's own state, which every realm of it shares.
 struct ThreadState {
-    // WeakMaps: Instance to its exports object and Exception to its stack.
+    // WeakMaps: Instance to its exports object, Exception to its stack, and
+    // Suspending to its function.
     Value exportsOf;
     Value stackOf;
+    Value suspendingOf;
     TagObject* jsTag = nullptr;  // retained for the thread's life
 };
 ThreadState& threadState();
@@ -159,6 +165,11 @@ struct ModuleData {
     std::shared_ptr<const CompiledModule> compiled;
     BuiltinOptions builtins;
 };
+// A Suspending for the callable `function`, and the function of one: undefined
+// for any other value.
+Value makeSuspending(Rooted<Value>& function, Rooted<Value>& prototype);
+Value suspendingTarget(Value value);
+
 Value makeModule(const ModuleData& data, Rooted<Value>& prototype);
 const ModuleData* moduleOf(Value value);
 // Whether the value is an object of the API, a module or an exception included.
@@ -209,6 +220,40 @@ const Func* functionOf(Value value);
 // A host function calling the JS callable `target`, for an import of the type,
 // whose id is `typeId` (HostFunction::create).
 Pinned<HostFunction> importFunction(const Signature* signature, Rooted<Value>& target, uint32_t typeId = kNoIndex);
+// The same for the function of a Suspending: a promise it returns is awaited.
+Pinned<HostFunction> importSuspending(const Signature* signature, Rooted<Value>& target, uint32_t typeId);
+
+// Calls an exported function with JS arguments, as its function object does.
+Value callFromJs(const Func* func, RootedArgs& args);
+
+// ---------------------------------------------------------------- promising.cpp
+
+const ClassSpec& suspendingClass();
+// WebAssembly.promising.
+uint64_t promising(uint64_t env, uint64_t self, uint32_t argc, const uint64_t* argv);
+
+// Whether the running code is on the stack of a call made through
+// WebAssembly.promising. JS code never is.
+bool onPromisingStack();
+// Runs call(arg) on the stack that started or resumed the promising call, and
+// throws here what it threw. For use on a promising stack.
+void runOnCallerStack(void (*call)(void* arg), void* arg);
+// Runs `body`, which may run JS code, off any promising stack. The body opens
+// its Rooted<>s in a frame of its own.
+template <typename Body>
+void onCallerStack(Body&& body) {
+    if (!onPromisingStack()) {
+        body();
+        return;
+    }
+    runOnCallerStack([](void* arg) { (*static_cast<std::remove_reference_t<Body>*>(arg))(); }, std::addressof(body));
+}
+// Suspends the promising call until the promise in `value` settles, whose
+// result takes its place; a rejection is thrown. A SuspendError when there is
+// no promising call to suspend.
+void awaitPromise(Rooted<Value>& value);
+// Ends the suspended calls made in a realm that is about to go.
+void dropPromisingStacks(uint32_t realmSlot);
 
 // Throws a value that left WebAssembly to the JS caller: an exception of the
 // JSTag as the value it carries.
@@ -228,6 +273,22 @@ void callWasm(Body&& body) {
 
 // For ArrayBuffer.prototype.resize (runtime/wasm_hooks.h).
 bool resizeMemoryBuffer(Rooted<Value>& buffer, uint32_t newByteLength);
+
+// ---------------------------------------------------------------- types.cpp
+
+// The descriptors `type()` answers, which the constructors take as well.
+Value functionType(std::span<const ValType> params, std::span<const ValType> results);
+Value tagType(std::span<const ValType> params);
+Value memoryType(const Limits& limits);
+Value tableType(ValType element, const Limits& limits);
+Value globalType(ValType type, bool isMutable);
+// The value types in the iterable `descriptor[name]`, at most `most`. TypeError
+// for anything else; `where` begins the message.
+std::vector<ValType> readValTypes(Rooted<Value>& descriptor, const char* name, uint32_t most,
+                                  const std::string& where);
+
+// WebAssembly.Function, whose prototype every exported function has.
+const ClassSpec& functionClass();
 
 // ---------------------------------------------------------------- compile.cpp
 

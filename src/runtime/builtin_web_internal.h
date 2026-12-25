@@ -268,6 +268,10 @@ void completeMessagePortTransfer(Rooted<Value>& srcPort, Rooted<Value>& dstPort)
 Value structuredCloneWithTransfer(Rooted<Value>& input, Rooted<Value>& transferVal,
                                   Value forbidden1, Value forbidden2,
                                   Rooted<Value>& outTransferredPorts);
+// The host's clone of an object of a class of its own, undefined for any other
+// object (embed_clone.h, setHostClone). Null: there is no host to ask.
+using HostClone = Value (*)(Value v);
+void setHostClone(HostClone clone) noexcept;
 
 void initBlobAndResponseBuiltins();
 void initFileAndFormDataBuiltins();

@@ -52,8 +52,8 @@
 namespace bronze::runtime {
 
 // Harden the calling thread's intrinsics. Idempotent; rtHeap calls it,
-// nothing else needs to. `Error.stackTraceLimit` freezes at
-// its default (10) along with the rest of `Error`.
+// nothing else needs to. `Error.stackTraceLimit` is replaceable, and
+// `Error.prepareStackTrace` an addition, each per realm.
 void rtLockdown();
 
 // The same freeze for an intrinsic made after lockdown, when a program first

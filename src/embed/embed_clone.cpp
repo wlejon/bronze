@@ -277,6 +277,8 @@ Value newDate(double t) {
     return runtime::rtMakeDateObject(t);
 }
 
+void setHostClone(Value (*clone)(Value v)) noexcept { runtime::web_detail::setHostClone(clone); }
+
 // ---- MessagePort -------------------------------------------------------------
 
 bool isMessagePort(Value v) noexcept { return runtime::web_detail::isMessagePortValue(v); }

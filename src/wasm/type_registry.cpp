@@ -222,6 +222,7 @@ bool isSubtypeId(uint32_t sub, uint32_t super) {
 
 bool isSubtype(ValType sub, ValType super) {
     if (sub == super || sub == ValType::Bottom) return true;
+    if (sub == kBottomRef) return isRefType(super);
     if (!isRefType(sub) || !isRefType(super)) return false;
     if (isNonNull(super) && !isNonNull(sub)) return false;
     return isHeapSubtype(asNullable(sub), asNullable(super));

@@ -13,6 +13,8 @@ namespace {
 
 constexpr std::string_view kStringBuiltins = "wasm:js-string";
 constexpr std::string_view kStringConstants = "wasm:js/string-constants";
+constexpr std::string_view kLivePrefix = "liveExport";
+constexpr std::string_view kHolderPrefix = "holderOfExport";
 
 std::string quoted(std::string_view text) {
     static constexpr char kHex[] = "0123456789abcdef";
@@ -64,6 +66,11 @@ bool isIdentifier(std::string_view name) {
 
 bool isWasmFile(const std::filesystem::path& path) { return path.extension() == ".wasm"; }
 
+std::string wasmGlobalHolder(const std::string& local) {
+    if (!local.starts_with(kLivePrefix)) return {};
+    return std::string(kHolderPrefix) + local.substr(kLivePrefix.size());
+}
+
 bool wasmFileSource(const std::string& bytes, const std::string& displayName, Span importSpan,
                     DiagnosticSink& diags, std::string& source) {
     wasm::CompileError error;
@@ -114,8 +121,15 @@ bool wasmFileSource(const std::string& bytes, const std::string& displayName, Sp
             const wasm::ValType type = module->globals[entry.index].type;
             if (type == wasm::ValType::V128 || wasm::familyOf(type) == wasm::RefFamily::Exn) continue;
         }
-        const std::string local = "export" + std::to_string(i);
-        source += "const " + local + " = instance.exports[" + quoted(name) + "]" + (isGlobal ? ".value" : "") + ";\n";
+        const bool live = isGlobal && module->globals[entry.index].isMutable;
+        const std::string local = (live ? std::string(kLivePrefix) : std::string("export")) + std::to_string(i);
+        const std::string item = "instance.exports[" + quoted(name) + "]";
+        if (live) {
+            const std::string holder = wasmGlobalHolder(local);
+            source += "const " + holder + " = " + item + ";\nconst " + local + " = " + holder + ".value;\n";
+        } else {
+            source += "const " + local + " = " + item + (isGlobal ? ".value" : "") + ";\n";
+        }
         exports += (exports.empty() ? "" : ", ") + local + " as " + std::string(name);
     }
     // An export declaration even when empty: the file is a module.

@@ -16,26 +16,16 @@ uint64_t constructTag(uint64_t env, uint64_t made, uint32_t argc, const uint64_t
     RootedArgs args{argc, argv};
     if (!args[0].isObject()) rtThrowTypeError("WebAssembly.Tag(): Argument 0 must be a tag type");
     Rooted<Value> descriptor{args[0]};
-    Rooted<Value> parameters{get(descriptor, "parameters")};
-    if (!parameters.get().isObject()) {
-        rtThrowTypeError("WebAssembly.Tag(): Argument 0 must be a tag type with 'parameters'");
-    }
-    Rooted<Value> list{listOf(parameters)};
-    const uint32_t count = listLength(list.get());
-    if (count > kMaxParams) rtThrowTypeError("WebAssembly.Tag(): Argument 0 contains too many parameters");
-    std::vector<ValType> types;
-    for (uint32_t i = 0; i < count; ++i) {
-        Rooted<Value> string{runtime::rtValueToString(listAt(list.get(), i))};
-        ValType type = ValType::Bottom;
-        if (!parseValType(utf8(string.get()), type)) {
-            rtThrowTypeError("WebAssembly.Tag(): Argument 0 parameter type at index #" + std::to_string(i) +
-                             " must be a value type");
-        }
-        types.push_back(type);
-    }
+    const std::vector<ValType> types = readValTypes(descriptor, "parameters", kMaxParams, "WebAssembly.Tag()");
     const Pinned<TagObject> tag = TagObject::create(internSignature(types, {}));
     return wrapNew(tag.get(), ClassId::Tag, prototype).rawBits();
 }
+
+uint64_t typeOfTag(uint64_t, uint64_t self, uint32_t, const uint64_t*) {
+    return tagType(receiver<TagObject>(self, ClassId::Tag, "Tag.type()")->signature().params).rawBits();
+}
+
+constexpr Method kTagMethods[] = {{"type", &typeOfTag, 0}};
 
 TagObject* tagArgument(Value value, const char* where) {
     auto* tag = objectOf<TagObject>(value, ClassId::Tag);
@@ -135,7 +125,7 @@ constexpr Attribute kExceptionAttributes[] = {{"stack", &exceptionStack, nullptr
 }  // namespace
 
 const ClassSpec& tagClass() {
-    static constexpr ClassSpec kSpec{"Tag", &constructTag, 1, {}, {}, {}};
+    static constexpr ClassSpec kSpec{"Tag", &constructTag, 1, kTagMethods, {}, {}};
     return kSpec;
 }
 

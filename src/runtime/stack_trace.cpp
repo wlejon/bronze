@@ -43,9 +43,11 @@
 #include "runtime/object.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
+#include "runtime/rt_replaceable_builtins.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
 #include "runtime/source_map.h"
+#include "runtime/stack_call_sites.h"
 #include "runtime/string.h"
 #include "runtime/tls_block.h"
 
@@ -285,26 +287,11 @@ bool lookupProp(ObjectHeader* obj, std::string_view keyStr, Value& out) {
 }
 
 uint32_t getStackTraceLimit() {
-    Value ctor = rtErrorConstructor("Error");
-    if (!ctor.isObject() || ctor.asObject<HeapObjectHeader>()->flags != HeapKind::Function) return 10;
-    ObjectHeader* props = ctor.asObject<FunctionHeader>()->object();
-    if (!props->shape) return 10;
-    for (PropertyKey k : props->shape->ownKeysInInsertionOrder()) {
-        if (k.isString() && keyIs(k.string(), "stackTraceLimit")) {
-            PropertyInfo info;
-            if (props->shape->lookupProperty(k, info) && !info.accessor) {
-                Value limitVal = props->getSlot(info.slot);
-                if (limitVal.isNumber()) {
-                    double d = limitVal.asNumber();
-                    if (d <= 0.0) return 0;
-                    if (d > 10000.0) return 10000;
-                    return static_cast<uint32_t>(d);
-                }
-            }
-            break;
-        }
-    }
-    return 10;
+    const Value limit = rtReplaceableBuiltinValue(ReplaceableBuiltin::ErrorStackTraceLimit);
+    if (!limit.isNumber()) return 0;
+    const double d = limit.asNumber();
+    if (!(d > 0.0)) return 0;
+    return d > 10000.0 ? 10000 : static_cast<uint32_t>(d);
 }
 
 }  // namespace
@@ -381,7 +368,7 @@ bool outer_code_site(CodeSite& site) {
 // one (which the walk above already showed, as its body's frame). A body is
 // named for its function (lower_generator.cpp: "<fn>.body"), less the
 // "mod<N>." a module-graph function carries.
-static void appendAsyncFrames(std::string& out, uint32_t& count, uint32_t limit) {
+static void appendAsyncFrames(std::string& out, uint32_t& count, uint32_t limit, std::vector<StackSite>* sites) {
     if (brass::runtime::current_coro_frame() == 0) return;
     const std::vector<brass::runtime::CoroStackEntry> chain = brass::runtime::current_async_stack();
     for (size_t i = 1; i < chain.size() && count < limit; ++i) {
@@ -402,6 +389,11 @@ static void appendAsyncFrames(std::string& out, uint32_t& count, uint32_t limit)
         }
         if (name.empty() || name.compare(0, 5, "__anon") == 0) name = "<anonymous>";
         out += "\n    at async " + name;
+        if (sites) {
+            StackSite site{.text = "async " + name, .function = name, .file = {}, .async = true};
+            if (name == "<anonymous>") site.function.clear();
+            sites->push_back(std::move(site));
+        }
         ++count;
     }
 }
@@ -634,7 +626,7 @@ const bronze_fn_desc* rtDescInFile(const char* file, bool (*has)(const void* cod
     return g_code_ranges.descInFile(file, has);
 }
 
-std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
+std::string bronze_format_stack_trace(Value errorObj, Value skipFn, std::vector<StackSite>* sites) {
     std::string nameStr = "Error";
     std::string msgStr = "";
 
@@ -662,7 +654,8 @@ std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
     const uint32_t limit = getStackTraceLimit();
     if (limit == 0) return header;
 
-    const std::vector<StackFrameInfo> frames = collectFrames(limit + 10);
+    // More than are shown: what is above `skipFn`, however deep the natives between are.
+    const std::vector<StackFrameInfo> frames = collectFrames(limit + (skipFn.isObject() ? 64 : 10));
 
     size_t start_idx = 0;
     if (skipFn.isObject() && skipFn.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
@@ -704,7 +697,9 @@ std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
     for (size_t i = start_idx; i < frames.size() && count < limit; ++i) {
         const auto& fi = frames[i];
         if (fi.builtin_name) {
-            out += "\n    at " + std::string(fi.builtin_name) + " (<anonymous>)";
+            const std::string name = fi.builtin_name;
+            out += "\n    at " + name + " (<anonymous>)";
+            if (sites) sites->push_back({.text = name + " (<anonymous>)", .function = name, .file = {}});
             ++count;
             continue;
         }
@@ -751,18 +746,32 @@ std::string bronze_format_stack_trace(Value errorObj, Value skipFn) {
             }
         }
         out += "\n" + lineStr;
+        if (sites) {
+            const bool placed = !(desc->flags & BRONZE_FN_DESC_BUILTIN) && fileStr != "<anonymous>";
+            sites->push_back({.text = lineStr.substr(lineStr.find("at ") + 3),
+                              .function = isAnon ? std::string() : std::string(desc->name),
+                              .file = placed ? fileStr : std::string(),
+                              .line = placed ? line : 0,
+                              .col = placed ? col : 0,
+                              .constructs = !isAnon && (desc->flags & BRONZE_FN_DESC_CONSTRUCTOR) != 0});
+        }
         ++count;
     }
-    appendAsyncFrames(out, count, limit);
+    appendAsyncFrames(out, count, limit, sites);
     return out;
 }
 
 void bronze_install_stack(Value errorObj, Value skipFn) {
     if (!errorObj.isObject()) return;
     Rooted<Value> self{errorObj};
-    std::string stackStr = bronze_format_stack_trace(self.get(), skipFn);
+    Rooted<Value> skip{skipFn};
+    Rooted<Value> prepare{rtStackPreparer()};
+    Rooted<Value> val{Value::fromUndefined()};
+    std::vector<StackSite> sites;
+    const bool asked = !prepare.get().isUndefined();
+    const std::string stackStr = bronze_format_stack_trace(self.get(), skip.get(), asked ? &sites : nullptr);
+    if (!asked || !rtPrepareStack(prepare, self, sites, val)) val.set(rtMakeString(stackStr));
     Rooted<Value> key{rtMakeString("stack")};
-    Rooted<Value> val{rtMakeString(stackStr)};
     self.get().asObject<ObjectHeader>()->setProp(
         rtHeap(), rtArena(), key, val,
         /*ic=*/nullptr, /*enumerable=*/false, /*defineOwn=*/true,

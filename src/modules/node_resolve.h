@@ -71,6 +71,15 @@ bool isBundledPackage(const std::filesystem::path& file);
 inline constexpr const char* kEmptyModulePath = "(empty module)";
 bool isEmptyModule(const std::filesystem::path& path);
 
+// An npm package that is a native addon's JavaScript half, and whose API a host
+// has under the same name: an installed copy could only fail to load its
+// addon, so the host's `require` is asked in its place.
+bool isHostPackage(std::string_view specifier);
+// The path of the module an import of one stands for, and the name back from
+// it ("" for any other path). No file system holds it.
+std::filesystem::path hostModulePath(std::string_view name);
+std::string hostModuleName(const std::filesystem::path& path);
+
 // The `browser` map of the package `path` is in, applied to it.
 void replaceFileForBrowser(std::filesystem::path& path);
 

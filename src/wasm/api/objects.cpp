@@ -22,7 +22,10 @@ struct alignas(8) ClassTag {
 const ClassTag kClassTags[kClassCount] = {
     {"Module"}, {"Instance"},  {"Memory"},       {"Table"},     {"Global"},
     {"Tag"},    {"Exception"}, {"CompileError"}, {"LinkError"}, {"RuntimeError"},
+    {"SuspendError"}, {"Suspending"}, {"Function"},
 };
+// What a Suspending's handle points at: its function is in a WeakMap.
+char g_suspendingData = 0;
 
 const ClassTag* tagOf(ClassId id) { return &kClassTags[static_cast<size_t>(id)]; }
 
@@ -97,6 +100,20 @@ bool BuiltinOptions::supplies(const wasm::Module& module, const Import& import) 
     if (constants && import.kind == ExternKind::Global && from == constantsModule) return true;
     return jsString && import.kind == ExternKind::Function && from == kJsStringModule &&
            isJsStringBuiltin(module.text(import.name));
+}
+
+Value makeSuspending(Rooted<Value>& function, Rooted<Value>& prototype) {
+    Rooted<Value> object{runtime::rtMakeHandle(&g_suspendingData, nullptr, runtime::Finalize::InSweep,
+                                               prototype.get(), tagOf(ClassId::Suspending))};
+    weakSet(threadState().suspendingOf, object, function);
+    return object.get();
+}
+
+Value suspendingTarget(Value value) {
+    if (!value.isObject() || runtime::rtHandleClassTag(value) != tagOf(ClassId::Suspending)) {
+        return Value::fromUndefined();
+    }
+    return weakGet(threadState().suspendingOf, value);
 }
 
 Value makeModule(const ModuleData& data, Rooted<Value>& prototype) {

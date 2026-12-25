@@ -24,7 +24,8 @@ ValType topOf(ValType t) {
 
 bool FunctionDecoder::popRef(uint32_t position, uint32_t need, ValType& out) {
     if (!popAny(position, need, out)) return false;
-    if (out == ValType::Bottom || isRefType(out)) return true;
+    if (out == ValType::Bottom) out = kBottomRef;
+    if (out == kBottomRef || isRefType(out)) return true;
     return fail(formatMessage("%s[%u] expected reference type, found type %s", opName(cur_.op), position,
                               valTypeName(out)));
 }
@@ -66,7 +67,7 @@ bool FunctionDecoder::gc(Op op) {
             }
             emit();
             const ValType result = toAny ? ValType::AnyRef : ValType::ExternRef;
-            return push(isNonNull(type) || type == ValType::Bottom ? asNonNull(result) : result);
+            return push(isNonNull(type) ? asNonNull(result) : result);
         }
         case Op::RefI31:
             if (!pop(kI32, 0, 1)) return false;

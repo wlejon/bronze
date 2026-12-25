@@ -258,7 +258,7 @@ bool FunctionDecoder::select(bool typed) {
         ValType second = ValType::Bottom;
         ValType first = ValType::Bottom;
         if (!pop(kI32, 2, 3) || !popAny(1, 3, second) || !popAny(0, 3, first)) return false;
-        if (isRefType(first) || isRefType(second)) {
+        if (isRefType(first) || isRefType(second) || first == kBottomRef || second == kBottomRef) {
             return fail("select without type is restricted to number and simd types");
         }
         if (first != second && first != ValType::Bottom && second != ValType::Bottom) {

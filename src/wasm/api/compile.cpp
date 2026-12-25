@@ -296,6 +296,7 @@ constexpr Method kMethods[] = {
     {"instantiate", &instantiateAsync, 1},
     {"compileStreaming", &compileStreaming, 1},
     {"instantiateStreaming", &instantiateStreaming, 1},
+    {"promising", &promising, 1},
 };
 
 }  // namespace

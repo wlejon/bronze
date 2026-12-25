@@ -85,10 +85,15 @@ private:
         switch (import.kind) {
             case ExternKind::Function: {
                 if (const Func* func = functionOf(value.get())) return Extern::of(func);
-                if (!runtime::rtIsCallableValue(value.get())) refuse(i, "function import requires a callable");
-                const Pinned<HostFunction> function =
-                    importFunction(data_.compiled->functionSignature(import.index), value,
-                                   module_.types[module_.functions[import.index].type].id);
+                const Signature* signature = data_.compiled->functionSignature(import.index);
+                const uint32_t typeId = module_.types[module_.functions[import.index].type].id;
+                Rooted<Value> suspending{suspendingTarget(value.get())};
+                const bool suspends = !suspending.get().isUndefined();
+                if (!suspends && !runtime::rtIsCallableValue(value.get())) {
+                    refuse(i, "function import requires a callable");
+                }
+                const Pinned<HostFunction> function = suspends ? importSuspending(signature, suspending, typeId)
+                                                               : importFunction(signature, value, typeId);
                 made_.emplace_back(function.get());
                 return Extern::of(function->func());
             }

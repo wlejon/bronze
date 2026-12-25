@@ -11,8 +11,8 @@
 // is evaluated: its imports are imports of the modules they name, resolved from
 // the file, and its exports are exports.
 //
-// An exported global is exported as the value it has once the module has been
-// instantiated. The engine supplies `wasm:js-string` and the string constants
+// An exported global is exported as its value: a mutable one's at the time of
+// each read, as any import is a live view of the exporter's binding. The engine supplies `wasm:js-string` and the string constants
 // of `wasm:js/string-constants`.
 namespace bronze::modules {
 
@@ -23,5 +23,10 @@ bool isWasmFile(const std::filesystem::path& path);
 // import could name, is left out with a warning.
 bool wasmFileSource(const std::string& bytes, const std::string& displayName, Span importSpan,
                     DiagnosticSink& diags, std::string& source);
+
+// For the local that stands for an exported mutable global in such a file's
+// JavaScript, the local holding its WebAssembly.Global, whose `value` is what
+// an import of it reads. Empty for any other local.
+std::string wasmGlobalHolder(const std::string& local);
 
 }  // namespace bronze::modules

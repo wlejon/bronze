@@ -48,6 +48,7 @@ struct Accessors {
     bronze_fn_code set;
     const char* getName;
     const char* setName;
+    bool enumerable = false;
 };
 
 const Accessors kAccessors[kCount] = {
@@ -57,6 +58,7 @@ const Accessors kAccessors[kCount] = {
     {replaceableGet<3>, replaceableSet<3>, "get drop", "set drop"},
     {replaceableGet<4>, replaceableSet<4>, "get parse", "set parse"},
     {replaceableGet<5>, replaceableSet<5>, "get try", "set try"},
+    {replaceableGet<6>, replaceableSet<6>, "get stackTraceLimit", "set stackTraceLimit", /*enumerable=*/true},
 };
 
 // The data property becomes the accessor pair, in place (a dictionary entry
@@ -69,7 +71,7 @@ void convert(size_t w) {
     Rooted<Value> getter{rtNativeFunction(a.get, 0, a.getName, 0)};
     Rooted<Value> setter{rtNativeFunction(a.set, 1, a.setName, 1)};
     ObjectHeader::defineAccessor(rtHeap(), rtArena(), holder, key, getter, setter,
-                                 /*enumerable=*/false, /*configurable=*/false);
+                                 a.enumerable, /*configurable=*/false);
     ObjectHeader::reshapeDictionary(holder);
     e.holder = holder.get();
     e.converted = true;
@@ -82,11 +84,18 @@ void rtRegisterReplaceableBuiltin(Value holder, const char* name, ReplaceableBui
     Entry& e = t_entries[static_cast<size_t>(which)];
     e.holder = holder;
     e.original = original;
-    e.key = rtMakeString(name);
     rtHeap().add_permanent_root(&e.holder);
     rtHeap().add_permanent_root(&e.original);
     rtHeap().add_permanent_root(&e.key);
+    e.key = rtMakeString(name);
     t_anyRegistered = true;
+}
+
+Value rtReplaceableBuiltinValue(ReplaceableBuiltin which) {
+    const auto w = static_cast<size_t>(which);
+    const Realm* realm = rtCurrentRealm();
+    const Value replaced = realm ? realm->replacedBuiltin(w) : Value::fromHole();
+    return replaced.isHole() ? t_entries[w].original : replaced;
 }
 
 bool rtReplaceBuiltinOnWrite(ObjectHeader* obj, PropertyKey name, Value val) {

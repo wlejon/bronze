@@ -2,6 +2,7 @@
 
 #include "runtime/builtin_web_internal.h"
 #include "runtime/rt_convert.h"
+#include "wasm/type_registry.h"
 
 // WebAssembly.Module.
 
@@ -39,6 +40,29 @@ void addText(Rooted<Value>& descriptor, const char* name, std::string_view text)
     define(descriptor, name, value);
 }
 
+// The type of an import or export of the module.
+Value typeDescriptor(const wasm::Module& module, ExternKind kind, uint32_t index) {
+    const TypeNaming naming(module);
+    switch (kind) {
+        case ExternKind::Function: {
+            const uint32_t declared = module.functions[index].type;
+            return functionType(module.params(declared), module.results(declared));
+        }
+        case ExternKind::Table: return tableType(module.tables[index].element, module.tables[index].limits);
+        case ExternKind::Memory: return memoryType(module.memories[index].limits);
+        case ExternKind::Global: return globalType(module.globals[index].type, module.globals[index].isMutable);
+        case ExternKind::Tag: break;
+    }
+    return tagType(module.params(module.tags[index].type));
+}
+
+// Not enumerable, so that a descriptor printed or copied is what it is in an
+// engine without type reflection.
+void addType(Rooted<Value>& descriptor, const wasm::Module& module, ExternKind kind, uint32_t index) {
+    Rooted<Value> given{typeDescriptor(module, kind, index)};
+    define(descriptor, "type", given, /*enumerable=*/false);
+}
+
 uint64_t exports(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args{argc, argv};
     const wasm::Module& module = moduleArgument(args[0], "exports()").compiled->module();
@@ -47,6 +71,7 @@ uint64_t exports(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
         Rooted<Value> descriptor{plainObject()};
         addText(descriptor, "name", module.text(item.name));
         addText(descriptor, "kind", externKindName(item.kind));
+        addType(descriptor, module, item.kind, item.index);
         bronze_array_append(list.get().rawBits(), descriptor.get().rawBits());
     }
     return list.get().rawBits();
@@ -63,6 +88,7 @@ uint64_t imports(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
         addText(descriptor, "module", module.text(item.module));
         addText(descriptor, "name", module.text(item.name));
         addText(descriptor, "kind", externKindName(item.kind));
+        addType(descriptor, module, item.kind, item.index);
         bronze_array_append(list.get().rawBits(), descriptor.get().rawBits());
     }
     return list.get().rawBits();

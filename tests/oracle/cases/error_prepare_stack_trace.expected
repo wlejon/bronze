@@ -1,0 +1,13 @@
+string
+inner outer false false
+17 27 16 27
+true true
+true
+Greeter greet greet false false
+Greeter Greeter  false true
+true Error: inner true
+whoCalls
+true true 49
+asks
+object true
+Error: after

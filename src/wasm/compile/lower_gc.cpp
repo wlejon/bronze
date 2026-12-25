@@ -1,5 +1,7 @@
 #include "wasm/compile/lower.h"
 
+#include "runtime/heap.h"
+
 #include <bit>
 #include <stdexcept>
 #include <string>
@@ -165,8 +167,47 @@ void FunctionLowering::lowerGc(const Instr& in) {
 }
 
 Ir* FunctionLowering::matchesType(Ir* reference, ValType target) {
+    Ir* bits = bitsOf(reference);
     Ir* wanted = i32(static_cast<int32_t>(typeBits(target)));
-    return helper(isFuncFamily(target) ? "funcTest" : "refTest", IrType::i32(), {bitsOf(reference), wanted});
+    if (isFuncFamily(target)) return helper("funcTest", IrType::i32(), {bits, wanted});
+    if (!isDeclaredRef(target)) return helper("refTest", IrType::i32(), {bits, wanted});
+
+    // A cell of just the type is told by its header and its type's id. The
+    // helper decides on anything else, but for another cell of the same header
+    // when the type has no subtypes.
+    const TypeInfo& info = typeInfo(typeIdOf(target));
+    const uint32_t header = uint32_t{info.traced ? HeapKind::ValueBlock : HeapKind::NumberBlock} << 16 |
+                            static_cast<uint32_t>(bronze::Tag::Object);
+    IrBlock* object = newBlock();
+    IrBlock* cell = newBlock();
+    IrBlock* ask = newBlock();
+    IrBlock* done = newBlock();
+    Ir* matches = b_.add_block_param(done, IrType::i32());
+    const auto load = [&](Ir* base, uint32_t offset) {
+        Ir* word = loadCell(IrType::i32(), base, static_cast<int32_t>(offset));
+        word->defining_instruction()->set_checked_load(true);
+        return word;
+    };
+
+    b_.build_br_if(b_.build_eq(b_.build_lshr(bits, i64(48)), u64(static_cast<uint64_t>(bronze::Tag::Object))), object,
+                   ask);
+    startBlock(object);
+    Ir* base = b_.build_and(bits, u64(kAddressMask));
+    b_.build_br_if(b_.build_eq(load(base, 0), i32(static_cast<int32_t>(header))), cell, ask);
+    startBlock(cell);
+    Ir* same = b_.build_eq(load(base, kCellTypeOffset), i32(static_cast<int32_t>(info.id)));
+    if (info.isFinal) {
+        b_.build_br(done, {b_.build_select(same, i32(1), i32(0))});
+    } else {
+        IrBlock* yes = newBlock();
+        b_.build_br_if(same, yes, ask);
+        startBlock(yes);
+        b_.build_br(done, {i32(1)});
+    }
+    startBlock(ask);
+    b_.build_br(done, {helper("refTest", IrType::i32(), {bits, wanted})});
+    startBlock(done);
+    return matches;
 }
 
 void FunctionLowering::lowerStruct(const Instr& in) {

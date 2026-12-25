@@ -1,7 +1,9 @@
 #include "wasm/api/internal.h"
 
+#include "runtime/builtin_object.h"
 #include "runtime/fn.h"
 #include "runtime/heap.h"
+#include "runtime/promise.h"
 #include "wasm/rt/store.h"
 
 #include <algorithm>
@@ -62,7 +64,12 @@ Value resultsToJs(std::span<const Slot> results, const std::vector<ValType>& typ
 
 uint64_t callExported(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args{argc, argv};
-    const auto* func = reinterpret_cast<const Func*>(static_cast<uintptr_t>(env));
+    return callFromJs(reinterpret_cast<const Func*>(static_cast<uintptr_t>(env)), args).rawBits();
+}
+
+}  // namespace
+
+Value callFromJs(const Func* func, RootedArgs& args) {
     const Pinned<Entity> keep = pinFunc(func);
     const Signature& signature = *func->signature;
     if (!allCross(signature.params) || !allCross(signature.results)) throwNotCallable();
@@ -70,17 +77,19 @@ uint64_t callExported(uint64_t env, uint64_t, uint32_t argc, const uint64_t* arg
     const auto count = static_cast<uint32_t>(signature.params.size());
     SlotList params(count);
     const std::span<Slot> slots = params.span();
-    for (uint32_t i = 0; i < count; ++i) {
-        const ValType type = signature.params[i];
-        const Value given = args[i];
-        if (type == ValType::ExternRef) continue;
-        if (given.isNumber() && type == ValType::F64) {
-            slots[i] = Slot::fromF64(given.asNumber());
-            continue;
+    onCallerStack([&] {
+        for (uint32_t i = 0; i < count; ++i) {
+            const ValType type = signature.params[i];
+            const Value given = args[i];
+            if (type == ValType::ExternRef) continue;
+            if (given.isNumber() && type == ValType::F64) {
+                slots[i] = Slot::fromF64(given.asNumber());
+                continue;
+            }
+            Rooted<Value> value{given};
+            slots[i] = toSlot(value, type);
         }
-        Rooted<Value> value{given};
-        slots[i] = toSlot(value, type);
-    }
+    });
     // Last, since the conversions above may run code that moves them.
     for (uint32_t i = 0; i < count; ++i) {
         const ValType type = signature.params[i];
@@ -98,7 +107,53 @@ uint64_t callExported(uint64_t env, uint64_t, uint32_t argc, const uint64_t* arg
         callFunc(func, slots, returned.span());
         result.set(resultsToJs(returned.span(), signature.results));
     });
-    return result.get().rawBits();
+    return result.get();
+}
+
+namespace {
+
+// The `user` of a host function whose import was wrapped in a Suspending.
+char g_suspends = 0;
+
+// Calls the JS function of an import, giving what it returned.
+void callTarget(HostCall& call, Rooted<Value>& result) {
+    const Signature& signature = call.signature();
+    const uint32_t count = call.argCount();
+    RootedBlock args(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const ValType type = signature.params[i];
+        const Slot slot = isTaggedType(type) ? Slot::fromBits(call.argRef(i).rawBits()) : call.arg(i);
+        args.set(i, fromSlot(slot, type));
+    }
+    result.set(Value(
+        bronze_dynamic_call(call.target().rawBits(), Value::fromUndefined().rawBits(), count, args.data())));
+}
+
+// Makes the call's results of the JS value `result`.
+void setResults(HostCall& call, Rooted<Value>& result) {
+    const Signature& signature = call.signature();
+    const auto setResult = [&](uint32_t i, Rooted<Value>& value) {
+        const ValType type = signature.results[i];
+        const Slot slot = toSlot(value, type);
+        if (isTaggedType(type)) {
+            call.setResultRef(i, Value(slot.lo));
+        } else {
+            call.setResult(i, slot);
+        }
+    };
+    const auto wanted = static_cast<uint32_t>(signature.results.size());
+    if (wanted == 0) return;
+    if (wanted == 1) {
+        setResult(0, result);
+        return;
+    }
+    if (!result.get().isObject()) runtime::rtThrowTypeError("multi-return value must be iterable");
+    Rooted<Value> list{listOf(result)};
+    if (listLength(list.get()) != wanted) runtime::rtThrowTypeError("multi-return length mismatch");
+    for (uint32_t i = 0; i < wanted; ++i) {
+        Rooted<Value> value{listAt(list.get(), i)};
+        setResult(i, value);
+    }
 }
 
 // The callback of a JS function WebAssembly imports.
@@ -109,42 +164,16 @@ void callImported(HostCall& call) {
     Value caught;
     const bool threw = runtime::rtTryCatch(
         [&] {
-            const uint32_t count = call.argCount();
-            RootedBlock args(count);
-            for (uint32_t i = 0; i < count; ++i) {
-                const ValType type = signature.params[i];
-                const Slot slot = isTaggedType(type) ? Slot::fromBits(call.argRef(i).rawBits()) : call.arg(i);
-                args.set(i, fromSlot(slot, type));
-            }
-            Rooted<Value> result{Value(bronze_dynamic_call(
-                call.target().rawBits(), Value::fromUndefined().rawBits(), count, args.data()))};
-
-            const auto setResult = [&](uint32_t i, Rooted<Value>& value) {
-                const ValType type = signature.results[i];
-                const Slot slot = toSlot(value, type);
-                if (isTaggedType(type)) {
-                    call.setResultRef(i, Value(slot.lo));
-                } else {
-                    call.setResult(i, slot);
-                }
-            };
-            const auto wanted = static_cast<uint32_t>(signature.results.size());
-            if (wanted == 0) return;
-            if (wanted == 1) {
-                setResult(0, result);
-                return;
-            }
-            if (!result.get().isObject()) {
-                runtime::rtThrowTypeError("multi-return value must be iterable");
-            }
-            Rooted<Value> list{listOf(result)};
-            if (listLength(list.get()) != wanted) {
-                runtime::rtThrowTypeError("multi-return length mismatch");
-            }
-            for (uint32_t i = 0; i < wanted; ++i) {
-                Rooted<Value> value{listAt(list.get(), i)};
-                setResult(i, value);
-            }
+            Rooted<Value> result{Value::fromUndefined()};
+            bool pending = false;
+            onCallerStack([&] {
+                callTarget(call, result);
+                pending = call.user() == &g_suspends && runtime::rtIsPromiseObject(result.get());
+                if (!pending) setResults(call, result);
+            });
+            if (!pending) return;
+            awaitPromise(result);
+            onCallerStack([&] { setResults(call, result); });
         },
         caught);
     if (!threw) return;
@@ -174,10 +203,12 @@ Value functionObject(const Func* func, uint32_t nameIndex) {
     const uint32_t index = func->index == kNoIndex ? nameIndex : func->index;
     // The pointer reads as a tiny Number, which the collector leaves alone.
     const Value env = Value::fromRawBits(reinterpret_cast<uintptr_t>(func));
-    const Value made = makeFunction(&callExported, std::to_string(index),
-                                    static_cast<uint32_t>(func->signature->params.size()), env);
-    setFuncWrapper(func, made);
-    return made;
+    Rooted<Value> made{makeFunction(&callExported, std::to_string(index),
+                                    static_cast<uint32_t>(func->signature->params.size()), env)};
+    Rooted<Value> prototype{classPrototype(ClassId::Function)};
+    runtime::rtObjectSetPrototypeOfOrdinary(made, prototype);
+    setFuncWrapper(func, made.get());
+    return made.get();
 }
 
 const Func* functionOf(Value value) {
@@ -190,6 +221,10 @@ const Func* functionOf(Value value) {
 
 Pinned<HostFunction> importFunction(const Signature* signature, Rooted<Value>& target, uint32_t typeId) {
     return HostFunction::create(signature, &callImported, target.get(), nullptr, nullptr, typeId);
+}
+
+Pinned<HostFunction> importSuspending(const Signature* signature, Rooted<Value>& target, uint32_t typeId) {
+    return HostFunction::create(signature, &callImported, target.get(), &g_suspends, nullptr, typeId);
 }
 
 }  // namespace bronze::wasm::api

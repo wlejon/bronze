@@ -271,10 +271,15 @@ public:
         return addFile(std::move(file), key, outId);
     }
 
-    // What a package's `browser` map leaves out: one module for the program,
-    // whose exports are an empty object.
-    bool loadEmpty(Span importSpan, uint16_t& outId) {
-        const std::string key = kEmptyModulePath;
+    // A module no file holds. What a package's `browser` map leaves out is one
+    // for the program, whose exports are an empty object; a host's module is
+    // what the host's `require` gives.
+    static bool isFileless(const std::filesystem::path& path) {
+        return isEmptyModule(path) || !hostModuleName(path).empty();
+    }
+    bool loadFileless(const std::filesystem::path& path, Span importSpan, uint16_t& outId) {
+        const std::string key = path.generic_string();
+        const std::string host = hostModuleName(path);
         auto known = byPath_.find(key);
         if (known != byPath_.end()) {
             outId = known->second;
@@ -287,10 +292,16 @@ public:
         file->path = key;
         file->displayName = key;
         file->commonjs = std::make_unique<CommonJsFile>();
-        file->commonjs->empty = true;
+        file->commonjs->empty = host.empty();
         file->commonjs->published = isPublished(key);
         std::vector<SyntheticTokens> keep;
-        if (!parseCommonJs(*file, {}, {}, buffer, keep)) return false;
+        std::vector<Token> tokens;
+        if (!host.empty() && !file->commonjs->published) {
+            file->commonjs->specifiers.push_back(host);
+            keep.push_back(lexSynthetic("module.exports = require(" + jsStringLiteral(host) + ");", file->id, diags_));
+            tokens = keep[0].tokens;
+        }
+        if (!parseCommonJs(*file, std::move(tokens), {}, buffer, keep)) return false;
         return addFile(std::move(file), key, outId);
     }
 
@@ -713,8 +724,8 @@ private:
                                    "\"json\" }, or set resolveJsonModule in the tsconfig.json");
             return false;
         }
-        if (isEmptyModule(target)) {
-            if (!loadEmpty(span, targetId)) return false;
+        if (isFileless(target)) {
+            if (!loadFileless(target, span, targetId)) return false;
         } else if (attributed || json) {
             if (!loadData(target, kind, span, targetId)) return false;
         } else if (!load(target, span, targetId,
@@ -751,7 +762,7 @@ private:
             logEdge(request, {});
         } else {
             logEdge(request, target);
-            const bool loaded = isEmptyModule(target) ? loadEmpty(span, edge.module)
+            const bool loaded = isFileless(target) ? loadFileless(target, span, edge.module)
                                 : isJsonModule(target)
                                     ? loadData(target, DataKind::Json, span, edge.module)
                                     : load(target, span, edge.module, Arrival::Require);

@@ -15,6 +15,7 @@ bronze_add_module(embed
         embed_native.cpp
         embed_typed_array.cpp
         embed_module.cpp
+        embed_error.cpp
         embed_promise.cpp
         embed_realm.cpp
         embed_profiler.cpp

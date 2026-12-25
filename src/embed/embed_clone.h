@@ -140,6 +140,17 @@ BRONZE_EMBED_API double dateValue(Value date) noexcept;
 // A fresh Date holding `t`. ALLOCATES.
 BRONZE_EMBED_API Value newDate(double t);
 
+// ---- the host's own classes -------------------------------------------------
+
+// How the runtime's own clone (structuredClone, a MessagePort's messages, a
+// BroadcastChannel's) copies an object of a host's class: `clone` answers the
+// copy, or undefined for an object that is none of the host's, which is then
+// copied as a plain one; it throws (a DataCloneError) for one that cannot be
+// cloned. It is asked about plain objects and handles, once each per clone,
+// but for object literals and those with no prototype. One for the process:
+// it runs in the realm that clones, on any thread. Null takes it away.
+BRONZE_EMBED_API void setHostClone(Value (*clone)(Value v)) noexcept;
+
 // ---- MessagePort ------------------------------------------------------------
 
 // A brand check, and whether a transfer has already detached the port.

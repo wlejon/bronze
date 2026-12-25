@@ -147,6 +147,8 @@ Limits readLimits(Rooted<Value>& descriptor, const std::string& where) {
     }
     Rooted<Value> initial{get(descriptor, "initial")};
     Rooted<Value> maximum{get(descriptor, "maximum")};
+    // What type() calls it.
+    if (initial.get().isUndefined()) initial.set(get(descriptor, "minimum"));
     if (initial.get().isUndefined()) rtThrowTypeError(where + ": Property 'initial' is required");
     limits.min = toAddress(initial.get(), limits.is64, where + ": Property 'initial': value");
     if (!maximum.get().isUndefined()) {

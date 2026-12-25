@@ -68,7 +68,10 @@ bool rtInnermostJsPosition(JsPosition& out);
 // A registered function of `file` (the same pointer) whose code `has` answers for, or null.
 const bronze_fn_desc* rtDescInFile(const char* file, bool (*has)(const void* code));
 
-std::string bronze_format_stack_trace(Value errorObj, Value skipFn = Value::fromUndefined());
+struct StackSite;  // stack_call_sites.h
+// The text of a stack taken now, and its lines taken apart when `sites` asks.
+std::string bronze_format_stack_trace(Value errorObj, Value skipFn = Value::fromUndefined(),
+                                      std::vector<StackSite>* sites = nullptr);
 void bronze_install_stack(Value errorObj, Value skipFn = Value::fromUndefined());
 
 // Walks up to a few native frames to name the innermost compiled JS caller

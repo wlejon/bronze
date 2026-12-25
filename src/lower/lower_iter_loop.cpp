@@ -126,9 +126,14 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
     il::BlockId bExit = createBlock(ilFn);
     il::BlockId bClose = createBlock(ilFn);
 
-    currentHandler_ = bClose;
+    // An iterator whose own step fails is not closed (7.4.9 is reached only
+    // from the body). A sync step's failure marks its record done, which the
+    // close then sees; an async step fails in this code, once awaited, so all
+    // of it, up to the value's read, stands under the enclosing handler.
+    currentHandler_ = isAwait ? outerHandler : bClose;
     il::BlockId bHeader = createBlock(ilFn);
     il::BlockId bBody = createBlock(ilFn);
+    currentHandler_ = bClose;
     il::BlockId bUpdate = createBlock(ilFn);
 
     auto headerParamMap = addLoopBlockParams(loopParams, bHeader, ilFn);
@@ -161,6 +166,7 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
     il::ValueId moreVal = il::kNoValue;
     Value asyncIterResult{il::kNoValue, il::Type::Dynamic};
     if (isAwait) {
+        currentHandler_ = outerHandler;
         il::ValueId nextPromiseVal = ilFn.valueCount++;
         il::Instruction nextInst;
         nextInst.op = il::Op::AsyncIterNext;
@@ -172,7 +178,22 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         auto awaitResult = lowerAwaitValue(Value{nextPromiseVal, il::Type::Dynamic},
                                            loopStmt.span, ilFn);
         if (!awaitResult) return false;
-        asyncIterResult = *awaitResult;
+        // 14.7.5.6 step 6.c: what it resolved to must be an object.
+        const il::ValueId checkMode = ilFn.valueCount++;
+        il::Instruction checkConst;
+        checkConst.op = il::Op::ConstI32;
+        checkConst.type = il::Type::I32;
+        checkConst.result = checkMode;
+        checkConst.immI32 = BRONZE_ABI_DELEGATE_CHECK;
+        emitInst(ilFn, checkConst);
+        const Value boxedCheck = boxValueIfNeeded(Value{checkMode, il::Type::I32}, ilFn);
+        il::Instruction check;
+        check.op = il::Op::IterDelegate;
+        check.type = il::Type::Dynamic;
+        check.result = ilFn.valueCount++;
+        check.operands = {recVal, boxedCheck.id, awaitResult->id};
+        emitInst(ilFn, check);
+        asyncIterResult = Value{check.result, il::Type::Dynamic};
 
         const uint32_t doneIdx = getKeyConstantIndex("done");
         il::ValueId doneVal = ilFn.valueCount++;
@@ -260,6 +281,7 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         getVal.icIndex = icSiteCounter_++;
         getVal.operands = {asyncIterResult.id};
         emitInst(ilFn, getVal);
+        openBlockUnderHandler(bClose, ilFn);
     } else {
         const il::BlockId bArrayValue = createBlock(ilFn);
         const il::BlockId bRecordValue = createBlock(ilFn);

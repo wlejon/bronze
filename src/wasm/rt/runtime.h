@@ -59,7 +59,7 @@ struct SharedBufferBlock;
 
 namespace bronze::wasm {
 
-enum class ErrorClass : uint8_t { CompileError, LinkError, RuntimeError };
+enum class ErrorClass : uint8_t { CompileError, LinkError, RuntimeError, SuspendError };
 
 // What the JS API supplies, per thread. Without it the errors are plain Error
 // objects and exceptions have no prototype.

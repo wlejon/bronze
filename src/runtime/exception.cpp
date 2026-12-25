@@ -26,6 +26,7 @@
 #include "runtime/host_globals.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
+#include "runtime/rt_replaceable_builtins.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
@@ -418,6 +419,8 @@ void ensureErrorClasses() {
             /*ic=*/nullptr, /*enumerable=*/true, /*defineOwn=*/true,
             /*receiver=*/nullptr, /*refused=*/nullptr,
             /*writable=*/true, /*configurable=*/true);
+        rtRegisterReplaceableBuiltin(props.get(), "stackTraceLimit", ReplaceableBuiltin::ErrorStackTraceLimit,
+                                     limitVal.get());
 
         Rooted<Value> capKey{rtMakeString("captureStackTrace")};
         Rooted<Value> capFn{rtNativeSingleton(errorCaptureStackTrace, 0, "captureStackTrace", 2)};

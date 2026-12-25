@@ -726,11 +726,11 @@ ExprPtr Parser::parseObjectLit() {
             if (!prop.value) return nullptr;
             obj->props.push_back(std::move(prop));
         } else if (check(TokenKind::Ellipsis)) {
-            advance();
+            const Token& dots = advance();
             auto spread = std::make_unique<SpreadElement>();
             spread->argument = parseAssign();
             if (!spread->argument) return nullptr;
-            spread->span = {openToken.span.begin, spread->argument->span.end};
+            spread->span = {dots.span.begin, spread->argument->span.end};
             prop.value = std::move(spread);
             obj->props.push_back(std::move(prop));
         } else {

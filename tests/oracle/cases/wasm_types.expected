@@ -1,0 +1,24 @@
+memory {"minimum":1,"maximum":3,"address":"i32","shared":false}
+grown {"minimum":2,"maximum":3,"address":"i32","shared":false}
+again {"minimum":2,"maximum":3,"address":"i32","shared":false}
+table {"element":"funcref","minimum":2,"address":"i32"}
+again {"element":"funcref","minimum":2,"address":"i32"}
+global {"mutable":true,"value":"i64"}
+again {"mutable":true,"value":"i64"}
+tag {"parameters":["i32","externref"]}
+receiver TypeError
+5 5 2 function
+true true true
+function {"parameters":["i32","f64"],"results":["i32"]}
+3 7
+true 30
+plain function in a table TypeError
+no function TypeError
+bad type TypeError
+no results TypeError
+without new TypeError
+m.f function {"parameters":["i32","i32"],"results":["i32"]}
+f function {"parameters":["i32","i32"],"results":["i32"]}
+mem memory {"minimum":1,"maximum":2,"address":"i32","shared":false}
+true 42 true
+another type LinkError

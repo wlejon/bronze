@@ -13,6 +13,7 @@
 #include "modules/commonjs.h"
 #include "modules/graph.h"
 #include "modules/link_internal.h"
+#include "modules/wasm_file.h"
 #include "parse/parser.h"
 
 namespace bronze::modules {
@@ -506,6 +507,19 @@ bool Linker::run(ast::Module& out) {
                 auto* fn = dynamic_cast<ast::FunctionDecl*>(stmt.get());
                 if (fn && fn->name == entry.second.localName) fn->isExported = true;
             }
+        }
+    }
+
+    // A WebAssembly file's mutable globals, which its code changes with no
+    // assignment to be seen here: each read asks the WebAssembly.Global.
+    for (const uint16_t id : graph_.evaluationOrder) {
+        const ModuleFile& file = *graph_.modules[id];
+        if (file.isExternal || !isWasmFile(file.path)) continue;
+        for (const auto& entry : info_[id].exports) {
+            const std::string& local = entry.second.localName;
+            const std::string holder = wasmGlobalHolder(local);
+            if (holder.empty() || !info_[id].localNames.count(holder)) continue;
+            liveReads_.emplace(canonicalName(id, local), ExternalRead{canonicalName(id, holder), "value"});
         }
     }
 

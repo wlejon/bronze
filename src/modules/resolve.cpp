@@ -292,6 +292,16 @@ bool resolveSpecifier(const Request& request, const std::vector<ModuleRoot>& mod
                                   hint);
             return false;
         }
+        if (isHostPackage(specifier)) {
+            if (request.kind == RequestKind::Import) {
+                out = hostModulePath(specifier);
+                return true;
+            }
+            diags.error(span, "cannot resolve " + said +
+                                  ": the package is a native addon built for node, whose ABI bronze does "
+                                  "not have, and the host has no module of its name");
+            return false;
+        }
         Request asked = request;
         Resolution found;
         if (replacePackageForBrowser(request, asked.specifier, found.path) != BrowserPackage::File) {

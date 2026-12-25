@@ -1,0 +1,16 @@
+1 true
+41
+3,5,7
+31,11,21
+6,7
+rejected RangeError false
+thrown RangeError false
+converted late 9
+no promise 7
+not promising SuspendError true
+JS between SuspendError true
+nested 10
+Suspending(5) TypeError false
+without new TypeError false
+promising(f) TypeError false
+done

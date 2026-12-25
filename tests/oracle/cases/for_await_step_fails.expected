@@ -1,0 +1,17 @@
+a number
+  TypeError, 0
+a promise of undefined
+  TypeError, 0
+done throws
+  RangeError done, 0
+value throws
+  RangeError value, 0
+a rejected step
+  Error step, 0
+the head throws
+  return called
+  TypeError, 0
+the body throws
+  return called
+  Error body 3, 1
+sum 6 true

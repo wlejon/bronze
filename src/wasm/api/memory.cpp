@@ -65,8 +65,16 @@ uint64_t toFixedLengthBuffer(uint64_t, uint64_t self, uint32_t, const uint64_t*)
     return memory->buffer().rawBits();
 }
 
+uint64_t typeOfMemory(uint64_t, uint64_t self, uint32_t, const uint64_t*) {
+    const auto* memory = receiver<MemoryObject>(self, ClassId::Memory, "Memory.type()");
+    Limits limits = memory->limits();
+    limits.min = memory->pages();
+    return memoryType(limits).rawBits();
+}
+
 constexpr Method kMethods[] = {
     {"grow", &grow, 1},
+    {"type", &typeOfMemory, 0},
     {"toFixedLengthBuffer", &toFixedLengthBuffer, 0},
     {"toResizableBuffer", &toResizableBuffer, 0},
 };

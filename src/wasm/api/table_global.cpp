@@ -111,7 +111,15 @@ uint64_t tableGrow(uint64_t, uint64_t self, uint32_t argc, const uint64_t* argv)
     return fromAddress(static_cast<uint64_t>(before), is64).rawBits();
 }
 
+uint64_t typeOfTable(uint64_t, uint64_t self, uint32_t, const uint64_t*) {
+    const TableObject* table = tableReceiver(self, "Table.type()");
+    Limits limits = table->limits();
+    limits.min = table->size();
+    return tableType(table->element(), limits).rawBits();
+}
+
 constexpr Method kTableMethods[] = {
+    {"type", &typeOfTable, 0},
     {"grow", &tableGrow, 1},
     {"get", &tableGet, 1},
     {"set", &tableSet, 1},
@@ -164,7 +172,12 @@ uint64_t globalValueSet(uint64_t, uint64_t self, uint32_t argc, const uint64_t* 
     return Value::fromUndefined().rawBits();
 }
 
-constexpr Method kGlobalMethods[] = {{"valueOf", &globalValueOf, 0}};
+uint64_t typeOfGlobal(uint64_t, uint64_t self, uint32_t, const uint64_t*) {
+    const auto* global = receiver<GlobalObject>(self, ClassId::Global, "Global.type()");
+    return globalType(global->type(), global->isMutable()).rawBits();
+}
+
+constexpr Method kGlobalMethods[] = {{"valueOf", &globalValueOf, 0}, {"type", &typeOfGlobal, 0}};
 constexpr Attribute kGlobalAttributes[] = {{"value", &globalValueGet, &globalValueSet}};
 
 }  // namespace

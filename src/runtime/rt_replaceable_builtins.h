@@ -28,8 +28,8 @@ class PropertyKey;
 // member stays locked.
 //
 // What a program can see once one is replaced: its descriptor is
-// { get, set, enumerable: false, configurable: false } where the spec gives a
-// writable data property; `Object.defineProperty` of the name is still
+// { get, set, configurable: false } where the spec gives a writable data
+// property; `Object.defineProperty` of the name is still
 // refused, as on any frozen builtin.
 namespace bronze::runtime {
 
@@ -40,7 +40,12 @@ enum class ReplaceableBuiltin : size_t {
     IteratorDrop = 3,
     JsonParse = 4,
     PromiseTry = 5,
+    // A number, read by the runtime itself (rtReplaceableBuiltinValue).
+    ErrorStackTraceLimit = 6,
 };
+
+// What the current realm reads: its own replacement, or the original.
+Value rtReplaceableBuiltinValue(ReplaceableBuiltin which);
 
 // Records `holder[name]` (already defined, as a data property holding
 // `original`) as replaceable. Called once per thread while the holder is

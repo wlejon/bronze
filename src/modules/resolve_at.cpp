@@ -27,6 +27,10 @@ std::string resolveForProgram(const std::string& specifier, const std::filesyste
         error = diags.all().empty() ? "it names no file" : diags.all().front().message;
         return {};
     }
+    if (const std::string host = hostModuleName(path); !host.empty()) {
+        error = "\"" + host + "\" is the host's, and has no file";
+        return {};
+    }
     if (isEmptyModule(path)) {
         error = "the package's \"browser\" map leaves it out";
         return {};

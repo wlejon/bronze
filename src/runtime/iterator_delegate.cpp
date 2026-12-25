@@ -77,7 +77,7 @@ Value getMethod(Rooted<Value>& obj, const char* name) {
 // and `value` off whatever came back, and a primitive has neither.
 Value requireResultObject(Value result) {
     if (result.isObject()) return result;
-    return rtThrowTypeError("the delegated iterator's result is not an object");
+    return rtThrowTypeError("the iterator result is not an object");
 }
 
 // One call into the inner iterator, with the received value as its single
