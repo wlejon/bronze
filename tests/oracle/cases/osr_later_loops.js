@@ -56,3 +56,17 @@ for (let k = 0; k < 4; k++) say(nothing(2000), out);
 // The first loop's values are of another kind the next time.
 function changes(xs) { let v = xs[0]; for (let i = 0; i < 500; i++) v = v + xs[i % xs.length]; let r = v; for (let i = 0; i < 500; i++) r = typeof v === 'string' ? r : r + v; return String(r).slice(0, 24); }
 for (const xs of [[1, 2], [0.5], ['a', 'b'], [1n], [1, 'z'], [3]]) say(changes(xs));
+
+// A for-of in front of other loops: what it still needs past its end (whether
+// it walks a view, an index) goes back to the frame as bare bools and integers.
+function walks(list, rounds) {
+    let sum = 0, at = 0;
+    const big = rounds > 3;
+    for (const x of list) { sum += x; at = (at + 1) | 0; }
+    for (const x of list) if (big && x > 0) sum -= x * 0.5;
+    for (let i = 0; i < rounds; i++) for (const x of list) sum += (x * i) % 3;
+    for (const x of new Set(list)) { sum += x; if (x > 900) break; }
+    return [sum, at, big].join();
+}
+const many = Array.from({ length: 20000 }, (_, i) => i % 1000);
+console.log(walks(many, 6), walks(Float32Array.from(many), 2), walks(Int16Array.from(many), 5), walks([], 9), walks(new Set(many), 4));

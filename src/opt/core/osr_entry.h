@@ -40,7 +40,9 @@ struct OsrFunction {
 struct OsrCut {
     BlockId block = kNoBlock;
     std::vector<ValueId> values;
+    uint32_t raw = 0;   // so many of them, the first, a frame holds as a bare bool or i32
 };
+inline constexpr uint32_t kOsrCutRawLimit = 256;
 
 /// Where a frame in the loops around `header` leaves them for code that has
 /// another loop after it which `ran` says no: that loop, compiled now, would be
@@ -51,7 +53,8 @@ std::vector<OsrCut> cutsBeforeUnseenLoops(const il::Function& fn, BlockId header
                                           const std::function<bool(const std::vector<BlockId>& loop)>& ran);
 
 /// `fn` with each cut made: the block returns a scope's record, which no
-/// value of the language is, of the cut's number and its values. What the
+/// value of the language is, of the cut's number times kOsrCutRawLimit plus its
+/// `raw`, and its values, boxed. What the
 /// function returns is dynamic then.
 il::Function withCuts(const il::Function& fn, const std::vector<OsrCut>& cuts);
 

@@ -49,7 +49,9 @@ std::vector<std::vector<uint8_t>> reachability(const Cfg& cfg, size_t n) {
     return out;
 }
 
-bool canBeGivenBack(il::Type t) { return t == il::Type::Dynamic || t == il::Type::F64; }
+// A value whose bits in a frame are its box's.
+bool boxedAsHeld(il::Type t) { return t == il::Type::Dynamic || t == il::Type::F64; }
+bool heldRaw(il::Type t) { return t == il::Type::Bool || t == il::Type::I32; }
 
 }  // namespace
 
@@ -57,7 +59,7 @@ std::vector<OsrCut> cutsBeforeUnseenLoops(const il::Function& fn, BlockId header
                                           const std::function<bool(const std::vector<BlockId>& loop)>& ran) {
     std::vector<OsrCut> cuts;
     if (fn.isCoroutineBody() || header >= fn.blocks.size() ||
-        (fn.returnType != il::Type::Void && !canBeGivenBack(fn.returnType))) {
+        (fn.returnType != il::Type::Void && !boxedAsHeld(fn.returnType))) {
         return cuts;
     }
     const Cfg cfg(fn);
@@ -99,9 +101,14 @@ std::vector<OsrCut> cutsBeforeUnseenLoops(const il::Function& fn, BlockId header
             for (ValueId v : live.liveIn(e.to)) {
                 if (std::find(cut.values.begin(), cut.values.end(), v) == cut.values.end()) cut.values.push_back(v);
             }
-            if (std::all_of(cut.values.begin(), cut.values.end(), [&](ValueId v) { return canBeGivenBack(defs.type(v)); })) {
-                cuts.push_back(std::move(cut));
+            const auto raw = [&](ValueId v) { return heldRaw(defs.type(v)); };
+            if (!std::all_of(cut.values.begin(), cut.values.end(),
+                             [&](ValueId v) { return raw(v) || boxedAsHeld(defs.type(v)); })) {
+                continue;
             }
+            cut.raw = static_cast<uint32_t>(
+                std::stable_partition(cut.values.begin(), cut.values.end(), raw) - cut.values.begin());
+            if (cut.raw < kOsrCutRawLimit) cuts.push_back(std::move(cut));
         }
     }
     return cuts;
@@ -151,7 +158,7 @@ il::Function withCuts(const il::Function& fn, const std::vector<OsrCut>& cuts) {
             to.back().envIndex = slot;
         };
         const ValueId number = make(to, il::Op::ConstF64, il::Type::F64, {});
-        to.back().immF64 = static_cast<double>(k);
+        to.back().immF64 = static_cast<double>(k * kOsrCutRawLimit + cuts[k].raw);
         put(0, number, il::Type::F64);
         for (size_t i = 0; i < cuts[k].values.size(); ++i) {
             const ValueId v = cuts[k].values[i];

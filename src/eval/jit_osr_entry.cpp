@@ -85,8 +85,15 @@ bool SpecializerState::unseenAfter(const brass::BasicBlock& header, const std::a
 bool osrLeft(uint64_t result, uint32_t& exit, const uint64_t*& values) {
     const Value v(result);
     if (!v.isObject() || v.asObject<HeapObjectHeader>()->flags != EnvHeader::kFlags) return false;
-    const auto* slots = reinterpret_cast<const uint64_t*>(v.asObject<const EnvHeader>()->slotsData());
-    exit = static_cast<uint32_t>(std::bit_cast<double>(slots[0]));
+    auto* slots = reinterpret_cast<uint64_t*>(v.asObject<EnvHeader>()->slotsData());
+    const auto told = static_cast<uint32_t>(std::bit_cast<double>(slots[0]));
+    exit = told / opt::kOsrCutRawLimit;
+    // The bare bits in place of the box: to a collector, a very small Number.
+    for (uint32_t i = 1; i <= told % opt::kOsrCutRawLimit; ++i) {
+        const Value held(slots[i]);
+        slots[i] = held.isBool() ? static_cast<uint64_t>(held.asBool())
+                                 : static_cast<uint32_t>(static_cast<int32_t>(std::bit_cast<double>(slots[i])));
+    }
     values = slots + 1;
     return true;
 }
