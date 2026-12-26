@@ -42,7 +42,8 @@ std::string program(int round) {
 
 struct Loops {
     std::set<std::string> asked;     // an optimized entry was requested
-    std::set<std::string> built;     // and built from the program's IL
+    std::set<std::string> built;     // and built from the program's IL, or the whole function was,
+                                     // which leaves its later calls no use for an entry
     std::set<std::string> fallback;  // compiled from the interpreter's MIR instead
     size_t cancelled = 0;
 };
@@ -54,7 +55,7 @@ Loops readTimeline() {
         // The program's thread asks; a worker plans an entry only once the
         // build from IL has been given up.
         if (e.kind == TierEventKind::OsrRequest) (e.on_worker ? out.fallback : out.asked).insert(e.name);
-        if (e.kind == TierEventKind::OsrCompile && e.ok) out.built.insert(e.name);
+        if ((e.kind == TierEventKind::OsrCompile || e.kind == TierEventKind::Tier2Compile) && e.ok) out.built.insert(e.name);
         if (e.kind == TierEventKind::OsrCompile && !e.ok) ++out.cancelled;
     }
     return out;
