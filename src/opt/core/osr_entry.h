@@ -40,16 +40,20 @@ struct OsrFunction {
 struct OsrCut {
     BlockId block = kNoBlock;
     std::vector<ValueId> values;
+    bool toUnseenLoop = false;  // a loop that has not run is on the way from there
     uint32_t raw = 0;   // so many of them, the first, a frame holds as a bare bool or i32
 };
 inline constexpr uint32_t kOsrCutRawLimit = 256;
 
-/// Where a frame in the loops around `header` leaves them for code that has
-/// another loop after it which `ran` says no: that loop, compiled now, would be
-/// compiled knowing nothing of what it does, and the frame would finish in it.
+/// Where a frame in the loops around `header` leaves them for code better left
+/// to the frame. With a loop in it which `ran` says no: that loop, compiled now,
+/// would be compiled knowing nothing of what it does, and the frame would finish
+/// in it. With no loop in it, and more than a few instructions: it runs once,
+/// and the frame would wait for it to be compiled. Code with a loop that has run
+/// stays, unless one that has not is there too.
 /// Goes by the way there, not by a throw. Empty for a function whose result
 /// cannot be told from an exit's record.
-std::vector<OsrCut> cutsBeforeUnseenLoops(const il::Function& fn, BlockId header,
+std::vector<OsrCut> cutsAfterLoops(const il::Function& fn, BlockId header,
                                           const std::function<bool(const std::vector<BlockId>& loop)>& ran);
 
 /// `fn` with each cut made: the block returns a scope's record, which no

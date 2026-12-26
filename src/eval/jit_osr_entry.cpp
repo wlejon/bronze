@@ -66,10 +66,10 @@ std::optional<il::BlockId> ilBlock(const brass::BasicBlock& block) {
     return id;
 }
 
-// The ways out of the loops around `header` to loops that have not run yet.
+// The ways out of the loops around `header` to code left to the frame.
 std::vector<opt::OsrCut> cutsOf(const il::Function& root, il::BlockId header, const LiveSnapshot& snap) {
     if (snap.staticOnly) return {};
-    return opt::cutsBeforeUnseenLoops(root, header, [&](const std::vector<il::BlockId>& loop) {
+    return opt::cutsAfterLoops(root, header, [&](const std::vector<il::BlockId>& loop) {
         return ranAny(root, loop, snap.live);
     });
 }
@@ -79,7 +79,9 @@ std::vector<opt::OsrCut> cutsOf(const il::Function& root, il::BlockId header, co
 bool SpecializerState::unseenAfter(const brass::BasicBlock& header, const std::any& snapshotAny) const {
     const auto* snap = std::any_cast<LiveSnapshot>(&snapshotAny);
     const auto id = ilBlock(header);
-    return snap && baseIl && id && !cutsOf(baseIl->functions[snap->rootIdx], *id, *snap).empty();
+    if (!snap || !baseIl || !id) return false;
+    const std::vector<opt::OsrCut> cuts = cutsOf(baseIl->functions[snap->rootIdx], *id, *snap);
+    return std::any_of(cuts.begin(), cuts.end(), [](const opt::OsrCut& cut) { return cut.toUnseenLoop; });
 }
 
 bool osrLeft(uint64_t result, uint32_t& exit, const uint64_t*& values) {

@@ -51,11 +51,13 @@ std::vector<std::vector<uint8_t>> reachability(const Cfg& cfg, size_t n) {
 
 // A value whose bits in a frame are its box's.
 bool boxedAsHeld(il::Type t) { return t == il::Type::Dynamic || t == il::Type::F64; }
+// The most instructions after a loop that are compiled with it, though run once.
+constexpr size_t kShortEnd = 24;
 bool heldRaw(il::Type t) { return t == il::Type::Bool || t == il::Type::I32; }
 
 }  // namespace
 
-std::vector<OsrCut> cutsBeforeUnseenLoops(const il::Function& fn, BlockId header,
+std::vector<OsrCut> cutsAfterLoops(const il::Function& fn, BlockId header,
                                           const std::function<bool(const std::vector<BlockId>& loop)>& ran) {
     std::vector<OsrCut> cuts;
     if (fn.isCoroutineBody() || header >= fn.blocks.size() ||
@@ -69,8 +71,8 @@ std::vector<OsrCut> cutsBeforeUnseenLoops(const il::Function& fn, BlockId header
     if (!reaches[header][header]) return cuts;
     const auto inNest = [&](BlockId b) { return reaches[header][b] && reaches[b][header]; };
 
-    // The loops after it that never ran, by a block of each.
-    std::vector<BlockId> unseen;
+    // The loops after it, by a block of each: those that never ran, and the others.
+    std::vector<BlockId> unseen, seen;
     std::vector<uint8_t> done(n, 0);
     for (BlockId b = 0; b < n; ++b) {
         if (done[b] || !reaches[header][b] || inNest(b) || !reaches[b][b]) continue;
@@ -78,9 +80,19 @@ std::vector<OsrCut> cutsBeforeUnseenLoops(const il::Function& fn, BlockId header
         for (BlockId c = 0; c < n; ++c) {
             if (c == b || (reaches[b][c] && reaches[c][b])) loop.push_back(c), done[c] = 1;
         }
-        if (!ran(loop)) unseen.push_back(b);
+        (ran(loop) ? seen : unseen).push_back(b);
     }
-    if (unseen.empty()) return cuts;
+    const auto leadsTo = [&](BlockId from, const std::vector<BlockId>& loops) {
+        return std::any_of(loops.begin(), loops.end(), [&](BlockId u) { return u == from || reaches[from][u]; });
+    };
+    // Whether what is run from `from` on is worth a frame's return to it.
+    const auto isLong = [&](BlockId from) {
+        size_t insts = fn.blocks[from].instructions.size();
+        for (BlockId b = 0; b < n; ++b) {
+            if (b != from && reaches[from][b]) insts += fn.blocks[b].instructions.size();
+        }
+        return insts > kShortEnd;
+    };
 
     const Liveness live(fn, cfg);
     const DefUse defs(fn);
@@ -89,14 +101,14 @@ std::vector<OsrCut> cutsBeforeUnseenLoops(const il::Function& fn, BlockId header
         for (const Edge& e : cfg.outEdges(b)) {
             if (e.kind == EdgeKind::Throw || inNest(e.to)) continue;
             if (std::any_of(cuts.begin(), cuts.end(), [&](const OsrCut& c) { return c.block == e.to; })) continue;
-            if (std::none_of(unseen.begin(), unseen.end(), [&](BlockId u) { return u == e.to || reaches[e.to][u]; })) {
-                continue;
-            }
+            const bool toUnseen = leadsTo(e.to, unseen);
+            if (!toUnseen && (leadsTo(e.to, seen) || !isLong(e.to))) continue;
             // (A handler takes the thrown value, which the frame has not.)
             const auto& in = cfg.inEdges(e.to);
             if (std::any_of(in.begin(), in.end(), [](const Edge& i) { return i.kind == EdgeKind::Throw; })) continue;
             OsrCut cut;
             cut.block = e.to;
+            cut.toUnseenLoop = toUnseen;
             for (const il::BlockParam& p : fn.blocks[e.to].params) cut.values.push_back(p.id);
             for (ValueId v : live.liveIn(e.to)) {
                 if (std::find(cut.values.begin(), cut.values.end(), v) == cut.values.end()) cut.values.push_back(v);
