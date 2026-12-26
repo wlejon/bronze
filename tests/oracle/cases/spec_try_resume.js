@@ -117,3 +117,14 @@ function b(){for(let i=0;i<3;i++){r.push('i'+i);try{for(let k=0;k<3;k++){r.push(
 r.push(b());console.log(r.join());r=[];
 function c(){const k='outer';for(const i of [1,2]){try{for(const k of [7,8]){const g=()=>k;r.push(g());if(i<2)break;return k;}}finally{r.push(k+i);const h=()=>k;r.push(h());}}}
 r.push(c());console.log(r.join());
+
+// Generators: a `return` in a `try` in a loop, and the two ways on from a `yield`
+// whose `finally` binds a name the rest of the function reads.
+function* earlyGen() { let a = 1, b = 0.5; for (let k = 0; k < 3; k++) { try { return a + b; } catch (e) {} } }
+function* goesOnGen(q) { let a = 3; try { q(); } catch (e) { yield a; if (a + q > 2) throw e; } finally { for (let k = 0; k < 3; k++) { let a = q[k % 4]; r.push(k); } } }
+for (let j = 0; j < 100; j++) { const it = earlyGen(), s = j % 2 ? it.return(j) : it.next(); if (j > 97) console.log(s.value, s.done); }
+r = [];
+for (const how of ['next', 'return', 'throw']) { const it = goesOnGen(1); console.log(it.next().value, outcome(() => it[how](7).value), r.length); }
+function* innerGen() { yield 1; yield 2; return 5; }
+function* delegates(q) { let a = 3; const l = []; try { q(); } catch (e) { const v = yield* innerGen(); if (a + q > 2) l.push(a, v); } finally { for (let k = 0; k < 3; k++) { let a = k; l.push(a); } } return l.join(); }
+for (const how of ['next', 'return', 'throw']) { const it = delegates(1); it.next(); console.log(how, outcome(() => { let s = it[how](9); while (!s.done) s = it.next(); return s.value; })); }

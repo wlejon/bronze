@@ -73,7 +73,8 @@ std::optional<Region> regionOf(const il::Function& fn, const Cfg& cfg, const Loo
     const BlockId handler = fn.blocks[r.header].handler;
     for (BlockId b : r.blocks) {
         const il::Block& block = fn.blocks[b];
-        if (suspends(block)) return std::nullopt;
+        // (A `return` in a `try` is in the loop by the way its handler goes on.)
+        if (suspends(block) || block.instructions.back().op == il::Op::Ret) return std::nullopt;
         // A throw goes to a handler inside, or to the one the call will have.
         if (block.handler != handler && (block.handler == kNoBlock ? blockCanThrow(block) : !r.in[block.handler])) {
             return std::nullopt;
