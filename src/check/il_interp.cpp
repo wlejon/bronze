@@ -464,6 +464,12 @@ InterpResult ConcreteVM::evalFn(const il::Function& fn,
                     vals[inst.result] = CVal::makeBool(isEqOp ? eq : !eq);
                     break;
                 }
+                case Op::InBounds: {
+                    const int32_t i = jsToInt32(opV(0).num), n = jsToInt32(opV(1).num);
+                    vals[inst.result] = CVal::makeBool(inst.immI32 != 0 ? i >= 0 && int64_t{i} + inst.immI32 < n
+                                                                        : static_cast<uint32_t>(i) < static_cast<uint32_t>(n));
+                    break;
+                }
                 case Op::CmpLt: case Op::RelLt:
                 case Op::CmpLe: case Op::RelLe:
                 case Op::CmpGt: case Op::RelGt:

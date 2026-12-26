@@ -82,8 +82,13 @@ SymbolicIlBuilder::InstStep SymbolicIlBuilder::evalPropOrConstInst(const il::Fun
                     break;
                 case Op::UnboxF64:
                 case Op::I32ToF64: {
+                    if (!floatMode_ && inst.op == Op::I32ToF64 && !inst.operands.empty()) {   // the same integer
+                        state.values[inst.result] = toSInt32In64(getVal(state, inst.operands[0]));
+                        setKind(state, inst.result, kindConst(kKindNumber));
+                        break;
+                    }
                     if (!floatMode_ || inst.operands.empty()) {
-                        out = {false, "unbox.f64/i32.to.f64 requires floatMode", false, zero64_, {}, {}, zero1_};
+                        out = {false, "unbox.f64 requires floatMode", false, zero64_, {}, {}, zero1_};
                         return InstStep::Return;
                     }
                     const il::Type opTy = ilValueStaticType(fn, inst.operands[0]);

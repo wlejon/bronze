@@ -501,6 +501,15 @@ SymEvalOutcome SymbolicIlBuilder::evalBlockPath(const il::Function& fn,
                     state.values[inst.result] = toBV64(ctx_.make_binary(cmpOp, swapOps ? b : a, swapOps ? a : b, 1));
                     break;
                 }
+                case Op::InBounds: {
+                    if (floatMode_) return {false, "a bounds test over floats", false, zero64_, {}, {}, zero1_, zero1_};
+                    // (uint32)index < (uint32)length (il_op.h).
+                    BVNodeId i = ctx_.make_zext(ctx_.make_extract(toBV64(getVal(state, inst.operands[0])), 31, 0), 32);
+                    BVNodeId n = ctx_.make_zext(ctx_.make_extract(toBV64(getVal(state, inst.operands[1])), 31, 0), 32);
+                    if (inst.immI32 != 0) return {false, "a widened bounds test", false, zero64_, {}, {}, zero1_, zero1_};
+                    state.values[inst.result] = toBV64(ctx_.make_binary(BVOp::Slt, i, n, 1));
+                    break;
+                }
                 case Op::Throw:
                     if (inlineDepth == 0 && !inModuleInit_) exposeClosureScopes(state, 0, 0);
                     return {true, {}, true, zero64_, leftHeap(state), {}, one1_, zero1_};
