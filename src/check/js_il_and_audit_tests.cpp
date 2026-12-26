@@ -1,11 +1,17 @@
 #include <doctest/doctest.h>
 
+#include "abi/bronze_abi.h"
 #include "check/package_audit.h"
 #include "check/prove_equiv.h"
 #include "check/prove_js_il_equiv.h"
 #include "il/verifier.h"
+#include "lex/lexer.h"
+#include "lower/lower.h"
 #include "opt/pipeline/pipeline.h"
+#include "parse/parser.h"
 #include "support/diagnostics.h"
+#include "support/source.h"
+#include "types/infer.h"
 
 #include <brass/verify/sat_proof.hpp>
 
@@ -41,6 +47,34 @@ void writeFile(const std::filesystem::path& p, const std::string& content) {
 }
 
 }  // namespace
+
+TEST_CASE("A coroutine body's loops that never suspend are functions of their own") {
+    const char* src = R"JS(
+async function plain(a) { await a; let s = 0; for (let i = 0; i < a.length; i++) for (let j = 0; j < i; j++) s += a[i]; return s; }
+async function awaits(a) { for (let i = 0; i < a.length; i++) { await a[i]; for (let j = 0; j < i; j++) a[j] = i; } }
+function* yields(n) { for (let i = 0; i < n; i++) yield i; }
+function ordinary(a) { let s = 0; for (const v of a) s += v; return s; }
+plain([1]); awaits([1]); yields(1); ordinary([1]);
+)JS";
+    SourceSet sources;
+    const auto& buf = sources.add("loops.js", src);
+    DiagnosticSink diags;
+    auto toks = Lexer(buf, diags).lex();
+    const auto ast = Parser(std::move(toks), diags).parseModule("loops.js");
+    REQUIRE(ast);
+    const auto inferred = types::inferModule(*ast, diags);
+    REQUIRE(inferred);
+    const auto module = lower::lowerModule(*ast, diags, &*inferred, nullptr, &sources);
+    REQUIRE(module);
+    CHECK(il::verify(*module, diags));
+    std::vector<std::string> parts;
+    for (const auto& f : module->functions) {
+        if ((f.descFlags & BRONZE_FN_DESC_PART) != 0) parts.push_back(f.name);
+    }
+    // The outermost that can go: the nest whole, and only the inner loop
+    // where the outer one awaits.
+    CHECK(parts == std::vector<std::string>{"plain.body.loop0", "awaits.body.loop0"});
+}
 
 TEST_CASE("Certified JS-AST -> Bronze IL lowering equivalence: control flow and coercions") {
     const char* src = R"JS(

@@ -609,6 +609,12 @@ std::vector<StackFrameInfo> collectFrames(size_t cap) {
 #endif
     // Interpreted frames older than every native frame the walk reached.
     flushInterpreted(UINTPTR_MAX);
+    // A part of a function stands for the frame that called it.
+    for (size_t i = 0; i + 1 < frames.size(); ++i) {
+        if (frames[i].desc && (frames[i].desc->flags & BRONZE_FN_DESC_PART) != 0) {
+            frames.erase(frames.begin() + static_cast<ptrdiff_t>(i) + 1);
+        }
+    }
     return frames;
 }
 }  // namespace

@@ -288,6 +288,9 @@ enum {
      * part of a builtin's own algorithm, which Error.stack leaves out as it
      * leaves out a C++ builtin's internal calls. */
     BRONZE_FN_DESC_HIDDEN      = 1u << 5,
+    /* Code of the function that calls it, moved out (opt/core/outline_loops.h):
+     * the two frames are one, at the position of this one. */
+    BRONZE_FN_DESC_PART        = 1u << 6,
 };
 
 typedef struct bronze_fn_desc {

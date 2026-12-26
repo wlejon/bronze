@@ -10,7 +10,7 @@ bronze_add_module(lower
             lower_iter_loop.cpp lower_switch.cpp lower_label.cpp lower_expr_chain.cpp
             lower_try.cpp lower_using.cpp lower_unresolved.cpp lower_yield_star.cpp lower_async.cpp
             lower_segment.cpp lower_function.cpp lower_selfhost.cpp selfhost_merge.cpp
-    DEPS ast il support types json
+    DEPS ast il support types json opt_core
 )
 
 # GCC 13's -Wmaybe-uninitialized cannot see through std::optional's engaged

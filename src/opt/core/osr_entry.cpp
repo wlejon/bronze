@@ -5,47 +5,12 @@
 #include <utility>
 
 #include "opt/core/liveness.h"
+#include "opt/core/remake.h"
 #include "opt/core/uses.h"
 
 namespace bronze::opt {
 
 namespace {
-
-bool isConstant(const il::Instruction& inst) {
-    switch (inst.op) {
-        case il::Op::ConstF64:
-        case il::Op::ConstI32:
-        case il::Op::ConstBool:
-        case il::Op::ConstUndefined:
-        case il::Op::ConstNull:
-        case il::Op::ModuleEnvGet:   // set once, before anything reads it
-            return true;
-        default:
-            return false;
-    }
-}
-
-// A value the entry can make again: a constant, the box of one, or the
-// module's environment, which the backend reads where it is kept and holds in
-// no value (the top level made it). The instructions, in order.
-std::vector<il::Instruction> remade(const il::Function& fn, const DefUse& defs, ValueId v) {
-    const il::Instruction* d = defs.defInst(fn, v);
-    if (d && isConstant(*d)) return {*d};
-    for (const UseSite& u : defs.uses(v)) {
-        const il::Instruction& use = fn.blocks[u.block].instructions[u.inst];
-        if (use.op != il::Op::ModuleEnvSet) continue;
-        il::Instruction get;
-        get.op = il::Op::ModuleEnvGet;
-        get.type = il::Type::Dynamic;
-        get.span = use.span;
-        return {get};
-    }
-    if (d && d->op == il::Op::Box && d->operands.size() == 1) {
-        const il::Instruction* of = defs.defInst(fn, d->operands[0]);
-        if (of && isConstant(*of)) return {*of, *d};
-    }
-    return {};
-}
 
 // `v` written to `record`, in front of instruction `at`.
 void keep(il::Function& f, std::vector<il::Instruction>& insts, size_t at, ValueId record, ValueId v, il::Type type) {
@@ -119,7 +84,7 @@ std::optional<OsrFunction> enterAtLoop(const il::Function& fn, BlockId header,
     for (ValueId v : live.liveIn(header)) {
         const auto same = [&](const Incoming& in) { return in.value == v; };
         if (std::none_of(incoming.begin(), incoming.end(), same)) {
-            incoming.push_back({v, defs.type(v), remade(fn, defs, v)});
+            incoming.push_back({v, defs.type(v), remadeValue(fn, defs, v)});
         }
     }
     for (Incoming& in : incoming) {

@@ -1,0 +1,29 @@
+none [3,5,7]
+one 6.5
+several [-2,9.5,3,"4,-2,9.5,"]
+breaks 1 -1
+returns found 2 none
+two ["x",2,10] ["neg",1,8] 10
+throws 2 RangeErrorbig 9 after 1
+caught [2,"TypeError"] -1
+inside [2,7]
+leaves ["left",2] ["all",3]
+nested [[0,0,0,0],[0,1,2,3],[0,2,4,6],[0,3,6,9]]
+inner 20
+labels 63
+closures [4,5,6,7]
+whiles 100101..
+self 10
+priv 6 4
+gen [{"value":18,"done":false},{"value":15,"done":false},{"value":99,"done":false},{"value":99,"done":false},{"value":180,"done":false},{"value":180,"done":false},{"value":"end","done":true}]
+agen [6,0,1,2]
+empties 5
+tdz ["ReferenceError",0,"ReferenceError",1]
+args 6
+destr 11
+mixed [7,"2187",true,"five","string"] [2,"9",false,null,"undefined"]
+close [15,1]
+globals 6
+where 1
+where at line 34
+unnamed at line 54

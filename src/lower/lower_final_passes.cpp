@@ -15,6 +15,7 @@
 #include "il/feedback_site.h"
 #include "il/print.h"
 #include "lower/lowerer.h"
+#include "opt/core/outline_loops.h"
 
 namespace bronze::lower {
 
@@ -46,6 +47,7 @@ void dumpFinalIl(const il::Module& mod) {
 
 bool Lowerer::finishIlPasses() {
     il::Module& mod = ilModule_;
+    if (!selfHost_) opt::outlineCoroutineLoops(mod);
     // The slow sites, numbered on the finished module.
     il::numberSlowSites(mod);
     // The harvest identity (il.h icLayoutDigest).

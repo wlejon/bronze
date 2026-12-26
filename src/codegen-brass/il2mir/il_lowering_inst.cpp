@@ -649,7 +649,9 @@ bool IlLowering::lower_instruction(
             } else if (inst_ast.result_type == BronzeType::F64) {
                 res_val = lower_unbox_f64(this, b, ensure_type(op0, Type::i64(), b));
             } else if (inst_ast.result_type == BronzeType::I32) {
-                res_val = b.build_trunc_i32(ensure_type(op0, Type::i64(), b));
+                // A Number's one box is the double's bits (Box, above).
+                Value* number = b.build_bitcast_f64_i64(ensure_type(op0, Type::i64(), b));
+                res_val = b.build_trunc_i32(b.build_fptosi_i64(number));
             } else if (inst_ast.result_type == BronzeType::Bool) {
                 res_val = lower_dynamic_truthy(b, ensure_type(op0, Type::i64(), b), &prop_lowering_);
                 note_boolean(res_val);
