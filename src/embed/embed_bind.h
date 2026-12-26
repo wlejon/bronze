@@ -7,7 +7,7 @@
 // deducing parameter/return codecs and signatures from C++ member and function
 // pointers at compile time with zero codegen and zero JS wrapper boilerplate.
 
-#include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -202,7 +202,7 @@ consteval uint32_t leadingRequiredCount() {
 // they are named, where std::tuple on libstdc++ constructs in reverse. One flat
 // layer, since a recursion here nests a lambda type for each argument in the
 // name of the one before, and MSVC runs out of heap at a dozen. Incoming JS
-// arguments are rooted in Persistent slots before decoding so earlier argument
+// arguments come from RootedArgs so earlier argument
 // coercions never leave later arguments stale.
 template <size_t I, typename Param>
 struct OrderedArg {
@@ -233,28 +233,95 @@ struct OrderedArgsFor<std::tuple<Args...>> {
     using Type = OrderedArgs<std::index_sequence_for<Args...>, Args...>;
 };
 
-template <size_t N>
-auto rootArgSlots(uint32_t argc, const uint64_t* argv) {
-    std::array<Persistent, N> slots;
-    for (size_t i = 0; i < (argc < N ? argc : N); ++i) slots[i].set(Value::fromRawBits(argv[i]));
-    return slots;
-}
+// Whether reading `v` as a Param can neither allocate nor run JS, so that no
+// collection moves the arguments after it. A pointer to a bound class is only
+// unwrapped, and a number is a number already; a string may be flattened and an
+// object's valueOf called.
+template <typename Param>
+struct DecodesInPlace {
+    static bool test(Value v) {
+        if constexpr (std::is_same_v<Param, bool> || std::is_same_v<Param, Value>) return true;
+        else if constexpr (std::is_arithmetic_v<Param>) return !v.isPointer();
+        else return false;
+    }
+};
+template <typename C>
+    requires HasClassTraits<C>
+struct DecodesInPlace<C*> {
+    static bool test(Value) { return true; }
+};
+template <typename C>
+    requires HasClassTraits<C>
+struct DecodesInPlace<Nullable<C>> {
+    static bool test(Value) { return true; }
+};
+template <typename U>
+struct DecodesInPlace<std::optional<U>> {
+    static bool test(Value v) { return v.isUndefined() || DecodesInPlace<std::remove_cvref_t<U>>::test(v); }
+};
 
-template <size_t N>
-auto rootArgSlots(std::span<const Value> args) {
-    std::array<Persistent, N> slots;
-    for (size_t i = 0; i < (args.size() < N ? args.size() : N); ++i) slots[i].set(args[i]);
-    return slots;
-}
+// The arguments a call came with, each at its current address until the call
+// returns. A root costs more than most calls do, so one is taken only for a
+// heap value that something may move: one decoded after an argument whose own
+// decoding may collect, or, where the values are looked at again after all are
+// decoded (callWatchedRooted), any of them.
+template <typename ParamsTuple>
+class RootedArgs {
+    static constexpr size_t N = std::tuple_size_v<ParamsTuple>;
+    static_assert(N <= 64, "one bit for each argument");
 
-template <bool RequireAllArgs, typename ParamsTuple, size_t N>
-auto decodeRootedArgs(size_t argc, const std::array<Persistent, N>& rooted) {
-    return typename OrderedArgsFor<ParamsTuple>::Type([&]<size_t I>() -> Value {
-        Value v = I < argc ? rooted[I].get() : undefined();
-        if constexpr (RequireAllArgs && !kIsOptional<std::tuple_element_t<I, ParamsTuple>>) {
-            if (I >= argc || isUndefined(v)) {
-                throwTypeError("Missing required argument " + std::to_string(I + 1));
+public:
+    // `argv` outlives this: it is the caller's, and stays for the call.
+    RootedArgs(size_t argc, const uint64_t* argv) : argv_(argv), count_(argc < N ? argc : N) {
+        if constexpr (N > 0) {
+            const size_t mover = firstMover(std::make_index_sequence<N>{});
+            if (mover >= count_) return;
+            for (size_t i = kTakesValue<ParamsTuple> ? 0 : mover + 1; i < count_; ++i) {
+                const Value v = Value::fromRawBits(argv[i]);
+                if (!v.isPointer()) continue;
+                ::new (static_cast<void*>(slot(i))) Persistent(v);
+                rooted_ |= uint64_t{1} << i;
             }
+        }
+    }
+    ~RootedArgs() {
+        for (uint64_t left = rooted_; left; left &= left - 1) slot(std::countr_zero(left))->~Persistent();
+    }
+    RootedArgs(const RootedArgs&) = delete;
+    RootedArgs& operator=(const RootedArgs&) = delete;
+
+    size_t count() const { return count_; }
+    Value operator[](size_t i) const {
+        return rooted_ >> i & 1 ? slot(i)->get() : Value::fromRawBits(argv_[i]);
+    }
+
+private:
+    Persistent* slot(size_t i) const {
+        return std::launder(reinterpret_cast<Persistent*>(roots_ + i * sizeof(Persistent)));
+    }
+    template <size_t... Is>
+    size_t firstMover(std::index_sequence<Is...>) const {
+        size_t at = count_;
+        (void)((Is < count_ &&
+                !DecodesInPlace<std::remove_cvref_t<std::tuple_element_t<Is, ParamsTuple>>>::test(
+                    Value::fromRawBits(argv_[Is])) &&
+                (at = Is, true)) ||
+               ...);
+        return at;
+    }
+
+    const uint64_t* argv_;
+    size_t count_;
+    uint64_t rooted_ = 0;
+    alignas(Persistent) mutable unsigned char roots_[(N ? N : 1) * sizeof(Persistent)];
+};
+
+template <bool RequireAllArgs, typename ParamsTuple>
+auto decodeRootedArgs(const RootedArgs<ParamsTuple>& rooted) {
+    return typename OrderedArgsFor<ParamsTuple>::Type([&]<size_t I>() -> Value {
+        Value v = I < rooted.count() ? rooted[I] : Value::fromUndefined();
+        if constexpr (RequireAllArgs && !kIsOptional<std::tuple_element_t<I, ParamsTuple>>) {
+            if (isUndefined(v)) throwTypeError("Missing required argument " + std::to_string(I + 1));
         }
         return v;
     });
@@ -270,15 +337,14 @@ Value encodeReturn(CallFn&& call) {
     }
 }
 
-template <auto FnPtr, typename ParamsTuple, size_t N, typename CallFn>
-uint64_t callWatchedRooted(uint32_t argc, const std::array<Persistent, N>& rooted, CallFn&& call) {
+template <auto FnPtr, typename ParamsTuple, typename CallFn>
+uint64_t callWatchedRooted(const RootedArgs<ParamsTuple>& rooted, CallFn&& call) {
     if constexpr (kTakesValue<ParamsTuple>) {
-        Value watched[N ? N : 1];
-        const size_t n = argc < N ? argc : N;
-        for (size_t i = 0; i < n; ++i) watched[i] = rooted[i].get();
+        Value watched[std::tuple_size_v<ParamsTuple>];
+        const size_t n = rooted.count();
+        for (size_t i = 0; i < n; ++i) watched[i] = rooted[i];
         return watchBound<FnPtr>(std::span<const Value>(watched, n), std::forward<CallFn>(call)).rawBits();
     } else {
-        (void)argc;
         (void)rooted;
         return std::forward<CallFn>(call)().rawBits();
     }
@@ -288,9 +354,9 @@ template <auto FnPtr, bool RequireAllArgs>
 uint64_t freeFnThunk(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     using Traits = FnTraits<decltype(FnPtr)>;
     return invokeGuarded<Traits::isNoexcept>([&]() -> uint64_t {
-        auto rooted = rootArgSlots<Traits::arity>(argc, argv);
-        auto args = decodeRootedArgs<RequireAllArgs, typename Traits::Params, Traits::arity>(argc, rooted);
-        return callWatchedRooted<FnPtr, typename Traits::Params, Traits::arity>(argc, rooted, [&]() -> Value {
+        const RootedArgs<typename Traits::Params> rooted(argc, argv);
+        auto args = decodeRootedArgs<RequireAllArgs>(rooted);
+        return callWatchedRooted<FnPtr>(rooted, [&]() -> Value {
             return encodeReturn<typename Traits::Return>([&]() {
                 return args.apply([](auto&&... a) { return (*FnPtr)(std::forward<decltype(a)>(a)...); });
             });
@@ -323,9 +389,9 @@ uint64_t methodThunk(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
     return invokeGuarded<Traits::isNoexcept>([&]() -> uint64_t {
         Persistent keepThis(Value::fromRawBits(thisBits));
         T* self = unwrapSelf<T, HcPtr>(thisBits);
-        auto rooted = rootArgSlots<Traits::arity>(argc, argv);
-        auto args = decodeRootedArgs<RequireAllArgs, typename Traits::Params, Traits::arity>(argc, rooted);
-        return callWatchedRooted<MethodPtr, typename Traits::Params, Traits::arity>(argc, rooted, [&]() -> Value {
+        const RootedArgs<typename Traits::Params> rooted(argc, argv);
+        auto args = decodeRootedArgs<RequireAllArgs>(rooted);
+        return callWatchedRooted<MethodPtr>(rooted, [&]() -> Value {
             return encodeReturn<typename Traits::Return>([&]() {
                 return args.apply(
                     [self](auto&&... a) { return (self->*MethodPtr)(std::forward<decltype(a)>(a)...); });
@@ -366,8 +432,8 @@ uint64_t fieldSetThunk(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
 template <typename T, typename... Args>
 Value constructInstance(HostClass& hc, std::span<const Value> args) {
     return Value::fromRawBits(invokeGuarded<false>([&]() -> uint64_t {
-        auto rooted = rootArgSlots<sizeof...(Args)>(args);
-        auto decoded = decodeRootedArgs<false, std::tuple<Args...>, sizeof...(Args)>(args.size(), rooted);
+        const RootedArgs<std::tuple<Args...>> rooted(args.size(), reinterpret_cast<const uint64_t*>(args.data()));
+        auto decoded = decodeRootedArgs<false>(rooted);
         auto inst = decoded.apply([](auto&&... a) { return std::make_unique<T>(std::forward<decltype(a)>(a)...); });
         return hc.createInstance(std::move(inst)).rawBits();
     }));
