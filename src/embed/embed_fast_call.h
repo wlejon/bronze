@@ -44,13 +44,6 @@ struct NoGcGuard {
     NoGcGuard& operator=(const NoGcGuard&) = delete;
 };
 
-// A fast callee may only be tagged SymbolRole::NoCollect (omitting JIT GC stack
-// maps at its call site) if it is noexcept AND neither accepts nor returns a JS
-// Value (which could allocate or invoke unread-option watch callbacks).
-template <typename Params, typename R, bool IsNoexcept>
-inline constexpr bool kIsNoCollectLeaf =
-    IsNoexcept && !kTakesValue<Params> && !kIsValueArg<R>;
-
 template <typename T>
 struct FnTraits;
 template <typename T>
@@ -268,6 +261,23 @@ struct FastAbiType<BufferView> : FastBufferViewAbi<BufferView, const uint8_t*> {
 
 template <>
 struct FastAbiType<MutableBufferView> : FastBufferViewAbi<MutableBufferView, uint8_t*> {};
+
+/// Whether a parameter is raw memory of the collected heap (a typed list, a
+/// buffer view), which only a function that never collects may be handed.
+template <typename Params>
+inline constexpr bool kTakesHeapMemory = false;
+template <typename... Args>
+inline constexpr bool kTakesHeapMemory<std::tuple<Args...>> =
+    (FastAbiType<std::remove_cvref_t<Args>>::requiresNoexceptLeaf || ...);
+
+// A fast callee may only be tagged SymbolRole::NoCollect (omitting JIT GC stack
+// maps at its call site) if it is noexcept, returns no JS Value and takes none,
+// since one might allocate, or tell of options left unread. One that takes heap
+// memory has promised not to collect whatever else it takes (gl.uniform4fv's
+// location is a Value): it is a leaf, not watched, and held to it by NoGcGuard.
+template <typename Params, typename R, bool IsNoexcept>
+inline constexpr bool kIsNoCollectLeaf =
+    IsNoexcept && !kIsValueArg<R> && (!kTakesValue<Params> || kTakesHeapMemory<Params>);
 
 template <typename Tuple, bool IsNoexcept>
 struct FastParamsSupported;
