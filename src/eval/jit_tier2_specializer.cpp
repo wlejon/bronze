@@ -92,6 +92,28 @@ il::Function copyDeclMeta(const il::Function& src) {
     return dst;
 }
 
+// CODE THAT KEEPS BEING LEFT. A function is specialized on what its first
+// calls or its first loop iterations did, and what comes after can be unlike
+// them for good (a filter's state is 0 while its input is silent). Each later
+// call then fails the same guard and finishes in the generic twin. So the
+// twins count: at kLeftOften the code is dropped, the function runs in the
+// lower tier, whose counts see the new case, and is specialized again on them
+// (brass MultiTierPipeline::drop_left_code, which says how many times).
+struct LeftCode {
+    static constexpr uint32_t kLeftOften = 16;
+    brass::runtime::FunctionDispatchTable* table = nullptr;
+    std::string name;
+    std::atomic<uint32_t> times{0};
+};
+
+constexpr const char* kLeftSymbol = "__bronze_live_left";
+constexpr const char* kLeftDataSymbol = "__bronze_live_left_code";
+
+extern "C" void bronzeLiveLeft(LeftCode* code, uint32_t exit) {
+    if (code->times.fetch_add(1, std::memory_order_relaxed) + 1 != LeftCode::kLeftOften) return;
+    code->table->pipeline().drop_left_code(code->name, exit);
+}
+
 // Heap-allocated tables private to one Tier-2 compilation unit, kept alive on
 // the target FunctionHandle for as long as the compiled Tier-2 code lives.
 struct Tier2Resources {
@@ -101,6 +123,7 @@ struct Tier2Resources {
     std::vector<uint64_t> elemCells;
     // The shape cells' names, as bronze_register_shape_cells reads them.
     std::vector<uint8_t> shapeKeys;
+    LeftCode left;
 };
 
 }  // namespace
@@ -589,6 +612,14 @@ namespace detail {
             }
         }
 
+        // What the code tells when a guard of it failed (LeftCode).
+        if (!entered) {
+            res->left.table = dispatchTable;
+            res->left.name = std::string(fnName);
+            extraSyms.emplace_back(kLeftSymbol, reinterpret_cast<void*>(&bronzeLiveLeft));
+            extraSyms.emplace_back(kLeftDataSymbol, &res->left);
+        }
+
         // Lower compacted IL module to Brass MIR without running the AOT MIR
         // optimization pipeline (CodeInstaller::install_tier2 runs Tier-2 MIR
         // passes once) and without rebuilding the 22 module-level stubs.
@@ -612,6 +643,10 @@ namespace detail {
         tOpts.build_threads = 1;
         tOpts.lazy_bodies = false;
         tOpts.in_process = true;
+        if (!entered) {
+            tOpts.left = kLeftSymbol;
+            tOpts.left_data = kLeftDataSymbol;
+        }
         tOpts.inline_elem_fast_paths = true;
         tOpts.count_slow_sites = false;
         tOpts.ic_site_count = maxIcSites;

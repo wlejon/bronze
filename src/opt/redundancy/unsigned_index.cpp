@@ -5,6 +5,8 @@
 //
 //   cmp.lt (ushr %i, 0), l   is  in.bounds %i, l   ((uint32)i < (uint32)l, l >= 0)
 //   box.f64 (ushr %i, 0)     is  box.i32 %i        where that held: i < l < 2^31
+//   is.i32 (ushr %i, 0)      is  true              there
+//   unbox.i32 (ushr %i, 0)   is  %i                there
 //
 // (two boxes of one Number: nothing tells them apart but a tag test).
 
@@ -50,7 +52,25 @@ bool atLeastZero(const il::Function& fn, const Cfg& cfg, const DomTree& dom, con
     return false;
 }
 
+// The i32 the unsigned reading `v` is the Number of, where the index is below
+// a length that is no less than 0.
+ValueId boundedIndex(BlockId b, ValueId v, const il::Function& fn, const Cfg& cfg, const DomTree& dom,
+                     const FactEnv& facts, const ValueView& values) {
+    const ValueId i = unsignedReading(values, v);
+    if (i == kNoValue) return kNoValue;
+    for (ValueId length : facts.inBoundsLimits(i)) {
+        if (atLeastZero(fn, cfg, dom, values, b, length)) return i;
+    }
+    return kNoValue;
+}
+
 }  // namespace
+
+ValueId unsignedIndexInt32(const il::Instruction& inst, BlockId b, const il::Function& fn, const Cfg& cfg,
+                           const DomTree& dom, const FactEnv& facts, const ValueView& values) {
+    if (inst.op != Op::UnboxI32 || inst.operands.size() != 1) return kNoValue;
+    return boundedIndex(b, inst.operands[0], fn, cfg, dom, facts, values);
+}
 
 bool foldUnsignedIndex(il::Instruction& inst, BlockId b, const il::Function& fn, const Cfg& cfg, const DomTree& dom,
                        const FactEnv& facts, const ValueView& values) {
@@ -64,14 +84,18 @@ bool foldUnsignedIndex(il::Instruction& inst, BlockId b, const il::Function& fn,
         return true;
     }
     if (inst.op == Op::Box && inst.boxType == il::Type::F64 && inst.operands.size() == 1) {
-        const ValueId i = unsignedReading(values, inst.operands[0]);
+        const ValueId i = boundedIndex(b, inst.operands[0], fn, cfg, dom, facts, values);
         if (i == kNoValue) return false;
-        for (ValueId length : facts.inBoundsLimits(i)) {
-            if (!atLeastZero(fn, cfg, dom, values, b, length)) continue;
-            inst.boxType = il::Type::I32;
-            inst.operands = {i};
-            return true;
-        }
+        inst.boxType = il::Type::I32;
+        inst.operands = {i};
+        return true;
+    }
+    if (inst.op == Op::IsI32 && inst.operands.size() == 1) {
+        const ValueId i = boundedIndex(b, inst.operands[0], fn, cfg, dom, facts, values);
+        if (i == kNoValue) return false;
+        inst.op = Op::CmpEq;
+        inst.operands = {i, i};
+        return true;
     }
     return false;
 }

@@ -462,6 +462,12 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
         ++ctx_.stats.identitiesFolded;
         return;
     }
+    if (const ValueId index = unsignedIndexInt32(inst, b, fn_, cfg_, dom_, facts_, values_);
+        index != kNoValue && availableAt(b, index, inst)) {
+        replace(b, i, index);
+        ++ctx_.stats.identitiesFolded;
+        return;
+    }
     const FoldOutcome folded = foldInstruction(inst, values_);
     if (folded.kind == FoldOutcome::Kind::Identity && availableAt(b, folded.value, inst)) {
         replace(b, i, folded.value);

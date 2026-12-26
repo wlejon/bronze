@@ -370,6 +370,12 @@ bool IlLowering::build_resume_twins(Module& mod) {
                 b.position_at_end(counted);
             };
         }
+        if (!options_.left.empty()) {
+            twin_options.on_exit = [this](Builder& b, uint32_t id) {
+                b.build_call(options_.left, Type::void_type(),
+                             {b.build_func_addr(options_.left_data), b.build_iconst_i32(static_cast<int32_t>(id))});
+            };
+        }
         std::optional<brass::ResumeTwinDraft> draft =
             brass::draft_resume_twin(*fn, mod, brass::resume_twin_name(fn->name()), twin_options, &why);
         if (!draft) {

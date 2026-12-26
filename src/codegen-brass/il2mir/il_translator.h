@@ -292,6 +292,10 @@ struct TranslatorOptions {
     uint32_t deopt_site_count = 0;
     uint64_t deopt_retire_after = 16384;
     uint64_t deopt_optimistic_after = 8;
+    // For code compiled in process, which has no such counters: called as
+    // `left(address of left_data, exit id)` at every entry of a twin.
+    std::string left;
+    std::string left_data;
     // SLOW SITES (il.h `slowSite`, il_property.h "SLOW ARMS"): the module's
     // count, laid out as u64 counters right before the IC table
     // (il_abi.h ic_slow_count_offset). With `count_slow_sites` (an image

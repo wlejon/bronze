@@ -58,6 +58,9 @@ bool knownNumber(const FactEnv& facts, const ValueView& values, ValueId x);
 // rewrote `inst`, which stands in `b`.
 bool foldUnsignedIndex(il::Instruction& inst, BlockId b, const il::Function& fn, const Cfg& cfg, const DomTree& dom,
                        const FactEnv& facts, const ValueView& values);
+// The i32 an `unbox.i32` of such a reading gives back, or kNoValue.
+ValueId unsignedIndexInt32(const il::Instruction& inst, BlockId b, const il::Function& fn, const Cfg& cfg,
+                           const DomTree& dom, const FactEnv& facts, const ValueView& values);
 
 // If `v` is an i32 proven to lie in [0, M] with 0 <= M <= INT32_MAX, return M.
 std::optional<int32_t> constNonNegUpperBound(const ValueView& values, ValueId v);

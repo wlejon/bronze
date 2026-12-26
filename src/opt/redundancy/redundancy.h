@@ -128,6 +128,7 @@ struct RedundancyOptions {
 // What each job did, as counts. Accumulated, never reset by the pass.
 struct RedundancyStats {
     uint64_t rounds = 0;
+    uint64_t regionsParted = 0;      // iterations whose cold arms got a copy of their own (part_cold.cpp)
     // Job 1.
     uint64_t valuesNumbered = 0;     // a pure computation replaced by an equal earlier one
     uint64_t constantsFolded = 0;    // an operation on constants became a constant

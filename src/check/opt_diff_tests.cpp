@@ -20,6 +20,7 @@
 #include "opt/core/cfg.h"
 #include "opt/core/liveness.h"
 #include "opt/pipeline/pipeline.h"
+#include "opt/redundancy/jobs.h"
 #include "opt/repr/phases.h"
 #include "support/diagnostics.h"
 
@@ -533,4 +534,64 @@ TEST_CASE("Opt Diff: a scope's slot read and written in a loop is carried round 
     CHECK(rounded > 1);
     CHECK(countOf(post, il::Op::EnvSet) == 2);
     checkProved(pre, post);
+}
+
+// Two questions of one value in each round, the arm of each going back to the
+// round: what the arms hand on (`seen`) is wanted past the second one.
+TEST_CASE("Opt Diff: a cold arm goes on in a copy of its round (part_cold.cpp)") {
+    IlBuilder b("parted", {il::Type::Dynamic, il::Type::I32, il::Type::I32});
+    b.blocks(10);
+    const il::ValueId zero = b.i32(0), one = b.i32(1), three = b.i32(3);
+    const il::ValueId rounds = b.value(il::Op::BitAnd, il::Type::I32, {2, three});
+    b.jump(1, {zero, zero});
+    const il::ValueId i = b.blockParam(1, il::Type::I32), sum = b.blockParam(1, il::Type::I32);
+    const il::ValueId seen = b.blockParam(5, il::Type::I32), more = b.blockParam(8, il::Type::I32);
+    b.at = 1;
+    b.branch(b.value(il::Op::CmpLt, il::Type::Bool, {i, rounds}), 2, 9);
+    b.at = 2;
+    b.branch(b.value(il::Op::IsPlainArray, il::Type::Bool, {0}), 3, 4);
+    b.at = 3;
+    b.jump(5, {b.value(il::Op::BitXor, il::Type::I32, {1, i})});
+    b.at = 4;
+    b.jump(5, {i});
+    b.at = 5;
+    b.branch(b.value(il::Op::IsPlainArray, il::Type::Bool, {0}), 6, 7);
+    b.at = 6;
+    b.jump(8, {b.value(il::Op::Add, il::Type::I32, {seen, one})});
+    b.at = 7;
+    b.jump(8, {b.value(il::Op::BitXor, il::Type::I32, {seen, three})});
+    b.at = 8;
+    const il::ValueId both = b.value(il::Op::BitXor, il::Type::I32, {more, seen});
+    b.jump(1, {b.value(il::Op::Add, il::Type::I32, {i, one}), b.value(il::Op::Add, il::Type::I32, {sum, both})});
+    b.at = 9;
+    b.ret(b.box(sum, il::Type::I32));
+    b.fn.blocks[4].cold = b.fn.blocks[7].cold = true;
+
+    const il::Module pre = b.done();
+    il::Module post = pre;
+    il::Function& fn = post.functions[0];
+    fn.speculatedFrom = 0;   // the pass is for speculated functions
+    opt::RedundancyStats stats;
+    opt::RedundancyOptions options;
+    opt::redundancy::JobContext ctx{post, fn, options, stats};
+    CHECK(opt::redundancy::runColdParting(ctx));
+    fn.speculatedFrom = pre.functions[0].speculatedFrom;
+    CHECK(stats.regionsParted == 1);
+    DiagnosticSink diags;
+    REQUIRE(il::verify(post, diags));
+    for (const il::Block& block : fn.blocks) {   // no way from an arm to the round itself
+        if (!block.cold || block.instructions.back().op != il::Op::Jump) continue;
+        const il::BlockId to = block.instructions.back().target.block;
+        CHECK((to == 1 || fn.blocks[to].cold));
+    }
+    checkProved(pre, post);
+
+    // A copy that is handed another value is not the same function.
+    for (il::Block& block : fn.blocks) {
+        if (!block.cold) continue;
+        for (il::Instruction& inst : block.instructions) {
+            if (inst.op == il::Op::BitXor) inst.operands[1] = inst.operands[0];
+        }
+    }
+    CHECK(!check::proveModuleEquiv(pre, post).allEquivalent());
 }

@@ -21,6 +21,7 @@
 
 #include "opt/core/cfg.h"
 #include "opt/core/cfg_edit.h"
+#include "opt/core/clone.h"
 #include "opt/core/uses.h"
 #include "opt/redundancy/jobs.h"
 
@@ -171,6 +172,11 @@ bool paramUseReachableFrom(const Cfg& cfg, BlockId m, BlockId dst,
     return false;
 }
 
+// A block that ends in a `leave` and takes no parameters.
+bool isExit(const il::Block& blk) {
+    return blk.params.empty() && blk.instructions.back().op == Op::Leave;
+}
+
 bool threadOneRound(JobContext& ctx) {
     il::Function& fn = ctx.fn;
     const Cfg cfg(fn);
@@ -236,7 +242,19 @@ bool threadOneRound(JobContext& ctx) {
             if (paramsUsedOutsideM && dom.dominates(m, dst)) {
                 int8_t& cached = *known ? reachThen : reachElse;
                 if (cached < 0) cached = paramUseReachableFrom(cfg, m, dst, outsideUseBlocks) ? 1 : 0;
-                if (cached != 0) continue;
+                if (cached != 0) {
+                    // An exit takes a copy of its own, which names what this
+                    // edge passes: the parameters need not reach it.
+                    if (!isExit(fn.blocks[dst])) continue;
+                    CloneMap map;
+                    for (size_t j = 0; j < mParams.size(); ++j) map.mapValue(mParams[j].id, incoming[j]);
+                    cloneBlocks(fn, {dst}, fn, map);
+                    retargetEdge(fn, e, map.block(dst), {});
+                    editedPred[e.from] = 1;
+                    threadedThrough[m] = 1;
+                    roundChanged = true;
+                    continue;
+                }
             }
 
             std::vector<ValueId> newArgs;

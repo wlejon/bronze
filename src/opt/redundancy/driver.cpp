@@ -15,6 +15,7 @@ namespace bronze::opt {
 
 void RedundancyStats::add(const RedundancyStats& o) {
     rounds += o.rounds;
+    regionsParted += o.regionsParted;
     valuesNumbered += o.valuesNumbered;
     constantsFolded += o.constantsFolded;
     identitiesFolded += o.identitiesFolded;
@@ -84,6 +85,7 @@ bool runRedundancyWithAlias(il::Module& module, il::Function& fn, const Redundan
 
     // Unnamed resume points first: each is a barrier the other jobs stop at.
     bool any = redundancy::removeUnnamedResumePoints(ctx);
+    if (options.hoistLoops) any |= redundancy::runColdParting(ctx);
     bool lastRoundChanged = false;
     for (uint32_t round = 0; round < options.maxRounds; ++round) {
         ++ctx.stats.rounds;

@@ -558,6 +558,8 @@ std::string SymbolicIlBuilder::opaqueUseRefusal(const il::Instruction& inst, con
             case Op::Ret: case Op::Box: case Op::KeepAlive: case Op::Call:
             case Op::ArrayLiteral: case Op::ObjectLiteral:
             case Op::Throw:  // what is thrown is not compared, only that it is
+            // The iterator protocol: each a call outside, given its operands.
+            case Op::IterOpen: case Op::IterStep: case Op::IterValue: case Op::IterClose:
                 continue;
             case Op::Branch: case Op::NumTruthy:
                 if (k == 0) continue;

@@ -463,9 +463,18 @@ SymbolicIlBuilder::InstStep SymbolicIlBuilder::evalPropOrConstInst(const il::Fun
                     }
                     { out = {false, "unsupported IL operation: instanceof on unknown object", false, zero64_, {}, {}, zero1_}; return InstStep::Return; }
                 }
+                case Op::IsPlainArray:
+                    // Fixed when the value is made, and not known of one the
+                    // function was given: either answer, the same each time.
+                    if (!inst.operands.empty() && !state.arrayValues.count(inst.operands[0])) {
+                        const BVNodeId v = toBV64(getVal(state, inst.operands[0]));
+                        state.values[inst.result] = toBV64(ctx_.make_uf("isArray", {v}, 1));
+                        break;
+                    }
+                    state.values[inst.result] = one64_;
+                    break;
                 case Op::IsNumber:
                 case Op::IsDenseArray:
-                case Op::IsPlainArray:
                 case Op::IsTypedArray:
                     if (inst.result != il::kNoValue) state.values[inst.result] = one64_;
                     break;
