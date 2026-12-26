@@ -18,14 +18,16 @@ class PropertyLoweringHelper;
 // The numeric forms (il_lowering_numeric.cpp): Numbers inline, the helper as
 // the instruction's slow arm, and the operand and result kinds marked as
 // arms in a build made to be harvested.
+// `helper1` is what the helper is given in place of `op1`, where it differs.
 Value* lower_dynamic_arith(PropertyLoweringHelper& prop, Builder& b, BronzeOp op, Value* op0, Value* op1,
-                           const char* helper);
+                           const char* helper, Value* helper1 = nullptr);
 Value* lower_dynamic_bitwise(PropertyLoweringHelper& prop, Builder& b, BronzeOp op, Value* op0, Value* op1,
                              const char* helper);
 // A dynamic `%`: a non-negative int32-valued Number by a positive one is an
 // integer remainder (no -0, no NaN to make); anything else is
 // bronze_dynamic_mod.
 Value* lower_dynamic_mod(PropertyLoweringHelper& prop, Builder& b, Value* op0, Value* op1);
+Value* lower_dynamic_pow(Builder& b, Value* op0, Value* op1);
 Value* lower_dynamic_bitnot(PropertyLoweringHelper& prop, Builder& b, Value* op0);
 Value* lower_dynamic_neg(PropertyLoweringHelper& prop, Builder& b, Value* op0);
 Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, BronzeOp op, Value* op0, Value* op1,

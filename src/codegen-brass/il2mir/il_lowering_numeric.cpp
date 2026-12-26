@@ -146,7 +146,7 @@ Value* inline_to_int32(Builder& b, Value* f) {
 // empty side return the other side inline (zero call, zero allocation), and
 // two non-empty Strings call `bronze_string_concat` directly.
 Value* lower_dynamic_arith(PropertyLoweringHelper& prop, Builder& b, BronzeOp op, Value* op0, Value* op1,
-                           const char* helper) {
+                           const char* helper, Value* helper1) {
     if (op == BronzeOp::Add && !prop.cold_code()) {
         BasicBlock* cur = b.current_block();
         const std::string prefix = "num_" + std::to_string(cur->parent()->next_block_id());
@@ -201,7 +201,7 @@ Value* lower_dynamic_arith(PropertyLoweringHelper& prop, Builder& b, BronzeOp op
         b.position_at_end(merge);
         return result;
     }
-    const Arms a = open_arms(prop, b, "num", both_numbers(b, op0, op1), helper, {op0, op1});
+    const Arms a = open_arms(prop, b, "num", both_numbers(b, op0, op1), helper, {op0, helper1 ? helper1 : op1});
     mark_operand_kinds(prop, b, a.prefix, {op0, op1});
     Value* f0 = b.build_bitcast_f64_i64(op0);
     Value* f1 = b.build_bitcast_f64_i64(op1);
@@ -283,6 +283,26 @@ Value* lower_dynamic_mod(PropertyLoweringHelper& prop, Builder& b, Value* op0, V
     b.position_at_end(slow);
     prop.slow_arm(b);
     b.build_br(merge, {b.build_call("bronze_dynamic_mod", Type::i64(), {op0, op1})});
+    b.position_at_end(merge);
+    return result;
+}
+
+// `**`: two Numbers go straight to the algorithm, past the conversions.
+Value* lower_dynamic_pow(Builder& b, Value* op0, Value* op1) {
+    BasicBlock* cur = b.current_block();
+    const std::string prefix = "pow_" + std::to_string(cur->parent()->next_block_id());
+    BasicBlock* nums = b.append_block(prefix + "_nums");
+    BasicBlock* slow = b.append_block(prefix + "_slow");
+    BasicBlock* merge = b.append_block(prefix + "_merge");
+    Value* result = b.add_block_param(merge, Type::i64());
+    slow->set_cold();
+    b.position_at_end(cur);
+    b.build_br_if(both_numbers(b, op0, op1), nums, slow);
+    b.position_at_end(nums);
+    Value* power = b.build_call("bronze_pow", Type::f64(), {b.build_bitcast_f64_i64(op0), b.build_bitcast_f64_i64(op1)});
+    b.build_br(merge, {box_f64_bits(b, power)});
+    b.position_at_end(slow);
+    b.build_br(merge, {b.build_call("bronze_dynamic_pow", Type::i64(), {op0, op1})});
     b.position_at_end(merge);
     return result;
 }

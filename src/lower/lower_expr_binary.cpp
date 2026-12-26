@@ -108,6 +108,36 @@ std::optional<il::Op> Lowerer::bitwiseOpFor(ast::BinaryOp op) {
 // `a ** b`: ToNumber on both operands, then the one exponentiation
 // algorithm the runtime owns (rt_operator.cpp), which `Math.pow` shares.
 Lowerer::Value Lowerer::emitPow(Value lhs, Value rhs, il::Function& ilFn) {
+    // `x ** 2` is the product it is mostly written for, as the algorithm has
+    // it for that exponent. A boxed `x` becomes a Number by `x - 0`, which
+    // converts and refuses (a BigInt, a Symbol) as `**` does and leaves every
+    // Number as it is, -0 too.
+    if (auto& insts = ilFn.blocks[currentBlockIdx_].instructions;
+        !insts.empty() && insts.back().result == rhs.id && insts.back().op == il::Op::ConstF64 &&
+        insts.back().immF64 == 2.0) {
+        if (lhs.type == il::Type::Dynamic) {
+            insts.back().immF64 = 0.0;
+            const Value zero = boxValueIfNeeded(rhs, ilFn);
+            il::Instruction number;
+            number.op = il::Op::Sub;
+            number.type = il::Type::Dynamic;
+            number.immI32 = il::kSubConvertsPowBase;
+            number.result = ilFn.valueCount++;
+            number.operands = {lhs.id, zero.id};
+            emitInst(ilFn, number);
+            lhs = Value{number.result, il::Type::Dynamic};
+        } else {
+            insts.pop_back();
+        }
+        const Value x = unboxValueIfNeeded(lhs, il::Type::F64, ilFn);
+        il::Instruction square;
+        square.op = il::Op::Mul;
+        square.type = il::Type::F64;
+        square.result = ilFn.valueCount++;
+        square.operands = {x.id, x.id};
+        emitInst(ilFn, square);
+        return Value{square.result, il::Type::F64};
+    }
     if (lhs.type == il::Type::Dynamic || rhs.type == il::Type::Dynamic) {
         Value lb = boxValueIfNeeded(lhs, ilFn);
         Value rb = boxValueIfNeeded(rhs, ilFn);

@@ -1,6 +1,6 @@
 bronze_add_module(lower
     SOURCES lower.cpp lower_annotation.cpp lower_util.cpp lower_stmt.cpp
-            lower_scope.cpp lower_closure.cpp
+            lower_scope.cpp lower_const_slots.cpp lower_closure.cpp
             lower_static_call_plan.cpp
             lower_class.cpp lower_control.cpp lower_expr.cpp lower_expr_assign.cpp lower_expr_binary.cpp lower_expr_cond.cpp lower_generator.cpp
             lower_update.cpp lower_private.cpp lower_class_fields.cpp lower_derived_ctor.cpp derived_ctor_plan.cpp

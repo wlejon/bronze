@@ -206,6 +206,7 @@ bool Lowerer::lowerBodyWithPlan(const std::vector<ast::Param>& params,
                             ast::getDefinitelyAssignedLexicalNames(body, &params),
                             ast::getConstDeclarations(body), ilFn);
         planEnvSlotNativeClasses(functionEnvScope_, body);
+        planEnvSlotNumbers(functionEnvScope_, body);
     }
 
     // A generator's body stops here until its first `next()`: 15.5.3 binds

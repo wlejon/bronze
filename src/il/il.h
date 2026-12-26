@@ -198,6 +198,10 @@ inline constexpr int32_t kElemSetFlagBits =
     kWriteModeMask | kElemFlagArrayReceiver | kElemFlagProvenIntegralIndex | kElemFlagWordViewReceiver;
 inline int32_t writeMode(const Instruction& inst) { return inst.immI32 & kWriteModeMask; }
 
+// `immI32` of the dynamic `x - 0` that converts the base of an `x ** 2`: what
+// it refuses is refused as an operand of `**`.
+inline constexpr int32_t kSubConvertsPowBase = 1;
+
 inline bool isDefineWrite(const Instruction& inst) {
     return (inst.op == Op::PropSet || inst.op == Op::ElemSet) && writeMode(inst) == kWriteDefine;
 }

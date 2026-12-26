@@ -447,7 +447,7 @@ bool IlLowering::lower_instruction(
             Value* op1 = get_opd(1);
             if (!op0 || !op1) return false;
             if (inst_ast.result_type == BronzeType::Dynamic) {
-                res_val = b.build_call("bronze_dynamic_pow", Type::i64(), {ensure_type(op0, Type::i64(), b), ensure_type(op1, Type::i64(), b)});
+                res_val = lower_dynamic_pow(b, ensure_type(op0, Type::i64(), b), ensure_type(op1, Type::i64(), b));
             } else {
                 res_val = b.build_call("bronze_pow", Type::f64(), {ensure_type(op0, Type::f64(), b), ensure_type(op1, Type::f64(), b)});
             }

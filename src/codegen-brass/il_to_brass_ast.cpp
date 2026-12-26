@@ -145,7 +145,10 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
             break;
         case il::Op::ConcatAppend: out.op = il2mir::BronzeOp::ConcatAppend; break;
         case il::Op::ConcatEnd: out.op = il2mir::BronzeOp::ConcatEnd; break;
-        case il::Op::Sub: out.op = il2mir::BronzeOp::Sub; break;
+        case il::Op::Sub:
+            out.op = il2mir::BronzeOp::Sub;
+            out.imm_i64 = inst.immI32;
+            break;
         case il::Op::Neg: out.op = il2mir::BronzeOp::Neg; break;
         case il::Op::Mul: out.op = il2mir::BronzeOp::Mul; break;
         case il::Op::Div: out.op = il2mir::BronzeOp::Div; break;

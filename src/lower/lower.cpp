@@ -592,6 +592,7 @@ void Lowerer::planModuleEnv(const std::vector<const ast::Stmt*>& topLevelStmts) 
     // Here rather than beside openLexicalBindings, because the module
     // functions that capture these slots are lowered before `main` opens them.
     planEnvSlotNativeClasses(moduleEnvScope_, topLevelStmts);
+    planEnvSlotNumbers(moduleEnvScope_, topLevelStmts);
 }
 
 // The top level of a LARGE module, lowered as segments: `main` still creates

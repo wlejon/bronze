@@ -456,6 +456,12 @@ bool lower_ops_instruction(
             if (res_type == Type::i64()) {
                 op0 = lowering->ensure_type(op0, Type::i64(), b);
                 op1 = lowering->ensure_type(op1, Type::i64(), b);
+                if (inst_ast.op == BronzeOp::Sub && inst_ast.imm_i64 != 0) {
+                    // il::kSubConvertsPowBase: `x ** 1` is that conversion, with the errors of `**`.
+                    res_val = lower_dynamic_arith(lowering->prop_lowering(), b, inst_ast.op, op0, op1,
+                                                  "bronze_dynamic_pow", b.build_bitcast_i64_f64(b.build_fconst_f64(1.0)));
+                    return true;
+                }
                 const char* fn_name = (inst_ast.op == BronzeOp::Sub) ? "bronze_dynamic_sub" :
                                       (inst_ast.op == BronzeOp::Mul) ? "bronze_dynamic_mul" :
                                                                        "bronze_dynamic_div";

@@ -1,0 +1,12 @@
+ReferenceError: Cannot access 'LATE' before initialization
+42 20.5 true 40 6 51 9 NaN number 41.0 41
+TypeError: Assignment to constant variable. TypeError: Assignment to constant variable. 41
+inner
+ReferenceError: Cannot access 'Q' before initialization 7
+0
+9
+10
+ReferenceError: Cannot access 'W' before initialization
+511 1 0.5 7
+41 20.5
+4,4

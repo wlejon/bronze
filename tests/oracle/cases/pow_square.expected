@@ -1,0 +1,2 @@
+TypeError: Cannot mix BigInt and other types, use explicit conversions 25 49 16 NaN 0 TypeError: Cannot convert a Symbol value to a number 25 9:1 9 true Infinity TypeError: Cannot mix BigInt and other types, use explicit conversions 8 1.4142135623730951 NaN 1
+36 v TypeError: Cannot mix BigInt and other types, use explicit conversions TypeError: Cannot mix BigInt and other types, use explicit conversions 9 true

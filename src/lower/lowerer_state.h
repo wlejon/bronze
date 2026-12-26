@@ -111,6 +111,9 @@ struct EnvScopeInfo {
     // function can be the direct native call. A `let`/`var` slot is never
     // entered here, because a write from another function would not be seen.
     std::unordered_map<uint32_t, std::string> slotNativeClass;
+    // The number a `const` slot holds once it is initialized, where its
+    // initializer says it (lower_const_slots.cpp).
+    std::unordered_map<uint32_t, double> slotNumber;
     // The STATIC CALL PLAN for this scope's slots (lower_scope.cpp
     // `planStableFunctionSlots`, spent by lower_call.cpp).
     //

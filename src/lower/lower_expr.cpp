@@ -111,6 +111,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
             uint32_t index = 0;
             if (currentEnvValue_ != il::kNoValue &&
                 findEnclosingEnvVar(ident->name, depth, index)) {
+                if (const auto number = readNumberSlot(depth, index, ilFn)) return number;
                 Value cell = emitEnvGet(depth, index, ilFn);
                 if (nativeManifest_) {
                     cell.nativeClass = capturedConstNativeClass(ident->name);
@@ -180,6 +181,9 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
                 diags_.error(ident->span, "use of 'let' binding before initialization");
             }
             return std::nullopt;
+        }
+        if (b.inEnv && b.isConst) {
+            if (const auto number = readNumberSlot(envDepthOf(b.envScopeIndex), b.envSlot, ilFn)) return number;
         }
         Value bound = readBinding(b, ilFn);
         if (nativeManifest_) {

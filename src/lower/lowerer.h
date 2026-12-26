@@ -254,6 +254,9 @@ private:
     std::string capturedConstNativeClass(const std::string& name) const;
     void planEnvSlotNativeClasses(size_t scopeIndex, const std::vector<const ast::Stmt*>& stmts);
     void planEnvSlotNativeClasses(size_t scopeIndex, const std::vector<ast::StmtPtr>& stmts);
+    void planEnvSlotNumbers(size_t scopeIndex, const std::vector<const ast::Stmt*>& stmts);
+    void planEnvSlotNumbers(size_t scopeIndex, const std::vector<ast::StmtPtr>& stmts);
+    std::optional<Value> readNumberSlot(uint32_t depth, uint32_t index, il::Function& ilFn);
     std::optional<Value> tryLowerNativeCall(const ast::Call* call, il::Function& ilFn);
     std::optional<Value> tryLowerNativeNew(const ast::NewExpr* newExpr, il::Function& ilFn);
     std::optional<Value> tryLowerNativePropertyGet(const ast::MemberAccess* mem, il::Function& ilFn, bool onSpine);
