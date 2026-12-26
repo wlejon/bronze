@@ -219,10 +219,11 @@ static uint64_t taFindImpl(uint64_t, uint64_t thisBits, uint32_t argc, const uin
     Rooted<Value> thisArg{args[1]};
 
     const uint32_t len = lengthOf(self.get());
+    const ElementCallback call(fn, thisArg, 3);
     for (uint32_t n = 0; n < len; ++n) {
         uint32_t i = Reverse ? len - 1 - n : n;
         Rooted<Value> elem{rtTypedArrayElement(self.get(), i)};
-        Rooted<Value> found{callBack(fn, thisArg, elem, i, self)};
+        Rooted<Value> found{call(elem.get(), Value::fromDouble(i), self.get())};
         if (bronze_truthy(found.get().rawBits())) {
             return WantIndex ? Value::fromDouble(i).rawBits() : elem.get().rawBits();
         }
@@ -255,22 +256,10 @@ uint64_t taForEach(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     Rooted<Value> thisArg{args[1]};
 
     const uint32_t len = lengthOf(self.get());
-    DirectCallee direct;
-    direct.bind(fn.get(), 3);
-    NewTargetScope callTargetScope(Value::fromUndefined());
-    if (!isBigIntView(self.get()) && direct.bound()) {
-        for (uint32_t i = 0; i < len; ++i) {
-            const Value elem = rtTypedArrayElement(self.get(), i);
-            const uint64_t block[3] = {elem.rawBits(),
-                                       Value::fromDouble(static_cast<double>(i)).rawBits(),
-                                       self.get().rawBits()};
-            direct.call(fn, thisArg.get().rawBits(), 3, block);
-        }
-        return Value::fromUndefined().rawBits();
-    }
+    const ElementCallback call(fn, thisArg, 3);
     for (uint32_t i = 0; i < len; ++i) {
-        Rooted<Value> elem{rtTypedArrayElement(self.get(), i)};
-        callBack(fn, thisArg, elem, i, self);
+        const Value elem = rtTypedArrayElement(self.get(), i);
+        call(elem, Value::fromDouble(i), self.get());
     }
     return Value::fromUndefined().rawBits();
 }
@@ -288,9 +277,10 @@ uint64_t taMap(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv)
     // subclass instance, and the store below converts with the RESULT view's
     // content type (23.2.4.1 step 3 guarantees it is the source's).
     Rooted<Value> out{rtTypedArraySpeciesCreate(self, len)};
+    const ElementCallback call(fn, thisArg, 3);
     for (uint32_t i = 0; i < len; ++i) {
         Rooted<Value> elem{rtTypedArrayElement(self.get(), i)};
-        Rooted<Value> mapped{callBack(fn, thisArg, elem, i, self)};
+        Rooted<Value> mapped{call(elem.get(), Value::fromDouble(i), self.get())};
         // ToBigInt for a BigInt result view (a Number mapped into one is
         // 7.1.13's TypeError), ToNumber for the other ten kinds — the funnel
         // decides, and re-derives the view after the conversion.
@@ -314,11 +304,12 @@ uint64_t taFilter(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* ar
     // collect, and a staged vector of BigInt VALUES would be invisible to the
     // collector.
     std::vector<uint64_t> kept;
+    const ElementCallback call(fn, thisArg, 3);
     for (uint32_t i = 0; i < len; ++i) {
         const uint64_t raw =
             big ? bitsOf(self.get(), i) : std::bit_cast<uint64_t>(elemOf(self.get(), i));
         Rooted<Value> elem{rtTypedArrayElement(self.get(), i)};
-        Rooted<Value> res{callBack(fn, thisArg, elem, i, self)};
+        Rooted<Value> res{call(elem.get(), Value::fromDouble(i), self.get())};
         if (bronze_truthy(res.get().rawBits())) {
             kept.push_back(raw);
         }
@@ -348,9 +339,10 @@ uint64_t taEvery(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* arg
     Rooted<Value> thisArg{args[1]};
 
     const uint32_t len = lengthOf(self.get());
+    const ElementCallback call(fn, thisArg, 3);
     for (uint32_t i = 0; i < len; ++i) {
         Rooted<Value> elem{rtTypedArrayElement(self.get(), i)};
-        Rooted<Value> res{callBack(fn, thisArg, elem, i, self)};
+        Rooted<Value> res{call(elem.get(), Value::fromDouble(i), self.get())};
         if (!bronze_truthy(res.get().rawBits())) {
             return Value::fromBool(false).rawBits();
         }
@@ -367,9 +359,10 @@ uint64_t taSome(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv
     Rooted<Value> thisArg{args[1]};
 
     const uint32_t len = lengthOf(self.get());
+    const ElementCallback call(fn, thisArg, 3);
     for (uint32_t i = 0; i < len; ++i) {
         Rooted<Value> elem{rtTypedArrayElement(self.get(), i)};
-        Rooted<Value> res{callBack(fn, thisArg, elem, i, self)};
+        Rooted<Value> res{call(elem.get(), Value::fromDouble(i), self.get())};
         if (bronze_truthy(res.get().rawBits())) {
             return Value::fromBool(true).rawBits();
         }
@@ -398,13 +391,12 @@ static uint64_t taReduceImpl(uint64_t, uint64_t thisBits, uint32_t argc, const u
         next = 1;
     }
 
+    Rooted<Value> noThis{Value::fromUndefined()};
+    const ElementCallback call(fn, noThis, 4);
     for (uint32_t n = next; n < len; ++n) {
         uint32_t i = Reverse ? len - 1 - n : n;
         Rooted<Value> elem{rtTypedArrayElement(self.get(), i)};
-        Value block[4] = {acc.get(), elem.get(), Value::fromDouble(static_cast<double>(i)),
-                          self.get()};
-        acc.set(Value(bronze_dynamic_call(fn.get().rawBits(), BRONZE_ABI_UNDEFINED_BITS, 4,
-                                          reinterpret_cast<const uint64_t*>(block))));
+        acc.set(call(acc.get(), elem.get(), Value::fromDouble(i), self.get()));
     }
     return acc.get().rawBits();
 }

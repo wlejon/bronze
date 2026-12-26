@@ -9,6 +9,9 @@
 #include "runtime/rt_builtins.h"
 #include "runtime/value.h"
 
+extern "C" uint64_t bronze_dynamic_call(uint64_t calleeBits, uint64_t thisBits, uint32_t argc,
+                                        const uint64_t* argvBits);
+
 namespace bronze::runtime {
 
 // A callee the RUNTIME calls many times in one operation: a sort's comparator,
@@ -90,6 +93,33 @@ private:
     bool bound_ = false;
     // Looked up once at the bind, for the whole operation (fn.h).
     JsEntryContext entry_;
+};
+
+// The callback of a method that calls it once per element with `argc`
+// arguments: bound once, with the operation's new.target scope around every
+// call. `fn` and `thisArg` are the caller's roots.
+class ElementCallback {
+public:
+    ElementCallback(Rooted<Value>& fn, Rooted<Value>& thisArg, uint32_t argc) : fn_(fn), this_(thisArg) {
+        direct_.bind(fn.get(), argc);
+    }
+    ElementCallback(const ElementCallback&) = delete;
+    ElementCallback& operator=(const ElementCallback&) = delete;
+
+    // As many arguments as were bound.
+    template <typename... Args>
+    Value operator()(Args... args) const {
+        const uint64_t block[] = {args.rawBits()...};
+        constexpr auto argc = static_cast<uint32_t>(sizeof...(args));
+        if (direct_.bound()) return Value(direct_.call(fn_, this_.get().rawBits(), argc, block));
+        return Value(bronze_dynamic_call(fn_.get().rawBits(), this_.get().rawBits(), argc, block));
+    }
+
+private:
+    Rooted<Value>& fn_;
+    Rooted<Value>& this_;
+    DirectCallee direct_;
+    NewTargetScope scope_{Value::fromUndefined()};
 };
 
 }  // namespace bronze::runtime

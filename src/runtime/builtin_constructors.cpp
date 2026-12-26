@@ -33,6 +33,7 @@
 #include "abi/bronze_abi.h"
 #include "runtime/array.h"
 #include "runtime/builtin_constructors_internal.h"
+#include "runtime/call_out.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
@@ -210,13 +211,14 @@ uint64_t arrayFrom(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
                               ? rtOpenIterator(src.get())
                               : rtGetIteratorFromMethod(src, iterMethod)};
         uint32_t i = 0;
+        const ElementCallback mapper(mapFn, thisArg, 2);
         // The mapper is user code, and so is the define on a constructed
         // result: step 6.e.viii closes the iterator when either throws.
         rtCloseIteratorOnThrow(rec, [&] {
             while (bronze_iter_step(rec.get().rawBits())) {
                 Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
                 if (!mapFn.get().isUndefined()) {
-                    item.set(callMapper(mapFn, thisArg, item, i));
+                    item.set(mapper(item.get(), Value::fromDouble(i)));
                 }
                 emitAt(out, i, item, constructed);
                 ++i;
@@ -228,10 +230,11 @@ uint64_t arrayFrom(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
 
     const uint32_t len = rtArrayLikeLength(src);
     Rooted<Value> out{constructed ? constructThrough(ctor, &len) : newEmptyArray()};
+    const ElementCallback mapper(mapFn, thisArg, 2);
     for (uint32_t i = 0; i < len; ++i) {
         Rooted<Value> item{rtArrayLikeElement(src, i)};
         if (!mapFn.get().isUndefined()) {
-            item.set(callMapper(mapFn, thisArg, item, i));
+            item.set(mapper(item.get(), Value::fromDouble(i)));
         }
         emitAt(out, i, item, constructed);
     }

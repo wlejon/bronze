@@ -158,13 +158,6 @@ inline bool requireCallable(Value v, const char* method) {
     return false;
 }
 
-inline Value callBack(Rooted<Value>& fn, Rooted<Value>& thisArg, Rooted<Value>& elem, uint32_t index,
-                      Rooted<Value>& self) {
-    Value block[3] = {elem.get(), Value::fromDouble(static_cast<double>(index)), self.get()};
-    return Value(bronze_dynamic_call(fn.get().rawBits(), thisArg.get().rawBits(), 3,
-                                     reinterpret_cast<const uint64_t*>(block)));
-}
-
 inline bool sameValueZero(Value a, Value b) {
     if (a.isNumber() && b.isNumber()) {
         const double da = a.asNumber();

@@ -27,6 +27,7 @@
 #include "runtime/fn.h"
 #include "runtime/iterator.h"
 #include "runtime/native_base.h"
+#include "runtime/call_out.h"
 #include "runtime/object.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
@@ -359,14 +360,6 @@ uint64_t rtTypedArrayFromBody(uint64_t, uint64_t thisBits, uint32_t argc, const 
         return rtThrowTypeError("mapFn is not callable").rawBits();
     }
 
-    // mapFn is given the value and its index, and no third argument.
-    const auto mapped = [&](Rooted<Value>& elem, uint32_t i) {
-        RootedBlock block(2);
-        block.set(0, elem.get());
-        block.set(1, Value::fromDouble(static_cast<double>(i)));
-        return Value(bronze_dynamic_call(mapFn.get().rawBits(), thisArg.get().rawBits(), 2, block.data()));
-    };
-
     // Step 6 takes the whole list before the first conversion or call of
     // mapFn. An intrinsic view of a source whose elements convert without
     // running user code, with no mapFn, cannot tell, and copies.
@@ -400,10 +393,11 @@ uint64_t rtTypedArrayFromBody(uint64_t, uint64_t thisBits, uint32_t argc, const 
     if (!rtHasIteratorMethod(source, &iterMethod)) {
         const uint32_t len = rtArrayLikeLength(source);
         Rooted<Value> out{rtTypedArrayCreateFromConstructor(ctor, len)};
+        const ElementCallback mapped(mapFn, thisArg, 2);
         for (uint32_t i = 0; i < len; ++i) {
             Rooted<Value> elem{rtArrayLikeElement(source, i)};
             if (hasMap) {
-                elem.set(mapped(elem, i));
+                elem.set(mapped(elem.get(), Value::fromDouble(i)));
             }
             rtTypedArraySetElement(out, i, elem.get());
         }
@@ -433,9 +427,11 @@ uint64_t rtTypedArrayFromBody(uint64_t, uint64_t thisBits, uint32_t argc, const 
         storeListFrom(out, collected, 0, len);
         return out.get().rawBits();
     }
+    // mapFn is given the value and its index, and no third argument.
+    const ElementCallback mapped(mapFn, thisArg, 2);
     for (uint32_t i = 0; i < len; ++i) {
         Rooted<Value> elem{collected.get().asObject<ArrayHeader>()->getElem(i)};
-        elem.set(mapped(elem, i));
+        elem.set(mapped(elem.get(), Value::fromDouble(i)));
         rtTypedArraySetElement(out, i, elem.get());
     }
     return out.get().rawBits();

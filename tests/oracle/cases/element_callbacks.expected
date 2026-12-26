@@ -1,0 +1,161 @@
+five map [6,6,7,6,7]
+five filter [3,1,4,1,5]
+five every true
+five some true
+five find 3
+five findIndex 0
+five findLast 5
+five findLastIndex 4
+five forEach undefined
+five reduce 7
+five reduceRight 7
+five from [6,7]
+five Array.from [6,6,6,6,6]
+five Array.from a list [6,7]
+count map [3,3,3,3,3]
+count filter [3,1,4,1,5]
+count every true
+count some true
+count find 3
+count findIndex 0
+count findLast 5
+count findLastIndex 4
+count forEach undefined
+count reduce 4
+count reduceRight 4
+count from [2,2]
+count Array.from [2,2,2,2,2]
+count Array.from a list [2,2]
+rest map [3,3,3,3,3]
+rest filter [3,1,4,1,5]
+rest every true
+rest some true
+rest find 3
+rest findIndex 0
+rest findLast 5
+rest findLastIndex 4
+rest forEach undefined
+rest reduce 4
+rest reduceRight 4
+rest from [2,2]
+rest Array.from [2,2,2,2,2]
+rest Array.from a list [2,2]
+self map [9,9,9,9,9]
+self filter [3,1,4,1,5]
+self every true
+self some true
+self find 3
+self findIndex 0
+self findLast 5
+self findLastIndex 4
+self forEach undefined
+self reduce 1
+self reduceRight 1
+self from [9,9]
+self Array.from [9,9,9,9,9]
+self Array.from a list [9,9]
+made map [7,7,7,7,7]
+made filter [3,1,4,1,5]
+made every true
+made some true
+made find 3
+made findIndex 0
+made findLast 5
+made findLastIndex 4
+made forEach undefined
+made reduce 7
+made reduceRight 7
+made from [7,7]
+made Array.from [7,7,7,7,7]
+made Array.from a list [7,7]
+bound map [30,10,40,10,50]
+bound filter [3,1,4,1,5]
+bound every true
+bound some true
+bound find 3
+bound findIndex 0
+bound findLast 5
+bound findLastIndex 4
+bound forEach undefined
+bound reduce 0
+bound reduceRight 0
+bound from [30,40]
+bound Array.from [NaN,NaN,NaN,NaN,NaN]
+bound Array.from a list [30,40]
+proxy map [8,4,10,4,12]
+proxy filter [3,1,4,1,5]
+proxy every true
+proxy some true
+proxy find 3
+proxy findIndex 0
+proxy findLast 5
+proxy findLastIndex 4
+proxy forEach undefined
+proxy reduce 62
+proxy reduceRight 62
+proxy from [8,10]
+proxy Array.from [NaN,NaN,NaN,NaN,NaN]
+proxy Array.from a list [8,10]
+math map [1,1,2,1,2]
+math filter [3,1,4,1,5]
+math every true
+math some true
+math find 3
+math findIndex 0
+math findLast 5
+math findLastIndex 4
+math forEach undefined
+math reduce 0
+math reduceRight 0
+math from [1,2]
+math Array.from [NaN,NaN,NaN,NaN,NaN]
+math Array.from a list [1.7320508075688772,2]
+klass map TypeError
+klass filter TypeError
+klass every TypeError
+klass some TypeError
+klass find TypeError
+klass findIndex TypeError
+klass findLast TypeError
+klass findLastIndex TypeError
+klass forEach TypeError
+klass reduce TypeError
+klass reduceRight TypeError
+klass from TypeError
+klass Array.from TypeError
+klass Array.from a list TypeError
+throws map threw four
+throws filter threw four
+throws every threw four
+throws some true
+throws find 3
+throws findIndex 0
+throws findLast 5
+throws findLastIndex 4
+throws forEach threw four
+throws reduce 0
+throws reduceRight 0
+throws from threw four
+throws Array.from [undefined,undefined,undefined,undefined,undefined]
+throws Array.from a list threw four
+none map TypeError
+none filter TypeError
+none every TypeError
+none some TypeError
+none find TypeError
+none findIndex TypeError
+none findLast TypeError
+none findLastIndex TypeError
+none forEach TypeError
+none reduce TypeError
+none reduceRight TypeError
+none from TypeError
+none Array.from TypeError
+none Array.from a list TypeError
+{"seen":[7,7,7],"own":true}
+map writes ahead [3,9,9,9,9]
+reduce without a start TypeError
+big [3,6]
+big from numbers TypeError
+collects 199990000
+108890
