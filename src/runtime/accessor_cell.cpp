@@ -65,6 +65,7 @@
 #include "runtime/fn.h"
 #include "runtime/gc.h"
 #include "runtime/heap.h"
+#include "runtime/intrinsic_additions.h"
 #include "runtime/object.h"
 #include "runtime/profile.h"
 #include "runtime/realm.h"
@@ -110,6 +111,14 @@ void publish(uint64_t* cell, uint64_t word, uint64_t epoch, uint64_t closureBits
     }
 }
 
+// Whether this realm added the key to the link, a frozen intrinsic: the
+// addition is beside the object (intrinsic_additions.h), where no shape has
+// it, and is read through no cell.
+bool addedTo(const ObjectHeader* link, PropertyKey key) {
+    Value added;
+    return rtIntrinsicAdditionAt(link, key, added);
+}
+
 // The function the key resolves to on `obj`'s prototype chain — an accessor's
 // half, or a data property's value for a method — or null when the chain
 // answers anything else: the key own on the receiver, the other kind of
@@ -132,6 +141,7 @@ const FunctionHeader* resolvedMember(ObjectHeader* obj, PropertyKey key, Member 
         if (hdr->flags != HeapKind::Plain) return nullptr;
         cur = reinterpret_cast<ObjectHeader*>(hdr);
         if (cur->shape == nullptr || !cur->shape->readCacheable()) return nullptr;
+        if (addedTo(cur, key)) return nullptr;
         if (!cur->shape->lookupProperty(key, info)) continue;
         if (info.accessor != (want != Member::Method)) return nullptr;
         // The setter is the slot after the getter (accessor.cpp).
@@ -146,7 +156,7 @@ const FunctionHeader* resolvedMember(ObjectHeader* obj, PropertyKey key, Member 
 // link of a chain the epoch watches, ending at null. Every link must be a
 // plain object (an exotic one answers through machinery of its own) whose
 // shape a read may name: a transition-tree node, or a frozen dictionary (the
-// intrinsics after lockdown), which nothing can be added to.
+// intrinsics after lockdown), whose additions a realm keeps beside it.
 bool resolvesAbsent(ObjectHeader* obj, PropertyKey key) {
     PropertyInfo info;
     if (obj->shape->lookupProperty(key, info)) return false;
@@ -160,7 +170,7 @@ bool resolvesAbsent(ObjectHeader* obj, PropertyKey key) {
         if (hdr->flags != HeapKind::Plain) return false;
         cur = reinterpret_cast<ObjectHeader*>(hdr);
         if (cur->shape == nullptr || !cur->shape->readCacheable()) return false;
-        if (cur->shape->lookupProperty(key, info)) return false;
+        if (cur->shape->lookupProperty(key, info) || addedTo(cur, key)) return false;
     }
     return false;
 }
@@ -188,6 +198,7 @@ bool resolvesData(ObjectHeader* obj, PropertyKey key, uint32_t depth, uint32_t s
         if (hdr->flags != HeapKind::Plain) return false;
         cur = reinterpret_cast<ObjectHeader*>(hdr);
         if (cur->shape == nullptr || !cur->shape->readCacheable()) return false;
+        if (addedTo(cur, key)) return false;
         if (!cur->shape->lookupProperty(key, info)) continue;
         return d == depth && !info.accessor && info.slot == slot;
     }
