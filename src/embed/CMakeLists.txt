@@ -34,6 +34,7 @@ bronze_add_module(embed
         embed_debug_paused.cpp
         embed_debug_prelude.cpp
         embed_debug_thread.cpp
+        embed_heap_names.cpp
         embed_heap_report.cpp
     DEPS
         runtime

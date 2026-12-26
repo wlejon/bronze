@@ -1,8 +1,5 @@
 // Reports over a heap snapshot (embed_gc.h): totals by kind of object, retained
 // sizes, and the path of named references that keeps an object.
-//
-// A snapshot's addresses are read again here to name the references, which is
-// sound because nothing allocates on the JS heap between the walk and that.
 
 #include "embed/embed_heap_report.h"
 
@@ -12,13 +9,6 @@
 #include <utility>
 
 #include "embed/embed_gc.h"
-#include "runtime/array.h"
-#include "runtime/dictionary.h"
-#include "runtime/fn.h"
-#include "runtime/heap.h"
-#include "runtime/object.h"
-#include "runtime/rt_convert.h"
-#include "runtime/shape.h"
 
 namespace bronze::embed {
 
@@ -26,7 +16,6 @@ namespace {
 
 constexpr uint32_t kNone = UINT32_MAX;
 constexpr size_t kMaxPathSteps = 12;
-constexpr int kMaxShapeWalk = 4096;
 // The snapshot's synthetic nodes (embed_gc.cpp).
 constexpr uint32_t kGlobalsNode = 1;
 constexpr uint32_t kHostNode = 2;
@@ -49,13 +38,18 @@ std::string groupName(const HeapSnapshotNode& n) {
 struct Adjacency {
     std::vector<uint32_t> first;
     std::vector<uint32_t> to;
+    std::vector<uint32_t> edge;  // which of the snapshot's it is
 
-    Adjacency(const HeapSnapshot& s, bool reversed) : first(s.nodes.size() + 1, 0), to(s.edges.size()) {
+    Adjacency(const HeapSnapshot& s, bool reversed)
+        : first(s.nodes.size() + 1, 0), to(s.edges.size()), edge(s.edges.size()) {
         for (const HeapSnapshotEdge& e : s.edges) ++first[(reversed ? e.dst : e.src) + 1];
         for (size_t i = 1; i < first.size(); ++i) first[i] += first[i - 1];
         std::vector<uint32_t> next(first.begin(), first.end() - 1);
-        for (const HeapSnapshotEdge& e : s.edges) {
-            to[next[reversed ? e.dst : e.src]++] = reversed ? e.src : e.dst;
+        for (uint32_t i = 0; i < s.edges.size(); ++i) {
+            const HeapSnapshotEdge& e = s.edges[i];
+            const uint32_t place = next[reversed ? e.dst : e.src]++;
+            to[place] = reversed ? e.src : e.dst;
+            edge[place] = i;
         }
     }
 };
@@ -66,6 +60,7 @@ struct Graph {
     // The node before each on the shortest path from a root, and how far. What
     // the stack holds as well is reached without it.
     std::vector<uint32_t> parent;
+    std::vector<uint32_t> reference;  // the edge from there
     std::vector<uint32_t> depth;
     std::vector<uint64_t> bytes;
 
@@ -74,6 +69,7 @@ struct Graph {
         out.emplace(snapshot, false);
         const size_t n = snapshot.nodes.size();
         parent.assign(n, kNone);
+        reference.assign(n, kNone);
         depth.assign(n, 0);
         bytes.assign(n, 0);
         std::vector<uint32_t> queue;
@@ -85,6 +81,7 @@ struct Graph {
                     const uint32_t to = out->to[e];
                     if (to < kFirstObject || parent[to] != kNone) continue;
                     parent[to] = at;
+                    reference[to] = out->edge[e];
                     depth[to] = depth[at] + 1;
                     queue.push_back(to);
                 }
@@ -113,93 +110,7 @@ struct Graph {
     }
 };
 
-// ---- naming references -----------------------------------------------------
-
-const HeapObjectHeader* objectAt(const HeapSnapshotNode& n) {
-    // Internal records and strings have no properties, and a layout of brass's
-    // own has no bronze header to read.
-    if (n.addr == 0 || n.kind == 5 || n.kind == 6) return nullptr;
-    const auto* h = reinterpret_cast<const HeapObjectHeader*>(static_cast<uintptr_t>(n.addr));
-    return h->tag == static_cast<uint16_t>(Tag::Object) ? h : nullptr;
-}
-
-bool isAt(Value v, uint64_t addr) { return v.isPointer() && v.payload() == (addr & kPayloadMask); }
-
-std::string keyText(PropertyKey key) {
-    if (!key.isString()) return "[symbol]";
-    const std::string name = runtime::rtUtf8Chars(key.string());
-    const bool word = !name.empty() && !(name[0] >= '0' && name[0] <= '9') &&
-                      std::all_of(name.begin(), name.end(), [](char c) {
-                          return c == '_' || c == '$' || c == '#' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
-                                 (c >= 'A' && c <= 'Z') || static_cast<unsigned char>(c) >= 0x80;
-                      });
-    return word ? "." + name : "[\"" + name + "\"]";
-}
-
-std::optional<Value> slotOf(const ObjectHeader* o, uint32_t slot) {
-    if (slot < ObjectHeader::kOverflowSlot) {
-        if (slot >= o->shape->inline_slots) return std::nullopt;
-    } else if (slot - ObjectHeader::kOverflowSlot >= o->overflowCapacity()) {
-        return std::nullopt;
-    }
-    return o->rawSlot(slot);
-}
-
-// The own property of `h` that holds the object at `addr`.
-std::string propertyHolding(const HeapObjectHeader* h, uint64_t addr) {
-    if (!HeapKind::holdsNamedProperties(h->flags)) return {};
-    const auto* o = reinterpret_cast<const ObjectHeader*>(h);
-    if (!o->shape) return {};
-    const auto holds = [&](uint32_t slot, bool accessor) {
-        for (uint32_t i = 0; i < (accessor ? 2u : 1u); ++i) {
-            const std::optional<Value> v = slotOf(o, slot + i);
-            if (v && isAt(*v, addr)) return true;
-        }
-        return false;
-    };
-    if (o->shape->dict) {
-        for (const DictEntry& e : o->shape->dict->entries) {
-            if (e.live() && holds(e.slot, e.accessor)) return keyText(e.key);
-        }
-    } else {
-        int steps = 0;
-        for (const Shape* s = o->shape; s && steps < kMaxShapeWalk; s = s->parent, ++steps) {
-            if (s->key.valid() && holds(s->slot_index, s->accessor)) return keyText(s->key);
-        }
-    }
-    if (o->shape->root && isAt(o->shape->root->prototype, addr)) return "[[Prototype]]";
-    return {};
-}
-
-std::string elementHolding(const HeapObjectHeader* h, uint64_t addr) {
-    const auto* a = reinterpret_cast<const ArrayHeader*>(h);
-    if (!a->elements.isPointer()) return {};
-    const auto* block = reinterpret_cast<const HeapObjectHeader*>(static_cast<uintptr_t>(a->elements.payload()));
-    if (block->flags != HeapKind::ValueBlock) return {};
-    const uint32_t room = static_cast<uint32_t>((block->size - sizeof(HeapObjectHeader)) / sizeof(Value));
-    const Value* values = block->payload<Value>();
-    for (uint32_t i = 0; i < a->length && a->head_offset + i < room; ++i) {
-        if (isAt(values[a->head_offset + i], addr)) return "[" + std::to_string(i) + "]";
-    }
-    return {};
-}
-
-// How `from` holds `to`, storage of `from` in between left out.
-std::string referenceName(const HeapSnapshotNode& from, const HeapSnapshotNode& to, bool throughEnvironment) {
-    if (throughEnvironment) return "captured by " + (from.kind == 2 ? from.label : std::string("a closure"));
-    const HeapObjectHeader* h = objectAt(from);
-    if (!h) return {};
-    if (h->flags == HeapKind::Array) {
-        const std::string index = elementHolding(h, to.addr);
-        if (!index.empty()) return index;
-    }
-    if (h->flags == HeapKind::Function) {
-        const auto* fn = reinterpret_cast<const FunctionHeader*>(h);
-        if (fn->prototype.isPointer() && fn->prototype.payload() == (to.addr & kPayloadMask)) return ".prototype";
-        if (fn->parent.isPointer() && fn->parent.payload() == (to.addr & kPayloadMask)) return "[[Prototype]]";
-    }
-    return propertyHolding(h, to.addr);
-}
+// ---- the way to an object --------------------------------------------------
 
 std::vector<HeapPathStep> pathTo(const Graph& g, uint32_t node) {
     std::vector<uint32_t> nodes;
@@ -220,8 +131,15 @@ std::vector<HeapPathStep> pathTo(const Graph& g, uint32_t node) {
             environment = environment || n.kindName == "ClosureEnv";
             continue;
         }
-        path.push_back({holder == kNone ? std::string() : referenceName(g.snapshot.nodes[holder], n, environment),
-                        groupName(n)});
+        // What a holder's storage holds is named on the last reference of the way.
+        std::string via;
+        if (holder != kNone && environment) {
+            const HeapSnapshotNode& from = g.snapshot.nodes[holder];
+            via = "captured by " + (from.kind == 2 ? from.label : std::string("a closure"));
+        } else if (holder != kNone) {
+            via = heapReferenceText(g.snapshot, g.snapshot.edges[g.reference[at]]);
+        }
+        path.push_back({std::move(via), groupName(n)});
         holder = at;
         environment = false;
     }

@@ -10,10 +10,10 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "embed/embed_heap_names.h"
 #include "runtime/array.h"
 #include "runtime/dictionary.h"
 #include "runtime/external_store.h"
@@ -440,13 +440,12 @@ bool captureHeapSnapshot(HeapSnapshot& out, bool collectFirst) {
         out.nodes.push_back(std::move(node));
     }
 
-    // Deduplicate directed edges with packed uint64 key (src << 32 | dst).
-    std::unordered_set<uint64_t> seenEdges;
-    seenEdges.reserve(rawEdges.size() * 2 + rawRoots.size() + 16);
+    // One edge for each pair of ends.
+    HeapEdgePlaces edgeAt;
+    edgeAt.reserve(rawEdges.size() * 2 + rawRoots.size() + 16);
     auto pushEdge = [&](uint32_t src, uint32_t dst, uint8_t kind) {
         if (src == dst) return;
-        const uint64_t k = (static_cast<uint64_t>(src) << 32) | static_cast<uint64_t>(dst);
-        if (seenEdges.insert(k).second) {
+        if (edgeAt.emplace(heapEdgeKey(src, dst), static_cast<uint32_t>(out.edges.size())).second) {
             out.edges.push_back(HeapSnapshotEdge{src, dst, kind});
         }
     };
@@ -487,6 +486,7 @@ bool captureHeapSnapshot(HeapSnapshot& out, bool collectFirst) {
         const uint8_t ek = (out.nodes[sit->second].kind == 2 && out.nodes[dit->second].kind == 6) ? 2 : 0;
         pushEdge(sit->second, dit->second, ek);
     }
+    nameHeapReferences(out, addrToId, edgeAt);
 
     out.youngUsedBytes = gc.young_used_bytes();
     out.oldUsedBytes = gc.old_used_bytes();

@@ -13,6 +13,7 @@
 #include "embed/embed.h"
 #include "embed/embed_coverage.h"
 #include "embed/embed_debug.h"
+#include "embed/embed_gc.h"
 #include "embed/embed_heap_report.h"
 #include "eval/eval.h"
 #include "runtime/gc.h"
@@ -152,4 +153,39 @@ TEST_CASE("heap report: the path that keeps an object names its properties") {
     CHECK(path.find(".__heapCache") != std::string::npos);
     CHECK(path.find(".list") != std::string::npos);
     run("heap-end.js", "delete globalThis.__heapCache;");
+}
+
+TEST_CASE("heap snapshot: a reference says what holds it") {
+    bronze::ShadowStackFrame frame;
+    CHECK(!run("heap-names.js",
+               "class NamedThing {}\n"
+               "const at = globalThis.__named = {};\n"
+               "for (let i = 0; i < 12; i++) at['pad' + i] = i;\n"
+               "at.far = new NamedThing();\n"
+               "at['a b'] = new NamedThing();\n"
+               "at.list = [1, 'x', new NamedThing()];\n"
+               "at.map = new Map([['key', new NamedThing()], [{}, new NamedThing()], [new NamedThing(), 1]]);\n"
+               "at.set = new Set([new NamedThing()]);\n"
+               "at.call = (() => { const kept = new NamedThing(); return () => kept; })();\n"
+               "at.table = {};\n"
+               "for (let i = 0; i < 2000; i++) at.table['k' + i] = i;\n"
+               "delete at.table.k5;\n"
+               "at.table.last = new NamedThing();\n"
+               "0;")
+               .thrown);
+    embed::HeapSnapshot s;
+    REQUIRE(embed::captureHeapSnapshot(s, true));
+    std::vector<std::string> said;
+    int captured = 0;
+    for (const embed::HeapSnapshotEdge& e : s.edges) {
+        if (s.nodes[e.dst].kindName != "NamedThing") continue;
+        if (e.via == embed::HeapVia::Captured) ++captured;
+        else said.push_back(embed::heapReferenceText(s, e));
+    }
+    std::sort(said.begin(), said.end());
+    const std::vector<std::string> expected = {".far",        ".get(\"key\")", ".get(...)",       ".last",
+                                               "[\"a b\"]",   "[2]",           "a key of it",     "a member of it"};
+    CHECK(said == expected);
+    CHECK(captured == 1);
+    run("heap-names-end.js", "delete globalThis.__named;");
 }

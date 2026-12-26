@@ -51,15 +51,34 @@ struct HeapSnapshotNode {
     std::string label;
 };
 
+// What of an object holds a reference.
+enum class HeapVia : uint8_t {
+    Unknown,
+    Property,   // names[at]
+    Symbol,     // a property with a symbol for its key
+    Element,    // an array's, number `at`
+    MapValue,   // of the key names[at]; UINT32_MAX when the key is no string
+    MapKey,
+    Member,     // a Set's
+    Prototype,
+    Captured,   // a variable in a closure's environment
+    Storage,    // the object's own: its slots, elements, entries or environment
+};
+
 struct HeapSnapshotEdge {
     uint32_t src = 0;
     uint32_t dst = 0;
     uint8_t kind = 0;  // 0=ref, 1=root/module, 2=closure/env
+    HeapVia via = HeapVia::Unknown;
+    uint32_t at = 0;
 };
 
+// What an object holds in storage of its own (`HeapVia::Storage`) is a
+// reference from that storage, which the snapshot has as a node.
 struct HeapSnapshot {
     std::vector<HeapSnapshotNode> nodes;
     std::vector<HeapSnapshotEdge> edges;
+    std::vector<std::string> names;  // of properties and Map keys, UTF-8
     size_t youngUsedBytes = 0;
     size_t oldUsedBytes = 0;
     size_t committedBytes = 0;
@@ -70,6 +89,10 @@ struct HeapSnapshot {
 /// Captures a read-only graph snapshot of the calling thread's live JS/Bronze GC heap.
 /// When `collectFirst` is true, runs a full GC first so only reachable objects remain.
 BRONZE_EMBED_API bool captureHeapSnapshot(HeapSnapshot& out, bool collectFirst = true);
+
+/// How a program would write a reference: `.cache`, `["a b"]`, `[3]`, `.get("k")`;
+/// empty for one it cannot (a captured variable, storage, one not known).
+BRONZE_EMBED_API std::string heapReferenceText(const HeapSnapshot& snapshot, const HeapSnapshotEdge& edge);
 
 // Opens a cycle: the roots are visited and what they name in the old
 // generation marked grey, after the last cycle's sweep is completed if any
