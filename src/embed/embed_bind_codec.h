@@ -144,10 +144,14 @@ struct ArgStorage {
 
 template <>
 struct ArgStorage<Value> {
-    Persistent val;
+    // A number or a boolean never moves, and a root for one costs more than the call.
+    Value plain;
+    std::optional<Persistent> root;
 
-    explicit ArgStorage(Value v) : val(v) {}
-    Value get() const noexcept { return val.get(); }
+    explicit ArgStorage(Value v) : plain(v) {
+        if (v.isPointer()) root.emplace(v);
+    }
+    Value get() const noexcept { return root ? root->get() : plain; }
 };
 
 template <>
