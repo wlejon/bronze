@@ -123,7 +123,10 @@ ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOption
             repr::PhaseContext ctx{module, fn, stats};
             const bool sunk = repr::sinkAllocations(ctx);
             anySunk |= sunk;
-            bool changed = sunk | repr::sinkBoxes(ctx) | repr::wrapInt32Params(ctx);
+            // Every pass runs, in this order, whatever the one before it did.
+            bool changed = sunk;
+            changed |= repr::sinkBoxes(ctx);
+            changed |= repr::wrapInt32Params(ctx);
             if (changed) stats.deadRemoved += repr::removeDeadInstructions(fn);
         }
     } else {
@@ -136,7 +139,9 @@ ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOption
             repr::PhaseContext ctx{module, fn, each[slot]};
             const bool sunk = repr::sinkAllocations(ctx);
             sunkFlags[slot] = sunk ? 1 : 0;
-            bool changed = sunk | repr::sinkBoxes(ctx) | repr::wrapInt32Params(ctx);
+            bool changed = sunk;
+            changed |= repr::sinkBoxes(ctx);
+            changed |= repr::wrapInt32Params(ctx);
             if (changed) each[slot].deadRemoved += repr::removeDeadInstructions(fn);
         });
         for (const ReprStats& s : each) stats.add(s);
