@@ -858,9 +858,13 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
         b.build_br_if(b.build_eq(x, y), bb_eq, bb_nan);
 
         b.position_at_end(bb_eq);
-        Value* is_neg_zero_x = b.build_eq(b.build_bitcast_i64_f64(x),
-                                          iconst64(b, uint64_t{1} << 63));
-        Value* eq_res = is_min ? b.build_select(is_neg_zero_x, x, y) : b.build_select(is_neg_zero_x, y, x);
+        // Equal, and yet two values only as +0 and -0: the sum of two zeros is
+        // -0 when both are, and the negated sum of their negations when either
+        // is. (In arithmetic rather than on the bits, so that it runs in lanes.)
+        Value* zero = b.build_fconst_f64(0.0);
+        Value* of_zeros = is_min ? b.build_sub(b.build_fconst_f64(-0.0), b.build_sub(b.build_sub(b.build_fconst_f64(-0.0), x), y))
+                                 : b.build_add(x, y);
+        Value* eq_res = b.build_select(b.build_eq(x, zero), of_zeros, x);
         b.build_br(bb_merge, {eq_res});
 
         b.position_at_end(bb_nan);
@@ -893,46 +897,13 @@ bool IlLowering::lower_math_fn(const BronzeInstruction& inst, Builder& b, const 
             res_val = b.build_fpext_f64_f32(b.build_fptrunc_f32_f64(x));
             return true;
         case kRound: {
-            // Exact ECMA-262 §21.3.2.28 Math.round(x): ties toward +Infinity,
-            // preserving -0.0, NaN, ±Inf, and avoiding 0.49999999999999994 + 0.5 == 1.0.
-            Value* bits = box_f64_bits(b, x);
-            Value* sign_bit = b.build_and(bits, iconst64(b, uint64_t{1} << 63));
-            Value* is_neg = b.build_ne(sign_bit, iconst64(b, 0));
-            Value* mag = b.build_and(bits, iconst64(b, 0x7FFFFFFFFFFFFFFFULL));
-            Value* exp = b.build_lshr(mag, iconst64(b, 52));
-            Value* mant = b.build_and(bits, iconst64(b, 0x000FFFFFFFFFFFFFULL));
-
-            Value* zero64 = iconst64(b, 0);
-            Value* neg_zero = iconst64(b, uint64_t{1} << 63);
-            Value* pos_one = iconst64(b, 0x3FF0000000000000ULL);
-            Value* neg_one = iconst64(b, 0xBFF0000000000000ULL);
-
-            Value* is_zero_or_large = b.build_or(b.build_eq(mag, zero64),
-                                                 b.build_uge(exp, iconst64(b, 1075)));
-            Value* is_lt_half = b.build_ult(exp, iconst64(b, 1022));
-            Value* lt_half_res = b.build_select(is_neg, neg_zero, zero64);
-
-            Value* is_half_to_one = b.build_eq(exp, iconst64(b, 1022));
-            Value* neg_half_res = b.build_select(b.build_eq(mant, zero64), neg_zero, neg_one);
-            Value* half_to_one_res = b.build_select(is_neg, neg_half_res, pos_one);
-
-            Value* is_mid = b.build_and(b.build_uge(exp, iconst64(b, 1023)),
-                                        b.build_ult(exp, iconst64(b, 1075)));
-            Value* k = b.build_select(is_mid, b.build_sub(iconst64(b, 1075), exp), iconst64(b, 1));
-            Value* ulp = b.build_shl(iconst64(b, 1), k);
-            Value* half_ulp = b.build_shl(iconst64(b, 1), b.build_sub(k, iconst64(b, 1)));
-            Value* frac_mask = b.build_sub(ulp, iconst64(b, 1));
-            Value* frac_bits = b.build_and(bits, frac_mask);
-            Value* trunc_bits = b.build_and(bits, b.build_not(frac_mask));
-            Value* round_away = b.build_select(is_neg, b.build_ugt(frac_bits, half_ulp),
-                                               b.build_uge(frac_bits, half_ulp));
-            Value* mid_res = b.build_select(round_away, b.build_add(trunc_bits, ulp), trunc_bits);
-
-            Value* r_bits = b.build_select(
-                is_zero_or_large, bits,
-                b.build_select(is_lt_half, lt_half_res,
-                               b.build_select(is_half_to_one, half_to_one_res, mid_res)));
-            res_val = b.build_bitcast_f64_i64(r_bits);
+            // ECMA-262 §21.3.2.28 Math.round: ties toward +Infinity. The
+            // integer above, unless x lies more than a half below it. That
+            // half step is exact wherever x has a fraction; -0 is ceil's own
+            // for (-1, -0], and a NaN fails the comparison and stays one.
+            Value* above = b.build_ceil_f64(x);
+            Value* near = b.build_sge(x, b.build_sub(above, b.build_fconst_f64(0.5)));
+            res_val = b.build_select(near, above, b.build_sub(above, b.build_fconst_f64(1.0)));
             return true;
         }
         case kMin: return emit_minmax(/*is_min=*/true);

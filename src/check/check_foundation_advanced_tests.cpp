@@ -744,3 +744,44 @@ TEST_CASE("Solver Improvements: Sound Loop Unroll, u32, ArrayLiteral, Diamond, S
         CHECK(!loopRes.proofCertified);
     }
 }
+
+TEST_CASE("Math.round as ceil, a comparison and a step down is its definition on the bits, for every double") {
+    // What the backend emits (il_lowering_spec.cpp kRound) against the
+    // rounding written on the sign, the exponent and the fraction alone.
+    using brass::verify::BVOp;
+    using Node = brass::verify::BVNodeId;
+    brass::verify::BVContext ctx;
+    const Node x = ctx.make_var("x", 64, true);
+    const auto k = [&](uint64_t v) { return ctx.make_const(v, 64); };
+    const auto two = [&](BVOp op, Node a, Node b) { return ctx.make_binary(op, a, b, 64); };
+    const auto is = [&](BVOp op, Node a, Node b) { return ctx.make_binary(op, a, b, 1); };
+    const auto pick = [&](Node c, Node a, Node b) { return ctx.make_ite(c, a, b); };
+
+    const Node above = ctx.make_unary(BVOp::FCeil, x, 64);
+    const Node emitted = pick(is(BVOp::FGe, x, two(BVOp::FSub, above, k(0x3FE0000000000000ULL))), above,
+                              two(BVOp::FSub, above, k(0x3FF0000000000000ULL)));
+
+    const uint64_t sign = uint64_t{1} << 63;
+    const Node neg = is(BVOp::Ne, two(BVOp::And, x, k(sign)), k(0));
+    const Node mag = two(BVOp::And, x, k(~sign));
+    const Node exp = two(BVOp::LShr, mag, k(52));
+    const Node mant = two(BVOp::And, x, k(0x000FFFFFFFFFFFFFULL));
+    const Node shift = two(BVOp::Sub, k(1075), exp);
+    const Node ulp = two(BVOp::Shl, k(1), shift), half = two(BVOp::LShr, ulp, k(1));
+    const Node frac = two(BVOp::And, x, two(BVOp::Sub, ulp, k(1)));
+    const Node cut = two(BVOp::Sub, x, frac);
+    const Node away = pick(neg, is(BVOp::Ugt, frac, half), is(BVOp::Uge, frac, half));
+    const Node halfToOne = pick(neg, pick(is(BVOp::Eq, mant, k(0)), k(sign), k(0xBFF0000000000000ULL)),
+                                k(0x3FF0000000000000ULL));
+    const Node defined = pick(is(BVOp::Uge, exp, k(1075)), x,
+                              pick(is(BVOp::Ult, exp, k(1022)), two(BVOp::And, x, k(sign)),
+                                   pick(is(BVOp::Eq, exp, k(1022)), halfToOne,
+                                        pick(away, two(BVOp::Add, cut, ulp), cut))));
+
+    const Node number = is(BVOp::Ule, mag, k(0x7FF0000000000000ULL));
+    const auto differs = [&](Node of) { return ctx.make_binary(BVOp::And, number, is(BVOp::Ne, of, defined), 1); };
+    CHECK(brass::verify::solve_nonzero(ctx, differs(emitted), 1000000).status == brass::verify::SolveOutcome::Unsat);
+    // floor(x + 0.5), the tempting one, is not it (0.49999999999999994).
+    const Node naive = ctx.make_unary(BVOp::FFloor, two(BVOp::FAdd, x, k(0x3FE0000000000000ULL)), 64);
+    CHECK(brass::verify::solve_nonzero(ctx, differs(naive)).status == brass::verify::SolveOutcome::Sat);
+}

@@ -32,7 +32,6 @@
 #include "modules/modules.h"
 #include "lower/lower.h"
 #include "lower/native_manifest.h"
-#include "opt/pipeline/pipeline.h"
 #include "parse/parser.h"
 #include "regex/regex_jit.h"
 #include "runtime/exception.h"
@@ -344,8 +343,6 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     }
     compileLock.unlock();
     support::PhaseTimer timer(evalTimingsEnabled(), 2);
-    const bool standaloneJit = options.livesForProcess && options.moduleHandleOut == nullptr &&
-                               !options.moduleRegistry && !options.classicScript;
     if (!ilModule) {
         ilModule = detail::lowerProgram(*astModule, options, in, resName, diags, sources,
                                         /*aheadOfTime=*/evidence);
@@ -372,36 +369,13 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     // module, or shares across threads, or asks to keep.
     using Tiers = support::TierPolicy::Tiers;
     const Tiers tiers = support::tierPolicy().tiers;
-    const bool forceLiveTier2 = tiers != Tiers::AsUsual || std::getenv("BRONZE_FORCE_LIVE_TIER2") != nullptr;
-    const std::function<bool(uint32_t)> mayOptimize = codegen::tierFilter(*ilModule);
-    size_t totalIlInsts = 0;
-    if (standaloneJit && !evidence && !forceLiveTier2 && ilModule->functions.size() <= 48) {
-        for (const auto& fn : ilModule->functions) {
-            for (const auto& blk : fn.blocks) totalIlInsts += blk.instructions.size();
-        }
-    }
-    const bool smallUpfrontOpt =
-        standaloneJit && !evidence && !forceLiveTier2 && ilModule->functions.size() <= 48 &&
-        totalIlInsts <= 4000;
-    if (smallUpfrontOpt) {
-        opt::OptimizeOptions optOpts;
-        optOpts.verify = false;
-        optOpts.diags = &diags;
-        optOpts.speculate.staticFallback = true;
-        optOpts.speculate.compactStaticForJit = true;
-        optOpts.speculate.hostFastLookup = &runtime::rtLookupHostFastDesc;
-        optOpts.speculate.mayOptimize = mayOptimize;
-        optOpts.inlining.enabled = true;
-        const opt::OptimizeResult optRes = opt::optimizeModule(*ilModule, nullptr, optOpts);
-        if (!optRes.ok) return nullptr;
-        timer.mark("opt");
-    } else if (const char* v = std::getenv("BRONZE_VERIFY");
-               v != nullptr && v[0] != '\0' && std::string_view(v) != "0") {
+    if (const char* v = std::getenv("BRONZE_VERIFY");
+        v != nullptr && v[0] != '\0' && std::string_view(v) != "0") {
         if (!il::verify(*ilModule, diags)) return nullptr;
     }
 
     bool hasSpeculableFn = false;
-    if (!evidence && !smallUpfrontOpt) {
+    if (!evidence) {
         for (const auto& fn : ilModule->functions) {
             if (fn.isExternal || fn.blocks.empty() || fn.isCoroutineBody()) continue;
             // The top level runs once: rebuilt only where it has a loop to
@@ -415,7 +389,7 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
     config.livesForProcess = options.moduleHandleOut != nullptr || share || options.livesForProcess;
     config.harvestEvidence = evidence;
     config.enableLiveTier2Spec =
-        !evidence && !smallUpfrontOpt && hasSpeculableFn && tiers != Tiers::Interpreted;
+        !evidence && hasSpeculableFn && tiers != Tiers::Interpreted;
     std::shared_ptr<const il::Module> sharedIl(ilModule.release());
     config.sharedIlModule = sharedIl;
 
