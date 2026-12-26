@@ -431,6 +431,12 @@ inline bool rtArrayChainHoldsIndex(Value arr) {
     return rtArrayChainHoldsIndexSlow(arr);
 }
 
+// Whether every array index is absent from `obj`, an object of plain kind
+// and tree shape with no such key of its own, while no chain holds one either:
+// `Array.from({length: n}, f)` asks n of them. False is "not known".
+// Allocates nothing on the GC heap and runs no user code.
+bool rtHoldsNoIndex(Value obj);
+
 // The same question and a scan of [0, length) for a hole, which is when a
 // method that MOVES elements (`shift`, `splice`, `reverse`, ...) must take the
 // specification's walk: with no hole every index it reads is an own element

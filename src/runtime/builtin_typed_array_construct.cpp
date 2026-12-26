@@ -199,6 +199,17 @@ bool primitiveElements(const Value& source, uint32_t length) {
     return true;
 }
 
+// The elements of `list` from `i` on, converted into `view`.
+void storeListFrom(Rooted<Value>& view, Rooted<Value>& list, uint32_t i, uint32_t length) {
+    for (; i < length; ++i) {
+        Rooted<Value> elem{list.get().asObject<ArrayHeader>()->getElem(i)};
+        // The store's conversion is the element kind's, so a Number in a
+        // BigInt view's source array is the TypeError 7.1.13 names rather
+        // than a truncation.
+        rtTypedArraySetElement(view, i, elem.get());
+    }
+}
+
 // 23.2.5.1.4 InitializeTypedArrayFromList over `list`, an Array whose
 // elements are read live while converting: the iterator path's own private
 // list, which no user code can reach, or an Array primitiveElements accepts.
@@ -209,24 +220,17 @@ bool fillFromList(Rooted<Value>& view, ElementKind kind, Rooted<Value>& list) {
     // straight from the elements block (fillFromNumberRun says why that is
     // the same program); the loop below takes over at the first element
     // that is not one, with the conversion that may run user code.
-    uint32_t i = fillFromNumberRun(view, kind, list, length);
-    for (; i < length; ++i) {
-        Rooted<Value> elem{list.get().asObject<ArrayHeader>()->getElem(i)};
-        // The store's conversion is the element kind's, so a Number in a
-        // BigInt view's source array is the TypeError 7.1.13 names rather
-        // than a truncation.
-        rtTypedArraySetElement(view, i, elem.get());
-    }
+    storeListFrom(view, list, fillFromNumberRun(view, kind, list, length), length);
     return true;
 }
 
 // 23.2.5.1 steps 5-6: InitializeTypedArrayFromList over IteratorToList, or
 // 23.2.5.1.5 InitializeTypedArrayFromArrayLike when there is no iterator.
 bool fillFromArrayLike(Rooted<Value>& view, ElementKind kind, Rooted<Value>& source) {
-    // An Array of primitives skips the list: reading it live is the same
+    // An Array of primitives with no iterator of its own skips the list: reading it live is the same
     // program (primitiveElements). Any other Array takes the iterator path
     // below, which takes the list first, as the spec does.
-    if (isArray(source.get()) &&
+    if (isArray(source.get()) && source.get().asObject<ArrayHeader>()->isBare() &&
         primitiveElements(source.get(), source.get().asObject<ArrayHeader>()->length)) {
         return fillFromList(view, kind, source);
     }
@@ -355,30 +359,37 @@ uint64_t rtTypedArrayFromBody(uint64_t, uint64_t thisBits, uint32_t argc, const 
         return rtThrowTypeError("mapFn is not callable").rawBits();
     }
 
-    if (isTypedArray(source.get())) {
-        const uint32_t len = lengthOf(source.get());
-        Rooted<Value> out{rtTypedArrayCreateFromConstructor(ctor, len)};
-        for (uint32_t i = 0; i < len; ++i) {
-            Rooted<Value> val{rtTypedArrayElement(source.get(), i)};
-            if (hasMap) {
-                val.set(callBack(mapFn, thisArg, val, i, source));
-            }
-            rtTypedArraySetElement(out, i, val.get());
-        }
-        return out.get().rawBits();
-    }
+    // mapFn is given the value and its index, and no third argument.
+    const auto mapped = [&](Rooted<Value>& elem, uint32_t i) {
+        RootedBlock block(2);
+        block.set(0, elem.get());
+        block.set(1, Value::fromDouble(static_cast<double>(i)));
+        return Value(bronze_dynamic_call(mapFn.get().rawBits(), thisArg.get().rawBits(), 2, block.data()));
+    };
 
-    if (isArray(source.get())) {
-        const uint32_t len = source.get().asObject<ArrayHeader>()->length;
-        Rooted<Value> out{rtTypedArrayCreateFromConstructor(ctor, len)};
-        for (uint32_t i = 0; i < len; ++i) {
-            Rooted<Value> elem{source.get().asObject<ArrayHeader>()->getElem(i)};
-            if (hasMap) {
-                elem.set(callBack(mapFn, thisArg, elem, i, source));
-            }
-            rtTypedArraySetElement(out, i, elem.get());
+    // Step 6 takes the whole list before the first conversion or call of
+    // mapFn. An intrinsic view of a source whose elements convert without
+    // running user code, with no mapFn, cannot tell, and copies.
+    ElementKind kind;
+    if (!hasMap && intrinsicViewKind(ctor.get(), kind)) {
+        if (isTypedArray(source.get()) &&
+            rtTypedArrayIteratorPristine(source.get().asObject<TypedArrayHeader>()) &&
+            isBigIntElementKind(kind) == isBigIntElementKind(kindOf(source.get()))) {
+            const uint32_t len = lengthOf(source.get());
+            Rooted<Value> out{rtTypedArrayCreateFromConstructor(ctor, len)};
+            auto* src = source.get().asObject<TypedArrayHeader>();
+            copyTypedArrayElements(out.get().asObject<TypedArrayHeader>()->bytes(), kind, src->bytes(),
+                                   kindOf(source.get()), len);
+            return out.get().rawBits();
         }
-        return out.get().rawBits();
+        if (isArray(source.get()) && source.get().asObject<ArrayHeader>()->isBare()) {
+            const uint32_t len = source.get().asObject<ArrayHeader>()->length;
+            if (primitiveElements(source.get(), len)) {
+                Rooted<Value> out{rtTypedArrayCreateFromConstructor(ctor, len)};
+                storeListFrom(out, source, fillFromNumberRun(out, kind, source, len), len);
+                return out.get().rawBits();
+            }
+        }
     }
 
     // Step 5: usingIterator is GetMethod(source, @@iterator), and when it is
@@ -392,7 +403,7 @@ uint64_t rtTypedArrayFromBody(uint64_t, uint64_t thisBits, uint32_t argc, const 
         for (uint32_t i = 0; i < len; ++i) {
             Rooted<Value> elem{rtArrayLikeElement(source, i)};
             if (hasMap) {
-                elem.set(callBack(mapFn, thisArg, elem, i, source));
+                elem.set(mapped(elem, i));
             }
             rtTypedArraySetElement(out, i, elem.get());
         }
@@ -400,16 +411,34 @@ uint64_t rtTypedArrayFromBody(uint64_t, uint64_t thisBits, uint32_t argc, const 
     }
 
     Rooted<Value> collected{Value(bronze_create_array(0))};
-    Rooted<Value> rec{iterMethod.get().isUndefined()
-                          ? rtOpenIterator(source.get())
-                          : rtGetIteratorFromMethod(source, iterMethod)};
-    while (bronze_iter_step(rec.get().rawBits())) {
-        Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
-        bronze_array_append(collected.get().rawBits(), item.get().rawBits());
+    if (iterMethod.get().isUndefined() && isTypedArray(source.get())) {
+        // Reading a view runs no user code: its list is its elements.
+        const uint32_t count = lengthOf(source.get());
+        for (uint32_t i = 0; i < count; ++i) {
+            Rooted<Value> item{rtTypedArrayElement(source.get(), i)};
+            bronze_array_append(collected.get().rawBits(), item.get().rawBits());
+        }
+    } else {
+        Rooted<Value> rec{iterMethod.get().isUndefined()
+                              ? rtOpenIterator(source.get())
+                              : rtGetIteratorFromMethod(source, iterMethod)};
+        while (bronze_iter_step(rec.get().rawBits())) {
+            Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
+            bronze_array_append(collected.get().rawBits(), item.get().rawBits());
+        }
     }
-    const uint64_t block[3] = {collected.get().rawBits(), mapFn.get().rawBits(),
-                               thisArg.get().rawBits()};
-    return rtTypedArrayFromBody(0, ctor.get().rawBits(), 3, block);
+    const uint32_t len = collected.get().asObject<ArrayHeader>()->length;
+    Rooted<Value> out{rtTypedArrayCreateFromConstructor(ctor, len)};
+    if (!hasMap) {
+        storeListFrom(out, collected, 0, len);
+        return out.get().rawBits();
+    }
+    for (uint32_t i = 0; i < len; ++i) {
+        Rooted<Value> elem{collected.get().asObject<ArrayHeader>()->getElem(i)};
+        elem.set(mapped(elem, i));
+        rtTypedArraySetElement(out, i, elem.get());
+    }
+    return out.get().rawBits();
 }
 
 // 23.2.2.2 %TypedArray%.of(...items).

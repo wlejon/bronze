@@ -229,8 +229,7 @@ uint64_t arrayFrom(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     const uint32_t len = rtArrayLikeLength(src);
     Rooted<Value> out{constructed ? constructThrough(ctor, &len) : newEmptyArray()};
     for (uint32_t i = 0; i < len; ++i) {
-        Rooted<Value> item{
-            Value(bronze_elem_get(src.get().rawBits(), Value::fromDouble(i).rawBits()))};
+        Rooted<Value> item{rtArrayLikeElement(src, i)};
         if (!mapFn.get().isUndefined()) {
             item.set(callMapper(mapFn, thisArg, item, i));
         }
@@ -687,6 +686,7 @@ bool rtCheckAppliedArgumentCount(uint32_t count, const char* member) {
 // which is what makes a HOLE and a missing index both read as `undefined` —
 // 7.3.19 has no notion of a hole and neither does the argument list it builds.
 Value rtArrayLikeElement(Rooted<Value>& src, uint32_t index) {
+    if (rtHoldsNoIndex(src.get())) return Value::fromUndefined();
     return Value(bronze_elem_get(src.get().rawBits(), Value::fromDouble(index).rawBits()));
 }
 

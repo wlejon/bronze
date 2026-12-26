@@ -182,6 +182,13 @@ bool chainHoldsIndexLatched(Value arr) {
 
 }  // namespace
 
+bool rtHoldsNoIndex(Value val) {
+    if (!val.isObject() || val.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return false;
+    const auto* obj = val.asObject<ObjectHeader>();
+    return rtTls()->array_index_hazard == 0 && obj->isBarePlain() && obj->shape != nullptr &&
+           !obj->shape->isDictionary() && !ownIndexKey(obj);
+}
+
 bool rtArrayHolesSeeChain(Value arr) {
     if (!rtArrayChainHoldsIndex(arr)) return false;
     const ArrayHeader* a = arr.asObject<ArrayHeader>();
