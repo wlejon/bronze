@@ -198,33 +198,31 @@ consteval uint32_t leadingRequiredCount() {
     }
 }
 
-// Strictly left-to-right argument storage (member declaration order is
-// guaranteed by C++, unlike std::tuple on libstdc++ which constructs in
-// reverse order). Incoming JS arguments are rooted in Persistent slots before
-// decoding so earlier argument coercions never leave later arguments stale.
-template <typename... Args>
-struct OrderedArgs {
-    template <typename Getter>
-    explicit OrderedArgs(Getter&&) {}
-    template <typename Fn, typename... Acc>
-    decltype(auto) apply(Fn&& fn, Acc&&... acc) {
-        return std::forward<Fn>(fn)(std::forward<Acc>(acc)...);
-    }
+// Strictly left-to-right argument storage: bases are initialized in the order
+// they are named, where std::tuple on libstdc++ constructs in reverse. One flat
+// layer, since a recursion here nests a lambda type for each argument in the
+// name of the one before, and MSVC runs out of heap at a dozen. Incoming JS
+// arguments are rooted in Persistent slots before decoding so earlier argument
+// coercions never leave later arguments stale.
+template <size_t I, typename Param>
+struct OrderedArg {
+    ArgStorage<std::remove_cvref_t<Param>> stored;
+
+    explicit OrderedArg(Value v) : stored(v) {}
 };
 
-template <typename First, typename... Rest>
-struct OrderedArgs<First, Rest...> {
-    ArgStorage<std::remove_cvref_t<First>> head;
-    OrderedArgs<Rest...> tail;
+template <typename Indices, typename... Args>
+struct OrderedArgs;
 
+template <size_t... Is, typename... Args>
+struct OrderedArgs<std::index_sequence<Is...>, Args...> : OrderedArg<Is, Args>... {
     template <typename Getter>
-    explicit OrderedArgs(Getter&& get)
-        : head(get.template operator()<0>()),
-          tail([&]<size_t I>() -> Value { return get.template operator()<I + 1>(); }) {}
+    explicit OrderedArgs([[maybe_unused]] const Getter& get)
+        : OrderedArg<Is, Args>(get.template operator()<Is>())... {}
 
-    template <typename Fn, typename... Acc>
-    decltype(auto) apply(Fn&& fn, Acc&&... acc) {
-        return tail.apply(std::forward<Fn>(fn), std::forward<Acc>(acc)..., head.get());
+    template <typename Fn>
+    decltype(auto) apply(Fn&& fn) {
+        return std::forward<Fn>(fn)(static_cast<OrderedArg<Is, Args>&>(*this).stored.get()...);
     }
 };
 
@@ -232,7 +230,7 @@ template <typename ParamsTuple>
 struct OrderedArgsFor;
 template <typename... Args>
 struct OrderedArgsFor<std::tuple<Args...>> {
-    using Type = OrderedArgs<Args...>;
+    using Type = OrderedArgs<std::index_sequence_for<Args...>, Args...>;
 };
 
 template <size_t N>

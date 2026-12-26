@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "embed/embed_fast_call.h"  // enterNoGcScope, exported as declared
 #include "embed/embed_heap_names.h"
 #include "runtime/array.h"
 #include "runtime/dictionary.h"
