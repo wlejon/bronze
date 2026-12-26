@@ -1,5 +1,7 @@
 #include "opt/core/cfg_edit.h"
 
+#include <algorithm>
+#include <cassert>
 #include <iterator>
 
 #include "opt/core/uses.h"
@@ -62,6 +64,16 @@ BlockId splitBlockBefore(il::Function& fn, BlockId block, size_t index) {
     jump.span = span;
     fn.blocks[block].instructions.push_back(std::move(jump));
     return tailId;
+}
+
+void unprotectLeave(il::Function& fn, BlockId block) {
+    il::Block& b = fn.blocks[block];
+    assert(!b.instructions.empty() && b.instructions.back().op == il::Op::Leave);
+    if (b.handler == kNoBlock) return;
+    const bool throws = std::any_of(b.instructions.begin(), b.instructions.end() - 1,
+                                    [](const il::Instruction& i) { return il::canThrow(i); });
+    const BlockId own = throws ? splitBlockBefore(fn, block, b.instructions.size() - 1) : block;
+    fn.blocks[own].handler = kNoBlock;
 }
 
 BlockId splitEdge(il::Function& fn, const Edge& edge) {

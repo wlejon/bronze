@@ -298,7 +298,9 @@ bool Lowerer::lowerTryCatch(const ast::TryStmt* tryStmt, il::Function& ilFn) {
     currentHandler_ = outerHandler;
     if (!bodyOk) return false;
 
-    if (!currentBlockIsTerminated(ilFn)) emitInst(ilFn, jumpTo(bJoin));
+    const bool bodyFalls = !currentBlockIsTerminated(ilFn);
+    const auto stateAfterBody = snapshotVarStates();
+    if (bodyFalls) emitInst(ilFn, jumpTo(bJoin));
 
     restoreVarStates(stateBefore);
     setCurrentBlock(bHandler);
@@ -353,9 +355,12 @@ bool Lowerer::lowerTryCatch(const ast::TryStmt* tryStmt, il::Function& ilFn) {
     exitScope();
     if (!catchOk) return false;
 
-    if (!currentBlockIsTerminated(ilFn)) emitInst(ilFn, jumpTo(bJoin));
+    const bool catchFalls = !currentBlockIsTerminated(ilFn);
+    if (catchFalls) emitInst(ilFn, jumpTo(bJoin));
 
-    restoreVarStates(stateBefore);
+    // A catch clause that always leaves makes the join the end of the body, and
+    // what the body assigned may be in SSA (ast/assigned.h getTryAssignedNames).
+    restoreVarStates(bodyFalls && !catchFalls ? stateAfterBody : stateBefore);
     setCurrentBlock(bJoin);
     return true;
 }

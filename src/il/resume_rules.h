@@ -12,9 +12,12 @@
 //     a state a twin can rebuild;
 //   - not in the module's entry (the top level): it registers the module's
 //     tables and runs once, and has no twin;
-//   - not in a block a handler protects, nor in a handler block: the twin is
-//     entered with no exception edge open, and a handler block reads the
-//     exception its edge carries, which no state names;
+//   - not in a handler block: it reads the exception its edge carries, which
+//     no state names. A block a handler PROTECTS may hold one: the twin's code
+//     from the point on has G's own exception edges, and what the handler
+//     reads is live throughout the block (opt/core/liveness.h), so it is in
+//     the state. The leave itself is in no protected block (il/verifier.cpp):
+//     what the twin throws, its own handlers have had already;
 //   - not inside a string concatenation chain (canResumeBefore).
 
 #include "abi/bronze_abi.h"
@@ -54,7 +57,6 @@ inline bool canResumeBefore(const Block& block, uint32_t index) {
 // Whether `block` of `fn` may hold a resume point (canResumeIn holding for
 // `fn`).
 inline bool canResumeAt(const Function& fn, const Block& block) {
-    if (block.handler != kNoBlock) return false;
     for (const Block& b : fn.blocks) {
         if (b.handler == block.id) return false;
     }

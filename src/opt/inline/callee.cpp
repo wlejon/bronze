@@ -163,8 +163,8 @@ bool siteFits(const il::Instruction& call, const il::Function& callee, const Aft
     if (call.callEnvHops != il::Instruction::kNoEnvHops && call.callEnvHops != 0) return false;
     if (!hasLeaves(callee)) return true;
     // A guard of the copy needs somewhere to leave to in the caller's G: the
-    // point after the generic call. None in a protected block (resume_rules.h),
-    // so a call under a handler takes no callee with guards.
+    // point after the generic call. None in a handler block (resume_rules.h),
+    // so a call there takes no callee with guards.
     if (after == nullptr) return false;
     return after->callResult == kNoValue || resultMakeable(after->callResultType, callee.returnType);
 }

@@ -143,6 +143,7 @@ BlockId emitBoundGuard(il::Function& fn, BlockId tail, ValueId length, int32_t m
     leave.keyIndex = target.kind;
     leave.operands = std::move(state);
     fn.blocks[exit].instructions.push_back(std::move(leave));
+    unprotectLeave(fn, exit);
 
     il::Instruction br;
     br.op = Op::Branch;
@@ -212,6 +213,7 @@ BlockId emitAffineGuard(il::Function& fn, BlockId tail, const AffineCandidate& c
     leave.keyIndex = target.kind;
     leave.operands = std::move(state);
     fn.blocks[exit].instructions.push_back(std::move(leave));
+    unprotectLeave(fn, exit);
 
     auto makeCont = [&]() {
         const BlockId c = newBlock(fn).id;

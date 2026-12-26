@@ -132,8 +132,8 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
 // generic function `fn`. The backend decides what it can lower, and this is
 // its rule (il/resume_rules.h canResumeIn / canResumeAt): no
 // coroutine body or function starting one, not the module's top level, not a
-// block a handler protects nor a handler block. Every placement in this step
-// asks it, so a site in such a block simply stays generic in S.
+// handler block. Every placement in this step asks it, so a site in such a
+// block simply stays generic in S.
 bool mayPlaceResumePoint(const il::Function& fn, BlockId block);
 
 // THE LOOP-ENTRY RESUME a guard hoisted out of a loop of S leaves to.

@@ -43,6 +43,7 @@ uint32_t leaveNeverEntered(RewriteContext& ctx, const std::vector<BlockId>& bloc
         s.blocks[b].instructions.clear();
         s.blocks[b].instructions.push_back(std::move(leave));
         s.blocks[b].cold = true;
+        s.blocks[b].handler = il::kNoBlock;
         ++turned;
     }
     ctx.optimisticExits += turned;

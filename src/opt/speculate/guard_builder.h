@@ -8,7 +8,7 @@
 // and becomes the CURSOR, the site instruction comes out, and what came after
 // it (the terminator included) waits in a tail block. The rewrite emits its
 // sequence at the cursor; `finish` ends the cursor with a jump to the tail.
-// Every block the builder makes keeps the site block's handler, so anything
+// Every block the builder makes but a leave's keeps the site block's handler, so anything
 // in the sequence that throws goes where the generic instruction's throw went.
 //
 // A GUARD is `br cond, fast, exit`: the cursor moves to `fast`, a new block;

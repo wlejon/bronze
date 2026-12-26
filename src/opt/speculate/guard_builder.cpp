@@ -185,6 +185,7 @@ BlockId GuardBuilder::makeExit(uint32_t resumeId, std::vector<il::Instruction> w
     }
     leave.span = site_.span;
     fn_.blocks[exit].instructions.push_back(std::move(leave));
+    unprotectLeave(fn_, exit);
     return exit;
 }
 

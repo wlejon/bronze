@@ -62,10 +62,11 @@ TEST_CASE("IL Verifier: enforces resume_rules on resume.point placement") {
         CHECK(hasDiagSubstr(diags, "cannot resume"));
     }
 
-    // 3. resume.point inside a handler-protected block -> rejected.
-    {
+    // 3. resume.point inside a handler-protected block -> accepted; inside the
+    // handler block itself -> rejected.
+    for (const bool inHandler : {false, true}) {
         Function fn;
-        fn.name = "protected_bad";
+        fn.name = "protected";
         fn.returnType = Type::Void;
 
         Block b0;
@@ -74,13 +75,14 @@ TEST_CASE("IL Verifier: enforces resume_rules on resume.point placement") {
         Instruction rp;
         rp.op = Op::ResumePoint;
         rp.immI32 = 0;
-        b0.instructions.push_back(rp);
+        if (!inHandler) b0.instructions.push_back(rp);
         Instruction ret0;
         ret0.op = Op::Ret;
         b0.instructions.push_back(ret0);
 
         Block b1;
         b1.id = 1;
+        if (inHandler) b1.instructions.push_back(rp);
         Instruction ret1;
         ret1.op = Op::Ret;
         b1.instructions.push_back(ret1);
@@ -90,8 +92,8 @@ TEST_CASE("IL Verifier: enforces resume_rules on resume.point placement") {
         fn.blocks.push_back(std::move(b1));
 
         DiagnosticSink diags;
-        CHECK(!verifyFunction(fn, diags));
-        CHECK(hasDiagSubstr(diags, "exception handler"));
+        CHECK(verifyFunction(fn, diags) == !inHandler);
+        CHECK(hasDiagSubstr(diags, "exception handler") == inHandler);
     }
 
     // 4. resume.point inside an open concat.begin..concat.end chain -> rejected.

@@ -56,6 +56,13 @@ size_t removeUnreachableBlocks(il::Function& fn);
 // Returns the new block's id.
 BlockId splitBlockBefore(il::Function& fn, BlockId block, size_t index);
 
+// Takes the `leave` that ends `block` out of the handler's reach (a leave is
+// in no protected block, il/resume_rules.h): the block loses its handler when
+// nothing in front of the leave can throw, and otherwise keeps it for that
+// work (an inlined body's `resume.call`, whose throw the handler does catch)
+// and jumps to a block of the leave's own.
+void unprotectLeave(il::Function& fn, BlockId block);
+
 // Redirects the normal edge `edge` to `newTarget` with `args`, which must
 // match newTarget's parameters. The old target loses that predecessor.
 void retargetEdge(il::Function& fn, const Edge& edge, BlockId newTarget, std::vector<ValueId> args);

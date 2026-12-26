@@ -379,6 +379,8 @@ void FlowAnalyzer::tryStmt(const ast::TryStmt& t, uint32_t depth) {
     const Env entry = scope_.env;
     pushMarker("block", depth + 1);
     scopedStmtList(t.body, depth + 2);
+    const bool leaves = ast::catchAlwaysLeaves(t);
+    const Env bodyEnd = leaves ? scope_.env : Env{};
     if (t.hasCatch) {
         const ScopeSave saved =
             saveDeclarations(t.catchPattern
@@ -402,8 +404,13 @@ void FlowAnalyzer::tryStmt(const ast::TryStmt& t, uint32_t depth) {
         pushMarker("finally", depth + 1);
         scopedStmtList(t.finallyBody, depth + 2);
     }
-    scope_.env = entry;
-    widenAssigned(mod_.syntax.assignedNames(t));
+    if (leaves) {
+        // Only the end of the body goes on past the statement.
+        scope_.env = bodyEnd;
+    } else {
+        scope_.env = entry;
+        widenAssigned(mod_.syntax.assignedNames(t));
+    }
     recordMerge(t, scope_.env);
 }
 

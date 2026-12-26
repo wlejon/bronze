@@ -225,8 +225,8 @@ bool IlLowering::lower_leave_call(const BronzeInstruction& inst, Builder& b, Fun
 // with the same state words, but its result is an ordinary value of this
 // function and control goes on. It sits in an exit block of an inlined body
 // (opt/inline), which the leave after it marks cold. A throw out of the twin
-// propagates as from any call: the block has no handler (resume_rules.h keeps
-// inlined exits out of protected blocks), so it leaves this function too.
+// propagates as from any call: to the block's handler, the one the inlined
+// call was under, or out of this function when it has none.
 bool IlLowering::lower_resume_call(const BronzeInstruction& inst, Builder& b, Function* fn,
                                    std::unordered_map<uint32_t, Value*>& val_map) {
     Function* g = stage_twin_state(inst, b, fn, val_map);

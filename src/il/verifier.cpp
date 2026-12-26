@@ -674,7 +674,7 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                 if (!canResumeAt(fn, block)) {
                     diags.error(Span{}, "Function " + fn.name + ": resume.point in b" +
                                             std::to_string(block.id) +
-                                            ", which is protected by or is an exception handler");
+                                            ", which is an exception handler");
                     return false;
                 }
                 if (!canResumeBefore(block, static_cast<uint32_t>(iIdx))) {

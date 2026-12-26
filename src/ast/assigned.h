@@ -19,7 +19,8 @@ namespace bronze::ast {
 std::unordered_set<std::string> getAssignedNames(const Node& node);
 std::unordered_set<std::string> getAssignedNames(const std::vector<StmtPtr>& stmts);
 
-// Every name assigned anywhere inside a `try` statement under `stmts`, nested
+// Every name whose value the exception path of a `try` statement under `stmts`
+// may need and an assignment inside that statement may have changed, nested
 // functions excluded. The second half of "which bindings cannot live in SSA": a
 // handler block is entered from an arbitrary point in the protected region, so
 // nothing at IL-construction time knows what such a binding held there, and
@@ -27,12 +28,25 @@ std::unordered_set<std::string> getAssignedNames(const std::vector<StmtPtr>& stm
 // and lowering and inference have one answer to that question, which is the
 // rule `queries.h` states.
 //
-// Over-approximates in the same direction and for the same reason as
-// `getCapturedNames`: it is name-based, so a binding declared INSIDE the try
-// that shares a name with one outside is promoted too. That costs a slot and a
-// load; it can never lose a value.
+// An assignment inside a `try` leaves its name out when no exception path sees
+// the binding:
+//   - it is declared (`let`, `const`, `class`, a loop's head, the catch
+//     parameter) inside the same part of that statement; or
+//   - the statement has no `finally`, its catch clause always leaves
+//     (`catchAlwaysLeaves`) and does not mention the name, so nothing after a
+//     throw reads it.
+// Every `try` between the assignment and the declaration is asked.
+//
+// Name-based like `getCapturedNames`: a name one binding needs is answered for
+// every binding of that name. That costs a slot and a load; it can never lose
+// a value.
 std::unordered_set<std::string> getTryAssignedNames(const std::vector<StmtPtr>& stmts);
 std::unordered_set<std::string> getTryAssignedNames(const std::vector<const Stmt*>& stmts);
+
+// Whether what follows `t` is reached only from the end of its `try` block: no
+// `finally`, and a catch clause that ends in `return` or `throw` with no
+// `break` or `continue` in it.
+bool catchAlwaysLeaves(const TryStmt& t);
 
 // The same question asked of a WHOLE LEXICAL SUBTREE — nested functions, class
 // bodies and their methods included. `getAssignedNames` stops at a function

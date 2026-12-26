@@ -317,6 +317,7 @@ BlockId hoistGuard(il::Function& fn, BlockId tail, const Step& step, const std::
         leave.keyIndex = step.target.kind;
         leave.operands = std::move(state);
         fn.blocks[exit].instructions.push_back(std::move(leave));
+        unprotectLeave(fn, exit);
 
         il::Instruction br;
         br.op = Op::Branch;
@@ -335,6 +336,7 @@ BlockId hoistGuard(il::Function& fn, BlockId tail, const Step& step, const std::
     leave.keyIndex = step.target.kind;
     leave.operands = std::move(state);
     fn.blocks[exit].instructions.push_back(std::move(leave));
+    unprotectLeave(fn, exit);
 
     il::Instruction br;
     br.op = Op::Branch;

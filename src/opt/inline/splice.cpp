@@ -324,8 +324,8 @@ SpliceResult spliceCall(il::Module& module, uint32_t callerIndex, BlockId block,
         jump.target.block = entry;
     }
 
-    // Returns and leaves of the copy. No block is added from here on, so the
-    // ids stay put; instructions are only appended to the block being fixed.
+    // Returns and leaves of the copy. Blocks are only added after these (a
+    // leave taken out of the site's handler), so the ids stay put.
     const auto end = static_cast<BlockId>(caller.blocks.size());
     for (BlockId id = first; id < end; ++id) {
         il::Block& copy = caller.blocks[id];
@@ -355,7 +355,6 @@ SpliceResult spliceCall(il::Module& module, uint32_t callerIndex, BlockId block,
         if (term.op != il::Op::Leave) continue;
         // siteFits: a callee with leaves only at a call with its point after.
         assert(after != nullptr && term.calleeIndex == callee.speculatedFrom);
-        assert(copy.handler == kNoBlock && "an exit block is never protected");
         const il::Instruction leave = std::move(term);
         copy.instructions.pop_back();
         // A speculated `new` passed its instance as `__this` (construct.cpp).
@@ -370,6 +369,8 @@ SpliceResult spliceCall(il::Module& module, uint32_t callerIndex, BlockId block,
             caller.blocks[id].instructions[k].inlineScope = call.inlineScope;
             caller.blocks[id].instructions[k].span = call.span;
         }
+        // The site's handler still catches what the callee's twin throws.
+        unprotectLeave(caller, id);
         ++result.leavesRewritten;
     }
     if (after != nullptr && callee.isSpeculated()) {

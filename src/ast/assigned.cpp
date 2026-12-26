@@ -26,6 +26,15 @@ bool hasDirectUsingDecl(const std::vector<const Stmt*>& stmts) {
     return false;
 }
 
+// A `break` or a `continue` anywhere in the statements walked (a nested
+// function's too, which only costs a slot).
+class JumpFinder final : public detail::IdentVisitor {
+public:
+    bool found = false;
+    void visit(const BreakStmt&) override { found = true; }
+    void visit(const ContinueStmt&) override { found = true; }
+};
+
 // Both queries below are the same walk. `onlyInsideTry` is what separates them:
 // the sizing question ("what does this loop write?") wants every name, and the
 // memory question ("what cannot live in SSA?") wants only the ones a handler
@@ -42,7 +51,7 @@ public:
 
     void record(const std::string& name) {
         if (name.empty() || isShadowed(name)) return;
-        if (!onlyInsideTry_ || tryDepth_ > 0) assigned.insert(name);
+        if (!onlyInsideTry_ || exceptionPathSees(name)) assigned.insert(name);
     }
     // A `var`/`let`/`const` declaration's own initializer, which the rebind
     // question (`getDeeplyReboundNames`) leaves out when it runs once in
@@ -180,12 +189,14 @@ public:
     }
 
     void visit(const BlockStmt& b) override {
+        // A disposal is a handler of the block that declares it, so the block's
+        // own declarations are outside what it protects.
         const bool hasUsing = hasDirectUsingDecl(b.stmts);
-        if (hasUsing) ++tryDepth_;
         ShadowGuard lexical(*this);
-        if (deep_) lexical.add(getLexicalDeclarations(b.stmts));
+        if (scoped()) lexical.add(getLexicalDeclarations(b.stmts));
+        if (hasUsing) tries_.emplace_back();
         for (const auto& s : b.stmts) s->accept(*this);
-        if (hasUsing) --tryDepth_;
+        if (hasUsing) tries_.pop_back();
     }
 
     void visit(const VarDecl& v) override {
@@ -210,12 +221,12 @@ public:
         i.condition->accept(*this);
         {
             ShadowGuard lexical(*this);
-            if (deep_) lexical.add(getLexicalDeclarations(i.thenBody));
+            if (scoped()) lexical.add(getLexicalDeclarations(i.thenBody));
             for (const auto& s : i.thenBody) s->accept(*this);
         }
         {
             ShadowGuard lexical(*this);
-            if (deep_) lexical.add(getLexicalDeclarations(i.elseBody));
+            if (scoped()) lexical.add(getLexicalDeclarations(i.elseBody));
             for (const auto& s : i.elseBody) s->accept(*this);
         }
     }
@@ -225,7 +236,7 @@ public:
         w.condition->accept(*this);
         {
             ShadowGuard lexical(*this);
-            if (deep_) lexical.add(getLexicalDeclarations(w.body));
+            if (scoped()) lexical.add(getLexicalDeclarations(w.body));
             for (const auto& s : w.body) s->accept(*this);
         }
         --loopDepth_;
@@ -235,7 +246,7 @@ public:
         ++loopDepth_;
         {
             ShadowGuard lexical(*this);
-            if (deep_) lexical.add(getLexicalDeclarations(d.body));
+            if (scoped()) lexical.add(getLexicalDeclarations(d.body));
             for (const auto& s : d.body) s->accept(*this);
         }
         d.condition->accept(*this);
@@ -244,20 +255,20 @@ public:
 
     void visit(const ForStmt& f) override {
         const bool hasUsing = hasDirectUsingDecl(f.init);
-        if (hasUsing) ++tryDepth_;
         ShadowGuard initLex(*this);
-        if (deep_) initLex.add(getLexicalDeclarations(f.init));
+        if (scoped()) initLex.add(getLexicalDeclarations(f.init));
+        if (hasUsing) tries_.emplace_back();
         for (const auto& s : f.init) s->accept(*this);
         ++loopDepth_;
         if (f.condition) f.condition->accept(*this);
         if (f.update) f.update->accept(*this);
         {
             ShadowGuard bodyLex(*this);
-            if (deep_) bodyLex.add(getLexicalDeclarations(f.body));
+            if (scoped()) bodyLex.add(getLexicalDeclarations(f.body));
             for (const auto& s : f.body) s->accept(*this);
         }
         --loopDepth_;
-        if (hasUsing) --tryDepth_;
+        if (hasUsing) tries_.pop_back();
     }
 
     void visit(const BreakStmt&) override {}
@@ -271,7 +282,7 @@ public:
     void visit(const SwitchStmt& s) override {
         if (s.discriminant) s.discriminant->accept(*this);
         ShadowGuard switchLex(*this);
-        if (deep_) {
+        if (scoped()) {
             for (const auto& c : s.cases) switchLex.add(getLexicalDeclarations(c.body));
         }
         for (const auto& c : s.cases) {
@@ -300,14 +311,14 @@ public:
         ++loopDepth_;
         recordLoopHead(f.name, f.pattern.get(), f.isConst, f.isLet, f.isVar);
         ShadowGuard headLex(*this);
-        if (deep_ && (f.isLet || f.isConst)) {
+        if (scoped() && (f.isLet || f.isConst)) {
             headLex.add(f.name);
             if (f.pattern) headLex.add(patternBoundNames(*f.pattern));
         }
         if (f.pattern) visitPatternExprs(*f.pattern);
         {
             ShadowGuard bodyLex(*this);
-            if (deep_) bodyLex.add(getLexicalDeclarations(f.body));
+            if (scoped()) bodyLex.add(getLexicalDeclarations(f.body));
             for (const auto& s : f.body) s->accept(*this);
         }
         --loopDepth_;
@@ -315,37 +326,42 @@ public:
     void visit(const ForOfStmt& f) override {
         if (f.iterable) f.iterable->accept(*this);
         const bool hasUsing = f.isUsing || f.isAwaitUsing || hasDirectUsingDecl(f.body);
-        if (hasUsing) ++tryDepth_;
         ++loopDepth_;
-        recordLoopHead(f.name, f.pattern.get(), f.isConst, f.isLet, f.isVar);
         ShadowGuard headLex(*this);
-        if (deep_ && (f.isLet || f.isConst)) {
+        if (scoped() && (f.isLet || f.isConst)) {
             headLex.add(f.name);
             if (f.pattern) headLex.add(patternBoundNames(*f.pattern));
         }
+        if (hasUsing) tries_.emplace_back();
+        recordLoopHead(f.name, f.pattern.get(), f.isConst, f.isLet, f.isVar);
         if (f.pattern) visitPatternExprs(*f.pattern);
         {
             ShadowGuard bodyLex(*this);
-            if (deep_) bodyLex.add(getLexicalDeclarations(f.body));
+            if (scoped()) bodyLex.add(getLexicalDeclarations(f.body));
             for (const auto& s : f.body) s->accept(*this);
         }
         --loopDepth_;
-        if (hasUsing) --tryDepth_;
+        if (hasUsing) tries_.pop_back();
     }
     // All three parts run where the statement is written, and the catch
     // parameter is a binding this statement introduces — so every name it
     // binds is written here, exactly as a for-of head's names are.
     void visit(const TryStmt& t) override {
-        ++tryDepth_;
+        TryFrame frame;
+        if (onlyInsideTry_ && catchAlwaysLeaves(t) && !t.catchPattern) {
+            frame.readsAll = false;
+            frame.reads = getReferencedNames(t.catchBody);
+        }
+        tries_.push_back(std::move(frame));
         {
             ShadowGuard bodyLex(*this);
-            if (deep_) bodyLex.add(getLexicalDeclarations(t.body));
+            if (scoped()) bodyLex.add(getLexicalDeclarations(t.body));
             for (const auto& s : t.body) s->accept(*this);
         }
         {
             ShadowGuard catchLex(*this);
             if (t.hasCatchParam) {
-                if (deep_) {
+                if (scoped()) {
                     if (t.catchPattern) {
                         catchLex.add(patternBoundNames(*t.catchPattern));
                     } else {
@@ -361,15 +377,15 @@ public:
                     }
                 }
             }
-            if (deep_) catchLex.add(getLexicalDeclarations(t.catchBody));
+            if (scoped()) catchLex.add(getLexicalDeclarations(t.catchBody));
             for (const auto& s : t.catchBody) s->accept(*this);
         }
         {
             ShadowGuard finallyLex(*this);
-            if (deep_) finallyLex.add(getLexicalDeclarations(t.finallyBody));
+            if (scoped()) finallyLex.add(getLexicalDeclarations(t.finallyBody));
             for (const auto& s : t.finallyBody) s->accept(*this);
         }
-        --tryDepth_;
+        tries_.pop_back();
     }
     void visit(const ThrowStmt& t) override {
         if (t.value) t.value->accept(*this);
@@ -388,6 +404,10 @@ private:
         explicit ShadowGuard(AssignedVisitor& v) : v_(v) {}
         ~ShadowGuard() {
             for (const std::string& n : added_) {
+                if (v_.onlyInsideTry_) {
+                    v_.declaredAt_[n].pop_back();
+                    continue;
+                }
                 auto it = v_.shadowCount_.find(n);
                 if (it != v_.shadowCount_.end() && --it->second == 0) {
                     v_.shadowCount_.erase(it);
@@ -396,7 +416,11 @@ private:
         }
         void add(const std::string& name) {
             if (name.empty()) return;
-            ++v_.shadowCount_[name];
+            if (v_.onlyInsideTry_) {
+                v_.declaredAt_[name].push_back(v_.tries_.size());
+            } else {
+                ++v_.shadowCount_[name];
+            }
             added_.push_back(name);
         }
         void add(const std::vector<std::string>& names) {
@@ -415,7 +439,34 @@ private:
     const bool onlyInsideTry_;
     const bool deep_ = false;
     const bool skipDeclarations_ = false;
-    int tryDepth_ = 0;
+    // The `try` statements around the node being visited, innermost last, and
+    // which names each one's exception path reads.
+    struct TryFrame {
+        bool readsAll = true;
+        std::unordered_set<std::string> reads;
+    };
+    std::vector<TryFrame> tries_;
+    // For `onlyInsideTry`: how many of those were open where each lexical
+    // binding in scope was declared, innermost last. Those declared outside
+    // every `try` are not listed.
+    std::unordered_map<std::string, std::vector<size_t>> declaredAt_;
+
+    // Whether lexical scopes are being kept: for shadowing, or for what a
+    // `try` holds.
+    bool scoped() const { return deep_ || (onlyInsideTry_ && !tries_.empty()); }
+
+    bool exceptionPathSees(const std::string& name) const {
+        size_t outside = 0;
+        if (auto it = declaredAt_.find(name); it != declaredAt_.end() && !it->second.empty()) {
+            outside = it->second.back();
+        }
+        for (size_t i = outside; i < tries_.size(); ++i) {
+            // `this` is written by `super()` and read without being named.
+            if (tries_[i].readsAll || name == "this" || tries_[i].reads.contains(name)) return true;
+        }
+        return false;
+    }
+
     int loopDepth_ = 0;
     std::unordered_map<std::string, uint32_t> shadowCount_;
     std::unordered_set<std::string> seenTopDecl_;
@@ -470,7 +521,7 @@ private:
                           const std::vector<ClassMethod>& methods) {
         if (superClass) superClass->accept(*this);
         ShadowGuard classGuard(*this);
-        if (deep_) classGuard.add(className);
+        if (scoped()) classGuard.add(className);
         for (const auto& m : methods) {
             if (m.keyExpr) m.keyExpr->accept(*this);
             if (m.init) m.init->accept(*this);
@@ -504,6 +555,15 @@ std::unordered_set<std::string> getAssignedNames(const std::vector<StmtPtr>& stm
         if (s) s->accept(v);
     }
     return v.assigned;
+}
+
+bool catchAlwaysLeaves(const TryStmt& t) {
+    if (t.hasFinally || !t.hasCatch || t.catchBody.empty()) return false;
+    const Stmt* last = t.catchBody.back().get();
+    if (!dynamic_cast<const ReturnStmt*>(last) && !dynamic_cast<const ThrowStmt*>(last)) return false;
+    JumpFinder jumps;
+    for (const auto& s : t.catchBody) s->accept(jumps);
+    return !jumps.found;
 }
 
 std::unordered_set<std::string> getTryAssignedNames(const std::vector<StmtPtr>& stmts) {

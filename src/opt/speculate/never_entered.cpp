@@ -149,7 +149,9 @@ bool Evidence::neverRan(const il::Instruction& inst) const {
     bool armed = false;
     for (uint32_t a = 0; a < il::kSlowSiteArms; ++a) {
         if (!zero(inst.slowSite + a)) return false;
-        armed = armed || slowArmed(inst.slowSite + a);
+        // The slow arm counts what the inline path did not take: with no other
+        // arm (an unbox), a zero is as well a site that ran and never failed.
+        armed = armed || (a != 0 && slowArmed(inst.slowSite + a));
     }
     return armed;
 }
