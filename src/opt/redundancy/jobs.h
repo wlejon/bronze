@@ -49,7 +49,7 @@ bool runValueWalk(JobContext& ctx);
 // `Math.{imul,abs,floor,ceil,min,max}` calls into `math.*` when `module.mathPinned`.
 bool runPinnedMathLowering(JobContext& ctx);
 
-// Before the rounds (part_cold.cpp): a cold arm goes on in a cold copy of the
+// Once the rounds are done (part_cold.cpp): a cold arm goes on in a cold copy of the
 // rest of its iteration, so the fast code is reached from fast code only.
 bool runColdParting(JobContext& ctx);
 

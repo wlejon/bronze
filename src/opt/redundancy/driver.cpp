@@ -77,17 +77,11 @@ std::map<uint32_t, std::vector<uint32_t>> namedResumeIds(const il::Module& modul
     return named;
 }
 
-bool runRedundancyWithAlias(il::Module& module, il::Function& fn, const RedundancyOptions& options,
-                            const redundancy::ModuleAliasInfo* moduleAlias, RedundancyStats* stats) {
-    if (fn.isExternal || fn.blocks.empty()) return false;
-    RedundancyStats local;
-    JobContext ctx{module, fn, options, stats != nullptr ? *stats : local, moduleAlias};
-
-    // Unnamed resume points first: each is a barrier the other jobs stop at.
-    bool any = redundancy::removeUnnamedResumePoints(ctx);
-    if (options.hoistLoops) any |= redundancy::runColdParting(ctx);
+// The jobs in rounds until none changes anything, or the bound.
+bool runRounds(JobContext& ctx) {
+    bool any = false;
     bool lastRoundChanged = false;
-    for (uint32_t round = 0; round < options.maxRounds; ++round) {
+    for (uint32_t round = 0; round < ctx.options.maxRounds; ++round) {
         ++ctx.stats.rounds;
         bool changed = runCleanup(ctx);
         // Last: it is the most expensive job, and the cleanup before it hands
@@ -104,7 +98,26 @@ bool runRedundancyWithAlias(il::Module& module, il::Function& fn, const Redundan
     }
     // The bound cut the rounds short: what the last round's hoisting left
     // behind (the guards it made redundant, empty blocks) still goes.
-    if (lastRoundChanged && options.maxRounds > 0) any |= runCleanup(ctx);
+    if (lastRoundChanged && ctx.options.maxRounds > 0) any |= runCleanup(ctx);
+    return any;
+}
+
+bool runRedundancyWithAlias(il::Module& module, il::Function& fn, const RedundancyOptions& options,
+                            const redundancy::ModuleAliasInfo* moduleAlias, RedundancyStats* stats) {
+    if (fn.isExternal || fn.blocks.empty()) return false;
+    RedundancyStats local;
+    JobContext ctx{module, fn, options, stats != nullptr ? *stats : local, moduleAlias};
+
+    // Unnamed resume points first: each is a barrier the other jobs stop at.
+    bool any = redundancy::removeUnnamedResumePoints(ctx);
+    any |= runRounds(ctx);
+    // Cold arms are parted from what hoisting left: a question asked once
+    // before the loop needs no copy, and the copy's second way round the loop
+    // would keep it from being hoisted at all.
+    if (options.hoistLoops && redundancy::runColdParting(ctx)) {
+        any = true;
+        runRounds(ctx);
+    }
     if (options.hoistLoops) any |= redundancy::optimizeStringCompareChains(ctx);
     return any;
 }
