@@ -330,8 +330,8 @@ double rtExponentiate(double base, double exponent) {
     if (std::abs(base) == 1.0 && std::isinf(exponent)) {
         return std::numeric_limits<double>::quiet_NaN();
     }
-    // fdlibm's pow, as V8 computes it: the platform's differs from it, and
-    // from one platform to the next, in the last bit.
+    // brass's pow, node's bits: the platform's differs from one platform to the
+    // next in the last bit.
     return brass::math::pow_f64(base, exponent);
 }
 

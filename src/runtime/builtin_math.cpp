@@ -417,12 +417,13 @@ thread_local Value g_mathObject = Value::fromUndefined();
 // ones, so every tier answers alike. `sqrt` and `abs` have no kernel because
 // they are single instructions.
 //
-// Every transcendental (sin through atanh, exp, log and its kin, pow, cbrt,
+// Every transcendental (sin through atanh, exp, log and its kin, cbrt,
 // hypot) is brass's math runtime (brass/runtime/fast_trig.hpp): V8's
 // fdlibm-derived ieee754 functions, the same bits on every platform (the
 // platform libms differ in the last bit on a few percent of arguments), with
-// no FP-environment save and restore. (Newer V8s take log, log1p, log2 and pow
-// from llvm-libc, so node can differ from them in the last bit.)
+// no FP-environment save and restore. (Newer V8s take log, log1p and log2 from
+// llvm-libc, so node can differ from them in the last bit.) pow is glibc's
+// algorithm, whose bits node has on x64 Linux.
 
 // Compiled code calls brass's own entry points for sin and cos
 // (brass_sin_f64, brass_cos_f64, and brass_sincos_f64 where brass's
