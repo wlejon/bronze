@@ -362,6 +362,28 @@ public:
     static void release(void* ptr, size_t bytes);
 };
 
+[[noreturn]] void fatalGcInsideNoGcScope();
+
+// RAII guard asserting that no GC allocation or collection may occur while
+// active. Used around raw-pointer critical sections and every C++ helper
+// declared `SymbolRole::NoCollect` so the compiler's non-collecting contract
+// is checked at runtime.
+class NoGcScope {
+public:
+    NoGcScope() noexcept { ++depth_; }
+    ~NoGcScope() noexcept { --depth_; }
+
+    NoGcScope(const NoGcScope&) = delete;
+    NoGcScope& operator=(const NoGcScope&) = delete;
+
+    static void enter() noexcept { ++depth_; }
+    static void leave() noexcept { --depth_; }
+    static bool active() noexcept { return depth_ != 0; }
+
+private:
+    static constinit thread_local uint32_t depth_;
+};
+
 // bronze's view of its collector: one brass::gc::Heap per thread
 // (runtime/rt_state.cpp, rtHeap), generational — a copying young generation
 // over a non-moving mark-region old generation and a large-object space —
@@ -394,6 +416,7 @@ public:
     // collects, so nothing the caller holds moves and it needs no roots to
     // ask: a fast path takes this and leaves a null to the rooted path.
     HeapObjectHeader* tryAllocate(size_t bytes, Tag tag, GcLayout layout = GcLayout::Auto) noexcept {
+        if (NoGcScope::active()) [[unlikely]] fatalGcInsideNoGcScope();
         const size_t total = (sizeof(HeapObjectHeader) + bytes + 7) & ~static_cast<size_t>(7);
         const GcLayout known = layout != GcLayout::Auto ? layout
                                : (tag == Tag::String || tag == Tag::BigInt) ? GcLayout::Leaf : GcLayout::Cell;
@@ -408,6 +431,7 @@ public:
         return header;
     }
     HeapObjectHeader* tryAllocateLeafUninitialized(size_t bytes, Tag tag) noexcept {
+        if (NoGcScope::active()) [[unlikely]] fatalGcInsideNoGcScope();
         const size_t total = (sizeof(HeapObjectHeader) + bytes + 7) & ~static_cast<size_t>(7);
         const brass::gc::LayoutId id =
             gc_detail::g_layoutIds[static_cast<size_t>(GcLayout::Leaf)].load(std::memory_order_relaxed);
@@ -420,6 +444,7 @@ public:
         return header;
     }
     HeapObjectHeader* tryAllocateCellUninitialized(size_t bytes, Tag tag) noexcept {
+        if (NoGcScope::active()) [[unlikely]] fatalGcInsideNoGcScope();
         const size_t total = (sizeof(HeapObjectHeader) + bytes + 7) & ~static_cast<size_t>(7);
         const brass::gc::LayoutId id =
             gc_detail::g_layoutIds[static_cast<size_t>(GcLayout::Cell)].load(std::memory_order_relaxed);
@@ -441,6 +466,7 @@ public:
     // record is `site`; null when neither has room without a collection,
     // and, like tryAllocate, never collects.
     HeapObjectHeader* tryAllocatePretenured(size_t bytes, Tag tag, brass::gc::PretenureSite& site) noexcept {
+        if (NoGcScope::active()) [[unlikely]] fatalGcInsideNoGcScope();
         const size_t total = (sizeof(HeapObjectHeader) + bytes + 7) & ~static_cast<size_t>(7);
         const GcLayout known = (tag == Tag::String || tag == Tag::BigInt) ? GcLayout::Leaf : GcLayout::Cell;
         const brass::gc::LayoutId id =

@@ -7,6 +7,7 @@
 // deducing parameter/return codecs and signatures from C++ member and function
 // pointers at compile time with zero codegen and zero JS wrapper boilerplate.
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -110,320 +111,13 @@ struct FastAbiType<C*> {
     static C* fromAbi(void* p) noexcept { return static_cast<C*>(p); }
 };
 
-// ---- TypeCodec<T> & ArgStorage<T> ------------------------------------------
+}  // namespace detail
+}  // namespace bronze::embed
 
-template <typename T, typename Enable = void>
-struct TypeCodec;
+#include "embed/embed_bind_codec.h"
 
-template <>
-struct TypeCodec<bool> {
-    static bool fromJs(Value v) { return toBool(v); }
-    static Value toJs(bool b) { return fromBool(b); }
-};
-
-template <typename T>
-    requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>)
-struct TypeCodec<T> {
-    static T fromJs(Value v) { return fromDoubleArithmetic<T>(toDouble(v)); }
-    static Value toJs(T x) { return fromDouble(static_cast<double>(x)); }
-};
-
-template <>
-struct TypeCodec<std::string> {
-    static std::string fromJs(Value v) {
-        if (isSymbol(v)) throwTypeError("Cannot convert a Symbol value to a string");
-        if (isObject(v)) throwTypeError("Cannot convert an object to a string");
-        return toUtf8(v);
-    }
-    static Value toJs(const std::string& s) { return fromUtf8(s); }
-};
-
-template <>
-struct TypeCodec<std::string_view> {
-    static Value toJs(std::string_view sv) { return fromUtf8(sv); }
-};
-
-template <>
-struct TypeCodec<const char*> {
-    static Value toJs(const char* s) { return s ? fromUtf8(s) : null(); }
-};
-
-template <>
-struct TypeCodec<Value> {
-    static Value fromJs(Value v) { return v; }
-    static Value toJs(Value v) { return v; }
-};
-
-template <typename U>
-struct TypeCodec<std::optional<U>> {
-    static std::optional<U> fromJs(Value v) {
-        if (isUndefined(v)) return std::nullopt;
-        return TypeCodec<std::remove_cvref_t<U>>::fromJs(v);
-    }
-    static Value toJs(const std::optional<U>& opt) {
-        if (!opt.has_value()) return null();
-        return TypeCodec<std::remove_cvref_t<U>>::toJs(*opt);
-    }
-};
-
-template <typename C>
-    requires HasClassTraits<C>
-struct TypeCodec<C*> {
-    static C* fromJs(Value v) {
-        void* p = ClassTraits<std::remove_cv_t<C>>::hostClass().unwrap(v);
-        if (!p) {
-            throwTypeError(std::string("Expected ") + ClassTraits<std::remove_cv_t<C>>::jsName);
-        }
-        return static_cast<C*>(p);
-    }
-    // Returning raw C* is disallowed to prevent silent ownership mistakes.
-    static Value toJs(C*) {
-        static_assert(DependentFalse<C>::value,
-                      "Return std::unique_ptr<T> (owned) or Borrowed<T> (non-owning) instead of raw T*");
-        return undefined();
-    }
-};
-
-template <typename C>
-    requires HasClassTraits<C>
-struct TypeCodec<std::optional<C*>> {
-    static std::optional<C*> fromJs(Value v) {
-        if (isUndefined(v) || isNull(v)) return std::nullopt;
-        return TypeCodec<C*>::fromJs(v);
-    }
-};
-
-template <typename C>
-    requires HasClassTraits<C>
-struct TypeCodec<Nullable<C>> {
-    static Nullable<C> fromJs(Value v) {
-        if (isUndefined(v) || isNull(v)) return Nullable<C>{nullptr};
-        return Nullable<C>{TypeCodec<C*>::fromJs(v)};
-    }
-};
-
-template <typename C>
-    requires HasClassTraits<C>
-struct TypeCodec<std::unique_ptr<C>> {
-    static Value toJs(std::unique_ptr<C> ptr) {
-        if (!ptr) return null();
-        return ClassTraits<std::remove_cv_t<C>>::hostClass().createInstance(std::move(ptr));
-    }
-};
-
-template <typename C>
-    requires HasClassTraits<C>
-struct TypeCodec<Borrowed<C>> {
-    static Value toJs(Borrowed<C> b) {
-        if (!b.ptr) return null();
-        return ClassTraits<std::remove_cv_t<C>>::hostClass().make(
-            const_cast<void*>(static_cast<const void*>(b.ptr)), nullptr);
-    }
-};
-
-// Stack-lived storage for decoded arguments. Performing allocating conversions
-// (such as toUtf8) during tuple construction while keeping TypedArray Values on
-// the stack until get() ensures no moving GC can invalidate span data pointers.
-template <typename Param>
-struct ArgStorage {
-    using Decayed = std::remove_cvref_t<Param>;
-    Decayed val;
-
-    explicit ArgStorage(Value v) : val(TypeCodec<Decayed>::fromJs(v)) {}
-    Param get() { return val; }
-};
-
-template <>
-struct ArgStorage<std::string_view> {
-    std::string buf;
-
-    explicit ArgStorage(Value v) : buf(TypeCodec<std::string>::fromJs(v)) {}
-    std::string_view get() const noexcept { return buf; }
-};
-
-template <>
-struct ArgStorage<const char*> {
-    std::string buf;
-
-    explicit ArgStorage(Value v) : buf(TypeCodec<std::string>::fromJs(v)) {}
-    const char* get() const noexcept { return buf.c_str(); }
-};
-
-template <typename Elem>
-    requires requires { TypedArrayElementKind<std::remove_const_t<Elem>>::value; }
-struct ArgStorage<std::span<const Elem>> {
-    Value arrVal;
-
-    explicit ArgStorage(Value v) : arrVal(v) {
-        TypedArrayInfo info = typedArrayInfo(v);
-        if (!info.data || info.elementKind != TypedArrayElementKind<std::remove_const_t<Elem>>::value) {
-            throwTypeError("Invalid TypedArray argument");
-        }
-    }
-    std::span<const Elem> get() const noexcept {
-        TypedArrayInfo info = typedArrayInfo(arrVal);
-        return std::span<const Elem>(reinterpret_cast<const Elem*>(info.data), info.elementCount);
-    }
-};
-
-template <typename ListT, typename ElemT, ElementKind ExactKind,
-          bool (*SlowDecode)(Value, ElemT*, size_t, std::vector<ElemT>&, ListT&)>
-struct NumericListArgStorage {
-    static constexpr size_t kInlineCap = 64;
-    Persistent directRef;
-    bool isDirect = false;
-    bool hasDecoded = false;
-    bool useOverflow = false;
-    size_t decodedCount = 0;
-    ElemT inlineBuf[kInlineCap]{};
-    std::vector<ElemT> overflow;
-
-    explicit NumericListArgStorage(Value v) {
-        TypedArrayInfo info = typedArrayInfo(v);
-        if (info.data && info.elementKind == ExactKind) {
-            directRef.set(v);
-            isDirect = true;
-            return;
-        }
-        ListT tmp{};
-        if (SlowDecode(v, inlineBuf, kInlineCap, overflow, tmp)) {
-            hasDecoded = true;
-            decodedCount = tmp.count;
-            useOverflow = !overflow.empty();
-        }
-    }
-
-    ListT get() const noexcept {
-        if (isDirect) {
-            return FastAbiType<ListT>::fromAbi(directRef.get().rawBits());
-        }
-        if (!hasDecoded) return {};
-        return ListT{useOverflow ? overflow.data() : inlineBuf, decodedCount};
-    }
-};
-
-template <>
-struct ArgStorage<Float32List>
-    : NumericListArgStorage<Float32List, float, elements::Float32, &decodeFloat32ListSlow> {
-    using NumericListArgStorage::NumericListArgStorage;
-};
-
-template <>
-struct ArgStorage<Float64List>
-    : NumericListArgStorage<Float64List, double, elements::Float64, &decodeFloat64ListSlow> {
-    using NumericListArgStorage::NumericListArgStorage;
-};
-
-template <>
-struct ArgStorage<Int32List>
-    : NumericListArgStorage<Int32List, int32_t, elements::Int32, &decodeInt32ListSlow> {
-    using NumericListArgStorage::NumericListArgStorage;
-};
-
-template <>
-struct ArgStorage<Uint32List>
-    : NumericListArgStorage<Uint32List, uint32_t, elements::Uint32, &decodeUint32ListSlow> {
-    using NumericListArgStorage::NumericListArgStorage;
-};
-
-template <>
-struct ArgStorage<Uint8List>
-    : NumericListArgStorage<Uint8List, uint8_t, elements::Uint8, &decodeUint8ListSlow> {
-    using NumericListArgStorage::NumericListArgStorage;
-};
-
-template <typename ListT, ElementKind ExactKind>
-struct MutableTypedListArgStorage {
-    Persistent ref;
-    bool valid = false;
-
-    explicit MutableTypedListArgStorage(Value v) {
-        TypedArrayInfo info = typedArrayInfo(v);
-        if (info.data && info.elementKind == ExactKind) {
-            ref.set(v);
-            valid = true;
-        }
-    }
-
-    ListT get() const noexcept {
-        if (!valid) return {};
-        return FastAbiType<ListT>::fromAbi(ref.get().rawBits());
-    }
-};
-
-template <>
-struct ArgStorage<MutableFloat32List> : MutableTypedListArgStorage<MutableFloat32List, elements::Float32> {
-    using MutableTypedListArgStorage::MutableTypedListArgStorage;
-};
-
-template <>
-struct ArgStorage<MutableFloat64List> : MutableTypedListArgStorage<MutableFloat64List, elements::Float64> {
-    using MutableTypedListArgStorage::MutableTypedListArgStorage;
-};
-
-template <>
-struct ArgStorage<MutableInt32List> : MutableTypedListArgStorage<MutableInt32List, elements::Int32> {
-    using MutableTypedListArgStorage::MutableTypedListArgStorage;
-};
-
-template <>
-struct ArgStorage<MutableUint32List> : MutableTypedListArgStorage<MutableUint32List, elements::Uint32> {
-    using MutableTypedListArgStorage::MutableTypedListArgStorage;
-};
-
-template <>
-struct ArgStorage<MutableUint8List> : MutableTypedListArgStorage<MutableUint8List, elements::Uint8> {
-    using MutableTypedListArgStorage::MutableTypedListArgStorage;
-};
-
-template <>
-struct ArgStorage<BufferView> {
-    Persistent ref;
-    bool valid = false;
-
-    explicit ArgStorage(Value v) {
-        if (decodeBufferView(v)) {
-            ref.set(v);
-            valid = true;
-        }
-    }
-
-    BufferView get() const noexcept {
-        if (!valid) return {};
-        return decodeBufferView(ref.get());
-    }
-};
-
-template <>
-struct ArgStorage<MutableBufferView> {
-    Persistent ref;
-    bool valid = false;
-
-    explicit ArgStorage(Value v) {
-        if (decodeMutableBufferView(v)) {
-            ref.set(v);
-            valid = true;
-        }
-    }
-
-    MutableBufferView get() const noexcept {
-        if (!valid) return {};
-        return decodeMutableBufferView(ref.get());
-    }
-};
-
-template <typename U>
-struct ArgStorage<std::optional<U>> {
-    std::optional<ArgStorage<U>> inner;
-
-    explicit ArgStorage(Value v) {
-        if (!isUndefined(v)) inner.emplace(v);
-    }
-    std::optional<U> get() {
-        if (!inner.has_value()) return std::nullopt;
-        return inner->get();
-    }
-};
+namespace bronze::embed {
+namespace detail {
 
 // ---- MSVC-safe exception bridge --------------------------------------------
 // Never allocate or call throwError/throwOutOfMemory inside a catch block:
@@ -504,57 +198,105 @@ consteval uint32_t leadingRequiredCount() {
     }
 }
 
-template <bool RequireAllArgs, typename ParamsTuple, size_t... Is>
-auto decodeArgs(uint32_t argc, const uint64_t* argv, std::index_sequence<Is...>) {
-    if constexpr (sizeof...(Is) == 0) {
-        (void)argc;
-        (void)argv;
-        return std::tuple<>{};
-    } else {
-        auto checkedAt = [argc, argv]<size_t I>() -> Value {
-            Value v = I < argc ? Value::fromRawBits(argv[I]) : undefined();
-            if constexpr (RequireAllArgs && !kIsOptional<std::tuple_element_t<I, ParamsTuple>>) {
-                if (I >= argc || isUndefined(v)) {
-                    throwTypeError("Missing required argument " + std::to_string(I + 1));
-                }
-            }
-            return v;
-        };
-        return std::tuple<ArgStorage<std::tuple_element_t<Is, ParamsTuple>>...>(
-            checkedAt.template operator()<Is>()...);
+// Strictly left-to-right argument storage (member declaration order is
+// guaranteed by C++, unlike std::tuple on libstdc++ which constructs in
+// reverse order). Incoming JS arguments are rooted in Persistent slots before
+// decoding so earlier argument coercions never leave later arguments stale.
+template <typename... Args>
+struct OrderedArgs {
+    template <typename Getter>
+    explicit OrderedArgs(Getter&&) {}
+    template <typename Fn, typename... Acc>
+    decltype(auto) apply(Fn&& fn, Acc&&... acc) {
+        return std::forward<Fn>(fn)(std::forward<Acc>(acc)...);
     }
+};
+
+template <typename First, typename... Rest>
+struct OrderedArgs<First, Rest...> {
+    ArgStorage<std::remove_cvref_t<First>> head;
+    OrderedArgs<Rest...> tail;
+
+    template <typename Getter>
+    explicit OrderedArgs(Getter&& get)
+        : head(get.template operator()<0>()),
+          tail([&]<size_t I>() -> Value { return get.template operator()<I + 1>(); }) {}
+
+    template <typename Fn, typename... Acc>
+    decltype(auto) apply(Fn&& fn, Acc&&... acc) {
+        return tail.apply(std::forward<Fn>(fn), std::forward<Acc>(acc)..., head.get());
+    }
+};
+
+template <typename ParamsTuple>
+struct OrderedArgsFor;
+template <typename... Args>
+struct OrderedArgsFor<std::tuple<Args...>> {
+    using Type = OrderedArgs<Args...>;
+};
+
+template <size_t N>
+auto rootArgSlots(uint32_t argc, const uint64_t* argv) {
+    std::array<Persistent, N> slots;
+    for (size_t i = 0; i < (argc < N ? argc : N); ++i) slots[i].set(Value::fromRawBits(argv[i]));
+    return slots;
+}
+
+template <size_t N>
+auto rootArgSlots(std::span<const Value> args) {
+    std::array<Persistent, N> slots;
+    for (size_t i = 0; i < (args.size() < N ? args.size() : N); ++i) slots[i].set(args[i]);
+    return slots;
+}
+
+template <bool RequireAllArgs, typename ParamsTuple, size_t N>
+auto decodeRootedArgs(size_t argc, const std::array<Persistent, N>& rooted) {
+    return typename OrderedArgsFor<ParamsTuple>::Type([&]<size_t I>() -> Value {
+        Value v = I < argc ? rooted[I].get() : undefined();
+        if constexpr (RequireAllArgs && !kIsOptional<std::tuple_element_t<I, ParamsTuple>>) {
+            if (I >= argc || isUndefined(v)) {
+                throwTypeError("Missing required argument " + std::to_string(I + 1));
+            }
+        }
+        return v;
+    });
 }
 
 template <typename R, typename CallFn>
-uint64_t encodeReturn(CallFn&& call) {
+Value encodeReturn(CallFn&& call) {
     if constexpr (std::is_void_v<R>) {
         std::forward<CallFn>(call)();
-        return undefined().rawBits();
+        return undefined();
     } else {
-        return TypeCodec<std::remove_cvref_t<R>>::toJs(std::forward<CallFn>(call)()).rawBits();
+        return TypeCodec<std::remove_cvref_t<R>>::toJs(std::forward<CallFn>(call)());
     }
 }
 
-inline std::span<const Value> argSpan(uint32_t argc, const uint64_t* argv) {
-    static_assert(sizeof(Value) == sizeof(uint64_t) && std::is_trivially_copyable_v<Value>);
-    return {reinterpret_cast<const Value*>(argv), argc};
+template <auto FnPtr, typename ParamsTuple, size_t N, typename CallFn>
+uint64_t callWatchedRooted(uint32_t argc, const std::array<Persistent, N>& rooted, CallFn&& call) {
+    if constexpr (kTakesValue<ParamsTuple>) {
+        Value watched[N ? N : 1];
+        const size_t n = argc < N ? argc : N;
+        for (size_t i = 0; i < n; ++i) watched[i] = rooted[i].get();
+        return watchBound<FnPtr>(std::span<const Value>(watched, n), std::forward<CallFn>(call)).rawBits();
+    } else {
+        (void)argc;
+        (void)rooted;
+        return std::forward<CallFn>(call)().rawBits();
+    }
 }
 
 template <auto FnPtr, bool RequireAllArgs>
 uint64_t freeFnThunk(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     using Traits = FnTraits<decltype(FnPtr)>;
     return invokeGuarded<Traits::isNoexcept>([&]() -> uint64_t {
-        auto args = decodeArgs<RequireAllArgs, typename Traits::Params>(
-            argc, argv, std::make_index_sequence<Traits::arity>{});
-        const auto call = [&]() {
+        auto rooted = rootArgSlots<Traits::arity>(argc, argv);
+        auto args = decodeRootedArgs<RequireAllArgs, typename Traits::Params, Traits::arity>(argc, rooted);
+        return callWatchedRooted<FnPtr, typename Traits::Params, Traits::arity>(argc, rooted, [&]() -> Value {
             return encodeReturn<typename Traits::Return>([&]() {
-                return std::apply(
-                    [](auto&... a) { return (*FnPtr)(a.get()...); },
-                    args);
+                return args.apply([](auto&&... a) { return (*FnPtr)(std::forward<decltype(a)>(a)...); });
             });
-        };
-        if constexpr (kTakesValue<typename Traits::Params>) return watchBound<FnPtr>(argSpan(argc, argv), call);
-        else return call();
+        });
     });
 }
 
@@ -565,19 +307,13 @@ template <HostClass* P> inline constexpr bool kIsNonNullHostClassPtr = IsNonNull
 template <typename T, HostClass* HcPtr>
 T* unwrapSelf(uint64_t thisBits) {
     HostClass& hc = []() -> HostClass& {
-        if constexpr (kIsNonNullHostClassPtr<HcPtr>) {
-            return *HcPtr;
-        } else {
-            return ClassTraits<T>::hostClass();
-        }
+        if constexpr (kIsNonNullHostClassPtr<HcPtr>) return *HcPtr;
+        else return ClassTraits<T>::hostClass();
     }();
     void* p = hc.unwrap(Value::fromRawBits(thisBits));
     if (!p) {
-        if constexpr (HasClassTraits<T>) {
-            throwTypeError(std::string("Illegal invocation on ") + ClassTraits<T>::jsName);
-        } else {
-            throwTypeError("Illegal invocation");
-        }
+        if constexpr (HasClassTraits<T>) throwTypeError(std::string("Illegal invocation on ") + ClassTraits<T>::jsName);
+        else throwTypeError("Illegal invocation");
     }
     return static_cast<T*>(p);
 }
@@ -585,52 +321,46 @@ T* unwrapSelf(uint64_t thisBits) {
 template <typename T, HostClass* HcPtr, auto MethodPtr, bool RequireAllArgs>
 uint64_t methodThunk(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     using Traits = FnTraits<decltype(MethodPtr)>;
-    static_assert(std::is_base_of_v<typename Traits::Class, T>,
-                  "Method does not belong to bound class");
+    static_assert(std::is_base_of_v<typename Traits::Class, T>, "Method does not belong to bound class");
     return invokeGuarded<Traits::isNoexcept>([&]() -> uint64_t {
-        volatile uint64_t keepThis = thisBits;
+        Persistent keepThis(Value::fromRawBits(thisBits));
         T* self = unwrapSelf<T, HcPtr>(thisBits);
-        auto args = decodeArgs<RequireAllArgs, typename Traits::Params>(
-            argc, argv, std::make_index_sequence<Traits::arity>{});
-        const auto call = [&]() {
+        auto rooted = rootArgSlots<Traits::arity>(argc, argv);
+        auto args = decodeRootedArgs<RequireAllArgs, typename Traits::Params, Traits::arity>(argc, rooted);
+        return callWatchedRooted<MethodPtr, typename Traits::Params, Traits::arity>(argc, rooted, [&]() -> Value {
             return encodeReturn<typename Traits::Return>([&]() {
-                return std::apply(
-                    [self](auto&... a) { return (self->*MethodPtr)(a.get()...); },
-                    args);
+                return args.apply(
+                    [self](auto&&... a) { return (self->*MethodPtr)(std::forward<decltype(a)>(a)...); });
             });
-        };
-        uint64_t ret;
-        if constexpr (kTakesValue<typename Traits::Params>) ret = watchBound<MethodPtr>(argSpan(argc, argv), call);
-        else ret = call();
-        (void)keepThis;
-        return ret;
+        });
     });
 }
 
 template <typename T, HostClass* HcPtr, auto FieldPtr>
 uint64_t fieldGetThunk(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     using FTraits = MemberFieldTraits<decltype(FieldPtr)>;
-    static_assert(std::is_base_of_v<typename FTraits::Class, T>,
-                  "Field does not belong to bound class");
+    using Decayed = std::remove_cvref_t<typename FTraits::Value>;
+    static_assert(std::is_base_of_v<typename FTraits::Class, T>, "Field does not belong to bound class");
     return invokeGuarded<false>([&]() -> uint64_t {
-        T* self = unwrapSelf<T, HcPtr>(thisBits);
-        return TypeCodec<std::remove_cvref_t<typename FTraits::Value>>::toJs(self->*FieldPtr)
-            .rawBits();
+        if constexpr (!std::is_arithmetic_v<Decayed>) {
+            Persistent keepThis(Value::fromRawBits(thisBits));
+            return TypeCodec<Decayed>::toJs(unwrapSelf<T, HcPtr>(thisBits)->*FieldPtr).rawBits();
+        } else {
+            return TypeCodec<Decayed>::toJs(unwrapSelf<T, HcPtr>(thisBits)->*FieldPtr).rawBits();
+        }
     });
 }
 
 template <typename T, HostClass* HcPtr, auto FieldPtr>
 uint64_t fieldSetThunk(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     using FTraits = MemberFieldTraits<decltype(FieldPtr)>;
-    static_assert(std::is_base_of_v<typename FTraits::Class, T>,
-                  "Field does not belong to bound class");
+    static_assert(std::is_base_of_v<typename FTraits::Class, T>, "Field does not belong to bound class");
     return invokeGuarded<false>([&]() -> uint64_t {
-        volatile uint64_t keepThis = thisBits;
+        Persistent keepThis(Value::fromRawBits(thisBits));
         T* self = unwrapSelf<T, HcPtr>(thisBits);
-        Value v = argc > 0 ? Value::fromRawBits(argv[0]) : undefined();
-        ArgStorage<typename FTraits::Value> decoded(v);
+        ArgStorage<std::remove_cvref_t<typename FTraits::Value>> decoded(
+            argc > 0 ? Value::fromRawBits(argv[0]) : undefined());
         self->*FieldPtr = decoded.get();
-        (void)keepThis;
         return undefined().rawBits();
     });
 }
@@ -638,27 +368,9 @@ uint64_t fieldSetThunk(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
 template <typename T, typename... Args>
 Value constructInstance(HostClass& hc, std::span<const Value> args) {
     return Value::fromRawBits(invokeGuarded<false>([&]() -> uint64_t {
-        uint64_t rawArgs[kFastInlineArgs];
-        std::vector<Persistent> rootedArgs;
-        std::vector<uint64_t> heapArgs;
-        const uint64_t* argv = nullptr;
-        if (args.size() <= kFastInlineArgs) {
-            for (size_t i = 0; i < args.size(); ++i) rawArgs[i] = args[i].rawBits();
-            argv = rawArgs;
-        } else {
-            rootedArgs.reserve(args.size());
-            heapArgs.resize(args.size());
-            for (size_t i = 0; i < args.size(); ++i) {
-                rootedArgs.emplace_back(args[i]);
-                heapArgs[i] = args[i].rawBits();
-            }
-            argv = heapArgs.data();
-        }
-        auto decoded = decodeArgs<false, std::tuple<Args...>>(
-            static_cast<uint32_t>(args.size()), argv, std::index_sequence_for<Args...>{});
-        auto inst = std::apply(
-            [](auto&... a) { return std::make_unique<T>(a.get()...); },
-            decoded);
+        auto rooted = rootArgSlots<sizeof...(Args)>(args);
+        auto decoded = decodeRootedArgs<false, std::tuple<Args...>, sizeof...(Args)>(args.size(), rooted);
+        auto inst = decoded.apply([](auto&&... a) { return std::make_unique<T>(std::forward<decltype(a)>(a)...); });
         return hc.createInstance(std::move(inst)).rawBits();
     }));
 }

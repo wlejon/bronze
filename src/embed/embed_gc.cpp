@@ -18,6 +18,7 @@
 #include "runtime/dictionary.h"
 #include "runtime/external_store.h"
 #include "runtime/fn.h"
+#include "runtime/gc.h"
 #include "runtime/heap.h"
 #include "runtime/heap_trace.h"
 #include "runtime/object.h"
@@ -29,19 +30,35 @@
 
 namespace bronze::embed {
 
-bool startGcCycle() { return runtime::rtHeap().gc().start_marking(); }
+bool startGcCycle() {
+    if (NoGcScope::active()) [[unlikely]] fatalGcInsideNoGcScope();
+    return runtime::rtHeap().gc().start_marking();
+}
 
-bool gcMarkSlice(uint64_t budgetNs) { return runtime::rtHeap().gc().mark_slice(budgetNs); }
+bool gcMarkSlice(uint64_t budgetNs) {
+    if (NoGcScope::active()) [[unlikely]] fatalGcInsideNoGcScope();
+    return runtime::rtHeap().gc().mark_slice(budgetNs);
+}
 
-void finishGcCycle() { runtime::rtHeap().gc().finish_marking(); }
+void finishGcCycle() {
+    if (NoGcScope::active()) [[unlikely]] fatalGcInsideNoGcScope();
+    runtime::rtHeap().gc().finish_marking();
+}
 
-bool gcSweepSlice(uint64_t budgetNs) { return runtime::rtHeap().gc().sweep_slice(budgetNs); }
+bool gcSweepSlice(uint64_t budgetNs) {
+    if (NoGcScope::active()) [[unlikely]] fatalGcInsideNoGcScope();
+    return runtime::rtHeap().gc().sweep_slice(budgetNs);
+}
 
 unsigned startGcHelperThreads() { return runtime::rtHeap().gc().start_helper_threads(); }
 
 void deferExternalPressure(bool defer) { runtime::rtDeferExternalPressure(defer); }
 
 bool takeExternalPressure() { return runtime::rtTakeExternalPressure(); }
+
+void enterNoGcScope() noexcept { NoGcScope::enter(); }
+
+void leaveNoGcScope() noexcept { NoGcScope::leave(); }
 
 namespace {
 

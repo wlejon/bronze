@@ -108,25 +108,6 @@ int shadowStackLocalIndex() noexcept;
 // sampler charged it 0.93 % of the `many_meshes` frame for what is a TLS read
 // and a null test.
 [[noreturn]] void fatalNoRootFrame();
-[[noreturn]] void fatalGcInsideNoGcScope();
-
-// RAII guard asserting that no GC allocation or collection may occur while
-// active. Used around raw-pointer critical sections and every C++ helper
-// declared `SymbolRole::NoCollect` so the compiler's non-collecting contract
-// is checked at runtime.
-class NoGcScope {
-public:
-    NoGcScope() noexcept { ++depth_; }
-    ~NoGcScope() noexcept { --depth_; }
-
-    NoGcScope(const NoGcScope&) = delete;
-    NoGcScope& operator=(const NoGcScope&) = delete;
-
-    static bool active() noexcept { return depth_ != 0; }
-
-private:
-    static constinit thread_local uint32_t depth_;
-};
 
 template <typename T>
 struct RootedTraits {

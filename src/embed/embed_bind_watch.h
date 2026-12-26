@@ -55,6 +55,33 @@ auto watchBound(std::span<const Value> args, Call&& call) -> decltype(call()) {
     using Bare = std::remove_reference_t<Call>;
     if constexpr (std::is_void_v<R>) {
         callBoundWatched(name, args, [](void* p) { (*static_cast<Bare*>(p))(); }, &call);
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<R>, Value>) {
+        // Root the returned Value across UnreadOptionHandler callbacks, which
+        // may allocate or trigger moving GC after `call()` finishes.
+        struct State {
+            Bare* call;
+            Persistent result;
+        } state{&call, Persistent{}};
+        callBoundWatched(name, args, [](void* p) {
+            auto* s = static_cast<State*>(p);
+            s->result.set((*s->call)());
+        }, &state);
+        return state.result.get();
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<R>, std::optional<Value>>) {
+        struct State {
+            Bare* call;
+            Persistent result;
+            bool hasValue = false;
+        } state{&call, Persistent{}, false};
+        callBoundWatched(name, args, [](void* p) {
+            auto* s = static_cast<State*>(p);
+            std::optional<Value> out = (*s->call)();
+            if (out.has_value()) {
+                s->result.set(*out);
+                s->hasValue = true;
+            }
+        }, &state);
+        return state.hasValue ? std::optional<Value>(state.result.get()) : std::nullopt;
     } else {
         struct State {
             Bare* call;

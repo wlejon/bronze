@@ -32,8 +32,24 @@ namespace bronze::embed {
 BRONZE_EMBED_API void registerHostFastCallee(const abi::HostFastDesc& desc);
 BRONZE_EMBED_API bool lookupHostFastDesc(std::string_view key, abi::HostFastDesc& out);
 BRONZE_EMBED_API uint64_t lookupHostBrandByName(std::string_view className);
+BRONZE_EMBED_API void enterNoGcScope() noexcept;
+BRONZE_EMBED_API void leaveNoGcScope() noexcept;
 
 namespace detail {
+
+struct NoGcGuard {
+    NoGcGuard() noexcept { enterNoGcScope(); }
+    ~NoGcGuard() noexcept { leaveNoGcScope(); }
+    NoGcGuard(const NoGcGuard&) = delete;
+    NoGcGuard& operator=(const NoGcGuard&) = delete;
+};
+
+// A fast callee may only be tagged SymbolRole::NoCollect (omitting JIT GC stack
+// maps at its call site) if it is noexcept AND neither accepts nor returns a JS
+// Value (which could allocate or invoke unread-option watch callbacks).
+template <typename Params, typename R, bool IsNoexcept>
+inline constexpr bool kIsNoCollectLeaf =
+    IsNoexcept && !kTakesValue<Params> && !kIsValueArg<R>;
 
 template <typename T>
 struct FnTraits;
@@ -261,6 +277,7 @@ struct FastParamsSupported<std::tuple<Args...>, IsNoexcept> {
     static constexpr bool value =
         (sizeof...(Args) <= abi::kMaxHostFastParams) &&
         ((FastAbiType<std::remove_cvref_t<Args>>::supported &&
+          (!std::is_reference_v<Args> || !kIsValueArg<Args>) &&
           (!FastAbiType<std::remove_cvref_t<Args>>::requiresNoexceptLeaf || IsNoexcept)) && ...);
 };
 
@@ -299,20 +316,20 @@ auto invokeFastGuarded(Fn&& fn) -> typename FastAbiType<R>::Abi {
     }
 }
 
-template <typename Abi>
+template <typename Param, typename Abi>
 Value asWatched(Abi bits) {
-    if constexpr (std::is_same_v<Abi, uint64_t>) return Value::fromRawBits(bits);
+    if constexpr (kIsValueArg<Param>) return Value::fromRawBits(bits);
     else return Value::fromUndefined();
 }
 
 /// A typed call, watched for options it leaves unread when it takes a Value.
-template <auto Fn, typename Params, typename R, typename Call, typename... Abi>
-decltype(auto) watchFast(Call& call, [[maybe_unused]] Abi... args) {
-    if constexpr (!kTakesValue<Params> || !(std::is_void_v<R> || std::is_default_constructible_v<R>)) {
+template <auto Fn, typename R, typename Call, typename... Params, typename... Abi>
+decltype(auto) watchFast(Call& call, std::tuple<Params...>*, [[maybe_unused]] Abi... args) {
+    if constexpr (!kTakesValue<std::tuple<Params...>> || !(std::is_void_v<R> || std::is_default_constructible_v<R>)) {
         return call();
     } else {
-        // A word for each argument: only a JsValue's is a Value's bits.
-        const Value given[] = {asWatched<Abi>(args)...};
+        // A word for each argument: only Value/optional<Value> parameters carry JS bits.
+        const Value given[] = {asWatched<Params>(args)...};
         return watchBound<Fn>(given, [&]() -> R { return call(); });
     }
 }
@@ -325,15 +342,21 @@ struct FastFreeThunkBuilder<FnPtr, std::tuple<Args...>> {
     using Traits = FnTraits<decltype(FnPtr)>;
     using R = std::remove_cvref_t<typename Traits::Return>;
     using RetAbi = typename FastAbiType<R>::Abi;
+    static constexpr bool kNoCollect = kIsNoCollectLeaf<std::tuple<Args...>, R, Traits::isNoexcept>;
 
     static RetAbi thunk(typename FastAbiType<std::remove_cvref_t<Args>>::Abi... args) {
         return invokeFastGuarded<Traits::isNoexcept, R>([&]() -> decltype(auto) {
-            // std::invoke, not FnPtr(...): MSVC rejects a call through a
-            // function-pointer template parameter inside this lambda (C2102).
-            const auto call = [&]() -> decltype(auto) {
+            if constexpr (kNoCollect) {
+                NoGcGuard guard;
                 return std::invoke(FnPtr, FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
-            };
-            return watchFast<FnPtr, std::tuple<Args...>, R>(call, args...);
+            } else {
+                // std::invoke, not FnPtr(...): MSVC rejects a call through a
+                // function-pointer template parameter inside this lambda (C2102).
+                const auto call = [&]() -> decltype(auto) {
+                    return std::invoke(FnPtr, FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
+                };
+                return watchFast<FnPtr, R>(call, static_cast<std::tuple<Args...>*>(nullptr), args...);
+            }
         });
     }
 };
@@ -346,14 +369,20 @@ struct FastMethodThunkBuilder<T, MethodPtr, std::tuple<Args...>> {
     using Traits = FnTraits<decltype(MethodPtr)>;
     using R = std::remove_cvref_t<typename Traits::Return>;
     using RetAbi = typename FastAbiType<R>::Abi;
+    static constexpr bool kNoCollect = kIsNoCollectLeaf<std::tuple<Args...>, R, Traits::isNoexcept>;
 
     static RetAbi thunk(void* selfRaw, typename FastAbiType<std::remove_cvref_t<Args>>::Abi... args) {
         auto* self = static_cast<typename Traits::Class*>(static_cast<T*>(selfRaw));
         return invokeFastGuarded<Traits::isNoexcept, R>([&]() -> decltype(auto) {
-            const auto call = [&]() -> decltype(auto) {
+            if constexpr (kNoCollect) {
+                NoGcGuard guard;
                 return std::invoke(MethodPtr, self, FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
-            };
-            return watchFast<MethodPtr, std::tuple<Args...>, R>(call, args...);
+            } else {
+                const auto call = [&]() -> decltype(auto) {
+                    return std::invoke(MethodPtr, self, FastAbiType<std::remove_cvref_t<Args>>::fromAbi(args)...);
+                };
+                return watchFast<MethodPtr, R>(call, static_cast<std::tuple<Args...>*>(nullptr), args...);
+            }
         });
     }
 };
@@ -364,9 +393,11 @@ struct FastFieldThunks {
     using Abi = typename FastAbiType<M>::Abi;
 
     static Abi get(void* selfRaw) noexcept {
+        NoGcGuard guard;
         return FastAbiType<M>::toAbi(static_cast<T*>(selfRaw)->*FieldPtr);
     }
     static void set(void* selfRaw, Abi v) noexcept {
+        NoGcGuard guard;
         static_cast<T*>(selfRaw)->*FieldPtr = FastAbiType<M>::fromAbi(v);
     }
 };
@@ -397,8 +428,9 @@ void tryRegisterFastFree(std::string_view nsName, const char* memberName, const 
     using Traits = FnTraits<decltype(FnPtr)>;
     using R = std::remove_cvref_t<typename Traits::Return>;
     using Params = typename Traits::Params;
+    constexpr bool kNoCollect = kIsNoCollectLeaf<Params, R, Traits::isNoexcept>;
     if constexpr (FastAbiType<R>::supported && !FastAbiType<R>::requiresNoexceptLeaf &&
-                  !FastAbiType<R>::paramOnly && FastParamsSupported<Params, Traits::isNoexcept>::value) {
+                  !FastAbiType<R>::paramOnly && FastParamsSupported<Params, kNoCollect>::value) {
         abi::HostFastDesc desc;
         desc.key = std::string("host:") + std::string(nsName) + "." + memberName + "#" + kindTag;
         desc.hasReceiver = false;
@@ -408,7 +440,7 @@ void tryRegisterFastFree(std::string_view nsName, const char* memberName, const 
             if (desc.paramTypes[i] == abi::HostFastType::HostPtr && desc.paramClasses[i].empty()) return;
         }
         desc.requiredArity = RequireAllArgs ? desc.paramCount : 0;
-        desc.isNoexceptLeaf = Traits::isNoexcept;
+        desc.isNoexceptLeaf = kNoCollect;
         desc.fastFnPtr = reinterpret_cast<void*>(&FastFreeThunkBuilder<FnPtr, Params>::thunk);
         desc.genericCodePtr = reinterpret_cast<const void*>(genericCode);
         desc.signature = abi::formatHostFastSignature(desc);
@@ -423,8 +455,9 @@ void tryRegisterFastMethod(const HostClass& hc, const char* className, const cha
     using Traits = FnTraits<decltype(MethodPtr)>;
     using R = std::remove_cvref_t<typename Traits::Return>;
     using Params = typename Traits::Params;
+    constexpr bool kNoCollect = kIsNoCollectLeaf<Params, R, Traits::isNoexcept>;
     if constexpr (FastAbiType<R>::supported && !FastAbiType<R>::requiresNoexceptLeaf &&
-                  !FastAbiType<R>::paramOnly && FastParamsSupported<Params, Traits::isNoexcept>::value) {
+                  !FastAbiType<R>::paramOnly && FastParamsSupported<Params, kNoCollect>::value) {
         abi::HostFastDesc desc;
         desc.key = std::string("host:") + className + "." + memberName + "#" + kindTag;
         desc.receiverClass = className;
@@ -436,7 +469,7 @@ void tryRegisterFastMethod(const HostClass& hc, const char* className, const cha
             if (desc.paramTypes[i] == abi::HostFastType::HostPtr && desc.paramClasses[i].empty()) return;
         }
         desc.requiredArity = RequireAllArgs ? desc.paramCount : 0;
-        desc.isNoexceptLeaf = Traits::isNoexcept;
+        desc.isNoexceptLeaf = kNoCollect;
         desc.fastFnPtr = reinterpret_cast<void*>(&FastMethodThunkBuilder<T, MethodPtr, Params>::thunk);
         desc.genericCodePtr = reinterpret_cast<const void*>(genericCode);
         desc.signature = abi::formatHostFastSignature(desc);
