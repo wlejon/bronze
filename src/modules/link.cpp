@@ -4,6 +4,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "ast/assigned.h"
@@ -184,15 +185,35 @@ bool Linker::emitSynthesized(const std::string& label, const std::string& src,
 // Every importer of this module was renamed to `mod3.counter` by `buildRenames`
 // exactly as if the module had been evaluated here. Those consts are a
 // SNAPSHOT, though, taken when this unit starts, and an import is a live view:
-// so every expression that reads one is rewritten, by the rename, to read
-// `mod3.#ext["counter"]` instead (`liveReads_`). The consts remain for the
-// few references that are names rather than expressions (`class C extends
+// so an expression that reads a binding its module can still change
+// (`fixedBindings`) is rewritten, by the rename, to read
+// `mod3.#ext["counter"]` instead (`liveReads_`). The rest read the const, as do
+// the few references that are names rather than expressions (`class C extends
 // Imported`), which read the binding once, where they stand.
 //
 // Only the names this module DECLARES are bound. A name it re-exports from
 // somewhere else resolves to that module's canonical binding, which is either
 // bound by that module's own external arm or declared by its statements — so
 // binding it here would be a duplicate declaration of the same slot.
+namespace {
+
+// The top-level bindings of `body` that hold one value from their declaration
+// on: a `const`, and a `let`, class or function nothing in the module rebinds.
+// An importer's snapshot of one is its value for good. (A read of one still
+// uninitialized throws where the snapshot is taken.)
+std::unordered_set<std::string> fixedBindings(const std::vector<ast::StmtPtr>& body) {
+    std::unordered_set<std::string> out;
+    for (auto& name : ast::getLexicalDeclarations(body)) out.insert(std::move(name));
+    for (const auto& stmt : body) {
+        if (const auto* fn = dynamic_cast<const ast::FunctionDecl*>(stmt.get())) out.insert(fn->name);
+    }
+    for (const auto& name : ast::getHoistedVarDeclarations(body)) out.erase(name);
+    for (const auto& name : ast::getDeeplyReboundNames(body)) out.erase(name);
+    return out;
+}
+
+}  // namespace
+
 bool Linker::synthesizeExternalBindings(uint16_t id, std::vector<ast::StmtPtr>& out) {
     const ModuleInfo& mi = info_[id];
     std::map<std::string, std::string> renames;
@@ -526,11 +547,15 @@ bool Linker::run(ast::Module& out) {
     for (const uint16_t id : graph_.evaluationOrder) {
         if (!graph_.modules[id]->isExternal) continue;
         const std::string ns = canonicalName(id, syntheticLocal("ext"));
+        // A WebAssembly file's globals change with no assignment to see.
+        const auto fixed = isWasmFile(graph_.modules[id]->path)
+                               ? std::unordered_set<std::string>{}
+                               : fixedBindings(graph_.modules[id]->ast->body);
         for (const auto& name : info_[id].exportOrder) {
             uint16_t defModule = 0;
             std::string defLocal;
             if (!resolveExport(id, name, Span{}, &diags_, defModule, defLocal)) return false;
-            if (defModule != id) continue;
+            if (defModule != id || fixed.contains(defLocal)) continue;
             // One local exported under two names is one binding; either name
             // reads it.
             liveReads_.emplace(canonicalName(id, defLocal), ExternalRead{ns, name});
