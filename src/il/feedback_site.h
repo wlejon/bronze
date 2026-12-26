@@ -57,7 +57,7 @@ inline constexpr uint32_t kSlowSiteArms = 8;
 inline constexpr uint32_t kLastShapeArm = 6;
 inline constexpr uint32_t kShapeTurnArm = 7;
 // A call's CALL COUNT: every call, `call.dynamic`, `method.call` and
-// construct of a build made to be harvested adds one to this index's word
+// construct (and every `iter.step`, which calls the iterator) of a build made to be harvested adds one to this index's word
 // as it starts, so a harvest says how often each call ran; the inliner's
 // budget reads it (opt/inline driver.cpp). Instructions copied by inlining
 // share their original's count.

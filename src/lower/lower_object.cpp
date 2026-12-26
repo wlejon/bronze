@@ -11,6 +11,7 @@
 #include "abi/bronze_abi.h"
 #include "lower/lowerer.h"
 #include "lower/native_manifest.h"
+#include "types/math_builtins.h"
 
 namespace bronze::lower {
 
@@ -666,6 +667,24 @@ std::optional<Lowerer::Value> Lowerer::lowerMemberAccess(const ast::MemberAccess
             emitInst(ilFn, jmp);
             setCurrentBlock(bJoin);
             return Value{res, il::Type::Dynamic};
+        }
+    }
+
+    // `Math.PI`, `Number.EPSILON`: neither the binding (il.h mathPinned) nor
+    // the property (21.3.1, 21.1.2) can ever be another.
+    if (!mem->isPrivate) {
+        const std::optional<double> fixed = isPinnedGlobal(*mem->object, "Math") ? types::mathValueProperty(mem->property)
+                                            : isPinnedGlobal(*mem->object, "Number")
+                                                ? types::numberValueProperty(mem->property)
+                                                : std::nullopt;
+        if (fixed) {
+            il::Instruction inst;
+            inst.op = il::Op::ConstF64;
+            inst.type = il::Type::F64;
+            inst.result = ilFn.valueCount++;
+            inst.immF64 = *fixed;
+            emitInst(ilFn, inst);
+            return Value{inst.result, il::Type::F64};
         }
     }
 

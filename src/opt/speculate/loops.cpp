@@ -158,7 +158,8 @@ std::optional<LoopEntryResume> inlinedLoopEntry(const il::Module& module, const 
     const il::Function::InlinedLoopEntry* found = nullptr;
     for (const il::Function::InlinedLoopEntry& e : s.inlinedLoopEntries) {
         const bool all = std::all_of(sHeader.params.begin(), sHeader.params.end(), [&](const il::BlockParam& p) {
-            return std::find(e.headerParams.begin(), e.headerParams.end(), p.id) != e.headerParams.end();
+            return s.isCarriedParam(p.id) ||
+                   std::find(e.headerParams.begin(), e.headerParams.end(), p.id) != e.headerParams.end();
         });
         if (!all) continue;
         const il::Instruction& leave = e.exit.back();
@@ -248,12 +249,14 @@ std::optional<LoopEntryResume> loopEntryResume(const il::Module& module, const i
     }
     BlockId gHeader = il::kNoBlock;
     for (const il::BlockParam& p : sHeader.params) {
+        if (s.isCarriedParam(p.id)) continue;
         if (p.id >= paramOwner.size() || paramOwner[p.id] == il::kNoBlock) {
             return inlinedLoopEntry(module, s, header, preheader, current, optimistic);
         }
         if (gHeader == il::kNoBlock) gHeader = paramOwner[p.id];
         if (paramOwner[p.id] != gHeader) return std::nullopt;
     }
+    if (gHeader == il::kNoBlock) return std::nullopt;
     const auto& gInsts = g.blocks[gHeader].instructions;
     // The ordinary point first, then the optimistic one (resume_points.h).
     const size_t at = optimistic ? 1 : 0;

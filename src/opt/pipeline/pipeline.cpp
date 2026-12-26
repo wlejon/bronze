@@ -262,6 +262,7 @@ OptimizeResult optimizeModule(il::Module& module, const spec::TypeProfile* profi
     // asks for them.
     for (il::Function& fn : module.functions) {
         fn.inlinedLoopEntries = {};
+        fn.carriedParams = {};
         fn.replacedBy = {};
     }
     // Give every inlined/duplicated site-cell instruction in speculated copies

@@ -28,7 +28,7 @@ void register_all_module_external_symbols(Module* mod, const std::string& entry_
         "bronze_method_def", "bronze_method_def_computed", "bronze_define_own_attr", "bronze_accessor_def",
         "bronze_accessor_def_computed", "bronze_module_namespace", "bronze_ic_get", "bronze_ic_set", "bronze_call_dynamic_n",
         "bronze_get_new_target", "bronze_bigint_literal", "bronze_coro_start", "bronze_to_string", "bronze_prop_delete", "bronze_elem_delete",
-        "bronze_iter_open", "bronze_iter_step",
+        "bronze_iter_open", "bronze_iter_step", "bronze_typed_array_pristine",
         "bronze_tls_block_addr", "__bronze_key_map", "__bronze_template_cells", "bronze_template_object",
         "bronze_register_value_cells", "bronze_register_template_cells", "bronze_register_fn_slots",
         "__bronze_fn_slots", "bronze_register_fn_sources",

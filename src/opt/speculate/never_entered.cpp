@@ -138,7 +138,9 @@ bool isDispatchTestFor(const il::Function& fn, const Cfg& cfg, const DefUse& def
 bool Evidence::neverRan(const il::Instruction& inst) const {
     if (inst.slowSite == il::Instruction::kNoSlowSite) return false;
     auto zero = [&](uint32_t index) { return slowCount(index) == 0 && harvest_->last.count(index) == 0; };
-    if (isCall(inst.op)) return slowArmed(inst.slowSite + il::kCallCountArm) && zero(inst.slowSite + il::kCallCountArm);
+    if (isCall(inst.op) || inst.op == il::Op::IterStep) {
+        return slowArmed(inst.slowSite + il::kCallCountArm) && zero(inst.slowSite + il::kCallCountArm);
+    }
     if (inst.op == il::Op::PropGet || inst.op == il::Op::PropSet) {
         if (inst.keyIndex >= module_.keyConstants.size() || !isNamedCachedKey(module_.keyConstants[inst.keyIndex])) {
             return false;
@@ -154,6 +156,26 @@ bool Evidence::neverRan(const il::Instruction& inst) const {
         armed = armed || (a != 0 && slowArmed(inst.slowSite + a));
     }
     return armed;
+}
+
+std::vector<BlockId> Evidence::unusedIteratorSteps(uint32_t fnIndex, const std::vector<SitePlan>& sites) const {
+    std::vector<BlockId> out;
+    const il::Function& fn = module_.functions[fnIndex];
+    if (harvest_ == nullptr) return out;
+    std::optional<Cfg> cfg;
+    for (BlockId b = 1; b < fn.blocks.size(); ++b) {
+        const auto& insts = fn.blocks[b].instructions;
+        if (insts.empty() || insts.front().op != il::Op::IterStep || !neverRan(insts.front())) continue;
+        if (!mayPlaceResumePoint(fn, b)) continue;
+        if (!cfg) cfg.emplace(fn);
+        const std::optional<Edge> in = cfg->uniqueInEdge(b);
+        if (!in || in->kind != EdgeKind::BranchElse) continue;
+        const BlockId byIndex = fn.blocks[in->from].instructions.back().target.block;
+        if (std::any_of(sites.begin(), sites.end(), [&](const SitePlan& s) { return s.block == byIndex; })) {
+            out.push_back(b);
+        }
+    }
+    return out;
 }
 
 std::vector<BlockId> Evidence::neverEnteredBlocks(uint32_t fnIndex, const std::vector<SitePlan>& sites) const {

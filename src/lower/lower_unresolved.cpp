@@ -44,6 +44,12 @@ bool Lowerer::resolvesName(const std::string& name) const {
     return isProvidedGlobal(name);
 }
 
+bool Lowerer::isPinnedGlobal(const ast::Expr& expr, std::string_view name) const {
+    const auto* ident = ast::exactAs<const ast::Ident*>(&expr);
+    return ident != nullptr && ident->name == name && !selfHost_ && !hostGlobals_.contains(ident->name) &&
+           writesGlobalObject(ident->name);
+}
+
 // Whether a WRITE to a name goes to the global object (emitUnresolvedPut):
 // every name no binding of this program holds, the host's globals and the
 // builtins included, and the three value properties reads fold to constants.

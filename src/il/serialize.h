@@ -75,7 +75,8 @@ namespace bronze::il {
 // 62: Op::IsPlainFunction (il_op.h).
 // 63: Op::StringInternProbe (il_op.h).
 // 64: Module::atomicsPinned and Op::TypedAtomic (il_op.h).
-inline constexpr uint32_t kFormatVersion = 65;
+// 66: slow sites of `iter.step` (numberSlowSites).
+inline constexpr uint32_t kFormatVersion = 66;
 
 std::string serializeModule(const Module& module);
 

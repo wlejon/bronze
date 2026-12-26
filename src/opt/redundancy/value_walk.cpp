@@ -558,6 +558,9 @@ void ValueWalk::visitInstruction(BlockId b, size_t i) {
         inst.operands = {cc, cc};
         ++ctx_.stats.testsFolded;
         changed_ = true;
+    } else if (foldUnsignedIndex(inst, b, fn_, cfg_, dom_, facts_, values_)) {
+        ++ctx_.stats.testsFolded;
+        changed_ = true;
     }
 
     if (inst.op == Op::ToInt32 && inst.type == il::Type::I32 && inst.operands.size() == 1) {

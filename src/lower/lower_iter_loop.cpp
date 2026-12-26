@@ -54,7 +54,15 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
     // There is nothing to close: an array iterator has no `return`.
     // Everything else opens a record, in the same loop: each of the step and
     // the value is a branch on the one answer.
+    //
+    // SO IS A TYPED ARRAY whose family is pristine (`is.typed_array`), its
+    // iterator being the same %ArrayIteratorPrototype%'s. One thing differs: a
+    // step past the end of a view that has lost its buffer raises. Such a view
+    // has length 0, so a walk that ends on that opens the iterator after all,
+    // whose first step raises it.
     const bool indexed = !isAwait;
+    const bool maybeView = indexed && forInObj == il::kNoValue;
+    il::ValueId isViewVal = il::kNoValue;
     il::ValueId isArrVal = il::kNoValue;
     il::ValueId recVal = il::kNoValue;
     const auto jumpTo = [&](il::BlockId block, std::vector<il::ValueId> args) {
@@ -76,19 +84,47 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         emitInst(ilFn, br);
     };
     if (indexed) {
-        isArrVal = ilFn.valueCount++;
-        il::Instruction isArr;
-        isArr.op = il::Op::IsPlainArray;
-        isArr.type = il::Type::Bool;
-        isArr.result = isArrVal;
-        isArr.operands = {iterVal.id};
-        emitInst(ilFn, isArr);
+        const auto ask = [&](il::Op op, int32_t imm) {
+            il::Instruction test;
+            test.op = op;
+            test.type = il::Type::Bool;
+            test.result = ilFn.valueCount++;
+            test.operands = {iterVal.id};
+            test.immI32 = imm;
+            emitInst(ilFn, test);
+            return test.result;
+        };
+        const auto constBool = [&](bool v) {
+            il::Instruction c;
+            c.op = il::Op::ConstBool;
+            c.type = il::Type::Bool;
+            c.result = ilFn.valueCount++;
+            c.immI32 = v ? 1 : 0;
+            emitInst(ilFn, c);
+            return c.result;
+        };
+        isArrVal = ask(il::Op::IsPlainArray, 0);
         const il::BlockId bArray = createBlock(ilFn);
+        const il::BlockId bAskView = maybeView ? createBlock(ilFn) : il::kNoBlock;
+        const il::BlockId bView = maybeView ? createBlock(ilFn) : il::kNoBlock;
         const il::BlockId bOpen = createBlock(ilFn);
         const il::BlockId bJoin = createBlock(ilFn);
-        branchOnKind(bArray, bOpen);
+        // The join's parameters: the record, whether the walk is by index,
+        // whether what it walks is a view.
+        const auto join = [&](il::ValueId record, bool byIndex, bool view) {
+            if (!maybeView) return jumpTo(bJoin, {record});
+            jumpTo(bJoin, {record, constBool(byIndex), constBool(view)});
+        };
+        branchOnKind(bArray, maybeView ? bAskView : bOpen);
         setCurrentBlock(bArray);
-        jumpTo(bJoin, {emitConstUndefined(ilFn)});
+        join(emitConstUndefined(ilFn), true, false);
+        if (maybeView) {
+            setCurrentBlock(bAskView);
+            isArrVal = ask(il::Op::IsTypedArray, il::kTypedArrayAnyKind | il::kTypedArrayPristineLength);
+            branchOnKind(bView, bOpen);
+            setCurrentBlock(bView);
+            join(emitConstUndefined(ilFn), true, true);
+        }
         setCurrentBlock(bOpen);
         const il::ValueId opened = ilFn.valueCount++;
         il::Instruction openInst;
@@ -98,10 +134,16 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         openInst.operands = {iterVal.id};
         if (const auto* forOf = dynamic_cast<const ast::ForOfStmt*>(&loopStmt)) openInst.span = nameSpan(*forOf->iterable);
         emitInst(ilFn, openInst);
-        jumpTo(bJoin, {opened});
+        join(opened, false, false);
         // The record, or `undefined` on the array's side, where nothing reads it.
         recVal = ilFn.valueCount++;
         ilFn.blocks[bJoin].params.push_back({recVal, il::Type::Dynamic});
+        if (maybeView) {
+            isArrVal = ilFn.valueCount++;
+            ilFn.blocks[bJoin].params.push_back({isArrVal, il::Type::Bool});
+            isViewVal = ilFn.valueCount++;
+            ilFn.blocks[bJoin].params.push_back({isViewVal, il::Type::Bool});
+        }
         setCurrentBlock(bJoin);
     } else {
         recVal = ilFn.valueCount++;
@@ -138,8 +180,20 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
 
     auto headerParamMap = addLoopBlockParams(loopParams, bHeader, ilFn);
     // The array walk's index: the header's last parameter, after the source
-    // bindings (collectEdgeArgs pairs those by position).
+    // bindings (collectEdgeArgs pairs those by position). An i32 read as
+    // unsigned, which holds the index of any element an array can have
+    // (opt/redundancy unsigned_index.cpp makes the i32 of it again).
     il::ValueId indexVal = il::kNoValue;
+    const auto i32Const = [&](int32_t v) {
+        const il::ValueId id = ilFn.valueCount++;
+        il::Instruction c;
+        c.op = il::Op::ConstI32;
+        c.type = il::Type::I32;
+        c.result = id;
+        c.immI32 = v;
+        emitInst(ilFn, c);
+        return id;
+    };
     const auto f64Const = [&](double v) {
         const il::ValueId id = ilFn.valueCount++;
         il::Instruction c;
@@ -150,12 +204,34 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         emitInst(ilFn, c);
         return id;
     };
+    const auto indexNumber = [&] {
+        il::Instruction u;
+        u.op = il::Op::UShr;
+        u.type = il::Type::F64;
+        u.result = ilFn.valueCount++;
+        u.operands = {indexVal, i32Const(0)};
+        emitInst(ilFn, u);
+        return u.result;
+    };
+    const auto readLength = [&] {
+        const il::ValueId lenVal = ilFn.valueCount++;
+        il::Instruction lenInst;
+        lenInst.op = il::Op::PropGet;
+        lenInst.type = il::Type::Dynamic;
+        lenInst.result = lenVal;
+        lenInst.keyIndex = getKeyConstantIndex("length");
+        lenInst.icIndex = icSiteCounter_++;
+        lenInst.immI32 = il::kPropGetArrayLength;
+        lenInst.operands = {iterVal.id};
+        emitInst(ilFn, lenInst);
+        return unboxValueIfNeeded(Value{lenVal, il::Type::Dynamic}, il::Type::F64, ilFn);
+    };
     {
         std::vector<il::ValueId> entryArgs = collectEdgeArgs(loopVars, bHeader, ilFn);
         if (indexed) {
             indexVal = ilFn.valueCount++;
-            ilFn.blocks[bHeader].params.push_back({indexVal, il::Type::F64});
-            entryArgs.push_back(f64Const(0.0));
+            ilFn.blocks[bHeader].params.push_back({indexVal, il::Type::I32});
+            entryArgs.push_back(i32Const(0));
         }
         jumpTo(bHeader, std::move(entryArgs));
     }
@@ -216,24 +292,14 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         branchOnKind(bArrayStep, bRecordStep);
 
         setCurrentBlock(bArrayStep);
-        const il::ValueId lenVal = ilFn.valueCount++;
-        il::Instruction lenInst;
-        lenInst.op = il::Op::PropGet;
-        lenInst.type = il::Type::Dynamic;
-        lenInst.result = lenVal;
-        lenInst.keyIndex = getKeyConstantIndex("length");
-        lenInst.icIndex = icSiteCounter_++;
-        lenInst.immI32 = il::kPropGetArrayLength;
-        lenInst.operands = {iterVal.id};
-        emitInst(ilFn, lenInst);
-        const Value lenNum =
-            unboxValueIfNeeded(Value{lenVal, il::Type::Dynamic}, il::Type::F64, ilFn);
+        const Value lenNum = readLength();
+        const il::ValueId indexNum = indexNumber();
         const il::ValueId inRange = ilFn.valueCount++;
         il::Instruction lt;
         lt.op = il::Op::CmpLt;
         lt.type = il::Type::Bool;
         lt.result = inRange;
-        lt.operands = {indexVal, lenNum.id};
+        lt.operands = {indexNum, lenNum.id};
         emitInst(ilFn, lt);
         jumpTo(bTest, {inRange});
 
@@ -255,7 +321,16 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
     // The exit block carries the loop variables only: `break` reaches it from
     // the body and has nothing else to hand over.
     auto exitParamMap = addLoopBlockParams(loopParams, bExit, ilFn);
-    std::vector<il::ValueId> headerExitArgs = collectEdgeArgs(loopVars, bExit, ilFn);
+    il::BlockTarget done{.block = bExit, .args = collectEdgeArgs(loopVars, bExit, ilFn)};
+    il::BlockId bDone = il::kNoBlock, bAskEnd = il::kNoBlock, bRaise = il::kNoBlock;
+    if (maybeView) {
+        // Under the enclosing handler: a failing step closes nothing.
+        currentHandler_ = outerHandler;
+        bDone = createBlock(ilFn);
+        bAskEnd = createBlock(ilFn);
+        bRaise = createBlock(ilFn);
+        currentHandler_ = bClose;
+    }
 
     il::Instruction brInst;
     brInst.op = il::Op::Branch;
@@ -263,8 +338,44 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
     brInst.result = il::kNoValue;
     brInst.operands = {moreVal};
     brInst.target = il::BlockTarget{.block = bBody, .args = {}};
-    brInst.elseTarget = il::BlockTarget{.block = bExit, .args = std::move(headerExitArgs)};
+    brInst.elseTarget = maybeView ? il::BlockTarget{.block = bDone, .args = {}} : done;
     emitInst(ilFn, brInst);
+    if (maybeView) {
+        const auto branch = [&](il::ValueId cond, il::BlockId then) {
+            il::Instruction br;
+            br.op = il::Op::Branch;
+            br.type = il::Type::Void;
+            br.operands = {cond};
+            br.target = il::BlockTarget{.block = then, .args = {}};
+            br.elseTarget = done;
+            emitInst(ilFn, br);
+        };
+        setCurrentBlock(bDone);
+        branch(isViewVal, bAskEnd);
+        setCurrentBlock(bAskEnd);
+        const Value end = readLength();
+        il::Instruction none;
+        none.op = il::Op::CmpEq;
+        none.type = il::Type::Bool;
+        none.result = ilFn.valueCount++;
+        none.operands = {end.id, f64Const(0.0)};
+        emitInst(ilFn, none);
+        branch(none.result, bRaise);
+        setCurrentBlock(bRaise);
+        il::Instruction open;
+        open.op = il::Op::IterOpen;
+        open.type = il::Type::Dynamic;
+        open.result = ilFn.valueCount++;
+        open.operands = {iterVal.id};
+        emitInst(ilFn, open);
+        il::Instruction step;
+        step.op = il::Op::IterStep;
+        step.type = il::Type::Bool;
+        step.result = ilFn.valueCount++;
+        step.operands = {open.result};
+        emitInst(ilFn, step);
+        jumpTo(done.block, done.args);
+    }
 
     auto updateParamMap = addLoopBlockParams(loopParams, bUpdate, ilFn);
 
@@ -289,7 +400,7 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         branchOnKind(bArrayValue, bRecordValue);
 
         setCurrentBlock(bArrayValue);
-        const Value indexBoxed = boxValueIfNeeded(Value{indexVal, il::Type::F64}, ilFn);
+        const Value indexBoxed = boxValueIfNeeded(Value{indexNumber(), il::Type::F64}, ilFn);
         const il::ValueId readVal = ilFn.valueCount++;
         il::Instruction getInst;
         getInst.op = il::Op::ElemGet;
@@ -421,11 +532,11 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
     {
         std::vector<il::ValueId> backArgs = collectEdgeArgs(loopVars, bHeader, ilFn);
         if (indexed) {
-            const il::ValueId one = f64Const(1.0);
+            const il::ValueId one = i32Const(1);
             const il::ValueId next = ilFn.valueCount++;
             il::Instruction inc;
             inc.op = il::Op::Add;
-            inc.type = il::Type::F64;
+            inc.type = il::Type::I32;
             inc.result = next;
             inc.operands = {indexVal, one};
             emitInst(ilFn, inc);

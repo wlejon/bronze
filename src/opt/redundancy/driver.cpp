@@ -91,6 +91,9 @@ bool runRedundancyWithAlias(il::Module& module, il::Function& fn, const Redundan
         // Last: it is the most expensive job, and the cleanup before it hands
         // it fewer instructions and folded guards. What it moves is cleaned up
         // by the next round.
+        // A slot carried round a loop first: a test of what it held is then
+        // of a header parameter, which hoisting asks once.
+        changed |= redundancy::runSlotCarrying(ctx);
         changed |= redundancy::runLoopHoisting(ctx);
         changed |= redundancy::runMaskedBoundsHoisting(ctx);
         lastRoundChanged = changed;

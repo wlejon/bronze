@@ -28,6 +28,10 @@ bool narrowModularInt32Trees(PhaseContext& ctx);
 // boxes of one type become parameters of that type.
 bool unboxBlockParams(PhaseContext& ctx);
 
+// Rule 2b (params_wrapped.cpp): f64 block parameters whose every use is
+// `to.int32` become the i32 it gives.
+bool wrapInt32Params(PhaseContext& ctx);
+
 // Rule 4 (params_truthy.cpp): dynamic block parameters whose every use is a
 // ToBoolean (`unbox.bool`) or an edge into another such become Bool.
 bool truthyBlockParams(PhaseContext& ctx);

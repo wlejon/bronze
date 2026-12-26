@@ -622,6 +622,10 @@ bool rtTypedArrayChainPristine(const TypedArrayHeader* view) noexcept {
     return reverifyPristine();
 }
 
+extern "C" bool bronze_typed_array_pristine(uint64_t view) {
+    return rtTypedArrayChainPristine(Value(view).asObject<TypedArrayHeader>());
+}
+
 bool rtTypedArrayIteratorPristine(const TypedArrayHeader* view) noexcept {
     if (!rtTypedArrayChainPristine(view)) return false;
     // The chain's shapes are the intrinsic ones, so the slot IS

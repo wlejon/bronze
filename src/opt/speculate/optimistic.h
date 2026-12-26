@@ -74,6 +74,10 @@ inline constexpr const char* kOptimisticSuffix = "$opt";
 // reaching: the blocks of G its never-entered blocks dominate.
 std::vector<SitePlan> sitesOutsideLeftCode(const il::Function& generic, const FunctionPlan& plan);
 
+// Makes `block` (its id in G) of the copy being rewritten a cold exit leaving
+// for the ordinary or the optimistic point at its top.
+void leaveAt(RewriteContext& ctx, BlockId block, bool optimistic);
+
 // Turns each never-entered block of the optimistic copy (ctx.speculated,
 // rewritten, by its id in G: a block a site split keeps its head under its
 // own id) into a cold exit leaving for the optimistic point at its top, and

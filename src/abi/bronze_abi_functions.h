@@ -296,6 +296,9 @@
     X(bronze_member_cell_publish, BRONZE_ABI_VOID, (BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_MU64, BRONZE_ABI_FNPTR, BRONZE_ABI_U32, BRONZE_ABI_MU64, BRONZE_ABI_U32)) \
     X(bronze_elem_get,            BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_elem_get_cell,       BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_MU64)) \
+    /* Whether a typed array's chain is untouched, asked where the TLS block's\
+     * ta_length_tbl is out of date; the answer brings it up to date. */ \
+    X(bronze_typed_array_pristine, BRONZE_ABI_BOOL, (BRONZE_ABI_U64)) \
     X(bronze_iter_open,           BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
     X(bronze_iter_step,           BRONZE_ABI_BOOL, (BRONZE_ABI_U64)) \
     X(bronze_iter_value,          BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \

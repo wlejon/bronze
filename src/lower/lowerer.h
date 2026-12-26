@@ -228,6 +228,9 @@ private:
 
     // --- lower_util.cpp: key constants, blocks, coercions, truthiness ---
     bool isProvidedGlobal(const std::string& name) const;
+    // `expr` is the name of a global lockdown pins (`Math`, `Number`) and
+    // means it here: no binding of the program's or the host's has the name.
+    bool isPinnedGlobal(const ast::Expr& expr, std::string_view name) const;
     uint32_t getKeyConstantIndex(const std::string& key);
     std::string moduleUrl(uint16_t fileId) const;
     std::optional<uint32_t> literalIndexKey(const ast::Expr& index);

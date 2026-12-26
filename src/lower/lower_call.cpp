@@ -365,6 +365,23 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
                     auto argBoxed = boxValueIfNeeded(*argVal, ilFn);
                     argVals.push_back(argBoxed.id);
                 }
+                // `Math.min(a, b, c)` is min(min(a, b), c): the arguments are
+                // there already, they become Numbers in the same order, and
+                // which of them is least (NaN, -0) does not hang on how they
+                // are paired. Two at a time is what the machine has.
+                if (argVals.size() > 3 && argVals.size() <= 9 && (mem->property == "min" || mem->property == "max") &&
+                    isPinnedGlobal(*mem->object, "Math")) {
+                    for (size_t k = 2; k + 1 < argVals.size(); ++k) {
+                        il::Instruction pair = inst;
+                        pair.op = il::Op::MethodCall;
+                        pair.icIndex = icSiteCounter_++;
+                        pair.result = ilFn.valueCount++;
+                        pair.operands = {argVals[0], argVals[1], argVals[k]};
+                        argVals[1] = pair.result;
+                        emitInst(ilFn, pair);
+                    }
+                    argVals = {argVals[0], argVals[1], argVals.back()};
+                }
                 inst.op = il::Op::MethodCall;
                 inst.operands = std::move(argVals);
             }

@@ -127,7 +127,8 @@ bool IlLowering::lower_instruction(
     // kCallCountArm): one load, add and store on its way in.
     if (!in_global_write_ &&
         (inst_ast.op == BronzeOp::Call || inst_ast.op == BronzeOp::CallDynamic ||
-         inst_ast.op == BronzeOp::MethodCall || inst_ast.op == BronzeOp::Construct) &&
+         inst_ast.op == BronzeOp::MethodCall || inst_ast.op == BronzeOp::Construct ||
+         inst_ast.op == BronzeOp::IterStep) &&
         prop_lowering_.evidence_marked()) {
         prop_lowering_.arm_count(b, kCallCountArm);
     }

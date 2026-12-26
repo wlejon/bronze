@@ -139,6 +139,7 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
             if (options.mayOptimize && !options.mayOptimize(fi)) return;
             std::optional<FunctionPlan> plan = evidence.plan(fi);
             if (plan && !plan->sites.empty()) {
+                if (!plan->fromStaticFallback) plan->unusedSteps = evidence.unusedIteratorSteps(fi, plan->sites);
                 if (!plan->fromStaticFallback && !options.liveTier2Conservative) {
                     plan->neverEntered = evidence.neverEnteredBlocks(fi, plan->sites);
                 }
@@ -277,6 +278,7 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
         ctx.hasOptimisticCopy = buildOptimistic;
         markLoweredDirectCalls(ctx);
         for (const SitePlan& site : rewriteOrder(plan.sites)) rewriteSite(ctx, site);
+        for (BlockId b : plan.unusedSteps) leaveAt(ctx, b, false);
         stats.loopEntryPoints += placeLoopEntries(ctx, plan.sites);
 
         // S+: G again, rewritten optimistically, kept when that made an
@@ -295,6 +297,7 @@ SpeculateStats speculateModule(il::Module& module, const spec::TypeProfile& prof
             markLoweredDirectCalls(octx);
             const std::vector<SitePlan> sites = sitesOutsideLeftCode(generic, plan);
             for (const SitePlan& site : rewriteOrder(sites)) rewriteSite(octx, site);
+            for (BlockId b : plan.unusedSteps) leaveAt(octx, b, false);
             stats.loopEntryPoints += placeLoopEntries(octx, sites, plan.neverEntered);
             const uint32_t arms = octx.optimisticExits;
             const uint32_t left = leaveNeverEntered(octx, plan.neverEntered);

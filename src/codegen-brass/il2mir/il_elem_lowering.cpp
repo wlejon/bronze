@@ -824,6 +824,16 @@ Value* PropertyLoweringHelper::lower_is_typed_array(Builder& b, Value* obj, int6
     if (pristine) {
         Value* kind_i64 = any_kind ? b.build_zext_i64(kind) : iconst(b, static_cast<uint64_t>(elem_kind));
         kind_ok = b.build_and(kind_ok, typed_array_chain_pristine(b, ptr, kind_i64));
+        // Any prototype changing puts the table out of date, and a loop asks
+        // this once, in front of it: a wrong no would cost its every round.
+        if (any_kind) {
+            BasicBlock* bb_ask = b.append_block(prefix + "_ask");
+            bb_ask->set_cold();
+            b.position_at_end(bb_view);
+            b.build_br_if(kind_ok, bb_merge, {b.build_iconst_i32(1)}, bb_ask, {});
+            b.position_at_end(bb_ask);
+            kind_ok = b.build_and(b.build_call("bronze_typed_array_pristine", Type::i32(), {obj}), b.build_iconst_i32(1));
+        }
     }
     b.build_br(bb_merge, {kind_ok});
 

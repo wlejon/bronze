@@ -278,6 +278,9 @@ struct FunctionPlan {
     // Blocks of G the harvested run never entered where an optimistic copy
     // leaves at the top (never_entered.cpp), ascending.
     std::vector<BlockId> neverEntered;
+    // Blocks of G stepping an iterator in a loop that only ever walked by
+    // index (never_entered.cpp unusedIteratorSteps): every copy leaves there.
+    std::vector<BlockId> unusedSteps;
     // Planned by StaticEvidence fallback for a function never entered during harvest.
     bool fromStaticFallback = false;
 };
@@ -303,6 +306,12 @@ public:
     // never_entered.cpp: the blocks of function `fn` the harvested run never
     // entered and where leaving pays, or none without a counting harvest.
     std::vector<BlockId> neverEnteredBlocks(uint32_t fn, const std::vector<SitePlan>& sites) const;
+    // The `iter.step` blocks of for-of loops (lower_iter_loop.cpp) whose step
+    // never ran while the walk by index beside it did, as a site planned
+    // there says. Which of the two a loop takes is settled before it, so the
+    // exit is one guard in front of the loop; kept, the step's call would end
+    // every fact the loop has about the array it walks.
+    std::vector<BlockId> unusedIteratorSteps(uint32_t fn, const std::vector<SitePlan>& sites) const;
 
     // never_entered.cpp: every block of function `fn` the harvested run never
     // entered, by the same signal, with the blocks they dominate, ascending;

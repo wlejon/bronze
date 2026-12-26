@@ -424,6 +424,12 @@ struct Function {
         std::vector<Instruction> exit;
     };
     std::vector<InlinedLoopEntry> inlinedLoopEntries;
+    // Block parameters that hold a scope's slot round a loop (redundancy
+    // carry_slots.cpp): no variable of G's, so a loop is known by the others.
+    std::vector<ValueId> carriedParams;
+    bool isCarriedParam(ValueId v) const {
+        return std::find(carriedParams.begin(), carriedParams.end(), v) != carriedParams.end();
+    }
     std::vector<ValueId> replacedBy;
     void noteReplaced(ValueId from, ValueId to) {
         if (from == to || from == kNoValue || to == kNoValue) return;

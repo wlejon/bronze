@@ -20,6 +20,7 @@
 #include <optional>
 
 #include "il/il.h"
+#include "opt/core/cfg.h"
 #include "opt/core/fact_env.h"
 #include "opt/redundancy/expr_table.h"
 #include "opt/redundancy/fold.h"
@@ -51,6 +52,12 @@ std::optional<bool> knownHasOwnResult(const il::Instruction& inst, const FactEnv
 // Whether `x` is certainly a Number here: its definition boxes one (or reads
 // a Number form), or a dominating test proved it.
 bool knownNumber(const FactEnv& facts, const ValueView& values, ValueId x);
+
+// unsigned_index.cpp: a compare or box of an i32 index read as unsigned
+// becomes `in.bounds` or `box.i32` of the index itself. Answers whether it
+// rewrote `inst`, which stands in `b`.
+bool foldUnsignedIndex(il::Instruction& inst, BlockId b, const il::Function& fn, const Cfg& cfg, const DomTree& dom,
+                       const FactEnv& facts, const ValueView& values);
 
 // If `v` is an i32 proven to lie in [0, M] with 0 <= M <= INT32_MAX, return M.
 std::optional<int32_t> constNonNegUpperBound(const ValueView& values, ValueId v);

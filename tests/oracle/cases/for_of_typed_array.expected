@@ -1,0 +1,44 @@
+Int8Array -1,2,44 
+Uint8Array 255,2,44 
+Uint8ClampedArray 0,2,255 
+Int16Array -1,2,300 
+Uint16Array 65535,2,300 
+Int32Array -1,2,300 
+Uint32Array 4294967295,2,300 
+Float32Array -1,2.5,300 
+Float64Array -1,2.5,300 
+BigInt64Array -1,2 
+BigUint64Array 18446744073709551615,2 
+Int8Array -1,2,44 
+Uint8Array 255,2,44 
+Uint8ClampedArray 0,2,255 
+Int16Array -1,2,300 
+Uint16Array 65535,2,300 
+Int32Array -1,2,300 
+Uint32Array 4294967295,2,300 
+Float32Array -1,2.5,300 
+Float64Array -1,2.5,300 
+BigInt64Array -1,2 
+BigUint64Array 18446744073709551615,2 
+Int8Array -1,2,44 
+Uint8Array 255,2,44 
+Uint8ClampedArray 0,2,255 
+Int16Array -1,2,300 
+Uint16Array 65535,2,300 
+Int32Array -1,2,300 
+Uint32Array 4294967295,2,300 
+Float32Array -1,2.5,300 
+Float64Array -1,2.5,300 
+BigInt64Array -1,2 
+BigUint64Array 18446744073709551615,2 
+0.9999920129776001 1.2676690721455088 40 0.9906073808670044 at 6
+9,2,3,20 1,2,3,10
+5 6 NaN 9
+12 6
+6
+40
+TypeError 5 TypeError
+TypeError 5 TypeError
+TypeError 5 TypeError
+TypeError
+3 8 TypeError 2

@@ -49,6 +49,10 @@ bool runValueWalk(JobContext& ctx);
 // `Math.{imul,abs,floor,ceil,min,max}` calls into `math.*` when `module.mathPinned`.
 bool runPinnedMathLowering(JobContext& ctx);
 
+// Job 4a (carry_slots.cpp): what a scope's slot holds goes round a loop in a
+// parameter, not through memory.
+bool runSlotCarrying(JobContext& ctx);
+
 // Job 4 (licm.cpp): loop-invariant code motion, guards included.
 bool runLoopHoisting(JobContext& ctx);
 // Job 4b (masked_bounds.cpp): hoist small masked `in.bounds` checks to preheaders.

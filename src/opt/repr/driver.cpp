@@ -6,7 +6,9 @@
 // instructions next (a folded unbox must not count as a use of a box), then
 // rule 2, whose new parameter boxes the next round's rule 1 folds, then rule
 // 4, which takes the parameters rule 2 left dynamic that are only tested. Rule 3
-// runs once, last: it only moves boxes the other rules are done with.
+// runs once, last: it only moves boxes the other rules are done with. Rule 2b
+// runs after the cleanup between them, which removes the exits of folded
+// guards: until then they use the parameters it looks at.
 
 #include "opt/core/cfg_edit.h"
 #include "opt/repr/phases.h"
@@ -121,7 +123,7 @@ ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOption
             repr::PhaseContext ctx{module, fn, stats};
             const bool sunk = repr::sinkAllocations(ctx);
             anySunk |= sunk;
-            bool changed = sunk | repr::sinkBoxes(ctx);
+            bool changed = sunk | repr::sinkBoxes(ctx) | repr::wrapInt32Params(ctx);
             if (changed) stats.deadRemoved += repr::removeDeadInstructions(fn);
         }
     } else {
@@ -134,7 +136,7 @@ ReprStats selectRepresentationsModule(il::Module& module, const RedundancyOption
             repr::PhaseContext ctx{module, fn, each[slot]};
             const bool sunk = repr::sinkAllocations(ctx);
             sunkFlags[slot] = sunk ? 1 : 0;
-            bool changed = sunk | repr::sinkBoxes(ctx);
+            bool changed = sunk | repr::sinkBoxes(ctx) | repr::wrapInt32Params(ctx);
             if (changed) each[slot].deadRemoved += repr::removeDeadInstructions(fn);
         });
         for (const ReprStats& s : each) stats.add(s);
