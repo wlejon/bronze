@@ -81,8 +81,12 @@ bool osrArgument(uint8_t held, uint64_t bits, uint64_t& out);
 bool osrLeft(uint64_t result, uint32_t& exit, const uint64_t*& values);
 
 /// The most a tier-2 root may hold, for its IL and for what is left of one
-/// entered halfway.
-inline constexpr size_t kMaxRootBlocks = 140;
-inline constexpr size_t kMaxRootInsts = 1000;
+/// entered halfway. One larger is optimized from its MIR alone, knowing nothing
+/// of what it is given: every element read asks what it reads, some hundred
+/// times slower, and takes as long to compile (a cloth's step, 1119
+/// instructions of arithmetic over typed arrays: 0.9 s either way, then 2 ms a
+/// call or 0.06). The build grows faster than the function: 2 s at 2200.
+inline constexpr size_t kMaxRootBlocks = 560;
+inline constexpr size_t kMaxRootInsts = 4000;
 
 }  // namespace bronze::eval::detail
