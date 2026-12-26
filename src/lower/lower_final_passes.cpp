@@ -15,6 +15,7 @@
 #include "il/feedback_site.h"
 #include "il/print.h"
 #include "lower/lowerer.h"
+#include "opt/core/cfg_edit.h"
 #include "opt/core/outline_loops.h"
 
 namespace bronze::lower {
@@ -47,6 +48,11 @@ void dumpFinalIl(const il::Module& mod) {
 
 bool Lowerer::finishIlPasses() {
     il::Module& mod = ilModule_;
+    // Statements no path reaches (after a `throw`, or an `if` both of whose arms
+    // leave) are lowered like any others, but a value one dead block defines need
+    // not come before its use in another, which only a block with a dominator is
+    // promised. Nothing after this sees them.
+    for (il::Function& fn : mod.functions) opt::removeUnreachableBlocks(fn);
     if (!selfHost_) opt::outlineCoroutineLoops(mod);
     // The slow sites, numbered on the finished module.
     il::numberSlowSites(mod);

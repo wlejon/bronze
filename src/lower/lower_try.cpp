@@ -22,9 +22,12 @@
 // copy's own `ret` terminates the block, and the outer one is unreachable code
 // that the statement-list rule already drops.
 
+#include <algorithm>
+#include <iterator>
 #include <string>
 #include <vector>
 
+#include "ast/assigned.h"
 #include "lower/lowerer.h"
 
 namespace bronze::lower {
@@ -167,6 +170,35 @@ bool Lowerer::lowerFinallyBody(const ast::TryStmt& stmt, il::Function& ilFn) {
     return ok;
 }
 
+bool Lowerer::lowerFinallyWhereItsTryStands(const CleanupFrame& frame, il::Function& ilFn) {
+    // What was opened between the `try` and the jump that runs its `finally`:
+    // the scopes, whose names the body does not see, and the loops, switches and
+    // labels, which a `break` in it does not mean.
+    std::vector<JumpTarget> jumps(std::make_move_iterator(jumpStack_.begin() + frame.jumpDepth),
+                                  std::make_move_iterator(jumpStack_.end()));
+    jumpStack_.resize(frame.jumpDepth);
+    const size_t scopes = currentScopeDepth_ - frame.scopeDepth;
+    const auto names = activeVarMap_;
+    const auto hasEnv = scopeHasEnv_;
+    const auto envValues = savedEnvValues_;
+    const il::ValueId envValue = currentEnvValue_;
+    const auto envs = std::count(hasEnv.end() - static_cast<ptrdiff_t>(scopes), hasEnv.end(), true);
+    std::vector<EnvScopeInfo> envScopes(std::make_move_iterator(envScopes_.end() - envs),
+                                        std::make_move_iterator(envScopes_.end()));
+    for (size_t i = 0; i < scopes; ++i) exitScope();
+
+    const bool ok = lowerFinallyBody(*frame.stmt, ilFn);
+
+    currentScopeDepth_ += scopes;
+    activeVarMap_ = names;
+    scopeHasEnv_ = hasEnv;
+    savedEnvValues_ = envValues;
+    currentEnvValue_ = envValue;
+    std::move(envScopes.begin(), envScopes.end(), std::back_inserter(envScopes_));
+    std::move(jumps.begin(), jumps.end(), std::back_inserter(jumpStack_));
+    return ok;
+}
+
 bool Lowerer::runCleanups(size_t downTo, il::Function& ilFn) {
     for (size_t i = cleanupStack_.size(); i-- > downTo;) {
         // A completion from inside a `finally` overrides the one that was on
@@ -199,7 +231,7 @@ bool Lowerer::runCleanups(size_t downTo, il::Function& ilFn) {
         cleanupStack_.resize(i);
         const il::BlockId savedHandler = currentHandler_;
         openBlockUnderHandler(frame.outerHandler, ilFn);
-        const bool ok = lowerFinallyBody(*frame.stmt, ilFn);
+        const bool ok = lowerFinallyWhereItsTryStands(frame, ilFn);
         currentHandler_ = savedHandler;
         cleanupStack_ = std::move(saved);
         if (!ok) return false;
@@ -228,7 +260,8 @@ bool Lowerer::lowerTryStmt(const ast::TryStmt* tryStmt, il::Function& ilFn) {
     setCurrentBlock(bProtected);
 
     cleanupStack_.push_back(CleanupFrame{CleanupKind::Finally, tryStmt, il::kNoValue,
-                                        jumpStack_.size(), outerHandler});
+                                        jumpStack_.size(), outerHandler, il::kNoValue,
+                                        currentScopeDepth_});
     const bool protectedOk =
         tryStmt->hasCatch ? lowerTryCatch(tryStmt, ilFn) : lowerTryBlock(tryStmt, ilFn);
     cleanupStack_.pop_back();
@@ -298,9 +331,8 @@ bool Lowerer::lowerTryCatch(const ast::TryStmt* tryStmt, il::Function& ilFn) {
     currentHandler_ = outerHandler;
     if (!bodyOk) return false;
 
-    const bool bodyFalls = !currentBlockIsTerminated(ilFn);
     const auto stateAfterBody = snapshotVarStates();
-    if (bodyFalls) emitInst(ilFn, jumpTo(bJoin));
+    if (!currentBlockIsTerminated(ilFn)) emitInst(ilFn, jumpTo(bJoin));
 
     restoreVarStates(stateBefore);
     setCurrentBlock(bHandler);
@@ -355,12 +387,12 @@ bool Lowerer::lowerTryCatch(const ast::TryStmt* tryStmt, il::Function& ilFn) {
     exitScope();
     if (!catchOk) return false;
 
-    const bool catchFalls = !currentBlockIsTerminated(ilFn);
-    if (catchFalls) emitInst(ilFn, jumpTo(bJoin));
+    if (!currentBlockIsTerminated(ilFn)) emitInst(ilFn, jumpTo(bJoin));
 
     // A catch clause that always leaves makes the join the end of the body, and
     // what the body assigned may be in SSA (ast/assigned.h getTryAssignedNames).
-    restoreVarStates(bodyFalls && !catchFalls ? stateAfterBody : stateBefore);
+    // Asked of the syntax, as that is: a `throw` leaves an open, dead block here.
+    restoreVarStates(ast::catchAlwaysLeaves(*tryStmt) ? stateAfterBody : stateBefore);
     setCurrentBlock(bJoin);
     return true;
 }

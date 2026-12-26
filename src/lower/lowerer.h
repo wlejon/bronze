@@ -522,6 +522,7 @@ private:
     void emitIterClose(il::ValueId record, bool suppress, il::Function& ilFn, bool isAsync = false,
                        il::ValueId noRecordIf = il::kNoValue);
     bool lowerFinallyBody(const ast::TryStmt& stmt, il::Function& ilFn);
+    bool lowerFinallyWhereItsTryStands(const CleanupFrame& frame, il::Function& ilFn);
     void openBlockUnderHandler(il::BlockId handler, il::Function& ilFn);
 
     // --- lower_using.cpp: ES2026 `using` and `await using` disposal scopes ---

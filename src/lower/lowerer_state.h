@@ -79,6 +79,9 @@ struct CleanupFrame {
     // An iterator close's: the Bool that says the loop walks a plain array by
     // index and opened no record to close (lowerIteratorLoop), or kNoValue.
     il::ValueId noRecordIf = il::kNoValue;
+    // A `finally`'s: the scope its `try` stands in, where its body's names are
+    // looked up whatever the jump that runs it has opened since.
+    size_t scopeDepth = 0;
 };
 
 // The two immutable-binding forms ECMA-262 creates, told apart by the S that

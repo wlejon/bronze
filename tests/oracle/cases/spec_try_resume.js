@@ -88,3 +88,32 @@ console.log(new Derived(1).w, new Derived(2).w);
 function disposing(xs) { let s = 0, x; for (x of xs) { using d = { [Symbol.dispose]() { log.push('d' + x); } }; let y = x; y += 1; s += y; } return s + ':' + x; }
 hot(() => disposing([1, 2, 3])); log.length = 0;
 console.log(disposing([1, 2, 3]), log.join());
+
+// What the body assigned is there after the statement, however the catch leaves.
+const leaves = [
+    (f) => { let o; try { o = f(); } catch (e) { throw e; } return o; },
+    (f) => { var o; try { o = f(); o += 1; } catch (e) { const m = /x/.test(e.message) ? 'x' : 'y'; throw new Error(m); } if (o === undefined) return 'lost'; return o; },
+    (f) => { let o = 0; try { o = f(); } catch (e) { if (e.message === 'x') throw e; else throw new Error('other'); } return o; },
+    (f) => { let o = 0; try { o = f(); } catch (e) { if (e.message === 'x') return 'x'; else return 'other'; } return o; },
+    (f) => { let o = 0; try { o = f(); if (o > 90) throw new Error('big'); } catch (e) { { throw new Error(e.message + o); } } return o; },
+    (f) => { let o = 0; for (let i = 0; i < 3; i++) { try { o += f(); } catch (e) { if (i < 2) continue; throw e; } } return o; },
+    (f) => { let o = 0; try { try { o = f(); } catch (e) { throw new Error('in ' + e.message); } o++; } catch (e) { return e.message + o; } return o; },
+    (f) => { let o = 0; try { o = f(); } catch (e) { throw e; } finally { o += 2; } return o; },
+    (f) => { let o = 1; try { o = f(); return o; } catch (e) { throw new Error('all leave ' + o); } },
+    (f) => { let o = 1; try { throw f(); } catch (e) { o = e; } return o; },
+];
+const outcome = (g, f) => { try { return String(g(f)); } catch (e) { return 'threw ' + e.message; } };
+for (const g of leaves) {
+    hot(() => outcome(g, () => 5));
+    console.log(outcome(g, () => 5), outcome(g, () => 'five'), outcome(g, () => 99), outcome(g, () => { throw new Error('x'); }), outcome(g, () => { throw new Error('z'); }));
+}
+
+// A `finally` a `return` or a `break` runs from inside a loop sees the names and
+// the loops around its `try`, not those the jump leaves.
+let r=[];
+function a(){for(let i=0;i<3;i++){r.push('i'+i);try{for(let k=0;k<3;k++){r.push('k'+k);return 9;}}finally{r.push('f');break;}}return 1;}
+r.push(a());console.log(r.join());r=[];
+function b(){for(let i=0;i<3;i++){r.push('i'+i);try{for(let k=0;k<3;k++){r.push('k'+k);return 9;}}finally{continue;}}return 2;}
+r.push(b());console.log(r.join());r=[];
+function c(){const k='outer';for(const i of [1,2]){try{for(const k of [7,8]){const g=()=>k;r.push(g());if(i<2)break;return k;}}finally{r.push(k+i);const h=()=>k;r.push(h());}}}
+r.push(c());console.log(r.join());
