@@ -386,7 +386,11 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
             }
         }
     }
-    config.livesForProcess = options.moduleHandleOut != nullptr || share || options.livesForProcess;
+    const bool definesFunction =
+        std::any_of(ilModule->functions.begin(), ilModule->functions.end(),
+                    [](const il::Function& fn) { return !fn.isExternal && (!fn.isEntryPoint || fn.isCoroutineBody()); });
+    config.livesForProcess = options.moduleHandleOut != nullptr || share || options.livesForProcess ||
+                             (options.livesWithFunctions && definesFunction);
     config.harvestEvidence = evidence;
     config.enableLiveTier2Spec =
         !evidence && hasSpeculableFn && tiers != Tiers::Interpreted;

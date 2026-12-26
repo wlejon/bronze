@@ -24,6 +24,7 @@
 #include "runtime/ic_harvest.h"
 #include "runtime/microtask.h"
 #include "runtime/module_registry.h"
+#include "runtime/rt_receivers.h"
 #include "runtime/profile.h"
 #include "runtime/rt_state.h"
 #include "runtime/sampler.h"
@@ -138,6 +139,9 @@ bool invalidateModuleRegistryEntry(const std::string& path) {
 }
 bool lookupModuleRegistryEntry(const std::string& path, Value& out) {
     return runtime::rtModuleLookup(path, out);
+}
+bool lookupModuleNamespace(const std::string& path, Value& out) {
+    return runtime::rtModuleLookup(path, out) && runtime::rtIsModuleNamespace(out);
 }
 
 void collectGarbage() { runtime::rtHeap().collect(); }

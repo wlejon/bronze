@@ -91,6 +91,12 @@ struct EvalOptions {
     // program, `bronze run`'s; never for an eval() or new Function(), whose
     // programs the collector frees once nothing reaches them.
     bool livesForProcess = false;
+    // `livesForProcess` where the program defines a function; one that defines
+    // none is freed once it has run, as an eval()'s is. For a unit that loads
+    // a module and may be asked for again and again, as an import() of a path
+    // made at run time is: the first brings the module's functions, which its
+    // registry keeps, and each later one only binds what is loaded.
+    bool livesWithFunctions = false;
     bool emitDebugInfo = false;
     bool moduleRegistry = false;
     // With moduleRegistry: publish the entry file itself too

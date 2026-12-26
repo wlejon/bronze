@@ -345,6 +345,11 @@ BRONZE_EMBED_API void clearModuleRegistry();
 BRONZE_EMBED_API bool invalidateModuleRegistryEntry(const std::string& path);
 BRONZE_EMBED_API bool lookupModuleRegistryEntry(const std::string& path, Value& out);
 
+// The same, where the entry is an ES module's namespace: what an `import * as`
+// of it, or an import(), gives. False too for a CommonJS file, whose entry is
+// only what runs it.
+BRONZE_EMBED_API bool lookupModuleNamespace(const std::string& path, Value& out);
+
 // Collect now. A host that has just released a large graph — a level torn
 // down, a frame's scratch objects dropped — knows something the heap's own
 // growth heuristic does not, and this is how it says so. Everything the host
