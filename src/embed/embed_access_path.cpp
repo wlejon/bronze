@@ -6,6 +6,7 @@
 #include "embed/embed_access.h"
 
 #include <filesystem>
+#include <vector>
 
 namespace bronze::embed {
 
@@ -14,6 +15,39 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr int kMaxSymlinkHops = 40;
+
+#if !defined(_WIN32)
+bool isDigits(std::string_view s) {
+    if (s.empty()) return false;
+    for (char c : s)
+        if (c < '0' || c > '9') return false;
+    return true;
+}
+
+// Linux /proc/<pid>/{fd,map_files,root,cwd,exe} (and task/<tid>/...) are kernel
+// magic symlinks whose readlink target (e.g. "/dev/null", "/tmp/x (deleted)",
+// "/") hides the /proc origin from policy checks. Keep them unexpanded so the
+// access gate always sees the /proc path.
+bool isProcMagicLink(const fs::path& p) {
+    std::vector<std::string> parts;
+    for (const fs::path& c : p.relative_path()) {
+        if (!c.empty() && c != ".") {
+            const std::u8string u = c.u8string();
+            parts.emplace_back(u.begin(), u.end());
+        }
+    }
+    if (parts.size() < 3 || parts[0] != "proc") return false;
+    if (parts[1] != "self" && parts[1] != "thread-self" && !isDigits(parts[1])) return false;
+    size_t idx = 2;
+    if (parts[idx] == "task" && parts.size() >= 5 && isDigits(parts[idx + 1])) idx += 2;
+    if (idx >= parts.size()) return false;
+    const std::string& e = parts[idx];
+    if (e == "exe") return idx + 1 == parts.size();
+    if (e == "root" || e == "cwd") return idx < parts.size();
+    if (e == "fd" || e == "map_files") return idx + 1 < parts.size();
+    return false;
+}
+#endif
 
 fs::path u8path(std::string_view s) {
     return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
@@ -72,6 +106,9 @@ ResolvedAccessPath resolveAccessPath(std::string_view path, bool followLeaf) {
             resolved /= comp;
             if (!resolved.has_relative_path()) continue;  // root name / root directory
             if (!followLeaf && std::next(it) == cur.end()) break;
+#if !defined(_WIN32)
+            if (isProcMagicLink(resolved)) continue;
+#endif
             ec.clear();
             const fs::file_status st = fs::symlink_status(resolved, ec);
             if (ec || !fs::is_symlink(st)) continue;
