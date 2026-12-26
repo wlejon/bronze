@@ -29,7 +29,140 @@ void keep(il::Function& f, std::vector<il::Instruction>& insts, size_t at, Value
     insts.insert(insts.begin() + static_cast<ptrdiff_t>(at), std::move(set));
 }
 
+// The blocks of each cycle of `fn` that `from` reaches: a block and all that
+// reach it again, once per cycle.
+std::vector<std::vector<uint8_t>> reachability(const Cfg& cfg, size_t n) {
+    std::vector<std::vector<uint8_t>> out(n);
+    for (size_t b = 0; b < n; ++b) {
+        if (!cfg.reachable(static_cast<BlockId>(b))) continue;
+        std::vector<uint8_t>& seen = out[b];
+        seen.assign(n, 0);
+        std::vector<BlockId> work{static_cast<BlockId>(b)};
+        while (!work.empty()) {
+            const BlockId at = work.back();
+            work.pop_back();
+            for (BlockId s : cfg.succs(at)) {
+                if (!seen[s]) seen[s] = 1, work.push_back(s);
+            }
+        }
+    }
+    return out;
+}
+
+bool canBeGivenBack(il::Type t) { return t == il::Type::Dynamic || t == il::Type::F64; }
+
 }  // namespace
+
+std::vector<OsrCut> cutsBeforeUnseenLoops(const il::Function& fn, BlockId header,
+                                          const std::function<bool(const std::vector<BlockId>& loop)>& ran) {
+    std::vector<OsrCut> cuts;
+    if (fn.isCoroutineBody() || header >= fn.blocks.size() ||
+        (fn.returnType != il::Type::Void && !canBeGivenBack(fn.returnType))) {
+        return cuts;
+    }
+    const Cfg cfg(fn);
+    const size_t n = fn.blocks.size();
+    if (!cfg.reachable(header)) return cuts;
+    const auto reaches = reachability(cfg, n);
+    if (!reaches[header][header]) return cuts;
+    const auto inNest = [&](BlockId b) { return reaches[header][b] && reaches[b][header]; };
+
+    // The loops after it that never ran, by a block of each.
+    std::vector<BlockId> unseen;
+    std::vector<uint8_t> done(n, 0);
+    for (BlockId b = 0; b < n; ++b) {
+        if (done[b] || !reaches[header][b] || inNest(b) || !reaches[b][b]) continue;
+        std::vector<BlockId> loop;
+        for (BlockId c = 0; c < n; ++c) {
+            if (c == b || (reaches[b][c] && reaches[c][b])) loop.push_back(c), done[c] = 1;
+        }
+        if (!ran(loop)) unseen.push_back(b);
+    }
+    if (unseen.empty()) return cuts;
+
+    const Liveness live(fn, cfg);
+    const DefUse defs(fn);
+    for (BlockId b = 0; b < n; ++b) {
+        if (!reaches[header][b] || !inNest(b)) continue;
+        for (const Edge& e : cfg.outEdges(b)) {
+            if (e.kind == EdgeKind::Throw || inNest(e.to)) continue;
+            if (std::any_of(cuts.begin(), cuts.end(), [&](const OsrCut& c) { return c.block == e.to; })) continue;
+            if (std::none_of(unseen.begin(), unseen.end(), [&](BlockId u) { return u == e.to || reaches[e.to][u]; })) {
+                continue;
+            }
+            // (A handler takes the thrown value, which the frame has not.)
+            const auto& in = cfg.inEdges(e.to);
+            if (std::any_of(in.begin(), in.end(), [](const Edge& i) { return i.kind == EdgeKind::Throw; })) continue;
+            OsrCut cut;
+            cut.block = e.to;
+            for (const il::BlockParam& p : fn.blocks[e.to].params) cut.values.push_back(p.id);
+            for (ValueId v : live.liveIn(e.to)) {
+                if (std::find(cut.values.begin(), cut.values.end(), v) == cut.values.end()) cut.values.push_back(v);
+            }
+            if (std::all_of(cut.values.begin(), cut.values.end(), [&](ValueId v) { return canBeGivenBack(defs.type(v)); })) {
+                cuts.push_back(std::move(cut));
+            }
+        }
+    }
+    return cuts;
+}
+
+il::Function withCuts(const il::Function& fn, const std::vector<OsrCut>& cuts) {
+    il::Function f = fn;
+    if (cuts.empty()) return f;
+    const DefUse defs(fn);
+    const auto make = [&](std::vector<il::Instruction>& to, il::Op op, il::Type type, std::vector<ValueId> operands) {
+        il::Instruction inst;
+        inst.op = op;
+        inst.type = type;
+        inst.operands = std::move(operands);
+        if (type != il::Type::Void) inst.result = f.valueCount++;
+        to.push_back(std::move(inst));
+        return to.back().result;
+    };
+    // Every way out returns a dynamic value.
+    for (il::Block& b : f.blocks) {
+        if (b.instructions.empty() || b.instructions.back().op != il::Op::Ret || fn.returnType == il::Type::Dynamic) continue;
+        il::Instruction ret = std::move(b.instructions.back());
+        b.instructions.pop_back();
+        ret.type = il::Type::Dynamic;
+        if (ret.operands.empty()) {
+            ret.operands = {make(b.instructions, il::Op::ConstUndefined, il::Type::Dynamic, {})};
+        } else {
+            ret.operands = {make(b.instructions, il::Op::Box, il::Type::Dynamic, {ret.operands[0]})};
+            b.instructions.back().boxType = fn.returnType;
+        }
+        b.instructions.push_back(std::move(ret));
+    }
+    f.returnType = il::Type::Dynamic;
+    for (size_t k = 0; k < cuts.size(); ++k) {
+        il::Block& b = f.blocks[cuts[k].block];
+        b.handler = kNoBlock;
+        std::vector<il::Instruction> to;
+        const ValueId none = make(to, il::Op::ConstUndefined, il::Type::Dynamic, {});
+        const ValueId record = make(to, il::Op::EnvCreate, il::Type::Dynamic, {none});
+        to.back().immI32 = static_cast<int32_t>(cuts[k].values.size() + 1);
+        const auto put = [&](uint32_t slot, ValueId v, il::Type type) {
+            if (type != il::Type::Dynamic) {
+                v = make(to, il::Op::Box, il::Type::Dynamic, {v});
+                to.back().boxType = type;
+            }
+            make(to, il::Op::EnvSet, il::Type::Void, {record, v});
+            to.back().envIndex = slot;
+        };
+        const ValueId number = make(to, il::Op::ConstF64, il::Type::F64, {});
+        to.back().immF64 = static_cast<double>(k);
+        put(0, number, il::Type::F64);
+        for (size_t i = 0; i < cuts[k].values.size(); ++i) {
+            const ValueId v = cuts[k].values[i];
+            put(static_cast<uint32_t>(i + 1), v, defs.type(v));
+        }
+        make(to, il::Op::Ret, il::Type::Dynamic, {record});
+        to.back().result = kNoValue;
+        b.instructions = std::move(to);
+    }
+    return f;
+}
 
 std::optional<OsrFunction> enterAtLoop(const il::Function& fn, BlockId header,
                                        const std::function<std::optional<OsrHeld>(ValueId, il::Type)>& held) {

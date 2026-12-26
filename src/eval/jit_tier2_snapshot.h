@@ -70,11 +70,15 @@ struct SpecializerState {
     // The loop of a frame and the rest of its function (jit_osr_entry.cpp).
     brass::runtime::MultiTierPipeline::OsrBuiltModule buildOsrOnWorker(
         const brass::runtime::MultiTierPipeline::OsrRequest& request, std::any snapshotAny) const;
+    // Its unseen_after.
+    bool unseenAfter(const brass::BasicBlock& header, const std::any& snapshotAny) const;
 };
 
 /// brass's Tier2ModuleProvider::osr_argument: the word that carries a value
 /// held as an opt::OsrHeld, false for one it cannot.
 bool osrArgument(uint8_t held, uint64_t bits, uint64_t& out);
+/// Its osr_left: whether `result` is the record of one of opt::withCuts' exits.
+bool osrLeft(uint64_t result, uint32_t& exit, const uint64_t*& values);
 
 /// The most a tier-2 root may hold, for its IL and for what is left of one
 /// entered halfway.

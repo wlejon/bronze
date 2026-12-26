@@ -35,6 +35,26 @@ struct OsrFunction {
     std::vector<OsrParam> params;   // its parameters, in order
 };
 
+/// A block at which the function entered gives the call back to its frame,
+/// unfinished, and the values it hands over there.
+struct OsrCut {
+    BlockId block = kNoBlock;
+    std::vector<ValueId> values;
+};
+
+/// Where a frame in the loops around `header` leaves them for code that has
+/// another loop after it which `ran` says no: that loop, compiled now, would be
+/// compiled knowing nothing of what it does, and the frame would finish in it.
+/// Goes by the way there, not by a throw. Empty for a function whose result
+/// cannot be told from an exit's record.
+std::vector<OsrCut> cutsBeforeUnseenLoops(const il::Function& fn, BlockId header,
+                                          const std::function<bool(const std::vector<BlockId>& loop)>& ran);
+
+/// `fn` with each cut made: the block returns a scope's record, which no
+/// value of the language is, of the cut's number and its values. What the
+/// function returns is dynamic then.
+il::Function withCuts(const il::Function& fn, const std::vector<OsrCut>& cuts);
+
 /// `held` says how each value live into the header is to be carried, or
 /// nothing when the frame does not have it: such a value is only good when it
 /// is a constant, which the entry makes again. Empty when there is no such

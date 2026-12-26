@@ -855,7 +855,11 @@ void installLiveTier2Specializer(BrassTieredProgram& program,
                                            std::any snap) {
         return state->buildOsrOnWorker(request, std::move(snap));
     };
+    provider.unseen_after = [state](const brass::Function&, const brass::BasicBlock& header, const std::any& snap) {
+        return state->unseenAfter(header, snap);
+    };
     provider.osr_argument = &detail::osrArgument;
+    provider.osr_left = &detail::osrLeft;
     program.dispatchTable().pipeline().set_tier2_module_provider(std::move(provider));
     program.setTier2SpecializerOwner(std::move(state));
 }
