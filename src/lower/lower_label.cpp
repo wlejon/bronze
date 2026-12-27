@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
 #include "lower/lowerer.h"
 
 namespace bronze::lower {
@@ -111,12 +112,12 @@ bool Lowerer::lowerLabeledStmt(const ast::LabeledStmt* labeled, il::Function& il
     // A loop or a switch already builds an exit block and pushes a jump
     // target; handing it the label is the whole of labelling it. Anything
     // else needs an exit block of its own.
-    const bool ownsTarget = dynamic_cast<const ast::WhileStmt*>(labeled->body.get()) ||
-                            dynamic_cast<const ast::DoWhileStmt*>(labeled->body.get()) ||
-                            dynamic_cast<const ast::ForStmt*>(labeled->body.get()) ||
-                            dynamic_cast<const ast::ForOfStmt*>(labeled->body.get()) ||
-                            dynamic_cast<const ast::ForInStmt*>(labeled->body.get()) ||
-                            dynamic_cast<const ast::SwitchStmt*>(labeled->body.get());
+    const bool ownsTarget = ast::exactAs<const ast::WhileStmt*>(labeled->body.get()) ||
+                            ast::exactAs<const ast::DoWhileStmt*>(labeled->body.get()) ||
+                            ast::exactAs<const ast::ForStmt*>(labeled->body.get()) ||
+                            ast::exactAs<const ast::ForOfStmt*>(labeled->body.get()) ||
+                            ast::exactAs<const ast::ForInStmt*>(labeled->body.get()) ||
+                            ast::exactAs<const ast::SwitchStmt*>(labeled->body.get());
     bool ok = false;
     if (ownsTarget) {
         pendingLabel_ = labeled->label;

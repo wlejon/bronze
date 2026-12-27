@@ -1,5 +1,6 @@
 #include "check/prove_js_il_ast_exec.h"
 
+#include "ast/ast.h"
 #include "check/prove_equiv_heap.h"
 #include "check/prove_equiv_sym.h"
 
@@ -234,7 +235,7 @@ bool JsAstSymExec::checkInitialized(const std::string& name, const BindingSlot& 
 bool JsAstSymExec::preinstantiateStmts(const std::vector<ast::StmtPtr>& stmts, std::string& err) {
     for (const auto& sp : stmts) {
         if (!sp) continue;
-        if (const auto* vd = dynamic_cast<const ast::VarDecl*>(sp.get())) {
+        if (const auto* vd = ast::exactAs<const ast::VarDecl*>(sp.get())) {
             if (vd->isVar || vd->isUsing || vd->isAwaitUsing || vd->pattern || vd->name.empty()) {
                 err = "var/using/destructuring declarations unsupported in JS->IL TV";
                 return false;
@@ -360,7 +361,7 @@ bool JsAstSymExec::evalBinaryOp(ast::BinaryOp op, const JsSymVal& lv, const JsSy
 }
 
 bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out, std::string& err) {
-    if (const auto* n = dynamic_cast<const ast::NumberLit*>(&expr)) {
+    if (const auto* n = ast::exactAs<const ast::NumberLit*>(&expr)) {
         if (!floatMode_ && (!std::isfinite(n->value) || std::trunc(n->value) != n->value)) {
             err = "non-integer literal unsupported in integer mode";
             return false;
@@ -368,13 +369,13 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
         out = makeF64Lit(n->value);
         return true;
     }
-    if (const auto* b = dynamic_cast<const ast::BoolLit*>(&expr)) {
+    if (const auto* b = ast::exactAs<const ast::BoolLit*>(&expr)) {
         out = makeBool(b->value ? one1_ : zero1_);
         return true;
     }
-    if (dynamic_cast<const ast::NullLit*>(&expr)) { out = makeNull(); return true; }
-    if (dynamic_cast<const ast::UndefinedLit*>(&expr)) { out = makeUndef(); return true; }
-    if (const auto* id = dynamic_cast<const ast::Ident*>(&expr)) {
+    if (ast::exactAs<const ast::NullLit*>(&expr)) { out = makeNull(); return true; }
+    if (ast::exactAs<const ast::UndefinedLit*>(&expr)) { out = makeUndef(); return true; }
+    if (const auto* id = ast::exactAs<const ast::Ident*>(&expr)) {
         if (BindingSlot* slot = lookupBinding(id->name)) {
             if (!checkInitialized(id->name, *slot, guard, err)) return false;
             out = slot->value;
@@ -393,7 +394,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
         err = "unresolved or free identifier '" + id->name + "' unsupported in pure JS->IL TV";
         return false;
     }
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(&expr)) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(&expr)) {
         if (!taState_ || mem->optional || mem->isPrivate || !mem->object || mem->property != "length") {
             err = "unsupported member access in pure JS->IL TV";
             return false;
@@ -407,7 +408,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
         out = makeF64Lit(static_cast<double>(taState_->buffers[ov.taSlot].length));
         return true;
     }
-    if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(&expr)) {
+    if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(&expr)) {
         if (!taState_ || idx->optional || idx->isFieldDefine || !idx->object || !idx->index) {
             err = "unsupported index access in pure JS->IL TV";
             return false;
@@ -423,12 +424,12 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
         out = makeNum(taState_->readElementF64(ctx_, static_cast<size_t>(ov.taSlot), iv.val, iv.kind, guard));
         return true;
     }
-    if (const auto* u = dynamic_cast<const ast::Unary*>(&expr)) {
+    if (const auto* u = ast::exactAs<const ast::Unary*>(&expr)) {
         if (u->op == ast::UnaryOp::PreInc || u->op == ast::UnaryOp::PreDec ||
             u->op == ast::UnaryOp::PostInc || u->op == ast::UnaryOp::PostDec) {
             const ast::BinaryOp bop = (u->op == ast::UnaryOp::PreInc || u->op == ast::UnaryOp::PostInc)
                                           ? ast::BinaryOp::Add : ast::BinaryOp::Sub;
-            if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(u->operand.get())) {
+            if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(u->operand.get())) {
                 if (!taState_ || idx->optional || idx->isFieldDefine || !idx->object || !idx->index) {
                     err = "unsupported indexed ++/-- in JS->IL TV";
                     return false;
@@ -450,7 +451,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
                 out = (u->op == ast::UnaryOp::PreInc || u->op == ast::UnaryOp::PreDec) ? nextVal : oldNum;
                 return true;
             }
-            const auto* target = dynamic_cast<const ast::Ident*>(u->operand.get());
+            const auto* target = ast::exactAs<const ast::Ident*>(u->operand.get());
             if (!target) { err = "non-identifier ++/-- unsupported in JS->IL TV"; return false; }
             BindingSlot* slot = lookupBinding(target->name);
             if (!slot || slot->isConst) { err = "unknown or const target for ++/-- in JS->IL TV"; return false; }
@@ -482,7 +483,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
                 return false;
         }
     }
-    if (const auto* t = dynamic_cast<const ast::Ternary*>(&expr)) {
+    if (const auto* t = ast::exactAs<const ast::Ternary*>(&expr)) {
         JsSymVal cv;
         if (!evalExpr(*t->condition, guard, cv, err)) return false;
         if (!rejectIfTa(cv, "ternary condition", err)) return false;
@@ -503,7 +504,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
         out = selectVal(c1, tv, ev);
         return !taError_ ? true : (err = taErrorMsg_, false);
     }
-    if (const auto* b = dynamic_cast<const ast::Binary*>(&expr)) {
+    if (const auto* b = ast::exactAs<const ast::Binary*>(&expr)) {
         if (b->op == ast::BinaryOp::Comma) {
             JsSymVal dummy;
             if (!evalExpr(*b->lhs, guard, dummy, err)) return false;
@@ -531,7 +532,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
             return !taError_ ? true : (err = taErrorMsg_, false);
         }
         if (ast::isAssignOp(b->op)) {
-            if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(b->lhs.get())) {
+            if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(b->lhs.get())) {
                 if (!taState_ || idx->optional || idx->isFieldDefine || !idx->object || !idx->index) {
                     err = "unsupported indexed assignment in JS->IL TV";
                     return false;
@@ -569,7 +570,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
                 out = computed;
                 return true;
             }
-            const auto* target = dynamic_cast<const ast::Ident*>(b->lhs.get());
+            const auto* target = ast::exactAs<const ast::Ident*>(b->lhs.get());
             if (!target) { err = "non-identifier assignment target unsupported in JS->IL TV"; return false; }
             BindingSlot* slot = lookupBinding(target->name);
             if (!slot || slot->isConst) {
@@ -622,7 +623,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
         if (!evalExpr(*b->rhs, guard, rv, err)) return false;
         return evalBinaryOp(b->op, lv, rv, out, err);
     }
-    if (const auto* call = dynamic_cast<const ast::Call*>(&expr)) {
+    if (const auto* call = ast::exactAs<const ast::Call*>(&expr)) {
         if (call->optional || call->isObjectRest || !call->callee) {
             err = "optional or synthetic call unsupported in JS->IL TV";
             return false;
@@ -630,7 +631,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
         std::vector<JsSymVal> evalArgs;
         evalArgs.reserve(call->args.size());
         for (const auto& ap : call->args) {
-            if (!ap || dynamic_cast<const ast::SpreadElement*>(ap.get())) {
+            if (!ap || ast::exactAs<const ast::SpreadElement*>(ap.get())) {
                 err = "spread call argument unsupported in JS->IL TV";
                 return false;
             }
@@ -638,12 +639,12 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
             if (!evalExpr(*ap, guard, av, err)) return false;
             evalArgs.push_back(av);
         }
-        if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(call->callee.get())) {
+        if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get())) {
             if (mem->optional || mem->isPrivate || !mem->object) {
                 err = "optional or private member call unsupported in JS->IL TV";
                 return false;
             }
-            if (const auto* objId = dynamic_cast<const ast::Ident*>(mem->object.get())) {
+            if (const auto* objId = ast::exactAs<const ast::Ident*>(mem->object.get())) {
                 if (objId->name == "Math") {
                     if (lookupBinding("Math") != nullptr ||
                         shadowedTopLevel_.count("Math") ||
@@ -658,7 +659,7 @@ bool JsAstSymExec::evalExpr(const ast::Expr& expr, BVNodeId guard, JsSymVal& out
             err = "unsupported method call in pure JS->IL TV";
             return false;
         }
-        if (const auto* fnId = dynamic_cast<const ast::Ident*>(call->callee.get())) {
+        if (const auto* fnId = ast::exactAs<const ast::Ident*>(call->callee.get())) {
             if (lookupBinding(fnId->name) != nullptr ||
                 shadowedTopLevel_.count(fnId->name) ||
                 ambiguousTopLevelFns_.count(fnId->name) ||
@@ -693,14 +694,14 @@ bool JsAstSymExec::execStmtList(const std::vector<ast::StmtPtr>& stmts,
 
 bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
                             BVNodeId* brokeFlag, BVNodeId* contFlag, std::string& err) {
-    if (const auto* blk = dynamic_cast<const ast::BlockStmt*>(&stmt)) {
+    if (const auto* blk = ast::exactAs<const ast::BlockStmt*>(&stmt)) {
         scopes_.push_back({});
         if (!preinstantiateStmts(blk->stmts, err)) { scopes_.pop_back(); return false; }
         const bool ok = execStmtList(blk->stmts, alive, brokeFlag, contFlag, err);
         scopes_.pop_back();
         return ok;
     }
-    if (const auto* vd = dynamic_cast<const ast::VarDecl*>(&stmt)) {
+    if (const auto* vd = ast::exactAs<const ast::VarDecl*>(&stmt)) {
         if (vd->isVar || vd->isUsing || vd->isAwaitUsing || vd->pattern || vd->name.empty()) {
             err = "var/using/destructuring declarations unsupported in JS->IL TV";
             return false;
@@ -721,12 +722,12 @@ bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
         slot.initialized = bOr(slot.initialized, alive);
         return true;
     }
-    if (const auto* es = dynamic_cast<const ast::ExprStmt*>(&stmt)) {
+    if (const auto* es = ast::exactAs<const ast::ExprStmt*>(&stmt)) {
         if (!es->expr) return true;
         JsSymVal ignored;
         return evalExpr(*es->expr, alive, ignored, err);
     }
-    if (const auto* ret = dynamic_cast<const ast::ReturnStmt*>(&stmt)) {
+    if (const auto* ret = ast::exactAs<const ast::ReturnStmt*>(&stmt)) {
         JsSymVal rv = makeUndef();
         if (ret->value && !evalExpr(*ret->value, alive, rv, err)) return false;
         if (!rejectIfTa(rv, "return value", err)) return false;
@@ -735,7 +736,7 @@ bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
         alive = zero1_;
         return true;
     }
-    if (const auto* brk = dynamic_cast<const ast::BreakStmt*>(&stmt)) {
+    if (const auto* brk = ast::exactAs<const ast::BreakStmt*>(&stmt)) {
         if (!brk->label.empty() || !brokeFlag) {
             err = "labeled or misplaced break unsupported in JS->IL TV";
             return false;
@@ -744,7 +745,7 @@ bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
         alive = zero1_;
         return true;
     }
-    if (const auto* cont = dynamic_cast<const ast::ContinueStmt*>(&stmt)) {
+    if (const auto* cont = ast::exactAs<const ast::ContinueStmt*>(&stmt)) {
         if (!cont->label.empty() || !contFlag) {
             err = "labeled or misplaced continue unsupported in JS->IL TV";
             return false;
@@ -753,7 +754,7 @@ bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
         alive = zero1_;
         return true;
     }
-    if (const auto* ifs = dynamic_cast<const ast::IfStmt*>(&stmt)) {
+    if (const auto* ifs = ast::exactAs<const ast::IfStmt*>(&stmt)) {
         JsSymVal cv;
         if (!evalExpr(*ifs->condition, alive, cv, err)) return false;
         if (!rejectIfTa(cv, "if condition", err)) return false;
@@ -781,7 +782,7 @@ bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
         alive = bOr(thenAlive, elseAlive);
         return !taError_ ? true : (err = taErrorMsg_, false);
     }
-    if (const auto* sw = dynamic_cast<const ast::SwitchStmt*>(&stmt)) {
+    if (const auto* sw = ast::exactAs<const ast::SwitchStmt*>(&stmt)) {
         JsSymVal disc;
         if (!evalExpr(*sw->discriminant, alive, disc, err)) return false;
         if (!rejectIfTa(disc, "switch discriminant", err)) return false;
@@ -817,13 +818,13 @@ bool JsAstSymExec::execStmt(const ast::Stmt& stmt, BVNodeId& alive,
         alive = bOr(bOr(bAnd(alive, bNot(anyMatched)), swBroke), falling);
         return true;
     }
-    if (const auto* wh = dynamic_cast<const ast::WhileStmt*>(&stmt)) {
+    if (const auto* wh = ast::exactAs<const ast::WhileStmt*>(&stmt)) {
         return execBoundedLoop(nullptr, wh->condition.get(), nullptr, wh->body, false, alive, err);
     }
-    if (const auto* dw = dynamic_cast<const ast::DoWhileStmt*>(&stmt)) {
+    if (const auto* dw = ast::exactAs<const ast::DoWhileStmt*>(&stmt)) {
         return execBoundedLoop(nullptr, dw->condition.get(), nullptr, dw->body, true, alive, err);
     }
-    if (const auto* fr = dynamic_cast<const ast::ForStmt*>(&stmt)) {
+    if (const auto* fr = ast::exactAs<const ast::ForStmt*>(&stmt)) {
         scopes_.push_back({});
         const bool ok = execBoundedLoop(&fr->init, fr->condition.get(), fr->update.get(), fr->body, false, alive, err);
         scopes_.pop_back();

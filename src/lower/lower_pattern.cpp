@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "ast/queries.h"
+#include "ast/ast.h"
 #include "lower/lowerer.h"
 
 namespace bronze::lower {
@@ -169,7 +170,7 @@ bool Lowerer::bindPatternName(const std::string& name, Value value, const Patter
 std::optional<Lowerer::PatternRef> Lowerer::evalPatternRef(const ast::Expr& target,
                                                            il::Function& ilFn) {
     PatternRef ref;
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(&target)) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(&target)) {
         auto objVal = lowerExpr(*mem->object, ilFn);
         if (!objVal) return std::nullopt;
         ref.object = boxValueIfNeeded(*objVal, ilFn);
@@ -187,7 +188,7 @@ std::optional<Lowerer::PatternRef> Lowerer::evalPatternRef(const ast::Expr& targ
         ref.hasKeyIndex = true;
         return ref;
     }
-    const auto* idx = dynamic_cast<const ast::IndexAccess*>(&target);
+    const auto* idx = ast::exactAs<const ast::IndexAccess*>(&target);
     if (!idx) {
         diags_.error(target.span, "internal: a destructuring target that is not a reference");
         return std::nullopt;
@@ -671,7 +672,7 @@ void Lowerer::addForwardedParams(const std::vector<ast::Param>& params, const st
 
 bool Lowerer::listHasSpread(const std::vector<ast::ExprPtr>& list) {
     for (const auto& e : list) {
-        if (dynamic_cast<const ast::SpreadElement*>(e.get()) != nullptr) return true;
+        if (ast::exactAs<const ast::SpreadElement*>(e.get()) != nullptr) return true;
     }
     return false;
 }
@@ -717,7 +718,7 @@ std::optional<Lowerer::Value> Lowerer::lowerListToArray(const std::vector<ast::E
             emitContainerOp(il::Op::ArrayAppend, container, Value{undef, il::Type::Dynamic}, ilFn);
             continue;
         }
-        const auto* spread = dynamic_cast<const ast::SpreadElement*>(elemPtr.get());
+        const auto* spread = ast::exactAs<const ast::SpreadElement*>(elemPtr.get());
         const ast::Expr& source = spread ? *spread->argument : *elemPtr;
         auto valOpt = lowerExpr(source, ilFn);
         if (!valOpt) return std::nullopt;

@@ -62,6 +62,7 @@
 #include <vector>
 
 #include "lower/lowerer.h"
+#include "ast/ast.h"
 
 namespace bronze::lower {
 
@@ -88,7 +89,7 @@ bool isArrayIndexKey(const std::string& key) {
 // property this lowering would silently drop from an object it never builds,
 // so it is refused rather than reasoned about.
 const ast::ObjectLit* asDescriptorLiteral(const ast::Expr* value) {
-    return dynamic_cast<const ast::ObjectLit*>(value);
+    return ast::exactAs<const ast::ObjectLit*>(value);
 }
 
 // A descriptor literal read into the mask the helper takes, plus the `value`
@@ -101,7 +102,7 @@ bool readDescriptor(const ast::ObjectLit& lit, uint32_t& mask, const ast::Expr*&
         if (prop.computed() || prop.isMethod || prop.coverInitialized) return false;
         if (prop.accessor != ast::AccessorKind::None) return false;
         if (prop.value == nullptr) return false;
-        if (dynamic_cast<const ast::SpreadElement*>(prop.value.get()) != nullptr) return false;
+        if (ast::exactAs<const ast::SpreadElement*>(prop.value.get()) != nullptr) return false;
         // 6.2.6.5 reads each field once; a literal that writes one twice holds
         // the LAST, which is a fold this lowering does not perform.
         if (!seen.insert(prop.key).second) return false;
@@ -129,7 +130,7 @@ bool readDescriptor(const ast::ObjectLit& lit, uint32_t& mask, const ast::Expr*&
         }
         // ToBoolean of anything else is a conversion, and a conversion is a
         // question for the runtime. A boolean LITERAL is the answer already.
-        const auto* boolLit = dynamic_cast<const ast::BoolLit*>(prop.value.get());
+        const auto* boolLit = ast::exactAs<const ast::BoolLit*>(prop.value.get());
         if (boolLit == nullptr) return false;
         mask |= hasBit;
         if (boolLit->value) mask |= valueBit;
@@ -155,7 +156,7 @@ std::optional<Lowerer::Value> Lowerer::lowerDefinePropertiesLiteral(
     // environment record, or a host manifest that promised to supply the name
     // itself. `isProvidedGlobal` is the last question and not the first,
     // because it answers true for a host global too.
-    const auto* base = dynamic_cast<const ast::Ident*>(callee.object.get());
+    const auto* base = ast::exactAs<const ast::Ident*>(callee.object.get());
     if (base == nullptr || base->name != "Object") return std::nullopt;
     if (activeVarMap_.contains("Object") || functionIndices_.contains("Object")) {
         return std::nullopt;
@@ -170,7 +171,7 @@ std::optional<Lowerer::Value> Lowerer::lowerDefinePropertiesLiteral(
 
     if (call->args.size() != (single ? 3u : 2u)) return std::nullopt;
     for (const auto& arg : call->args) {
-        if (dynamic_cast<const ast::SpreadElement*>(arg.get()) != nullptr) return std::nullopt;
+        if (ast::exactAs<const ast::SpreadElement*>(arg.get()) != nullptr) return std::nullopt;
     }
 
     // The whole map is read before anything is emitted, so a refusal costs no
@@ -182,7 +183,7 @@ std::optional<Lowerer::Value> Lowerer::lowerDefinePropertiesLiteral(
         // A key the helper takes as a plain name: an index on an array is an
         // element, and `__proto__` here is an own property, which the
         // assignment-shaped add underneath must not read as the accessor.
-        const auto* keyLit = dynamic_cast<const ast::StringLit*>(call->args[1].get());
+        const auto* keyLit = ast::exactAs<const ast::StringLit*>(call->args[1].get());
         if (keyLit == nullptr || keyLit->value == "__proto__" || isArrayIndexKey(keyLit->value)) {
             return std::nullopt;
         }
@@ -195,7 +196,7 @@ std::optional<Lowerer::Value> Lowerer::lowerDefinePropertiesLiteral(
         masks.push_back(mask | BRONZE_ABI_DESC_FROM_DEFINE_PROPERTY);
         valueExprs.push_back(valueExpr);
     }
-    const auto* map = single ? nullptr : dynamic_cast<const ast::ObjectLit*>(call->args[1].get());
+    const auto* map = single ? nullptr : ast::exactAs<const ast::ObjectLit*>(call->args[1].get());
     if (!single && (map == nullptr || map->isModuleNamespace)) return std::nullopt;
     // An empty map defines nothing, so there would be no `define.own.attr` for
     // 20.1.2.3's step-1 check to ride on — and that check is observable.
@@ -207,7 +208,7 @@ std::optional<Lowerer::Value> Lowerer::lowerDefinePropertiesLiteral(
         if (prop.computed() || prop.isMethod || prop.coverInitialized) return std::nullopt;
         if (prop.accessor != ast::AccessorKind::None) return std::nullopt;
         if (prop.value == nullptr) return std::nullopt;
-        if (dynamic_cast<const ast::SpreadElement*>(prop.value.get()) != nullptr) {
+        if (ast::exactAs<const ast::SpreadElement*>(prop.value.get()) != nullptr) {
             return std::nullopt;
         }
         // 13.2.5.5: `__proto__: v` in a literal sets the prototype instead of

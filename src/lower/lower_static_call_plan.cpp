@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
 #include "lower/lowerer.h"
 
 namespace bronze::lower {
@@ -45,7 +46,7 @@ void Lowerer::planStableFunctionSlots(const std::vector<const ast::Stmt*>& stmts
                                       EnvScopeInfo& info) const {
     bool anyDeclaration = false;
     for (const auto* stmt : stmts) {
-        const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmt);
+        const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmt);
         if (fnDecl != nullptr && !fnDecl->isGenerator && !fnDecl->isAsync &&
             info.slotOf.contains(fnDecl->name)) {
             anyDeclaration = true;
@@ -67,7 +68,7 @@ void Lowerer::planStableFunctionSlots(const std::vector<const ast::Stmt*>& stmts
     info.slotIsStableFn.assign(info.slotNames.size(), false);
     info.slotFnIndex.assign(info.slotNames.size(), kNoStableFn);
     for (const auto* stmt : stmts) {
-        const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmt);
+        const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmt);
         if (fnDecl == nullptr || fnDecl->isGenerator || fnDecl->isAsync) continue;
         auto slot = info.slotOf.find(fnDecl->name);
         if (slot == info.slotOf.end()) continue;
@@ -87,7 +88,7 @@ void Lowerer::planStableFunctionSlots(const std::vector<ast::StmtPtr>& stmts,
                                       EnvScopeInfo& info) const {
     bool anyDeclaration = false;
     for (const auto& stmt : stmts) {
-        const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmt.get());
+        const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmt.get());
         if (fnDecl != nullptr && !fnDecl->isGenerator && !fnDecl->isAsync &&
             info.slotOf.contains(fnDecl->name)) {
             anyDeclaration = true;
@@ -109,7 +110,7 @@ void Lowerer::planStableFunctionSlots(const std::vector<ast::StmtPtr>& stmts,
     info.slotIsStableFn.assign(info.slotNames.size(), false);
     info.slotFnIndex.assign(info.slotNames.size(), kNoStableFn);
     for (const auto& stmt : stmts) {
-        const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmt.get());
+        const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmt.get());
         if (fnDecl == nullptr || fnDecl->isGenerator || fnDecl->isAsync) continue;
         auto slot = info.slotOf.find(fnDecl->name);
         if (slot == info.slotOf.end()) continue;

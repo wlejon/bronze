@@ -558,7 +558,7 @@ public:
     // (types/escape.h) asks for the names used in any OTHER position.
     bool skipCalleeNames = false;
     void visit(const Call& c) override {
-        if (!skipCalleeNames || !dynamic_cast<const Ident*>(c.callee.get())) c.callee->accept(*this);
+        if (!skipCalleeNames || !ast::exactAs<const Ident*>(c.callee.get())) c.callee->accept(*this);
         for (const auto& arg : c.args) arg->accept(*this);
     }
 
@@ -765,15 +765,15 @@ inline void CaptureVisitor::addFunctionBody(const std::vector<StmtPtr>& body,
 // `function` declaration is not one of them, which is the whole difference
 // between this and `getScopeDeclarations`.
 inline void appendConstNames(const Stmt& s, std::vector<std::string>& out) {
-    if (const auto* v = dynamic_cast<const VarDecl*>(&s)) {
+    if (const auto* v = ast::exactAs<const VarDecl*>(&s)) {
         if (v->isConst) appendDeclaredNames(*v, out);
     }
 }
 
 inline void appendLexicalNames(const Stmt& s, std::vector<std::string>& out) {
-    if (const auto* v = dynamic_cast<const VarDecl*>(&s)) {
+    if (const auto* v = ast::exactAs<const VarDecl*>(&s)) {
         if (!v->isVar) appendDeclaredNames(*v, out);
-    } else if (const auto* c = dynamic_cast<const ClassDecl*>(&s)) {
+    } else if (const auto* c = ast::exactAs<const ClassDecl*>(&s)) {
         out.push_back(c->name);
     }
 }

@@ -230,13 +230,13 @@ std::vector<std::string> patternBoundNames(const BindingPattern& pattern) {
 bool containsOptionalLink(const Expr& expr) {
     const Expr* cur = &expr;
     for (;;) {
-        if (const auto* mem = dynamic_cast<const MemberAccess*>(cur)) {
+        if (const auto* mem = ast::exactAs<const MemberAccess*>(cur)) {
             if (mem->optional) return true;
             cur = mem->object.get();
-        } else if (const auto* idx = dynamic_cast<const IndexAccess*>(cur)) {
+        } else if (const auto* idx = ast::exactAs<const IndexAccess*>(cur)) {
             if (idx->optional) return true;
             cur = idx->index ? idx->object.get() : nullptr;
-        } else if (const auto* call = dynamic_cast<const Call*>(cur)) {
+        } else if (const auto* call = ast::exactAs<const Call*>(cur)) {
             if (call->optional) return true;
             cur = call->callee.get();
         } else {

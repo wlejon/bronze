@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
+#include "ast/ast.h"
 #include "ast/clone.h"
 #include "ast/queries.h"
 #include "lower/lowerer.h"
@@ -75,7 +76,7 @@ uint32_t Lowerer::classInstanceInlineSlots(const std::string& name, const std::s
     uint32_t total = static_cast<uint32_t>(seen.size());
     if (superClass != nullptr || !superName.empty()) {
         std::string baseName = superName;
-        if (const auto* id = dynamic_cast<const ast::Ident*>(superClass)) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(superClass)) {
             baseName = id->name;
         }
         uint32_t baseCount = BRONZE_ABI_OBJ_INLINE_SLOTS;
@@ -245,8 +246,8 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
         for (const auto& s : ctor->fn->body) {
             ctorBody.push_back(ast::cloneStmt(*s));
             if (splice && !inserted) {
-                if (const auto* es = dynamic_cast<const ast::ExprStmt*>(s.get())) {
-                    if (dynamic_cast<const ast::SuperCall*>(es->expr.get())) {
+                if (const auto* es = ast::exactAs<const ast::ExprStmt*>(s.get())) {
+                    if (ast::exactAs<const ast::SuperCall*>(es->expr.get())) {
                         for (auto& fs : fieldStmts) ctorBody.push_back(std::move(fs));
                         inserted = true;
                     }
@@ -368,7 +369,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
                 if (!keyOpt) return std::nullopt;
                 auto keyBoxed = boxValueIfNeeded(*keyOpt, ilFn);
                 std::optional<std::string> inferredKey;
-                if (const auto* strLit = dynamic_cast<const ast::StringLit*>(m.keyExpr.get())) {
+                if (const auto* strLit = ast::exactAs<const ast::StringLit*>(m.keyExpr.get())) {
                     inferredKey = (m.accessor == ast::AccessorKind::Getter ? "get " : "set ") + strLit->value;
                 }
                 if (!emitAccessorDefComputed(Value{homeObject, il::Type::Dynamic}, keyBoxed,
@@ -396,7 +397,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
 
         std::optional<std::string> inferredMethodName;
         if (m.keyExpr) {
-            if (const auto* strLit = dynamic_cast<const ast::StringLit*>(m.keyExpr.get())) {
+            if (const auto* strLit = ast::exactAs<const ast::StringLit*>(m.keyExpr.get())) {
                 inferredMethodName = strLit->value;
             }
         } else {

@@ -14,6 +14,7 @@
 #include <unordered_map>
 
 #include "ast/queries.h"
+#include "ast/ast.h"
 #include "lower/lowerer.h"
 
 namespace bronze::lower {
@@ -25,17 +26,17 @@ using Known = std::unordered_map<std::string, double>;
 // The number an initializer makes with no user code run: arithmetic on
 // literals and on the scope's constants before it.
 std::optional<double> numberOf(const ast::Expr& expr, const Known& known) {
-    if (const auto* lit = dynamic_cast<const ast::NumberLit*>(&expr)) return lit->value;
-    if (const auto* name = dynamic_cast<const ast::Ident*>(&expr)) {
+    if (const auto* lit = ast::exactAs<const ast::NumberLit*>(&expr)) return lit->value;
+    if (const auto* name = ast::exactAs<const ast::Ident*>(&expr)) {
         const auto it = known.find(name->name);
         return it == known.end() ? std::nullopt : std::optional<double>(it->second);
     }
-    if (const auto* un = dynamic_cast<const ast::Unary*>(&expr)) {
+    if (const auto* un = ast::exactAs<const ast::Unary*>(&expr)) {
         if (un->op != ast::UnaryOp::Negate) return std::nullopt;
         const auto v = numberOf(*un->operand, known);
         return v ? std::optional<double>(-*v) : std::nullopt;
     }
-    const auto* bin = dynamic_cast<const ast::Binary*>(&expr);
+    const auto* bin = ast::exactAs<const ast::Binary*>(&expr);
     if (!bin) return std::nullopt;
     switch (bin->op) {
         case ast::BinaryOp::Add:
@@ -68,7 +69,7 @@ void Lowerer::planEnvSlotNumbers(size_t scopeIndex, const std::vector<const ast:
     EnvScopeInfo& info = envScopes_[scopeIndex];
     Known known;
     for (const ast::Stmt* s : stmts) {
-        const auto* decl = dynamic_cast<const ast::VarDecl*>(s);
+        const auto* decl = ast::exactAs<const ast::VarDecl*>(s);
         if (!decl || !decl->isConst || decl->isUsing || decl->isAwaitUsing || decl->name.empty() || !decl->init) continue;
         const std::optional<double> number = numberOf(*decl->init, known);
         if (!number) continue;

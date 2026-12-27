@@ -7,6 +7,7 @@
 // caller does with the names it binds.
 
 #include "parse/parser.h"
+#include "ast/mutate.h"
 
 namespace bronze {
 
@@ -206,11 +207,11 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
     // The target half of one element, shared by both literal shapes: a name,
     // a nested literal (refined in turn), or a diagnosed non-target.
     const auto takeTarget = [&](ExprPtr value, PatternElement& elem) -> bool {
-        if (auto* ident = dynamic_cast<Ident*>(value.get())) {
+        if (auto* ident = ast::nodeAs<Ident*>(value.get())) {
             elem.name = ident->name;
             return true;
         }
-        if (dynamic_cast<ArrayLit*>(value.get()) || dynamic_cast<ObjectLit*>(value.get())) {
+        if (ast::nodeAs<ArrayLit*>(value.get()) || ast::nodeAs<ObjectLit*>(value.get())) {
             elem.pattern = patternFromLiteral(std::move(value));
             return elem.pattern != nullptr;
         }
@@ -220,11 +221,11 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
         // carried whole to lowering rather than flattened to a name here.
         // An optional link (`a?.b = v`) is not a valid target in any position
         // (13.3.9), so it is rejected with the rest.
-        if (auto* mem = dynamic_cast<MemberAccess*>(value.get()); mem && !mem->optional) {
+        if (auto* mem = ast::nodeAs<MemberAccess*>(value.get()); mem && !mem->optional) {
             elem.target = std::move(value);
             return true;
         }
-        if (auto* idx = dynamic_cast<IndexAccess*>(value.get()); idx && !idx->optional) {
+        if (auto* idx = ast::nodeAs<IndexAccess*>(value.get()); idx && !idx->optional) {
             elem.target = std::move(value);
             return true;
         }
@@ -243,7 +244,7 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
     // assignment to evaluate — the same text means both, and only the
     // enclosing pattern decides which.
     const auto takeTargetAndDefault = [&](ExprPtr value, PatternElement& elem) -> bool {
-        if (auto* bin = dynamic_cast<Binary*>(value.get())) {
+        if (auto* bin = ast::nodeAs<Binary*>(value.get())) {
             if (bin->op == BinaryOp::Assign) {
                 elem.defaultValue = std::move(bin->rhs);
                 return takeTarget(std::move(bin->lhs), elem);
@@ -253,7 +254,7 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
         // = d } = src)`): the inner `=` has already been refined into a
         // destructuring assignment by the time the outer one sees it, so
         // the two halves come apart here instead of from a Binary.
-        if (auto* da = dynamic_cast<DestructuringAssign*>(value.get())) {
+        if (auto* da = ast::nodeAs<DestructuringAssign*>(value.get())) {
             elem.pattern = std::move(da->pattern);
             elem.defaultValue = std::move(da->value);
             return elem.pattern != nullptr;
@@ -261,7 +262,7 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
         return takeTarget(std::move(value), elem);
     };
 
-    if (auto* arr = dynamic_cast<ArrayLit*>(expr.get())) {
+    if (auto* arr = ast::nodeAs<ArrayLit*>(expr.get())) {
         pat->isObject = false;
         for (size_t i = 0; i < arr->elements.size(); ++i) {
             PatternElement elem;
@@ -275,7 +276,7 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
                 continue;
             }
             elem.span = arr->elements[i]->span;
-            if (auto* spread = dynamic_cast<SpreadElement*>(arr->elements[i].get())) {
+            if (auto* spread = ast::nodeAs<SpreadElement*>(arr->elements[i].get())) {
                 elem.isRest = true;
                 if (i + 1 != arr->elements.size()) {
                     diags_.error(elem.span,
@@ -291,7 +292,7 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
         return pat;
     }
 
-    auto* obj = dynamic_cast<ObjectLit*>(expr.get());
+    auto* obj = ast::nodeAs<ObjectLit*>(expr.get());
     if (!obj) {
         diags_.error(expr->span, "internal: refining a pattern from something that is not a "
                                  "literal");
@@ -302,7 +303,7 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
         auto& prop = obj->props[i];
         PatternElement elem;
         elem.span = prop.value ? prop.value->span : pat->span;
-        if (auto* spread = dynamic_cast<SpreadElement*>(prop.value.get())) {
+        if (auto* spread = ast::nodeAs<SpreadElement*>(prop.value.get())) {
             elem.isRest = true;
             if (i + 1 != obj->props.size()) {
                 diags_.error(elem.span,

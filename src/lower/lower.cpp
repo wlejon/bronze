@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
 #include "ast/queries.h"
 #include "lower/lowerer.h"
 #include "support/timings.h"
@@ -37,7 +38,7 @@ std::optional<il::Module> Lowerer::lower() {
 
     std::vector<const ast::Stmt*> topLevelStmts;
     for (const auto& stmtPtr : astModule_.body) {
-        if (const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmtPtr.get())) {
+        if (const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmtPtr.get())) {
             if (functionIndices_.contains(fnDecl->name)) {
                 diags_.error(fnDecl->span, "duplicate function name: " + fnDecl->name);
                 return std::nullopt;
@@ -137,7 +138,7 @@ std::optional<il::Module> Lowerer::lower() {
             fn.valueCount = static_cast<uint32_t>(fn.params.size());
             functionIndices_[fn.name] = moduleFnIndex;
             ilModule_.functions.push_back(std::move(fn));
-        } else if (dynamic_cast<const ast::ExportNamesDecl*>(stmtPtr.get())) {
+        } else if (ast::exactAs<const ast::ExportNamesDecl*>(stmtPtr.get())) {
             // An export clause names bindings and evaluates nothing (ECMA-262
             // 16.2.3), so it is not a top-level statement. Counting it as one
             // would give a module whose whole content is exported function
@@ -155,7 +156,7 @@ std::optional<il::Module> Lowerer::lower() {
         for (const ast::Stmt* s : topLevelStmts) topLevelBytes += s->span.end - s->span.begin;
         bool hasTopLevelUsing = false;
         for (const ast::Stmt* s : topLevelStmts) {
-            if (const auto* v = dynamic_cast<const ast::VarDecl*>(s); v && (v->isUsing || v->isAwaitUsing)) {
+            if (const auto* v = ast::exactAs<const ast::VarDecl*>(s); v && (v->isUsing || v->isAwaitUsing)) {
                 hasTopLevelUsing = true;
                 break;
             }
@@ -174,7 +175,7 @@ std::optional<il::Module> Lowerer::lower() {
 
     size_t fnIndex = 0;
     for (const auto& stmtPtr : astModule_.body) {
-        if (const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmtPtr.get())) {
+        if (const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmtPtr.get())) {
             // Lowered in place: a recursive call reads this very entry
             // for its arity and its still-being-inferred return type.
             // Safe only because Module::functions is reference-stable —
@@ -539,10 +540,10 @@ void Lowerer::planModuleEnv(const std::vector<const ast::Stmt*>& topLevelStmts) 
         }
     };
     for (const ast::Stmt* stmt : topLevelStmts) {
-        if (const auto* cd = dynamic_cast<const ast::ClassDecl*>(stmt)) {
+        if (const auto* cd = ast::exactAs<const ast::ClassDecl*>(stmt)) {
             addHome(cd->homeSuffix);
-        } else if (const auto* vd = dynamic_cast<const ast::VarDecl*>(stmt)) {
-            if (const auto* ce = dynamic_cast<const ast::ClassExpr*>(vd->init.get())) addHome(ce->homeSuffix);
+        } else if (const auto* vd = ast::exactAs<const ast::VarDecl*>(stmt)) {
+            if (const auto* ce = ast::exactAs<const ast::ClassExpr*>(vd->init.get())) addHome(ce->homeSuffix);
         }
     }
     if (moduleEnvSlots_.empty()) return;
@@ -571,7 +572,7 @@ void Lowerer::planModuleEnv(const std::vector<const ast::Stmt*>& topLevelStmts) 
     // Top-level const bindings are immutable. Marking them as SlotImmutability::Throws
     // enables invariant environment load hoisting and runtime TypeError on rebinding.
     for (const ast::Stmt* s : topLevelStmts) {
-        const auto* vd = dynamic_cast<const ast::VarDecl*>(s);
+        const auto* vd = ast::exactAs<const ast::VarDecl*>(s);
         if (!vd || !vd->isConst || vd->name.empty()) continue;
         auto slot = info.slotOf.find(vd->name);
         if (slot != info.slotOf.end()) {

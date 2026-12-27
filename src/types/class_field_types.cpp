@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "types/class_layout.h"
+#include "ast/ast.h"
 #include "types/math_builtins.h"
 #include "types/operator_types.h"
 #include "types/walk.h"
@@ -21,7 +22,7 @@ Type harvestFieldType(const ast::Expr& rhs, const std::map<std::string, size_t>&
                       bool mathPristine = false,
                       ShapeClassTable* shapes = nullptr,
                       const std::map<std::string, Type>* localConsts = nullptr) {
-    if (const auto* id = dynamic_cast<const ast::Ident*>(&rhs)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(&rhs)) {
         if (localConsts != nullptr) {
             const auto it = localConsts->find(id->name);
             if (it != localConsts->end()) return it->second;
@@ -31,16 +32,16 @@ Type harvestFieldType(const ast::Expr& rhs, const std::map<std::string, size_t>&
             if (it != paramTypes->end()) return it->second;
         }
     }
-    if (dynamic_cast<const ast::NumberLit*>(&rhs)) return Type::number();
-    if (dynamic_cast<const ast::StringLit*>(&rhs)) return Type::string();
-    if (dynamic_cast<const ast::BoolLit*>(&rhs)) return Type::boolean();
-    if (dynamic_cast<const ast::NullLit*>(&rhs)) return Type::null();
-    if (dynamic_cast<const ast::UndefinedLit*>(&rhs)) return Type::undefined();
-    if (const auto* o = dynamic_cast<const ast::ObjectLit*>(&rhs)) {
+    if (ast::exactAs<const ast::NumberLit*>(&rhs)) return Type::number();
+    if (ast::exactAs<const ast::StringLit*>(&rhs)) return Type::string();
+    if (ast::exactAs<const ast::BoolLit*>(&rhs)) return Type::boolean();
+    if (ast::exactAs<const ast::NullLit*>(&rhs)) return Type::null();
+    if (ast::exactAs<const ast::UndefinedLit*>(&rhs)) return Type::undefined();
+    if (const auto* o = ast::exactAs<const ast::ObjectLit*>(&rhs)) {
         if (shapes == nullptr) return Type::dynamic();
         std::vector<std::string> props;
         for (const auto& p : o->props) {
-            if (p.keyExpr || dynamic_cast<const ast::SpreadElement*>(p.value.get()) != nullptr) {
+            if (p.keyExpr || ast::exactAs<const ast::SpreadElement*>(p.value.get()) != nullptr) {
                 return Type::dynamic();
             }
             if (std::find(props.begin(), props.end(), p.key) == props.end()) {
@@ -50,13 +51,13 @@ Type harvestFieldType(const ast::Expr& rhs, const std::map<std::string, size_t>&
         const ShapeClassId cls = shapes->intern(std::string(), std::move(props));
         return cls == kNoShapeClass ? Type::dynamic() : Type::object(cls);
     }
-    if (const auto* a = dynamic_cast<const ast::ArrayLit*>(&rhs)) {
+    if (const auto* a = ast::exactAs<const ast::ArrayLit*>(&rhs)) {
         if (!a->elements.empty()) {
             bool canTrack = true;
             bool allNever = true;
             ShapeClassId commonCls = kNoShapeClass;
             for (const auto& el : a->elements) {
-                if (!el || dynamic_cast<const ast::SpreadElement*>(el.get()) != nullptr) {
+                if (!el || ast::exactAs<const ast::SpreadElement*>(el.get()) != nullptr) {
                     canTrack = false;
                     break;
                 }
@@ -82,7 +83,7 @@ Type harvestFieldType(const ast::Expr& rhs, const std::map<std::string, size_t>&
         }
         return Type::array();
     }
-    if (const auto* u = dynamic_cast<const ast::Unary*>(&rhs)) {
+    if (const auto* u = ast::exactAs<const ast::Unary*>(&rhs)) {
         if (u->op == ast::UnaryOp::Negate || u->op == ast::UnaryOp::Posate ||
             u->op == ast::UnaryOp::BitNot) {
             const Type opT = harvestFieldType(*u->operand, classByName, classes, paramTypes, mathPristine, shapes);
@@ -90,7 +91,7 @@ Type harvestFieldType(const ast::Expr& rhs, const std::map<std::string, size_t>&
         }
         return Type::dynamic();
     }
-    if (const auto* b = dynamic_cast<const ast::Binary*>(&rhs)) {
+    if (const auto* b = ast::exactAs<const ast::Binary*>(&rhs)) {
         if (b->op == ast::BinaryOp::Add || b->op == ast::BinaryOp::Sub ||
             b->op == ast::BinaryOp::Mul || b->op == ast::BinaryOp::Div ||
             b->op == ast::BinaryOp::Mod || b->op == ast::BinaryOp::BitAnd ||
@@ -107,16 +108,16 @@ Type harvestFieldType(const ast::Expr& rhs, const std::map<std::string, size_t>&
             }
         }
     }
-    if (const auto* m = dynamic_cast<const ast::MemberAccess*>(&rhs)) {
+    if (const auto* m = ast::exactAs<const ast::MemberAccess*>(&rhs)) {
         if (mathPristine && !m->optional) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(m->object.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(m->object.get())) {
                 if (id->name == "Math" && isMathValueProperty(m->property)) {
                     return Type::number();
                 }
             }
         }
         if (paramTypes != nullptr) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(m->object.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(m->object.get())) {
                 const auto it = paramTypes->find(id->name);
                 if (it != paramTypes->end() && it->second.is(TypeKind::Object)) {
                     const ShapeClassId cls = it->second.shapeClass();
@@ -130,11 +131,11 @@ Type harvestFieldType(const ast::Expr& rhs, const std::map<std::string, size_t>&
             }
         }
     }
-    if (const auto* c = dynamic_cast<const ast::Call*>(&rhs)) {
+    if (const auto* c = ast::exactAs<const ast::Call*>(&rhs)) {
         if (mathPristine && !c->optional) {
-            if (const auto* m = dynamic_cast<const ast::MemberAccess*>(c->callee.get())) {
+            if (const auto* m = ast::exactAs<const ast::MemberAccess*>(c->callee.get())) {
                 if (!m->optional) {
-                    if (const auto* id = dynamic_cast<const ast::Ident*>(m->object.get())) {
+                    if (const auto* id = ast::exactAs<const ast::Ident*>(m->object.get())) {
                         if (id->name == "Math" && isMathMethodReturningNumber(m->property)) {
                             return Type::number();
                         }
@@ -143,13 +144,13 @@ Type harvestFieldType(const ast::Expr& rhs, const std::map<std::string, size_t>&
             }
         }
     }
-    if (const auto* t = dynamic_cast<const ast::Ternary*>(&rhs)) {
+    if (const auto* t = ast::exactAs<const ast::Ternary*>(&rhs)) {
         const Type thenT = harvestFieldType(*t->thenExpr, classByName, classes, paramTypes, mathPristine, shapes);
         const Type elseT = harvestFieldType(*t->elseExpr, classByName, classes, paramTypes, mathPristine, shapes);
         return join(thenT, elseT);
     }
-    if (const auto* n = dynamic_cast<const ast::NewExpr*>(&rhs)) {
-        const auto* id = dynamic_cast<const ast::Ident*>(n->callee.get());
+    if (const auto* n = ast::exactAs<const ast::NewExpr*>(&rhs)) {
+        const auto* id = ast::exactAs<const ast::Ident*>(n->callee.get());
         if (id == nullptr) return Type::dynamic();
         if (id->name == "Float64Array") return Type::typedArray(TypedArrayElem::Float64);
         if (id->name == "Float32Array") return Type::typedArray(TypedArrayElem::Float32);
@@ -202,18 +203,18 @@ public:
 
     void visit(const ast::Call& n) override {
         if (!n.optional) {
-            if (const auto* calleeMem = dynamic_cast<const ast::MemberAccess*>(n.callee.get())) {
+            if (const auto* calleeMem = ast::exactAs<const ast::MemberAccess*>(n.callee.get())) {
                 if (!calleeMem->optional) {
-                    if (const auto* baseId = dynamic_cast<const ast::Ident*>(calleeMem->object.get())) {
+                    if (const auto* baseId = ast::exactAs<const ast::Ident*>(calleeMem->object.get())) {
                         if ((baseId->name == "Object" || baseId->name == "Reflect") &&
                             n.args.size() >= 2 &&
-                            dynamic_cast<const ast::ThisExpr*>(n.args[0].get()) != nullptr) {
+                            ast::exactAs<const ast::ThisExpr*>(n.args[0].get()) != nullptr) {
                             if (calleeMem->property == "defineProperty" && n.args.size() >= 3) {
-                                if (const auto* key = dynamic_cast<const ast::StringLit*>(n.args[1].get())) {
+                                if (const auto* key = ast::exactAs<const ast::StringLit*>(n.args[1].get())) {
                                     harvestDescriptor(key->value, n.args[2].get());
                                 }
                             } else if (calleeMem->property == "defineProperties") {
-                                if (const auto* map = dynamic_cast<const ast::ObjectLit*>(n.args[1].get())) {
+                                if (const auto* map = ast::exactAs<const ast::ObjectLit*>(n.args[1].get())) {
                                     for (const auto& p : map->props) {
                                         if (!p.computed() && !p.key.empty() &&
                                             p.accessor == ast::AccessorKind::None && p.value) {
@@ -227,13 +228,13 @@ public:
                     if (pushedElemTypes_ != nullptr && sawPush_ != nullptr &&
                         (calleeMem->property == "push" || calleeMem->property == "unshift")) {
                         if (const auto* fieldMem =
-                                dynamic_cast<const ast::MemberAccess*>(calleeMem->object.get())) {
+                                ast::exactAs<const ast::MemberAccess*>(calleeMem->object.get())) {
                             if (!fieldMem->isPrivate && !fieldMem->optional &&
-                                dynamic_cast<const ast::ThisExpr*>(fieldMem->object.get()) != nullptr) {
+                                ast::exactAs<const ast::ThisExpr*>(fieldMem->object.get()) != nullptr) {
                                 sawPush_->insert(fieldMem->property);
                                 Type& acc = (*pushedElemTypes_)[fieldMem->property];
                                 for (const auto& arg : n.args) {
-                                    if (!arg || dynamic_cast<const ast::SpreadElement*>(arg.get()) != nullptr) {
+                                    if (!arg || ast::exactAs<const ast::SpreadElement*>(arg.get()) != nullptr) {
                                         acc = Type::dynamic();
                                     } else {
                                         acc = join(acc, harvestFieldType(*arg, classByName_, classes_,
@@ -252,10 +253,10 @@ public:
 
     void visit(const ast::Binary& n) override {
         if (n.op == ast::BinaryOp::Assign) {
-            if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.lhs.get())) {
-                if (dynamic_cast<const ast::ThisExpr*>(m->object.get()) && !m->isPrivate) {
+            if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.lhs.get())) {
+                if (ast::exactAs<const ast::ThisExpr*>(m->object.get()) && !m->isPrivate) {
                     if (emptyArrayInit_ != nullptr) {
-                        const auto* arr = dynamic_cast<const ast::ArrayLit*>(n.rhs.get());
+                        const auto* arr = ast::exactAs<const ast::ArrayLit*>(n.rhs.get());
                         if (isCtor_ && arr != nullptr && arr->elements.empty() &&
                             out_.count(m->property) == 0) {
                             emptyArrayInit_->insert(m->property);
@@ -269,8 +270,8 @@ public:
                 }
             }
         } else if (ast::isAssignOp(n.op)) {
-            if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.lhs.get())) {
-                if (dynamic_cast<const ast::ThisExpr*>(m->object.get()) && !m->isPrivate) {
+            if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.lhs.get())) {
+                if (ast::exactAs<const ast::ThisExpr*>(m->object.get()) && !m->isPrivate) {
                     if (emptyArrayInit_ != nullptr) emptyArrayInit_->erase(m->property);
                     const Type rhsT = harvestFieldType(*n.rhs, classByName_, classes_, paramTypes_,
                                                        mathPristine_, shapes_, &localConsts_);
@@ -291,7 +292,7 @@ public:
 
 private:
     void harvestDescriptor(const std::string& propName, const ast::Expr* desc) {
-        const auto* lit = dynamic_cast<const ast::ObjectLit*>(desc);
+        const auto* lit = ast::exactAs<const ast::ObjectLit*>(desc);
         if (lit == nullptr) return;
         const ast::Expr* valExpr = nullptr;
         for (const auto& p : lit->props) {
@@ -358,7 +359,7 @@ void ClassLayoutTable::harvestFieldTypes(
                                        mathPristine_, true, &emptyArrayInit, &pushedElemTypes, &sawPush, shapes_);
                 walker.walkList(m.fn->body);
             } else if (!m.fn && m.init && !m.name.empty()) {
-                const auto* arr = dynamic_cast<const ast::ArrayLit*>(m.init.get());
+                const auto* arr = ast::exactAs<const ast::ArrayLit*>(m.init.get());
                 if (arr != nullptr && arr->elements.empty() &&
                     classes_[i].fieldTypes.count(m.name) == 0) {
                     emptyArrayInit.insert(m.name);

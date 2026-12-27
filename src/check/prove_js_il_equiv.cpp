@@ -1,5 +1,6 @@
 #include "check/prove_js_il_equiv.h"
 
+#include "ast/ast.h"
 #include "check/big_stack.h"
 #include "check/prove_equiv.h"
 #include "check/prove_equiv_heap.h"
@@ -277,7 +278,7 @@ const ast::FunctionDecl* findAstFnForIl(const ast::Module& astMod,
     const ast::FunctionDecl* match = nullptr;
     size_t count = 0;
     for (const auto& stmt : astMod.body) {
-        if (const auto* fd = dynamic_cast<const ast::FunctionDecl*>(stmt.get())) {
+        if (const auto* fd = ast::exactAs<const ast::FunctionDecl*>(stmt.get())) {
             if (fd->name == ilFn.name) {
                 match = fd;
                 ++count;

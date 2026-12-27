@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "lower/lowerer.h"
+#include "ast/ast.h"
 #include "types/walk.h"
 
 namespace bronze::lower {
@@ -74,9 +75,9 @@ public:
 
 private:
     void recordMember(const ast::Expr* expr) {
-        const auto* m = dynamic_cast<const ast::MemberAccess*>(expr);
+        const auto* m = ast::exactAs<const ast::MemberAccess*>(expr);
         if (m == nullptr || m->isPrivate || m->property.empty()) return;
-        if (dynamic_cast<const ast::ThisExpr*>(m->object.get()) != nullptr) {
+        if (ast::exactAs<const ast::ThisExpr*>(m->object.get()) != nullptr) {
             out_.insert(m->property);
         }
     }
@@ -280,8 +281,8 @@ void Lowerer::setCurrentBlock(size_t blockIdx) {
 }
 
 Span Lowerer::nameSpan(const ast::Expr& e) {
-    if (const auto* call = dynamic_cast<const ast::Call*>(&e); call && call->callee) return nameSpan(*call->callee);
-    const auto* member = dynamic_cast<const ast::MemberAccess*>(&e);
+    if (const auto* call = ast::exactAs<const ast::Call*>(&e); call && call->callee) return nameSpan(*call->callee);
+    const auto* member = ast::exactAs<const ast::MemberAccess*>(&e);
     if (!member || e.span.end < member->property.length()) return e.span;
     return Span{static_cast<uint32_t>(e.span.end - member->property.length()), e.span.end, e.span.file};
 }

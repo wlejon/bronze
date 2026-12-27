@@ -1,4 +1,5 @@
 #include "ast/dump.h"
+#include "ast/ast.h"
 
 #include <charconv>
 #include <string>
@@ -73,7 +74,7 @@ public:
         // still recover, and seeing that at a glance is the point of the dump.
         // Any other callee prints as the first child, so a mis-grouped `new
         // a.b().c` cannot look like a correctly grouped `new a.b.c()`.
-        const auto* ident = dynamic_cast<const Ident*>(n.callee.get());
+        const auto* ident = ast::exactAs<const Ident*>(n.callee.get());
         emit(ident != nullptr ? "(new " + ident->name : "(new");
         indented([&] {
             if (ident == nullptr) n.callee->accept(*this);
@@ -101,7 +102,7 @@ public:
                 // mistaken for the object literal `{ x: x = 1 }`, which is a
                 // legal program that means something else entirely.
                 const bool spread =
-                    dynamic_cast<const SpreadElement*>(p.value.get()) != nullptr;
+                    ast::exactAs<const SpreadElement*>(p.value.get()) != nullptr;
                 // An accessor half dumps under its own head: `get x` and
                 // `set x` build ONE property with two halves, and a form
                 // that printed both as `(prop x` would make the two

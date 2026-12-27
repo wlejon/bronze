@@ -4,6 +4,7 @@
 #include <cstring>
 #include <functional>
 
+#include "ast/ast.h"
 #include "types/class_layout.h"
 #include "types/literal_scan.h"
 #include "types/walk.h"
@@ -23,21 +24,21 @@ const char* const kBuiltinNames[] = {
 };
 
 bool freshObjectExpr(const ast::Expr* e) {
-    return dynamic_cast<const ast::ObjectLit*>(e) != nullptr ||
-           dynamic_cast<const ast::ArrayLit*>(e) != nullptr;
+    return ast::exactAs<const ast::ObjectLit*>(e) != nullptr ||
+           ast::exactAs<const ast::ArrayLit*>(e) != nullptr;
 }
 
 bool isMemberOf(const ast::Expr* e, const char* base, std::string& nameOut) {
-    const auto* m = dynamic_cast<const ast::MemberAccess*>(e);
+    const auto* m = ast::exactAs<const ast::MemberAccess*>(e);
     if (m == nullptr) return false;
-    const auto* id = dynamic_cast<const ast::Ident*>(m->object.get());
+    const auto* id = ast::exactAs<const ast::Ident*>(m->object.get());
     if (id == nullptr || id->name != base) return false;
     nameOut = m->property;
     return true;
 }
 
 const ast::StringLit* asStringLit(const ast::Expr* e) {
-    return dynamic_cast<const ast::StringLit*>(e);
+    return ast::exactAs<const ast::StringLit*>(e);
 }
 
 // Whether the two classes are the same one or one extends the other, decided
@@ -54,11 +55,11 @@ bool familiesMeet(const ClassLayout& a, const ClassLayout& b) {
 // decided on — see `residue`.
 const char* receiverForm(const ast::Expr* e) {
     if (e == nullptr) return "absent";
-    if (dynamic_cast<const ast::ThisExpr*>(e)) return "this";
-    if (dynamic_cast<const ast::MemberAccess*>(e)) return "a property read";
-    if (dynamic_cast<const ast::IndexAccess*>(e)) return "an element read";
-    if (dynamic_cast<const ast::Call*>(e)) return "a call's result";
-    if (dynamic_cast<const ast::Ident*>(e)) return "a binding";
+    if (ast::exactAs<const ast::ThisExpr*>(e)) return "this";
+    if (ast::exactAs<const ast::MemberAccess*>(e)) return "a property read";
+    if (ast::exactAs<const ast::IndexAccess*>(e)) return "an element read";
+    if (ast::exactAs<const ast::Call*>(e)) return "a call's result";
+    if (ast::exactAs<const ast::Ident*>(e)) return "a binding";
     return "another expression";
 }
 
@@ -81,18 +82,18 @@ bool couldBeNumericKey(const std::string& name) {
 bool isProvablyNumericKeyExpr(const ast::Expr* e,
                               const std::function<Type(const ast::Expr*)>& typeOf = nullptr) {
     if (e == nullptr) return false;
-    if (dynamic_cast<const ast::NumberLit*>(e)) return true;
+    if (ast::exactAs<const ast::NumberLit*>(e)) return true;
     if (typeOf && typeOf(e).is(TypeKind::Number)) return true;
-    if (const auto* u = dynamic_cast<const ast::Unary*>(e)) {
+    if (const auto* u = ast::exactAs<const ast::Unary*>(e)) {
         return u->op == ast::UnaryOp::Posate || u->op == ast::UnaryOp::Negate ||
                u->op == ast::UnaryOp::BitNot || u->op == ast::UnaryOp::PreInc ||
                u->op == ast::UnaryOp::PreDec || u->op == ast::UnaryOp::PostInc ||
                u->op == ast::UnaryOp::PostDec || isProvablyNumericKeyExpr(u->operand.get(), typeOf);
     }
-    if (dynamic_cast<const ast::Ident*>(e)) {
+    if (ast::exactAs<const ast::Ident*>(e)) {
         return typeOf && typeOf(e).is(TypeKind::Number);
     }
-    if (const auto* b = dynamic_cast<const ast::Binary*>(e)) {
+    if (const auto* b = ast::exactAs<const ast::Binary*>(e)) {
         if (b->op == ast::BinaryOp::Sub || b->op == ast::BinaryOp::Mul ||
             b->op == ast::BinaryOp::Div || b->op == ast::BinaryOp::Mod ||
             b->op == ast::BinaryOp::BitAnd || b->op == ast::BinaryOp::BitOr ||
@@ -106,8 +107,8 @@ bool isProvablyNumericKeyExpr(const ast::Expr* e,
                    isProvablyNumericKeyExpr(b->rhs.get(), typeOf);
         }
     }
-    if (const auto* c = dynamic_cast<const ast::Call*>(e)) {
-        if (const auto* id = dynamic_cast<const ast::Ident*>(c->callee.get())) {
+    if (const auto* c = ast::exactAs<const ast::Call*>(e)) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(c->callee.get())) {
             if (id->name == "parseInt" || id->name == "parseFloat" || id->name == "Number") return true;
         }
     }
@@ -142,18 +143,18 @@ bool isProvablyNumericKeyExpr(const ast::Expr* e,
 // others need neither.
 bool isProvablyNumericValExpr(const ast::Expr* e, const std::map<std::string, std::string>& names) {
     if (e == nullptr) return false;
-    if (dynamic_cast<const ast::NumberLit*>(e)) return true;
-    if (const auto* u = dynamic_cast<const ast::Unary*>(e)) {
+    if (ast::exactAs<const ast::NumberLit*>(e)) return true;
+    if (const auto* u = ast::exactAs<const ast::Unary*>(e)) {
         return u->op == ast::UnaryOp::Posate || u->op == ast::UnaryOp::Negate ||
                u->op == ast::UnaryOp::BitNot || u->op == ast::UnaryOp::PreInc ||
                u->op == ast::UnaryOp::PreDec || u->op == ast::UnaryOp::PostInc ||
                u->op == ast::UnaryOp::PostDec;
     }
-    if (const auto* t = dynamic_cast<const ast::Ternary*>(e)) {
+    if (const auto* t = ast::exactAs<const ast::Ternary*>(e)) {
         return isProvablyNumericValExpr(t->thenExpr.get(), names) &&
                isProvablyNumericValExpr(t->elseExpr.get(), names);
     }
-    if (const auto* b = dynamic_cast<const ast::Binary*>(e)) {
+    if (const auto* b = ast::exactAs<const ast::Binary*>(e)) {
         // A plain assignment yields its right-hand side; a compound one yields
         // what its base operator produced, so both reduce to the same question.
         if (b->op == ast::BinaryOp::Assign) return isProvablyNumericValExpr(b->rhs.get(), names);
@@ -196,12 +197,12 @@ public:
 
     void visit(const ast::Unary& n) override {
         if (n.op == ast::UnaryOp::Delete) {
-            if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.operand.get())) {
+            if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.operand.get())) {
                 if (!m->isPrivate) a_.refuse(m->property, "deleted");
-            } else if (const auto* ix = dynamic_cast<const ast::IndexAccess*>(n.operand.get())) {
+            } else if (const auto* ix = ast::exactAs<const ast::IndexAccess*>(n.operand.get())) {
                 if (asStringLit(ix->index.get()) != nullptr) {
                     a_.refuse(asStringLit(ix->index.get())->value, "deleted");
-                } else if (dynamic_cast<const ast::NumberLit*>(ix->index.get()) != nullptr) {
+                } else if (ast::exactAs<const ast::NumberLit*>(ix->index.get()) != nullptr) {
                     a_.noteNumericKeyWrite();
                 } else {
                     std::set<std::string> literalSet;
@@ -229,7 +230,7 @@ public:
     }
 
     void visit(const ast::NewExpr& n) override {
-        if (const auto* id = dynamic_cast<const ast::Ident*>(n.callee.get())) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(n.callee.get())) {
             if (id->name == "Proxy") a_.refuseAll("the program builds a Proxy");
             if (id->name == "Function") a_.refuseAll("the program builds a Function from text");
         }
@@ -271,7 +272,7 @@ private:
         if (pattern == nullptr) return;
         for (const auto& elem : pattern->elements) {
             if (elem.target) {
-                if (const auto* m = dynamic_cast<const ast::MemberAccess*>(elem.target.get())) {
+                if (const auto* m = ast::exactAs<const ast::MemberAccess*>(elem.target.get())) {
                     a_.refuse(m->property, "a destructuring assignment target");
                 } else {
                     a_.refuseAll("a computed destructuring assignment target");
@@ -282,17 +283,17 @@ private:
     }
 
     void assignment(const ast::Binary& n) {
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.lhs.get())) {
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.lhs.get())) {
             if (!m->isPrivate) a_.record(m->property, n.rhs.get());
             return;
         }
-        const auto* ix = dynamic_cast<const ast::IndexAccess*>(n.lhs.get());
+        const auto* ix = ast::exactAs<const ast::IndexAccess*>(n.lhs.get());
         if (ix == nullptr) return;
         if (const auto* s = asStringLit(ix->index.get())) {
             a_.record(s->value, n.rhs.get());
             return;
         }
-        if (dynamic_cast<const ast::NumberLit*>(ix->index.get()) != nullptr) {
+        if (ast::exactAs<const ast::NumberLit*>(ix->index.get()) != nullptr) {
             a_.noteNumericKeyWrite();
             return;
         }
@@ -312,7 +313,7 @@ private:
         const bool onReflect = isMemberOf(n.callee.get(), "Reflect", method);
         if (!onObject && !onReflect) {
             std::string ignored;
-            if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.callee.get())) {
+            if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.callee.get())) {
                 if (m->property == "__defineGetter__" || m->property == "__defineSetter__") {
                     a_.refuseAll("__defineGetter__/__defineSetter__");
                 }
@@ -329,7 +330,7 @@ private:
             return;
         }
         if (method == "defineProperties" && n.args.size() >= 2) {
-            const auto* map = dynamic_cast<const ast::ObjectLit*>(n.args[1].get());
+            const auto* map = ast::exactAs<const ast::ObjectLit*>(n.args[1].get());
             if (map == nullptr) {
                 a_.refuseAll("Object.defineProperties from a map that is not a literal");
                 return;
@@ -352,7 +353,7 @@ private:
     void assignCall(const ast::Call& n) {
         if (freshObjectExpr(n.args[0].get())) return;
         for (size_t i = 1; i < n.args.size(); ++i) {
-            const auto* lit = dynamic_cast<const ast::ObjectLit*>(n.args[i].get());
+            const auto* lit = ast::exactAs<const ast::ObjectLit*>(n.args[i].get());
             if (lit == nullptr) {
                 a_.refuseAll("Object.assign from a source that is not a literal");
                 return;
@@ -388,7 +389,7 @@ private:
     }
 
     void defineNamed(const std::string& name, const ast::Expr& descriptor) {
-        const auto* lit = dynamic_cast<const ast::ObjectLit*>(&descriptor);
+        const auto* lit = ast::exactAs<const ast::ObjectLit*>(&descriptor);
         bool accessor = lit == nullptr;
         const ast::Expr* value = nullptr;
         if (lit != nullptr) {
@@ -722,7 +723,7 @@ bool FieldAudit::propertyOnlyPlainObjects(
         }
     }
     for (const auto& c : computed_) {
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(c.receiver)) {
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(c.receiver)) {
             if (!m->optional && !m->isPrivate && m->property == name) {
                 return false;
             }
@@ -731,17 +732,17 @@ bool FieldAudit::propertyOnlyPlainObjects(
     for (const auto& w : writes_) {
         if (w.name != name) continue;
         if (w.rhs == nullptr) return false;
-        if (const auto* lit = dynamic_cast<const ast::ObjectLit*>(w.rhs)) {
+        if (const auto* lit = ast::exactAs<const ast::ObjectLit*>(w.rhs)) {
             if (lit->props.empty()) continue;
         }
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(w.rhs)) {
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(w.rhs)) {
             if (!m->optional && !m->isPrivate && m->property == name) continue;
         }
-        if (const auto* c = dynamic_cast<const ast::Call*>(w.rhs)) {
+        if (const auto* c = ast::exactAs<const ast::Call*>(w.rhs)) {
             if (!c->optional && c->args.size() == 1) {
-                if (const auto* cm = dynamic_cast<const ast::MemberAccess*>(c->callee.get());
+                if (const auto* cm = ast::exactAs<const ast::MemberAccess*>(c->callee.get());
                     cm != nullptr && !cm->optional && cm->property == "parse") {
-                    if (const auto* cid = dynamic_cast<const ast::Ident*>(cm->object.get());
+                    if (const auto* cid = ast::exactAs<const ast::Ident*>(cm->object.get());
                         cid != nullptr && cid->name == "JSON") {
                         continue;
                     }

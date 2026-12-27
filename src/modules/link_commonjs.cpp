@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "modules/commonjs.h"
+#include "ast/ast.h"
 #include "modules/graph.h"
 #include "modules/link_internal.h"
 
@@ -50,7 +51,7 @@ ast::ExprPtr Linker::rewriteRequire(uint16_t id, const std::string& name, ast::C
     const bool require = name == "require";
     if (!require && name != "*where*") return nullptr;
     if (call.args.size() != 1) return nullptr;
-    const auto* specifier = dynamic_cast<const ast::StringLit*>(call.args[0].get());
+    const auto* specifier = ast::exactAs<const ast::StringLit*>(call.args[0].get());
     if (!specifier) return nullptr;
     const CommonJsFile& info = *graph_.modules[id]->commonjs;
     const auto found = info.targets.find(specifier->value);

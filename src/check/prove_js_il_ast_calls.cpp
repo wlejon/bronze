@@ -1,5 +1,6 @@
 #include "check/prove_js_il_ast_exec.h"
 
+#include "ast/ast.h"
 #include "check/prove_equiv_heap.h"
 #include "check/prove_equiv_sym.h"
 
@@ -24,17 +25,17 @@ void JsAstSymExec::setTopLevelModule(const ast::Module* mod) {
     if (!mod) return;
     for (const auto& sp : mod->body) {
         if (!sp) continue;
-        if (const auto* fd = dynamic_cast<const ast::FunctionDecl*>(sp.get())) {
+        if (const auto* fd = ast::exactAs<const ast::FunctionDecl*>(sp.get())) {
             if (fd->name.empty()) continue;
             if (topLevelFns_.count(fd->name)) {
                 ambiguousTopLevelFns_.insert(fd->name);
             } else {
                 topLevelFns_[fd->name] = fd;
             }
-        } else if (const auto* ex = dynamic_cast<const ast::ExportNamesDecl*>(sp.get())) {
+        } else if (const auto* ex = ast::exactAs<const ast::ExportNamesDecl*>(sp.get())) {
             if (ex->hasFrom) topLevelMayMutateGlobals_ = true;
             continue;
-        } else if (const auto* vd = dynamic_cast<const ast::VarDecl*>(sp.get())) {
+        } else if (const auto* vd = ast::exactAs<const ast::VarDecl*>(sp.get())) {
             if (!vd->name.empty()) shadowedTopLevel_.insert(vd->name);
             if (vd->pattern) {
                 for (const auto& bound : ast::patternBoundNames(*vd->pattern)) {
@@ -42,10 +43,10 @@ void JsAstSymExec::setTopLevelModule(const ast::Module* mod) {
                 }
             }
             topLevelMayMutateGlobals_ = true;
-        } else if (const auto* cd = dynamic_cast<const ast::ClassDecl*>(sp.get())) {
+        } else if (const auto* cd = ast::exactAs<const ast::ClassDecl*>(sp.get())) {
             if (!cd->name.empty()) shadowedTopLevel_.insert(cd->name);
             topLevelMayMutateGlobals_ = true;
-        } else if (const auto* id = dynamic_cast<const ast::ImportDecl*>(sp.get())) {
+        } else if (const auto* id = ast::exactAs<const ast::ImportDecl*>(sp.get())) {
             for (const auto& spec : id->specifiers) {
                 if (!spec.local.empty()) shadowedTopLevel_.insert(spec.local);
             }
@@ -60,34 +61,34 @@ bool JsAstSymExec::checkNoHoistedDecls(const std::vector<ast::StmtPtr>& stmts,
                                        std::string& err) const {
     for (const auto& sp : stmts) {
         if (!sp) continue;
-        if (const auto* blk = dynamic_cast<const ast::BlockStmt*>(sp.get())) {
+        if (const auto* blk = ast::exactAs<const ast::BlockStmt*>(sp.get())) {
             if (!checkNoHoistedDecls(blk->stmts, err)) return false;
-        } else if (const auto* vd = dynamic_cast<const ast::VarDecl*>(sp.get())) {
+        } else if (const auto* vd = ast::exactAs<const ast::VarDecl*>(sp.get())) {
             if (vd->isVar || vd->isUsing || vd->isAwaitUsing || vd->pattern || vd->name.empty()) {
                 err = "var/using/destructuring declarations unsupported in JS->IL TV";
                 return false;
             }
-        } else if (const auto* ifs = dynamic_cast<const ast::IfStmt*>(sp.get())) {
+        } else if (const auto* ifs = ast::exactAs<const ast::IfStmt*>(sp.get())) {
             if (!checkNoHoistedDecls(ifs->thenBody, err) ||
                 !checkNoHoistedDecls(ifs->elseBody, err)) {
                 return false;
             }
-        } else if (const auto* sw = dynamic_cast<const ast::SwitchStmt*>(sp.get())) {
+        } else if (const auto* sw = ast::exactAs<const ast::SwitchStmt*>(sp.get())) {
             for (const auto& c : sw->cases) {
                 if (!checkNoHoistedDecls(c.body, err)) return false;
             }
-        } else if (const auto* wh = dynamic_cast<const ast::WhileStmt*>(sp.get())) {
+        } else if (const auto* wh = ast::exactAs<const ast::WhileStmt*>(sp.get())) {
             if (!checkNoHoistedDecls(wh->body, err)) return false;
-        } else if (const auto* dw = dynamic_cast<const ast::DoWhileStmt*>(sp.get())) {
+        } else if (const auto* dw = ast::exactAs<const ast::DoWhileStmt*>(sp.get())) {
             if (!checkNoHoistedDecls(dw->body, err)) return false;
-        } else if (const auto* fr = dynamic_cast<const ast::ForStmt*>(sp.get())) {
+        } else if (const auto* fr = ast::exactAs<const ast::ForStmt*>(sp.get())) {
             if (!checkNoHoistedDecls(fr->init, err) || !checkNoHoistedDecls(fr->body, err)) {
                 return false;
             }
-        } else if (dynamic_cast<const ast::ExprStmt*>(sp.get()) ||
-                   dynamic_cast<const ast::ReturnStmt*>(sp.get()) ||
-                   dynamic_cast<const ast::BreakStmt*>(sp.get()) ||
-                   dynamic_cast<const ast::ContinueStmt*>(sp.get())) {
+        } else if (ast::exactAs<const ast::ExprStmt*>(sp.get()) ||
+                   ast::exactAs<const ast::ReturnStmt*>(sp.get()) ||
+                   ast::exactAs<const ast::BreakStmt*>(sp.get()) ||
+                   ast::exactAs<const ast::ContinueStmt*>(sp.get())) {
             continue;
         } else {
             err = "unsupported or hoisted nested declaration/statement in JS->IL TV";

@@ -1,5 +1,6 @@
 #include "types/escape.h"
 
+#include "ast/ast.h"
 #include "ast/query_walk.h"
 #include "types/walk.h"
 
@@ -7,15 +8,15 @@ namespace bronze::types {
 namespace {
 
 std::string matchGlobalThisFnExport(const ast::Stmt& stmt) {
-    const auto* exprStmt = dynamic_cast<const ast::ExprStmt*>(&stmt);
+    const auto* exprStmt = ast::exactAs<const ast::ExprStmt*>(&stmt);
     if (!exprStmt || !exprStmt->expr) return {};
-    const auto* bin = dynamic_cast<const ast::Binary*>(exprStmt->expr.get());
+    const auto* bin = ast::exactAs<const ast::Binary*>(exprStmt->expr.get());
     if (!bin || bin->op != ast::BinaryOp::Assign) return {};
-    const auto* member = dynamic_cast<const ast::MemberAccess*>(bin->lhs.get());
+    const auto* member = ast::exactAs<const ast::MemberAccess*>(bin->lhs.get());
     if (!member || member->optional || member->isPrivate || member->property.empty()) return {};
-    const auto* base = dynamic_cast<const ast::Ident*>(member->object.get());
+    const auto* base = ast::exactAs<const ast::Ident*>(member->object.get());
     if (!base || base->name != "globalThis") return {};
-    const auto* rhs = dynamic_cast<const ast::Ident*>(bin->rhs.get());
+    const auto* rhs = ast::exactAs<const ast::Ident*>(bin->rhs.get());
     if (!rhs || rhs->name != member->property) return {};
     return member->property;
 }
@@ -32,7 +33,7 @@ public:
 
     void visit(const ast::Call& n) override {
         if (!n.optional) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(n.callee.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(n.callee.get())) {
                 directlyCalled.insert(id->name);
             }
         }
@@ -40,7 +41,7 @@ public:
     }
 
     void visit(const ast::MemberAccess& n) override {
-        if (const auto* id = dynamic_cast<const ast::Ident*>(n.object.get())) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(n.object.get())) {
             if (isGlobalObjectName(id->name)) {
                 globalMemberProps.insert(n.property);
                 return;
@@ -60,7 +61,7 @@ private:
 std::set<std::string> escapingNames(const ast::Module& module) {
     std::set<std::string> topLevelFns;
     for (const auto& stmt : module.body) {
-        if (const auto* fn = dynamic_cast<const ast::FunctionDecl*>(stmt.get())) {
+        if (const auto* fn = ast::exactAs<const ast::FunctionDecl*>(stmt.get())) {
             if (!fn->isExported && !fn->name.empty()) topLevelFns.insert(fn->name);
         }
     }
@@ -70,7 +71,7 @@ std::set<std::string> escapingNames(const ast::Module& module) {
         if (!stmt) continue;
         const std::string exported = matchGlobalThisFnExport(*stmt);
         if (!exported.empty() && topLevelFns.count(exported) != 0) continue;
-        if (const auto* blk = dynamic_cast<const ast::BlockStmt*>(stmt.get())) {
+        if (const auto* blk = ast::exactAs<const ast::BlockStmt*>(stmt.get())) {
             for (const auto& sub : blk->stmts) {
                 if (!sub) continue;
                 const std::string subExp = matchGlobalThisFnExport(*sub);
@@ -102,7 +103,7 @@ std::set<std::string> escapingNames(const ast::Module& module) {
         // A module-level function declaration is the definition of the name,
         // not a reference to it — so its body and parameters are walked
         // directly, bypassing the mention of its own name.
-        if (const auto* fn = dynamic_cast<const ast::FunctionDecl*>(stmt.get())) {
+        if (const auto* fn = ast::exactAs<const ast::FunctionDecl*>(stmt.get())) {
             // Unless it is exported. A signature is specialized by joining over
             // every call site, and its licence to do so is "this function has
             // no unknown callers". An exported symbol has one by definition: a
@@ -112,13 +113,13 @@ std::set<std::string> escapingNames(const ast::Module& module) {
             // the result.
             if (fn->isExported) escaping.insert(fn->name);
             w.walkFunction(fn->body, &fn->params);
-        } else if (const auto* ex = dynamic_cast<const ast::ExportNamesDecl*>(stmt.get())) {
+        } else if (const auto* ex = ast::exactAs<const ast::ExportNamesDecl*>(stmt.get())) {
             if (!ex->hasFrom) {
                 for (const auto& spec : ex->specifiers) escaping.insert(spec.local);
             }
         } else if (isSafeGlobalExport(*stmt)) {
             continue;
-        } else if (const auto* blk = dynamic_cast<const ast::BlockStmt*>(stmt.get())) {
+        } else if (const auto* blk = ast::exactAs<const ast::BlockStmt*>(stmt.get())) {
             for (const auto& sub : blk->stmts) {
                 if (sub && !isSafeGlobalExport(*sub)) sub->accept(w);
             }

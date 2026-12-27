@@ -30,7 +30,7 @@ public:
 
     void visit(const ast::Binary& n) override {
         if (ast::isAssignOp(n.op)) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(n.lhs.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(n.lhs.get())) {
                 note(id->name, n.op == ast::BinaryOp::Assign ? n.rhs.get() : nullptr);
             }
         }
@@ -77,13 +77,13 @@ private:
             if (name.empty()) return;
             return;
         }
-        if (const auto* s = dynamic_cast<const ast::StringLit*>(init)) {
+        if (const auto* s = ast::exactAs<const ast::StringLit*>(init)) {
             literals[name].insert(s->value);
             return;
         }
-        if (const auto* t = dynamic_cast<const ast::Ternary*>(init)) {
-            const auto* thenStr = dynamic_cast<const ast::StringLit*>(t->thenExpr.get());
-            const auto* elseStr = dynamic_cast<const ast::StringLit*>(t->elseExpr.get());
+        if (const auto* t = ast::exactAs<const ast::Ternary*>(init)) {
+            const auto* thenStr = ast::exactAs<const ast::StringLit*>(t->thenExpr.get());
+            const auto* elseStr = ast::exactAs<const ast::StringLit*>(t->elseExpr.get());
             if (thenStr != nullptr && elseStr != nullptr) {
                 literals[name].insert(thenStr->value);
                 literals[name].insert(elseStr->value);
@@ -96,14 +96,14 @@ private:
 
 inline bool possibleNames(const ast::Expr& index, const LiteralNameScan& env,
                           std::set<std::string>& out) {
-    if (const auto* s = dynamic_cast<const ast::StringLit*>(&index)) {
+    if (const auto* s = ast::exactAs<const ast::StringLit*>(&index)) {
         out.insert(s->value);
         return true;
     }
-    if (const auto* t = dynamic_cast<const ast::Ternary*>(&index)) {
+    if (const auto* t = ast::exactAs<const ast::Ternary*>(&index)) {
         return possibleNames(*t->thenExpr, env, out) && possibleNames(*t->elseExpr, env, out);
     }
-    if (const auto* id = dynamic_cast<const ast::Ident*>(&index)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(&index)) {
         if (env.unknown.count(id->name) != 0) return false;
         const auto it = env.literals.find(id->name);
         if (it == env.literals.end()) return false;

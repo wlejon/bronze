@@ -20,6 +20,7 @@
 // same places, after the parameter properties.
 
 #include "parse/parser.h"
+#include "ast/mutate.h"
 #include "parse/parser_ts_rewrite.h"
 
 namespace bronze {
@@ -73,7 +74,7 @@ public:
 
 private:
     bool visitSlot(ExprPtr& p) override {
-        auto* sc = dynamic_cast<SuperCall*>(p.get());
+        auto* sc = ast::nodeAs<SuperCall*>(p.get());
         if (!sc) return false;
         if (arrowDepth_ > 0) {
             fail(sc->span,
@@ -156,58 +157,58 @@ private:
     void place(std::vector<StmtPtr>& list) {
         for (size_t i = 0; i < list.size() && ok_; ++i) {
             Stmt* s = list[i].get();
-            if (auto* es = dynamic_cast<ExprStmt*>(s)) {
-                if (dynamic_cast<SuperCall*>(es->expr.get())) {
+            if (auto* es = ast::nodeAs<ExprStmt*>(s)) {
+                if (ast::nodeAs<SuperCall*>(es->expr.get())) {
                     ++found_;
                     i += insertAfter(list, i + 1, es->span);
                 } else {
                     expr(es->expr);
                 }
-            } else if (auto* blk = dynamic_cast<BlockStmt*>(s)) {
+            } else if (auto* blk = ast::nodeAs<BlockStmt*>(s)) {
                 place(blk->stmts);
-            } else if (auto* ifs = dynamic_cast<IfStmt*>(s)) {
+            } else if (auto* ifs = ast::nodeAs<IfStmt*>(s)) {
                 expr(ifs->condition);
                 place(ifs->thenBody);
                 place(ifs->elseBody);
-            } else if (auto* wh = dynamic_cast<WhileStmt*>(s)) {
+            } else if (auto* wh = ast::nodeAs<WhileStmt*>(s)) {
                 expr(wh->condition);
                 place(wh->body);
-            } else if (auto* dw = dynamic_cast<DoWhileStmt*>(s)) {
+            } else if (auto* dw = ast::nodeAs<DoWhileStmt*>(s)) {
                 place(dw->body);
                 expr(dw->condition);
-            } else if (auto* fs = dynamic_cast<ForStmt*>(s)) {
+            } else if (auto* fs = ast::nodeAs<ForStmt*>(s)) {
                 // The header is not a statement list anything can be inserted
                 // into, so a super call there is an expression like any other.
                 for (auto& init : fs->init) {
-                    if (auto* ies = dynamic_cast<ExprStmt*>(init.get())) expr(ies->expr);
-                    if (auto* ivd = dynamic_cast<VarDecl*>(init.get())) expr(ivd->init);
+                    if (auto* ies = ast::nodeAs<ExprStmt*>(init.get())) expr(ies->expr);
+                    if (auto* ivd = ast::nodeAs<VarDecl*>(init.get())) expr(ivd->init);
                 }
                 expr(fs->condition);
                 expr(fs->update);
                 place(fs->body);
-            } else if (auto* fi = dynamic_cast<ForInStmt*>(s)) {
+            } else if (auto* fi = ast::nodeAs<ForInStmt*>(s)) {
                 expr(fi->object);
                 place(fi->body);
-            } else if (auto* fo = dynamic_cast<ForOfStmt*>(s)) {
+            } else if (auto* fo = ast::nodeAs<ForOfStmt*>(s)) {
                 expr(fo->iterable);
                 place(fo->body);
-            } else if (auto* sw = dynamic_cast<SwitchStmt*>(s)) {
+            } else if (auto* sw = ast::nodeAs<SwitchStmt*>(s)) {
                 expr(sw->discriminant);
                 for (auto& c : sw->cases) {
                     expr(c.test);
                     place(c.body);
                 }
-            } else if (auto* lab = dynamic_cast<LabeledStmt*>(s)) {
+            } else if (auto* lab = ast::nodeAs<LabeledStmt*>(s)) {
                 if (lab->body) placeOne(lab->body);
-            } else if (auto* tr = dynamic_cast<TryStmt*>(s)) {
+            } else if (auto* tr = ast::nodeAs<TryStmt*>(s)) {
                 place(tr->body);
                 place(tr->catchBody);
                 place(tr->finallyBody);
-            } else if (auto* vd = dynamic_cast<VarDecl*>(s)) {
+            } else if (auto* vd = ast::nodeAs<VarDecl*>(s)) {
                 expr(vd->init);
-            } else if (auto* ret = dynamic_cast<ReturnStmt*>(s)) {
+            } else if (auto* ret = ast::nodeAs<ReturnStmt*>(s)) {
                 expr(ret->value);
-            } else if (auto* th = dynamic_cast<ThrowStmt*>(s)) {
+            } else if (auto* th = ast::nodeAs<ThrowStmt*>(s)) {
                 expr(th->value);
             }
             // A nested function or class declaration has a `super` of its

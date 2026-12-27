@@ -12,6 +12,7 @@
 #include <string>
 
 #include "parse/parser.h"
+#include "ast/ast.h"
 
 namespace bronze {
 
@@ -183,7 +184,7 @@ bool Parser::checkStrictIdentifierReference(std::string_view name, Span span) {
 
 bool Parser::checkStrictAssignmentTarget(const ast::Expr& target) {
     if (!strict_) return true;
-    const auto* ident = dynamic_cast<const ast::Ident*>(&target);
+    const auto* ident = ast::exactAs<const ast::Ident*>(&target);
     if (!ident) return true;
     if (ident->name != "eval" && ident->name != "arguments") return true;
     diags_.error(target.span, "strict mode: '" + ident->name +

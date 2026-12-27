@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "ast/query_walk.h"
+#include "ast/ast.h"
 #include "modules/commonjs.h"
 #include "modules/decorator_runtime.h"
 #include "modules/file_reader.h"
@@ -65,7 +66,7 @@ bool dynamicImportPattern(const ast::TemplateLit& tpl, std::string& head, std::s
 // globbable by ending it in a module extension, an identifier cannot.
 std::string unfollowedImportMessage(const ast::Expr& specifier) {
     std::string what;
-    if (const auto* t = dynamic_cast<const ast::TemplateLit*>(&specifier)) {
+    if (const auto* t = ast::exactAs<const ast::TemplateLit*>(&specifier)) {
         std::string text;
         for (size_t i = 0; i < t->quasis.size(); ++i) {
             if (i > 0) text += "${...}";
@@ -135,11 +136,11 @@ public:
     void mention(const std::string&) override {}
     using IdentVisitor::visit;
     void visit(const ast::DynamicImportExpr& di) override {
-        if (const auto* s = dynamic_cast<const ast::StringLit*>(di.specifier.get())) {
+        if (const auto* s = ast::exactAs<const ast::StringLit*>(di.specifier.get())) {
             list.push_back({s->value, di.span, di.attributeType});
         } else {
             DynamicImportPattern p;
-            const auto* t = dynamic_cast<const ast::TemplateLit*>(di.specifier.get());
+            const auto* t = ast::exactAs<const ast::TemplateLit*>(di.specifier.get());
             // Without its attribute a JSON import is an error, but only where
             // a file is named; the pattern is the runtime's then.
             if (t && dynamicImportPattern(*t, p.head, p.tail) &&
@@ -157,8 +158,8 @@ public:
 
 bool hasModuleDeclaration(const ast::Module& mod) {
     for (const auto& stmt : mod.body) {
-        if (dynamic_cast<const ast::ImportDecl*>(stmt.get())) return true;
-        if (dynamic_cast<const ast::ExportNamesDecl*>(stmt.get())) return true;
+        if (ast::exactAs<const ast::ImportDecl*>(stmt.get())) return true;
+        if (ast::exactAs<const ast::ExportNamesDecl*>(stmt.get())) return true;
     }
     DynamicImportFinder finder;
     for (const auto& stmt : mod.body) {
@@ -475,9 +476,9 @@ private:
             if (diags_.hasErrors()) return false;
         }
         for (const auto& stmt : file->ast->body) {
-            if (const auto* imp = dynamic_cast<const ast::ImportDecl*>(stmt.get())) {
+            if (const auto* imp = ast::exactAs<const ast::ImportDecl*>(stmt.get())) {
                 file->imports.push_back(imp);
-            } else if (const auto* exp = dynamic_cast<const ast::ExportNamesDecl*>(stmt.get())) {
+            } else if (const auto* exp = ast::exactAs<const ast::ExportNamesDecl*>(stmt.get())) {
                 file->exports.push_back(exp);
             }
         }
@@ -659,9 +660,9 @@ private:
         file->ast = parser.parseModule(file->displayName, true);
         if (!file->ast || scratch.hasErrors()) return false;
         for (const auto& stmt : file->ast->body) {
-            if (const auto* imp = dynamic_cast<const ast::ImportDecl*>(stmt.get())) {
+            if (const auto* imp = ast::exactAs<const ast::ImportDecl*>(stmt.get())) {
                 file->imports.push_back(imp);
-            } else if (const auto* exp = dynamic_cast<const ast::ExportNamesDecl*>(stmt.get())) {
+            } else if (const auto* exp = ast::exactAs<const ast::ExportNamesDecl*>(stmt.get())) {
                 file->exports.push_back(exp);
             }
         }

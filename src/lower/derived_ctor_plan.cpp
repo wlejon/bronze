@@ -19,6 +19,7 @@
 
 #include "lower/derived_ctor_plan.h"
 
+#include "ast/ast.h"
 #include "types/walk.h"
 
 namespace bronze::lower {
@@ -140,27 +141,27 @@ public:
     }
 
     Flow stmt(const ast::Stmt& st, Bind s, size_t depth) {
-        if (const auto* es = dynamic_cast<const ast::ExprStmt*>(&st)) {
+        if (const auto* es = ast::exactAs<const ast::ExprStmt*>(&st)) {
             return {expr(*es->expr, s, depth)};
         }
-        if (const auto* vd = dynamic_cast<const ast::VarDecl*>(&st)) {
+        if (const auto* vd = ast::exactAs<const ast::VarDecl*>(&st)) {
             Bind after = vd->init ? expr(*vd->init, s, depth) : s;
             if (vd->pattern) after = region(st, after, depth);
             return {after};
         }
-        if (const auto* ret = dynamic_cast<const ast::ReturnStmt*>(&st)) {
+        if (const auto* ret = ast::exactAs<const ast::ReturnStmt*>(&st)) {
             const Bind after = ret->value ? expr(*ret->value, s, depth) : s;
             recordReturn(ret, after, depth);
             return {after, true};
         }
-        if (const auto* th = dynamic_cast<const ast::ThrowStmt*>(&st)) {
+        if (const auto* th = ast::exactAs<const ast::ThrowStmt*>(&st)) {
             if (th->value) expr(*th->value, s, depth);
             return {s, true};
         }
-        if (const auto* blk = dynamic_cast<const ast::BlockStmt*>(&st)) {
+        if (const auto* blk = ast::exactAs<const ast::BlockStmt*>(&st)) {
             return list(blk->stmts, s, depth);
         }
-        if (const auto* ifs = dynamic_cast<const ast::IfStmt*>(&st)) {
+        if (const auto* ifs = ast::exactAs<const ast::IfStmt*>(&st)) {
             const Bind c = expr(*ifs->condition, s, depth);
             const Flow t = list(ifs->thenBody, c, depth);
             const Flow e = list(ifs->elseBody, c, depth);
@@ -170,7 +171,7 @@ public:
             return {join(t.state, e.state)};
         }
         // A nested function declaration binds a receiver of its own.
-        if (dynamic_cast<const ast::FunctionDecl*>(&st)) return {s};
+        if (ast::exactAs<const ast::FunctionDecl*>(&st)) return {s};
         return {region(st, s, depth)};
     }
 
@@ -197,22 +198,22 @@ public:
     }
 
     Bind expr(const ast::Expr& e, Bind s, size_t depth) {
-        if (dynamic_cast<const ast::ThisExpr*>(&e)) {
+        if (ast::exactAs<const ast::ThisExpr*>(&e)) {
             recordThisSite(&e, s);
             return s;
         }
-        if (const auto* sc = dynamic_cast<const ast::SuperCall*>(&e)) {
+        if (const auto* sc = ast::exactAs<const ast::SuperCall*>(&e)) {
             s = exprs(sc->args, s, depth);
             recordSuperCall(sc, s);
             return Bind::Bound;
         }
-        if (const auto* sm = dynamic_cast<const ast::SuperMember*>(&e)) {
+        if (const auto* sm = ast::exactAs<const ast::SuperMember*>(&e)) {
             // 13.3.7.1: the receiver is read before the key is evaluated.
             recordThisSite(sm, s);
             if (sm->propertyExpr) s = expr(*sm->propertyExpr, s, depth);
             return s;
         }
-        if (const auto* fn = dynamic_cast<const ast::FunctionExpr*>(&e)) {
+        if (const auto* fn = ast::exactAs<const ast::FunctionExpr*>(&e)) {
             if (!fn->isArrow) return s;
             const bool callsSuper = superCallsIn(e) != 0;
             const Bind inner = deferred(effective(s));
@@ -221,7 +222,7 @@ public:
             if (callsSuper) noteArrowWithSuper();
             return s;
         }
-        if (const auto* bin = dynamic_cast<const ast::Binary*>(&e)) {
+        if (const auto* bin = ast::exactAs<const ast::Binary*>(&e)) {
             const ast::BinaryOp op = bin->op;
             const bool shortCircuit = op == ast::BinaryOp::LogicalAnd ||
                                       op == ast::BinaryOp::LogicalOr ||
@@ -233,16 +234,16 @@ public:
             // An assignment evaluates its target's object before its value; an
             // identifier target evaluates nothing.
             if (ast::isAssignOp(op)) {
-                if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(bin->lhs.get())) {
+                if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(bin->lhs.get())) {
                     if (mem->optional) return region(e, s, depth);
                     left = expr(*mem->object, s, depth);
-                } else if (const auto* ix = dynamic_cast<const ast::IndexAccess*>(bin->lhs.get())) {
+                } else if (const auto* ix = ast::exactAs<const ast::IndexAccess*>(bin->lhs.get())) {
                     if (ix->optional) return region(e, s, depth);
                     left = expr(*ix->object, s, depth);
                     left = expr(*ix->index, left, depth);
-                } else if (const auto* sm = dynamic_cast<const ast::SuperMember*>(bin->lhs.get())) {
+                } else if (const auto* sm = ast::exactAs<const ast::SuperMember*>(bin->lhs.get())) {
                     left = expr(*sm, s, depth);
-                } else if (!dynamic_cast<const ast::Ident*>(bin->lhs.get())) {
+                } else if (!ast::exactAs<const ast::Ident*>(bin->lhs.get())) {
                     left = expr(*bin->lhs, s, depth);
                 }
             } else {
@@ -251,38 +252,38 @@ public:
             const Bind right = expr(*bin->rhs, left, depth);
             return shortCircuit ? join(left, right) : right;
         }
-        if (const auto* tern = dynamic_cast<const ast::Ternary*>(&e)) {
+        if (const auto* tern = ast::exactAs<const ast::Ternary*>(&e)) {
             const Bind c = expr(*tern->condition, s, depth);
             return join(expr(*tern->thenExpr, c, depth), expr(*tern->elseExpr, c, depth));
         }
-        if (const auto* un = dynamic_cast<const ast::Unary*>(&e)) {
+        if (const auto* un = ast::exactAs<const ast::Unary*>(&e)) {
             return expr(*un->operand, s, depth);
         }
-        if (const auto* call = dynamic_cast<const ast::Call*>(&e)) {
+        if (const auto* call = ast::exactAs<const ast::Call*>(&e)) {
             if (call->optional || ast::containsOptionalLink(e)) return region(e, s, depth);
             return exprs(call->args, expr(*call->callee, s, depth), depth);
         }
-        if (const auto* nw = dynamic_cast<const ast::NewExpr*>(&e)) {
+        if (const auto* nw = ast::exactAs<const ast::NewExpr*>(&e)) {
             return exprs(nw->args, expr(*nw->callee, s, depth), depth);
         }
-        if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(&e)) {
+        if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(&e)) {
             if (mem->optional || ast::containsOptionalLink(e)) return region(e, s, depth);
             return expr(*mem->object, s, depth);
         }
-        if (const auto* ix = dynamic_cast<const ast::IndexAccess*>(&e)) {
+        if (const auto* ix = ast::exactAs<const ast::IndexAccess*>(&e)) {
             if (ix->optional || ast::containsOptionalLink(e)) return region(e, s, depth);
             return expr(*ix->index, expr(*ix->object, s, depth), depth);
         }
-        if (const auto* arr = dynamic_cast<const ast::ArrayLit*>(&e)) {
+        if (const auto* arr = ast::exactAs<const ast::ArrayLit*>(&e)) {
             return exprs(arr->elements, s, depth);
         }
-        if (const auto* sp = dynamic_cast<const ast::SpreadElement*>(&e)) {
+        if (const auto* sp = ast::exactAs<const ast::SpreadElement*>(&e)) {
             return expr(*sp->argument, s, depth);
         }
-        if (const auto* tl = dynamic_cast<const ast::TemplateLit*>(&e)) {
+        if (const auto* tl = ast::exactAs<const ast::TemplateLit*>(&e)) {
             return exprs(tl->exprs, s, depth);
         }
-        if (const auto* ol = dynamic_cast<const ast::ObjectLit*>(&e)) {
+        if (const auto* ol = ast::exactAs<const ast::ObjectLit*>(&e)) {
             for (const auto& p : ol->props) {
                 if (p.keyExpr) s = expr(*p.keyExpr, s, depth);
                 // A method or accessor of the literal is a function with a
@@ -331,8 +332,8 @@ DerivedCtorPlan planDerivedCtor(const std::vector<ast::Param>& params,
     for (const auto& st : body) {
         if (!st) continue;
         plan.superCalls += superCallsIn(*st);
-        if (const auto* es = dynamic_cast<const ast::ExprStmt*>(st.get())) {
-            if (dynamic_cast<const ast::SuperCall*>(es->expr.get())) {
+        if (const auto* es = ast::exactAs<const ast::ExprStmt*>(st.get())) {
+            if (ast::exactAs<const ast::SuperCall*>(es->expr.get())) {
                 plan.topLevelSuperStatement = true;
             }
         }

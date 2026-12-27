@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "parse/parser.h"
+#include "ast/ast.h"
 
 namespace bronze {
 
@@ -174,8 +175,8 @@ ExprPtr Parser::parsePrivateNameOperand() {
 
 static std::string superExpressionName(const Expr* expr) {
     if (!expr) return "";
-    if (const auto* id = dynamic_cast<const Ident*>(expr)) return id->name;
-    if (const auto* mem = dynamic_cast<const MemberAccess*>(expr)) {
+    if (const auto* id = ast::exactAs<const Ident*>(expr)) return id->name;
+    if (const auto* mem = ast::exactAs<const MemberAccess*>(expr)) {
         std::string prefix = superExpressionName(mem->object.get());
         return prefix.empty() ? mem->property : prefix + "." + mem->property;
     }

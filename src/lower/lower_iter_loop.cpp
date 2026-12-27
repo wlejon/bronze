@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
 #include "ast/queries.h"
 #include "lower/lowerer.h"
 
@@ -132,7 +133,7 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         openInst.type = il::Type::Dynamic;
         openInst.result = opened;
         openInst.operands = {iterVal.id};
-        if (const auto* forOf = dynamic_cast<const ast::ForOfStmt*>(&loopStmt)) openInst.span = nameSpan(*forOf->iterable);
+        if (const auto* forOf = ast::exactAs<const ast::ForOfStmt*>(&loopStmt)) openInst.span = nameSpan(*forOf->iterable);
         emitInst(ilFn, openInst);
         join(opened, false, false);
         // The record, or `undefined` on the array's side, where nothing reads it.
@@ -152,7 +153,7 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
         openInst.type = il::Type::Dynamic;
         openInst.result = recVal;
         openInst.operands = {iterVal.id};
-        if (const auto* forOf = dynamic_cast<const ast::ForOfStmt*>(&loopStmt)) openInst.span = nameSpan(*forOf->iterable);
+        if (const auto* forOf = ast::exactAs<const ast::ForOfStmt*>(&loopStmt)) openInst.span = nameSpan(*forOf->iterable);
         emitInst(ilFn, openInst);
     }
 
@@ -581,12 +582,12 @@ bool Lowerer::lowerForOfStmt(const ast::ForOfStmt* forOf, il::Function& ilFn) {
     // are pristine, and falls back to `Object.keys(obj)` otherwise.
     bool loweredObjectKeys = false;
     if (!forOf->isAwait) {
-        if (const auto* call = dynamic_cast<const ast::Call*>(forOf->iterable.get());
+        if (const auto* call = ast::exactAs<const ast::Call*>(forOf->iterable.get());
             call && !call->optional && call->args.size() == 1 &&
-            dynamic_cast<const ast::SpreadElement*>(call->args[0].get()) == nullptr) {
-            if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(call->callee.get());
+            ast::exactAs<const ast::SpreadElement*>(call->args[0].get()) == nullptr) {
+            if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get());
                 mem && !mem->optional && mem->property == "keys") {
-                if (const auto* base = dynamic_cast<const ast::Ident*>(mem->object.get());
+                if (const auto* base = ast::exactAs<const ast::Ident*>(mem->object.get());
                     base && base->name == "Object" && !activeVarMap_.contains("Object") &&
                     !functionIndices_.contains("Object") && !hostGlobals_.contains("Object") &&
                     isProvidedGlobal("Object")) {

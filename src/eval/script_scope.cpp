@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "ast/queries.h"
+#include "ast/ast.h"
 #include "eval/eval_internal.h"
 
 namespace bronze::eval::detail {
@@ -110,9 +111,9 @@ ast::ExprPtr accessor(const std::vector<std::string>& names, bool write, Span sp
 // An initializer that runs no code of the program's or a host's, during which
 // a name declared above could be looked for.
 bool runsNothing(const ast::Expr* e) {
-    return !e || dynamic_cast<const ast::NumberLit*>(e) || dynamic_cast<const ast::StringLit*>(e) ||
-           dynamic_cast<const ast::BoolLit*>(e) || dynamic_cast<const ast::NullLit*>(e) ||
-           dynamic_cast<const ast::UndefinedLit*>(e) || dynamic_cast<const ast::FunctionExpr*>(e);
+    return !e || ast::exactAs<const ast::NumberLit*>(e) || ast::exactAs<const ast::StringLit*>(e) ||
+           ast::exactAs<const ast::BoolLit*>(e) || ast::exactAs<const ast::NullLit*>(e) ||
+           ast::exactAs<const ast::UndefinedLit*>(e) || ast::exactAs<const ast::FunctionExpr*>(e);
 }
 
 constexpr size_t kMostPerPair = 16;
@@ -134,10 +135,10 @@ ast::StmtPtr declareScriptNames(const std::vector<std::string>& lexical, const s
 
 std::vector<std::string> lexicalNames(const ast::Stmt& s) {
     std::vector<std::string> out;
-    if (const auto* vd = dynamic_cast<const ast::VarDecl*>(&s); vd && !vd->isVar) {
+    if (const auto* vd = ast::exactAs<const ast::VarDecl*>(&s); vd && !vd->isVar) {
         if (vd->pattern) out = ast::patternBoundNames(*vd->pattern);
         else out.push_back(vd->name);
-    } else if (const auto* cd = dynamic_cast<const ast::ClassDecl*>(&s)) {
+    } else if (const auto* cd = ast::exactAs<const ast::ClassDecl*>(&s)) {
         out.push_back(cd->name);
     }
     out.erase(std::remove_if(out.begin(), out.end(), [](const std::string& n) { return !isScriptScopeName(n); }), out.end());
@@ -159,7 +160,7 @@ void publishScriptNames(std::vector<ast::StmtPtr>& script, const std::unordered_
     };
     for (ast::StmtPtr& s : script) {
         const std::vector<std::string> names = lexicalNames(*s);
-        const auto* vd = dynamic_cast<const ast::VarDecl*>(s.get());
+        const auto* vd = ast::exactAs<const ast::VarDecl*>(s.get());
         if (names.empty() || !vd || !runsNothing(vd->init.get()) || pending.size() >= kMostPerPair) flush();
         at = s->span;
         const bool constant = vd ? vd->isConst : !names.empty() && !reassigned.count(names[0]);

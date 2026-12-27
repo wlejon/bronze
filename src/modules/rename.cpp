@@ -20,6 +20,8 @@
 #include <vector>
 
 #include "ast/queries.h"
+#include "ast/ast.h"
+#include "ast/mutate.h"
 #include "modules/graph.h"
 
 namespace bronze::modules {
@@ -142,9 +144,9 @@ private:
         if (!ok_) return;
         s.span.file = fileId_;
 
-        if (auto* blk = dynamic_cast<ast::BlockStmt*>(&s)) {
+        if (auto* blk = ast::nodeAs<ast::BlockStmt*>(&s)) {
             blockList(blk->stmts);
-        } else if (auto* vd = dynamic_cast<ast::VarDecl*>(&s)) {
+        } else if (auto* vd = ast::nodeAs<ast::VarDecl*>(&s)) {
             const std::string oldName = vd->name;
             if (vd->pattern) {
                 pattern(*vd->pattern);
@@ -153,7 +155,7 @@ private:
             }
             if (vd->init) {
                 if (!vd->pattern && vd->name != oldName) {
-                    if (auto* ce = dynamic_cast<ast::ClassExpr*>(vd->init.get());
+                    if (auto* ce = ast::nodeAs<ast::ClassExpr*>(vd->init.get());
                         ce && ce->name == oldName) {
                         ce->name = vd->name;
                         const std::string oldPrefix = oldName + ".";
@@ -166,21 +168,21 @@ private:
                 }
                 slot(vd->init);
             }
-        } else if (auto* ret = dynamic_cast<ast::ReturnStmt*>(&s)) {
+        } else if (auto* ret = ast::nodeAs<ast::ReturnStmt*>(&s)) {
             if (ret->value) slot(ret->value);
-        } else if (auto* es = dynamic_cast<ast::ExprStmt*>(&s)) {
+        } else if (auto* es = ast::nodeAs<ast::ExprStmt*>(&s)) {
             slot(es->expr);
-        } else if (auto* ifs = dynamic_cast<ast::IfStmt*>(&s)) {
+        } else if (auto* ifs = ast::nodeAs<ast::IfStmt*>(&s)) {
             slot(ifs->condition);
             blockList(ifs->thenBody);
             blockList(ifs->elseBody);
-        } else if (auto* wh = dynamic_cast<ast::WhileStmt*>(&s)) {
+        } else if (auto* wh = ast::nodeAs<ast::WhileStmt*>(&s)) {
             slot(wh->condition);
             blockList(wh->body);
-        } else if (auto* dw = dynamic_cast<ast::DoWhileStmt*>(&s)) {
+        } else if (auto* dw = ast::nodeAs<ast::DoWhileStmt*>(&s)) {
             blockList(dw->body);
             slot(dw->condition);
-        } else if (auto* fs = dynamic_cast<ast::ForStmt*>(&s)) {
+        } else if (auto* fs = ast::nodeAs<ast::ForStmt*>(&s)) {
             // The header's bindings belong to the loop and are visible to the
             // condition, the update and the body — which is exactly why
  // `ForStmt::init` is a list and not a block.
@@ -192,13 +194,13 @@ private:
             if (fs->update) slot(fs->update);
             blockList(fs->body);
             shadow_.pop_back();
-        } else if (auto* fi = dynamic_cast<ast::ForInStmt*>(&s)) {
+        } else if (auto* fi = ast::nodeAs<ast::ForInStmt*>(&s)) {
             slot(fi->object);
             iterationHead(fi->name, fi->pattern.get(), fi->isConst || fi->isLet || fi->isVar, fi->body);
-        } else if (auto* fo = dynamic_cast<ast::ForOfStmt*>(&s)) {
+        } else if (auto* fo = ast::nodeAs<ast::ForOfStmt*>(&s)) {
             slot(fo->iterable);
             iterationHead(fo->name, fo->pattern.get(), fo->isConst || fo->isLet || fo->isVar, fo->body);
-        } else if (auto* sw = dynamic_cast<ast::SwitchStmt*>(&s)) {
+        } else if (auto* sw = ast::nodeAs<ast::SwitchStmt*>(&s)) {
             slot(sw->discriminant);
             // The whole switch body is one block scope (ECMA-262 14.12), so a
             // `let` in one clause shadows for every clause.
@@ -213,10 +215,10 @@ private:
                 stmtList(c.body);
             }
             shadow_.pop_back();
-        } else if (auto* lab = dynamic_cast<ast::LabeledStmt*>(&s)) {
+        } else if (auto* lab = ast::nodeAs<ast::LabeledStmt*>(&s)) {
             // A label binds nothing; it names a jump target (ECMA-262 14.13).
             if (lab->body) stmt(*lab->body);
-        } else if (auto* tr = dynamic_cast<ast::TryStmt*>(&s)) {
+        } else if (auto* tr = ast::nodeAs<ast::TryStmt*>(&s)) {
             blockList(tr->body);
             std::set<std::string> scope;
             if (tr->hasCatchParam) {
@@ -232,9 +234,9 @@ private:
             stmtList(tr->catchBody);
             shadow_.pop_back();
             blockList(tr->finallyBody);
-        } else if (auto* th = dynamic_cast<ast::ThrowStmt*>(&s)) {
+        } else if (auto* th = ast::nodeAs<ast::ThrowStmt*>(&s)) {
             slot(th->value);
-        } else if (auto* cd = dynamic_cast<ast::ClassDecl*>(&s)) {
+        } else if (auto* cd = ast::nodeAs<ast::ClassDecl*>(&s)) {
             const std::string oldName = cd->name;
             rewrite(cd->name);
             if (cd->superClass) slot(cd->superClass);
@@ -261,15 +263,15 @@ private:
                 m.fn->span.file = fileId_;
                 functionBody(m.fn->params, m.fn->body, std::string());
             }
-        } else if (auto* fd = dynamic_cast<ast::FunctionDecl*>(&s)) {
+        } else if (auto* fd = ast::nodeAs<ast::FunctionDecl*>(&s)) {
             rewrite(fd->name);
             functionBody(fd->params, fd->body, std::string());
-        } else if (dynamic_cast<ast::BreakStmt*>(&s) || dynamic_cast<ast::ContinueStmt*>(&s) ||
-                   dynamic_cast<ast::DebuggerStmt*>(&s)) {
+        } else if (ast::nodeAs<ast::BreakStmt*>(&s) || ast::nodeAs<ast::ContinueStmt*>(&s) ||
+                   ast::nodeAs<ast::DebuggerStmt*>(&s)) {
             // A label is a jump target, not a binding (ECMA-262 14.13), and
             // neither statement has any other child.
-        } else if (dynamic_cast<ast::ImportDecl*>(&s) ||
-                   dynamic_cast<ast::ExportNamesDecl*>(&s)) {
+        } else if (ast::nodeAs<ast::ImportDecl*>(&s) ||
+                   ast::nodeAs<ast::ExportNamesDecl*>(&s)) {
             // Erased by the merge; they name no binding that survives.
         } else {
             fail(typeid(s));
@@ -322,8 +324,8 @@ private:
     void slot(ast::ExprPtr& p, bool callee = false) {
         if (!p) return;
         if (calls_) {
-            if (auto* call = dynamic_cast<ast::Call*>(p.get())) {
-                const auto* name = dynamic_cast<const ast::Ident*>(call->callee.get());
+            if (auto* call = ast::nodeAs<ast::Call*>(p.get())) {
+                const auto* name = ast::exactAs<const ast::Ident*>(call->callee.get());
                 if (name && !shadowed(name->name)) {
                     const std::string written = name->name;
                     expr(*p);
@@ -336,13 +338,13 @@ private:
         expr(*p);
         if (!ok_) return;
         if (dynImports_) {
-            if (auto* di = dynamic_cast<ast::DynamicImportExpr*>(p.get())) {
+            if (auto* di = ast::nodeAs<ast::DynamicImportExpr*>(p.get())) {
                 if (auto replacement = (*dynImports_)(*di)) p = std::move(replacement);
                 return;
             }
         }
         if (!liveReads_) return;
-        const auto* id = dynamic_cast<const ast::Ident*>(p.get());
+        const auto* id = ast::exactAs<const ast::Ident*>(p.get());
         if (!id) return;
         auto it = liveReads_->find(id->name);
         if (it == liveReads_->end()) return;
@@ -376,47 +378,47 @@ private:
         if (!ok_) return;
         e.span.file = fileId_;
 
-        if (auto* id = dynamic_cast<ast::Ident*>(&e)) {
+        if (auto* id = ast::nodeAs<ast::Ident*>(&e)) {
             rewrite(id->name);
-        } else if (dynamic_cast<ast::NumberLit*>(&e) || dynamic_cast<ast::BigIntLit*>(&e) ||
-                   dynamic_cast<ast::StringLit*>(&e) ||
-                   dynamic_cast<ast::BoolLit*>(&e) || dynamic_cast<ast::NullLit*>(&e) ||
-                   dynamic_cast<ast::UndefinedLit*>(&e) || dynamic_cast<ast::ThisExpr*>(&e) ||
-                   dynamic_cast<ast::RegExpLit*>(&e)) {
+        } else if (ast::nodeAs<ast::NumberLit*>(&e) || ast::nodeAs<ast::BigIntLit*>(&e) ||
+                   ast::nodeAs<ast::StringLit*>(&e) ||
+                   ast::nodeAs<ast::BoolLit*>(&e) || ast::nodeAs<ast::NullLit*>(&e) ||
+                   ast::nodeAs<ast::UndefinedLit*>(&e) || ast::nodeAs<ast::ThisExpr*>(&e) ||
+                   ast::nodeAs<ast::RegExpLit*>(&e)) {
             // Nothing below them names anything.
-        } else if (auto* tpl = dynamic_cast<ast::TemplateLit*>(&e)) {
+        } else if (auto* tpl = ast::nodeAs<ast::TemplateLit*>(&e)) {
             for (auto& sub : tpl->exprs) slot(sub);
-        } else if (auto* un = dynamic_cast<ast::Unary*>(&e)) {
+        } else if (auto* un = ast::nodeAs<ast::Unary*>(&e)) {
             // `x++` writes `x` exactly as `x = x + 1` does (13.4.2.1 step 5
             // PutValue), so an import binding is refused under both spellings.
             if (un->op == ast::UnaryOp::PreInc || un->op == ast::UnaryOp::PreDec ||
                 un->op == ast::UnaryOp::PostInc || un->op == ast::UnaryOp::PostDec) {
-                if (const auto* target = dynamic_cast<const ast::Ident*>(un->operand.get())) {
+                if (const auto* target = ast::exactAs<const ast::Ident*>(un->operand.get())) {
                     refuseImportedWrite(target->name, un->span);
                 }
             }
             slot(un->operand);
-        } else if (auto* bin = dynamic_cast<ast::Binary*>(&e)) {
+        } else if (auto* bin = ast::nodeAs<ast::Binary*>(&e)) {
             if (ast::isAssignOp(bin->op)) {
-                if (const auto* target = dynamic_cast<const ast::Ident*>(bin->lhs.get())) {
+                if (const auto* target = ast::exactAs<const ast::Ident*>(bin->lhs.get())) {
                     refuseImportedWrite(target->name, bin->span);
                 }
             }
             slot(bin->lhs);
             slot(bin->rhs);
-        } else if (auto* ter = dynamic_cast<ast::Ternary*>(&e)) {
+        } else if (auto* ter = ast::nodeAs<ast::Ternary*>(&e)) {
             slot(ter->condition);
             slot(ter->thenExpr);
             slot(ter->elseExpr);
-        } else if (auto* mem = dynamic_cast<ast::MemberAccess*>(&e)) {
+        } else if (auto* mem = ast::nodeAs<ast::MemberAccess*>(&e)) {
             slot(mem->object);  // `property` is a key, never a binding
-        } else if (auto* idx = dynamic_cast<ast::IndexAccess*>(&e)) {
+        } else if (auto* idx = ast::nodeAs<ast::IndexAccess*>(&e)) {
             slot(idx->object);
             slot(idx->index);
-        } else if (auto* call = dynamic_cast<ast::Call*>(&e)) {
+        } else if (auto* call = ast::nodeAs<ast::Call*>(&e)) {
             slot(call->callee, /*callee=*/true);
             for (auto& arg : call->args) slot(arg);
-        } else if (auto* nw = dynamic_cast<ast::NewExpr*>(&e)) {
+        } else if (auto* nw = ast::nodeAs<ast::NewExpr*>(&e)) {
             // The callee is an expression, so it recurses like any other one.
             // A bare name still lands on the `Ident` branch above and is
             // renamed there; what recursion adds is the base of
@@ -425,43 +427,43 @@ private:
             // the importing file happened to call `imported`.
             slot(nw->callee);
             for (auto& arg : nw->args) slot(arg);
-        } else if (auto* sc = dynamic_cast<ast::SuperCall*>(&e)) {
+        } else if (auto* sc = ast::nodeAs<ast::SuperCall*>(&e)) {
             rewrite(sc->homeBinding);
             for (auto& arg : sc->args) slot(arg);
-        } else if (auto* sm = dynamic_cast<ast::SuperMember*>(&e)) {
+        } else if (auto* sm = ast::nodeAs<ast::SuperMember*>(&e)) {
             rewrite(sm->homeBinding);
             if (sm->propertyExpr) slot(sm->propertyExpr);
-        } else if (auto* spr = dynamic_cast<ast::SpreadElement*>(&e)) {
+        } else if (auto* spr = ast::nodeAs<ast::SpreadElement*>(&e)) {
             slot(spr->argument);
-        } else if (auto* y = dynamic_cast<ast::YieldExpr*>(&e)) {
+        } else if (auto* y = ast::nodeAs<ast::YieldExpr*>(&e)) {
             // The operand is ordinary code of this module; the value the node
             // produces comes from a caller and names nothing.
             slot(y->argument);
-        } else if (auto* di = dynamic_cast<ast::DynamicImportExpr*>(&e)) {
+        } else if (auto* di = ast::nodeAs<ast::DynamicImportExpr*>(&e)) {
             if (di->specifier) slot(di->specifier);
-        } else if (auto* da = dynamic_cast<ast::DestructuringAssign*>(&e)) {
+        } else if (auto* da = ast::nodeAs<ast::DestructuringAssign*>(&e)) {
             // Every element of this pattern is an assignment TARGET — it
             // declares nothing — so each name it writes is refused like the
             // left side of an `=`.
             refuseImportedWrites(*da->pattern, da->span);
             pattern(*da->pattern);
             slot(da->value);
-        } else if (auto* obj = dynamic_cast<ast::ObjectLit*>(&e)) {
+        } else if (auto* obj = ast::nodeAs<ast::ObjectLit*>(&e)) {
             for (auto& prop : obj->props) {
                 if (prop.keyExpr) slot(prop.keyExpr);
                 if (prop.value) slot(prop.value);
             }
-        } else if (auto* arr = dynamic_cast<ast::ArrayLit*>(&e)) {
+        } else if (auto* arr = ast::nodeAs<ast::ArrayLit*>(&e)) {
             for (auto& elem : arr->elements) {
                 if (elem) slot(elem);
             }
-        } else if (auto* fe = dynamic_cast<ast::FunctionExpr*>(&e)) {
+        } else if (auto* fe = ast::nodeAs<ast::FunctionExpr*>(&e)) {
             // A named function expression's name is a binding visible only
             // inside its own body. The synthetic names the parser gives class
             // and object methods land here too and are harmless: they contain
             // a `.` or a space, so no reference can ever spell one.
             functionBody(fe->params, fe->body, fe->isArrow ? std::string() : fe->name);
-        } else if (auto* ce = dynamic_cast<ast::ClassExpr*>(&e)) {
+        } else if (auto* ce = ast::nodeAs<ast::ClassExpr*>(&e)) {
             if (ce->superClass) slot(ce->superClass);
             else rewrite(ce->superName);
             for (auto& m : ce->methods) {
@@ -471,12 +473,12 @@ private:
                 m.fn->span.file = fileId_;
                 functionBody(m.fn->params, m.fn->body, std::string());
             }
-        } else if (auto* tt = dynamic_cast<ast::TaggedTemplate*>(&e)) {
+        } else if (auto* tt = ast::nodeAs<ast::TaggedTemplate*>(&e)) {
             slot(tt->tag, /*callee=*/true);
             for (auto& exp : tt->templateLit->exprs) slot(exp);
-        } else if (dynamic_cast<ast::NewTargetExpr*>(&e)) {
+        } else if (ast::nodeAs<ast::NewTargetExpr*>(&e)) {
             // new.target carries no identifier bindings
-        } else if (dynamic_cast<ast::ImportMetaExpr*>(&e)) {
+        } else if (ast::nodeAs<ast::ImportMetaExpr*>(&e)) {
             // import.meta carries no identifier bindings either; what it means
             // is decided from the file id this pass is about to stamp on it.
         } else {

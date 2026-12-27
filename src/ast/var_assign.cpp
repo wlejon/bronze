@@ -4,6 +4,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "ast/mutate.h"
 #include "ast/queries.h"
 
 namespace bronze::ast {
@@ -45,35 +46,35 @@ private:
 
     void stmt(StmtPtr& s) {
         if (!s) return;
-        if (auto* vd = dynamic_cast<VarDecl*>(s.get())) {
+        if (auto* vd = ast::nodeAs<VarDecl*>(s.get())) {
             if (vd->isVar) s = declarator(*vd);
             return;
         }
-        if (auto* b = dynamic_cast<BlockStmt*>(s.get())) return list(b->stmts);
-        if (auto* i = dynamic_cast<IfStmt*>(s.get())) {
+        if (auto* b = ast::nodeAs<BlockStmt*>(s.get())) return list(b->stmts);
+        if (auto* i = ast::nodeAs<IfStmt*>(s.get())) {
             list(i->thenBody);
             return list(i->elseBody);
         }
-        if (auto* w = dynamic_cast<WhileStmt*>(s.get())) return list(w->body);
-        if (auto* d = dynamic_cast<DoWhileStmt*>(s.get())) return list(d->body);
-        if (auto* f = dynamic_cast<ForStmt*>(s.get())) {
+        if (auto* w = ast::nodeAs<WhileStmt*>(s.get())) return list(w->body);
+        if (auto* d = ast::nodeAs<DoWhileStmt*>(s.get())) return list(d->body);
+        if (auto* f = ast::nodeAs<ForStmt*>(s.get())) {
             forInit(*f);
             return list(f->body);
         }
-        if (auto* f = dynamic_cast<ForInStmt*>(s.get())) {
+        if (auto* f = ast::nodeAs<ForInStmt*>(s.get())) {
             head(*f);
             return list(f->body);
         }
-        if (auto* f = dynamic_cast<ForOfStmt*>(s.get())) {
+        if (auto* f = ast::nodeAs<ForOfStmt*>(s.get())) {
             head(*f);
             return list(f->body);
         }
-        if (auto* sw = dynamic_cast<SwitchStmt*>(s.get())) {
+        if (auto* sw = ast::nodeAs<SwitchStmt*>(s.get())) {
             for (auto& c : sw->cases) list(c.body);
             return;
         }
-        if (auto* l = dynamic_cast<LabeledStmt*>(s.get())) return stmt(l->body);
-        if (auto* t = dynamic_cast<TryStmt*>(s.get())) {
+        if (auto* l = ast::nodeAs<LabeledStmt*>(s.get())) return stmt(l->body);
+        if (auto* t = ast::nodeAs<TryStmt*>(s.get())) {
             list(t->body);
             list(t->catchBody);
             return list(t->finallyBody);
@@ -125,13 +126,13 @@ private:
     void forInit(ForStmt& f) {
         bool anyVar = false;
         for (auto& s : f.init) {
-            if (auto* vd = dynamic_cast<VarDecl*>(s.get()); vd && vd->isVar) anyVar = true;
+            if (auto* vd = ast::nodeAs<VarDecl*>(s.get()); vd && vd->isVar) anyVar = true;
         }
         if (!anyVar) return;
         ExprPtr combined;
         Span span{};
         for (auto& s : f.init) {
-            auto* vd = dynamic_cast<VarDecl*>(s.get());
+            auto* vd = ast::nodeAs<VarDecl*>(s.get());
             if (!vd) continue;
             span = vd->span;
             auto e = assignment(*vd);

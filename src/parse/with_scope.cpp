@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "ast/ast.h"
 #include "ast/mutate.h"
 #include "ast/queries.h"
 #include "ast/var_assign.h"
@@ -31,8 +32,8 @@ bool holdsBindings(const std::string& object) {
 }
 
 bool isAnonymousFunction(const ast::Expr* e) {
-    if (const auto* fn = dynamic_cast<const ast::FunctionExpr*>(e)) return fn->name.empty();
-    if (const auto* cls = dynamic_cast<const ast::ClassExpr*>(e)) return cls->name.empty();
+    if (const auto* fn = ast::exactAs<const ast::FunctionExpr*>(e)) return fn->name.empty();
+    if (const auto* cls = ast::exactAs<const ast::ClassExpr*>(e)) return cls->name.empty();
     return false;
 }
 
@@ -72,7 +73,7 @@ public:
         }
         Names names = bodyNames(body);
         for (const StmtPtr& s : body) {
-            const auto* imported = dynamic_cast<const ast::ImportDecl*>(s.get());
+            const auto* imported = ast::exactAs<const ast::ImportDecl*>(s.get());
             if (!imported) continue;
             for (const ast::ImportSpecifier& spec : imported->specifiers) names[spec.local] = Declared::Import;
         }
@@ -852,12 +853,12 @@ StmtPtr makeStatement(ExprPtr object, Statements body, const std::string& ordina
 }
 
 const std::string* objectBinding(const ast::Stmt* s) {
-    const auto* decl = dynamic_cast<const ast::VarDecl*>(s);
+    const auto* decl = ast::exactAs<const ast::VarDecl*>(s);
     return decl && decl->name.rfind(kObjectPrefix, 0) == 0 ? &decl->name : nullptr;
 }
 
 bool namesEval(const ast::Call& call) {
-    const auto* callee = dynamic_cast<const ast::Ident*>(call.callee.get());
+    const auto* callee = ast::exactAs<const ast::Ident*>(call.callee.get());
     return callee && callee->name == "eval" && !call.optional;
 }
 

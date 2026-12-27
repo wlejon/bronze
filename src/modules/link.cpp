@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
+#include "ast/mutate.h"
 #include "ast/queries.h"
 #include "ast/query_walk.h"
 #include "lex/lexer.h"
@@ -93,8 +95,8 @@ ast::StmtPtr Linker::synthesizeNamespace(uint16_t owner, const std::string& loca
     // flag is set on the parsed node rather than spelled in the generated
     // source because no source syntax can say it — which is the point: nothing
     // a program writes can forge a module namespace.
-    auto* decl = dynamic_cast<ast::VarDecl*>(parsed->body[0].get());
-    auto* literal = decl ? dynamic_cast<ast::ObjectLit*>(decl->init.get()) : nullptr;
+    auto* decl = ast::nodeAs<ast::VarDecl*>(parsed->body[0].get());
+    auto* literal = decl ? ast::nodeAs<ast::ObjectLit*>(decl->init.get()) : nullptr;
     if (!literal) {
         diags_.error(Span{}, "internal error: synthesized module namespace is not a literal");
         return nullptr;
@@ -205,7 +207,7 @@ std::unordered_set<std::string> fixedBindings(const std::vector<ast::StmtPtr>& b
     std::unordered_set<std::string> out;
     for (auto& name : ast::getLexicalDeclarations(body)) out.insert(std::move(name));
     for (const auto& stmt : body) {
-        if (const auto* fn = dynamic_cast<const ast::FunctionDecl*>(stmt.get())) out.insert(fn->name);
+        if (const auto* fn = ast::exactAs<const ast::FunctionDecl*>(stmt.get())) out.insert(fn->name);
     }
     for (const auto& name : ast::getHoistedVarDeclarations(body)) out.erase(name);
     for (const auto& name : ast::getDeeplyReboundNames(body)) out.erase(name);
@@ -305,7 +307,7 @@ ast::ExprPtr Linker::rewriteDynamicImport(uint16_t id, ast::DynamicImportExpr& d
         n->name = name;
         return n;
     };
-    if (const auto* str = dynamic_cast<const ast::StringLit*>(di.specifier.get())) {
+    if (const auto* str = ast::exactAs<const ast::StringLit*>(di.specifier.get())) {
         auto it = file.deps.find(edgeKey(str->value, di.attributeType));
         if (it == file.deps.end()) return nullptr;
         for (const auto& ns : mi.namespaceLocals) {
@@ -322,7 +324,7 @@ ast::ExprPtr Linker::rewriteDynamicImport(uint16_t id, ast::DynamicImportExpr& d
         }
         return nullptr;
     }
-    auto* tpl = dynamic_cast<ast::TemplateLit*>(di.specifier.get());
+    auto* tpl = ast::nodeAs<ast::TemplateLit*>(di.specifier.get());
     std::string head, tail;
     if (!tpl || !dynamicImportPattern(*tpl, head, tail)) return nullptr;
     for (const auto& picker : mi.dynPickers) {
@@ -348,13 +350,13 @@ bool canonicalizeBundledClassAliases(ModuleFile& file, DiagnosticSink& diags) {
 
     bool hasCandidate = false;
     for (const auto& s : body) {
-        const auto* vd = dynamic_cast<const ast::VarDecl*>(s.get());
+        const auto* vd = ast::exactAs<const ast::VarDecl*>(s.get());
         if (!vd || vd->pattern || !vd->init) continue;
         if (vd->name.rfind("__defNormalProp", 0) == 0 ||
             vd->name.rfind("__spreadValues", 0) == 0 ||
             vd->name.rfind("__spreadProps", 0) == 0 ||
             (vd->isConst && vd->name.size() > 1 && vd->name[0] == '_' &&
-             dynamic_cast<const ast::ClassExpr*>(vd->init.get()) != nullptr)) {
+             ast::exactAs<const ast::ClassExpr*>(vd->init.get()) != nullptr)) {
             hasCandidate = true;
             break;
         }
@@ -363,11 +365,11 @@ bool canonicalizeBundledClassAliases(ModuleFile& file, DiagnosticSink& diags) {
 
     std::unordered_map<std::string, size_t> topDeclCount;
     for (const auto& s : body) {
-        if (const auto* vd = dynamic_cast<const ast::VarDecl*>(s.get())) {
+        if (const auto* vd = ast::exactAs<const ast::VarDecl*>(s.get())) {
             if (!vd->pattern) ++topDeclCount[vd->name];
-        } else if (const auto* cd = dynamic_cast<const ast::ClassDecl*>(s.get())) {
+        } else if (const auto* cd = ast::exactAs<const ast::ClassDecl*>(s.get())) {
             ++topDeclCount[cd->name];
-        } else if (const auto* fd = dynamic_cast<const ast::FunctionDecl*>(s.get())) {
+        } else if (const auto* fd = ast::exactAs<const ast::FunctionDecl*>(s.get())) {
             ++topDeclCount[fd->name];
         }
     }
@@ -377,14 +379,14 @@ bool canonicalizeBundledClassAliases(ModuleFile& file, DiagnosticSink& diags) {
     std::unordered_set<std::string> priorRefs;
 
     for (size_t i = 0; i < body.size(); ++i) {
-        auto* vd1 = dynamic_cast<ast::VarDecl*>(body[i].get());
+        auto* vd1 = ast::nodeAs<ast::VarDecl*>(body[i].get());
         if (vd1 && !vd1->pattern && vd1->init &&
             (vd1->name.rfind("__defNormalProp", 0) == 0 ||
              vd1->name.rfind("__spreadValues", 0) == 0 ||
              vd1->name.rfind("__spreadProps", 0) == 0) &&
             topDeclCount[vd1->name] == 1 && !rebound.contains(vd1->name) &&
             !priorRefs.contains(vd1->name)) {
-            if (auto* fe = dynamic_cast<ast::FunctionExpr*>(vd1->init.get());
+            if (auto* fe = ast::nodeAs<ast::FunctionExpr*>(vd1->init.get());
                 fe && !fe->isGenerator && !fe->isAsync) {
                 auto fd = std::make_unique<ast::FunctionDecl>();
                 fd->span = vd1->span;
@@ -409,7 +411,7 @@ bool canonicalizeBundledClassAliases(ModuleFile& file, DiagnosticSink& diags) {
             body[i] = std::move(single[0]);
             continue;
         }
-        auto* ce = dynamic_cast<ast::ClassExpr*>(vd1->init.get());
+        auto* ce = ast::nodeAs<ast::ClassExpr*>(vd1->init.get());
         if (!ce || (!ce->name.empty() && ce->name != vd1->name)) {
             std::vector<ast::StmtPtr> single;
             single.push_back(std::move(body[i]));
@@ -431,21 +433,21 @@ bool canonicalizeBundledClassAliases(ModuleFile& file, DiagnosticSink& diags) {
 
         size_t j = i + 1;
         while (j < body.size()) {
-            const auto* es = dynamic_cast<const ast::ExprStmt*>(body[j].get());
+            const auto* es = ast::exactAs<const ast::ExprStmt*>(body[j].get());
             if (!es) break;
-            const auto* bin = dynamic_cast<const ast::Binary*>(es->expr.get());
+            const auto* bin = ast::exactAs<const ast::Binary*>(es->expr.get());
             if (!bin || bin->op != ast::BinaryOp::Assign) break;
-            const auto* mem = dynamic_cast<const ast::MemberAccess*>(bin->lhs.get());
+            const auto* mem = ast::exactAs<const ast::MemberAccess*>(bin->lhs.get());
             if (!mem || mem->isPrivate) break;
-            const auto* objId = dynamic_cast<const ast::Ident*>(mem->object.get());
+            const auto* objId = ast::exactAs<const ast::Ident*>(mem->object.get());
             if (!objId || objId->name != innerName) break;
             ++j;
         }
         if (j >= body.size()) continue;
 
-        auto* vd2 = dynamic_cast<ast::VarDecl*>(body[j].get());
+        auto* vd2 = ast::nodeAs<ast::VarDecl*>(body[j].get());
         if (!vd2 || vd2->pattern || vd2->name != publicName || !vd2->init) continue;
-        const auto* initId = dynamic_cast<const ast::Ident*>(vd2->init.get());
+        const auto* initId = ast::exactAs<const ast::Ident*>(vd2->init.get());
         if (!initId || initId->name != innerName) continue;
 
         // Check that `publicName` is not referenced inside the class body or static assignments.
@@ -525,7 +527,7 @@ bool Linker::run(ast::Module& out) {
         for (const auto& entry : info_[id].exports) {
             if (entry.second.indirect) continue;
             for (auto& stmt : file.ast->body) {
-                auto* fn = dynamic_cast<ast::FunctionDecl*>(stmt.get());
+                auto* fn = ast::nodeAs<ast::FunctionDecl*>(stmt.get());
                 if (fn && fn->name == entry.second.localName) fn->isExported = true;
             }
         }
@@ -687,8 +689,8 @@ bool Linker::run(ast::Module& out) {
         }
         if (file.commonjs && !declareRequired(id, out.body)) return false;
         for (auto& stmt : file.ast->body) {
-            if (dynamic_cast<const ast::ImportDecl*>(stmt.get())) continue;
-            if (dynamic_cast<const ast::ExportNamesDecl*>(stmt.get())) continue;
+            if (ast::exactAs<const ast::ImportDecl*>(stmt.get())) continue;
+            if (ast::exactAs<const ast::ExportNamesDecl*>(stmt.get())) continue;
             out.body.push_back(std::move(stmt));
         }
         // AFTER the statements, because what is published is the module's

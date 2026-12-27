@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "lower/lowerer.h"
+#include "ast/ast.h"
 
 namespace bronze::lower {
 
@@ -18,11 +19,11 @@ std::optional<Lowerer::Value> Lowerer::lowerAssignment(const ast::Binary* bin,
                                                        il::Function& ilFn) {
     // A class field's synthesized statement is a definition, never any of the
     // assignments below (lower_class_fields.cpp).
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(bin->lhs.get());
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(bin->lhs.get());
         mem != nullptr && mem->isFieldDefine) {
         return lowerFieldDefinition(*mem, *bin->rhs, ilFn);
     }
-    if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(bin->lhs.get());
+    if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(bin->lhs.get());
         idx != nullptr && idx->isFieldDefine) {
         return lowerComputedFieldDefinition(*idx, *bin->rhs, ilFn);
     }
@@ -32,7 +33,7 @@ std::optional<Lowerer::Value> Lowerer::lowerAssignment(const ast::Binary* bin,
         }
     }
 
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(bin->lhs.get())) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(bin->lhs.get())) {
         // A private target is a different mechanism end to end — no key, no
         // inline cache, a brand check instead of a shape one, and a setter
         // reached through the class-evaluation record rather than the
@@ -174,7 +175,7 @@ std::optional<Lowerer::Value> Lowerer::lowerAssignment(const ast::Binary* bin,
         emitInst(ilFn, inst);
         return storedBoxed;
     }
-    if (const auto* idxAccess = dynamic_cast<const ast::IndexAccess*>(bin->lhs.get())) {
+    if (const auto* idxAccess = ast::exactAs<const ast::IndexAccess*>(bin->lhs.get())) {
         auto objVal = lowerExpr(*idxAccess->object, ilFn);
         if (!objVal) return std::nullopt;
         auto objBoxed = boxValueIfNeeded(*objVal, ilFn);
@@ -338,7 +339,7 @@ std::optional<Lowerer::Value> Lowerer::lowerAssignment(const ast::Binary* bin,
         emitInst(ilFn, setInst);
         return storedBoxed;
     }
-    if (const auto* sm = dynamic_cast<const ast::SuperMember*>(bin->lhs.get())) {
+    if (const auto* sm = ast::exactAs<const ast::SuperMember*>(bin->lhs.get())) {
         if (!emitThisBindingCheck(sm, sm->span, ilFn)) return std::nullopt;
         auto protoOpt = lowerSuperLookupStart(*sm, ilFn);
         if (!protoOpt) return std::nullopt;
@@ -424,7 +425,7 @@ std::optional<Lowerer::Value> Lowerer::lowerAssignment(const ast::Binary* bin,
         }
         return storedBoxed;
     }
-    if (const auto* ident = dynamic_cast<const ast::Ident*>(bin->lhs.get())) {
+    if (const auto* ident = ast::exactAs<const ast::Ident*>(bin->lhs.get())) {
         const bool isLogical = bin->op == ast::BinaryOp::LogicalAndAssign ||
                                bin->op == ast::BinaryOp::LogicalOrAssign ||
                                bin->op == ast::BinaryOp::NullishAssign;

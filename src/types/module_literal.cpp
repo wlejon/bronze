@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "ast/ast.h"
 #include "types/walk.h"
 
 namespace bronze::types {
@@ -79,7 +80,7 @@ public:
     }
     void visit(const ast::Binary& n) override {
         if (ast::isAssignOp(n.op)) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(n.lhs.get())) bind(id->name);
+            if (const auto* id = ast::exactAs<const ast::Ident*>(n.lhs.get())) bind(id->name);
         }
         Walker::visit(n);
     }
@@ -89,7 +90,7 @@ public:
             case ast::UnaryOp::PreDec:
             case ast::UnaryOp::PostInc:
             case ast::UnaryOp::PostDec:
-                if (const auto* id = dynamic_cast<const ast::Ident*>(n.operand.get())) bind(id->name);
+                if (const auto* id = ast::exactAs<const ast::Ident*>(n.operand.get())) bind(id->name);
                 break;
             default:
                 break;
@@ -149,7 +150,7 @@ public:
     }
 
     void visit(const ast::IndexAccess& n) override {
-        const auto* key = dynamic_cast<const ast::StringLit*>(n.index.get());
+        const auto* key = ast::exactAs<const ast::StringLit*>(n.index.get());
         if (key != nullptr && exemptReceiver(*n.object, key->value)) return;
         Walker::visit(n);
     }
@@ -195,12 +196,12 @@ private:
     // return value says the mention was accounted for here; walking it would
     // count it as the object escaping.
     bool exemptReceiver(const ast::Expr& object, const std::string& member) {
-        if (const auto* id = dynamic_cast<const ast::Ident*>(&object)) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(&object)) {
             if (id->name == "eval") sawEval = true;
             if (redefinesThroughReceiver(member)) receiverRedefined.insert(id->name);
             return true;
         }
-        if (dynamic_cast<const ast::ThisExpr*>(&object) != nullptr) {
+        if (ast::exactAs<const ast::ThisExpr*>(&object) != nullptr) {
             if (redefinesThroughReceiver(member)) thisEscaped = true;
             return true;
         }
@@ -214,19 +215,19 @@ private:
     void noteReceiverCall(const ast::Expr& callee) {
         const ast::Expr* object = nullptr;
         const std::string* member = nullptr;
-        if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(&callee)) {
+        if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(&callee)) {
             if (mem->isPrivate) return;
             object = mem->object.get();
             member = &mem->property;
-        } else if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(&callee)) {
-            const auto* key = dynamic_cast<const ast::StringLit*>(idx->index.get());
+        } else if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(&callee)) {
+            const auto* key = ast::exactAs<const ast::StringLit*>(idx->index.get());
             if (key == nullptr) return;
             object = idx->object.get();
             member = &key->value;
         } else {
             return;
         }
-        if (const auto* id = dynamic_cast<const ast::Ident*>(object)) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(object)) {
             calledMembers[id->name].insert(*member);
         }
     }
@@ -237,23 +238,23 @@ private:
     void noteAssignTarget(const ast::Expr& target) {
         const ast::Expr* object = nullptr;
         const std::string* member = nullptr;
-        if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(&target)) {
+        if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(&target)) {
             if (mem->isPrivate) return;
             object = mem->object.get();
             member = &mem->property;
-        } else if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(&target)) {
-            const auto* key = dynamic_cast<const ast::StringLit*>(idx->index.get());
+        } else if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(&target)) {
+            const auto* key = ast::exactAs<const ast::StringLit*>(idx->index.get());
             if (key == nullptr) return;
             object = idx->object.get();
             member = &key->value;
         } else {
             return;
         }
-        if (const auto* id = dynamic_cast<const ast::Ident*>(object)) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(object)) {
             assignedMembers[id->name].insert(*member);
             return;
         }
-        if (dynamic_cast<const ast::ThisExpr*>(object) != nullptr) {
+        if (ast::exactAs<const ast::ThisExpr*>(object) != nullptr) {
             thisAssignedMembers.insert(*member);
         }
     }
@@ -266,15 +267,15 @@ private:
     }
 
     void noteDelete(const ast::Expr& target) {
-        if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(&target)) {
+        if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(&target)) {
             if (!mem->isPrivate) deletedKeys.insert(mem->property);
             return;
         }
         // A computed key deletes from whatever the receiver holds. A binding
         // that could BE that receiver has already handed itself over to reach
         // this position, so it is escaped and no claim about it survives.
-        if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(&target)) {
-            if (const auto* s = dynamic_cast<const ast::StringLit*>(idx->index.get())) {
+        if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(&target)) {
+            if (const auto* s = ast::exactAs<const ast::StringLit*>(idx->index.get())) {
                 deletedKeys.insert(s->value);
             }
         }
@@ -300,14 +301,14 @@ struct Entry {
 bool literalEntries(const ast::ObjectLit& lit, std::map<std::string, Entry>& out) {
     for (const auto& p : lit.props) {
         if (p.computed() || p.coverInitialized) return false;
-        if (dynamic_cast<const ast::SpreadElement*>(p.value.get()) != nullptr) return false;
+        if (ast::exactAs<const ast::SpreadElement*>(p.value.get()) != nullptr) return false;
         if (p.key == "__proto__") return false;
         Entry& e = out[p.key];
         switch (p.accessor) {
             case ast::AccessorKind::Getter:
                 e.data = false;
                 e.value = nullptr;
-                e.getter = dynamic_cast<const ast::FunctionExpr*>(p.value.get());
+                e.getter = ast::exactAs<const ast::FunctionExpr*>(p.value.get());
                 break;
             case ast::AccessorKind::Setter:
                 // A setter makes the property an accessor and leaves whatever
@@ -335,11 +336,11 @@ const std::string* forwardTarget(const ast::FunctionExpr& fn,
     if (fn.kind != ast::FunctionKind::Accessor) return nullptr;
     if (!fn.params.empty() || fn.isArrow || fn.isAsync || fn.isGenerator) return nullptr;
     if (fn.body.size() != 1) return nullptr;
-    const auto* ret = dynamic_cast<const ast::ReturnStmt*>(fn.body.front().get());
+    const auto* ret = ast::exactAs<const ast::ReturnStmt*>(fn.body.front().get());
     if (ret == nullptr || ret->value == nullptr) return nullptr;
-    const auto* mem = dynamic_cast<const ast::MemberAccess*>(ret->value.get());
+    const auto* mem = ast::exactAs<const ast::MemberAccess*>(ret->value.get());
     if (mem == nullptr || mem->optional || mem->isPrivate) return nullptr;
-    if (dynamic_cast<const ast::ThisExpr*>(mem->object.get()) == nullptr) return nullptr;
+    if (ast::exactAs<const ast::ThisExpr*>(mem->object.get()) == nullptr) return nullptr;
     const auto it = entries.find(mem->property);
     if (it == entries.end() || !it->second.data) return nullptr;
     return &it->first;
@@ -370,7 +371,7 @@ bool calledMembersAreOwnFunctions(const ReferenceScan& refs, const std::string& 
         // and then calls what it answered with `X` as the receiver, so the
         // getter's result gets `this` just as a method would.
         if (e == entries.end() || !e->second.data) return false;
-        if (dynamic_cast<const ast::FunctionExpr*>(e->second.value) == nullptr) return false;
+        if (ast::exactAs<const ast::FunctionExpr*>(e->second.value) == nullptr) return false;
     }
     return true;
 }
@@ -407,7 +408,7 @@ bool ownDataKey(const InlineContext& ctx, const std::string& key) {
 bool ownUnreplacedMethod(const InlineContext& ctx, const std::string& key) {
     const auto it = ctx.entries->find(key);
     if (it == ctx.entries->end() || !it->second.data) return false;
-    if (dynamic_cast<const ast::FunctionExpr*>(it->second.value) == nullptr) return false;
+    if (ast::exactAs<const ast::FunctionExpr*>(it->second.value) == nullptr) return false;
     if (ctx.thisAssigned->count(key) != 0) return false;
     const auto assigned = ctx.refs->assignedMembers.find(*ctx.binding);
     if (assigned != ctx.refs->assignedMembers.end() && assigned->second.count(key) != 0) {
@@ -423,31 +424,31 @@ bool ownUnreplacedMethod(const InlineContext& ctx, const std::string& key) {
 // at all. Everything else here is evaluated at most once on the path that
 // reaches it, and may call.
 bool inlineExpr(const ast::Expr& e, const InlineContext& ctx, bool repeatable) {
-    if (const auto* id = dynamic_cast<const ast::Ident*>(&e)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(&e)) {
         // A free identifier names a binding in the LITERAL's scope, and the
         // call site is not in that scope. Only the parameters, which the site
         // has already evaluated into values, resolve here.
         return ctx.params.count(id->name) != 0;
     }
-    if (dynamic_cast<const ast::NumberLit*>(&e) != nullptr ||
-        dynamic_cast<const ast::StringLit*>(&e) != nullptr ||
-        dynamic_cast<const ast::BoolLit*>(&e) != nullptr ||
-        dynamic_cast<const ast::NullLit*>(&e) != nullptr ||
-        dynamic_cast<const ast::UndefinedLit*>(&e) != nullptr) {
+    if (ast::exactAs<const ast::NumberLit*>(&e) != nullptr ||
+        ast::exactAs<const ast::StringLit*>(&e) != nullptr ||
+        ast::exactAs<const ast::BoolLit*>(&e) != nullptr ||
+        ast::exactAs<const ast::NullLit*>(&e) != nullptr ||
+        ast::exactAs<const ast::UndefinedLit*>(&e) != nullptr) {
         return true;
     }
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(&e)) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(&e)) {
         if (mem->optional || mem->isPrivate) return false;
-        if (dynamic_cast<const ast::ThisExpr*>(mem->object.get()) == nullptr) return false;
+        if (ast::exactAs<const ast::ThisExpr*>(mem->object.get()) == nullptr) return false;
         return ownDataKey(ctx, mem->property);
     }
-    if (const auto* un = dynamic_cast<const ast::Unary*>(&e)) {
+    if (const auto* un = ast::exactAs<const ast::Unary*>(&e)) {
         // ToBoolean and `typeof` read a value and call nothing. `-x` and `~x`
         // reach ToNumeric, which reaches `valueOf`.
         if (un->op != ast::UnaryOp::Not && un->op != ast::UnaryOp::TypeOf) return false;
         return inlineExpr(*un->operand, ctx, repeatable);
     }
-    if (const auto* bin = dynamic_cast<const ast::Binary*>(&e)) {
+    if (const auto* bin = ast::exactAs<const ast::Binary*>(&e)) {
         switch (bin->op) {
             // Strict equality compares without converting, and the two logical
             // operators only ask ToBoolean. `==` is absent for the reason `-x`
@@ -462,23 +463,23 @@ bool inlineExpr(const ast::Expr& e, const InlineContext& ctx, bool repeatable) {
         }
         return inlineExpr(*bin->lhs, ctx, repeatable) && inlineExpr(*bin->rhs, ctx, repeatable);
     }
-    if (const auto* tern = dynamic_cast<const ast::Ternary*>(&e)) {
+    if (const auto* tern = ast::exactAs<const ast::Ternary*>(&e)) {
         return inlineExpr(*tern->condition, ctx, repeatable) &&
                inlineExpr(*tern->thenExpr, ctx, repeatable) &&
                inlineExpr(*tern->elseExpr, ctx, repeatable);
     }
-    if (const auto* call = dynamic_cast<const ast::Call*>(&e)) {
+    if (const auto* call = ast::exactAs<const ast::Call*>(&e)) {
         if (repeatable || call->optional) return false;
-        const auto* callee = dynamic_cast<const ast::MemberAccess*>(call->callee.get());
+        const auto* callee = ast::exactAs<const ast::MemberAccess*>(call->callee.get());
         if (callee == nullptr || callee->optional || callee->isPrivate) return false;
-        if (dynamic_cast<const ast::ThisExpr*>(callee->object.get()) == nullptr) return false;
+        if (ast::exactAs<const ast::ThisExpr*>(callee->object.get()) == nullptr) return false;
         // The site holds the same object this body's `this` would be, so the
         // call it makes is the call this body would have made. Proving the
         // member is still the literal's own function is what lets the site
         // consider running that body instead.
         if (!ownUnreplacedMethod(ctx, callee->property)) return false;
         for (const auto& arg : call->args) {
-            if (dynamic_cast<const ast::SpreadElement*>(arg.get()) != nullptr) return false;
+            if (ast::exactAs<const ast::SpreadElement*>(arg.get()) != nullptr) return false;
             if (!inlineExpr(*arg, ctx, repeatable)) return false;
         }
         return true;
@@ -489,11 +490,11 @@ bool inlineExpr(const ast::Expr& e, const InlineContext& ctx, bool repeatable) {
 // `if (c) return e;` with no else, in either spelling the parser produces.
 const ast::ReturnStmt* soleReturn(const std::vector<ast::StmtPtr>& body) {
     if (body.size() != 1) return nullptr;
-    if (const auto* block = dynamic_cast<const ast::BlockStmt*>(body.front().get())) {
+    if (const auto* block = ast::exactAs<const ast::BlockStmt*>(body.front().get())) {
         if (block->stmts.size() != 1) return nullptr;
-        return dynamic_cast<const ast::ReturnStmt*>(block->stmts.front().get());
+        return ast::exactAs<const ast::ReturnStmt*>(block->stmts.front().get());
     }
-    return dynamic_cast<const ast::ReturnStmt*>(body.front().get());
+    return ast::exactAs<const ast::ReturnStmt*>(body.front().get());
 }
 
 // A parameter list a site can bind positionally, with nothing between the
@@ -516,7 +517,7 @@ bool inlineShape(const ast::FunctionExpr& fn, const InlineContext& ctx,
                  ModuleLiteralInline& out) {
     size_t i = 0;
     for (; i < fn.body.size(); ++i) {
-        const auto* ifs = dynamic_cast<const ast::IfStmt*>(fn.body[i].get());
+        const auto* ifs = ast::exactAs<const ast::IfStmt*>(fn.body[i].get());
         if (ifs == nullptr || !ifs->elseBody.empty()) break;
         const ast::ReturnStmt* ret = soleReturn(ifs->thenBody);
         if (ret == nullptr) break;
@@ -528,7 +529,7 @@ bool inlineShape(const ast::FunctionExpr& fn, const InlineContext& ctx,
     // `undefined`, which is what a site with no tail produces.
     if (i == fn.body.size()) return true;
     if (i + 1 == fn.body.size()) {
-        if (const auto* ret = dynamic_cast<const ast::ReturnStmt*>(fn.body[i].get())) {
+        if (const auto* ret = ast::exactAs<const ast::ReturnStmt*>(fn.body[i].get())) {
             if (ret->value == nullptr) return true;
             if (inlineExpr(*ret->value, ctx, /*repeatable=*/false)) {
                 out.tail = ret->value.get();
@@ -548,9 +549,9 @@ bool inlineShape(const ast::FunctionExpr& fn, const InlineContext& ctx,
 void ModuleLiteralFacts::scan(const ast::Module& module) {
     bool hasCandidate = false;
     for (const auto& stmt : module.body) {
-        const auto* decl = dynamic_cast<const ast::VarDecl*>(stmt.get());
+        const auto* decl = ast::exactAs<const ast::VarDecl*>(stmt.get());
         if (decl == nullptr || !decl->isConst || decl->name.empty() || decl->pattern) continue;
-        const auto* lit = dynamic_cast<const ast::ObjectLit*>(decl->init.get());
+        const auto* lit = ast::exactAs<const ast::ObjectLit*>(decl->init.get());
         if (lit != nullptr && !lit->isModuleNamespace && !lit->props.empty()) {
             hasCandidate = true;
             break;
@@ -568,9 +569,9 @@ void ModuleLiteralFacts::scan(const ast::Module& module) {
     module.accept(counts);
 
     for (const auto& stmt : module.body) {
-        const auto* decl = dynamic_cast<const ast::VarDecl*>(stmt.get());
+        const auto* decl = ast::exactAs<const ast::VarDecl*>(stmt.get());
         if (decl == nullptr || !decl->isConst || decl->name.empty() || decl->pattern) continue;
-        const auto* lit = dynamic_cast<const ast::ObjectLit*>(decl->init.get());
+        const auto* lit = ast::exactAs<const ast::ObjectLit*>(decl->init.get());
         // A module namespace object's properties are exotic: their [[Set]]
         // always refuses and their descriptors are the linker's, not this
         // literal's, so the equality this table claims is not the one holding.
@@ -596,7 +597,7 @@ void ModuleLiteralFacts::scan(const ast::Module& module) {
         // mention of it anywhere but as a receiver hands the object on.
         ReferenceScan inner;
         for (const auto& p : lit->props) {
-            if (const auto* fn = dynamic_cast<const ast::FunctionExpr*>(p.value.get())) {
+            if (const auto* fn = ast::exactAs<const ast::FunctionExpr*>(p.value.get())) {
                 fn->accept(inner);
             }
         }
@@ -621,7 +622,7 @@ void ModuleLiteralFacts::scan(const ast::Module& module) {
         ctx.binding = &decl->name;
         for (const auto& [key, entry] : entries) {
             if (!ownUnreplacedMethod(ctx, key)) continue;
-            const auto* fn = dynamic_cast<const ast::FunctionExpr*>(entry.value);
+            const auto* fn = ast::exactAs<const ast::FunctionExpr*>(entry.value);
             // An arrow's `this` is the module's and not the object's; a
             // generator's and an async function's body does not run to
             // completion at the call at all.

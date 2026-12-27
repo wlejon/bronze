@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
 #include "ast/queries.h"
 #include "ast/query_walk.h"
 #include "types/ctor_ident.h"
@@ -38,7 +39,7 @@ ModuleSplit splitModule(const ast::Module& module) {
     ModuleSplit split;
     for (const auto& stmt : module.body) {
         if (!stmt) continue;
-        if (const auto* fn = dynamic_cast<const ast::FunctionDecl*>(stmt.get())) {
+        if (const auto* fn = ast::exactAs<const ast::FunctionDecl*>(stmt.get())) {
             split.decls.push_back(fn);
         } else {
             split.topLevel.push_back(stmt.get());
@@ -563,11 +564,11 @@ std::optional<InferenceResult> inferModule(const ast::Module& module, Diagnostic
         mod.moduleScopeNames.insert(name);
     }
     for (const auto& stmt : module.body) {
-        if (const auto* imp = dynamic_cast<const ast::ImportDecl*>(stmt.get())) {
+        if (const auto* imp = ast::exactAs<const ast::ImportDecl*>(stmt.get())) {
             for (const auto& spec : imp->specifiers) mod.moduleScopeNames.insert(spec.local);
-        } else if (const auto* vd = dynamic_cast<const ast::VarDecl*>(stmt.get())) {
+        } else if (const auto* vd = ast::exactAs<const ast::VarDecl*>(stmt.get())) {
             if (!vd->pattern && vd->name.find('.') != std::string::npos) {
-                if (const auto* ol = dynamic_cast<const ast::ObjectLit*>(vd->init.get());
+                if (const auto* ol = ast::exactAs<const ast::ObjectLit*>(vd->init.get());
                     ol == nullptr || !ol->isModuleNamespace) {
                     mod.lazyModuleVars.insert(vd->name);
                 }
@@ -910,7 +911,7 @@ InferenceResult inferForLowering(const ast::Module& module,
         }
         if (!mathBoundInModule) {
             for (const auto& stmt : module.body) {
-                if (const auto* imp = dynamic_cast<const ast::ImportDecl*>(stmt.get())) {
+                if (const auto* imp = ast::exactAs<const ast::ImportDecl*>(stmt.get())) {
                     for (const auto& spec : imp->specifiers) {
                         if (spec.local == "Math") {
                             mathBoundInModule = true;

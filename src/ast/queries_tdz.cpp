@@ -9,6 +9,7 @@
 
 #include "ast/queries.h"
 
+#include "ast/ast.h"
 #include "ast/query_walk.h"
 
 namespace bronze::ast {
@@ -20,8 +21,8 @@ namespace {
 bool initializerReads(const Stmt& s, const std::string& name) {
     // `class C extends C`, which 15.7.14 makes the same shape: the heritage
     // is evaluated at step 5 and the class binding initialized at step 17.
-    if (const auto* c = dynamic_cast<const ClassDecl*>(&s)) return c->superName == name;
-    const auto* v = dynamic_cast<const VarDecl*>(&s);
+    if (const auto* c = ast::exactAs<const ClassDecl*>(&s)) return c->superName == name;
+    const auto* v = ast::exactAs<const VarDecl*>(&s);
     if (!v || v->isVar) return false;
     IdentVisitor init;
     if (v->init) v->init->accept(init);
@@ -40,8 +41,8 @@ public:
     static const Stmt* rawStmt(const StmtPtr& s) noexcept { return s.get(); }
     static const Stmt* rawStmt(const Stmt* s) noexcept { return s; }
     static bool isLexicalDecl(const Stmt* s) noexcept {
-        if (const auto* v = dynamic_cast<const VarDecl*>(s)) return !v->isVar;
-        return dynamic_cast<const ClassDecl*>(s) != nullptr;
+        if (const auto* v = ast::exactAs<const VarDecl*>(s)) return !v->isVar;
+        return ast::exactAs<const ClassDecl*>(s) != nullptr;
     }
 
     template <typename StmtList>
@@ -79,29 +80,29 @@ private:
     // Nested functions are deliberately not among them: a function body asks
     // this question for itself, against its own environment records.
     void nested(const Stmt& s) {
-        if (const auto* b = dynamic_cast<const BlockStmt*>(&s)) {
+        if (const auto* b = ast::exactAs<const BlockStmt*>(&s)) {
             list(b->stmts);
-        } else if (const auto* i = dynamic_cast<const IfStmt*>(&s)) {
+        } else if (const auto* i = ast::exactAs<const IfStmt*>(&s)) {
             list(i->thenBody);
             list(i->elseBody);
-        } else if (const auto* w = dynamic_cast<const WhileStmt*>(&s)) {
+        } else if (const auto* w = ast::exactAs<const WhileStmt*>(&s)) {
             list(w->body);
-        } else if (const auto* d = dynamic_cast<const DoWhileStmt*>(&s)) {
+        } else if (const auto* d = ast::exactAs<const DoWhileStmt*>(&s)) {
             list(d->body);
-        } else if (const auto* f = dynamic_cast<const ForStmt*>(&s)) {
+        } else if (const auto* f = ast::exactAs<const ForStmt*>(&s)) {
             list(f->init);
             list(f->body);
-        } else if (const auto* fi = dynamic_cast<const ForInStmt*>(&s)) {
+        } else if (const auto* fi = ast::exactAs<const ForInStmt*>(&s)) {
             list(fi->body);
-        } else if (const auto* fo = dynamic_cast<const ForOfStmt*>(&s)) {
+        } else if (const auto* fo = ast::exactAs<const ForOfStmt*>(&s)) {
             list(fo->body);
-        } else if (const auto* l = dynamic_cast<const LabeledStmt*>(&s)) {
+        } else if (const auto* l = ast::exactAs<const LabeledStmt*>(&s)) {
             if (l->body) nested(*l->body);
-        } else if (const auto* t = dynamic_cast<const TryStmt*>(&s)) {
+        } else if (const auto* t = ast::exactAs<const TryStmt*>(&s)) {
             list(t->body);
             list(t->catchBody);
             list(t->finallyBody);
-        } else if (const auto* sw = dynamic_cast<const SwitchStmt*>(&s)) {
+        } else if (const auto* sw = ast::exactAs<const SwitchStmt*>(&s)) {
             switchBody(*sw);
         }
     }

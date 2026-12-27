@@ -8,6 +8,7 @@
 // parser then has to know that a `class` or a `let` can be wrapped.
 
 #include "parse/parser.h"
+#include "ast/ast.h"
 
 namespace bronze {
 
@@ -23,15 +24,15 @@ bool isContextual(const Token& t, std::string_view word) {
 }  // namespace
 
 void Parser::declaredNamesOf(const Stmt& stmt, std::vector<std::string>& out) {
-    if (const auto* v = dynamic_cast<const VarDecl*>(&stmt)) {
+    if (const auto* v = ast::exactAs<const VarDecl*>(&stmt)) {
         if (v->pattern) {
             for (auto& n : patternBoundNames(*v->pattern)) out.push_back(std::move(n));
         } else {
             out.push_back(v->name);
         }
-    } else if (const auto* f = dynamic_cast<const FunctionDecl*>(&stmt)) {
+    } else if (const auto* f = ast::exactAs<const FunctionDecl*>(&stmt)) {
         out.push_back(f->name);
-    } else if (const auto* c = dynamic_cast<const ClassDecl*>(&stmt)) {
+    } else if (const auto* c = ast::exactAs<const ClassDecl*>(&stmt)) {
         out.push_back(c->name);
     }
 }
@@ -85,12 +86,12 @@ ExprPtr Parser::parseImportCallTail(Span kw) {
         // Which file an import() reads is decided when the program is built,
         // so what it is read as has to be written out.
         const auto valueOf = [](const Expr* e, std::string_view key) -> const Expr* {
-            const auto* obj = dynamic_cast<const ObjectLit*>(e);
+            const auto* obj = ast::exactAs<const ObjectLit*>(e);
             if (!obj || obj->props.size() != 1 || obj->props[0].key != key) return nullptr;
             return obj->props[0].value.get();
         };
         const Expr* with = valueOf(options.get(), "with");
-        const auto* type = dynamic_cast<const StringLit*>(valueOf(with, "type"));
+        const auto* type = ast::exactAs<const StringLit*>(valueOf(with, "type"));
         if (!type) {
             diags_.error(at, "unsupported construct: import() options other than a literal "
                              "'{ with: { type: \"...\" } }'");

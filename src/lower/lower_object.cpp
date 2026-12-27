@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
+#include "ast/ast.h"
 #include "lower/lowerer.h"
 #include "lower/native_manifest.h"
 #include "types/math_builtins.h"
@@ -32,7 +33,7 @@ namespace {
 const std::string* devirtualizedKey(const types::InferenceResult* inference,
                                     const ast::Expr& receiver, const std::string& property) {
     if (inference == nullptr) return nullptr;
-    const auto* id = dynamic_cast<const ast::Ident*>(&receiver);
+    const auto* id = ast::exactAs<const ast::Ident*>(&receiver);
     if (id == nullptr) return nullptr;
     return inference->moduleLiterals.backingKey(id->name, property);
 }
@@ -44,7 +45,7 @@ const std::string* devirtualizedKey(const types::InferenceResult* inference,
 uint32_t literalInlineSlots(const ast::ObjectLit& objLit) {
     uint32_t n = 0;
     for (const auto& prop : objLit.props) {
-        if (dynamic_cast<const ast::SpreadElement*>(prop.value.get()) != nullptr) continue;
+        if (ast::exactAs<const ast::SpreadElement*>(prop.value.get()) != nullptr) continue;
         if (!prop.computed() && !prop.shorthand && !prop.isMethod && prop.accessor == ast::AccessorKind::None &&
             prop.key == "__proto__") {
             continue;
@@ -112,7 +113,7 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
     if (!needsHomeEnv && !objLit->isModuleNamespace && !objLit->props.empty() &&
         std::all_of(objLit->props.begin(), objLit->props.end(), [](const auto& prop) {
             return !prop.coverInitialized && !prop.computed() && prop.accessor == ast::AccessorKind::None &&
-                   dynamic_cast<const ast::SpreadElement*>(prop.value.get()) == nullptr &&
+                   ast::exactAs<const ast::SpreadElement*>(prop.value.get()) == nullptr &&
                    (prop.shorthand || prop.isMethod || prop.key != "__proto__");
         })) {
         std::vector<il::ValueId> values;
@@ -192,7 +193,7 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
         // `{...src }` copies src's own enumerable properties in here, in
         // enumeration order, so a later key overwrites an earlier one exactly
         // as a spelled-out property would.
-        if (const auto* spread = dynamic_cast<const ast::SpreadElement*>(prop.value.get())) {
+        if (const auto* spread = ast::exactAs<const ast::SpreadElement*>(prop.value.get())) {
             auto srcOpt = lowerExpr(*spread->argument, ilFn);
             if (!srcOpt) return std::nullopt;
             emitContainerOp(il::Op::ObjectSpread, Value{res, il::Type::Dynamic}, *srcOpt, ilFn);
@@ -204,7 +205,7 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
         // appears in `Object.keys` and its getter runs when the key is read
         // back.
         if (prop.accessor != ast::AccessorKind::None) {
-            const auto* fn = dynamic_cast<const ast::FunctionExpr*>(prop.value.get());
+            const auto* fn = ast::exactAs<const ast::FunctionExpr*>(prop.value.get());
             if (!fn) {
                 diags_.error(prop.value->span, "internal: an accessor property with no function");
                 return std::nullopt;
@@ -214,7 +215,7 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
                 if (!keyOpt) return std::nullopt;
                 auto keyBoxed = boxValueIfNeeded(*keyOpt, ilFn);
                 std::optional<std::string> inferredKey;
-                if (const auto* strLit = dynamic_cast<const ast::StringLit*>(prop.keyExpr.get())) {
+                if (const auto* strLit = ast::exactAs<const ast::StringLit*>(prop.keyExpr.get())) {
                     inferredKey = (prop.accessor == ast::AccessorKind::Getter ? "get " : "set ") + strLit->value;
                 }
                 if (!emitAccessorDefComputed(Value{res, il::Type::Dynamic}, keyBoxed,
@@ -264,7 +265,7 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
         // one, would leave `{ m() {} }.m.name` reading "obj.0.m".
         std::optional<Value> valOpt;
         if (prop.computed()) {
-            const auto* strLit = dynamic_cast<const ast::StringLit*>(prop.keyExpr.get());
+            const auto* strLit = ast::exactAs<const ast::StringLit*>(prop.keyExpr.get());
             if (strLit) {
                 if (prop.isMethod) {
                     const auto& fn = static_cast<const ast::FunctionExpr&>(*prop.value);
@@ -279,8 +280,8 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
                 }
             } else {
                 valOpt = lowerExpr(*prop.value, ilFn);
-                const auto* fn = dynamic_cast<const ast::FunctionExpr*>(prop.value.get());
-                const auto* cls = dynamic_cast<const ast::ClassExpr*>(prop.value.get());
+                const auto* fn = ast::exactAs<const ast::FunctionExpr*>(prop.value.get());
+                const auto* cls = ast::exactAs<const ast::ClassExpr*>(prop.value.get());
                 if (valOpt && (prop.isMethod || (fn && fn->name.empty()) || (cls && cls->name.empty()))) {
                     const Value made = boxValueIfNeeded(*valOpt, ilFn);
                     il::Instruction naming;
@@ -410,7 +411,7 @@ std::optional<Lowerer::Value> Lowerer::lowerDeleteReference(const ast::Unary& de
                                                             il::Function& ilFn) {
     const ast::Expr& operand = *del.operand;
 
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(&operand)) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(&operand)) {
         auto objVal = lowerChainBase(*mem->object, ilFn, /*onSpine=*/true);
         if (!objVal) return std::nullopt;
         auto objBoxed = boxValueIfNeeded(*objVal, ilFn);
@@ -430,7 +431,7 @@ std::optional<Lowerer::Value> Lowerer::lowerDeleteReference(const ast::Unary& de
         return Value{res, il::Type::Bool};
     }
 
-    if (const auto* idxAccess = dynamic_cast<const ast::IndexAccess*>(&operand)) {
+    if (const auto* idxAccess = ast::exactAs<const ast::IndexAccess*>(&operand)) {
         auto objVal = lowerChainBase(*idxAccess->object, ilFn, /*onSpine=*/true);
         if (!objVal) return std::nullopt;
         auto objBoxed = boxValueIfNeeded(*objVal, ilFn);
@@ -458,7 +459,7 @@ std::optional<Lowerer::Value> Lowerer::lowerDeleteReference(const ast::Unary& de
         return Value{res, il::Type::Bool};
     }
 
-    if (const auto* ident = dynamic_cast<const ast::Ident*>(&operand)) {
+    if (const auto* ident = ast::exactAs<const ast::Ident*>(&operand)) {
         // `delete x` names a BINDING, not a property. 13.5.1.1 makes it an
         // early SyntaxError in strict mode. In sloppy code a binding of the
         // program stays and the answer is false; any other name is a property
@@ -490,7 +491,7 @@ std::optional<Lowerer::Value> Lowerer::lowerDeleteReference(const ast::Unary& de
         emitInst(ilFn, inst);
         return Value{inst.result, il::Type::Bool};
     }
-    if (dynamic_cast<const ast::SuperMember*>(&operand)) {
+    if (ast::exactAs<const ast::SuperMember*>(&operand)) {
         diags_.error(del.span, "`delete super.x` is always a ReferenceError (ECMA-262 13.5.1.2)");
         return std::nullopt;
     }
@@ -625,7 +626,7 @@ std::optional<Lowerer::Value> Lowerer::lowerNewExpr(const ast::NewExpr* newExpr,
     inst.operands = std::move(operands);
     inst.span = Span{newExpr->span.begin, newExpr->span.begin + 3, newExpr->span.file};
     if (!spreadArgs) {
-        if (const auto* ident = dynamic_cast<const ast::Ident*>(newExpr->callee.get())) {
+        if (const auto* ident = ast::exactAs<const ast::Ident*>(newExpr->callee.get())) {
             auto it = functionIndices_.find(ident->name);
             if (it != functionIndices_.end()) {
                 inst.directTarget = it->second;
@@ -703,7 +704,7 @@ std::optional<Lowerer::Value> Lowerer::lowerMemberAccess(const ast::MemberAccess
 // the name here.
 std::optional<Lowerer::Value> Lowerer::countedArguments(const ast::Expr& object, const il::Function& ilFn) const {
     if (!ilFn.argumentsIsCount) return std::nullopt;
-    const auto* ident = dynamic_cast<const ast::Ident*>(&object);
+    const auto* ident = ast::exactAs<const ast::Ident*>(&object);
     if (ident == nullptr || ident->name != "arguments") return std::nullopt;
     const auto it = activeVarMap_.find("arguments");
     if (it == activeVarMap_.end() || it->second != argumentsBinding_) return std::nullopt;
@@ -827,10 +828,10 @@ Lowerer::Value Lowerer::emitMemberRead(const ast::MemberAccess& memRef, Value ob
 // Everything else takes the elem path, where the index stays a value and the
 // runtime applies the language's own rule to it.
 std::optional<uint32_t> Lowerer::literalIndexKey(const ast::Expr& index) {
-    if (const auto* strLit = dynamic_cast<const ast::StringLit*>(&index)) {
+    if (const auto* strLit = ast::exactAs<const ast::StringLit*>(&index)) {
         return getKeyConstantIndex(strLit->value);
     }
-    const auto* numLit = dynamic_cast<const ast::NumberLit*>(&index);
+    const auto* numLit = ast::exactAs<const ast::NumberLit*>(&index);
     if (numLit == nullptr) return std::nullopt;
     const double v = numLit->value;
     if (!(v >= 0.0) || v != std::floor(v) || v > 4294967294.0) return std::nullopt;
@@ -860,7 +861,7 @@ std::optional<Lowerer::Value> Lowerer::emitIndexRead(const ast::IndexAccess& idx
     std::optional<uint32_t> literalKey = literalIndexKey(*idxAccess.index);
     // `X["p"]` names the same property `X.p` does, so it takes the same
     // forwarding; a computed index names nothing this pass can read.
-    if (const auto* keyLit = dynamic_cast<const ast::StringLit*>(idxAccess.index.get())) {
+    if (const auto* keyLit = ast::exactAs<const ast::StringLit*>(idxAccess.index.get())) {
         if (const std::string* fwd = devirtualizedKey(inference_, *idxAccess.object, keyLit->value)) {
             literalKey = getKeyConstantIndex(*fwd);
         }

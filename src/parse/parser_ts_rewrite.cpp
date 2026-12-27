@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <typeinfo>
 
+#include "ast/ast.h"
+#include "ast/mutate.h"
 #include "ast/queries.h"
 
 namespace bronze::ts_rewrite {
@@ -84,26 +86,26 @@ void ScopedWalk::pattern(BindingPattern& p, bool declaring) {
 }
 
 void ScopedWalk::stmt(Stmt& s) {
-    if (auto* blk = dynamic_cast<BlockStmt*>(&s)) {
+    if (auto* blk = ast::nodeAs<BlockStmt*>(&s)) {
         blockList(blk->stmts);
-    } else if (auto* vd = dynamic_cast<VarDecl*>(&s)) {
+    } else if (auto* vd = ast::nodeAs<VarDecl*>(&s)) {
         if (vd->pattern) pattern(*vd->pattern, /*declaring=*/true);
         if (vd->init) slot(vd->init);
-    } else if (auto* ret = dynamic_cast<ReturnStmt*>(&s)) {
+    } else if (auto* ret = ast::nodeAs<ReturnStmt*>(&s)) {
         if (ret->value) slot(ret->value);
-    } else if (auto* es = dynamic_cast<ExprStmt*>(&s)) {
+    } else if (auto* es = ast::nodeAs<ExprStmt*>(&s)) {
         slot(es->expr);
-    } else if (auto* ifs = dynamic_cast<IfStmt*>(&s)) {
+    } else if (auto* ifs = ast::nodeAs<IfStmt*>(&s)) {
         slot(ifs->condition);
         blockList(ifs->thenBody);
         blockList(ifs->elseBody);
-    } else if (auto* wh = dynamic_cast<WhileStmt*>(&s)) {
+    } else if (auto* wh = ast::nodeAs<WhileStmt*>(&s)) {
         slot(wh->condition);
         blockList(wh->body);
-    } else if (auto* dw = dynamic_cast<DoWhileStmt*>(&s)) {
+    } else if (auto* dw = ast::nodeAs<DoWhileStmt*>(&s)) {
         blockList(dw->body);
         slot(dw->condition);
-    } else if (auto* fs = dynamic_cast<ForStmt*>(&s)) {
+    } else if (auto* fs = ast::nodeAs<ForStmt*>(&s)) {
         std::set<std::string> scope;
         for (const auto& name : getScopeDeclarations(fs->init)) scope.insert(name);
         shadow_.push_back(std::move(scope));
@@ -112,15 +114,15 @@ void ScopedWalk::stmt(Stmt& s) {
         if (fs->update) slot(fs->update);
         blockList(fs->body);
         shadow_.pop_back();
-    } else if (auto* fi = dynamic_cast<ForInStmt*>(&s)) {
+    } else if (auto* fi = ast::nodeAs<ForInStmt*>(&s)) {
         slot(fi->object);
         iterationHead(fi->name, fi->pattern.get(), fi->isConst || fi->isLet || fi->isVar,
                       fi->body, fi->span);
-    } else if (auto* fo = dynamic_cast<ForOfStmt*>(&s)) {
+    } else if (auto* fo = ast::nodeAs<ForOfStmt*>(&s)) {
         slot(fo->iterable);
         iterationHead(fo->name, fo->pattern.get(), fo->isConst || fo->isLet || fo->isVar,
                       fo->body, fo->span);
-    } else if (auto* sw = dynamic_cast<SwitchStmt*>(&s)) {
+    } else if (auto* sw = ast::nodeAs<SwitchStmt*>(&s)) {
         slot(sw->discriminant);
         // One block scope for the whole switch body (ECMA-262 14.12).
         std::set<std::string> scope;
@@ -133,9 +135,9 @@ void ScopedWalk::stmt(Stmt& s) {
             stmtList(c.body);
         }
         shadow_.pop_back();
-    } else if (auto* lab = dynamic_cast<LabeledStmt*>(&s)) {
+    } else if (auto* lab = ast::nodeAs<LabeledStmt*>(&s)) {
         if (lab->body) stmt(*lab->body);
-    } else if (auto* tr = dynamic_cast<TryStmt*>(&s)) {
+    } else if (auto* tr = ast::nodeAs<TryStmt*>(&s)) {
         blockList(tr->body);
         std::set<std::string> scope;
         if (tr->hasCatchParam) {
@@ -151,18 +153,18 @@ void ScopedWalk::stmt(Stmt& s) {
         stmtList(tr->catchBody);
         shadow_.pop_back();
         blockList(tr->finallyBody);
-    } else if (auto* th = dynamic_cast<ThrowStmt*>(&s)) {
+    } else if (auto* th = ast::nodeAs<ThrowStmt*>(&s)) {
         slot(th->value);
-    } else if (auto* cd = dynamic_cast<ClassDecl*>(&s)) {
+    } else if (auto* cd = ast::nodeAs<ClassDecl*>(&s)) {
         classBody(cd->name, cd->superClass, cd->superName, cd->methods);
-    } else if (auto* fd = dynamic_cast<FunctionDecl*>(&s)) {
+    } else if (auto* fd = ast::nodeAs<FunctionDecl*>(&s)) {
         if (enterFunction(nullptr, /*isArrow=*/false)) {
             functionBody(fd->params, fd->body, std::string());
             exitFunction(/*isArrow=*/false);
         }
-    } else if (dynamic_cast<BreakStmt*>(&s) || dynamic_cast<ContinueStmt*>(&s) ||
-               dynamic_cast<DebuggerStmt*>(&s) || dynamic_cast<ImportDecl*>(&s) ||
-               dynamic_cast<ExportNamesDecl*>(&s)) {
+    } else if (ast::nodeAs<BreakStmt*>(&s) || ast::nodeAs<ContinueStmt*>(&s) ||
+               ast::nodeAs<DebuggerStmt*>(&s) || ast::nodeAs<ImportDecl*>(&s) ||
+               ast::nodeAs<ExportNamesDecl*>(&s)) {
         // No expression and no binding below them.
     } else {
         fail(s.span, std::string("internal error: the TypeScript rewrite cannot walk a ") +
@@ -224,65 +226,65 @@ void ScopedWalk::slot(ExprPtr& p) {
 }
 
 void ScopedWalk::expr(Expr& e) {
-    if (dynamic_cast<Ident*>(&e) || dynamic_cast<NumberLit*>(&e) ||
-        dynamic_cast<BigIntLit*>(&e) || dynamic_cast<StringLit*>(&e) ||
-        dynamic_cast<BoolLit*>(&e) || dynamic_cast<NullLit*>(&e) ||
-        dynamic_cast<UndefinedLit*>(&e) || dynamic_cast<ThisExpr*>(&e) ||
-        dynamic_cast<RegExpLit*>(&e) || dynamic_cast<NewTargetExpr*>(&e) ||
-        dynamic_cast<ImportMetaExpr*>(&e)) {
+    if (ast::nodeAs<Ident*>(&e) || ast::nodeAs<NumberLit*>(&e) ||
+        ast::nodeAs<BigIntLit*>(&e) || ast::nodeAs<StringLit*>(&e) ||
+        ast::nodeAs<BoolLit*>(&e) || ast::nodeAs<NullLit*>(&e) ||
+        ast::nodeAs<UndefinedLit*>(&e) || ast::nodeAs<ThisExpr*>(&e) ||
+        ast::nodeAs<RegExpLit*>(&e) || ast::nodeAs<NewTargetExpr*>(&e) ||
+        ast::nodeAs<ImportMetaExpr*>(&e)) {
         // A leaf: an Ident is visitSlot's to decide.
-    } else if (auto* tpl = dynamic_cast<TemplateLit*>(&e)) {
+    } else if (auto* tpl = ast::nodeAs<TemplateLit*>(&e)) {
         for (auto& sub : tpl->exprs) slot(sub);
-    } else if (auto* un = dynamic_cast<Unary*>(&e)) {
+    } else if (auto* un = ast::nodeAs<Unary*>(&e)) {
         slot(un->operand);
-    } else if (auto* bin = dynamic_cast<Binary*>(&e)) {
+    } else if (auto* bin = ast::nodeAs<Binary*>(&e)) {
         slot(bin->lhs);
         slot(bin->rhs);
-    } else if (auto* ter = dynamic_cast<Ternary*>(&e)) {
+    } else if (auto* ter = ast::nodeAs<Ternary*>(&e)) {
         slot(ter->condition);
         slot(ter->thenExpr);
         slot(ter->elseExpr);
-    } else if (auto* mem = dynamic_cast<MemberAccess*>(&e)) {
+    } else if (auto* mem = ast::nodeAs<MemberAccess*>(&e)) {
         slot(mem->object);  // `property` is a key, never a binding
-    } else if (auto* idx = dynamic_cast<IndexAccess*>(&e)) {
+    } else if (auto* idx = ast::nodeAs<IndexAccess*>(&e)) {
         slot(idx->object);
         slot(idx->index);
-    } else if (auto* call = dynamic_cast<Call*>(&e)) {
+    } else if (auto* call = ast::nodeAs<Call*>(&e)) {
         slot(call->callee);
         for (auto& arg : call->args) slot(arg);
-    } else if (auto* nw = dynamic_cast<NewExpr*>(&e)) {
+    } else if (auto* nw = ast::nodeAs<NewExpr*>(&e)) {
         slot(nw->callee);
         for (auto& arg : nw->args) slot(arg);
-    } else if (auto* sc = dynamic_cast<SuperCall*>(&e)) {
+    } else if (auto* sc = ast::nodeAs<SuperCall*>(&e)) {
         for (auto& arg : sc->args) slot(arg);
-    } else if (auto* sm = dynamic_cast<SuperMember*>(&e)) {
+    } else if (auto* sm = ast::nodeAs<SuperMember*>(&e)) {
         if (sm->propertyExpr) slot(sm->propertyExpr);
-    } else if (auto* spr = dynamic_cast<SpreadElement*>(&e)) {
+    } else if (auto* spr = ast::nodeAs<SpreadElement*>(&e)) {
         slot(spr->argument);
-    } else if (auto* y = dynamic_cast<YieldExpr*>(&e)) {
+    } else if (auto* y = ast::nodeAs<YieldExpr*>(&e)) {
         slot(y->argument);
-    } else if (auto* di = dynamic_cast<DynamicImportExpr*>(&e)) {
+    } else if (auto* di = ast::nodeAs<DynamicImportExpr*>(&e)) {
         if (di->specifier) slot(di->specifier);
-    } else if (auto* da = dynamic_cast<DestructuringAssign*>(&e)) {
+    } else if (auto* da = ast::nodeAs<DestructuringAssign*>(&e)) {
         pattern(*da->pattern, /*declaring=*/false);
         slot(da->value);
-    } else if (auto* obj = dynamic_cast<ObjectLit*>(&e)) {
+    } else if (auto* obj = ast::nodeAs<ObjectLit*>(&e)) {
         for (auto& prop : obj->props) {
             if (prop.keyExpr) slot(prop.keyExpr);
             if (prop.value) slot(prop.value);
         }
-    } else if (auto* arr = dynamic_cast<ArrayLit*>(&e)) {
+    } else if (auto* arr = ast::nodeAs<ArrayLit*>(&e)) {
         for (auto& elem : arr->elements) {
             if (elem) slot(elem);
         }
-    } else if (auto* fe = dynamic_cast<FunctionExpr*>(&e)) {
+    } else if (auto* fe = ast::nodeAs<FunctionExpr*>(&e)) {
         if (enterFunction(fe, fe->isArrow)) {
             functionBody(fe->params, fe->body, fe->isArrow ? std::string() : fe->name);
             exitFunction(fe->isArrow);
         }
-    } else if (auto* ce = dynamic_cast<ClassExpr*>(&e)) {
+    } else if (auto* ce = ast::nodeAs<ClassExpr*>(&e)) {
         classBody(ce->name, ce->superClass, ce->superName, ce->methods);
-    } else if (auto* tt = dynamic_cast<TaggedTemplate*>(&e)) {
+    } else if (auto* tt = ast::nodeAs<TaggedTemplate*>(&e)) {
         slot(tt->tag);
         for (auto& exp : tt->templateLit->exprs) slot(exp);
     } else {
@@ -303,7 +305,7 @@ ExprPtr QualifyNames::member(const std::string& name, Span span) const {
 }
 
 bool QualifyNames::visitSlot(ExprPtr& p) {
-    auto* id = dynamic_cast<Ident*>(p.get());
+    auto* id = ast::nodeAs<Ident*>(p.get());
     if (!id || !qualifies(id->name)) return false;
     p = member(id->name, id->span);
     return true;
@@ -436,8 +438,8 @@ int32_t toInt32(double v) {
 
 std::string heritageName(const Expr* expr) {
     if (!expr) return "";
-    if (const auto* id = dynamic_cast<const Ident*>(expr)) return id->name;
-    if (const auto* mem = dynamic_cast<const MemberAccess*>(expr)) {
+    if (const auto* id = ast::exactAs<const Ident*>(expr)) return id->name;
+    if (const auto* mem = ast::exactAs<const MemberAccess*>(expr)) {
         const std::string prefix = heritageName(mem->object.get());
         return prefix.empty() ? mem->property : prefix + "." + mem->property;
     }
@@ -452,7 +454,7 @@ public:
 
 private:
     bool visitSlot(ExprPtr& p) override {
-        if (!dynamic_cast<UndefinedLit*>(p.get()) || !shadowed("undefined")) return false;
+        if (!ast::nodeAs<UndefinedLit*>(p.get()) || !shadowed("undefined")) return false;
         p = makeIdent("undefined", p->span);
         return true;
     }
@@ -470,12 +472,12 @@ private:
         if (candidates_.count(name) != 0 && !shadowed(name)) written.insert(name);
     }
     bool visitSlot(ExprPtr& p) override {
-        if (const auto* bin = dynamic_cast<const Binary*>(p.get()); bin && isAssignOp(bin->op)) {
-            if (const auto* id = dynamic_cast<const Ident*>(bin->lhs.get())) note(id->name);
-        } else if (const auto* un = dynamic_cast<const Unary*>(p.get())) {
+        if (const auto* bin = ast::exactAs<const Binary*>(p.get()); bin && isAssignOp(bin->op)) {
+            if (const auto* id = ast::exactAs<const Ident*>(bin->lhs.get())) note(id->name);
+        } else if (const auto* un = ast::exactAs<const Unary*>(p.get())) {
             if (un->op == UnaryOp::PreInc || un->op == UnaryOp::PreDec ||
                 un->op == UnaryOp::PostInc || un->op == UnaryOp::PostDec) {
-                if (const auto* id = dynamic_cast<const Ident*>(un->operand.get())) note(id->name);
+                if (const auto* id = ast::exactAs<const Ident*>(un->operand.get())) note(id->name);
             }
         }
         return false;

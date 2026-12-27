@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ast/mutate.h"
+#include "ast/ast.h"
 #include "ast/queries.h"
 #include "embed/embed_debug.h"
 #include "eval/eval_internal.h"
@@ -42,23 +43,23 @@ public:
     void expr(ast::ExprPtr&) override {}
     void stmt(ast::StmtPtr& s) override {
         if (!s) return;
-        if (const auto* f = dynamic_cast<const ast::FunctionDecl*>(s.get())) {
+        if (const auto* f = ast::exactAs<const ast::FunctionDecl*>(s.get())) {
             out_.insert(f->name);
             return;
         }
-        if (const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get())) {
+        if (const auto* c = ast::exactAs<const ast::ClassDecl*>(s.get())) {
             out_.insert(c->name);
             return;
         }
-        if (const auto* d = dynamic_cast<const ast::VarDecl*>(s.get())) {
+        if (const auto* d = ast::exactAs<const ast::VarDecl*>(s.get())) {
             add(d->name, d->pattern.get());
-        } else if (const auto* in = dynamic_cast<const ast::ForInStmt*>(s.get())) {
+        } else if (const auto* in = ast::exactAs<const ast::ForInStmt*>(s.get())) {
             if (in->isConst || in->isLet || in->isVar) add(in->name, in->pattern.get());
-        } else if (const auto* of = dynamic_cast<const ast::ForOfStmt*>(s.get())) {
+        } else if (const auto* of = ast::exactAs<const ast::ForOfStmt*>(s.get())) {
             if (of->isConst || of->isLet || of->isVar || of->isUsing || of->isAwaitUsing) {
                 add(of->name, of->pattern.get());
             }
-        } else if (const auto* attempt = dynamic_cast<const ast::TryStmt*>(s.get())) {
+        } else if (const auto* attempt = ast::exactAs<const ast::TryStmt*>(s.get())) {
             add(attempt->catchName, attempt->catchPattern.get());
         }
         children(*s);
@@ -99,7 +100,7 @@ public:
 
     void expr(ast::ExprPtr& e) override {
         if (!e) return;
-        if (const auto* id = dynamic_cast<const ast::Ident*>(e.get())) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(e.get())) {
             mention(*id, false, false);
             return;
         }
@@ -109,13 +110,13 @@ public:
             return;
         }
         if (auto* call = ast::nodeAs<ast::Call*>(e.get())) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(call->callee.get())) mention(*id, true, false);
+            if (const auto* id = ast::exactAs<const ast::Ident*>(call->callee.get())) mention(*id, true, false);
             else expr(call->callee);
             for (ast::ExprPtr& arg : call->args) expr(arg);
             return;
         }
         if (auto* tagged = ast::nodeAs<ast::TaggedTemplate*>(e.get())) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(tagged->tag.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(tagged->tag.get())) {
                 mention(*id, true, false);
                 for (ast::ExprPtr& part : tagged->templateLit->exprs) expr(part);
                 return;
@@ -124,7 +125,7 @@ public:
         if (auto* object = ast::nodeAs<ast::ObjectLit*>(e.get())) {
             for (ast::ObjectProp& prop : object->props) {
                 expr(prop.keyExpr);
-                const auto* id = prop.shorthand ? dynamic_cast<const ast::Ident*>(prop.value.get()) : nullptr;
+                const auto* id = prop.shorthand ? ast::exactAs<const ast::Ident*>(prop.value.get()) : nullptr;
                 if (id) mention(*id, false, true);
                 else expr(prop.value);
             }
@@ -135,8 +136,8 @@ public:
 
     void stmt(ast::StmtPtr& s) override {
         if (s && shadows_.size() == 1) {
-            const auto* of = dynamic_cast<const ast::ForOfStmt*>(s.get());
-            const auto* declared = dynamic_cast<const ast::VarDecl*>(s.get());
+            const auto* of = ast::exactAs<const ast::ForOfStmt*>(s.get());
+            const auto* declared = ast::exactAs<const ast::VarDecl*>(s.get());
             if ((of && (of->isAwait || of->isAwaitUsing)) || (declared && declared->isAwaitUsing)) {
                 error = "'for await' and 'await using' need the program to run, and it is stopped";
                 return;
@@ -281,7 +282,7 @@ bool rewrite(std::string_view text, const std::function<bool(const std::string&)
     std::vector<Token> tokens;
     std::unique_ptr<ast::Module> module = parse(source, tokens, ignored);
     const bool expression = module && module->body.size() == 1 &&
-                            dynamic_cast<const ast::ExprStmt*>(module->body.front().get()) != nullptr;
+                            ast::exactAs<const ast::ExprStmt*>(module->body.front().get()) != nullptr;
     if (!expression) {
         source = std::string(text) + "\n";
         module = parse(source, tokens, error);
@@ -297,7 +298,7 @@ bool rewrite(std::string_view text, const std::function<bool(const std::string&)
     if (expression) {
         all.push_back({0, 0, "return "});
     } else if (!module->body.empty()) {
-        if (const auto* last = dynamic_cast<const ast::ExprStmt*>(module->body.back().get())) {
+        if (const auto* last = ast::exactAs<const ast::ExprStmt*>(module->body.back().get())) {
             const uint32_t begin = statementStart(source, last->span.begin);
             all.push_back({begin, begin, "return "});
         }

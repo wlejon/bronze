@@ -1,4 +1,5 @@
 #include "codegen-brass/js_autodiff.h"
+#include "ast/ast.h"
 #include "codegen-brass/js_autodiff_internal.h"
 
 #include "lex/lexer.h"
@@ -326,8 +327,8 @@ std::shared_ptr<CompiledJsAd> compileJsAutodiff(std::string_view jsSource, const
     }
 
     const FunctionExpr* fnExpr = nullptr;
-    if (auto* vd = dynamic_cast<const VarDecl*>(astMod->body[0].get())) {
-        fnExpr = dynamic_cast<const FunctionExpr*>(vd->init.get());
+    if (auto* vd = ast::exactAs<const VarDecl*>(astMod->body[0].get())) {
+        fnExpr = ast::exactAs<const FunctionExpr*>(vd->init.get());
     }
     if (!fnExpr) {
         res->error = "bro.ad: expected a JavaScript function or arrow function";

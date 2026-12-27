@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ast/queries.h"
+#include "ast/ast.h"
 #include "ast/query_walk.h"
 #include "modules/commonjs.h"
 #include "modules/graph.h"
@@ -104,7 +105,7 @@ bool Linker::collectImports(ModuleFile& file) {
         void mention(const std::string&) override {}
         using IdentVisitor::visit;
         void visit(const ast::DynamicImportExpr& di) override {
-            if (const auto* str = dynamic_cast<const ast::StringLit*>(di.specifier.get())) {
+            if (const auto* str = ast::exactAs<const ast::StringLit*>(di.specifier.get())) {
                 auto it = file.deps.find(edgeKey(str->value, di.attributeType));
                 if (it != file.deps.end()) {
                     const uint16_t target = it->second;

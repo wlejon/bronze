@@ -27,6 +27,8 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
+#include "ast/mutate.h"
 #include "ast/var_assign.h"
 #include "eval/eval_internal.h"
 
@@ -144,13 +146,13 @@ ast::StmtPtr defineGlobalFunction(ast::FunctionDecl& fd) {
 
 bool isMarker(const ast::Stmt* s, const std::string& marker) {
     if (marker.empty()) return false;
-    const auto* es = dynamic_cast<const ast::ExprStmt*>(s);
+    const auto* es = ast::exactAs<const ast::ExprStmt*>(s);
     if (!es) return false;
-    const auto* b = dynamic_cast<const ast::Binary*>(es->expr.get());
+    const auto* b = ast::exactAs<const ast::Binary*>(es->expr.get());
     if (!b || b->op != ast::BinaryOp::Assign) return false;
-    const auto* m = dynamic_cast<const ast::MemberAccess*>(b->lhs.get());
+    const auto* m = ast::exactAs<const ast::MemberAccess*>(b->lhs.get());
     if (!m || m->property != marker) return false;
-    const auto* g = dynamic_cast<const ast::Ident*>(m->object.get());
+    const auto* g = ast::exactAs<const ast::Ident*>(m->object.get());
     return g && g->name == "globalThis";
 }
 
@@ -162,9 +164,9 @@ void instantiateScript(std::vector<ast::StmtPtr>& script, std::vector<ast::StmtP
     std::vector<ast::StmtPtr> body;
     for (auto& s : script) {
         for (std::string& n : lexicalNames(*s)) lexical.push_back(std::move(n));
-        if (const auto* fd = dynamic_cast<const ast::FunctionDecl*>(s.get()); fd && !fd->name.empty())
+        if (const auto* fd = ast::exactAs<const ast::FunctionDecl*>(s.get()); fd && !fd->name.empty())
             varNames.push_back(fd->name);
-        if (auto* fd = dynamic_cast<ast::FunctionDecl*>(s.get()); fd && !fd->name.empty()) {
+        if (auto* fd = ast::nodeAs<ast::FunctionDecl*>(s.get()); fd && !fd->name.empty()) {
             // A later declaration of one name replaces an earlier one
             // (16.1.7 step 10 keeps the last), and defining both in order
             // leaves the last.

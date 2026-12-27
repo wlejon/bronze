@@ -1,4 +1,5 @@
 #include "codegen-brass/js_autodiff_internal.h"
+#include "ast/ast.h"
 
 #include <cmath>
 
@@ -9,8 +10,8 @@ namespace {
 void scanReturnDims(const std::vector<StmtPtr>& stmts, bool& sawScalar, size_t& vecDim, std::string& errOut) {
     for (const auto& s : stmts) {
         if (!s || !errOut.empty()) return;
-        if (auto* ret = dynamic_cast<const ReturnStmt*>(s.get())) {
-            if (auto* arr = dynamic_cast<const ArrayLit*>(ret->value.get())) {
+        if (auto* ret = ast::exactAs<const ReturnStmt*>(s.get())) {
+            if (auto* arr = ast::exactAs<const ArrayLit*>(ret->value.get())) {
                 if (arr->elements.empty()) {
                     errOut = "bro.ad: empty array return [] is not supported";
                     return;
@@ -23,14 +24,14 @@ void scanReturnDims(const std::vector<StmtPtr>& stmts, bool& sawScalar, size_t& 
             } else {
                 sawScalar = true;
             }
-        } else if (auto* blk = dynamic_cast<const BlockStmt*>(s.get())) {
+        } else if (auto* blk = ast::exactAs<const BlockStmt*>(s.get())) {
             scanReturnDims(blk->stmts, sawScalar, vecDim, errOut);
-        } else if (auto* ifs = dynamic_cast<const IfStmt*>(s.get())) {
+        } else if (auto* ifs = ast::exactAs<const IfStmt*>(s.get())) {
             scanReturnDims(ifs->thenBody, sawScalar, vecDim, errOut);
             scanReturnDims(ifs->elseBody, sawScalar, vecDim, errOut);
-        } else if (auto* ws = dynamic_cast<const WhileStmt*>(s.get())) {
+        } else if (auto* ws = ast::exactAs<const WhileStmt*>(s.get())) {
             scanReturnDims(ws->body, sawScalar, vecDim, errOut);
-        } else if (auto* fs = dynamic_cast<const ForStmt*>(s.get())) {
+        } else if (auto* fs = ast::exactAs<const ForStmt*>(s.get())) {
             scanReturnDims(fs->body, sawScalar, vecDim, errOut);
         }
     }
@@ -52,28 +53,28 @@ size_t detectArrayLiteralReturnDim(const std::vector<StmtPtr>& stmts, std::strin
 
 void collectAssignedInExpr(const Expr* e, std::set<std::string>& out) {
     if (!e) return;
-    if (auto* u = dynamic_cast<const Unary*>(e)) {
+    if (auto* u = ast::exactAs<const Unary*>(e)) {
         if (u->op == UnaryOp::PreInc || u->op == UnaryOp::PreDec ||
             u->op == UnaryOp::PostInc || u->op == UnaryOp::PostDec) {
-            if (auto* id = dynamic_cast<const Ident*>(u->operand.get())) out.insert(id->name);
+            if (auto* id = ast::exactAs<const Ident*>(u->operand.get())) out.insert(id->name);
         }
         collectAssignedInExpr(u->operand.get(), out);
-    } else if (auto* b = dynamic_cast<const Binary*>(e)) {
+    } else if (auto* b = ast::exactAs<const Binary*>(e)) {
         if (isAssignOp(b->op)) {
-            if (auto* id = dynamic_cast<const Ident*>(b->lhs.get())) out.insert(id->name);
+            if (auto* id = ast::exactAs<const Ident*>(b->lhs.get())) out.insert(id->name);
         }
         collectAssignedInExpr(b->lhs.get(), out);
         collectAssignedInExpr(b->rhs.get(), out);
-    } else if (auto* t = dynamic_cast<const Ternary*>(e)) {
+    } else if (auto* t = ast::exactAs<const Ternary*>(e)) {
         collectAssignedInExpr(t->condition.get(), out);
         collectAssignedInExpr(t->thenExpr.get(), out);
         collectAssignedInExpr(t->elseExpr.get(), out);
-    } else if (auto* c = dynamic_cast<const Call*>(e)) {
+    } else if (auto* c = ast::exactAs<const Call*>(e)) {
         for (const auto& a : c->args) collectAssignedInExpr(a.get(), out);
-    } else if (auto* idx = dynamic_cast<const IndexAccess*>(e)) {
+    } else if (auto* idx = ast::exactAs<const IndexAccess*>(e)) {
         collectAssignedInExpr(idx->object.get(), out);
         collectAssignedInExpr(idx->index.get(), out);
-    } else if (auto* arr = dynamic_cast<const ArrayLit*>(e)) {
+    } else if (auto* arr = ast::exactAs<const ArrayLit*>(e)) {
         for (const auto& el : arr->elements) collectAssignedInExpr(el.get(), out);
     }
 }
@@ -81,25 +82,25 @@ void collectAssignedInExpr(const Expr* e, std::set<std::string>& out) {
 void collectAssignedInStmts(const std::vector<StmtPtr>& stmts, std::set<std::string>& out) {
     for (const auto& s : stmts) {
         if (!s) continue;
-        if (auto* es = dynamic_cast<const ExprStmt*>(s.get())) {
+        if (auto* es = ast::exactAs<const ExprStmt*>(s.get())) {
             collectAssignedInExpr(es->expr.get(), out);
-        } else if (auto* vd = dynamic_cast<const VarDecl*>(s.get())) {
+        } else if (auto* vd = ast::exactAs<const VarDecl*>(s.get())) {
             collectAssignedInExpr(vd->init.get(), out);
-        } else if (auto* bs = dynamic_cast<const BlockStmt*>(s.get())) {
+        } else if (auto* bs = ast::exactAs<const BlockStmt*>(s.get())) {
             collectAssignedInStmts(bs->stmts, out);
-        } else if (auto* ifs = dynamic_cast<const IfStmt*>(s.get())) {
+        } else if (auto* ifs = ast::exactAs<const IfStmt*>(s.get())) {
             collectAssignedInExpr(ifs->condition.get(), out);
             collectAssignedInStmts(ifs->thenBody, out);
             collectAssignedInStmts(ifs->elseBody, out);
-        } else if (auto* ws = dynamic_cast<const WhileStmt*>(s.get())) {
+        } else if (auto* ws = ast::exactAs<const WhileStmt*>(s.get())) {
             collectAssignedInExpr(ws->condition.get(), out);
             collectAssignedInStmts(ws->body, out);
-        } else if (auto* fs = dynamic_cast<const ForStmt*>(s.get())) {
+        } else if (auto* fs = ast::exactAs<const ForStmt*>(s.get())) {
             collectAssignedInStmts(fs->init, out);
             collectAssignedInExpr(fs->condition.get(), out);
             collectAssignedInExpr(fs->update.get(), out);
             collectAssignedInStmts(fs->body, out);
-        } else if (auto* rs = dynamic_cast<const ReturnStmt*>(s.get())) {
+        } else if (auto* rs = ast::exactAs<const ReturnStmt*>(s.get())) {
             collectAssignedInExpr(rs->value.get(), out);
         }
     }
@@ -143,13 +144,13 @@ brass::Value* JsMirLowerer::callLibm(std::string_view sym, std::initializer_list
 
 brass::Value* JsMirLowerer::lowerExpr(const Expr* e) {
     if (!e || !error.empty()) return nullptr;
-    if (auto* num = dynamic_cast<const NumberLit*>(e)) {
+    if (auto* num = ast::exactAs<const NumberLit*>(e)) {
         return b.build_fconst_f64(num->value);
     }
-    if (auto* bl = dynamic_cast<const BoolLit*>(e)) {
+    if (auto* bl = ast::exactAs<const BoolLit*>(e)) {
         return b.build_iconst_i32(bl->value ? 1 : 0);
     }
-    if (auto* id = dynamic_cast<const Ident*>(e)) {
+    if (auto* id = ast::exactAs<const Ident*>(e)) {
         auto it = env.find(id->name);
         if (it == env.end()) {
             error = "bro.ad: unknown identifier '" + id->name + "' (closed-over captures must be passed as parameters)";
@@ -157,8 +158,8 @@ brass::Value* JsMirLowerer::lowerExpr(const Expr* e) {
         }
         return it->second;
     }
-    if (auto* mem = dynamic_cast<const MemberAccess*>(e)) {
-        if (auto* objId = dynamic_cast<const Ident*>(mem->object.get())) {
+    if (auto* mem = ast::exactAs<const MemberAccess*>(e)) {
+        if (auto* objId = ast::exactAs<const Ident*>(mem->object.get())) {
             if (objId->name == "Math") {
                 if (mem->property == "PI") return b.build_fconst_f64(3.14159265358979323846);
                 if (mem->property == "E") return b.build_fconst_f64(2.71828182845904523536);
@@ -174,8 +175,8 @@ brass::Value* JsMirLowerer::lowerExpr(const Expr* e) {
         error = "bro.ad: unsupported member access '." + mem->property + "'";
         return nullptr;
     }
-    if (auto* idx = dynamic_cast<const IndexAccess*>(e)) {
-        auto* objId = dynamic_cast<const Ident*>(idx->object.get());
+    if (auto* idx = ast::exactAs<const IndexAccess*>(e)) {
+        auto* objId = ast::exactAs<const Ident*>(idx->object.get());
         if (!objId || !arrayKinds.count(objId->name)) {
             error = "bro.ad: index access only supported on TypedArray parameters";
             return nullptr;
@@ -190,10 +191,10 @@ brass::Value* JsMirLowerer::lowerExpr(const Expr* e) {
         brass::Value* f32v = b.build_load_indexed(brass::Type::f32(), ptr, iv, 4, 0);
         return b.build_fpext_f64_f32(f32v);
     }
-    if (auto* un = dynamic_cast<const Unary*>(e)) {
+    if (auto* un = ast::exactAs<const Unary*>(e)) {
         if (un->op == UnaryOp::PreInc || un->op == UnaryOp::PostInc ||
             un->op == UnaryOp::PreDec || un->op == UnaryOp::PostDec) {
-            auto* id = dynamic_cast<const Ident*>(un->operand.get());
+            auto* id = ast::exactAs<const Ident*>(un->operand.get());
             if (!id || !env.count(id->name)) {
                 error = "bro.ad: ++/-- target must be a local variable";
                 return nullptr;
@@ -221,11 +222,11 @@ brass::Value* JsMirLowerer::lowerExpr(const Expr* e) {
         error = "bro.ad: unsupported unary operator";
         return nullptr;
     }
-    if (auto* bin = dynamic_cast<const Binary*>(e)) {
+    if (auto* bin = ast::exactAs<const Binary*>(e)) {
         if (isAssignOp(bin->op)) {
             // Support indexed store into OutFloat64Array: `out[i] = expr` / `out[i] += expr`
-            if (auto* idx = dynamic_cast<const IndexAccess*>(bin->lhs.get())) {
-                auto* objId = dynamic_cast<const Ident*>(idx->object.get());
+            if (auto* idx = ast::exactAs<const IndexAccess*>(bin->lhs.get())) {
+                auto* objId = ast::exactAs<const Ident*>(idx->object.get());
                 if (!objId || !arrayKinds.count(objId->name) ||
                     arrayKinds[objId->name] != JsParamKind::OutFloat64Array) {
                     error = "bro.ad: indexed assignment only supported on output Float64Array parameters ('out:f64[]')";
@@ -247,7 +248,7 @@ brass::Value* JsMirLowerer::lowerExpr(const Expr* e) {
                 b.build_store_indexed(brass::Type::f64(), ptr, iv, 8, 0, val);
                 return val;
             }
-            auto* id = dynamic_cast<const Ident*>(bin->lhs.get());
+            auto* id = ast::exactAs<const Ident*>(bin->lhs.get());
             if (!id || !env.count(id->name)) {
                 error = "bro.ad: assignment target must be a declared local variable";
                 return nullptr;
@@ -305,16 +306,16 @@ brass::Value* JsMirLowerer::lowerExpr(const Expr* e) {
                 return nullptr;
         }
     }
-    if (auto* ter = dynamic_cast<const Ternary*>(e)) {
+    if (auto* ter = ast::exactAs<const Ternary*>(e)) {
         brass::Value* c = ensureBool(lowerExpr(ter->condition.get()));
         brass::Value* tv = ensureF64(lowerExpr(ter->thenExpr.get()));
         brass::Value* fv = ensureF64(lowerExpr(ter->elseExpr.get()));
         if (!error.empty()) return nullptr;
         return b.build_select(c, tv, fv);
     }
-    if (auto* call = dynamic_cast<const Call*>(e)) {
-        if (auto* mem = dynamic_cast<const MemberAccess*>(call->callee.get())) {
-            if (auto* objId = dynamic_cast<const Ident*>(mem->object.get()); objId && objId->name == "Math") {
+    if (auto* call = ast::exactAs<const Call*>(e)) {
+        if (auto* mem = ast::exactAs<const MemberAccess*>(call->callee.get())) {
+            if (auto* objId = ast::exactAs<const Ident*>(mem->object.get()); objId && objId->name == "Math") {
                 std::vector<brass::Value*> a;
                 for (const auto& arg : call->args) {
                     a.push_back(ensureF64(lowerExpr(arg.get())));
@@ -343,7 +344,7 @@ brass::Value* JsMirLowerer::lowerExpr(const Expr* e) {
                 return nullptr;
             }
         }
-        if (auto* cid = dynamic_cast<const Ident*>(call->callee.get())) {
+        if (auto* cid = ast::exactAs<const Ident*>(call->callee.get())) {
             if (brass::Function* callee = mod.get_function(cid->name)) {
                 std::vector<brass::Value*> a;
                 for (const auto& arg : call->args) {
@@ -369,24 +370,24 @@ void JsMirLowerer::lowerStmts(const std::vector<StmtPtr>& stmts) {
 
 void JsMirLowerer::lowerStmt(const Stmt* s) {
     if (!s || terminated || !error.empty()) return;
-    if (auto* blk = dynamic_cast<const BlockStmt*>(s)) {
+    if (auto* blk = ast::exactAs<const BlockStmt*>(s)) {
         lowerStmts(blk->stmts);
         return;
     }
-    if (auto* vd = dynamic_cast<const VarDecl*>(s)) {
+    if (auto* vd = ast::exactAs<const VarDecl*>(s)) {
         if (vd->name.empty()) { error = "bro.ad: destructuring declarations not supported"; return; }
         brass::Value* init = vd->init ? lowerExpr(vd->init.get()) : b.build_fconst_f64(0.0);
         if (!error.empty()) return;
         env[vd->name] = init;
         return;
     }
-    if (auto* es = dynamic_cast<const ExprStmt*>(s)) {
+    if (auto* es = ast::exactAs<const ExprStmt*>(s)) {
         lowerExpr(es->expr.get());
         return;
     }
-    if (auto* ret = dynamic_cast<const ReturnStmt*>(s)) {
+    if (auto* ret = ast::exactAs<const ReturnStmt*>(s)) {
         if (hiddenOutPtr != nullptr) {
-            auto* arr = dynamic_cast<const ArrayLit*>(ret->value.get());
+            auto* arr = ast::exactAs<const ArrayLit*>(ret->value.get());
             if (!arr || arr->elements.size() != expectedVecOutDim) {
                 error = "bro.ad: expected array-literal return of length " + std::to_string(expectedVecOutDim);
                 return;
@@ -412,7 +413,7 @@ void JsMirLowerer::lowerStmt(const Stmt* s) {
         terminated = true;
         return;
     }
-    if (auto* fnDecl = dynamic_cast<const FunctionDecl*>(s)) {
+    if (auto* fnDecl = ast::exactAs<const FunctionDecl*>(s)) {
         brass::BasicBlock* savedBb = b.current_block();
         brass::Function* savedFn = b.current_function();
         std::vector<brass::Type> ptypes(fnDecl->params.size(), brass::Type::f64());
@@ -432,7 +433,7 @@ void JsMirLowerer::lowerStmt(const Stmt* s) {
         b.position_at_end(savedBb);
         return;
     }
-    if (auto* ifs = dynamic_cast<const IfStmt*>(s)) {
+    if (auto* ifs = ast::exactAs<const IfStmt*>(s)) {
         brass::Value* cond = ensureBool(lowerExpr(ifs->condition.get()));
         if (!error.empty()) return;
         std::set<std::string> assigned;
@@ -505,10 +506,10 @@ void JsMirLowerer::lowerStmt(const Stmt* s) {
         terminated = false;
         return;
     }
-    if (auto* fs = dynamic_cast<const ForStmt*>(s)) {
+    if (auto* fs = ast::exactAs<const ForStmt*>(s)) {
         for (const auto& initS : fs->init) {
-            if (auto* vd = dynamic_cast<const VarDecl*>(initS.get())) {
-                if (auto* nl = dynamic_cast<const NumberLit*>(vd->init.get());
+            if (auto* vd = ast::exactAs<const VarDecl*>(initS.get())) {
+                if (auto* nl = ast::exactAs<const NumberLit*>(vd->init.get());
                     nl && std::floor(nl->value) == nl->value && std::abs(nl->value) < 1e9) {
                     env[vd->name] = b.build_iconst_i32(static_cast<int32_t>(nl->value));
                     continue;
@@ -569,7 +570,7 @@ void JsMirLowerer::lowerStmt(const Stmt* s) {
         terminated = false;
         return;
     }
-    if (auto* ws = dynamic_cast<const WhileStmt*>(s)) {
+    if (auto* ws = ast::exactAs<const WhileStmt*>(s)) {
         std::set<std::string> assigned;
         collectAssignedInStmts(ws->body, assigned);
         std::vector<std::string> carried;

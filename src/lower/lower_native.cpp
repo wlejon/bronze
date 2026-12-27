@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "lower/lowerer.h"
+#include "ast/ast.h"
 #include "lower/native_manifest.h"
 
 namespace bronze::lower {
@@ -51,10 +52,10 @@ std::vector<il::Type> importParamTypes(const NativeSig& sig) {
 }  // namespace
 
 std::string Lowerer::getDottedPath(const ast::Expr* expr) const {
-    if (const auto* id = dynamic_cast<const ast::Ident*>(expr)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(expr)) {
         return isFreeIdentifier(id->name) ? id->name : std::string();
     }
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(expr)) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(expr)) {
         if (mem->isPrivate) return "";
         std::string base = getDottedPath(mem->object.get());
         if (base.empty()) return "";
@@ -74,7 +75,7 @@ bool Lowerer::isFreeIdentifier(const std::string& name) const {
 
 std::string Lowerer::getNativeClassOfExpr(const ast::Expr* expr) const {
     if (!nativeManifest_ || !expr) return "";
-    if (const auto* id = dynamic_cast<const ast::Ident*>(expr)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(expr)) {
         auto it = activeVarMap_.find(id->name);
         if (it == activeVarMap_.end()) {
             // A captured binding of an enclosing function: known only when
@@ -84,7 +85,7 @@ std::string Lowerer::getNativeClassOfExpr(const ast::Expr* expr) const {
         auto cls = varNativeClasses_.find(it->second);
         return cls == varNativeClasses_.end() ? std::string() : cls->second;
     }
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(expr)) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(expr)) {
         if (mem->isPrivate) return "";
         // A namespace getter that hands back a handle: `bro.time.clock`.
         const std::string dotted = getDottedPath(mem);
@@ -102,13 +103,13 @@ std::string Lowerer::getNativeClassOfExpr(const ast::Expr* expr) const {
         }
         return "";
     }
-    if (const auto* call = dynamic_cast<const ast::Call*>(expr)) {
+    if (const auto* call = ast::exactAs<const ast::Call*>(expr)) {
         const std::string dotted = getDottedPath(call->callee.get());
         if (!dotted.empty()) {
             if (const NativeSig* f = nativeManifest_->findFunction(dotted)) return f->producedClass();
             return "";
         }
-        if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(call->callee.get())) {
+        if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get())) {
             if (mem->isPrivate) return "";
             const std::string owner = getNativeClassOfExpr(mem->object.get());
             if (owner.empty()) return "";
@@ -118,7 +119,7 @@ std::string Lowerer::getNativeClassOfExpr(const ast::Expr* expr) const {
         }
         return "";
     }
-    if (const auto* newExpr = dynamic_cast<const ast::NewExpr*>(expr)) {
+    if (const auto* newExpr = ast::exactAs<const ast::NewExpr*>(expr)) {
         const std::string dotted = getDottedPath(newExpr->callee.get());
         if (!dotted.empty() && nativeManifest_->findConstructor(dotted)) return dotted;
         return "";
@@ -154,7 +155,7 @@ void Lowerer::planEnvSlotNativeClasses(size_t scopeIndex, const std::vector<cons
     if (!nativeManifest_ || scopeIndex >= envScopes_.size()) return;
     EnvScopeInfo& info = envScopes_[scopeIndex];
     for (const ast::Stmt* s : stmts) {
-        const auto* vd = dynamic_cast<const ast::VarDecl*>(s);
+        const auto* vd = ast::exactAs<const ast::VarDecl*>(s);
         if (!vd || !vd->isConst || vd->name.empty() || !vd->init) continue;
         auto slot = info.slotOf.find(vd->name);
         if (slot == info.slotOf.end()) continue;
@@ -165,10 +166,10 @@ void Lowerer::planEnvSlotNativeClasses(size_t scopeIndex, const std::vector<cons
         // before any closure written after it; what this pass adds is the
         // hoisted function declared above the `const` it reads.
         const ast::Expr* init = vd->init.get();
-        bool selfContained = dynamic_cast<const ast::NewExpr*>(init) != nullptr;
-        if (const auto* call = dynamic_cast<const ast::Call*>(init)) {
+        bool selfContained = ast::exactAs<const ast::NewExpr*>(init) != nullptr;
+        if (const auto* call = ast::exactAs<const ast::Call*>(init)) {
             selfContained = !getDottedPath(call->callee.get()).empty();
-        } else if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(init)) {
+        } else if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(init)) {
             selfContained = !getDottedPath(mem).empty();
         }
         if (!selfContained) continue;
@@ -589,7 +590,7 @@ std::optional<Lowerer::Value> Lowerer::tryLowerNativeCall(const ast::Call* call,
     }
 
     // 2. A method on a binding known to hold a handle of a class.
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(call->callee.get())) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get())) {
         if (mem->isPrivate) return std::nullopt;
         const std::string cls = getNativeClassOfExpr(mem->object.get());
         if (cls.empty()) return std::nullopt;
@@ -638,7 +639,7 @@ std::optional<Lowerer::Value> Lowerer::tryLowerNativePropertyGet(const ast::Memb
 std::optional<Lowerer::Value> Lowerer::tryLowerNativeAssignment(const ast::Binary* bin,
                                                                il::Function& ilFn) {
     if (!nativeManifest_) return std::nullopt;
-    const auto* mem = dynamic_cast<const ast::MemberAccess*>(bin->lhs.get());
+    const auto* mem = ast::exactAs<const ast::MemberAccess*>(bin->lhs.get());
     if (!mem || mem->isPrivate) return std::nullopt;
 
     // Which setter (and, for a compound assignment, which getter): a

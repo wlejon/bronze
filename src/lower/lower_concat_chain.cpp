@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "lower/lowerer.h"
+#include "ast/ast.h"
 #include "types/type.h"
 #include "types/walk.h"
 
@@ -118,8 +119,8 @@ bool mayLeaveBlock(const ast::Expr& e) {
 // own rule, so it is a spine that allocates an intermediate per `+` and is the
 // one this lowering is for.
 bool looksLikeStringOperand(const ast::Expr& e) {
-    if (dynamic_cast<const ast::StringLit*>(&e) != nullptr) return true;
-    return dynamic_cast<const ast::TemplateLit*>(&e) != nullptr;
+    if (ast::exactAs<const ast::StringLit*>(&e) != nullptr) return true;
+    return ast::exactAs<const ast::TemplateLit*>(&e) != nullptr;
 }
 
 // The operands of a left-associative `+` spine, in source order. Only the LEFT
@@ -131,7 +132,7 @@ bool looksLikeStringOperand(const ast::Expr& e) {
 // + b + c` are the same tree with the same evaluation order, and 13.15.3 does
 // not consult the source text.
 void flattenAddSpine(const ast::Binary& bin, std::vector<const ast::Expr*>& out) {
-    const auto* lhs = dynamic_cast<const ast::Binary*>(bin.lhs.get());
+    const auto* lhs = ast::exactAs<const ast::Binary*>(bin.lhs.get());
     if (lhs != nullptr && lhs->op == ast::BinaryOp::Add) {
         flattenAddSpine(*lhs, out);
     } else {

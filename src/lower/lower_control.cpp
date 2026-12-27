@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
 #include "ast/queries.h"
 #include "lower/lowerer.h"
 
@@ -474,7 +475,7 @@ bool Lowerer::lowerForStmt(const ast::ForStmt* forStmt, il::Function& ilFn) {
     bool hasUsing = false;
     bool anyAsyncUsing = false;
     for (const auto& s : forStmt->init) {
-        if (const auto* vd = dynamic_cast<const ast::VarDecl*>(s.get());
+        if (const auto* vd = ast::exactAs<const ast::VarDecl*>(s.get());
             vd && (vd->isUsing || vd->isAwaitUsing)) {
             hasUsing = true;
             if (vd->isAwaitUsing) anyAsyncUsing = true;
@@ -504,8 +505,8 @@ bool Lowerer::lowerForStmtBody(const ast::ForStmt* forStmt, const std::string& l
         auto& assigned = envScopes_.back().deeplyAssigned;
         if (forStmt->condition) assigned.merge(ast::getDeeplyReboundNames(*forStmt->condition));
         assigned.merge(ast::getDeeplyReboundNames(forStmt->body));
-        const auto* step = dynamic_cast<const ast::Unary*>(forStmt->update.get());
-        if (forStmt->update && !(step && dynamic_cast<const ast::Ident*>(step->operand.get()))) {
+        const auto* step = ast::exactAs<const ast::Unary*>(forStmt->update.get());
+        if (forStmt->update && !(step && ast::exactAs<const ast::Ident*>(step->operand.get()))) {
             assigned.merge(ast::getDeeplyReboundNames(*forStmt->update));
         }
     }

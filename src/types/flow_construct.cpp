@@ -3,6 +3,7 @@
 // The expression walk is in flow_expr.cpp; the seam is argued in flow_analyzer.h.
 
 #include "ast/queries.h"
+#include "ast/ast.h"
 #include "types/flow_analyzer.h"
 #include "types/math_builtins.h"
 #include "types/operator_types.h"
@@ -60,9 +61,9 @@ void FlowAnalyzer::constructSite(const std::string& className, const std::vector
 // everything that extends it.
 void FlowAnalyzer::constructUnbounded(const ast::Expr& callee, Type calleeBase,
                                       const std::vector<Type>& args, bool spreadArgs) {
-    if (const auto* t = dynamic_cast<const ast::Ternary*>(&callee)) {
-        const auto* thenId = dynamic_cast<const ast::Ident*>(t->thenExpr.get());
-        const auto* elseId = dynamic_cast<const ast::Ident*>(t->elseExpr.get());
+    if (const auto* t = ast::exactAs<const ast::Ternary*>(&callee)) {
+        const auto* thenId = ast::exactAs<const ast::Ident*>(t->thenExpr.get());
+        const auto* elseId = ast::exactAs<const ast::Ident*>(t->elseExpr.get());
         if (thenId != nullptr && elseId != nullptr &&
             mod_.ctors.isClassName(thenId->name) && mod_.ctors.isClassName(elseId->name)) {
             constructSite(thenId->name, args, spreadArgs);
@@ -70,7 +71,7 @@ void FlowAnalyzer::constructUnbounded(const ast::Expr& callee, Type calleeBase,
             return;
         }
     }
-    if (const auto* m = dynamic_cast<const ast::MemberAccess*>(&callee)) {
+    if (const auto* m = ast::exactAs<const ast::MemberAccess*>(&callee)) {
         if (m->property == "constructor" && !m->optional) {
             if (calleeBase.is(TypeKind::Never) || calleeBase.is(TypeKind::TypedArray) ||
                 calleeBase.is(TypeKind::Array) || calleeBase.is(TypeKind::Number) ||
@@ -78,7 +79,7 @@ void FlowAnalyzer::constructUnbounded(const ast::Expr& callee, Type calleeBase,
                 if (record_) ++mod_.unnamedNewIgnored;
                 return;
             }
-            if (const auto* inner = dynamic_cast<const ast::MemberAccess*>(m->object.get())) {
+            if (const auto* inner = ast::exactAs<const ast::MemberAccess*>(m->object.get())) {
                 if (inner->property == "array" || inner->property == "data" ||
                     inner->property == "buffer" || inner->property == "elements") {
                     if (record_) ++mod_.unnamedNewIgnored;
@@ -118,7 +119,7 @@ void FlowAnalyzer::constructUnbounded(const ast::Expr& callee, Type calleeBase,
             return;
         }
     }
-    if (const auto* id = dynamic_cast<const ast::Ident*>(&callee)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(&callee)) {
         // A top-level `function` used as a constructor — which is how three.js
         // writes its whole WebGL back end, `new WebGLTextures(...)` and thirty
         // more. The name resolves to a module function and to nothing else, so
@@ -234,7 +235,7 @@ Type FlowAnalyzer::newExpr(const ast::NewExpr& n) {
     // The unproven site gets `kNoShapeClass`, which is the same answer an
     // unknown name already produced — its property sites stay polymorphic
     // rather than guessing a layout.
-    const auto* ident = dynamic_cast<const ast::Ident*>(n.callee.get());
+    const auto* ident = ast::exactAs<const ast::Ident*>(n.callee.get());
     // The callee is evaluated before the arguments (ECMA-262 13.3.5.1), so
     // its effects are recorded first. A bare name is deliberately not walked:
     // reading it is not what `new` does with it, and `constructorShape` below
@@ -246,14 +247,14 @@ Type FlowAnalyzer::newExpr(const ast::NewExpr& n) {
     Type calleeBase = Type::dynamic();
     if (ident == nullptr) {
         expr(*n.callee);
-        const auto* member = dynamic_cast<const ast::MemberAccess*>(n.callee.get());
+        const auto* member = ast::exactAs<const ast::MemberAccess*>(n.callee.get());
         if (member != nullptr && lastMember_ == member) calleeBase = lastMemberBase_;
     }
     std::vector<Type> args;
     args.reserve(n.args.size());
     bool spreadArgs = false;
     for (const auto& a : n.args) {
-        if (dynamic_cast<const ast::SpreadElement*>(a.get())) spreadArgs = true;
+        if (ast::exactAs<const ast::SpreadElement*>(a.get())) spreadArgs = true;
         args.push_back(expr(*a));
     }
     // `new ns.C()` through a module namespace (`import * as ns`) is `new C()`:
@@ -261,7 +262,7 @@ Type FlowAnalyzer::newExpr(const ast::NewExpr& n) {
     // the callee is C exactly as the bare name would be.
     std::string nsCtor;
     if (ident == nullptr) {
-        const auto* member = dynamic_cast<const ast::MemberAccess*>(n.callee.get());
+        const auto* member = ast::exactAs<const ast::MemberAccess*>(n.callee.get());
         if (member != nullptr && !member->optional && !member->isPrivate &&
             calleeBase.is(TypeKind::Object) && calleeBase.shapeClass() != kNoShapeClass) {
             if (InferMemo* memo = mod_.rec()) memo->noteObjectLitTable(mod_.objectLitTableVersion);
@@ -297,7 +298,7 @@ Type FlowAnalyzer::newExpr(const ast::NewExpr& n) {
         if (ident->name == "Array") return Type::array();
     }
     if (ident == nullptr) {
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.callee.get())) {
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.callee.get())) {
             if (m->property == "constructor" && !m->optional) {
                 if (const ClassLayout* cl = receiverClass(calleeBase)) {
                     return Type::objectIdentityOnly(cl->shapeClass);
@@ -311,7 +312,7 @@ Type FlowAnalyzer::newExpr(const ast::NewExpr& n) {
     // case: nothing proves what `THREE` is, and an identity licenses only the
     // shape-checked forms, so a wrong guess costs a miss.
     if (nsCtor.empty() && ident == nullptr) {
-        const auto* member = dynamic_cast<const ast::MemberAccess*>(n.callee.get());
+        const auto* member = ast::exactAs<const ast::MemberAccess*>(n.callee.get());
         if (member != nullptr && !member->optional && !member->isPrivate && !member->property.empty() &&
             member->property != "constructor") {
             if (!mod_.classByShortNameBuilt) {

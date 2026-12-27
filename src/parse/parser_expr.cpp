@@ -2,6 +2,8 @@
 // suffix forms, and the primary operands that are not literals.
 
 #include "parse/parser.h"
+#include "ast/ast.h"
+#include "ast/mutate.h"
 #include "parse/with_scope.h"
 
 namespace bronze {
@@ -99,7 +101,7 @@ bool assignmentOp(TokenKind kind, BinaryOp& out) {
 // the *unparenthesized* form, which is the only reason `Expr` records that.
 bool mixesWith(const Expr* e, BinaryOp a, BinaryOp b) {
     if (e == nullptr || e->parenthesized) return false;
-    const auto* bin = dynamic_cast<const Binary*>(e);
+    const auto* bin = ast::exactAs<const Binary*>(e);
     return bin != nullptr && (bin->op == a || bin->op == b);
 }
 
@@ -163,7 +165,7 @@ ExprPtr Parser::parseAssign() {
     // `undefined = v` writes the binding of that name: a shadowing one, or
     // the global object's read-only property (a no-op in sloppy code, a
     // TypeError in strict). The target is the identifier, not the literal.
-    if (dynamic_cast<UndefinedLit*>(lhs.get())) {
+    if (ast::nodeAs<UndefinedLit*>(lhs.get())) {
         auto name = std::make_unique<Ident>();
         name->span = lhs->span;
         name->name = "undefined";
@@ -175,7 +177,7 @@ ExprPtr Parser::parseAssign() {
     // the source meant. A COMPOUND operator has no such reading: `[a] += x`
     // would have to read the pattern as a value first.
     const bool literalTarget =
-        dynamic_cast<ArrayLit*>(lhs.get()) != nullptr || dynamic_cast<ObjectLit*>(lhs.get()) != nullptr;
+        ast::nodeAs<ArrayLit*>(lhs.get()) != nullptr || ast::nodeAs<ObjectLit*>(lhs.get()) != nullptr;
     if (literalTarget) {
         if (op != BinaryOp::Assign) {
             error("a destructuring pattern may only be the target of '='");
@@ -366,7 +368,7 @@ ExprPtr Parser::parseUnaryPrefix() {
         // the kind of quiet wrong answer the early error exists to prevent.
         // Parentheses do not help: the rule is stated over the expression the
         // parentheses CONTAIN, so `delete (x)` is the same error.
-        if (strict_ && dynamic_cast<const Ident*>(operand.get())) {
+        if (strict_ && ast::exactAs<const Ident*>(operand.get())) {
             diags_.error({kw.span.begin, operand->span.end},
                          "strict mode: 'delete' of the unqualified identifier '" +
                              static_cast<const Ident*>(operand.get())->name +
@@ -378,7 +380,7 @@ ExprPtr Parser::parseUnaryPrefix() {
         // list an object carries them in has no removal step at all — so the
         // error is stated over the syntax rather than left to a run-time
         // answer that could not be right either way.
-        if (const auto* mem = dynamic_cast<const MemberAccess*>(operand.get());
+        if (const auto* mem = ast::exactAs<const MemberAccess*>(operand.get());
             mem && mem->isPrivate) {
             diags_.error({kw.span.begin, operand->span.end},
                          "'delete' of the private member '" + mem->property +

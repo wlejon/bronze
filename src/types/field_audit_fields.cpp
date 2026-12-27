@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "types/field_audit.h"
+#include "ast/ast.h"
 #include "types/walk.h"
 
 namespace bronze::types {
@@ -67,22 +68,22 @@ bool mentionsThis(const ast::Expr& e) {
 // every operator that can reach ToPrimitive, every read that can reach a
 // getter and every call is out.
 bool runsNoCode(const ast::Expr& e) {
-    if (dynamic_cast<const ast::NumberLit*>(&e) || dynamic_cast<const ast::StringLit*>(&e) ||
-        dynamic_cast<const ast::BoolLit*>(&e) || dynamic_cast<const ast::NullLit*>(&e) ||
-        dynamic_cast<const ast::UndefinedLit*>(&e) || dynamic_cast<const ast::BigIntLit*>(&e) ||
-        dynamic_cast<const ast::Ident*>(&e)) {
+    if (ast::exactAs<const ast::NumberLit*>(&e) || ast::exactAs<const ast::StringLit*>(&e) ||
+        ast::exactAs<const ast::BoolLit*>(&e) || ast::exactAs<const ast::NullLit*>(&e) ||
+        ast::exactAs<const ast::UndefinedLit*>(&e) || ast::exactAs<const ast::BigIntLit*>(&e) ||
+        ast::exactAs<const ast::Ident*>(&e)) {
         return true;
     }
-    if (const auto* f = dynamic_cast<const ast::FunctionExpr*>(&e)) {
+    if (const auto* f = ast::exactAs<const ast::FunctionExpr*>(&e)) {
         return !f->isArrow || !mentionsThis(e);
     }
-    if (const auto* a = dynamic_cast<const ast::ArrayLit*>(&e)) {
+    if (const auto* a = ast::exactAs<const ast::ArrayLit*>(&e)) {
         for (const auto& el : a->elements) {
             if (el && !runsNoCode(*el)) return false;
         }
         return true;
     }
-    if (const auto* o = dynamic_cast<const ast::ObjectLit*>(&e)) {
+    if (const auto* o = ast::exactAs<const ast::ObjectLit*>(&e)) {
         for (const auto& p : o->props) {
             // A spread's value is the SpreadElement, which reads its source's
             // properties and is refused below like any other node.
@@ -106,12 +107,12 @@ bool declaresField(const std::vector<ast::ClassMethod>& methods, const std::stri
 }
 
 const ast::MemberAccess* thisMemberTarget(const ast::Stmt& s, const ast::Expr** rhs) {
-    const auto* es = dynamic_cast<const ast::ExprStmt*>(&s);
+    const auto* es = ast::exactAs<const ast::ExprStmt*>(&s);
     if (es == nullptr) return nullptr;
-    const auto* bin = dynamic_cast<const ast::Binary*>(es->expr.get());
+    const auto* bin = ast::exactAs<const ast::Binary*>(es->expr.get());
     if (bin == nullptr || bin->op != ast::BinaryOp::Assign) return nullptr;
-    const auto* mem = dynamic_cast<const ast::MemberAccess*>(bin->lhs.get());
-    if (mem == nullptr || dynamic_cast<const ast::ThisExpr*>(mem->object.get()) == nullptr) {
+    const auto* mem = ast::exactAs<const ast::MemberAccess*>(bin->lhs.get());
+    if (mem == nullptr || ast::exactAs<const ast::ThisExpr*>(mem->object.get()) == nullptr) {
         return nullptr;
     }
     *rhs = bin->rhs.get();
@@ -143,9 +144,9 @@ bool fieldUndefinedUnobserved(const std::vector<ast::ClassMethod>& methods, size
         // The fields are defined when `super()` returns; a constructor whose
         // first call is not a statement of the body proper is not read here.
         while (i < body.size()) {
-            const auto* es = dynamic_cast<const ast::ExprStmt*>(body[i].get());
+            const auto* es = ast::exactAs<const ast::ExprStmt*>(body[i].get());
             ++i;
-            if (es != nullptr && dynamic_cast<const ast::SuperCall*>(es->expr.get())) break;
+            if (es != nullptr && ast::exactAs<const ast::SuperCall*>(es->expr.get())) break;
             if (i == body.size()) return false;
         }
     } else {

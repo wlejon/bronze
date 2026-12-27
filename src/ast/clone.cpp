@@ -1,4 +1,5 @@
 #include "ast/clone.h"
+#include "ast/ast.h"
 
 #include <utility>
 #include <vector>
@@ -55,53 +56,53 @@ ClassMethod cloneClassMethod(const ClassMethod& method, CloneOrigins* origins) {
 namespace {
 
 ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
-    if (const auto* n = dynamic_cast<const NumberLit*>(&expr)) {
+    if (const auto* n = ast::exactAs<const NumberLit*>(&expr)) {
         auto res = std::make_unique<NumberLit>();
         res->span = n->span;
         res->parenthesized = n->parenthesized;
         res->value = n->value;
         return res;
     }
-    if (const auto* s = dynamic_cast<const StringLit*>(&expr)) {
+    if (const auto* s = ast::exactAs<const StringLit*>(&expr)) {
         auto res = std::make_unique<StringLit>();
         res->span = s->span;
         res->parenthesized = s->parenthesized;
         res->value = s->value;
         return res;
     }
-    if (const auto* b = dynamic_cast<const BoolLit*>(&expr)) {
+    if (const auto* b = ast::exactAs<const BoolLit*>(&expr)) {
         auto res = std::make_unique<BoolLit>();
         res->span = b->span;
         res->parenthesized = b->parenthesized;
         res->value = b->value;
         return res;
     }
-    if (const auto* nl = dynamic_cast<const NullLit*>(&expr)) {
+    if (const auto* nl = ast::exactAs<const NullLit*>(&expr)) {
         auto res = std::make_unique<NullLit>();
         res->span = nl->span;
         res->parenthesized = nl->parenthesized;
         return res;
     }
-    if (const auto* ul = dynamic_cast<const UndefinedLit*>(&expr)) {
+    if (const auto* ul = ast::exactAs<const UndefinedLit*>(&expr)) {
         auto res = std::make_unique<UndefinedLit>();
         res->span = ul->span;
         res->parenthesized = ul->parenthesized;
         return res;
     }
-    if (const auto* t = dynamic_cast<const ThisExpr*>(&expr)) {
+    if (const auto* t = ast::exactAs<const ThisExpr*>(&expr)) {
         auto res = std::make_unique<ThisExpr>();
         res->span = t->span;
         res->parenthesized = t->parenthesized;
         return res;
     }
-    if (const auto* id = dynamic_cast<const Ident*>(&expr)) {
+    if (const auto* id = ast::exactAs<const Ident*>(&expr)) {
         auto res = std::make_unique<Ident>();
         res->span = id->span;
         res->parenthesized = id->parenthesized;
         res->name = id->name;
         return res;
     }
-    if (const auto* re = dynamic_cast<const RegExpLit*>(&expr)) {
+    if (const auto* re = ast::exactAs<const RegExpLit*>(&expr)) {
         auto res = std::make_unique<RegExpLit>();
         res->span = re->span;
         res->parenthesized = re->parenthesized;
@@ -109,14 +110,14 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         res->flags = re->flags;
         return res;
     }
-    if (const auto* sp = dynamic_cast<const SpreadElement*>(&expr)) {
+    if (const auto* sp = ast::exactAs<const SpreadElement*>(&expr)) {
         auto res = std::make_unique<SpreadElement>();
         res->span = sp->span;
         res->parenthesized = sp->parenthesized;
         if (sp->argument) res->argument = cloneExpr(*sp->argument, origins);
         return res;
     }
-    if (const auto* tl = dynamic_cast<const TemplateLit*>(&expr)) {
+    if (const auto* tl = ast::exactAs<const TemplateLit*>(&expr)) {
         auto res = std::make_unique<TemplateLit>();
         res->span = tl->span;
         res->parenthesized = tl->parenthesized;
@@ -126,7 +127,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         for (const auto& e : tl->exprs) res->exprs.push_back(cloneExpr(*e, origins));
         return res;
     }
-    if (const auto* tt = dynamic_cast<const TaggedTemplate*>(&expr)) {
+    if (const auto* tt = ast::exactAs<const TaggedTemplate*>(&expr)) {
         auto res = std::make_unique<TaggedTemplate>();
         res->span = tt->span;
         res->parenthesized = tt->parenthesized;
@@ -137,7 +138,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         }
         return res;
     }
-    if (const auto* u = dynamic_cast<const Unary*>(&expr)) {
+    if (const auto* u = ast::exactAs<const Unary*>(&expr)) {
         auto res = std::make_unique<Unary>();
         res->span = u->span;
         res->parenthesized = u->parenthesized;
@@ -145,7 +146,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         if (u->operand) res->operand = cloneExpr(*u->operand, origins);
         return res;
     }
-    if (const auto* bin = dynamic_cast<const Binary*>(&expr)) {
+    if (const auto* bin = ast::exactAs<const Binary*>(&expr)) {
         auto res = std::make_unique<Binary>();
         res->span = bin->span;
         res->parenthesized = bin->parenthesized;
@@ -154,7 +155,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         if (bin->rhs) res->rhs = cloneExpr(*bin->rhs, origins);
         return res;
     }
-    if (const auto* ter = dynamic_cast<const Ternary*>(&expr)) {
+    if (const auto* ter = ast::exactAs<const Ternary*>(&expr)) {
         auto res = std::make_unique<Ternary>();
         res->span = ter->span;
         res->parenthesized = ter->parenthesized;
@@ -163,7 +164,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         if (ter->elseExpr) res->elseExpr = cloneExpr(*ter->elseExpr, origins);
         return res;
     }
-    if (const auto* mem = dynamic_cast<const MemberAccess*>(&expr)) {
+    if (const auto* mem = ast::exactAs<const MemberAccess*>(&expr)) {
         auto res = std::make_unique<MemberAccess>();
         res->span = mem->span;
         res->parenthesized = mem->parenthesized;
@@ -175,7 +176,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         res->isFieldDefine = mem->isFieldDefine;
         return res;
     }
-    if (const auto* idx = dynamic_cast<const IndexAccess*>(&expr)) {
+    if (const auto* idx = ast::exactAs<const IndexAccess*>(&expr)) {
         auto res = std::make_unique<IndexAccess>();
         res->span = idx->span;
         res->parenthesized = idx->parenthesized;
@@ -185,7 +186,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         res->isFieldDefine = idx->isFieldDefine;
         return res;
     }
-    if (const auto* c = dynamic_cast<const Call*>(&expr)) {
+    if (const auto* c = ast::exactAs<const Call*>(&expr)) {
         auto res = std::make_unique<Call>();
         res->span = c->span;
         res->parenthesized = c->parenthesized;
@@ -195,7 +196,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         res->isObjectRest = c->isObjectRest;
         return res;
     }
-    if (const auto* ne = dynamic_cast<const NewExpr*>(&expr)) {
+    if (const auto* ne = ast::exactAs<const NewExpr*>(&expr)) {
         auto res = std::make_unique<NewExpr>();
         res->span = ne->span;
         res->parenthesized = ne->parenthesized;
@@ -203,19 +204,19 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         for (const auto& a : ne->args) res->args.push_back(cloneExpr(*a, origins));
         return res;
     }
-    if (const auto* nt = dynamic_cast<const NewTargetExpr*>(&expr)) {
+    if (const auto* nt = ast::exactAs<const NewTargetExpr*>(&expr)) {
         auto res = std::make_unique<NewTargetExpr>();
         res->span = nt->span;
         res->parenthesized = nt->parenthesized;
         return res;
     }
-    if (const auto* im = dynamic_cast<const ImportMetaExpr*>(&expr)) {
+    if (const auto* im = ast::exactAs<const ImportMetaExpr*>(&expr)) {
         auto res = std::make_unique<ImportMetaExpr>();
         res->span = im->span;
         res->parenthesized = im->parenthesized;
         return res;
     }
-    if (const auto* sc = dynamic_cast<const SuperCall*>(&expr)) {
+    if (const auto* sc = ast::exactAs<const SuperCall*>(&expr)) {
         auto res = std::make_unique<SuperCall>();
         res->span = sc->span;
         res->parenthesized = sc->parenthesized;
@@ -223,7 +224,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         for (const auto& a : sc->args) res->args.push_back(cloneExpr(*a, origins));
         return res;
     }
-    if (const auto* sm = dynamic_cast<const SuperMember*>(&expr)) {
+    if (const auto* sm = ast::exactAs<const SuperMember*>(&expr)) {
         auto res = std::make_unique<SuperMember>();
         res->span = sm->span;
         res->parenthesized = sm->parenthesized;
@@ -234,7 +235,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         res->fromObjectLiteral = sm->fromObjectLiteral;
         return res;
     }
-    if (const auto* y = dynamic_cast<const YieldExpr*>(&expr)) {
+    if (const auto* y = ast::exactAs<const YieldExpr*>(&expr)) {
         auto res = std::make_unique<YieldExpr>();
         res->span = y->span;
         res->parenthesized = y->parenthesized;
@@ -243,7 +244,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         res->isAwait = y->isAwait;
         return res;
     }
-    if (const auto* d = dynamic_cast<const DestructuringAssign*>(&expr)) {
+    if (const auto* d = ast::exactAs<const DestructuringAssign*>(&expr)) {
         auto res = std::make_unique<DestructuringAssign>();
         res->span = d->span;
         res->parenthesized = d->parenthesized;
@@ -251,7 +252,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         if (d->value) res->value = cloneExpr(*d->value, origins);
         return res;
     }
-    if (const auto* di = dynamic_cast<const DynamicImportExpr*>(&expr)) {
+    if (const auto* di = ast::exactAs<const DynamicImportExpr*>(&expr)) {
         auto res = std::make_unique<DynamicImportExpr>();
         res->span = di->span;
         res->parenthesized = di->parenthesized;
@@ -259,7 +260,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         res->attributeType = di->attributeType;
         return res;
     }
-    if (const auto* obj = dynamic_cast<const ObjectLit*>(&expr)) {
+    if (const auto* obj = ast::exactAs<const ObjectLit*>(&expr)) {
         auto res = std::make_unique<ObjectLit>();
         res->span = obj->span;
         res->parenthesized = obj->parenthesized;
@@ -278,7 +279,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         }
         return res;
     }
-    if (const auto* arr = dynamic_cast<const ArrayLit*>(&expr)) {
+    if (const auto* arr = ast::exactAs<const ArrayLit*>(&expr)) {
         auto res = std::make_unique<ArrayLit>();
         res->span = arr->span;
         res->parenthesized = arr->parenthesized;
@@ -287,7 +288,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         }
         return res;
     }
-    if (const auto* fn = dynamic_cast<const FunctionExpr*>(&expr)) {
+    if (const auto* fn = ast::exactAs<const FunctionExpr*>(&expr)) {
         auto res = std::make_unique<FunctionExpr>();
         res->span = fn->span;
         res->parenthesized = fn->parenthesized;
@@ -302,7 +303,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         res->kind = fn->kind;
         return res;
     }
-    if (const auto* ce = dynamic_cast<const ClassExpr*>(&expr)) {
+    if (const auto* ce = ast::exactAs<const ClassExpr*>(&expr)) {
         auto res = std::make_unique<ClassExpr>();
         res->span = ce->span;
         res->parenthesized = ce->parenthesized;
@@ -317,13 +318,13 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
 }
 
 StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
-    if (const auto* b = dynamic_cast<const BlockStmt*>(&stmt)) {
+    if (const auto* b = ast::exactAs<const BlockStmt*>(&stmt)) {
         auto res = std::make_unique<BlockStmt>();
         res->span = b->span;
         for (const auto& s : b->stmts) res->stmts.push_back(cloneStmt(*s, origins));
         return res;
     }
-    if (const auto* v = dynamic_cast<const VarDecl*>(&stmt)) {
+    if (const auto* v = ast::exactAs<const VarDecl*>(&stmt)) {
         auto res = std::make_unique<VarDecl>();
         res->span = v->span;
         res->isConst = v->isConst;
@@ -336,20 +337,20 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         if (v->init) res->init = cloneExpr(*v->init, origins);
         return res;
     }
-    if (const auto* r = dynamic_cast<const ReturnStmt*>(&stmt)) {
+    if (const auto* r = ast::exactAs<const ReturnStmt*>(&stmt)) {
         auto res = std::make_unique<ReturnStmt>();
         res->span = r->span;
         if (r->value) res->value = cloneExpr(*r->value, origins);
         return res;
     }
-    if (const auto* e = dynamic_cast<const ExprStmt*>(&stmt)) {
+    if (const auto* e = ast::exactAs<const ExprStmt*>(&stmt)) {
         auto res = std::make_unique<ExprStmt>();
         res->span = e->span;
         res->declares = e->declares;
         if (e->expr) res->expr = cloneExpr(*e->expr, origins);
         return res;
     }
-    if (const auto* ifs =dynamic_cast<const IfStmt*>(&stmt)) {
+    if (const auto* ifs =ast::exactAs<const IfStmt*>(&stmt)) {
         auto res = std::make_unique<IfStmt>();
         res->span = ifs->span;
         if (ifs->condition) res->condition = cloneExpr(*ifs->condition, origins);
@@ -357,21 +358,21 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         for (const auto& s : ifs->elseBody) res->elseBody.push_back(cloneStmt(*s, origins));
         return res;
     }
-    if (const auto* w = dynamic_cast<const WhileStmt*>(&stmt)) {
+    if (const auto* w = ast::exactAs<const WhileStmt*>(&stmt)) {
         auto res = std::make_unique<WhileStmt>();
         res->span = w->span;
         if (w->condition) res->condition = cloneExpr(*w->condition, origins);
         for (const auto& s : w->body) res->body.push_back(cloneStmt(*s, origins));
         return res;
     }
-    if (const auto* dw = dynamic_cast<const DoWhileStmt*>(&stmt)) {
+    if (const auto* dw = ast::exactAs<const DoWhileStmt*>(&stmt)) {
         auto res = std::make_unique<DoWhileStmt>();
         res->span = dw->span;
         for (const auto& s : dw->body) res->body.push_back(cloneStmt(*s, origins));
         if (dw->condition) res->condition = cloneExpr(*dw->condition, origins);
         return res;
     }
-    if (const auto* f = dynamic_cast<const ForStmt*>(&stmt)) {
+    if (const auto* f = ast::exactAs<const ForStmt*>(&stmt)) {
         auto res = std::make_unique<ForStmt>();
         res->span = f->span;
         for (const auto& s : f->init) res->init.push_back(cloneStmt(*s, origins));
@@ -380,24 +381,24 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         for (const auto& s : f->body) res->body.push_back(cloneStmt(*s, origins));
         return res;
     }
-    if (const auto* brk = dynamic_cast<const BreakStmt*>(&stmt)) {
+    if (const auto* brk = ast::exactAs<const BreakStmt*>(&stmt)) {
         auto res = std::make_unique<BreakStmt>();
         res->span = brk->span;
         res->label = brk->label;
         return res;
     }
-    if (const auto* cont = dynamic_cast<const ContinueStmt*>(&stmt)) {
+    if (const auto* cont = ast::exactAs<const ContinueStmt*>(&stmt)) {
         auto res = std::make_unique<ContinueStmt>();
         res->span = cont->span;
         res->label = cont->label;
         return res;
     }
-    if (dynamic_cast<const DebuggerStmt*>(&stmt)) {
+    if (ast::exactAs<const DebuggerStmt*>(&stmt)) {
         auto res = std::make_unique<DebuggerStmt>();
         res->span = stmt.span;
         return res;
     }
-    if (const auto* sw = dynamic_cast<const SwitchStmt*>(&stmt)) {
+    if (const auto* sw = ast::exactAs<const SwitchStmt*>(&stmt)) {
         auto res = std::make_unique<SwitchStmt>();
         res->span = sw->span;
         if (sw->discriminant) res->discriminant = cloneExpr(*sw->discriminant, origins);
@@ -410,7 +411,7 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         }
         return res;
     }
-    if (const auto* fi = dynamic_cast<const ForInStmt*>(&stmt)) {
+    if (const auto* fi = ast::exactAs<const ForInStmt*>(&stmt)) {
         auto res = std::make_unique<ForInStmt>();
         res->span = fi->span;
         res->name = fi->name;
@@ -422,7 +423,7 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         for (const auto& s : fi->body) res->body.push_back(cloneStmt(*s, origins));
         return res;
     }
-    if (const auto* fo = dynamic_cast<const ForOfStmt*>(&stmt)) {
+    if (const auto* fo = ast::exactAs<const ForOfStmt*>(&stmt)) {
         auto res = std::make_unique<ForOfStmt>();
         res->span = fo->span;
         res->name = fo->name;
@@ -437,14 +438,14 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         for (const auto& s : fo->body) res->body.push_back(cloneStmt(*s, origins));
         return res;
     }
-    if (const auto* lab = dynamic_cast<const LabeledStmt*>(&stmt)) {
+    if (const auto* lab = ast::exactAs<const LabeledStmt*>(&stmt)) {
         auto res = std::make_unique<LabeledStmt>();
         res->span = lab->span;
         res->label = lab->label;
         if (lab->body) res->body = cloneStmt(*lab->body, origins);
         return res;
     }
-    if (const auto* t = dynamic_cast<const TryStmt*>(&stmt)) {
+    if (const auto* t = ast::exactAs<const TryStmt*>(&stmt)) {
         auto res = std::make_unique<TryStmt>();
         res->span = t->span;
         for (const auto& s : t->body) res->body.push_back(cloneStmt(*s, origins));
@@ -457,13 +458,13 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         for (const auto& s : t->finallyBody) res->finallyBody.push_back(cloneStmt(*s, origins));
         return res;
     }
-    if (const auto* th = dynamic_cast<const ThrowStmt*>(&stmt)) {
+    if (const auto* th = ast::exactAs<const ThrowStmt*>(&stmt)) {
         auto res = std::make_unique<ThrowStmt>();
         res->span = th->span;
         if (th->value) res->value = cloneExpr(*th->value, origins);
         return res;
     }
-    if (const auto* cd = dynamic_cast<const ClassDecl*>(&stmt)) {
+    if (const auto* cd = ast::exactAs<const ClassDecl*>(&stmt)) {
         auto res = std::make_unique<ClassDecl>();
         res->span = cd->span;
         res->name = cd->name;
@@ -473,7 +474,7 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         for (const auto& m : cd->methods) res->methods.push_back(cloneClassMethod(m, origins));
         return res;
     }
-    if (const auto* fd = dynamic_cast<const FunctionDecl*>(&stmt)) {
+    if (const auto* fd = ast::exactAs<const FunctionDecl*>(&stmt)) {
         auto res = std::make_unique<FunctionDecl>();
         res->span = fd->span;
         res->isExported = fd->isExported;

@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
 #include "ast/queries.h"
 #include "lower/lowerer.h"
 
@@ -80,7 +81,7 @@ bool Lowerer::lowerSwitchStmt(const ast::SwitchStmt* sw, il::Function& ilFn) {
     // (ECMA-262 14.12.4 / Annex B.3.2 BlockDeclarationInstantiation).
     for (const auto& clause : sw->cases) {
         for (const auto& s : clause.body) {
-            const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(s.get());
+            const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(s.get());
             if (!fnDecl) continue;
             auto closure = lowerClosure(*fnDecl, fnDecl->name, fnDecl->name, fnDecl->params,
                                         fnDecl->returnType, fnDecl->body, fnDecl->span, ilFn);
@@ -163,7 +164,7 @@ bool Lowerer::lowerSwitchStmt(const ast::SwitchStmt* sw, il::Function& ilFn) {
 
         std::vector<const ast::Stmt*> stmts;
         for (const auto& s : sw->cases[i].body) {
-            if (!dynamic_cast<const ast::FunctionDecl*>(s.get())) {
+            if (!ast::exactAs<const ast::FunctionDecl*>(s.get())) {
                 stmts.push_back(s.get());
             }
         }

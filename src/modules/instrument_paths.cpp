@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "ast/ast.h"
 #include "ast/query_walk.h"
 
 namespace bronze::modules {
@@ -13,20 +14,20 @@ constexpr size_t kMaxPaths = 24;
 
 // The path an expression is, or "" when it is not one.
 std::string pathText(const ast::Expr* e, const std::function<bool(const std::string&)>& known) {
-    if (const auto* id = dynamic_cast<const ast::Ident*>(e)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(e)) {
         return isPlainIdentifier(id->name) && known(id->name) ? id->name : std::string();
     }
-    if (dynamic_cast<const ast::ThisExpr*>(e)) return "this";
-    if (const auto* m = dynamic_cast<const ast::MemberAccess*>(e)) {
+    if (ast::exactAs<const ast::ThisExpr*>(e)) return "this";
+    if (const auto* m = ast::exactAs<const ast::MemberAccess*>(e)) {
         if (m->isPrivate || !isPlainIdentifier(m->property)) return {};
         const std::string object = pathText(m->object.get(), known);
         return object.empty() ? std::string() : object + (m->optional ? "?." : ".") + m->property;
     }
-    if (const auto* i = dynamic_cast<const ast::IndexAccess*>(e)) {
+    if (const auto* i = ast::exactAs<const ast::IndexAccess*>(e)) {
         const std::string object = pathText(i->object.get(), known);
         if (object.empty()) return {};
         std::string index;
-        if (const auto* n = dynamic_cast<const ast::NumberLit*>(i->index.get())) {
+        if (const auto* n = ast::exactAs<const ast::NumberLit*>(i->index.get())) {
             if (n->value < 0 || n->value > 1e9 || n->value != std::floor(n->value)) return {};
             index = std::to_string(static_cast<long long>(n->value));
         } else {
@@ -98,9 +99,9 @@ private:
 
     // `a.b.c(…)` reads `a.b`; `f(…)` reads nothing worth a column.
     void callee(const ast::Expr* e) {
-        if (dynamic_cast<const ast::Ident*>(e)) return;
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(e)) {
-            if (!dynamic_cast<const ast::ThisExpr*>(m->object.get())) m->object->accept(*this);
+        if (ast::exactAs<const ast::Ident*>(e)) return;
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(e)) {
+            if (!ast::exactAs<const ast::ThisExpr*>(m->object.get())) m->object->accept(*this);
             return;
         }
         e->accept(*this);
@@ -109,7 +110,7 @@ private:
     // What evaluating the target of a plain assignment reads: `a[i] = v` reads
     // `a` and `i`, `x = v` nothing.
     void target(const ast::Expr* e) {
-        if (const auto* i = dynamic_cast<const ast::IndexAccess*>(e)) i->index->accept(*this);
+        if (const auto* i = ast::exactAs<const ast::IndexAccess*>(e)) i->index->accept(*this);
     }
 
     void pattern(const ast::BindingPattern& p) {

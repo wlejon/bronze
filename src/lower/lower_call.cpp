@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "lower/lowerer.h"
+#include "ast/ast.h"
 
 namespace bronze::lower {
 
@@ -163,10 +164,10 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
     // member expression into one `Ident`, so the name is the only thing to
     // ask, and `consoleStreamOf` is the one table that answers.
     auto consoleStream = ast::ConsoleStream::None;
-    if (const auto* calleeIdent = dynamic_cast<const ast::Ident*>(call->callee.get())) {
+    if (const auto* calleeIdent = ast::exactAs<const ast::Ident*>(call->callee.get())) {
         consoleStream = ast::consoleStreamOf(calleeIdent->name);
-    } else if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(call->callee.get())) {
-        if (const auto* baseIdent = dynamic_cast<const ast::Ident*>(mem->object.get())) {
+    } else if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get())) {
+        if (const auto* baseIdent = ast::exactAs<const ast::Ident*>(mem->object.get())) {
             if (baseIdent->name == "console" && !hostGlobals_.contains("console")) {
                 // Any other member is an ordinary method call on the console.
                 consoleStream = ast::consoleStreamOf("console." + mem->property);
@@ -177,7 +178,7 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
     if (consoleStream != ast::ConsoleStream::None) {
         bool hasSpread = false;
         for (const auto& argPtr : call->args) {
-            if (dynamic_cast<const ast::SpreadElement*>(argPtr.get())) {
+            if (ast::exactAs<const ast::SpreadElement*>(argPtr.get())) {
                 hasSpread = true;
                 break;
             }
@@ -220,7 +221,7 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
 
     // `Object` is recognized here rather than looked up: bronze has no global
     // object for it to live on.
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(call->callee.get())) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get())) {
         // `Object.keys(x)` is an ordinary call on %Object%. It once had an
         // instruction of its own that skipped reading `Object.keys`, which is
         // exactly what made `Object.keys = f` invisible to every call site;
@@ -246,7 +247,7 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
     // An OPTIONAL call never takes the direct path: the point of `f?.()` is
     // that the callee may be nullish, and a direct call names a module
     // function that cannot be.
-    if (const auto* calleeIdent = dynamic_cast<const ast::Ident*>(call->callee.get());
+    if (const auto* calleeIdent = ast::exactAs<const ast::Ident*>(call->callee.get());
         calleeIdent && !hasSpread && !call->optional) {
         // A local binding shadows a module-level function, and so does an
         // enclosing scope's environment slot: a nested function declaration
@@ -291,14 +292,14 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
     // `super.m(...)` is the one call whose callee and receiver come from
     // different objects: the function is found on the PARENT prototype, and it
     // runs on the current receiver.
-    if (const auto* superMem = dynamic_cast<const ast::SuperMember*>(call->callee.get())) {
+    if (const auto* superMem = ast::exactAs<const ast::SuperMember*>(call->callee.get())) {
         auto fnVal = lowerSuperMember(superMem, ilFn);
         if (!fnVal) return std::nullopt;
         auto thisVal = lowerThisValue(call->span, ilFn);
         if (!thisVal) return std::nullopt;
         calleeVal = boxValueIfNeeded(*fnVal, ilFn);
         thisArgVal = boxValueIfNeeded(*thisVal, ilFn);
-    } else if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(call->callee.get())) {
+    } else if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get())) {
         // The callee is itself a chain link, so its base continues the spine
         // and its own `?.` short-circuits the whole chain — and the RECEIVER
         // is still `mem->object`, which is what keeps `o.m?.()` calling `m`
@@ -388,7 +389,7 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
             emitInst(ilFn, inst);
             return Value{callRes, il::Type::Dynamic};
         }
-    } else if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(call->callee.get())) {
+    } else if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(call->callee.get())) {
         // `o[k](...)` — the same rule as `o.m(...)`: 13.3.6.1 evaluates the
         // MemberExpression once and passes its BASE as the this value. Read
         // through `emitIndexRead` so the base is lowered once; reaching for
@@ -402,7 +403,7 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
         auto fnVal = emitIndexRead(*idx, thisArgVal, ilFn);
         if (!fnVal) return std::nullopt;
         calleeVal = boxValueIfNeeded(*fnVal, ilFn);
-    } else if (dynamic_cast<const ast::Ident*>(call->callee.get()) != nullptr) {
+    } else if (ast::exactAs<const ast::Ident*>(call->callee.get()) != nullptr) {
         auto cVal = lowerChainBase(*call->callee, ilFn, onSpine);
         if (!cVal) return std::nullopt;
         calleeVal = boxValueIfNeeded(*cVal, ilFn);

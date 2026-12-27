@@ -29,9 +29,9 @@ bool isOneFunction(const std::string& text, const std::string& filename, std::st
         return false;
     }
     const auto* only = module && module->body.size() == 1
-                           ? dynamic_cast<const ast::ExprStmt*>(module->body.front().get())
+                           ? ast::exactAs<const ast::ExprStmt*>(module->body.front().get())
                            : nullptr;
-    if (only && dynamic_cast<const ast::FunctionExpr*>(only->expr.get())) return true;
+    if (only && ast::exactAs<const ast::FunctionExpr*>(only->expr.get())) return true;
     error = "Unexpected token '}'";
     return false;
 }

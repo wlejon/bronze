@@ -14,6 +14,7 @@
 
 #include <algorithm>
 
+#include "ast/ast.h"
 #include "ast/query_walk.h"
 
 namespace bronze::ast {
@@ -160,7 +161,7 @@ bool functionBindsName(const std::vector<Param>& params, const std::vector<StmtP
         if (declared == name) return true;
     }
     for (const auto& s : body) {
-        const auto* decl = dynamic_cast<const VarDecl*>(s.get());
+        const auto* decl = ast::exactAs<const VarDecl*>(s.get());
         if (!decl || !decl->isVar) continue;
         std::vector<std::string> declared;
         appendDeclaredNames(*decl, declared);
@@ -387,12 +388,12 @@ public:
     size_t forwards = 0;
     bool written = false;
     static bool isArguments(const Expr* e) {
-        const auto* id = dynamic_cast<const Ident*>(e);
+        const auto* id = ast::exactAs<const Ident*>(e);
         return id != nullptr && id->name == "arguments";
     }
     static bool isElementOf(const Expr* e) {
-        if (const auto* m = dynamic_cast<const MemberAccess*>(e)) return isArguments(m->object.get());
-        if (const auto* i = dynamic_cast<const IndexAccess*>(e)) return isArguments(i->object.get());
+        if (const auto* m = ast::exactAs<const MemberAccess*>(e)) return isArguments(m->object.get());
+        if (const auto* i = ast::exactAs<const IndexAccess*>(e)) return isArguments(i->object.get());
         return false;
     }
     void visit(const Ident& i) override {
@@ -423,7 +424,7 @@ public:
         if (isElementOf(c.callee.get())) written = true;
         // `f.apply(t, arguments)` hands the list on: Function.prototype.apply
         // reads its length and its elements.
-        if (const auto* m = dynamic_cast<const MemberAccess*>(c.callee.get());
+        if (const auto* m = ast::exactAs<const MemberAccess*>(c.callee.get());
             m != nullptr && m->property == "apply" && !m->isPrivate && c.args.size() == 2 &&
             isArguments(c.args[1].get())) {
             ++reads;

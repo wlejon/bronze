@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ast/ast.h"
 #include "check/prove_loop_induction.h"
 
 namespace bronze::check {
@@ -16,18 +17,18 @@ bool formatPolynomialStepExpr(const ast::Expr* expr,
                               std::string_view ivName,
                               std::string& out) {
     if (!expr) return false;
-    if (auto* num = dynamic_cast<const ast::NumberLit*>(expr)) {
+    if (auto* num = ast::exactAs<const ast::NumberLit*>(expr)) {
         if (!std::isfinite(num->value) || std::trunc(num->value) != num->value) return false;
         if (std::fabs(num->value) > 1000000.0) return false;
         out = std::to_string(static_cast<int64_t>(num->value));
         return true;
     }
-    if (auto* id = dynamic_cast<const ast::Ident*>(expr)) {
+    if (auto* id = ast::exactAs<const ast::Ident*>(expr)) {
         if (id->name != ivName) return false;
         out = id->name;
         return true;
     }
-    if (auto* u = dynamic_cast<const ast::Unary*>(expr)) {
+    if (auto* u = ast::exactAs<const ast::Unary*>(expr)) {
         std::string sub;
         if (!formatPolynomialStepExpr(u->operand.get(), ivName, sub)) return false;
         if (u->op == ast::UnaryOp::Negate) {
@@ -40,7 +41,7 @@ bool formatPolynomialStepExpr(const ast::Expr* expr,
         }
         return false;
     }
-    if (auto* b = dynamic_cast<const ast::Binary*>(expr)) {
+    if (auto* b = ast::exactAs<const ast::Binary*>(expr)) {
         std::string lhs, rhs;
         if (!formatPolynomialStepExpr(b->lhs.get(), ivName, lhs) ||
             !formatPolynomialStepExpr(b->rhs.get(), ivName, rhs)) {
@@ -91,25 +92,25 @@ std::optional<int64_t> evalPolynomialStepExpr(const ast::Expr* stepExpr,
                                               std::string_view ivName,
                                               int64_t ivVal) {
     if (!stepExpr) return std::nullopt;
-    if (auto* num = dynamic_cast<const ast::NumberLit*>(stepExpr)) {
+    if (auto* num = ast::exactAs<const ast::NumberLit*>(stepExpr)) {
         if (!std::isfinite(num->value) || std::trunc(num->value) != num->value) {
             return std::nullopt;
         }
         if (std::fabs(num->value) > 1000000.0) return std::nullopt;
         return static_cast<int64_t>(num->value);
     }
-    if (auto* id = dynamic_cast<const ast::Ident*>(stepExpr)) {
+    if (auto* id = ast::exactAs<const ast::Ident*>(stepExpr)) {
         if (id->name != ivName) return std::nullopt;
         return ivVal;
     }
-    if (auto* u = dynamic_cast<const ast::Unary*>(stepExpr)) {
+    if (auto* u = ast::exactAs<const ast::Unary*>(stepExpr)) {
         auto sub = evalPolynomialStepExpr(u->operand.get(), ivName, ivVal);
         if (!sub) return std::nullopt;
         if (u->op == ast::UnaryOp::Negate) return -(*sub);
         if (u->op == ast::UnaryOp::Posate) return *sub;
         return std::nullopt;
     }
-    if (auto* b = dynamic_cast<const ast::Binary*>(stepExpr)) {
+    if (auto* b = ast::exactAs<const ast::Binary*>(stepExpr)) {
         auto lhs = evalPolynomialStepExpr(b->lhs.get(), ivName, ivVal);
         auto rhs = evalPolynomialStepExpr(b->rhs.get(), ivName, ivVal);
         if (!lhs || !rhs) return std::nullopt;

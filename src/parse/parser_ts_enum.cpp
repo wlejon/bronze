@@ -30,6 +30,7 @@
 #include <variant>
 
 #include "parse/parser.h"
+#include "ast/ast.h"
 #include "parse/parser_ts_rewrite.h"
 
 namespace bronze {
@@ -71,27 +72,27 @@ double exponentiate(double base, double exponent) {
 // anything that has to be evaluated at run time.
 EnumVal evalEnumExpr(const Expr* expr, const EnumContext& cx) {
     if (!expr) return std::monostate{};
-    if (auto* n = dynamic_cast<const NumberLit*>(expr)) return n->value;
-    if (auto* s = dynamic_cast<const StringLit*>(expr)) return s->value;
-    if (auto* t = dynamic_cast<const TemplateLit*>(expr)) {
+    if (auto* n = ast::exactAs<const NumberLit*>(expr)) return n->value;
+    if (auto* s = ast::exactAs<const StringLit*>(expr)) return s->value;
+    if (auto* t = ast::exactAs<const TemplateLit*>(expr)) {
         if (t->exprs.empty() && !t->quasis.empty()) return t->quasis[0];
         return std::monostate{};
     }
-    if (auto* id = dynamic_cast<const Ident*>(expr)) return cx.member(id->name);
-    if (auto* mem = dynamic_cast<const MemberAccess*>(expr)) {
-        auto* base = dynamic_cast<const Ident*>(mem->object.get());
+    if (auto* id = ast::exactAs<const Ident*>(expr)) return cx.member(id->name);
+    if (auto* mem = ast::exactAs<const MemberAccess*>(expr)) {
+        auto* base = ast::exactAs<const Ident*>(mem->object.get());
         if (base && base->name == cx.enumName && !mem->optional) return cx.member(mem->property);
         return std::monostate{};
     }
-    if (auto* idx = dynamic_cast<const IndexAccess*>(expr)) {
-        auto* base = dynamic_cast<const Ident*>(idx->object.get());
-        auto* key = dynamic_cast<const StringLit*>(idx->index.get());
+    if (auto* idx = ast::exactAs<const IndexAccess*>(expr)) {
+        auto* base = ast::exactAs<const Ident*>(idx->object.get());
+        auto* key = ast::exactAs<const StringLit*>(idx->index.get());
         if (base && key && base->name == cx.enumName && !idx->optional) {
             return cx.member(key->value);
         }
         return std::monostate{};
     }
-    if (auto* u = dynamic_cast<const Unary*>(expr)) {
+    if (auto* u = ast::exactAs<const Unary*>(expr)) {
         const EnumVal op = evalEnumExpr(u->operand.get(), cx);
         if (!std::holds_alternative<double>(op)) return std::monostate{};
         const double v = std::get<double>(op);
@@ -106,7 +107,7 @@ EnumVal evalEnumExpr(const Expr* expr, const EnumContext& cx) {
                 return std::monostate{};
         }
     }
-    if (auto* b = dynamic_cast<const Binary*>(expr)) {
+    if (auto* b = ast::exactAs<const Binary*>(expr)) {
         const EnumVal l = evalEnumExpr(b->lhs.get(), cx);
         const EnumVal r = evalEnumExpr(b->rhs.get(), cx);
         if (std::holds_alternative<std::monostate>(l) || std::holds_alternative<std::monostate>(r)) {

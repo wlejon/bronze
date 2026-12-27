@@ -36,8 +36,10 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
 #include "ast/clone.h"
 #include "ast/dump.h"
+#include "ast/mutate.h"
 #include "ast/queries.h"
 #include "lex/lexer.h"
 #include "modules/graph.h"
@@ -102,8 +104,8 @@ std::string statementText(const ast::Stmt& stmt, const std::map<std::string, std
     // A helper reads the same in a module and in a script: the one thing its
     // mode decides is whether a write to a non-extensible target throws, and
     // the targets the calls below are restored for are fresh literals.
-    if (auto* vd = dynamic_cast<ast::VarDecl*>(one.body[0].get())) {
-        if (auto* fn = dynamic_cast<ast::FunctionExpr*>(vd->init.get())) fn->strict = false;
+    if (auto* vd = ast::nodeAs<ast::VarDecl*>(one.body[0].get())) {
+        if (auto* fn = ast::nodeAs<ast::FunctionExpr*>(vd->init.get())) fn->strict = false;
     }
     DiagnosticSink scratch;
     if (!renameModuleScope(one.body, renames, 0, {}, scratch)) return {};
@@ -119,14 +121,14 @@ std::map<std::string, std::string> helperTexts() {
     auto parsed = Parser(std::move(tokens), scratch).parseModule("<bundler helpers>");
     if (!parsed || scratch.hasErrors()) return texts;
     for (const auto& stmt : parsed->body) {
-        const auto* vd = dynamic_cast<const ast::VarDecl*>(stmt.get());
+        const auto* vd = ast::exactAs<const ast::VarDecl*>(stmt.get());
         if (vd && !vd->pattern) texts[vd->name] = statementText(*stmt, {});
     }
     return texts;
 }
 
 const ast::VarDecl* helperCandidate(const ast::Stmt* stmt) {
-    const auto* vd = dynamic_cast<const ast::VarDecl*>(stmt);
+    const auto* vd = ast::exactAs<const ast::VarDecl*>(stmt);
     if (!vd || vd->pattern || !vd->init || !vd->isVar) return nullptr;
     if (vd->name.rfind("__", 0) != 0) return nullptr;
     return vd;
@@ -137,7 +139,7 @@ const ast::VarDecl* helperCandidate(const ast::Stmt* stmt) {
 bool setsPrototype(const ast::ObjectProp& prop) {
     return prop.key == "__proto__" && !prop.computed() && !prop.shorthand && !prop.isMethod &&
            prop.accessor == ast::AccessorKind::None &&
-           !dynamic_cast<const ast::SpreadElement*>(prop.value.get());
+           !ast::exactAs<const ast::SpreadElement*>(prop.value.get());
 }
 
 struct Helpers {
@@ -148,10 +150,10 @@ struct Helpers {
 ast::ExprPtr restoreCall(const Helpers& helpers, const std::string& name, ast::Call& call) {
     if (call.optional || call.args.size() != 2) return nullptr;
     for (const auto& arg : call.args) {
-        if (!arg || dynamic_cast<const ast::SpreadElement*>(arg.get())) return nullptr;
+        if (!arg || ast::exactAs<const ast::SpreadElement*>(arg.get())) return nullptr;
     }
     if (helpers.spread.count(name)) {
-        auto* lit = dynamic_cast<ast::ObjectLit*>(call.args[0].get());
+        auto* lit = ast::nodeAs<ast::ObjectLit*>(call.args[0].get());
         if (!lit || lit->isModuleNamespace) return nullptr;
         for (const auto& prop : lit->props) {
             if (prop.coverInitialized || setsPrototype(prop)) return nullptr;
@@ -165,10 +167,10 @@ ast::ExprPtr restoreCall(const Helpers& helpers, const std::string& name, ast::C
         return std::move(call.args[0]);
     }
     if (helpers.rest.count(name)) {
-        const auto* keys = dynamic_cast<const ast::ArrayLit*>(call.args[1].get());
+        const auto* keys = ast::exactAs<const ast::ArrayLit*>(call.args[1].get());
         if (!keys) return nullptr;
         for (const auto& key : keys->elements) {
-            if (!dynamic_cast<const ast::StringLit*>(key.get())) return nullptr;
+            if (!ast::exactAs<const ast::StringLit*>(key.get())) return nullptr;
         }
         call.isObjectRest = true;
     }
@@ -197,7 +199,7 @@ bool restoreBundledObjectSpread(ModuleFile& file, DiagnosticSink& diags) {
     // statement hoists up beside them: a helper name has to have one.
     std::map<std::string, size_t> declared;
     for (const auto& stmt : body) {
-        if (const auto* vd = dynamic_cast<const ast::VarDecl*>(stmt.get())) {
+        if (const auto* vd = ast::exactAs<const ast::VarDecl*>(stmt.get())) {
             if (vd->pattern) {
                 for (const auto& n : ast::patternBoundNames(*vd->pattern)) ++declared[n];
             } else {
@@ -205,7 +207,7 @@ bool restoreBundledObjectSpread(ModuleFile& file, DiagnosticSink& diags) {
             }
             continue;
         }
-        if (const auto* imp = dynamic_cast<const ast::ImportDecl*>(stmt.get())) {
+        if (const auto* imp = ast::exactAs<const ast::ImportDecl*>(stmt.get())) {
             for (const auto& spec : imp->specifiers) ++declared[spec.local];
             continue;
         }

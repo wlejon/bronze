@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "ast/ast.h"
 #include "ast/mutate.h"
 #include "ast/queries.h"
 #include "modules/instrument_paths.h"
@@ -92,12 +93,12 @@ ast::Param parameter(const std::string& name, Span span) {
 bool isReal(Span span) { return span.begin != 0 || span.end != 0; }
 
 bool isDirective(const ast::Stmt* s) {
-    const auto* e = dynamic_cast<const ast::ExprStmt*>(s);
-    return e && dynamic_cast<const ast::StringLit*>(e->expr.get());
+    const auto* e = ast::exactAs<const ast::ExprStmt*>(s);
+    return e && ast::exactAs<const ast::StringLit*>(e->expr.get());
 }
 
 bool isJump(const ast::Stmt* s) {
-    return dynamic_cast<const ast::ReturnStmt*>(s) || dynamic_cast<const ast::ThrowStmt*>(s);
+    return ast::exactAs<const ast::ReturnStmt*>(s) || ast::exactAs<const ast::ThrowStmt*>(s);
 }
 
 bool isUserName(const std::string& name) {
@@ -148,11 +149,11 @@ struct Names {
     // compiles as a constant, and a class is as good as one.
     void addDeclared(const Statements& stmts) {
         for (const auto& s : stmts) {
-            if (const auto* d = dynamic_cast<const ast::VarDecl*>(s.get())) {
+            if (const auto* d = ast::exactAs<const ast::VarDecl*>(s.get())) {
                 if (!d->isVar) add(d->name, d->pattern.get(), d->isConst || d->isUsing || d->isAwaitUsing);
-            } else if (const auto* f = dynamic_cast<const ast::FunctionDecl*>(s.get())) {
+            } else if (const auto* f = ast::exactAs<const ast::FunctionDecl*>(s.get())) {
                 add(f->name, true);
-            } else if (const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get())) {
+            } else if (const auto* c = ast::exactAs<const ast::ClassDecl*>(s.get())) {
                 add(c->name, true);
             }
         }
@@ -175,7 +176,7 @@ public:
         Names names;
         std::unordered_set<std::string> used;
         for (const auto& s : m.body) {
-            const auto* imp = dynamic_cast<const ast::ImportDecl*>(s.get());
+            const auto* imp = ast::exactAs<const ast::ImportDecl*>(s.get());
             if (!imp) continue;
             if (used.empty()) used = ast::getReferencedNames(m.body);
             // One nothing reads may be a type, which has no binding.
@@ -239,8 +240,8 @@ public:
             }
         } else if (auto* assign = nodeAs<ast::Binary*>(e.get()); assign && assign->op == ast::BinaryOp::Assign) {
             expr(assign->lhs);
-            if (const auto* id = dynamic_cast<const ast::Ident*>(assign->lhs.get())) hint_ = id->name;
-            if (const auto* m = dynamic_cast<const ast::MemberAccess*>(assign->lhs.get())) hint_ = m->property;
+            if (const auto* id = ast::exactAs<const ast::Ident*>(assign->lhs.get())) hint_ = id->name;
+            if (const auto* m = ast::exactAs<const ast::MemberAccess*>(assign->lhs.get())) hint_ = m->property;
             expr(assign->rhs);
         } else {
             children(*e);
@@ -507,8 +508,8 @@ private:
 
     bool isScriptMarker(const ast::ExprStmt& s) const {
         if (options_.classicScriptMarker.empty()) return false;
-        const auto* b = dynamic_cast<const ast::Binary*>(s.expr.get());
-        const auto* m = b ? dynamic_cast<const ast::MemberAccess*>(b->lhs.get()) : nullptr;
+        const auto* b = ast::exactAs<const ast::Binary*>(s.expr.get());
+        const auto* m = b ? ast::exactAs<const ast::MemberAccess*>(b->lhs.get()) : nullptr;
         return m && m->property == options_.classicScriptMarker;
     }
 
@@ -576,7 +577,7 @@ private:
     void label(ast::LabeledStmt& labeled, bool stops, Statements& out) {
         const ast::Stmt* body = labeled.body.get();
         const bool loopChecks =
-            dynamic_cast<const ast::WhileStmt*>(body) || dynamic_cast<const ast::DoWhileStmt*>(body);
+            ast::exactAs<const ast::WhileStmt*>(body) || ast::exactAs<const ast::DoWhileStmt*>(body);
         if (stops && !loopChecks) before(labeled.span, out, {});
         Statements inner;
         const Span span = body->span;
@@ -696,8 +697,8 @@ private:
         if (stops) {
             DebugSite& site = addSite(f.span, DebugSiteKind::Statement);
             for (const auto& s : f.init) {
-                if (const auto* d = dynamic_cast<const ast::VarDecl*>(s.get())) paths(d->init.get(), site);
-                if (const auto* e = dynamic_cast<const ast::ExprStmt*>(s.get())) paths(e->expr.get(), site);
+                if (const auto* d = ast::exactAs<const ast::VarDecl*>(s.get())) paths(d->init.get(), site);
+                if (const auto* e = ast::exactAs<const ast::ExprStmt*>(s.get())) paths(e->expr.get(), site);
             }
             out.push_back(discard(checkLast(ident(scope_.var, f.span), f.span), f.span));
         }

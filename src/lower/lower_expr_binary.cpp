@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "lower/lowerer.h"
+#include "ast/ast.h"
 
 namespace bronze::lower {
 
@@ -174,8 +175,8 @@ std::optional<Lowerer::Value> Lowerer::lowerNullishEquality(const ast::Binary& b
                                                             Value rhs, il::Function& ilFn) {
     if (bin.op != ast::BinaryOp::Eq && bin.op != ast::BinaryOp::Ne) return std::nullopt;
     auto nullishLiteral = [](const ast::Expr& e) {
-        return dynamic_cast<const ast::NullLit*>(&e) != nullptr ||
-               dynamic_cast<const ast::UndefinedLit*>(&e) != nullptr;
+        return ast::exactAs<const ast::NullLit*>(&e) != nullptr ||
+               ast::exactAs<const ast::UndefinedLit*>(&e) != nullptr;
     };
     const bool lhsLit = nullishLiteral(*bin.lhs);
     const bool rhsLit = nullishLiteral(*bin.rhs);
@@ -204,13 +205,13 @@ std::optional<Lowerer::Value> Lowerer::lowerNullishEquality(const ast::Binary& b
 std::optional<Lowerer::Value> Lowerer::lowerTypeofEquality(const ast::Binary& bin, Value lhs, Value rhs,
                                                            il::Function& ilFn) {
     auto typeofOf = [](const ast::Expr& e) {
-        const auto* un = dynamic_cast<const ast::Unary*>(&e);
+        const auto* un = ast::exactAs<const ast::Unary*>(&e);
         return un != nullptr && un->op == ast::UnaryOp::TypeOf;
     };
-    const auto* lit = dynamic_cast<const ast::StringLit*>(bin.rhs.get());
+    const auto* lit = ast::exactAs<const ast::StringLit*>(bin.rhs.get());
     Value tested = lhs;
     if (lit == nullptr || !typeofOf(*bin.lhs)) {
-        lit = dynamic_cast<const ast::StringLit*>(bin.lhs.get());
+        lit = ast::exactAs<const ast::StringLit*>(bin.lhs.get());
         tested = rhs;
         if (lit == nullptr || !typeofOf(*bin.rhs)) return std::nullopt;
     }
@@ -382,7 +383,7 @@ std::optional<Lowerer::Value> Lowerer::lowerBinary(const ast::Binary* bin, il::F
     // property path can answer. The parser admits a PrivateIdentifier in this
     // one operand of this one operator, so recognizing it here is total.
     if (bin->op == ast::BinaryOp::In) {
-        if (const auto* nameIdent = dynamic_cast<const ast::Ident*>(bin->lhs.get());
+        if (const auto* nameIdent = ast::exactAs<const ast::Ident*>(bin->lhs.get());
             nameIdent && !nameIdent->name.empty() && nameIdent->name[0] == '#') {
             return lowerPrivateIn(*bin->lhs, *bin->rhs, ilFn);
         }

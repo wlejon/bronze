@@ -13,6 +13,7 @@
 
 #include "ast/queries.h"
 
+#include "ast/ast.h"
 #include "ast/query_walk.h"
 
 namespace bronze::ast {
@@ -35,33 +36,33 @@ void appendLoopHeadNames(const std::string& name, const BindingPattern* pattern,
 }
 
 void collectHoistedVarsIn(const Stmt& stmt, std::vector<std::string>& out) {
-    if (const auto* v = dynamic_cast<const VarDecl*>(&stmt)) {
+    if (const auto* v = ast::exactAs<const VarDecl*>(&stmt)) {
         if (v->isVar) appendDeclaredNames(*v, out);
         return;
     }
-    if (const auto* b = dynamic_cast<const BlockStmt*>(&stmt)) {
+    if (const auto* b = ast::exactAs<const BlockStmt*>(&stmt)) {
         collectHoistedVars(b->stmts, out);
         return;
     }
-    if (const auto* i = dynamic_cast<const IfStmt*>(&stmt)) {
+    if (const auto* i = ast::exactAs<const IfStmt*>(&stmt)) {
         collectHoistedVars(i->thenBody, out);
         collectHoistedVars(i->elseBody, out);
         return;
     }
-    if (const auto* w = dynamic_cast<const WhileStmt*>(&stmt)) {
+    if (const auto* w = ast::exactAs<const WhileStmt*>(&stmt)) {
         collectHoistedVars(w->body, out);
         return;
     }
-    if (const auto* d = dynamic_cast<const DoWhileStmt*>(&stmt)) {
+    if (const auto* d = ast::exactAs<const DoWhileStmt*>(&stmt)) {
         collectHoistedVars(d->body, out);
         return;
     }
-    if (const auto* f = dynamic_cast<const ForStmt*>(&stmt)) {
+    if (const auto* f = ast::exactAs<const ForStmt*>(&stmt)) {
         collectHoistedVars(f->init, out);
         collectHoistedVars(f->body, out);
         return;
     }
-    if (const auto* fo = dynamic_cast<const ForOfStmt*>(&stmt)) {
+    if (const auto* fo = ast::exactAs<const ForOfStmt*>(&stmt)) {
         if (fo->isVar) appendLoopHeadNames(fo->name, fo->pattern.get(), out);
         collectHoistedVars(fo->body, out);
         return;
@@ -71,16 +72,16 @@ void collectHoistedVarsIn(const Stmt& stmt, std::vector<std::string>& out) {
     // switch BODY is a block (ECMA-262 14.12.2). A switch missing from this
     // walk left `var m` inside a case with no function-level binding, so the
     // name read `undefined variable` after the switch.
-    if (const auto* sw = dynamic_cast<const SwitchStmt*>(&stmt)) {
+    if (const auto* sw = ast::exactAs<const SwitchStmt*>(&stmt)) {
         for (const auto& c : sw->cases) collectHoistedVars(c.body, out);
         return;
     }
-    if (const auto* fi = dynamic_cast<const ForInStmt*>(&stmt)) {
+    if (const auto* fi = ast::exactAs<const ForInStmt*>(&stmt)) {
         if (fi->isVar) appendLoopHeadNames(fi->name, fi->pattern.get(), out);
         collectHoistedVars(fi->body, out);
         return;
     }
-    if (const auto* lb = dynamic_cast<const LabeledStmt*>(&stmt)) {
+    if (const auto* lb = ast::exactAs<const LabeledStmt*>(&stmt)) {
         if (lb->body) collectHoistedVarsIn(*lb->body, out);
         return;
     }
@@ -88,7 +89,7 @@ void collectHoistedVarsIn(const Stmt& stmt, std::vector<std::string>& out) {
     // `var` in any of them is this function's. The catch PARAMETER is not one
     // of them: 14.15.2 gives it its own declarative environment, and it is a
     // lexical binding whatever the body does with it.
-    if (const auto* tr = dynamic_cast<const TryStmt*>(&stmt)) {
+    if (const auto* tr = ast::exactAs<const TryStmt*>(&stmt)) {
         collectHoistedVars(tr->body, out);
         collectHoistedVars(tr->catchBody, out);
         collectHoistedVars(tr->finallyBody, out);
@@ -114,11 +115,11 @@ std::vector<std::string> getScopeDeclarations(const std::vector<StmtPtr>& stmts)
     std::vector<std::string> names;
     for (const auto& s : stmts) {
         if (!s) continue;
-        if (const auto* v = dynamic_cast<const VarDecl*>(s.get())) {
+        if (const auto* v = ast::exactAs<const VarDecl*>(s.get())) {
             if (!v->isVar) appendDeclaredNames(*v, names);
-        } else if (const auto* f = dynamic_cast<const FunctionDecl*>(s.get())) {
+        } else if (const auto* f = ast::exactAs<const FunctionDecl*>(s.get())) {
             names.push_back(f->name);
-        } else if (const auto* c = dynamic_cast<const ClassDecl*>(s.get())) {
+        } else if (const auto* c = ast::exactAs<const ClassDecl*>(s.get())) {
             names.push_back(c->name);
         }
     }
@@ -180,14 +181,14 @@ namespace {
 // An initializer that runs no user code at all: a literal. Stage E3's whole
 // rule, kept as the fallback for a scope the widening below refuses.
 bool inertInitializer(const Expr& e) {
-    return dynamic_cast<const NumberLit*>(&e) != nullptr ||
-           dynamic_cast<const StringLit*>(&e) != nullptr ||
-           dynamic_cast<const BoolLit*>(&e) != nullptr ||
-           dynamic_cast<const NullLit*>(&e) != nullptr ||
-           dynamic_cast<const UndefinedLit*>(&e) != nullptr ||
-           dynamic_cast<const BigIntLit*>(&e) != nullptr ||
-           dynamic_cast<const RegExpLit*>(&e) != nullptr ||
-           (dynamic_cast<const TemplateLit*>(&e) != nullptr &&
+    return ast::exactAs<const NumberLit*>(&e) != nullptr ||
+           ast::exactAs<const StringLit*>(&e) != nullptr ||
+           ast::exactAs<const BoolLit*>(&e) != nullptr ||
+           ast::exactAs<const NullLit*>(&e) != nullptr ||
+           ast::exactAs<const UndefinedLit*>(&e) != nullptr ||
+           ast::exactAs<const BigIntLit*>(&e) != nullptr ||
+           ast::exactAs<const RegExpLit*>(&e) != nullptr ||
+           (ast::exactAs<const TemplateLit*>(&e) != nullptr &&
             static_cast<const TemplateLit&>(e).exprs.empty());
 }
 
@@ -308,9 +309,9 @@ std::vector<std::string> definitelyAssigned(const StmtList& stmts,
     for (size_t i = 0; i < stmts.size(); ++i) {
         const Stmt* stmt = rawStmtPtr(stmts[i]);
         if (!stmt) continue;
-        if (const auto* v = dynamic_cast<const VarDecl*>(stmt)) {
+        if (const auto* v = ast::exactAs<const VarDecl*>(stmt)) {
             if (!v->isVar) lastLexIdx = i;
-        } else if (dynamic_cast<const ClassDecl*>(stmt) != nullptr) {
+        } else if (ast::exactAs<const ClassDecl*>(stmt) != nullptr) {
             lastLexIdx = i;
         }
     }
@@ -328,7 +329,7 @@ std::vector<std::string> definitelyAssigned(const StmtList& stmts,
     std::unordered_set<std::string> stop;
     for (const auto& item : stmts) {
         const Stmt* stmt = rawStmtPtr(item);
-        if (const auto* f = dynamic_cast<const FunctionDecl*>(stmt)) stop.insert(f->name);
+        if (const auto* f = ast::exactAs<const FunctionDecl*>(stmt)) stop.insert(f->name);
     }
     for (const auto& name : getLexicalDeclarations(stmts)) stop.insert(name);
     // Every name a statement walked past mentions. A closure such a statement
@@ -342,13 +343,13 @@ std::vector<std::string> definitelyAssigned(const StmtList& stmts,
         // A hoisted function declaration is instantiated for the whole scope
         // before the first statement runs (8.6.2), so it initializes nothing
         // here and delays nothing after it.
-        if (dynamic_cast<const FunctionDecl*>(stmt) != nullptr) continue;
+        if (ast::exactAs<const FunctionDecl*>(stmt) != nullptr) continue;
         // Nor does an export clause: 16.2.3 names bindings and evaluates
         // nothing. It is here because the module sites hand this the WHOLE
         // module body — the only way the hoisted module functions, which are
         // exactly the closures over the module record, reach the stop set.
-        if (dynamic_cast<const ExportNamesDecl*>(stmt) != nullptr) continue;
-        if (const auto* c = dynamic_cast<const ClassDecl*>(stmt)) {
+        if (ast::exactAs<const ExportNamesDecl*>(stmt) != nullptr) continue;
+        if (const auto* c = ast::exactAs<const ClassDecl*>(stmt)) {
             bool dangerous = false;
             if (c->superClass != nullptr && reachesAnythingDangerous(*c->superClass, stop, mentioned)) {
                 dangerous = true;
@@ -366,12 +367,12 @@ std::vector<std::string> definitelyAssigned(const StmtList& stmts,
             }
             continue;
         }
-        const auto* v = dynamic_cast<const VarDecl*>(stmt);
+        const auto* v = ast::exactAs<const VarDecl*>(stmt);
         const bool plainDecl = v != nullptr && !v->name.empty() && v->init != nullptr;
         // A declaration whose initializer is wholly a function expression: it
         // runs no user code, and the closure it makes goes into this binding —
         // which is what keeps the NAME in `stop` from here down.
-        if (plainDecl && dynamic_cast<const FunctionExpr*>(v->init.get()) != nullptr) {
+        if (plainDecl && ast::exactAs<const FunctionExpr*>(v->init.get()) != nullptr) {
             // A `var` was never in `stop`, so a closure made above may name
             // it, and from here it would call this one, whose body nothing
             // has judged: `const o = {m: () => h()}; var h = function () {
@@ -454,11 +455,11 @@ std::vector<std::string> getScopeDeclarations(const std::vector<const Stmt*>& st
     std::vector<std::string> names;
     for (const auto* s : stmts) {
         if (!s) continue;
-        if (const auto* v = dynamic_cast<const VarDecl*>(s)) {
+        if (const auto* v = ast::exactAs<const VarDecl*>(s)) {
             if (!v->isVar) appendDeclaredNames(*v, names);
-        } else if (const auto* f = dynamic_cast<const FunctionDecl*>(s)) {
+        } else if (const auto* f = ast::exactAs<const FunctionDecl*>(s)) {
             names.push_back(f->name);
-        } else if (const auto* c = dynamic_cast<const ClassDecl*>(s)) {
+        } else if (const auto* c = ast::exactAs<const ClassDecl*>(s)) {
             names.push_back(c->name);
         }
     }
@@ -477,7 +478,7 @@ std::vector<std::string> getTopLevelVarDeclarations(const std::vector<StmtPtr>& 
     std::vector<std::string> names;
     for (const auto& s : stmts) {
         if (!s) continue;
-        if (const auto* v = dynamic_cast<const VarDecl*>(s.get())) {
+        if (const auto* v = ast::exactAs<const VarDecl*>(s.get())) {
             if (v->isVar) appendDeclaredNames(*v, names);
         }
     }
@@ -488,7 +489,7 @@ std::vector<std::string> getTopLevelVarDeclarations(const std::vector<const Stmt
     std::vector<std::string> names;
     for (const auto* s : stmts) {
         if (!s) continue;
-        if (const auto* v = dynamic_cast<const VarDecl*>(s)) {
+        if (const auto* v = ast::exactAs<const VarDecl*>(s)) {
             if (v->isVar) appendDeclaredNames(*v, names);
         }
     }

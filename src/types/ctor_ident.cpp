@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "ast/ast.h"
 #include "types/walk.h"
 
 namespace bronze::types {
@@ -36,14 +37,14 @@ bool isEqualityOp(ast::BinaryOp op) {
 
 bool isProvablyNumericKey(const ast::Expr* key) {
     if (key == nullptr) return false;
-    if (dynamic_cast<const ast::NumberLit*>(key)) return true;
-    if (const auto* u = dynamic_cast<const ast::Unary*>(key)) {
+    if (ast::exactAs<const ast::NumberLit*>(key)) return true;
+    if (const auto* u = ast::exactAs<const ast::Unary*>(key)) {
         return u->op == ast::UnaryOp::Posate || u->op == ast::UnaryOp::Negate ||
                u->op == ast::UnaryOp::BitNot || u->op == ast::UnaryOp::PreInc ||
                u->op == ast::UnaryOp::PreDec || u->op == ast::UnaryOp::PostInc ||
                u->op == ast::UnaryOp::PostDec || isProvablyNumericKey(u->operand.get());
     }
-    if (const auto* id = dynamic_cast<const ast::Ident*>(key)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(key)) {
         static const char* kNumericKeyIdents[] = {
             "i", "j", "idx", "index", "offset", "stride", "count",
             "row", "col", "column", "step", "pos", "cursor", "ptr",
@@ -60,7 +61,7 @@ bool isProvablyNumericKey(const ast::Expr* key) {
             if (id->name.size() >= len && id->name.compare(id->name.size() - len, len, suf) == 0) return true;
         }
     }
-    if (const auto* b = dynamic_cast<const ast::Binary*>(key)) {
+    if (const auto* b = ast::exactAs<const ast::Binary*>(key)) {
         if (b->op == ast::BinaryOp::Sub || b->op == ast::BinaryOp::Mul ||
             b->op == ast::BinaryOp::Div || b->op == ast::BinaryOp::Mod ||
             b->op == ast::BinaryOp::BitAnd || b->op == ast::BinaryOp::BitOr ||
@@ -73,13 +74,13 @@ bool isProvablyNumericKey(const ast::Expr* key) {
             return isProvablyNumericKey(b->lhs.get()) || isProvablyNumericKey(b->rhs.get());
         }
     }
-    if (const auto* c = dynamic_cast<const ast::Call*>(key)) {
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(c->callee.get())) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(m->object.get())) {
+    if (const auto* c = ast::exactAs<const ast::Call*>(key)) {
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(c->callee.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(m->object.get())) {
                 if (id->name == "Math") return true;
             }
         }
-        if (const auto* id = dynamic_cast<const ast::Ident*>(c->callee.get())) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(c->callee.get())) {
             if (id->name == "parseInt" || id->name == "parseFloat" || id->name == "Number") return true;
         }
     }
@@ -88,7 +89,7 @@ bool isProvablyNumericKey(const ast::Expr* key) {
 
 bool isNonClassReceiver(const ast::Expr* object) {
     if (object == nullptr) return false;
-    if (const auto* id = dynamic_cast<const ast::Ident*>(object)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(object)) {
         if (id->name == "Math" || id->name == "Object" || id->name == "Array" ||
             id->name == "Number" || id->name == "String" || id->name == "Boolean" ||
             id->name == "Symbol" || id->name == "Reflect" || id->name == "JSON" ||
@@ -109,18 +110,18 @@ bool isNonClassReceiver(const ast::Expr* object) {
             if (id->name == aid) return true;
         }
     }
-    if (const auto* m = dynamic_cast<const ast::MemberAccess*>(object)) {
+    if (const auto* m = ast::exactAs<const ast::MemberAccess*>(object)) {
         if (m->property == "array" || m->property == "data" || m->property == "buffer" ||
             m->property == "elements") {
             return true;
         }
     }
-    if (dynamic_cast<const ast::ArrayLit*>(object) ||
-        dynamic_cast<const ast::ObjectLit*>(object) ||
-        dynamic_cast<const ast::NumberLit*>(object) ||
-        dynamic_cast<const ast::StringLit*>(object) ||
-        dynamic_cast<const ast::BoolLit*>(object) ||
-        dynamic_cast<const ast::RegExpLit*>(object)) {
+    if (ast::exactAs<const ast::ArrayLit*>(object) ||
+        ast::exactAs<const ast::ObjectLit*>(object) ||
+        ast::exactAs<const ast::NumberLit*>(object) ||
+        ast::exactAs<const ast::StringLit*>(object) ||
+        ast::exactAs<const ast::BoolLit*>(object) ||
+        ast::exactAs<const ast::RegExpLit*>(object)) {
         return true;
     }
     return false;
@@ -129,9 +130,9 @@ bool isNonClassReceiver(const ast::Expr* object) {
 // A key that cannot be the string `constructor`, so a computed read through it
 // is not a road to one.
 bool harmlessComputedKey(const ast::Expr* key) {
-    if (dynamic_cast<const ast::NumberLit*>(key) != nullptr) return true;
+    if (ast::exactAs<const ast::NumberLit*>(key) != nullptr) return true;
     if (isProvablyNumericKey(key)) return true;
-    if (const auto* s = dynamic_cast<const ast::StringLit*>(key)) {
+    if (const auto* s = ast::exactAs<const ast::StringLit*>(key)) {
         return !putsConstructorInCirculation(s->value);
     }
     return false;
@@ -173,7 +174,7 @@ private:
         f.name = name;
         f.methods = &methods;
         if (superClass != nullptr) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(superClass)) f.superName = id->name;
+            if (const auto* id = ast::exactAs<const ast::Ident*>(superClass)) f.superName = id->name;
         } else {
             f.superName = superName;
         }
@@ -189,13 +190,13 @@ private:
 bool isForwardingCtor(const ast::FunctionExpr& fn) {
     if (fn.params.size() != 1 || !fn.params[0].isRest || fn.params[0].name.empty()) return false;
     if (fn.body.size() != 1) return false;
-    const auto* stmt = dynamic_cast<const ast::ExprStmt*>(fn.body[0].get());
+    const auto* stmt = ast::exactAs<const ast::ExprStmt*>(fn.body[0].get());
     if (stmt == nullptr || !stmt->expr) return false;
-    const auto* call = dynamic_cast<const ast::SuperCall*>(stmt->expr.get());
+    const auto* call = ast::exactAs<const ast::SuperCall*>(stmt->expr.get());
     if (call == nullptr || call->args.size() != 1) return false;
-    const auto* spread = dynamic_cast<const ast::SpreadElement*>(call->args[0].get());
+    const auto* spread = ast::exactAs<const ast::SpreadElement*>(call->args[0].get());
     if (spread == nullptr) return false;
-    const auto* id = dynamic_cast<const ast::Ident*>(spread->argument.get());
+    const auto* id = ast::exactAs<const ast::Ident*>(spread->argument.get());
     return id != nullptr && id->name == fn.params[0].name;
 }
 
@@ -262,7 +263,7 @@ public:
     }
     void visit(const ast::Binary& n) override {
         if (ast::isAssignOp(n.op)) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(n.lhs.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(n.lhs.get())) {
                 names.insert(id->name);
             }
         }
@@ -272,7 +273,7 @@ public:
         const bool writes = n.op == ast::UnaryOp::PreInc || n.op == ast::UnaryOp::PreDec ||
                             n.op == ast::UnaryOp::PostInc || n.op == ast::UnaryOp::PostDec;
         if (writes) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(n.operand.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(n.operand.get())) {
                 names.insert(id->name);
             }
         }
@@ -390,7 +391,7 @@ public:
     void visit(const ast::Call& n) override {
         // `C(...)` — a TypeError on a class, and an ordinary call on anything
         // else. Either way the name is not being constructed here.
-        if (const auto* id = dynamic_cast<const ast::Ident*>(n.callee.get())) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(n.callee.get())) {
             poison(id->name, "the class is called without `new`");
         } else {
             n.callee->accept(*this);
@@ -408,7 +409,7 @@ public:
         // not taken. three.js writes `Vector3.prototype.isVector3 = true` for
         // every one of its math classes, and reading that as an escape stood
         // down exactly the classes this mechanism exists for.
-        if (const auto* inner = dynamic_cast<const ast::MemberAccess*>(n.object.get())) {
+        if (const auto* inner = ast::exactAs<const ast::MemberAccess*>(n.object.get())) {
             if (inner->property == "prototype") {
                 if (const auto* id = classIdent(inner->object.get())) {
                     if (revealsConstructor(n.property)) {
@@ -451,7 +452,7 @@ public:
 
     void visit(const ast::Binary& n) override {
         if (ast::isAssignOp(n.op)) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(n.lhs.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(n.lhs.get())) {
                 if (declared_.count(id->name) == 0) facts_.freeGlobalWrite = true;
             }
         }
@@ -524,7 +525,7 @@ private:
     std::vector<std::string> heritage_;
 
     const ast::Ident* classIdent(const ast::Expr* e) const {
-        const auto* id = dynamic_cast<const ast::Ident*>(e);
+        const auto* id = ast::exactAs<const ast::Ident*>(e);
         return id != nullptr && table_.isClassName(id->name) ? id : nullptr;
     }
 
@@ -533,23 +534,23 @@ private:
     // property read that produced it feeds this `new` and nothing else, so it
     // is not a value in circulation.
     void calleePosition(const ast::Expr& e) {
-        if (dynamic_cast<const ast::Ident*>(&e) != nullptr) return;
-        if (const auto* t = dynamic_cast<const ast::Ternary*>(&e)) {
+        if (ast::exactAs<const ast::Ident*>(&e) != nullptr) return;
+        if (const auto* t = ast::exactAs<const ast::Ternary*>(&e)) {
             t->condition->accept(*this);
             calleePosition(*t->thenExpr);
             calleePosition(*t->elseExpr);
             return;
         }
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(&e)) {
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(&e)) {
             if (classIdent(m->object.get()) != nullptr) {
-                poison(dynamic_cast<const ast::Ident*>(m->object.get())->name,
+                poison(ast::exactAs<const ast::Ident*>(m->object.get())->name,
                        "a property that can yield the constructor is read off the class");
                 return;
             }
             m->object->accept(*this);
             return;
         }
-        if (const auto* ix = dynamic_cast<const ast::IndexAccess*>(&e)) {
+        if (const auto* ix = ast::exactAs<const ast::IndexAccess*>(&e)) {
             if (const auto* id = classIdent(ix->object.get())) {
                 poison(id->name, "the class binding is indexed");
             } else {
@@ -776,7 +777,7 @@ void collectUniqueModuleConsts(const ast::Module& module, std::unordered_set<std
     DeclaredNameScan declared;
     declared.visit(module);
     for (const auto& stmt : module.body) {
-        const auto* v = dynamic_cast<const ast::VarDecl*>(stmt.get());
+        const auto* v = ast::exactAs<const ast::VarDecl*>(stmt.get());
         if (v == nullptr || !v->isConst || v->pattern || v->name.empty() || v->init == nullptr) {
             continue;
         }

@@ -3,6 +3,7 @@
 // cleanly under 1,000 lines).
 
 #include "parse/parser.h"
+#include "ast/mutate.h"
 
 namespace bronze {
 
@@ -359,15 +360,15 @@ StmtPtr Parser::parseForAssignmentHead(const Token& kw, bool isAwait) {
     PatternPtr pattern;
     ExprPtr memberTarget;
     std::string assignedName;
-    if (auto* ident = dynamic_cast<Ident*>(lhs.get())) {
+    if (auto* ident = ast::nodeAs<Ident*>(lhs.get())) {
         // `for ((x) of xs)`: a parenthesized name is still a name.
         assignedName = ident->name;
-    } else if (dynamic_cast<ArrayLit*>(lhs.get()) || dynamic_cast<ObjectLit*>(lhs.get())) {
+    } else if (ast::nodeAs<ArrayLit*>(lhs.get()) || ast::nodeAs<ObjectLit*>(lhs.get())) {
         pattern = patternFromLiteral(std::move(lhs));
         if (!pattern) return nullptr;
-    } else if (auto* mem = dynamic_cast<MemberAccess*>(lhs.get()); mem && !mem->optional) {
+    } else if (auto* mem = ast::nodeAs<MemberAccess*>(lhs.get()); mem && !mem->optional) {
         memberTarget = std::move(lhs);
-    } else if (auto* idx = dynamic_cast<IndexAccess*>(lhs.get()); idx && !idx->optional) {
+    } else if (auto* idx = ast::nodeAs<IndexAccess*>(lhs.get()); idx && !idx->optional) {
         memberTarget = std::move(lhs);
     } else {
         diags_.error(lhs->span,

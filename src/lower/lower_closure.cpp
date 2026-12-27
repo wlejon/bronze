@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "ast/queries.h"
+#include "ast/ast.h"
 #include "lower/lowerer.h"
 
 namespace bronze::lower {
@@ -20,11 +21,11 @@ std::optional<Lowerer::Value> Lowerer::lowerNamedEvaluation(const ast::Expr& exp
     // An anonymous class expression is named the same way (15.7.15
     // ClassDefinitionEvaluation takes the NamedEvaluation name); a class that
     // wrote its own name keeps it.
-    if (const auto* cls = dynamic_cast<const ast::ClassExpr*>(&expr)) {
+    if (const auto* cls = ast::exactAs<const ast::ClassExpr*>(&expr)) {
         if (!cls->name.empty()) return lowerExpr(expr, ilFn);
         return lowerClassExpr(cls, ilFn, name);
     }
-    const auto* fn = dynamic_cast<const ast::FunctionExpr*>(&expr);
+    const auto* fn = ast::exactAs<const ast::FunctionExpr*>(&expr);
     // A function expression that wrote its OWN name keeps it: 15.2.5 binds that
     // name inside the body and 8.6.2 does not apply, so `const f = function g()
     // {}` has `f.name === "g"`.
@@ -54,8 +55,8 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     if (jsName) newFn.nameKeyIndex = getKeyConstantIndex(*jsName);
     newFn.returnType = il::Type::Dynamic;
     const size_t outerEnvDepth = envScopes_.size();
-    const auto* siteFnExpr = dynamic_cast<const ast::FunctionExpr*>(&site);
-    const auto* siteFnDecl = dynamic_cast<const ast::FunctionDecl*>(&site);
+    const auto* siteFnExpr = ast::exactAs<const ast::FunctionExpr*>(&site);
+    const auto* siteFnDecl = ast::exactAs<const ast::FunctionDecl*>(&site);
     const bool isGenerator = (siteFnExpr && siteFnExpr->isGenerator) ||
                              (siteFnDecl && siteFnDecl->isGenerator);
     const bool isAsync =

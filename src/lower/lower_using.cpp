@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "lower/lowerer.h"
+#include "ast/ast.h"
 
 namespace bronze::lower {
 
@@ -114,7 +115,7 @@ bool Lowerer::lowerStmtListWithDispose(const std::vector<const ast::Stmt*>& stmt
 
     bool bodyOk = true;
     for (const auto* stmt : stmts) {
-        if (dynamic_cast<const ast::FunctionDecl*>(stmt)) continue;
+        if (ast::exactAs<const ast::FunctionDecl*>(stmt)) continue;
         if (currentBlockIsTerminated(ilFn)) break;
         if (!lowerStmt(*stmt, ilFn)) {
             bodyOk = false;

@@ -35,6 +35,7 @@
 // own exports are rewritten, as node's are.
 
 #include "parse/parser.h"
+#include "ast/mutate.h"
 #include "parse/parser_ts_rewrite.h"
 
 #include "ast/queries.h"
@@ -62,9 +63,9 @@ ExprPtr objectOrNew(const std::string* exportInto, const std::string& name, Span
 // merges into instead of declaring a binding of its own.
 Stmt* priorDeclaration(std::vector<StmtPtr>& scope, const std::string& name) {
     for (auto& s : scope) {
-        if (auto* vd = dynamic_cast<VarDecl*>(s.get()); vd && vd->name == name) return vd;
-        if (auto* cd = dynamic_cast<ClassDecl*>(s.get()); cd && cd->name == name) return cd;
-        if (auto* fd = dynamic_cast<FunctionDecl*>(s.get()); fd && fd->name == name) return fd;
+        if (auto* vd = ast::nodeAs<VarDecl*>(s.get()); vd && vd->name == name) return vd;
+        if (auto* cd = ast::nodeAs<ClassDecl*>(s.get()); cd && cd->name == name) return cd;
+        if (auto* fd = ast::nodeAs<FunctionDecl*>(s.get()); fd && fd->name == name) return fd;
     }
     return nullptr;
 }
@@ -240,7 +241,7 @@ bool Parser::parseNamespaceBody(std::vector<StmtPtr>& body, const std::string& p
             std::vector<StmtPtr> decls;
             ok = parseVarDecl(decls);
             for (auto& d : decls) {
-                auto* vd = dynamic_cast<VarDecl*>(d.get());
+                auto* vd = ast::nodeAs<VarDecl*>(d.get());
                 if (!vd) continue;
                 const Span span = vd->span;
                 if (vd->pattern) {

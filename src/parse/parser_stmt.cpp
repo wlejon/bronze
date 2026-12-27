@@ -4,6 +4,7 @@
 #include <unordered_set>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
 #include "ast/queries.h"
 #include "parse/parser.h"
 #include "parse/parser_ts_rewrite.h"
@@ -144,13 +145,13 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
 }
 
 bool Parser::isClassicScriptMarker(const ast::Stmt* s) const {
-    const auto* es = dynamic_cast<const ast::ExprStmt*>(s);
+    const auto* es = ast::exactAs<const ast::ExprStmt*>(s);
     if (!es) return false;
-    const auto* b = dynamic_cast<const ast::Binary*>(es->expr.get());
+    const auto* b = ast::exactAs<const ast::Binary*>(es->expr.get());
     if (!b || b->op != ast::BinaryOp::Assign) return false;
-    const auto* m = dynamic_cast<const ast::MemberAccess*>(b->lhs.get());
+    const auto* m = ast::exactAs<const ast::MemberAccess*>(b->lhs.get());
     if (!m || m->property != classicScriptMarker_) return false;
-    const auto* g = dynamic_cast<const ast::Ident*>(m->object.get());
+    const auto* g = ast::exactAs<const ast::Ident*>(m->object.get());
     return g && g->name == "globalThis";
 }
 

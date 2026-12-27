@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "ast/ast.h"
 #include "types/this_write_walker.h"
 #include "types/walk.h"
 
@@ -82,7 +83,7 @@ private:
         f.name = name;
         f.methods = &methods;
         if (superClass != nullptr) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(superClass)) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(superClass)) {
                 f.superName = id->name;
             } else {
                 // `class X extends (expr)`: a base this analysis cannot name.

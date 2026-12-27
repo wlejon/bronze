@@ -6,6 +6,8 @@
 #include <utility>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
+#include "ast/mutate.h"
 #include "ast/queries.h"
 #include "parse/parser_ts_rewrite.h"
 
@@ -16,7 +18,7 @@ using namespace ast;
 void rebindableFunctionsToVars(std::vector<StmtPtr>& body) {
     std::set<std::string> declared;
     for (const auto& s : body) {
-        if (const auto* fn = dynamic_cast<const FunctionDecl*>(s.get()); fn && !fn->name.empty()) {
+        if (const auto* fn = ast::exactAs<const FunctionDecl*>(s.get()); fn && !fn->name.empty()) {
             declared.insert(fn->name);
         }
     }
@@ -32,7 +34,7 @@ void rebindableFunctionsToVars(std::vector<StmtPtr>& body) {
     if (rebound.empty()) return;
     std::vector<StmtPtr> hoisted;
     for (auto& s : body) {
-        auto* fn = dynamic_cast<FunctionDecl*>(s.get());
+        auto* fn = ast::nodeAs<FunctionDecl*>(s.get());
         if (!fn || fn->name.empty() || rebound.count(fn->name) == 0) continue;
         auto expr = std::make_unique<FunctionExpr>();
         expr->span = fn->span;

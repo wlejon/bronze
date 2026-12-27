@@ -2,6 +2,7 @@
 
 #include <unordered_map>
 
+#include "ast/ast.h"
 #include "ast/queries.h"
 #include "ast/query_walk.h"
 
@@ -10,7 +11,7 @@ namespace {
 
 bool hasDirectUsingDecl(const std::vector<StmtPtr>& stmts) {
     for (const auto& s : stmts) {
-        if (const auto* v = dynamic_cast<const VarDecl*>(s.get())) {
+        if (const auto* v = ast::exactAs<const VarDecl*>(s.get())) {
             if (v->isUsing || v->isAwaitUsing) return true;
         }
     }
@@ -19,7 +20,7 @@ bool hasDirectUsingDecl(const std::vector<StmtPtr>& stmts) {
 
 bool hasDirectUsingDecl(const std::vector<const Stmt*>& stmts) {
     for (const auto* s : stmts) {
-        if (const auto* v = dynamic_cast<const VarDecl*>(s)) {
+        if (const auto* v = ast::exactAs<const VarDecl*>(s)) {
             if (v->isUsing || v->isAwaitUsing) return true;
         }
     }
@@ -84,7 +85,7 @@ public:
     void visit(const Unary& u) override {
         if (u.op == UnaryOp::PreInc || u.op == UnaryOp::PreDec ||
             u.op == UnaryOp::PostInc || u.op == UnaryOp::PostDec) {
-            if (const auto* id = dynamic_cast<const Ident*>(u.operand.get())) {
+            if (const auto* id = ast::exactAs<const Ident*>(u.operand.get())) {
                 record(id->name);
             }
         }
@@ -93,7 +94,7 @@ public:
 
     void visit(const Binary& b) override {
         if (isAssignOp(b.op)) {
-            if (const auto* id = dynamic_cast<const Ident*>(b.lhs.get())) {
+            if (const auto* id = ast::exactAs<const Ident*>(b.lhs.get())) {
                 record(id->name);
             }
         }
@@ -560,7 +561,7 @@ std::unordered_set<std::string> getAssignedNames(const std::vector<StmtPtr>& stm
 bool catchAlwaysLeaves(const TryStmt& t) {
     if (t.hasFinally || !t.hasCatch || t.catchBody.empty()) return false;
     const Stmt* last = t.catchBody.back().get();
-    if (!dynamic_cast<const ReturnStmt*>(last) && !dynamic_cast<const ThrowStmt*>(last)) return false;
+    if (!ast::exactAs<const ReturnStmt*>(last) && !ast::exactAs<const ThrowStmt*>(last)) return false;
     JumpFinder jumps;
     for (const auto& s : t.catchBody) s->accept(jumps);
     return !jumps.found;

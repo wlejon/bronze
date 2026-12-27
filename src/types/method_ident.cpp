@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "ast/ast.h"
 #include "types/walk.h"
 
 namespace bronze::types {
@@ -26,7 +27,7 @@ bool paramsArePlain(const std::vector<ast::Param>& params) {
 // off one of these cannot extract a class method.
 bool isBuiltinObject(const ast::Expr* object) {
     if (object == nullptr) return false;
-    if (const auto* id = dynamic_cast<const ast::Ident*>(object)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(object)) {
         if (id->name == "Math" || id->name == "Object" || id->name == "Array" ||
             id->name == "Number" || id->name == "String" || id->name == "Boolean" ||
             id->name == "Symbol" || id->name == "Reflect" || id->name == "JSON" ||
@@ -36,9 +37,9 @@ bool isBuiltinObject(const ast::Expr* object) {
             return true;
         }
     }
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(object)) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(object)) {
         if (mem->property == "prototype") {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(mem->object.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(mem->object.get())) {
                 if (id->name == "Array" || id->name == "Object" || id->name == "Function" ||
                     id->name == "String" || id->name == "Number") {
                     return true;
@@ -46,9 +47,9 @@ bool isBuiltinObject(const ast::Expr* object) {
             }
         }
     }
-    return dynamic_cast<const ast::ArrayLit*>(object) || dynamic_cast<const ast::ObjectLit*>(object) ||
-           dynamic_cast<const ast::NumberLit*>(object) || dynamic_cast<const ast::StringLit*>(object) ||
-           dynamic_cast<const ast::BoolLit*>(object) || dynamic_cast<const ast::RegExpLit*>(object);
+    return ast::exactAs<const ast::ArrayLit*>(object) || ast::exactAs<const ast::ObjectLit*>(object) ||
+           ast::exactAs<const ast::NumberLit*>(object) || ast::exactAs<const ast::StringLit*>(object) ||
+           ast::exactAs<const ast::BoolLit*>(object) || ast::exactAs<const ast::RegExpLit*>(object);
 }
 
 // A GUESS that `object.property` is not a class method: a builtin object, or
@@ -58,7 +59,7 @@ bool isBuiltinObject(const ast::Expr* object) {
 bool isNonClassPropertyAccess(const ast::Expr* object, const std::string& property) {
     if (object == nullptr) return false;
     if (isBuiltinObject(object)) return true;
-    if (const auto* id = dynamic_cast<const ast::Ident*>(object)) {
+    if (const auto* id = ast::exactAs<const ast::Ident*>(object)) {
         static const char* kNonClassArrayIdents[] = {
             "array", "dst", "src", "elements", "te", "target", "out", "data", "buffer",
             "list", "stack", "queue", "nodes", "items", "cache", "bindings", "actions",
@@ -76,7 +77,7 @@ bool isNonClassPropertyAccess(const ast::Expr* object, const std::string& proper
         property == "byteLength" || property == "byteOffset" || property == "buffer" ||
         property == "count" || property == "min" || property == "max" ||
         property == "center" || property == "scale") {
-        if (!dynamic_cast<const ast::ThisExpr*>(object)) {
+        if (!ast::exactAs<const ast::ThisExpr*>(object)) {
             return true;
         }
     }
@@ -90,7 +91,7 @@ public:
 
     void visit(const ast::Binary& n) override {
         if (ast::isAssignOp(n.op)) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(n.lhs.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(n.lhs.get())) {
                 names.insert(id->name);
             }
         }
@@ -100,7 +101,7 @@ public:
     void visit(const ast::Unary& n) override {
         if (n.op == ast::UnaryOp::PreInc || n.op == ast::UnaryOp::PreDec ||
             n.op == ast::UnaryOp::PostInc || n.op == ast::UnaryOp::PostDec) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(n.operand.get())) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(n.operand.get())) {
                 names.insert(id->name);
             }
         }
@@ -164,7 +165,7 @@ private:
         f.name = name;
         f.methods = &methods;
         if (superClass != nullptr) {
-            if (const auto* id = dynamic_cast<const ast::Ident*>(superClass)) {
+            if (const auto* id = ast::exactAs<const ast::Ident*>(superClass)) {
                 f.superName = id->name;
             } else {
                 f.superUnknown = true;
@@ -186,14 +187,14 @@ public:
     void visit(const ast::Binary& n) override {
         if (ast::isAssignOp(n.op)) {
             // Check prototype mutation: C.prototype.m = ... or C.prototype = ...
-            if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.lhs.get())) {
+            if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.lhs.get())) {
                 if (m->property == "prototype") {
-                    if (const auto* id = dynamic_cast<const ast::Ident*>(m->object.get())) {
+                    if (const auto* id = ast::exactAs<const ast::Ident*>(m->object.get())) {
                         out_.addClassMethods(table_, id->name, "the class prototype is mutated");
                     }
-                } else if (const auto* inner = dynamic_cast<const ast::MemberAccess*>(m->object.get())) {
+                } else if (const auto* inner = ast::exactAs<const ast::MemberAccess*>(m->object.get())) {
                     if (inner->property == "prototype") {
-                        if (const auto* id = dynamic_cast<const ast::Ident*>(inner->object.get())) {
+                        if (const auto* id = ast::exactAs<const ast::Ident*>(inner->object.get())) {
                             out_.addSubtree(table_, id->name, m->property,
                                             "the method on the prototype is mutated/overwritten");
                         }
@@ -201,7 +202,7 @@ public:
                 }
             }
             if (n.op == ast::BinaryOp::Assign) {
-                if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.lhs.get())) {
+                if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.lhs.get())) {
                     consume(*m->object);
                     const bool saved = consumed_;
                     consumed_ = false;
@@ -233,14 +234,14 @@ public:
         consumed_ = saved;
 
         // Object.defineProperty(C.prototype, 'm', ...) or Object.assign(C.prototype, ...)
-        if (const auto* calleeMem = dynamic_cast<const ast::MemberAccess*>(n.callee.get())) {
-            if (const auto* objId = dynamic_cast<const ast::Ident*>(calleeMem->object.get())) {
+        if (const auto* calleeMem = ast::exactAs<const ast::MemberAccess*>(n.callee.get())) {
+            if (const auto* objId = ast::exactAs<const ast::Ident*>(calleeMem->object.get())) {
                 if (objId->name == "Object" && n.args.size() >= 2) {
                     if (calleeMem->property == "defineProperty") {
-                        if (const auto* protoMem = dynamic_cast<const ast::MemberAccess*>(n.args[0].get())) {
+                        if (const auto* protoMem = ast::exactAs<const ast::MemberAccess*>(n.args[0].get())) {
                             if (protoMem->property == "prototype") {
-                                if (const auto* cid = dynamic_cast<const ast::Ident*>(protoMem->object.get())) {
-                                    if (const auto* str = dynamic_cast<const ast::StringLit*>(n.args[1].get())) {
+                                if (const auto* cid = ast::exactAs<const ast::Ident*>(protoMem->object.get())) {
+                                    if (const auto* str = ast::exactAs<const ast::StringLit*>(n.args[1].get())) {
                                         out_.addSubtree(table_, cid->name, str->value,
                                                         "the method on the prototype is mutated/overwritten");
                                     }
@@ -248,9 +249,9 @@ public:
                             }
                         }
                     } else if (calleeMem->property == "assign") {
-                        if (const auto* protoMem = dynamic_cast<const ast::MemberAccess*>(n.args[0].get())) {
+                        if (const auto* protoMem = ast::exactAs<const ast::MemberAccess*>(n.args[0].get())) {
                             if (protoMem->property == "prototype") {
-                                if (const auto* cid = dynamic_cast<const ast::Ident*>(protoMem->object.get())) {
+                                if (const auto* cid = ast::exactAs<const ast::Ident*>(protoMem->object.get())) {
                                     out_.addClassMethods(table_, cid->name, "the class prototype is mutated");
                                 }
                             }
@@ -260,17 +261,17 @@ public:
             }
         }
 
-        if (const auto* sup = dynamic_cast<const ast::SuperMember*>(n.callee.get())) {
+        if (const auto* sup = ast::exactAs<const ast::SuperMember*>(n.callee.get())) {
             if (sup->propertyExpr) consume(*sup->propertyExpr);
             return;
         }
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.callee.get())) {
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.callee.get())) {
             if (m->property == "call" || m->property == "apply" || m->property == "bind") {
-                if (const auto* inner = dynamic_cast<const ast::MemberAccess*>(m->object.get())) {
+                if (const auto* inner = ast::exactAs<const ast::MemberAccess*>(m->object.get())) {
                     bool isArrayPushApply = false;
                     if (m->property == "apply" && inner->property == "push" && !n.args.empty()) {
-                        const auto* recvId = dynamic_cast<const ast::Ident*>(inner->object.get());
-                        const auto* arg0Id = dynamic_cast<const ast::Ident*>(n.args[0].get());
+                        const auto* recvId = ast::exactAs<const ast::Ident*>(inner->object.get());
+                        const auto* arg0Id = ast::exactAs<const ast::Ident*>(n.args[0].get());
                         if (recvId != nullptr && arg0Id != nullptr && recvId->name == arg0Id->name) {
                             isArrayPushApply = true;
                         }
@@ -292,7 +293,7 @@ public:
             m->object->accept(*this);
             return;
         }
-        if (const auto* ix = dynamic_cast<const ast::IndexAccess*>(n.callee.get())) {
+        if (const auto* ix = ast::exactAs<const ast::IndexAccess*>(n.callee.get())) {
             ix->object->accept(*this);
             ix->index->accept(*this);
             std::set<std::string> named;
@@ -349,7 +350,7 @@ public:
     void visit(const ast::MemberAccess& n) override {
         if (!consumed_) {
             if (table_.isMethodName(n.property) && !isBuiltinObject(n.object.get())) {
-                if (dynamic_cast<const ast::ThisExpr*>(n.object.get()) != nullptr &&
+                if (ast::exactAs<const ast::ThisExpr*>(n.object.get()) != nullptr &&
                     !currentClass_.empty()) {
                     out_.addSubtree(table_, currentClass_, n.property,
                                     "read as a value rather than called");
@@ -510,8 +511,8 @@ const std::string& MethodPoison::reasonFor(uint32_t methodIndex) const {
 
 bool isNumericIndexExpr(const ast::Expr* key) {
     if (key == nullptr) return false;
-    if (dynamic_cast<const ast::NumberLit*>(key) != nullptr) return true;
-    if (const auto* id = dynamic_cast<const ast::Ident*>(key)) {
+    if (ast::exactAs<const ast::NumberLit*>(key) != nullptr) return true;
+    if (const auto* id = ast::exactAs<const ast::Ident*>(key)) {
         const std::string& s = id->name;
         if (s == "i" || s == "j" || s == "k" || s == "idx" || s == "index" ||
             s == "offset" || s == "dstOffset" || s == "srcOffset" ||
@@ -527,13 +528,13 @@ bool isNumericIndexExpr(const ast::Expr* key) {
             return true;
         }
     }
-    if (const auto* u = dynamic_cast<const ast::Unary*>(key)) {
+    if (const auto* u = ast::exactAs<const ast::Unary*>(key)) {
         return u->op == ast::UnaryOp::Posate || u->op == ast::UnaryOp::Negate ||
                u->op == ast::UnaryOp::BitNot || u->op == ast::UnaryOp::PreInc ||
                u->op == ast::UnaryOp::PreDec || u->op == ast::UnaryOp::PostInc ||
                u->op == ast::UnaryOp::PostDec || isNumericIndexExpr(u->operand.get());
     }
-    if (const auto* b = dynamic_cast<const ast::Binary*>(key)) {
+    if (const auto* b = ast::exactAs<const ast::Binary*>(key)) {
         if (b->op == ast::BinaryOp::Sub || b->op == ast::BinaryOp::Mul ||
             b->op == ast::BinaryOp::Div || b->op == ast::BinaryOp::Mod ||
             b->op == ast::BinaryOp::BitAnd || b->op == ast::BinaryOp::BitOr ||
@@ -599,8 +600,8 @@ public:
                 for (const auto& name : named) memberNames.insert(name);
             } else if (!isNonClassPropertyAccess(n.object.get(), std::string())) {
                 bool isThisField = false;
-                if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.object.get())) {
-                    if (dynamic_cast<const ast::ThisExpr*>(m->object.get()) != nullptr) {
+                if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.object.get())) {
+                    if (ast::exactAs<const ast::ThisExpr*>(m->object.get()) != nullptr) {
                         isThisField = true;
                     }
                 }
@@ -629,7 +630,7 @@ public:
     void visit(const ast::ObjectLit& n) override {
         for (const auto& p : n.props) {
             if (!p.keyExpr && p.accessor == ast::AccessorKind::None && !p.key.empty()) {
-                if (const auto* f = dynamic_cast<const ast::FunctionExpr*>(p.value.get())) {
+                if (const auto* f = ast::exactAs<const ast::FunctionExpr*>(p.value.get())) {
                     found.emplace_back(p.key, f);
                 }
             }
@@ -672,10 +673,10 @@ void MethodTable::build(const ast::Module& module) {
                 !m.isConstructor && !m.computed() && !m.name.empty() &&
                 m.accessor == ast::AccessorKind::Getter) {
                 if (m.fn->body.size() == 1) {
-                    if (const auto* ret = dynamic_cast<const ast::ReturnStmt*>(m.fn->body[0].get())) {
-                        if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(ret->value.get())) {
+                    if (const auto* ret = ast::exactAs<const ast::ReturnStmt*>(m.fn->body[0].get())) {
+                        if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(ret->value.get())) {
                             if (!mem->isPrivate && !mem->optional &&
-                                dynamic_cast<const ast::ThisExpr*>(mem->object.get()) != nullptr) {
+                                ast::exactAs<const ast::ThisExpr*>(mem->object.get()) != nullptr) {
                                 getterBackingField_[{cls.name, m.name}] = mem->property;
                             }
                         }
@@ -927,7 +928,7 @@ public:
     void visit(const ast::MemberAccess& n) override {
         if (mutating(n.property) || n.property == "Reflect" || n.property == "Proxy") found = true;
 
-        if (const auto* id = dynamic_cast<const ast::Ident*>(n.object.get())) {
+        if (const auto* id = ast::exactAs<const ast::Ident*>(n.object.get())) {
             if (id->name == "Reflect" && n.property == "set") found = true;
             if (id->name == "Object" || id->name == "Reflect") return;
         }
@@ -938,12 +939,12 @@ public:
     // re-parents target. A fresh literal target is already a classless
     // receiver to dispatch; any other target is not.
     void visit(const ast::Call& n) override {
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.callee.get())) {
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.callee.get())) {
 
-            const auto* id = dynamic_cast<const ast::Ident*>(m->object.get());
+            const auto* id = ast::exactAs<const ast::Ident*>(m->object.get());
             const ast::Expr* target = n.args.empty() ? nullptr : n.args[0].get();
             if (id != nullptr && id->name == "Object" && m->property == "assign" &&
-                dynamic_cast<const ast::ObjectLit*>(target) != nullptr) {
+                ast::exactAs<const ast::ObjectLit*>(target) != nullptr) {
                 for (const auto& a : n.args) a->accept(*this);
                 return;
             }

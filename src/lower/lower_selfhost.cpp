@@ -34,6 +34,7 @@
 #include <unordered_map>
 
 #include "lower/lowerer.h"
+#include "ast/ast.h"
 
 namespace bronze::lower {
 
@@ -82,17 +83,17 @@ constexpr IntrinsicHelper kHelpers[] = {
 };
 
 const ast::Call* builtinRow(const ast::Stmt* stmt) {
-    const auto* es = dynamic_cast<const ast::ExprStmt*>(stmt);
+    const auto* es = ast::exactAs<const ast::ExprStmt*>(stmt);
     if (!es) return nullptr;
-    const auto* call = dynamic_cast<const ast::Call*>(es->expr.get());
+    const auto* call = ast::exactAs<const ast::Call*>(es->expr.get());
     if (!call) return nullptr;
-    const auto* callee = dynamic_cast<const ast::Ident*>(call->callee.get());
+    const auto* callee = ast::exactAs<const ast::Ident*>(call->callee.get());
     return callee && callee->name == "$Builtin" ? call : nullptr;
 }
 
 const std::string* stringArg(const ast::Call& call, size_t i) {
     if (i >= call.args.size()) return nullptr;
-    const auto* s = dynamic_cast<const ast::StringLit*>(call.args[i].get());
+    const auto* s = ast::exactAs<const ast::StringLit*>(call.args[i].get());
     return s ? &s->value : nullptr;
 }
 
@@ -101,17 +102,17 @@ const std::string* stringArg(const ast::Call& call, size_t i) {
 bool Lowerer::planSelfHostBuiltins() {
     std::unordered_set<std::string> declared;
     for (const auto& stmt : astModule_.body) {
-        if (const auto* fn = dynamic_cast<const ast::FunctionDecl*>(stmt.get())) declared.insert(fn->name);
+        if (const auto* fn = ast::exactAs<const ast::FunctionDecl*>(stmt.get())) declared.insert(fn->name);
     }
     for (const auto& stmt : astModule_.body) {
         const ast::Call* row = builtinRow(stmt.get());
         if (!row) continue;
-        const auto* fn = row->args.empty() ? nullptr : dynamic_cast<const ast::Ident*>(row->args[0].get());
+        const auto* fn = row->args.empty() ? nullptr : ast::exactAs<const ast::Ident*>(row->args[0].get());
         const std::string* key = stringArg(*row, 1);
         const std::string* display = stringArg(*row, 2);
         const std::string* name = stringArg(*row, 3);
-        const auto* length = row->args.size() >= 5 ? dynamic_cast<const ast::NumberLit*>(row->args[4].get()) : nullptr;
-        const auto* direct = row->args.size() == 6 ? dynamic_cast<const ast::Ident*>(row->args[5].get()) : nullptr;
+        const auto* length = row->args.size() >= 5 ? ast::exactAs<const ast::NumberLit*>(row->args[4].get()) : nullptr;
+        const auto* direct = row->args.size() == 6 ? ast::exactAs<const ast::Ident*>(row->args[5].get()) : nullptr;
         if (!fn || !key || !display || !name || !length || !declared.contains(fn->name) || row->args.size() > 6 ||
             (row->args.size() == 6 && (!direct || !declared.contains(direct->name) || direct->name == fn->name))) {
             diags_.error(row->span,
@@ -132,11 +133,11 @@ bool Lowerer::planSelfHostBuiltins() {
 }
 
 bool Lowerer::lowerIntrinsicCall(const ast::Call* call, il::Function& ilFn, std::optional<Value>& out) {
-    const auto* callee = dynamic_cast<const ast::Ident*>(call->callee.get());
+    const auto* callee = ast::exactAs<const ast::Ident*>(call->callee.get());
     if (!selfHost_ || !callee || callee->name.empty() || callee->name[0] != '$') return false;
     out.reset();
     for (const auto& a : call->args) {
-        if (dynamic_cast<const ast::SpreadElement*>(a.get())) {
+        if (ast::exactAs<const ast::SpreadElement*>(a.get())) {
             diags_.error(call->span, callee->name + ": an intrinsic takes no spread argument");
             return true;
         }

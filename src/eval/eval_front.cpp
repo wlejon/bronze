@@ -8,6 +8,8 @@
 #include <iterator>
 #include <sstream>
 
+#include "ast/ast.h"
+#include "ast/mutate.h"
 #include "ast/query_walk.h"
 #include "embed/embed.h"
 #include "lower/lower.h"
@@ -29,20 +31,20 @@ namespace {
 // block or a labelled statement gives what its statements gave; a
 // declaration, an empty block and a finally clause give nothing.
 bool isCompound(const ast::Stmt* s) {
-    return dynamic_cast<const ast::IfStmt*>(s) || dynamic_cast<const ast::WhileStmt*>(s) ||
-           dynamic_cast<const ast::DoWhileStmt*>(s) || dynamic_cast<const ast::ForStmt*>(s) ||
-           dynamic_cast<const ast::ForInStmt*>(s) || dynamic_cast<const ast::ForOfStmt*>(s) ||
-           dynamic_cast<const ast::SwitchStmt*>(s) || dynamic_cast<const ast::TryStmt*>(s);
+    return ast::exactAs<const ast::IfStmt*>(s) || ast::exactAs<const ast::WhileStmt*>(s) ||
+           ast::exactAs<const ast::DoWhileStmt*>(s) || ast::exactAs<const ast::ForStmt*>(s) ||
+           ast::exactAs<const ast::ForInStmt*>(s) || ast::exactAs<const ast::ForOfStmt*>(s) ||
+           ast::exactAs<const ast::SwitchStmt*>(s) || ast::exactAs<const ast::TryStmt*>(s);
 }
 
 bool givesValue(const ast::Stmt* s) {
     if (s == nullptr) return false;
-    if (const auto* e = dynamic_cast<const ast::ExprStmt*>(s)) return !e->declares;
+    if (const auto* e = ast::exactAs<const ast::ExprStmt*>(s)) return !e->declares;
     if (isCompound(s)) return true;
-    if (const auto* b = dynamic_cast<const ast::BlockStmt*>(s)) {
+    if (const auto* b = ast::exactAs<const ast::BlockStmt*>(s)) {
         return std::any_of(b->stmts.begin(), b->stmts.end(), [](const ast::StmtPtr& p) { return givesValue(p.get()); });
     }
-    if (const auto* l = dynamic_cast<const ast::LabeledStmt*>(s)) return givesValue(l->body.get());
+    if (const auto* l = ast::exactAs<const ast::LabeledStmt*>(s)) return givesValue(l->body.get());
     return false;
 }
 
@@ -74,25 +76,25 @@ void recordCompletion(std::vector<ast::StmtPtr>& stmts, const std::string& resNa
 // Every expression statement in `s` (not in a nested function) assigns its
 // value to resName, and every compound statement first assigns undefined.
 void recordCompletionIn(ast::Stmt* s, const std::string& resName) {
-    if (auto* i = dynamic_cast<ast::IfStmt*>(s)) {
+    if (auto* i = ast::nodeAs<ast::IfStmt*>(s)) {
         recordCompletion(i->thenBody, resName);
         recordCompletion(i->elseBody, resName);
-    } else if (auto* w = dynamic_cast<ast::WhileStmt*>(s)) {
+    } else if (auto* w = ast::nodeAs<ast::WhileStmt*>(s)) {
         recordCompletion(w->body, resName);
-    } else if (auto* d = dynamic_cast<ast::DoWhileStmt*>(s)) {
+    } else if (auto* d = ast::nodeAs<ast::DoWhileStmt*>(s)) {
         recordCompletion(d->body, resName);
-    } else if (auto* f = dynamic_cast<ast::ForStmt*>(s)) {
+    } else if (auto* f = ast::nodeAs<ast::ForStmt*>(s)) {
         recordCompletion(f->body, resName);
-    } else if (auto* fi = dynamic_cast<ast::ForInStmt*>(s)) {
+    } else if (auto* fi = ast::nodeAs<ast::ForInStmt*>(s)) {
         recordCompletion(fi->body, resName);
-    } else if (auto* fo = dynamic_cast<ast::ForOfStmt*>(s)) {
+    } else if (auto* fo = ast::nodeAs<ast::ForOfStmt*>(s)) {
         recordCompletion(fo->body, resName);
-    } else if (auto* sw = dynamic_cast<ast::SwitchStmt*>(s)) {
+    } else if (auto* sw = ast::nodeAs<ast::SwitchStmt*>(s)) {
         for (ast::SwitchCase& c : sw->cases) recordCompletion(c.body, resName);
-    } else if (auto* t = dynamic_cast<ast::TryStmt*>(s)) {
+    } else if (auto* t = ast::nodeAs<ast::TryStmt*>(s)) {
         recordCompletion(t->body, resName);
         recordCompletion(t->catchBody, resName);
-    } else if (auto* b = dynamic_cast<ast::BlockStmt*>(s)) {
+    } else if (auto* b = ast::nodeAs<ast::BlockStmt*>(s)) {
         recordCompletion(b->stmts, resName);
     }
 }
@@ -101,15 +103,15 @@ void recordCompletion(std::vector<ast::StmtPtr>& stmts, const std::string& resNa
     std::vector<ast::StmtPtr> out;
     out.reserve(stmts.size());
     for (ast::StmtPtr& s : stmts) {
-        if (auto* e = dynamic_cast<ast::ExprStmt*>(s.get()); e && !e->declares) {
+        if (auto* e = ast::nodeAs<ast::ExprStmt*>(s.get()); e && !e->declares) {
             out.push_back(assignCompletion(resName, std::move(e->expr), s->span));
             continue;
         }
         // A labelled statement's body is reached through it: a compound one
         // is reset before the label.
         ast::Stmt* inner = s.get();
-        while (auto* l = dynamic_cast<ast::LabeledStmt*>(inner)) {
-            if (auto* e = dynamic_cast<ast::ExprStmt*>(l->body.get()); e && !e->declares) {
+        while (auto* l = ast::nodeAs<ast::LabeledStmt*>(inner)) {
+            if (auto* e = ast::nodeAs<ast::ExprStmt*>(l->body.get()); e && !e->declares) {
                 l->body = assignCompletion(resName, std::move(e->expr), l->body->span);
                 inner = nullptr;
                 break;
@@ -134,7 +136,7 @@ void prepareEvalAstForInference(ast::Module& astModule, const std::string& resNa
             if (givesValue(it->get())) last = it;
         }
         if (last != astModule.body.end()) {
-            if (auto* exprStmt = dynamic_cast<ast::ExprStmt*>(last->get())) {
+            if (auto* exprStmt = ast::nodeAs<ast::ExprStmt*>(last->get())) {
                 // The common case, and the cheap one: its value, kept.
                 auto varDecl = std::make_unique<ast::VarDecl>();
                 varDecl->name = resName;
@@ -169,7 +171,7 @@ void exportEvalDeclarations(ast::Module& astModule,
                             const std::string& resName, bool publishTopLevel) {
     std::vector<ast::StmtPtr> exports;
     for (const auto& stmt : astModule.body) {
-        if (auto* vd = dynamic_cast<ast::VarDecl*>(stmt.get())) {
+        if (auto* vd = ast::nodeAs<ast::VarDecl*>(stmt.get())) {
             if (!publishTopLevel && (resName.empty() || vd->name != resName)) continue;
             if (vd->isVar && !vd->name.empty() && vd->name.find('.') == std::string::npos) {
                 auto globalThisIdent = std::make_unique<ast::Ident>();
@@ -187,7 +189,7 @@ void exportEvalDeclarations(ast::Module& astModule,
                 exportStmt->expr = std::move(assign);
                 exports.push_back(std::move(exportStmt));
             }
-        } else if (auto* fd = dynamic_cast<ast::FunctionDecl*>(stmt.get())) {
+        } else if (auto* fd = ast::nodeAs<ast::FunctionDecl*>(stmt.get())) {
             if (publishTopLevel && !fd->name.empty() && fd->name.find('.') == std::string::npos) {
                 auto globalThisIdent = std::make_unique<ast::Ident>();
                 globalThisIdent->name = "globalThis";

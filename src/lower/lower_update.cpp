@@ -15,6 +15,7 @@
 #include <string>
 
 #include "lower/lowerer.h"
+#include "ast/ast.h"
 
 namespace bronze::lower {
 
@@ -83,13 +84,13 @@ Lowerer::Value Lowerer::emitUpdateStep(Value oldNumeric, ast::UnaryOp op, il::Fu
 }
 
 std::optional<Lowerer::Value> Lowerer::lowerUpdate(const ast::Unary& un, il::Function& ilFn) {
-    if (const auto* mem = dynamic_cast<const ast::MemberAccess*>(un.operand.get())) {
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(un.operand.get())) {
         return lowerMemberUpdate(*mem, un.op, ilFn);
     }
-    if (const auto* idx = dynamic_cast<const ast::IndexAccess*>(un.operand.get())) {
+    if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(un.operand.get())) {
         return lowerIndexUpdate(*idx, un.op, ilFn);
     }
-    const auto* ident = dynamic_cast<const ast::Ident*>(un.operand.get());
+    const auto* ident = ast::exactAs<const ast::Ident*>(un.operand.get());
     if (!ident) {
         diags_.error(un.span, "invalid update operand: ++/-- needs a variable or a property");
         return std::nullopt;

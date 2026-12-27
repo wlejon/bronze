@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "parse/jsx_text.h"
+#include "ast/ast.h"
 #include "parse/parser.h"
 #include "parse/parser_ts_rewrite.h"
 
@@ -347,7 +348,7 @@ ExprPtr Parser::parseJsxElement() {
     if (isFragment) type = jsxRuntimeRef(JsxRuntimeName::Fragment, span);
     const bool isStatic =
         children.size() > 1 ||
-        (children.size() == 1 && dynamic_cast<const SpreadElement*>(children[0].get()));
+        (children.size() == 1 && ast::exactAs<const SpreadElement*>(children[0].get()));
     if (isStatic) {
         props.push_back(makeProp("children", makeArray(std::move(children), span)));
     } else if (children.size() == 1) {

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ast/assigned.h"
+#include "ast/ast.h"
 #include "ast/queries.h"
 #include "ast/query_walk.h"
 #include "types/flow_analyzer.h"
@@ -27,9 +28,9 @@ public:
 
     void visit(const ast::Binary& n) override {
         if (n.op == ast::BinaryOp::Assign) {
-            if (const auto* member = dynamic_cast<const ast::MemberAccess*>(n.lhs.get())) {
+            if (const auto* member = ast::exactAs<const ast::MemberAccess*>(n.lhs.get())) {
                 if (!member->isPrivate &&
-                    dynamic_cast<const ast::ThisExpr*>(member->object.get())) {
+                    ast::exactAs<const ast::ThisExpr*>(member->object.get())) {
                     if (std::find(properties.begin(), properties.end(), member->property) ==
                         properties.end()) {
                         properties.push_back(member->property);
@@ -67,7 +68,7 @@ Type FlowAnalyzer::objectLit(const ast::ObjectLit& o) {
     bool computedKey = false;
     bool unclosed = false;
     for (const auto& p : o.props) {
-        const bool isSpread = dynamic_cast<const ast::SpreadElement*>(p.value.get()) != nullptr;
+        const bool isSpread = ast::exactAs<const ast::SpreadElement*>(p.value.get()) != nullptr;
         if (isSpread || p.accessor != ast::AccessorKind::None) unclosed = true;
         if (p.keyExpr) {
             computedKey = true;
@@ -184,7 +185,7 @@ Type FlowAnalyzer::analyzeNested(const ast::Node& site, const std::string& decla
     std::vector<Type> paramTypes(params.size(), Type::dynamic());
     uint32_t staticSetterIdx = kNoMethod;
     uint32_t nestedFnIdx = kNoFunctionIndex;
-    if (const auto* fd = dynamic_cast<const ast::FunctionDecl*>(&site)) {
+    if (const auto* fd = ast::exactAs<const ast::FunctionDecl*>(&site)) {
         if (const auto it = mod_.nestedFnByDecl.find(fd); it != mod_.nestedFnByDecl.end()) {
             nestedFnIdx = it->second;
             const NestedFnInfo& info = mod_.nestedFns[nestedFnIdx];
@@ -210,7 +211,7 @@ Type FlowAnalyzer::analyzeNested(const ast::Node& site, const std::string& decla
         }
     } else {
         const uint32_t sIdx =
-            mod_.methods.setterIndexOfNode(dynamic_cast<const ast::FunctionExpr*>(&site));
+            mod_.methods.setterIndexOfNode(ast::exactAs<const ast::FunctionExpr*>(&site));
         if (sIdx != kNoMethod) {
             const SetterInfo& s = mod_.methods.setters()[sIdx];
             if (!s.isStatic) {
@@ -252,7 +253,7 @@ Type FlowAnalyzer::analyzeNested(const ast::Node& site, const std::string& decla
     // A method's own body, or an arrow nested in one (it is handed the
     // enclosing `thisClass`). A constructor's `this` is the object `super()`
     // returned, which a base constructor can replace, so it never qualifies.
-    const auto* fe = dynamic_cast<const ast::FunctionExpr*>(&site);
+    const auto* fe = ast::exactAs<const ast::FunctionExpr*>(&site);
     if (thisClass != kNoShapeClass && ctorIndex == kNoCtor) {
         if (methodIndex != kNoMethod) {
             args.thisMethod = methodIndex;
@@ -642,13 +643,13 @@ public:
     void mention(const std::string& name) override { escape(name); }
 
     void visit(const ast::Call& c) override {
-        const auto* id = dynamic_cast<const ast::Ident*>(c.callee.get());
+        const auto* id = ast::exactAs<const ast::Ident*>(c.callee.get());
         auto it = id != nullptr ? candidates.find(id->name) : candidates.end();
         if (it != candidates.end()) {
             Candidate& cand = it->second;
             if (c.optional) cand.escaped = true;
             for (const auto& arg : c.args) {
-                if (dynamic_cast<const ast::SpreadElement*>(arg.get()) != nullptr) {
+                if (ast::exactAs<const ast::SpreadElement*>(arg.get()) != nullptr) {
                     cand.spread = true;
                 }
             }
@@ -700,7 +701,7 @@ void scanNestedFunctionScope(const std::vector<ast::Param>& params,
     bool anyDecl = false;
     std::unordered_map<std::string, uint32_t> declCounts;
     for (const auto& stmt : stmts) {
-        if (const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmt.get())) {
+        if (const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmt.get())) {
             if (!fnDecl->name.empty()) {
                 ++declCounts[fnDecl->name];
                 if (!fnDecl->isGenerator && !fnDecl->isAsync) anyDecl = true;
@@ -725,7 +726,7 @@ void scanNestedFunctionScope(const std::vector<ast::Param>& params,
     NestedCalleeScan scan;
     std::vector<const ast::FunctionDecl*> order;
     for (const auto& stmt : stmts) {
-        const auto* fnDecl = dynamic_cast<const ast::FunctionDecl*>(stmt.get());
+        const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmt.get());
         if (fnDecl == nullptr || fnDecl->isGenerator || fnDecl->isAsync || fnDecl->name.empty()) {
             continue;
         }

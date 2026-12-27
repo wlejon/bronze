@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "types/walk.h"
+#include "ast/ast.h"
 
 namespace bronze::types::detail {
 
@@ -223,7 +224,7 @@ public:
         }
         if (isThisReflectionCall(n)) sawThisReflection = true;
         // `this.set(...)` / `super.copy(...)`: inline helper methods when possible
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(n.callee.get())) {
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(n.callee.get())) {
             if (isThis(m->object.get()) && !m->isPrivate) {
                 if (methods != nullptr) {
                     if (!memo_) {
@@ -255,7 +256,7 @@ public:
                 }
                 noteThisCall(m->property);
             }
-        } else if (const auto* sm = dynamic_cast<const ast::SuperMember*>(n.callee.get())) {
+        } else if (const auto* sm = ast::exactAs<const ast::SuperMember*>(n.callee.get())) {
             noteThisCall(sm->property);
         }
         Walker::visit(n);
@@ -343,7 +344,7 @@ private:
     }
 
     void recordTarget(const ast::Expr& lhs) {
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(&lhs)) {
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(&lhs)) {
             if (!isThis(m->object.get())) return;
             // A private name is not a property key: no shape carries `#x`, so
             // it takes no slot and must not appear in the layout.
@@ -351,12 +352,12 @@ private:
             add(m->property, true);
             return;
         }
-        if (const auto* ix = dynamic_cast<const ast::IndexAccess*>(&lhs)) {
+        if (const auto* ix = ast::exactAs<const ast::IndexAccess*>(&lhs)) {
             if (!isThis(ix->object.get())) return;
             // A literal string index is an ordinary named write; anything else
             // is a key this analysis cannot name, and the order after it is
             // unknown.
-            if (const auto* s = dynamic_cast<const ast::StringLit*>(ix->index.get())) {
+            if (const auto* s = ast::exactAs<const ast::StringLit*>(ix->index.get())) {
                 add(s->value, true);
                 return;
             }
@@ -421,7 +422,7 @@ private:
     uint32_t branchDepth_ = 0;
 
     static bool isThis(const ast::Expr* e) {
-        return dynamic_cast<const ast::ThisExpr*>(e) != nullptr;
+        return ast::exactAs<const ast::ThisExpr*>(e) != nullptr;
     }
 
     static bool patternTouchesThis(const ast::BindingPattern* p) {
@@ -434,8 +435,8 @@ private:
     }
 
     static const ast::Expr* memberBase(const ast::Expr* e) {
-        if (const auto* m = dynamic_cast<const ast::MemberAccess*>(e)) return m->object.get();
-        if (const auto* ix = dynamic_cast<const ast::IndexAccess*>(e)) return ix->object.get();
+        if (const auto* m = ast::exactAs<const ast::MemberAccess*>(e)) return m->object.get();
+        if (const auto* ix = ast::exactAs<const ast::IndexAccess*>(e)) return ix->object.get();
         return nullptr;
     }
 
@@ -450,7 +451,7 @@ private:
     // that is right for `{value: n}`, the form the library actually uses.
     static bool isDataDescriptor(const ast::Expr* e, bool& outWritable) {
         outWritable = false;
-        const auto* lit = dynamic_cast<const ast::ObjectLit*>(e);
+        const auto* lit = ast::exactAs<const ast::ObjectLit*>(e);
         if (lit == nullptr) return false;
         for (const auto& p : lit->props) {
             if (p.computed() || p.accessor != ast::AccessorKind::None || p.coverInitialized) {
@@ -458,7 +459,7 @@ private:
             }
             if (p.key == "get" || p.key == "set" || p.key.empty()) return false;
             if (p.key == "writable") {
-                const auto* b = dynamic_cast<const ast::BoolLit*>(p.value.get());
+                const auto* b = ast::exactAs<const ast::BoolLit*>(p.value.get());
                 outWritable = b != nullptr && b->value;
             }
         }
@@ -466,7 +467,7 @@ private:
     }
 
     static bool isAccessorDescriptor(const ast::Expr* e) {
-        const auto* lit = dynamic_cast<const ast::ObjectLit*>(e);
+        const auto* lit = ast::exactAs<const ast::ObjectLit*>(e);
         if (lit == nullptr) return false;
         for (const auto& p : lit->props) {
             if (p.computed() || p.coverInitialized) return false;
@@ -482,23 +483,23 @@ private:
     // not one.
     const std::vector<std::pair<std::string, bool>>* modellableThisDefine(
         const ast::Call& call) {
-        const auto* m = dynamic_cast<const ast::MemberAccess*>(call.callee.get());
+        const auto* m = ast::exactAs<const ast::MemberAccess*>(call.callee.get());
         if (m == nullptr) return nullptr;
-        const auto* base = dynamic_cast<const ast::Ident*>(m->object.get());
+        const auto* base = ast::exactAs<const ast::Ident*>(m->object.get());
         if (base == nullptr || (base->name != "Object" && base->name != "Reflect")) return nullptr;
         if (call.args.size() < 2 || !isThis(call.args[0].get())) return nullptr;
 
         definedScratch_.clear();
         bool isWritable = false;
         if (m->property == "defineProperty") {
-            const auto* key = dynamic_cast<const ast::StringLit*>(call.args[1].get());
+            const auto* key = ast::exactAs<const ast::StringLit*>(call.args[1].get());
             if (key == nullptr || call.args.size() < 3) return nullptr;
             if (!isDataDescriptor(call.args[2].get(), isWritable)) return nullptr;
             definedScratch_.emplace_back(key->value, isWritable);
             return &definedScratch_;
         }
         if (m->property != "defineProperties") return nullptr;
-        const auto* map = dynamic_cast<const ast::ObjectLit*>(call.args[1].get());
+        const auto* map = ast::exactAs<const ast::ObjectLit*>(call.args[1].get());
         if (map == nullptr) return nullptr;
         for (const auto& p : map->props) {
             if (p.computed() || p.key.empty() || p.accessor != ast::AccessorKind::None) {
@@ -511,22 +512,22 @@ private:
     }
 
     const std::vector<std::string>* modellableThisAccessor(const ast::Call& call) {
-        const auto* m = dynamic_cast<const ast::MemberAccess*>(call.callee.get());
+        const auto* m = ast::exactAs<const ast::MemberAccess*>(call.callee.get());
         if (m == nullptr) return nullptr;
-        const auto* base = dynamic_cast<const ast::Ident*>(m->object.get());
+        const auto* base = ast::exactAs<const ast::Ident*>(m->object.get());
         if (base == nullptr || (base->name != "Object" && base->name != "Reflect")) return nullptr;
         if (call.args.size() < 2 || !isThis(call.args[0].get())) return nullptr;
 
         accessorScratch_.clear();
         if (m->property == "defineProperty") {
-            const auto* key = dynamic_cast<const ast::StringLit*>(call.args[1].get());
+            const auto* key = ast::exactAs<const ast::StringLit*>(call.args[1].get());
             if (key == nullptr || call.args.size() < 3) return nullptr;
             if (!isAccessorDescriptor(call.args[2].get())) return nullptr;
             accessorScratch_.push_back(key->value);
             return &accessorScratch_;
         }
         if (m->property != "defineProperties") return nullptr;
-        const auto* map = dynamic_cast<const ast::ObjectLit*>(call.args[1].get());
+        const auto* map = ast::exactAs<const ast::ObjectLit*>(call.args[1].get());
         if (map == nullptr) return nullptr;
         for (const auto& p : map->props) {
             if (p.computed() || p.key.empty()) return nullptr;
@@ -544,9 +545,9 @@ private:
     // `Object.setPrototypeOf(this, ...)`, `Reflect.defineProperty(this, ...)`.
     // Any of them makes the slot numbering after it a runtime fact.
     static bool isThisReflectionCall(const ast::Call& call) {
-        const auto* m = dynamic_cast<const ast::MemberAccess*>(call.callee.get());
+        const auto* m = ast::exactAs<const ast::MemberAccess*>(call.callee.get());
         if (m == nullptr) return false;
-        const auto* base = dynamic_cast<const ast::Ident*>(m->object.get());
+        const auto* base = ast::exactAs<const ast::Ident*>(m->object.get());
         if (base == nullptr) return false;
         if (base->name != "Object" && base->name != "Reflect") return false;
         static const char* kNames[] = {"defineProperty", "defineProperties", "assign",
