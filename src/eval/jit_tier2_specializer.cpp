@@ -707,6 +707,13 @@ namespace detail {
         }
         if (cancelled()) return empty;
 
+        // A twin runs what is left of a call one of whose guards failed, and
+        // is as large as the function: optimized like it, the twins took more
+        // than half of the time from here on.
+        for (brass::Function* f : tres.module->functions()) {
+            if (f && f->is_resume_twin()) f->set_cold();
+        }
+
         // Keep `fnName`, `*__twin` resume twins, and any host fast-call helper
         // thunks so Brass's Tier-2 MIR inliner folds them directly into `fnName`.
         if (!compact.nativeImports.empty()) {
