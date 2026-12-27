@@ -111,7 +111,8 @@ void releaseSlot(uint32_t slot) {
 
 // ---- Persistent ------------------------------------------------------------
 
-Persistent::Persistent() : slot_(acquireSlot(Value::fromUndefined())) {}
+// No slot, so no heap: see the class comment.
+Persistent::Persistent() = default;
 
 Persistent::Persistent(Value v) : slot_(acquireSlot(v)) {}
 
@@ -119,8 +120,9 @@ Persistent::~Persistent() {
     if (slot_ != kNoSlot) releaseSlot(slot_);
 }
 
-Persistent::Persistent(const Persistent& other)
-    : slot_(acquireSlot(other.get())) {}
+Persistent::Persistent(const Persistent& other) {
+    set(other.get());
+}
 
 Persistent& Persistent::operator=(const Persistent& other) {
     if (this != &other) {
@@ -143,9 +145,9 @@ Persistent& Persistent::operator=(Persistent&& other) noexcept {
 }
 
 Value Persistent::get() const {
-    // Moved-from answers undefined rather than tripping: reading a moved-from
-    // handle is host code that compiles either way, and undefined is the
-    // answer that fails soft in JS terms.
+    // An empty handle, moved-from or never set, answers undefined rather than
+    // tripping: reading one is host code that compiles either way, and
+    // undefined is the answer that fails soft in JS terms.
     return slot_ != kNoSlot && !g_registriesGone ? g_registries.persistent[slot_]
                                                  : Value::fromUndefined();
 }
@@ -153,7 +155,8 @@ Value Persistent::get() const {
 void Persistent::set(Value v) {
     if (g_registriesGone) return;
     if (slot_ == kNoSlot) {
-        slot_ = acquireSlot(v);
+        // Undefined is what an empty handle already answers.
+        if (!v.isUndefined()) slot_ = acquireSlot(v);
     } else {
         g_registries.persistent[slot_] = v;
     }

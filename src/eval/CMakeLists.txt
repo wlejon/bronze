@@ -39,6 +39,7 @@ bronze_add_module(eval
         profiler_loader_tests.cpp
         threads_ending_tests.cpp
         large_function_tests.cpp
+        empty_handle_tests.cpp
         realm_end_tests.cpp
         selfhosted_objects_tests.cpp
         debug_tests.cpp

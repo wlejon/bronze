@@ -36,6 +36,12 @@ using Value = bronze::Value;
 // captures, where "copying a handle" reading as "one more root" costs a slot
 // and surprises nobody, while a deleted copy constructor turns every capture
 // into a std::move audit.
+//
+// An empty one holds undefined and takes no slot until it is given a value, so
+// making one never makes the thread's heap. A `thread_local Persistent` relies
+// on that: on Windows every thread of the process constructs it as it starts,
+// the ones that never run script too, and a heap with its builtins is about
+// 3 ms of work.
 class BRONZE_EMBED_API Persistent {
 public:
     Persistent();  // holds undefined
@@ -52,7 +58,7 @@ public:
 
 private:
     static constexpr uint32_t kNoSlot = UINT32_MAX;
-    uint32_t slot_{kNoSlot};  // kNoSlot only in the moved-from state
+    uint32_t slot_{kNoSlot};  // kNoSlot while empty: never set, or moved from
 };
 
 // ---- local handle scopes (embed_handle.cpp) -------------------------------
