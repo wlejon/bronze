@@ -75,9 +75,13 @@ struct CodeRangeRegistry {
         registered_ptrs.insert(ranges);
         uintptr_t mn = min_addr.load(std::memory_order_relaxed);
         uintptr_t mx = max_addr.load(std::memory_order_relaxed);
-        // Sorted insertion: the tiered engine registers its code a function
-        // at a time, as it installs it, so a whole-table sort per call would
-        // make n installs cost n^2 log n.
+        // The new entries sorted by themselves and merged in. The tiered
+        // engine registers its code a function at a time, as it installs it,
+        // so a whole-table sort per call would make n installs cost
+        // n^2 log n; a built program and the self-hosted library register
+        // thousands at once, so an insertion each would move the table
+        // thousands of times.
+        const auto held = static_cast<std::ptrdiff_t>(entries.size());
         const auto byStart = [](const RangeEntry& a, const RangeEntry& b) { return a.start < b.start; };
         for (uint32_t i = 0; i < count; ++i) {
             if (!ranges[i].code_start || ranges[i].code_size == 0) continue;
@@ -85,8 +89,15 @@ struct CodeRangeRegistry {
             uintptr_t e = s + ranges[i].code_size;
             if (s < mn) mn = s;
             if (e > mx) mx = e;
-            const RangeEntry entry{s, e, &ranges[i]};
-            entries.insert(std::upper_bound(entries.begin(), entries.end(), entry, byStart), entry);
+            entries.push_back({s, e, &ranges[i]});
+        }
+        const auto added = entries.begin() + held;
+        std::stable_sort(added, entries.end(), byStart);
+        // Only what stands above the lowest new one moves.
+        if (added != entries.end()) {
+            const auto from = std::upper_bound(entries.begin(), added, *added, byStart);
+            if (entries.end() - added == 1) std::rotate(from, added, entries.end());
+            else std::inplace_merge(from, added, entries.end(), byStart);
         }
         min_addr.store(mn, std::memory_order_release);
         max_addr.store(mx, std::memory_order_release);
