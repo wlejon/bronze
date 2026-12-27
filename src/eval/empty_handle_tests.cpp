@@ -3,6 +3,7 @@
 
 #include <doctest/doctest.h>
 
+#include <memory>
 #include <thread>
 #include <utility>
 
@@ -37,4 +38,17 @@ TEST_CASE("an empty handle does not make the thread's heap, and one given a valu
     CHECK_FALSE(whileEmpty);
     CHECK(kept);
     CHECK(emptied);
+}
+
+TEST_CASE("a handle destroyed on a thread that has none, as when a process is closed from outside, touches nothing") {
+    auto held = std::make_unique<embed::Persistent>(embed::fromUtf8("held by this thread"));
+    auto kept = std::make_unique<embed::Persistent>(embed::fromUtf8("kept by this thread"));
+    bool empty = false;
+    std::thread([&] {
+        empty = held->get().isUndefined();
+        held->set(embed::fromUtf8("not there"));
+        held.reset();
+    }).join();
+    CHECK(empty);
+    CHECK(embed::toUtf8(kept->get()) == "kept by this thread");
 }

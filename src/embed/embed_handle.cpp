@@ -101,8 +101,13 @@ uint32_t acquireSlot(Value v) {
     return static_cast<uint32_t>(g_registries.persistent.size() - 1);
 }
 
+// Whether this thread has the slot. Another may be the one that destroys the
+// statics: Windows ends a process that is closed from outside on a thread it
+// makes for that, and that one has no slots.
+bool hasSlot(uint32_t slot) { return !g_registriesGone && slot < g_registries.persistent.size(); }
+
 void releaseSlot(uint32_t slot) {
-    if (g_registriesGone) return;
+    if (!hasSlot(slot)) return;
     g_registries.persistent[slot] = Value::fromUndefined();
     g_registries.persistentFree.push_back(slot);
 }
@@ -148,8 +153,7 @@ Value Persistent::get() const {
     // An empty handle, moved-from or never set, answers undefined rather than
     // tripping: reading one is host code that compiles either way, and
     // undefined is the answer that fails soft in JS terms.
-    return slot_ != kNoSlot && !g_registriesGone ? g_registries.persistent[slot_]
-                                                 : Value::fromUndefined();
+    return slot_ != kNoSlot && hasSlot(slot_) ? g_registries.persistent[slot_] : Value::fromUndefined();
 }
 
 void Persistent::set(Value v) {
@@ -157,7 +161,7 @@ void Persistent::set(Value v) {
     if (slot_ == kNoSlot) {
         // Undefined is what an empty handle already answers.
         if (!v.isUndefined()) slot_ = acquireSlot(v);
-    } else {
+    } else if (hasSlot(slot_)) {
         g_registries.persistent[slot_] = v;
     }
 }
