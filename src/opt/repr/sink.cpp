@@ -95,10 +95,10 @@ public:
     bool run();
 
 private:
-    bool toExits(BlockId b, size_t i, const std::vector<UseSite>& uses);
-    bool toUseBlocks(BlockId b, size_t i, const std::vector<UseSite>& uses);
+    bool toExits(BlockId b, size_t i, std::span<const UseSite> uses);
+    bool toUseBlocks(BlockId b, size_t i, std::span<const UseSite> uses);
     // A copy of the box at b:i in front of each block's first use.
-    void copyToUses(BlockId b, size_t i, const std::vector<UseSite>& uses);
+    void copyToUses(BlockId b, size_t i, std::span<const UseSite> uses);
     // Every loop containing `to` also contains `from`.
     bool noDeeperLoop(BlockId from, BlockId to) const;
 
@@ -121,7 +121,7 @@ bool Sinker::noDeeperLoop(BlockId from, BlockId to) const {
     return true;
 }
 
-void Sinker::copyToUses(BlockId b, size_t i, const std::vector<UseSite>& uses) {
+void Sinker::copyToUses(BlockId b, size_t i, std::span<const UseSite> uses) {
     const il::Instruction& box = fn_.blocks[b].instructions[i];
     // Uses come in block then instruction order: each block's first use is
     // where its copy goes.
@@ -145,7 +145,7 @@ void Sinker::copyToUses(BlockId b, size_t i, const std::vector<UseSite>& uses) {
     edits_.remove(b, i);
 }
 
-bool Sinker::toExits(BlockId b, size_t i, const std::vector<UseSite>& uses) {
+bool Sinker::toExits(BlockId b, size_t i, std::span<const UseSite> uses) {
     for (const UseSite& u : uses) {
         if (!exit_[u.block]) return false;
     }
@@ -154,7 +154,7 @@ bool Sinker::toExits(BlockId b, size_t i, const std::vector<UseSite>& uses) {
     return true;
 }
 
-bool Sinker::toUseBlocks(BlockId b, size_t i, const std::vector<UseSite>& uses) {
+bool Sinker::toUseBlocks(BlockId b, size_t i, std::span<const UseSite> uses) {
     size_t blocks = 0;
     BlockId last = kNoBlock;
     for (const UseSite& u : uses) {
@@ -177,10 +177,10 @@ bool Sinker::run() {
         const auto& insts = fn_.blocks[b].instructions;
         for (size_t i = 0; i < insts.size(); ++i) {
             if (movableBox(insts[i])) {
-                const std::vector<UseSite>& uses = defs_.uses(insts[i].result);
+                std::span<const UseSite> uses = defs_.uses(insts[i].result);
                 if (!uses.empty() && (toExits(b, i, uses) || toUseBlocks(b, i, uses))) changed = true;
             } else if (movableExitConversion(insts[i])) {
-                const std::vector<UseSite>& uses = defs_.uses(insts[i].result);
+                std::span<const UseSite> uses = defs_.uses(insts[i].result);
                 if (!uses.empty() && toExits(b, i, uses)) changed = true;
             }
         }

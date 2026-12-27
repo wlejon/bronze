@@ -17,9 +17,11 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "il/il.h"
+#include "opt/core/flat_lists.h"
 
 namespace bronze::opt {
 
@@ -58,16 +60,16 @@ public:
 
     explicit Cfg(const il::Function& fn);
 
-    size_t size() const { return succs_.size(); }
+    size_t size() const { return throwSucc_.size(); }
 
     // Distinct successor / predecessor blocks, throw edges included, in a
     // fixed order (terminator targets first, then the handler).
-    const std::vector<BlockId>& succs(BlockId b) const { return succs_[b]; }
-    const std::vector<BlockId>& preds(BlockId b) const { return preds_[b]; }
+    std::span<const BlockId> succs(BlockId b) const { return succs_[b]; }
+    std::span<const BlockId> preds(BlockId b) const { return preds_[b]; }
     // Every edge, one per (terminator target or handler): a block reached by
     // both a branch and a throw edge from one predecessor has two.
-    const std::vector<Edge>& outEdges(BlockId b) const { return out_[b]; }
-    const std::vector<Edge>& inEdges(BlockId b) const { return in_[b]; }
+    std::span<const Edge> outEdges(BlockId b) const { return out_[b]; }
+    std::span<const Edge> inEdges(BlockId b) const { return in_[b]; }
     // The one edge into `b`, when there is exactly one.
     std::optional<Edge> uniqueInEdge(BlockId b) const;
     // The handler `b` names, or kNoBlock.
@@ -89,10 +91,10 @@ public:
     std::vector<BlockId> postorder() const { return {rpo_.rbegin(), rpo_.rend()}; }
 
 private:
-    std::vector<std::vector<BlockId>> succs_;
-    std::vector<std::vector<BlockId>> preds_;
-    std::vector<std::vector<Edge>> out_;
-    std::vector<std::vector<Edge>> in_;
+    FlatLists<BlockId> succs_;
+    FlatLists<BlockId> preds_;
+    FlatLists<Edge> out_;
+    FlatLists<Edge> in_;
     std::vector<BlockId> throwSucc_;
     // throwReaches's sets, by `from`: one flag per block.
     mutable std::vector<std::vector<uint8_t>> throwShadow_;
@@ -118,7 +120,7 @@ public:
     // The immediate dominator; kNoBlock for the entry and unreachable blocks.
     BlockId idom(BlockId b) const { return idom_[b]; }
     // Children in ascending block order.
-    const std::vector<BlockId>& children(BlockId b) const { return children_[b]; }
+    std::span<const BlockId> children(BlockId b) const { return children_[b]; }
     // Whether every path from the entry to `b` passes `a` (a == b counts). A
     // block no path reaches is dominated by every block, vacuously, as the
     // verifier has it; an unreachable `a` dominates only itself.
@@ -134,7 +136,7 @@ public:
 
 private:
     std::vector<BlockId> idom_;
-    std::vector<std::vector<BlockId>> children_;
+    FlatLists<BlockId> children_;
     std::vector<uint32_t> depth_;
     std::vector<uint32_t> pre_;
     std::vector<uint32_t> post_;

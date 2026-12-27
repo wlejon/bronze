@@ -29,11 +29,11 @@ il::BlockTarget* edgeTarget(il::Function& fn, const Edge& edge) {
 bool Cfg::throwReaches(BlockId from, BlockId b) const {
     const BlockId handler = throwSucc_[from];
     if (handler == kNoBlock) return false;
-    if (throwShadow_.empty()) throwShadow_.resize(succs_.size());
+    if (throwShadow_.empty()) throwShadow_.resize(size());
     std::vector<uint8_t>& shadow = throwShadow_[from];
     if (shadow.empty()) {
         // Everything the handler reaches without passing `from`.
-        shadow.assign(succs_.size(), 0);
+        shadow.assign(size(), 0);
         std::vector<BlockId> work;
         if (handler != from) {
             shadow[handler] = 1;
@@ -54,22 +54,28 @@ bool Cfg::throwReaches(BlockId from, BlockId b) const {
 
 Cfg::Cfg(const il::Function& fn) {
     const size_t n = fn.blocks.size();
-    succs_.resize(n);
-    preds_.resize(n);
-    out_.resize(n);
-    in_.resize(n);
+    succs_.reset(n);
+    preds_.reset(n);
+    out_.reset(n);
+    in_.reset(n);
     throwSucc_.assign(n, kNoBlock);
     rpoIndex_.assign(n, kUnreached);
 
+    // Every edge, by block; `isNew` is unset for a second edge between the
+    // same two blocks, which adds no successor and no predecessor.
+    struct Listed {
+        Edge edge;
+        bool isNew;
+    };
+    std::vector<Listed> edges;
+    edges.reserve(2 * n);
     auto addEdge = [&](BlockId from, BlockId to, EdgeKind kind) {
         if (to == kNoBlock || to >= n) return;
-        const Edge e{from, to, kind};
-        out_[from].push_back(e);
-        in_[to].push_back(e);
-        auto& s = succs_[from];
-        if (std::find(s.begin(), s.end(), to) == s.end()) s.push_back(to);
-        auto& p = preds_[to];
-        if (std::find(p.begin(), p.end(), from) == p.end()) p.push_back(from);
+        bool isNew = true;
+        for (size_t i = edges.size(); i > 0 && edges[i - 1].edge.from == from; --i) {
+            isNew &= edges[i - 1].edge.to != to;
+        }
+        edges.push_back({Edge{from, to, kind}, isNew});
     };
 
     for (size_t b = 0; b < n; ++b) {
@@ -88,6 +94,24 @@ Cfg::Cfg(const il::Function& fn) {
             throwSucc_[b] = block.handler;
             addEdge(id, block.handler, EdgeKind::Throw);
         }
+    }
+    for (const auto& [e, isNew] : edges) {
+        out_.count(e.from);
+        in_.count(e.to);
+        if (!isNew) continue;
+        succs_.count(e.from);
+        preds_.count(e.to);
+    }
+    out_.place();
+    in_.place();
+    succs_.place();
+    preds_.place();
+    for (const auto& [e, isNew] : edges) {
+        out_.add(e.from, e);
+        in_.add(e.to, e);
+        if (!isNew) continue;
+        succs_.add(e.from, e.to);
+        preds_.add(e.to, e.from);
     }
 
     if (n == 0) return;
@@ -126,7 +150,7 @@ DomTree::DomTree(const Cfg& cfg) : DomTree(cfg, {}) {}
 DomTree::DomTree(const Cfg& cfg, const std::vector<BlockId>& extraEntries) {
     const size_t n = cfg.size();
     idom_.assign(n, kNoBlock);
-    children_.resize(n);
+    children_.reset(n);
     depth_.assign(n, 0);
     pre_.assign(n, 0);
     post_.assign(n, 0);
@@ -182,10 +206,14 @@ DomTree::DomTree(const Cfg& cfg, const std::vector<BlockId>& extraEntries) {
             roots.push_back(static_cast<BlockId>(b));
         } else if (idom[b] != kNoBlock) {
             idom_[b] = idom[b];
-            children_[idom[b]].push_back(static_cast<BlockId>(b));
+            children_.count(idom[b]);
         }
     }
-    // Children are pushed in ascending order already; the preorder walk below
+    children_.place();
+    for (size_t b = 0; b < n; ++b) {
+        if (idom_[b] != kNoBlock) children_.add(idom_[b], static_cast<BlockId>(b));
+    }
+    // Children are added in ascending order already; the preorder walk below
     // visits them in that order, the entry's tree first, then each extra
     // entry's.
     uint32_t clock = 0;

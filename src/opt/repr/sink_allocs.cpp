@@ -134,7 +134,7 @@ bool AllocSinker::trySink(BlockId allocBlock, size_t allocIdx, const il::Instruc
     }
     if (scheduled_[v]) return false;
 
-    const std::vector<UseSite>& uses = defs_.uses(v);
+    std::span<const UseSite> uses = defs_.uses(v);
     if (uses.empty()) {
         scheduled_[v] = 1;
         edits_.remove(allocBlock, allocIdx);

@@ -8,10 +8,12 @@
 // none.
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "il/il.h"
 #include "opt/core/cfg.h"
+#include "opt/core/flat_lists.h"
 
 namespace bronze::opt {
 
@@ -47,7 +49,7 @@ public:
     const DefSite& def(ValueId v) const;
     il::Type type(ValueId v) const;
     // Every use, in block then instruction order.
-    const std::vector<UseSite>& uses(ValueId v) const;
+    std::span<const UseSite> uses(ValueId v) const;
     bool unused(ValueId v) const { return uses(v).empty(); }
     // The defining instruction, or nullptr for a parameter or block parameter.
     const il::Instruction* defInst(const il::Function& fn, ValueId v) const;
@@ -57,7 +59,7 @@ public:
 private:
     std::vector<DefSite> defs_;
     std::vector<il::Type> types_;
-    std::vector<std::vector<UseSite>> uses_;
+    FlatLists<UseSite> uses_;
 };
 
 // The value slot a use names, for rewriting it in place.

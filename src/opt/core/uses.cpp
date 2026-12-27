@@ -20,7 +20,15 @@ DefUse::DefUse(const il::Function& fn) {
     }
     defs_.resize(n);
     types_.assign(n, il::Type::Void);
-    uses_.resize(n);
+    uses_.reset(n);
+    for (const il::Block& block : fn.blocks) {
+        for (const il::Instruction& inst : block.instructions) {
+            forEachUse(inst, [&](ValueId v) {
+                if (v != kNoValue) uses_.count(v);
+            });
+        }
+    }
+    uses_.place();
 
     for (size_t i = 0; i < fn.params.size(); ++i) {
         defs_[i] = DefSite{DefSite::Kind::Param, 0, static_cast<uint32_t>(i)};
@@ -44,17 +52,17 @@ DefUse::DefUse(const il::Function& fn) {
             }
             for (size_t s = 0; s < inst.operands.size(); ++s) {
                 if (inst.operands[s] == kNoValue) continue;
-                uses_[inst.operands[s]].push_back(
+                uses_.add(inst.operands[s],
                     UseSite{id, at, UseSite::Kind::Operand, static_cast<uint32_t>(s)});
             }
             for (size_t s = 0; s < inst.target.args.size(); ++s) {
                 if (inst.target.args[s] == kNoValue) continue;
-                uses_[inst.target.args[s]].push_back(
+                uses_.add(inst.target.args[s],
                     UseSite{id, at, UseSite::Kind::ThenArg, static_cast<uint32_t>(s)});
             }
             for (size_t s = 0; s < inst.elseTarget.args.size(); ++s) {
                 if (inst.elseTarget.args[s] == kNoValue) continue;
-                uses_[inst.elseTarget.args[s]].push_back(
+                uses_.add(inst.elseTarget.args[s],
                     UseSite{id, at, UseSite::Kind::ElseArg, static_cast<uint32_t>(s)});
             }
         }
@@ -68,9 +76,8 @@ const DefSite& DefUse::def(ValueId v) const {
 
 il::Type DefUse::type(ValueId v) const { return v < types_.size() ? types_[v] : il::Type::Void; }
 
-const std::vector<UseSite>& DefUse::uses(ValueId v) const {
-    static const std::vector<UseSite> kNone;
-    return v < uses_.size() ? uses_[v] : kNone;
+std::span<const UseSite> DefUse::uses(ValueId v) const {
+    return v < defs_.size() ? uses_[v] : std::span<const UseSite>{};
 }
 
 const il::Instruction* DefUse::defInst(const il::Function& fn, ValueId v) const {

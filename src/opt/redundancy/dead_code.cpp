@@ -237,7 +237,8 @@ public:
         for (size_t b = 0; b < fn.blocks.size(); ++b) {
             const il::Block& block = fn.blocks[b];
             if (block.handler != kNoBlock && block.handler < isHandler_.size()) isHandler_[block.handler] = 1;
-            in_[b] = cfg_.inEdges(static_cast<BlockId>(b));
+            const auto into = cfg_.inEdges(static_cast<BlockId>(b));
+            in_[b].assign(into.begin(), into.end());
             if (cfg_.reachable(static_cast<BlockId>(b))) ++live_;
             for (const il::BlockParam& p : block.params) {
                 if (p.id < paramOf_.size()) paramOf_[p.id] = static_cast<BlockId>(b);

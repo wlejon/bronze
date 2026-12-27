@@ -101,7 +101,7 @@ IndexFacts::IndexFacts(const il::Function& fn, const Cfg& cfg, const DomTree& do
             if (!nonNeg_[p]) continue;
             const DefSite& site = defs.def(p);
             bool keep = site.kind == DefSite::Kind::BlockParam;
-            for (const Edge& edge : keep ? cfg.inEdges(site.block) : std::vector<Edge>{}) {
+            for (const Edge& edge : keep ? cfg.inEdges(site.block) : std::span<const Edge>{}) {
                 if (!cfg.reachable(edge.from)) continue;
                 const std::vector<ValueId>& args = edgeArgs(fn, edge);
                 if (edge.kind == EdgeKind::Throw || site.index >= args.size() || !nonNegative(args[site.index])) {
