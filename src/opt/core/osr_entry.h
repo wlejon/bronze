@@ -58,8 +58,9 @@ std::vector<OsrCut> cutsAfterLoops(const il::Function& fn, BlockId header,
 
 /// `fn` with each cut made: the block returns a scope's record, which no
 /// value of the language is, of the cut's number times kOsrCutRawLimit plus its
-/// `raw`, and its values, boxed. What the
-/// function returns is dynamic then.
+/// `raw`, and its values, boxed. Its parent is null: a scope's is undefined or
+/// a scope, and so is that of the record a loop of outlineLoops returns when it
+/// is done. What the function returns is dynamic then.
 il::Function withCuts(const il::Function& fn, const std::vector<OsrCut>& cuts);
 
 /// `held` says how each value live into the header is to be carried, or

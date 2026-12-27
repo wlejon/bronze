@@ -52,4 +52,17 @@ const place = (e) => e.stack.split('\n')[1].trim().replace(/^at (?:(\w+) )?\(?.*
     console.log(out.join('\n'));
     await where([2]).catch((e) => console.log(place(e)));
     await [async (a) => { for (const v of a) if (v === 2) throw new Error('here'); }][0]([2]).catch((e) => console.log(place(e)));
+    // Hot, and with an arm long enough to be left to the frame: the loop's own end is not that arm's.
+    for (let k = 0; k < 6; k++) await unlike(20000);
+    console.log(await unlike(20000), await unlike(20000, 19999).catch((e) => e.message));
 })();
+async function unlike(n, at = -1) {
+    const a = new Float32Array(2 * n).fill(0.5), l = new Float32Array(n).fill(0.5), r = new Float32Array(n).fill(0.5);
+    let most = 0;
+    if (at >= 0) l[at] = 3;
+    for (let i = 0; i < n; i++) {
+        most = Math.max(most, l[i], r[i]);
+        if (a[2 * i] !== l[i]) throw new Error('at ' + i + ': ' + a[2 * i] + ', ' + a[2 * i + 1] + '; ' + l[i] + ', ' + r[i] + ' of ' + most);
+    }
+    return most;
+}

@@ -158,8 +158,8 @@ il::Function withCuts(const il::Function& fn, const std::vector<OsrCut>& cuts) {
         il::Block& b = f.blocks[cuts[k].block];
         b.handler = kNoBlock;
         std::vector<il::Instruction> to;
-        const ValueId none = make(to, il::Op::ConstUndefined, il::Type::Dynamic, {});
-        const ValueId record = make(to, il::Op::EnvCreate, il::Type::Dynamic, {none});
+        const ValueId cut = make(to, il::Op::ConstNull, il::Type::Dynamic, {});
+        const ValueId record = make(to, il::Op::EnvCreate, il::Type::Dynamic, {cut});
         to.back().immI32 = static_cast<int32_t>(cuts[k].values.size() + 1);
         const auto put = [&](uint32_t slot, ValueId v, il::Type type) {
             if (type != il::Type::Dynamic) {
