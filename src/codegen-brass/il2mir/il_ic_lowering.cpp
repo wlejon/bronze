@@ -23,6 +23,7 @@ alignas(16) const uint64_t kNotAnObject[4] = {};
 } // namespace
 
 IcSite PropertyLoweringHelper::ic_site_ref(Builder& b, uint32_t ic_index) {
+    if (shared_) return shared_->cache;
     if (ic_index >= ic_site_count_) return {};
     Value* table = b.build_func_addr(ic_table_sym_);
     if (module_delta_fn_) table = b.build_add(table, module_delta_fn_(b));
@@ -44,10 +45,12 @@ static_assert(BRONZE_ABI_IC_HOT_SHAPE_OFFSET == BRONZE_ABI_IC_SHAPE_OFFSET &&
               "a row reads as the first two words of way 0");
 
 Value* PropertyLoweringHelper::way0_shape(Builder& b, const IcSite& site) {
+    if (site.hot) return b.build_load(Type::i64(), site.hot, BRONZE_ABI_IC_HOT_SHAPE_OFFSET);
     return b.build_load(Type::i64(), site.base, hot_row_off(site) + BRONZE_ABI_IC_HOT_SHAPE_OFFSET);
 }
 
 Value* PropertyLoweringHelper::way0_slot_word(Builder& b, const IcSite& site) {
+    if (site.hot) return b.build_load(Type::i64(), site.hot, BRONZE_ABI_IC_HOT_SLOT_OFFSET);
     return b.build_load(Type::i64(), site.base, hot_row_off(site) + BRONZE_ABI_IC_HOT_SLOT_OFFSET);
 }
 
@@ -64,6 +67,7 @@ Value* PropertyLoweringHelper::ic_site(Builder& b, uint32_t ic_index) {
 // The runtime's id for the module's key constant `key_index`, read through
 // the module's key map; kNoKey passes through as itself.
 Value* PropertyLoweringHelper::runtime_key(Builder& b, uint32_t key_index) {
+    if (shared_ && shared_->key) return shared_->key;
     if (key_index == kNoKey) return b.build_iconst_i32(static_cast<int32_t>(key_index));
     Value* map_addr = b.build_func_addr(key_map_sym_);
     return b.build_load(Type::i32(), map_addr, static_cast<int32_t>(key_index * sizeof(uint32_t)));
@@ -401,7 +405,7 @@ void PropertyLoweringHelper::lower_prop_set_mono(Builder& b, Value* obj, uint32_
     b.position_at_end(bb_slow);
     slow_arm(b);
     b.build_call(stub_sym(is_length && imm < kDefineWriteMode ? kPropSetLengthStub : kPropSetStub), Type::void_type(),
-                 {obj, runtime_key(b, key_index), val, site_ptr(b, site), b.build_iconst_i32(static_cast<int32_t>(imm))});
+                 {obj, runtime_key(b, key_index), val, site_ptr(b, site), write_mode(b, imm)});
     b.build_br(bb_merge);
 
     // The store, then the barrier for a value that is not a Number (every

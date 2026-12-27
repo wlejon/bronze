@@ -23,15 +23,24 @@ class IlLowering;
 constexpr const char* kEnterCodeTrampoline = "__bronze_enter_code";
 void build_enter_code_trampoline(Function* fn);
 
+// A call's arguments as its caller has them staged, and their number (an
+// i32): a shared operation's (il_lowering_shared.cpp), which knows neither
+// the values nor, as a constant, how many.
+struct StagedArgs {
+    Value* argv = nullptr;
+    Value* argc = nullptr;
+};
+
 // `callee(this, ...args)`.
 Value* lower_call_dynamic_inline(IlLowering* lowering, Builder& b, Value* callee, Value* this_val,
-                                 const std::vector<Value*>& args);
+                                 const std::vector<Value*>& args, const StagedArgs* staged = nullptr);
 
 // `recv.key(...args)` through method site `site` (its words at
 // site.base + site.off), the helper bronze_call_method behind it. `key_index`
 // is the key's index into the module's key constants.
 Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, Value* key_id, uint32_t key_index,
-                                const std::vector<Value*>& args, uint32_t ic_index);
+                                const std::vector<Value*>& args, uint32_t ic_index,
+                                const StagedArgs* staged = nullptr);
 
 // `recv.apply(this_val, list)`, the list the first `count` (a boxed Number)
 // of `args` (il_op.h apply.args), through method site `ic_index`.

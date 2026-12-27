@@ -121,12 +121,14 @@ void applyTierPolicy(brass::runtime::FunctionDispatchTable& table, const std::st
         table.osr().set_threshold(24);
         table.pipeline().set_wait_for_optimized(true);
     }
-    if (!policy.skipped.empty()) {
+    // A shared operation is what code calls until it is optimized, and gets
+    // hot with it: its own optimized code would come as late, and make the
+    // code that no longer calls it wait.
+    table.pipeline().set_optimize_filter([&policy, entrySymbol](std::string_view name) {
+        if (name.starts_with(il2mir::kSharedOpPrefix)) return false;
         // The top level is named for its module once lowered.
-        table.pipeline().set_optimize_filter([&policy, entrySymbol](std::string_view name) {
-            return policy.mayOptimize(name == entrySymbol ? std::string_view("main") : name);
-        });
-    }
+        return policy.skipped.empty() || policy.mayOptimize(name == entrySymbol ? std::string_view("main") : name);
+    });
 }
 
 }  // namespace

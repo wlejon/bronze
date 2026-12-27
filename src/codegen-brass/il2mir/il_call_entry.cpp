@@ -74,11 +74,6 @@ Value* enter_code(IlLowering* lowering, Builder& b, Value* code, Value* env, Val
     return b.build_call_indirect(code, Type::i64(), {env, this_val, n, argv});
 }
 
-Value* enter_code(IlLowering* lowering, Builder& b, Value* code, Value* env, Value* this_val, uint32_t argc,
-                  Value* argv) {
-    return enter_code(lowering, b, code, env, this_val, b.build_iconst_i32(static_cast<int32_t>(argc)), argv);
-}
-
 // The callee test as branches: `callee` an object, its header a function's,
 // then `(flags word & mask) == realm | bits`, or with `native_argc` given, the
 // native form of a call (kNativeCallBits, arity <= argc) once that fails.
@@ -157,13 +152,19 @@ void build_enter_code_trampoline(Function* fn) {
 }
 
 Value* lower_call_dynamic_inline(IlLowering* lowering, Builder& b, Value* callee, Value* this_val,
-                                 const std::vector<Value*>& args) {
+                                 const std::vector<Value*>& args, const StagedArgs* staged) {
     const uint32_t argc = static_cast<uint32_t>(args.size());
-    Value* argv = lowering->stage_argv(b, args);
+    Value* argv = staged ? staged->argv : lowering->stage_argv(b, args);
+    const auto count = [&] { return staged ? staged->argc : b.build_iconst_i32(static_cast<int32_t>(argc)); };
+    if (!staged) {
+        if (Value* called = lowering->call_shared(b, SharedOp::CallDynamic, {callee, this_val}, {.args = {argv, argc}})) {
+            return called;
+        }
+    }
     if (lowering->prop_lowering().cold_code()) {
         lowering->prop_lowering().slow_arm(b);
         return b.build_call("bronze_call_dynamic_n", Type::i64(),
-                            {callee, this_val, b.build_iconst_i32(static_cast<int32_t>(argc)), argv});
+                            {callee, this_val, count(), argv});
     }
     const std::string p = prefix_of(b, "call");
     BasicBlock* cur = b.current_block();
@@ -173,13 +174,13 @@ Value* lower_call_dynamic_inline(IlLowering* lowering, Builder& b, Value* callee
     slow->set_cold();
 
     b.position_at_end(cur);
-    Value* fn = function_entry_test(b, callee, kCallMask, kCallBits, slow, b.build_iconst_i32(static_cast<int32_t>(argc)));
-    b.build_br(merge, {enter_function(lowering, b, fn, this_val, argc, argv)});
+    Value* fn = function_entry_test(b, callee, kCallMask, kCallBits, slow, count());
+    b.build_br(merge, {enter_function(lowering, b, fn, this_val, count(), argv)});
 
     b.position_at_end(slow);
     lowering->prop_lowering().slow_arm(b);
     b.build_br(merge, {b.build_call("bronze_call_dynamic_n", Type::i64(),
-                                    {callee, this_val, b.build_iconst_i32(static_cast<int32_t>(argc)), argv})});
+                                    {callee, this_val, count(), argv})});
     b.position_at_end(merge);
     return result;
 }
@@ -233,10 +234,20 @@ constexpr uint64_t kFunctionShapeLatch = (uint64_t{BRONZE_ABI_OBJ_SHAPE_OFFSET} 
 }  // namespace
 
 Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, Value* key_id, uint32_t key_index,
-                                const std::vector<Value*>& args, uint32_t ic_index) {
+                                const std::vector<Value*>& args, uint32_t ic_index, const StagedArgs* staged) {
     PropertyLoweringHelper& pl = lowering->prop_lowering();
     const IcSite site = pl.ic_site_ref(b, ic_index);
     const uint32_t argc = static_cast<uint32_t>(args.size());
+    const auto count = [&] { return staged ? staged->argc : b.build_iconst_i32(static_cast<int32_t>(argc)); };
+    const auto stage = [&] { return staged ? staged->argv : lowering->stage_argv(b, args); };
+    const ArrayMethod array_method = array_method_of(lowering, key_index, argc);
+    if (!staged && array_method == ArrayMethod::None && lowering->shares_operations()) {
+        Value* argv = lowering->stage_argv(b, args);
+        if (Value* called = lowering->call_shared(b, SharedOp::MethodCall, {recv},
+                                                  {.ic_index = ic_index, .key_index = key_index, .args = {argv, argc}})) {
+            return called;
+        }
+    }
     if (lowering->prop_lowering().cold_code()) {
         pl.slow_arm(b);
         Value* argv = lowering->stage_argv(b, args);
@@ -256,7 +267,6 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
     helper->set_cold();
     auto word = [&](int32_t w) { return b.build_load(Type::i64(), site.base, site.off + w * kWord); };
 
-    const ArrayMethod array_method = array_method_of(lowering, key_index, argc);
     BasicBlock* not_obj = array_method == ArrayMethod::CharCodeAt ? b.append_block(p + "_notobj") : helper;
 
     b.position_at_end(cur);
@@ -440,7 +450,7 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
     b.position_at_end(direct);
     Value* arity_word = word(BRONZE_ABI_METHOD_IC_ARITY_WORD);
     Value* entry_ok = b.build_ule(b.build_xor(arity_word, imm(b, static_cast<int64_t>(BRONZE_ABI_METHOD_IC_DIRECT_ENTRY_BIT))),
-                                  imm(b, argc));
+                                  staged ? b.build_zext_i64(staged->argc) : imm(b, argc));
     Value* epoch_ok = b.build_eq(word(BRONZE_ABI_METHOD_IC_EPOCH_WORD),
                                  b.build_load(Type::i64(), tls(b), BRONZE_TLS_PROTO_EPOCH_OFF));
     BasicBlock* enter = b.append_block(p + "_enter");
@@ -450,8 +460,8 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
     {
         Value* code = b.build_load(Type::ptr(), site.base, site.off + BRONZE_ABI_METHOD_IC_CODE_WORD * kWord);
         Value* env = word(BRONZE_ABI_METHOD_IC_ENV_WORD);
-        Value* enter_argv = lowering->stage_argv(b, args);
-        b.build_br(merge, {enter_code(lowering, b, code, env, recv, argc, enter_argv)});
+        Value* enter_argv = stage();
+        b.build_br(merge, {enter_code(lowering, b, code, env, recv, count(), enter_argv)});
     }
 
     // Re-read at every call: receivers of one shape may hold different
@@ -462,17 +472,16 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
     {
         Value* slot_word = b.build_sub(b.build_lshr(arity_word, imm(b, BRONZE_ABI_METHOD_IC_SLOT_SHIFT)), imm(b, 1));
         Value* callee = pl.load_slot_br(b, ptr, slot_word);
-        Value* fn = function_entry_test(b, callee, kCallMask, kCallBits, helper,
-                                        b.build_iconst_i32(static_cast<int32_t>(argc)));
-        Value* slot_argv = lowering->stage_argv(b, args);
-        b.build_br(merge, {enter_function(lowering, b, fn, recv, argc, slot_argv)});
+        Value* fn = function_entry_test(b, callee, kCallMask, kCallBits, helper, count());
+        Value* slot_argv = stage();
+        b.build_br(merge, {enter_function(lowering, b, fn, recv, count(), slot_argv)});
     }
 
     b.position_at_end(helper);
     pl.slow_arm(b);
-    Value* helper_argv = lowering->stage_argv(b, args);
+    Value* helper_argv = stage();
     b.build_br(merge, {b.build_call(lowering->module_sym(kMethodCallStub), Type::i64(),
-                                    {recv, key_id, b.build_iconst_i32(static_cast<int32_t>(argc)), helper_argv,
+                                    {recv, key_id, count(), helper_argv,
                                      pl.site_ptr(b, site)})});
     b.position_at_end(merge);
     return result;

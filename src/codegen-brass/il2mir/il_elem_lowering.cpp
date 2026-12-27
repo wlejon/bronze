@@ -105,12 +105,23 @@ void mark_view_arm(PropertyLoweringHelper& prop, Builder& b, Value* ptr, Value* 
 
 }  // namespace
 
-Value* PropertyLoweringHelper::elem_cell(Builder& b) {
-    if (elem_cell_sites_ == nullptr || !elem_cells_base_fn_ || slow_sites_.empty()) return nullptr;
+bool PropertyLoweringHelper::elem_cell_number(uint32_t& number) const {
+    if (elem_cell_sites_ == nullptr || !elem_cells_base_fn_ || slow_sites_.empty()) return false;
     const auto it = std::lower_bound(elem_cell_sites_->begin(), elem_cell_sites_->end(), slow_sites_[0]);
-    if (it == elem_cell_sites_->end() || *it != slow_sites_[0]) return nullptr;
-    const int64_t at = static_cast<int64_t>(it - elem_cell_sites_->begin()) * kElemCellBytes;
-    return b.build_add(elem_cells_base_fn_(b), iconst(b, static_cast<uint64_t>(at)));
+    if (it == elem_cell_sites_->end() || *it != slow_sites_[0]) return false;
+    number = static_cast<uint32_t>(it - elem_cell_sites_->begin());
+    return true;
+}
+
+Value* PropertyLoweringHelper::elem_cell_at(Builder& b, Value* number) {
+    return b.build_add(elem_cells_base_fn_(b), b.build_mul(b.build_zext_i64(number), iconst(b, kElemCellBytes)));
+}
+
+Value* PropertyLoweringHelper::elem_cell(Builder& b) {
+    if (shared_) return shared_->cell;
+    uint32_t number = 0;
+    if (!elem_cell_number(number)) return nullptr;
+    return b.build_add(elem_cells_base_fn_(b), iconst(b, uint64_t{number} * kElemCellBytes));
 }
 
 // An element key as the Value the helpers take: an i32 is an int32 Number, an
@@ -336,7 +347,7 @@ void PropertyLoweringHelper::lower_elem_set(Builder& b, Value* obj, Value* index
             b.build_call("bronze_elem_define", Type::void_type(), {obj, key, val});
         } else {
             b.build_call("bronze_elem_set", Type::void_type(),
-                         {obj, key, val, b.build_iconst_i32(static_cast<int32_t>(strict))});
+                         {obj, key, val, write_mode(b, strict)});
         }
         return;
     }
@@ -447,7 +458,7 @@ void PropertyLoweringHelper::lower_elem_set(Builder& b, Value* obj, Value* index
             lower_view_set_fast(b, obj, ptr, ei.idx, index, val, strict, bb_done, prefix);
         } else {
             b.build_call(stub_sym(kViewSetStub), Type::void_type(),
-                         {obj, ei.idx, boxed_elem_key(b, index), val, b.build_iconst_i32(static_cast<int32_t>(strict))});
+                         {obj, ei.idx, boxed_elem_key(b, index), val, write_mode(b, strict)});
             b.build_br(bb_done);
         }
     }
@@ -459,7 +470,7 @@ void PropertyLoweringHelper::lower_elem_set(Builder& b, Value* obj, Value* index
         b.build_call("bronze_elem_define", Type::void_type(), {obj, key, val});
     } else {
         b.build_call("bronze_elem_set", Type::void_type(),
-                     {obj, key, val, b.build_iconst_i32(static_cast<int32_t>(strict))});
+                     {obj, key, val, write_mode(b, strict)});
     }
     b.build_br(bb_done);
 

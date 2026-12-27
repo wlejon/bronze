@@ -22,6 +22,23 @@ Type lower_type(BronzeType t);
 Type lower_abi_type(BronzeType t);
 class IlLowering;
 
+// The operations with a shared form (il_lowering_shared.cpp).
+enum class SharedOp : uint8_t {
+    PropGet, LengthGet, PropSet, ElemGet, ElemSet, Add, Sub, Mul, Div, Truthy, StrictEq, CallDynamic, MethodCall, Count
+};
+
+// What a shared operation's site gives it beside its operands, of what the
+// operation takes (il_lowering_shared.cpp SharedSpec).
+struct SharedArgs {
+    uint32_t ic_index = UINT32_MAX;
+    uint32_t key_index = 0;
+    uint32_t mode = 0;  // a write's
+    struct {
+        Value* argv = nullptr;  // staged
+        uint32_t argc = 0;
+    } args;
+};
+
 // Whether `op` is one of the speculated function's low-level forms
 // (il_lowering_spec.cpp).
 bool is_spec_il_op(BronzeOp op);
@@ -74,6 +91,19 @@ public:
     // address, or 0 for no arguments.
     Value* stage_argv(Builder& b, const std::vector<Value*>& args);
     PropertyLoweringHelper& prop_lowering() { return prop_lowering_; }
+    // The instruction being lowered as a call of its shared form, or null
+    // where it is to be lowered inline (a write, which has no result, answers
+    // its first operand).
+    Value* call_shared(Builder& b, SharedOp op, std::initializer_list<Value*> operands, const SharedArgs& site = {});
+    // Whether this module has shared operations.
+    bool shares_operations() const;
+    // `+ - * /` on two Values, shared or inline.
+    Value* dynamic_arith(Builder& b, BronzeOp op, Value* lhs, Value* rhs);
+    // `obj[index]`, shared or inline.
+    Value* elem_get(Builder& b, Value* obj, Value* index);
+    // `obj[index] = val`, and `===` on two Values, likewise.
+    void elem_set(Builder& b, Value* obj, Value* index, Value* val, uint32_t mode);
+    Value* dynamic_strict_eq(Builder& b, Value* lhs, Value* rhs);
     // Whether the instruction being lowered is in a block with a handler,
     // where a call must be one route_exception_edges can make an invoke of.
     bool in_protected_block() const { return in_protected_block_; }
@@ -237,12 +267,21 @@ private:
     struct LazyBody {
         size_t index = 0;
         bool wrapper = false;
+        // Set: the body of a shared operation, and neither of the above.
+        SharedOp shared = SharedOp::Count;
         bool built = false;
         std::string first_text;
     };
     std::unordered_map<const Function*, LazyBody> lazy_bodies_;
     // Builds `fn`'s body (entry `lazy` of lazy_bodies_), first or again.
     bool build_provided_body(Function& fn, LazyBody& lazy);
+    // Shared operations (il_lowering_shared.cpp): their functions made lazy
+    // ones, and one's body.
+    void declare_shared_ops(Module& mod);
+    bool build_shared_body(Function& fn, SharedOp op);
+    // The address of slow-site word `index`, a shared operation's its own.
+    // `armed` tells the harvest that the word is counted.
+    Value* slow_word(Builder& b, uint32_t index, bool armed);
     // Whether the entry can live in its own arena and be released: one
     // starting or suspending no coroutine (brass lowers those once, over the
     // module as it starts).

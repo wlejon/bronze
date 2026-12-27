@@ -21,7 +21,21 @@ struct IcSite {
     // The site's number: its packed way-0 row (bronze_abi_layout.h, "the HOT
     // array") is at index * BRONZE_ABI_IC_HOT_ENTRY_SIZE in the hot table.
     uint32_t index = 0;
+    // That row's address, where the number is no constant (SharedSite).
+    Value* hot = nullptr;
     explicit operator bool() const noexcept { return base != nullptr; }
+};
+
+// The site of a shared operation (il_lowering_shared.cpp), whose one body
+// serves every site of the module: addresses made from the numbers it is
+// called with, in place of the constants a site's own code has.
+struct SharedSite {
+    Value* words = nullptr;  // the slow site's words, kSlowSiteArms of them
+    Value* key = nullptr;    // the runtime's id of the key constant
+    Value* cell = nullptr;   // the element cell
+    IcSite cache;            // the inline cache
+    Value* mode = nullptr;   // a write's mode (an i32)
+    uint32_t armed = 0;      // the words written, a bit each, as they are lowered
 };
 
 class PropertyLoweringHelper {
@@ -97,6 +111,11 @@ public:
     // site of its own: where evidence that costs more than a store on the
     // fast path (shape and callee turns, operand kinds) is kept.
     [[nodiscard]] bool evidence_marked() const noexcept { return shape_turn_fn_ && arms_marked(); }
+    // The one slow site of the instruction being lowered (arms_marked).
+    [[nodiscard]] uint32_t slow_site() const noexcept { return slow_sites_[0]; }
+    // Set while a shared operation's body is lowered: its slow site is 0.
+    void set_shared_site(SharedSite* site) noexcept { shared_ = site; }
+    [[nodiscard]] SharedSite* shared_site() const noexcept { return shared_; }
 
     // THE ELEMENT CELLS (codegen-brass/elem_cells.h): `sites` is the sorted
     // slow sites of the module's computed reads, `base` the address of the
@@ -107,6 +126,10 @@ public:
         elem_cells_base_fn_ = std::move(base);
     }
     Value* elem_cell(Builder& b);
+    // That cell's number in the table, when it has one, and the address of
+    // cell `number` (an i32).
+    bool elem_cell_number(uint32_t& number) const;
+    Value* elem_cell_at(Builder& b, Value* number);
 
     // With per-thread module data (TranslatorOptions::per_thread_module_data)
     // the table's address is the symbol plus the calling thread's delta,
@@ -126,6 +149,10 @@ public:
     // The runtime's id for key constant `key_index` (read through the
     // module's key map), or kNoKey as itself.
     Value* runtime_key(Builder& b, uint32_t key_index);
+    // A write's mode as the helpers take it.
+    Value* write_mode(Builder& b, uint32_t mode) {
+        return shared_ && shared_->mode ? shared_->mode : b.build_iconst_i32(static_cast<int32_t>(mode));
+    }
 
     // `bronze_prop_get` on key constant `key_index`, through the site (a
     // null site: no cache).
@@ -298,6 +325,10 @@ private:
     const std::vector<uint32_t>* elem_cell_sites_ = nullptr;
     std::function<Value*(Builder&)> elem_cells_base_fn_;
     std::function<void(Builder&, uint32_t, Value*)> shape_turn_fn_;
+    SharedSite* shared_ = nullptr;
 };
+
+// An element key as the Value the helpers take.
+Value* boxed_elem_key(Builder& b, Value* index);
 
 } // namespace il2mir

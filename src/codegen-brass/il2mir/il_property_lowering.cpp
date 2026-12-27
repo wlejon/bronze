@@ -98,7 +98,13 @@ bool lower_property_instruction(
             const IcSite site = prop_lowering.ic_site_ref(b, inst_ast.ic_index);
             // A cold body's read is the helper alone (cold_code).
             const bool cold = prop_lowering.cold_code();
-            if (site && length_key(lowering, inst_ast.index) && !cold) {
+            const bool named_length = length_key(lowering, inst_ast.index);
+            if (site && !prototype_key(lowering, inst_ast.index) &&
+                (res_val = lowering->call_shared(b, named_length ? SharedOp::LengthGet : SharedOp::PropGet, {obj_val},
+                                                 {.ic_index = inst_ast.ic_index, .key_index = inst_ast.index}))) {
+                return true;
+            }
+            if (site && named_length && !cold) {
                 res_val = prop_lowering.lower_length_get(b, obj_val, inst_ast.index, site);
             } else if (site && prototype_key(lowering, inst_ast.index) && !cold) {
                 res_val = prop_lowering.lower_prototype_get(b, obj_val, inst_ast.index, site);
@@ -132,6 +138,11 @@ bool lower_property_instruction(
             if (int32_t k = 0; strict == kLiteralElementWriteMode && index_key(lowering, inst_ast.index, k)) {
                 prop_lowering.lower_literal_element(b, obj_val, k, inst_ast.index, val,
                                                     site ? prop_lowering.site_ptr(b, site) : nullptr);
+                return true;
+            }
+            if (site && !length_key(lowering, inst_ast.index) &&
+                lowering->call_shared(b, SharedOp::PropSet, {obj_val, val},
+                                      {.ic_index = inst_ast.ic_index, .key_index = inst_ast.index, .mode = strict})) {
                 return true;
             }
             if (site && prop_lowering.inline_sets() && inst_ast.index != PropertyLoweringHelper::kNoKey && !prop_lowering.cold_code()) {
@@ -202,7 +213,7 @@ bool lower_property_instruction(
             Value* obj_val = ensure_type(get_opd(0), Type::i64());
             Value* idx_val = get_opd(1);
             if (!idx_val) return false;
-            res_val = prop_lowering.lower_elem_get(b, obj_val, idx_val);
+            res_val = lowering->elem_get(b, obj_val, idx_val);
             return true;
         }
 
@@ -211,7 +222,7 @@ bool lower_property_instruction(
             Value* idx_val = get_opd(1);
             if (!idx_val) return false;
             Value* val = ensure_type(get_opd(2), Type::i64());
-            prop_lowering.lower_elem_set(b, obj_val, idx_val, val, inst_ast.index);
+            lowering->elem_set(b, obj_val, idx_val, val, inst_ast.index);
             return true;
         }
 

@@ -535,6 +535,7 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
     if (!options_.lazy_bodies && options_.build_threads != 1 && ast.functions.size() >= 64) {
         if (!lower_functions_parallel(ast, *mod)) return nullptr;
     } else if (options_.lazy_bodies) {
+        declare_shared_ops(*mod);
         std::vector<size_t> eager_indices;
         size_t eager_blocks = 0;
         for (size_t i = 0; i < ast.functions.size(); ++i) {

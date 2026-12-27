@@ -65,6 +65,7 @@ add_library(bronze_codegen_brass STATIC
     il2mir/il_lowering_loc.cpp
     il2mir/il_lowering_inst.cpp
     il2mir/il_lowering_lazy.cpp
+    il2mir/il_lowering_shared.cpp
     il2mir/il_lowering_cold.cpp
     il2mir/il_lowering_ops.cpp
     il2mir/il_lowering_dynamic.cpp

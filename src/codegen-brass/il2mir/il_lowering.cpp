@@ -840,8 +840,13 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
                                                        : get_args(br.target, true_bb);
             std::vector<Value*> false_args = fused_swap ? get_args(br.target, true_bb)
                                                         : get_args(br.else_target, false_bb);
-            lower_dynamic_truthy_branch(b, ensure_type(raw_val, Type::i64(), b),
-                                        on_true, true_args, on_false, false_args, &prop_lowering_);
+            Value* bits = ensure_type(raw_val, Type::i64(), b);
+            if (Value* truthy = call_shared(b, SharedOp::Truthy, {bits})) {
+                b.build_br_if(truthy, on_true, Span<Value* const>(true_args.data(), true_args.size()), on_false,
+                              Span<Value* const>(false_args.data(), false_args.size()));
+            } else {
+                lower_dynamic_truthy_branch(b, bits, on_true, true_args, on_false, false_args, &prop_lowering_);
+            }
         }
         note_protected_blocks(fn, bb, first_new_block, blk_ast.handler_id);
         il_end_slot_keys[order_idx] = current_slot_keys_;

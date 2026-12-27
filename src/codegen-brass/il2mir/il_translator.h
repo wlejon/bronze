@@ -23,6 +23,9 @@ struct RangeAnalysisStats;
 
 namespace il2mir {
 
+// What the name of every shared operation (il_lowering_shared.cpp) starts with.
+inline constexpr std::string_view kSharedOpPrefix = "__bronze_shared_";
+
 // The ARMED bitmap of an image whose code counts its slow sites (one bit per
 // site lowering gave a counter: TranslatorOptions::slow_armed), laid out
 // before the counters, where a harvest reads it. Lowering may run on several

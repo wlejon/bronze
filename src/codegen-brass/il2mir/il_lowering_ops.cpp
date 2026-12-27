@@ -438,7 +438,7 @@ bool lower_ops_instruction(
             } else if (res_type == Type::i64()) {
                 op0 = lowering->ensure_type(op0, Type::i64(), b);
                 op1 = lowering->ensure_type(op1, Type::i64(), b);
-                res_val = lower_dynamic_arith(lowering->prop_lowering(), b, BronzeOp::Add, op0, op1, "bronze_dynamic_add");
+                res_val = lowering->dynamic_arith(b, BronzeOp::Add, op0, op1);
             } else {
                 op0 = lowering->ensure_type(op0, Type::i32(), b);
                 op1 = lowering->ensure_type(op1, Type::i32(), b);
@@ -462,10 +462,7 @@ bool lower_ops_instruction(
                                                   "bronze_dynamic_pow", b.build_bitcast_i64_f64(b.build_fconst_f64(1.0)));
                     return true;
                 }
-                const char* fn_name = (inst_ast.op == BronzeOp::Sub) ? "bronze_dynamic_sub" :
-                                      (inst_ast.op == BronzeOp::Mul) ? "bronze_dynamic_mul" :
-                                                                       "bronze_dynamic_div";
-                res_val = lower_dynamic_arith(lowering->prop_lowering(), b, inst_ast.op, op0, op1, fn_name);
+                res_val = lowering->dynamic_arith(b, inst_ast.op, op0, op1);
             } else if (res_type == Type::f64()) {
                 op0 = lowering->ensure_type(op0, Type::f64(), b);
                 op1 = lowering->ensure_type(op1, Type::f64(), b);
@@ -683,7 +680,7 @@ bool lower_ops_instruction(
                         res_val = lower_interned_string_strict_eq(b, str0 ? op1 : op0, str0 ? op0 : op1);
                     }
                 } else {
-                    res_val = lower_dynamic_strict_eq(b, op0, op1, &lowering->prop_lowering());
+                    res_val = lowering->dynamic_strict_eq(b, op0, op1);
                 }
             }
             if (lowering) lowering->note_boolean(res_val);

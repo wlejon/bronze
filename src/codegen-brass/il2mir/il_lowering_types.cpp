@@ -88,10 +88,7 @@ IlLowering::IlLowering(TranslatorOptions options, DiagnosticReporter* diag)
     prop_lowering_.set_use_module_stubs(!options_.companion && !options_.skip_module_stubs);
     if (options.count_slow_sites && options.slow_site_count != 0) {
         prop_lowering_.set_slow_count_fn([this](Builder& b, uint32_t index) {
-            // Lowering may run on several threads.
-            if (options_.slow_armed) options_.slow_armed->mark(index);
-            Value* at = b.build_add(module_data_addr(b, "__bronze_ic_table"),
-                                    b.build_iconst_i64(ic_slow_count_offset(index, options_.slow_site_count)));
+            Value* at = slow_word(b, index, /*armed=*/true);
             Value* n = with_alias_class(b.build_load(Type::i64(), at, 0), kSlowCountAliasClass);
             with_alias_class(b.build_store(Type::i64(), at, 0, b.build_add(n, b.build_iconst_i64(1))),
                              kSlowCountAliasClass);
@@ -99,14 +96,8 @@ IlLowering::IlLowering(TranslatorOptions options, DiagnosticReporter* diag)
     }
     if (options.cache_evidence && options.slow_site_count != 0) {
         prop_lowering_.set_shape_turn_fn([this](Builder& b, uint32_t site, Value* keyed) {
-            const uint32_t index = site + kShapeTurnArm;
-            if (options_.slow_armed) options_.slow_armed->mark(index);
-            const auto word = [&](uint32_t arm) {
-                return b.build_add(module_data_addr(b, "__bronze_ic_table"),
-                                   b.build_iconst_i64(ic_slow_count_offset(site + arm, options_.slow_site_count)));
-            };
-            Value* last_at = word(kLastShapeArm);
-            Value* turns_at = word(kShapeTurnArm);
+            Value* last_at = slow_word(b, site + kLastShapeArm, /*armed=*/false);
+            Value* turns_at = slow_word(b, site + kShapeTurnArm, /*armed=*/true);
             Value* now = b.build_or(keyed, b.build_iconst_i64(INT64_MIN));
             Value* last = with_alias_class(b.build_load(Type::i64(), last_at, 0), kSlowCountAliasClass);
             Value* n = with_alias_class(b.build_load(Type::i64(), turns_at, 0), kSlowCountAliasClass);
@@ -120,9 +111,7 @@ IlLowering::IlLowering(TranslatorOptions options, DiagnosticReporter* diag)
     // arm (arm_count) adds one.
     if (options.count_slow_sites && options.slow_site_count != 0) {
         prop_lowering_.set_arm_mark_fn([this](Builder& b, uint32_t index, bool count) {
-            if (options_.slow_armed) options_.slow_armed->mark(index);
-            Value* at = b.build_add(module_data_addr(b, "__bronze_ic_table"),
-                                    b.build_iconst_i64(ic_slow_count_offset(index, options_.slow_site_count)));
+            Value* at = slow_word(b, index, /*armed=*/true);
             Value* now = b.build_iconst_i64(1);
             if (count) {
                 now = b.build_add(with_alias_class(b.build_load(Type::i64(), at, 0), kSlowCountAliasClass), now);
@@ -130,6 +119,17 @@ IlLowering::IlLowering(TranslatorOptions options, DiagnosticReporter* diag)
             with_alias_class(b.build_store(Type::i64(), at, 0, now), kSlowCountAliasClass);
         });
     }
+}
+
+Value* IlLowering::slow_word(Builder& b, uint32_t index, bool armed) {
+    if (SharedSite* shared = prop_lowering_.shared_site()) {
+        if (armed) shared->armed |= 1u << index;
+        return b.build_add(shared->words, b.build_iconst_i64(static_cast<int64_t>(index) * 8));
+    }
+    // Lowering may run on several threads.
+    if (armed && options_.slow_armed) options_.slow_armed->mark(index);
+    return b.build_add(module_data_addr(b, "__bronze_ic_table"),
+                       b.build_iconst_i64(ic_slow_count_offset(index, options_.slow_site_count)));
 }
 
 Value* IlLowering::ensure_type(Value* val, Type target_type, Builder& b) {

@@ -654,7 +654,9 @@ bool IlLowering::lower_instruction(
                 Value* number = b.build_bitcast_f64_i64(ensure_type(op0, Type::i64(), b));
                 res_val = b.build_trunc_i32(b.build_fptosi_i64(number));
             } else if (inst_ast.result_type == BronzeType::Bool) {
-                res_val = lower_dynamic_truthy(b, ensure_type(op0, Type::i64(), b), &prop_lowering_);
+                Value* bits = ensure_type(op0, Type::i64(), b);
+                res_val = call_shared(b, SharedOp::Truthy, {bits});
+                if (!res_val) res_val = lower_dynamic_truthy(b, bits, &prop_lowering_);
                 note_boolean(res_val);
             } else if (inst_ast.result_type == BronzeType::Str) {
                 Value* i_val = ensure_type(op0, Type::i64(), b);
