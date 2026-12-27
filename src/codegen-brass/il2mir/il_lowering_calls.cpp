@@ -39,7 +39,7 @@ bool is_call_il_op(BronzeOp op) {
 // super call past the fixed-arity helpers. Nested calls cannot overlap: an
 // argument is a value already computed by the time its call stores it, and
 // the stores happen right before the call.
-uint32_t argv_block_words(const IlLowering* /*lowering*/, const BronzeFunction& fn_ast) {
+uint32_t argv_block_words(const IlLowering* lowering, const BronzeFunction& fn_ast) {
     uint32_t widest = 0;
     for (const auto& blk : fn_ast.blocks) {
         for (const auto& inst : blk.instructions) {
@@ -55,6 +55,11 @@ uint32_t argv_block_words(const IlLowering* /*lowering*/, const BronzeFunction& 
             // object.literal's slow path stages its values and their keys.
             if (inst.op == BronzeOp::ObjectLiteral) {
                 widest = std::max<uint32_t>(widest, static_cast<uint32_t>(2 * inst.operands.size()));
+            }
+            // The first tiers' array literal is a call (il_lowering_literal.cpp).
+            if (inst.op == BronzeOp::ArrayLiteral && lowering->shares_operations() &&
+                inst.operands.size() <= kStagedArrayLiteralMax) {
+                widest = std::max<uint32_t>(widest, static_cast<uint32_t>(inst.operands.size()));
             }
             // multi-arg array.push stages its pushed values on the slow path.
             if (inst.op == BronzeOp::ArrayPush && inst.operands.size() > 2) {

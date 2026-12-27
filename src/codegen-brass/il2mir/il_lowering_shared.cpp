@@ -65,6 +65,11 @@ const SharedSpec& spec_of(SharedOp op) {
         {"__bronze_shared_strict_eq", 2, 0, arms({0, 1, 2, 3, 4, 5, 6}), Type::i32()},
         {"__bronze_shared_call", 2, kArgs, kNamed},
         {"__bronze_shared_method_call", 1, kCache | kArgs, kNamed},
+        {"__bronze_shared_construct", 1, kArgs, kNamed | arms({kAllocCountArm, kAllocTenuredArm})},
+        // The literal's number, its inline slots (0 for the default root) and
+        // its positions of double slots; the arguments are its values and
+        // then its key constants, two to a word.
+        {"__bronze_shared_object_literal", 3, kArgs, arms({kAllocCountArm, kAllocTenuredArm})},
     };
     static_assert(std::size(specs) == static_cast<size_t>(SharedOp::Count));
     return specs[static_cast<size_t>(op)];
@@ -193,7 +198,14 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
     };
     Value* table = module_data_addr(b, "__bronze_ic_table");
     SharedSite shared;
-    shared.words = at(table, ic_slow_count_offset(0, options_.slow_site_count), params[next++], sizeof(uint64_t));
+    const auto words_in = [&](Value* base) {
+        return at(base, ic_slow_count_offset(0, options_.slow_site_count), params[spec.operands], sizeof(uint64_t));
+    };
+    ++next;
+    shared.words = words_in(table);
+    if (op == SharedOp::Construct || op == SharedOp::ObjectLiteral) {
+        shared.image_words = words_in(b.build_func_addr(module_sym("__bronze_ic_table")));
+    }
     IcSite& site = shared.cache;
     if (spec.takes & kCache) {
         Value* number = params[next++];
@@ -227,6 +239,10 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
         case SharedOp::MethodCall:
             result = lower_method_call_inline(this, b, params[0], shared.key, PropertyLoweringHelper::kNoKey, {}, 0,
                                               &staged);
+            break;
+        case SharedOp::Construct: result = lower_construct_inline(this, b, params[0], {}, 0, &staged); break;
+        case SharedOp::ObjectLiteral:
+            result = shared_object_literal_body(b, params[0], params[1], params[2], staged.argv, staged.argc);
             break;
         case SharedOp::ElemGet: result = prop_lowering_.lower_elem_get(b, params[0], params[1]); break;
         case SharedOp::Add: result = arith(BronzeOp::Add); break;

@@ -280,6 +280,7 @@ int staged_value_buffer_arg_index(std::string_view sym) {
         return 3;
     }
     if (sym == "bronze_construct") return 2;
+    if (sym == "bronze_array_literal") return 1;
     constexpr std::string_view kMethodStub = "__bronze_method_call_stub";
     if (sym.size() >= kMethodStub.size() && sym.substr(0, kMethodStub.size()) == kMethodStub) {
         return 3;

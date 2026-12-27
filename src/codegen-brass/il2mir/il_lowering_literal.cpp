@@ -21,6 +21,7 @@
 
 #include "il_abi.h"
 #include "il_lowering.h"
+#include "il_lowering_calls.h"
 #include "il_lowering_ops.h"
 
 namespace il2mir {
@@ -32,6 +33,10 @@ constexpr uint64_t kObjectTagBits = uint64_t{BRONZE_ABI_TAG_OBJECT} << 48;
 constexpr uint64_t kRealmMask = ~uint64_t{0} << BRONZE_ABI_FN_REALM_SHIFT;
 constexpr int kVetShift = (BRONZE_ABI_FN_CTOR_VETTED_OFFSET - BRONZE_ABI_FN_FLAGS_WORD_OFFSET) * 8;
 
+// The longest object literal that is shared: its body stores the values with
+// no loop, as nothing knows of the object yet where a loop's poll may collect.
+constexpr uint32_t kSharedLiteralMax = 16;
+
 Value* tls_block(Builder& b) {
     Module* mod = b.current_block()->parent()->parent();
     return (mod && mod->pinned_tls_register()) ? b.build_pinned_tls_read()
@@ -39,6 +44,144 @@ Value* tls_block(Builder& b) {
 }
 
 }  // namespace
+
+bool IlLowering::has_pretenure_site(uint32_t site) const {
+    const std::vector<uint32_t>& sites = options_.pretenure_sites;
+    return site != BronzeInstruction::kNoSlowSite && std::binary_search(sites.begin(), sites.end(), site);
+}
+
+bool IlLowering::is_number_slot_key(uint32_t key) const {
+    const std::vector<uint32_t>& keys = options_.number_slot_keys;
+    return std::find(keys.begin(), keys.end(), key) != keys.end();
+}
+
+Value* IlLowering::shared_object_literal(Builder& b, const BronzeInstruction& inst, uint32_t inline_slots,
+                                         const std::vector<Value*>& values) {
+    const std::vector<uint32_t>& keys = options_.object_literals[inst.imm_i64].keys;
+    const size_t n = values.size();
+    if (!shares_operations() || !prop_lowering_.evidence_marked() || prop_lowering_.cold_code() || n == 0 ||
+        n > kSharedLiteralMax || has_pretenure_site(inst.slow_site)) {
+        return nullptr;
+    }
+    uint64_t numbers = 0;
+    std::vector<Value*> staged = values;
+    for (size_t i = 0; i < n; ++i) {
+        if (is_number_slot_key(keys[i])) numbers |= uint64_t{1} << i;
+        const uint64_t pair = keys[i] | (i + 1 < n ? uint64_t{keys[i + 1]} << 32 : 0);
+        if (i % 2 == 0) staged.push_back(b.build_iconst_i64(static_cast<int64_t>(pair)));
+    }
+    return call_shared(b, SharedOp::ObjectLiteral,
+                       {b.build_iconst_i64(inst.imm_i64), b.build_iconst_i64(inline_slots),
+                        b.build_iconst_i64(static_cast<int64_t>(numbers))},
+                       {.args = {stage_argv(b, staged), static_cast<uint32_t>(n)}});
+}
+
+// il_lowering_literal.cpp's object.literal with the literal's numbers as
+// values: `count` of them at `argv`, the key constants behind them.
+Value* IlLowering::shared_object_literal_body(Builder& b, Value* literal, Value* inline_slots, Value* numbers,
+                                              Value* argv, Value* count) {
+    const auto imm = [&](int64_t v) { return b.build_iconst_i64(v); };
+    // A block of its own name, the builder left where it was.
+    const auto block = [&](const std::string& name) {
+        BasicBlock* here = b.current_block();
+        BasicBlock* made = b.append_block(name + std::to_string(here->parent()->next_block_id()));
+        b.position_at_end(here);
+        return made;
+    };
+    // Counts `from` down to 0 over body(i), an i64, and goes to `done`.
+    const auto count_down = [&](Value* from, BasicBlock* done, const auto& body) {
+        BasicBlock* head = block("each");
+        BasicBlock* step = block("step");
+        Value* left = b.add_block_param(head, Type::i64());
+        b.build_br(head, {from});
+        b.position_at_end(head);
+        b.build_br_if(b.build_ne(left, imm(0)), step, done);
+        b.position_at_end(step);
+        Value* i = b.build_sub(left, imm(1));
+        body(i);
+        b.build_br(head, {i});
+    };
+    BasicBlock* cached = block("cached");
+    BasicBlock* check = block("check");
+    BasicBlock* checked = block("checked");
+    BasicBlock* bump = block("bump");
+    BasicBlock* fast = block("fast");
+    BasicBlock* slow = block("slow");
+    BasicBlock* generic = block("generic");
+    BasicBlock* merge = block("merge");
+    Value* refused = b.add_block_param(checked, Type::i64());
+    Value* result = b.add_block_param(merge, Type::i64());
+    slow->set_cold();
+    generic->set_cold();
+
+    Value* n = b.build_zext_i64(count);
+    Value* cache = b.build_add(module_data_addr(b, std::string(kLiteralShapesSymbol)), b.build_mul(literal, imm(16)));
+    Value* root = with_alias_class(b.build_load(Type::i64(), cache, 0), kRuntimeWordAliasClass);
+    Value* shape = with_alias_class(b.build_load(Type::i64(), cache, 8), kRuntimeWordAliasClass);
+    Value* root_at = b.build_select(b.build_eq(inline_slots, imm(0)), imm(BRONZE_TLS_PLAIN_SHAPE_OFF),
+                                    b.build_add(b.build_mul(inline_slots, imm(8)), imm(BRONZE_TLS_PLAIN_SHAPES_OFF)));
+    Value* tls_root = b.build_load(Type::i64(), b.build_add(tls_block(b), root_at), 0);
+    b.build_br_if(b.build_and(b.build_eq(root, tls_root), b.build_ne(root, imm(0))), cached, slow);
+
+    // Values that are no Number at a double slot are the runtime's.
+    b.position_at_end(cached);
+    Value* doubles = b.build_and(
+        with_alias_class(b.build_load(Type::i64(), shape, BRONZE_ABI_SHAPE_DOUBLESLOTS_OFFSET), kRuntimeWordAliasClass),
+        numbers);
+    Value* memento = alloc_memento(b, 0);
+    b.build_br_if(b.build_ne(doubles, imm(0)), check, brass::Span<Value* const>(), checked,
+                  brass::Span<Value* const>(&doubles, 1));
+    b.position_at_end(check);
+    {
+        BasicBlock* head = block("numbers");
+        BasicBlock* step = block("number");
+        Value* i = b.add_block_param(head, Type::i64());
+        Value* bad = b.add_block_param(head, Type::i64());
+        b.build_br(head, {imm(0), imm(0)});
+        b.position_at_end(head);
+        b.build_br_if(b.build_ult(i, n), step, brass::Span<Value* const>(), checked,
+                      brass::Span<Value* const>(&bad, 1));
+        b.position_at_end(step);
+        Value* over = b.build_zext_i64(b.build_ugt(b.build_load_indexed(Type::i64(), argv, i, 8),
+                                                   imm(static_cast<int64_t>(kBronzeNumberMaxBits))));
+        b.build_br(head, {b.build_add(i, imm(1)), b.build_or(bad, b.build_and(b.build_shl(over, i), doubles))});
+    }
+    b.position_at_end(checked);
+    b.build_br_if(b.build_eq(refused, imm(0)), bump, slow);
+
+    b.position_at_end(bump);
+    Value* obj = alloc_lowering_.bump_plain_object(b, shape, b.build_ne(shape, imm(0)), slow, fast, 0, nullptr, memento);
+    Value* ptr = b.build_and(obj, imm(static_cast<int64_t>(kPayloadMask)));
+    for (uint32_t i = 0; i < kSharedLiteralMax; ++i) {
+        Value* value = b.build_load(Type::i64(), argv, static_cast<int32_t>(8 * i));
+        prop_lowering_.store_value(b, b.build_add(ptr, imm(kBronzeObjSlotsOffset + 8 * static_cast<int64_t>(i))), value,
+                                   kObjectSlotAliasClass, false);
+        if (i + 1 == kSharedLiteralMax) {
+            b.build_br(merge, {obj});
+            break;
+        }
+        BasicBlock* next = block("store");
+        b.build_br_if(b.build_ugt(n, imm(i + 1)), next, brass::Span<Value* const>(), merge,
+                      brass::Span<Value* const>(&obj, 1));
+        b.position_at_end(next);
+    }
+
+    // The key constants' runtime ids, a word each: from the last, as each
+    // word written lies at or behind the pair it is read from.
+    b.position_at_end(slow);
+    Value* pairs = b.build_add(argv, b.build_shl(n, imm(3)));
+    count_down(n, generic, [&](Value* i) {
+        Value* key = b.build_load_indexed(Type::i32(), pairs, i, sizeof(uint32_t));
+        Value* id = b.build_load_indexed(Type::i32(), b.build_func_addr(prop_lowering_.key_map_sym()),
+                                         b.build_zext_i64(key), sizeof(uint32_t));
+        b.build_store(Type::i64(), b.build_add(pairs, b.build_shl(i, imm(3))), 0, b.build_zext_i64(id));
+    });
+    b.position_at_end(generic);
+    b.build_br(merge, {b.build_call("bronze_object_literal", Type::i64(),
+                                    {cache, b.build_trunc_i32(inline_slots), count, argv, numbers})});
+    b.position_at_end(merge);
+    return result;
+}
 
 bool is_literal_il_op(BronzeOp op) {
     switch (op) {
@@ -94,6 +237,10 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
             const uint32_t slots = inl == 0 ? BRONZE_ABI_OBJ_INLINE_SLOTS : inl;
             const int32_t root_off = inl == 0 ? BRONZE_TLS_PLAIN_SHAPE_OFF
                                               : static_cast<int32_t>(BRONZE_TLS_PLAIN_SHAPES_OFF + 8 * inl);
+            if (Value* called = shared_object_literal(b, inst, inl, opd)) {
+                res_val = called;
+                return true;
+            }
             Function* fn = b.current_block()->parent();
             const std::string p = "objlit_" + std::to_string(fn->next_block_id());
             BasicBlock* cur = b.current_block();
@@ -119,9 +266,7 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
             uint64_t numbers = 0;
             std::vector<size_t> tested;
             for (size_t i = 0; i < opd.size() && i < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT; ++i) {
-                const bool eligible = std::find(options_.number_slot_keys.begin(), options_.number_slot_keys.end(),
-                                                lit.keys[i]) != options_.number_slot_keys.end();
-                if (!eligible) continue;
+                if (!is_number_slot_key(lit.keys[i])) continue;
                 numbers |= uint64_t{1} << i;
                 if (boxed_f64_source(opd[i]) == nullptr) tested.push_back(i);
             }
@@ -170,6 +315,13 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
         }
         case BronzeOp::ArrayLiteral: {
             const uint32_t n = static_cast<uint32_t>(inst.operands.size());
+            if (shares_operations() && n <= kStagedArrayLiteralMax) {
+                take_bits();
+                Value* argv = stage_argv(b, opd);
+                res_val = b.build_call("bronze_array_literal", Type::i64(),
+                                       {b.build_iconst_i32(static_cast<int32_t>(n)), argv});
+                return true;
+            }
             Value* arr = alloc_lowering_.lower_create_array(b, b.build_iconst_i32(static_cast<int32_t>(n)), n);
             take_bits();
             if (n != 0) {

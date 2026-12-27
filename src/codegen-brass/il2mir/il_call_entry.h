@@ -65,6 +65,6 @@ Value* call_function_code(Builder& b, Value* fn, Value* this_val, Value* argc, V
 // `slow_site`: the construct's, an allocation site (pretenured, or counted
 // with a memento: bump_plain_object).
 Value* lower_construct_inline(IlLowering* lowering, Builder& b, Value* ctor, const std::vector<Value*>& args,
-                              uint32_t slow_site);
+                              uint32_t slow_site, const StagedArgs* staged = nullptr);
 
 }  // namespace il2mir

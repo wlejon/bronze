@@ -395,6 +395,9 @@
      * values and then their runtime key ids, and the positions whose values\
      * the fast path stores into a double slot only as Numbers (bit i). */ \
     X(bronze_object_literal,      BRONZE_ABI_U64,  (BRONZE_ABI_MU64, BRONZE_ABI_U32, BRONZE_ABI_U32, BRONZE_ABI_PU64, BRONZE_ABI_U64)) \
+    /* An array literal of argv's n values (n <= 64), as the inline path\
+     * (il2mir/il_lowering_literal.cpp) makes it: runtime/literal.cpp. */ \
+    X(bronze_array_literal,       BRONZE_ABI_U64,  (BRONZE_ABI_U32, BRONZE_ABI_PU64)) \
     /* The one function object for a mention of a declaration. The last argument
      * is the calling module's own {code, value} cache slot for this mention, or
      * null: the runtime's native-builtin interning has no module to hold a slot

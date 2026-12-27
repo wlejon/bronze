@@ -24,7 +24,8 @@ class IlLowering;
 
 // The operations with a shared form (il_lowering_shared.cpp).
 enum class SharedOp : uint8_t {
-    PropGet, LengthGet, PropSet, ElemGet, ElemSet, Add, Sub, Mul, Div, Truthy, StrictEq, CallDynamic, MethodCall, Count
+    PropGet, LengthGet, PropSet, ElemGet, ElemSet, Add, Sub, Mul, Div, Truthy, StrictEq, CallDynamic, MethodCall, Construct,
+    ObjectLiteral, Count
 };
 
 // What a shared operation's site gives it beside its operands, of what the
@@ -97,6 +98,16 @@ public:
     Value* call_shared(Builder& b, SharedOp op, std::initializer_list<Value*> operands, const SharedArgs& site = {});
     // Whether this module has shared operations.
     bool shares_operations() const;
+    // An object literal of these values (their bits) as a call of the shared
+    // one, or null, and that one's body.
+    Value* shared_object_literal(Builder& b, const BronzeInstruction& inst, uint32_t inline_slots,
+                                 const std::vector<Value*>& values);
+    Value* shared_object_literal_body(Builder& b, Value* literal, Value* inline_slots, Value* numbers, Value* argv,
+                                      Value* count);
+    // Whether a slow site is one of the module's pretenured ones, and a key
+    // constant one it made eligible for a double slot.
+    bool has_pretenure_site(uint32_t site) const;
+    bool is_number_slot_key(uint32_t key) const;
     // `+ - * /` on two Values, shared or inline.
     Value* dynamic_arith(Builder& b, BronzeOp op, Value* lhs, Value* rhs);
     // `obj[index]`, shared or inline.
@@ -147,7 +158,8 @@ public:
     // this thread's copy: the home instance, which the harvest folds and
     // which lives as long as the image, where a thread's or a realm's copy
     // may be freed before the collector reads a memento. Null in any other
-    // build or for no site.
+    // build or for no site. In a shared operation's body the site is the
+    // one it is called for.
     Value* alloc_memento(Builder& b, uint32_t site);
     // A PRETENURED site's record (il_abi.h kPretenureSitesSymbol, the image's
     // own), whose address bump_plain_object passes the allocation; null for a

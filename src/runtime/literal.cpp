@@ -3,6 +3,7 @@
 // the literal's fast path when that path would make the same object.
 
 #include "abi/bronze_abi.h"
+#include "runtime/array.h"
 #include "runtime/object.h"
 #include "runtime/profile.h"
 #include "runtime/rt_state.h"
@@ -85,6 +86,28 @@ uint64_t bronze_object_literal(uint64_t* cache, uint32_t inlineSlots, uint32_t c
         cache[1] = reinterpret_cast<uint64_t>(shape);
     }
     return obj.get().rawBits();
+}
+
+// The first tiers' array literal: the array bronze_create_array makes, its
+// elements stored before anything can collect, and born NUMBERS where the
+// inline path's would be.
+uint64_t bronze_array_literal(uint32_t count, const uint64_t* argv) {
+    recordHelperCall("bronze_array_literal");
+    ArrayHeader* arr = Value(bronze_create_array(count)).asObject<ArrayHeader>();
+    if (count == 0) return Value::fromObject(arr).rawBits();
+    HeapValue* elems = arr->elementsData();
+    bool numbers = count <= 16;
+    for (uint32_t i = 0; i < count; ++i) {
+        // A scanned block: read after the allocation, which may have moved it.
+        const Value v(argv[i]);
+        elems[i] = v;
+        numbers = numbers && v.rawBits() <= kNumberMaxBits;
+    }
+    if (numbers) {
+        arr->reserved |= ArrayHeader::kElementsAreNumbers;
+        arr->syncElementsKind();
+    }
+    return Value::fromObject(arr).rawBits();
 }
 
 }  // extern "C"

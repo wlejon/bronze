@@ -180,6 +180,16 @@ Value* IlLowering::module_env_addr(Builder& b) {
 }
 
 Value* IlLowering::alloc_memento(Builder& b, uint32_t site) {
+    const auto count_one = [&](Value* count, int32_t offset) {
+        Value* n = with_alias_class(b.build_load(Type::i64(), count, offset), kSlowCountAliasClass);
+        with_alias_class(b.build_store(Type::i64(), count, offset, b.build_add(n, b.build_iconst_i64(1))),
+                         kSlowCountAliasClass);
+    };
+    if (SharedSite* shared = prop_lowering_.shared_site()) {
+        shared->armed |= (1u << kAllocCountArm) | (1u << kAllocTenuredArm);
+        count_one(shared->words, static_cast<int32_t>(kAllocCountArm * sizeof(uint64_t)));
+        return b.build_add(shared->image_words, b.build_iconst_i64(kAllocTenuredArm * sizeof(uint64_t)));
+    }
     if (!options_.cache_evidence || site == BronzeInstruction::kNoSlowSite || site + kAllocTenuredArm >= options_.slow_site_count) {
         return nullptr;
     }
@@ -191,9 +201,7 @@ Value* IlLowering::alloc_memento(Builder& b, uint32_t site) {
                                 : b.build_func_addr(module_sym("__bronze_ic_table"));
         return b.build_add(table, b.build_iconst_i64(ic_slow_count_offset(index, options_.slow_site_count)));
     };
-    Value* count = word(site + kAllocCountArm, true);
-    Value* n = with_alias_class(b.build_load(Type::i64(), count, 0), kSlowCountAliasClass);
-    with_alias_class(b.build_store(Type::i64(), count, 0, b.build_add(n, b.build_iconst_i64(1))), kSlowCountAliasClass);
+    count_one(word(site + kAllocCountArm, true), 0);
     return word(site + kAllocTenuredArm, false);
 }
 

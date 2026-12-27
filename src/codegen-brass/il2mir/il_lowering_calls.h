@@ -14,6 +14,9 @@ bool is_call_il_op(BronzeOp op);
 // How many words the function's argv block needs (IlLowering::stage_argv):
 // the widest call that stages its arguments — a method call, and any call
 // past the fixed-arity helpers.
+// The longest array literal the first tiers stage for bronze_array_literal.
+inline constexpr uint32_t kStagedArrayLiteralMax = 64;
+
 uint32_t argv_block_words(const IlLowering* lowering, const BronzeFunction& fn_ast);
 
 bool lower_call_instruction(

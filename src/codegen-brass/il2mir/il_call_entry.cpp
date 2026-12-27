@@ -492,12 +492,17 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
 // makes) and its code entered with it as `this`; an object it returns
 // replaces the instance (10.2.2 step 10). Everything else is bronze_construct.
 Value* lower_construct_inline(IlLowering* lowering, Builder& b, Value* ctor, const std::vector<Value*>& args,
-                              uint32_t slow_site) {
-    const uint32_t argc = static_cast<uint32_t>(args.size());
-    Value* argv = lowering->stage_argv(b, args);
+                              uint32_t slow_site, const StagedArgs* staged) {
+    Value* argv = staged ? staged->argv : lowering->stage_argv(b, args);
+    const auto count = [&] { return staged ? staged->argc : b.build_iconst_i32(static_cast<int32_t>(args.size())); };
     if (lowering->prop_lowering().cold_code()) {
         lowering->prop_lowering().slow_arm(b);
-        return b.build_call("bronze_construct", Type::i64(), {ctor, b.build_iconst_i32(static_cast<int32_t>(argc)), argv});
+        return b.build_call("bronze_construct", Type::i64(), {ctor, count(), argv});
+    }
+    if (!staged && !lowering->has_pretenure_site(slow_site)) {
+        if (Value* called = lowering->call_shared(b, SharedOp::Construct, {ctor}, {.args = {argv, static_cast<uint32_t>(args.size())}})) {
+            return called;
+        }
     }
     const std::string p = prefix_of(b, "new");
     BasicBlock* cur = b.current_block();
@@ -526,7 +531,7 @@ Value* lower_construct_inline(IlLowering* lowering, Builder& b, Value* ctor, con
     // read back after it for the result rule.
     Value* obj = lowering->ensure_type(obj_bits, Type::tagged(), b);
     Value* fn_live = b.build_xor(lowering->unbox_tagged(ctor_root, b), imm(b, static_cast<int64_t>(kObjectTagBits)));
-    Value* ret = enter_function(lowering, b, fn_live, obj_bits, argc, argv);
+    Value* ret = enter_function(lowering, b, fn_live, obj_bits, count(), argv);
     Value* self = lowering->unbox_tagged(obj, b);
     Value* ret_is_obj = b.build_ult(b.build_xor(ret, imm(b, static_cast<int64_t>(kObjectTagBits))), imm(b, kPayloadLimit));
     b.build_br(merge, {b.build_select(ret_is_obj, ret, self)});
@@ -535,7 +540,7 @@ Value* lower_construct_inline(IlLowering* lowering, Builder& b, Value* ctor, con
     lowering->prop_lowering().slow_arm(b);
     b.build_br(merge, {b.build_call("bronze_construct", Type::i64(),
                                     {lowering->unbox_tagged(ctor_root, b),
-                                     b.build_iconst_i32(static_cast<int32_t>(argc)), argv})});
+                                     count(), argv})});
     b.position_at_end(merge);
     return result;
 }

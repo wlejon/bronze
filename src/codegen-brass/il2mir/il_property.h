@@ -31,6 +31,7 @@ struct IcSite {
 // called with, in place of the constants a site's own code has.
 struct SharedSite {
     Value* words = nullptr;  // the slow site's words, kSlowSiteArms of them
+    Value* image_words = nullptr;  // the same in the image's own table (IlLowering::alloc_memento)
     Value* key = nullptr;    // the runtime's id of the key constant
     Value* cell = nullptr;   // the element cell
     IcSite cache;            // the inline cache
