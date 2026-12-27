@@ -15,6 +15,7 @@
 #include "runtime/exception.h"
 #include "runtime/fn.h"
 #include "runtime/gc.h"
+#include "runtime/host_globals.h"
 #include "runtime/microtask.h"
 #include "runtime/object.h"
 #include "runtime/promise.h"
@@ -149,6 +150,20 @@ uint64_t abortSignalStaticTimeout(uint64_t, uint64_t, uint32_t argc, const uint6
     const int64_t ms = static_cast<int64_t>(std::trunc(d));
     Rooted<Value> sig{createAbortSignalInstance()};
     Rooted<Value> fireFn{rtMakeNativeClosure(abortTimeoutFireClosure, sig, 0)};
+    // Under a host with timers of its own the signal is one of those: the
+    // drain waits for the timers below, and would hold up the host's loop.
+    Rooted<Value> hostTimeout{Value::fromUndefined()};
+    if (Value found; rtHostGlobalLookup("setTimeout", found)) hostTimeout.set(found);
+    if (rtIsCallableValue(hostTimeout.get())) {
+        // (setTimeout takes a longer time for none at all.)
+        constexpr int64_t kLongest = std::numeric_limits<int32_t>::max();
+        RootedBlock timerArgs(2);
+        timerArgs.set(0, fireFn.get());
+        timerArgs.set(1, Value::fromDouble(static_cast<double>(std::min(ms, kLongest))));
+        bronze_dynamic_call(hostTimeout.get().rawBits(), Value::fromUndefined().rawBits(), 2,
+                            timerArgs.data());
+        return sig.get().rawBits();
+    }
     Rooted<Value> emptyArgs{Value::fromObject(ArrayHeader::create(rtHeap(), 0))};
     WebTimerEntry entry;
     entry.id = g_nextTimerId++;
