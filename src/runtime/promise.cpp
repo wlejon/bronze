@@ -16,6 +16,7 @@
 #include "runtime/heap.h"
 #include "runtime/microtask.h"
 #include "runtime/object.h"
+#include "runtime/proxy.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
@@ -34,9 +35,7 @@ void writeSlot(Value promise, uint32_t slot, Value val) {
     promise.asObject<ObjectHeader>()->setInternalSlot(slot, val);
 }
 
-bool isCallable(Value v) {
-    return v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Function;
-}
+bool isCallable(Value v) { return rtIsCallableValue(v); }
 
 // ---- the embedder's job context (microtask.h JobContextHooks) ---------------
 // A handler subscribed under a context runs inside it: the wrapper's env holds
@@ -287,6 +286,14 @@ bool rtIsPromise(Value v) {
     return proto != nullptr && Value::fromObject(proto).rawBits() == protoBits;
 }
 
+bool rtIsUntouchedPromise(Value v) {
+    if (!rtIsPromiseObject(v)) return false;
+    // The shape accessor can build the intrinsics, as rtIsPromise's can.
+    Rooted<Value> self{v};
+    const Shape* plain = rtPromiseInstanceShape();
+    return self.get().asObject<ObjectHeader>()->shape == plain;
+}
+
 Value rtNewPromiseWithShape(Shape* shape) {
     if (!shape) fatal("internal: a promise allocated with no instance shape");
     ObjectHeader* p =
@@ -319,12 +326,15 @@ Value rtPromiseResolveValue(Rooted<Value>& v) {
     // 27.2.4.7 step 2, and the whole of the ES2019 single-tick rule: an
     // intrinsic promise passes through UNTOUCHED, so an await of one costs
     // exactly one reaction job. Step 2's test is `x.constructor === C` with C
-    // fixed at %Promise% here, and `rtIsPromise` — is the receiver's prototype
-    // %Promise.prototype% — is that question asked of the object instead of
-    // through a property read. A SUBCLASS instance answers false and is
-    // wrapped, which is what the step says: `await new MyPromise(...)` costs
-    // the extra tick precisely because its constructor is not %Promise%.
-    if (rtIsPromise(v.get())) return v.get();
+    // fixed at %Promise% here. A promise with nothing of its own answers it by
+    // its shape; any other is asked, and a subclass instance's answer is why
+    // `await new MyPromise(...)` costs the extra tick.
+    if (rtIsUntouchedPromise(v.get())) return v.get();
+    if (rtIsPromiseObject(v.get())) {
+        Rooted<Value> ctorKey{rtMakeString("constructor")};
+        const Value ctor(bronze_elem_get(v.get().rawBits(), ctorKey.get().rawBits()));
+        if (rtIsPromiseConstructor(ctor)) return v.get();
+    }
     Rooted<Value> p{rtNewPromise()};
     rtResolvePromise(p, v);
     return p.get();
@@ -475,6 +485,9 @@ Value rtNewPromiseCapability(Rooted<Value>& ctor) {
     if (!ctor.get().isObject() || rtIsPromiseConstructor(ctor.get())) {
         return rtNewPromiseCapabilityForIntrinsic();
     }
+    if (!rtIsConstructorValue(ctor.get())) {
+        return rtThrowTypeError("a promise is asked for from an object that is not a constructor");
+    }
     Rooted<Value> record{Value::fromUndefined()};
     {
         ObjectHeader* rec = ObjectHeader::createWithInternalSlots(rtHeap(), rtArena(),
@@ -489,21 +502,13 @@ Value rtNewPromiseCapability(Rooted<Value>& ctor) {
         ctor.get().rawBits(), 1, reinterpret_cast<const uint64_t*>(executorArg.slot_ptr())))};
     // Steps 3-4: a constructor that did not hand the executor two callable
     // functions has produced no capability, and the language names the
-    // TypeError. bronze adds one condition of its own: the object must be a
-    // BRANDED promise, because everything downstream — the state slot, the
-    // reaction lists, the rejection tracker — addresses those slots. A species
-    // that is a constructor of something else is refused here rather than read
-    // as a promise.
+    // TypeError. The object itself may be anything: it is only handed back,
+    // since the capability is settled through the two functions
+    // (rtSettleCapability).
     ObjectHeader* rec = record.get().asObject<ObjectHeader>();
     if (!isCallable(rec->internalSlot(CapabilitySlot::Resolve)) ||
         !isCallable(rec->internalSlot(CapabilitySlot::Reject))) {
         rtThrowTypeError("Promise resolve or reject function is not callable");
-        return Value::fromUndefined();
-    }
-    if (!rtIsPromiseObject(built.get())) {
-        rtThrowTypeError(
-            "a Symbol.species constructor that does not produce a promise is unsupported "
-            "(bronze's promise state lives in internal slots only a promise carries)");
         return Value::fromUndefined();
     }
     record.get().asObject<ObjectHeader>()->setInternalSlot(CapabilitySlot::Promise, built.get());
@@ -532,18 +537,17 @@ Value rtPromiseResolveWith(Rooted<Value>& ctor, Rooted<Value>& x) {
 }
 
 Value rtPromiseSpeciesConstructor(Rooted<Value>& promise) {
-    // THE FAST PATH: a promise whose [[Prototype]] is %Promise.prototype% was
-    // not subclassed, so 7.3.20 reads `constructor` off that intrinsic and
-    // @@species off %Promise%, and both answers are fixed. `rtIsPromise` is
-    // that compare — the identity check, as opposed to the brand — so every
+    // THE FAST PATH: a promise that was not subclassed and has no property of
+    // its own reads `constructor` off %Promise.prototype% and @@species off
+    // %Promise%, and both answers are fixed. That is its shape, so every
     // `then` in an ordinary program costs one pointer compare and enters no
     // property path at all.
-    if (rtIsPromise(promise.get())) return Value::fromUndefined();
+    if (rtIsUntouchedPromise(promise.get())) return Value::fromUndefined();
     Rooted<Value> ctorKey{rtMakeString("constructor")};
     Rooted<Value> ctor{
         Value(bronze_elem_get(promise.get().rawBits(), ctorKey.get().rawBits()))};
-    // Step 3: an absent constructor is the intrinsic.
-    if (ctor.get().isUndefined() || ctor.get().isNull()) return Value::fromUndefined();
+    // Step 3: an absent constructor is the intrinsic. Null is not absent.
+    if (ctor.get().isUndefined()) return Value::fromUndefined();
     if (!ctor.get().isObject()) {
         rtThrowTypeError("Promise constructor is not an object");
         return Value::fromUndefined();
@@ -553,7 +557,7 @@ Value rtPromiseSpeciesConstructor(Rooted<Value>& promise) {
         Value(bronze_elem_get(ctor.get().rawBits(), speciesKey.get().rawBits()))};
     if (species.get().isUndefined() || species.get().isNull()) return Value::fromUndefined();
     if (rtIsPromiseConstructor(species.get())) return Value::fromUndefined();
-    if (!isCallable(species.get())) {
+    if (!rtIsConstructorValue(species.get())) {
         rtThrowTypeError("Symbol.species is not a constructor");
         return Value::fromUndefined();
     }

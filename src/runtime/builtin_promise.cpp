@@ -28,6 +28,7 @@
 #include "runtime/native_base.h"
 #include "runtime/object.h"
 #include "runtime/promise.h"
+#include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_replaceable_builtins.h"
 #include "runtime/rt_convert.h"
@@ -45,9 +46,7 @@ thread_local Value g_promiseCtor = Value::fromUndefined();
 thread_local Value g_promiseProto = Value::fromUndefined();
 thread_local Shape* g_instanceShape = nullptr;
 
-bool isCallable(Value v) {
-    return v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Function;
-}
+bool isCallable(Value v) { return rtIsCallableValue(v); }
 
 // First-use registration, for the initialization-order reason
 // ensureExceptionRoots records.
@@ -135,15 +134,47 @@ uint64_t promiseThen(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
     return rtCapabilityPromise(cap.get()).rawBits();
 }
 
-// 27.2.5.1: `then(undefined, onRejected)`. The spec spells Invoke(this,
-// "then") — an own `then` a program stuck on the instance would be honoured
-// there. bronze calls its own `then` directly: an instance's shadowing `then`
-// is a divergence this file accepts once for all three members rather than
-// re-dispatching per call.
+// Invoke(target, "then", onF, onR). A promise nothing was done to has the
+// intrinsic one, called without the read.
+Value invokeThen(Rooted<Value>& target, Rooted<Value>& onF, Rooted<Value>& onR) {
+    const auto callWith = [&](auto&& call) {
+        const uint64_t both[2] = {onF.get().rawBits(), onR.get().rawBits()};
+        return Value(call(both));
+    };
+    if (rtIsUntouchedPromise(target.get())) {
+        return callWith([&](const uint64_t* both) {
+            return promiseThen(0, target.get().rawBits(), 2, both);
+        });
+    }
+    if (target.get().isUndefined() || target.get().isNull()) {
+        return rtThrowTypeError("Cannot read properties of undefined or null (reading 'then')");
+    }
+    Rooted<Value> key{rtMakeString("then")};
+    Rooted<Value> then{Value(bronze_elem_get(target.get().rawBits(), key.get().rawBits()))};
+    if (!isCallable(then.get())) return rtThrowTypeError("'then' is not a function");
+    return callWith([&](const uint64_t* both) {
+        return bronze_dynamic_call(then.get().rawBits(), target.get().rawBits(), 2, both);
+    });
+}
+
+// The same where nothing looks at what `then` answers, so for the intrinsic no
+// promise is made for it.
+void subscribeThen(Rooted<Value>& target, Rooted<Value>& onF, Rooted<Value>& onR) {
+    if (rtIsUntouchedPromise(target.get())) {
+        Rooted<Value> noCap{Value::fromUndefined()};
+        rtPerformPromiseThen(target, onF, onR, noCap);
+        return;
+    }
+    invokeThen(target, onF, onR);
+}
+
+// 27.2.5.1: Invoke(this, "then", undefined, onRejected).
 uint64_t promiseCatch(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args{argc, argv};
-    uint64_t forwarded[2] = {Value::fromUndefined().rawBits(), args[0].rawBits()};
-    return promiseThen(0, thisBits, 2, forwarded);
+    Rooted<Value> self{Value(thisBits)};
+    Rooted<Value> onF{Value::fromUndefined()};
+    Rooted<Value> onR{args[0]};
+    return invokeThen(self, onF, onR).rawBits();
 }
 
 // The two 27.2.5.3.1 thunks. Each returns a promise that waits for
@@ -162,6 +193,12 @@ uint64_t reasonThrower(uint64_t env, uint64_t, uint32_t, const uint64_t*) {
 uint64_t finallyStep(uint64_t env, uint32_t argc, const uint64_t* argv, bool rethrow) {
     RootedArgs args{argc, argv};
     Rooted<Value> onFinally{Value(env)};
+    Rooted<Value> ctor{Value::fromUndefined()};
+    // Over a species the closure holds the pair (promiseFinally).
+    if (onFinally.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array) {
+        ctor.set(onFinally.get().asObject<ArrayHeader>()->getElem(1));
+        onFinally.set(onFinally.get().asObject<ArrayHeader>()->getElem(0));
+    }
     Rooted<Value> completion{args[0]};
     Rooted<Value> result{
         Value(bronze_dynamic_call(onFinally.get().rawBits(),
@@ -169,15 +206,13 @@ uint64_t finallyStep(uint64_t env, uint32_t argc, const uint64_t* argv, bool ret
     // onFinally's throw replaces the completion (27.2.5.3.1 has no step
     // catching it): it propagates, and the reaction job running this thunk
     // rejects its capability with it.
-    Rooted<Value> inner{rtPromiseResolveValue(result)};
+    Rooted<Value> inner{rtPromiseResolveWith(ctor, result)};
     Rooted<Value> restore{
         rtMakeNativeClosure(rethrow ? reasonThrower : valueThunk, completion, 0)};
     Rooted<Value> noHandler{Value::fromUndefined()};
-    Rooted<Value> cap{rtNewPromiseCapabilityForIntrinsic()};
-    rtPerformPromiseThen(inner, restore, noHandler, cap);
     // Returning this promise makes the OUTER capability adopt it, which is
     // exactly the wait 27.2.5.3.1 step 6 spells as `then(thenFinally)`.
-    return rtCapabilityPromise(cap.get()).rawBits();
+    return invokeThen(inner, restore, noHandler).rawBits();
 }
 
 uint64_t thenFinally(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
@@ -191,21 +226,26 @@ uint64_t catchFinally(uint64_t env, uint64_t, uint32_t argc, const uint64_t* arg
 uint64_t promiseFinally(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     Rooted<Value> self{Value(thisBits)};
     RootedArgs args{argc, argv};
-    // The BRAND, like `then` above it: 27.2.5.3 step 2 requires an Object and
-    // leaves the promise-ness to the `then` it forwards to, so a SUBCLASS
-    // instance must pass here — `rtIsPromise`, which asks whether the prototype
-    // is %Promise.prototype%, would refuse every one of them.
-    if (!rtIsPromiseObject(self.get())) {
+    // 27.2.5.3 step 2 requires an Object and leaves the promise-ness to the
+    // `then` it forwards to.
+    if (!self.get().isObject()) {
         return rtThrowTypeError(
-                   "Promise.prototype.finally called on a value that is not a promise")
+                   "Promise.prototype.finally called on a value that is not an object")
             .rawBits();
     }
+    Rooted<Value> species{rtPromiseSpeciesConstructor(self)};
     Rooted<Value> onF{Value::fromUndefined()};
     Rooted<Value> onR{Value::fromUndefined()};
     if (isCallable(args[0])) {
         // 27.2.5.3 step 5: both sides run the same callback, each through the
         // thunk that restores its own completion afterwards.
         Rooted<Value> onFinally{args[0]};
+        if (!species.get().isUndefined()) {
+            Rooted<Value> pair{Value(bronze_create_array(0))};
+            bronze_array_append(pair.get().rawBits(), onFinally.get().rawBits());
+            bronze_array_append(pair.get().rawBits(), species.get().rawBits());
+            onFinally.set(pair.get());
+        }
         onF.set(rtMakeNativeClosure(thenFinally, onFinally, 1));
         onR.set(rtMakeNativeClosure(catchFinally, onFinally, 1));
     } else {
@@ -214,10 +254,7 @@ uint64_t promiseFinally(uint64_t, uint64_t thisBits, uint32_t argc, const uint64
         onF.set(args[0]);
         onR.set(args[0]);
     }
-    Rooted<Value> species{rtPromiseSpeciesConstructor(self)};
-    Rooted<Value> cap{rtNewPromiseCapability(species)};
-    rtPerformPromiseThen(self, onF, onR, cap);
-    return rtCapabilityPromise(cap.get()).rawBits();
+    return invokeThen(self, onF, onR).rawBits();
 }
 
 // ---- the combinators (27.2.4.1-27.2.4.6) ------------------------------------
@@ -272,26 +309,26 @@ void combinatorDecrement(Rooted<Value>& shared) {
 
 // Store `v` at this element's index. In range by construction: the driver
 // appended an `undefined` placeholder per element (27.2.4.1.2 step 8.j), so
-// settling out of order never writes past `length`.
-void elementStore(Rooted<Value>& element, Rooted<Value>& v) {
+// settling out of order never writes past `length`. Then the element is spent
+// ([[AlreadyCalled]], which allSettled's two functions share): a `then` of the
+// program's own may call them as often as it likes, and only once counts.
+void elementSettle(Rooted<Value>& element, Rooted<Value>& v) {
     Rooted<Value> shared{element.get().asObject<ObjectHeader>()->internalSlot(ElementSlot::Shared)};
     Rooted<Value> values{shared.get().asObject<ObjectHeader>()->internalSlot(SharedSlot::Values)};
     Value index = element.get().asObject<ObjectHeader>()->internalSlot(ElementSlot::Index);
+    if (index.isUndefined()) return;
+    element.get().asObject<ObjectHeader>()->setInternalSlot(ElementSlot::Index,
+                                                            Value::fromUndefined());
     bronze_elem_set(values.get().rawBits(), index.rawBits(), v.get().rawBits(),
                     /*strict=*/false);
-}
-
-Value elementShared(Value element) {
-    return element.asObject<ObjectHeader>()->internalSlot(ElementSlot::Shared);
+    combinatorDecrement(shared);
 }
 
 uint64_t allOnFulfilled(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args{argc, argv};
     Rooted<Value> element{Value(env)};
     Rooted<Value> v{args[0]};
-    elementStore(element, v);
-    Rooted<Value> shared{elementShared(element.get())};
-    combinatorDecrement(shared);
+    elementSettle(element, v);
     return Value::fromUndefined().rawBits();
 }
 
@@ -309,9 +346,7 @@ uint64_t settledElement(uint64_t env, uint32_t argc, const uint64_t* argv, bool 
     Rooted<Value> completionKey{rtMakeString(rejected ? "reason" : "value")};
     record.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), completionKey,
                                                    completion);
-    elementStore(element, record);
-    Rooted<Value> shared{elementShared(element.get())};
-    combinatorDecrement(shared);
+    elementSettle(element, record);
     return Value::fromUndefined().rawBits();
 }
 
@@ -327,9 +362,7 @@ uint64_t anyOnRejected(uint64_t env, uint64_t, uint32_t argc, const uint64_t* ar
     RootedArgs args{argc, argv};
     Rooted<Value> element{Value(env)};
     Rooted<Value> reason{args[0]};
-    elementStore(element, reason);
-    Rooted<Value> shared{elementShared(element.get())};
-    combinatorDecrement(shared);
+    elementSettle(element, reason);
     return Value::fromUndefined().rawBits();
 }
 
@@ -366,14 +399,54 @@ bool rejectAndCloseOnThrow(Rooted<Value>& cap, Rooted<Value>& rec, Body&& body) 
     return false;
 }
 
+// Every static builds through its `this`, which has to be a constructor.
+bool requirePromiseReceiver(Value ctor, const char* method) {
+    if (rtIsConstructorValue(ctor)) return true;
+    rtThrowTypeError(std::string("Promise.") + method +
+                     " called on a value that is not a constructor");
+    return false;
+}
+
+// 27.2.4.1.1 GetPromiseResolve(C): C's `resolve`, read once before the walk
+// and called per element. Undefined for %Promise% itself, whose own is the
+// intrinsic. False when the read failed, the capability then rejected.
+bool readPromiseResolve(Rooted<Value>& ctor, Rooted<Value>& cap, Rooted<Value>& resolveFn) {
+    if (rtIsPromiseConstructor(ctor.get())) return true;
+    return rtRejectCapabilityOnThrow(cap, [&] {
+        Rooted<Value> key{rtMakeString("resolve")};
+        resolveFn.set(Value(bronze_elem_get(ctor.get().rawBits(), key.get().rawBits())));
+        if (!isCallable(resolveFn.get())) rtThrowTypeError("Promise resolve is not a function");
+    });
+}
+
+Value resolveElement(Rooted<Value>& ctor, Rooted<Value>& resolveFn, Rooted<Value>& item) {
+    if (resolveFn.get().isUndefined()) return rtPromiseResolveValue(item);
+    const uint64_t one[1] = {item.get().rawBits()};
+    return Value(bronze_dynamic_call(resolveFn.get().rawBits(), ctor.get().rawBits(), 1, one));
+}
+
+// One of the capability's two functions, as a value to hand to `then`: the one
+// its constructor gave, or for %Promise%, which gives none, one made here.
+Value capabilityFunction(Rooted<Value>& cap, bool reject) {
+    const Value given = cap.get().asObject<ObjectHeader>()->internalSlot(
+        reject ? CapabilitySlot::Reject : CapabilitySlot::Resolve);
+    if (isCallable(given)) return given;
+    return rtMakeNativeClosure(reject ? capReject : capResolve, cap, 1);
+}
+
 // `ctor` is the combinator's `this` (27.2.4.1 step 1: "Let C be the this
 // value"), so `MyPromise.all([...])` answers a MyPromise and every element is
-// adopted through `PromiseResolve(C, x)` rather than through the intrinsic.
+// adopted through C's own `resolve`.
 uint64_t runCombinator(Rooted<Value>& ctor, uint32_t argc, const uint64_t* argv,
                        uint32_t kind) {
     RootedArgs args{argc, argv};
     Rooted<Value> source{args[0]};
     Rooted<Value> cap{rtNewPromiseCapability(ctor)};
+    Rooted<Value> resolveFn{Value::fromUndefined()};
+    if (!readPromiseResolve(ctor, cap, resolveFn)) return rtCapabilityPromise(cap.get()).rawBits();
+    // The side of an element that settles the whole at once.
+    Rooted<Value> passThrough{kind == kAllSettled ? Value::fromUndefined()
+                                                  : capabilityFunction(cap, /*reject=*/kind == kAll)};
     Rooted<Value> values{Value(bronze_create_array(0))};
     Rooted<Value> shared{makeEnvObject(SharedSlot::kCount)};
     {
@@ -398,7 +471,7 @@ uint64_t runCombinator(Rooted<Value>& ctor, uint32_t argc, const uint64_t* argv,
             Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
             Rooted<Value> undef{Value::fromUndefined()};
             bronze_array_append(values.get().rawBits(), undef.get().rawBits());
-            Rooted<Value> p{rtPromiseResolveWith(ctor, item)};
+            Rooted<Value> p{resolveElement(ctor, resolveFn, item)};
             Rooted<Value> element{makeEnvObject(ElementSlot::kCount)};
             element.get().asObject<ObjectHeader>()->setInternalSlot(ElementSlot::Shared,
                                                                     shared.get());
@@ -409,25 +482,27 @@ uint64_t runCombinator(Rooted<Value>& ctor, uint32_t argc, const uint64_t* argv,
             switch (kind) {
                 case kAll:
                     onF.set(rtMakeNativeClosure(allOnFulfilled, element, 1));
-                    onR.set(rtMakeNativeClosure(capReject, cap, 1));
+                    onR.set(passThrough.get());
                     break;
                 case kAllSettled:
                     onF.set(rtMakeNativeClosure(settledOnFulfilled, element, 1));
                     onR.set(rtMakeNativeClosure(settledOnRejected, element, 1));
                     break;
                 default:  // kAny
-                    onF.set(rtMakeNativeClosure(capResolve, cap, 1));
+                    onF.set(passThrough.get());
                     onR.set(rtMakeNativeClosure(anyOnRejected, element, 1));
                     break;
             }
-            Rooted<Value> noCap{Value::fromUndefined()};
-            rtPerformPromiseThen(p, onF, onR, noCap);
+            // Counted before `then`, which may settle the element at once.
             shared.get().asObject<ObjectHeader>()->setInternalSlot(
                 SharedSlot::Remaining, Value::fromDouble(sharedRemaining(shared.get()) + 1));
+            subscribeThen(p, onF, onR);
             index += 1;
         }
     });
-    if (walked) combinatorDecrement(shared);
+    // The finish calls the capability's own function, whose throw is a
+    // rejection too (the iterator is done, so nothing is closed).
+    if (walked) rtRejectCapabilityOnThrow(cap, [&] { combinatorDecrement(shared); });
     return rtCapabilityPromise(cap.get()).rawBits();
 }
 
@@ -439,6 +514,7 @@ uint64_t staticResolve(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
     RootedArgs args{argc, argv};
     Rooted<Value> ctor{Value(thisBits)};
     Rooted<Value> v{args[0]};
+    if (!requirePromiseReceiver(ctor.get(), "resolve")) return Value::fromUndefined().rawBits();
     return rtPromiseResolveWith(ctor, v).rawBits();
 }
 
@@ -446,6 +522,7 @@ uint64_t staticReject(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     RootedArgs args{argc, argv};
     Rooted<Value> ctor{Value(thisBits)};
     Rooted<Value> reason{args[0]};
+    if (!requirePromiseReceiver(ctor.get(), "reject")) return Value::fromUndefined().rawBits();
     Rooted<Value> cap{rtNewPromiseCapability(ctor)};
     // No pass-through here, unlike `resolve`: 27.2.4.6 always mints a new
     // rejected promise, even for a promise argument.
@@ -455,16 +532,19 @@ uint64_t staticReject(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
 
 uint64_t staticAll(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     Rooted<Value> ctor{Value(thisBits)};
+    if (!requirePromiseReceiver(ctor.get(), "all")) return Value::fromUndefined().rawBits();
     return runCombinator(ctor, argc, argv, kAll);
 }
 
 uint64_t staticAllSettled(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     Rooted<Value> ctor{Value(thisBits)};
+    if (!requirePromiseReceiver(ctor.get(), "allSettled")) return Value::fromUndefined().rawBits();
     return runCombinator(ctor, argc, argv, kAllSettled);
 }
 
 uint64_t staticAny(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     Rooted<Value> ctor{Value(thisBits)};
+    if (!requirePromiseReceiver(ctor.get(), "any")) return Value::fromUndefined().rawBits();
     return runCombinator(ctor, argc, argv, kAny);
 }
 
@@ -472,22 +552,35 @@ uint64_t staticRace(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
     RootedArgs args{argc, argv};
     Rooted<Value> ctor{Value(thisBits)};
     Rooted<Value> source{args[0]};
+    if (!requirePromiseReceiver(ctor.get(), "race")) return Value::fromUndefined().rawBits();
     Rooted<Value> cap{rtNewPromiseCapability(ctor)};
+    Rooted<Value> resolveFn{Value::fromUndefined()};
+    if (!readPromiseResolve(ctor, cap, resolveFn)) return rtCapabilityPromise(cap.get()).rawBits();
     Rooted<Value> rec{Value::fromUndefined()};
     if (!rtRejectCapabilityOnThrow(
             cap, [&] { rec.set(rtOpenIterator(source.get())); })) {
         return rtCapabilityPromise(cap.get()).rawBits();
     }
     rejectAndCloseOnThrow(cap, rec, [&] {
+        // 27.2.4.5.1 hands each element the SAME resolving pair.
+        Rooted<Value> onF{Value::fromUndefined()};
+        Rooted<Value> onR{Value::fromUndefined()};
         while (bronze_iter_step(rec.get().rawBits())) {
             Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
-            Rooted<Value> p{rtPromiseResolveWith(ctor, item)};
-            // The pass-through form: absent handlers with the capability, so
-            // every element's settle tries to settle the capability directly
-            // and the latch keeps the first (27.2.4.5.1 hands each element
-            // the SAME resolving pair).
-            Rooted<Value> noHandler{Value::fromUndefined()};
-            rtPerformPromiseThen(p, noHandler, noHandler, cap);
+            Rooted<Value> p{resolveElement(ctor, resolveFn, item)};
+            if (rtIsUntouchedPromise(p.get())) {
+                // The pass-through form: absent handlers with the capability,
+                // so every element's settle tries to settle the capability
+                // directly and the latch keeps the first.
+                Rooted<Value> noHandler{Value::fromUndefined()};
+                rtPerformPromiseThen(p, noHandler, noHandler, cap);
+                continue;
+            }
+            if (onF.get().isUndefined()) {
+                onF.set(capabilityFunction(cap, /*reject=*/false));
+                onR.set(capabilityFunction(cap, /*reject=*/true));
+            }
+            invokeThen(p, onF, onR);
         }
     });
     return rtCapabilityPromise(cap.get()).rawBits();

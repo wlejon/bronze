@@ -85,6 +85,10 @@ bool rtIsPromiseConstructor(Value fn);
 // halves matter — see rtIsIteratorObject for the precedent.
 bool rtIsPromise(Value v);
 
+// A promise nothing was done to: %Promise.prototype% for its prototype and no
+// property of its own, so its `constructor` and `then` are the intrinsics.
+bool rtIsUntouchedPromise(Value v);
+
 // A fresh pending intrinsic promise. ALLOCATES.
 Value rtNewPromise();
 

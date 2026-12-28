@@ -1,0 +1,18 @@
+true true false
+catch then
+finally then true
+[ 1, 2, 3 ] 1
+[{"status":"fulfilled","value":1},{"status":"rejected","reason":2}] 2
+5 7 4
+[ 'a', 'c' ]
+[ 1, 2 ]
+true
+TypeError
+true
+TypeError
+TypeError
+TypeError
+TypeError
+1
+3
+done
