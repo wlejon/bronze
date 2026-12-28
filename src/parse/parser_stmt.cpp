@@ -54,7 +54,7 @@ const Token* Parser::expect(TokenKind kind, const char* what) {
 // a range test rather than a switch that a new keyword could be forgotten
 // from.
 bool Parser::isIdentifierName(TokenKind kind) {
-    return kind == TokenKind::Identifier ||
+    return kind == TokenKind::Identifier || kind == TokenKind::EscapedKeyword ||
            (kind >= TokenKind::KwBreak && kind <= TokenKind::KwWhile);
 }
 

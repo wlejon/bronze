@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -27,10 +28,19 @@ public:
     };
     LineCol lineCol(uint32_t offset) const;
 
+    // Keeps text a token stands for that is not in the buffer as written (a
+    // name with a unicode escape), for as long as the buffer: a token's text
+    // is a view either way.
+    std::string_view keepDecoded(std::string decoded) const {
+        return decoded_.emplace_back(std::move(decoded));
+    }
+
 private:
     std::string name_;
     std::string text_;
     uint16_t fileId_ = 0;
+    // A deque, whose elements stay where they are as it grows.
+    mutable std::deque<std::string> decoded_;
 };
 
 // Line starts of one text, built once, so that a (line, column) query is a

@@ -19,7 +19,7 @@ namespace {
 // everywhere except in these two productions, which is why they are matched
 // on text rather than on a token kind.
 bool isContextual(const Token& t, std::string_view word) {
-    return t.kind == TokenKind::Identifier && t.text == word;
+    return t.isWord(word);
 }
 }  // namespace
 

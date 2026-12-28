@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #include "lex/lexer.h"
@@ -36,6 +37,24 @@ inline DecodedCodePoint decodeUtf8(std::string_view text, size_t pos) {
     return {0, 0};
 }
 
+inline void appendUtf8To(std::string& out, uint32_t cp) {
+    if (cp < 0x80) {
+        out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+}
+
 inline bool isUnicodeWhitespace(uint32_t cp) {
     return cp == 0x00A0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
            cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F ||
@@ -44,6 +63,9 @@ inline bool isUnicodeWhitespace(uint32_t cp) {
 
 inline bool isUnicodePunctuation(uint32_t cp) {
     if (cp == 0x00AB || cp == 0x00BB) return true;
+    if (cp == 0x180E) return true;  // no longer white space, never a letter
+    if (cp == 0x2E2F) return true;  // a letter by category that ID_Start leaves out
+    if (cp >= 0xD800 && cp <= 0xDFFF) return true;  // half of a pair, from an escape
     if (cp >= 0x2010 && cp <= 0x2027) return true;
     if (cp >= 0x2030 && cp <= 0x205E) return true;
     if (cp >= 0x3001 && cp <= 0x3003) return true;
@@ -58,6 +80,8 @@ inline bool isIdentStart(uint32_t cp) {
     if (cp < 0x80) {
         return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || cp == '_' || cp == '$';
     }
+    // <ZWNJ> and <ZWJ> may go on a name and not begin one (12.7).
+    if (cp == 0x200C || cp == 0x200D) return false;
     return !isUnicodeWhitespace(cp) && !isUnicodePunctuation(cp);
 }
 

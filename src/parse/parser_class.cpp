@@ -230,10 +230,29 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
     superBindingKind_ = SuperBindingKind::Class;
 
     // A ClassElementName is a PropertyName OR a PrivateIdentifier (15.7), and
-    // the four places a member name is read all need both spellings.
-    auto elementName = [&](const char* what) -> const Token* {
-        if (check(TokenKind::PrivateName)) return &advance();
-        return expectPropertyName(what);
+    // the four places a member name is read all need every spelling. The name
+    // read is `member`'s: a string that begins with `#` is its key expression
+    // instead, since `member.name` would say it is private.
+    auto elementName = [&](const char* what, ClassMethod& member) -> const Token* {
+        if (check(TokenKind::StringLiteral)) {
+            const Token& literal = advance();
+            std::string key = decodeStringLiteral(literal.text.substr(1, literal.text.size() - 2),
+                                                  literal.span);
+            if (diags_.hasErrors()) return nullptr;
+            if (key.starts_with('#')) {
+                auto lit = std::make_unique<StringLit>();
+                lit->span = literal.span;
+                lit->value = std::move(key);
+                member.keyExpr = std::move(lit);
+                member.name.clear();
+            } else {
+                member.name = std::move(key);
+            }
+            return &literal;
+        }
+        const Token* token = check(TokenKind::PrivateName) ? &advance() : expectPropertyName(what);
+        if (token) member.name = std::string(token->text);
+        return token;
     };
 
     // What was written on the member being read that a ClassMethod does not
@@ -292,7 +311,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
         ClassMethod member;
         bool isDeclareMember = false;
         bool isAbstractMember = false;
-        while (check(TokenKind::Identifier)) {
+        while (check(TokenKind::Identifier) && !peek().escaped) {
             const std::string_view w = peek().text;
             if (w == "static" && peek(1).kind == TokenKind::LBrace) {
                 advance();
@@ -322,7 +341,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
         }
         // `accessor x = 1`. Contextual as the words above are: a member's name
         // on the same line is what makes it a modifier.
-        if (check(TokenKind::Identifier) && peek().text == "accessor" && !peek(1).newlineBefore &&
+        if (peek().isWord("accessor") && !peek(1).newlineBefore &&
             (isIdentifierName(peek(1).kind) || peek(1).kind == TokenKind::PrivateName ||
              peek(1).kind == TokenKind::LBracket || peek(1).kind == TokenKind::NumberLiteral)) {
             const Span word = advance().span;
@@ -389,12 +408,11 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                 }
                 member.name.clear();
             } else {
-                const Token* genName = elementName("generator method name");
+                const Token* genName = elementName("generator method name", member);
                 if (!genName) {
                     ok = false;
                     break;
                 }
-                member.name = std::string(genName->text);
                 if (member.isPrivate() &&
                     !declarePrivateName(member.name, ast::AccessorKind::None, member.isStatic,
                                         genName->span)) {
@@ -519,7 +537,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
         // `async = 1` a field named `async`. Handled here, ahead of the field
         // diagnostic below, which fires on the identifier-then-identifier
         // shape and would call an async method a field.
-        if (check(TokenKind::Identifier) && peek().text == "async" && !peek(1).newlineBefore &&
+        if (peek().isWord("async") && !peek(1).newlineBefore &&
             (isIdentifierName(peek(1).kind) || peek(1).kind == TokenKind::Star ||
              peek(1).kind == TokenKind::LBracket || peek(1).kind == TokenKind::PrivateName ||
              peek(1).kind == TokenKind::StringLiteral ||
@@ -548,12 +566,11 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                     }
                     member.name.clear();
                 } else {
-                    const Token* genName = elementName("async generator method name");
+                    const Token* genName = elementName("async generator method name", member);
                     if (!genName) {
                         ok = false;
                         break;
                     }
-                    member.name = std::string(genName->text);
                     if (member.isPrivate() &&
                         !declarePrivateName(member.name, ast::AccessorKind::None, member.isStatic,
                                             genName->span)) {
@@ -597,12 +614,11 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                 }
                 member.name.clear();
             } else {
-                const Token* asyncName = elementName("async method name");
+                const Token* asyncName = elementName("async method name", member);
                 if (!asyncName) {
                     ok = false;
                     break;
                 }
-                member.name = std::string(asyncName->text);
                 if (member.isPrivate() &&
                     !declarePrivateName(member.name, ast::AccessorKind::None, member.isStatic,
                                         asyncName->span)) {
@@ -628,7 +644,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
         }
         // `get`/`set` are contextual here too: `get() {}` is a method named
         // `get`, and only a following name makes this an accessor.
-        if (check(TokenKind::Identifier) && (peek().text == "get" || peek().text == "set") &&
+        if ((peek().isWord("get") || peek().isWord("set")) &&
             (isIdentifierName(peek(1).kind) || peek(1).kind == TokenKind::StringLiteral ||
              peek(1).kind == TokenKind::NumberLiteral || peek(1).kind == TokenKind::PrivateName ||
              peek(1).kind == TokenKind::LBracket)) {
@@ -654,12 +670,11 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
         }
         // A ClassElementName is a PropertyName is an IdentifierName (15.7), so
         // `delete()` and `return()` are ordinary method names on a class.
-        const Token* memberName = elementName("class member name");
+        const Token* memberName = elementName("class member name", member);
         if (!memberName) {
             ok = false;
             break;
         }
-        member.name = std::string(memberName->text);
         if (member.isPrivate() &&
             !declarePrivateName(member.name, ast::AccessorKind::None, member.isStatic,
                                 memberName->span)) {
@@ -687,7 +702,10 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                     break;
                 }
             }
-            match(TokenKind::Semicolon);
+            if (!consumeSemicolon("class field")) {
+                ok = false;
+                break;
+            }
             if (!isDeclareMember && !isAbstractMember) {
                 methods.push_back(std::move(member));
             }

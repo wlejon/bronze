@@ -543,7 +543,7 @@ ExprPtr Parser::parseObjectLit() {
         // `(` — anything less and `async` stays the ordinary key it is:
         // `{ async: 1 }`, `{ async }` and `{ async() {} }` all name a
         // property called `async`.
-        if (check(TokenKind::Identifier) && peek().text == "async" && !peek(1).newlineBefore) {
+        if (peek().isWord("async") && !peek(1).newlineBefore) {
             if (peek(1).kind == TokenKind::Star) {
                 // The method's text begins at `async` (15.8), not at the `*`.
                 const Span asyncKwSpan = advance().span;  // `async`
@@ -649,7 +649,7 @@ ExprPtr Parser::parseObjectLit() {
             const bool reserved = nameTok.kind != TokenKind::Identifier && nameTok.kind != TokenKind::KwOf &&
                                   nameTok.kind != TokenKind::KwUndefined;
             prop.key = std::string(nameTok.text);
-            if (!reserved && (prop.key == "get" || prop.key == "set") &&
+            if ((nameTok.isWord("get") || nameTok.isWord("set")) &&
                 (isIdentifierName(peek().kind) || check(TokenKind::StringLiteral) ||
                  check(TokenKind::NumberLiteral) || check(TokenKind::LBracket))) {
                 // `get`/`set` are only contextual: `{ get: 1 }`, `{ get }` and

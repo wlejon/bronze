@@ -20,6 +20,7 @@ const char* tokenKindName(TokenKind kind) {
         case TokenKind::JsxText: return "jsx-text";
         case TokenKind::JsxElementEnd: return ">";
         case TokenKind::At: return "@";
+        case TokenKind::EscapedKeyword: return "escaped-keyword";
         case TokenKind::KwBreak: return "break";
         case TokenKind::KwCase: return "case";
         case TokenKind::KwCatch: return "catch";
@@ -152,10 +153,10 @@ bool Lexer::skipTrivia() {
         if (htmlComments_ &&
             ((c == '<' && peek(1) == '!' && peek(2) == '-' && peek(3) == '-') ||
              ((sawNewline || first) && c == '-' && peek(1) == '-' && peek(2) == '>'))) {
-            while (!atEnd() && peek() != '\n' && peek() != '\r') ++pos_;
+            while (!atEnd() && !atLineTerminator()) ++pos_;
             continue;
         }
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f') {
             // <CR> is a LineTerminator (ECMA-262 12.3), so a CRLF or lone-CR
             // file triggers ASI exactly as an LF file does.
             if (c == '\n' || c == '\r') sawNewline = true;
@@ -184,7 +185,7 @@ bool Lexer::skipTrivia() {
         } else if (c == '/' && peek(1) == '/') {
             // The terminating newline is left for the branch above, so a line
             // comment reports through it like any other newline.
-            while (!atEnd() && peek() != '\n') ++pos_;
+            while (!atEnd() && !atLineTerminator()) ++pos_;
         } else if (c == '/' && peek(1) == '*') {
             const uint32_t begin = pos_;
             pos_ += 2;
@@ -192,7 +193,7 @@ bool Lexer::skipTrivia() {
                 // A block comment spanning lines IS a line terminator for the
                 // purposes of ASI (ECMA-262 12.4): `return /*\n*/ 1` returns
                 // undefined, exactly as `return\n1` does.
-                if (peek() == '\n') sawNewline = true;
+                if (atLineTerminator()) sawNewline = true;
                 ++pos_;
             }
             if (atEnd()) {
@@ -206,25 +207,63 @@ bool Lexer::skipTrivia() {
     }
 }
 
+bool Lexer::atLineTerminator() const {
+    const char c = peek();
+    if (c == '\n' || c == '\r') return true;
+    // U+2028 and U+2029, E2 80 A8 and E2 80 A9.
+    return static_cast<unsigned char>(c) == 0xE2 && static_cast<unsigned char>(peek(1)) == 0x80 &&
+           (static_cast<unsigned char>(peek(2)) & 0xFE) == 0xA8;
+}
+
+DecodedCodePoint Lexer::identCodePoint(uint32_t ahead) const {
+    if (peek(ahead) != '\\') return peekCodePoint(ahead);
+    if (peek(ahead + 1) != 'u') return {0, 0};
+    const auto digit = [](char c) -> uint32_t {
+        if (isDigit(c)) return static_cast<uint32_t>(c - '0');
+        return static_cast<uint32_t>((c | 0x20) - 'a' + 10);
+    };
+    uint32_t cp = 0;
+    if (peek(ahead + 2) == '{') {
+        uint32_t at = ahead + 3;
+        for (; isHexDigit(peek(at)); ++at) {
+            cp = cp * 16 + digit(peek(at));
+            if (cp > 0x10FFFF) return {0, 0};
+        }
+        if (at == ahead + 3 || peek(at) != '}') return {0, 0};
+        return {cp, at + 1 - ahead};
+    }
+    for (uint32_t i = 2; i < 6; ++i) {
+        if (!isHexDigit(peek(ahead + i))) return {0, 0};
+        cp = cp * 16 + digit(peek(ahead + i));
+    }
+    return {cp, 6};
+}
+
+void Lexer::scanIdentParts(std::string& decoded) {
+    const uint32_t begin = pos_;
+    bool escaped = false;
+    for (;;) {
+        while (!escaped && static_cast<unsigned char>(peek()) < 0x80 &&
+               isIdentPart(static_cast<uint32_t>(peek()))) {
+            ++pos_;
+        }
+        const auto dec = identCodePoint();
+        if (dec.len == 0 || !isIdentPart(dec.cp)) return;
+        if (peek() == '\\' && !escaped) {
+            escaped = true;
+            decoded = buffer_.text().substr(begin, pos_ - begin);
+        }
+        if (escaped) appendUtf8To(decoded, dec.cp);
+        pos_ += dec.len;
+    }
+}
+
 Token Lexer::lexIdentifierOrKeyword() {
     const uint32_t begin = pos_;
-    for (;;) {
-        const char c = peek();
-        if (c != '\0' && static_cast<unsigned char>(c) < 0x80) {
-            if (isIdentPart(static_cast<uint32_t>(c))) {
-                ++pos_;
-                continue;
-            }
-            break;
-        }
-        const auto dec = peekCodePoint();
-        if (dec.len > 0 && isIdentPart(dec.cp)) {
-            pos_ += dec.len;
-            continue;
-        }
-        break;
-    }
-    const auto text = buffer_.text().substr(begin, pos_ - begin);
+    std::string decoded;
+    scanIdentParts(decoded);
+    const bool escaped = !decoded.empty();
+    const auto text = escaped ? std::string_view(decoded) : buffer_.text().substr(begin, pos_ - begin);
     struct Keyword {
         std::string_view text;
         TokenKind kind;
@@ -253,10 +292,23 @@ Token Lexer::lexIdentifierOrKeyword() {
         {"var", TokenKind::KwVar},
         {"while", TokenKind::KwWhile},
     };
+    TokenKind kind = TokenKind::Identifier;
     for (const auto& kw : kKeywords) {
-        if (text == kw.text) return make(kw.kind, begin);
+        if (text == kw.text) kind = kw.kind;
     }
-    return make(TokenKind::Identifier, begin);
+    if (!escaped) return make(kind, begin);
+    // `of` and `let` are names that some productions read as words, and only
+    // when written plainly; `undefined` is a name everywhere.
+    if (kind == TokenKind::KwOf || kind == TokenKind::KwLet) {
+        kind = TokenKind::Identifier;
+    } else if ((kind != TokenKind::Identifier && kind != TokenKind::KwUndefined) || text == "with" ||
+               text == "enum") {
+        kind = TokenKind::EscapedKeyword;
+    }
+    Token token = make(kind, begin);
+    token.text = buffer_.keepDecoded(std::move(decoded));
+    token.escaped = true;
+    return token;
 }
 
 // Where a numeric literal ENDS. What it denotes — the radix, the digits, the
@@ -661,14 +713,15 @@ Token Lexer::lexRegExp() {
     ++pos_;  // the opening '/'
     bool inClass = false;
     for (;;) {
-        if (atEnd() || peek() == '\n' || peek() == '\r') {
+        const char c = peek();
+        if (c == '\\') ++pos_;  // it escapes anything but a line terminator
+        if (atEnd() || atLineTerminator()) {
             diags_.error({begin, pos_, buffer_.fileId()},
                          "unterminated regular expression literal");
             return make(TokenKind::RegExpLiteral, begin);
         }
-        const char c = peek();
         if (c == '\\') {
-            pos_ += 2;
+            ++pos_;
             continue;
         }
         if (c == '[') inClass = true;
@@ -680,7 +733,11 @@ Token Lexer::lexRegExp() {
     // The flags are an IdentifierPart run, which is what makes `/a/gi` one
     // token and `/a/ x` two. A letter that is not a flag is the pattern
     // compiler's error to name, not this one's.
-    while (isIdentPart(peek())) ++pos_;
+    for (;;) {
+        const auto dec = peekCodePoint();
+        if (dec.len == 0 || !isIdentPart(dec.cp)) break;
+        pos_ += dec.len;
+    }
     return make(TokenKind::RegExpLiteral, begin);
 }
 
@@ -693,30 +750,28 @@ void Lexer::lexToken(std::vector<Token>& tokens, bool newlineBefore) {
     const auto dec = (static_cast<unsigned char>(c) < 0x80)
         ? DecodedCodePoint{static_cast<uint32_t>(c), 1}
         : peekCodePoint();
-    if (dec.len > 0 && isIdentStart(dec.cp)) {
+    if (c == '\\') {
+        const auto escape = identCodePoint();
+        if (escape.len > 0 && isIdentStart(escape.cp)) {
+            tokens.push_back(lexIdentifierOrKeyword());
+        } else {
+            tokens.push_back(lexPunctuation());
+        }
+    } else if (dec.len > 0 && isIdentStart(dec.cp)) {
         tokens.push_back(lexIdentifierOrKeyword());
     } else if (c == '#') {
-        const auto afterHash = peekCodePoint(1);
+        const auto afterHash = identCodePoint(1);
         if (afterHash.len > 0 && isIdentStart(afterHash.cp)) {
             const uint32_t begin = pos_;
             pos_ += 1;  // '#'
-            for (;;) {
-                const char c2 = peek();
-                if (c2 != '\0' && static_cast<unsigned char>(c2) < 0x80) {
-                    if (isIdentPart(static_cast<uint32_t>(c2))) {
-                        ++pos_;
-                        continue;
-                    }
-                    break;
-                }
-                const auto nextDec = peekCodePoint();
-                if (nextDec.len > 0 && isIdentPart(nextDec.cp)) {
-                    pos_ += nextDec.len;
-                    continue;
-                }
-                break;
+            std::string decoded;
+            scanIdentParts(decoded);
+            Token token = make(TokenKind::PrivateName, begin);
+            if (!decoded.empty()) {
+                token.text = buffer_.keepDecoded("#" + decoded);
+                token.escaped = true;
             }
-            tokens.push_back(make(TokenKind::PrivateName, begin));
+            tokens.push_back(token);
         } else {
             tokens.push_back(lexPunctuation());
         }
@@ -762,7 +817,7 @@ std::vector<Token> Lexer::lex() {
         // To the end of the line, not past it: the line terminator is trivia
         // the loop's own skip consumes, and consuming it here would lose the
         // `newlineBefore` the first real token needs.
-        while (!atEnd() && peek() != '\n' && peek() != '\r') ++pos_;
+        while (!atEnd() && !atLineTerminator()) ++pos_;
     }
     for (;;) {
         newlineBefore = skipTrivia();

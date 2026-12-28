@@ -50,6 +50,11 @@ enum class TokenKind {
     JsxElementEnd,
     At,  // @, which begins a decorator
 
+    // A reserved word written with a unicode escape (`cl\u0061ss`). It is an
+    // IdentifierName, so it may be a property's name, and nothing else: neither
+    // the keyword it spells nor an identifier (ECMA-262 12.7.2).
+    EscapedKeyword,
+
     // Keywords (kept alphabetical).
     KwBreak,
     KwCase,
@@ -163,6 +168,14 @@ struct Token {
     // see it, and automatic semicolon insertion is the only thing that needs it
     // — the grammar is otherwise whitespace-insensitive.
     bool newlineBefore = false;
+    // A name written with a unicode escape, whose `text` is what it spells.
+    bool escaped = false;
+
+    // Whether this is the word a production reads (`async`, `get`, `from`).
+    // Such a word is one only when written plainly (ECMA-262 5.1.5).
+    bool isWord(std::string_view word) const {
+        return kind == TokenKind::Identifier && !escaped && text == word;
+    }
 };
 
 }  // namespace bronze

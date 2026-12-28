@@ -34,14 +34,14 @@ bool patternHasMemberTarget(const BindingPattern& pattern) {
 }  // namespace
 
 bool Parser::isUsingDeclStart(bool inForHead) const {
-    if (!check(TokenKind::Identifier) || peek().text != "using") return false;
+    if (!peek().isWord("using")) return false;
     return isUsingTargetToken(peek(1), inForHead);
 }
 
 bool Parser::isAwaitUsingDeclStart(bool inForHead) const {
-    if (!check(TokenKind::Identifier) || peek().text != "await") return false;
+    if (!peek().isWord("await")) return false;
     const Token& second = peek(1);
-    if (second.newlineBefore || second.kind != TokenKind::Identifier || second.text != "using") return false;
+    if (second.newlineBefore || !second.isWord("using")) return false;
     return isUsingTargetToken(peek(2), inForHead);
 }
 

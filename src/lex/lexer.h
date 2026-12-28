@@ -53,6 +53,15 @@ private:
     Token make(TokenKind kind, uint32_t begin) const;
     // True when the trivia it consumed contained a line terminator.
     bool skipTrivia();
+    // A LineTerminator at the cursor (ECMA-262 12.3), which is what ends a
+    // comment to the end of the line.
+    bool atLineTerminator() const;
+    // The code point an identifier may take `ahead` of the cursor: the one
+    // written there, or the one a `\uXXXX` or `\u{X}` there stands for.
+    DecodedCodePoint identCodePoint(uint32_t ahead = 0) const;
+    // Moves past a run of IdentifierPart. `decoded` is left empty when the run
+    // is written without an escape, and holds what it spells when not.
+    void scanIdentParts(std::string& decoded);
     Token lexIdentifierOrKeyword();
     Token lexNumber();
     Token lexString();

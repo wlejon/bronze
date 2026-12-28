@@ -37,12 +37,12 @@ using namespace ast;
 // newline test is on the token AFTER `async`, because that is where 15.8.1
 // and 15.9.1 put the restriction.
 bool Parser::asyncModifiesFunction() const {
-    return check(TokenKind::Identifier) && peek().text == "async" &&
+    return peek().isWord("async") &&
            peek(1).kind == TokenKind::KwFunction && !peek(1).newlineBefore;
 }
 
 bool Parser::asyncModifiesArrow() const {
-    if (!check(TokenKind::Identifier) || peek().text != "async") return false;
+    if (!peek().isWord("async")) return false;
     if (peek(1).newlineBefore) return false;
     // `async x => …`: one parameter, no parentheses.
     if ((peek(1).kind == TokenKind::Identifier || peek(1).kind == TokenKind::KwOf) && peek(2).kind == TokenKind::Arrow &&
