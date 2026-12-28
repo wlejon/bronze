@@ -251,20 +251,14 @@ bool IlLowering::lower_instruction(
         }
 
         case BronzeOp::NameResolve: {
-            if (inst_ast.string_literal == "print" || inst_ast.string_literal == "console.log") {
-                res_val = b.build_iconst_i64(static_cast<int64_t>(kPrintTag));
-            } else if (inst_ast.string_literal == "print.err") {
-                res_val = b.build_iconst_i64(static_cast<int64_t>(kPrintErrTag));
-            } else {
-                uint32_t key_idx = 0;
-                for (size_t k = 0; k < options_.key_constants.size(); ++k) {
-                    if (options_.key_constants[k] == inst_ast.string_literal) {
-                        key_idx = static_cast<uint32_t>(k);
-                        break;
-                    }
+            uint32_t key_idx = 0;
+            for (size_t k = 0; k < options_.key_constants.size(); ++k) {
+                if (options_.key_constants[k] == inst_ast.string_literal) {
+                    key_idx = static_cast<uint32_t>(k);
+                    break;
                 }
-                res_val = lower_global_name_read(b, get_key_id(b, key_idx), inst_ast.index != 0);
             }
+            res_val = lower_global_name_read(b, get_key_id(b, key_idx), inst_ast.index != 0);
             break;
         }
 
