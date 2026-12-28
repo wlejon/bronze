@@ -5,6 +5,7 @@
 #include "check/prove_js_il_equiv.h"
 #include "codegen-brass/il_to_brass_ast.h"
 #include "codegen-brass/il2mir/il_translator.h"
+#include "codegen-brass/module_tables.h"
 #include "il/verifier.h"
 #include "opt/pipeline/pipeline.h"
 #include "support/diagnostics.h"
@@ -329,8 +330,7 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
         topts.verify_lowered_module = true;
         topts.pin_tls_register = true;
         topts.per_thread_module_data = false;
-        topts.key_constants = postMod.keyConstants;
-        topts.ic_site_count = postMod.icSiteCount;
+        codegen::setModuleTables(topts, postMod);
         brass::DiagnosticReporter brassDiag;
         il2mir::TranslationResult tr = il2mir::translate_bronze_ast(ast, topts, &brassDiag);
         if (!tr.success || !tr.module) {

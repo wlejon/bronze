@@ -405,6 +405,13 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
         q.earlyDiag = "invalid input domain: domainMin > domainMax";
         return q;
     }
+    // A coroutine body's MIR is entered by the coroutine's own convention, not
+    // its IL's parameters, and it completes a promise or iterator, not a return.
+    if (ilFn.isCoroutineBody()) {
+        q.earlyStatus = BrassEquivStatus::Unsupported;
+        q.earlyDiag = "coroutine bodies unsupported in certified IL == MIR TV";
+        return q;
+    }
     const size_t firstSrc = ilFn.firstSourceParam();
     const size_t nSrc = ilFn.callerParamCount();
     std::string preReason;

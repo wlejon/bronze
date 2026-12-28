@@ -10,6 +10,7 @@
 #include "check/prove_js_il_equiv.h"
 #include "codegen-brass/il_to_brass_ast.h"
 #include "codegen-brass/il2mir/il_translator.h"
+#include "codegen-brass/module_tables.h"
 #include "il/verifier.h"
 #include "opt/pipeline/pipeline.h"
 #include "support/diagnostics.h"
@@ -74,8 +75,7 @@ std::unique_ptr<brass::Module> translateToMirM46(const il::Module& ilMod, bool e
     topts.verify_lowered_module = true;
     topts.pin_tls_register = true;
     topts.per_thread_module_data = false;
-    topts.key_constants = ilMod.keyConstants;
-    topts.ic_site_count = ilMod.icSiteCount;
+    codegen::setModuleTables(topts, ilMod);
     brass::DiagnosticReporter diag;
     il2mir::TranslationResult tr = il2mir::translate_bronze_ast(ast, topts, &diag);
     REQUIRE_MESSAGE(tr.success, tr.error_message.c_str());
@@ -503,4 +503,46 @@ TEST_CASE("M46: TypedArray helper calls, rawNoRewrite mode, and forged certifica
         auto jsRes = check::proveJsSourceToIlEquivCertified(nanStoreSrc, mod, *fn, opts);
         CHECK(jsRes.equiv.status == brass::verify::EquivStatus::Unknown);
     }
+}
+
+TEST_CASE("Certified TV: a function is proven beside object literals, methods and computed reads") {
+    const std::string src = R"JS(
+        const table = { a: 1, b: 2 };
+        class P { constructor(x) { this.x = x; } get() { return this.x; } }
+        function read(o, k) { return o[k] + new P(3).get(); }
+        console.log(read(table, 'a'));
+        function mix(x, y) { return ((x | 0) ^ (y | 0)) & 255; }
+    )JS";
+    il::Module pre;
+    REQUIRE(lowerSourceM46(src, pre));
+    REQUIRE_FALSE(pre.objectLiterals.empty());
+    il::Module post = pre;
+    REQUIRE(optimizeIlM46(post));
+    const auto mir = translateToMirM46(post, false);
+    const il::Function* fn = findIlFnM46(post, "mix");
+    REQUIRE(fn != nullptr);
+    const brass::Function* mirFn = findMirFnM46(*mir, *fn);
+    REQUIRE(mirFn != nullptr);
+    check::CertifiedIlTvOptions opts;
+    opts.floatMode = true;
+    const auto res = check::proveIlToBrassMirEquivCertified(post, *fn, *mirFn, opts);
+    CHECK_MESSAGE(res.is_equivalent(), res.equiv.diagnostic);
+}
+
+TEST_CASE("Certified TV: a coroutine body is unsupported, not a counterexample") {
+    il::Module mod;
+    REQUIRE(lowerSourceM46("const f = async (x) => 7; f(1);", mod));
+    const auto mir = translateToMirM46(mod, false);
+    check::CertifiedIlTvOptions opts;
+    opts.floatMode = true;
+    size_t bodies = 0;
+    for (const il::Function& fn : mod.functions) {
+        if (!fn.isCoroutineBody()) continue;
+        ++bodies;
+        const brass::Function* mirFn = findMirFnM46(*mir, fn);
+        REQUIRE(mirFn != nullptr);
+        const auto res = check::proveIlToBrassMirEquivCertified(mod, fn, *mirFn, opts);
+        CHECK(res.equiv.status == brass::verify::EquivStatus::Unsupported);
+    }
+    CHECK_EQ(bodies, 1);
 }

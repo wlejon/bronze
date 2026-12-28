@@ -8,6 +8,7 @@
 #include "codegen-brass/host_fast_thunks.h"
 #include "codegen-brass/il_to_brass_ast.h"
 #include "codegen-brass/mir_extract.h"
+#include "codegen-brass/module_tables.h"
 #include "codegen-brass/native_mir_fusion.h"
 #include "codegen-brass/size_report.h"
 
@@ -473,9 +474,8 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     // other way in, and generated code reads the allocation window and the
     // stack limit through it without a call.
     options.pin_tls_register = true;
-    options.key_constants = module.keyConstants;
+    codegen::setModuleRecords(options, module);
     options.entry_symbol = entrySymbol_;
-    options.template_site_count = module.templateSiteCount;
     // One image, any number of threads: every writable table is addressed
     // through the calling thread's delta (bronze_abi.h,
     // bronze_module_instance), laid out by brass_backend_sections.cpp.
@@ -485,22 +485,6 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     options.cancel = cancelFlag_;
     options.lazy_bodies = lazyBodies_ && !optimize;
     options.in_process = inProcess_;
-    options.shape_cell_count = static_cast<uint32_t>(module.shapeCells.size());
-    options.number_slot_keys = module.numberSlotKeys;
-    options.pretenure_sites = module.pretenureSites;
-    options.object_literals.reserve(module.objectLiterals.size());
-    for (const il::Module::ObjectLiteral& lit : module.objectLiterals) {
-        options.object_literals.push_back({lit.keys, lit.inlineSlots});
-    }
-    options.proto_cells.reserve(module.protoCells.size());
-    for (const il::Module::ProtoCell& c : module.protoCells) {
-        options.proto_cells.push_back({c.fromCell, c.keyIndex, c.toCell, c.slot});
-    }
-    options.member_cells.reserve(module.memberCells.size());
-    for (const il::Module::MemberCell& c : module.memberCells) {
-        const uint32_t place = c.kind == il::Module::MemberKind::Data ? c.callee : 0;
-        options.member_cells.push_back({static_cast<uint32_t>(c.kind), c.keyIndex, c.group, c.groupSize, place});
-    }
     options.elem_cell_sites = companion_ ? companion_->elemCellSites : codegen::elemCellSites(module);
     // A companion's bodies hold no resume point or leave: what it needs of
     // the deopt sites is which callees can retire.
