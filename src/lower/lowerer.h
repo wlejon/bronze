@@ -356,6 +356,8 @@ private:
                       const PatternTarget& target, il::Function& ilFn, Span at = {});
     bool lowerArrayPattern(const ast::BindingPattern& pattern, Value source,
                            const PatternTarget& target, il::Function& ilFn, Span at);
+    bool lowerArrayPatternElements(const ast::BindingPattern& pattern, il::ValueId recId,
+                                   const PatternTarget& target, bool& sawRest, il::Function& ilFn);
     bool lowerObjectPattern(const ast::BindingPattern& pattern, Value source,
                             const PatternTarget& target, il::Function& ilFn);
     bool bindPatternName(const std::string& name, Value value, const PatternTarget& target,
@@ -420,6 +422,10 @@ private:
     static std::string privateSetterTableSlot(const std::string& name);
     static std::string privateFnSlot(const std::string& name);
     static std::string privateSetterFnSlot(const std::string& name);
+    // The key of the computed field `methods[at]`, evaluated once where the
+    // class is; empty for any other element, a literal key being its own.
+    static std::string fieldKeySlot(const std::vector<ast::ClassMethod>& methods, size_t at);
+    bool storeFieldKey(const std::string& slot, const ast::Expr& key, il::Function& ilFn);
     std::optional<Value> emitPrivateSlotRead(const std::string& slotName, Span span,
                                              il::Function& ilFn);
     std::optional<Value> lowerPrivateRead(const ast::MemberAccess& mem, Value objBoxed,
@@ -437,7 +443,8 @@ private:
     static std::vector<PrivateElement> collectPrivateElements(
         const std::vector<ast::ClassMethod>& methods);
     bool openClassScope(const std::string& className, const std::string& homeSuffix,
-                        const std::vector<PrivateElement>& elements, il::Function& ilFn);
+                        const std::vector<PrivateElement>& elements,
+                        const std::vector<std::string>& fieldKeys, il::Function& ilFn);
     bool initClassNameBinding(const std::string& className, Value ctorVal, Span span,
                               il::Function& ilFn);
     std::vector<ast::StmtPtr> buildFieldInitStatements(
@@ -508,6 +515,8 @@ private:
     // --- lower_iter_loop.cpp: container loops (for-of, for-in) ---
     bool lowerForOfStmt(const ast::ForOfStmt* forOf, il::Function& ilFn);
     bool lowerForInStmt(const ast::ForInStmt* forIn, il::Function& ilFn);
+    template <typename Loop>
+    std::optional<Value> lowerLoopSubject(const Loop& loop, const ast::Expr& subject, il::Function& ilFn);
     bool lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal, const std::string& headName,
                            const ast::BindingPattern* headPattern, bool isConst, bool isLet,
                            const std::vector<ast::StmtPtr>& body,

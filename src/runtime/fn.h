@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 #include "abi/bronze_abi.h"
@@ -120,6 +121,11 @@ struct FunctionHeader {
     // null or another non-object), so rtEnsureFunctionPrototype does not replace
     // an intentional non-object prototype with a freshly minted `{}`.
     bool prototype_assigned : 1 {false};
+    // The program deleted the `name` or the `length` the header holds
+    // (ownsHeaderKey). The fields keep their values: a stack trace still names
+    // the function.
+    bool name_deleted : 1 {false};
+    bool length_deleted : 1 {false};
     // Set once a GLOBAL CONSTRUCTOR's table statics (`Array.isArray`,
     // `String.fromCharCode`) have been written into its own statics, and from
     // then on that is where they live: `rtGlobalConstructorMember` stops
@@ -198,6 +204,20 @@ struct FunctionHeader {
     // count from `arity` above and is why it is a second field rather than a
     // reuse of it. `function f(a, b = 1, ...c)` pads to 2 and has length 1.
     uint32_t length{0};
+
+    // Whether `name`, or `length`, is still an own property out of the header.
+    bool ownsHeaderName() const noexcept { return name != nullptr && !name_deleted; }
+    bool ownsHeaderLength() const noexcept { return name != nullptr && !length_deleted; }
+    bool ownsHeaderKey(std::string_view key) const noexcept {
+        return key == "name" ? ownsHeaderName() : key == "length" && ownsHeaderLength();
+    }
+    void dropHeaderKey(std::string_view key) noexcept {
+        if (key == "name") {
+            name_deleted = true;
+        } else {
+            length_deleted = true;
+        }
+    }
 
     uint32_t realmSlot() const noexcept {
         return static_cast<uint32_t>(realm_slot_bytes[0]) |

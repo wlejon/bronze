@@ -642,6 +642,24 @@ static bool applyToReceiver(Rooted<Value>& self, PropertyKey name, const Decoded
         const bool ok = applyFunctionDescriptor(self, name, d, value, throwOnRefusal, answered);
         if (answered) return ok;
         rtPrepareFunctionOwnWrite(self);
+        // The header's `name` or `length` becomes an ordinary property, which
+        // the descriptor then changes. (Of a sealed function it stays: nothing
+        // about it can change.)
+        const std::string key = name.isString() ? rtUtf8Chars(name.string()) : std::string();
+        if (self.get().asObject<FunctionHeader>()->ownsHeaderKey(key) &&
+            rtIntegrityLevel(self.get()) == IntegrityLevel::Open) {
+            const FunctionHeader* fn = self.get().asObject<FunctionHeader>();
+            Rooted<Value> held{key == "name" ? rtKeyAsValue(fn->name) : Value::fromDouble(fn->length)};
+            Rooted<Value> keyRoot{name.toValue()};
+            PropertyInfo own;
+            if (!fn->shape || !fn->shape->lookupProperty(name, own)) {
+                self.get().asObject<ObjectHeader>()->setProp(
+                    rtHeap(), rtArena(), keyRoot, held, /*ic=*/nullptr, /*enumerable=*/false,
+                    /*defineOwn=*/true, /*receiver=*/nullptr, /*refusal=*/nullptr, /*writable=*/false,
+                    /*configurable=*/true);
+            }
+            name = PropertyKey::fromValue(keyRoot.get());
+        }
     }
     return applyDecodedDescriptor(self, name, d, value, getter, setter, throwOnRefusal);
 }
@@ -649,8 +667,9 @@ static bool applyToReceiver(Rooted<Value>& self, PropertyKey name, const Decoded
 // 7.3.7 CreateDataPropertyOrThrow's general case (rt_prop_define.cpp takes the
 // plain-object cases before reaching here): the complete descriptor
 // { value, writable, enumerable, configurable: true } through the receiver's
-// own [[DefineOwnProperty]], a refusal raised.
-bool rtDefineDataPropertyComplete(Rooted<Value>& self, PropertyKey name, Rooted<Value>& value) {
+// own [[DefineOwnProperty]], a refusal raised or answered.
+bool rtDefineDataPropertyComplete(Rooted<Value>& self, PropertyKey name, Rooted<Value>& value,
+                                  bool throwOnRefusal) {
     DecodedDescriptor d;
     d.hasValue = true;
     d.hasWritable = d.wantWritable = true;
@@ -658,7 +677,7 @@ bool rtDefineDataPropertyComplete(Rooted<Value>& self, PropertyKey name, Rooted<
     d.hasConfigurable = d.wantConfigurable = true;
     Rooted<Value> noGetter{Value::fromUndefined()};
     Rooted<Value> noSetter{Value::fromUndefined()};
-    return applyToReceiver(self, name, d, value, noGetter, noSetter, /*throwOnRefusal=*/true);
+    return applyToReceiver(self, name, d, value, noGetter, noSetter, throwOnRefusal);
 }
 
 // ECMA-262 6.2.6.5 ToPropertyDescriptor followed by 10.1.6.3, which is what

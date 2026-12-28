@@ -165,7 +165,14 @@ void rtEnsureFunctionPrototype(Rooted<Value>& fnVal) {
         return;
     }
 
-    Shape* protoShape = rtNewProgramRootShape(rtObjectPrototype(), rtPrototypeInlineSlots(fn));
+    // A generator function's is an object of its kind's prototype, with no
+    // `constructor` (15.5.4 step 5, 15.6.4 step 5).
+    const bool generator = fn->isGeneratorFunction();
+    Rooted<Value> parent{!generator ? rtObjectPrototype()
+                                    : rtIteratorPrototype(fn->isAsyncFunction() ? IteratorProto::AsyncGenerator
+                                                                                : IteratorProto::Generator)};
+    fn = fnVal.get().asObject<FunctionHeader>();
+    Shape* protoShape = rtNewProgramRootShape(parent.get(), rtPrototypeInlineSlots(fn));
     protoShape->used_as_prototype = true;
     ObjectHeader* proto = ObjectHeader::create(rtHeap(), rtArena(), protoShape);
     proto->header.flags = HeapKind::Plain;
@@ -173,7 +180,7 @@ void rtEnsureFunctionPrototype(Rooted<Value>& fnVal) {
     fn = fnVal.get().asObject<FunctionHeader>();  // create() may have moved it
     fn->prototype = Value::fromObject(proto);
     fn->instance_shape = rtInstanceRootShapeForPrototype(fn->prototype, rtInstanceInlineSlots(fn));
-    rtInstallPrototypeConstructor(fnVal);
+    if (!generator) rtInstallPrototypeConstructor(fnVal);
     rtShapeCellsNoteShape(fnVal.get().asObject<FunctionHeader>()->instance_shape);
 }
 

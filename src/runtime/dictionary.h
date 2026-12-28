@@ -148,6 +148,9 @@ public:
     // The table that was hardened: itself, or the one this is a copy of
     // (ObjectHeader::reshapeDictionary). What realms add to it goes by this.
     const Dictionary* hardened_as{nullptr};
+    // [[IsRawJSON]]: this is the layout of what JSON.rawJSON makes
+    // (json_revive.cpp), which no other object comes to have.
+    bool raw_json{false};
 
     // A global object's table generated code reads slots of by address
     // (runtime/rt_global_cache.cpp, the inline global-read cells): every add,

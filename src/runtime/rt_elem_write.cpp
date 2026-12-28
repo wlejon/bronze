@@ -427,7 +427,7 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
         Rooted<Value> val{Value(valBits)};
         Rooted<Value> key{rtElemKeyAsString(Value(idxBits))};
         const std::string keyText = rtUtf8Chars(key.get().asString<StringHeader>());
-        if (keyText == "prototype") {
+        if (keyText == "prototype" && fnRoot.get().asObject<FunctionHeader>()->hasPrototypeProperty()) {
             if (!rtFunctionPrototypeWritable(fnRoot.get())) {
                 // A REFUSAL, not a diagnosis of the value: 10.1.9.2 discards
                 // the write in sloppy code and 13.15.2 throws in strict, and
@@ -456,8 +456,8 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
         // it here the same write spelled `f[k] = v` landed in the statics
         // table, which the read consults FIRST, and the two spellings of one
         // assignment disagreed about whether it happened.
-        if (fnRoot.get().asObject<FunctionHeader>()->name != nullptr &&
-            (keyText == "length" || keyText == "name")) {
+        if (fnRoot.get().asObject<FunctionHeader>()->ownsHeaderKey(keyText) &&
+            !rtFunctionShapeHolds(fnRoot.get(), key.get())) {
             rtReportSetRefusal(SetRefusal::NotWritable, strict, keyText);
             return;
         }

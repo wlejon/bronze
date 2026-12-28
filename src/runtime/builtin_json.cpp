@@ -1,15 +1,7 @@
 // The `JSON` namespace — ECMA-262 25.5, and the JavaScript half of it.
 //
-// The grammar half is `src/json`, a module with no idea bronze's value model
-// exists: it turns code units into a tree and rejects everything JavaScript
-// allows and JSON does not. That split is a module-isolation decision and not
-// an afterthought: JSON's grammar is not JavaScript's, so it cannot borrow
-// `src/parse`, and a parser that can be
-// driven without a heap is a parser whose rejections can be pinned directly in
-// `tests/json`.
-//
-// What is left here is the conversion — tree to JavaScript values, in a shape
-// the collector can survive — plus the reviver, plus the namespace object.
+// The parser here makes JavaScript values straight from the text; the reviver
+// and raw JSON are json_revive.cpp, and the writing half json_stringify.cpp.
 
 #include <charconv>
 #include <cstdlib>
@@ -18,10 +10,10 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
-#include "json/json.h"
 #include "runtime/array.h"
 #include "runtime/exception.h"
 #include "runtime/fn.h"
+#include "runtime/json_revive.h"
 #include "runtime/object.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
@@ -37,8 +29,6 @@
 namespace bronze::runtime {
 
 namespace {
-
-bool isCallable(Value v) { return rtIsCallableValue(v); }
 
 // A number's whole text [p, end) as a double, false where it is not one.
 // libc++ reads floating point in from_chars from LLVM 20 on: the older one
@@ -65,8 +55,9 @@ bool decimalFromChars(const char* p, const char* end, double& d) {
 template <typename CharT>
 class DirectJsonParser {
 public:
-    DirectJsonParser(const CharT* data, size_t size, std::string& error)
-        : data_(data), size_(size), error_(error) {
+    // `record`, if there is one, is told every value and where it was read.
+    DirectJsonParser(const CharT* data, size_t size, std::string& error, JsonParseRecord* record)
+        : data_(data), size_(size), error_(error), record_(record) {
         std::memset(transCache_, 0, sizeof(transCache_));
         objRootShape_ = rtRootShapeForPrototype(rtObjectPrototype());
     }
@@ -82,6 +73,9 @@ public:
         return true;
     }
 
+    // The record of the value parsed last: after parseText, the whole text's.
+    uint32_t lastRecord() const noexcept { return lastRecord_; }
+
 private:
     static constexpr uint32_t kMaxDepth = 512;
     static constexpr size_t kTransCacheSize = 256;
@@ -95,6 +89,11 @@ private:
     const CharT* data_;
     size_t size_;
     std::string& error_;
+    JsonParseRecord* record_;
+    uint32_t lastRecord_ = JsonParseRecord::kNone;
+    // The records of the array or object that has just been read.
+    std::vector<uint32_t> readElements_;
+    std::unique_ptr<JsonParseRecord::Entries> readEntries_;
     size_t pos_ = 0;
     uint32_t depth_ = 0;
     Shape* objRootShape_ = nullptr;
@@ -406,6 +405,7 @@ private:
             out = obj.get();
             return true;
         }
+        std::unique_ptr<JsonParseRecord::Entries> entries;
         for (;;) {
             skipWhitespace();
             if (peek() != '"') {
@@ -440,6 +440,15 @@ private:
                 return false;
             }
             Rooted<Value> val{rawVal};
+            if (record_) {
+                if (!entries) entries = std::make_unique<JsonParseRecord::Entries>();
+                std::u16string name(data_ + keyStart, data_ + (keyEscaped ? keyStart : keyStart + keyLen));
+                if (keyEscaped) {
+                    const auto units = rtStringUnits(escapedKey.get().asString<StringHeader>());
+                    name.assign(units.begin(), units.end());
+                }
+                (*entries)[std::move(name)] = lastRecord_;
+            }
 
             // Fast shape-transition path: reuse cached (curShape, key) edge
             // without allocating a key string or calling setProp.
@@ -499,6 +508,7 @@ private:
             if (peek() == '}') {
                 ++pos_;
                 --depth_;
+                readEntries_ = std::move(entries);
                 out = obj.get();
                 return true;
             }
@@ -527,6 +537,7 @@ private:
         fresh->syncElementsKind();
         Rooted<Value> arr{Value::fromObject(fresh)};
         uint32_t idx = 0;
+        std::vector<uint32_t> records;
         for (;;) {
             skipWhitespace();
             Value elem;
@@ -534,6 +545,7 @@ private:
                 --depth_;
                 return false;
             }
+            if (record_) records.push_back(lastRecord_);
             arr.get().asObject<ArrayHeader>()->setElem(rtHeap(), idx++, elem);
             skipWhitespace();
             if (peek() == ',') {
@@ -543,6 +555,7 @@ private:
             if (peek() == ']') {
                 ++pos_;
                 --depth_;
+                if (record_) readElements_ = std::move(records);
                 out = arr.get();
                 return true;
             }
@@ -553,6 +566,17 @@ private:
     }
 
     bool parseValue(Value& out) {
+        if (!record_) return parseAnyValue(out);
+        const size_t start = pos_;
+        if (!parseAnyValue(out)) return false;
+        Rooted<Value> value{out};
+        lastRecord_ = record_->add(start, pos_, value, std::exchange(readElements_, {}),
+                                   std::move(readEntries_));
+        out = value.get();
+        return true;
+    }
+
+    bool parseAnyValue(Value& out) {
         if (atEnd()) {
             fail("a value was expected");
             return false;
@@ -590,59 +614,14 @@ private:
     }
 };
 
-// 25.5.1.1 InternalizeJSONProperty: the reviver is called BOTTOM-UP, so a
-// nested object has already been rewritten by the time its parent sees it,
-// and a reviver that returns `undefined` DELETES the property rather than
-// setting it to undefined.
-Value internalize(Rooted<Value>& holder, Rooted<Value>& key, Rooted<Value>& reviver);
-
-void internalizeChildren(Rooted<Value>& value, Rooted<Value>& reviver) {
-    const bool isArray =
-        value.get().isObject() &&
-        value.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array;
-    if (isArray) {
-        const uint32_t length = value.get().asObject<ArrayHeader>()->length;
-        for (uint32_t i = 0; i < length; ++i) {
-            Rooted<Value> key{rtMakeString(std::to_string(i))};
-            Rooted<Value> replaced{internalize(value, key, reviver)};
-            if (replaced.get().isUndefined()) {
-                bronze_elem_delete(value.get().rawBits(), key.get().rawBits(), /*strict=*/false);
-            } else {
-                bronze_elem_set(value.get().rawBits(), key.get().rawBits(),
-                                replaced.get().rawBits(), /*strict=*/false);
-            }
-        }
-        return;
-    }
-    Rooted<Value> keyArray{Value(bronze_object_keys(value.get().rawBits()))};
-    const uint32_t count = keyArray.get().asObject<ArrayHeader>()->length;
-    for (uint32_t i = 0; i < count; ++i) {
-        Rooted<Value> key{keyArray.get().asObject<ArrayHeader>()->getElem(i)};
-        Rooted<Value> replaced{internalize(value, key, reviver)};
-        if (replaced.get().isUndefined()) {
-            bronze_elem_delete(value.get().rawBits(), key.get().rawBits(), /*strict=*/false);
-        } else {
-            bronze_elem_set(value.get().rawBits(), key.get().rawBits(), replaced.get().rawBits(), /*strict=*/false);
-        }
-    }
-}
-
-Value internalize(Rooted<Value>& holder, Rooted<Value>& key, Rooted<Value>& reviver) {
-    Rooted<Value> value{Value(bronze_elem_get(holder.get().rawBits(), key.get().rawBits()))};
-    if (value.get().isObject()) {
-        const uint16_t flags = value.get().asObject<HeapObjectHeader>()->flags;
-        if (flags == HeapKind::Array || flags == BRONZE_ABI_OBJ_FLAGS_PLAIN) {
-            internalizeChildren(value, reviver);
-        }
-    }
-    uint64_t args[2] = {key.get().rawBits(), value.get().rawBits()};
-    return Value(bronze_dynamic_call(reviver.get().rawBits(), holder.get().rawBits(), 2, args));
-}
-
-Value parseStringHeaderDirect(const Rooted<Value>& text, std::string& error, bool& ok) {
+// The value `text` spells, or its SyntaxError. `record` is null, or keeps what
+// was read where, `root` then being the record of the whole value.
+Value parseText(const Rooted<Value>& text, JsonParseRecord* record, uint32_t* root) {
     const StringHeader* hdr = text.get().asString<StringHeader>();
     const uint32_t len = hdr->getLength();
     Value parsed;
+    std::string error;
+    bool ok = false;
     if (hdr->isLatin1()) {
         uint8_t stackBuf[4096];
         std::vector<uint8_t> heapBuf;
@@ -652,38 +631,30 @@ Value parseStringHeaderDirect(const Rooted<Value>& text, std::string& error, boo
             copy = heapBuf.data();
         }
         if (len > 0) std::memcpy(copy, hdr->latin1Data(), len);
-        DirectJsonParser<uint8_t> parser(copy, len, error);
+        DirectJsonParser<uint8_t> parser(copy, len, error, record);
         ok = parser.parseText(parsed);
+        if (root) *root = parser.lastRecord();
     } else {
         std::vector<uint16_t> copy(len);
         if (len > 0) std::memcpy(copy.data(), hdr->utf16Data(), static_cast<size_t>(len) * 2);
-        DirectJsonParser<uint16_t> parser(copy.data(), len, error);
+        DirectJsonParser<uint16_t> parser(copy.data(), len, error, record);
         ok = parser.parseText(parsed);
+        if (root) *root = parser.lastRecord();
     }
+    if (!ok) rtThrowSyntaxError(error.empty() ? "Unexpected end of JSON input" : error);
     return parsed;
 }
 
 uint64_t jsonParse(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> text{rtValueToString(args[0])};
-    std::string error;
-    bool ok = false;
-    Value parsed = parseStringHeaderDirect(text, error, ok);
-    if (!ok) {
-        if (error.empty()) error = "Unexpected end of JSON input";
-        return rtThrowError(ErrorKind::Error, "SyntaxError: " + error).rawBits();
-    }
+    if (!rtIsCallableValue(args[1])) return parseText(text, nullptr, nullptr).rawBits();
 
-    Rooted<Value> result{parsed};
+    JsonParseRecord records;
+    uint32_t root = JsonParseRecord::kNone;
+    Rooted<Value> parsed{parseText(text, &records, &root)};
     Rooted<Value> reviver{args[1]};
-    if (!isCallable(reviver.get())) return result.get().rawBits();
-
-    // 25.5.1 step 7: the reviver walk starts from a wrapper holding the whole
-    // document under the empty key, so the root itself can be replaced.
-    Rooted<Value> wrapper{Value(bronze_create_object())};
-    Rooted<Value> emptyKey{rtMakeString("")};
-    bronze_elem_set(wrapper.get().rawBits(), emptyKey.get().rawBits(), result.get().rawBits(), /*strict=*/false);
-    return internalize(wrapper, emptyKey, reviver).rawBits();
+    return rtJsonRevive(text, parsed, reviver, records, root).rawBits();
 }
 
 uint64_t jsonStringify(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
@@ -691,68 +662,13 @@ uint64_t jsonStringify(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) 
     return rtJsonStringify(args[0], args[1], args[2]).rawBits();
 }
 
-uint64_t jsonRawJSON(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
-    RootedArgs args(argc, argv);
-    if (args[0].isUndefined()) {
-        return rtThrowError(ErrorKind::SyntaxError, "JSON.rawJSON: undefined is not valid JSON").rawBits();
-    }
-    Rooted<Value> text{rtValueToString(args[0])};
-    const std::vector<uint16_t> units = rtStringUnits(text.get().asString<StringHeader>());
-    json::Units source(units.begin(), units.end());
-
-    std::string error;
-    json::ValuePtr tree = json::parse(source, error);
-    if (!tree) {
-        return rtThrowError(ErrorKind::SyntaxError, "SyntaxError: " + error).rawBits();
-    }
-
-    Rooted<Value> obj{Value::fromObject(
-        ObjectHeader::create(rtHeap(), rtArena(), rtRootShapeForPrototype(Value::fromNull())))};
-    obj.get().asObject<ObjectHeader>()->header.flags = HeapKind::Plain;
-
-    Rooted<Value> key{rtMakeString("rawJSON")};
-    obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, text, nullptr,
-                                                /*enumerable=*/true, /*defineOwn=*/true,
-                                                /*receiver=*/nullptr, /*refused=*/nullptr,
-                                                /*writable=*/false, /*configurable=*/false);
-
-    Rooted<Value> tagKey{rtMakeString("__isRawJSON__")};
-    Rooted<Value> tagVal{Value::fromBool(true)};
-    obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), tagKey, tagVal, nullptr,
-                                                /*enumerable=*/false, /*defineOwn=*/true,
-                                                /*receiver=*/nullptr, /*refused=*/nullptr,
-                                                /*writable=*/false, /*configurable=*/false);
-
-    return obj.get().rawBits();
-}
-
-uint64_t jsonIsRawJSON(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
-    RootedArgs args(argc, argv);
-    Rooted<Value> val{args[0]};
-    if (!val.get().isObject()) return Value::fromBool(false).rawBits();
-    auto* hdr = val.get().asObject<HeapObjectHeader>();
-    if (hdr->flags != HeapKind::Plain) return Value::fromBool(false).rawBits();
-
-    Rooted<Value> tagKey{rtMakeString("__isRawJSON__")};
-    auto* obj = val.get().asObject<ObjectHeader>();
-    if (!obj->shape) return Value::fromBool(false).rawBits();
-    Value proto = obj->shape->prototypeValue();
-    if (!proto.isNull()) return Value::fromBool(false).rawBits();
-
-    PropertyInfo info;
-    if (!obj->shape->lookupProperty(PropertyKey::forString(tagKey.get().asString<StringHeader>()), info)) {
-        return Value::fromBool(false).rawBits();
-    }
-    return Value::fromBool(true).rawBits();
-}
-
 using NamespaceFn = NativeMethod;
 
 const NamespaceFn kJsonFunctions[] = {
     {"parse", jsonParse, 2, 2},
     {"stringify", jsonStringify, 3, 3},
-    {"rawJSON", jsonRawJSON, 1, 1},
-    {"isRawJSON", jsonIsRawJSON, 1, 1},
+    {"rawJSON", rtJsonRawJSON, 1, 1},
+    {"isRawJSON", rtJsonIsRawJSON, 1, 1},
 };
 
 const char* const kJsonUnimplemented[] = {nullptr};
@@ -801,14 +717,7 @@ bool rtJsonCheckMissingMember(Value obj, const std::string& key) {
 
 Value rtJsonParse(std::string_view utf8) {
     Rooted<Value> text{rtMakeString(utf8)};
-    std::string error;
-    bool ok = false;
-    Value parsed = parseStringHeaderDirect(text, error, ok);
-    if (!ok) {
-        if (error.empty()) error = "Unexpected end of JSON input";
-        return rtThrowError(ErrorKind::Error, "SyntaxError: " + error);
-    }
-    return parsed;
+    return parseText(text, nullptr, nullptr);
 }
 
 }  // namespace bronze::runtime

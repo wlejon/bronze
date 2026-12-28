@@ -1,0 +1,23 @@
+whole ["plain",2,true,true,"length,name,prototype"]
+true true
+no name ["",2,false,true,"length,prototype"]
+true undefined
+neither ["",0,false,true,"prototype"]
+false false
+assigned ["",0,false,true,"prototype"]
+defined ["defined",0,true,true,"prototype,name"]
+deleted again ["",0,false,true,"prototype"]
+9 true 0
+arrow ["arrow",0,true,true,"name"]
+["",1,false]
+setter ["set v",0,true,true,"name"]
+function method
+changed {"value":"changed","writable":true,"enumerable":false,"configurable":true}
+false kept
+3 other
+function plain
+["bound ",0]
+bound renamed 1
+length,name,prototype length,name,prototype
+bound f 6
+"bound " 2

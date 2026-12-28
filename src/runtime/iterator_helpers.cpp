@@ -82,7 +82,7 @@ void getIteratorDirect(Rooted<Value>& obj, const char* member, Rooted<Value>& ne
     nextOut.set(genericGet(obj, "next"));
 }
 
-Step stepIterator(Rooted<Value>& iter, Rooted<Value>& next, Rooted<Value>& out) {
+Step stepIterator(Rooted<Value>& iter, Rooted<Value>& next, Rooted<Value>* out) {
     if (!isCallable(next.get())) {
         rtThrowTypeError("the iterator has no `next` method");
     }
@@ -96,7 +96,7 @@ Step stepIterator(Rooted<Value>& iter, Rooted<Value>& next, Rooted<Value>& out) 
     }
     Rooted<Value> done{genericGet(result, "done")};
     if (bronze_truthy(done.get().rawBits())) return Step::Done;
-    out.set(genericGet(result, "value"));
+    if (out) out->set(genericGet(result, "value"));
     return Step::Produced;
 }
 
@@ -187,14 +187,7 @@ using iterator_helpers::iterResult;
 using iterator_helpers::Step;
 using iterator_helpers::stepIterator;
 
-// Which helper an Iterator Helper object is. One object, five behaviours, and
-// the reason 27.1.4.2 is a single prototype rather than five.
-enum HelperKind : uint32_t { KindMap = 0, KindFilter, KindTake, KindDrop, KindFlatMap };
-
-// [[GeneratorState]] as 27.1.4.1 uses it for a helper: `Running` exists so that
-// a callback which reaches back into the helper it is running inside is the
-// TypeError the spec names rather than a re-entrant walk of the same cursor.
-enum HelperState : uint32_t { StateActive = 0, StateRunning, StateDone };
+using namespace iterator_helpers;
 
 Value readSlot(Rooted<Value>& obj, uint32_t slot) {
     return obj.get().asObject<ObjectHeader>()->internalSlot(slot);
@@ -235,7 +228,7 @@ Value makeHelper(Rooted<Value>& receiver, Rooted<Value>& next, Rooted<Value>& fn
     writeSlot(helper, IteratorHelperSlot::Counter, Value::fromDouble(0.0));
     writeSlot(helper, IteratorHelperSlot::Inner, Value::fromUndefined());
     writeSlot(helper, IteratorHelperSlot::InnerNext, Value::fromUndefined());
-    writeSlot(helper, IteratorHelperSlot::State, Value::fromDouble(StateActive));
+    writeSlot(helper, IteratorHelperSlot::State, Value::fromDouble(StateStart));
     return helper.get();
 }
 
@@ -267,6 +260,10 @@ Step advanceHelper(Rooted<Value>& helper, Rooted<Value>& out) {
     const uint32_t kind = slotNumber(helper, IteratorHelperSlot::Kind);
 
     switch (kind) {
+        case KindChunks: return advanceChunks(helper, out);
+        case KindWindows: return advanceWindows(helper, out);
+        case KindZip: return advanceZip(helper, out);
+        case KindConcat: return advanceConcat(helper, out);
         case KindMap: {
             const Step step = stepIterator(iter, next, out);
             if (step != Step::Produced) return step;
@@ -301,7 +298,7 @@ Step advanceHelper(Rooted<Value>& helper, Rooted<Value>& out) {
         case KindDrop: {
             double remaining = readSlot(helper, IteratorHelperSlot::Fn).asNumber();
             while (remaining > 0.0) {
-                const Step step = stepIterator(iter, next, out);
+                const Step step = stepIterator(iter, next, nullptr);
                 if (step != Step::Produced) return step;
                 remaining -= 1.0;
                 // Written per element, not once at the end: a `next` that throws
@@ -403,15 +400,26 @@ uint64_t helperReturn(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     if (state == StateDone) {
         return iterResult(none, true).rawBits();
     }
+    // What the closes call back into finds the helper complete if it never
+    // started, and running if it had (27.1.4.2.2 steps 4 and 6).
+    writeSlot(self, IteratorHelperSlot::State, Value::fromDouble(state == StateStart ? StateDone : StateRunning));
+    Value caught;
+    const bool threw = rtTryCatch([&] {
+        const uint32_t kind = slotNumber(self, IteratorHelperSlot::Kind);
+        if (kind == KindZip) return closeZip(self);
+        Rooted<Value> iter{readSlot(self, IteratorHelperSlot::Iterated)};
+        // What a `concat` reads is a list; only the one it has open closes.
+        if (kind == KindConcat) iter.set(Value::fromUndefined());
+        // A `flatMap` abandoned mid-inner closes BOTH, innermost first, which is the
+        // order the nested generator bodies of 27.1.4.1.7 would unwind in.
+        Rooted<Value> inner{readSlot(self, IteratorHelperSlot::Inner)};
+        if (inner.get().isObject()) {
+            closeOnThrow(iter, [&] { closeIterator(inner, /*suppress=*/false); });
+        }
+        closeIterator(iter, /*suppress=*/false);
+    }, caught);
     writeSlot(self, IteratorHelperSlot::State, Value::fromDouble(StateDone));
-    Rooted<Value> iter{readSlot(self, IteratorHelperSlot::Iterated)};
-    // A `flatMap` abandoned mid-inner closes BOTH, innermost first, which is the
-    // order the nested generator bodies of 27.1.4.1.7 would unwind in.
-    Rooted<Value> inner{readSlot(self, IteratorHelperSlot::Inner)};
-    if (inner.get().isObject()) {
-        closeOnThrow(iter, [&] { closeIterator(inner, /*suppress=*/false); });
-    }
-    closeIterator(iter, /*suppress=*/false);
+    if (threw) rtThrow(caught);
     return iterResult(none, true).rawBits();
 }
 
@@ -525,9 +533,9 @@ uint64_t makeCountHelper(uint64_t thisBits, uint32_t argc, const uint64_t* argv,
     }
     // ToIntegerOrInfinity: truncate toward zero, and leave an infinity alone.
     const double count = std::isinf(raw) ? raw : std::trunc(raw);
-    if (count < 0.0) {
+    if (count < 0.0 || (std::isfinite(count) && count > 9007199254740991.0)) {
         closeAndThrowRangeError(self, "Iterator.prototype." + std::string(helperName(kind)) +
-                                          " requires a non-negative count");
+                                          " requires a non-negative count that is a safe integer or Infinity");
         return Value::fromUndefined().rawBits();
     }
     Rooted<Value> next;
@@ -732,6 +740,9 @@ void rtInstallIteratorHelpers(Rooted<Value>& proto) {
         {"some", iterator_helpers::iteratorSome, 1, 1},
         {"every", iterator_helpers::iteratorEvery, 1, 1},
         {"find", iterator_helpers::iteratorFind, 1, 1},
+        {"includes", iterator_helpers::iteratorIncludes, 1, 1},
+        {"chunks", iterator_helpers::iteratorChunks, 1, 1},
+        {"windows", iterator_helpers::iteratorWindows, 1, 1},
     };
     rtDefineMethods(proto, methods, std::size(methods));
     Rooted<Value> takeFn{rtNativeFunction(iteratorTake, 1, "take", 1)};
@@ -793,6 +804,11 @@ Value rtIteratorConstructor(const std::string& name) {
     Rooted<Value> concatFn{rtNativeFunction(iterator_helpers::iteratorConcat, 0, "concat", 0)};
     props.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), concatKey, concatFn, nullptr,
                                                   /*enumerable=*/false, /*defineOwn=*/true);
+    const NativeMethod joins[] = {
+        {"zip", iterator_helpers::iteratorZip, 1, 1},
+        {"zipKeyed", iterator_helpers::iteratorZipKeyed, 1, 1},
+    };
+    rtDefineMethods(props, joins, std::size(joins));
     g_iteratorCtor = fn.get();
     return g_iteratorCtor;
 }

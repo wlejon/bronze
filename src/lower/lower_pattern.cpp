@@ -21,6 +21,16 @@ namespace {
 // The immediate `pattern.check` carries, matching the runtime's kinds.
 constexpr int32_t kPatternKindArray = 0;
 constexpr int32_t kPatternKindObject = 1;
+
+// Whether evaluating `e` is seen by nothing but its value's user.
+bool doesNothing(const ast::Expr& e) {
+    if (const auto* list = ast::exactAs<const ast::ArrayLit*>(&e)) return list->elements.empty();
+    if (const auto* object = ast::exactAs<const ast::ObjectLit*>(&e)) return object->props.empty();
+    return ast::exactAs<const ast::NumberLit*>(&e) || ast::exactAs<const ast::StringLit*>(&e) ||
+           ast::exactAs<const ast::BoolLit*>(&e) || ast::exactAs<const ast::NullLit*>(&e) ||
+           ast::exactAs<const ast::UndefinedLit*>(&e) || ast::exactAs<const ast::Ident*>(&e) ||
+           ast::exactAs<const ast::FunctionExpr*>(&e);
+}
 }  // namespace
 
 // `current === undefined ? <default> : current`, as a real branch.
@@ -272,6 +282,9 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
             // thing when every target is a name with no default, since
             // writing a binding reads nothing of the source (`[a, b] = [b, a]`).
             if (!target.declare && (elem.pattern || elem.defaultValue || elem.name.empty())) return false;
+            // A default is evaluated between two steps of the iterator, which
+            // shows when it does anything.
+            if (elem.defaultValue && !doesNothing(*elem.defaultValue)) return false;
         }
         return true;
     };
@@ -451,7 +464,68 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
     openInst.span = at;
     emitInst(ilFn, openInst);
 
+    // What a target or a default runs can throw, or be left by a generator's
+    // `return`: either closes the iterator (13.15.5.2 step 4). A step that
+    // throws marks the record done, and the close is then nothing.
+    const bool guarded = std::any_of(pattern.elements.begin(), pattern.elements.end(), [](const auto& elem) {
+        return elem.target || elem.defaultValue || elem.pattern;
+    });
+    const il::BlockId outerHandler = currentHandler_;
+    il::BlockId bAfter = il::kNoBlock;
+    il::BlockId bClose = il::kNoBlock;
+    const auto enter = [&](il::BlockId block) {
+        il::Instruction jump;
+        jump.op = il::Op::Jump;
+        jump.type = il::Type::Void;
+        jump.result = il::kNoValue;
+        jump.target = il::BlockTarget{.block = block, .args = {}};
+        emitInst(ilFn, jump);
+        setCurrentBlock(block);
+    };
+    if (guarded) {
+        bAfter = createBlock(ilFn);
+        bClose = createBlock(ilFn);
+        currentHandler_ = bClose;
+        enter(createBlock(ilFn));
+        cleanupStack_.push_back(
+            CleanupFrame{CleanupKind::IteratorClose, nullptr, recId, jumpStack_.size(), outerHandler});
+    }
+
     bool sawRest = false;
+    const bool lowered = lowerArrayPatternElements(pattern, recId, target, sawRest, ilFn);
+    if (guarded) {
+        cleanupStack_.pop_back();
+        currentHandler_ = outerHandler;
+    }
+    if (!lowered) return false;
+    if (guarded) {
+        enter(bAfter);
+        setCurrentBlock(bClose);
+        il::Instruction take;
+        take.op = il::Op::ExcTake;
+        take.type = il::Type::Dynamic;
+        take.result = ilFn.valueCount++;
+        emitInst(ilFn, take);
+        emitIterClose(recId, /*suppress=*/true, ilFn);
+        il::Instruction rethrow;
+        rethrow.op = il::Op::Throw;
+        rethrow.type = il::Type::Void;
+        rethrow.result = il::kNoValue;
+        rethrow.operands = {take.result};
+        emitInst(ilFn, rethrow);
+        setCurrentBlock(bAfter);
+    }
+    // 8.6.2 step 5: a pattern that stopped before the iterator was exhausted
+    // closes it. A rest element drained it, so there is nothing left to close
+    // — and every fast kind treats this as a no-op, so an array destructuring
+    // pays one call and no user code.
+    if (!sawRest) emitIterClose(recId, /*suppress=*/false, ilFn);
+    return true;
+}
+
+// The elements in order, read off the open record.
+bool Lowerer::lowerArrayPatternElements(const ast::BindingPattern& pattern, il::ValueId recId,
+                                        const PatternTarget& target, bool& sawRest, il::Function& ilFn) {
     for (size_t i = 0; i < pattern.elements.size(); ++i) {
         const auto& elem = pattern.elements[i];
 
@@ -506,11 +580,6 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
         }
         if (elem.isRest) break;
     }
-    // 8.6.2 step 5: a pattern that stopped before the iterator was exhausted
-    // closes it. A rest element drained it, so there is nothing left to close
-    // — and every fast kind treats this as a no-op, so an array destructuring
-    // pays one call and no user code.
-    if (!sawRest) emitIterClose(recId, /*suppress=*/false, ilFn);
     return true;
 }
 

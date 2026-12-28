@@ -232,19 +232,28 @@ uint64_t rtFunctionBindBuiltin(uint64_t, uint64_t thisBits, uint32_t argc, const
     // Keep realmSlot == 0 (universal native) so generated code can enter
     // boundCallTrampoline directly via kNativeCallBits; boundCallTrampoline
     // enforces targetFn's realm against rtCurrentRealmSlot() before direct call.
-    if (targetIsProxy) {
+    // A function whose own statics or a delete may answer for the header's
+    // `name` and `length` is asked as a proxy is.
+    const bool asksTarget = !targetIsProxy && [&] {
+        const FunctionHeader* t = target.get().asObject<FunctionHeader>();
+        return t->name != nullptr && (t->name_deleted || t->length_deleted || t->hasOwnStatics());
+    }();
+    if (targetIsProxy || asksTarget) {
         Rooted<Value> fnRoot{Value::fromObject(fn)};
         // 10.4.1.3 step 1 and 20.2.3.2 steps 3-6 spelled as the internal
         // methods they are, in their order: [[GetPrototypeOf]], then
         // HasOwnProperty(Target, "length"), Get(Target, "length") if it has
         // one, and Get(Target, "name") — each a trap a handler observes.
-        Rooted<Value> proto{rtProxyGetPrototypeOf(target.get())};
+        if (targetIsProxy) rtProxyGetPrototypeOf(target.get());
         Rooted<Value> lengthKey{rtMakeString("length")};
         OwnPropertyDetail ignored;
-        const bool hasLength = rtProxyGetOwnProperty(target.get(), lengthKey.get(), ignored);
+        const bool hasLength = targetIsProxy
+                                   ? rtProxyGetOwnProperty(target.get(), lengthKey.get(), ignored)
+                                   : target.get().asObject<FunctionHeader>()->ownsHeaderLength() ||
+                                         rtOwnPropertyOf(target, lengthKey.get(), ignored);
         uint32_t length = 0;
         if (hasLength) {
-            const Value targetLen = rtProxyGet(target.get(), lengthKey.get());
+            const Value targetLen(bronze_elem_get(target.get().rawBits(), lengthKey.get().rawBits()));
             // Step 5.b: a Number's ToIntegerOrInfinity, less the bound count,
             // floored at zero; anything else leaves L at zero.
             if (targetLen.isNumber() && targetLen.asNumber() > 0) {
@@ -256,7 +265,7 @@ uint64_t rtFunctionBindBuiltin(uint64_t, uint64_t thisBits, uint32_t argc, const
             }
         }
         Rooted<Value> nameKey{rtMakeString("name")};
-        Rooted<Value> targetName{rtProxyGet(target.get(), nameKey.get())};
+        Rooted<Value> targetName{Value(bronze_elem_get(target.get().rawBits(), nameKey.get().rawBits()))};
         // Step 7: a name that is not a string is the empty string.
         if (!targetName.get().isString()) targetName.set(rtMakeString(""));
         StringHeader* interned =

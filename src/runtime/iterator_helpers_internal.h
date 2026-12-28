@@ -50,10 +50,13 @@ void getIteratorFlattenable(Rooted<Value>& value, bool allowStringPrimitive, con
 
 // One step of the protocol, as 7.4.8 IteratorStepValue folds it: call `next`,
 // check the result is an object, read `done`, and read `value` only when it is
-// not. A throw from any of it propagates, leaving the iterator unclosed — the
+// not (never, with no `out`: IteratorStep). A throw from any of it propagates, leaving the iterator unclosed — the
 // iterator's own failure is not a reason to call its `return`.
 enum class Step { Produced, Done };
-Step stepIterator(Rooted<Value>& iter, Rooted<Value>& next, Rooted<Value>& out);
+Step stepIterator(Rooted<Value>& iter, Rooted<Value>& next, Rooted<Value>* out);
+inline Step stepIterator(Rooted<Value>& iter, Rooted<Value>& next, Rooted<Value>& out) {
+    return stepIterator(iter, next, &out);
+}
 
 // 7.4.11 IteratorClose. `suppress` discards an error the `return` method
 // raises, which is step 6's rule for a close that is already carrying a throw.
@@ -83,6 +86,32 @@ void closeAndThrowRangeError(Rooted<Value>& iter, const std::string& message);
 // 7.4.13 CreateIterResultObject, in the field order the spec writes it.
 Value iterResult(Rooted<Value>& value, bool done);
 
+// Which helper an Iterator Helper object is. One object, one prototype
+// (27.1.4.2), and a behaviour per kind.
+enum HelperKind : uint32_t {
+    KindMap = 0, KindFilter, KindTake, KindDrop, KindFlatMap, KindChunks, KindWindows, KindZip,
+    KindConcat
+};
+
+// [[GeneratorState]] as 27.1.4.1 uses it for a helper: `Running` exists so that
+// a callback which reaches back into the helper it is running inside is the
+// TypeError the spec names rather than a re-entrant walk of the same cursor.
+// `Start` is a helper no `next` has reached, whose `return` completes it
+// before it closes anything.
+enum HelperState : uint32_t { StateActive = 0, StateRunning, StateDone, StateStart };
+
+// One `next` of the kinds that live in files of their own, and the close of a
+// zip, which holds many iterators.
+Step advanceChunks(Rooted<Value>& helper, Rooted<Value>& out);
+Step advanceWindows(Rooted<Value>& helper, Rooted<Value>& out);
+Step advanceZip(Rooted<Value>& helper, Rooted<Value>& out);
+Step advanceConcat(Rooted<Value>& helper, Rooted<Value>& out);
+void closeZip(Rooted<Value>& helper);
+uint64_t iteratorChunks(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
+uint64_t iteratorWindows(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
+uint64_t iteratorZip(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
+uint64_t iteratorZipKeyed(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
+
 // The terminal operations (iterator_terminal.cpp), named here so that the ONE
 // table of what %Iterator.prototype% carries can live beside the lazy helpers
 // in iterator_helpers.cpp. The same arrangement `Array.prototype`'s table uses
@@ -93,6 +122,7 @@ uint64_t iteratorForEach(uint64_t env, uint64_t thisBits, uint32_t argc, const u
 uint64_t iteratorSome(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
 uint64_t iteratorEvery(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
 uint64_t iteratorFind(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
+uint64_t iteratorIncludes(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
 uint64_t iteratorConcat(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
 
 }  // namespace bronze::runtime::iterator_helpers

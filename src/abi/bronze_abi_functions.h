@@ -192,6 +192,9 @@
     X(bronze_env_access_failed,   BRONZE_ABI_VOID, (BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_U32)) \
     X(bronze_prop_get,            BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_MU64)) \
     X(bronze_get_prototype_of,    BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
+    /* ToPropertyKey, for the key of a class field, which is made once where\
+     * the class is defined and used by every instance. */ \
+    X(bronze_to_property_key,     BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
     X(bronze_super_get,           BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_U64)) \
     X(bronze_super_elem_get,      BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     /* The trailing BOOL is the strictness of the code the write was written in,\

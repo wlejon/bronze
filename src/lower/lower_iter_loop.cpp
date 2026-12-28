@@ -9,6 +9,7 @@
 
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "ast/assigned.h"
@@ -572,6 +573,27 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
     return true;
 }
 
+// What a loop walks, evaluated where the names its head declares are in their
+// dead zone (14.7.5.6 step 2): `for (const x of x)` reads its own `x`.
+template <typename Loop>
+std::optional<Lowerer::Value> Lowerer::lowerLoopSubject(const Loop& loop, const ast::Expr& subject,
+                                                        il::Function& ilFn) {
+    std::vector<std::string> dead;
+    if (loop.isConst || loop.isLet) {
+        const std::vector<std::string> names =
+            loop.pattern ? ast::patternBoundNames(*loop.pattern) : std::vector<std::string>{loop.name};
+        const std::unordered_set<std::string> used = ast::getReferencedNames(subject);
+        for (const std::string& name : names) {
+            if (used.contains(name)) dead.push_back(name);
+        }
+    }
+    if (dead.empty()) return lowerExpr(subject, ilFn);
+    enterScope({}, ilFn, {}, dead);
+    auto value = lowerExpr(subject, ilFn);
+    exitScope();
+    return value;
+}
+
 bool Lowerer::lowerForOfStmt(const ast::ForOfStmt* forOf, il::Function& ilFn) {
     const std::string label = takePendingLabel();
     enterScope();
@@ -617,7 +639,7 @@ bool Lowerer::lowerForOfStmt(const ast::ForOfStmt* forOf, il::Function& ilFn) {
         }
     }
     if (!loweredObjectKeys) {
-        auto iterOpt = lowerExpr(*forOf->iterable, ilFn);
+        auto iterOpt = lowerLoopSubject(*forOf, *forOf->iterable, ilFn);
         if (!iterOpt) return false;
         iterVal = boxValueIfNeeded(*iterOpt, ilFn);
     }
@@ -641,7 +663,7 @@ bool Lowerer::lowerForOfStmt(const ast::ForOfStmt* forOf, il::Function& ilFn) {
 bool Lowerer::lowerForInStmt(const ast::ForInStmt* forIn, il::Function& ilFn) {
     const std::string label = takePendingLabel();
     enterScope();
-    auto objOpt = lowerExpr(*forIn->object, ilFn);
+    auto objOpt = lowerLoopSubject(*forIn, *forIn->object, ilFn);
     if (!objOpt) return false;
     const Value objVal = boxValueIfNeeded(*objOpt, ilFn);
 

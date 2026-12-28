@@ -395,9 +395,9 @@ Value rtStringCharAsString(Value str, uint32_t index);
 //
 // It is what a site that CANNOT call `rtToPrimitive` uses instead — the one
 // that is allocation-free and cannot raise. `valueToString` (rt_convert.cpp) is
-// the last such site: console.log and JSON.stringify reach it, and a wrapper
-// they print must not become a call into user code. Every conversion a program
-// spells runs the real algorithm and never comes here.
+// the last such site: console.log reaches it, and a wrapper it prints must not
+// become a call into user code. Every conversion a program spells runs the real
+// algorithm and never comes here.
 bool rtWrapperPrimitive(Value v, Value& out);
 
 // An own property 10.4.3 gives a String, computed from the CHARACTERS rather
@@ -613,6 +613,8 @@ bool rtCheckAppliedArgumentCount(uint32_t count, const char* member);
 // full-chain read miss on it is diagnosed against the Array unimplemented
 // table rather than read as `undefined` (rt_prop.cpp).
 Value rtArrayPrototypeObject();
+// 28.1.11 Reflect.ownKeys of an object, as an array.
+Value rtReflectOwnKeys(Rooted<Value>& target);
 Value rtArrayPrototypeObjectIfBuilt();  // rtObjectPrototypeIfBuilt's terms
 Value rtArrayValuesFnIfBuilt();
 void rtPublishArrayValuesFn(Value fn);
@@ -693,6 +695,13 @@ bool rtInstallGlobalConstructorStatics(Rooted<Value>& ctor);
 // on the old one misses. For any other function it is
 // rtEnsureFunctionProperties.
 void rtPrepareFunctionOwnWrite(Rooted<Value>& fn);
+// Whether the function's own shape holds the key, a string or a symbol.
+bool rtFunctionShapeHolds(Value fn, Value key);
+// Whether an object below `holder` may take a property of its own over the
+// read-only one `holder` has (lockdown.h, the override mistake): a hardened
+// one's, except a function's `name` or `length`, which one that was deleted
+// leaves to %Function.prototype%'s.
+bool rtShadowsReadOnly(Value holder, Value key);
 
 // The name of the intrinsic this function object IS, or null for any other
 // function. Two operations need to recognise one: `instanceof`, which cannot

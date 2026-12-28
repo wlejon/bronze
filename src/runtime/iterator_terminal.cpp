@@ -20,6 +20,7 @@
 // Both live in iterator_helpers_internal.h so that the two files perform the
 // protocol identically.
 
+#include <cmath>
 #include <string>
 
 #include "abi/bronze_abi.h"
@@ -28,6 +29,7 @@
 #include "runtime/fn.h"
 #include "runtime/iterator.h"
 #include "runtime/iterator_helpers_internal.h"
+#include "runtime/map.h"
 #include "runtime/object.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
@@ -209,6 +211,40 @@ uint64_t iteratorEvery(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
 
 uint64_t iteratorFind(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     return runPredicate(thisBits, argc, argv, Predicate::Find);
+}
+
+// Iterator.prototype.includes(searchElement [, skippedElements]).
+uint64_t iteratorIncludes(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    Rooted<Value> self{Value(thisBits)};
+    if (!self.get().isObject()) {
+        return rtThrowTypeError("Iterator.prototype.includes called on a value that is not an object").rawBits();
+    }
+    double toSkip = 0.0;
+    if (!args[1].isUndefined()) {
+        // Never converted: a number that is an integer or an infinity.
+        toSkip = args[1].isNumber() ? args[1].asNumber() : std::nan("");
+        if (std::isnan(toSkip) || toSkip != std::trunc(toSkip)) {
+            closeAndThrowTypeError(self, "Iterator.prototype.includes: the number to skip is not an integer");
+        }
+        if (toSkip < 0.0 || (std::isfinite(toSkip) && toSkip > 9007199254740991.0)) {
+            closeAndThrowRangeError(self, "Iterator.prototype.includes: the number to skip is out of range");
+        }
+    }
+    Rooted<Value> next;
+    getIteratorDirect(self, "includes", next);
+    double skipped = 0.0;
+    for (;;) {
+        Rooted<Value> value;
+        if (stepIterator(self, next, value) == Step::Done) return Value::fromBool(false).rawBits();
+        if (skipped < toSkip) {
+            skipped += 1.0;
+            continue;
+        }
+        if (!sameValueZero(value.get(), args[0])) continue;
+        closeIterator(self, /*suppress=*/false);
+        return Value::fromBool(true).rawBits();
+    }
 }
 
 }  // namespace bronze::runtime::iterator_helpers

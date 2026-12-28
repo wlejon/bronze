@@ -46,6 +46,7 @@
 #include "runtime/gc.h"
 #include "runtime/number_format.h"
 #include "runtime/profile.h"
+#include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
@@ -203,8 +204,7 @@ Value rtToPrimitive(Rooted<Value>& input, ToPrimitiveHint hint) {
         Rooted<Value> exoticToPrim{
             Value(bronze_elem_get(input.get().rawBits(), toPrimKey.get().rawBits()))};
         if (!exoticToPrim.get().isUndefined() && !exoticToPrim.get().isNull()) {
-            if (!exoticToPrim.get().isObject() ||
-                exoticToPrim.get().asObject<HeapObjectHeader>()->flags != HeapKind::Function) {
+            if (!rtIsCallableValue(exoticToPrim.get())) {
                 rtThrowTypeError("Symbol.toPrimitive is not a function");
                 return Value::fromUndefined();
             }
@@ -982,3 +982,8 @@ uint64_t rtAddNonStringTail(Rooted<Value>& a, Rooted<Value>& b) {
 Value rtPrimitiveToString(Value v) { return valueToString(v); }
 
 }  // namespace bronze::runtime
+
+extern "C" uint64_t bronze_to_property_key(uint64_t keyBits) {
+    bronze::Rooted<bronze::Value> key{bronze::Value(keyBits)};
+    return bronze::runtime::rtToPropertyKey(key).rawBits();
+}

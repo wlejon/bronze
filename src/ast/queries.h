@@ -47,6 +47,7 @@ std::unordered_set<std::string> getCapturedNames(const std::vector<const Stmt*>&
 // that turns out not to need it, where an under-approximation would be an
 // unresolved name.
 std::unordered_set<std::string> getReferencedNames(const std::vector<StmtPtr>& stmts);
+std::unordered_set<std::string> getReferencedNames(const Expr& expr);
 
 // The same question asked of a PARAMETER LIST. A default value and a pattern's
 // computed key are code that runs in the function and appears nowhere in its

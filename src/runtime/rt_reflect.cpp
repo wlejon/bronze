@@ -217,8 +217,9 @@ static SetDestination setDestination(Rooted<Value>& target, Rooted<Value>& key) 
             // A hardened holder is shadowed rather than refusing (lockdown.h,
             // the override mistake); when the receiver IS the holder, its own
             // non-writable property refuses in receiverRefusalForData.
-            return found.writable || rtIsHardened(holder.get()) ? SetDestination::DataOntoReceiver
-                                                                : SetDestination::Refused;
+            return found.writable || rtShadowsReadOnly(holder.get(), key.get())
+                       ? SetDestination::DataOntoReceiver
+                       : SetDestination::Refused;
         }
         if (receiverRoute(holder.get()) == ReceiverRoute::Unobservable) break;
         const uint64_t call[1] = {holder.get().rawBits()};
@@ -539,6 +540,11 @@ static uint64_t reflectOwnKeys(uint64_t, uint64_t, uint32_t argc, const uint64_t
         out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
     }
     return out.get().rawBits();
+}
+
+Value rtReflectOwnKeys(Rooted<Value>& target) {
+    const uint64_t bits = target.get().rawBits();
+    return Value(reflectOwnKeys(0, 0, 1, &bits));
 }
 
 static uint64_t reflectGetPrototypeOf(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {

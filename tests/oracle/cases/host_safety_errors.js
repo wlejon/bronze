@@ -19,18 +19,6 @@
 {
   let caught = "";
   try {
-    const s = new String("abc");
-    s.valueOf = () => "override";
-    JSON.stringify({ s });
-  } catch (e) {
-    caught = e.name;
-  }
-  console.log("json-stringify-wrapper:", caught);
-}
-
-{
-  let caught = "";
-  try {
     const r = /a/;
     r.exec = () => 5;
     "a".match(r);

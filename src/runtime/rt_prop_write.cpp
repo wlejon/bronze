@@ -327,12 +327,12 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
         // first, and the program would see a `name` the language says it cannot
         // set. `Object.defineProperty(f, 'name', ...)` is a different operation
         // (they are configurable) and is still refused by kind.
-        if (reinterpret_cast<FunctionHeader*>(hdr)->name != nullptr &&
-            (keyStr == "length" || keyStr == "name")) {
+        if (reinterpret_cast<FunctionHeader*>(hdr)->ownsHeaderKey(keyStr) &&
+            !rtFunctionShapeHolds(objVal, Value::fromString(rtKeyHeader(keyIndex)))) {
             rtReportSetRefusal(SetRefusal::NotWritable, strict, keyStr);
             return;
         }
-        if (keyStr != "prototype") {
+        if (keyStr != "prototype" || !reinterpret_cast<FunctionHeader*>(hdr)->hasPrototypeProperty()) {
             // A static member: an own property of the function object itself.
             Rooted<Value> fnRoot{objVal};
             Rooted<Value> val{valVal};
@@ -546,6 +546,14 @@ void nameComputedMethod(Value fnVal, Value key, const char* prefix) {
     rtNameFunctionByKey(fnVal, key, prefix);
 }
 
+// 15.7.14: a class's `prototype` cannot be redefined, which the parser says of
+// a static element that writes the name out.
+void refuseStaticPrototype(Value key) {
+    if (key.isString() && key.asString<StringHeader>()->equalsASCII("prototype")) {
+        rtThrowTypeError("Classes may not have a static property named 'prototype'");
+    }
+}
+
 }  // namespace
 
 void bronze_method_def_computed(uint64_t objBits, uint64_t keyBits, uint64_t valBits) {
@@ -569,6 +577,7 @@ void bronze_method_def_computed(uint64_t objBits, uint64_t keyBits, uint64_t val
 
     HeapObjectHeader* hdr = objVal.asObject<HeapObjectHeader>();
     if (hdr->flags == HeapKind::Function) {
+        refuseStaticPrototype(key.get());
         Rooted<Value> fnRoot{objVal};
         rtPrepareFunctionOwnWrite(fnRoot);
         fnRoot.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, val,
@@ -652,6 +661,7 @@ void bronze_accessor_def_computed(uint64_t objBits, uint64_t keyBits, uint64_t g
 
     HeapObjectHeader* hdr = objVal.asObject<HeapObjectHeader>();
     if (hdr->flags == HeapKind::Function) {
+        refuseStaticPrototype(key.get());
         Rooted<Value> fnRoot{objVal};
         rtPrepareFunctionOwnWrite(fnRoot);
         ObjectHeader::defineAccessor(rtHeap(), rtArena(), fnRoot, key, getter, setter,

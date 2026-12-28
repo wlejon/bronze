@@ -27,6 +27,7 @@
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
 #include "runtime/intrinsic_additions.h"
+#include "runtime/json_revive.h"
 #include "runtime/namespace.h"
 #include "runtime/number_format.h"
 #include "runtime/object.h"
@@ -268,6 +269,18 @@ bool serializeProxy(State& state, Rooted<Value>& value, Units& out) {
     return serializeArray(state, value, length, out);
 }
 
+// A Number object is ToNumber of it and a String object ToString: the
+// program's own `valueOf` and `toString` where it has given it some.
+void unwrapNumberOrString(Rooted<Value>& value) {
+    if (!value.get().isObject()) return;
+    Value data;
+    if (rtThisNumberValue(value.get(), data)) {
+        value.set(Value::fromDouble(rtToNumber(value.get())));
+    } else if (rtStringWrapperData(value.get(), data)) {
+        value.set(rtValueToString(value.get()));
+    }
+}
+
 // 25.5.2.3 SerializeJSONProperty. False means "undefined" — the caller decides
 // whether that is an omission (an object member) or a `null` (an array
 // element), which is the whole difference between the two containers.
@@ -278,9 +291,9 @@ bool serializeProperty(State& state, const Units& key, Rooted<Value>& holder, Un
         Value(bronze_elem_get(holder.get().rawBits(), keyString.get().rawBits()))};
 
     // Step 2: `toJSON` is consulted on any object, which is how a class
-    // chooses its own wire form. It is read with the ordinary property
-    // machinery, so an inherited one is found.
-    if (value.get().isObject()) {
+    // chooses its own wire form, and on a BigInt, which has no other. It is
+    // read with the ordinary property machinery, so an inherited one is found.
+    if (value.get().isObject() || value.get().isBigInt()) {
         Rooted<Value> name{rtMakeString("toJSON")};
         Rooted<Value> toJson{
             Value(bronze_elem_get(value.get().rawBits(), name.get().rawBits()))};
@@ -306,7 +319,8 @@ bool serializeProperty(State& state, const Units& key, Rooted<Value>& holder, Un
     // wrong value, so nothing in the output said it had happened. It sits after
     // `toJSON` and the replacer because that is where the clause puts it: an
     // object either of those RETURNED is unwrapped too.
-    if (Value prim; rtWrapperPrimitive(value.get(), prim)) value.set(prim);
+    unwrapNumberOrString(value);
+    if (Value flag; value.get().isObject() && rtThisBooleanValue(value.get(), flag)) value.set(flag);
     // The same step's [[BigIntData]] arm: the box unwraps to the BigInt, which
     // the dispatch below then refuses exactly as it refuses the primitive. A
     // Symbol object is NOT in the list and stays an object — `{}` — which is
@@ -379,28 +393,12 @@ bool serializeProperty(State& state, const Units& key, Rooted<Value>& holder, Un
             // why the object serializer is the whole answer rather than a
             // literal `{}`.
             case BRONZE_ABI_OBJ_FLAGS_PLAIN: {
-                auto* obj = v.asObject<ObjectHeader>();
-                if (obj->shape && obj->shape->prototypeValue().isNull()) {
-                    Rooted<Value> tagKey{rtMakeString("__isRawJSON__")};
-                    Rooted<Value> rawKey{rtMakeString("rawJSON")};
-                    auto* liveObj = value.get().asObject<ObjectHeader>();
-                    PropertyInfo tagInfo;
-                    PropertyInfo rawInfo;
-                    if (liveObj->shape->lookupProperty(
-                            PropertyKey::forString(tagKey.get().asString<StringHeader>()),
-                            tagInfo) &&
-                        liveObj->shape->lookupProperty(
-                            PropertyKey::forString(rawKey.get().asString<StringHeader>()),
-                            rawInfo)) {
-                        Value rawVal = liveObj->getSlot(rawInfo.slot);
-                        if (rawVal.isString()) {
-                            Units rawUnits = rtStringUnits(rawVal.asString<StringHeader>());
-                            out.insert(out.end(), rawUnits.begin(), rawUnits.end());
-                            return true;
-                        }
-                    }
-                }
-                return serializeObject(state, value, out);
+                if (!rtIsRawJson(v)) return serializeObject(state, value, out);
+                Rooted<Value> rawKey{rtMakeString("rawJSON")};
+                const Value raw{bronze_elem_get(value.get().rawBits(), rawKey.get().rawBits())};
+                const Units units = rtStringUnits(raw.asString<StringHeader>());
+                out.insert(out.end(), units.begin(), units.end());
+                return true;
             }
             case ModuleNamespaceHeader::kFlags:
             case TypedArrayHeader::kFlags:
@@ -852,7 +850,7 @@ Value rtJsonStringify(Value value, Value replacer, Value space) {
     Rooted<Value> spaceRoot{space};
 
     // Fast compact path: no replacer function/array and no space formatting.
-    if (!isCallable(replacerRoot.get()) && !isArray(replacerRoot.get()) &&
+    if (!isCallable(replacerRoot.get()) && !rtIsArray(replacerRoot.get()) &&
         (spaceRoot.get().isUndefined() || spaceRoot.get().isNull() || spaceRoot.get().isBool())) {
         FastStringifyCtx fctx;
         const Value objProto = rtObjectPrototype();
@@ -881,17 +879,21 @@ Value rtJsonStringify(Value value, Value replacer, Value space) {
 
     if (isCallable(replacerRoot.get())) {
         state.replacer = replacerRoot.slot_ptr();
-    } else if (isArray(replacerRoot.get())) {
+    } else if (rtIsArray(replacerRoot.get())) {
         // 25.5.2.1 step 4.b: an ARRAY replacer is a property allow-list, in
-        // its own order, with duplicates removed.
+        // its own order, with duplicates removed. A Number object names what
+        // ToString makes of it, as a String object does.
         state.hasPropertyList = true;
-        const uint32_t count = replacerRoot.get().asObject<ArrayHeader>()->length;
-        for (uint32_t i = 0; i < count; ++i) {
-            Rooted<Value> item{replacerRoot.get().asObject<ArrayHeader>()->getElem(i)};
-            if (Value prim; rtWrapperPrimitive(item.get(), prim) && !prim.isBool()) {
-                item.set(prim);
+        const uint64_t count = rtLengthOfArrayLike(replacerRoot);
+        for (uint64_t i = 0; i < count; ++i) {
+            Rooted<Value> index{Value::fromDouble(static_cast<double>(i))};
+            Rooted<Value> item{
+                Value(bronze_elem_get(replacerRoot.get().rawBits(), index.get().rawBits()))};
+            Value data;
+            if (!item.get().isString() && !isNumberLike(item.get()) &&
+                !rtThisNumberValue(item.get(), data) && !rtStringWrapperData(item.get(), data)) {
+                continue;
             }
-            if (!item.get().isString() && !isNumberLike(item.get())) continue;
             Rooted<Value> asString{rtValueToString(item.get())};
             Units key = rtStringUnits(asString.get().asString<StringHeader>());
             bool seen = false;
@@ -905,9 +907,7 @@ Value rtJsonStringify(Value value, Value replacer, Value space) {
     // 25.5.2.1 steps 5, 6 and 7: unwrap a Number or String wrapper first; a
     // number gives that many spaces, clamped to [0, 10]; a string gives its
     // first ten code units; anything else gives none.
-    if (Value prim; rtWrapperPrimitive(spaceRoot.get(), prim) && !prim.isBool()) {
-        spaceRoot.set(prim);
-    }
+    unwrapNumberOrString(spaceRoot);
     if (isNumberLike(spaceRoot.get())) {
         double n = std::trunc(numberOf(spaceRoot.get()));
         if (!std::isfinite(n)) {

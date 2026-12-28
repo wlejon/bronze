@@ -180,9 +180,14 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     const bool hasPrivate = !privateElements.empty() || hasStaticBlock;
     const bool bindsName = !name.empty() && (hasPrivate || bindsOwnName || hasStaticInitializer);
     const bool homeInScope = !homeSuffix.empty() && !moduleHomeSuffixes_.contains(homeSuffix);
-    const bool hasScope = hasPrivate || homeInScope || bindsName;
+    // The keys of its computed fields, which its constructor reads.
+    std::vector<std::string> fieldKeys;
+    for (size_t i = 0; i < methods.size(); ++i) {
+        if (std::string slot = fieldKeySlot(methods, i); !slot.empty()) fieldKeys.push_back(std::move(slot));
+    }
+    const bool hasScope = hasPrivate || homeInScope || bindsName || !fieldKeys.empty();
     if (hasScope && !openClassScope(bindsName ? name : std::string(), homeInScope ? homeSuffix : std::string(),
-                                    privateElements, ilFn)) {
+                                    privateElements, fieldKeys, ilFn)) {
         return std::nullopt;
     }
     // Everything from here on may leave through a `return std::nullopt`, and
@@ -331,7 +336,12 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     Value protoVal{il::kNoValue, il::Type::Dynamic};
     if (needsPrototype) protoVal = emitPrototypeOf(*ctorVal, ilFn);
 
-    for (const auto& m : methods) {
+    for (size_t at = 0; at < methods.size(); ++at) {
+        const ast::ClassMethod& m = methods[at];
+        if (const std::string keySlot = fieldKeySlot(methods, at);
+            !keySlot.empty() && !storeFieldKey(keySlot, *m.keyExpr, ilFn)) {
+            return std::nullopt;
+        }
         if (m.isConstructor || m.isField || m.isStaticBlock) continue;
         // A private method or accessor is SHARED — one closure per class
         // evaluation, not one per instance — so it is created here, once, and
@@ -500,7 +510,8 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
                                : lowerNamedEvaluation(initExpr, namedAs, ilFn);
     };
 
-    for (const auto& m : methods) {
+    for (size_t at = 0; at < methods.size(); ++at) {
+        const ast::ClassMethod& m = methods[at];
         // `static { ... }` — a body evaluated once with the constructor as its
         // receiver. It is a closure and a call, because that is exactly what it
         // is: 15.7.11 makes the block a function whose [[HomeObject]] is the
@@ -533,7 +544,9 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
             continue;
         }
         if (m.keyExpr) {
-            auto keyOpt = lowerExpr(*m.keyExpr, ilFn);
+            const std::string keySlot = fieldKeySlot(methods, at);
+            auto keyOpt = keySlot.empty() ? lowerExpr(*m.keyExpr, ilFn)
+                                          : emitPrivateSlotRead(keySlot, span, ilFn);
             if (!keyOpt) return std::nullopt;
             auto keyBoxed = boxValueIfNeeded(*keyOpt, ilFn);
             std::optional<Value> initVal;

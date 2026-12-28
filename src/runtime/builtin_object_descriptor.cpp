@@ -386,14 +386,12 @@ uint64_t rtObjectGetOwnPropertyDescriptor(uint64_t, uint64_t, uint32_t argc,
             // The three own properties that live in the HEADER rather than in
             // the function's shape, and so are invisible to the walk below:
             // `prototype` (10.2.4) and the `length`/`name` pair (10.2.10,
-            // 10.2.9). Answered first, because the shape is where a `static`
-            // of the same name would be and there can be none — the write
-            // path refuses all three.
+            // 10.2.9), unless the shape holds a `static` defined over one.
             if (!args[1].isSymbol()) {
                 const std::string key = rtObjectKeyTextOf(args[1]);
                 const bool isProto = key == "prototype";
-                const bool isPair = (key == "length" || key == "name") &&
-                                    args[0].asObject<FunctionHeader>()->name != nullptr;
+                const bool isPair = args[0].asObject<FunctionHeader>()->ownsHeaderKey(key) &&
+                                    !(args[1].isString() && rtFunctionShapeHolds(args[0], args[1]));
                 if (isProto || isPair) {
                     Rooted<Value> self{args[0]};
                     Rooted<Value> value{Value::fromUndefined()};

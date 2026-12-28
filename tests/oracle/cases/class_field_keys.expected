@@ -1,0 +1,26 @@
+a,b,c,d,e a,e a,e
+2 3 4 5
+1 {"k0":1} {"k0":1}
+{"x":"x"} {"y":"y"} true true
+5 6 6 1 a,e,q
+TypeError
+TypeError
+TypeError
+ok
+RangeError key
+1 string true
+ReferenceError
+ReferenceError
+ReferenceError
+1
+2
+7
+ReferenceError
+2 4 next1,p,next2,q,return
+false 1
+false
+true
+true true true true false
+undefined undefined
+true 8
+true

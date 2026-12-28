@@ -67,6 +67,8 @@ bronze_add_module(runtime
         builtin_typed_array_iteration.cpp
         builtin_uint8array_base64.cpp
         iterator_concat.cpp
+        iterator_grouping.cpp
+        iterator_zip.cpp
         builtin_data_view.cpp
         fn.cpp
         fn_source.cpp
@@ -244,6 +246,7 @@ bronze_add_module(runtime
         builtin_regexp_generic.cpp
         builtin_regexp_symbols.cpp
         builtin_string_regexp.cpp
+        json_revive.cpp
         json_stringify.cpp
         exact_decimal.cpp
         rt_enumerate.cpp

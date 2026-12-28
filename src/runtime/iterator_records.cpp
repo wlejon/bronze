@@ -826,7 +826,9 @@ Value asyncIteratorMethodOf(Value v) {
 Value rtOpenAsyncIterator(Value source, bool named) {
     Rooted<Value> srcRoot{source};
     Rooted<Value> asyncMethod{asyncIteratorMethodOf(srcRoot.get())};
-    if (isCallable(asyncMethod.get())) {
+    // GetMethod (7.3.11): only undefined and null stand for having none.
+    if (!asyncMethod.get().isUndefined() && !asyncMethod.get().isNull()) {
+        if (!isCallable(asyncMethod.get())) rtThrowTypeError("the value of Symbol.asyncIterator is not a function");
         Rooted<Value> iter{callMethod(asyncMethod, srcRoot)};
         if (!iter.get().isObject()) {
             rtThrowTypeError("the result of Symbol.asyncIterator is not an object");

@@ -49,6 +49,38 @@ std::string Lowerer::privateSetterFnSlot(const std::string& name) {
     return name + kSlotSep + "setfn";
 }
 
+std::string Lowerer::fieldKeySlot(const std::vector<ast::ClassMethod>& methods, size_t at) {
+    const ast::ClassMethod& m = methods[at];
+    if (!m.isField || m.isPrivate() || !m.keyExpr) return {};
+    if (ast::exactAs<const ast::StringLit*>(m.keyExpr.get()) ||
+        ast::exactAs<const ast::NumberLit*>(m.keyExpr.get())) {
+        return {};
+    }
+    return std::to_string(at) + kSlotSep + "key";
+}
+
+// 15.7.10 ClassFieldDefinitionEvaluation step 1: the name, as a property key.
+bool Lowerer::storeFieldKey(const std::string& slot, const ast::Expr& key, il::Function& ilFn) {
+    auto value = lowerExpr(key, ilFn);
+    if (!value) return false;
+    il::Instruction inst;
+    inst.op = il::Op::Call;
+    inst.type = il::Type::Dynamic;
+    inst.operands = {boxValueIfNeeded(*value, ilFn).id};
+    inst.result = ilFn.valueCount++;
+    inst.calleeIndex =
+        registerExternalFunction("bronze_to_property_key", il::Type::Dynamic, {il::Type::Dynamic});
+    emitInst(ilFn, inst);
+    uint32_t depth = 0;
+    uint32_t index = 0;
+    if (!findEnclosingEnvVar(slot, depth, index)) {
+        diags_.error(key.span, "internal: no environment slot for a computed field's key");
+        return false;
+    }
+    emitEnvSet(depth, index, Value{inst.result, il::Type::Dynamic}, ilFn);
+    return true;
+}
+
 const Lowerer::PrivateElement* Lowerer::findPrivateElement(const std::string& name) const {
     for (size_t i = privateScopes_.size(); i-- > 0;) {
         for (const auto& el : privateScopes_[i]) {
@@ -89,8 +121,9 @@ std::vector<Lowerer::PrivateElement> Lowerer::collectPrivateElements(
 }
 
 bool Lowerer::openClassScope(const std::string& className, const std::string& homeSuffix,
-                            const std::vector<PrivateElement>& elements, il::Function& ilFn) {
-    std::vector<std::string> slots;
+                            const std::vector<PrivateElement>& elements,
+                            const std::vector<std::string>& fieldKeys, il::Function& ilFn) {
+    std::vector<std::string> slots = fieldKeys;
     const bool derived = !homeSuffix.empty();
     if (derived) {
         slots.push_back(ast::kClassCtorBinding + homeSuffix);
@@ -108,7 +141,7 @@ bool Lowerer::openClassScope(const std::string& className, const std::string& ho
         }
     }
     pushSyntheticEnv(slots, ilFn);
-    envScopes_.back().homeOnly = derived && className.empty() && elements.empty();
+    envScopes_.back().homeOnly = derived && className.empty() && elements.empty() && fieldKeys.empty();
     privateScopes_.push_back(elements);
 
     // The tables themselves, minted HERE — once per evaluation of this class,
@@ -547,7 +580,8 @@ std::vector<ast::StmtPtr> Lowerer::buildFieldInitStatements(
                el.hasSetter ? slotRead(privateSetterFnSlot(el.name)) : undefined());
     }
 
-    for (const auto& m : methods) {
+    for (size_t at = 0; at < methods.size(); ++at) {
+        const ast::ClassMethod& m = methods[at];
         if (!m.isField || m.isStatic) continue;
         ast::ExprPtr value = m.init ? ast::cloneExpr(*m.init) : undefined();
         if (m.isPrivate()) {
@@ -561,7 +595,8 @@ std::vector<ast::StmtPtr> Lowerer::buildFieldInitStatements(
             auto idx = std::make_unique<ast::IndexAccess>();
             idx->span = thisExpr->span;
             idx->object = std::move(thisExpr);
-            idx->index = ast::cloneExpr(*m.keyExpr);
+            const std::string keySlot = fieldKeySlot(methods, at);
+            idx->index = keySlot.empty() ? ast::cloneExpr(*m.keyExpr) : slotRead(keySlot);
             idx->isFieldDefine = true;
             target = std::move(idx);
         } else {

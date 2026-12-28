@@ -183,8 +183,10 @@ bool hasNamedProperty(Rooted<Value>& objRoot, const std::string& key) {
             if (key == "prototype") {
                 return objRoot.get().asObject<FunctionHeader>()->hasPrototypeProperty();
             }
+            // Its own, or %Function.prototype%'s.
             if ((key == "length" || key == "name") &&
-                objRoot.get().asObject<FunctionHeader>()->name != nullptr) {
+                (objRoot.get().asObject<FunctionHeader>()->ownsHeaderKey(key) ||
+                 objRoot.get().asObject<FunctionHeader>()->parent.isUndefined())) {
                 return true;
             }
             Rooted<Value> keyStr{rtMakeString(key)};
@@ -305,6 +307,12 @@ extern "C" {
 
 bool bronze_has_property(uint64_t keyBits, uint64_t objBits) {
     recordHelperCall("bronze_has_property");
+    if (Value(keyBits).isObject() && Value(objBits).isObject()) {
+        Rooted<Value> obj{Value(objBits)};
+        Rooted<Value> key{Value(keyBits)};
+        key.set(rtToPropertyKey(key));
+        return bronze_has_property(key.get().rawBits(), obj.get().rawBits());
+    }
     if (!isCurrentGlobal(Value(objBits))) return hasProperty(keyBits, objBits);
     Rooted<Value> obj{Value(objBits)};
     Rooted<Value> key{Value(keyBits)};

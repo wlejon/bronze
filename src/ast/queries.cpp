@@ -333,6 +333,12 @@ std::unordered_set<std::string> getReferencedNames(const std::vector<StmtPtr>& s
     return v.names;
 }
 
+std::unordered_set<std::string> getReferencedNames(const Expr& expr) {
+    IdentVisitor v;
+    expr.accept(v);
+    return v.names;
+}
+
 std::unordered_set<std::string> getParamReferencedNames(const std::vector<Param>& params) {
     IdentVisitor v;
     visitParamExprs(params, v);

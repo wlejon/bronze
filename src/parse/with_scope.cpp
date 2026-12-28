@@ -788,9 +788,14 @@ private:
                       bool strict) {
         std::vector<std::string> bound;
         for (const ast::Param& p : params) addBound(p.name, p.pattern.get(), bound);
-        if (!ownName.empty()) bound.push_back(ownName);
         if (!isArrow) bound.push_back("arguments");
-        Names names;
+        // Eval code in a parameter's default declares its variables outside
+        // the parameters, which they may then not be named as (10.2.11 step
+        // 20, 19.2.1.3 step 3.d).
+        Names ofParameters;
+        if (!ownName.empty()) ofParameters[ownName] = Declared::Variable;
+        Names names = ofParameters;
+        add(ofParameters, bound, Declared::Lexical);
         add(names, bound, Declared::Variable);
         for (const auto& [name, how] : bodyNames(body)) names[name] = how;
 
@@ -798,7 +803,7 @@ private:
         const bool outerNewTarget = std::exchange(hasNewTarget_, hasNewTarget_ || !isArrow);
         std::vector<std::string>* const outerVars = std::exchange(vars_, nullptr);
         {
-            const Within scope(*this, names);
+            const Within scope(*this, std::move(ofParameters));
             for (ast::Param& p : params) {
                 expr(p.defaultValue);
                 if (p.pattern) targets(*p.pattern, false);

@@ -1,0 +1,48 @@
+bad "" SyntaxError true false
+bad " " SyntaxError true false
+bad "{" SyntaxError true false
+bad "[1,]" SyntaxError true false
+bad "01" SyntaxError true false
+bad "1 2" SyntaxError true false
+bad "'a'" SyntaxError true false
+bad "\"\u0001\"" SyntaxError true false
+bad "\u000b1" SyntaxError true false
+bad "undefined" SyntaxError true false
+bad "{\"a\":1,}" SyntaxError true false
+primitives 0=1.0 1=-0 2=1e3 3="a\u0062" 4=true 5=null 6=- 7=- =- | [1,0,1000,"ab",true,null,[],{}]
+whole =12.50 | 12.5
+wide 一="二" a=9007199254740993 1=1.50 k=- =- | {"一":"二","a":9007199254740992,"k":{"1":1.5}}
+repeated key a=3.0 b=2.0 =- | {"a":3,"b":2}
+bigint 9007199254740993n
+replaced ahead 0=1.0 1=- 2=3.0 =- | [1,5,3]
+replaced by an array 0=1.0 0=- 1=- =- | [1,[7,[7]]]
+grown ahead p=1.0 more=- q=- =- | {"p":1,"q":{"more":"x"}}
+dropped a=1.0 0=2.0 1=3.0 b=- =- | {"b":[2,null]}
+frozen ahead 0=1.0 1=2.0 =- | [1,2]
+setter 0 4 true
+proxy get length,get 0,define 0,get 1,define 1
+revoked TypeError false true
+many 1890
+raw {"id":9007199254740993,"list":[9007199254740993,"\u0061"]}
+raw shape true,,rawJSON,true
+not raw false,{"rawJSON":"1"},false,false
+raw undefined SyntaxError true false
+raw  SyntaxError true false
+raw  1 SyntaxError true false
+raw 1
+ SyntaxError true false
+raw {} SyntaxError true false
+raw [] SyntaxError true false
+raw x SyntaxError true false
+raw Symbol(s) TypeError false true
+wrappers [2,"text",false]
+wrappers list {"7":1,"text":3}
+wrapper space [
+  1
+][
+text1
+]
+list proxy {"b":{"b":3}}
+list getter TypeError false true
+bigint value TypeError false true
+bigint replaced {"a":1}

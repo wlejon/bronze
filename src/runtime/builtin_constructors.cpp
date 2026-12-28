@@ -42,6 +42,7 @@
 #include "runtime/native_base.h"
 #include "runtime/number_format.h"
 #include "runtime/proxy.h"
+#include "runtime/integrity.h"
 #include "runtime/object.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
@@ -833,6 +834,18 @@ bool rtGlobalConstructorStaticMatches(bronze_fn_code ctorCode, const std::string
         return false;
     }
     return false;
+}
+
+bool rtFunctionShapeHolds(Value fn, Value key) {
+    const Shape* shape = fn.asObject<FunctionHeader>()->shape;
+    PropertyInfo own;
+    return shape != nullptr && shape->lookupProperty(PropertyKey::fromValue(key), own);
+}
+
+bool rtShadowsReadOnly(Value holder, Value key) {
+    if (!rtIsHardened(holder)) return false;
+    return holder.asObject<HeapObjectHeader>()->flags != HeapKind::Function || !key.isString() ||
+           !holder.asObject<FunctionHeader>()->ownsHeaderKey(rtUtf8Chars(key.asString<StringHeader>()));
 }
 
 void rtPrepareFunctionOwnWrite(Rooted<Value>& fn) {

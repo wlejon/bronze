@@ -1,0 +1,17 @@
+target target a closed
+rest target rest a closed
+second target second a closed
+assigned default default left open
+setter setter a closed
+nested nested a closed
+rest nested key left open
+error in return first a closed
+step a step left open
+no fault {"x":0,"y":1} a closed
+return of a number "TypeError" a closed
+both both outer closed
+generator return {"value":"k","done":true} g closed
+generator throw thrown in g closed
+generator next {"value":"finished","done":true} g closed
+9 9
+true

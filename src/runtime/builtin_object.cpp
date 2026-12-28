@@ -68,7 +68,11 @@ namespace bronze::runtime {
 // symbol key without a branch of their own.
 Value rtPropertyKeyValue(Value keyVal) {
     if (keyVal.isSymbol() || keyVal.isString()) return keyVal;
-    return rtValueToString(keyVal);
+    if (!keyVal.isObject()) return rtValueToString(keyVal);
+    // An object may convert to a symbol, which is then the key.
+    Rooted<Value> key{keyVal};
+    const Value primitive = rtToPrimitive(key, ToPrimitiveHint::String);
+    return primitive.isSymbol() ? primitive : rtValueToString(primitive);
 }
 
 // Own-property existence, shared by `Object.prototype.hasOwnProperty` and
@@ -243,10 +247,7 @@ bool functionHasOwnKey(Rooted<Value>& fnVal, Value key) {
     if (!key.isSymbol()) {
         const std::string text = rtObjectKeyTextOf(key);
         if (text == "prototype") return true;
-        if ((text == "length" || text == "name") &&
-            fnVal.get().asObject<FunctionHeader>()->name != nullptr) {
-            return true;
-        }
+        if (fnVal.get().asObject<FunctionHeader>()->ownsHeaderKey(text)) return true;
     }
     // Everything else — a `static` member, a symbol-keyed one — is in the
     // function's own shape, which answers with the ordinary walk.
@@ -258,7 +259,13 @@ bool functionHasOwnKey(Rooted<Value>& fnVal, Value key) {
 // method can be shadowed by an own property of the object being asked about.
 uint64_t objectHasOwn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
-    switch (rtObjectOwnKeysOf(args[0], "hasOwn")) {
+    const ObjectOwnKeys kind = rtObjectOwnKeysOf(args[0], "hasOwn");
+    if (args[1].isObject()) {
+        const Value key = rtPropertyKeyValue(args[1]);
+        const uint64_t converted[2] = {args[0].rawBits(), key.rawBits()};
+        return objectHasOwn(0, 0, 2, converted);
+    }
+    switch (kind) {
         case ObjectOwnKeys::Threw:
             return Value::fromUndefined().rawBits();
         case ObjectOwnKeys::None:
@@ -407,10 +414,11 @@ uint64_t rtObjectGetOwnPropertyNames(uint64_t, uint64_t, uint32_t argc, const ui
             Rooted<Value> out{Value(bronze_create_array(0))};
             uint32_t at = 0;
             const FunctionHeader* header = fn.get().asObject<FunctionHeader>();
-            const bool named = header->name != nullptr;
+            const bool hasLength = header->ownsHeaderLength();
+            const bool hasName = header->ownsHeaderName();
             const bool hasPrototype = header->hasPrototypeProperty();
             for (const char* builtinName : {"length", "name", "prototype"}) {
-                const bool present = builtinName[0] == 'p' ? hasPrototype : named;
+                const bool present = builtinName[0] == 'p' ? hasPrototype : builtinName[0] == 'n' ? hasName : hasLength;
                 if (!present) continue;
                 Rooted<Value> key{rtMakeString(builtinName)};
                 out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
@@ -420,6 +428,8 @@ uint64_t rtObjectGetOwnPropertyNames(uint64_t, uint64_t, uint32_t argc, const ui
             const StringKeyList statics = rtOwnStringKeysOrdered(
                 fn.get().asObject<ObjectHeader>(), /*enumerableOnly=*/false);
             for (StringHeader* k : statics) {
+                // One defined over the header's is that property, listed above.
+                if ((hasName && k->equalsASCII("name")) || (hasLength && k->equalsASCII("length"))) continue;
                 Rooted<Value> key{rtKeyAsValue(k)};
                 out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
             }

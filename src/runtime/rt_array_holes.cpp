@@ -32,6 +32,7 @@
 #include "runtime/fatal.h"
 #include "runtime/gc.h"
 #include "runtime/intrinsic_additions.h"
+#include "runtime/fn.h"
 #include "runtime/integrity.h"
 #include "runtime/proxy.h"
 #include "runtime/typed_array.h"
@@ -299,7 +300,7 @@ bool rtInheritedNamedSet(Rooted<Value>& arr, Rooted<Value>& key, Rooted<Value>& 
                 refusal = rtOrdinarySetWithReceiver(holder, key, val, arr);
                 return true;
             }
-            if (found.writable || rtIsHardened(holder.get())) return false;
+            if (found.writable || rtShadowsReadOnly(holder.get(), key.get())) return false;
             refusal = SetRefusal::NotWritable;
             return true;
         }

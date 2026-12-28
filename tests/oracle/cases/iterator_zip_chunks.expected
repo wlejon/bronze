@@ -1,0 +1,33 @@
+shortest [["a0","b0","c0"],["a1","b1","c1"]]
+shortest closed ["close c","close b"]
+longest [[1,4],[2,"y"],[3,"y"]]
+longest, unpadded [[1,3],[2,null]]
+strict [[1,3],[2,4]]
+uneven TypeError
+uneven closed ["close c","close b"]
+none []
+return {"done":true}
+return closed ["close b","close a"]
+after {"done":true}
+string TypeError
+mode TypeError
+keyed [{"x":1},{"x":2}]
+4 null 2
+keyed longest [{"x":1,"y":3},{"x":2,"y":0}]
+chunks [[1,2],[3,4],[5]]
+windows [[1,2,3],[2,3,4]]
+windows, too few []
+windows, partial [[1,2]]
+size 2 TypeError
+size 1.5 TypeError
+size 0 RangeError
+size 4294967296 RangeError
+sizes closed ["close a","close a","close a","close a"]
+own array ["a1","a2"]
+windows closed ["close a"]
+includes [true,false,true]
+includes closed ["close a"]
+skipping [true,false,false]
+skip -1 RangeError
+skip '1' TypeError
+reentered {"done":true}

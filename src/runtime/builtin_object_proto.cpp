@@ -193,8 +193,8 @@ bool ownProperty(Rooted<Value>& self, Value keyVal, OwnPropertyDetail& out) {
                 out.writable = rtFunctionPrototypeWritable(self.get());
                 return true;
             }
-            if ((key == "length" || key == "name") &&
-                self.get().asObject<FunctionHeader>()->name != nullptr) {
+            if (self.get().asObject<FunctionHeader>()->ownsHeaderKey(key) &&
+                !(keyVal.isString() && rtFunctionShapeHolds(self.get(), keyVal))) {
                 // 10.2.9 and 10.2.10: { writable: false, enumerable: false,
                 // configurable: true }. `length` is a number already in the
                 // header; `name` would have to be copied out of the arena into

@@ -162,10 +162,10 @@ bool tryFastBoxlessFunctionMember(Value fnVal, const FunctionHeader* fn,
     if (fn->isNativeCode() && rtIntrinsicConstructorHasTableStatics(fnVal)) return false;
     if (!boxed) {
         if (keyHeader->equalsASCII("length")) {
-            out = Value::fromDouble(fn->name ? static_cast<double>(fn->length) : 0.0).rawBits();
+            out = Value::fromDouble(fn->ownsHeaderLength() ? static_cast<double>(fn->length) : 0.0).rawBits();
             return true;
         }
-        if (fn->name != nullptr && keyHeader->equalsASCII("name")) {
+        if (fn->ownsHeaderName() && keyHeader->equalsASCII("name")) {
             out = rtKeyAsValue(fn->name).rawBits();
             return true;
         }
@@ -298,14 +298,11 @@ uint64_t functionMemberImpl(Value objVal, const std::string* optKeyStr, StringHe
                             InlineCacheSite* site) {
     // Non-native functions never appear in `kCtors`, never have
     // `statics_materialized`, and are never the `%Function%` constructor, so a
-    // materialized `prototype` (or an arrow/method/async's permanent absence of
-    // one) answers immediately without rooting or UTF-8 string conversion.
+    // materialized `prototype` answers immediately without rooting or UTF-8
+    // string conversion.
     if (const auto* fastFn = objVal.asObject<FunctionHeader>(); !fastFn->isNativeCode() &&
                                                                 keyHeader->equalsASCII("prototype")) {
-        if (!fastFn->hasPrototypeProperty()) {
-            return Value::fromUndefined().rawBits();
-        }
-        if (fastFn->prototype.isObject()) {
+        if (fastFn->hasPrototypeProperty() && fastFn->prototype.isObject()) {
             return fastFn->prototype.rawBits();
         }
     }
@@ -366,16 +363,14 @@ uint64_t functionMemberImpl(Value objVal, const std::string* optKeyStr, StringHe
         // prototype object into the slot when it is built, so the read below
         // is exact for it too.
         //
-        // An arrow, a method, an accessor and an async function have NO
-        // `prototype` property at all (15.3.4, 15.4.4, 15.8.4 build them
-        // with no CreateMethodProperty step for it), so the read is
-        // `undefined` and — because the slot stays empty — nothing later
-        // hands `new` an instance prototype either.
-        if (!recv.get().asObject<FunctionHeader>()->hasPrototypeProperty()) {
-            return Value::fromUndefined().rawBits();
+        // An arrow, a method, an accessor, an async function and a bound one
+        // have NO `prototype` property at all (15.3.4, 15.4.4, 15.8.4 build
+        // them with no CreateMethodProperty step for it): one the program
+        // gives them is a property like any other.
+        if (recv.get().asObject<FunctionHeader>()->hasPrototypeProperty()) {
+            rtEnsureFunctionPrototype(recv);
+            return recv.get().asObject<FunctionHeader>()->prototype.rawBits();
         }
-        rtEnsureFunctionPrototype(recv);
-        return recv.get().asObject<FunctionHeader>()->prototype.rawBits();
     }
     // The function's OWN statics. The function is read through its root,
     // `recv`, here and again for the statics `extends` linked in below, with
@@ -411,13 +406,12 @@ uint64_t functionMemberImpl(Value objVal, const std::string* optKeyStr, StringHe
     // method wins. An assignment could not have put anything there, so the
     // only thing this order can find first is a definition that really did
     // replace the property.
-    if (const FunctionHeader* fn = recv.get().asObject<FunctionHeader>(); fn->name) {
-        if (keyHeader->equalsASCII("length")) return Value::fromDouble(fn->length).rawBits();
-        if (keyHeader->equalsASCII("name")) return rtKeyAsValue(fn->name).rawBits();
+    // One the function never had, or that was deleted, is
+    // %Function.prototype%'s: "" and 0 (20.2.3).
+    if (const FunctionHeader* fn = recv.get().asObject<FunctionHeader>(); keyHeader->equalsASCII("length")) {
+        return Value::fromDouble(fn->ownsHeaderLength() ? fn->length : 0.0).rawBits();
     } else if (keyHeader->equalsASCII("name")) {
-        return rtMakeString("").rawBits();
-    } else if (keyHeader->equalsASCII("length")) {
-        return Value::fromDouble(0.0).rawBits();
+        return (fn->ownsHeaderName() ? rtKeyAsValue(fn->name) : rtMakeString("")).rawBits();
     }
     if (recv.get().asObject<FunctionHeader>()->isNativeCode()) {
         rtSymbolCheckMissingMember(recv.get(), keyText());

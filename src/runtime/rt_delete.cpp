@@ -73,13 +73,15 @@ Value prepareDeleteReceiver(Value v) {
 // `name` and `length` of a function live in its header, not its box, and are
 // configurable (10.2.9) until the function is sealed or frozen, which every
 // builtin is (lockdown.h): then the delete is refused like any other of a
-// non-configurable property. (Unsealed, the header keeps both and the delete
-// answers true without removing them.)
-bool sealedFunctionHeaderKey(Value v, const std::string& key) {
+// non-configurable property, which is the `true` here. Otherwise the header's
+// is gone, and the delete goes on to one the program defined over it.
+bool refuseFunctionHeaderDelete(Value v, const std::string& key) {
     if (!v.isObject() || v.asObject<HeapObjectHeader>()->flags != HeapKind::Function) return false;
-    if (key != "name" && key != "length") return false;
-    return v.asObject<FunctionHeader>()->name != nullptr &&
-           rtIntegrityLevel(v) != IntegrityLevel::Open;
+    auto* fn = v.asObject<FunctionHeader>();
+    if (!fn->ownsHeaderKey(key)) return false;
+    if (rtIntegrityLevel(v) != IntegrityLevel::Open) return true;
+    fn->dropHeaderKey(key);
+    return false;
 }
 
 // 10.4.5.4 [[Delete]] on a typed array, for the NUMERIC half of its keys: a
@@ -262,7 +264,7 @@ bool bronze_prop_delete(uint64_t objBits, uint32_t keyIndex, bool strict) {
         return rtProxyDelete(objVal, Value::fromString(keyHeader), strict);
     }
 
-    if (sealedFunctionHeaderKey(objVal, rtKeyString(keyIndex))) {
+    if (refuseFunctionHeaderDelete(objVal, rtKeyString(keyIndex))) {
         return reportRefusedDelete(false, strict, rtKeyString(keyIndex));
     }
     objVal = prepareDeleteReceiver(objVal);
@@ -327,7 +329,7 @@ bool bronze_elem_delete(uint64_t objBits, uint64_t idxBits, bool strict) {
     // spells the key out to ask.
     if (idxVal.isString() && objVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
         const std::string text = rtUtf8Chars(idxVal.asString<StringHeader>());
-        if (sealedFunctionHeaderKey(objVal, text)) return reportRefusedDelete(false, strict, text);
+        if (refuseFunctionHeaderDelete(objVal, text)) return reportRefusedDelete(false, strict, text);
     }
     {
         // The key is a primitive here and may be a heap string, so it rides

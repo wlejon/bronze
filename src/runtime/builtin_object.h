@@ -96,10 +96,12 @@ bool rtObjectDefineOwnProperty(uint32_t argc, const uint64_t* argv, bool throwOn
 
 // The same internal method handed the COMPLETE data descriptor 7.3.7
 // CreateDataPropertyOrThrow builds ({ value, writable, enumerable,
-// configurable: true }), a refusal raised as a TypeError. `name` must already
-// be interned. The general case of rtCreateDataPropertyOrThrow
-// (rt_prop_define.cpp), which answers the plain-object cases before this.
-bool rtDefineDataPropertyComplete(Rooted<Value>& self, PropertyKey name, Rooted<Value>& value);
+// configurable: true }), a refusal raised as a TypeError or, for 7.3.6
+// CreateDataProperty, answered false. `name` must already be interned. The
+// general case of rtCreateDataPropertyOrThrow (rt_prop_define.cpp), which
+// answers the plain-object cases before this.
+bool rtDefineDataPropertyComplete(Rooted<Value>& self, PropertyKey name, Rooted<Value>& value,
+                                  bool throwOnRefusal = true);
 
 // 20.1.2.1 Object.assign's copy of ONE source into `target` (rt_spread.cpp):
 // the own-enumerable walk an object spread makes, each key ASSIGNED (Set,
