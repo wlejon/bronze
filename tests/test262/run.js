@@ -23,7 +23,9 @@
 
 const fs = Bronze.fs;
 const path = Bronze.path;
-const MARKER = '/*@@test262-script@@*/';
+// The property whose assignment stands between two scripts of a file
+// (`--classic=<name>`); each script has a Directive Prologue of its own.
+const MARKER = '__test262Script';
 
 const rawArgs = Bronze.args.slice();
 function takeOption(name, fallback) {
@@ -173,7 +175,7 @@ function prepare(run, dir) {
     return [bronzePath, 'run', main];
   }
   const test = mode === 'strict' ? '"use strict";\n' + text : text;
-  fs.writeText(main, preludeScripts(meta).concat([test]).map(s => MARKER + '\n' + s).join('\n'));
+  fs.writeText(main, preludeScripts(meta).concat([test]).join('\nglobalThis.' + MARKER + ' = 0;\n'));
   return [bronzePath, 'run', '--classic=' + MARKER, main];
 }
 
