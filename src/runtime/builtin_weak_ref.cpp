@@ -26,6 +26,7 @@
 #include "runtime/map.h"
 #include "runtime/native_base.h"
 #include "runtime/object.h"
+#include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
@@ -52,10 +53,6 @@ thread_local WeakRefIntrinsics g_weakRef;
 thread_local WeakRefIntrinsics g_registry;
 
 void ensureWeakRefIntrinsics();
-
-bool isCallableValue(Value v) {
-    return v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Function;
-}
 
 // The brand test, on the slot count the kind was created with and the symbol
 // in the first slot. `MapHeader::hasBrand` asks the same three questions for its seven.
@@ -121,7 +118,7 @@ uint64_t finalizationRegistryConstructor(uint64_t, uint64_t thisBits, uint32_t a
         !hasBrand(receiver.get(), g_registry.brand, RegistrySlot::kCount)) {
         return rtThrowTypeError("Constructor FinalizationRegistry requires 'new'").rawBits();
     }
-    if (!isCallableValue(args[0])) {
+    if (!rtIsCallableValue(args[0])) {
         return rtThrowTypeError("FinalizationRegistry requires a callable cleanup callback")
             .rawBits();
     }

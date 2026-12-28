@@ -81,7 +81,7 @@ SymBool OperatorWorld::isNaN(SymNumber n) {
 
 SymNumber OperatorWorld::toNumber(SymValue v) {
     if (v.isNumber()) return {this, v.bits};
-    if (v.isString()) return {this, ctx_.make_uf("text_to_number", {textOf(ctx_, v.bits)}, 64)};
+    if (v.isString()) return {this, ctx_.make_uf("text_to_number", {textIn(v)}, 64)};
     if (v.isUndefined()) return nan();
     if (v.isNull()) return constant(0.0);
     if (v.isBool()) return constant(v.asBool() ? 1.0 : 0.0);
@@ -92,60 +92,65 @@ SymNumber OperatorWorld::toNumber(SymValue v) {
 SymValue OperatorWorld::number(double d) { return value(constant(d).bits); }
 
 SymBool OperatorWorld::sameText(SymValue a, SymValue b) {
-    return truth(bin(ctx_, BVOp::Eq, textOf(ctx_, a.bits), textOf(ctx_, b.bits)));
+    return truth(bin(ctx_, BVOp::Eq, textIn(a), textIn(b)));
 }
 
 SymBool OperatorWorld::textLess(SymValue a, SymValue b) {
-    return truth(textOrder(ctx_, textOf(ctx_, a.bits), textOf(ctx_, b.bits)));
+    return truth(textOrder(ctx_, textIn(a), textIn(b)));
 }
 
-SymBool OperatorWorld::sameBits(SymValue a, SymValue b) { return truth(bin(ctx_, BVOp::Eq, a.bits, b.bits)); }
+SymBool OperatorWorld::sameBits(SymValue a, SymValue b) { return truth(bin(ctx_, BVOp::Eq, held(a).bits, held(b).bits)); }
 
 SymBool OperatorWorld::sameBigInt(SymValue a, SymValue b) {
-    return truth(bin(ctx_, BVOp::Eq, integerOf(ctx_, a.bits), integerOf(ctx_, b.bits)));
+    return truth(bin(ctx_, BVOp::Eq, integerIn(a), integerIn(b)));
 }
 
 SymBool OperatorWorld::textToBigInt(SymValue v, Integer& out) {
-    const Node text = textOf(ctx_, v.bits);
+    const Node text = textIn(v);
     out.value = ctx_.make_uf("text_to_integer", {text}, 64);
     return truth(ctx_.make_uf("text_is_integer", {text}, 1));
 }
 
 SymBool OperatorWorld::bigIntIsInteger(SymValue v, const Integer& i) {
-    return truth(bin(ctx_, BVOp::Eq, integerOf(ctx_, v.bits), i.value));
+    return truth(bin(ctx_, BVOp::Eq, integerIn(v), i.value));
 }
 
 SymBool OperatorWorld::bigIntIsNumber(SymValue v, SymNumber n) {
     // Never for a NaN or an infinity, whose exponent bits are all ones.
     const Node finite = bin(ctx_, BVOp::Ne, ctx_.make_extract(n.bits, 62, 52), ctx_.make_const(0x7FF, 11));
-    return truth(bin(ctx_, BVOp::And, finite, ctx_.make_uf("integer_is_number", {integerOf(ctx_, v.bits), n.bits}, 1)));
+    return truth(bin(ctx_, BVOp::And, finite, ctx_.make_uf("integer_is_number", {integerIn(v), n.bits}, 1)));
 }
 
 SymBool OperatorWorld::bigIntLess(SymValue a, SymValue b) {
-    return truth(integerOrder(ctx_, integerOf(ctx_, a.bits), integerOf(ctx_, b.bits)));
+    return truth(integerOrder(ctx_, integerIn(a), integerIn(b)));
 }
 SymBool OperatorWorld::bigIntLessInteger(SymValue v, const Integer& i) {
-    return truth(integerOrder(ctx_, integerOf(ctx_, v.bits), i.value));
+    return truth(integerOrder(ctx_, integerIn(v), i.value));
 }
 SymBool OperatorWorld::integerLessBigInt(const Integer& i, SymValue v) {
-    return truth(integerOrder(ctx_, i.value, integerOf(ctx_, v.bits)));
+    return truth(integerOrder(ctx_, i.value, integerIn(v)));
 }
 
 SymBool OperatorWorld::bigIntLessNumber(SymValue v, SymNumber n) {
     if (isNaN(n)) throw PathExplorer::PathFailure("a BigInt compared with NaN");
-    const Node finite = ctx_.make_uf("integer_less_number", {integerOf(ctx_, v.bits), n.bits}, 1);
+    const Node finite = ctx_.make_uf("integer_less_number", {integerIn(v), n.bits}, 1);
     return truth(ctx_.make_ite(isInfinity(ctx_, n.bits, false), ctx_.make_const(1, 1),
                                ctx_.make_ite(isInfinity(ctx_, n.bits, true), ctx_.make_const(0, 1), finite)));
 }
 SymBool OperatorWorld::numberLessBigInt(SymNumber n, SymValue v) {
     if (isNaN(n)) throw PathExplorer::PathFailure("a BigInt compared with NaN");
-    const Node finite = ctx_.make_uf("number_less_integer", {n.bits, integerOf(ctx_, v.bits)}, 1);
+    const Node finite = ctx_.make_uf("number_less_integer", {n.bits, integerIn(v)}, 1);
     return truth(ctx_.make_ite(isInfinity(ctx_, n.bits, true), ctx_.make_const(1, 1),
                                ctx_.make_ite(isInfinity(ctx_, n.bits, false), ctx_.make_const(0, 1), finite)));
 }
 
 Node OperatorWorld::resultOf(BVContext& c, const Conversion& of) {
     return c.make_uf(of.number ? "to_primitive_number" : "to_primitive", {of.object, c.make_const(of.order, 8)}, 64);
+}
+
+Node OperatorWorld::throwsOf(BVContext& c, const Conversion& of) {
+    return c.make_uf(of.number ? "to_primitive_number_throws" : "to_primitive_throws",
+                     {of.object, c.make_const(of.order, 8)}, 1);
 }
 
 Node OperatorWorld::conversionFacts(BVContext& c, const Conversion& of) {
@@ -160,7 +165,20 @@ void OperatorWorld::convert(Slot& slot, bool number) {
     conversions_.push_back(made);
     facts_.push_back(conversionFacts(ctx_, made));
     explorer_.assume(facts_.back());
+    collected();
+    if (truth(throwsOf(ctx_, made))) throw Raised{Error::Thrown};
     slot.set(value(resultOf(ctx_, made)));
+}
+
+SymValue OperatorWorld::held(SymValue v) {
+    if (!watching_ || v.epoch == epoch_) return v;
+    const Node tag = ctx_.make_extract(v.bits, 63, BRONZE_ABI_VALUE_TAG_SHIFT);
+    Node heap = ctx_.make_const(0, 1);
+    for (const uint64_t t : {BRONZE_ABI_TAG_STRING, BRONZE_ABI_TAG_SYMBOL, BRONZE_ABI_TAG_BIGINT, BRONZE_ABI_TAG_OBJECT}) {
+        heap = bin(ctx_, BVOp::Or, heap, bin(ctx_, BVOp::Eq, tag, ctx_.make_const(t, 64 - BRONZE_ABI_VALUE_TAG_SHIFT)));
+    }
+    if (truth(heap)) throw PathExplorer::PathFailure("a heap value is used after the collector may have moved it");
+    return v;
 }
 
 // -- arithmetic -------------------------------------------------------------------
@@ -329,9 +347,9 @@ SymNumber OperatorWorld::complement(SymNumber n) {
 SymNumber OperatorWorld::stepped(SymNumber n, bool up) { return numberOperation(ArithOp::Add, n, constant(up ? 1.0 : -1.0)); }
 
 Node OperatorWorld::textOfPrimitive(SymValue v) {
-    if (v.isString()) return textOf(ctx_, v.bits);
+    if (v.isString()) return textIn(v);
     if (v.isNumber()) return ctx_.make_uf("number_text", {oneNaN(ctx_, v.bits)}, 64);
-    if (v.isBigInt()) return ctx_.make_uf("integer_text", {integerOf(ctx_, v.bits)}, 64);
+    if (v.isBigInt()) return ctx_.make_uf("integer_text", {integerIn(v)}, 64);
     if (v.isSymbol()) throw Raised{};
     if (v.isObject()) throw PathExplorer::PathFailure("ToString of an Object that was not converted");
     return ctx_.make_uf("word_text", {v.bits}, 64);  // true, false, null, undefined
@@ -339,6 +357,7 @@ Node OperatorWorld::textOfPrimitive(SymValue v) {
 
 // A new String or BigInt, wherever it is made.
 SymValue OperatorWorld::heapValue(uint64_t tag, const char* address, Node content) {
+    collected();
     return value(ctx_.make_concat(ctx_.make_const(tag, 64 - BRONZE_ABI_VALUE_TAG_SHIFT),
                                   ctx_.make_uf(address, {content}, BRONZE_ABI_VALUE_TAG_SHIFT)));
 }
@@ -371,22 +390,22 @@ SymValue OperatorWorld::integerOperation(ArithOp op, Node a, Node b) {
     // RangeError: a division by 0n, a negative exponent, an answer too large.
     if (op == ArithOp::UShr) throw Raised{};
     const std::string name = std::string("integer_") + spelled(op);
-    if (truth(ctx_.make_uf(name + "_raises", {a, b}, 1))) throw Raised{true};
+    if (truth(ctx_.make_uf(name + "_raises", {a, b}, 1))) throw Raised{Error::Range};
     return bigIntOf(ctx_.make_uf(name, {a, b}, 64));
 }
 SymValue OperatorWorld::bigIntOperation(ArithOp op, SymValue a, SymValue b) {
     if (!a.isBigInt() || !b.isBigInt()) throw PathExplorer::PathFailure("an operation of BigInts on something else");
-    return integerOperation(op, integerOf(ctx_, a.bits), integerOf(ctx_, b.bits));
+    return integerOperation(op, integerIn(a), integerIn(b));
 }
 SymValue OperatorWorld::bigIntNegated(SymValue v) {
-    return bigIntOf(ctx_.make_uf("integer_negated", {integerOf(ctx_, v.bits)}, 64));
+    return bigIntOf(ctx_.make_uf("integer_negated", {integerIn(v)}, 64));
 }
 SymValue OperatorWorld::bigIntComplement(SymValue v) {
-    return bigIntOf(ctx_.make_uf("integer_complement", {integerOf(ctx_, v.bits)}, 64));
+    return bigIntOf(ctx_.make_uf("integer_complement", {integerIn(v)}, 64));
 }
 SymValue OperatorWorld::bigIntStepped(SymValue v, bool up) {
     const Node one = ctx_.make_const(1, 64);  // the integer 1, by name
-    return integerOperation(up ? ArithOp::Add : ArithOp::Sub, integerOf(ctx_, v.bits), one);
+    return integerOperation(up ? ArithOp::Add : ArithOp::Sub, integerIn(v), one);
 }
 
 void OperatorWorld::noProgress() { throw PathExplorer::PathFailure("no answer after every restart"); }

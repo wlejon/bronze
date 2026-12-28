@@ -31,20 +31,23 @@ namespace {
 // An answer, or the kind of error.
 struct Outcome {
     std::optional<Node> answer;
-    bool rangeError = false;
+    OperatorWorld::Error error{};
 
     const char* spelled() const {
-        if (!answer) return rangeError ? "raises a RangeError" : "raises a TypeError";
-        return "answers";
+        static constexpr const char* kErrors[] = {"raises a TypeError", "raises a RangeError",
+                                                  "passes on what a conversion threw"};
+        return answer ? "answers" : kErrors[static_cast<size_t>(error)];
     }
 };
 
 template <class Run>
-Outcome outcomeOf(BVContext& ctx, const Run& run) {
+Outcome outcomeOf(BVContext& ctx, OperatorWorld& world, const Run& run) {
     try {
-        return {run().bits(ctx), false};
+        const OperatorAnswer answer = run();
+        if (answer.isValue) world.held(answer.value);
+        return {answer.bits(ctx), {}};
     } catch (const OperatorWorld::Raised& e) {
-        return {std::nullopt, e.range};
+        return {std::nullopt, e.error};
     }
 }
 
@@ -74,13 +77,14 @@ void proveShapes(const OperatorBody& body, const OperatorMeaning& meaning, bool 
         try {
             OperatorWorld ours(explorer);
             OperatorWorld standards(explorer);
-            const Outcome got = outcomeOf(ctx, [&] { return body(ours, ours.value(a), ours.value(b)); });
+            ours.watchRoots();
+            const Outcome got = outcomeOf(ctx, ours, [&] { return body(ours, ours.value(a), ours.value(b)); });
             const Outcome want =
-                outcomeOf(ctx, [&] { return meaning(standards, {standards.value(a), standards.value(b)}); });
+                outcomeOf(ctx, standards, [&] { return meaning(standards, {standards.value(a), standards.value(b)}); });
             for (const OperatorWorld* w : {&ours, &standards}) {
                 for (const Node fact : w->contentFacts()) explorer.assume(fact);
             }
-            if (got.answer.has_value() != want.answer.has_value() || got.rangeError != want.rangeError) {
+            if (got.answer.has_value() != want.answer.has_value() || (!got.answer && got.error != want.error)) {
                 fail(std::string(got.spelled()) + " where the standard's " + want.spelled());
             } else if (got.answer && !ours.truth(OperatorWorld::sameAnswer(ctx, *got.answer, *want.answer))) {
                 fail("answers something else than the standard's");

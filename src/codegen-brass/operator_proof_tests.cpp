@@ -496,8 +496,9 @@ TEST_CASE("operator proof: a wrong operator is refuted, with operands that show 
         {"objects converted with no hint",
          [](OperatorWorld& w, SymValue a, SymValue b) {
              OperatorWorld::Slot x{a};
+             OperatorWorld::Slot y{b};
              if (a.isObject()) w.toPrimitive(x);
-             return check::runtimeRelational(RelOp::Less, w, x.get(), b);
+             return check::runtimeRelational(RelOp::Less, w, x.get(), y.get());
          }, lt},
         {"two strings as numbers",
          [](OperatorWorld& w, SymValue a, SymValue b) {
@@ -523,14 +524,32 @@ TEST_CASE("operator proof: a wrong operator is refuted, with operands that show 
         {"a + b as a sum where neither is a String before it is converted",
          [](OperatorWorld& w, SymValue a, SymValue b) {
              if (a.isString() || b.isString()) return runtime::add(w, a, b);
-             const SymValue l = runtime::toNumeric(w, a);
-             return runtime::add(w, l, runtime::toNumeric(w, b));
+             OperatorWorld::Slot y{b};
+             OperatorWorld::Slot l{runtime::toNumeric(w, a)};
+             const SymValue r = runtime::toNumeric(w, y.get());
+             return runtime::add(w, l.get(), r);
          }, meaningOf("+")},
+        {"a - b with b not rooted while a is converted",
+         [](OperatorWorld& w, SymValue a, SymValue b) {
+             OperatorWorld::Slot l{runtime::toNumeric(w, a)};
+             const SymValue r = runtime::toNumeric(w, b);
+             return runtime::applyNumeric<ArithOp::Sub>(w, l.get(), r);
+         }, meaningOf("-")},
+        {"a - b where what a's conversion throws is lost",
+         [](OperatorWorld& w, SymValue a, SymValue b) {
+             try {
+                 return runtime::arithmetic<ArithOp::Sub>(w, a, b);
+             } catch (const OperatorWorld::Raised& e) {
+                 if (e.error != OperatorWorld::Error::Thrown) throw;
+                 return constant(w, Value::fromUndefined());
+             }
+         }, meaningOf("-")},
         {"a + b that converts b first",
          [](OperatorWorld& w, SymValue a, SymValue b) {
+             OperatorWorld::Slot x{a};
              OperatorWorld::Slot y{b};
              if (b.isObject()) w.toPrimitive(y);
-             return runtime::add(w, a, y.get());
+             return runtime::add(w, x.get(), y.get());
          }, meaningOf("+")},
         {"'' + b as b",
          [](OperatorWorld& w, SymValue a, SymValue b) {
@@ -542,14 +561,19 @@ TEST_CASE("operator proof: a wrong operator is refuted, with operands that show 
              return runtime::add(w, a, b);
          }, meaningOf("+")},
         {"(a + b) + a as a + (b + a)",
-         [](OperatorWorld& w, SymValue a, SymValue b) { return runtime::add(w, a, runtime::add(w, b, a)); },
+         [](OperatorWorld& w, SymValue a, SymValue b) {
+             OperatorWorld::Slot x{a};
+             const SymValue rest = runtime::add(w, b, a);
+             return runtime::add(w, x.get(), rest);
+         },
          [](OperatorWorld& w, const V& v) {
              return w.applyBinary(ArithOp::Add, w.applyBinary(ArithOp::Add, v[0], v[1]), v[0]);
          }},
         {"a - b that converts b first",
          [](OperatorWorld& w, SymValue a, SymValue b) {
+             OperatorWorld::Slot x{a};
              const SymValue r = runtime::toNumeric(w, b);
-             return runtime::arithmetic<ArithOp::Sub>(w, a, r);
+             return runtime::arithmetic<ArithOp::Sub>(w, x.get(), r);
          }, meaningOf("-")},
         {"a BigInt times a Number",
          [](OperatorWorld& w, SymValue a, SymValue b) {
@@ -560,7 +584,8 @@ TEST_CASE("operator proof: a wrong operator is refuted, with operands that show 
          [](OperatorWorld& w, SymValue a, SymValue b) {
              try {
                  return runtime::arithmetic<ArithOp::Div>(w, a, b);
-             } catch (const OperatorWorld::Raised&) {
+             } catch (const OperatorWorld::Raised& e) {
+                 if (e.error != OperatorWorld::Error::Range) throw;
                  throw OperatorWorld::Raised{};
              }
          }, meaningOf("/")},

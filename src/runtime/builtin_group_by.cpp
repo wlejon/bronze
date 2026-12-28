@@ -27,6 +27,7 @@
 #include "runtime/gc.h"
 #include "runtime/map.h"
 #include "runtime/object.h"
+#include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_roots.h"
@@ -40,7 +41,7 @@ namespace bronze::runtime {
 namespace {
 
 bool isCallable(Value v) {
-    return v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Function;
+    return rtIsCallableValue(v);
 }
 
 // What the two forms do with one (key, value) pair. The walk below owns the

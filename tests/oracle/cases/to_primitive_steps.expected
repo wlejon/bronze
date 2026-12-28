@@ -1,0 +1,1011 @@
+exotic absent | default | get valueOf valueOf() | "1"
+exotic absent | number | get valueOf valueOf() | 1
+exotic absent | string | get valueOf valueOf() | "1"
+exotic absent | key | get valueOf valueOf() | undefined
+exotic absent | == | get valueOf valueOf() | false
+exotic absent | < | get valueOf valueOf() | true
+exotic absent | - | get valueOf valueOf() | 0
+exotic absent | BigInt | get valueOf valueOf() | 1n
+exotic absent | String | get valueOf valueOf() | "1"
+exotic absent | Date | get valueOf valueOf() | 1
+exotic undefined | default | get Symbol.toPrimitive get valueOf valueOf() | "1"
+exotic undefined | number | get Symbol.toPrimitive get valueOf valueOf() | 1
+exotic undefined | string | get Symbol.toPrimitive get valueOf valueOf() | "1"
+exotic undefined | key | get Symbol.toPrimitive get valueOf valueOf() | undefined
+exotic undefined | == | get Symbol.toPrimitive get valueOf valueOf() | false
+exotic undefined | < | get Symbol.toPrimitive get valueOf valueOf() | true
+exotic undefined | - | get Symbol.toPrimitive get valueOf valueOf() | 0
+exotic undefined | BigInt | get Symbol.toPrimitive get valueOf valueOf() | 1n
+exotic undefined | String | get Symbol.toPrimitive get valueOf valueOf() | "1"
+exotic undefined | Date | get Symbol.toPrimitive get valueOf valueOf() | 1
+exotic null | default | get Symbol.toPrimitive get valueOf valueOf() | "1"
+exotic null | number | get Symbol.toPrimitive get valueOf valueOf() | 1
+exotic null | string | get Symbol.toPrimitive get valueOf valueOf() | "1"
+exotic null | key | get Symbol.toPrimitive get valueOf valueOf() | undefined
+exotic null | == | get Symbol.toPrimitive get valueOf valueOf() | false
+exotic null | < | get Symbol.toPrimitive get valueOf valueOf() | true
+exotic null | - | get Symbol.toPrimitive get valueOf valueOf() | 0
+exotic null | BigInt | get Symbol.toPrimitive get valueOf valueOf() | 1n
+exotic null | String | get Symbol.toPrimitive get valueOf valueOf() | "1"
+exotic null | Date | get Symbol.toPrimitive get valueOf valueOf() | 1
+exotic number | default | get Symbol.toPrimitive | TypeError
+exotic number | number | get Symbol.toPrimitive | TypeError
+exotic number | string | get Symbol.toPrimitive | TypeError
+exotic number | key | get Symbol.toPrimitive | TypeError
+exotic number | == | get Symbol.toPrimitive | TypeError
+exotic number | < | get Symbol.toPrimitive | TypeError
+exotic number | - | get Symbol.toPrimitive | TypeError
+exotic number | BigInt | get Symbol.toPrimitive | TypeError
+exotic number | String | get Symbol.toPrimitive | TypeError
+exotic number | Date | get Symbol.toPrimitive | TypeError
+exotic object | default | get Symbol.toPrimitive | TypeError
+exotic object | number | get Symbol.toPrimitive | TypeError
+exotic object | string | get Symbol.toPrimitive | TypeError
+exotic object | key | get Symbol.toPrimitive | TypeError
+exotic object | == | get Symbol.toPrimitive | TypeError
+exotic object | < | get Symbol.toPrimitive | TypeError
+exotic object | - | get Symbol.toPrimitive | TypeError
+exotic object | BigInt | get Symbol.toPrimitive | TypeError
+exotic object | String | get Symbol.toPrimitive | TypeError
+exotic object | Date | get Symbol.toPrimitive | TypeError
+exotic primitive | default | get Symbol.toPrimitive exotic("default") | "7"
+exotic primitive | number | get Symbol.toPrimitive exotic("number") | 7
+exotic primitive | string | get Symbol.toPrimitive exotic("string") | "7"
+exotic primitive | key | get Symbol.toPrimitive exotic("string") | "seven"
+exotic primitive | == | get Symbol.toPrimitive exotic("default") | true
+exotic primitive | < | get Symbol.toPrimitive exotic("number") | true
+exotic primitive | - | get Symbol.toPrimitive exotic("number") | 6
+exotic primitive | BigInt | get Symbol.toPrimitive exotic("number") | 7n
+exotic primitive | String | get Symbol.toPrimitive exotic("string") | "7"
+exotic primitive | Date | get Symbol.toPrimitive exotic("default") | 7
+exotic text | default | get Symbol.toPrimitive exotic("default") | "t"
+exotic text | number | get Symbol.toPrimitive exotic("number") | NaN
+exotic text | string | get Symbol.toPrimitive exotic("string") | "t"
+exotic text | key | get Symbol.toPrimitive exotic("string") | "tee"
+exotic text | == | get Symbol.toPrimitive exotic("default") | false
+exotic text | < | get Symbol.toPrimitive exotic("number") | false
+exotic text | - | get Symbol.toPrimitive exotic("number") | NaN
+exotic text | BigInt | get Symbol.toPrimitive exotic("number") | SyntaxError
+exotic text | String | get Symbol.toPrimitive exotic("string") | "t"
+exotic text | Date | get Symbol.toPrimitive exotic("default") | NaN
+exotic nothing | default | get Symbol.toPrimitive exotic("default") | "undefined"
+exotic nothing | number | get Symbol.toPrimitive exotic("number") | NaN
+exotic nothing | string | get Symbol.toPrimitive exotic("string") | "undefined"
+exotic nothing | key | get Symbol.toPrimitive exotic("string") | undefined
+exotic nothing | == | get Symbol.toPrimitive exotic("default") | false
+exotic nothing | < | get Symbol.toPrimitive exotic("number") | false
+exotic nothing | - | get Symbol.toPrimitive exotic("number") | NaN
+exotic nothing | BigInt | get Symbol.toPrimitive exotic("number") | TypeError
+exotic nothing | String | get Symbol.toPrimitive exotic("string") | "undefined"
+exotic nothing | Date | get Symbol.toPrimitive exotic("default") | NaN
+exotic gives object | default | get Symbol.toPrimitive exotic("default") | TypeError
+exotic gives object | number | get Symbol.toPrimitive exotic("number") | TypeError
+exotic gives object | string | get Symbol.toPrimitive exotic("string") | TypeError
+exotic gives object | key | get Symbol.toPrimitive exotic("string") | TypeError
+exotic gives object | == | get Symbol.toPrimitive exotic("default") | TypeError
+exotic gives object | < | get Symbol.toPrimitive exotic("number") | TypeError
+exotic gives object | - | get Symbol.toPrimitive exotic("number") | TypeError
+exotic gives object | BigInt | get Symbol.toPrimitive exotic("number") | TypeError
+exotic gives object | String | get Symbol.toPrimitive exotic("string") | TypeError
+exotic gives object | Date | get Symbol.toPrimitive exotic("default") | TypeError
+exotic gives function | default | get Symbol.toPrimitive exotic("default") | TypeError
+exotic gives function | number | get Symbol.toPrimitive exotic("number") | TypeError
+exotic gives function | string | get Symbol.toPrimitive exotic("string") | TypeError
+exotic gives function | key | get Symbol.toPrimitive exotic("string") | TypeError
+exotic gives function | == | get Symbol.toPrimitive exotic("default") | TypeError
+exotic gives function | < | get Symbol.toPrimitive exotic("number") | TypeError
+exotic gives function | - | get Symbol.toPrimitive exotic("number") | TypeError
+exotic gives function | BigInt | get Symbol.toPrimitive exotic("number") | TypeError
+exotic gives function | String | get Symbol.toPrimitive exotic("string") | TypeError
+exotic gives function | Date | get Symbol.toPrimitive exotic("default") | TypeError
+exotic throws | default | get Symbol.toPrimitive exotic("default") | RangeError
+exotic throws | number | get Symbol.toPrimitive exotic("number") | RangeError
+exotic throws | string | get Symbol.toPrimitive exotic("string") | RangeError
+exotic throws | key | get Symbol.toPrimitive exotic("string") | RangeError
+exotic throws | == | get Symbol.toPrimitive exotic("default") | RangeError
+exotic throws | < | get Symbol.toPrimitive exotic("number") | RangeError
+exotic throws | - | get Symbol.toPrimitive exotic("number") | RangeError
+exotic throws | BigInt | get Symbol.toPrimitive exotic("number") | RangeError
+exotic throws | String | get Symbol.toPrimitive exotic("string") | RangeError
+exotic throws | Date | get Symbol.toPrimitive exotic("default") | RangeError
+exotic arrow | default | get Symbol.toPrimitive exotic=>"default" | "8"
+exotic arrow | number | get Symbol.toPrimitive exotic=>"number" | TypeError
+exotic arrow | string | get Symbol.toPrimitive exotic=>"string" | "8"
+exotic arrow | key | get Symbol.toPrimitive exotic=>"string" | undefined
+exotic arrow | == | get Symbol.toPrimitive exotic=>"default" | false
+exotic arrow | < | get Symbol.toPrimitive exotic=>"number" | false
+exotic arrow | - | get Symbol.toPrimitive exotic=>"number" | TypeError
+exotic arrow | BigInt | get Symbol.toPrimitive exotic=>"number" | 8n
+exotic arrow | String | get Symbol.toPrimitive exotic=>"string" | "8"
+exotic arrow | Date | get Symbol.toPrimitive exotic=>"default" | TypeError
+exotic bound | default | get Symbol.toPrimitive exotic("b","default") other this | "9"
+exotic bound | number | get Symbol.toPrimitive exotic("b","number") other this | 9
+exotic bound | string | get Symbol.toPrimitive exotic("b","string") other this | "9"
+exotic bound | key | get Symbol.toPrimitive exotic("b","string") other this | undefined
+exotic bound | == | get Symbol.toPrimitive exotic("b","default") other this | false
+exotic bound | < | get Symbol.toPrimitive exotic("b","number") other this | false
+exotic bound | - | get Symbol.toPrimitive exotic("b","number") other this | 8
+exotic bound | BigInt | get Symbol.toPrimitive exotic("b","number") other this | 9n
+exotic bound | String | get Symbol.toPrimitive exotic("b","string") other this | "9"
+exotic bound | Date | get Symbol.toPrimitive exotic("b","default") other this | 9
+exotic proxy | default | get Symbol.toPrimitive exotic("default") | "10"
+exotic proxy | number | get Symbol.toPrimitive exotic("number") | 10
+exotic proxy | string | get Symbol.toPrimitive exotic("string") | "10"
+exotic proxy | key | get Symbol.toPrimitive exotic("string") | undefined
+exotic proxy | == | get Symbol.toPrimitive exotic("default") | false
+exotic proxy | < | get Symbol.toPrimitive exotic("number") | false
+exotic proxy | - | get Symbol.toPrimitive exotic("number") | 9
+exotic proxy | BigInt | get Symbol.toPrimitive exotic("number") | 10n
+exotic proxy | String | get Symbol.toPrimitive exotic("string") | "10"
+exotic proxy | Date | get Symbol.toPrimitive exotic("default") | 10
+exotic class | default | get Symbol.toPrimitive | TypeError
+exotic class | number | get Symbol.toPrimitive | TypeError
+exotic class | string | get Symbol.toPrimitive | TypeError
+exotic class | key | get Symbol.toPrimitive | TypeError
+exotic class | == | get Symbol.toPrimitive | TypeError
+exotic class | < | get Symbol.toPrimitive | TypeError
+exotic class | - | get Symbol.toPrimitive | TypeError
+exotic class | BigInt | get Symbol.toPrimitive | TypeError
+exotic class | String | get Symbol.toPrimitive | TypeError
+exotic class | Date | get Symbol.toPrimitive | TypeError
+exotic get throws | default | get Symbol.toPrimitive | EvalError
+exotic get throws | number | get Symbol.toPrimitive | EvalError
+exotic get throws | string | get Symbol.toPrimitive | EvalError
+exotic get throws | key | get Symbol.toPrimitive | EvalError
+exotic get throws | == | get Symbol.toPrimitive | EvalError
+exotic get throws | < | get Symbol.toPrimitive | EvalError
+exotic get throws | - | get Symbol.toPrimitive | EvalError
+exotic get throws | BigInt | get Symbol.toPrimitive | EvalError
+exotic get throws | String | get Symbol.toPrimitive | EvalError
+exotic get throws | Date | get Symbol.toPrimitive | EvalError
+absent, absent | default |  | TypeError
+absent, absent | number |  | TypeError
+absent, absent | string |  | TypeError
+absent, undefined | default | get toString | TypeError
+absent, undefined | number | get toString | TypeError
+absent, undefined | string | get toString | TypeError
+absent, null | default | get toString | TypeError
+absent, null | number | get toString | TypeError
+absent, null | string | get toString | TypeError
+absent, number | default | get toString | TypeError
+absent, number | number | get toString | TypeError
+absent, number | string | get toString | TypeError
+absent, object | default | get toString | TypeError
+absent, object | number | get toString | TypeError
+absent, object | string | get toString | TypeError
+absent, primitive | default | get toString toString() | "7"
+absent, primitive | number | get toString toString() | 7
+absent, primitive | string | get toString toString() | "7"
+absent, text | default | get toString toString() | "t"
+absent, text | number | get toString toString() | NaN
+absent, text | string | get toString toString() | "t"
+absent, nothing | default | get toString toString() | "undefined"
+absent, nothing | number | get toString toString() | NaN
+absent, nothing | string | get toString toString() | "undefined"
+absent, gives object | default | get toString toString() | TypeError
+absent, gives object | number | get toString toString() | TypeError
+absent, gives object | string | get toString toString() | TypeError
+absent, gives function | default | get toString toString() | TypeError
+absent, gives function | number | get toString toString() | TypeError
+absent, gives function | string | get toString toString() | TypeError
+absent, throws | default | get toString toString() | RangeError
+absent, throws | number | get toString toString() | RangeError
+absent, throws | string | get toString toString() | RangeError
+absent, arrow | default | get toString toString=> | "8"
+absent, arrow | number | get toString toString=> | TypeError
+absent, arrow | string | get toString toString=> | "8"
+absent, bound | default | get toString toString("b") other this | "9"
+absent, bound | number | get toString toString("b") other this | 9
+absent, bound | string | get toString toString("b") other this | "9"
+absent, proxy | default | get toString toString() | "10"
+absent, proxy | number | get toString toString() | 10
+absent, proxy | string | get toString toString() | "10"
+absent, class | default | get toString | TypeError
+absent, class | number | get toString | TypeError
+absent, class | string | get toString | TypeError
+absent, get throws | default | get toString | EvalError
+absent, get throws | number | get toString | EvalError
+absent, get throws | string | get toString | EvalError
+undefined, absent | default | get valueOf | TypeError
+undefined, absent | number | get valueOf | TypeError
+undefined, absent | string | get valueOf | TypeError
+undefined, undefined | default | get valueOf get toString | TypeError
+undefined, undefined | number | get valueOf get toString | TypeError
+undefined, undefined | string | get toString get valueOf | TypeError
+undefined, null | default | get valueOf get toString | TypeError
+undefined, null | number | get valueOf get toString | TypeError
+undefined, null | string | get toString get valueOf | TypeError
+undefined, number | default | get valueOf get toString | TypeError
+undefined, number | number | get valueOf get toString | TypeError
+undefined, number | string | get toString get valueOf | TypeError
+undefined, object | default | get valueOf get toString | TypeError
+undefined, object | number | get valueOf get toString | TypeError
+undefined, object | string | get toString get valueOf | TypeError
+undefined, primitive | default | get valueOf get toString toString() | "7"
+undefined, primitive | number | get valueOf get toString toString() | 7
+undefined, primitive | string | get toString toString() | "7"
+undefined, text | default | get valueOf get toString toString() | "t"
+undefined, text | number | get valueOf get toString toString() | NaN
+undefined, text | string | get toString toString() | "t"
+undefined, nothing | default | get valueOf get toString toString() | "undefined"
+undefined, nothing | number | get valueOf get toString toString() | NaN
+undefined, nothing | string | get toString toString() | "undefined"
+undefined, gives object | default | get valueOf get toString toString() | TypeError
+undefined, gives object | number | get valueOf get toString toString() | TypeError
+undefined, gives object | string | get toString toString() get valueOf | TypeError
+undefined, gives function | default | get valueOf get toString toString() | TypeError
+undefined, gives function | number | get valueOf get toString toString() | TypeError
+undefined, gives function | string | get toString toString() get valueOf | TypeError
+undefined, throws | default | get valueOf get toString toString() | RangeError
+undefined, throws | number | get valueOf get toString toString() | RangeError
+undefined, throws | string | get toString toString() | RangeError
+undefined, arrow | default | get valueOf get toString toString=> | "8"
+undefined, arrow | number | get valueOf get toString toString=> | TypeError
+undefined, arrow | string | get toString toString=> | "8"
+undefined, bound | default | get valueOf get toString toString("b") other this | "9"
+undefined, bound | number | get valueOf get toString toString("b") other this | 9
+undefined, bound | string | get toString toString("b") other this | "9"
+undefined, proxy | default | get valueOf get toString toString() | "10"
+undefined, proxy | number | get valueOf get toString toString() | 10
+undefined, proxy | string | get toString toString() | "10"
+undefined, class | default | get valueOf get toString | TypeError
+undefined, class | number | get valueOf get toString | TypeError
+undefined, class | string | get toString | TypeError
+undefined, get throws | default | get valueOf get toString | EvalError
+undefined, get throws | number | get valueOf get toString | EvalError
+undefined, get throws | string | get toString | EvalError
+null, absent | default | get valueOf | TypeError
+null, absent | number | get valueOf | TypeError
+null, absent | string | get valueOf | TypeError
+null, undefined | default | get valueOf get toString | TypeError
+null, undefined | number | get valueOf get toString | TypeError
+null, undefined | string | get toString get valueOf | TypeError
+null, null | default | get valueOf get toString | TypeError
+null, null | number | get valueOf get toString | TypeError
+null, null | string | get toString get valueOf | TypeError
+null, number | default | get valueOf get toString | TypeError
+null, number | number | get valueOf get toString | TypeError
+null, number | string | get toString get valueOf | TypeError
+null, object | default | get valueOf get toString | TypeError
+null, object | number | get valueOf get toString | TypeError
+null, object | string | get toString get valueOf | TypeError
+null, primitive | default | get valueOf get toString toString() | "7"
+null, primitive | number | get valueOf get toString toString() | 7
+null, primitive | string | get toString toString() | "7"
+null, text | default | get valueOf get toString toString() | "t"
+null, text | number | get valueOf get toString toString() | NaN
+null, text | string | get toString toString() | "t"
+null, nothing | default | get valueOf get toString toString() | "undefined"
+null, nothing | number | get valueOf get toString toString() | NaN
+null, nothing | string | get toString toString() | "undefined"
+null, gives object | default | get valueOf get toString toString() | TypeError
+null, gives object | number | get valueOf get toString toString() | TypeError
+null, gives object | string | get toString toString() get valueOf | TypeError
+null, gives function | default | get valueOf get toString toString() | TypeError
+null, gives function | number | get valueOf get toString toString() | TypeError
+null, gives function | string | get toString toString() get valueOf | TypeError
+null, throws | default | get valueOf get toString toString() | RangeError
+null, throws | number | get valueOf get toString toString() | RangeError
+null, throws | string | get toString toString() | RangeError
+null, arrow | default | get valueOf get toString toString=> | "8"
+null, arrow | number | get valueOf get toString toString=> | TypeError
+null, arrow | string | get toString toString=> | "8"
+null, bound | default | get valueOf get toString toString("b") other this | "9"
+null, bound | number | get valueOf get toString toString("b") other this | 9
+null, bound | string | get toString toString("b") other this | "9"
+null, proxy | default | get valueOf get toString toString() | "10"
+null, proxy | number | get valueOf get toString toString() | 10
+null, proxy | string | get toString toString() | "10"
+null, class | default | get valueOf get toString | TypeError
+null, class | number | get valueOf get toString | TypeError
+null, class | string | get toString | TypeError
+null, get throws | default | get valueOf get toString | EvalError
+null, get throws | number | get valueOf get toString | EvalError
+null, get throws | string | get toString | EvalError
+number, absent | default | get valueOf | TypeError
+number, absent | number | get valueOf | TypeError
+number, absent | string | get valueOf | TypeError
+number, undefined | default | get valueOf get toString | TypeError
+number, undefined | number | get valueOf get toString | TypeError
+number, undefined | string | get toString get valueOf | TypeError
+number, null | default | get valueOf get toString | TypeError
+number, null | number | get valueOf get toString | TypeError
+number, null | string | get toString get valueOf | TypeError
+number, number | default | get valueOf get toString | TypeError
+number, number | number | get valueOf get toString | TypeError
+number, number | string | get toString get valueOf | TypeError
+number, object | default | get valueOf get toString | TypeError
+number, object | number | get valueOf get toString | TypeError
+number, object | string | get toString get valueOf | TypeError
+number, primitive | default | get valueOf get toString toString() | "7"
+number, primitive | number | get valueOf get toString toString() | 7
+number, primitive | string | get toString toString() | "7"
+number, text | default | get valueOf get toString toString() | "t"
+number, text | number | get valueOf get toString toString() | NaN
+number, text | string | get toString toString() | "t"
+number, nothing | default | get valueOf get toString toString() | "undefined"
+number, nothing | number | get valueOf get toString toString() | NaN
+number, nothing | string | get toString toString() | "undefined"
+number, gives object | default | get valueOf get toString toString() | TypeError
+number, gives object | number | get valueOf get toString toString() | TypeError
+number, gives object | string | get toString toString() get valueOf | TypeError
+number, gives function | default | get valueOf get toString toString() | TypeError
+number, gives function | number | get valueOf get toString toString() | TypeError
+number, gives function | string | get toString toString() get valueOf | TypeError
+number, throws | default | get valueOf get toString toString() | RangeError
+number, throws | number | get valueOf get toString toString() | RangeError
+number, throws | string | get toString toString() | RangeError
+number, arrow | default | get valueOf get toString toString=> | "8"
+number, arrow | number | get valueOf get toString toString=> | TypeError
+number, arrow | string | get toString toString=> | "8"
+number, bound | default | get valueOf get toString toString("b") other this | "9"
+number, bound | number | get valueOf get toString toString("b") other this | 9
+number, bound | string | get toString toString("b") other this | "9"
+number, proxy | default | get valueOf get toString toString() | "10"
+number, proxy | number | get valueOf get toString toString() | 10
+number, proxy | string | get toString toString() | "10"
+number, class | default | get valueOf get toString | TypeError
+number, class | number | get valueOf get toString | TypeError
+number, class | string | get toString | TypeError
+number, get throws | default | get valueOf get toString | EvalError
+number, get throws | number | get valueOf get toString | EvalError
+number, get throws | string | get toString | EvalError
+object, absent | default | get valueOf | TypeError
+object, absent | number | get valueOf | TypeError
+object, absent | string | get valueOf | TypeError
+object, undefined | default | get valueOf get toString | TypeError
+object, undefined | number | get valueOf get toString | TypeError
+object, undefined | string | get toString get valueOf | TypeError
+object, null | default | get valueOf get toString | TypeError
+object, null | number | get valueOf get toString | TypeError
+object, null | string | get toString get valueOf | TypeError
+object, number | default | get valueOf get toString | TypeError
+object, number | number | get valueOf get toString | TypeError
+object, number | string | get toString get valueOf | TypeError
+object, object | default | get valueOf get toString | TypeError
+object, object | number | get valueOf get toString | TypeError
+object, object | string | get toString get valueOf | TypeError
+object, primitive | default | get valueOf get toString toString() | "7"
+object, primitive | number | get valueOf get toString toString() | 7
+object, primitive | string | get toString toString() | "7"
+object, text | default | get valueOf get toString toString() | "t"
+object, text | number | get valueOf get toString toString() | NaN
+object, text | string | get toString toString() | "t"
+object, nothing | default | get valueOf get toString toString() | "undefined"
+object, nothing | number | get valueOf get toString toString() | NaN
+object, nothing | string | get toString toString() | "undefined"
+object, gives object | default | get valueOf get toString toString() | TypeError
+object, gives object | number | get valueOf get toString toString() | TypeError
+object, gives object | string | get toString toString() get valueOf | TypeError
+object, gives function | default | get valueOf get toString toString() | TypeError
+object, gives function | number | get valueOf get toString toString() | TypeError
+object, gives function | string | get toString toString() get valueOf | TypeError
+object, throws | default | get valueOf get toString toString() | RangeError
+object, throws | number | get valueOf get toString toString() | RangeError
+object, throws | string | get toString toString() | RangeError
+object, arrow | default | get valueOf get toString toString=> | "8"
+object, arrow | number | get valueOf get toString toString=> | TypeError
+object, arrow | string | get toString toString=> | "8"
+object, bound | default | get valueOf get toString toString("b") other this | "9"
+object, bound | number | get valueOf get toString toString("b") other this | 9
+object, bound | string | get toString toString("b") other this | "9"
+object, proxy | default | get valueOf get toString toString() | "10"
+object, proxy | number | get valueOf get toString toString() | 10
+object, proxy | string | get toString toString() | "10"
+object, class | default | get valueOf get toString | TypeError
+object, class | number | get valueOf get toString | TypeError
+object, class | string | get toString | TypeError
+object, get throws | default | get valueOf get toString | EvalError
+object, get throws | number | get valueOf get toString | EvalError
+object, get throws | string | get toString | EvalError
+primitive, absent | default | get valueOf valueOf() | "7"
+primitive, absent | number | get valueOf valueOf() | 7
+primitive, absent | string | get valueOf valueOf() | "7"
+primitive, undefined | default | get valueOf valueOf() | "7"
+primitive, undefined | number | get valueOf valueOf() | 7
+primitive, undefined | string | get toString get valueOf valueOf() | "7"
+primitive, null | default | get valueOf valueOf() | "7"
+primitive, null | number | get valueOf valueOf() | 7
+primitive, null | string | get toString get valueOf valueOf() | "7"
+primitive, number | default | get valueOf valueOf() | "7"
+primitive, number | number | get valueOf valueOf() | 7
+primitive, number | string | get toString get valueOf valueOf() | "7"
+primitive, object | default | get valueOf valueOf() | "7"
+primitive, object | number | get valueOf valueOf() | 7
+primitive, object | string | get toString get valueOf valueOf() | "7"
+primitive, primitive | default | get valueOf valueOf() | "7"
+primitive, primitive | number | get valueOf valueOf() | 7
+primitive, primitive | string | get toString toString() | "7"
+primitive, text | default | get valueOf valueOf() | "7"
+primitive, text | number | get valueOf valueOf() | 7
+primitive, text | string | get toString toString() | "t"
+primitive, nothing | default | get valueOf valueOf() | "7"
+primitive, nothing | number | get valueOf valueOf() | 7
+primitive, nothing | string | get toString toString() | "undefined"
+primitive, gives object | default | get valueOf valueOf() | "7"
+primitive, gives object | number | get valueOf valueOf() | 7
+primitive, gives object | string | get toString toString() get valueOf valueOf() | "7"
+primitive, gives function | default | get valueOf valueOf() | "7"
+primitive, gives function | number | get valueOf valueOf() | 7
+primitive, gives function | string | get toString toString() get valueOf valueOf() | "7"
+primitive, throws | default | get valueOf valueOf() | "7"
+primitive, throws | number | get valueOf valueOf() | 7
+primitive, throws | string | get toString toString() | RangeError
+primitive, arrow | default | get valueOf valueOf() | "7"
+primitive, arrow | number | get valueOf valueOf() | 7
+primitive, arrow | string | get toString toString=> | "8"
+primitive, bound | default | get valueOf valueOf() | "7"
+primitive, bound | number | get valueOf valueOf() | 7
+primitive, bound | string | get toString toString("b") other this | "9"
+primitive, proxy | default | get valueOf valueOf() | "7"
+primitive, proxy | number | get valueOf valueOf() | 7
+primitive, proxy | string | get toString toString() | "10"
+primitive, class | default | get valueOf valueOf() | "7"
+primitive, class | number | get valueOf valueOf() | 7
+primitive, class | string | get toString | TypeError
+primitive, get throws | default | get valueOf valueOf() | "7"
+primitive, get throws | number | get valueOf valueOf() | 7
+primitive, get throws | string | get toString | EvalError
+text, absent | default | get valueOf valueOf() | "t"
+text, absent | number | get valueOf valueOf() | NaN
+text, absent | string | get valueOf valueOf() | "t"
+text, undefined | default | get valueOf valueOf() | "t"
+text, undefined | number | get valueOf valueOf() | NaN
+text, undefined | string | get toString get valueOf valueOf() | "t"
+text, null | default | get valueOf valueOf() | "t"
+text, null | number | get valueOf valueOf() | NaN
+text, null | string | get toString get valueOf valueOf() | "t"
+text, number | default | get valueOf valueOf() | "t"
+text, number | number | get valueOf valueOf() | NaN
+text, number | string | get toString get valueOf valueOf() | "t"
+text, object | default | get valueOf valueOf() | "t"
+text, object | number | get valueOf valueOf() | NaN
+text, object | string | get toString get valueOf valueOf() | "t"
+text, primitive | default | get valueOf valueOf() | "t"
+text, primitive | number | get valueOf valueOf() | NaN
+text, primitive | string | get toString toString() | "7"
+text, text | default | get valueOf valueOf() | "t"
+text, text | number | get valueOf valueOf() | NaN
+text, text | string | get toString toString() | "t"
+text, nothing | default | get valueOf valueOf() | "t"
+text, nothing | number | get valueOf valueOf() | NaN
+text, nothing | string | get toString toString() | "undefined"
+text, gives object | default | get valueOf valueOf() | "t"
+text, gives object | number | get valueOf valueOf() | NaN
+text, gives object | string | get toString toString() get valueOf valueOf() | "t"
+text, gives function | default | get valueOf valueOf() | "t"
+text, gives function | number | get valueOf valueOf() | NaN
+text, gives function | string | get toString toString() get valueOf valueOf() | "t"
+text, throws | default | get valueOf valueOf() | "t"
+text, throws | number | get valueOf valueOf() | NaN
+text, throws | string | get toString toString() | RangeError
+text, arrow | default | get valueOf valueOf() | "t"
+text, arrow | number | get valueOf valueOf() | NaN
+text, arrow | string | get toString toString=> | "8"
+text, bound | default | get valueOf valueOf() | "t"
+text, bound | number | get valueOf valueOf() | NaN
+text, bound | string | get toString toString("b") other this | "9"
+text, proxy | default | get valueOf valueOf() | "t"
+text, proxy | number | get valueOf valueOf() | NaN
+text, proxy | string | get toString toString() | "10"
+text, class | default | get valueOf valueOf() | "t"
+text, class | number | get valueOf valueOf() | NaN
+text, class | string | get toString | TypeError
+text, get throws | default | get valueOf valueOf() | "t"
+text, get throws | number | get valueOf valueOf() | NaN
+text, get throws | string | get toString | EvalError
+nothing, absent | default | get valueOf valueOf() | "undefined"
+nothing, absent | number | get valueOf valueOf() | NaN
+nothing, absent | string | get valueOf valueOf() | "undefined"
+nothing, undefined | default | get valueOf valueOf() | "undefined"
+nothing, undefined | number | get valueOf valueOf() | NaN
+nothing, undefined | string | get toString get valueOf valueOf() | "undefined"
+nothing, null | default | get valueOf valueOf() | "undefined"
+nothing, null | number | get valueOf valueOf() | NaN
+nothing, null | string | get toString get valueOf valueOf() | "undefined"
+nothing, number | default | get valueOf valueOf() | "undefined"
+nothing, number | number | get valueOf valueOf() | NaN
+nothing, number | string | get toString get valueOf valueOf() | "undefined"
+nothing, object | default | get valueOf valueOf() | "undefined"
+nothing, object | number | get valueOf valueOf() | NaN
+nothing, object | string | get toString get valueOf valueOf() | "undefined"
+nothing, primitive | default | get valueOf valueOf() | "undefined"
+nothing, primitive | number | get valueOf valueOf() | NaN
+nothing, primitive | string | get toString toString() | "7"
+nothing, text | default | get valueOf valueOf() | "undefined"
+nothing, text | number | get valueOf valueOf() | NaN
+nothing, text | string | get toString toString() | "t"
+nothing, nothing | default | get valueOf valueOf() | "undefined"
+nothing, nothing | number | get valueOf valueOf() | NaN
+nothing, nothing | string | get toString toString() | "undefined"
+nothing, gives object | default | get valueOf valueOf() | "undefined"
+nothing, gives object | number | get valueOf valueOf() | NaN
+nothing, gives object | string | get toString toString() get valueOf valueOf() | "undefined"
+nothing, gives function | default | get valueOf valueOf() | "undefined"
+nothing, gives function | number | get valueOf valueOf() | NaN
+nothing, gives function | string | get toString toString() get valueOf valueOf() | "undefined"
+nothing, throws | default | get valueOf valueOf() | "undefined"
+nothing, throws | number | get valueOf valueOf() | NaN
+nothing, throws | string | get toString toString() | RangeError
+nothing, arrow | default | get valueOf valueOf() | "undefined"
+nothing, arrow | number | get valueOf valueOf() | NaN
+nothing, arrow | string | get toString toString=> | "8"
+nothing, bound | default | get valueOf valueOf() | "undefined"
+nothing, bound | number | get valueOf valueOf() | NaN
+nothing, bound | string | get toString toString("b") other this | "9"
+nothing, proxy | default | get valueOf valueOf() | "undefined"
+nothing, proxy | number | get valueOf valueOf() | NaN
+nothing, proxy | string | get toString toString() | "10"
+nothing, class | default | get valueOf valueOf() | "undefined"
+nothing, class | number | get valueOf valueOf() | NaN
+nothing, class | string | get toString | TypeError
+nothing, get throws | default | get valueOf valueOf() | "undefined"
+nothing, get throws | number | get valueOf valueOf() | NaN
+nothing, get throws | string | get toString | EvalError
+gives object, absent | default | get valueOf valueOf() | TypeError
+gives object, absent | number | get valueOf valueOf() | TypeError
+gives object, absent | string | get valueOf valueOf() | TypeError
+gives object, undefined | default | get valueOf valueOf() get toString | TypeError
+gives object, undefined | number | get valueOf valueOf() get toString | TypeError
+gives object, undefined | string | get toString get valueOf valueOf() | TypeError
+gives object, null | default | get valueOf valueOf() get toString | TypeError
+gives object, null | number | get valueOf valueOf() get toString | TypeError
+gives object, null | string | get toString get valueOf valueOf() | TypeError
+gives object, number | default | get valueOf valueOf() get toString | TypeError
+gives object, number | number | get valueOf valueOf() get toString | TypeError
+gives object, number | string | get toString get valueOf valueOf() | TypeError
+gives object, object | default | get valueOf valueOf() get toString | TypeError
+gives object, object | number | get valueOf valueOf() get toString | TypeError
+gives object, object | string | get toString get valueOf valueOf() | TypeError
+gives object, primitive | default | get valueOf valueOf() get toString toString() | "7"
+gives object, primitive | number | get valueOf valueOf() get toString toString() | 7
+gives object, primitive | string | get toString toString() | "7"
+gives object, text | default | get valueOf valueOf() get toString toString() | "t"
+gives object, text | number | get valueOf valueOf() get toString toString() | NaN
+gives object, text | string | get toString toString() | "t"
+gives object, nothing | default | get valueOf valueOf() get toString toString() | "undefined"
+gives object, nothing | number | get valueOf valueOf() get toString toString() | NaN
+gives object, nothing | string | get toString toString() | "undefined"
+gives object, gives object | default | get valueOf valueOf() get toString toString() | TypeError
+gives object, gives object | number | get valueOf valueOf() get toString toString() | TypeError
+gives object, gives object | string | get toString toString() get valueOf valueOf() | TypeError
+gives object, gives function | default | get valueOf valueOf() get toString toString() | TypeError
+gives object, gives function | number | get valueOf valueOf() get toString toString() | TypeError
+gives object, gives function | string | get toString toString() get valueOf valueOf() | TypeError
+gives object, throws | default | get valueOf valueOf() get toString toString() | RangeError
+gives object, throws | number | get valueOf valueOf() get toString toString() | RangeError
+gives object, throws | string | get toString toString() | RangeError
+gives object, arrow | default | get valueOf valueOf() get toString toString=> | "8"
+gives object, arrow | number | get valueOf valueOf() get toString toString=> | TypeError
+gives object, arrow | string | get toString toString=> | "8"
+gives object, bound | default | get valueOf valueOf() get toString toString("b") other this | "9"
+gives object, bound | number | get valueOf valueOf() get toString toString("b") other this | 9
+gives object, bound | string | get toString toString("b") other this | "9"
+gives object, proxy | default | get valueOf valueOf() get toString toString() | "10"
+gives object, proxy | number | get valueOf valueOf() get toString toString() | 10
+gives object, proxy | string | get toString toString() | "10"
+gives object, class | default | get valueOf valueOf() get toString | TypeError
+gives object, class | number | get valueOf valueOf() get toString | TypeError
+gives object, class | string | get toString | TypeError
+gives object, get throws | default | get valueOf valueOf() get toString | EvalError
+gives object, get throws | number | get valueOf valueOf() get toString | EvalError
+gives object, get throws | string | get toString | EvalError
+gives function, absent | default | get valueOf valueOf() | TypeError
+gives function, absent | number | get valueOf valueOf() | TypeError
+gives function, absent | string | get valueOf valueOf() | TypeError
+gives function, undefined | default | get valueOf valueOf() get toString | TypeError
+gives function, undefined | number | get valueOf valueOf() get toString | TypeError
+gives function, undefined | string | get toString get valueOf valueOf() | TypeError
+gives function, null | default | get valueOf valueOf() get toString | TypeError
+gives function, null | number | get valueOf valueOf() get toString | TypeError
+gives function, null | string | get toString get valueOf valueOf() | TypeError
+gives function, number | default | get valueOf valueOf() get toString | TypeError
+gives function, number | number | get valueOf valueOf() get toString | TypeError
+gives function, number | string | get toString get valueOf valueOf() | TypeError
+gives function, object | default | get valueOf valueOf() get toString | TypeError
+gives function, object | number | get valueOf valueOf() get toString | TypeError
+gives function, object | string | get toString get valueOf valueOf() | TypeError
+gives function, primitive | default | get valueOf valueOf() get toString toString() | "7"
+gives function, primitive | number | get valueOf valueOf() get toString toString() | 7
+gives function, primitive | string | get toString toString() | "7"
+gives function, text | default | get valueOf valueOf() get toString toString() | "t"
+gives function, text | number | get valueOf valueOf() get toString toString() | NaN
+gives function, text | string | get toString toString() | "t"
+gives function, nothing | default | get valueOf valueOf() get toString toString() | "undefined"
+gives function, nothing | number | get valueOf valueOf() get toString toString() | NaN
+gives function, nothing | string | get toString toString() | "undefined"
+gives function, gives object | default | get valueOf valueOf() get toString toString() | TypeError
+gives function, gives object | number | get valueOf valueOf() get toString toString() | TypeError
+gives function, gives object | string | get toString toString() get valueOf valueOf() | TypeError
+gives function, gives function | default | get valueOf valueOf() get toString toString() | TypeError
+gives function, gives function | number | get valueOf valueOf() get toString toString() | TypeError
+gives function, gives function | string | get toString toString() get valueOf valueOf() | TypeError
+gives function, throws | default | get valueOf valueOf() get toString toString() | RangeError
+gives function, throws | number | get valueOf valueOf() get toString toString() | RangeError
+gives function, throws | string | get toString toString() | RangeError
+gives function, arrow | default | get valueOf valueOf() get toString toString=> | "8"
+gives function, arrow | number | get valueOf valueOf() get toString toString=> | TypeError
+gives function, arrow | string | get toString toString=> | "8"
+gives function, bound | default | get valueOf valueOf() get toString toString("b") other this | "9"
+gives function, bound | number | get valueOf valueOf() get toString toString("b") other this | 9
+gives function, bound | string | get toString toString("b") other this | "9"
+gives function, proxy | default | get valueOf valueOf() get toString toString() | "10"
+gives function, proxy | number | get valueOf valueOf() get toString toString() | 10
+gives function, proxy | string | get toString toString() | "10"
+gives function, class | default | get valueOf valueOf() get toString | TypeError
+gives function, class | number | get valueOf valueOf() get toString | TypeError
+gives function, class | string | get toString | TypeError
+gives function, get throws | default | get valueOf valueOf() get toString | EvalError
+gives function, get throws | number | get valueOf valueOf() get toString | EvalError
+gives function, get throws | string | get toString | EvalError
+throws, absent | default | get valueOf valueOf() | RangeError
+throws, absent | number | get valueOf valueOf() | RangeError
+throws, absent | string | get valueOf valueOf() | RangeError
+throws, undefined | default | get valueOf valueOf() | RangeError
+throws, undefined | number | get valueOf valueOf() | RangeError
+throws, undefined | string | get toString get valueOf valueOf() | RangeError
+throws, null | default | get valueOf valueOf() | RangeError
+throws, null | number | get valueOf valueOf() | RangeError
+throws, null | string | get toString get valueOf valueOf() | RangeError
+throws, number | default | get valueOf valueOf() | RangeError
+throws, number | number | get valueOf valueOf() | RangeError
+throws, number | string | get toString get valueOf valueOf() | RangeError
+throws, object | default | get valueOf valueOf() | RangeError
+throws, object | number | get valueOf valueOf() | RangeError
+throws, object | string | get toString get valueOf valueOf() | RangeError
+throws, primitive | default | get valueOf valueOf() | RangeError
+throws, primitive | number | get valueOf valueOf() | RangeError
+throws, primitive | string | get toString toString() | "7"
+throws, text | default | get valueOf valueOf() | RangeError
+throws, text | number | get valueOf valueOf() | RangeError
+throws, text | string | get toString toString() | "t"
+throws, nothing | default | get valueOf valueOf() | RangeError
+throws, nothing | number | get valueOf valueOf() | RangeError
+throws, nothing | string | get toString toString() | "undefined"
+throws, gives object | default | get valueOf valueOf() | RangeError
+throws, gives object | number | get valueOf valueOf() | RangeError
+throws, gives object | string | get toString toString() get valueOf valueOf() | RangeError
+throws, gives function | default | get valueOf valueOf() | RangeError
+throws, gives function | number | get valueOf valueOf() | RangeError
+throws, gives function | string | get toString toString() get valueOf valueOf() | RangeError
+throws, throws | default | get valueOf valueOf() | RangeError
+throws, throws | number | get valueOf valueOf() | RangeError
+throws, throws | string | get toString toString() | RangeError
+throws, arrow | default | get valueOf valueOf() | RangeError
+throws, arrow | number | get valueOf valueOf() | RangeError
+throws, arrow | string | get toString toString=> | "8"
+throws, bound | default | get valueOf valueOf() | RangeError
+throws, bound | number | get valueOf valueOf() | RangeError
+throws, bound | string | get toString toString("b") other this | "9"
+throws, proxy | default | get valueOf valueOf() | RangeError
+throws, proxy | number | get valueOf valueOf() | RangeError
+throws, proxy | string | get toString toString() | "10"
+throws, class | default | get valueOf valueOf() | RangeError
+throws, class | number | get valueOf valueOf() | RangeError
+throws, class | string | get toString | TypeError
+throws, get throws | default | get valueOf valueOf() | RangeError
+throws, get throws | number | get valueOf valueOf() | RangeError
+throws, get throws | string | get toString | EvalError
+arrow, absent | default | get valueOf valueOf=> | "8"
+arrow, absent | number | get valueOf valueOf=> | TypeError
+arrow, absent | string | get valueOf valueOf=> | "8"
+arrow, undefined | default | get valueOf valueOf=> | "8"
+arrow, undefined | number | get valueOf valueOf=> | TypeError
+arrow, undefined | string | get toString get valueOf valueOf=> | "8"
+arrow, null | default | get valueOf valueOf=> | "8"
+arrow, null | number | get valueOf valueOf=> | TypeError
+arrow, null | string | get toString get valueOf valueOf=> | "8"
+arrow, number | default | get valueOf valueOf=> | "8"
+arrow, number | number | get valueOf valueOf=> | TypeError
+arrow, number | string | get toString get valueOf valueOf=> | "8"
+arrow, object | default | get valueOf valueOf=> | "8"
+arrow, object | number | get valueOf valueOf=> | TypeError
+arrow, object | string | get toString get valueOf valueOf=> | "8"
+arrow, primitive | default | get valueOf valueOf=> | "8"
+arrow, primitive | number | get valueOf valueOf=> | TypeError
+arrow, primitive | string | get toString toString() | "7"
+arrow, text | default | get valueOf valueOf=> | "8"
+arrow, text | number | get valueOf valueOf=> | TypeError
+arrow, text | string | get toString toString() | "t"
+arrow, nothing | default | get valueOf valueOf=> | "8"
+arrow, nothing | number | get valueOf valueOf=> | TypeError
+arrow, nothing | string | get toString toString() | "undefined"
+arrow, gives object | default | get valueOf valueOf=> | "8"
+arrow, gives object | number | get valueOf valueOf=> | TypeError
+arrow, gives object | string | get toString toString() get valueOf valueOf=> | "8"
+arrow, gives function | default | get valueOf valueOf=> | "8"
+arrow, gives function | number | get valueOf valueOf=> | TypeError
+arrow, gives function | string | get toString toString() get valueOf valueOf=> | "8"
+arrow, throws | default | get valueOf valueOf=> | "8"
+arrow, throws | number | get valueOf valueOf=> | TypeError
+arrow, throws | string | get toString toString() | RangeError
+arrow, arrow | default | get valueOf valueOf=> | "8"
+arrow, arrow | number | get valueOf valueOf=> | TypeError
+arrow, arrow | string | get toString toString=> | "8"
+arrow, bound | default | get valueOf valueOf=> | "8"
+arrow, bound | number | get valueOf valueOf=> | TypeError
+arrow, bound | string | get toString toString("b") other this | "9"
+arrow, proxy | default | get valueOf valueOf=> | "8"
+arrow, proxy | number | get valueOf valueOf=> | TypeError
+arrow, proxy | string | get toString toString() | "10"
+arrow, class | default | get valueOf valueOf=> | "8"
+arrow, class | number | get valueOf valueOf=> | TypeError
+arrow, class | string | get toString | TypeError
+arrow, get throws | default | get valueOf valueOf=> | "8"
+arrow, get throws | number | get valueOf valueOf=> | TypeError
+arrow, get throws | string | get toString | EvalError
+bound, absent | default | get valueOf valueOf("b") other this | "9"
+bound, absent | number | get valueOf valueOf("b") other this | 9
+bound, absent | string | get valueOf valueOf("b") other this | "9"
+bound, undefined | default | get valueOf valueOf("b") other this | "9"
+bound, undefined | number | get valueOf valueOf("b") other this | 9
+bound, undefined | string | get toString get valueOf valueOf("b") other this | "9"
+bound, null | default | get valueOf valueOf("b") other this | "9"
+bound, null | number | get valueOf valueOf("b") other this | 9
+bound, null | string | get toString get valueOf valueOf("b") other this | "9"
+bound, number | default | get valueOf valueOf("b") other this | "9"
+bound, number | number | get valueOf valueOf("b") other this | 9
+bound, number | string | get toString get valueOf valueOf("b") other this | "9"
+bound, object | default | get valueOf valueOf("b") other this | "9"
+bound, object | number | get valueOf valueOf("b") other this | 9
+bound, object | string | get toString get valueOf valueOf("b") other this | "9"
+bound, primitive | default | get valueOf valueOf("b") other this | "9"
+bound, primitive | number | get valueOf valueOf("b") other this | 9
+bound, primitive | string | get toString toString() | "7"
+bound, text | default | get valueOf valueOf("b") other this | "9"
+bound, text | number | get valueOf valueOf("b") other this | 9
+bound, text | string | get toString toString() | "t"
+bound, nothing | default | get valueOf valueOf("b") other this | "9"
+bound, nothing | number | get valueOf valueOf("b") other this | 9
+bound, nothing | string | get toString toString() | "undefined"
+bound, gives object | default | get valueOf valueOf("b") other this | "9"
+bound, gives object | number | get valueOf valueOf("b") other this | 9
+bound, gives object | string | get toString toString() get valueOf valueOf("b") other this | "9"
+bound, gives function | default | get valueOf valueOf("b") other this | "9"
+bound, gives function | number | get valueOf valueOf("b") other this | 9
+bound, gives function | string | get toString toString() get valueOf valueOf("b") other this | "9"
+bound, throws | default | get valueOf valueOf("b") other this | "9"
+bound, throws | number | get valueOf valueOf("b") other this | 9
+bound, throws | string | get toString toString() | RangeError
+bound, arrow | default | get valueOf valueOf("b") other this | "9"
+bound, arrow | number | get valueOf valueOf("b") other this | 9
+bound, arrow | string | get toString toString=> | "8"
+bound, bound | default | get valueOf valueOf("b") other this | "9"
+bound, bound | number | get valueOf valueOf("b") other this | 9
+bound, bound | string | get toString toString("b") other this | "9"
+bound, proxy | default | get valueOf valueOf("b") other this | "9"
+bound, proxy | number | get valueOf valueOf("b") other this | 9
+bound, proxy | string | get toString toString() | "10"
+bound, class | default | get valueOf valueOf("b") other this | "9"
+bound, class | number | get valueOf valueOf("b") other this | 9
+bound, class | string | get toString | TypeError
+bound, get throws | default | get valueOf valueOf("b") other this | "9"
+bound, get throws | number | get valueOf valueOf("b") other this | 9
+bound, get throws | string | get toString | EvalError
+proxy, absent | default | get valueOf valueOf() | "10"
+proxy, absent | number | get valueOf valueOf() | 10
+proxy, absent | string | get valueOf valueOf() | "10"
+proxy, undefined | default | get valueOf valueOf() | "10"
+proxy, undefined | number | get valueOf valueOf() | 10
+proxy, undefined | string | get toString get valueOf valueOf() | "10"
+proxy, null | default | get valueOf valueOf() | "10"
+proxy, null | number | get valueOf valueOf() | 10
+proxy, null | string | get toString get valueOf valueOf() | "10"
+proxy, number | default | get valueOf valueOf() | "10"
+proxy, number | number | get valueOf valueOf() | 10
+proxy, number | string | get toString get valueOf valueOf() | "10"
+proxy, object | default | get valueOf valueOf() | "10"
+proxy, object | number | get valueOf valueOf() | 10
+proxy, object | string | get toString get valueOf valueOf() | "10"
+proxy, primitive | default | get valueOf valueOf() | "10"
+proxy, primitive | number | get valueOf valueOf() | 10
+proxy, primitive | string | get toString toString() | "7"
+proxy, text | default | get valueOf valueOf() | "10"
+proxy, text | number | get valueOf valueOf() | 10
+proxy, text | string | get toString toString() | "t"
+proxy, nothing | default | get valueOf valueOf() | "10"
+proxy, nothing | number | get valueOf valueOf() | 10
+proxy, nothing | string | get toString toString() | "undefined"
+proxy, gives object | default | get valueOf valueOf() | "10"
+proxy, gives object | number | get valueOf valueOf() | 10
+proxy, gives object | string | get toString toString() get valueOf valueOf() | "10"
+proxy, gives function | default | get valueOf valueOf() | "10"
+proxy, gives function | number | get valueOf valueOf() | 10
+proxy, gives function | string | get toString toString() get valueOf valueOf() | "10"
+proxy, throws | default | get valueOf valueOf() | "10"
+proxy, throws | number | get valueOf valueOf() | 10
+proxy, throws | string | get toString toString() | RangeError
+proxy, arrow | default | get valueOf valueOf() | "10"
+proxy, arrow | number | get valueOf valueOf() | 10
+proxy, arrow | string | get toString toString=> | "8"
+proxy, bound | default | get valueOf valueOf() | "10"
+proxy, bound | number | get valueOf valueOf() | 10
+proxy, bound | string | get toString toString("b") other this | "9"
+proxy, proxy | default | get valueOf valueOf() | "10"
+proxy, proxy | number | get valueOf valueOf() | 10
+proxy, proxy | string | get toString toString() | "10"
+proxy, class | default | get valueOf valueOf() | "10"
+proxy, class | number | get valueOf valueOf() | 10
+proxy, class | string | get toString | TypeError
+proxy, get throws | default | get valueOf valueOf() | "10"
+proxy, get throws | number | get valueOf valueOf() | 10
+proxy, get throws | string | get toString | EvalError
+class, absent | default | get valueOf | TypeError
+class, absent | number | get valueOf | TypeError
+class, absent | string | get valueOf | TypeError
+class, undefined | default | get valueOf | TypeError
+class, undefined | number | get valueOf | TypeError
+class, undefined | string | get toString get valueOf | TypeError
+class, null | default | get valueOf | TypeError
+class, null | number | get valueOf | TypeError
+class, null | string | get toString get valueOf | TypeError
+class, number | default | get valueOf | TypeError
+class, number | number | get valueOf | TypeError
+class, number | string | get toString get valueOf | TypeError
+class, object | default | get valueOf | TypeError
+class, object | number | get valueOf | TypeError
+class, object | string | get toString get valueOf | TypeError
+class, primitive | default | get valueOf | TypeError
+class, primitive | number | get valueOf | TypeError
+class, primitive | string | get toString toString() | "7"
+class, text | default | get valueOf | TypeError
+class, text | number | get valueOf | TypeError
+class, text | string | get toString toString() | "t"
+class, nothing | default | get valueOf | TypeError
+class, nothing | number | get valueOf | TypeError
+class, nothing | string | get toString toString() | "undefined"
+class, gives object | default | get valueOf | TypeError
+class, gives object | number | get valueOf | TypeError
+class, gives object | string | get toString toString() get valueOf | TypeError
+class, gives function | default | get valueOf | TypeError
+class, gives function | number | get valueOf | TypeError
+class, gives function | string | get toString toString() get valueOf | TypeError
+class, throws | default | get valueOf | TypeError
+class, throws | number | get valueOf | TypeError
+class, throws | string | get toString toString() | RangeError
+class, arrow | default | get valueOf | TypeError
+class, arrow | number | get valueOf | TypeError
+class, arrow | string | get toString toString=> | "8"
+class, bound | default | get valueOf | TypeError
+class, bound | number | get valueOf | TypeError
+class, bound | string | get toString toString("b") other this | "9"
+class, proxy | default | get valueOf | TypeError
+class, proxy | number | get valueOf | TypeError
+class, proxy | string | get toString toString() | "10"
+class, class | default | get valueOf | TypeError
+class, class | number | get valueOf | TypeError
+class, class | string | get toString | TypeError
+class, get throws | default | get valueOf | TypeError
+class, get throws | number | get valueOf | TypeError
+class, get throws | string | get toString | EvalError
+get throws, absent | default | get valueOf | EvalError
+get throws, absent | number | get valueOf | EvalError
+get throws, absent | string | get valueOf | EvalError
+get throws, undefined | default | get valueOf | EvalError
+get throws, undefined | number | get valueOf | EvalError
+get throws, undefined | string | get toString get valueOf | EvalError
+get throws, null | default | get valueOf | EvalError
+get throws, null | number | get valueOf | EvalError
+get throws, null | string | get toString get valueOf | EvalError
+get throws, number | default | get valueOf | EvalError
+get throws, number | number | get valueOf | EvalError
+get throws, number | string | get toString get valueOf | EvalError
+get throws, object | default | get valueOf | EvalError
+get throws, object | number | get valueOf | EvalError
+get throws, object | string | get toString get valueOf | EvalError
+get throws, primitive | default | get valueOf | EvalError
+get throws, primitive | number | get valueOf | EvalError
+get throws, primitive | string | get toString toString() | "7"
+get throws, text | default | get valueOf | EvalError
+get throws, text | number | get valueOf | EvalError
+get throws, text | string | get toString toString() | "t"
+get throws, nothing | default | get valueOf | EvalError
+get throws, nothing | number | get valueOf | EvalError
+get throws, nothing | string | get toString toString() | "undefined"
+get throws, gives object | default | get valueOf | EvalError
+get throws, gives object | number | get valueOf | EvalError
+get throws, gives object | string | get toString toString() get valueOf | EvalError
+get throws, gives function | default | get valueOf | EvalError
+get throws, gives function | number | get valueOf | EvalError
+get throws, gives function | string | get toString toString() get valueOf | EvalError
+get throws, throws | default | get valueOf | EvalError
+get throws, throws | number | get valueOf | EvalError
+get throws, throws | string | get toString toString() | RangeError
+get throws, arrow | default | get valueOf | EvalError
+get throws, arrow | number | get valueOf | EvalError
+get throws, arrow | string | get toString toString=> | "8"
+get throws, bound | default | get valueOf | EvalError
+get throws, bound | number | get valueOf | EvalError
+get throws, bound | string | get toString toString("b") other this | "9"
+get throws, proxy | default | get valueOf | EvalError
+get throws, proxy | number | get valueOf | EvalError
+get throws, proxy | string | get toString toString() | "10"
+get throws, class | default | get valueOf | EvalError
+get throws, class | number | get valueOf | EvalError
+get throws, class | string | get toString | TypeError
+get throws, get throws | default | get valueOf | EvalError
+get throws, get throws | number | get valueOf | EvalError
+get throws, get throws | string | get toString | EvalError
++ | bad left:default | RangeError bad left
++ | left bad right:default | RangeError bad right
++ | bad left:default | RangeError bad left
++ | bad right:default | RangeError bad right
++ | bad left:default | RangeError bad left
+- | bad left:number | RangeError bad left
+- | left bad right:number | RangeError bad right
+- | bad left:number | RangeError bad left
+- |  | TypeError
+- | bad left:number | RangeError bad left
+** | bad left:number | RangeError bad left
+** | left bad right:number | RangeError bad right
+** | bad left:number | RangeError bad left
+** |  | TypeError
+** | bad left:number | RangeError bad left
+& | bad left:number | RangeError bad left
+& | left bad right:number | RangeError bad right
+& | bad left:number | RangeError bad left
+& |  | TypeError
+& | bad left:number | RangeError bad left
+>>> | bad left:number | RangeError bad left
+>>> | left bad right:number | RangeError bad right
+>>> | bad left:number | RangeError bad left
+>>> |  | TypeError
+>>> | bad left:number | RangeError bad left
+< | bad left:number | RangeError bad left
+< | left bad right:number | RangeError bad right
+< | bad left:number | RangeError bad left
+< | bad right:number | RangeError bad right
+< | bad left:number | RangeError bad left
+> | bad left:number | RangeError bad left
+> | left bad right:number | RangeError bad right
+> | bad left:number | RangeError bad left
+> | bad right:number | RangeError bad right
+> | bad left:number | RangeError bad left
+<= | bad left:number | RangeError bad left
+<= | left bad right:number | RangeError bad right
+<= | bad left:number | RangeError bad left
+<= | bad right:number | RangeError bad right
+<= | bad left:number | RangeError bad left
+>= | bad left:number | RangeError bad left
+>= | left bad right:number | RangeError bad right
+>= | bad left:number | RangeError bad left
+>= | bad right:number | RangeError bad right
+>= | bad left:number | RangeError bad left
+== |  | false
+== |  | false
+== |  | false
+== | bad right:default | RangeError bad right
+== | bad left:default | RangeError bad left
+chain | bad left:default | RangeError bad left
+chain | left bad right:default | RangeError bad right
+chain | bad left:default | RangeError bad left
+chain |  | TypeError
+chain | bad left:default | RangeError bad left
+template | bad left:string | RangeError bad left
+template | left text bad right:string | RangeError bad right
+template | bad left:string | RangeError bad left
+template |  | TypeError
+template | bad left:string | RangeError bad left
+kept true
+kept true
+kept true
+kept true
+6 true get Symbol(Symbol.toPrimitive) get valueOf get Symbol(Symbol.toPrimitive) get valueOf
+"" false ""
+"1,2,3" true "1,2,3"
+"[object Object]" true "[object Object]"
+"() => 1" true "() => 1"
+"Invalid Date" true "Invalid Date"
+"/a/g" true "/a/g"
+"[object Map]" true "[object Map]"
+"1" false "1"
+"s" true "s"
+"true" false "true"
+"Error: e" true "Error: e"
+"[object Math]" true "[object Math]"
+"[object JSON]" true "[object JSON]"
+"d"
+"d"
+1
+TypeError
+TypeError

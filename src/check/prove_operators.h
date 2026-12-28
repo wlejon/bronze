@@ -29,9 +29,10 @@ namespace bronze::check {
 //     proof established.
 //
 // Taken as given are the conversions and compares themselves (rtToNumber,
-// rtStringToBigInt, the BigInt compares, StringHeader::equals and lessThan,
-// rtToPrimitive), the facts of a String's and a BigInt's header that
-// operandFacts states, and that no hole reaches an operator.
+// rtStringToBigInt, the BigInt compares, StringHeader::equals and lessThan),
+// the facts of a String's and a BigInt's header that operandFacts states, and
+// that no hole reaches an operator. rtToPrimitive has a proof of its own
+// (check/prove_to_primitive.h).
 
 struct OperatorProof {
     bool proven = false;

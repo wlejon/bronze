@@ -1,0 +1,44 @@
+toJSON iso
+toLocaleString loc
+getter 5
+setter 6
+inherited getter 8
+reflect get 9
+json {"b":2,"c":7,"d":[null]}
+replacer {"a":3}
+reviver {"a":4}
+trap 11
+apply trap 12
+iterator 0
+hasInstance true
+instanceof true
+map 2
+sort 1,2
+then asked
+replace zb
+bind 14
+call 15
+apply 16
+typeof function
+species false
+array toString j
+toStringTag [object Function]
+mapforeach 7
+typed 2,4
+from 6
+groupBy {"k":[1]}
+finalization object
+static fs
+extends 17
+defineGetter 18
+on a class 47554
+on an array 21,22,2
+on a function 23
+on a primitive 1
+throws RangeError
+trapped getter object0
+strict setter TypeError
+assign {"x":25}
+descriptor function
+getter loop 500
+then 13

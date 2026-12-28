@@ -38,6 +38,7 @@ struct SymNumber {
 struct SymValue {
     OperatorWorld* world = nullptr;
     PathExplorer::Node bits = 0;
+    uint32_t epoch = 0;  // how often the collector may have run before it was read
 
     SymBool isNull() const;
     SymBool isUndefined() const;
@@ -66,18 +67,23 @@ public:
     using Node = PathExplorer::Node;
     using Value = SymValue;
     using Number = SymNumber;
+    // A root: what it holds is read anew by each get, wherever it was moved to.
     struct Slot {
+        Slot(SymValue v) : value(v.world->held(v)) {}
+        SymValue get() const { return value.world->value(value.bits); }
+        void set(SymValue v) { value = v.world->held(v); }
         SymValue value;
-        SymValue get() const { return value; }
-        void set(SymValue v) { value = v; }
     };
     struct Integer {
         Node value = 0;
     };
-    // An error the operator raises: a TypeError, or the RangeError an operation
-    // of BigInts can be.
+    // How an operator ends without an answer: a TypeError of its own, the
+    // RangeError an operation of BigInts can be, or what the program's own code
+    // threw out of the last conversion made.
+    enum class Error { Type, Range, Thrown };
+    static constexpr size_t kErrors = 3;
     struct Raised {
-        bool range = false;
+        Error error = Error::Type;
     };
 
     // `before`: how many conversions the program has made already.
@@ -139,7 +145,13 @@ public:
     // 13.4's update of an answer of ToNumeric.
     SymValue update(SymValue old, bool up);
 
-    SymValue value(Node bits) { return SymValue{this, bits}; }
+    SymValue value(Node bits) { return SymValue{this, bits, epoch_}; }
+    // Whatever allocates or runs the program's code may move every heap value
+    // no Slot holds. Once `watchRoots` is called, using one read before that is
+    // a failure of the proof; `held` is `v`, if it may still be used.
+    void watchRoots() { watching_ = true; }
+    void collected() { ++epoch_; }
+    SymValue held(SymValue v);
     SymBool truth(Node cond) { return SymBool{&explorer_, cond}; }
     // The calls of ToPrimitive, in order: what a program's own `valueOf` could
     // watch.
@@ -160,7 +172,9 @@ public:
     static constexpr size_t kObjectShape = 8;
     static Node ofShape(brass::verify::BVContext& ctx, size_t shape, const std::string& name, Node& given);
     static const char* shapeName(size_t shape);
-    // What a conversion answers, and that it is a primitive.
+    // Whether a conversion throws, and else what it answers, which is a
+    // primitive (check/prove_to_primitive.h).
+    static Node throwsOf(brass::verify::BVContext& ctx, const Conversion& c);
     static Node resultOf(brass::verify::BVContext& ctx, const Conversion& c);
     static Node conversionFacts(brass::verify::BVContext& ctx, const Conversion& c);
     // The terms for what a String or a BigInt value holds, and their order.
@@ -186,6 +200,8 @@ public:
 
 private:
     void convert(Slot& slot, bool number);
+    Node textIn(SymValue v) { return textOf(ctx_, held(v).bits); }
+    Node integerIn(SymValue v) { return integerOf(ctx_, held(v).bits); }
     SymValue heapValue(uint64_t tag, const char* address, Node content);
     Node textOfPrimitive(SymValue v);
     SymValue stringOf(Node text);
@@ -197,6 +213,8 @@ private:
     PathExplorer& explorer_;
     brass::verify::BVContext& ctx_;
     uint32_t before_;
+    uint32_t epoch_ = 0;
+    bool watching_ = false;
     std::vector<Conversion> conversions_;
     std::vector<Node> facts_;
     std::vector<Node> contentFacts_;

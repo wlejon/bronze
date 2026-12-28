@@ -153,6 +153,7 @@ if(BRONZE_BUILD_TESTS)
         il_mir_tv_tests.cpp
         il_mir_tv_math_calls_tests.cpp
         operator_proof_tests.cpp
+        to_primitive_proof_tests.cpp
         typed_array_tv_tests.cpp
     )
     target_link_libraries(bronze_il_mir_tv_tests PRIVATE

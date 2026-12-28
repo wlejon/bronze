@@ -170,91 +170,43 @@ Value rtValueToString(Value v) {
     return rtToStringValue(input);
 }
 
-// ECMA-262 7.1.1 ToPrimitive, with 7.1.1.1 OrdinaryToPrimitive under it.
-//
-// A primitive is already one and is returned untouched, which is the whole of
-// step 1 for every value that is not an object.
-//
-// STEP 2 is `GetMethod(input, @@toPrimitive)`, and it comes FIRST: an object
-// that defines `Symbol.toPrimitive` never has `valueOf` or `toString` called at
-// all, and the hint it receives is the hint this call was made with, spelled as
-// one of the three strings 7.1.1 names. The lookup is an ordinary property read
-// through the prototype chain, so an inherited one is found.
-//
-// The HINT decides only the order of the two calls, and getting it backwards is
-// the classic bug: `'' + {}` is hint DEFAULT (13.15.3 asks for no hint at all
-// and decides on Strings afterwards) while `String({})` is hint STRING, and the
-// two reach "[object Object]" by opposite routes. Default and number are the
-// same order, which is why 7.1.1.1 takes them together.
-//
-// Step 3's TypeError is thrown rather than fataled: the clause names it, every
-// caller sits under an IL op `il::canThrow` marks, and a program can catch it.
-Value rtToPrimitive(Rooted<Value>& input, ToPrimitiveHint hint) {
-    if (!input.get().isObject()) return input.get();
+// ECMA-262 7.1.1 ToPrimitive, with 7.1.1.1 OrdinaryToPrimitive under it: what
+// runtime/to_primitive.h says of them, over the runtime's world. Its TypeErrors
+// are thrown rather than fataled, since every caller sits under an IL op
+// `il::canThrow` marks and a program can catch them.
+namespace {
+struct PrimitiveWorld {
+    using Value = bronze::Value;
+    using Slot = Rooted<Value>;
 
-    // 7.1.1 step 2: check for @@toPrimitive method
-    {
-        Rooted<Value> toPrimKey{Value::fromSymbol(rtSymbolToPrimitive())};
-        Rooted<Value> exoticToPrim{
-            Value(bronze_elem_get(input.get().rawBits(), toPrimKey.get().rawBits()))};
-        if (!exoticToPrim.get().isUndefined() && !exoticToPrim.get().isNull()) {
-            if (!rtIsCallableValue(exoticToPrim.get())) {
-                rtThrowTypeError("Symbol.toPrimitive is not a function");
-                return Value::fromUndefined();
-            }
-            const char* hintStr = (hint == ToPrimitiveHint::String) ? "string"
-                                : (hint == ToPrimitiveHint::Number) ? "number"
-                                : "default";
-            Rooted<Value> hintVal{rtMakeString(hintStr)};
-            const uint64_t args[1] = {hintVal.get().rawBits()};
-            Rooted<Value> result{Value(bronze_dynamic_call(
-                exoticToPrim.get().rawBits(), input.get().rawBits(), 1, args))};
-            if (result.get().isObject()) {
-                rtThrowTypeError("Cannot convert object to primitive value");
-                return Value::fromUndefined();
-            }
-            return result.get();
-        }
+    static Value read(Slot& object, PrimitiveMethod m) {
+        Rooted<Value> key{m == PrimitiveMethod::ToPrimitive ? Value::fromSymbol(rtSymbolToPrimitive())
+                                                            : rtMakeString(m == PrimitiveMethod::ValueOf ? "valueOf" : "toString")};
+        return Value(bronze_elem_get(object.get().rawBits(), key.get().rawBits()));
     }
+    static bool isCallable(Value v) { return rtIsCallableValue(v); }
+    static Value call(Slot& method, Slot& object) {
+        return Value(bronze_dynamic_call(method.get().rawBits(), object.get().rawBits(), 0, nullptr));
+    }
+    static Value call(Slot& method, Slot& object, ToPrimitiveHint hint) {
+        static constexpr const char* kNames[] = {"default", "number", "string"};
+        Rooted<Value> name{rtMakeString(kNames[static_cast<size_t>(hint)])};
+        const uint64_t args[1] = {name.get().rawBits()};
+        return Value(bronze_dynamic_call(method.get().rawBits(), object.get().rawBits(), 1, args));
+    }
+    [[noreturn]] static void refuseMethod() { rtThrowTypeError("Symbol.toPrimitive is not a function"); }
+    [[noreturn]] static void refuseObject() { rtThrowTypeError("Cannot convert object to primitive value"); }
+};
+}  // namespace
 
-    return rtOrdinaryToPrimitive(input, hint);
+Value rtToPrimitive(Rooted<Value>& input, ToPrimitiveHint hint) {
+    PrimitiveWorld world;
+    return toPrimitive(world, input, hint);
 }
 
-// 7.1.1.1 OrdinaryToPrimitive, on its own so that the ONE caller which must
-// skip step 2 above can reach it: `Date.prototype[Symbol.toPrimitive]`
-// (21.4.4.45) is defined as a call to this, and going through `rtToPrimitive`
-// would find itself and recurse forever. Every other caller wants the whole
-// algorithm and asks for it above.
 Value rtOrdinaryToPrimitive(Rooted<Value>& input, ToPrimitiveHint hint) {
-    // 7.1.1.1 step 1/2: "string" tries toString then valueOf, and both other
-    // hints try valueOf then toString.
-    const char* order[2] = {"valueOf", "toString"};
-    if (hint == ToPrimitiveHint::String) {
-        order[0] = "toString";
-        order[1] = "valueOf";
-    }
-    for (const char* name : order) {
-        Rooted<Value> key{rtMakeString(name)};
-        // Through the ordinary property path, so the method is whatever the
-        // receiver's chain really answers — a program's own `toString`, an
-        // inherited one, or `Object.prototype`'s. It is also where an
-        // unimplemented member of a nearer prototype is refused BY NAME, which
-        // is how `'' + [1, 2]` reports that `Array.prototype.toString` is not
-        // built instead of answering "[object Array]" — a wrong answer that
-        // would have looked right.
-        Rooted<Value> method{Value(bronze_elem_get(input.get().rawBits(), key.get().rawBits()))};
-        // Step 3.a is IsCallable, and a non-callable member is SKIPPED rather
-        // than an error: `{ toString: 1 }` falls through to `valueOf`.
-        if (!method.get().isObject() ||
-            method.get().asObject<HeapObjectHeader>()->flags != HeapKind::Function) {
-            continue;
-        }
-        Rooted<Value> result{
-            Value(bronze_dynamic_call(method.get().rawBits(), input.get().rawBits(), 0, nullptr))};
-        if (!result.get().isObject()) return result.get();
-    }
-    rtThrowTypeError("Cannot convert object to primitive value");
-    return Value::fromUndefined();
+    PrimitiveWorld world;
+    return ordinaryToPrimitive(world, input, hint);
 }
 
 // ToString (7.1.17) at its own entry: the conversion a program spells, rather

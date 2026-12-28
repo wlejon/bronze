@@ -29,6 +29,7 @@
 #include "runtime/gc.h"
 #include "runtime/locale_hooks.h"
 #include "runtime/object.h"
+#include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_replaceable_builtins.h"
 #include "runtime/rt_convert.h"
@@ -203,8 +204,7 @@ uint64_t dateToJSON(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     }
     Rooted<Value> key{rtMakeString("toISOString")};
     Rooted<Value> method{Value(bronze_elem_get(self.get().rawBits(), key.get().rawBits()))};
-    if (!method.get().isObject() ||
-        method.get().asObject<HeapObjectHeader>()->flags != HeapKind::Function) {
+    if (!rtIsCallableValue(method.get())) {
         return rtThrowTypeError("Date.prototype.toJSON: toISOString is not a function").rawBits();
     }
     return bronze_dynamic_call(method.get().rawBits(), self.get().rawBits(), 0, nullptr);

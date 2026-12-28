@@ -639,8 +639,7 @@ uint64_t objectProtoToLocaleString(uint64_t, uint64_t thisBits, uint32_t, const 
     Rooted<Value> self{Value(thisBits)};
     Rooted<Value> key{rtMakeString("toString")};
     Rooted<Value> method{Value(bronze_elem_get(self.get().rawBits(), key.get().rawBits()))};
-    if (!method.get().isObject() ||
-        method.get().asObject<HeapObjectHeader>()->flags != HeapKind::Function) {
+    if (!rtIsCallableValue(method.get())) {
         return rtThrowTypeError("Object.prototype.toLocaleString called on a receiver whose "
                                 "`toString` is not a function")
             .rawBits();

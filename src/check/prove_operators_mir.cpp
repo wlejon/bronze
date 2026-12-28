@@ -11,6 +11,7 @@
 #include <brass/mir/types.hpp>
 #include <verify/mir_sym_exec.hpp>
 
+#include <array>
 #include <cstdio>
 #include <map>
 #include <string_view>
@@ -39,11 +40,13 @@ struct Terms {
 };
 
 // What the standard makes of some operands, as terms: its answer, the conditions
-// under which it raises a TypeError and a RangeError instead, and those under
-// which it makes each conversion.
+// under which it ends in each kind of error instead, and those under which it
+// makes each conversion.
+using Error = OperatorWorld::Error;
+constexpr size_t kErrors = OperatorWorld::kErrors;
 struct Meaning {
     Node answer = 0;
-    Node raises[2] = {};
+    std::array<Node, kErrors> raises{};
     std::map<Conversion, Node> converts;
 };
 
@@ -87,7 +90,7 @@ private:
         PathExplorer explorer(ctx_, given);
         Meaning out;
         out.answer = ctx_.make_const(0, 64);  // where it raises: of no matter
-        out.raises[0] = out.raises[1] = t_.no();
+        out.raises.fill(t_.no());
         std::string failure;
         const bool all = explorer.explore([&] {
             // How many conversions the calls before this one made, each at most
@@ -101,7 +104,8 @@ private:
                 const Node answer = meaning(world, values).bits(ctx_);
                 out.answer = ctx_.make_ite(explorer.pathChoices(), answer, out.answer);
             } catch (const OperatorWorld::Raised& e) {
-                out.raises[e.range] = t_.any(out.raises[e.range], explorer.pathChoices());
+                Node& raised = out.raises[static_cast<size_t>(e.error)];
+                raised = t_.any(raised, explorer.pathChoices());
             } catch (const PathExplorer::PathFailure& e) {
                 failure = e.what();
             }
@@ -188,7 +192,7 @@ private:
     // back, so nothing after it is held to anything.
     bool modelCall(const brass::Instruction* call, const std::vector<Node>& args, Node& cond,
                    std::vector<SymStore>& stores, Node& result) {
-        const Node here = t_.all(t_.all(callCond_, cond), t_.isnt(t_.any(raised_[0], raised_[1])));
+        const Node here = t_.all(t_.all(callCond_, cond), t_.isnt(anyRaised()));
         const std::string_view name = call->symbol();
         if (const Helper helper = helperOf(name, args); helper.meaning && args.size() >= helper.values) {
             const std::vector<Node> values(args.begin(), args.begin() + helper.values);
@@ -201,7 +205,7 @@ private:
                 const auto [at, added] = converted_.emplace(made, t_.no());
                 at->second = t_.any(at->second, t_.all(here, when));
             }
-            for (int kind = 0; kind < 2; ++kind) raised_[kind] = t_.any(raised_[kind], t_.all(here, m.raises[kind]));
+            for (size_t kind = 0; kind < kErrors; ++kind) raised_[kind] = t_.any(raised_[kind], t_.all(here, m.raises[kind]));
             result = m.answer;
             if (helper.truth) {
                 const Node junk = ctx_.make_var("high_bits_" + std::to_string(junk_++), 24);
@@ -428,6 +432,12 @@ private:
         throw Failure{what + values};
     }
 
+    Node anyRaised() {
+        Node any = t_.no();
+        for (const Node r : raised_) any = t_.any(any, r);
+        return any;
+    }
+
     // `got` is a value and the answer `want` is. Asked of each way the code
     // takes on its own: where it asked the runtime, the two are often one term.
     Node answers(Node got, Node want, int depth = 8) {
@@ -440,7 +450,8 @@ private:
     void prove(const OperatorMeaning& meaning) {
         facts_ = lateFacts_ = t_.yes();
         callCond_ = t_.yes();
-        strayCall_ = badOperand_ = unfinished_ = outsideStore_ = raised_[0] = raised_[1] = t_.no();
+        strayCall_ = badOperand_ = unfinished_ = outsideStore_ = t_.no();
+        raised_.fill(t_.no());
         if (fn_.param_count() != first_ + count_) throw Failure{"the function's parameters are not the source's"};
 
         std::vector<Node>& operands = operands_;
@@ -488,11 +499,12 @@ private:
         const Node answered =
             w == 64 ? answers(out.ret_val, want.answer)
                     : t_.same(out.ret_val, ctx_.make_zext(t_.same(want.answer, ctx_.make_const(BRONZE_ABI_TRUE_BITS, 64)), 31));
-        for (int kind = 0; kind < 2; ++kind) {
+        // What a conversion threw is known by which it was: the last one made.
+        for (size_t kind = 0; kind < kErrors; ++kind) {
             never(ctx_.make_binary(BVOp::Xor, raised_[kind], want.raises[kind], 1),
                   "raises, or does not, other than the standard for");
         }
-        never(t_.all(t_.isnt(t_.any(raised_[0], raised_[1])), t_.isnt(answered)), "answers other than the standard for");
+        never(t_.all(t_.isnt(anyRaised()), t_.isnt(answered)), "answers other than the standard for");
 
         // The runtime makes a conversion exactly when the standard does, and as
         // the same one of all it makes: none twice, and none skipped by an
@@ -524,7 +536,7 @@ private:
     Node unfinished_ = 0;
     Node outsideStore_ = 0;
     std::string strayNames_;
-    Node raised_[2] = {};                   // a TypeError, a RangeError
+    std::array<Node, kErrors> raised_{};    // in each kind of error
     std::vector<Node> literals_;
     std::map<Conversion, Node> converted_;  // when the runtime makes each
     uint32_t junk_ = 0;

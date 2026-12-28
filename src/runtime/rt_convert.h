@@ -6,6 +6,7 @@
 
 #include "runtime/gc.h"
 #include "runtime/string.h"
+#include "runtime/to_primitive.h"
 #include "runtime/value.h"
 
 // The conversions of ECMA-262 clause 7.1, and the two text encodings a string
@@ -79,14 +80,8 @@ std::string rtUtf8Chars(const StringHeader* s);
 // the switch first. A non-object is a caller error, not an answer here.
 const char* rtObjectKindName(Value v);
 
-// ECMA-262 7.1.1 ToPrimitive's hint. Default and Number ask `valueOf` before
-// `toString` and String asks the other way round, which is the ONLY thing the
-// hint decides — and the classic bug, since `'' + {}` is Default (13.15.3 asks
-// for no hint) where `String({})` is String.
-enum class ToPrimitiveHint { Default, Number, String };
-
-// ToPrimitive, ToString with its step 1 attached, and ToPropertyKey (7.1.19),
-// which is that same step 1 with the Symbol case carved out — a symbol IS a
+// ToPrimitive (runtime/to_primitive.h), ToString with its step 1 attached, and
+// ToPropertyKey (7.1.19), which is that same step 1 with the Symbol case carved out — a symbol IS a
 // key, so stringifying one would throw where `o[sym]` must simply read.
 //
 // All three RUN USER CODE — a `Symbol.toPrimitive`, a `valueOf` or a `toString`

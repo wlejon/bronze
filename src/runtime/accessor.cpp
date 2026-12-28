@@ -11,6 +11,7 @@
 #include "runtime/fn.h"
 #include "runtime/heap.h"
 #include "runtime/object.h"
+#include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/shape_leave.h"
 
@@ -18,34 +19,32 @@ namespace bronze {
 
 namespace {
 
-// An accessor half is either `undefined` (the half was never written) or a
-// function. Anything else means a slot pair was built from something that is
-// not an accessor, which is a runtime bug and not a program error.
-FunctionHeader* asAccessorFunction(Value v, const char* which) {
-    if (v.isUndefined()) return nullptr;
-    if (!v.isObject() || v.asObject<HeapObjectHeader>()->flags != HeapKind::Function) {
-        fatal((std::string("internal: a property's ") + which +
-               " slot holds something that is not a function")
-                  .c_str());
+// An accessor half is either `undefined` (the half was never written) or
+// callable (6.2.6.5): a function, or a Proxy of one. Anything else means a slot
+// pair was built from something that is not an accessor, which is a runtime bug
+// and not a program error.
+Value callHalf(Value half, const char* which, Rooted<Value>& receiver, uint32_t argc, Value* argv) {
+    if (half.isObject() && half.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+        return half.asObject<FunctionHeader>()->call(receiver.get(), argc, argv);
     }
-    return v.asObject<FunctionHeader>();
+    if (!runtime::rtIsCallableValue(half)) {
+        fatal((std::string("internal: a property's ") + which + " slot holds something that is not callable").c_str());
+    }
+    static_assert(sizeof(Value) == sizeof(uint64_t));
+    return Value(bronze_dynamic_call(half.rawBits(), receiver.get().rawBits(), argc,
+                                     reinterpret_cast<const uint64_t*>(argv)));
 }
 
 }  // namespace
 
 Value callGetter(Value getter, Rooted<Value>& receiver) {
-    Rooted<Value> fnRoot{getter};
-    if (!asAccessorFunction(getter, "getter")) return Value::fromUndefined();
-    // Re-read through the root: nothing between here and the call allocates
-    // today, but the callee is arbitrary user code and the pattern is what
-    // keeps that true when something is inserted above.
-    return fnRoot.get().asObject<FunctionHeader>()->call(receiver.get(), 0, nullptr);
+    if (getter.isUndefined()) return getter;
+    return callHalf(getter, "getter", receiver, 0, nullptr);
 }
 
 void callSetter(Value setter, Rooted<Value>& receiver, Rooted<Value>& value,
                 bool* noSetter) {
-    Rooted<Value> fnRoot{setter};
-    if (!asAccessorFunction(setter, "setter")) {
+    if (setter.isUndefined()) {
         // A get-only property written to: 10.1.9.2 step 5.c returns false. What
         // that MEANS is decided two frames up, by whether the reference was
         // strict — a sloppy write is the silent no-op `accessor_properties`
@@ -56,7 +55,7 @@ void callSetter(Value setter, Rooted<Value>& receiver, Rooted<Value>& value,
     }
     // The argument buffer is the ROOT's slot, so the value stays live across
     // whatever the setter allocates before it copies its parameter out.
-    fnRoot.get().asObject<FunctionHeader>()->call(receiver.get(), 1, value.slot_ptr());
+    callHalf(setter, "setter", receiver, 1, value.slot_ptr());
 }
 
 // `get k() {}` and `set k(v) {}` define ONE property with two halves, so the
