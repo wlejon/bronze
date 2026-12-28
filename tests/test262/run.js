@@ -18,14 +18,16 @@
 // with copies of the fixtures it names.
 //
 // Results: pass; fail; timeout; crash (a process that ended by a signal or an
-// exception code); skip, with the reason: a test of something this host does
-// not have (another realm, agents, IsHTMLDDA) or of a proposal.
+// exception code); frozen (below); skip, with the reason: a test of something
+// this host does not have (another realm, agents, IsHTMLDDA) or of a proposal.
 //
 // Some failures are how bronze is meant to work. The built-in objects are
 // read-only, which is what lets the compiler call them directly and lets
 // compartments share them: a test that replaces, deletes or redefines one of
 // their properties fails, and one that replaces a method and then walks an
-// endless iterator times out. A module `import()` names by a literal is
+// endless iterator times out. A failure whose message says that is the reason
+// is counted as frozen; one that only follows from it, a replaced method that
+// was not called, is a fail like any other. A module `import()` names by a literal is
 // compiled with the program, so an error in it is an error of the build and
 // not a rejected promise.
 
@@ -193,6 +195,19 @@ function firstLine(s) {
   return (s.split('\n').find(l => l.trim()) || '').trim();
 }
 
+// What a test of the built-ins says when it finds them read-only: the
+// harness's complaint of a descriptor, or the error of the write. An array's
+// `length` and elements and a RegExp's `lastIndex` are not a built-in's.
+const FROZEN = [
+  /descriptor should be (?:writable|configurable)/,
+  /Built-in objects must be extensible/,
+  /^(?:Uncaught )?TypeError: Cannot (?:define property, object is not extensible|assign to read only property|delete property)/,
+  /^(?:Uncaught )?TypeError: Cannot redefine property: (?!length\b|lastIndex\b|\d)/,
+];
+function readOnlyBuiltin(run, why) {
+  return /(?:^|\/)built-ins\//.test(run.file) && FROZEN.some(re => re.test(why));
+}
+
 function judge(run, r) {
   const { meta } = run;
   if (r.timedOut) return ['timeout', ''];
@@ -286,7 +301,8 @@ while (running.size > 0) {
   if (!ev) break;
   const { run, slot } = running.get(ev.id);
   running.delete(ev.id);
-  const [result, why] = judge(run, ev);
+  const [judged, why] = judge(run, ev);
+  const result = judged === 'fail' && readOnlyBuiltin(run, why) ? 'frozen' : judged;
   results.push({ file: run.file, mode: run.mode, result, why });
   if (++done % 5000 === 0) console.error(done + ' runs, ' + nextFile + '/' + files.length + ' tests');
   start(slot);
@@ -306,24 +322,24 @@ if (listFailures) {
 
 const groups = new Map();
 function count(group, r) {
-  if (!groups.has(group)) groups.set(group, { pass: 0, fail: 0, timeout: 0, crash: 0, skip: 0 });
+  if (!groups.has(group)) groups.set(group, { pass: 0, fail: 0, frozen: 0, timeout: 0, crash: 0, skip: 0 });
   groups.get(group)[r.result]++;
 }
 for (const r of results) {
   count(r.file.split('/').slice(0, 2).join('/'), r);
   count('all', r);
 }
-console.log('  pass%   pass   fail timeout crash   skip');
+console.log('  pass%   pass   fail frozen timeout crash   skip');
 for (const [name, g] of groups) {
   if (name === 'all') continue;
   report(name, g);
 }
 if (groups.has('all')) report('all', groups.get('all'));
 function report(name, g) {
-  const ran = g.pass + g.fail + g.timeout + g.crash;
+  const ran = g.pass + g.fail + g.frozen + g.timeout + g.crash;
   const pct = ran === 0 ? '-' : (100 * g.pass / ran).toFixed(1);
   console.log([pct.padStart(7), String(g.pass).padStart(6), String(g.fail).padStart(6),
-    String(g.timeout).padStart(7), String(g.crash).padStart(5), String(g.skip).padStart(6), ' ' + name].join(' '));
+    String(g.frozen).padStart(6), String(g.timeout).padStart(7), String(g.crash).padStart(5), String(g.skip).padStart(6), ' ' + name].join(' '));
 }
 
 if (comparePath) {
