@@ -34,17 +34,23 @@ namespace bronze::runtime {
 // subclassed it or wrote a named property on it (runtime/native_base.h), so
 // "no box" IS "the constructor is exactly the Array intrinsic", answered by one
 // load with no property path entered at all.
-Value rtArraySpeciesCreate(Rooted<Value>& originalArray, uint32_t length) {
+Value rtArraySpeciesCreate(Rooted<Value>& originalArray, uint64_t length) {
+    // ArrayCreate(length) refuses what no array can be; a species is handed
+    // the number whatever it is.
+    const auto arrayCreate = [length] {
+        if (!rtCheckNewArrayLength(length)) return Value::fromUndefined();
+        return Value(bronze_create_array(static_cast<uint32_t>(length)));
+    };
     // Step 2's IsArray holds of a proxy over an array too (7.2.2), and its
     // `constructor` is read through the proxy, traps and all.
     const bool proxied = originalArray.get().isObject() &&
                          originalArray.get().asObject<HeapObjectHeader>()->flags == HeapKind::Proxy &&
                          rtIsArray(originalArray.get());
     if (!proxied && !isArray(originalArray.get())) {
-        return Value(bronze_create_array(length));
+        return arrayCreate();
     }
     if (!proxied && originalArray.get().asObject<ArrayHeader>()->isBare()) {
-        return Value(bronze_create_array(length));
+        return arrayCreate();
     }
     // Step 5: Get(originalArray, "constructor"), which for a subclass instance
     // is `A.prototype.constructor` up the chain its shape is rooted at — and for an
@@ -65,7 +71,7 @@ Value rtArraySpeciesCreate(Rooted<Value>& originalArray, uint32_t length) {
     // @@species is itself (rt_prop.cpp), so constructing through it would run
     // 23.1.1.1 to reach exactly ArrayCreate(length).
     if (ctorRoot.get().isUndefined() || rtIsArrayConstructor(ctorRoot.get())) {
-        return Value(bronze_create_array(length));
+        return arrayCreate();
     }
     if (ctorRoot.get().isObject()) {
         Rooted<Value> speciesKey{Value::fromSymbol(rtSymbolSpecies())};
@@ -73,15 +79,15 @@ Value rtArraySpeciesCreate(Rooted<Value>& originalArray, uint32_t length) {
             Value(bronze_elem_get(ctorRoot.get().rawBits(), speciesKey.get().rawBits()))};
         // Step 6: @@species NULL means "no subclass result", which is the
         // documented opt-out and is NOT the same as absent.
-        if (speciesRoot.get().isNull()) return Value(bronze_create_array(length));
+        if (speciesRoot.get().isNull()) return arrayCreate();
         if (!speciesRoot.get().isUndefined()) {
             if (rtIsArrayConstructor(speciesRoot.get())) {
-                return Value(bronze_create_array(length));
+                return arrayCreate();
             }
-            if (!isCallable(speciesRoot.get())) {
+            if (!rtIsConstructorValue(speciesRoot.get())) {
                 return rtThrowTypeError("Symbol.species is not a constructor");
             }
-            Rooted<Value> lenRoot{Value::fromDouble(length)};
+            Rooted<Value> lenRoot{indexKey(length)};
             return Value(bronze_construct(speciesRoot.get().rawBits(), 1,
                                           reinterpret_cast<const uint64_t*>(lenRoot.slot_ptr())));
         }
@@ -90,7 +96,7 @@ Value rtArraySpeciesCreate(Rooted<Value>& originalArray, uint32_t length) {
         // is not a constructor.
         return rtThrowTypeError("object.constructor is not a constructor");
     }
-    return Value(bronze_create_array(length));
+    return arrayCreate();
 }
 
 bool rtIsConcatSpreadable(Rooted<Value>& item) {

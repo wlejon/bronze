@@ -150,12 +150,12 @@ uint64_t arrayPop(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
         }
         return last.rawBits();
     }
-    const uint32_t len = rtArrayLikeLength(self);
+    const uint64_t len = rtLengthOfArrayLike(self);
     if (len == 0) {
         rtArrayLikeSetLength(self, 0);
         return Value::fromUndefined().rawBits();
     }
-    const uint32_t idx = len - 1;
+    const uint64_t idx = len - 1;
     Rooted<Value> element{rtArrayLikeGetElement(self, idx)};
     rtArrayLikeDeleteElement(self, idx);
     rtArrayLikeSetLength(self, idx);
@@ -205,15 +205,15 @@ uint64_t arrayShift(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
         // A hole the chain answers: 23.1.3.27's own walk below, which moves an
         // inherited element down into an own one.
     }
-    const uint32_t len = rtArrayLikeLength(self);
+    const uint64_t len = rtLengthOfArrayLike(self);
     if (len == 0) {
         rtArrayLikeSetLength(self, 0);
         return Value::fromUndefined().rawBits();
     }
     Rooted<Value> first{rtArrayLikeGetElement(self, 0)};
-    for (uint32_t k = 1; k < len; ++k) {
-        uint32_t from = k;
-        uint32_t to = k - 1;
+    for (uint64_t k = 1; k < len; ++k) {
+        uint64_t from = k;
+        uint64_t to = k - 1;
         if (rtArrayLikeHasElement(self, from)) {
             Rooted<Value> val{rtArrayLikeGetElement(self, from)};
             rtArrayLikeSetElement(self, to, val);
@@ -260,15 +260,15 @@ uint64_t arrayUnshift(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
         for (uint32_t i = 0; i < n; ++i) data[i] = args[i];
         return Value::fromDouble(arr->length).rawBits();
     }
-    const uint32_t len = rtArrayLikeLength(self);
+    const uint64_t len = rtLengthOfArrayLike(self);
     const uint32_t n = args.count();
     if (n > 0) {
-        if (static_cast<double>(len) + static_cast<double>(n) > 9007199254740991.0) {
+        if (static_cast<double>(len + n) > kMaxArrayLikeLength) {
             return rtThrowTypeError("Array.prototype.unshift: length exceeds maximum").rawBits();
         }
-        for (uint32_t k = len; k > 0; --k) {
-            uint32_t from = k - 1;
-            uint32_t to = from + n;
+        for (uint64_t k = len; k > 0; --k) {
+            uint64_t from = k - 1;
+            uint64_t to = from + n;
             if (rtArrayLikeHasElement(self, from)) {
                 Rooted<Value> val{rtArrayLikeGetElement(self, from)};
                 rtArrayLikeSetElement(self, to, val);
@@ -281,9 +281,8 @@ uint64_t arrayUnshift(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
             rtArrayLikeSetElement(self, j, val);
         }
     }
-    const uint32_t newLen = len + n;
-    rtArrayLikeSetLength(self, newLen);
-    return Value::fromDouble(newLen).rawBits();
+    rtArrayLikeSetLength(self, len + n);
+    return indexKey(len + n).rawBits();
 }
 
 uint64_t arrayReverse(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
@@ -302,10 +301,10 @@ uint64_t arrayReverse(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
             return self.get().rawBits();
         }
     }
-    const uint32_t len = rtArrayLikeLength(self);
-    const uint32_t middle = len / 2;
-    for (uint32_t lower = 0; lower < middle; ++lower) {
-        uint32_t upper = len - lower - 1;
+    const uint64_t len = rtLengthOfArrayLike(self);
+    const uint64_t middle = len / 2;
+    for (uint64_t lower = 0; lower < middle; ++lower) {
+        uint64_t upper = len - lower - 1;
         bool lowerExists = rtArrayLikeHasElement(self, lower);
         Rooted<Value> lowerVal{lowerExists ? rtArrayLikeGetElement(self, lower) : Value::fromUndefined()};
 
@@ -330,10 +329,9 @@ uint64_t arrayFill(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "fill")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? self.get().asObject<ArrayHeader>()->length
-                                             : rtArrayLikeLength(self);
-    uint32_t start = args.count() > 1 ? relativeIndex(toInteger(rtToNumber(args[1])), len) : 0;
-    uint32_t end = args.count() > 2 && !args[2].isUndefined()
+    const uint64_t len = anyLengthOf(self);
+    uint64_t start = args.count() > 1 ? relativeIndex(toInteger(rtToNumber(args[1])), len) : 0;
+    uint64_t end = args.count() > 2 && !args[2].isUndefined()
                        ? relativeIndex(toInteger(rtToNumber(args[2])), len)
                        : len;
     // A hole in the range is a Set the chain may take, so the block is filled
@@ -351,7 +349,7 @@ uint64_t arrayFill(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
         const bool wasNumbers = arr->elementsAreNumbers();
         const Value fillVal = rawFill.isNumber() ? Value::fromDouble(rawFill.asNumber()) : rawFill;
         HeapValue* data = arr->elementsData();
-        for (uint32_t i = start; i < end; ++i) data[i] = fillVal;
+        for (uint64_t i = start; i < end; ++i) data[i] = fillVal;
         if (fillVal.isNumber() && arr->isBare() && (wasNumbers || (start == 0 && end == len))) {
             arr->reserved &= ~ArrayHeader::kNumbersRefused;
             arr->settleNumbers(true);
@@ -359,7 +357,7 @@ uint64_t arrayFill(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
         return self.get().rawBits();
     }
     Rooted<Value> fillVal{args[0]};
-    for (uint32_t i = start; i < end; ++i) {
+    for (uint64_t i = start; i < end; ++i) {
         rtArrayLikeSetElement(self, i, fillVal);
     }
     return self.get().rawBits();
@@ -369,20 +367,20 @@ uint64_t arraySplice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "splice")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
-    const uint32_t start =
+    const uint64_t len = anyLengthOf(self);
+    const uint64_t start =
         args.count() > 0 ? relativeIndex(toInteger(rtToNumber(args[0])), len) : 0;
-    uint32_t deleteCount = 0;
+    uint64_t deleteCount = 0;
     if (args.count() == 1) {
         deleteCount = len - start;
     } else if (args.count() > 1) {
         double dc = toInteger(rtToNumber(args[1]));
         if (dc < 0) dc = 0;
         const double most = static_cast<double>(len - start);
-        deleteCount = static_cast<uint32_t>(dc < most ? dc : most);
+        deleteCount = static_cast<uint64_t>(dc < most ? dc : most);
     }
     const uint32_t insertCount = args.count() > 2 ? args.count() - 2 : 0;
-    if (static_cast<double>(len) + static_cast<double>(insertCount) - static_cast<double>(deleteCount) > 9007199254740991.0) {
+    if (static_cast<double>(len + insertCount - deleteCount) > kMaxArrayLikeLength) {
         return rtThrowTypeError("Array.prototype.splice: length exceeds maximum").rawBits();
     }
 
@@ -403,19 +401,21 @@ uint64_t arraySplice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
         self.get().asObject<ArrayHeader>()->head_offset + len <=
             self.get().asObject<ArrayHeader>()->capacity &&
         (len == 0 || self.get().asObject<ArrayHeader>()->elementsData() != nullptr)) {
-        const uint32_t newLen = len - deleteCount + insertCount;
-        const uint32_t moveCount = len - start - deleteCount;
+        // An array's, so 32 bits hold them all.
+        const auto newLen = static_cast<uint32_t>(len - deleteCount + insertCount);
+        const auto moveCount = static_cast<uint32_t>(len - start - deleteCount);
 
         for (uint32_t i = 0; i < deleteCount; ++i) {
-            if (!hasIndex(self.get(), start + i)) continue;
-            Rooted<Value> elem{elemOf(self.get(), start + i)};
+            const auto from = static_cast<uint32_t>(start + i);
+            if (!hasIndex(self.get(), from)) continue;
+            Rooted<Value> elem{elemOf(self.get(), from)};
             rtCreateDataPropertyOrThrow(removed, i, elem);
         }
         rtArrayLikeSetLength(removed, deleteCount);
 
         if (newLen > len) {
             if (!requireExtensible(self.get(), "splice")) return Value::fromUndefined().rawBits();
-            for (uint32_t i = len; i < newLen; ++i) {
+            for (auto i = static_cast<uint32_t>(len); i < newLen; ++i) {
                 Rooted<Value> filler{Value::fromUndefined()};
                 appendTo(self, filler);
             }
@@ -447,8 +447,8 @@ uint64_t arraySplice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
     }
 
     // Generic splice path:
-    for (uint32_t i = 0; i < deleteCount; ++i) {
-        uint32_t from = start + i;
+    for (uint64_t i = 0; i < deleteCount; ++i) {
+        uint64_t from = start + i;
         if (rtArrayLikeHasElement(self, from)) {
             Rooted<Value> fromVal{rtArrayLikeGetElement(self, from)};
             rtCreateDataPropertyOrThrow(removed, i, fromVal);
@@ -457,9 +457,9 @@ uint64_t arraySplice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
     rtArrayLikeSetLength(removed, deleteCount);
 
     if (insertCount < deleteCount) {
-        for (uint32_t k = start; k < len - deleteCount; ++k) {
-            uint32_t from = k + deleteCount;
-            uint32_t to = k + insertCount;
+        for (uint64_t k = start; k < len - deleteCount; ++k) {
+            uint64_t from = k + deleteCount;
+            uint64_t to = k + insertCount;
             if (rtArrayLikeHasElement(self, from)) {
                 Rooted<Value> fromVal{rtArrayLikeGetElement(self, from)};
                 rtArrayLikeSetElement(self, to, fromVal);
@@ -467,13 +467,13 @@ uint64_t arraySplice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
                 rtArrayLikeDeleteElement(self, to);
             }
         }
-        for (uint32_t k = len; k > len - deleteCount + insertCount; --k) {
+        for (uint64_t k = len; k > len - deleteCount + insertCount; --k) {
             rtArrayLikeDeleteElement(self, k - 1);
         }
     } else if (insertCount > deleteCount) {
-        for (uint32_t k = len - deleteCount; k > start; --k) {
-            uint32_t from = k + deleteCount - 1;
-            uint32_t to = k + insertCount - 1;
+        for (uint64_t k = len - deleteCount; k > start; --k) {
+            uint64_t from = k + deleteCount - 1;
+            uint64_t to = k + insertCount - 1;
             if (rtArrayLikeHasElement(self, from)) {
                 Rooted<Value> fromVal{rtArrayLikeGetElement(self, from)};
                 rtArrayLikeSetElement(self, to, fromVal);
@@ -494,16 +494,15 @@ uint64_t arrayCopyWithin(uint64_t, uint64_t thisBits, uint32_t argc, const uint6
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "copyWithin")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? self.get().asObject<ArrayHeader>()->length
-                                             : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
 
-    uint32_t to = args.count() > 0 ? relativeIndex(toInteger(rtToNumber(args[0])), len) : 0;
-    uint32_t from = args.count() > 1 ? relativeIndex(toInteger(rtToNumber(args[1])), len) : 0;
-    uint32_t final = args.count() > 2 && !args[2].isUndefined()
+    uint64_t to = args.count() > 0 ? relativeIndex(toInteger(rtToNumber(args[0])), len) : 0;
+    uint64_t from = args.count() > 1 ? relativeIndex(toInteger(rtToNumber(args[1])), len) : 0;
+    uint64_t final = args.count() > 2 && !args[2].isUndefined()
                          ? relativeIndex(toInteger(rtToNumber(args[2])), len)
                          : len;
 
-    uint32_t count = final > from ? std::min(final - from, len - to) : 0;
+    uint64_t count = final > from ? std::min(final - from, len - to) : 0;
     if (count == 0) return self.get().rawBits();
 
     if (isArray(self.get()) && !rtArrayHolesSeeChain(self.get()) &&
@@ -517,18 +516,18 @@ uint64_t arrayCopyWithin(uint64_t, uint64_t thisBits, uint32_t argc, const uint6
 
         HeapValue* data = self.get().asObject<ArrayHeader>()->elementsData();
         if (from < to && to < from + count) {
-            for (uint32_t i = count; i > 0; --i) {
+            for (uint64_t i = count; i > 0; --i) {
                 data[to + i - 1] = data[from + i - 1];
             }
         } else {
-            for (uint32_t i = 0; i < count; ++i) {
+            for (uint64_t i = 0; i < count; ++i) {
                 data[to + i] = data[from + i];
             }
         }
         return self.get().rawBits();
     }
 
-    int32_t direction = 1;
+    int64_t direction = 1;
     if (from < to && to < from + count) {
         direction = -1;
         from = from + count - 1;

@@ -23,20 +23,20 @@ namespace {
 // 23.1.3.13.1 FlattenIntoArray; `at` is the target index the next element
 // takes. A nested array is IsArray's to name (step 5.c.v), not
 // @@isConcatSpreadable's.
-void flattenIntoArray(Rooted<Value>& out, uint32_t& at, Rooted<Value>& source, uint32_t sourceLen,
+void flattenIntoArray(Rooted<Value>& out, uint64_t& at, Rooted<Value>& source, uint64_t sourceLen,
                       double depth, Rooted<Value>& mapperFn, Rooted<Value>& thisArg,
                       Rooted<Value>& originalThis) {
     // One native frame a level, and `flat(Infinity)` of an array that holds
     // itself has no last level.
     rtCheckNativeStack();
-    for (uint32_t k = 0; k < sourceLen; ++k) {
+    for (uint64_t k = 0; k < sourceLen; ++k) {
         if (!rtArrayLikeHasElement(source, k)) continue;
         Rooted<Value> elem{rtArrayLikeGetElement(source, k)};
         if (!mapperFn.get().isUndefined()) {
             elem.set(callBack(mapperFn, thisArg, elem, k, originalThis));
         }
         if (depth > 0.0 && rtIsArray(elem.get())) {
-            const uint32_t elemLen = isArray(elem.get()) ? lengthOf(elem.get()) : rtArrayLikeLength(elem);
+            const uint64_t elemLen = anyLengthOf(elem);
             Rooted<Value> noMapper{Value::fromUndefined()};
             flattenIntoArray(out, at, elem, elemLen, depth - 1.0, noMapper, thisArg, originalThis);
         } else {
@@ -52,12 +52,12 @@ uint64_t arraySlice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "slice")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
-    uint32_t start = args.count() > 0 ? relativeIndex(toInteger(rtToNumber(args[0])), len) : 0;
-    uint32_t end = args.count() > 1 && !args[1].isUndefined()
+    const uint64_t len = anyLengthOf(self);
+    uint64_t start = args.count() > 0 ? relativeIndex(toInteger(rtToNumber(args[0])), len) : 0;
+    uint64_t end = args.count() > 1 && !args[1].isUndefined()
                        ? relativeIndex(toInteger(rtToNumber(args[1])), len)
                        : len;
-    const uint32_t count = end > start ? end - start : 0;
+    const uint64_t count = end > start ? end - start : 0;
     // A hole is copied as a hole unless the chain answers it (23.1.3.28 step
     // 15.b is HasProperty), which the generic walk asks. An argument's valueOf
     // may have shortened the array since `len` was read, and the run copied
@@ -67,13 +67,15 @@ uint64_t arraySlice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
         // At the bare array shape, so the species is %Array% (rtArraySpeciesCreate
         // says why) and the result is a plain array: made at its size and
         // filled by one copy.
-        Rooted<Value> plain{Value::fromObject(ArrayHeader::create(rtHeap(), count ? count : 4))};
-        ArrayHeader::appendRange(rtHeap(), plain, self, start, count, /*holesAsUndefined=*/false);
+        const auto n = static_cast<uint32_t>(count);
+        Rooted<Value> plain{Value::fromObject(ArrayHeader::create(rtHeap(), n ? n : 4))};
+        ArrayHeader::appendRange(rtHeap(), plain, self, static_cast<uint32_t>(start), n,
+                                 /*holesAsUndefined=*/false);
         return plain.get().rawBits();
     }
     Rooted<Value> out{rtArraySpeciesCreate(self, count)};
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t srcIdx = start + i;
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint64_t srcIdx = start + i;
         if (!rtArrayLikeHasElement(self, srcIdx)) continue;
         Rooted<Value> elem{rtArrayLikeGetElement(self, srcIdx)};
         rtCreateDataPropertyOrThrow(out, i, elem);
@@ -189,17 +191,24 @@ uint64_t arrayConcat(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
     // and still counts it).
     const bool plainOut = isArray(self.get()) && self.get().asObject<ArrayHeader>()->isBare() &&
                           isArray(out.get());
-    uint32_t n = 0;
+    uint64_t n = 0;
+    const auto checkRoom = [&n](uint64_t more) {
+        if (static_cast<double>(n + more) <= kMaxArrayLikeLength) return true;
+        rtThrowTypeError("Array.prototype.concat: length exceeds maximum");
+        return false;
+    };
     auto appendItem = [&](Rooted<Value>& item) {
         if (rtIsConcatSpreadable(item)) {
-            const uint32_t itemLen = isArray(item.get()) ? lengthOf(item.get()) : rtArrayLikeLength(item);
+            const uint64_t itemLen = anyLengthOf(item);
+            if (!checkRoom(itemLen)) return;
             if (plainOut && isArray(item.get()) && item.get().asObject<ArrayHeader>()->isBare() &&
                 !rtArrayChainHoldsIndex(item.get()) && lengthOf(out.get()) == n) {
-                ArrayHeader::appendRange(rtHeap(), out, item, 0, itemLen, /*holesAsUndefined=*/false);
+                ArrayHeader::appendRange(rtHeap(), out, item, 0, static_cast<uint32_t>(itemLen),
+                                         /*holesAsUndefined=*/false);
                 n += itemLen;
                 return;
             }
-            for (uint32_t i = 0; i < itemLen; ++i) {
+            for (uint64_t i = 0; i < itemLen; ++i) {
                 if (rtArrayLikeHasElement(item, i)) {
                     Rooted<Value> elem{rtArrayLikeGetElement(item, i)};
                     rtCreateDataPropertyOrThrow(out, n, elem);
@@ -207,6 +216,7 @@ uint64_t arrayConcat(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
                 ++n;
             }
         } else {
+            if (!checkRoom(1)) return;
             rtCreateDataPropertyOrThrow(out, n, item);
             ++n;
         }
@@ -496,7 +506,7 @@ uint64_t arrayJoin(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "join")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
     if (len == 0) return rtMakeString("").rawBits();
 
     // The default separator is appended as its byte, with no string made.
@@ -512,20 +522,20 @@ uint64_t arrayJoin(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     const bool selfIsArray = isArray(self.get());
     bool direct = selfIsArray && !rtArrayChainHoldsIndex(self.get());
     JoinBuffer result;
-    for (uint32_t i = 0; i < len; ++i) {
+    for (uint64_t i = 0; i < len; ++i) {
         if (i > 0) {
             if (comma) result.appendComma();
             else result.append(sep.get().asString<StringHeader>());
         }
         if (direct) {
             // getElem answers undefined past a length script has shortened.
-            const Value raw = self.get().asObject<ArrayHeader>()->getElem(i);
+            const Value raw = self.get().asObject<ArrayHeader>()->getElem(static_cast<uint32_t>(i));
             if (raw.isNull() || raw.isUndefined()) continue;
             if (appendPrimitive(result, raw)) continue;
         }
         Rooted<Value> elem{Value::fromUndefined()};
         if (direct) {
-            elem.set(elemOf(self.get(), i));
+            elem.set(elemOf(self.get(), static_cast<uint32_t>(i)));
         } else {
             if (!rtArrayLikeHasElement(self, i)) continue;
             elem.set(rtArrayLikeGetElement(self, i));
@@ -560,7 +570,7 @@ uint64_t arrayFlat(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "flat")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
     double depth = 1.0;
     if (args.count() > 0 && !args[0].isUndefined()) {
         depth = toInteger(rtToNumber(args[0]));
@@ -569,7 +579,7 @@ uint64_t arrayFlat(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     Rooted<Value> out{rtArraySpeciesCreate(self, 0)};
     Rooted<Value> noMapper{Value::fromUndefined()};
     Rooted<Value> thisArg{Value::fromUndefined()};
-    uint32_t at = 0;
+    uint64_t at = 0;
     flattenIntoArray(out, at, self, len, depth, noMapper, thisArg, self);
     return out.get().rawBits();
 }
@@ -578,13 +588,13 @@ uint64_t arrayFlatMap(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "flatMap")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
     Rooted<Value> fn{args[0]};
     if (!requireCallable(fn.get(), "flatMap")) return Value::fromUndefined().rawBits();
     Rooted<Value> thisArg{args[1]};
 
     Rooted<Value> out{rtArraySpeciesCreate(self, 0)};
-    uint32_t at = 0;
+    uint64_t at = 0;
     flattenIntoArray(out, at, self, len, 1.0, fn, thisArg, self);
     return out.get().rawBits();
 }
@@ -598,9 +608,10 @@ uint64_t arrayToSorted(uint64_t env, uint64_t thisBits, uint32_t argc, const uin
         return rtThrowTypeError("The comparison function must be either a function or undefined")
             .rawBits();
     }
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
+    if (!rtCheckNewArrayLength(len)) return Value::fromUndefined().rawBits();
     Rooted<Value> out{newArray()};
-    for (uint32_t i = 0; i < len; ++i) {
+    for (uint64_t i = 0; i < len; ++i) {
         Rooted<Value> elem{rtArrayLikeGetElement(self, i)};
         appendTo(out, elem);
     }
@@ -612,9 +623,10 @@ uint64_t arrayToSorted(uint64_t env, uint64_t thisBits, uint32_t argc, const uin
 uint64_t arrayToReversed(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     Rooted<Value> self{toObject(Value(thisBits), "toReversed")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
+    if (!rtCheckNewArrayLength(len)) return Value::fromUndefined().rawBits();
     Rooted<Value> out{newArray()};
-    for (uint32_t i = 0; i < len; ++i) {
+    for (uint64_t i = 0; i < len; ++i) {
         Rooted<Value> elem{rtArrayLikeGetElement(self, len - 1 - i)};
         appendTo(out, elem);
     }
@@ -625,22 +637,27 @@ uint64_t arrayToSpliced(uint64_t, uint64_t thisBits, uint32_t argc, const uint64
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "toSpliced")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
-    const uint32_t start =
+    const uint64_t len = anyLengthOf(self);
+    const uint64_t start =
         args.count() > 0 ? relativeIndex(toInteger(rtToNumber(args[0])), len) : 0;
-    uint32_t deleteCount = 0;
+    uint64_t deleteCount = 0;
     if (args.count() == 1) {
         deleteCount = len - start;
     } else if (args.count() > 1) {
         double dc = toInteger(rtToNumber(args[1]));
         if (dc < 0) dc = 0;
         const double most = static_cast<double>(len - start);
-        deleteCount = static_cast<uint32_t>(dc < most ? dc : most);
+        deleteCount = static_cast<uint64_t>(dc < most ? dc : most);
     }
     const uint32_t insertCount = args.count() > 2 ? args.count() - 2 : 0;
+    const uint64_t newLen = len + insertCount - deleteCount;
+    if (static_cast<double>(newLen) > kMaxArrayLikeLength) {
+        return rtThrowTypeError("Array.prototype.toSpliced: length exceeds maximum").rawBits();
+    }
+    if (!rtCheckNewArrayLength(newLen)) return Value::fromUndefined().rawBits();
 
     Rooted<Value> out{newArray()};
-    for (uint32_t i = 0; i < start; ++i) {
+    for (uint64_t i = 0; i < start; ++i) {
         Rooted<Value> elem{rtArrayLikeGetElement(self, i)};
         appendTo(out, elem);
     }
@@ -648,7 +665,7 @@ uint64_t arrayToSpliced(uint64_t, uint64_t thisBits, uint32_t argc, const uint64
         Rooted<Value> elem{args[i + 2]};
         appendTo(out, elem);
     }
-    for (uint32_t i = start + deleteCount; i < len; ++i) {
+    for (uint64_t i = start + deleteCount; i < len; ++i) {
         Rooted<Value> elem{rtArrayLikeGetElement(self, i)};
         appendTo(out, elem);
     }
@@ -659,16 +676,17 @@ uint64_t arrayWith(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "with")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
     double rel = toInteger(rtToNumber(args[0]));
     double k = rel >= 0 ? rel : static_cast<double>(len) + rel;
     if (k < 0 || k >= static_cast<double>(len)) {
         return rtThrowRangeError("Invalid index").rawBits();
     }
-    const uint32_t targetIdx = static_cast<uint32_t>(k);
+    if (!rtCheckNewArrayLength(len)) return Value::fromUndefined().rawBits();
+    const auto targetIdx = static_cast<uint64_t>(k);
     Rooted<Value> val{args[1]};
     Rooted<Value> out{newArray()};
-    for (uint32_t i = 0; i < len; ++i) {
+    for (uint64_t i = 0; i < len; ++i) {
         if (i == targetIdx) {
             appendTo(out, val);
         } else {

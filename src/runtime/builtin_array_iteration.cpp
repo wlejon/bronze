@@ -13,10 +13,10 @@ static uint64_t arrayReduceImpl(uint64_t, uint64_t thisBits, uint32_t argc, cons
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
     Rooted<Value> fn{args[0]};
     if (!requireCallable(fn.get(), "reduce")) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
 
     Rooted<Value> acc{Value::fromUndefined()};
-    uint32_t next = 0;
+    uint64_t next = 0;
     if (args.count() > 1) {
         acc.set(args[1]);
     } else {
@@ -24,13 +24,13 @@ static uint64_t arrayReduceImpl(uint64_t, uint64_t thisBits, uint32_t argc, cons
         if (next == len) {
             return rtThrowTypeError("Reduce of empty array with no initial value").rawBits();
         }
-        uint32_t firstIdx = Reverse ? len - 1 - next : next;
+        uint64_t firstIdx = Reverse ? len - 1 - next : next;
         acc.set(rtArrayLikeGetElement(self, firstIdx));
         next += 1;
     }
 
-    for (uint32_t n = next; n < len; ++n) {
-        uint32_t i = Reverse ? len - 1 - n : n;
+    for (uint64_t n = next; n < len; ++n) {
+        uint64_t i = Reverse ? len - 1 - n : n;
         if (!rtArrayLikeHasElement(self, i)) continue;
         Rooted<Value> elem{rtArrayLikeGetElement(self, i)};
         Value block[4] = {acc.get(), elem.get(), Value::fromDouble(static_cast<double>(i)),

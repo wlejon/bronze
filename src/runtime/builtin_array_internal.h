@@ -46,22 +46,32 @@ inline Value toObject(Value v, const char* method) {
 // for a hole, the prototype chain's answer (rt_array_holes.cpp) — so a method
 // written in these reads through holes as 23.1.3 says, and pays for it only
 // on a hole and only when the chain could hold an index at all.
-inline bool rtArrayLikeHasElement(Rooted<Value>& src, uint32_t index) {
-    if (isArray(src.get())) {
-        if (src.get().asObject<ArrayHeader>()->hasElem(index)) return true;
-        return rtArrayChainHoldsIndex(src.get()) && rtArrayInheritedHas(src, index);
+//
+// An index is 64 bits because the length of an object that is no array goes to
+// 2^53 - 1 (7.3.18). An array's elements end at 2^32 - 2; past that its key is
+// a name like any other.
+inline bool isElementIndex(Value v, uint64_t index) { return isArray(v) && index < 0xFFFFFFFFull; }
+
+inline Value indexKey(uint64_t index) { return Value::fromDouble(static_cast<double>(index)); }
+
+inline bool rtArrayLikeHasElement(Rooted<Value>& src, uint64_t index) {
+    if (isElementIndex(src.get(), index)) {
+        const auto at = static_cast<uint32_t>(index);
+        if (src.get().asObject<ArrayHeader>()->hasElem(at)) return true;
+        return rtArrayChainHoldsIndex(src.get()) && rtArrayInheritedHas(src, at);
     }
-    Rooted<Value> key{Value::fromDouble(index)};
+    Rooted<Value> key{indexKey(index)};
     return bronze_has_property(key.get().rawBits(), src.get().rawBits());
 }
 
-inline Value rtArrayLikeGetElement(Rooted<Value>& src, uint32_t index) {
-    if (isArray(src.get())) {
+inline Value rtArrayLikeGetElement(Rooted<Value>& src, uint64_t index) {
+    if (isElementIndex(src.get(), index)) {
+        const auto at = static_cast<uint32_t>(index);
         const ArrayHeader* arr = src.get().asObject<ArrayHeader>();
-        if (arr->hasElem(index) || !rtArrayChainHoldsIndex(src.get())) return arr->getElem(index);
-        return rtArrayInheritedGet(src, index);
+        if (arr->hasElem(at) || !rtArrayChainHoldsIndex(src.get())) return arr->getElem(at);
+        return rtArrayInheritedGet(src, at);
     }
-    return Value(bronze_elem_get(src.get().rawBits(), Value::fromDouble(index).rawBits()));
+    return Value(bronze_elem_get(src.get().rawBits(), indexKey(index).rawBits()));
 }
 
 // Set and DeletePropertyOrThrow of an index. An array at the bare array shape
@@ -73,35 +83,36 @@ inline Value rtArrayLikeGetElement(Rooted<Value>& src, uint32_t index) {
 // An index the array does not own (a hole, or past the end) is a Set the
 // chain may take — a setter, a non-writable element, a proxy — so it reaches
 // the full write whenever the chain could hold an index.
-inline void rtArrayLikeSetElement(Rooted<Value>& src, uint32_t index, Rooted<Value>& val) {
-    if (isArray(src.get()) && src.get().asObject<ArrayHeader>()->isBare() &&
-        (src.get().asObject<ArrayHeader>()->hasElem(index) || !rtArrayChainHoldsIndex(src.get()))) {
-        src.get().asObject<ArrayHeader>()->setElem(rtHeap(), index, val.get());
+inline void rtArrayLikeSetElement(Rooted<Value>& src, uint64_t index, Rooted<Value>& val) {
+    if (const auto at = static_cast<uint32_t>(index);
+        isElementIndex(src.get(), index) && src.get().asObject<ArrayHeader>()->isBare() &&
+        (src.get().asObject<ArrayHeader>()->hasElem(at) || !rtArrayChainHoldsIndex(src.get()))) {
+        src.get().asObject<ArrayHeader>()->setElem(rtHeap(), at, val.get());
         return;
     }
-    Rooted<Value> key{Value::fromDouble(index)};
+    Rooted<Value> key{indexKey(index)};
     bronze_elem_set(src.get().rawBits(), key.get().rawBits(), val.get().rawBits(), /*strict=*/true);
 }
 
-inline void rtArrayLikeDeleteElement(Rooted<Value>& src, uint32_t index) {
-    if (isArray(src.get()) && src.get().asObject<ArrayHeader>()->isBare()) {
-        src.get().asObject<ArrayHeader>()->deleteElem(index);
+inline void rtArrayLikeDeleteElement(Rooted<Value>& src, uint64_t index) {
+    if (isElementIndex(src.get(), index) && src.get().asObject<ArrayHeader>()->isBare()) {
+        src.get().asObject<ArrayHeader>()->deleteElem(static_cast<uint32_t>(index));
         return;
     }
-    Rooted<Value> key{Value::fromDouble(index)};
+    Rooted<Value> key{indexKey(index)};
     bronze_elem_delete(src.get().rawBits(), key.get().rawBits(), /*strict=*/true);
 }
 
 // Set(O, "length", n, true). An array with an element that may not go (sealed,
 // frozen) takes the full write, which is what refuses.
-inline void rtArrayLikeSetLength(Rooted<Value>& src, uint32_t newLen) {
-    if (isArray(src.get()) &&
+inline void rtArrayLikeSetLength(Rooted<Value>& src, uint64_t newLen) {
+    if (isArray(src.get()) && newLen <= 0xFFFFFFFFull &&
         (src.get().asObject<ArrayHeader>()->isBare() || rtArrayElementsConfigurable(src.get()))) {
-        ArrayHeader::setLength(rtHeap(), src, newLen);
+        ArrayHeader::setLength(rtHeap(), src, static_cast<uint32_t>(newLen));
         return;
     }
     Rooted<Value> lenKey{rtMakeString("length")};
-    Rooted<Value> lenVal{Value::fromDouble(newLen)};
+    Rooted<Value> lenVal{indexKey(newLen)};
     bronze_elem_set(src.get().rawBits(), lenKey.get().rawBits(), lenVal.get().rawBits(), /*strict=*/true);
 }
 
@@ -109,18 +120,19 @@ inline void rtArrayLikeSetLength(Rooted<Value>& src, uint32_t newLen) {
 // in. @@species lets that be any object at all (a plain one, a typed array, a
 // proxy, a frozen array), so only an array at the bare array shape is written
 // in place; everything else takes the full define.
-inline void rtCreateDataPropertyOrThrow(Rooted<Value>& target, uint32_t index, Rooted<Value>& val) {
-    if (isArray(target.get()) && target.get().asObject<ArrayHeader>()->isBare()) {
-        if (index <= target.get().asObject<ArrayHeader>()->length) {
-            target.get().asObject<ArrayHeader>()->setElem(rtHeap(), index, val);
+inline void rtCreateDataPropertyOrThrow(Rooted<Value>& target, uint64_t index, Rooted<Value>& val) {
+    if (isElementIndex(target.get(), index) && target.get().asObject<ArrayHeader>()->isBare()) {
+        const auto at = static_cast<uint32_t>(index);
+        if (at <= target.get().asObject<ArrayHeader>()->length) {
+            target.get().asObject<ArrayHeader>()->setElem(rtHeap(), at, val);
             return;
         } else {
-            ArrayHeader::setLength(rtHeap(), target, index + 1);
-            target.get().asObject<ArrayHeader>()->elementsData()[index] = val.get();
+            ArrayHeader::setLength(rtHeap(), target, at + 1);
+            target.get().asObject<ArrayHeader>()->elementsData()[at] = val.get();
             return;
         }
     }
-    bronze_elem_define(target.get().rawBits(), Value::fromDouble(index).rawBits(), val.get().rawBits());
+    bronze_elem_define(target.get().rawBits(), indexKey(index).rawBits(), val.get().rawBits());
 }
 
 inline uint32_t lengthOf(Value v) { return v.asObject<ArrayHeader>()->length; }
@@ -134,12 +146,19 @@ inline double toInteger(double d) {
     return t == 0.0 ? 0.0 : t;
 }
 
-inline uint32_t relativeIndex(double rel, uint32_t len) {
+// 7.3.18 LengthOfArrayLike.
+inline uint64_t anyLengthOf(Rooted<Value>& src) {
+    return isArray(src.get()) ? lengthOf(src.get()) : rtLengthOfArrayLike(src);
+}
+
+inline constexpr double kMaxArrayLikeLength = 9007199254740991.0;  // 2^53 - 1
+
+inline uint64_t relativeIndex(double rel, uint64_t len) {
     if (rel < 0) {
         const double from = static_cast<double>(len) + rel;
-        return from < 0 ? 0u : static_cast<uint32_t>(from);
+        return from < 0 ? 0u : static_cast<uint64_t>(from);
     }
-    return static_cast<uint32_t>(std::min(rel, static_cast<double>(len)));
+    return static_cast<uint64_t>(std::min(rel, static_cast<double>(len)));
 }
 
 inline bool sameValueZero(Value a, Value b) {
@@ -171,7 +190,7 @@ inline bool requireCallable(Value v, const char* method) {
     return false;
 }
 
-inline Value callBack(Rooted<Value>& fn, Rooted<Value>& thisArg, Rooted<Value>& elem, uint32_t index,
+inline Value callBack(Rooted<Value>& fn, Rooted<Value>& thisArg, Rooted<Value>& elem, uint64_t index,
                       Rooted<Value>& self) {
     Value block[3] = {elem.get(), Value::fromDouble(static_cast<double>(index)), self.get()};
     return Value(bronze_dynamic_call(fn.get().rawBits(), thisArg.get().rawBits(), 3,
@@ -204,7 +223,7 @@ inline bool requireWritableElements(Value self, const char* method) {
 using namespace array_internal;
 
 // Species & Spreadable helpers
-Value rtArraySpeciesCreate(Rooted<Value>& originalArray, uint32_t length);
+Value rtArraySpeciesCreate(Rooted<Value>& originalArray, uint64_t length);
 bool rtIsConcatSpreadable(Rooted<Value>& item);
 
 // Declarations of method entry points:

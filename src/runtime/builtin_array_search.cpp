@@ -112,23 +112,22 @@ uint64_t arrayIndexOf(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "indexOf")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? self.get().asObject<ArrayHeader>()->length
-                                             : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
     // 23.1.3.17 step 3: an empty object answers before fromIndex is converted.
     if (len == 0) return Value::fromDouble(-1.0).rawBits();
-    uint32_t from = args.count() > 1 ? relativeIndex(toInteger(rtToNumber(args[1])), len) : 0;
+    uint64_t from = args.count() > 1 ? relativeIndex(toInteger(rtToNumber(args[1])), len) : 0;
     const Value needle = args[0];
     // The block walk answers a hole as absent, which is the chain's answer too
     // unless the chain holds an index; the generic walk reads through it.
     if (isArray(self.get()) && !rtArrayChainHoldsIndex(self.get())) {
-        const int64_t found = strictSearchBlock(self, from, len, needle);
+        const int64_t found = strictSearchBlock(self, static_cast<uint32_t>(from), static_cast<uint32_t>(len), needle);
         return Value::fromDouble(static_cast<double>(found)).rawBits();
     } else {
-        for (uint32_t i = from; i < len; ++i) {
+        for (uint64_t i = from; i < len; ++i) {
             if (!rtArrayLikeHasElement(self, i)) continue;
             Value elem = rtArrayLikeGetElement(self, i);
-            if (bronze_strict_eq(elem.rawBits(), needle.rawBits())) {
-                return Value::fromDouble(i).rawBits();
+            if (bronze_strict_eq(elem.rawBits(), args[0].rawBits())) {
+                return indexKey(i).rawBits();
             }
         }
     }
@@ -190,11 +189,11 @@ uint64_t arrayLastIndexOf(uint64_t, uint64_t thisBits, uint32_t argc, const uint
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "lastIndexOf")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? self.get().asObject<ArrayHeader>()->length
-                                             : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
     if (len == 0) return Value::fromDouble(-1.0).rawBits();
 
-    double fromNum = args.count() > 1 && !args[1].isUndefined()
+    // A fromIndex that is given is converted, `undefined` too (to 0).
+    double fromNum = args.count() > 1
                          ? toInteger(rtToNumber(args[1]))
                          : static_cast<double>(len - 1);
     double k = fromNum >= 0 ? std::min(fromNum, static_cast<double>(len - 1))
@@ -212,10 +211,10 @@ uint64_t arrayLastIndexOf(uint64_t, uint64_t thisBits, uint32_t argc, const uint
         }
     } else {
         for (int64_t i = static_cast<int64_t>(k); i >= 0; --i) {
-            uint32_t uidx = static_cast<uint32_t>(i);
-            if (!rtArrayLikeHasElement(self, uidx)) continue;
-            Value elem = rtArrayLikeGetElement(self, uidx);
-            if (bronze_strict_eq(elem.rawBits(), needle.rawBits())) {
+            const auto at = static_cast<uint64_t>(i);
+            if (!rtArrayLikeHasElement(self, at)) continue;
+            Value elem = rtArrayLikeGetElement(self, at);
+            if (bronze_strict_eq(elem.rawBits(), args[0].rawBits())) {
                 return Value::fromDouble(static_cast<double>(i)).rawBits();
             }
         }
@@ -227,17 +226,18 @@ uint64_t arrayIncludes(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "includes")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? self.get().asObject<ArrayHeader>()->length
-                                             : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
     // 23.1.3.16 step 3: an empty object answers before fromIndex is converted.
     if (len == 0) return Value::fromBool(false).rawBits();
-    uint32_t from = args.count() > 1 ? relativeIndex(toInteger(rtToNumber(args[1])), len) : 0;
+    uint64_t from = args.count() > 1 ? relativeIndex(toInteger(rtToNumber(args[1])), len) : 0;
     // 23.1.3.16 reads every index with Get, so a hole is `undefined` only when
     // the chain has nothing for it.
     if (isArray(self.get()) && !rtArrayChainHoldsIndex(self.get())) {
-        return Value::fromBool(includesBlock(self.get().asObject<ArrayHeader>(), from, len, args[0])).rawBits();
+        return Value::fromBool(includesBlock(self.get().asObject<ArrayHeader>(), static_cast<uint32_t>(from),
+                                              static_cast<uint32_t>(len), args[0]))
+            .rawBits();
     } else {
-        for (uint32_t i = from; i < len; ++i) {
+        for (uint64_t i = from; i < len; ++i) {
             Value elem = rtArrayLikeGetElement(self, i);
             if (sameValueZero(elem, args[0])) return Value::fromBool(true).rawBits();
         }
@@ -249,14 +249,13 @@ uint64_t arrayAt(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* arg
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "at")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    const uint32_t len = isArray(self.get()) ? self.get().asObject<ArrayHeader>()->length
-                                             : rtArrayLikeLength(self);
+    const uint64_t len = anyLengthOf(self);
     double rel = toInteger(rtToNumber(args.at(0, Value::fromDouble(0.0))));
     double idx = rel < 0 ? static_cast<double>(len) + rel : rel;
     if (idx < 0 || idx >= static_cast<double>(len)) {
         return Value::fromUndefined().rawBits();
     }
-    return rtArrayLikeGetElement(self, static_cast<uint32_t>(idx)).rawBits();
+    return rtArrayLikeGetElement(self, static_cast<uint64_t>(idx)).rawBits();
 }
 
 

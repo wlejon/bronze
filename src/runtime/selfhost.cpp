@@ -195,9 +195,8 @@ uint64_t bronze_sh_throw_range_error(uint64_t msgBits) {
 // with ToLength.
 uint64_t bronze_sh_array_species_create(uint64_t oBits, uint64_t lenBits) {
     const double len = numberOf(Value(lenBits));
-    if (!(len <= 4294967295.0)) return rtThrowRangeError("Invalid array length").rawBits();
     Rooted<Value> o{Value(oBits)};
-    return rtArraySpeciesCreate(o, static_cast<uint32_t>(len)).rawBits();
+    return rtArraySpeciesCreate(o, static_cast<uint64_t>(len)).rawBits();
 }
 
 // 7.3.18 LengthOfArrayLike(O): an Array's length off its header, anything

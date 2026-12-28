@@ -185,7 +185,7 @@ void fromAsyncResume(Rooted<Value>& state) {
         return;
     }
     const auto k = static_cast<uint32_t>(fromAsyncSlot(state, FromAsyncSlot::Index).asNumber());
-    const auto len = static_cast<uint32_t>(fromAsyncSlot(state, FromAsyncSlot::Length).asNumber());
+    const auto len = static_cast<uint64_t>(fromAsyncSlot(state, FromAsyncSlot::Length).asNumber());
     if (k >= len) {
         fromAsyncFinish(state);
         return;
@@ -369,11 +369,12 @@ uint64_t rtArrayFromAsyncBuiltin(uint64_t, uint64_t thisBits, uint32_t argc,
             return;
         }
         // 3.i-k: the array-like, and Construct(C, « len »).
-        const uint32_t len = rtArrayLikeLength(src);
+        const uint64_t len = rtLengthOfArrayLike(src);
+        if (!constructed) rtCheckNewArrayLength(len);
         Rooted<Value> out{constructed ? constructThrough(ctor, &len) : newEmptyArray()};
         setFromAsyncSlot(state, FromAsyncSlot::Mode, Value::fromDouble(2));
         setFromAsyncSlot(state, FromAsyncSlot::Source, src.get());
-        setFromAsyncSlot(state, FromAsyncSlot::Length, Value::fromDouble(len));
+        setFromAsyncSlot(state, FromAsyncSlot::Length, Value::fromDouble(static_cast<double>(len)));
         setFromAsyncSlot(state, FromAsyncSlot::Out, out.get());
     });
     if (started) fromAsyncResume(state);

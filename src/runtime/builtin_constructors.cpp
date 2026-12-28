@@ -23,6 +23,7 @@
 // construct-through-`this` protocol the three `Array` statics share is
 // builtin_constructors_internal.h's.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -121,7 +122,8 @@ uint64_t arrayOf(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* arg
     Rooted<Value> ctor{Value(thisBits)};
     const bool constructed = buildsThroughThis(ctor.get());
     const uint32_t len = args.count();
-    Rooted<Value> out{constructed ? constructThrough(ctor, &len) : newEmptyArray()};
+    const uint64_t given = len;
+    Rooted<Value> out{constructed ? constructThrough(ctor, &given) : newEmptyArray()};
     for (uint32_t i = 0; i < len; ++i) {
         Rooted<Value> elem{args[i]};
         emitAt(out, i, elem, constructed);
@@ -228,8 +230,10 @@ uint64_t arrayFrom(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
         return out.get().rawBits();
     }
 
-    const uint32_t len = rtArrayLikeLength(src);
-    Rooted<Value> out{constructed ? constructThrough(ctor, &len) : newEmptyArray()};
+    const uint64_t sourceLen = rtLengthOfArrayLike(src);
+    if (!constructed && !rtCheckNewArrayLength(sourceLen)) return Value::fromUndefined().rawBits();
+    Rooted<Value> out{constructed ? constructThrough(ctor, &sourceLen) : newEmptyArray()};
+    const auto len = static_cast<uint32_t>(std::min<uint64_t>(sourceLen, 4294967295u));
     const ElementCallback mapper(mapFn, thisArg, 2);
     for (uint32_t i = 0; i < len; ++i) {
         Rooted<Value> item{rtArrayLikeElement(src, i)};
@@ -654,7 +658,7 @@ bool rtHasIteratorMethod(Rooted<Value>& src, Rooted<Value>* methodOut) {
 // undefined, several frames from the `apply`.
 //
 // The read can run a getter, so the object arrives through a root.
-uint32_t rtArrayLikeLength(Rooted<Value>& src) {
+uint64_t rtLengthOfArrayLike(Rooted<Value>& src) {
     if (!src.get().isObject()) return 0;
     const uint16_t flags = src.get().asObject<HeapObjectHeader>()->flags;
     if (flags == HeapKind::Array) return src.get().asObject<ArrayHeader>()->length;
@@ -663,7 +667,20 @@ uint32_t rtArrayLikeLength(Rooted<Value>& src) {
     const double len =
         rtToNumber(Value(bronze_elem_get(src.get().rawBits(), key.get().rawBits())));
     if (!(len >= 1.0)) return 0;
-    return len > 4294967295.0 ? 4294967295u : static_cast<uint32_t>(len);
+    return len >= 9007199254740991.0 ? 9007199254740991ull : static_cast<uint64_t>(len);
+}
+
+// 10.4.2.2 ArrayCreate step 1.
+bool rtCheckNewArrayLength(uint64_t length) {
+    if (length <= 4294967295u) return true;
+    rtThrowRangeError("Invalid array length");
+    return false;
+}
+
+// The same for a caller that builds a list of the elements, which no more than
+// 2^32 - 1 of could be held.
+uint32_t rtArrayLikeLength(Rooted<Value>& src) {
+    return static_cast<uint32_t>(std::min<uint64_t>(rtLengthOfArrayLike(src), 4294967295u));
 }
 
 // 7.3.19 has no length cap and neither does the language; what has one is the

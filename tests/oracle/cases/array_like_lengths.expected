@@ -1,0 +1,18 @@
+last 9007199254740990 true
+9007199254740990 [ 'before', 'last' ]
+9007199254740991 9007199254740991 x
+TypeError 9007199254740991
+end 9007199254740990
+[ 'z' ] 9007199254740990
+TypeError
+TypeError
+TypeError
+toReversed RangeError
+toSorted RangeError
+toSpliced RangeError
+with RangeError
+toSpliced TypeError
+RangeError
+RangeError
+0 2
+[ <1 empty item>, 'b', <1 empty item> ] 2

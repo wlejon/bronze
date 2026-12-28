@@ -593,7 +593,10 @@ uint64_t rtMapGroupBy(uint64_t env, uint64_t thisBits, uint32_t argc, const uint
 // `Reflect.apply` and the typed-array constructors ask the same question, and
 // ask it here so four callers cannot disagree about `{length: 2}`.
 bool rtHasIteratorMethod(Rooted<Value>& src, Rooted<Value>* methodOut = nullptr);
-uint32_t rtArrayLikeLength(Rooted<Value>& src);
+uint64_t rtLengthOfArrayLike(Rooted<Value>& src);  // up to 2^53 - 1
+uint32_t rtArrayLikeLength(Rooted<Value>& src);    // at most 2^32 - 1 of them
+// Whether an Array can be this long; answers false having thrown a RangeError.
+bool rtCheckNewArrayLength(uint64_t length);
 Value rtArrayLikeElement(Rooted<Value>& src, uint32_t index);
 
 // The bound on an argument list built from an array-like. Answers false having

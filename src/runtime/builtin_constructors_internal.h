@@ -58,9 +58,9 @@ inline bool buildsThroughThis(Value thisVal) {
 // Construct(C, « len ») or Construct(C), depending on whether the caller knows
 // the length yet — `Array.from` over an ITERATOR does not (step 5.b passes no
 // argument), and every other site does.
-inline Value constructThrough(Rooted<Value>& ctor, const uint32_t* len) {
+inline Value constructThrough(Rooted<Value>& ctor, const uint64_t* len) {
     if (!len) return Value(bronze_construct(ctor.get().rawBits(), 0, nullptr));
-    Rooted<Value> lenRoot{Value::fromDouble(*len)};
+    Rooted<Value> lenRoot{Value::fromDouble(static_cast<double>(*len))};
     return Value(bronze_construct(ctor.get().rawBits(), 1,
                                   reinterpret_cast<const uint64_t*>(lenRoot.slot_ptr())));
 }
@@ -72,9 +72,8 @@ inline void emitAt(Rooted<Value>& out, uint32_t index, Rooted<Value>& value, boo
         appendTo(out, value);
         return;
     }
-    Rooted<Value> key{Value::fromDouble(index)};
-    bronze_elem_set(out.get().rawBits(), key.get().rawBits(), value.get().rawBits(),
-                    /*strict=*/true);
+    bronze_elem_define(out.get().rawBits(), Value::fromDouble(index).rawBits(),
+                       value.get().rawBits());
 }
 
 // The `Set(A, "length", n, true)` the members finish with. A no-op on the fast
