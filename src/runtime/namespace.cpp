@@ -377,6 +377,13 @@ uint64_t bronze_import_meta(uint32_t urlKeyIndex) {
 // one the graph's own lookup tables use for a miss.
 uint64_t bronze_dynamic_import(uint64_t specifierBits, uint32_t referrerKey) {
     Rooted<Value> specifier{Value::fromRawBits(specifierBits)};
+    // ToString first; what it throws is the promise's reason (13.3.10.1).
+    if (Value thrown; rtTryCatch([&] { specifier.set(rtValueToString(specifier.get())); }, thrown)) {
+        Rooted<Value> reason{thrown};
+        Rooted<Value> refused{rtNewPromise()};
+        rtRejectPromise(refused, reason);
+        return refused.get().rawBits();
+    }
     if (const DynamicImportHost& host = rtDynamicImportHost()) {
         return host(specifier.get(), rtKeyString(referrerKey)).rawBits();
     }

@@ -82,6 +82,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         }
         auto it = activeVarMap_.find(ident->name);
         if (it == activeVarMap_.end()) {
+            if (pendingParams_.contains(ident->name)) return emitPendingParamRead(ident->name, ident->span, ilFn);
             // Global value properties (shadowable by local declarations,
             // hence checked only after the variable lookup misses).
             if (ident->name == "NaN" || ident->name == "Infinity") {

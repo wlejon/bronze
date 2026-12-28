@@ -256,6 +256,17 @@ uint64_t stringLastIndexOf(uint64_t, uint64_t thisBits, uint32_t argc, const uin
     return Value::fromDouble(-1.0).rawBits();
 }
 
+// 7.2.6 IsRegExp, and the TypeError the three methods that search for a string
+// raise for one: `Symbol.match` says whether an object counts as a RegExp.
+static void refuseRegExp(const RootedArgs& args, const char* method) {
+    if (!args[0].isObject()) return;
+    const Value matcher(bronze_elem_get(args[0].rawBits(), Value::fromSymbol(rtSymbolMatch()).rawBits()));
+    if (matcher.isUndefined() ? rtIsRegExp(args[0]) : bronze_truthy(matcher.rawBits())) {
+        rtThrowTypeError(std::string("First argument to String.prototype.") + method +
+                         " must not be a regular expression");
+    }
+}
+
 uint64_t stringIncludes(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Value selfVal;
@@ -264,6 +275,7 @@ uint64_t stringIncludes(uint64_t, uint64_t thisBits, uint32_t argc, const uint64
             .rawBits();
     }
     Rooted<Value> self{selfVal};
+    refuseRegExp(args, "includes");
     Rooted<Value> needle{rtValueToString(args[0])};
     const double posArg = args.count() > 1 ? toInteger(rtToNumber(args[1])) : 0.0;
     const StringHeader* hayHdr = self.get().asString<StringHeader>();
@@ -281,6 +293,7 @@ extern "C" uint64_t bronze_string_starts_with(uint64_t, uint64_t thisBits, uint3
             .rawBits();
     }
     Rooted<Value> self{selfVal};
+    refuseRegExp(args, "startsWith");
     Rooted<Value> needle{rtValueToString(args[0])};
     const double posArg = args.count() > 1 ? toInteger(rtToNumber(args[1])) : 0.0;
     const StringHeader* hayHdr = self.get().asString<StringHeader>();
@@ -297,6 +310,7 @@ uint64_t stringEndsWith(uint64_t, uint64_t thisBits, uint32_t argc, const uint64
             .rawBits();
     }
     Rooted<Value> self{selfVal};
+    refuseRegExp(args, "endsWith");
     Rooted<Value> needle{rtValueToString(args[0])};
     const bool hasEnd = args.count() > 1 && !args[1].isUndefined();
     const double endArg = hasEnd ? toInteger(rtToNumber(args[1])) : 0.0;

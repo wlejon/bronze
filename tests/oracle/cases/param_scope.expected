@@ -1,0 +1,17 @@
+read ["outer","body"]
+closure ["body","outer"]
+both close ["body","outer"]
+let ["body","outer"]
+function ["function","outer"]
+pattern [["outer",2,"body"],["outer",3,"body"]]
+generator ["outer","body"]
+write [3,2]
+self ReferenceError Cannot access 'x' before initialization
+later ReferenceError Cannot access 'x' before initialization
+earlier 1
+typeof ReferenceError Cannot access 'x' before initialization
+call ReferenceError Cannot access 'outcome' before initialization
+in a pattern ReferenceError Cannot access 'b' before initialization
+later closure 5
+same name inside 1
+async generator ReferenceError Cannot access 'x' before initialization

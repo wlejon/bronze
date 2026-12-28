@@ -257,7 +257,7 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
         uint32_t shadowDepth = 0;
         uint32_t shadowIndex = 0;
         auto envIt = activeVarMap_.find(calleeIdent->name);
-        if (envIt == activeVarMap_.end() &&
+        if (envIt == activeVarMap_.end() && !pendingParams_.contains(calleeIdent->name) &&
             !findEnclosingEnvVar(calleeIdent->name, shadowDepth, shadowIndex)) {
             auto it = functionIndices_.find(calleeIdent->name);
             // A callee that needs an `arguments` object is not a direct-call

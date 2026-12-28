@@ -158,7 +158,9 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
         obj->shape != nullptr &&
         (obj->shape->isDictionary() ? dictAttributes(target.get(), name, current)
                                     : obj->shape->lookupProperty(name, current));
-    const bool writable = hasWritable ? wantWritable : (present && current.writable);
+    // An accessor made a data property had no [[Writable]] to keep (step 6.a).
+    const bool becomesData = present && current.accessor && (hasValue || hasWritable);
+    const bool writable = hasWritable ? wantWritable : (present && !becomesData && current.writable);
     const bool enumerable = hasEnumerable ? wantEnumerable : (present && current.enumerable);
     const bool configurable =
         hasConfigurable ? wantConfigurable : (present && current.configurable);
@@ -244,7 +246,10 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
                     }
                     return true;
                 }
-            } else if (existing.accessor == accessor && existing.enumerable == enumerable &&
+            } else if (!(hasGet && getter.get().isUndefined()) && !(hasSet && setter.get().isUndefined()) &&
+                       // (defineAccessor keeps the half it is given as
+                       // undefined; here undefined is what the half becomes.)
+                       existing.accessor == accessor && existing.enumerable == enumerable &&
                        existing.writable == writable && existing.configurable == configurable) {
                 Rooted<Value> keyRoot{name.toValue()};
                 if (accessor) {

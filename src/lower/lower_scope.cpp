@@ -45,6 +45,7 @@ bool Lowerer::declareVariable(const std::string& name, il::Type type, bool isCon
             return false;
         }
     }
+    if (!pendingParams_.empty()) pendingParams_.erase(name);
     VarBinding b;
     if (it != activeVarMap_.end()) b.shadowedBinding = it->second;
     b.name = name;

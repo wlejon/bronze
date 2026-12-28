@@ -5,8 +5,10 @@
 // a walk, and a spread is that same walk feeding a container. Splitting them
 // would put the `undefined`-and-only-`undefined` rule in three places.
 
+#include <algorithm>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ast/queries.h"
@@ -733,8 +735,65 @@ std::optional<Lowerer::Value> Lowerer::lowerListToArray(const std::vector<ast::E
 // The order is the semantics: `function later(a, b = a * 2)` needs `a` bound
 // before `b`'s default runs, so a default is a piece of code evaluated in the
 // parameter scope at CALL time and not a constant stored at definition.
-bool Lowerer::lowerParamBindings(const std::vector<ast::Param>& params, uint32_t paramBase,
+//
+// That code sees the parameters, those to its right uninitialized, and never
+// the body's own declarations (10.2.11 steps 21 and 28): the body's slots of
+// the shared record are out of sight while it is lowered.
+bool Lowerer::lowerParamBindings(const std::vector<ast::Param>& params,
+                                 const std::vector<ast::StmtPtr>& body, uint32_t paramBase,
                                  il::Function& ilFn) {
+    const bool runsCode = std::any_of(params.begin(), params.end(),
+                                      [](const ast::Param& p) { return p.defaultValue || p.pattern; });
+    if (!runsCode) return bindParams(params, paramBase, ilFn);
+    for (const ast::Param& p : params) {
+        if (!p.name.empty()) pendingParams_.insert(p.name);
+        if (p.pattern) {
+            for (auto& name : ast::patternBoundNames(*p.pattern)) pendingParams_.insert(std::move(name));
+        }
+    }
+    std::vector<std::pair<std::string, uint32_t>> hidden;
+    if (functionEnvScope_ != SIZE_MAX) {
+        auto& slotOf = envScopes_[functionEnvScope_].slotOf;
+        const auto hide = [&](const std::vector<std::string>& names) {
+            for (const std::string& name : names) {
+                if (name == "arguments" || pendingParams_.contains(name)) continue;
+                const auto it = slotOf.find(name);
+                if (it == slotOf.end()) continue;
+                hidden.emplace_back(*it);
+                slotOf.erase(it);
+            }
+        };
+        hide(ast::getScopeDeclarations(body));
+        hide(ast::getHoistedVarDeclarations(body));
+    }
+    const bool bound = bindParams(params, paramBase, ilFn);
+    for (auto& [name, slot] : hidden) envScopes_[functionEnvScope_].slotOf.emplace(std::move(name), slot);
+    pendingParams_.clear();
+    return bound;
+}
+
+// A read that always throws. The dead zone's own instruction needs a slot
+// that holds the marker, so the read makes a record of one.
+Lowerer::Value Lowerer::emitPendingParamRead(const std::string& name, Span span, il::Function& ilFn) {
+    const il::ValueId record = emitEnvCreate(1, ilFn);
+    il::Instruction mark;
+    mark.op = il::Op::EnvInitTdz;
+    mark.type = il::Type::Void;
+    mark.result = il::kNoValue;
+    mark.operands = {record};
+    emitInst(ilFn, mark);
+    il::Instruction read;
+    read.op = il::Op::EnvGetTdz;
+    read.type = il::Type::Dynamic;
+    read.result = ilFn.valueCount++;
+    read.operands = {record};
+    read.keyIndex = getKeyConstantIndex(name);
+    read.span = span;
+    emitInst(ilFn, read);
+    return Value{read.result, il::Type::Dynamic};
+}
+
+bool Lowerer::bindParams(const std::vector<ast::Param>& params, uint32_t paramBase, il::Function& ilFn) {
     for (uint32_t i = 0; i < params.size(); ++i) {
         const auto& param = params[i];
         const il::ValueId argId = i + paramBase;

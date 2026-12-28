@@ -1,0 +1,16 @@
+{"value":2,"writable":false,"enumerable":false,"configurable":true}
+{"value":2,"writable":true,"enumerable":true,"configurable":true}
+{"get":"function","set":"undefined","enumerable":false,"configurable":true}
+{"get":"undefined","set":"function","enumerable":false,"configurable":true}
+undefined
+{"get":"function","set":"undefined","enumerable":true,"configurable":true}
+startsWith TypeError
+startsWith true
+startsWith TypeError
+endsWith TypeError
+endsWith true
+endsWith TypeError
+includes TypeError
+includes true
+includes TypeError
+from toString

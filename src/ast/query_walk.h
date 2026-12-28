@@ -597,10 +597,11 @@ public:
             }
         }
         if (!ownName.empty()) scope.insert(ownName);
-        for (const auto& name : getScopeDeclarations(body)) scope.insert(name);
-        for (const auto& name : getHoistedVarDeclarations(body)) scope.insert(name);
+        // The parameters' own code does not see the body's declarations.
         scopes_.push_back(std::move(scope));
         if (params) visitParamExprs(*params, *this);
+        for (const auto& name : getScopeDeclarations(body)) scopes_.back().insert(name);
+        for (const auto& name : getHoistedVarDeclarations(body)) scopes_.back().insert(name);
         for (const auto& s : body) {
             if (s) s->accept(*this);
         }

@@ -285,6 +285,8 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     // like a `var` the callee declared.
     auto outerVarNames = std::move(functionVarNames_);
     functionVarNames_.clear();
+    auto outerPendingParams = std::move(pendingParams_);
+    pendingParams_.clear();
 
     // A `FunctionDecl` site is always the ordinary form — there is no syntax
     // for a declaration that is a method or an arrow — so only the expression
@@ -325,6 +327,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     functionEnvBase_ = outerEnvBase;
     functionEnvScope_ = outerEnvScope;
     functionVarNames_ = std::move(outerVarNames);
+    pendingParams_ = std::move(outerPendingParams);
     if (!bodyOk) {
         if (envScopes_.size() > outerEnvDepth) envScopes_.resize(outerEnvDepth);
         return std::nullopt;

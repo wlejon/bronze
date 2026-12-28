@@ -224,6 +224,10 @@ private:
     bool writesGlobalObject(const std::string& name) const;
     Value emitSloppyThis(Value received, il::Function& ilFn);
     std::vector<std::string> functionVarNames_;
+    // While a parameter list is being bound: its names no value has reached
+    // yet, which a default reads as in their dead zone (`(a = b, b)`).
+    std::unordered_set<std::string> pendingParams_;
+    Value emitPendingParamRead(const std::string& name, Span span, il::Function& ilFn);
     std::unordered_set<std::string> warnedUnresolved_;
 
     // --- lower_util.cpp: key constants, blocks, coercions, truthiness ---
@@ -366,8 +370,9 @@ private:
     static Span nameSpan(const ast::Expr& e);
     std::optional<Value> lowerDestructuringAssign(const ast::DestructuringAssign* node,
                                                   il::Function& ilFn);
-    bool lowerParamBindings(const std::vector<ast::Param>& params, uint32_t paramBase,
-                            il::Function& ilFn);
+    bool lowerParamBindings(const std::vector<ast::Param>& params,
+                            const std::vector<ast::StmtPtr>& body, uint32_t paramBase, il::Function& ilFn);
+    bool bindParams(const std::vector<ast::Param>& params, uint32_t paramBase, il::Function& ilFn);
     static void applyParamShape(const std::vector<ast::Param>& params, il::Function& fn);
     // A counted function that forwards its arguments gets `__fwd<i>`
     // parameters up to il::Function::kForwardedArguments (il.h).

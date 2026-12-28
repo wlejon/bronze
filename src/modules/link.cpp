@@ -138,11 +138,12 @@ bool Linker::synthesizePicker(uint16_t owner, const ModuleInfo::DynPicker& picke
         src += "[\"" + quoted + "\", " + placeholder + "]";
     }
     src += "]);\n";
-    // `String(s)` and not `s`: 16.2.1.8 ToString()s the specifier before it
-    // resolves anything, so `import({ toString() { return './a.js'; } })` finds
-    // the module a browser would.
+    // ToString of the specifier comes before anything is resolved (13.3.10.1),
+    // so `import({ toString() { return './a.js'; } })` finds the module a
+    // browser would; what it throws is the promise's reason.
     src += "function " + fn + "(s) {\n";
-    src += "    const k = String(s);\n";
+    src += "    let k;\n";
+    src += "    try { k = `${s}`; } catch (e) { return Promise.reject(e); }\n";
     src += "    if (" + fn + "_t.has(k)) return Promise.resolve(" + fn + "_t.get(k));\n";
     src += "    return Promise.reject(new TypeError(\"Cannot resolve module \" + k));\n";
     src += "}\n";

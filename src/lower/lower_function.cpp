@@ -177,7 +177,7 @@ bool Lowerer::lowerBodyWithPlan(const std::vector<ast::Param>& params,
         argumentsBinding_ = activeVarMap_.at("arguments");
     }
 
-    if (!lowerParamBindings(params, paramBase, ilFn)) return false;
+    if (!lowerParamBindings(params, body, paramBase, ilFn)) return false;
 
     const auto allHoistedVars = ast::getHoistedVarDeclarations(body);
     for (const auto& varName : allHoistedVars) {

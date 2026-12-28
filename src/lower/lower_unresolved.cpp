@@ -33,7 +33,7 @@ namespace bronze::lower {
 // one file is what stops them drifting into disagreement about what "free"
 // means.
 bool Lowerer::resolvesName(const std::string& name) const {
-    if (activeVarMap_.contains(name)) return true;
+    if (activeVarMap_.contains(name) || pendingParams_.contains(name)) return true;
     // The three global value properties lowering folds to constants. They are
     // resolvable names, not provided globals, because nothing looks them up.
     if (name == "NaN" || name == "Infinity" || name == "undefined") return true;
