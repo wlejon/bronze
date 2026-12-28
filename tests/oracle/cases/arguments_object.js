@@ -27,12 +27,8 @@
 //    real arguments object is a hard error naming the gap
 //    (`cases/blocked/arguments_callee`).
 //
-// The writes below are pinned against CreateUnmappedArgumentsObject, the
-// UNMAPPED object: writing `arguments[0]` does not write the parameter. bronze
-// builds that object always, where a spec engine builds the mapped one (10.2.11
-// step 21) for a non-strict function with a simple parameter list. That is a
-// deliberate divergence — and this file pins the unmapped answer the spec
-// defines for it.
+// A write to `arguments[0]` in a sloppy function writes the parameter too
+// (arguments_mapped.js), and in a strict one does not.
 
 function count() {
   return arguments.length;
@@ -76,6 +72,7 @@ function withRest(a, ...rest) {
 console.log(withRest(1), withRest(1, 2), withRest(1, 2, 3));
 
 function unmapped(a) {
+  "use strict";
   arguments[0] = "written";
   return a + "/" + arguments[0];
 }

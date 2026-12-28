@@ -496,9 +496,10 @@ uint64_t bronze_rest_args(uint32_t argc, const uint64_t* argv, uint32_t first) {
 // passed, in order. Built by the call wrapper for the same reason the rest
 // array is — it is the only code that can see the real argument count.
 //
-// UNMAPPED, and an ordinary array: writing `arguments[0]` does not write the
-// parameter, and `Array.isArray(arguments)` answers true where a spec engine
-// answers false. Both are deliberate divergences.
+// An ordinary array, so `Array.isArray(arguments)` answers true where a spec
+// engine answers false: a deliberate divergence. A sloppy function that could
+// tell its elements from its parameters copies between the two itself
+// (parse/mapped_arguments.h).
 //
 // `callee` is the one own property the array is given, and it is what tells an
 // arguments object apart from every other array — which is why the answer is a

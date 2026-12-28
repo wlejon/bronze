@@ -6,6 +6,7 @@
 #include "ast/assigned.h"
 #include "ast/ast.h"
 #include "ast/queries.h"
+#include "parse/mapped_arguments.h"
 #include "parse/parser.h"
 #include "parse/parser_ts_rewrite.h"
 #include "parse/rebindable.h"
@@ -154,6 +155,7 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
     // (TypeScript merges declarations, by rules its own compiler checks.)
     const bool namesAreOpen = classicScript_ || withOrdinal_ > 0 || callsEval_ || evalCode_;
     if (!typescript_ && !checkRedeclarations(*mod, moduleCode_, namesAreOpen, diags_)) return nullptr;
+    if (!typescript_) linkArgumentsToParameters(*mod);
     if (bindsUndefined_ && !ts_rewrite::bindUndefinedReferences(mod->body, diags_)) return nullptr;
     mod->classicScript = classicScript_;
     mod->evalCode = evalCode_;
