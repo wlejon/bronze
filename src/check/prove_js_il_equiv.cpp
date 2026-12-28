@@ -6,6 +6,7 @@
 #include "check/prove_equiv_heap.h"
 #include "check/prove_equiv_sym.h"
 #include "check/prove_js_il_ast_exec.h"
+#include "check/prove_js_il_find.h"
 #include "check/prove_typed_array.h"
 #include "lex/lexer.h"
 #include "parse/parser.h"
@@ -87,7 +88,7 @@ struct BuiltJsIlQuery {
 };
 
 BuiltJsIlQuery buildJsToIlQuery(const ast::Module* astMod,
-                                const ast::FunctionDecl& astFn,
+                                const js_il_detail::JsFunction& astFn,
                                 const il::Module& ilMod,
                                 const il::Function& ilFn,
                                 const CertifiedIlTvOptions& opts) {
@@ -124,10 +125,10 @@ BuiltJsIlQuery buildJsToIlQuery(const ast::Module* astMod,
             return q;
         }
     }
-    if (astFn.params.size() != nParams) {
+    if (astFn.params->size() != nParams) {
         q.earlyStatus = BrassEquivStatus::Counterexample;
         q.earlyDiag = "JS AST parameter count differs from Bronze IL callerParamCount (" +
-                      std::to_string(astFn.params.size()) + " vs " + std::to_string(nParams) + ")";
+                      std::to_string(astFn.params->size()) + " vs " + std::to_string(nParams) + ")";
         return q;
     }
 
@@ -153,6 +154,7 @@ BuiltJsIlQuery buildJsToIlQuery(const ast::Module* astMod,
     CertifiedTaState astTa = initTa;
     js_il_detail::JsAstSymExec astExec(q.ctx, opts.floatMode, opts.loopUnrollBound);
     astExec.setTopLevelModule(astMod);
+    if (astMod && astFn.nested) astExec.setInnerBindings(js_il_detail::innerBindings(*astMod));
     if (hasTa) astExec.setTypedArrayState(&astTa);
     if (!astExec.executeFunction(astFn, argNodes, reason)) {
         q.earlyStatus = BrassEquivStatus::Unsupported;
@@ -269,39 +271,12 @@ std::string formatJsIlCex(const il::Function& fn, const BuiltJsIlQuery& q, const
     return d.str();
 }
 
-const ast::FunctionDecl* findAstFnForIl(const ast::Module& astMod,
-                                        const il::Function& ilFn,
-                                        std::string& errOut) {
-    // Require unique exact match on `ilFn.name` so nested functions (which have
-    // mangled `ilFn.name` even when `displayName` matches a top-level function)
-    // and duplicate top-level declarations never silently mismatch.
-    const ast::FunctionDecl* match = nullptr;
-    size_t count = 0;
-    for (const auto& stmt : astMod.body) {
-        if (const auto* fd = ast::exactAs<const ast::FunctionDecl*>(stmt.get())) {
-            if (fd->name == ilFn.name) {
-                match = fd;
-                ++count;
-            }
-        }
-    }
-    if (count == 0) {
-        errOut = "no top-level JS FunctionDecl matching '" + ilFn.name + "'";
-        return nullptr;
-    }
-    if (count > 1) {
-        errOut = "ambiguous duplicate top-level JS FunctionDecl '" + ilFn.name + "'";
-        return nullptr;
-    }
-    return match;
-}
-
 }  // namespace
 
 CertifiedMirEquivResult proveJsToIlEquivCertified(
     const ast::FunctionDecl& astFn, const il::Module& ilMod,
     const il::Function& ilFn, const CertifiedIlTvOptions& opts) {
-    BuiltJsIlQuery q = buildJsToIlQuery(nullptr, astFn, ilMod, ilFn, opts);
+    BuiltJsIlQuery q = buildJsToIlQuery(nullptr, js_il_detail::jsFunctionOf(astFn), ilMod, ilFn, opts);
     if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
         CertifiedMirEquivResult res;
         res.equiv = {q.earlyStatus, {}, q.earlyDiag};
@@ -317,7 +292,7 @@ bool verifyJsToIlCertificate(
     const ast::FunctionDecl& astFn, const il::Module& ilMod,
     const il::Function& ilFn, const CertifiedMirEquivResult& cert,
     const CertifiedIlTvOptions& opts, std::string* errOut) {
-    BuiltJsIlQuery q = buildJsToIlQuery(nullptr, astFn, ilMod, ilFn, opts);
+    BuiltJsIlQuery q = buildJsToIlQuery(nullptr, js_il_detail::jsFunctionOf(astFn), ilMod, ilFn, opts);
     if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
         return fail_cert(errOut, "failed to re-derive JS->IL query: " + q.earlyDiag);
     }
@@ -345,13 +320,13 @@ CertifiedMirEquivResult proveJsSourceToIlEquivCertified(
         return res;
     }
     std::string findErr;
-    const ast::FunctionDecl* astFn = findAstFnForIl(*astMod, ilFn, findErr);
-    if (!astFn) {
+    js_il_detail::JsFunction astFn;
+    if (!js_il_detail::findJsFunction(*astMod, ilFn, astFn, findErr)) {
         CertifiedMirEquivResult res;
         res.equiv = {BrassEquivStatus::Unsupported, {}, findErr};
         return res;
     }
-    BuiltJsIlQuery q = buildJsToIlQuery(astMod.get(), *astFn, ilMod, ilFn, opts);
+    BuiltJsIlQuery q = buildJsToIlQuery(astMod.get(), astFn, ilMod, ilFn, opts);
     if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
         CertifiedMirEquivResult res;
         res.equiv = {q.earlyStatus, {}, q.earlyDiag};
@@ -359,7 +334,7 @@ CertifiedMirEquivResult proveJsSourceToIlEquivCertified(
         return res;
     }
     return solve_vc_list_certified_result(
-        q.ctx, buildJsIlVcs(q), "JS AST == Bronze IL @" + astFn->name, toBrassOpts(opts),
+        q.ctx, buildJsIlVcs(q), "JS AST == Bronze IL @" + astFn.name, toBrassOpts(opts),
         [&](const std::vector<uint64_t>& model) { return formatJsIlCex(ilFn, q, model); });
 }
 
@@ -375,14 +350,14 @@ bool verifyJsSourceToIlCertificate(
     auto astMod = Parser(std::move(tokens), diags).parseModule("<js_il_tv.js>");
     if (diags.hasErrors() || !astMod) return fail_cert(errOut, "JS parse error: " + diags.render(buf));
     std::string findErr;
-    const ast::FunctionDecl* astFn = findAstFnForIl(*astMod, ilFn, findErr);
-    if (!astFn) return fail_cert(errOut, findErr);
-    BuiltJsIlQuery q = buildJsToIlQuery(astMod.get(), *astFn, ilMod, ilFn, opts);
+    js_il_detail::JsFunction astFn;
+    if (!js_il_detail::findJsFunction(*astMod, ilFn, astFn, findErr)) return fail_cert(errOut, findErr);
+    BuiltJsIlQuery q = buildJsToIlQuery(astMod.get(), astFn, ilMod, ilFn, opts);
     if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
         return fail_cert(errOut, "failed to re-derive JS->IL query: " + q.earlyDiag);
     }
     return verify_vc_list_result_zero_sat(
-        q.ctx, buildJsIlVcs(q), "JS AST == Bronze IL @" + astFn->name,
+        q.ctx, buildJsIlVcs(q), "JS AST == Bronze IL @" + astFn.name,
         cert, toBrassOpts(opts), errOut);
 }
 

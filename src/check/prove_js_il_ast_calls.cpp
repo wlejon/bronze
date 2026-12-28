@@ -98,6 +98,11 @@ bool JsAstSymExec::checkNoHoistedDecls(const std::vector<ast::StmtPtr>& stmts,
     return true;
 }
 
+void JsAstSymExec::setInnerBindings(const InnerBindings& inner) {
+    shadowedTopLevel_.insert(inner.names.begin(), inner.names.end());
+    if (inner.mentionsEval) topLevelMayMutateGlobals_ = true;
+}
+
 bool JsAstSymExec::evalMathIntrinsic(const std::string& method,
                                      const std::vector<JsSymVal>& args,
                                      JsSymVal& out,

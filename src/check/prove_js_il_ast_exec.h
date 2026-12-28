@@ -10,6 +10,7 @@
 #include <verify/bv_solver.hpp>
 
 #include "ast/ast.h"
+#include "check/prove_js_il_find.h"
 #include "check/prove_typed_array.h"
 
 namespace bronze::check::js_il_detail {
@@ -40,11 +41,15 @@ public:
     /// resolved and top-level shadowing/mutations of `Math` or helpers fail closed.
     void setTopLevelModule(const ast::Module* mod);
 
+    /// Names a scope around the function may bind (innerBindings): none of them
+    /// is taken for a global or for a top-level helper.
+    void setInnerBindings(const InnerBindings& inner);
+
     /// Attach a certified TypedArray state so parameter TypedArrays support
     /// `.length`, indexed loads/stores, compound assignments, and `++`/`--`.
     void setTypedArrayState(CertifiedTaState* taState) noexcept { taState_ = taState; }
 
-    bool executeFunction(const ast::FunctionDecl& fn,
+    bool executeFunction(const JsFunction& fn,
                          const std::vector<brass::verify::BVNodeId>& argNodes,
                          std::string& err);
 
@@ -67,7 +72,7 @@ private:
     std::set<std::string> ambiguousTopLevelFns_;
     std::set<std::string> shadowedTopLevel_;
     bool topLevelMayMutateGlobals_ = false;
-    std::unordered_set<const ast::FunctionDecl*> activeCalls_;
+    std::unordered_set<const ast::Node*> activeCalls_;
     uint32_t callDepth_ = 0;
     CertifiedTaState* taState_ = nullptr;
     bool taError_ = false;

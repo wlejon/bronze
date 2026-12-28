@@ -34,7 +34,7 @@ JsAstSymExec::JsAstSymExec(BVContext& ctx, bool floatMode, uint32_t loopBound)
     exceeded_ = zero1_;
 }
 
-bool JsAstSymExec::executeFunction(const ast::FunctionDecl& fn,
+bool JsAstSymExec::executeFunction(const JsFunction& fn,
                                    const std::vector<BVNodeId>& argNodes,
                                    std::string& err) {
     if (!floatMode_) {
@@ -48,14 +48,14 @@ bool JsAstSymExec::executeFunction(const ast::FunctionDecl& fn,
     scopes_.clear();
     scopes_.push_back({});
     activeCalls_.clear();
-    activeCalls_.insert(&fn);
+    activeCalls_.insert(fn.node);
     callDepth_ = 0;
-    if (fn.params.size() != argNodes.size()) {
+    if (fn.params->size() != argNodes.size()) {
         err = "AST parameter count differs from IL parameter count";
         return false;
     }
-    for (size_t i = 0; i < fn.params.size(); ++i) {
-        const auto& p = fn.params[i];
+    for (size_t i = 0; i < fn.params->size(); ++i) {
+        const auto& p = (*fn.params)[i];
         if (p.isRest || p.pattern || p.defaultValue || p.name.empty()) {
             err = "destructuring, rest, or default parameters unsupported in JS->IL TV";
             return false;
@@ -74,14 +74,14 @@ bool JsAstSymExec::executeFunction(const ast::FunctionDecl& fn,
 
     // Reject any hoisted nested `function` or `var` declarations anywhere in the body
     // (including after an unconditional `return`), before pre-instantiating lexical TDZ slots.
-    if (!checkNoHoistedDecls(fn.body, err)) return false;
+    if (!checkNoHoistedDecls(*fn.body, err)) return false;
 
     // ECMA-262 §15.2.1: top-level lexical declarations share the function body scope
     // (cannot redeclare parameter names) and enter TDZ before any statement executes.
-    if (!preinstantiateStmts(fn.body, err)) return false;
+    if (!preinstantiateStmts(*fn.body, err)) return false;
 
     BVNodeId alive = one1_;
-    if (!execStmtList(fn.body, alive, nullptr, nullptr, err)) return false;
+    if (!execStmtList(*fn.body, alive, nullptr, nullptr, err)) return false;
     if (taError_) {
         err = taErrorMsg_;
         return false;

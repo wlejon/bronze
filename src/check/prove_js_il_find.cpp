@@ -1,0 +1,171 @@
+#include "check/prove_js_il_find.h"
+
+#include "abi/bronze_abi.h"
+#include "ast/queries.h"
+#include "ast/query_walk.h"
+
+namespace bronze::check::js_il_detail {
+
+namespace {
+
+JsFunction jsFunctionOf(const ast::FunctionExpr& fn) {
+    return {&fn, fn.name, &fn.params, &fn.body, fn.isAsync, fn.isGenerator, true};
+}
+
+// Every function node written over exactly [begin, end).
+class FunctionAtVisitor final : public ast::detail::IdentVisitor {
+public:
+    using IdentVisitor::visit;
+    FunctionAtVisitor(uint32_t begin, uint32_t end) : begin_(begin), end_(end) {}
+
+    std::vector<JsFunction> found;
+    bool classConstructor = false;
+
+    void mention(const std::string&) override {}
+    bool cacheableIdentWalk() const noexcept override { return false; }
+
+    void visit(const ast::FunctionExpr& f) override {
+        if (at(f)) {
+            classConstructor |= f.kind == ast::FunctionKind::ClassConstructor;
+            found.push_back(jsFunctionOf(f));
+        }
+        IdentVisitor::visit(f);
+    }
+    void visit(const ast::FunctionDecl& f) override {
+        if (at(f)) {
+            found.push_back(js_il_detail::jsFunctionOf(f));
+            found.back().nested = true;
+        }
+        IdentVisitor::visit(f);
+    }
+    void visit(const ast::ClassDecl& c) override {
+        classConstructor |= at(c);
+        IdentVisitor::visit(c);
+    }
+    void visit(const ast::ClassExpr& c) override {
+        classConstructor |= at(c);
+        IdentVisitor::visit(c);
+    }
+
+private:
+    bool at(const ast::Node& n) const { return n.span.begin == begin_ && n.span.end == end_; }
+    uint32_t begin_;
+    uint32_t end_;
+};
+
+class BindingVisitor final : public ast::detail::IdentVisitor {
+public:
+    using IdentVisitor::visit;
+    InnerBindings out;
+
+    void mention(const std::string& name) override { out.mentionsEval |= name == "eval"; }
+    bool cacheableIdentWalk() const noexcept override { return false; }
+
+    void bind(const std::string& name) {
+        if (!name.empty()) out.names.insert(name);
+    }
+    void bind(const ast::PatternPtr& pattern) {
+        if (!pattern) return;
+        for (const auto& n : ast::patternBoundNames(*pattern)) out.names.insert(n);
+    }
+    void bind(const std::vector<ast::Param>& params) {
+        for (const auto& p : params) {
+            bind(p.name);
+            bind(p.pattern);
+        }
+    }
+
+    void visit(const ast::FunctionExpr& f) override {
+        bind(f.name);
+        bind(f.params);
+        IdentVisitor::visit(f);
+    }
+    void visit(const ast::FunctionDecl& f) override {
+        bind(f.name);
+        bind(f.params);
+        IdentVisitor::visit(f);
+    }
+    void visit(const ast::ClassDecl& c) override {
+        bind(c.name);
+        IdentVisitor::visit(c);
+    }
+    void visit(const ast::ClassExpr& c) override {
+        bind(c.name);
+        IdentVisitor::visit(c);
+    }
+    void visit(const ast::VarDecl& v) override {
+        bind(v.name);
+        bind(v.pattern);
+        IdentVisitor::visit(v);
+    }
+    void visit(const ast::ForInStmt& n) override {
+        bind(n.name);
+        bind(n.pattern);
+        IdentVisitor::visit(n);
+    }
+    void visit(const ast::ForOfStmt& n) override {
+        bind(n.name);
+        bind(n.pattern);
+        IdentVisitor::visit(n);
+    }
+    void visit(const ast::TryStmt& n) override {
+        bind(n.catchName);
+        bind(n.catchPattern);
+        IdentVisitor::visit(n);
+    }
+};
+
+}  // namespace
+
+JsFunction jsFunctionOf(const ast::FunctionDecl& decl) {
+    return {&decl, decl.name, &decl.params, &decl.body, decl.isAsync, decl.isGenerator, false};
+}
+
+bool findJsFunction(const ast::Module& mod, const il::Function& ilFn,
+                    JsFunction& out, std::string& err) {
+    const std::string& shown = ilFn.displayName.empty() ? ilFn.name : ilFn.displayName;
+    if (ilFn.sourceEnd == 0) {
+        err = "no source text recorded for '" + shown + "'";
+        return false;
+    }
+    if (ilFn.isEntryPoint || (ilFn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) {
+        err = "'" + shown + "' is the module's top-level code, not a function";
+        return false;
+    }
+    FunctionAtVisitor at(ilFn.sourceBegin, ilFn.sourceEnd);
+    for (const auto& stmt : mod.body) {
+        if (stmt) stmt->accept(at);
+    }
+    if (at.classConstructor) {
+        err = "class constructor '" + shown + "' unsupported in JS->IL TV";
+        return false;
+    }
+    if (at.found.size() != 1) {
+        err = (at.found.empty() ? "no JS function" : "more than one JS function") +
+              std::string(" at the source text of '") + shown + "'";
+        return false;
+    }
+    out = at.found.front();
+    for (const auto& stmt : mod.body) {
+        if (stmt.get() == out.node) out.nested = false;
+    }
+    return true;
+}
+
+InnerBindings innerBindings(const ast::Module& mod) {
+    BindingVisitor v;
+    for (const auto& stmt : mod.body) {
+        if (!stmt) continue;
+        // A top-level declaration's name is the module's; what its parameters
+        // and body bind is not.
+        if (const auto* fd = ast::exactAs<const ast::FunctionDecl*>(stmt.get())) {
+            v.bind(fd->params);
+            v.walkFunctionIdent(fd->params, fd->body);
+        } else {
+            stmt->accept(v);
+        }
+    }
+    return std::move(v.out);
+}
+
+}  // namespace bronze::check::js_il_detail

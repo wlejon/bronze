@@ -40,8 +40,10 @@ bool verifyJsToIlCertificate(
     const CertifiedIlTvOptions& opts = {},
     std::string* errOut = nullptr);
 
-/// Convenience wrapper: parses `jsSource`, locates the top-level `FunctionDecl`
-/// matching `ilFn`, and runs `proveJsToIlEquivCertified`.
+/// Convenience wrapper: parses `jsSource`, finds the function `ilFn` was lowered
+/// from by its source text (a declaration at any depth, an arrow, a method, an
+/// accessor; js_il_detail::findJsFunction), and runs
+/// `proveJsToIlEquivCertified`.
 brass::verify::CertifiedMirEquivResult proveJsSourceToIlEquivCertified(
     std::string_view jsSource,
     const il::Module& ilMod,

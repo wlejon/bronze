@@ -27,6 +27,7 @@ bronze_add_module(check
         prove_js_il_ast_calls.cpp
         prove_js_il_ast_exec.cpp
         prove_js_il_equiv.cpp
+        prove_js_il_find.cpp
         prove_typed_array.cpp
         prove_typed_array_il.cpp
         prove_typed_array_validate.cpp
@@ -62,6 +63,7 @@ bronze_add_module(check
         check_foundation_advanced_tests.cpp
         il_verifier_tests.cpp
         js_il_and_audit_tests.cpp
+        js_il_nested_tests.cpp
         opt_diff_tests.cpp
         solve_guard_tests.cpp
 )
