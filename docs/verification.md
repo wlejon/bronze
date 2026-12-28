@@ -106,11 +106,30 @@ ToPrimitive, by which every operator converts an object, is proven apart (`prove
 
 Taken as given:
 
-- The conversions and content compares themselves: `rtToNumber`, `rtStringToBigInt`, the BigInt compares, `StringHeader::equals` and `lessThan`. The proofs treat each as a function of its operand, the same one on both sides, so they show that the right one is asked at the right time, not that its answer is right.
-- The arithmetic itself, treated the same way: that of BigInts, two texts joined, the text of a number, `**`, `%` of two Numbers that are not both integers, and `+ - * /` of two Numbers neither of which is a constant. A processor makes no NaN but the canonical one, of either sign, and hands on those it is given.
+- What a conversion, a comparison of contents or an operation on BigInts answers. These proofs treat each as a function of its operands, the same one on both sides, so they show that the right one is asked at the right time. That its answer is right is the next section's.
+- `+ - * /` of two Numbers neither of which is a constant, which are the processor's; the text that two joined make; `**` of Numbers where the exact answer is no Number, which the standard leaves to the implementation. A processor makes no NaN but the canonical one, of either sign, and hands on those it is given.
 - That an exception raised in a call comes out at the landing pad its `invoke` names. The machine code's unwind tables say so; brass tests them, through compiled frames, the runtime's and a host's, in both directions (`test_exception_dispatch`, `test_exception_native_boundary`, `test_jit_unwind`).
 - Two strings of one text have one length and one hash, and are one string if both are interned; the first units of two strings order them where they differ, and their lengths where one string is a single unit; the sign and the limb count of a BigInt say how it stands to 0; BigInts longer than 4 limbs are ordered by the loop that orders the shorter ones; heap addresses are multiples of 8; no hole reaches an operator; the garbage collector moves nothing the roots do not follow.
 - The transcription of the standard, the C++ compiler, and the machine code brass makes of the IR (which has proofs of its own).
+
+## The Arithmetic of BigInts, and the Conversions
+
+**Proven.** `runtime/limbs.h` and `runtime/signed_limbs.h` hold the algorithms by which BigInts are added, subtracted, multiplied, divided, shifted and combined bit by bit, as templates over the world that supplies the limbs. The runtime runs them over machine words. `prove_limbs.h` runs the same source over integers known only by what each operation promises (`limb_world.h`: `addCarry(a, b, carry)` is a limb and a carry whose sum is `a + b + carry`), and shows for every value of every limb that what comes out, read as one number, is the sum, the difference, the product, the quotient and a remainder less than the divisor, `floor(a / 2^s)`, or the number whose two's complement the operator's bits make. Every way through an algorithm is taken: a question that what is known does not settle is answered each way, one run for each.
+
+- An equality holds where two polynomials in the limbs and B = 2^64 are the same. An inequality holds where its opposite cannot be true together with what is known (`integer_facts.h`): a sum of those facts, each times a whole number that is not negative, comes to a negative constant. The factors are searched for in floating point, and the sum is then worked out in integers, so a wrong guess proves nothing.
+- The sizes are up to 17 limbs (1,088 bits) for the magnitudes, and up to 5 for sums with a sign and shifts, 4 for the bitwise operators. A loop does the same for each limb, and longer numbers run the same loops.
+- Division is Knuth's, one digit proven apart from the loop that uses it. The remainders with ways of their own are proven too: by one limb, by Barrett's inverse for divisors of 2 to 4 limbs, and by 2^256 - c and 2^255 - c.
+- `limb_proof_tests.cpp` also gives the proofs wrong algorithms, which they refuse, and compares each operation of a machine word with digits of 16 bits worked out by hand.
+
+**Checked.** The rest is held to its definition, worked out exactly in integers by the arithmetic above, over every exponent and the patterns of bits where rounding, carrying and signs change (`runtime/conversion_tests.cpp`, `runtime/numeric_text_tests.cpp`):
+
+- a Number's BigInt, a BigInt's nearest Number with ties to even, and how a BigInt stands to a Number;
+- the text of a BigInt in every radix, and back; which text is a number (proven, for text of any length), which Number it is, and that a Number's text has the fewest digits that read back as it, and of those the closest;
+- the signs of `*`, `/` and `%` of BigInts, `**` of BigInts, `BigInt.asIntN` and `BigInt.asUintN`;
+- `%` of Numbers, and `**` of Numbers in each case the standard names and where the power is a Number;
+- two strings equal, one before the other, and equal ones of one hash, whether they are held in bytes or in units of 16 bits.
+
+A BigInt has at most 2^24 bits; what would be longer is a RangeError.
 
 ## Reading a Property Is the Standard's
 

@@ -152,6 +152,10 @@ private:
     size_t cap_ = kInline;
 };
 
+namespace limbs {
+enum class BitOp : uint8_t;
+}
+
 class BigNum {
 public:
     // The largest magnitude this core will build, in bits. It exists so that
@@ -226,7 +230,7 @@ public:
 
     // 21.2.2.1 BigInt.asIntN / 21.2.2.2 BigInt.asUintN: the value modulo
     // 2^bits, read as signed or as unsigned. `bits` of 0 is 0n for both.
-    static BigNum asIntN(uint64_t bits, const BigNum& a, BigNumError& err);
+    static BigNum asIntN(uint64_t bits, const BigNum& a);
     static BigNum asUintN(uint64_t bits, const BigNum& a, BigNumError& err);
 
     // Digits in `radix` (2..36), with an optional leading `+`/`-` only when
@@ -245,22 +249,16 @@ private:
     void trim() noexcept;
     // |a| ? |b| as -1/0/1.
     static int compareMagnitude(const BigLimbs& a, const BigLimbs& b) noexcept;
-    static BigLimbs addMagnitude(const BigLimbs& a, const BigLimbs& b);
-    // |a| - |b|, which the caller must already know is non-negative.
-    static BigLimbs subMagnitude(const BigLimbs& a, const BigLimbs& b);
     static BigLimbs mulMagnitude(const BigLimbs& a, const BigLimbs& b);
     // Knuth 4.3.1 algorithm D, and the single-limb short division beside it.
     static void divmodMagnitude(const BigLimbs& a, const BigLimbs& b,
                                 BigLimbs* quotient, BigLimbs* remainder);
     static BigLimbs shiftLeftBits(const BigLimbs& a, uint64_t bits);
-    // The magnitude shifted right, with `lostBits` set when anything nonzero
-    // fell off the bottom — which is what an arithmetic shift of a NEGATIVE
-    // value needs in order to round toward negative infinity.
-    static BigLimbs shiftRightBits(const BigLimbs& a, uint64_t bits, bool& lostBits);
-    // The two's-complement limbs of this value in exactly `count` limbs.
-    BigLimbs twosComplement(size_t count) const;
-    // The inverse, given the sign the caller derived from the operator.
-    static BigNum fromTwosComplement(BigLimbs limbs, bool negative);
+    // floor(a / 2^bits).
+    static BigNum shiftRightBits(const BigNum& a, uint64_t bits);
+    static BigNum bitwise(limbs::BitOp op, const BigNum& a, const BigNum& b);
+    // What is left of `a` by 2^bits, at least 0.
+    static BigNum modPowerOfTwo(const BigNum& a, uint64_t bits);
 
     bool negative_ = false;
     BigLimbs mag_;

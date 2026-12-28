@@ -32,6 +32,10 @@ bronze_add_module(check
         prove_property_write.cpp
         prove_property_write_mir.cpp
         question_form.cpp
+        integer_facts.cpp
+        limb_world.cpp
+        prove_limbs.cpp
+        prove_signed_limbs.cpp
         prove_to_primitive.cpp
         prove_il_mir_equiv.cpp
         prove_js_il_ast_calls.cpp
@@ -74,6 +78,7 @@ bronze_add_module(check
         il_verifier_tests.cpp
         js_il_and_audit_tests.cpp
         js_il_nested_tests.cpp
+        limb_proof_tests.cpp
         opt_diff_tests.cpp
         solve_guard_tests.cpp
 )

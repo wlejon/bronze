@@ -83,18 +83,14 @@ BRONZE_BIGINT_NOINLINE Value rtMakeBigIntFromLimbs8(uint64_t l0, uint64_t l1, ui
 
 namespace {
 
-using bigint_detail::cmpMag;
 using bigint_detail::fastDivModSmall;
 using bigint_detail::kFastLimbs;
 using bigint_detail::makeBigInt4;
 using bigint_detail::makeBigInt5;
 using bigint_detail::makeBigInt8;
 using bigint_detail::makeBigIntZero;
-using bigint_detail::mul64;
 using bigint_detail::rtMakeBigIntFromLimbs;
-using bigint_detail::shiftLeftSmall;
-using bigint_detail::shiftRightSmall;
-using bigint_detail::subMag;
+using limbs::Machine;
 
 // The message every mixing failure shares. One string, because a program that
 // catches one of these catches all of them and the text is what it reads.
@@ -106,30 +102,15 @@ constexpr const char* kMixed = "Cannot mix BigInt and other types, use explicit 
 #define BRONZE_NOINLINE
 #endif
 
-inline size_t addMag(const uint64_t* a, size_t an, const uint64_t* b, size_t bn, uint64_t* out) noexcept {
-    const size_t maxLen = std::max(an, bn);
-    uint64_t carry = 0;
-    for (size_t i = 0; i < maxLen; ++i) {
-        const uint64_t av = i < an ? a[i] : 0;
-        const uint64_t bv = i < bn ? b[i] : 0;
-#if defined(__SIZEOF_INT128__)
-        const unsigned __int128 sum = static_cast<unsigned __int128>(av) + bv + carry;
-        out[i] = static_cast<uint64_t>(sum);
-        carry = static_cast<uint64_t>(sum >> 64);
-#else
-        const uint64_t s1 = av + bv;
-        const uint64_t c1 = s1 < av ? 1ULL : 0ULL;
-        const uint64_t s2 = s1 + carry;
-        const uint64_t c2 = s2 < s1 ? 1ULL : 0ULL;
-        out[i] = s2;
-        carry = c1 | c2;
-#endif
-    }
-    if (carry) {
-        out[maxLen] = carry;
-        return maxLen + 1;
-    }
-    return maxLen;
+// a[0..an) of up to four limbs, with zeros above them.
+struct Four {
+    uint64_t limb[4];
+    Four(const uint64_t* a, size_t an) noexcept
+        : limb{an > 0 ? a[0] : 0, an > 1 ? a[1] : 0, an > 2 ? a[2] : 0, an > 3 ? a[3] : 0} {}
+};
+
+limbs::BitOp bitOpOf(BigIntOp op) noexcept {
+    return op == BigIntOp::BitAnd ? limbs::BitOp::And : op == BigIntOp::BitOr ? limbs::BitOp::Or : limbs::BitOp::Xor;
 }
 
 BRONZE_NOINLINE bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, Value& out) {
@@ -154,58 +135,12 @@ BRONZE_NOINLINE bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, V
                 out = right;
                 return true;
             }
-#if defined(__SIZEOF_INT128__)
-            if (an == 4 && bn == 4) {
-                if (aneg == effBneg) {
-                    uint64_t buf[5];
-                    unsigned __int128 s = static_cast<unsigned __int128>(a[0]) + b[0];
-                    buf[0] = static_cast<uint64_t>(s);
-                    s = static_cast<unsigned __int128>(a[1]) + b[1] + (s >> 64);
-                    buf[1] = static_cast<uint64_t>(s);
-                    s = static_cast<unsigned __int128>(a[2]) + b[2] + (s >> 64);
-                    buf[2] = static_cast<uint64_t>(s);
-                    s = static_cast<unsigned __int128>(a[3]) + b[3] + (s >> 64);
-                    buf[3] = static_cast<uint64_t>(s);
-                    buf[4] = static_cast<uint64_t>(s >> 64);
-                    out = rtMakeBigIntFromLimbs(buf, buf[4] ? 5 : 4, aneg);
-                    return true;
-                }
-                const int c = cmpMag(a, 4, b, 4);
-                if (c == 0) {
-                    out = rtMakeBigIntFromLimbs(nullptr, 0, false);
-                    return true;
-                }
-                const uint64_t* hi = (c > 0) ? a : b;
-                const uint64_t* lo = (c > 0) ? b : a;
-                uint64_t buf[4];
-                unsigned __int128 d = static_cast<unsigned __int128>(hi[0]) - lo[0];
-                buf[0] = static_cast<uint64_t>(d);
-                d = static_cast<unsigned __int128>(hi[1]) - lo[1] - (d >> 127);
-                buf[1] = static_cast<uint64_t>(d);
-                d = static_cast<unsigned __int128>(hi[2]) - lo[2] - (d >> 127);
-                buf[2] = static_cast<uint64_t>(d);
-                buf[3] = hi[3] - lo[3] - static_cast<uint64_t>(d >> 127);
-                out = rtMakeBigIntFromLimbs(buf, 4, c > 0 ? aneg : effBneg);
-                return true;
-            }
-#endif
             if (an > kFastLimbs || bn > kFastLimbs) return false;
+            Machine w;
             uint64_t buf[kFastLimbs + 1];
-            if (aneg == effBneg) {
-                const size_t n = addMag(a, an, b, bn, buf);
-                out = rtMakeBigIntFromLimbs(buf, n, aneg);
-            } else {
-                const int c = cmpMag(a, an, b, bn);
-                if (c == 0) {
-                    out = rtMakeBigIntFromLimbs(nullptr, 0, false);
-                } else if (c > 0) {
-                    const size_t n = subMag(a, an, b, bn, buf);
-                    out = rtMakeBigIntFromLimbs(buf, n, aneg);
-                } else {
-                    const size_t n = subMag(b, bn, a, an, buf);
-                    out = rtMakeBigIntFromLimbs(buf, n, effBneg);
-                }
-            }
+            bool neg;
+            const size_t n = limbs::addSigned(w, a, an, aneg, b, bn, effBneg, buf, neg);
+            out = rtMakeBigIntFromLimbs(buf, n, neg);
             return true;
         }
         case BigIntOp::Mul: {
@@ -213,78 +148,10 @@ BRONZE_NOINLINE bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, V
                 out = rtMakeBigIntFromLimbs(nullptr, 0, false);
                 return true;
             }
-            if (an == 4 && bn == 4) {
-#if defined(__SIZEOF_INT128__)
-                uint64_t prod[8];
-                {
-                    const unsigned __int128 a0 = a[0];
-                    unsigned __int128 carry = a0 * b[0];
-                    prod[0] = static_cast<uint64_t>(carry);
-                    carry = a0 * b[1] + (carry >> 64);
-                    prod[1] = static_cast<uint64_t>(carry);
-                    carry = a0 * b[2] + (carry >> 64);
-                    prod[2] = static_cast<uint64_t>(carry);
-                    carry = a0 * b[3] + (carry >> 64);
-                    prod[3] = static_cast<uint64_t>(carry);
-                    prod[4] = static_cast<uint64_t>(carry >> 64);
-                }
-                for (size_t i = 1; i < 4; ++i) {
-                    const unsigned __int128 ai = a[i];
-                    unsigned __int128 carry = ai * b[0] + prod[i];
-                    prod[i] = static_cast<uint64_t>(carry);
-                    carry = ai * b[1] + prod[i + 1] + (carry >> 64);
-                    prod[i + 1] = static_cast<uint64_t>(carry);
-                    carry = ai * b[2] + prod[i + 2] + (carry >> 64);
-                    prod[i + 2] = static_cast<uint64_t>(carry);
-                    carry = ai * b[3] + prod[i + 3] + (carry >> 64);
-                    prod[i + 3] = static_cast<uint64_t>(carry);
-                    prod[i + 4] = static_cast<uint64_t>(carry >> 64);
-                }
-                out = rtMakeBigIntFromLimbs(prod, 8, aneg != bneg);
-                return true;
-#endif
-            }
             if (an + bn > kFastLimbs) return false;
             uint64_t prod[kFastLimbs];
-            {
-                uint64_t carry = 0;
-                const uint64_t a0 = a[0];
-                for (size_t j = 0; j < bn; ++j) {
-                    uint64_t hi = 0, lo = 0;
-                    mul64(a0, b[j], hi, lo);
-#if defined(__SIZEOF_INT128__)
-                    const unsigned __int128 sum = static_cast<unsigned __int128>(lo) + carry;
-                    prod[j] = static_cast<uint64_t>(sum);
-                    carry = hi + static_cast<uint64_t>(sum >> 64);
-#else
-                    const uint64_t s = lo + carry;
-                    prod[j] = s;
-                    carry = hi + (s < lo ? 1ULL : 0ULL);
-#endif
-                }
-                prod[bn] = carry;
-            }
-            for (size_t i = 1; i < an; ++i) {
-                uint64_t carry = 0;
-                const uint64_t ai = a[i];
-                for (size_t j = 0; j < bn; ++j) {
-                    uint64_t hi = 0, lo = 0;
-                    mul64(ai, b[j], hi, lo);
-#if defined(__SIZEOF_INT128__)
-                    const unsigned __int128 sum = static_cast<unsigned __int128>(prod[i + j]) + lo + carry;
-                    prod[i + j] = static_cast<uint64_t>(sum);
-                    carry = hi + static_cast<uint64_t>(sum >> 64);
-#else
-                    const uint64_t s1 = prod[i + j] + lo;
-                    const uint64_t c1 = s1 < prod[i + j] ? 1ULL : 0ULL;
-                    const uint64_t s2 = s1 + carry;
-                    const uint64_t c2 = s2 < s1 ? 1ULL : 0ULL;
-                    prod[i + j] = s2;
-                    carry = hi + c1 + c2;
-#endif
-                }
-                prod[i + bn] = carry;
-            }
+            Machine w;
+            limbs::multiply(w, a, an, b, bn, prod);
             out = rtMakeBigIntFromLimbs(prod, an + bn, aneg != bneg);
             return true;
         }
@@ -295,59 +162,26 @@ BRONZE_NOINLINE bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, V
                 return true;
             }
             if (an > kFastLimbs || bn > kFastLimbs) return false;
-            if (cmpMag(a, an, b, bn) < 0) {
+            if (Machine::compare(a, an, b, bn) < 0) {
                 out = (op == BigIntOp::Div) ? rtMakeBigIntFromLimbs(nullptr, 0, false) : left;
                 return true;
             }
             out = fastDivModSmall(op == BigIntOp::Div, a, an, aneg, b, bn, bneg);
             return true;
         }
-        case BigIntOp::BitAnd: {
-            if (an == 0 || bn == 0) {
-                out = rtMakeBigIntFromLimbs(nullptr, 0, false);
-                return true;
-            }
-            if (aneg || bneg || an > kFastLimbs || bn > kFastLimbs) return false;
-            const size_t minLen = std::min(an, bn);
-            uint64_t buf[kFastLimbs];
-            for (size_t i = 0; i < minLen; ++i) buf[i] = a[i] & b[i];
-            out = rtMakeBigIntFromLimbs(buf, minLen, false);
-            return true;
-        }
-        case BigIntOp::BitOr: {
-            if (bn == 0) {
-                out = left;
-                return true;
-            }
-            if (an == 0) {
-                out = right;
-                return true;
-            }
-            if (aneg || bneg || an > kFastLimbs || bn > kFastLimbs) return false;
-            const size_t maxLen = std::max(an, bn);
-            uint64_t buf[kFastLimbs];
-            for (size_t i = 0; i < maxLen; ++i) {
-                buf[i] = (i < an ? a[i] : 0ULL) | (i < bn ? b[i] : 0ULL);
-            }
-            out = rtMakeBigIntFromLimbs(buf, maxLen, false);
-            return true;
-        }
+        case BigIntOp::BitAnd:
+        case BigIntOp::BitOr:
         case BigIntOp::BitXor: {
-            if (bn == 0) {
-                out = left;
+            if (an == 0 || bn == 0) {
+                out = op == BigIntOp::BitAnd ? makeBigIntZero() : an == 0 ? right : left;
                 return true;
             }
-            if (an == 0) {
-                out = right;
-                return true;
-            }
-            if (aneg || bneg || an > kFastLimbs || bn > kFastLimbs) return false;
-            const size_t maxLen = std::max(an, bn);
-            uint64_t buf[kFastLimbs];
-            for (size_t i = 0; i < maxLen; ++i) {
-                buf[i] = (i < an ? a[i] : 0ULL) ^ (i < bn ? b[i] : 0ULL);
-            }
-            out = rtMakeBigIntFromLimbs(buf, maxLen, false);
+            if (an > kFastLimbs || bn > kFastLimbs) return false;
+            uint64_t buf[kFastLimbs + 1];
+            Machine w;
+            bool neg;
+            const size_t n = limbs::bitwise(w, bitOpOf(op), a, an, aneg, b, bn, bneg, buf, neg);
+            out = rtMakeBigIntFromLimbs(buf, n, neg);
             return true;
         }
         case BigIntOp::Shr:
@@ -356,23 +190,24 @@ BRONZE_NOINLINE bool tryFastBigIntBinary(BigIntOp op, Value left, Value right, V
                 out = left;
                 return true;
             }
-            if (aneg || bneg || an > kFastLimbs || bn != 1) return false;
+            if (bneg || an > kFastLimbs || bn != 1) return false;
             const uint64_t s = b[0];
+            const uint32_t k = static_cast<uint32_t>(s % 64);
+            uint64_t buf[kFastLimbs + 2];
+            Machine w;
             if (op == BigIntOp::Shr) {
                 if (s >= an * 64ULL) {
-                    out = rtMakeBigIntFromLimbs(nullptr, 0, false);
+                    const uint64_t one = 1;
+                    out = aneg ? rtMakeBigIntFromLimbs(&one, 1, true) : makeBigIntZero();
                     return true;
                 }
-                uint64_t buf[kFastLimbs];
-                const size_t n = shiftRightSmall(a, an, static_cast<uint32_t>(s), buf);
-                out = rtMakeBigIntFromLimbs(buf, n, false);
+                const size_t n = limbs::shiftRight(w, a, an, aneg, static_cast<size_t>(s / 64), k ? &k : nullptr, buf);
+                out = rtMakeBigIntFromLimbs(buf, n, aneg);
                 return true;
             }
-            const size_t outLimbs = an + static_cast<size_t>((s + 63) / 64);
-            if (s > 1024 || outLimbs > kFastLimbs + 1) return false;
-            uint64_t buf[kFastLimbs + 2];
-            const size_t n = shiftLeftSmall(a, an, static_cast<uint32_t>(s), buf);
-            out = rtMakeBigIntFromLimbs(buf, n, false);
+            if (s / 64 + an > kFastLimbs + 1) return false;
+            const size_t n = limbs::shiftLeft(w, a, an, static_cast<size_t>(s / 64), k ? &k : nullptr, buf);
+            out = rtMakeBigIntFromLimbs(buf, n, aneg);
             return true;
         }
         default:
@@ -546,78 +381,18 @@ inline Value bigIntAddSubFast(Value left, Value right, bool negateRight) {
     const size_t an = ab->limbCount;
     const size_t bn = bb->limbCount;
     if (bn == 0) return left;
-#if defined(__SIZEOF_INT128__)
     if (an <= 4 && bn <= 4) {
-        const uint64_t* b = bb->limbs();
-        const bool bneg = bb->negative != 0;
-        const bool effBneg = negateRight ? !bneg : bneg;
-        const uint64_t b0 = b[0];
-        const uint64_t b1 = bn > 1 ? b[1] : 0;
-        const uint64_t b2 = bn > 2 ? b[2] : 0;
-        const uint64_t b3 = bn > 3 ? b[3] : 0;
-        if (an == 0) {
-            return negateRight ? makeBigInt4(b0, b1, b2, b3, effBneg) : right;
-        }
-        const uint64_t* a = ab->limbs();
-        const bool aneg = ab->negative != 0;
-        const uint64_t a0 = a[0];
-        const uint64_t a1 = an > 1 ? a[1] : 0;
-        const uint64_t a2 = an > 2 ? a[2] : 0;
-        const uint64_t a3 = an > 3 ? a[3] : 0;
-        if (aneg == effBneg) {
-            unsigned __int128 s = static_cast<unsigned __int128>(a0) + b0;
-            const uint64_t r0 = static_cast<uint64_t>(s);
-            s = static_cast<unsigned __int128>(a1) + b1 + (s >> 64);
-            const uint64_t r1 = static_cast<uint64_t>(s);
-            s = static_cast<unsigned __int128>(a2) + b2 + (s >> 64);
-            const uint64_t r2 = static_cast<uint64_t>(s);
-            s = static_cast<unsigned __int128>(a3) + b3 + (s >> 64);
-            const uint64_t r3 = static_cast<uint64_t>(s);
-            const uint64_t r4 = static_cast<uint64_t>(s >> 64);
-            return makeBigInt5(r0, r1, r2, r3, r4, aneg);
-        }
-        int c = 0;
-        if (a3 != b3) c = a3 > b3 ? 1 : -1;
-        else if (a2 != b2) c = a2 > b2 ? 1 : -1;
-        else if (a1 != b1) c = a1 > b1 ? 1 : -1;
-        else if (a0 != b0) c = a0 > b0 ? 1 : -1;
-        if (c == 0) return makeBigIntZero();
-        const uint64_t hi0 = c > 0 ? a0 : b0;
-        const uint64_t hi1 = c > 0 ? a1 : b1;
-        const uint64_t hi2 = c > 0 ? a2 : b2;
-        const uint64_t hi3 = c > 0 ? a3 : b3;
-        const uint64_t lo0 = c > 0 ? b0 : a0;
-        const uint64_t lo1 = c > 0 ? b1 : a1;
-        const uint64_t lo2 = c > 0 ? b2 : a2;
-        const uint64_t lo3 = c > 0 ? b3 : a3;
-        unsigned __int128 d = static_cast<unsigned __int128>(hi0) - lo0;
-        const uint64_t r0 = static_cast<uint64_t>(d);
-        d = static_cast<unsigned __int128>(hi1) - lo1 - (d >> 127);
-        const uint64_t r1 = static_cast<uint64_t>(d);
-        d = static_cast<unsigned __int128>(hi2) - lo2 - (d >> 127);
-        const uint64_t r2 = static_cast<uint64_t>(d);
-        const uint64_t r3 = hi3 - lo3 - static_cast<uint64_t>(d >> 127);
-        return makeBigInt4(r0, r1, r2, r3, c > 0 ? aneg : effBneg);
+        const Four a(ab->limbs(), an), b(bb->limbs(), bn);
+        const bool aneg = ab->negative != 0, bneg = (bb->negative != 0) != negateRight;
+        Machine w;
+        uint64_t r[5];
+        bool neg;
+        if (limbs::addSigned(w, a.limb, 4, aneg, b.limb, 4, bneg, r, neg) == 4) r[4] = 0;
+        return makeBigInt5(r[0], r[1], r[2], r[3], r[4], neg);
     }
-#endif
     if (an == 0 && !negateRight) return right;
     return rtBigIntBinaryFallback(negateRight ? BigIntOp::Sub : BigIntOp::Add, left, right);
 }
-
-#if defined(__SIZEOF_INT128__)
-inline Value mul1x4Scalar(uint64_t k, const uint64_t* v, size_t n, bool neg) {
-    const unsigned __int128 kf = k;
-    unsigned __int128 c = kf * v[0];
-    const uint64_t r0 = static_cast<uint64_t>(c);
-    c = (n > 1 ? kf * v[1] : 0) + (c >> 64);
-    const uint64_t r1 = static_cast<uint64_t>(c);
-    c = (n > 2 ? kf * v[2] : 0) + (c >> 64);
-    const uint64_t r2 = static_cast<uint64_t>(c);
-    c = (n > 3 ? kf * v[3] : 0) + (c >> 64);
-    const uint64_t r3 = static_cast<uint64_t>(c);
-    return makeBigInt5(r0, r1, r2, r3, static_cast<uint64_t>(c >> 64), neg);
-}
-#endif
 
 }  // namespace
 
@@ -631,65 +406,19 @@ Value rtBigIntMul(Value left, Value right) {
     const size_t an = ab->limbCount;
     const size_t bn = bb->limbCount;
     if (an == 0 || bn == 0) return makeBigIntZero();
-#if defined(__SIZEOF_INT128__)
     if (an <= 4 && bn <= 4) {
-        const uint64_t* a = ab->limbs();
-        const uint64_t* b = bb->limbs();
+        const Four a(ab->limbs(), an), b(bb->limbs(), bn);
         const bool neg = ab->negative != bb->negative;
-        if (an == 1) return mul1x4Scalar(a[0], b, bn, neg);
-        if (bn == 1) return mul1x4Scalar(b[0], a, an, neg);
-        const uint64_t b0 = b[0];
-        const uint64_t b1 = b[1];
-        const uint64_t b2 = bn > 2 ? b[2] : 0;
-        const uint64_t b3 = bn > 3 ? b[3] : 0;
-
-        const unsigned __int128 a0 = a[0];
-        unsigned __int128 c = a0 * b0;
-        const uint64_t p0 = static_cast<uint64_t>(c);
-        c = a0 * b1 + (c >> 64);
-        uint64_t p1 = static_cast<uint64_t>(c);
-        c = a0 * b2 + (c >> 64);
-        uint64_t p2 = static_cast<uint64_t>(c);
-        c = a0 * b3 + (c >> 64);
-        uint64_t p3 = static_cast<uint64_t>(c);
-        uint64_t p4 = static_cast<uint64_t>(c >> 64);
-
-        const unsigned __int128 a1 = a[1];
-        c = a1 * b0 + p1;
-        p1 = static_cast<uint64_t>(c);
-        c = a1 * b1 + p2 + (c >> 64);
-        p2 = static_cast<uint64_t>(c);
-        c = a1 * b2 + p3 + (c >> 64);
-        p3 = static_cast<uint64_t>(c);
-        c = a1 * b3 + p4 + (c >> 64);
-        p4 = static_cast<uint64_t>(c);
-        uint64_t p5 = static_cast<uint64_t>(c >> 64);
-
-        const unsigned __int128 a2 = an > 2 ? a[2] : 0;
-        c = a2 * b0 + p2;
-        p2 = static_cast<uint64_t>(c);
-        c = a2 * b1 + p3 + (c >> 64);
-        p3 = static_cast<uint64_t>(c);
-        c = a2 * b2 + p4 + (c >> 64);
-        p4 = static_cast<uint64_t>(c);
-        c = a2 * b3 + p5 + (c >> 64);
-        p5 = static_cast<uint64_t>(c);
-        uint64_t p6 = static_cast<uint64_t>(c >> 64);
-
-        const unsigned __int128 a3 = an > 3 ? a[3] : 0;
-        c = a3 * b0 + p3;
-        p3 = static_cast<uint64_t>(c);
-        c = a3 * b1 + p4 + (c >> 64);
-        p4 = static_cast<uint64_t>(c);
-        c = a3 * b2 + p5 + (c >> 64);
-        p5 = static_cast<uint64_t>(c);
-        c = a3 * b3 + p6 + (c >> 64);
-        p6 = static_cast<uint64_t>(c);
-        const uint64_t p7 = static_cast<uint64_t>(c >> 64);
-
-        return makeBigInt8(p0, p1, p2, p3, p4, p5, p6, p7, neg);
+        Machine w;
+        if (an == 1 || bn == 1) {
+            uint64_t r[5];
+            limbs::multiply(w, an == 1 ? a.limb : b.limb, 1, an == 1 ? b.limb : a.limb, 4, r);
+            return makeBigInt5(r[0], r[1], r[2], r[3], r[4], neg);
+        }
+        uint64_t r[8];
+        limbs::multiply(w, a.limb, 4, b.limb, 4, r);
+        return makeBigInt8(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], neg);
     }
-#endif
     return rtBigIntBinaryFallback(BigIntOp::Mul, left, right);
 }
 
@@ -707,7 +436,7 @@ Value rtBigIntMod(Value left, Value right) {
     if (an <= kFastLimbs && bn <= kFastLimbs) {
         const uint64_t* a = ab->limbs();
         const uint64_t* b = bb->limbs();
-        if (cmpMag(a, an, b, bn) < 0) return left;
+        if (Machine::compare(a, an, b, bn) < 0) return left;
         return fastDivModSmall(false, a, an, ab->negative != 0, b, bn, bb->negative != 0);
     }
     return rtBigIntBinaryFallback(BigIntOp::Mod, left, right);

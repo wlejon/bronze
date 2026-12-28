@@ -150,7 +150,7 @@ uint64_t asNBody(uint32_t argc, const uint64_t* argv, bool signedResult) {
     if (!rtToBigInt(args[1], value)) return Value::fromUndefined().rawBits();
 
     BigNumError err = BigNumError::None;
-    const BigNum wrapped = signedResult ? BigNum::asIntN(bits, value, err)
+    const BigNum wrapped = signedResult ? BigNum::asIntN(bits, value)
                                         : BigNum::asUintN(bits, value, err);
     if (err != BigNumError::None) {
         return rtThrowRangeError("Maximum BigInt size exceeded").rawBits();
