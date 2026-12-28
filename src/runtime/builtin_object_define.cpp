@@ -696,7 +696,11 @@ uint64_t rtObjectDefineProperty(uint64_t, uint64_t, uint32_t argc, const uint64_
 // 20.1.2.3 Object.defineProperties, and the loop `Object.create`'s second
 // argument shares with it.
 bool rtObjectDefineFromDescriptors(Rooted<Value>& target, Rooted<Value>& descriptors) {
-    if (!rtObjectIsPlain(descriptors.get())) {
+    // ToObject: the wrapper of a number, a boolean or a symbol has no own
+    // property to define.
+    const Value given = descriptors.get();
+    if (!given.isObject() && !given.isString() && !given.isUndefined() && !given.isNull()) return true;
+    if (!given.isObject()) {
         rtThrowTypeError("Property descriptors must be an object");
         return false;
     }

@@ -25,6 +25,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "runtime/array.h"
@@ -548,6 +549,57 @@ uint64_t stringLocaleCompare(uint64_t, uint64_t thisBits, uint32_t argc, const u
     return Value::fromDouble(0.0).rawBits();
 }
 
+// Annex B B.2.2.2.1 CreateHTML: `<tag attribute="value">this</tag>`, a quote in
+// the value written `&quot;`.
+struct HtmlMethod {
+    const char* name;
+    const char* tag;
+    const char* attribute;  // null when it takes no argument
+};
+constexpr HtmlMethod kHtml[] = {
+    {"anchor", "a", "name"},    {"big", "big", nullptr},     {"blink", "blink", nullptr},
+    {"bold", "b", nullptr},     {"fixed", "tt", nullptr},    {"fontcolor", "font", "color"},
+    {"fontsize", "font", "size"}, {"italics", "i", nullptr}, {"link", "a", "href"},
+    {"small", "small", nullptr}, {"strike", "strike", nullptr}, {"sub", "sub", nullptr},
+    {"sup", "sup", nullptr},
+};
+
+template <size_t I>
+uint64_t stringHtml(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
+    constexpr HtmlMethod html = kHtml[I];
+    RootedArgs args(argc, argv);
+    const Units self = thisUnits(Value(thisBits), html.name);
+    Units out;
+    const auto text = [&](const char* s) {
+        while (*s) out.push_back(static_cast<uint16_t>(*s++));
+    };
+    text("<");
+    text(html.tag);
+    if (html.attribute) {
+        text(" ");
+        text(html.attribute);
+        text("=\"");
+        for (const uint16_t unit : argUnits(args[0])) {
+            if (unit == '"') text("&quot;");
+            else out.push_back(unit);
+        }
+        text("\"");
+    }
+    text(">");
+    out.insert(out.end(), self.begin(), self.end());
+    text("</");
+    text(html.tag);
+    text(">");
+    return stringFromUnits(out).rawBits();
+}
+
+template <size_t... I>
+void installHtmlMethods(Rooted<Value>& proto, std::index_sequence<I...>) {
+    static const NativeMethod methods[] = {
+        {kHtml[I].name, stringHtml<I>, kHtml[I].attribute ? 1u : 0u, kHtml[I].attribute ? 1u : 0u}...};
+    rtDefineMethods(proto, methods, std::size(methods));
+}
+
 const NativeMethod kStringMethods[] = {
     {"at", string_detail::stringAt, 1, 1},
     {"charAt", bronze_string_char_at, 1, 1},
@@ -658,6 +710,7 @@ void rtInstallStringMethods(Rooted<Value>& proto) {
         {"trimRight", stringTrimImpl<false, true>, 0, 0},
     };
     rtDefineMethods(proto, kStringAliases, std::size(kStringAliases));
+    installHtmlMethods(proto, std::make_index_sequence<std::size(kHtml)>());
 }
 
 }  // namespace bronze::runtime

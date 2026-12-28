@@ -491,7 +491,7 @@ std::optional<Lowerer::Value> Lowerer::lowerAssignment(const ast::Binary* bin,
             auto stateEntry = snapshotVarStates();
 
             setCurrentBlock(bRhs);
-            auto rhsVal = lowerExpr(*bin->rhs, ilFn);
+            auto rhsVal = lowerNamedEvaluation(*bin->rhs, sourceSpelling(ident->name), ilFn);
             if (!rhsVal) return std::nullopt;
             Value rhsStored = *rhsVal;
             writeTarget(rhsStored);

@@ -1,0 +1,15 @@
+big <big>x<y</big> 0 big
+blink <blink>x<y</blink> 0 blink
+bold <b>x<y</b> 0 bold
+fixed <tt>x<y</tt> 0 fixed
+italics <i>x<y</i> 0 italics
+small <small>x<y</small> 0 small
+strike <strike>x<y</strike> 0 strike
+sub <sub>x<y</sub> 0 sub
+sup <sup>x<y</sup> 0 sup
+anchor <a name="a&quot;b&quot;">x<y</a> <a name="undefined">x<y</a> 1
+fontcolor <font color="a&quot;b&quot;">x<y</font> <font color="undefined">x<y</font> 1
+fontsize <font size="a&quot;b&quot;">x<y</font> <font size="undefined">x<y</font> 1
+link <a href="a&quot;b&quot;">x<y</a> <a href="undefined">x<y</a> 1
+<b>12</b> <a href="3">true</a>
+TypeError

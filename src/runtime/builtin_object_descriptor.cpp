@@ -144,6 +144,9 @@ Value readField(Rooted<Value>& desc, DescField field, bool ordinary, bool& prese
     Rooted<Value> key{name.toValue()};
     present = bronze_has_property(key.get().rawBits(), desc.get().rawBits());
     if (!present) return Value::fromUndefined();
+    if (!rtObjectIsPlain(desc.get())) {
+        return Value(bronze_elem_get(desc.get().rawBits(), key.get().rawBits()));
+    }
     return desc.get().asObject<ObjectHeader>()->getProp(rtHeap(), key);
 }
 
@@ -173,12 +176,14 @@ void putField(Rooted<Value>& obj, Rooted<Value>& key, Rooted<Value>& val) {
 
 bool decodeDescriptor(Rooted<Value>& desc, DecodedDescriptor& d, Rooted<Value>& value,
                       Rooted<Value>& getter, Rooted<Value>& setter) {
-    if (!rtObjectIsPlain(desc.get())) {
+    if (!desc.get().isObject()) {
         rtThrowTypeError("Property description must be an object");
         return false;
     }
+    // An array, a function or a proxy may be a descriptor like any object; its
+    // chain is not the shape's to walk.
     Value wrapped;
-    const bool ordinary = !rtStringWrapperData(desc.get(), wrapped);
+    const bool ordinary = rtObjectIsPlain(desc.get()) && !rtStringWrapperData(desc.get(), wrapped);
     // 6.2.6.5 steps 3 through 8, in the order it states them. The order is
     // observable whenever a field is spelled as a getter: one such getter can
     // see which fields have already been asked for, and can add a field the

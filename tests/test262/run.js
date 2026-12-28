@@ -200,6 +200,7 @@ function firstLine(s) {
 // `length` and elements and a RegExp's `lastIndex` are not a built-in's.
 const FROZEN = [
   /descriptor should be (?:writable|configurable)/,
+  /desc\.(?:writable|configurable) Expected SameValue\(«false», «true»\)/,
   /Built-in objects must be extensible/,
   /^(?:Uncaught )?TypeError: Cannot (?:define property, object is not extensible|assign to read only property|delete property)/,
   /^(?:Uncaught )?TypeError: Cannot redefine property: (?!length\b|lastIndex\b|\d)/,

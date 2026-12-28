@@ -1,0 +1,17 @@
+{"value":3,"writable":false,"enumerable":true,"configurable":false}
+function
+{"value":4,"writable":false,"enumerable":false,"configurable":false} {"enumerable":false,"configurable":false} {"writable":false,"enumerable":false,"configurable":false}
+{"value":3,"writable":false,"enumerable":false,"configurable":false}
+true true false
+true true false
+false false true true false
+a b 0
+5 0
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+a b c

@@ -14,6 +14,7 @@
 #include "runtime/host_globals.h"
 #include "runtime/intrinsic_additions.h"
 #include "runtime/namespace.h"
+#include "runtime/native_base.h"
 #include "runtime/object.h"
 #include "runtime/profile.h"
 #include "runtime/proxy.h"
@@ -76,14 +77,6 @@ static_assert(HeapKind::Count == 21,
     fatal("internal: 'in' on an iteration record");
 }
 
-bool shapelessHasSymbol(uint16_t kind, Value key) {
-    if (key.asSymbol<SymbolHeader>() == rtSymbolToStringTag()) {
-        return kind == HeapKind::ModuleNamespace;
-    }
-    if (key.asSymbol<SymbolHeader>() != rtSymbolIterator()) return false;
-    return kind == HeapKind::Array;
-}
-
 bool hasSymbolProperty(Rooted<Value>& objRoot, Value key) {
     const uint16_t kind = objRoot.get().asObject<HeapObjectHeader>()->flags;
     ObjectHeader* holder = nullptr;
@@ -103,9 +96,17 @@ bool hasSymbolProperty(Rooted<Value>& objRoot, Value key) {
             holder = rtObjectPrototype().asObject<ObjectHeader>();
             break;
         }
-        case HeapKind::Array:
+        case HeapKind::Array: {
+            Rooted<Value> keyRoot{key};
+            PropertyInfo own;
+            const auto* arr = objRoot.get().asObject<ArrayHeader>();
+            if (arr->shape && arr->shape->lookupProperty(PropertyKey::fromValue(key), own)) return true;
+            const Value given = rtExoticSubclassPrototype(objRoot.get());
+            const Value proto = given.isUndefined() ? rtArrayPrototypeObject() : given;
+            return proto.isObject() && bronze_has_property(keyRoot.get().rawBits(), proto.rawBits());
+        }
         case HeapKind::ModuleNamespace:
-            return shapelessHasSymbol(kind, key);
+            return key.asSymbol<SymbolHeader>() == rtSymbolToStringTag();
         case HeapKind::Proxy:
             return rtProxyHas(objRoot.get(), key);
         case HeapKind::Iterator:
@@ -138,6 +139,12 @@ bool hasNamedProperty(Rooted<Value>& objRoot, const std::string& key) {
                 PropertyInfo info;
                 if (rtArrayOwnNamed(objRoot.get(), keyStr.get().asString<StringHeader>(), info)) {
                     return true;
+                }
+                // A subclass instance, or an array given a prototype: that
+                // chain answers, and is the whole of it.
+                const Value proto = rtExoticSubclassPrototype(objRoot.get());
+                if (!proto.isUndefined()) {
+                    return proto.isObject() && bronze_has_property(keyStr.get().rawBits(), proto.rawBits());
                 }
             }
             if (rtArrayHasMember(key)) return true;
