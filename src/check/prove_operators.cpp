@@ -2,9 +2,12 @@
 
 #include "check/prove_operators.h"
 
+#include "abi/bronze_abi.h"
+#include "abi/bronze_abi_layout.h"
 #include "runtime/loose_eq.h"
 
 #include <cstdio>
+#include <optional>
 
 namespace bronze::check {
 
@@ -19,20 +22,29 @@ void OperatorProof::add(const PathExplorer::Stats& s) {
     stats.proofSteps += s.proofSteps;
 }
 
-namespace {
-
-enum class Outcome { False, True, Raises };
-
-const char* name(Outcome o) {
-    return o == Outcome::Raises ? "raises" : o == Outcome::True ? "is true" : "is false";
+Node OperatorAnswer::bits(BVContext& ctx) const {
+    return isValue ? value.bits : ctx.make_const(truth ? BRONZE_ABI_TRUE_BITS : BRONZE_ABI_FALSE_BITS, 64);
 }
 
+namespace {
+
+// An answer, or the kind of error.
+struct Outcome {
+    std::optional<Node> answer;
+    bool rangeError = false;
+
+    const char* spelled() const {
+        if (!answer) return rangeError ? "raises a RangeError" : "raises a TypeError";
+        return "answers";
+    }
+};
+
 template <class Run>
-Outcome outcomeOf(const Run& run) {
+Outcome outcomeOf(BVContext& ctx, const Run& run) {
     try {
-        return run() ? Outcome::True : Outcome::False;
-    } catch (const OperatorWorld::Raised&) {
-        return Outcome::Raises;
+        return {run().bits(ctx), false};
+    } catch (const OperatorWorld::Raised& e) {
+        return {std::nullopt, e.range};
     }
 }
 
@@ -62,10 +74,17 @@ void proveShapes(const OperatorBody& body, const OperatorMeaning& meaning, bool 
         try {
             OperatorWorld ours(explorer);
             OperatorWorld standards(explorer);
-            const Outcome got = outcomeOf([&] { return body(ours, ours.value(a), ours.value(b)); });
+            const Outcome got = outcomeOf(ctx, [&] { return body(ours, ours.value(a), ours.value(b)); });
             const Outcome want =
-                outcomeOf([&] { return meaning(standards, {standards.value(a), standards.value(b)}); });
-            if (got != want) fail(std::string(name(got)) + " where the standard's " + name(want));
+                outcomeOf(ctx, [&] { return meaning(standards, {standards.value(a), standards.value(b)}); });
+            for (const OperatorWorld* w : {&ours, &standards}) {
+                for (const Node fact : w->contentFacts()) explorer.assume(fact);
+            }
+            if (got.answer.has_value() != want.answer.has_value() || got.rangeError != want.rangeError) {
+                fail(std::string(got.spelled()) + " where the standard's " + want.spelled());
+            } else if (got.answer && !ours.truth(OperatorWorld::sameAnswer(ctx, *got.answer, *want.answer))) {
+                fail("answers something else than the standard's");
+            }
             if (ours.conversions() != standards.conversions()) fail("other objects are converted");
         } catch (const PathExplorer::PathFailure& e) {
             fail(e.what());
@@ -102,6 +121,25 @@ bool runtimeRelational(runtime::RelOp op, OperatorWorld& w, SymValue a, SymValue
         case RelOp::GreaterEqual: return runtime::relational<RelOp::GreaterEqual>(w, a, b);
     }
     return false;
+}
+
+SymValue runtimeArithmetic(runtime::ArithOp op, OperatorWorld& w, SymValue a, SymValue b) {
+    using runtime::ArithOp;
+    switch (op) {
+        case ArithOp::Add: return runtime::add(w, a, b);
+        case ArithOp::Sub: return runtime::arithmetic<ArithOp::Sub>(w, a, b);
+        case ArithOp::Mul: return runtime::arithmetic<ArithOp::Mul>(w, a, b);
+        case ArithOp::Div: return runtime::arithmetic<ArithOp::Div>(w, a, b);
+        case ArithOp::Mod: return runtime::arithmetic<ArithOp::Mod>(w, a, b);
+        case ArithOp::Pow: return runtime::arithmetic<ArithOp::Pow>(w, a, b);
+        case ArithOp::BitAnd: return runtime::arithmetic<ArithOp::BitAnd>(w, a, b);
+        case ArithOp::BitOr: return runtime::arithmetic<ArithOp::BitOr>(w, a, b);
+        case ArithOp::BitXor: return runtime::arithmetic<ArithOp::BitXor>(w, a, b);
+        case ArithOp::Shl: return runtime::arithmetic<ArithOp::Shl>(w, a, b);
+        case ArithOp::Shr: return runtime::arithmetic<ArithOp::Shr>(w, a, b);
+        case ArithOp::UShr: return runtime::arithmetic<ArithOp::UShr>(w, a, b);
+    }
+    return a;
 }
 
 }  // namespace bronze::check

@@ -118,16 +118,4 @@ Value rtSmallIntString(uint32_t n);
 // `console.log` path this shares a body with.
 Value rtPrimitiveToString(Value v);
 
-// The two halves of 13.15.3 ApplyStringOrNumericBinaryOperator for `+` that
-// surround the String test, so that `bronze_dynamic_add` and the `+`-chain
-// accumulator (rt_concat.cpp) run the SAME algorithm rather than two copies of
-// it that could drift on a hint, an order, or a BigInt.
-//
-// `rtAddToPrimitives` is step 1's two ToPrimitive calls, left then right; a
-// throw from either propagates, and it answers true. `rtAddNonStringTail`
-// is step 3 once the String branch has been declined: the Symbol refusal, the
-// BigInt algorithm and the numeric sum.
-bool rtAddToPrimitives(Rooted<Value>& a, Rooted<Value>& b);
-uint64_t rtAddNonStringTail(Rooted<Value>& a, Rooted<Value>& b);
-
 }  // namespace bronze::runtime

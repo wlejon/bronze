@@ -27,6 +27,7 @@ using check::OperatorMeaning;
 using check::OperatorProof;
 using check::OperatorWorld;
 using check::SymValue;
+using runtime::ArithOp;
 using runtime::RelOp;
 
 namespace {
@@ -44,7 +45,7 @@ void report(const std::string& name, const OperatorProof& p, std::chrono::steady
 void sideBySide(size_t count, const std::function<void(size_t)>& run) {
     std::atomic<size_t> next{0};
     std::vector<std::thread> workers;
-    for (int w = 0; w < 6; ++w) {
+    for (int w = 0; w < 10; ++w) {
         workers.emplace_back([&] {
             for (size_t i; (i = next++) < count;) run(i);
         });
@@ -113,6 +114,9 @@ const brass::Function* findStub(const brass::Module& mir, const std::string& par
 struct Case {
     const char* name;
     OperatorMeaning meaning;
+    // Whether its operands are taken to be Objects too. Not where an operator
+    // is given the results of others: those queries are not decided.
+    bool objects = true;
 };
 
 SymValue constant(OperatorWorld& w, Value v) { return w.value(w.context().make_const(v.rawBits(), 64)); }
@@ -147,6 +151,45 @@ function atMostNaN(a) { return a <= NaN; }
 function aboveUndefined(a) { return a > undefined; }
 function aboveNull(a) { return a > null; }
 function atMostTrue(a) { return a <= true; }
+function add(a, b) { return a + b; }
+function sub(a, b) { return a - b; }
+function mul(a, b) { return a * b; }
+function div(a, b) { return a / b; }
+function mod(a, b) { return a % b; }
+function pow(a, b) { return a ** b; }
+function and(a, b) { return a & b; }
+function or(a, b) { return a | b; }
+function xor(a, b) { return a ^ b; }
+function shl(a, b) { return a << b; }
+function shr(a, b) { return a >> b; }
+function ushr(a, b) { return a >>> b; }
+function neg(a) { return -a; }
+function not(a) { return ~a; }
+function preInc(a) { return ++a; }
+function preDec(a) { return --a; }
+function postInc(a) { return a++; }
+function addSelf(a) { return a + a; }
+function subSelf(a) { return a - a; }
+function addOne(a) { return a + 1; }
+function oneAdd(a) { return 1 + a; }
+function addNull(a) { return a + null; }
+function subZero(a) { return a - 0; }
+function mulOne(a) { return a * 1; }
+function mulTwo(a) { return 2 * a; }
+function divTwo(a) { return a / 2; }
+function modTen(a) { return a % 10; }
+function orZero(a) { return a | 0; }
+function ushrZero(a) { return a >>> 0; }
+function notNot(a) { return ~~a; }
+function addMul(a, b) { return a + a * b; }
+function addAdd(a, b) { return a + b + a; }
+function text(a) { return "" + a; }
+function textAfter(a) { return a + "px"; }
+function chain(a, b) { return "x" + a + b; }
+function chainIn(a, b) { return a + "," + b; }
+function chainLate(a, b) { return a + b + "!"; }
+function chainNest(a, b) { return "x" + (a + b); }
+function chainSub(a, b) { return "x" + (a - b) + "y"; }
 )JS";
 
 const std::vector<Case>& cases() {
@@ -164,6 +207,17 @@ const std::vector<Case>& cases() {
     static const auto relTo = [](RelOp op, Value c) -> OperatorMeaning {
         return [=](OperatorWorld& w, const V& v) { return w.relational(op, v[0], constant(w, c)); };
     };
+    static const auto binary = [](ArithOp op) -> OperatorMeaning {
+        return [=](OperatorWorld& w, const V& v) { return w.applyBinary(op, v[0], v[1]); };
+    };
+    static const auto with = [](ArithOp op, Value c) -> OperatorMeaning {
+        return [=](OperatorWorld& w, const V& v) { return w.applyBinary(op, v[0], constant(w, c)); };
+    };
+    static const auto before = [](ArithOp op, Value c) -> OperatorMeaning {
+        return [=](OperatorWorld& w, const V& v) { return w.applyBinary(op, constant(w, c), v[0]); };
+    };
+    static const auto plus = [](OperatorWorld& w, SymValue a, SymValue b) { return w.applyBinary(ArithOp::Add, a, b); };
+    static const auto number = [](double d) { return Value::fromDouble(d); };
     static const Value kNaN = Value(kCanonicalNaNBits);
     static const std::vector<Case> all = {
         {"eq", [](OperatorWorld& w, const V& v) { return w.isLooselyEqual(v[0], v[1]); }},
@@ -196,6 +250,54 @@ const std::vector<Case>& cases() {
         {"aboveUndefined", relTo(RelOp::Greater, Value::fromUndefined())},
         {"aboveNull", relTo(RelOp::Greater, Value::fromNull())},
         {"atMostTrue", relTo(RelOp::LessEqual, Value::fromBool(true))},
+        {"add", binary(ArithOp::Add)},
+        {"sub", binary(ArithOp::Sub)},
+        {"mul", binary(ArithOp::Mul)},
+        {"div", binary(ArithOp::Div)},
+        {"mod", binary(ArithOp::Mod)},
+        {"pow", binary(ArithOp::Pow)},
+        {"and", binary(ArithOp::BitAnd)},
+        {"or", binary(ArithOp::BitOr)},
+        {"xor", binary(ArithOp::BitXor)},
+        {"shl", binary(ArithOp::Shl)},
+        {"shr", binary(ArithOp::Shr)},
+        {"ushr", binary(ArithOp::UShr)},
+        {"neg", [](OperatorWorld& w, const V& v) { return w.unaryMinus(v[0]); }},
+        {"not", [](OperatorWorld& w, const V& v) { return w.bitwiseNot(v[0]); }},
+        {"preInc", [](OperatorWorld& w, const V& v) { return w.update(w.toNumeric(v[0]), true); }},
+        {"preDec", [](OperatorWorld& w, const V& v) { return w.update(w.toNumeric(v[0]), false); }},
+        {"postInc",
+         [](OperatorWorld& w, const V& v) {
+             const SymValue old = w.toNumeric(v[0]);
+             w.update(old, true);  // which can raise
+             return old;
+         }},
+        {"addSelf", [](OperatorWorld& w, const V& v) { return plus(w, v[0], v[0]); }},
+        {"subSelf", [](OperatorWorld& w, const V& v) { return w.applyBinary(ArithOp::Sub, v[0], v[0]); }},
+        {"addOne", with(ArithOp::Add, number(1))},
+        {"oneAdd", before(ArithOp::Add, number(1))},
+        {"addNull", with(ArithOp::Add, Value::fromNull())},
+        {"subZero", with(ArithOp::Sub, number(0))},
+        {"mulOne", with(ArithOp::Mul, number(1))},
+        {"mulTwo", before(ArithOp::Mul, number(2))},
+        {"divTwo", with(ArithOp::Div, number(2))},
+        {"modTen", with(ArithOp::Mod, number(10))},
+        {"orZero", with(ArithOp::BitOr, number(0))},
+        {"ushrZero", with(ArithOp::UShr, number(0))},
+        {"notNot", [](OperatorWorld& w, const V& v) { return w.bitwiseNot(w.bitwiseNot(v[0])); }},
+        {"addMul", [](OperatorWorld& w, const V& v) { return plus(w, v[0], w.applyBinary(ArithOp::Mul, v[0], v[1])); }, false},
+        {"addAdd", [](OperatorWorld& w, const V& v) { return plus(w, plus(w, v[0], v[1]), v[0]); }, false},
+        {"chainNest", [](OperatorWorld& w, const V& v) { return plus(w, v[2], plus(w, v[0], v[1])); }, false},
+        {"chainSub",
+         [](OperatorWorld& w, const V& v) {
+             return plus(w, plus(w, v[2], w.applyBinary(ArithOp::Sub, v[0], v[1])), v[3]);
+         }, false},
+        // The strings a function spells follow its operands.
+        {"text", [](OperatorWorld& w, const V& v) { return plus(w, v[1], v[0]); }},
+        {"textAfter", [](OperatorWorld& w, const V& v) { return plus(w, v[0], v[1]); }},
+        {"chain", [](OperatorWorld& w, const V& v) { return plus(w, plus(w, v[2], v[0]), v[1]); }},
+        {"chainIn", [](OperatorWorld& w, const V& v) { return plus(w, plus(w, v[0], v[2]), v[1]); }},
+        {"chainLate", [](OperatorWorld& w, const V& v) { return plus(w, plus(w, v[0], v[1]), v[2]); }},
     };
     return all;
 }
@@ -211,6 +313,11 @@ Operator relationalOperator(const char* name, RelOp op) {
             [op](OperatorWorld& w, const V& v) { return w.relational(op, v[0], v[1]); }};
 }
 
+Operator arithmeticOperator(const char* name, ArithOp op) {
+    return {name, [op](OperatorWorld& w, SymValue a, SymValue b) { return check::runtimeArithmetic(op, w, a, b); },
+            [op](OperatorWorld& w, const V& v) { return w.applyBinary(op, v[0], v[1]); }};
+}
+
 const std::vector<Operator>& runtimeOperators() {
     static const std::vector<Operator> all = {
         {"==", check::runtimeLooselyEqual, [](OperatorWorld& w, const V& v) { return w.isLooselyEqual(v[0], v[1]); }},
@@ -218,6 +325,26 @@ const std::vector<Operator>& runtimeOperators() {
         relationalOperator(">", RelOp::Greater),
         relationalOperator("<=", RelOp::LessEqual),
         relationalOperator(">=", RelOp::GreaterEqual),
+        arithmeticOperator("+", ArithOp::Add),
+        arithmeticOperator("-", ArithOp::Sub),
+        arithmeticOperator("*", ArithOp::Mul),
+        arithmeticOperator("/", ArithOp::Div),
+        arithmeticOperator("%", ArithOp::Mod),
+        arithmeticOperator("**", ArithOp::Pow),
+        arithmeticOperator("&", ArithOp::BitAnd),
+        arithmeticOperator("|", ArithOp::BitOr),
+        arithmeticOperator("^", ArithOp::BitXor),
+        arithmeticOperator("<<", ArithOp::Shl),
+        arithmeticOperator(">>", ArithOp::Shr),
+        arithmeticOperator(">>>", ArithOp::UShr),
+        {"unary -", [](OperatorWorld& w, SymValue a, SymValue) { return runtime::negate(w, a); },
+         [](OperatorWorld& w, const V& v) { return w.unaryMinus(v[0]); }},
+        {"~", [](OperatorWorld& w, SymValue a, SymValue) { return runtime::bitwiseNot(w, a); },
+         [](OperatorWorld& w, const V& v) { return w.bitwiseNot(v[0]); }},
+        {"++", [](OperatorWorld& w, SymValue a, SymValue) { return runtime::numericStep(w, runtime::toNumeric(w, a), true); },
+         [](OperatorWorld& w, const V& v) { return w.update(w.toNumeric(v[0]), true); }},
+        {"--", [](OperatorWorld& w, SymValue a, SymValue) { return runtime::numericStep(w, runtime::toNumeric(w, a), false); },
+         [](OperatorWorld& w, const V& v) { return w.update(w.toNumeric(v[0]), false); }},
     };
     return all;
 }
@@ -335,6 +462,12 @@ TEST_CASE("operator proof: a wrong operator is refuted, with operands that show 
     const OperatorMeaning gt = runtimeOperators()[2].meaning;
     const OperatorMeaning le = runtimeOperators()[3].meaning;
     const OperatorMeaning ge = runtimeOperators()[4].meaning;
+    const auto meaningOf = [](const std::string& name) {
+        for (const Operator& op : runtimeOperators()) {
+            if (name == op.name) return op.meaning;
+        }
+        return OperatorMeaning{};
+    };
     using Answer = std::optional<bool>;
     const std::vector<Operator> wrong = {
         {"null == false", withEq([](OperatorWorld&, SymValue& a, SymValue& b) -> Answer {
@@ -387,6 +520,63 @@ TEST_CASE("operator proof: a wrong operator is refuted, with operands that show 
              if (a.isBigInt() && b.isNumber() && w.numberOf(b) < w.constant(-1.7976931348623157e308)) return true;
              return check::runtimeRelational(RelOp::Less, w, a, b);
          }, lt},
+        {"a + b as a sum where neither is a String before it is converted",
+         [](OperatorWorld& w, SymValue a, SymValue b) {
+             if (a.isString() || b.isString()) return runtime::add(w, a, b);
+             const SymValue l = runtime::toNumeric(w, a);
+             return runtime::add(w, l, runtime::toNumeric(w, b));
+         }, meaningOf("+")},
+        {"a + b that converts b first",
+         [](OperatorWorld& w, SymValue a, SymValue b) {
+             OperatorWorld::Slot y{b};
+             if (b.isObject()) w.toPrimitive(y);
+             return runtime::add(w, a, y.get());
+         }, meaningOf("+")},
+        {"'' + b as b",
+         [](OperatorWorld& w, SymValue a, SymValue b) {
+             auto& c = w.context();
+             const auto empty = [&] {
+                 return w.truth(c.make_binary(brass::verify::BVOp::Eq, OperatorWorld::textOf(c, a.bits), OperatorWorld::emptyText(c), 1));
+             };
+             if (a.isString() && b.isNumber() && empty()) return b;
+             return runtime::add(w, a, b);
+         }, meaningOf("+")},
+        {"(a + b) + a as a + (b + a)",
+         [](OperatorWorld& w, SymValue a, SymValue b) { return runtime::add(w, a, runtime::add(w, b, a)); },
+         [](OperatorWorld& w, const V& v) {
+             return w.applyBinary(ArithOp::Add, w.applyBinary(ArithOp::Add, v[0], v[1]), v[0]);
+         }},
+        {"a - b that converts b first",
+         [](OperatorWorld& w, SymValue a, SymValue b) {
+             const SymValue r = runtime::toNumeric(w, b);
+             return runtime::arithmetic<ArithOp::Sub>(w, a, r);
+         }, meaningOf("-")},
+        {"a BigInt times a Number",
+         [](OperatorWorld& w, SymValue a, SymValue b) {
+             if (a.isBigInt() && b.isNumber()) return a;
+             return runtime::arithmetic<ArithOp::Mul>(w, a, b);
+         }, meaningOf("*")},
+        {"a division of BigInts that raises a TypeError",
+         [](OperatorWorld& w, SymValue a, SymValue b) {
+             try {
+                 return runtime::arithmetic<ArithOp::Div>(w, a, b);
+             } catch (const OperatorWorld::Raised&) {
+                 throw OperatorWorld::Raised{};
+             }
+         }, meaningOf("/")},
+        {">>> as >>", [](OperatorWorld& w, SymValue a, SymValue b) {
+             if (a.isNumber() && b.isNumber()) return runtime::arithmetic<ArithOp::Shr>(w, a, b);
+             return runtime::arithmetic<ArithOp::UShr>(w, a, b);
+         }, meaningOf(">>>")},
+        {"-a as 0 - a",
+         [](OperatorWorld& w, SymValue a, SymValue) {
+             const SymValue n = runtime::toNumeric(w, a);
+             if (n.isBigInt()) return w.bigIntNegated(n);
+             return w.box(w.numberBinary<ArithOp::Sub>(w.constant(0.0), w.numberOf(n)));
+         }, meaningOf("unary -")},
+        {"a++ as a + 1",
+         [](OperatorWorld& w, SymValue a, SymValue) { return runtime::add(w, a, constant(w, Value::fromDouble(1.0))); },
+         meaningOf("++")},
     };
     std::vector<OperatorProof> proofs(wrong.size());
     sideBySide(wrong.size(), [&](size_t i) { proofs[i] = check::proveOperator(wrong[i].body, wrong[i].meaning); });
@@ -416,9 +606,12 @@ TEST_CASE("operator proof: compiled operators are the standard's, inline tests a
     }
     const auto start = std::chrono::steady_clock::now();
     std::vector<OperatorProof> proofs(jobs.size());
-    sideBySide(jobs.size(), [&](size_t i) {
+    // The longest are the last of the cases, and start first.
+    sideBySide(jobs.size(), [&](size_t k) {
+        const size_t c = all.size() - 1 - k / 2;
+        const size_t i = c + (k % 2) * all.size();
         const auto [mir, first] = jobs[i];
-        proofs[i] = check::proveCompiledOperator(*mir, first, mir->param_count() - first, all[i % all.size()].meaning);
+        proofs[i] = check::proveCompiledOperator(*mir, first, mir->param_count() - first, all[c].meaning, all[c].objects);
     });
     OperatorProof total;
     for (size_t i = 0; i < jobs.size(); ++i) {
@@ -461,4 +654,14 @@ TEST_CASE("operator proof: the compiled order of two BigInts is that of their va
 TEST_CASE("operator proof: a miscompiled operator is refuted") {
     CHECK(refutedMutations("function eq(a, b) { return a == b; }", "eq", "loose_eq_stub", cases()[0].meaning) >= 5);
     CHECK(refutedMutations("function lt(a, b) { return a < b; }", "lt", "bronze_rel_lt_stub", cases()[12].meaning) >= 5);
+    // These have no stub.
+    const auto meaningOf = [](const std::string& name) {
+        for (const Case& c : cases()) {
+            if (name == c.name) return c.meaning;
+        }
+        return OperatorMeaning{};
+    };
+    CHECK(refutedMutations("function add(a, b) { return a + b; }", "add", "no stub", meaningOf("add")) >= 3);
+    CHECK(refutedMutations("function mod(a, b) { return a % b; }", "mod", "no stub", meaningOf("mod")) >= 2);
+    CHECK(refutedMutations("function shl(a, b) { return a << b; }", "shl", "no stub", meaningOf("shl")) >= 2);
 }

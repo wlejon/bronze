@@ -38,13 +38,21 @@ struct Terms {
     Node implies(Node a, Node b) { return any(isnt(a), b); }
 };
 
-// What the standard makes of some operands, as terms: the condition under which
-// it answers true, the one under which it raises, and those under which it makes
-// each conversion.
+// What the standard makes of some operands, as terms: its answer, the conditions
+// under which it raises a TypeError and a RangeError instead, and those under
+// which it makes each conversion.
 struct Meaning {
     Node answer = 0;
-    Node raises = 0;
+    Node raises[2] = {};
     std::map<Conversion, Node> converts;
+};
+
+// What a helper of the runtime is of its first `values` arguments.
+struct Helper {
+    OperatorMeaning meaning;
+    size_t values = 2;
+    bool truth = false;     // answers a C++ bool
+    bool strings = false;   // takes nothing but Strings
 };
 
 struct Failure {
@@ -54,10 +62,9 @@ struct Failure {
 class CompiledProof {
 public:
     // For operands of `shapes`, one each.
-    CompiledProof(const brass::Function& fn, size_t firstSourceParam, std::vector<size_t> shapes, bool raw,
-                  OperatorProof& proof)
+    CompiledProof(const brass::Function& fn, size_t firstSourceParam, std::vector<size_t> shapes, OperatorProof& proof)
         : fn_(fn), first_(firstSourceParam), shapes_(std::move(shapes)), count_(shapes_.size()), proof_(proof),
-          ctx_(raw), t_{ctx_} {}
+          ctx_(false), t_{ctx_} {}
 
     void run(const OperatorMeaning& meaning) {
         try {
@@ -72,31 +79,40 @@ public:
     }
 
 private:
-    Meaning meaningOf(const OperatorMeaning& meaning, const std::vector<Node>& operands) {
+    Meaning meaningOf(const OperatorMeaning& meaning, const std::vector<Node>& operands,
+                      const std::map<Conversion, Node>& earlier = {}) {
         Node given = facts_;
+        Node newFacts = t_.yes();
         for (const Node o : operands) given = t_.all(given, OperatorWorld::isValue(ctx_, o));
         PathExplorer explorer(ctx_, given);
         Meaning out;
-        out.answer = out.raises = t_.no();
+        out.answer = ctx_.make_const(0, 64);  // where it raises: of no matter
+        out.raises[0] = out.raises[1] = t_.no();
         std::string failure;
         const bool all = explorer.explore([&] {
-            OperatorWorld world(explorer);
+            // How many conversions the calls before this one made, each at most
+            // once: at the end of this, a number.
+            uint32_t before = 0;
+            for (const auto& [made, when] : earlier) before += explorer.decide(when) ? 1 : 0;
+            OperatorWorld world(explorer, before);
             std::vector<SymValue> values;
             for (const Node o : operands) values.push_back(world.value(o));
             try {
-                const bool answer = meaning(world, values);
-                if (answer) out.answer = t_.any(out.answer, explorer.pathCondition());
-            } catch (const OperatorWorld::Raised&) {
-                out.raises = t_.any(out.raises, explorer.pathCondition());
+                const Node answer = meaning(world, values).bits(ctx_);
+                out.answer = ctx_.make_ite(explorer.pathChoices(), answer, out.answer);
+            } catch (const OperatorWorld::Raised& e) {
+                out.raises[e.range] = t_.any(out.raises[e.range], explorer.pathChoices());
             } catch (const PathExplorer::PathFailure& e) {
                 failure = e.what();
             }
+            for (const Node fact : world.facts()) newFacts = t_.all(newFacts, fact);
+            for (const Node fact : world.contentFacts()) lateFacts_ = t_.all(lateFacts_, fact);
             for (const Conversion& made : world.conversions()) {
                 const auto [at, added] = out.converts.emplace(made, t_.no());
-                at->second = t_.any(at->second, explorer.pathCondition());
-                if (added) facts_ = t_.all(facts_, OperatorWorld::conversionFacts(ctx_, made));
+                at->second = t_.any(at->second, explorer.pathChoices());
             }
         });
+        facts_ = t_.all(facts_, newFacts);
         proof_.add(explorer.stats());
         if (!failure.empty()) throw Failure{failure};
         if (!all) throw Failure{"too many paths"};
@@ -104,18 +120,49 @@ private:
     }
 
     // The operator a helper of the runtime is, or none.
-    static OperatorMeaning helperMeaning(std::string_view name) {
+    Helper helperOf(std::string_view name, const std::vector<Node>& args) {
         using V = std::vector<SymValue>;
+        using runtime::ArithOp;
         using runtime::RelOp;
-        if (name == "bronze_loose_eq") return [](OperatorWorld& w, const V& v) { return w.isLooselyEqual(v[0], v[1]); };
-        if (name == "bronze_strict_eq") return [](OperatorWorld& w, const V& v) { return w.isStrictlyEqual(v[0], v[1]); };
-        const auto rel = [](RelOp op) -> OperatorMeaning {
-            return [op](OperatorWorld& w, const V& v) { return w.relational(op, v[0], v[1]); };
+        const auto truth = [](OperatorMeaning m) { return Helper{std::move(m), 2, true}; };
+        if (name == "bronze_loose_eq") return truth([](OperatorWorld& w, const V& v) { return w.isLooselyEqual(v[0], v[1]); });
+        if (name == "bronze_strict_eq") return truth([](OperatorWorld& w, const V& v) { return w.isStrictlyEqual(v[0], v[1]); });
+        static constexpr std::pair<std::string_view, RelOp> kRelational[] = {
+            {"bronze_rel_lt", RelOp::Less},
+            {"bronze_rel_gt", RelOp::Greater},
+            {"bronze_rel_le", RelOp::LessEqual},
+            {"bronze_rel_ge", RelOp::GreaterEqual},
         };
-        if (name == "bronze_rel_lt") return rel(RelOp::Less);
-        if (name == "bronze_rel_gt") return rel(RelOp::Greater);
-        if (name == "bronze_rel_le") return rel(RelOp::LessEqual);
-        if (name == "bronze_rel_ge") return rel(RelOp::GreaterEqual);
+        for (const auto& [spelled, op] : kRelational) {
+            if (name == spelled) return truth([op](OperatorWorld& w, const V& v) { return w.relational(op, v[0], v[1]); });
+        }
+        // A `+` on its own and each step of a chain of them. What
+        // bronze_concat_begin is told of the steps to come is only room to take.
+        static constexpr std::pair<std::string_view, ArithOp> kBinary[] = {
+            {"bronze_dynamic_add", ArithOp::Add},       {"bronze_concat_begin", ArithOp::Add},
+            {"bronze_concat_append", ArithOp::Add},     {"bronze_dynamic_sub", ArithOp::Sub},
+            {"bronze_dynamic_mul", ArithOp::Mul},       {"bronze_dynamic_div", ArithOp::Div},
+            {"bronze_dynamic_mod", ArithOp::Mod},       {"bronze_dynamic_pow", ArithOp::Pow},
+            {"bronze_dynamic_bitand", ArithOp::BitAnd}, {"bronze_dynamic_bitor", ArithOp::BitOr},
+            {"bronze_dynamic_bitxor", ArithOp::BitXor}, {"bronze_dynamic_shl", ArithOp::Shl},
+            {"bronze_dynamic_shr", ArithOp::Shr},       {"bronze_dynamic_ushr", ArithOp::UShr},
+        };
+        for (const auto& [spelled, op] : kBinary) {
+            if (name == spelled) return {[op](OperatorWorld& w, const V& v) { return w.applyBinary(op, v[0], v[1]); }};
+        }
+        if (name == "bronze_string_concat") {
+            return {[](OperatorWorld& w, const V& v) {
+                        return v[0].isString() && v[1].isString() ? w.concat(v[0], v[1]) : v[0];
+                    }, 2, false, true};
+        }
+        if (name == "bronze_concat_end") return {[](OperatorWorld&, const V& v) { return v[0]; }, 1};
+        if (name == "bronze_dynamic_neg") return {[](OperatorWorld& w, const V& v) { return w.unaryMinus(v[0]); }, 1};
+        if (name == "bronze_dynamic_bitnot") return {[](OperatorWorld& w, const V& v) { return w.bitwiseNot(v[0]); }, 1};
+        if (name == "bronze_to_numeric") return {[](OperatorWorld& w, const V& v) { return w.toNumeric(v[0]); }, 1};
+        if (name == "bronze_numeric_step" && args.size() == 2 && ctx_.nodes()[args[1]].op == BVOp::Const) {
+            const bool up = ctx_.nodes()[args[1]].imm != 0;
+            return {[up](OperatorWorld& w, const V& v) { return w.update(v[0], up); }, 1};
+        }
         return {};
     }
 
@@ -136,28 +183,39 @@ private:
     }
 
     // A call of the runtime. The operators' helpers answer what the standard
-    // does, in the low byte of the register a C++ bool comes back in; the rest
-    // of it is whatever it is. A helper that raises does not come back: what
-    // the code would do after it is held to the same rules, which asks more
-    // than is needed, but for the answer, which there is none of.
+    // does: a value, or a truth in the low byte of the register a C++ bool comes
+    // back in, the rest of it whatever it is. A helper that raises does not come
+    // back, so nothing after it is held to anything.
     bool modelCall(const brass::Instruction* call, const std::vector<Node>& args, Node& cond,
                    std::vector<SymStore>& stores, Node& result) {
-        const Node here = t_.all(callCond_, cond);
+        const Node here = t_.all(t_.all(callCond_, cond), t_.isnt(t_.any(raised_[0], raised_[1])));
         const std::string_view name = call->symbol();
-        if (const OperatorMeaning helper = helperMeaning(name); helper && args.size() == 2) {
-            const Meaning m = meaningOf(helper, args);
-            for (const Node a : args) badOperand_ = t_.any(badOperand_, t_.all(here, t_.isnt(OperatorWorld::isValue(ctx_, a))));
-            Node converting = t_.no();
-            for (const auto& [made, when] : m.converts) {
-                const Node now = t_.all(here, when);
-                converting = t_.any(converting, now);
-                const auto [at, added] = converted_.emplace(made, t_.no());
-                at->second = t_.any(at->second, now);
+        if (const Helper helper = helperOf(name, args); helper.meaning && args.size() >= helper.values) {
+            const std::vector<Node> values(args.begin(), args.begin() + helper.values);
+            const Meaning m = meaningOf(helper.meaning, values, converted_);
+            for (const Node a : values) {
+                const Node right = helper.strings ? hasTag(a, BRONZE_ABI_TAG_STRING) : t_.yes();
+                badOperand_ = t_.any(badOperand_, t_.all(here, t_.isnt(t_.all(right, OperatorWorld::isValue(ctx_, a)))));
             }
-            callsConverting_.push_back(converting);
-            raised_ = t_.any(raised_, t_.all(here, m.raises));
-            const Node junk = ctx_.make_var("high_bits_" + std::to_string(junk_++), 24);
-            result = ctx_.make_concat(junk, ctx_.make_zext(m.answer, 7));
+            for (const auto& [made, when] : m.converts) {
+                const auto [at, added] = converted_.emplace(made, t_.no());
+                at->second = t_.any(at->second, t_.all(here, when));
+            }
+            for (int kind = 0; kind < 2; ++kind) raised_[kind] = t_.any(raised_[kind], t_.all(here, m.raises[kind]));
+            result = m.answer;
+            if (helper.truth) {
+                const Node junk = ctx_.make_var("high_bits_" + std::to_string(junk_++), 24);
+                const Node truth = t_.same(m.answer, ctx_.make_const(BRONZE_ABI_TRUE_BITS, 64));
+                result = ctx_.make_concat(junk, ctx_.make_zext(truth, 7));
+            }
+            return true;
+        }
+        // Of two doubles, and one.
+        if (args.size() == 2 && (name == "bronze_f64_mod" || name == "bronze_pow")) {
+            std::vector<Node> facts;
+            result = name == "bronze_pow" ? OperatorWorld::power(ctx_, args[0], args[1])
+                                          : OperatorWorld::remainder(ctx_, args[0], args[1], facts);
+            for (const Node f : facts) lateFacts_ = t_.all(lateFacts_, f);
             return true;
         }
         if (name.find("bigint_cmp_stub") != std::string_view::npos && args.size() == 2) {
@@ -210,6 +268,75 @@ private:
         return t_.same(ctx_.make_extract(v, 63, BRONZE_ABI_VALUE_TAG_SHIFT), ctx_.make_const(tag, 16));
     }
     Node below(Node a, Node b) { return ctx_.make_binary(BVOp::Ult, a, b, 1); }
+
+    // Every instruction the code runs: what is to be known of its result.
+    void ran(SymInstEvent& e) {
+        const brass::Instruction* i = e.inst;
+        const auto at = i->result() ? e.vals->find(i->result()) : e.vals->end();
+        if (at == e.vals->end()) return;
+        if (i->opcode() == brass::Opcode::load && i->type() == brass::Type::i32() &&
+            i->offset() == BRONZE_ABI_STRING_LENGTH_OFFSET) {
+            // The String at that address, if one is there, is the empty one
+            // when it has no length.
+            const Node address = ctx_.make_extract(e.vals->at(i->operand(0)), BRONZE_ABI_VALUE_TAG_SHIFT - 1, 0);
+            const Node string = ctx_.make_concat(ctx_.make_const(BRONZE_ABI_TAG_STRING, 64 - BRONZE_ABI_VALUE_TAG_SHIFT), address);
+            const Node empty = t_.same(OperatorWorld::textOf(ctx_, string), OperatorWorld::emptyText(ctx_));
+            lateFacts_ = t_.all(lateFacts_, t_.same(t_.same(at->second, ctx_.make_const(0, 32)), empty));
+        }
+        // The arithmetic of doubles and the remainders, as the standard's side
+        // has them.
+        using brass::Opcode;
+        const bool isDouble = i->type() == brass::Type::f64();
+        BVOp op{};
+        switch (i->opcode()) {
+            case Opcode::add: op = BVOp::FAdd; break;
+            case Opcode::sub: op = BVOp::FSub; break;
+            case Opcode::mul: op = BVOp::FMul; break;
+            case Opcode::sdiv: op = BVOp::FDiv; break;
+            case Opcode::smod: op = BVOp::SRem; break;
+            case Opcode::umod: op = BVOp::URem; break;
+            default: return;
+        }
+        if (isDouble == (op == BVOp::SRem || op == BVOp::URem)) return;
+        std::vector<Node> facts;
+        at->second = OperatorWorld::operation(ctx_, op, e.vals->at(i->operand(0)), e.vals->at(i->operand(1)), facts);
+        for (const Node f : facts) lateFacts_ = t_.all(lateFacts_, f);
+    }
+
+    void put(uint64_t at, Node value, uint32_t bytes) {
+        for (uint32_t b = 0; b < bytes; ++b) {
+            const Node byte = ctx_.make_extract(value, b * 8 + 7, b * 8);
+            memory_.bytes.push_back({ctx_.make_const(at + b, 64), byte, byte, {{}, at + b}});
+        }
+    }
+
+    // The strings the source spells, in the order the code first reads them:
+    // each an address in the thread's table of them, at the index this module's
+    // key map gives. Any String may be there.
+    void placeLiterals() {
+        constexpr uint64_t kMap = 0x7FFD000000000000ULL;
+        constexpr uint64_t kTable = 0x7FFC000000000000ULL;
+        put(kTlsBase + BRONZE_TLS_KEY_HEADER_TBL_OFF, ctx_.make_const(kTable, 64), 8);
+        const Node map = ctx_.make_const(kMap, 64);
+        memory_.calls.push_back({"__bronze_key_map", {}, map, map});
+        std::unordered_set<int64_t> seen;
+        for (const auto& block : fn_.blocks()) {
+            for (const brass::Instruction* i = block->head(); i; i = i->next()) {
+                if (i->opcode() != brass::Opcode::load || i->operand_count() == 0) continue;
+                const brass::Value* base = i->operand(0);
+                const brass::Instruction* from = base && base->is_instruction() ? base->defining_instruction() : nullptr;
+                if (!from || from->opcode() != brass::Opcode::func_addr || from->symbol() != "__bronze_key_map") continue;
+                if (!seen.insert(i->offset()).second) continue;
+                const uint64_t index = seen.size();
+                const Node name = ctx_.make_var("literal_" + std::to_string(index), BRONZE_ABI_VALUE_TAG_SHIFT - 3);
+                const Node address = ctx_.make_concat(name, ctx_.make_const(0, 3));
+                put(kMap + static_cast<uint64_t>(i->offset()), ctx_.make_const(index, 32), 4);
+                put(kTable + 8 * index, ctx_.make_zext(address, 64 - BRONZE_ABI_VALUE_TAG_SHIFT), 8);
+                literals_.push_back(ctx_.make_concat(
+                    ctx_.make_const(BRONZE_ABI_TAG_STRING, 64 - BRONZE_ABI_VALUE_TAG_SHIFT), address));
+            }
+        }
+    }
 
     Node operandFacts(Node x, Node y) {
         return t_.all(stringFacts(x, y), t_.all(textOrderFacts(x, y), bigIntFacts(x, y)));
@@ -301,10 +428,19 @@ private:
         throw Failure{what + values};
     }
 
+    // `got` is a value and the answer `want` is. Asked of each way the code
+    // takes on its own: where it asked the runtime, the two are often one term.
+    Node answers(Node got, Node want, int depth = 8) {
+        if (got == want) return t_.yes();
+        const BVNode n = ctx_.nodes()[got];
+        if (n.op == BVOp::Ite && depth) return ctx_.make_ite(n.a, answers(n.b, want, depth - 1), answers(n.c, want, depth - 1));
+        return t_.all(OperatorWorld::isValue(ctx_, got), OperatorWorld::sameAnswer(ctx_, got, want));
+    }
+
     void prove(const OperatorMeaning& meaning) {
-        facts_ = t_.yes();
+        facts_ = lateFacts_ = t_.yes();
         callCond_ = t_.yes();
-        strayCall_ = badOperand_ = unfinished_ = outsideStore_ = raised_ = t_.no();
+        strayCall_ = badOperand_ = unfinished_ = outsideStore_ = raised_[0] = raised_[1] = t_.no();
         if (fn_.param_count() != first_ + count_) throw Failure{"the function's parameters are not the source's"};
 
         std::vector<Node>& operands = operands_;
@@ -321,44 +457,46 @@ private:
         }
 
         // No stack limit, so the prologue's check passes.
-        for (uint64_t b = 0; b < 8; ++b) {
-            const uint64_t at = kTlsBase + BRONZE_TLS_STACK_LIMIT_OFF + b;
-            const Node zero = ctx_.make_const(0, 8);
-            memory_.bytes.push_back({ctx_.make_const(at, 64), zero, zero, {{}, at}});
-        }
+        put(kTlsBase + BRONZE_TLS_STACK_LIMIT_OFF, ctx_.make_const(0, 64), 8);
+
+        placeLiterals();
+        std::vector<Node> all = operands;
+        all.insert(all.end(), literals_.begin(), literals_.end());
 
         config_.forbid_solver_rewrites = true;
         config_.model_call_with_mem = [this](const brass::Instruction* call, const std::vector<Node>& args, Node& cond,
                                              std::vector<SymStore>& stores, Node& scalar, std::vector<Node>&) {
             return modelCall(call, args, cond, stores, scalar);
         };
+        config_.on_instruction = [this](SymInstEvent& e) { ran(e); };
         const SymExecOutput out = symbolically_execute_mir_region(ctx_, fn_, params, memory_, options_, config_);
         require(out, "the function");
         for (const SymStore& s : out.stores) noteStore(s, t_.yes());
 
-        const Meaning want = meaningOf(meaning, operands);
+        const Meaning want = meaningOf(meaning, all);
+        never(strayCall_, "reaches a call the proof does not cover: " + strayNames_);
+        never(t_.any(unfinished_, t_.isnt(out.returned)), "does not return");
+        never(outsideStore_, "writes memory");
+
+        facts_ = t_.all(facts_, lateFacts_);
+        never(badOperand_, "hands the runtime something that is not a value");
         for (size_t i = 0; i < count_; ++i) {
             for (size_t j = i; j < count_; ++j) facts_ = t_.all(facts_, operandFacts(operands[i], operands[j]));
         }
-
-        never(strayCall_, "reaches a call the proof does not cover: " + strayNames_);
-        never(badOperand_, "hands the runtime something that is not a value");
-        never(t_.any(unfinished_, t_.isnt(out.returned)), "does not return");
-        never(outsideStore_, "writes memory");
         const uint32_t w = type_bv_width(fn_.return_type());
         if (w != 64 && w != 32) throw Failure{"returns neither a value nor a boolean"};
-        const Node answer = ctx_.make_ite(want.answer, ctx_.make_const(w == 64 ? BRONZE_ABI_TRUE_BITS : 1, w),
-                                          ctx_.make_const(w == 64 ? BRONZE_ABI_FALSE_BITS : 0, w));
-        never(ctx_.make_binary(BVOp::Xor, raised_, want.raises, 1), "raises, or does not, other than the standard for");
-        never(t_.all(t_.isnt(raised_), t_.isnt(t_.same(out.ret_val, answer))), "answers other than the standard for");
-
-        // The runtime makes a conversion exactly when the standard does: not
-        // from two calls, and not skipped by an inline answer.
-        Node before = t_.no();
-        for (const Node when : callsConverting_) {
-            never(t_.all(before, when), "converts twice for");
-            before = t_.any(before, when);
+        const Node answered =
+            w == 64 ? answers(out.ret_val, want.answer)
+                    : t_.same(out.ret_val, ctx_.make_zext(t_.same(want.answer, ctx_.make_const(BRONZE_ABI_TRUE_BITS, 64)), 31));
+        for (int kind = 0; kind < 2; ++kind) {
+            never(ctx_.make_binary(BVOp::Xor, raised_[kind], want.raises[kind], 1),
+                  "raises, or does not, other than the standard for");
         }
+        never(t_.all(t_.isnt(t_.any(raised_[0], raised_[1])), t_.isnt(answered)), "answers other than the standard for");
+
+        // The runtime makes a conversion exactly when the standard does, and as
+        // the same one of all it makes: none twice, and none skipped by an
+        // inline answer.
         for (const auto& [made, when] : want.converts) converted_.emplace(made, t_.no());
         for (const auto& [made, when] : converted_) {
             const auto w1 = want.converts.find(made);
@@ -379,14 +517,15 @@ private:
     EquivOptions options_;
     SymExecRegionConfig config_;
     Node facts_ = 0;
+    Node lateFacts_ = 0;  // more, which only the last questions need
     Node callCond_ = 0;
     Node strayCall_ = 0;
     Node badOperand_ = 0;
     Node unfinished_ = 0;
     Node outsideStore_ = 0;
     std::string strayNames_;
-    Node raised_ = 0;
-    std::vector<Node> callsConverting_;     // when each call converts anything
+    Node raised_[2] = {};                   // a TypeError, a RangeError
+    std::vector<Node> literals_;
     std::map<Conversion, Node> converted_;  // when the runtime makes each
     uint32_t junk_ = 0;
     uint64_t depth_ = 0;
@@ -464,15 +603,17 @@ OperatorProof proveCompiledBigIntOrder(const brass::Function& stub, uint32_t max
 }
 
 OperatorProof proveCompiledOperator(const brass::Function& mir, size_t firstSourceParam, size_t paramCount,
-                                    const OperatorMeaning& meaning, bool raw) {
+                                    const OperatorMeaning& meaning, bool objects) {
+    static_assert(OperatorWorld::kObjectShape == OperatorWorld::kShapes - 1);
+    const size_t count = objects ? OperatorWorld::kShapes : OperatorWorld::kObjectShape;
     OperatorProof proof;
     std::vector<size_t> shapes(paramCount, 0);
     for (bool more = true; more && proof.failure.empty();) {
-        CompiledProof(mir, firstSourceParam, shapes, raw, proof).run(meaning);
+        CompiledProof(mir, firstSourceParam, shapes, proof).run(meaning);
         // The next combination, as the digits of a number count up.
         more = false;
         for (size_t& s : shapes) {
-            if (++s < OperatorWorld::kShapes) {
+            if (++s < count) {
                 more = true;
                 break;
             }

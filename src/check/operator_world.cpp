@@ -156,16 +156,243 @@ Node OperatorWorld::conversionFacts(BVContext& c, const Conversion& of) {
 void OperatorWorld::convert(Slot& slot, bool number) {
     const SymValue v = slot.get();
     if (!v.isObject()) throw PathExplorer::PathFailure("ToPrimitive of a primitive");
-    const Conversion made{v.bits, number, static_cast<uint32_t>(conversions_.size())};
+    const Conversion made{v.bits, number, before_ + static_cast<uint32_t>(conversions_.size())};
     conversions_.push_back(made);
-    explorer_.assume(conversionFacts(ctx_, made));
+    facts_.push_back(conversionFacts(ctx_, made));
+    explorer_.assume(facts_.back());
     slot.set(value(resultOf(ctx_, made)));
+}
+
+// -- arithmetic -------------------------------------------------------------------
+
+namespace {
+
+using runtime::ArithOp;
+
+const char* spelled(ArithOp op) {
+    static constexpr const char* kNames[] = {"add",     "subtract", "multiply", "divide",     "remainder",  "power",
+                                             "bit_and", "bit_or",   "bit_xor",  "shift_left", "shift_right", "shift_unsigned"};
+    return kNames[static_cast<size_t>(op)];
+}
+
+Node isNaNBits(BVContext& c, Node bits) {
+    return bin(c, BVOp::Ult, c.make_const(kInfinityBits, 64), c.make_binary(BVOp::And, bits, c.make_const(~kSignBit, 64), 64));
+}
+
+// A Number as values hold it: a NaN is the canonical one, or that with its sign
+// changed, which is what an inline `-x` makes of it.
+Node isHeldNumber(BVContext& c, Node bits) {
+    const Node magnitude = c.make_binary(BVOp::And, bits, c.make_const(~kSignBit, 64), 64);
+    return bin(c, BVOp::Or, bin(c, BVOp::Ule, magnitude, c.make_const(kInfinityBits, 64)),
+               isBits(c, magnitude, BRONZE_ABI_CANONICAL_NAN_BITS));
+}
+
+// Every NaN as the one of the language: what an operation that is only named is
+// asked of, for none can tell two NaNs apart.
+Node oneNaN(BVContext& c, Node bits) {
+    return c.make_ite(isNaNBits(c, bits), c.make_const(BRONZE_ABI_CANONICAL_NAN_BITS, 64), bits);
+}
+
+// |x| < 2^63, where a double's truncation is an int64.
+Node fitsInt64(BVContext& c, Node bits) {
+    return bin(c, BVOp::Ult, c.make_binary(BVOp::And, bits, c.make_const(~kSignBit, 64), 64),
+               c.make_const(0x43E0000000000000ull, 64));
+}
+Node truncated32(BVContext& c, Node bits) { return c.make_extract(c.make_unary(BVOp::FpToSi, bits, 64), 31, 0); }
+
+// 7.1.6 ToInt32: the truncation modulo 2^32, which past an int64 is only named.
+Node toInt32(BVContext& c, Node bits) {
+    return c.make_ite(fitsInt64(c, bits), truncated32(c, bits), c.make_uf("to_int32", {oneNaN(c, bits)}, 32));
+}
+
+// An int32 (or, `wide`, any int64) as a Number.
+Node fromInteger(BVContext& c, Node i) { return c.make_unary(BVOp::SiToFp, i, 64); }
+
+}  // namespace
+
+Node OperatorWorld::remainder(BVContext& c, Node a, Node b, std::vector<Node>& facts) {
+    const auto both = [&](Node x, Node y) { return bin(c, BVOp::And, x, y); };
+    // Of an int32 that is not negative by one that is positive, the integers'.
+    const auto whole = [&](Node n) {
+        const Node exact = bin(c, BVOp::FEq, fromInteger(c, c.make_sext(truncated32(c, n), 32)), n);
+        return both(fitsInt64(c, n), both(exact, bin(c, BVOp::Ult, n, c.make_const(kSignBit, 64))));
+    };
+    const Node ia = truncated32(c, a), ib = truncated32(c, b);
+    const Node int32s = both(both(whole(a), whole(b)), bin(c, BVOp::Slt, c.make_const(0, 32), ib));
+    const Node rest32 = fromInteger(c, c.make_sext(operation(c, BVOp::URem, ia, ib, facts), 32));
+    // Of an int64 (-0 is none) by one that is neither 0 nor -1, the integers'
+    // too, which has the dividend's sign; so does a zero.
+    const auto wide = [&](Node n, Node i) {
+        return both(bin(c, BVOp::Eq, fromInteger(c, i), n), bin(c, BVOp::Ne, i, c.make_const(INT64_MAX, 64)));
+    };
+    const Node la = c.make_unary(BVOp::FpToSi, a, 64), lb = c.make_unary(BVOp::FpToSi, b, 64);
+    const Node divisor = both(bin(c, BVOp::Ne, lb, c.make_const(0, 64)), bin(c, BVOp::Ne, lb, c.make_const(~uint64_t{0}, 64)));
+    const Node int64s = both(both(wide(a, la), wide(b, lb)), divisor);
+    const Node rest64 = c.make_binary(BVOp::Or, fromInteger(c, operation(c, BVOp::SRem, la, lb, facts)),
+                                      c.make_binary(BVOp::And, a, c.make_const(kSignBit, 64), 64), 64);
+    return c.make_ite(int32s, rest32, c.make_ite(int64s, rest64, c.make_uf("number_remainder", {oneNaN(c, a), oneNaN(c, b)}, 64)));
+}
+
+Node OperatorWorld::operation(BVContext& c, BVOp op, Node a, Node b, std::vector<Node>& facts) {
+    const uint32_t w = c.width(a);
+    const auto known = [&](Node x) { return c.nodes()[x].op == BVOp::Const; };
+    const auto both = [&](Node x, Node y) { return bin(c, BVOp::And, x, y); };
+    const auto either = [&](Node x, Node y) { return bin(c, BVOp::Or, x, y); };
+    const auto implies = [&](Node x, Node y) { return either(c.make_unary(BVOp::Not, x, 1), y); };
+    if (op == BVOp::URem || op == BVOp::SRem) {
+        const Node result = c.make_uf(op == BVOp::URem ? "unsigned_remainder" : "signed_remainder", {a, b}, w);
+        if (known(b)) {
+            facts.push_back(bin(c, BVOp::Eq, result, c.make_binary(op, a, b, w)));
+        } else if (op == BVOp::SRem && w == 64) {
+            // Of a dividend not negative and less than twice the divisor.
+            const Node twice = c.make_binary(BVOp::Shl, b, c.make_const(1, 64), 64);
+            const Node small = both(bin(c, BVOp::Slt, c.make_const(0, 64), b), bin(c, BVOp::Sle, b, c.make_const(uint64_t{1} << 61, 64)));
+            const Node rest = c.make_ite(bin(c, BVOp::Ult, a, b), a, c.make_binary(BVOp::Sub, a, b, 64));
+            facts.push_back(implies(both(small, bin(c, BVOp::Ult, a, twice)), bin(c, BVOp::Eq, result, rest)));
+        }
+        return result;
+    }
+    const Node made = c.make_uf(op == BVOp::FAdd   ? "number_add"
+                                : op == BVOp::FSub ? "number_subtract"
+                                : op == BVOp::FMul ? "number_multiply"
+                                                   : "number_divide",
+                                {a, b}, 64);
+    // Of a NaN, a NaN, of whichever sign.
+    const Node aNaN = c.make_binary(BVOp::Or, c.make_binary(BVOp::And, made, c.make_const(kSignBit, 64), 64),
+                                    c.make_const(BRONZE_ABI_CANONICAL_NAN_BITS, 64), 64);
+    const Node result = c.make_ite(either(isNaNBits(c, a), isNaNBits(c, b)), aNaN, made);
+    facts.push_back(implies(both(isHeldNumber(c, a), isHeldNumber(c, b)), isHeldNumber(c, result)));
+    // Those the solver can work out: x + x, a sum with a constant, and a
+    // product with one that only moves the exponent or the sign.
+    const auto scale = [&](Node x) {
+        const uint64_t magnitude = c.nodes()[x].imm & ~kSignBit;
+        return known(x) && (magnitude == 0x3FF0000000000000ull || magnitude == 0x4000000000000000ull || magnitude == 0x3FE0000000000000ull);
+    };
+    const bool worked = (known(a) && known(b)) || (op == BVOp::FMul   ? scale(a) || scale(b)
+                                                   : op == BVOp::FDiv ? false
+                                                                      : known(a) || known(b) || (op == BVOp::FAdd && a == b));
+    if (worked) {
+        const Node real = c.make_binary(op, a, b, 64);
+        facts.push_back(either(bin(c, BVOp::Eq, result, real), both(isNaNBits(c, result), isNaNBits(c, real))));
+    }
+    return result;
+}
+
+Node OperatorWorld::power(BVContext& c, Node a, Node b) {
+    return c.make_uf("number_power", {oneNaN(c, a), oneNaN(c, b)}, 64);
+}
+
+Node OperatorWorld::sameAnswer(BVContext& c, Node a, Node b) {
+    const auto both = [&](Node x, Node y) { return bin(c, BVOp::And, x, y); };
+    const auto either = [&](Node x, Node y) { return bin(c, BVOp::Or, x, y); };
+    const Node nans = both(both(isNumberBits(c, a), isNumberBits(c, b)), both(isNaNBits(c, a), isNaNBits(c, b)));
+    const Node texts = both(both(hasTag(c, a, BRONZE_ABI_TAG_STRING), hasTag(c, b, BRONZE_ABI_TAG_STRING)),
+                            bin(c, BVOp::Eq, textOf(c, a), textOf(c, b)));
+    const Node integers = both(both(hasTag(c, a, BRONZE_ABI_TAG_BIGINT), hasTag(c, b, BRONZE_ABI_TAG_BIGINT)),
+                               bin(c, BVOp::Eq, integerOf(c, a), integerOf(c, b)));
+    return either(either(bin(c, BVOp::Eq, a, b), nans), either(texts, integers));
+}
+
+SymValue OperatorWorld::box(SymNumber n) {
+    return value(ctx_.make_ite(isNaNBits(ctx_, n.bits), nan().bits, n.bits));
+}
+
+SymNumber OperatorWorld::numberOperation(ArithOp op, SymNumber a, SymNumber b) {
+    BVContext& c = ctx_;
+    const auto as = [&](Node bits) { return SymNumber{this, bits}; };
+    switch (op) {
+        case ArithOp::Add: return as(operation(c, BVOp::FAdd, a.bits, b.bits, contentFacts_));
+        case ArithOp::Sub: return as(operation(c, BVOp::FSub, a.bits, b.bits, contentFacts_));
+        case ArithOp::Mul: return as(operation(c, BVOp::FMul, a.bits, b.bits, contentFacts_));
+        case ArithOp::Div: return as(operation(c, BVOp::FDiv, a.bits, b.bits, contentFacts_));
+        case ArithOp::Mod: return as(remainder(c, a.bits, b.bits, contentFacts_));
+        case ArithOp::Pow: return as(power(c, a.bits, b.bits));
+        default: break;
+    }
+    const Node x = toInt32(c, a.bits);
+    const Node y = toInt32(c, b.bits);
+    const Node count = c.make_binary(BVOp::And, y, c.make_const(31, 32), 32);
+    switch (op) {
+        case ArithOp::BitAnd: return as(fromInteger(c, c.make_binary(BVOp::And, x, y, 32)));
+        case ArithOp::BitOr: return as(fromInteger(c, c.make_binary(BVOp::Or, x, y, 32)));
+        case ArithOp::BitXor: return as(fromInteger(c, c.make_binary(BVOp::Xor, x, y, 32)));
+        case ArithOp::Shl: return as(fromInteger(c, c.make_binary(BVOp::Shl, x, count, 32)));
+        case ArithOp::Shr: return as(fromInteger(c, c.make_binary(BVOp::AShr, x, count, 32)));
+        default: return as(fromInteger(c, c.make_zext(c.make_binary(BVOp::LShr, x, count, 32), 32)));
+    }
+}
+
+SymNumber OperatorWorld::negated(SymNumber n) { return {this, ctx_.make_unary(BVOp::FNeg, n.bits, 64)}; }
+SymNumber OperatorWorld::complement(SymNumber n) {
+    return {this, fromInteger(ctx_, ctx_.make_unary(BVOp::Not, toInt32(ctx_, n.bits), 32))};
+}
+SymNumber OperatorWorld::stepped(SymNumber n, bool up) { return numberOperation(ArithOp::Add, n, constant(up ? 1.0 : -1.0)); }
+
+Node OperatorWorld::textOfPrimitive(SymValue v) {
+    if (v.isString()) return textOf(ctx_, v.bits);
+    if (v.isNumber()) return ctx_.make_uf("number_text", {oneNaN(ctx_, v.bits)}, 64);
+    if (v.isBigInt()) return ctx_.make_uf("integer_text", {integerOf(ctx_, v.bits)}, 64);
+    if (v.isSymbol()) throw Raised{};
+    if (v.isObject()) throw PathExplorer::PathFailure("ToString of an Object that was not converted");
+    return ctx_.make_uf("word_text", {v.bits}, 64);  // true, false, null, undefined
+}
+
+// A new String or BigInt, wherever it is made.
+SymValue OperatorWorld::heapValue(uint64_t tag, const char* address, Node content) {
+    return value(ctx_.make_concat(ctx_.make_const(tag, 64 - BRONZE_ABI_VALUE_TAG_SHIFT),
+                                  ctx_.make_uf(address, {content}, BRONZE_ABI_VALUE_TAG_SHIFT)));
+}
+SymValue OperatorWorld::stringOf(Node text) {
+    const SymValue made = heapValue(BRONZE_ABI_TAG_STRING, "string_address", text);
+    contentFacts_.push_back(bin(ctx_, BVOp::Eq, textOf(ctx_, made.bits), text));
+    return made;
+}
+SymValue OperatorWorld::bigIntOf(Node integer) {
+    const SymValue made = heapValue(BRONZE_ABI_TAG_BIGINT, "bigint_address", integer);
+    contentFacts_.push_back(bin(ctx_, BVOp::Eq, integerOf(ctx_, made.bits), integer));
+    return made;
+}
+
+SymValue OperatorWorld::concat(SymValue a, SymValue b) {
+    const Node ta = textOfPrimitive(a);
+    const Node tb = textOfPrimitive(b);
+    const Node joined = ctx_.make_uf("text_joined", {ta, tb}, 64);
+    const Node empty = emptyText(ctx_);
+    const auto joins = [&](Node one, Node other) {
+        contentFacts_.push_back(bin(ctx_, BVOp::Or, bin(ctx_, BVOp::Ne, one, empty), bin(ctx_, BVOp::Eq, joined, other)));
+    };
+    joins(ta, tb);
+    joins(tb, ta);
+    return stringOf(joined);
+}
+
+SymValue OperatorWorld::integerOperation(ArithOp op, Node a, Node b) {
+    // BigInt::unsignedRightShift throws a TypeError. The others can raise a
+    // RangeError: a division by 0n, a negative exponent, an answer too large.
+    if (op == ArithOp::UShr) throw Raised{};
+    const std::string name = std::string("integer_") + spelled(op);
+    if (truth(ctx_.make_uf(name + "_raises", {a, b}, 1))) throw Raised{true};
+    return bigIntOf(ctx_.make_uf(name, {a, b}, 64));
+}
+SymValue OperatorWorld::bigIntOperation(ArithOp op, SymValue a, SymValue b) {
+    if (!a.isBigInt() || !b.isBigInt()) throw PathExplorer::PathFailure("an operation of BigInts on something else");
+    return integerOperation(op, integerOf(ctx_, a.bits), integerOf(ctx_, b.bits));
+}
+SymValue OperatorWorld::bigIntNegated(SymValue v) {
+    return bigIntOf(ctx_.make_uf("integer_negated", {integerOf(ctx_, v.bits)}, 64));
+}
+SymValue OperatorWorld::bigIntComplement(SymValue v) {
+    return bigIntOf(ctx_.make_uf("integer_complement", {integerOf(ctx_, v.bits)}, 64));
+}
+SymValue OperatorWorld::bigIntStepped(SymValue v, bool up) {
+    const Node one = ctx_.make_const(1, 64);  // the integer 1, by name
+    return integerOperation(up ? ArithOp::Add : ArithOp::Sub, integerOf(ctx_, v.bits), one);
 }
 
 void OperatorWorld::noProgress() { throw PathExplorer::PathFailure("no answer after every restart"); }
 
 Node OperatorWorld::isValue(BVContext& c, Node bits, bool primitive) {
-    Node any = isNumberBits(c, bits);
+    Node any = isHeldNumber(c, bits);
     for (const uint64_t tag : {BRONZE_ABI_TAG_STRING, BRONZE_ABI_TAG_SYMBOL, BRONZE_ABI_TAG_BIGINT}) {
         any = bin(c, BVOp::Or, any, hasTag(c, bits, tag));
     }
@@ -184,7 +411,7 @@ Node OperatorWorld::ofShape(BVContext& c, size_t shape, const std::string& name,
     given = c.make_const(1, 1);
     if (shape == 0) {
         const Node bits = c.make_var(name, 64);
-        given = isNumberBits(c, bits);
+        given = isHeldNumber(c, bits);
         return bits;
     }
     if (shape <= 4) return c.make_const(kOne[shape - 1], 64);
@@ -366,6 +593,71 @@ bool OperatorWorld::relational(runtime::RelOp op, SymValue l, SymValue r) {
         case runtime::RelOp::GreaterEqual: return !isLessThan(l, r, true).value_or(true);
     }
     return false;
+}
+
+// ToNumeric(value).
+SymValue OperatorWorld::toNumeric(SymValue v) {
+    // 1. Let primValue be ? ToPrimitive(value, number).
+    Slot slot{v};
+    if (typeOf(v) == Type::Object) toPrimitiveNumber(slot);
+    // 2. If primValue is a BigInt, return primValue.
+    if (typeOf(slot.get()) == Type::BigInt) return slot.get();
+    // 3. Return ? ToNumber(primValue), whose step 1 returns a Number as it is.
+    if (typeOf(slot.get()) == Type::Number) return slot.get();
+    return box(toNumber(slot.get()));
+}
+
+// ApplyStringOrNumericBinaryOperator(lVal, opText, rVal), a line for each step.
+SymValue OperatorWorld::applyBinary(ArithOp op, SymValue l, SymValue r) {
+    // 1. If opText is +, then
+    if (op == ArithOp::Add) {
+        const auto toPrimitiveOf = [&](SymValue v) {
+            Slot slot{v};
+            if (typeOf(v) == Type::Object) toPrimitive(slot);
+            return slot.get();
+        };
+        // a. Let lPrim be ? ToPrimitive(lVal). b. Let rPrim be ? ToPrimitive(rVal).
+        const SymValue lPrim = toPrimitiveOf(l);
+        const SymValue rPrim = toPrimitiveOf(r);
+        // c. If lPrim is a String or rPrim is a String, return the
+        //    string-concatenation of ? ToString(lPrim) and ? ToString(rPrim).
+        if (typeOf(lPrim) == Type::String || typeOf(rPrim) == Type::String) return concat(lPrim, rPrim);
+        // d. Set lVal to lPrim. e. Set rVal to rPrim.
+        l = lPrim;
+        r = rPrim;
+    }
+    // 3. Let lNum be ? ToNumeric(lVal). 4. Let rNum be ? ToNumeric(rVal).
+    const SymValue lNum = toNumeric(l);
+    const SymValue rNum = toNumeric(r);
+    // 5. If SameType(lNum, rNum) is false, throw a TypeError exception.
+    const bool big = typeOf(lNum) == Type::BigInt;
+    if (big != (typeOf(rNum) == Type::BigInt)) throw Raised{};
+    // 6. If lNum is a BigInt, the operation of BigInt that opText names.
+    if (big) return bigIntOperation(op, lNum, rNum);
+    // 7, 8. Otherwise, the operation of Number that opText names.
+    return box(numberOperation(op, {this, lNum.bits}, {this, rNum.bits}));
+}
+
+// UnaryExpression : - UnaryExpression.
+SymValue OperatorWorld::unaryMinus(SymValue v) {
+    const SymValue old = toNumeric(v);
+    if (typeOf(old) == Type::BigInt) return bigIntNegated(old);
+    return box(negated({this, old.bits}));
+}
+
+// UnaryExpression : ~ UnaryExpression.
+SymValue OperatorWorld::bitwiseNot(SymValue v) {
+    const SymValue old = toNumeric(v);
+    if (typeOf(old) == Type::BigInt) return bigIntComplement(old);
+    return box(complement({this, old.bits}));
+}
+
+// 13.4.2.1 to 13.4.5.1: Number::add or subtract of 1, BigInt::add or subtract
+// of 1. Number::subtract(x, y) is Number::add(x, -y).
+SymValue OperatorWorld::update(SymValue old, bool up) {
+    if (typeOf(old) == Type::BigInt) return bigIntStepped(old, up);
+    if (typeOf(old) != Type::Number) throw PathExplorer::PathFailure("an update of no numeric value");
+    return box(numberOperation(ArithOp::Add, {this, old.bits}, constant(up ? 1.0 : -1.0)));
 }
 
 }  // namespace bronze::check

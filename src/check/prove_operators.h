@@ -13,15 +13,16 @@ class Function;
 
 namespace bronze::check {
 
-// `==`, `===`, `<`, `>`, `<=` and `>=` against ECMA-262, for every pair of
-// values.
+// The equality, relational, arithmetic, bitwise and update operators against
+// ECMA-262, for every pair of values.
 //
 // Two proofs meet at the same transcription of the standard (OperatorWorld's
-// isLooselyEqual, isStrictlyEqual and relational, step for step):
+// isLooselyEqual, relational, applyBinary and the rest, step for step):
 //   - the runtime's: the source the operator runs (runtime/loose_eq.h,
-//     runtime/relational.h) is executed beside the standard's steps on symbolic
-//     values, and on every path the two give one answer, or both raise, and
-//     convert the same objects in the same order with the same hint;
+//     runtime/relational.h, runtime/arithmetic.h) is executed beside the
+//     standard's steps on symbolic values, and on every path the two give one
+//     answer, or both raise, and convert the same objects in the same order
+//     with the same hint;
 //   - the compiler's: the machine IR a function with the operator in it
 //     compiles to, its inline tests and stubs included, returns what the
 //     standard says, with a call of the runtime standing for what the first
@@ -41,22 +42,39 @@ struct OperatorProof {
     void add(const PathExplorer::Stats& s);
 };
 
-// What the standard makes of some operands, asked through the world.
-using OperatorMeaning = std::function<bool(OperatorWorld&, const std::vector<SymValue>&)>;
+// What an operator answers: a value, or a truth to be one.
+struct OperatorAnswer {
+    OperatorAnswer(bool b) : truth(b) {}
+    OperatorAnswer(SymBool b) : truth(b) {}
+    OperatorAnswer(SymValue v) : value(v), isValue(true) {}
+    PathExplorer::Node bits(brass::verify::BVContext& ctx) const;
 
-// An implementation of a binary operator over OperatorWorld against its
-// meaning. `raw` builds the queries without the solver's own rewrites.
-using OperatorBody = std::function<bool(OperatorWorld&, SymValue, SymValue)>;
+    SymValue value;
+    bool truth = false;
+    bool isValue = false;
+};
+
+// What the standard makes of some operands, asked through the world. For a
+// compiled function, the strings its source spells follow the operands, in the
+// order the code first reads them.
+using OperatorMeaning = std::function<OperatorAnswer(OperatorWorld&, const std::vector<SymValue>&)>;
+
+// An implementation of an operator over OperatorWorld against its meaning; a
+// unary one takes no notice of its second operand. `raw` builds the queries
+// without the solver's own rewrites.
+using OperatorBody = std::function<OperatorAnswer(OperatorWorld&, SymValue, SymValue)>;
 OperatorProof proveOperator(const OperatorBody& body, const OperatorMeaning& meaning, bool raw = false);
 
 // The runtime's own.
 bool runtimeLooselyEqual(OperatorWorld& w, SymValue a, SymValue b);
 bool runtimeRelational(runtime::RelOp op, OperatorWorld& w, SymValue a, SymValue b);
+SymValue runtimeArithmetic(runtime::ArithOp op, OperatorWorld& w, SymValue a, SymValue b);
 
-// A compiled function of `paramCount` untyped parameters that returns a
-// boolean, against what the standard makes of it.
+// A compiled function of `paramCount` untyped parameters, against what the
+// standard makes of it: for every value of each, or (`objects` false) every one
+// but an Object.
 OperatorProof proveCompiledOperator(const brass::Function& mir, size_t firstSourceParam, size_t paramCount,
-                                    const OperatorMeaning& meaning, bool raw = false);
+                                    const OperatorMeaning& meaning, bool objects = true);
 
 // The stub two BigInts are ordered by (-1, 0 or 1), for every two of up to
 // `maxLimbs` limbs of 64 bits.

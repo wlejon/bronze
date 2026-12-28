@@ -89,11 +89,17 @@ PathExplorer::Node PathExplorer::pathCondition() {
     return all;
 }
 
+PathExplorer::Node PathExplorer::pathChoices() {
+    Node all = ctx_.make_const(1, 1);
+    for (const Node f : free_) all = both(all, f);
+    return all;
+}
+
 bool PathExplorer::decide(Node cond) {
     const BVNode& n = ctx_.nodes()[cond];
     if (n.op == BVOp::Const) return n.imm != 0;
     const Node no = negated(cond);
-    bool taken = false;
+    Choice taken{};
     if (next_ < choices_.size()) {
         taken = choices_[next_];
     } else {
@@ -107,16 +113,18 @@ bool PathExplorer::decide(Node cond) {
         }
         if (noYes && noNo) throw DeadPath{};
         stats_.ruledOut += (noYes || noNo) ? 1 : 0;
-        taken = !noYes;
-        if (!noYes && !noNo) {
+        taken = {!noYes, noYes || noNo};
+        if (!taken.forced) {
             pending_.push_back(choices_);
-            pending_.back().push_back(false);
+            pending_.back().push_back({false, false});
         }
         choices_.push_back(taken);
     }
     ++next_;
-    addFacts(taken ? cond : no, facts_);
-    return taken;
+    const Node held = taken.taken ? cond : no;
+    if (!taken.forced) free_.push_back(held);
+    addFacts(held, facts_);
+    return taken.taken;
 }
 
 bool PathExplorer::explore(const std::function<void()>& body, uint32_t maxPaths) {
@@ -128,6 +136,7 @@ bool PathExplorer::explore(const std::function<void()>& body, uint32_t maxPaths)
         pending_.pop_back();
         next_ = 0;
         facts_ = assumption_;
+        free_.clear();
         try {
             body();
             ++stats_.paths;

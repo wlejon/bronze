@@ -32,6 +32,7 @@
 #include <cstring>
 
 #include "abi/bronze_abi.h"
+#include "runtime/arithmetic_world.h"
 #include "runtime/array.h"
 #include "runtime/exception.h"
 #include "runtime/gc.h"
@@ -113,34 +114,13 @@ static uint64_t concatIntoBuilder(Rooted<Value>& a, Rooted<Value>& b, uint32_t r
     return a.get().rawBits();
 }
 
-// The two helpers' general paths, out of line: they root their operands, and
-// a frame holding roots is one the fast paths above them should not have to
-// set up to copy a few characters.
-BRONZE_NOINLINE static uint64_t concatBeginSlow(uint64_t aBits, uint64_t bBits, uint32_t remaining) {
-    Rooted<Value> aRoot{Value(aBits)};
-    Rooted<Value> bRoot{Value(bBits)};
-    if (aRoot.get().isString() && bRoot.get().isString()) return concatIntoBuilder(aRoot, bRoot, remaining);
-    if (!rtAddToPrimitives(aRoot, bRoot)) return Value::fromUndefined().rawBits();
-    if (aRoot.get().isString() || bRoot.get().isString()) {
-        return concatIntoBuilder(aRoot, bRoot, remaining);
-    }
-    return rtAddNonStringTail(aRoot, bRoot);
-}
-
-BRONZE_NOINLINE static uint64_t concatAppendSlow(uint64_t accBits, uint64_t xBits) {
-    Rooted<Value> accRoot{Value(accBits)};
-    Rooted<Value> xRoot{Value(xBits)};
-    // ToPrimitive of the accumulator runs first and does nothing, then
-    // ToPrimitive of the operand runs whatever the program put on it — which
-    // is the order this `+` would have had on its own.
-    if (!rtAddToPrimitives(accRoot, xRoot)) return Value::fromUndefined().rawBits();
-    if (accRoot.get().isString() || xRoot.get().isString()) {
-        // No hint left to give: a chain that only became a String here (`1 + 2
-        // + 'x' + …`) has no count of what follows, and pays for it in the
-        // growth policy rather than in an answer.
-        return concatIntoBuilder(accRoot, xRoot, 0);
-    }
-    return rtAddNonStringTail(accRoot, xRoot);
+// The general path of both helpers' concat, out of line: it roots its operands,
+// and a frame holding roots is one the fast paths should not have to set up to
+// copy a few characters.
+BRONZE_NOINLINE static Value concatSlow(Value a, Value b, uint32_t remaining) {
+    Rooted<Value> aRoot{a};
+    Rooted<Value> bRoot{b};
+    return Value(concatIntoBuilder(aRoot, bRoot, remaining));
 }
 
 // A template's pieces are mostly a few characters, where a call to memcpy
@@ -168,19 +148,14 @@ static inline void copyLatin1(char* dst, const char* src, uint32_t n) {
     }
 }
 
-extern "C" {
-
-uint64_t bronze_concat_begin(uint64_t aBits, uint64_t bBits, uint32_t remaining) {
-    recordHelperCall("bronze_concat_begin");
-    Value aVal(aBits);
-    Value bVal(bBits);
-    // The same both-Numbers exit `bronze_dynamic_add` takes, and it is what
-    // makes a chain that turns out arithmetic cost nothing: no mark is set, so
-    // every later `append` is a plain addition and `end` is a no-op.
-    if (aVal.isNumber() && bVal.isNumber()) {
-        return Value::fromDouble(aVal.asNumber() + bVal.asNumber()).rawBits();
-    }
-    if (aVal.isString() && bVal.isString()) {
+// A chain's `+`s are `add` (runtime/arithmetic.h) as a `+` on its own is, and
+// differ from it in how a String is made. One that turns out arithmetic costs
+// nothing: no mark is set, every `append` is a plain addition and `end` is a
+// no-op.
+struct BeginWorld : ArithmeticWorld {
+    uint32_t remaining;
+    BRONZE_ALWAYS_INLINE Value concat(Value aVal, Value bVal) const {
+        if (!aVal.isString() || !bVal.isString()) return concatSlow(aVal, bVal, remaining);
         // Two Latin-1 strings, the chain's usual start: the builder is taken
         // from the young window when it has the room, which collects nothing,
         // so neither operand needs a root and the two texts are copied
@@ -201,26 +176,24 @@ uint64_t bronze_concat_begin(uint64_t aBits, uint64_t bBits, uint32_t remaining)
                 std::memcpy(text, a->latin1Data(), a->length);
                 std::memcpy(text + a->length, b->latin1Data(), b->length);
                 text[seed] = '\0';
-                return Value::fromString(s).rawBits();
+                return Value::fromString(s);
             }
         }
+        return concatSlow(aVal, bVal, remaining);
     }
-    return concatBeginSlow(aBits, bBits, remaining);
-}
+};
 
-uint64_t bronze_concat_append(uint64_t accBits, uint64_t xBits) {
-    recordHelperCall("bronze_concat_append");
-    Value accVal(accBits);
-    Value xVal(xBits);
-    if (accVal.isNumber() && xVal.isNumber()) {
-        return Value::fromDouble(accVal.asNumber() + xVal.asNumber()).rawBits();
-    }
-    if (accVal.isString() && xVal.isString()) {
+struct AppendWorld : ArithmeticWorld {
+    BRONZE_ALWAYS_INLINE static Value concat(Value accVal, Value xVal) {
+        // No hint of what follows is left to give: a chain that only became a
+        // String here (`1 + 2 + 'x' + ...`) pays for that in the growth policy
+        // rather than in an answer.
+        if (!accVal.isString() || !xVal.isString()) return concatSlow(accVal, xVal, 0);
         StringHeader* b = accVal.asString<StringHeader>();
         const StringHeader* s = xVal.asString<StringHeader>();
         if (b->isBuilder()) {
             const uint32_t addLen = s->length;
-            if (addLen == 0) return accBits;
+            if (addLen == 0) return accVal;
             const uint32_t oldLen = b->length;
             const uint32_t newLen = oldLen + addLen;
             const bool needUTF16 = b->isUTF16() || s->isUTF16();
@@ -240,11 +213,25 @@ uint64_t bronze_concat_append(uint64_t accBits, uint64_t xBits) {
                 }
                 b->length = newLen;
                 b->flags &= StringHeader::kUTF16Flag;
-                return accBits;
+                return accVal;
             }
         }
+        return concatSlow(accVal, xVal, 0);
     }
-    return concatAppendSlow(accBits, xBits);
+};
+
+extern "C" {
+
+uint64_t bronze_concat_begin(uint64_t aBits, uint64_t bBits, uint32_t remaining) {
+    recordHelperCall("bronze_concat_begin");
+    BeginWorld world{{}, remaining};
+    return add(world, Value(aBits), Value(bBits)).rawBits();
+}
+
+uint64_t bronze_concat_append(uint64_t accBits, uint64_t xBits) {
+    recordHelperCall("bronze_concat_append");
+    AppendWorld world;
+    return add(world, Value(accBits), Value(xBits)).rawBits();
 }
 
 }  // extern "C"

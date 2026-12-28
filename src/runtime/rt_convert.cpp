@@ -32,6 +32,7 @@
 #include <string_view>
 
 #include "abi/bronze_abi.h"
+#include "runtime/arithmetic_world.h"
 #include "runtime/bigint.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
@@ -779,85 +780,16 @@ uint64_t bronze_string_concat(uint64_t aBits, uint64_t bBits) {
     return stringConcatImpl(aBits, bBits);
 }
 
-// 13.15.3 ApplyStringOrNumericBinaryOperator for `+`, in the order that clause
-// states it — which is the whole subject of the function.
-//
-// ToPrimitive runs on BOTH operands FIRST, with no hint, and only then is the
-// String test made. Testing the raw operands would put the decision before the
-// conversion, and for an object that is the difference between `'' + {}` being
-// "[object Object]" and being a number: `{}` is not a String, so the wrong
-// order sends it to ToNumber and its own named refusal.
-//
-// No hint is not the same as hint string. `{ toString: () => 'T', valueOf: ()
-// => 7 }` is 7 here and "T" under `String(...)`, because default order asks
-// `valueOf` first — so `'' + o` and `String(o)` really do disagree, and they
-// are meant to.
-#if defined(__GNUC__) || defined(__clang__)
-[[gnu::noinline]]
-#endif
-static uint64_t dynamicAddSlow(uint64_t aBits, uint64_t bBits) {
-    Rooted<Value> aRoot{Value(aBits)};
-    Rooted<Value> bRoot{Value(bBits)};
-    if (!rtAddToPrimitives(aRoot, bRoot)) return Value::fromUndefined().rawBits();
-
-    if (aRoot.get().isString() || bRoot.get().isString()) {
-        return stringConcatImpl(aRoot.get().rawBits(), bRoot.get().rawBits());
-    }
-    return rtAddNonStringTail(aRoot, bRoot);
-}
-
+// `+` (runtime/arithmetic.h).
 uint64_t bronze_dynamic_add(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_dynamic_add");
-    Value aVal(aBits);
-    Value bVal(bBits);
-    if ((aVal.isNumber() || aVal.isInt32()) && (bVal.isNumber() || bVal.isInt32())) {
-        double a = aVal.isNumber() ? aVal.asNumber() : static_cast<double>(static_cast<int32_t>(aVal.payload()));
-        double b = bVal.isNumber() ? bVal.asNumber() : static_cast<double>(static_cast<int32_t>(bVal.payload()));
-        return Value::fromDouble(a + b).rawBits();
-    }
-    if (aVal.isBigInt() && bVal.isBigInt()) {
-        return rtBigIntAdd(aVal, bVal).rawBits();
-    }
-    if ((aVal.isString() && (bVal.isString() || bVal.isNumber() || bVal.isInt32())) ||
-        ((aVal.isNumber() || aVal.isInt32()) && bVal.isString())) {
-        return stringConcatImpl(aBits, bBits);
-    }
-    return dynamicAddSlow(aBits, bBits);
+    struct World : ArithmeticWorld {
+        static Value concat(Value a, Value b) { return Value(stringConcatImpl(a.rawBits(), b.rawBits())); }
+    } world;
+    return add(world, Value(aBits), Value(bBits)).rawBits();
 }
 
 }  // extern "C"
-
-bool rtAddToPrimitives(Rooted<Value>& a, Rooted<Value>& b) {
-    // Both are rooted by the caller before either conversion runs: ToPrimitive
-    // can call user code, and a collection there moves the other operand out
-    // from under any raw bits still being held.
-    a.set(rtToPrimitive(a, ToPrimitiveHint::Default));
-    b.set(rtToPrimitive(b, ToPrimitiveHint::Default));
-    return true;
-}
-
-uint64_t rtAddNonStringTail(Rooted<Value>& a, Rooted<Value>& b) {
-    // A symbol has no `+` at all: step 3 runs either ToString or ToNumeric, and
-    // 6.1.5.1 makes both a TypeError for a Symbol — so the caller's string
-    // branch covers `"" + sym` and this covers the rest.
-    //
-    // It is raised HERE rather than left to `rtToNumber` below so that the
-    // message names the operator's own step: 13.15.3 step 3 is where a Symbol
-    // operand of `+` fails, before either half of the addition is attempted.
-    if (a.get().isSymbol() || b.get().isSymbol()) {
-        rtThrowTypeError("Cannot convert a Symbol value to a number");
-    }
-    // Step 3's ToNumeric: a BigInt on either side means the pair must be two
-    // BigInts, and this is BELOW the String branch on purpose — `"" + 1n` is
-    // the string "1" and never a mixing error, because 13.15.3 decides on
-    // Strings before it looks at numeric types at all.
-    if (Value bigResult; rtBigIntBinary(BigIntOp::Add, a.get(), b.get(), bigResult)) {
-        return bigResult.rawBits();
-    }
-    return Value::fromDouble(bronze_unbox_f64(a.get().rawBits()) +
-                             bronze_unbox_f64(b.get().rawBits()))
-        .rawBits();
-}
 
 Value rtPrimitiveToString(Value v) { return valueToString(v); }
 

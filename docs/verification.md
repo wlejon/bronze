@@ -1,6 +1,6 @@
 # Static Verification & Equivalence Proving
 
-`src/check` provides static hazard verification and bitvector equivalence proving over straight-line JavaScript functions, backed by Brass's `BVSolver`, and a proof that `==`, `===` and the relational operators are ECMA-262's.
+`src/check` provides static hazard verification and bitvector equivalence proving over straight-line JavaScript functions, backed by Brass's `BVSolver`, and a proof that the equality, relational, arithmetic, bitwise and update operators are ECMA-262's.
 
 ## Static & Bitvector Hazard Checks (`bronze check`)
 
@@ -89,18 +89,22 @@ Performs a bitvector equivalence proof between each pair of same-named functions
 
 Passing `--changed` compares only functions whose IL (or the IL of a module function they call) differs between `<a.js>` and `<b.js>`, and marks functions whose own IL is unchanged.
 
-## `==`, `===`, `<`, `>`, `<=` and `>=` Are the Standard's
+## The Operators Are the Standard's
 
-`operator_world.h` holds ECMA-262's IsLooselyEqual, IsStrictlyEqual, IsLessThan and the evaluation of the relational operators written out a line for each step, and `prove_operators.h` proves two things equal to them for every pair of values:
+`operator_world.h` holds ECMA-262's IsLooselyEqual, IsStrictlyEqual, IsLessThan, the evaluation of the relational operators, ApplyStringOrNumericBinaryOperator, ToNumeric, and unary `-`, `~`, `++` and `--`, written out a line for each step, and `prove_operators.h` proves two things equal to them for every pair of values. The operators are `==`, `===`, `<`, `>`, `<=`, `>=`, `+`, `-`, `*`, `/`, `%`, `**`, `&`, `|`, `^`, `<<`, `>>`, `>>>` and the unary four.
 
-- **The runtime's operators.** `runtime/loose_eq.h` and `runtime/relational.h` are templates over the world they run in. The runtime instantiates them over `Value`; the proof instantiates the same source over symbolic values, beside the standard's steps. On every path the two give one answer, or both raise, and convert the same objects in the same order with the same hint.
-- **The compiler's.** The machine IR of a set of small functions (`a == b`, `a == null`, `a === b`, `a < b`, `!(a <= b)`, `a < a`, `a >= 1`, ...), with the inline tests and the stubs it calls, returns what the standard says, raises and converts exactly when the standard does, writes no memory, and reaches no call but the operators' helpers. A call of a helper stands for the standard's answer. Both the unoptimized and the optimized IR are proven. The stub that orders two BigInts is proven apart, for every two of up to 4 limbs (256 bits).
+- **The runtime's operators.** `runtime/loose_eq.h`, `runtime/relational.h` and `runtime/arithmetic.h` are templates over the world they run in. The runtime instantiates them over `Value`; the proof instantiates the same source over symbolic values, beside the standard's steps. On every path the two give one answer, or both raise the same kind of error, and convert the same objects in the same order with the same hint.
+- **The compiler's.** The machine IR of a set of small functions (`a == b`, `a == null`, `a === b`, `a < b`, `!(a <= b)`, `a < a`, `a >= 1`, `a + b`, `a++`, `a % 10`, `"<" + a + b + ">"`, ...), with the inline tests and the stubs it calls, returns what the standard says, raises and converts exactly when the standard does, writes no memory, and reaches no call but the operators' helpers. A call of a helper stands for the standard's answer. Both the unoptimized and the optimized IR are proven. The stub that orders two BigInts is proven apart, for every two of up to 4 limbs (256 bits).
+
+A chain `a + b + c` with a string in it is compiled to one accumulator (`bronze_concat_begin`, `bronze_concat_append`, `bronze_concat_end`), and is proven to answer what its `+`s do one after the other, each operand converted at its own. Four functions, where the operands of one operator are the results of others (`a + b + a * b`, `a + b + a`, and two chains with an operator inside), are proven for every value but an Object: with Objects the queries are not decided.
 
 `PathExplorer` (`path_explorer.h`) runs the C++: where the code branches on a symbolic truth value, it takes each way the solver cannot rule out. A way is left out only on an UNSAT with a checked proof, so an undecided query costs an extra path, not a missed one. Each pair of value shapes (a Number, `false`, `true`, `null`, `undefined`, a String, a Symbol, a BigInt, an Object) is taken in turn.
 
 Taken as given:
 
 - The conversions and content compares themselves: `rtToNumber`, `rtStringToBigInt`, the BigInt compares, `StringHeader::equals` and `lessThan`, `rtToPrimitive`. The proofs treat each as a function of its operand, the same one on both sides, so they show that the right one is asked at the right time, not that its answer is right.
+- The arithmetic itself, treated the same way: that of BigInts, two texts joined, the text of a number, `**`, `%` of two Numbers that are not both integers, and `+ - * /` of two Numbers neither of which is a constant. A processor makes no NaN but the canonical one, of either sign, and hands on those it is given.
+- A conversion of an Object returns. One that throws leaves the operator at once, by the runtime's exceptions, which the proofs do not follow.
 - Two strings of one text have one length and one hash, and are one string if both are interned; the first units of two strings order them where they differ, and their lengths where one string is a single unit; the sign and the limb count of a BigInt say how it stands to 0; BigInts longer than 4 limbs are ordered by the loop that orders the shorter ones; heap addresses are multiples of 8; no hole reaches an operator; the garbage collector moves nothing the roots do not follow.
 - The transcription of the standard, the C++ compiler, and the machine code brass makes of the IR (which has proofs of its own).
 

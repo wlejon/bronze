@@ -38,7 +38,7 @@ public:
     constexpr explicit Value(uint64_t bits) noexcept : bits_(bits) {}
 
     static Value fromDouble(double d) noexcept {
-        if (std::isnan(d)) {
+        if (d != d) {  // isnan, which is a call into the C library on Windows
             return Value(kCanonicalNaNBits);
         }
         return Value(std::bit_cast<uint64_t>(d));

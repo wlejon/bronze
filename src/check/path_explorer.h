@@ -51,6 +51,10 @@ public:
     // Adds a fact to the rest of this path.
     void assume(Node fact);
     Node pathCondition();
+    // Only what this path chose where it could have gone either way: with the
+    // assumptions and facts, as much as the path condition. Code that asks the
+    // same questions of the same terms gets the same term here.
+    Node pathChoices();
 
     // No input makes `cond` true: certified, or false.
     bool impossible(Node cond);
@@ -78,9 +82,14 @@ private:
     uint32_t maxConflicts_;
     std::unordered_map<Node, bool> answers_;
     std::unordered_map<Node, std::vector<uint32_t>> variables_;
-    std::vector<bool> choices_;  // this path's answers so far, forced ones included
+    struct Choice {
+        bool taken;
+        bool forced;  // the other way is ruled out
+    };
+    std::vector<Choice> choices_;  // this path's answers so far
     size_t next_ = 0;
-    std::vector<std::vector<bool>> pending_;
+    std::vector<std::vector<Choice>> pending_;
+    std::vector<Node> free_;  // the conditions of those not forced
     Stats stats_;
 };
 

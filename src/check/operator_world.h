@@ -1,6 +1,7 @@
 #pragma once
 
 #include "check/path_explorer.h"
+#include "runtime/arithmetic.h"
 #include "runtime/relational.h"
 
 #include <compare>
@@ -12,13 +13,16 @@
 namespace bronze::check {
 
 // The world an operator's proof runs in: values whose bits are terms, what the
-// runtime's templates (runtime/loose_eq.h, runtime/relational.h) ask of a
-// World, and ECMA-262's own steps over the same values, a line for each.
+// runtime's templates (runtime/loose_eq.h, runtime/relational.h,
+// runtime/arithmetic.h) ask of a World, and ECMA-262's own steps over the same
+// values, a line for each.
 //
 // What a value holds beyond its bits is not modelled, only named: a string's
-// text, a BigInt's integer, the number a text spells, the order of texts and
-// integers and ToPrimitive's results are uninterpreted functions, the same ones
-// for the runtime and the standard.
+// text, a BigInt's integer, the number a text spells, the text of a number, two
+// texts joined, the order of texts and integers, the arithmetic of integers and
+// ToPrimitive's results are uninterpreted functions, the same ones for the
+// runtime and the standard. So are `**`, `+ - * /` of two Numbers neither of
+// which is a constant, and `%` of two that are not both integers.
 
 class OperatorWorld;
 
@@ -70,10 +74,15 @@ public:
     struct Integer {
         Node value = 0;
     };
-    // The TypeError a Symbol's ToNumber is.
-    struct Raised {};
+    // An error the operator raises: a TypeError, or the RangeError an operation
+    // of BigInts can be.
+    struct Raised {
+        bool range = false;
+    };
 
-    explicit OperatorWorld(PathExplorer& explorer) : explorer_(explorer), ctx_(explorer.context()) {}
+    // `before`: how many conversions the program has made already.
+    explicit OperatorWorld(PathExplorer& explorer, uint32_t before = 0)
+        : explorer_(explorer), ctx_(explorer.context()), before_(before) {}
 
     // What the runtime's templates ask of their world.
     SymNumber toNumber(SymValue v);
@@ -98,6 +107,22 @@ public:
     void toPrimitiveNumber(Slot& slot) { convert(slot, true); }
     [[noreturn]] void noProgress();
 
+    SymValue box(SymNumber n);
+    template <runtime::ArithOp Op>
+    SymNumber numberBinary(SymNumber a, SymNumber b) { return numberOperation(Op, a, b); }
+    SymNumber negated(SymNumber n);
+    SymNumber complement(SymNumber n);
+    SymNumber stepped(SymNumber n, bool up);
+    template <runtime::ArithOp Op>
+    SymValue bigIntBinary(SymValue a, SymValue b) { return bigIntOperation(Op, a, b); }
+    SymValue bigIntNegated(SymValue v);
+    SymValue bigIntComplement(SymValue v);
+    SymValue bigIntStepped(SymValue v, bool up);
+    SymValue concat(SymValue a, SymValue b);
+    [[noreturn]] void refuseSymbol() { throw Raised{}; }
+    template <runtime::ArithOp Op>
+    [[noreturn]] void refuseMixed(SymValue, SymValue) { throw Raised{}; }
+
     // The standard's side.
     enum class Type { Undefined, Null, Boolean, Number, String, Symbol, BigInt, Object };
     Type typeOf(SymValue v);
@@ -106,12 +131,24 @@ public:
     std::optional<bool> isLessThan(SymValue x, SymValue y, bool leftFirst);  // nullopt: undefined
     // 13.10.1's evaluation of `l < r`, `l > r`, `l <= r` and `l >= r`.
     bool relational(runtime::RelOp op, SymValue l, SymValue r);
+    // 13.15.3 ApplyStringOrNumericBinaryOperator.
+    SymValue applyBinary(runtime::ArithOp op, SymValue l, SymValue r);
+    SymValue toNumeric(SymValue v);
+    SymValue unaryMinus(SymValue v);
+    SymValue bitwiseNot(SymValue v);
+    // 13.4's update of an answer of ToNumeric.
+    SymValue update(SymValue old, bool up);
 
     SymValue value(Node bits) { return SymValue{this, bits}; }
     SymBool truth(Node cond) { return SymBool{&explorer_, cond}; }
     // The calls of ToPrimitive, in order: what a program's own `valueOf` could
     // watch.
     const std::vector<Conversion>& conversions() const noexcept { return conversions_; }
+    // What was assumed of the terms made here, and what is to be of the texts
+    // and integers they hold before answers are compared: no path turns on it.
+    // Each holds whatever path made it.
+    const std::vector<Node>& facts() const noexcept { return facts_; }
+    const std::vector<Node>& contentFacts() const noexcept { return contentFacts_; }
     brass::verify::BVContext& context() const noexcept { return ctx_; }
 
     // `bits` is a value a program can hold (and, `primitive`, not an object).
@@ -120,6 +157,7 @@ public:
     // with its tag a constant, what a value of one shape does is mostly folded
     // before the solver is asked. `given` gets what the bits alone do not say.
     static constexpr size_t kShapes = 9;
+    static constexpr size_t kObjectShape = 8;
     static Node ofShape(brass::verify::BVContext& ctx, size_t shape, const std::string& name, Node& given);
     static const char* shapeName(size_t shape);
     // What a conversion answers, and that it is a primitive.
@@ -130,13 +168,38 @@ public:
     static Node integerOf(brass::verify::BVContext& ctx, Node bits);
     static Node textOrder(brass::verify::BVContext& ctx, Node textA, Node textB);
     static Node integerOrder(brass::verify::BVContext& ctx, Node a, Node b);
+    static Node emptyText(brass::verify::BVContext& ctx) { return ctx.make_const(0, 64); }
+    // Two answers a program cannot tell apart: one Number (one NaN), Strings of
+    // one text, BigInts of one integer, or the same bits.
+    static Node sameAnswer(brass::verify::BVContext& ctx, Node a, Node b);
+    // `+ - * /` of two doubles (FAdd to FDiv), or a remainder of two integers
+    // (URem, SRem), as an uninterpreted function: that it is the same one is
+    // mostly all there is to ask. `facts` gets what is to be known of it
+    // besides: what it is, where the solver can work it out from a constant;
+    // and that a processor makes no NaN of its own but the canonical one, or
+    // that with its sign set, and hands on those it is given, which is why
+    // compiled code can keep the result as it is.
+    static Node operation(brass::verify::BVContext& ctx, brass::verify::BVOp op, Node a, Node b, std::vector<Node>& facts);
+    // Number::remainder and Number::exponentiate of two doubles.
+    static Node remainder(brass::verify::BVContext& ctx, Node a, Node b, std::vector<Node>& facts);
+    static Node power(brass::verify::BVContext& ctx, Node a, Node b);
 
 private:
     void convert(Slot& slot, bool number);
+    SymValue heapValue(uint64_t tag, const char* address, Node content);
+    Node textOfPrimitive(SymValue v);
+    SymValue stringOf(Node text);
+    SymValue bigIntOf(Node integer);
+    SymNumber numberOperation(runtime::ArithOp op, SymNumber a, SymNumber b);
+    SymValue bigIntOperation(runtime::ArithOp op, SymValue a, SymValue b);
+    SymValue integerOperation(runtime::ArithOp op, Node a, Node b);
 
     PathExplorer& explorer_;
     brass::verify::BVContext& ctx_;
+    uint32_t before_;
     std::vector<Conversion> conversions_;
+    std::vector<Node> facts_;
+    std::vector<Node> contentFacts_;
 };
 
 }  // namespace bronze::check
