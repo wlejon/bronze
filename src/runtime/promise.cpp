@@ -391,7 +391,10 @@ void rtPerformPromiseThen(Rooted<Value>& promise, Rooted<Value>& onFulfilled,
 }
 
 Value rtMakeNativeClosure(NativeFunctionCode code, Rooted<Value>& env, uint32_t arity) {
-    uint32_t flags = BRONZE_ABI_FN_FLAGS_ORDINARY | BRONZE_ABI_FN_FLAG_NATIVE;
+    // 10.3.3 CreateBuiltinFunction: an anonymous function that is no constructor
+    // and has a `length`, a `name` of "" and no `prototype`.
+    static thread_local StringHeader* noName = StringHeader::createLatin1InArena(rtArena(), "", 0);
+    uint32_t flags = BRONZE_ABI_FN_FLAG_NATIVE;
     if (!env.get().isUndefined()) {
         flags |= BRONZE_ABI_FN_FLAG_NEEDS_ENV;
     }
@@ -399,6 +402,8 @@ Value rtMakeNativeClosure(NativeFunctionCode code, Rooted<Value>& env, uint32_t 
         FunctionHeader::create(rtHeap(), code, Value::fromUndefined(), arity, flags);
     fn->env_record = env.get();
     fn->header.flags = HeapKind::Function;
+    fn->name = noName;
+    fn->length = arity;
     return Value::fromObject(fn);
 }
 
