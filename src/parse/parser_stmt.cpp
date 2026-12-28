@@ -152,7 +152,8 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
         return nullptr;
     }
     // (TypeScript merges declarations, by rules its own compiler checks.)
-    if (!typescript_ && !checkRedeclarations(*mod, moduleCode_, diags_)) return nullptr;
+    const bool namesAreOpen = classicScript_ || withOrdinal_ > 0 || callsEval_ || evalCode_;
+    if (!typescript_ && !checkRedeclarations(*mod, moduleCode_, namesAreOpen, diags_)) return nullptr;
     if (bindsUndefined_ && !ts_rewrite::bindUndefinedReferences(mod->body, diags_)) return nullptr;
     mod->classicScript = classicScript_;
     mod->evalCode = evalCode_;
@@ -275,13 +276,8 @@ bool Parser::parseStatement(std::vector<StmtPtr>& out) {
         // every statement list it is handed, and a block is one, so the
         // position needs no distinguishing here and none is made.
         //
-        // Annex B.3.3 is the one thing this does not do: in SLOPPY code the
-        // web additionally gives the name a `var` binding in the enclosing
-        // function, so the block's function leaks out of it. bronze implements
-        // the 14.1 reading in both modes — cases/block_function_decl.js pins
-        // it — which makes sloppy code's answer the strict one rather than a
-        // legacy one. It is a divergence in a legacy annex, not a construct
-        // bronze cannot compile, so it is stated here and not diagnosed.
+        // The `var` sloppy code gives the name as well (B.3.2) is written into
+        // the finished tree (block_functions.h).
         lastFunctionWasOverload_ = false;
         auto fn = parseFunctionDecl(/*isExported=*/false);
         if (!fn) return lastFunctionWasOverload_;
@@ -636,12 +632,11 @@ StmtPtr Parser::parseLabeled(StatementPosition position) {
     // A label may stand before a sloppy function where the function could
     // stand without it, and names nothing a jump could reach: the function is
     // the statement.
-    const bool isFunction = check(TokenKind::KwFunction);
-    statementPosition_ = position == StatementPosition::List ? StatementPosition::Labelled
-                                                             : StatementPosition::Body;
+    const bool inList = position == StatementPosition::List || position == StatementPosition::Labelled;
+    statementPosition_ = inList ? StatementPosition::Labelled : StatementPosition::Body;
     std::vector<StmtPtr> body;
     if (!parseStatement(body)) return nullptr;
-    if (isFunction && body.size() == 1) return std::move(body[0]);
+    if (body.size() == 1 && ast::exactAs<const FunctionDecl*>(body[0].get())) return std::move(body[0]);
     if (body.size() != 1) {
         // The empty statement contributes no node, and a `var` list several,
         // which declare the same names from inside a block.

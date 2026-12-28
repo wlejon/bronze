@@ -15,12 +15,9 @@
 //    block-scoped declaration captures the block's own `let` bindings.
 //
 // The first line is what makes rule 2 mean 14.1 and not something weaker.
-// Annex B.3.3 gives SLOPPY code a second, legacy binding — the same name as a
-// `var` in the enclosing function, so the block's function leaks out of it —
-// and bronze implements 14.1 in both modes rather than that. Saying "use
-// strict" here means the answers below are the ones every engine agrees on,
-// and leaves bronze's sloppy-mode divergence to be argued about somewhere that
-// is not a pinned expectation.
+// Annex B.3.2 gives SLOPPY code a second binding — the same name as a `var` in
+// the enclosing function, so the block's function leaks out of it — which is
+// block_function_sloppy.js.
 
 // Rule 1: called above its own declaration, inside the block.
 {

@@ -20,6 +20,8 @@
 //     unless a `break` replaces them.
 
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "ast/assigned.h"
@@ -36,11 +38,20 @@ bool Lowerer::lowerSwitchStmt(const ast::SwitchStmt* sw, il::Function& ilFn) {
 
     // The CaseBlock's own lexical bindings, in source order across every
     // clause: 14.12.2 makes the whole body ONE declarative environment, so
-    // these belong to the switch and not to the clause that spells them.
+    // these belong to the switch and not to the clause that spells them. Its
+    // functions are among them: one clause may write what the next one reads.
+    // Of several with one name, which sloppy code may write, the last is the
+    // one instantiated.
     std::vector<std::string> caseLexicals;
+    std::unordered_map<std::string_view, const ast::FunctionDecl*> lastOfName;
     for (const auto& clause : sw->cases) {
-        for (auto& name : ast::getLexicalDeclarations(clause.body)) {
+        for (auto& name : ast::getScopeDeclarations(clause.body)) {
             caseLexicals.push_back(std::move(name));
+        }
+        for (const auto& s : clause.body) {
+            if (const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(s.get())) {
+                lastOfName[fnDecl->name] = fnDecl;
+            }
         }
     }
 
@@ -52,8 +63,12 @@ bool Lowerer::lowerSwitchStmt(const ast::SwitchStmt* sw, il::Function& ilFn) {
     // Every block this statement builds takes the same parameter list: one
     // per variable the switch assigns anywhere. The body blocks need it
     // because they are reached both from a test and from the clause above,
-    // and the exit block because a `break` can leave from any of them.
-    const auto params = collectLoopParams(*sw, ast::getAssignedNames(*sw));
+    // and the exit block because a `break` can leave from any of them. The
+    // body's own names are in its record, and what is written under one of them
+    // is not the variable outside.
+    auto assigned = ast::getAssignedNames(*sw);
+    for (const auto& name : caseLexicals) assigned.erase(name);
+    const auto params = collectLoopParams(*sw, assigned);
     std::vector<std::string> vars;
     for (const auto& p : params) vars.push_back(p.name);
 
@@ -72,6 +87,10 @@ bool Lowerer::lowerSwitchStmt(const ast::SwitchStmt* sw, il::Function& ilFn) {
         if (!sw->cases[i].test) defaultClause = i;
     }
 
+    // What the names mean outside the body, where one of its own may shadow
+    // them: a state is kept by name.
+    const VarStateMap stateOutside = snapshotVarStates();
+
     // One scope for the whole body, opened before the tests so that its record
     // — and the uninitialized marker in every lexical slot of it — exists
     // however the chain of tests ends up entering it.
@@ -82,7 +101,7 @@ bool Lowerer::lowerSwitchStmt(const ast::SwitchStmt* sw, il::Function& ilFn) {
     for (const auto& clause : sw->cases) {
         for (const auto& s : clause.body) {
             const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(s.get());
-            if (!fnDecl) continue;
+            if (!fnDecl || lastOfName.at(fnDecl->name) != fnDecl) continue;
             auto closure = lowerClosure(*fnDecl, fnDecl->name, fnDecl->name, fnDecl->params,
                                         fnDecl->returnType, fnDecl->body, fnDecl->span, ilFn);
             if (!closure) return false;
@@ -98,8 +117,7 @@ bool Lowerer::lowerSwitchStmt(const ast::SwitchStmt* sw, il::Function& ilFn) {
         }
     }
 
-    auto snapshotState = [&]() { return snapshotVarStates(); };
-    const VarStateMap stateBeforeTests = snapshotState();
+    const VarStateMap stateBeforeTests = snapshotVarStates();
 
     // --- the test chain -----------------------------------------------------
     // Each test block has exactly ONE predecessor (the previous test's false
@@ -187,7 +205,7 @@ bool Lowerer::lowerSwitchStmt(const ast::SwitchStmt* sw, il::Function& ilFn) {
     exitScope();
 
     setCurrentBlock(bExit);
-    restoreVarStates(stateBeforeTests);
+    restoreVarStates(stateOutside);
     bindLoopBlockParams(params, exitParamMap);
     return true;
 }

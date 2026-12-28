@@ -1,0 +1,16 @@
+[ 'undefined', 'function', 'f' ] [ 'undefined', 'undefined', undefined ]
+function undefined number undefined number block 1 1
+[ [ 0, 2 ], 2 ]
+[ 'let', 'parameter', 'undefined', 'undefined', 'function' ]
+[ 'function', 'undefined', 'function' ] [ 'undefined', 'function', 'undefined' ] [ 'function', 'function', 'undefined' ]
+[ 'number', 'p', 'outside' ] [ 'function', 'p', 'outside' ] [ 'p', 'outside' ]
+[ 2, 'p' ] [ 'none', 'p' ]
+[ 'object', 'function' ]
+[ 1, 'outer', 'function', 'inner' ]
+[ 'function', 'function', 'undefined', 'function' ]
+[ 'undefined', 'function', 'function' ]
+undefined
+undefined
+function
+undefined undefined
+function

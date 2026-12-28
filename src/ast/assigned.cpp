@@ -284,7 +284,7 @@ public:
         if (s.discriminant) s.discriminant->accept(*this);
         ShadowGuard switchLex(*this);
         if (scoped()) {
-            for (const auto& c : s.cases) switchLex.add(getLexicalDeclarations(c.body));
+            for (const auto& c : s.cases) switchLex.add(getScopeDeclarations(c.body));
         }
         for (const auto& c : s.cases) {
             if (c.test) c.test->accept(*this);

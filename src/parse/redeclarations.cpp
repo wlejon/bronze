@@ -3,9 +3,11 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "ast/mutate.h"
+#include "parse/block_functions.h"
 
 namespace bronze {
 
@@ -26,9 +28,11 @@ enum class Held : uint8_t {
 
 class Redeclarations final : public Mutator {
 public:
-    explicit Redeclarations(DiagnosticSink& diags) : diags_(diags) {}
+    Redeclarations(DiagnosticSink& diags, bool namesAreOpen) : diags_(diags), namesAreOpen_(namesAreOpen) {}
 
     bool ok() const { return ok_; }
+    // The block functions B.3.2 gives a `var`, once the walk is over.
+    const std::vector<BlockFunction>& hoisted() const { return hoisted_; }
 
     void module(Module& m, bool moduleCode) {
         strict_ = m.strict;
@@ -41,11 +45,11 @@ public:
             stmt(s);
             if (script < m.scriptStrictness.size() && m.scriptStrictness[script].first == s.get()) {
                 strict_ = m.scriptStrictness[script++].second;
-                pop();
+                popFunction(m.body);
                 push(/*isFunction=*/true);
             }
         }
-        pop();
+        popFunction(m.body);
     }
 
     void expr(ExprPtr& e) override {
@@ -70,11 +74,11 @@ public:
         } else if (auto* forIn = nodeAs<ForInStmt*>(s.get())) {
             expr(forIn->object);
             forHead(forIn->name, forIn->pattern.get(), forIn->isConst || forIn->isLet, forIn->isVar,
-                    /*isOf=*/false, forIn->span, forIn->body);
+                    forIn->span, forIn->body);
         } else if (auto* forOf = nodeAs<ForOfStmt*>(s.get())) {
             expr(forOf->iterable);
             forHead(forOf->name, forOf->pattern.get(), forOf->isConst || forOf->isLet, forOf->isVar,
-                    /*isOf=*/true, forOf->span, forOf->body);
+                    forOf->span, forOf->body);
         } else if (auto* sw = nodeAs<SwitchStmt*>(s.get())) {
             expr(sw->discriminant);
             push(false);  // one scope for all the clauses
@@ -110,15 +114,59 @@ private:
     struct Scope {
         std::unordered_map<std::string_view, Held> names;
         bool isFunction;
+        size_t firstCandidate;  // candidates_ before it are of functions around it
     };
 
-    void push(bool isFunction) { scopes_.push_back(Scope{{}, isFunction}); }
-    void pop() { scopes_.pop_back(); }
+    // A function declared in a block of the function being walked, and the
+    // depth of the next scope it has to leave.
+    struct Candidate {
+        BlockFunction function;
+        size_t depth;
+        bool inOwnBlock = true;
+        bool refused = false;
+    };
+
+    void push(bool isFunction) { scopes_.push_back(Scope{{}, isFunction, candidates_.size()}); }
+
+    // A candidate leaves the scopes around it one by one, each with every name
+    // it declares known by then. The first is its own block's.
+    void pop() {
+        const size_t depth = scopes_.size();
+        for (size_t i = candidates_.size(); i-- > 0 && candidates_[i].depth == depth;) {
+            Candidate& c = candidates_[i];
+            c.depth = depth - 1;
+            if (std::exchange(c.inOwnBlock, false)) continue;
+            const auto at = scopes_.back().names.find(c.function.fn->name);
+            if (at == scopes_.back().names.end()) continue;
+            c.refused = c.refused || at->second == Held::Lexical || at->second == Held::SloppyFunction ||
+                        at->second == Held::Parameter;
+        }
+        scopes_.pop_back();
+    }
+
+    // The scope of a function, or of a script, whose statements are `stmts`.
+    void popFunction(std::vector<StmtPtr>& stmts) {
+        const size_t first = scopes_.back().firstCandidate;
+        pop();
+        std::vector<BlockFunction> functions;
+        for (size_t i = first; i < candidates_.size(); ++i) {
+            if (!candidates_[i].refused) functions.push_back(candidates_[i].function);
+        }
+        candidates_.resize(first);
+        if (!ok_) return;
+        // Code no walk sees may read the name: another script, an `eval`.
+        if (!namesAreOpen_) keepMentionedOutside(stmts, functions);
+        hoisted_.insert(hoisted_.end(), functions.begin(), functions.end());
+    }
 
     void statements(std::vector<StmtPtr>& stmts, bool functionTop) {
         for (StmtPtr& s : stmts) {
             if (!ok_) return;
             declareIn(*s, functionTop);
+            if (auto* fn = nodeAs<FunctionDecl*>(s.get()); fn && !functionTop && !strict_ && !fn->isGenerator &&
+                                                           !fn->isAsync) {
+                candidates_.push_back({BlockFunction{fn, &stmts}, scopes_.size()});
+            }
             stmt(s);
         }
     }
@@ -145,15 +193,13 @@ private:
         }
     }
 
-    void forHead(const std::string& name, BindingPattern* pat, bool isLexical, bool isVar, bool isOf,
+    void forHead(const std::string& name, BindingPattern* pat, bool isLexical, bool isVar,
                  Span span, std::vector<StmtPtr>& loopBody) {
         push(false);
         if (isLexical || isVar) {
             const Held how = isVar ? Held::Var : Held::Lexical;
-            forOfVar_ = isVar && isOf;
             if (pat) bindPattern(*pat, how);
             else hold(name, how, span);
-            forOfVar_ = false;
         }
         if (pat) pattern(*pat);
         list(loopBody);
@@ -194,7 +240,7 @@ private:
         }
         params(list);
         statements(stmts, /*functionTop=*/true);
-        pop();
+        popFunction(stmts);
         if (!unique && !strict && ok_) nameUnreachable(list);
         strict_ = savedStrict;
     }
@@ -207,7 +253,7 @@ private:
                 if (!added) {
                     const Held prior = at->second;
                     const bool allowed = prior == Held::Var || prior == Held::Parameter ||
-                                         (prior == Held::CatchName && !forOfVar_);
+                                         prior == Held::CatchName;
                     if (!allowed) return fail(name, span);
                 }
                 if (scopes_[i].isFunction) return;
@@ -234,18 +280,21 @@ private:
 
     DiagnosticSink& diags_;
     std::vector<Scope> scopes_;
+    std::vector<Candidate> candidates_;
+    std::vector<BlockFunction> hoisted_;
+    const bool namesAreOpen_;
     bool ok_ = true;
     bool strict_ = false;
     bool moduleTop_ = false;
-    bool forOfVar_ = false;
     bool uniqueParams_ = false;
 };
 
 }  // namespace
 
-bool checkRedeclarations(ast::Module& module, bool moduleCode, DiagnosticSink& diags) {
-    Redeclarations check(diags);
+bool checkRedeclarations(ast::Module& module, bool moduleCode, bool namesAreOpen, DiagnosticSink& diags) {
+    Redeclarations check(diags, namesAreOpen);
     check.module(module, moduleCode);
+    if (check.ok()) hoistBlockFunctions(module, check.hoisted());
     return check.ok();
 }
 

@@ -14,6 +14,10 @@ namespace bronze {
 // Asked of a file as it was written, before anything moves its declarations.
 // `moduleCode` makes a function at the top level a lexical declaration. Each
 // script of a joined unit (Module::scriptStrictness) has a scope of its own.
-bool checkRedeclarations(ast::Module& module, bool moduleCode, DiagnosticSink& diags);
+//
+// The names being known, it also gives a function in a block of sloppy code
+// its `var` (block_functions.h). `namesAreOpen` says code the module does not
+// hold may read its names.
+bool checkRedeclarations(ast::Module& module, bool moduleCode, bool namesAreOpen, DiagnosticSink& diags);
 
 }  // namespace bronze
