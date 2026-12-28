@@ -43,13 +43,23 @@ static Value indexName(uint32_t index) {
         StringHeader::createFromUTF8(rtHeap(), std::string_view(buf, end - buf)));
 }
 
+size_t rtIndexKeyCount(const StringKeyList& ordered) {
+    size_t count = 0;
+    for (const StringHeader* name : ordered) {
+        uint32_t idx = 0;
+        if (!name->isLatin1() || !rtIsIntegerLikeKey(std::string_view(name->latin1Data(), name->getLength()), idx)) break;
+        ++count;
+    }
+    return count;
+}
+
 Value rtStringOwnKeyNames(Value strVal, bool enumerableOnly) {
     Rooted<Value> self{strVal};
     Value data = self.get();
     if (!data.isString()) rtStringWrapperData(self.get(), data);
     Rooted<Value> dataRoot{data};
     const uint32_t length = dataRoot.get().asString<StringHeader>()->getLength();
-    // 10.4.3.3 step 5: after the indices and `length` come the object's
+    // 10.4.3.3 step 5: after the indices come the object's
     // ORDINARY own string keys. A primitive string has none — the characters
     // are the whole story — but a String exotic OBJECT is where the string
     // methods live, and `String.prototype` is one of those objects
@@ -61,24 +71,32 @@ Value rtStringOwnKeyNames(Value strVal, bool enumerableOnly) {
     if (self.get().isObject()) {
         named = rtOwnStringKeysOrdered(self.get().asObject<ObjectHeader>(), enumerableOnly);
     }
+    // An empty String object's `length` is in its shape (builtin_wrappers.cpp).
+    const bool lengthApart = !enumerableOnly && (length != 0 || !self.get().isObject());
     const uint32_t total =
-        (enumerableOnly ? length : length + 1) + static_cast<uint32_t>(named.size());
+        (lengthApart ? length + 1 : length) + static_cast<uint32_t>(named.size());
     Rooted<Value> out{Value(bronze_create_array(total))};
     for (uint32_t i = 0; i < length; ++i) {
         Rooted<Value> key{indexName(i)};
         out.get().asObject<ArrayHeader>()->setElem(rtHeap(), i, key);
     }
     uint32_t at = length;
-    if (!enumerableOnly) {
+    // 10.4.3.3: the object's own indices, those of its characters first, then
+    // `length`, which was there before any name a program gives it.
+    size_t indices = lengthApart ? rtIndexKeyCount(named) : named.size() + 1;
+    const auto lengthIsNext = [&] {
+        if (indices-- != 0) return;
         Rooted<Value> key{rtMakeString("length")};
         out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
-    }
+    };
     // The keys are arena-interned and immortal, so the vector survives the
     // allocations the copy makes — the same rule the array arm below relies on.
     for (StringHeader* name : named) {
+        lengthIsNext();
         Rooted<Value> key{rtKeyAsValue(name)};
         out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
     }
+    lengthIsNext();
     return out.get();
 }
 

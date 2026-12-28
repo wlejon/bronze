@@ -1,0 +1,43 @@
+sp.length 0 {"value":0,"writable":false,"enumerable":false,"configurable":false}
+has true
+own true
+create 0
+in create true
+names true
+empty 0{"value":0,"writable":false,"enumerable":false,"configurable":false}truelength
+empty write TypeError
+below empty TypeError
+below xy 2ytruetrue
+tostr [object String]
+Number.prototype [object Number]0[object Boolean]false
+Array.prototype true 00
+Function.prototype function0""0undefined
+Error message 0m{"value":"m","writable":true,"enumerable":false,"configurable":true}
+Error cause 01{"value":1,"writable":true,"enumerable":false,"configurable":true}
+Error errors 0gotundefined
+Error error 0gotundefined
+Error suppressed 0gotundefined
+TypeError message 0m{"value":"m","writable":true,"enumerable":false,"configurable":true}
+TypeError cause 01{"value":1,"writable":true,"enumerable":false,"configurable":true}
+TypeError errors 0gotundefined
+TypeError error 0gotundefined
+TypeError suppressed 0gotundefined
+RangeError message 0m{"value":"m","writable":true,"enumerable":false,"configurable":true}
+RangeError cause 01{"value":1,"writable":true,"enumerable":false,"configurable":true}
+RangeError errors 0gotundefined
+RangeError error 0gotundefined
+RangeError suppressed 0gotundefined
+AggregateError message 0m{"value":"m","writable":true,"enumerable":false,"configurable":true}
+AggregateError cause 01{"value":1,"writable":true,"enumerable":false,"configurable":true}
+AggregateError errors 01{"value":[1],"writable":true,"enumerable":false,"configurable":true}
+AggregateError error 0gotundefined
+AggregateError suppressed 0gotundefined
+SuppressedError message 0m{"value":"m","writable":true,"enumerable":false,"configurable":true}
+SuppressedError cause 0gotundefined
+SuppressedError errors 0gotundefined
+SuppressedError error 01{"value":1,"writable":true,"enumerable":false,"configurable":true}
+SuppressedError suppressed 02{"value":2,"writable":true,"enumerable":false,"configurable":true}
+frozen proto m
+match {"value":1,"writable":true,"enumerable":true,"configurable":true}68{"value":{"g":"a"},"writable":true,"enumerable":true,"configurable":true}0,1,index,input,groups,indices
+fn proto {"value":{},"writable":true,"enumerable":false,"configurable":false}
+entries 5,7,8

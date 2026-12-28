@@ -30,7 +30,7 @@ public:
 
     SymValue setterValue(Object o, Word slot) { return values().value(at("setter", {o.node, slot.node}, 64)); }
     SymBool extensible(Shape s) { return truth(at("extensible", {s.node}, 1)); }
-    bool overridable(Shape) { return false; }
+    bool overridable(Shape, const Own&) { return false; }
     SymBool storeCacheable(Shape s) { return truth(either(isnt(at("dictionary", {s.node}, 1)), both(at("sealed", {s.node}, 1), at("shared", {s.node}, 1)))); }
     SymBool isPlainAddOf(Shape next, Shape shape, Word slot);
 
@@ -61,8 +61,10 @@ public:
     Done standardSet(Object o);
     SymBool same(const Done& a, const Done& b);
 
-private:
+    // OrdinarySet(O, P, V, Receiver), `links` up from where it began.
     Done standardSetFrom(Object o, Object receiver, uint32_t links);
+
+private:
     Shape nextOf(Shape s);
 };
 
@@ -77,6 +79,11 @@ struct WriteParts {
 };
 WriteParts runtimeWrite();
 ReadProof provePropertyWrite(const WriteParts& parts, bool raw = false);
+
+// The write whose receiver is another object than the walk starts at.
+using WriteOnto = std::function<WriteWorld::Done(WriteWorld&, WriteWorld::Object start, WriteWorld::Object receiver)>;
+WriteOnto runtimeWriteOnto();
+ReadProof proveWriteOnto(const WriteOnto& walk, bool raw = false);
 
 // A compiled function of two parameters that writes the second to a named
 // property of the first, in strict code or not: its inline store, the stub and

@@ -251,8 +251,8 @@ TEST_CASE("a field set, deleted or read at an index, or a method called, of a ca
 TEST_CASE("a builtin given a call outside's result reads it when it is called, and may throw") {
     auto rep = check::proveSourceEquiv(
         "export function s1(x) { const r = host.f(x); return Math.floor(r) + 1; }\n"
-        "export function s2(x) { return host.g(host.f(x)); }\n"
-        "export function s3(x) { const a = Array.from(host.f(x)); return host.h(a); }\n"
+        "export function s2(x) { const r = host.f(x); const g = host.g(r); return g; }\n"
+        "export function s3(x) { const r = host.f(x); const a = Array.from(r); const h = host.h(a); return h; }\n"
         "export function s4(x) { const r = host.f(x); return Math.floor(r) * 2; }\n"
         "export function d1(x) { const r = host.f(x); const t = r + 1; host.g(); return t; }\n"
         "export function d2(x) { const r = host.f(x); return Math.random(r) === Math.random(r); }\n"
@@ -264,10 +264,11 @@ TEST_CASE("a builtin given a call outside's result reads it when it is called, a
         "export function d8(x) { const r = host.f(x); return r < 1 ? 0 : 1; }\n"
         "export function d9(x) { const r = host.f(x); const v = r.v; return 1; }\n"
         "export function d10(x) { const r = host.f(x); const e = r == 1; return 1; }\n"
+        "export function d11(x) { const a = host.f(x); return host.h(a); }\n"
         "export function s5(x) { const r = host.f(x); return (r | 0) + 0; }\n",
         "export function s1(x) { const r = host.f(x); const f = Math.floor(r); return 1 + f; }\n"
         "export function s2(x) { const r = host.f(x); return host.g(r); }\n"
-        "export function s3(x) { return host.h(Array.from(host.f(x))); }\n"
+        "export function s3(x) { const r = host.f(x); const a = Array.from(r); return host.h(a); }\n"
         "export function s4(x) { const r = host.f(x); const n = Math.floor(r); return n + n; }\n"
         "export function d1(x) { const r = host.f(x); host.g(); return r + 1; }\n"       // valueOf after g
         "export function d2(x) { const r = host.f(x); return true; }\n"                    // random
@@ -279,13 +280,14 @@ TEST_CASE("a builtin given a call outside's result reads it when it is called, a
         "export function d8(x) { const r = host.f(x); return r >= 1 ? 1 : 0; }\n"         // NaN
         "export function d9(x) { const r = host.f(x); return 1; }\n"                       // r.v throws for null
         "export function d10(x) { const r = host.f(x); return 1; }\n"                      // valueOf may throw
+        "export function d11(x) { return host.h(host.f(x)); }\n"                          // host.h is read before f
         "export function s5(x) { const r = host.f(x); return r >> 0; }\n");                // one int32
     for (const char* n : {"s1", "s2", "s3", "s4", "s5"}) {
         const auto* f = equivOf(rep, n);
         REQUIRE(f);
         CHECK_MESSAGE(f->status == check::EquivStatus::Equivalent, n, ": ", f->detail);
     }
-    for (const char* n : {"d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10"}) {
+    for (const char* n : {"d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11"}) {
         const auto* f = equivOf(rep, n);
         REQUIRE(f);
         CHECK_MESSAGE(f->status != check::EquivStatus::Equivalent, n, ": ", f->detail);

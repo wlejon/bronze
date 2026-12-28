@@ -1,3 +1,4 @@
+#include "check/join_method_calls.h"
 #include "check/prove_equiv.h"
 #include "check/prove_equiv_heap.h"
 #include "check/il_interp.h"
@@ -175,6 +176,7 @@ bool lowerFileToModule(const std::string& path,
         return false;
     }
     outMod = std::move(*lowered);
+    joinMethodCalls(outMod);
     populateAssignedMethodDisplayNames(outMod);
     return true;
 }
@@ -209,6 +211,7 @@ bool lowerSingleSourceForEquiv(std::string_view src,
         return false;
     }
     outMod = std::move(*lowered);
+    joinMethodCalls(outMod);
     equiv_detail::populateAssignedMethodDisplayNames(outMod);
     return true;
 }

@@ -30,7 +30,7 @@
 //
 // Each object is frozen with `Object.freeze` and marked hardened
 // (Dictionary::hardened), which is what the OVERRIDE MISTAKE fix keys on: an
-// assignment to an object that inherits a non-writable property from a
+// assignment to an object that inherits a property the freeze made read-only from a
 // hardened object creates the receiver's own property instead of failing, so
 // `Ctor.prototype.toString = f` and `MyError.prototype.name = 'MyError'` behave
 // as they did before the freeze. The hardened object itself refuses every write

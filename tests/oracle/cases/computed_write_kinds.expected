@@ -1,0 +1,411 @@
+[object Object] string x ok x=9
+[object Object] string 0 ok 0=9
+[object Object] string 1 ok 1=9
+[object Object] string 01 ok 01=9
+[object Object] string -0 ok -0=9
+[object Object] string 1.5 ok 1.5=9
+[object Object] number 0 ok 0=9
+[object Object] number 0 ok 0=9
+[object Object] number 1 ok 1=9
+[object Object] number 1.5 ok 1.5=9
+[object Object] number -1 ok -1=9
+[object Object] number NaN ok NaN=9
+[object Object] number Infinity ok Infinity=9
+[object Object] number 4294967295 ok 4294967295=9
+[object Object] number 4294967296 ok 4294967296=9
+[object Object] number 1e+21 ok 1e+21=9
+[object Object] boolean true ok true=9
+[object Object] object null ok null=9
+[object Object] undefined undefined ok undefined=9
+[object Object] bigint 10 ok 10=9
+[object Object] string length ok length=9
+[object Object] string NaN ok NaN=9
+[object Object] string Infinity ok Infinity=9
+[object Object] string -1 ok -1=9
+[object Object] string 4294967295 ok 4294967295=9
+[object Array] string x ok length=0,x=9
+[object Array] string 0 ok 0=9,length=1
+[object Array] string 1 ok 1=9,length=2
+[object Array] string 01 ok length=0,01=9
+[object Array] string -0 ok length=0,-0=9
+[object Array] string 1.5 ok length=0,1.5=9
+[object Array] number 0 ok 0=9,length=1
+[object Array] number 0 ok 0=9,length=1
+[object Array] number 1 ok 1=9,length=2
+[object Array] number 1.5 ok length=0,1.5=9
+[object Array] number -1 ok length=0,-1=9
+[object Array] number NaN ok length=0,NaN=9
+[object Array] number Infinity ok length=0,Infinity=9
+[object Array] number 4294967295 ok length=0,4294967295=9
+[object Array] number 4294967296 ok length=0,4294967296=9
+[object Array] number 1e+21 ok length=0,1e+21=9
+[object Array] boolean true ok length=0,true=9
+[object Array] object null ok length=0,null=9
+[object Array] undefined undefined ok length=0,undefined=9
+[object Array] bigint 10 ok 10=9,length=11
+[object Array] string length ok length=9
+[object Array] string NaN ok length=0,NaN=9
+[object Array] string Infinity ok length=0,Infinity=9
+[object Array] string -1 ok length=0,-1=9
+[object Array] string 4294967295 ok length=0,4294967295=9
+[object Array] string x ok 0=1,1=2,length=2,x=9
+[object Array] string 0 ok 0=9,1=2,length=2
+[object Array] string 1 ok 0=1,1=9,length=2
+[object Array] string 01 ok 0=1,1=2,length=2,01=9
+[object Array] string -0 ok 0=1,1=2,length=2,-0=9
+[object Array] string 1.5 ok 0=1,1=2,length=2,1.5=9
+[object Array] number 0 ok 0=9,1=2,length=2
+[object Array] number 0 ok 0=9,1=2,length=2
+[object Array] number 1 ok 0=1,1=9,length=2
+[object Array] number 1.5 ok 0=1,1=2,length=2,1.5=9
+[object Array] number -1 ok 0=1,1=2,length=2,-1=9
+[object Array] number NaN ok 0=1,1=2,length=2,NaN=9
+[object Array] number Infinity ok 0=1,1=2,length=2,Infinity=9
+[object Array] number 4294967295 ok 0=1,1=2,length=2,4294967295=9
+[object Array] number 4294967296 ok 0=1,1=2,length=2,4294967296=9
+[object Array] number 1e+21 ok 0=1,1=2,length=2,1e+21=9
+[object Array] boolean true ok 0=1,1=2,length=2,true=9
+[object Array] object null ok 0=1,1=2,length=2,null=9
+[object Array] undefined undefined ok 0=1,1=2,length=2,undefined=9
+[object Array] bigint 10 ok 0=1,1=2,10=9,length=11
+[object Array] string length ok 0=1,1=2,length=9
+[object Array] string NaN ok 0=1,1=2,length=2,NaN=9
+[object Array] string Infinity ok 0=1,1=2,length=2,Infinity=9
+[object Array] string -1 ok 0=1,1=2,length=2,-1=9
+[object Array] string 4294967295 ok 0=1,1=2,length=2,4294967295=9
+[object Uint8Array] string x ok 0=0,1=0,x=9
+[object Uint8Array] string 0 ok 0=9,1=0
+[object Uint8Array] string 1 ok 0=0,1=9
+[object Uint8Array] string 01 ok 0=0,1=0,01=9
+[object Uint8Array] string -0 ok 0=0,1=0
+[object Uint8Array] string 1.5 ok 0=0,1=0
+[object Uint8Array] number 0 ok 0=9,1=0
+[object Uint8Array] number 0 ok 0=9,1=0
+[object Uint8Array] number 1 ok 0=0,1=9
+[object Uint8Array] number 1.5 ok 0=0,1=0
+[object Uint8Array] number -1 ok 0=0,1=0
+[object Uint8Array] number NaN ok 0=0,1=0
+[object Uint8Array] number Infinity ok 0=0,1=0
+[object Uint8Array] number 4294967295 ok 0=0,1=0
+[object Uint8Array] number 4294967296 ok 0=0,1=0
+[object Uint8Array] number 1e+21 ok 0=0,1=0
+[object Uint8Array] boolean true ok 0=0,1=0,true=9
+[object Uint8Array] object null ok 0=0,1=0,null=9
+[object Uint8Array] undefined undefined ok 0=0,1=0,undefined=9
+[object Uint8Array] bigint 10 ok 0=0,1=0
+[object Uint8Array] string length TypeError 0=0,1=0
+[object Uint8Array] string NaN ok 0=0,1=0
+[object Uint8Array] string Infinity ok 0=0,1=0
+[object Uint8Array] string -1 ok 0=0,1=0
+[object Uint8Array] string 4294967295 ok 0=0,1=0
+[object Float64Array] string x ok 0=0,1=0,x=9
+[object Float64Array] string 0 ok 0=9,1=0
+[object Float64Array] string 1 ok 0=0,1=9
+[object Float64Array] string 01 ok 0=0,1=0,01=9
+[object Float64Array] string -0 ok 0=0,1=0
+[object Float64Array] string 1.5 ok 0=0,1=0
+[object Float64Array] number 0 ok 0=9,1=0
+[object Float64Array] number 0 ok 0=9,1=0
+[object Float64Array] number 1 ok 0=0,1=9
+[object Float64Array] number 1.5 ok 0=0,1=0
+[object Float64Array] number -1 ok 0=0,1=0
+[object Float64Array] number NaN ok 0=0,1=0
+[object Float64Array] number Infinity ok 0=0,1=0
+[object Float64Array] number 4294967295 ok 0=0,1=0
+[object Float64Array] number 4294967296 ok 0=0,1=0
+[object Float64Array] number 1e+21 ok 0=0,1=0
+[object Float64Array] boolean true ok 0=0,1=0,true=9
+[object Float64Array] object null ok 0=0,1=0,null=9
+[object Float64Array] undefined undefined ok 0=0,1=0,undefined=9
+[object Float64Array] bigint 10 ok 0=0,1=0
+[object Float64Array] string length TypeError 0=0,1=0
+[object Float64Array] string NaN ok 0=0,1=0
+[object Float64Array] string Infinity ok 0=0,1=0
+[object Float64Array] string -1 ok 0=0,1=0
+[object Float64Array] string 4294967295 ok 0=0,1=0
+[object String] string x ok 0=a,1=b,length=2,x=9
+[object String] string 0 TypeError 0=a,1=b,length=2
+[object String] string 1 TypeError 0=a,1=b,length=2
+[object String] string 01 ok 0=a,1=b,length=2,01=9
+[object String] string -0 ok 0=a,1=b,length=2,-0=9
+[object String] string 1.5 ok 0=a,1=b,length=2,1.5=9
+[object String] number 0 TypeError 0=a,1=b,length=2
+[object String] number 0 TypeError 0=a,1=b,length=2
+[object String] number 1 TypeError 0=a,1=b,length=2
+[object String] number 1.5 ok 0=a,1=b,length=2,1.5=9
+[object String] number -1 ok 0=a,1=b,length=2,-1=9
+[object String] number NaN ok 0=a,1=b,length=2,NaN=9
+[object String] number Infinity ok 0=a,1=b,length=2,Infinity=9
+[object String] number 4294967295 ok 0=a,1=b,length=2,4294967295=9
+[object String] number 4294967296 ok 0=a,1=b,length=2,4294967296=9
+[object String] number 1e+21 ok 0=a,1=b,length=2,1e+21=9
+[object String] boolean true ok 0=a,1=b,length=2,true=9
+[object String] object null ok 0=a,1=b,length=2,null=9
+[object String] undefined undefined ok 0=a,1=b,length=2,undefined=9
+[object String] bigint 10 ok 0=a,1=b,10=9,length=2
+[object String] string length TypeError 0=a,1=b,length=2
+[object String] string NaN ok 0=a,1=b,length=2,NaN=9
+[object String] string Infinity ok 0=a,1=b,length=2,Infinity=9
+[object String] string -1 ok 0=a,1=b,length=2,-1=9
+[object String] string 4294967295 ok 0=a,1=b,length=2,4294967295=9
+[object Function] string x ok length=0,name=f,prototype=[object Object],x=9
+[object Function] string 0 ok 0=9,length=0,name=f,prototype=[object Object]
+[object Function] string 1 ok 1=9,length=0,name=f,prototype=[object Object]
+[object Function] string 01 ok length=0,name=f,prototype=[object Object],01=9
+[object Function] string -0 ok length=0,name=f,prototype=[object Object],-0=9
+[object Function] string 1.5 ok length=0,name=f,prototype=[object Object],1.5=9
+[object Function] number 0 ok 0=9,length=0,name=f,prototype=[object Object]
+[object Function] number 0 ok 0=9,length=0,name=f,prototype=[object Object]
+[object Function] number 1 ok 1=9,length=0,name=f,prototype=[object Object]
+[object Function] number 1.5 ok length=0,name=f,prototype=[object Object],1.5=9
+[object Function] number -1 ok length=0,name=f,prototype=[object Object],-1=9
+[object Function] number NaN ok length=0,name=f,prototype=[object Object],NaN=9
+[object Function] number Infinity ok length=0,name=f,prototype=[object Object],Infinity=9
+[object Function] number 4294967295 ok length=0,name=f,prototype=[object Object],4294967295=9
+[object Function] number 4294967296 ok length=0,name=f,prototype=[object Object],4294967296=9
+[object Function] number 1e+21 ok length=0,name=f,prototype=[object Object],1e+21=9
+[object Function] boolean true ok length=0,name=f,prototype=[object Object],true=9
+[object Function] object null ok length=0,name=f,prototype=[object Object],null=9
+[object Function] undefined undefined ok length=0,name=f,prototype=[object Object],undefined=9
+[object Function] bigint 10 ok 10=9,length=0,name=f,prototype=[object Object]
+[object Function] string length TypeError length=0,name=f,prototype=[object Object]
+[object Function] string NaN ok length=0,name=f,prototype=[object Object],NaN=9
+[object Function] string Infinity ok length=0,name=f,prototype=[object Object],Infinity=9
+[object Function] string -1 ok length=0,name=f,prototype=[object Object],-1=9
+[object Function] string 4294967295 ok length=0,name=f,prototype=[object Object],4294967295=9
+[object Map] string x ok x=9
+[object Map] string 0 ok 0=9
+[object Map] string 1 ok 1=9
+[object Map] string 01 ok 01=9
+[object Map] string -0 ok -0=9
+[object Map] string 1.5 ok 1.5=9
+[object Map] number 0 ok 0=9
+[object Map] number 0 ok 0=9
+[object Map] number 1 ok 1=9
+[object Map] number 1.5 ok 1.5=9
+[object Map] number -1 ok -1=9
+[object Map] number NaN ok NaN=9
+[object Map] number Infinity ok Infinity=9
+[object Map] number 4294967295 ok 4294967295=9
+[object Map] number 4294967296 ok 4294967296=9
+[object Map] number 1e+21 ok 1e+21=9
+[object Map] boolean true ok true=9
+[object Map] object null ok null=9
+[object Map] undefined undefined ok undefined=9
+[object Map] bigint 10 ok 10=9
+[object Map] string length ok length=9
+[object Map] string NaN ok NaN=9
+[object Map] string Infinity ok Infinity=9
+[object Map] string -1 ok -1=9
+[object Map] string 4294967295 ok 4294967295=9
+[object RegExp] string x ok lastIndex=0,x=9
+[object RegExp] string 0 ok 0=9,lastIndex=0
+[object RegExp] string 1 ok 1=9,lastIndex=0
+[object RegExp] string 01 ok lastIndex=0,01=9
+[object RegExp] string -0 ok lastIndex=0,-0=9
+[object RegExp] string 1.5 ok lastIndex=0,1.5=9
+[object RegExp] number 0 ok 0=9,lastIndex=0
+[object RegExp] number 0 ok 0=9,lastIndex=0
+[object RegExp] number 1 ok 1=9,lastIndex=0
+[object RegExp] number 1.5 ok lastIndex=0,1.5=9
+[object RegExp] number -1 ok lastIndex=0,-1=9
+[object RegExp] number NaN ok lastIndex=0,NaN=9
+[object RegExp] number Infinity ok lastIndex=0,Infinity=9
+[object RegExp] number 4294967295 ok lastIndex=0,4294967295=9
+[object RegExp] number 4294967296 ok lastIndex=0,4294967296=9
+[object RegExp] number 1e+21 ok lastIndex=0,1e+21=9
+[object RegExp] boolean true ok lastIndex=0,true=9
+[object RegExp] object null ok lastIndex=0,null=9
+[object RegExp] undefined undefined ok lastIndex=0,undefined=9
+[object RegExp] bigint 10 ok 10=9,lastIndex=0
+[object RegExp] string length ok lastIndex=0,length=9
+[object RegExp] string NaN ok lastIndex=0,NaN=9
+[object RegExp] string Infinity ok lastIndex=0,Infinity=9
+[object RegExp] string -1 ok lastIndex=0,-1=9
+[object RegExp] string 4294967295 ok lastIndex=0,4294967295=9
+[object Date] string x ok x=9
+[object Date] string 0 ok 0=9
+[object Date] string 1 ok 1=9
+[object Date] string 01 ok 01=9
+[object Date] string -0 ok -0=9
+[object Date] string 1.5 ok 1.5=9
+[object Date] number 0 ok 0=9
+[object Date] number 0 ok 0=9
+[object Date] number 1 ok 1=9
+[object Date] number 1.5 ok 1.5=9
+[object Date] number -1 ok -1=9
+[object Date] number NaN ok NaN=9
+[object Date] number Infinity ok Infinity=9
+[object Date] number 4294967295 ok 4294967295=9
+[object Date] number 4294967296 ok 4294967296=9
+[object Date] number 1e+21 ok 1e+21=9
+[object Date] boolean true ok true=9
+[object Date] object null ok null=9
+[object Date] undefined undefined ok undefined=9
+[object Date] bigint 10 ok 10=9
+[object Date] string length ok length=9
+[object Date] string NaN ok NaN=9
+[object Date] string Infinity ok Infinity=9
+[object Date] string -1 ok -1=9
+[object Date] string 4294967295 ok 4294967295=9
+[object Object] string x ok x=9
+[object Object] string 0 ok 0=9
+[object Object] string 1 ok 1=9
+[object Object] string 01 ok 01=9
+[object Object] string -0 ok -0=9
+[object Object] string 1.5 ok 1.5=9
+[object Object] number 0 ok 0=9
+[object Object] number 0 ok 0=9
+[object Object] number 1 ok 1=9
+[object Object] number 1.5 ok 1.5=9
+[object Object] number -1 ok -1=9
+[object Object] number NaN ok NaN=9
+[object Object] number Infinity ok Infinity=9
+[object Object] number 4294967295 ok 4294967295=9
+[object Object] number 4294967296 ok 4294967296=9
+[object Object] number 1e+21 ok 1e+21=9
+[object Object] boolean true ok true=9
+[object Object] object null ok null=9
+[object Object] undefined undefined ok undefined=9
+[object Object] bigint 10 ok 10=9
+[object Object] string length ok length=9
+[object Object] string NaN ok NaN=9
+[object Object] string Infinity ok Infinity=9
+[object Object] string -1 ok -1=9
+[object Object] string 4294967295 ok 4294967295=9
+[object Object] string x ok x=9
+[object Object] string 0 ok 0=9
+[object Object] string 1 ok 1=9
+[object Object] string 01 ok 01=9
+[object Object] string -0 ok -0=9
+[object Object] string 1.5 ok 1.5=9
+[object Object] number 0 ok 0=9
+[object Object] number 0 ok 0=9
+[object Object] number 1 ok 1=9
+[object Object] number 1.5 ok 1.5=9
+[object Object] number -1 ok -1=9
+[object Object] number NaN ok NaN=9
+[object Object] number Infinity ok Infinity=9
+[object Object] number 4294967295 ok 4294967295=9
+[object Object] number 4294967296 ok 4294967296=9
+[object Object] number 1e+21 ok 1e+21=9
+[object Object] boolean true ok true=9
+[object Object] object null ok null=9
+[object Object] undefined undefined ok undefined=9
+[object Object] bigint 10 ok 10=9
+[object Object] string length ok length=9
+[object Object] string NaN ok NaN=9
+[object Object] string Infinity ok Infinity=9
+[object Object] string -1 ok -1=9
+[object Object] string 4294967295 ok 4294967295=9
+[object Function] string x ok length=0,name=,prototype=[object Object],x=9
+[object Function] string 0 ok 0=9,length=0,name=,prototype=[object Object]
+[object Function] string 1 ok 1=9,length=0,name=,prototype=[object Object]
+[object Function] string 01 ok length=0,name=,prototype=[object Object],01=9
+[object Function] string -0 ok length=0,name=,prototype=[object Object],-0=9
+[object Function] string 1.5 ok length=0,name=,prototype=[object Object],1.5=9
+[object Function] number 0 ok 0=9,length=0,name=,prototype=[object Object]
+[object Function] number 0 ok 0=9,length=0,name=,prototype=[object Object]
+[object Function] number 1 ok 1=9,length=0,name=,prototype=[object Object]
+[object Function] number 1.5 ok length=0,name=,prototype=[object Object],1.5=9
+[object Function] number -1 ok length=0,name=,prototype=[object Object],-1=9
+[object Function] number NaN ok length=0,name=,prototype=[object Object],NaN=9
+[object Function] number Infinity ok length=0,name=,prototype=[object Object],Infinity=9
+[object Function] number 4294967295 ok length=0,name=,prototype=[object Object],4294967295=9
+[object Function] number 4294967296 ok length=0,name=,prototype=[object Object],4294967296=9
+[object Function] number 1e+21 ok length=0,name=,prototype=[object Object],1e+21=9
+[object Function] boolean true ok length=0,name=,prototype=[object Object],true=9
+[object Function] object null ok length=0,name=,prototype=[object Object],null=9
+[object Function] undefined undefined ok length=0,name=,prototype=[object Object],undefined=9
+[object Function] bigint 10 ok 10=9,length=0,name=,prototype=[object Object]
+[object Function] string length TypeError length=0,name=,prototype=[object Object]
+[object Function] string NaN ok length=0,name=,prototype=[object Object],NaN=9
+[object Function] string Infinity ok length=0,name=,prototype=[object Object],Infinity=9
+[object Function] string -1 ok length=0,name=,prototype=[object Object],-1=9
+[object Function] string 4294967295 ok length=0,name=,prototype=[object Object],4294967295=9
+Int8Array 0 0 1 2 0 0 -2 -1 -1 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 12 0 0 0 1 3
+Uint8Array 0 0 1 2 0 0 254 255 255 0 255 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 12 0 0 0 1 3
+Uint8ClampedArray 0 0 2 2 0 0 254 255 255 255 0 255 0 255 255 255 255 255 0 255 0 255 0 255 0 255 12 0 0 0 1 3
+Int16Array 0 0 1 2 0 0 254 255 255 256 -1 -7168 7168 0 0 0 0 4096 0 0 0 0 0 1 0 0 12 0 0 0 1 3
+Uint16Array 0 0 1 2 0 0 254 255 255 256 65535 58368 7168 0 0 0 0 4096 0 0 0 0 0 1 0 0 12 0 0 0 1 3
+Int32Array 0 0 1 2 0 0 254 255 255 256 -1 1410065408 -1410065408 -2147483648 0 0 0 4096 0 0 0 0 0 16777217 0 0 12 0 0 0 1 3
+Uint32Array 0 0 1 2 0 0 254 255 255 256 4294967295 1410065408 2884901888 2147483648 0 0 0 4096 0 0 0 0 0 16777217 0 0 12 0 0 0 1 3
+Float32Array 0 -0 1.5 2.5 0.5 -0.5 254.5 255.5 255 256 -1 10000000000 -10000000000 2147483648 4294967296 9007199254740992 9223372036854776000 18446744073709552000 -9223372036854776000 Infinity NaN Infinity -Infinity 16777216 0 Infinity 12 NaN 0 NaN 1 3
+Float64Array 0 -0 1.5 2.5 0.5 -0.5 254.5 255.5 255 256 -1 10000000000 -10000000000 2147483648 4294967296 9007199254740992 9223372036854776000 18446744073709556000 -9223372036854776000 1e+300 NaN Infinity -Infinity 16777217 1e-46 3.4028235677973366e+38 12 NaN 0 NaN 1 3
+BigInt64Array ok1 ok-1 ok3 ok5 ok1 TypeError1 TypeError1 TypeError1 SyntaxError1
+BigUint64Array ok1 ok18446744073709551615 ok3 ok5 ok1 TypeError1 TypeError1 TypeError1 SyntaxError1
+[["s",0,true],["s","ok"],["g","TypeError"],["ro","TypeError"],["3",0],["3","ok"],["4","TypeError"],["3",0],["3","ok"],["4","TypeError"],["q",0],["Symbol(q)","ok"],["own","ok"],["s",1,true],["s","ok"],["g","TypeError"],["ro","TypeError"],["3",1],["3","ok"],["4","TypeError"],["3",1],["3","ok"],["4","TypeError"],["q",1],["Symbol(q)","ok"],["own","ok"],["s",2,true],["s","ok"],["g","TypeError"],["ro","TypeError"],["3",2],["3","ok"],["4","TypeError"],["3",2],["3","ok"],["4","TypeError"],["q",2],["Symbol(q)","ok"],["own","ok"],["s",3,true],["s","ok"],["g","TypeError"],["ro","TypeError"],["3",3],["3","ok"],["4","TypeError"],["3",3],["3","ok"],["4","TypeError"],["q",3],["Symbol(q)","ok"],["own","ok"]]
+own=3
+5 
+TypeError 
+z=6
+freeze false a TypeError 1
+freeze false b TypeError undefined
+freeze false 0 TypeError undefined
+freeze false 1 TypeError undefined
+freeze true a TypeError undefined
+freeze true b TypeError undefined
+freeze true 0 TypeError 1
+freeze true 1 TypeError undefined
+freeze false a TypeError 1
+freeze false b TypeError undefined
+freeze false 0 TypeError undefined
+freeze false 1 TypeError undefined
+seal false a ok 2
+seal false b TypeError undefined
+seal false 0 TypeError undefined
+seal false 1 TypeError undefined
+seal true a TypeError undefined
+seal true b TypeError undefined
+seal true 0 ok 2
+seal true 1 TypeError undefined
+seal false a ok 2
+seal false b TypeError undefined
+seal false 0 TypeError undefined
+seal false 1 TypeError undefined
+preventExtensions false a ok 2
+preventExtensions false b TypeError undefined
+preventExtensions false 0 TypeError undefined
+preventExtensions false 1 TypeError undefined
+preventExtensions true a TypeError undefined
+preventExtensions true b TypeError undefined
+preventExtensions true 0 ok 2
+preventExtensions true 1 TypeError undefined
+preventExtensions false a ok 2
+preventExtensions false b TypeError undefined
+preventExtensions false 0 TypeError undefined
+preventExtensions false 1 TypeError undefined
+TypeError ["o","k","v"]
+["o","k","v","ts"]
+string a TypeError
+string 0 TypeError
+string length TypeError
+string 9 TypeError
+number a TypeError
+number 0 TypeError
+number length TypeError
+number 9 TypeError
+boolean a TypeError
+boolean 0 TypeError
+boolean length TypeError
+boolean 9 TypeError
+bigint a TypeError
+bigint 0 TypeError
+bigint length TypeError
+bigint 9 TypeError
+symbol a TypeError
+symbol 0 TypeError
+symbol length TypeError
+symbol 9 TypeError
+ok TypeError ok [1] 4 true
+0 ["4294967295"]
+70001
+RangeError RangeError
+[1]
+[1,5]
+["v","w"]
+0=3,q=3
+[["1","string",1,true],"ok",["a","string",1,true],"ok",["Symbol(q)","symbol",1,true],"ok",["1.5","string",1,true],"ok",["no","string",1,true],"TypeError",["in","string",2,false]]
+sloppy done
+["12.5,undefined,18.5,undefined","undefined,13.5,undefined,19.5","20,0,14,0","0,21.5,0,15.5","16.5,undefined,22.5,undefined","1,17.5,3,23.5"]
+n=3!,s=NaN,u=NaN

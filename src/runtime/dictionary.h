@@ -52,6 +52,9 @@ struct DictEntry {
     // private shape is one no IC entry has ever seen.
     bool writable{true};
     bool configurable{true};
+    // Read-only since a freeze and no longer: a hardened object's stands in
+    // nobody's way (Dictionary::hardened), one read-only before does.
+    bool frozen{false};
 
     bool live() const noexcept { return key.valid(); }
 };
@@ -142,7 +145,7 @@ public:
     // Frozen by lockdown (runtime/lockdown.h) rather than by a program: one of
     // the intrinsics every realm on the thread shares. Always with `level`
     // Frozen. What it changes is the override mistake and nothing else: an
-    // assignment to an object that INHERITS a non-writable data property from
+    // assignment to an object that INHERITS a data property the freeze made read-only (DictEntry::frozen) from
     // a hardened object defines an own property on the receiver, where
     // 10.1.9.2 step 2.a would refuse it — so `C.prototype.toString = f` and
     // `MyError.prototype.name = 'MyError'` keep working once

@@ -458,10 +458,7 @@ void build_super_get_stub(Function* fn) {
     b.position_at_end(hit);
     Value* depth = b.build_lshr(word, imm(b, 32));
     Value* slot = b.build_and(word, imm(b, 0xFFFFFFFFLL));
-    Value* own_data = b.build_or(b.build_eq(depth, imm(b, 0)),
-                                 b.build_or(b.build_eq(depth, imm(b, BRONZE_ABI_IC_DEPTH_DOUBLE_FLAG)),
-                                            b.build_eq(depth, imm(b, BRONZE_ABI_IC_DEPTH_OBJECT_FLAG))));
-    b.build_br_if(own_data, own, chain);
+    b.build_br_if(b.build_eq(depth, imm(b, 0)), own, chain);
 
     b.position_at_end(own);
     b.build_ret(PropertyLoweringHelper::load_slot_at(b, ptr, slot));

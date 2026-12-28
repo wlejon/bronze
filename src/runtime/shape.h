@@ -39,6 +39,7 @@ struct PropertyInfo {
     // `Boxed` for a dictionary entry: dictionary mode does not participate in
     // stage R1, and its slots are not shape-indexed anyway.
     SlotRepr repr{SlotRepr::Boxed};
+    bool frozen{false};  // DictEntry::frozen
 };
 
 struct ShapeTransition {

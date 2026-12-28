@@ -12,6 +12,7 @@
 #include "runtime/array.h"
 #include "runtime/builtin_object.h"
 #include "runtime/elem_ic.h"
+#include "runtime/property_write_world.h"
 #include "runtime/exception.h"
 #include "runtime/fn.h"
 #include "runtime/gc.h"
@@ -25,110 +26,12 @@
 #include "runtime/rt_property.h"
 #include "runtime/rt_receivers.h"
 #include "runtime/rt_state.h"
-#include "runtime/shape_leave.h"
 #include "runtime/string.h"
 #include "runtime/tls_block.h"
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
 
 namespace bronze::runtime {
-
-namespace {
-
-struct ElemSetFastEntry {
-    const Shape* beforeShape{nullptr};
-    const StringHeader* arenaKey{nullptr};
-    uint32_t keyHash{0};
-    InlineCache ic{};
-};
-
-constexpr uint32_t kElemSetFastBits = 12;
-thread_local ElemSetFastEntry g_elemSetFastCache[1u << kElemSetFastBits];
-
-inline ElemSetFastEntry& elemSetFastEntryFor(const Shape* shape, uint32_t keyHash) noexcept {
-    uint64_t h = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(shape)) >> 4) *
-                     0x9E3779B97F4A7C15ULL ^
-                 static_cast<uint64_t>(keyHash) * 0xC2B2AE3D27D4EB4FULL;
-    h ^= h >> 33;
-    h *= 0xFF51AFD7ED558CCDULL;
-    h ^= h >> 33;
-    return g_elemSetFastCache[h >> (64 - kElemSetFastBits)];
-}
-
-// Executes a cached computed store on a bare plain receiver (`sh` non-null and
-// non-dictionary): own-slot
-// overwrite, shape-transition add, or own/inherited accessor setter call.
-bool tryCachedPlainElemSet(Value objVal, uint64_t idxBits, uint64_t valBits, bool strict,
-                           InlineCache& ic, const StringHeader* matchedArenaKey) {
-    auto* obj = objVal.asObject<ObjectHeader>();
-    Shape* sh = obj->shape;
-    if (ic.describesOwn(sh)) {
-        obj->setSlot(ic.cached_slot, Value(valBits));
-        return true;
-    }
-    if (!obj->isBarePlain() || rtMaybeGlobalObjectShape(sh)) return false;
-
-    if (matchedArenaKey != nullptr && !sh->used_as_prototype && ic.isRealShape() &&
-        !ic.isAccessor() && !ic.isAbsent() && ic.realDepth() == 0) {
-        Shape* next = ic.cached_shape;
-        const uint32_t slot = ic.cached_slot;
-        const Value val(valBits);
-        if (next->parent == sh && next->slot_index == slot && !next->repr_generalized &&
-            slotReprFits(next->repr, val) && next->enumerable && !next->accessor &&
-            next->writable && next->configurable && ic.cached_epoch == protoMutationEpoch() &&
-            (next->key.string() == matchedArenaKey ||
-             (next->key.isString() && next->key.string()->equals(*matchedArenaKey)))) {
-            noteShapeLeave(sh, next, ShapeLeave::Add);
-            if (slot < ObjectHeader::kOverflowSlot ||
-                (slot - ObjectHeader::kOverflowSlot) < obj->overflowCapacity()) {
-                obj->shape = next;
-                obj->setSlot(slot, val);
-                return true;
-            }
-            Rooted<Value> self{objVal};
-            Rooted<Value> valRoot{val};
-            ObjectHeader* live = ObjectHeader::ensureSlots(rtHeap(), self, slot + 1);
-            live->shape = next;
-            live->setSlot(slot, valRoot.get());
-            return true;
-        }
-    }
-
-    if (ic.isRealShape() && ic.describes(sh) && ic.isAccessor()) {
-        const uint32_t depth = ic.realDepth();
-        ObjectHeader* holder = obj;
-        if (depth > 0) {
-            bool crossedDictionary = false;
-            holder = obj->cachedProtoHolder(depth, crossedDictionary);
-        }
-        if (holder) {
-            const Value setter = holder->getSlot(ic.cached_slot + 1);
-            Rooted<Value> recv{objVal};
-            Rooted<Value> valRoot{Value(valBits)};
-            bool noSetter = false;
-            callSetter(setter, recv, valRoot, &noSetter);
-            if (noSetter) {
-                const std::string keyText =
-                    matchedArenaKey
-                        ? rtUtf8Chars(matchedArenaKey)
-                        : rtUtf8Chars(rtElemKeyAsString(Value(idxBits)).asString<StringHeader>());
-                rtReportSetRefusal(SetRefusal::NoSetter, strict, keyText);
-            }
-            return true;
-        }
-    }
-    return false;
-}
-
-}  // namespace
-
-void rtForgetElemSetFastCache() noexcept {
-    for (ElemSetFastEntry& e : g_elemSetFastCache) {
-        e.beforeShape = nullptr;
-        e.arenaKey = nullptr;
-        e.ic = InlineCache{};
-    }
-}
 
 extern "C" {
 
@@ -231,53 +134,15 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
         objVal.asObject<ObjectHeader>()->setSlot(setEntry->ic.cached_slot, Value(valBits));
         return;
     }
-
-    if (setEntry &&
-        tryCachedPlainElemSet(objVal, idxBits, valBits, strict, setEntry->ic, setEntry->key)) {
-        return;
-    }
-
-    if (objVal.isObject() && Value(idxBits).isString()) {
-        HeapObjectHeader* fastHdr = objVal.asObject<HeapObjectHeader>();
-        if (fastHdr->flags == HeapKind::Plain) {
-            auto* fastObj = reinterpret_cast<ObjectHeader*>(fastHdr);
-            Shape* sh = fastObj->shape;
-            if (fastObj->isBarePlain() && !sh->isDictionary() && !rtMaybeGlobalObjectShape(sh)) {
-                StringHeader* strKey = Value(idxBits).asString<StringHeader>();
-                const uint32_t strHash = strKey->hash();
-                ElemSetFastEntry& fastEntry = elemSetFastEntryFor(sh, strHash);
-                if (fastEntry.beforeShape == sh && fastEntry.keyHash == strHash &&
-                    fastEntry.arenaKey != nullptr &&
-                    (fastEntry.arenaKey == strKey || fastEntry.arenaKey->equals(*strKey))) {
-                    if (tryCachedPlainElemSet(objVal, idxBits, valBits, strict, fastEntry.ic,
-                                              fastEntry.arenaKey)) {
-                        return;
-                    }
-                }
-                if (!sh->used_as_prototype) {
-                    PropertyInfo own;
-                    if (sh->lookupProperty(PropertyKey::forString(strKey), own) &&
-                        !own.accessor && own.writable) {
-                        fastObj->setSlot(own.slot, Value(valBits));
-                        Shape* postSh = fastObj->shape;
-                        if (postSh && !postSh->isDictionary() &&
-                            !postSh->used_as_prototype) {
-                            InlineCache filled{};
-                            filled.fillForStore(postSh, own.slot);
-                            if (setEntry) setEntry->ic = filled;
-                            const StringHeader* ak =
-                                (setEntry && setEntry->key)
-                                    ? setEntry->key
-                                    : (strKey->isArena() ? strKey : nullptr);
-                            if (ak) {
-                                ElemSetFastEntry& dst = elemSetFastEntryFor(postSh, strHash);
-                                dst = ElemSetFastEntry{postSh, ak, strHash, filled};
-                            }
-                        }
-                        return;
-                    }
-                }
+    if (setEntry) {
+        ElementEntryWriteWorld world{{{}, objVal, Value(valBits)}, setEntry->key};
+        SetRefusal refused = SetRefusal::None;
+        if (writeThroughEntry(world, static_cast<const ObjectHeader*>(objVal.asObject<ObjectHeader>()), setEntry->ic, refused)) {
+            if (refused != SetRefusal::None) {
+                Rooted<Value> key{rtElemKeyAsString(Value(idxBits))};
+                rtReportSetRefusal(refused, strict, rtUtf8Chars(key.get().asString<StringHeader>()));
             }
+            return;
         }
     }
 
@@ -525,31 +390,12 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
                 return;
             }
         }
-        Shape* preShape = objRoot.get().asObject<ObjectHeader>()->shape;
-        const bool trackFastStringIc =
-            Value(idxBits).isString() && hdr->flags == HeapKind::Plain &&
-            objRoot.get().asObject<ObjectHeader>()->isBarePlain() && preShape &&
-            !preShape->isDictionary() && !rtMaybeGlobalObjectShape(preShape);
-        InlineCache localIc{};
-        InlineCache* icSlot = setEntry ? &setEntry->ic : (trackFastStringIc ? &localIc : nullptr);
         SetRefusal refusal = SetRefusal::None;
         objRoot.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, val,
-                                                        icSlot,
+                                                        setEntry ? &setEntry->ic : nullptr,
                                                         /*enumerable=*/true,
                                                         /*defineOwn=*/false,
                                                         /*receiver=*/nullptr, &refusal);
-        if (trackFastStringIc && refusal == SetRefusal::None && icSlot && icSlot->isRealShape()) {
-            StringHeader* liveKey = key.get().asString<StringHeader>();
-            const StringHeader* ak =
-                (setEntry && setEntry->key)
-                    ? setEntry->key
-                    : (liveKey->isArena() ? liveKey : elemCacheInternKey(liveKey));
-            if (ak) {
-                const uint32_t strHash = ak->hash();
-                ElemSetFastEntry& dst = elemSetFastEntryFor(preShape, strHash);
-                dst = ElemSetFastEntry{preShape, ak, strHash, *icSlot};
-            }
-        }
         // Likewise: the key text is what the message quotes, and there is no
         // message unless the write was refused.
         if (refusal != SetRefusal::None) {

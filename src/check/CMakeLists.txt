@@ -1,6 +1,7 @@
 bronze_add_module(check
     SOURCES
         static_checker.cpp
+        join_method_calls.cpp
         static_checker_math.cpp
         static_checker_domain.cpp
         check_fix.cpp
@@ -27,10 +28,15 @@ bronze_add_module(check
         operator_world.cpp
         prove_operators.cpp
         prove_operators_mir.cpp
+        prove_element_mir.cpp
+        prove_element_table.cpp
+        prove_element_write_mir.cpp
         prove_property_mir.cpp
         prove_property_read.cpp
         prove_property_write.cpp
         prove_property_write_mir.cpp
+        prove_super_mir.cpp
+        prove_method_mir.cpp
         question_form.cpp
         integer_facts.cpp
         limb_world.cpp

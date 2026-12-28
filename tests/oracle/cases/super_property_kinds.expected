@@ -1,0 +1,59 @@
+["g","b0"] 5 two two true true undefined true
+["g","b0"] 5 undefined ["A.m","b0",2] ["A.m","b0",0] ["A.m","b0",3] ["sym","b0"] TypeError TypeError
+TypeError TypeError TypeError TypeError true true true ["3","field","x1","tag","w"]
+[5,0,["3","field","x1","tag","w","data"]]
+6 15 [7,8] [null,["A.m","b0",1],null] ["g","b0"] ["A.m","b0",0] [1,2,3] ["p","q"] ["x","",1,"b0"] ReferenceError ReferenceError ["function","undefined"] 5 ["g","b0"]
+["g","b1"] 5 two two true true undefined true
+["g","b1"] 5 undefined ["A.m","b1",2] ["A.m","b1",0] ["A.m","b1",3] ["sym","b1"] TypeError TypeError
+TypeError TypeError TypeError TypeError true true true ["3","field","x1","tag","w"]
+[5,1,["3","field","x1","tag","w","data"]]
+6 15 [7,8] [null,["A.m","b1",1],null] ["g","b1"] ["A.m","b1",0] [1,2,3] ["p","q"] ["x","",1,"b1"] ReferenceError ReferenceError ["function","undefined"] 5 ["g","b1"]
+["g","b2"] 5 two two true true undefined true
+["g","b2"] 5 undefined ["A.m","b2",2] ["A.m","b2",0] ["A.m","b2",3] ["sym","b2"] TypeError TypeError
+TypeError TypeError TypeError TypeError true true true ["3","field","x1","tag","w"]
+[5,2,["3","field","x1","tag","w","data"]]
+6 15 [7,8] [null,["A.m","b2",1],null] ["g","b2"] ["A.m","b2",0] [1,2,3] ["p","q"] ["x","",1,"b2"] ReferenceError ReferenceError ["function","undefined"] 5 ["g","b2"]
+["g","b3"] 5 two two true true undefined true
+["g","b3"] 5 undefined ["A.m","b3",2] ["A.m","b3",0] ["A.m","b3",3] ["sym","b3"] TypeError TypeError
+TypeError TypeError TypeError TypeError true true true ["3","field","x1","tag","w"]
+[5,3,["3","field","x1","tag","w","data"]]
+6 15 [7,8] [null,["A.m","b3",1],null] ["g","b3"] ["A.m","b3",0] [1,2,3] ["p","q"] ["x","",1,"b3"] ReferenceError ReferenceError ["function","undefined"] 5 ["g","b3"]
+["g","b4"] 5 two two true true undefined true
+["g","b4"] 5 undefined ["A.m","b4",2] ["A.m","b4",0] ["A.m","b4",3] ["sym","b4"] TypeError TypeError
+TypeError TypeError TypeError TypeError true true true ["3","field","x1","tag","w"]
+[5,4,["3","field","x1","tag","w","data"]]
+6 15 [7,8] [null,["A.m","b4",1],null] ["g","b4"] ["A.m","b4",0] [1,2,3] ["p","q"] ["x","",1,"b4"] ReferenceError ReferenceError ["function","undefined"] 5 ["g","b4"]
+["g","b5"] 5 two two true true undefined true
+["g","b5"] 5 undefined ["A.m","b5",2] ["A.m","b5",0] ["A.m","b5",3] ["sym","b5"] TypeError TypeError
+TypeError TypeError TypeError TypeError true true true ["3","field","x1","tag","w"]
+[5,5,["3","field","x1","tag","w","data"]]
+6 15 [7,8] [null,["A.m","b5",1],null] ["g","b5"] ["A.m","b5",0] [1,2,3] ["p","q"] ["x","",1,"b5"] ReferenceError ReferenceError ["function","undefined"] 5 ["g","b5"]
+["A.sm","B"] B [true,false] B [["A.sm","B"],["s","b0",0],["s","b1",1],["s","b2",2],["s","b3",3],["s","b4",4],["s","b5",5]]
+1 P1h
+1 P1h
+1 P1h
+1 P1h
+P2h P2h
+P2h P2h
+P2h P2h
+P2h P2h
+P2o P2o
+new new
+TypeError
+TypeError TypeError TypeError
+object object object object
+TypeError TypeError TypeError wrote
+TypeError
+TypeError 1
+wrote 2 []
+[1,4] 103 1 undefined true [4]
+7 undefined TypeError
+5 undefined TypeError [["get","q",true],["set","q",2,true],["set","bad",1,true]]
+wrote wrote [["gopd","zz"],["zz",{"value":1,"writable":true,"enumerable":true,"configurable":true}],["gopd","zz"],["zz",{"value":2}]]
+["k","v","key","set1"]
+["k","key","get","arg","call2"]
+["key","get","set(v) => ev.push(\"call\" + v)1"]
+["key","get","arg","call3"]
+ReferenceErrorReferenceError []
+["ReferenceError"]
+TypeError 

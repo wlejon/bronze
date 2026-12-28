@@ -335,7 +335,7 @@ const std::vector<Operator>& runtimeOperators() {
 
 size_t refutedMutations(const std::string& source, const std::string& function, const std::string& stub,
                         const OperatorMeaning& meaning) {
-    const Mutations m = mutateConstants(source, function, stub, [&](const brass::Function& mir, size_t from) {
+    const Mutations m = mutateConstants(source, function, {stub}, [&](const brass::Function& mir, size_t from) {
         return check::proveCompiledOperator(mir, from, mir.param_count() - from, meaning).proven;
     });
     MESSAGE(function << ": " << m.made << " constants changed, " << m.refuted << " refuted; accepted:" << m.accepted);

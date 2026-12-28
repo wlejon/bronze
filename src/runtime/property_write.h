@@ -13,7 +13,7 @@ namespace bronze::runtime {
 //     Own::writable
 //     setterValue(object, slot)    of an accessor at `slot`
 //     extensible(shape)
-//     overridable(shape)           its read-only names do not stand in the way of
+//     overridable(shape, own)      this read-only name of it does not stand in the way of
 //                                  a write to an object below (lockdown.h)
 // and the ends:
 //     store(object, slot)          the value is the property's now
@@ -64,11 +64,43 @@ typename World::Done writeUpChain(World& w, typename World::Object start) {
             w.foundSetter(start, holder, depth, own);
             return writeBySetter(w, holder, own.slot);
         }
-        if (!own.writable && !w.overridable(link)) return w.refuseReadOnly(holder, own);
+        if (!own.writable && !w.overridable(link, own)) return w.refuseReadOnly(holder, own);
         break;
     }
     if (!w.extensible(shape)) return w.refuseClosed(start);
     return w.add(start);
+}
+
+// The same write where the object written to, `receiver`, is not the one the
+// walk starts at (`super.x = v`, `Reflect.set`): what `start` or a link above
+// it has decides whether there is a store at all, and then what the receiver
+// has itself, whose own chain nobody asks.
+template <class World>
+typename World::Done writeUpChainOnto(World& w, typename World::Object start, typename World::Object receiver) {
+    typename World::Own own;
+    typename World::Object holder = start;
+    for (uint32_t depth = 0;; ++depth) {
+        const typename World::Shape at = w.shapeOf(holder);
+        if (!w.hasShape(at)) break;
+        if (w.own(at, own)) {
+            if (own.accessor) return writeBySetter(w, holder, own.slot);
+            if (!own.writable && !w.overridable(at, own)) return w.refuseReadOnly(holder, own);
+            break;
+        }
+        const typename World::Value proto = w.prototype(at);
+        if (!w.isObject(proto)) break;
+        if (w.linkIsProxy(proto) || w.linkIsExotic(proto)) return w.restOfWrite(proto);
+        if (depth >= w.depthLimit()) w.tooDeep();
+        holder = w.asObject(proto);
+    }
+    const typename World::Shape shape = w.shapeOf(receiver);
+    if (w.own(shape, own)) {
+        if (own.accessor) return w.refuseNoSetter();
+        if (!own.writable) return w.refuseReadOnly(receiver, own);
+        return w.store(receiver, own.slot);
+    }
+    if (!w.extensible(shape)) return w.refuseClosed(receiver);
+    return w.add(receiver);
 }
 
 // May the write that found the receiver's own property leave an entry? Not for

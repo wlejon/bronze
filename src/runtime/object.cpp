@@ -10,8 +10,7 @@
 #include "runtime/host_property_watch.h"
 #include "runtime/native_handle.h"
 #include "runtime/ic_harvest.h"
-#include "runtime/property_read_world.h"
-#include "runtime/property_write.h"
+#include "runtime/property_write_world.h"
 #include "runtime/proxy.h"
 #include "runtime/lockdown.h"
 #include "runtime/rt_builtins.h"
@@ -526,19 +525,13 @@ bool indexKeyedMapAdd(const Shape* shape, PropertyKey added) noexcept {
 
 namespace {
 // What a write asks of the object, and how it ends (property_write.h).
-struct SetWorld : runtime::ChainWorld {
+struct SetWorld : runtime::NamedWriteWorld {
     using Done = ObjectHeader*;
-    struct Own {
-        uint32_t slot = 0;
-        bool accessor = false;
-        bool writable = false;
-    };
 
     Heap& heap;
     NonMovingArena& arena;
     ObjectHeader* start;
     Rooted<Value>& key;
-    const PropertyKey& name;
     Rooted<Value>& val;
     InlineCache* ic;
     InlineCacheSite* site;
@@ -546,17 +539,6 @@ struct SetWorld : runtime::ChainWorld {
     SetRefusal* refused;
     bool enumerable, writable, configurable, defineOwn;
 
-    bool own(Shape s, Own& out) const {
-        PropertyInfo info;
-        if (!s->lookupProperty(name, info)) return false;
-        out = {info.slot, info.accessor, info.writable};
-        return true;
-    }
-    Value setterValue(Object o, uint32_t slot) const { return o->getSlot(slot + 1); }
-    bool extensible(Shape s) const noexcept { return !s->isDictionary() || s->dict->extensible; }
-    // A HARDENED intrinsic's (lockdown.h): a write below it defines the
-    // receiver's own property, the override-mistake fix.
-    bool overridable(Shape s) const noexcept { return s->isDictionary() && s->dict->hardened; }
     bool storeCacheable(Shape s) const noexcept { return !s->isDictionary() || s->sealedWriteCacheable(); }
 
     // The shape-transition hit: the receiver is one property short of the
@@ -763,7 +745,7 @@ ObjectHeader* ObjectHeader::setProp(Heap& heap, NonMovingArena& arena, Rooted<Va
         // the cached bare-name writes (rt_global_cache.cpp) do not see.
         if (defineOwn) runtime::rtBumpGlobalReadEpoch();
     }
-    SetWorld world{{}, heap, arena, this, key, prop_name, val, ic, setSite, receiver, refused, enumerable, writable, configurable, defineOwn};
+    SetWorld world{{{}, prop_name}, heap, arena, this, key, val, ic, setSite, receiver, refused, enumerable, writable, configurable, defineOwn};
     const auto* self = static_cast<const ObjectHeader*>(this);
 
     // An entry for the receiver's shape, and way 0, the only one that ever

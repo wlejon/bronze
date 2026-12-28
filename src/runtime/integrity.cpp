@@ -161,7 +161,10 @@ bool hasAnyElement(const ArrayHeader* arr) {
 void stampEntries(Dictionary& d, bool frozen) {
     for (DictEntry& e : d.entries) {
         if (!e.live()) continue;
-        if (frozen && !e.accessor) e.writable = false;
+        if (frozen && !e.accessor && e.writable) {
+            e.writable = false;
+            e.frozen = true;
+        }
         e.configurable = false;
     }
 }

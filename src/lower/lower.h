@@ -27,7 +27,10 @@ std::optional<il::Module> lowerModule(const ast::Module& astModule, DiagnosticSi
                                       const NativeManifest* nativeManifest = nullptr,
                                       bool selfHost = false,
                                       const SelfHostLibrary* selfHostLibrary = nullptr,
-                                      bool splitFastEntries = false);
+                                      bool splitFastEntries = false,
+                                      // Take the ways in that need no entry
+                                      // (builtin_calls.cpp); the fast entries do too.
+                                      bool splitBuiltins = false);
 
 // THE SELF-HOSTED LIBRARY AS PROGRAM CODE (selfhost_merge.cpp). The
 // self-hosted builtins (src/selfhost) are a prebuilt object every runtime

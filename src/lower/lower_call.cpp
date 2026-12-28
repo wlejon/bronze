@@ -1,11 +1,14 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "lower/lowerer.h"
 #include "ast/ast.h"
+#include "il/effects.h"
 
 namespace bronze::lower {
 
@@ -29,6 +32,25 @@ bool directCallShapeFits(const il::Function& callee, size_t argCount) {
         if (callee.params[i + base].type != il::Type::Dynamic) return false;
     }
     return true;
+}
+
+// The functions of Math, which no program can replace, nor Math itself.
+bool isMathFunction(std::string_view name) {
+    static constexpr std::string_view kNames[] = {
+        "abs",  "acos",  "acosh",  "asin", "asinh", "atan", "atan2", "atanh",  "cbrt", "ceil", "clz32", "cos",
+        "cosh", "exp",   "expm1",  "f16round", "floor", "fround", "hypot", "imul", "log", "log10", "log1p", "log2",
+        "max",  "min",   "pow",    "random", "round", "sign", "sin",  "sinh",  "sqrt", "sumPrecise", "tan", "tanh", "trunc"};
+    return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames);
+}
+
+// Whether reading a property before `inst` or after it is the same: `inst`
+// runs no code, cannot throw, changes nothing there was before it, and reads
+// nothing a getter could change.
+bool blindToPropertyRead(const il::Instruction& inst) {
+    if (inst.op == il::Op::Jump || inst.op == il::Op::Branch) return true;
+    const il::Effects e = il::effectsOf(inst);
+    if (e.throws || e.callsUnknown || e.observableOrder || e.barrier || !e.writes.empty()) return false;
+    return e.reads.empty() || (inst.op == il::Op::EnvGet && inst.envImmutable);
 }
 
 }  // namespace
@@ -292,8 +314,10 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
     if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get());
         mem != nullptr && !mem->isPrivate && !call->optional &&
         !(mem->parenthesized && ast::containsOptionalLink(*mem))) {
-        // `o.m(...)`: the read of the method and the call of it are one
-        // instruction, which has a cache of its own.
+        // `o.m(...)`: the method is read before the arguments are evaluated
+        // (13.3.6.1). Where their evaluation can neither tell nor change what
+        // that read does, the read and the call are one instruction, which has
+        // a cache of its own.
         auto objVal = lowerChainBase(*mem->object, ilFn, onSpine);
         if (!objVal) return std::nullopt;
         thisArgVal = boxValueIfNeeded(*objVal, ilFn);
@@ -317,11 +341,35 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
                 return lowerForwardedApply(thisArgVal, *call->args[0], *args, inst, ilFn);
             }
         }
+        const size_t readBlock = currentBlockIdx_;
+        const size_t readIndex = ilFn.blocks[readBlock].instructions.size();
+        const size_t blocksBefore = ilFn.blocks.size();
+        const il::ValueId method = ilFn.valueCount++;
+        il::Instruction read = inst;
+        read.op = il::Op::PropGet;
+        read.result = method;
+        read.operands = {thisArgVal.id};
+        emitInst(ilFn, read);
+        // After the arguments: one instruction for both if it is all the same.
+        const bool fixed = isMathFunction(mem->property) && isPinnedGlobal(*mem->object, "Math");
+        const auto callsWhatWasRead = [&] {
+            auto& insts = ilFn.blocks[readBlock].instructions;
+            bool blind = fixed || std::all_of(insts.begin() + static_cast<std::ptrdiff_t>(readIndex) + 1, insts.end(),
+                                     blindToPropertyRead);
+            for (size_t b = blocksBefore; !fixed && blind && b < ilFn.blocks.size(); ++b) {
+                blind = std::all_of(ilFn.blocks[b].instructions.begin(), ilFn.blocks[b].instructions.end(),
+                                    blindToPropertyRead);
+            }
+            if (blind) insts.erase(insts.begin() + static_cast<std::ptrdiff_t>(readIndex));
+            return !blind;
+        };
+        bool split = false;
         if (spreadArgs) {
             auto argsArr = lowerListToArray(call->args, ilFn);
             if (!argsArr) return std::nullopt;
             inst.op = il::Op::MethodCallSpread;
             inst.operands = {thisArgVal.id, argsArr->id};
+            split = callsWhatWasRead();
         } else {
             std::vector<il::ValueId> argVals;
             argVals.push_back(thisArgVal.id);
@@ -331,6 +379,7 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
                 auto argBoxed = boxValueIfNeeded(*argVal, ilFn);
                 argVals.push_back(argBoxed.id);
             }
+            split = callsWhatWasRead();
             // `Math.min(a, b, c)` is min(min(a, b), c): the arguments are
             // there already, they become Numbers in the same order, and
             // which of them is least (NaN, -0) does not hang on how they
@@ -350,6 +399,12 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
             }
             inst.op = il::Op::MethodCall;
             inst.operands = std::move(argVals);
+        }
+        if (split) {
+            inst.op = inst.op == il::Op::MethodCall ? il::Op::DynamicCall : il::Op::DynamicCallSpread;
+            inst.operands.insert(inst.operands.begin(), method);
+            inst.keyIndex = 0;
+            inst.icIndex = 0;
         }
         emitInst(ilFn, inst);
         return Value{callRes, il::Type::Dynamic};

@@ -109,7 +109,8 @@ Value newErrorInstance(ErrorClass& cls) {
 void setMessage(Rooted<Value>& self, Rooted<Value>& message) {
     Rooted<Value> key{rtMakeString("message")};
     self.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, message,
-                                                 /*ic=*/nullptr, /*enumerable=*/false);
+                                                 /*ic=*/nullptr, /*enumerable=*/false,
+                                                 /*defineOwn=*/true);
 }
 
 // 20.5.8.1 InstallErrorCause(O, options). The property is installed ONLY when
@@ -134,7 +135,8 @@ void installErrorCause(Rooted<Value>& self, Rooted<Value>& options) {
     // rather than held as raw bits across that call.
     Rooted<Value> cause{Value(bronze_elem_get(options.get().rawBits(), key.get().rawBits()))};
     self.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, cause,
-                                                 /*ic=*/nullptr, /*enumerable=*/false);
+                                                 /*ic=*/nullptr, /*enumerable=*/false,
+                                                 /*defineOwn=*/true);
 }
 
 // Registered on first use, NOT at static initialization: `rtHeap()` returns a
@@ -248,7 +250,8 @@ uint64_t errorCtorAggregateError(uint64_t, uint64_t thisBits, uint32_t argc,
     });
     Rooted<Value> errorsKey{rtMakeString("errors")};
     self.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), errorsKey, list,
-                                                 /*ic=*/nullptr, /*enumerable=*/false);
+                                                 /*ic=*/nullptr, /*enumerable=*/false,
+                                                 /*defineOwn=*/true);
     return self.get().rawBits();
 }
 

@@ -737,6 +737,8 @@ OperatorProof proveCompiledOperator(const brass::Function& mir, size_t firstSour
         cases.push_back(std::move(one));
     }
     OperatorProof proof;
+    // The cases come in rounds, which a trace of one does not describe.
+    CaseTrace* const trace = std::exchange(caseTrace, nullptr);
     while (!cases.empty() && proof.failure.empty()) {
         proveCases(cases.size(), proof, [&](size_t i, OperatorProof& part) {
             Case& one = cases[i];
@@ -752,6 +754,7 @@ OperatorProof proveCompiledOperator(const brass::Function& mir, size_t firstSour
         }
         cases = std::move(next);
     }
+    caseTrace = trace;
     proof.proven = proof.failure.empty();
     return proof;
 }

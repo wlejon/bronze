@@ -1,0 +1,33 @@
+plain d,d,d,e,e,e,f49,g49
+sealed d,d,d,e,e,e,f49,g49
+noext d,d,d,e,e,e,f49,g49
+dict d,d,d,e,e,e,f49,g49
+shared d,d,d,e,e,e,f49,g49
+class x,x,x
+class x,x,x
+class x,x,x
+static b,b,c49,c49
+static b,b,c49,c49
+static b,b,c49,c49
+readonly false,1,1,1,1,1
+readonly sealed first false,1,1,1,1,1
+getter false,g,g,g,g,g
+getter sealed first false,g,g,g,g,g
+setter false,g,g,g,g,g
+setter sealed first false,g,g,g,g,g
+del true,9,,,7,7
+del sealed first true,9,,,,
+freeze false,1,1,1,1,1
+freeze sealed first false,1,1,1,1,1
+seal true,9,1,1,7,7
+seal sealed first true,9,1,1,7,7
+proto true,9,up,up,7,7
+proto sealed first TypeError
+protoRo false,up,up,up,up,up
+protoRo sealed first TypeError
+back true,9,5,5,7,7
+back sealed first true,9,5,5,7,7
+addDel true,9,3,3,7,7
+addDel sealed first true,9,3,3,7,7
+absent 1,true,1,1 2,true,2, 3,true,3, 4,true,4,4 5,true,5,5 6,true,6,6 7,true,, 8,true,8,8 9,true,9,9 10,true,10,10 11,true,11,11
+dicts own,,up,,,again,back,np

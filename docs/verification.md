@@ -145,8 +145,6 @@ Taken as given, beyond what the operators' proofs are:
 - An Array's and a String's `length` is in its header, and is never an entry's; the typed arrays' latch says their prototypes are untouched.
 - What a getter entered directly does is what the runtime's call of it does.
 
-Reads by a computed key, reads through `super`, and method calls have stubs of their own, which are not proven.
-
 ## Writing a Property Is the Standard's
 
 `prove_property_write.h` proves writing a named property (`o.x = v`, 10.1.9.1 OrdinarySet up a prototype chain) the same two ways.
@@ -159,7 +157,47 @@ What the reads take as given is taken here too, and:
 - A shape made by adding a property says the same of the others as the one it was made from, so an object at it never has the property already.
 - What the runtime does at each end (growing an object, moving one to a hash table, a representation given up, a built-in's own rules) does what the end's name says. Random programs compared by result test this.
 
-Definitions (`{x: v}`, class fields, `Object.defineProperty`), writes by a computed key and through `super` have paths of their own, which are not proven.
+## Reading and Writing by a Computed Key
+
+`o[k]` and `o[k] = v` find what they do by what the object and the key are.
+
+- **The tables.** Entries for a named property found by a computed key are kept by shape and key, one table for reads and one for writes, and a read's site keeps a few of its own. `runtime/elem_table.h` holds how a row is found, filled, given up and swept after a collection. `prove_element_table.h` proves, by induction over what is done to a table, that a row never speaks of another property than the one the key names: a Number by its bits, `true` and `false`, a string by its characters, also after the collector has moved strings and used their addresses again. Six operations are run on any two rows that are as they should be, and twelve wrong versions are refuted. A row for a string is found by its characters, so equal hashes do not matter.
+- **What an entry then does** is what the entries of `o.x` do, by the same source (`property_read.h`, `property_write.h`), which the two sections above prove.
+- **The compiled read.** `prove_element_mir.h` runs the machine IR of `o[k]` and `o[2]`, unoptimized and optimized, with the stubs it calls, for each kind of object and key: an element of an Array with nothing but elements, where no hole is asked of a prototype unseen; an element of a typed array of each kind, with its bytes made a Number; a character of a string; what an entry of the site or of the table says, a value or a getter; and otherwise the runtime, asked once for that object and key.
+- **The compiled write**, sloppy and strict. Every word it writes is one the standard's write calls for, and each of those is written: an Array's element, in place or at the end, with the length then, and with the Array and its block no longer marked as holding only Numbers when the value is not one; a typed array's element, with the bytes its kind makes of the Number (truncated modulo a power of two, clamped and rounded to even, or rounded to a float). Otherwise the runtime is asked, once, to do that write, or to append the value.
+
+Taken as given, beyond what named properties take:
+
+- An object of a kind with elements or keys of its own (an Array, a typed array, a String wrapper) never has the shape of a plain object, so no entry for a plain object is found for it (`tests/oracle/cases/exotic_shares_no_shape.js`).
+- The thread's mask that lets an Array be read and written directly is clear as soon as a prototype may hold an index. No Array has 2^31 elements all present.
+- A Number minus its floor is exact from 0 to 255, by which the clamped rounding is stated.
+
+What the runtime does before it asks a table (the kinds of object and key it sorts, the conversion of the key) and the walk that fills a read's entry are tested against the standard's order and answers, not proven (`tests/oracle/cases/computed_write_kinds.js` among them).
+
+## `super`
+
+`super.x`, `super.x = v`, `super[k]` and `super[k] = v` (13.3.7) begin at the prototype the home object has, and keep the method's `this`.
+
+- **The runtime's read** is the walk and the entries of `o.x` (`property_read.h`), of which the object a getter is called on is no part.
+- **The runtime's write** (`writeUpChainOnto` in `property_write.h`, which `Reflect.set` runs too) is proven like the walk of `o.x = v`, with a receiver that may be any other object: what the chain above the home object has decides whether there is a store at all, and then only what the receiver has itself. Seven wrong versions are refuted.
+- **The compiled code** (`prove_super_mir.h`), unoptimized and optimized: the home object's prototype is asked for once, first. A read is answered by an entry for that prototype's shape and the name, of the read's own cell or of the thread's table, as such an entry was proven to answer, or by the runtime, asked once. It writes only its cell, and there a whole entry of the table or none. The other three ask the runtime once, with the prototype, the key, `this` and the value.
+
+A prototype or a receiver with properties beside its shape (a function, an Array, a typed array, a String wrapper, a Proxy) takes another road, which is tested (`tests/oracle/cases/super_property_kinds.js`, `super_write_receivers.js`).
+
+## Method Calls
+
+`o.m(a, b)` (13.3.6.1) reads `o.m`, then evaluates the arguments, then calls what was read with `o` as `this`.
+
+- **The order.** `lower/lower_call.cpp` emits the read, the arguments and the call of what was read. Where nothing the arguments emit can be seen by the read, or see it, it emits one `method.call` instead, which finds the function after the arguments. The functions of `Math` cannot be replaced, so their reads are never seen. `lower/builtin_calls.cpp` gives a call of a built-in's name with other arguments the built-in's own way in, for a receiver that can only have the built-in: a string, an Array, a Map, a Set, a WeakMap, a WeakSet, a RegExp or a DataView with nothing of its own.
+- **The compiled call.** `prove_method_mir.h` runs the machine IR of `o.m()`, `o.m(a)` and `o.m(a, b, c)`, unoptimized and optimized, with the stub it calls, for each kind of object, each kind of primitive, and each thing the thread's table can say. The function the caches say the object has for that name is entered once, with `o` as `this` and the arguments in order, and its answer is the call's; otherwise the runtime is asked once, with the object, the key and the arguments.
+
+Taken as given, beyond what property reads take:
+
+- What the words of a call's site say, form by form (`abi/bronze_abi_layout.h`). The runtime that fills them (`runtime/rt_method_call.cpp`) is tested, not proven.
+
+Tested and not proven: the order itself and the split on a built-in's name (`tests/oracle/cases/method_call_order.js`, `builtin_call_order.js`), the ways of `push`, `pop`, `call`, `apply` and `charCodeAt` that are compiled in place, and calls with a spread. `f.apply(x, arguments)`, where it passes the arguments on without an Array, evaluates `x` before it reads `apply`.
+
+Definitions (`{x: v}`, class fields, `Object.defineProperty`) have a path of their own, which is not proven.
 
 The proofs run in `bronze_il_mir_tv_tests` (`-tc="operator proof*"`), with wrong versions of the operators and altered machine IR that must be refuted.
 

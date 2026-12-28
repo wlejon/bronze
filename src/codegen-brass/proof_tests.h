@@ -3,6 +3,7 @@
 // What the tests of the proofs share: running proofs side by side, and
 // compiling a source to the machine IR they are of.
 
+#include "check/prove_cases.h"
 #include "check/prove_equiv.h"
 #include "codegen-brass/il2mir/il_translator.h"
 #include "codegen-brass/il_to_brass_ast.h"
@@ -14,6 +15,7 @@
 #include <brass/mir/instruction.hpp>
 #include <brass/mir/module.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -95,7 +97,8 @@ inline const brass::Function* findStub(const brass::Module& mir, const std::stri
     return nullptr;
 }
 
-// Every integer constant of `function` and of the stub named `stub` with its
+// Every integer constant (or one in `every`) of `function` and of the stubs
+// whose names have one of `stubs` in them, with its
 // low bit flipped, one at a time. A change `proven` accepts is one nothing can
 // tell: a test that no longer matches, say, so that the runtime is asked
 // instead.
@@ -104,12 +107,15 @@ struct Mutations {
     size_t refuted = 0;
     std::string accepted;  // the constants of the others
 };
-inline Mutations mutateConstants(const std::string& source, const std::string& function, const std::string& stub,
-                                 const std::function<bool(const brass::Function&, size_t firstSourceParam)>& proven) {
+inline Mutations mutateConstants(const std::string& source, const std::string& function, const std::vector<std::string>& stubs,
+                                 const std::function<bool(const brass::Function&, size_t firstSourceParam)>& proven,
+                                 size_t every = 1, bool onlyStubs = false) {
     const auto constants = [&](const brass::Module& mir, const std::string& own) {
         std::vector<brass::Instruction*> found;
         for (const auto& fn : mir.functions()) {
-            if (fn->name() != own && std::string(fn->name()).find(stub) == std::string::npos) continue;
+            const std::string name(fn->name());
+            const auto named = [&](const std::string& part) { return name.find(part) != std::string::npos; };
+            if ((onlyStubs || name != own) && std::none_of(stubs.begin(), stubs.end(), named)) continue;
             for (const auto& block : fn->blocks()) {
                 for (brass::Instruction* i = block->head(); i; i = i->next()) {
                     if (i->opcode() == brass::Opcode::iconst_i64 || i->opcode() == brass::Opcode::iconst_i32) {
@@ -124,17 +130,28 @@ inline Mutations mutateConstants(const std::string& source, const std::string& f
     const Compiled first = tryCompile(source.c_str(), false);
     const il::Function* f = first.error.empty() ? findIl(first.il, function) : nullptr;
     if (!f) return all;
-    all.made = constants(*first.mir, f->name).size();
+    all.made = (constants(*first.mir, f->name).size() + every - 1) / every;
+    // The code as it is, for which cases run which block of it.
+    check::CaseTrace asIs;
+    check::caseTrace = &asIs;
+    const bool holds = proven(*findMir(*first.mir, *f), f->firstSourceParam());
+    check::caseTrace = nullptr;
+    if (!holds) return all;
     std::vector<std::string> outcome(all.made);
     std::atomic<size_t> refuted{0};
     sideBySide(all.made, [&](size_t k) {
         const Compiled own = tryCompile(source.c_str(), false);
-        brass::Instruction* changed = own.mir ? constants(*own.mir, f->name).at(k) : nullptr;
+        brass::Instruction* changed = own.mir ? constants(*own.mir, f->name).at(k * every) : nullptr;
         if (!changed) return;
         outcome[k] = " " + std::string(changed->parent()->name()) + ":" + std::to_string(static_cast<uint64_t>(changed->imm_i64()));
         changed->set_imm_i64(changed->imm_i64() ^ 1);
         const il::Function* il = findIl(own.il, function);
-        if (proven(*findMir(*own.mir, *il), il->firstSourceParam())) return;
+        check::CaseTrace trace = asIs;
+        trace.changed = check::blockLabel(changed->parent()->parent()->name(), changed->parent()->name());
+        check::caseTrace = trace.ran.empty() ? nullptr : &trace;
+        const bool accepted = proven(*findMir(*own.mir, *il), il->firstSourceParam());
+        check::caseTrace = nullptr;
+        if (accepted) return;
         ++refuted;
         outcome[k].clear();
     });

@@ -157,7 +157,17 @@ Value newWrapper(Shape* shape, Rooted<Value>& data) {
                                                               WrapperSlot::kCount);
     obj->header.flags = BRONZE_ABI_OBJ_FLAGS_PLAIN;
     obj->setInternalSlot(WrapperSlot::Data, data.get());
-    return Value::fromObject(obj);
+    if (!data.get().isString() || data.get().asString<StringHeader>()->getLength() != 0) return Value::fromObject(obj);
+    // The `length` of an empty String object is a property of its shape: with no
+    // characters to answer for, it is an ordinary link of a prototype chain
+    // (rt_exotic_link.cpp), and so is String.prototype.
+    Rooted<Value> self{Value::fromObject(obj)};
+    Rooted<Value> key{rtMakeString("length")};
+    Rooted<Value> zero{Value::fromDouble(0.0)};
+    self.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, zero, nullptr, /*enumerable=*/false,
+                                                 /*defineOwn=*/true, nullptr, nullptr, /*writable=*/false,
+                                                 /*configurable=*/false);
+    return self.get();
 }
 
 // All three prototypes, built by one initializer.

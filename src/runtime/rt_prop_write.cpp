@@ -34,6 +34,7 @@
 #include "runtime/bigint.h"
 #include "runtime/builtin_object.h"
 #include "runtime/elem_ic.h"
+#include "runtime/property_write_world.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
@@ -46,8 +47,6 @@
 #include "runtime/profile.h"
 #include "runtime/ic_log.h"
 #include "runtime/namespace.h"
-#include "runtime/property_read_world.h"
-#include "runtime/property_write.h"
 #include "runtime/proxy.h"
 #include "runtime/regexp.h"
 #include "runtime/rt_builtins.h"
@@ -110,31 +109,6 @@ static bool stringExoticRefusesWrite(Value objVal, const std::string& key, bool 
     if (!rtStringWrapperData(objVal, data)) return false;
     return rtStringDataWriteRefused(data, key, strict);
 }
-
-// A write by an entry of the site or the table (property_write.h): ends in why
-// it was refused, if it was.
-struct EntryWriteWorld : ChainWorld {
-    using Done = SetRefusal;
-    Value receiver;
-    Value val;
-
-    Value setterValue(Object o, uint32_t slot) const { return o->getSlot(slot + 1); }
-    Done store(Object o, uint32_t slot) const {
-        // setSlot, which asks the shape what the slot holds (slot_repr.h).
-        const_cast<ObjectHeader*>(o)->setSlot(slot, val);
-        return SetRefusal::None;
-    }
-    Done callSetter(Value setter) const {
-        Rooted<Value> recv{receiver};
-        Rooted<Value> value{val};
-        bool noSetter = false;
-        bronze::callSetter(setter, recv, value, &noSetter);
-        return noSetter ? SetRefusal::NoSetter : SetRefusal::None;
-    }
-    Done refuseNoSetter() const { return SetRefusal::NoSetter; }
-    bool isPlainAddOf(Shape, Shape, uint32_t) const { return false; }
-    Done addAs(Object, Shape, uint32_t) const { return SetRefusal::None; }
-};
 
 extern "C" {
 

@@ -16,6 +16,7 @@
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_prop_mega.h"
 #include "runtime/rt_property.h"
+#include "runtime/rt_receivers.h"
 #include "runtime/root_remset.h"
 #include "runtime/rt_state.h"
 #include "runtime/tls_block.h"
@@ -636,12 +637,9 @@ bool methodIcHit(uint64_t* icEntry, uint64_t thisBits, uint32_t keyIndex, uint32
             !reinterpret_cast<const FunctionHeader*>(hdr)->parent.isUndefined()) {
             return false;
         }
-        // A constructor whose statics were written down answers from slots
-        // the program can write to, so its entry carries an epoch as the
-        // typed-array one does; one never touched answers from the C table.
-        const bool epochGuarded =
-            kind == TypedArrayHeader::kFlags || kind == RegExpHeader::kFlags ||
-            kind == HeapKind::Function;
+        // Only an Array's method comes from a table nothing changes; the others
+        // are read off objects the program can write to.
+        const bool epochGuarded = kind != HeapKind::Array;
         return dispatchDirect(icEntry, epochGuarded ? BRONZE_ABI_METHOD_IC_EPOCH_WORD : -1,
                               /*native=*/true);
     }
@@ -705,6 +703,19 @@ uint64_t bronze_call_method(uint64_t thisBits, uint32_t keyIndex, uint32_t argc,
 
     if (!rtIsCallableValue(fnRoot.get())) return rtThrowNotCallable(fnRoot.get()).rawBits();
     return bronze_dynamic_call(fnRoot.get().rawBits(), thisRoot.get().rawBits(), argc, argvBits);
+}
+
+// The method `key` names on the frozen prototype of a builtin class, for a
+// receiver of the class (lower/builtin_calls.cpp: an Array, a RegExp or a
+// DataView), whatever has been made of the receiver itself.
+uint64_t bronze_builtin_method(uint64_t thisBits, uint64_t keyBits) {
+    Value proto;
+    switch (Value(thisBits).asObject<HeapObjectHeader>()->flags) {
+        case HeapKind::Array: proto = rtArrayPrototypeObject(); break;
+        case RegExpHeader::kFlags: proto = rtRegExpPrototypeObject(); break;
+        default: proto = rtDataViewInstanceShape()->root->prototype; break;
+    }
+    return bronze_elem_get(proto.rawBits(), keyBits);
 }
 
 uint64_t bronze_call_method_spread(uint64_t thisBits, uint32_t keyIndex, uint64_t argsArrBits,

@@ -846,6 +846,11 @@ bool rtFunctionShapeHolds(Value fn, Value key) {
 
 bool rtShadowsReadOnly(Value holder, Value key) {
     if (!rtIsHardened(holder)) return false;
+    // Read-only by the standard, before lockdown froze the rest.
+    if (const Dictionary* d = rtIntegrityTable(holder)) {
+        const DictEntry* e = key.isString() || key.isSymbol() ? d->find(PropertyKey::fromValue(key)) : nullptr;
+        if (e != nullptr && !e->frozen) return false;
+    }
     return holder.asObject<HeapObjectHeader>()->flags != HeapKind::Function || !key.isString() ||
            !holder.asObject<FunctionHeader>()->ownsHeaderKey(rtUtf8Chars(key.asString<StringHeader>()));
 }

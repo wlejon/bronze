@@ -1,3 +1,4 @@
+#include "check/join_method_calls.h"
 #include "check/prove_fn.h"
 
 #include <cctype>
@@ -123,6 +124,7 @@ ProofCertificateReport proveJsFunction(std::string_view fnSource, const ProveOpt
         return rep;
     }
 
+    joinMethodCalls(*ilMod);
     if (!opts.method.empty()) {
         bool found = false;
         for (const auto& f : ilMod->functions) {

@@ -38,6 +38,7 @@
 #include "runtime/integrity.h"
 #include "runtime/native_base.h"
 #include "runtime/object.h"
+#include "runtime/property_write_world.h"
 #include "runtime/proxy.h"
 #include "runtime/realm.h"
 #include "runtime/env.h"
@@ -270,6 +271,51 @@ SetRefusal rtSetDataOnReceiver(Rooted<Value>& receiver, Rooted<Value>& key, Root
     return SetRefusal::None;
 }
 
+namespace {
+// A write whose receiver is not where its walk starts, both ordinary objects
+// all of whose properties are in their shapes (property_write.h).
+struct OntoWorld : NamedWriteWorld {
+    using Done = SetRefusal;
+    Rooted<Value>& key;
+    Rooted<Value>& val;
+    Rooted<Value>& receiver;
+
+    Done store(Object, uint32_t) const { return define(); }
+    Done add(Object) const { return define(); }
+    Done callSetter(Value setter) const {
+        bool noSetter = false;
+        bronze::callSetter(setter, receiver, val, &noSetter);
+        return noSetter ? SetRefusal::NoSetter : SetRefusal::None;
+    }
+    Done refuseReadOnly(Object, const Own&) const { return SetRefusal::NotWritable; }
+    Done refuseNoSetter() const { return SetRefusal::NoSetter; }
+    Done refuseClosed(Object) const { return SetRefusal::NotExtensible; }
+    Done restOfWrite(Value link) const {
+        Rooted<Value> from{link};
+        bool addOwn = false;
+        const SetRefusal refusal = rtLinkSet(from, key, val, receiver, addOwn);
+        return addOwn ? rtSetDataOnReceiver(receiver, key, val) : refusal;
+    }
+    [[noreturn]] void tooDeep() const { rtThrowTypeError("prototype chain too deep (a cycle?)"); }
+
+private:
+    // 10.1.6 on the receiver, which has been found to take it.
+    Done define() const {
+        SetRefusal refusal = SetRefusal::None;
+        receiver.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, val, /*ic=*/nullptr,
+                                                         /*enumerable=*/true, /*defineOwn=*/true,
+                                                         /*receiver=*/nullptr, &refusal, /*writable=*/true,
+                                                         /*configurable=*/true);
+        return refusal;
+    }
+};
+
+bool allInShape(Value v) {
+    return v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Plain && !rtAnswersOffShape(v) &&
+           v.asObject<ObjectHeader>()->shape != nullptr;
+}
+}  // namespace
+
 // 10.1.9.2 OrdinarySetWithOwnDescriptor where the RECEIVER is not the object
 // the chain walk starts at. Two spellings need exactly this and must not hold
 // two opinions about where the write lands: `Reflect.set(target, k, v,
@@ -283,6 +329,12 @@ SetRefusal rtSetDataOnReceiver(Rooted<Value>& receiver, Rooted<Value>& key, Root
 // of rt_exotic_link.cpp; a data write then lands on the receiver.
 SetRefusal rtOrdinarySetWithReceiver(Rooted<Value>& target, Rooted<Value>& key,
                                      Rooted<Value>& val, Rooted<Value>& receiver) {
+    if ((key.get().isString() || key.get().isSymbol()) && allInShape(target.get()) && allInShape(receiver.get())) {
+        const PropertyKey name = PropertyKey::fromValue(key.get());
+        OntoWorld world{{{}, name}, key, val, receiver};
+        const auto object = [](const Rooted<Value>& v) { return static_cast<const ObjectHeader*>(v.get().asObject<ObjectHeader>()); };
+        return writeUpChainOnto(world, object(target), object(receiver));
+    }
     bool addOwn = false;
     const SetRefusal refusal = rtLinkSet(target, key, val, receiver, addOwn);
     return addOwn ? rtSetDataOnReceiver(receiver, key, val) : refusal;

@@ -396,7 +396,8 @@ uint64_t rtObjectGetOwnPropertyNames(uint64_t, uint64_t, uint32_t argc, const ui
             // 10.2.4 and 10.2.9/10.2.10: an ordinary function's own properties
             // are `length`, `name` and — where its syntax gave it one —
             // `prototype`, none of them enumerable, and THEN whatever the
-            // program assigned as a static. All three come first because
+            // program assigned as a static. The indices among those come first
+            // of all, and then these three, because
             // 6.1.7.1 orders string keys by creation and
             // OrdinaryFunctionCreate makes them before any assignment can run.
             //
@@ -417,22 +418,28 @@ uint64_t rtObjectGetOwnPropertyNames(uint64_t, uint64_t, uint32_t argc, const ui
             const bool hasLength = header->ownsHeaderLength();
             const bool hasName = header->ownsHeaderName();
             const bool hasPrototype = header->hasPrototypeProperty();
-            for (const char* builtinName : {"length", "name", "prototype"}) {
-                const bool present = builtinName[0] == 'p' ? hasPrototype : builtinName[0] == 'n' ? hasName : hasLength;
-                if (!present) continue;
-                Rooted<Value> key{rtMakeString(builtinName)};
-                out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
-            }
             // The statics, off the function's own shape: arena keys, which
             // never move, so the list survives the allocations below.
             const StringKeyList statics = rtOwnStringKeysOrdered(
                 fn.get().asObject<ObjectHeader>(), /*enumerableOnly=*/false);
+            size_t indices = rtIndexKeyCount(statics);
+            const auto headersAreNext = [&] {
+                if (indices-- != 0) return;
+                for (const char* builtinName : {"length", "name", "prototype"}) {
+                    const bool present = builtinName[0] == 'p' ? hasPrototype : builtinName[0] == 'n' ? hasName : hasLength;
+                    if (!present) continue;
+                    Rooted<Value> key{rtMakeString(builtinName)};
+                    out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
+                }
+            };
             for (StringHeader* k : statics) {
+                headersAreNext();
                 // One defined over the header's is that property, listed above.
                 if ((hasName && k->equalsASCII("name")) || (hasLength && k->equalsASCII("length"))) continue;
                 Rooted<Value> key{rtKeyAsValue(k)};
                 out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
             }
+            headersAreNext();
             return out.get().rawBits();
         }
         case ObjectOwnKeys::TypedArray:
@@ -452,7 +459,7 @@ uint64_t rtObjectGetOwnPropertyNames(uint64_t, uint64_t, uint32_t argc, const ui
     const uint32_t elements =
         kind == HeapKind::TypedArray ? self.get().asObject<TypedArrayHeader>()->length : 0;
     // 22.2.3.2: `lastIndex` is defined by RegExpAlloc before the program can
-    // write a key, so by 6.1.7.1's creation order it is listed first.
+    // write a key, so it is listed first of those that are no index.
     const bool lastIndex = kind == HeapKind::RegExp;
     Rooted<Value> out{Value(bronze_create_array(elements + (lastIndex ? 1u : 0u) +
                                                 static_cast<uint32_t>(ordered.size())))};
@@ -461,14 +468,18 @@ uint64_t rtObjectGetOwnPropertyNames(uint64_t, uint64_t, uint32_t argc, const ui
         Rooted<Value> key{rtMakeString(std::to_string(i))};
         out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
     }
-    if (lastIndex) {
+    size_t indices = lastIndex ? rtIndexKeyCount(ordered) : ordered.size() + 1;
+    const auto lastIndexIsNext = [&] {
+        if (indices-- != 0) return;
         Rooted<Value> key{rtMakeString("lastIndex")};
         out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
-    }
+    };
     for (StringHeader* name : ordered) {
+        lastIndexIsNext();
         Rooted<Value> key{rtKeyAsValue(name)};
         out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
     }
+    lastIndexIsNext();
     return out.get().rawBits();
 }
 

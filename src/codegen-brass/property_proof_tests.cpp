@@ -206,7 +206,7 @@ function length(o) { return o.length; }
 
 TEST_CASE("operator proof: a miscompiled property read is refuted") {
     const Mutations m = mutateConstants(
-        "function read(o) { return o.field; }", "read", "prop_get_stub",
+        "function read(o) { return o.field; }", "read", {"prop_get_stub"},
         [](const brass::Function& mir, size_t from) { return check::proveCompiledRead(mir, from).proven; });
     MESSAGE(m.made << " constants changed, " << m.refuted << " refuted; accepted:" << m.accepted);
     CHECK(m.refuted >= 10);
@@ -354,7 +354,7 @@ TEST_CASE("operator proof: a compiled property write is the standard's, its cach
 
 TEST_CASE("operator proof: a miscompiled property write is refuted") {
     const Mutations m = mutateConstants(
-        "function put(o, v) { o.field = v; }", "put", "prop_set_stub",
+        "function put(o, v) { o.field = v; }", "put", {"prop_set_stub"},
         [](const brass::Function& mir, size_t from) { return check::proveCompiledWrite(mir, from, false).proven; });
     MESSAGE(m.made << " constants changed, " << m.refuted << " refuted; accepted:" << m.accepted);
     CHECK(m.refuted >= 95);

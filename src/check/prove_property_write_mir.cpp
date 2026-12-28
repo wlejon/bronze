@@ -119,50 +119,10 @@ private:
                    is(field(at, 0, 32), (uint32_t{BRONZE_ABI_OBJ_FLAGS_PLAIN} << 16) | BRONZE_ABI_TAG_OBJECT));
     }
 
-    // Every word written is one of `words`, with its value, and each of those
-    // is written, whenever `when`; and none otherwise.
-    struct Expected {
-        Node at;
-        Node value;
-        const char* what;
-    };
-    void writes(Node when, const std::vector<Expected>& words) {
-        std::vector<Stored> whole;
-        for (const Written& w : written_) {
-            if (!framed(w)) whole.push_back({w.when, placeOf(w), w.value, c_.width(w.value) / 8});
-        }
-        for (const Stored& s : whole) {
-            // Most are a word of the list as it is written there.
-            const auto listed = std::find_if(words.begin(), words.end(), [&](const Expected& e) {
-                return s.bytes == 8 && e.at == s.at && e.value == s.value;
-            });
-            if (listed != words.end()) {
-                never(all(s.when, isnt(when)), "writes something the standard does not");
-                continue;
-            }
-            // How often the site was answered from past its first way.
-            Node known = any(same(s.at, plus(site(), BRONZE_ABI_IC_SET_PROMOTE_WORD * 8)),
-                             same(s.at, plus(site(), BRONZE_ABI_IC_SET_MEGA_COUNT_WORD * 8)));
-            for (const Expected& e : words) known = any(known, all(when, all(same(s.at, e.at), same(s.value, e.value))));
-            never(all(s.when, any(isnt(known), bit(s.bytes != 8))), "writes something the standard does not");
-        }
-        for (const Expected& e : words) {
-            Node written = bit(false);
-            bool listed = false;
-            for (const Stored& s : whole) listed = listed || (s.at == e.at && s.value == e.value);
-            for (const Stored& s : whole) {
-                if (listed && (s.at != e.at || s.value != e.value)) continue;
-                written = any(written, listed ? s.when : all(s.when, all(same(s.at, e.at), same(s.value, e.value))));
-            }
-            never(all(when, isnt(written)), std::string("leaves out ") + e.what);
-        }
-    }
     Node site() { return site_ != 0 ? site_ : num(0); }
-    // The garbage collector is told of a value that may be a young one.
-    void toldOf(Node when, Node at, Node value) {
-        Node told = bit(false);
-        for (const Stored& b : barriers_) told = any(told, all(b.when, all(same(b.at, at), same(b.value, value))));
-        never(all(when, isnt(told)), "does not tell the collector of a value it stores");
+    // How often the site was answered from past its first way.
+    Node counts(Node at) override {
+        return any(same(at, plus(site(), BRONZE_ABI_IC_SET_PROMOTE_WORD * 8)), same(at, plus(site(), BRONZE_ABI_IC_SET_MEGA_COUNT_WORD * 8)));
     }
 
     void prove() {

@@ -1,0 +1,82 @@
+Object ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+Object ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+Object ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+Array ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+Array ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+Array ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+Map ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+Map ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+Map ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+Set ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+Set ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+Set ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+WeakMap ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+WeakMap ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+WeakMap ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+Date ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+Date ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+Date ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+RegExp ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+RegExp ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+RegExp ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+Error ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+Error ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+Error ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+Uint8Array ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok undefined 1
+Uint8Array ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok undefined 1
+Uint8Array ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok undefined 2
+TypeError TypeError false
+true TypeError
+ArrayBuffer ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+ArrayBuffer ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+ArrayBuffer ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+DataView ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+DataView ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+DataView ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+Promise ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+Promise ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+Promise ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+String ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+String ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+String ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+Number ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+Number ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+Number ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+Boolean ok {"value":0,"writable":true,"enumerable":true,"configurable":true} ok {"value":0,"writable":true,"enumerable":true,"configurable":true} 1
+Boolean ok {"value":1,"writable":true,"enumerable":true,"configurable":true} ok {"value":1,"writable":true,"enumerable":true,"configurable":true} 1
+Boolean ok {"value":2,"writable":true,"enumerable":true,"configurable":true} ok {"value":2,"writable":true,"enumerable":true,"configurable":true} 2
+TypeError TypeError false
+true TypeError
+TypeError
+function
+TypeError
+function
+ok
+{"value":5,"writable":true,"enumerable":true,"configurable":true}
+ok ff 2 number 5

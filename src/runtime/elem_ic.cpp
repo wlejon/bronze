@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "runtime/elem_table.h"
 #include "runtime/ic_log.h"
 #include "runtime/rt_state.h"
 #include "runtime/shape.h"
@@ -118,33 +119,65 @@ ElemKeyKind witnessFor(Value key, uint64_t& out) noexcept {
     return ElemKeyKind::Empty;
 }
 
-// Writes an entry (elemCacheFill, elemCacheFillDict): `filled` under the
-// probe's key, at the probe's entry.
-void install(const ElemProbe& probe, StringHeader* liveKey, const InlineCache& filled);
+// The world elem_table.h's templates run in here: one of the thread's tables.
+template <typename E, E* (*Rows)(), uint32_t Entries, void (*Note)(const E*)>
+struct TableWorld {
+    using Entry = E;
+    using Index = uint32_t;
+    using Shape = const bronze::Shape*;
+    using Value = bronze::Value;
+    using Witness = uint64_t;
+    using Text = StringHeader*;
 
-// Does this entry speak for this key? The shape half is asked separately, by
-// `InlineCache::describes`, because that is the question the property path
-// already owns.
-//
-// A template over the two entry types rather than two copies: the read table's
-// entry carries an ident latch the write table has no use for, but the KEY
-// question is the same question, and the one thing worse than two tables is
-// two opinions about what a key is.
-template <typename Entry>
-bool keyMatches(const Entry& e, ElemKeyKind kind, uint64_t witness, Value key) noexcept {
-    // An EMPTY entry is caught by the kind, which no live probe ever carries;
-    // and for a NUMBER or BOOLEAN key the witness is not a filter but the whole
-    // identity — the raw bits of the double, or 0/1 — so kind and witness
-    // together settle it with nothing left to compare.
-    if (e.kind != kind || e.witness != witness) return false;
-    if (kind != ElemKeyKind::String) return true;
-    if (!e.key) return false;
-    // The hash agreed; the content decides. `e.key` is the arena copy, which
-    // cannot move under the comparison, and the incoming string is the one the
-    // caller still holds — no allocation happens between the two reads.
-    const StringHeader* s = key.asString<StringHeader>();
-    return s && (s == e.key || s->equals(*e.key));
+    Entry& row(Index i) const noexcept { return Rows()[i]; }
+    Index homeOf(Shape shape, uint64_t witness) const noexcept { return bucketOf(shape, witness, Entries); }
+    Index beside(Index i) const noexcept { return i ^ 1; }
+    bool empty(const Entry& e) const noexcept { return e.kind == ElemKeyKind::Empty; }
+    Text noText() const noexcept { return nullptr; }
+    bool isText(Text t) const noexcept { return t != nullptr; }
+    // No allocation between the reads of the two: neither can have moved.
+    bool sameText(Value key, Text t) const noexcept {
+        const StringHeader* s = key.asString<StringHeader>();
+        return s != nullptr && (s == t || s->equals(*t));
+    }
+    Text textOf(Value key) const noexcept { return key.asString<StringHeader>(); }
+    uint64_t identOf(Value key) const noexcept { return key.rawBits(); }
+    uint64_t identOf(Text t) const noexcept { return Value::fromString(t).rawBits(); }
+    uint64_t noIdent() const noexcept { return 0; }
+    void noteIdent(Index i) const noexcept { Note(&Rows()[i]); }
+    // An arena string is immortal already: an entry may name it as it is.
+    bool keep(Text live, Text& kept) const {
+        if (live == nullptr) return false;
+        kept = live->isArena() ? live : elemCacheInternKey(live);
+        return kept != nullptr;
+    }
+    bool dictionaryForm(const Entry& e) const noexcept { return e.ic.cached_depth == BRONZE_ABI_ELEM_CELL_DICT; }
+    bool readOften(const Entry& e) const noexcept { return e.beside_hits >= BRONZE_ABI_ELEM_BESIDE_PROMOTE; }
+    void forgetReads(Entry& e) const noexcept { e.beside_hits = 0; }
+    void clear(Entry& e) const noexcept { e.ic = InlineCache{}; }
+};
+inline ElemCacheEntry* readRows() noexcept { return g_elemCache; }
+inline ElemSetCacheEntry* writeRows() noexcept { return g_elemSetCache; }
+using ReadTable = TableWorld<ElemCacheEntry, readRows, kElemCacheEntries, markReadIdent>;
+using WriteTable = TableWorld<ElemSetCacheEntry, writeRows, kElemSetCacheEntries, markSetIdent>;
+
+template <typename World>
+TableKey<World, ElemKeyKind> tableKey(ElemKeyKind kind, uint64_t witness, Value key) noexcept {
+    return {kind, witness, key, kind == ElemKeyKind::String};
 }
+
+// What the collector's pass over a table's idents asks: whether one is of a
+// string in the range it collects.
+template <typename World>
+struct SweepWorld : World {
+    uintptr_t lo;
+    uintptr_t hi;
+    bool moves(uint64_t ident) const noexcept {
+        const auto target = static_cast<uintptr_t>(ident & BRONZE_ABI_VALUE_PAYLOAD_MASK);
+        return target >= lo && target < hi;
+    }
+};
+
 
 }  // namespace
 
@@ -205,33 +238,18 @@ void elemCacheSweepIdent(uintptr_t lo, uintptr_t hi) noexcept {
         std::memset(g_elemSetIdentBits, 0, sizeof(g_elemSetIdentBits));
         return;
     }
-    const auto sweepTable = [lo, hi](auto* entries, uint64_t* bitmap, size_t words) noexcept {
+    // Every row noted, and none after it: an ident that is left names a string
+    // that never moves.
+    const auto sweepTable = [](auto world, uint64_t* bitmap, size_t words) noexcept {
         for (size_t w = 0; w < words; ++w) {
-            uint64_t bits = bitmap[w];
-            if (bits == 0) continue;
-            uint64_t remaining = bits;
-            while (bits != 0) {
-                const unsigned b = static_cast<unsigned>(std::countr_zero(bits));
-                bits &= bits - 1;
-                auto& e = entries[(w << 6) | b];
-                if (e.key_ident == 0) {
-                    remaining &= ~(uint64_t{1} << b);
-                    continue;
-                }
-                const uintptr_t target =
-                    static_cast<uintptr_t>(e.key_ident & BRONZE_ABI_VALUE_PAYLOAD_MASK);
-                if (target >= lo && target < hi) {
-                    e.key_ident = 0;
-                }
-                // Both cleared young idents and immortal arena strings leave the
-                // movable-ident sweep bitmap; only a new Heap's full wipe clears all.
-                remaining &= ~(uint64_t{1} << b);
+            for (uint64_t bits = bitmap[w]; bits != 0; bits &= bits - 1) {
+                sweepIdent(world, static_cast<uint32_t>(w << 6 | static_cast<unsigned>(std::countr_zero(bits))));
             }
-            bitmap[w] = remaining;
+            bitmap[w] = 0;
         }
     };
-    sweepTable(g_elemCache, g_elemReadIdentBits, kElemCacheEntries / 64);
-    sweepTable(g_elemSetCache, g_elemSetIdentBits, kElemSetCacheEntries / 64);
+    sweepTable(SweepWorld<ReadTable>{{}, lo, hi}, g_elemReadIdentBits, kElemCacheEntries / 64);
+    sweepTable(SweepWorld<WriteTable>{{}, lo, hi}, g_elemSetIdentBits, kElemSetCacheEntries / 64);
 }
 
 ElemProbe elemCacheProbe(Value objVal, Value key) {
@@ -280,23 +298,14 @@ ElemProbe elemCacheProbe(Value objVal, Value key) {
     // three.js's `geometryAttributes[name]` and `programAttributes[name]`
     // (needsUpdate, two reads a mesh a frame) did in most runs of one binary
     // and in none of the next one's, 0.8M instructions a frame apart.
-    const uint32_t bucket = bucketOf(shape, witness, kElemCacheEntries);
-    ElemCacheEntry* found = nullptr;
-    for (ElemCacheEntry* way : {&g_elemCache[bucket], &g_elemCache[bucket ^ 1]}) {
-        // A dictionary-form entry (elemCacheFillDict) of a table frozen since
-        // answers only in the stub, by its generation.
-        if (way->ic.cached_depth == BRONZE_ABI_ELEM_CELL_DICT) continue;
-        if (way->ic.cached_shape == shape && keyMatches(*way, kind, witness, key)) {
-            found = way;
-            break;
-        }
-    }
     probe.witness = witness;
     probe.kind = kind;
-    if (found == nullptr) {
+    ReadTable table;
+    uint32_t at = 0;
+    if (!findPair(table, shape, tableKey<ReadTable>(kind, witness, key), at)) {
         // A fill goes to the bucket, the way generated code tests at the site
         // (elemCacheFill keeps what it displaces, where it can).
-        ElemCacheEntry& first = g_elemCache[bucket];
+        ElemCacheEntry& first = g_elemCache[at];
         probe.entry = &first;
         recordElemIcMiss(first.kind == ElemKeyKind::Empty    ? "entry_empty"
                          : first.ic.cached_shape == shape ? "entry_same_shape_other_key"
@@ -304,31 +313,8 @@ ElemProbe elemCacheProbe(Value objVal, Value key) {
                          objVal.rawBits(), key.rawBits());
         return probe;
     }
-    // A pair the stub has answered from beside its bucket often enough takes
-    // the bucket, and the pair that held it goes beside.
-    if (found != &g_elemCache[bucket] && found->beside_hits >= BRONZE_ABI_ELEM_BESIDE_PROMOTE) {
-        ElemCacheEntry* displaced = found;
-        std::swap(g_elemCache[bucket], *displaced);
-        displaced->beside_hits = 0;
-        markReadIdent(displaced);
-        found = &g_elemCache[bucket];
-        found->beside_hits = 0;
-        markReadIdent(found);
-    }
-    ElemCacheEntry& e = *found;
-    probe.entry = found;
-
-    // The identity latch. `keyMatches` just proved the LIVE key content-equal
-    // to this entry's arena key — by `equals`, the loop the inline arm must
-    // not carry — and that proof is the whole of what the arm's single
-    // ident-vs-key-bits compare stands on. Latched on every helper string
-    // hit, even one the shape or epoch questions below are about to refuse:
-    // the invariant is about the KEY pair only, and the entry's shape words
-    // answer for themselves on the next probe.
-    if (kind == ElemKeyKind::String) {
-        e.key_ident = key.rawBits();
-        markReadIdent(&e);
-    }
+    ElemCacheEntry& e = g_elemCache[at];
+    probe.entry = &e;
 
     // From here the questions are exactly the property path's, asked of its
     // own code so the two cannot answer differently. `describes` refuses an
@@ -380,6 +366,18 @@ ElemProbe elemCacheProbe(Value objVal, Value key) {
     return probe;
 }
 
+namespace {
+
+void install(const ElemProbe& probe, StringHeader* liveKey, const InlineCache& filled) {
+    ReadTable table;
+    const auto key = tableKey<ReadTable>(probe.kind, probe.witness, Value::fromUndefined());
+    if (!installPair(table, static_cast<uint32_t>(probe.entry - g_elemCache), key, liveKey, filled)) {
+        recordElemIcMiss("key_budget_spent", 0, 0);
+    }
+}
+
+}  // namespace
+
 void elemCacheFill(const ElemProbe& probe, StringHeader* liveKey, const InlineCacheSite& site) {
     if (!probe.entry || !liveKey) return;
     // Way 0 or nothing. The walk installs move-to-front, so way 0 is what it
@@ -422,60 +420,6 @@ void elemCacheFillDict(Value objVal, Value key, uint32_t slot) {
     install(probe, probe.kind == ElemKeyKind::String ? key.asString<StringHeader>() : nullptr, filled);
 }
 
-namespace {
-
-void install(const ElemProbe& probe, StringHeader* liveKey, const InlineCache& filled) {
-    // Only a STRING entry names its key (keyMatches compares content against
-    // it); a Number's or a boolean's witness is its whole identity, so its
-    // entry keeps none and spends nothing of the interning budget.
-    StringHeader* internedKey = nullptr;
-    if (probe.kind == ElemKeyKind::String) {
-        // An arena string is immortal already: the entry may name it as it is.
-        internedKey = liveKey != nullptr && liveKey->isArena() ? liveKey : elemCacheInternKey(liveKey);
-        if (!internedKey) {
-            recordElemIcMiss("key_budget_spent", 0, 0);
-            return;
-        }
-    }
-    // The pair this fill displaces from its own bucket moves to the way
-    // beside it, whatever is there: two pairs of one bucket then both answer
-    // (the newer at the site, the older in the stub). A pair at home beside
-    // them is put out for it, since a pair nothing reads any more would
-    // otherwise hold the way for good and leave the two to displace each
-    // other on every read; one that is read fills its bucket again, and what
-    // it displaces then is not at home, so nothing moves twice.
-    const size_t index = static_cast<size_t>(probe.entry - g_elemCache);
-    const auto home = [](const ElemCacheEntry& e) {
-        return bucketOf(e.ic.cached_shape, e.witness, kElemCacheEntries);
-    };
-    const bool same_pair = probe.entry->kind == probe.kind && probe.entry->witness == probe.witness &&
-                           probe.entry->ic.cached_shape == filled.cached_shape &&
-                           (probe.kind != ElemKeyKind::String || probe.entry->key == internedKey);
-    if (probe.entry->kind != ElemKeyKind::Empty && !same_pair && home(*probe.entry) == index) {
-        g_elemCache[index ^ 1] = *probe.entry;
-        g_elemCache[index ^ 1].beside_hits = 0;
-        markReadIdent(&g_elemCache[index ^ 1]);
-    }
-    probe.entry->ic = filled;
-    probe.entry->witness = probe.witness;
-    probe.entry->kind = probe.kind;
-    probe.entry->key = internedKey;
-    // The ident is rewritten with the rest of the entry, in the same breath —
-    // the first invariant the inline guard stands on. For a string fill it
-    // names the LIVE key (`liveKey`, re-read through the caller's root after
-    // the walk, so post-collection bits); `internedKey` content-equals it by
-    // construction of `elemCacheInternKey`. For a number or boolean fill the
-    // key that reached this function is the STRINGIFIED key, an object no
-    // read site will ever present, so the word goes to zero rather than
-    // carrying a pointer the sweep would have to chase for nothing.
-    probe.entry->key_ident =
-        probe.kind == ElemKeyKind::String
-            ? Value::fromString(liveKey).rawBits()
-            : 0;
-    markReadIdent(probe.entry);
-}
-
-}  // namespace
 
 ElemSetCacheEntry* elemSetCacheEntryFor(Value objVal, Value key) {
     // PLAIN receivers only, and for the read table's reason rather than a
@@ -515,52 +459,15 @@ ElemSetCacheEntry* elemSetCacheEntryFor(Value objVal, Value key) {
         return nullptr;
     }
 
-    ElemSetCacheEntry& e = g_elemSetCache[bucketOf(shape, witness, kElemSetCacheEntries)];
-    if (keyMatches(e, kind, witness, key)) {
-        if (kind == ElemKeyKind::String) {
-            e.key_ident = key.rawBits();
-            markSetIdent(&e);
-        }
-        return &e;
+    WriteTable table;
+    uint32_t at = 0;
+    if (!pointAtKey(table, shape, tableKey<WriteTable>(kind, witness, key), at)) {
+        // A program that computes a fresh key per store spends the shared
+        // budget of immortal copies and then stops being cached.
+        recordElemIcMiss("set_key_budget_spent", objVal.rawBits(), key.rawBits());
+        return nullptr;
     }
-
-    recordElemIcMiss(e.kind == ElemKeyKind::Empty       ? "set_entry_empty"
-                     : e.ic.cached_shape == shape ? "set_entry_same_shape_other_key"
-                                                  : "set_entry_other_pair_collision",
-                     objVal.rawBits(), key.rawBits());
-
-    // Re-point the entry at THIS pair. A STRING key has to become immortal
-    // before an entry can name it, because the entry outlives the live string
-    // and the hash only filters — the content comparison on the next probe
-    // needs a copy that cannot move under it. A program that computes a fresh
-    // key per store spends the shared budget and then stops being cached.
-    //
-    // A NUMBER or BOOLEAN key needs no copy at all: its witness IS its
-    // identity, so the entry keeps a null `key`. That is not a saving but a
-    // requirement — the only way to reach a string for such a key is
-    // `rtElemKeyAsString`, which allocates on the GC heap, and this function's
-    // callers hold a RAW receiver across it.
-    StringHeader* interned = nullptr;
-    if (kind == ElemKeyKind::String) {
-        interned = elemCacheInternKey(key.asString<StringHeader>());
-        if (!interned) {
-            recordElemIcMiss("set_key_budget_spent", objVal.rawBits(), key.rawBits());
-            return nullptr;
-        }
-    }
-    // Cleared in the same breath as the key is rewritten, and this is the line
-    // the whole mechanism stands on: `setProp` asks `describesOwn`, which is a
-    // question about the SHAPE only, so an `ic` left describing the previous
-    // key would answer yes for a receiver of that shape and store this value in
-    // that key's slot. `setProp` will fill it again for this pair, under its
-    // own rules, before anything reads it.
-    e.ic = InlineCache{};
-    e.witness = witness;
-    e.kind = kind;
-    e.key = interned;
-    e.key_ident = kind == ElemKeyKind::String ? key.rawBits() : 0;
-    markSetIdent(&e);
-    return &e;
+    return &g_elemSetCache[at];
 }
 
 }  // namespace bronze::runtime

@@ -40,6 +40,10 @@ PropertyKeyList rtOwnKeysOrdered(const struct ObjectHeader* obj, bool enumerable
 // function rather than a flag, so that a caller reading the result as strings
 // cannot have got a symbol.
 StringKeyList rtOwnStringKeysOrdered(const struct ObjectHeader* obj, bool enumerableOnly = true);
+// How many of such a list are array indices, which come before every other name
+// (10.1.11.1), one that is held apart from the shape included: a String's
+// `length`, a function's `name`, a RegExp's `lastIndex`.
+size_t rtIndexKeyCount(const StringKeyList& ordered);
 
 // The own enumerable string keys of a TRANSITION-TREE shape in that order,
 // remembered per shape: a tree shape's keys never change and are arena

@@ -61,6 +61,7 @@ public:
     void setLibraryOnly(bool on) { libraryOnly_ = on; }
     void setSelfHostLibrary(const SelfHostLibrary* library) { selfHostLibrary_ = library; }
     void setSplitFastEntries(bool on) { splitFastEntries_ = on; }
+    void setSplitBuiltins(bool on) { splitBuiltins_ = on; }
     // The library's builtins as lower.h SelfHostLibrary lists them, read off
     // a module lower() returned in library-only mode.
     std::vector<SelfHostLibrary::Builtin> selfHostBuiltinTable(const il::Module& module) const;
@@ -105,6 +106,7 @@ private:
     // SelfHostLibrary): no final passes, which the program runs.
     bool libraryOnly_ = false;
     bool splitFastEntries_ = false;
+    bool splitBuiltins_ = false;
     const SelfHostLibrary* selfHostLibrary_ = nullptr;
     // selfhost_merge.cpp: the library's reachable functions appended to this
     // module, and each method call site that can reach one or a fast entry
@@ -112,6 +114,11 @@ private:
     // number: `guardOp`, `guardImm`) into a direct call of it and the
     // original call. Answers the block that holds the original call.
     bool mergeSelfHostLibrary();
+    // builtin_calls.cpp: a call whose method was read before its arguments ran
+    // takes the builtin's way in where that is all the method can be.
+    void splitBuiltinCalls();
+    bool splitBuiltinCall(size_t function, il::BlockId callBlock, size_t callIndex);
+    std::unordered_set<std::string> ownMethodNames_;  // what splitBuiltinCalls found the program names its own methods
     il::BlockId splitOnReceiver(il::Function& fn, il::BlockId b, size_t index, il::Op guardOp, int32_t guardImm,
                                 uint32_t target, size_t forwarded, bool counted, bool voidEntry,
                                 bool boxedCount = false);

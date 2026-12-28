@@ -129,6 +129,14 @@ WriteParts runtimeWrite() {
     };
 }
 
+// How the two end apart; empty: they do not.
+static std::string apart(const char* which, WriteWorld& w, const WriteWorld::Done& got, const WriteWorld::Done& want) {
+    if (w.same(got, want)) return "";
+    static constexpr const char* kEnds[] = {"nothing", "a store", "an add", "a setter called", "a refusal", "the rest elsewhere"};
+    return std::string(which) + " ends in " + kEnds[got.kind] +
+           (got.kind == want.kind ? " to something else than the standard's" : std::string(", the standard's in ") + kEnds[want.kind]);
+}
+
 ReadProof provePropertyWrite(const WriteParts& parts, bool raw) {
     ReadProof proof;
     BVContext ctx(raw);
@@ -136,9 +144,7 @@ ReadProof provePropertyWrite(const WriteParts& parts, bool raw) {
     const Node program = ctx.make_var("program", 32);
     PathExplorer explorer(ctx, ctx.make_const(1, 1));
     const auto compare = [&](const char* which, WriteWorld& w, const WriteWorld::Done& got, const WriteWorld::Done& want) {
-        if (!proof.failure.empty() || w.same(got, want)) return;
-        static constexpr const char* kEnds[] = {"nothing", "a store", "an add", "a setter called", "a refusal", "the rest elsewhere"};
-        proof.failure = std::string(which) + " ends in " + kEnds[got.kind] + (got.kind == want.kind ? " to something else than the standard's" : std::string(", the standard's in ") + kEnds[want.kind]);
+        if (proof.failure.empty()) proof.failure = apart(which, w, got, want);
     };
     const auto entryIs = [](const WriteWorld::Entry& e) {
         return runtime::entryIsAccessor(e.cached_depth) ? "a setter's entry" : "an entry";
@@ -161,6 +167,33 @@ ReadProof provePropertyWrite(const WriteParts& parts, bool raw) {
             if (!parts.cached(later, later.object(second), *walk.entry(), done)) return;
             ++proof.answered;
             compare(entryIs(*walk.entry()), later, done, laters.standardSet(laters.object(second)));
+        } catch (const PathExplorer::PathFailure& e) {
+            if (proof.failure.empty()) proof.failure = e.what();
+        }
+    }, 1u << 16);
+    if (!all && proof.failure.empty()) proof.failure = "too many paths";
+    proof.add(explorer.stats());
+    proof.proven = proof.failure.empty();
+    return proof;
+}
+
+WriteOnto runtimeWriteOnto() {
+    return [](WriteWorld& w, WriteWorld::Object start, WriteWorld::Object receiver) { return runtime::writeUpChainOnto(w, start, receiver); };
+}
+
+ReadProof proveWriteOnto(const WriteOnto& walk, bool raw) {
+    ReadProof proof;
+    BVContext ctx(raw);
+    const Node start = ctx.make_var("start", ReadWorld::kIdBits), receiver = ctx.make_var("receiver", ReadWorld::kIdBits);
+    const Node program = ctx.make_var("program", 32);
+    PathExplorer explorer(ctx, ctx.make_const(1, 1));
+    const bool all = explorer.explore([&] {
+        if (!proof.failure.empty()) return;
+        try {
+            WriteWorld ours(explorer, program, receiver), standards(explorer, program, receiver);
+            const WriteWorld::Done got = walk(ours, ours.object(start), ours.object(receiver));
+            const WriteWorld::Done want = standards.standardSetFrom(standards.object(start), standards.object(receiver), 0);
+            if (proof.failure.empty()) proof.failure = apart("the walk", ours, got, want);
         } catch (const PathExplorer::PathFailure& e) {
             if (proof.failure.empty()) proof.failure = e.what();
         }

@@ -698,7 +698,8 @@ void rtPrepareFunctionOwnWrite(Rooted<Value>& fn);
 bool rtFunctionShapeHolds(Value fn, Value key);
 // Whether an object below `holder` may take a property of its own over the
 // read-only one `holder` has (lockdown.h, the override mistake): a hardened
-// one's, except a function's `name` or `length`, which one that was deleted
+// one's that lockdown froze and that was writable until then, except a
+// function's `name` or `length`, which one that was deleted
 // leaves to %Function.prototype%'s.
 bool rtShadowsReadOnly(Value holder, Value key);
 

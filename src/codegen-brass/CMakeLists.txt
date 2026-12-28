@@ -154,6 +154,9 @@ if(BRONZE_BUILD_TESTS)
         il_mir_tv_math_calls_tests.cpp
         operator_proof_tests.cpp
         property_proof_tests.cpp
+        element_proof_tests.cpp
+        super_proof_tests.cpp
+        method_proof_tests.cpp
         to_primitive_proof_tests.cpp
         typed_array_tv_tests.cpp
     )

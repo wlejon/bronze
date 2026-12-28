@@ -61,18 +61,7 @@ private:
 
     // What the first proof shows of the case's entry: the read answers as it says.
     void entrySays() {
-        if (!case_.found() || !case_.depth) return;
-        const uint32_t links = *case_.depth & ~BRONZE_ABI_IC_DEPTH_ACCESSOR_FLAG;
-        const bool absent = *case_.depth == BRONZE_ABI_IC_DEPTH_ABSENT_FLAG;
-        if ((absent || links > 0) && !case_.epochStands) return;
-        if (absent) return readIs(bit(true), num(BRONZE_ABI_UNDEFINED_BITS));
-        const Node held = slotOf(holderOf(links), masked(word_, kSlotMask));
-        if (*case_.depth == links) return readIs(bit(true), held);
-        readIs(is(held, BRONZE_ABI_UNDEFINED_BITS), num(BRONZE_ABI_UNDEFINED_BITS));
-        // The read is a call of the getter on the receiver, which is entering
-        // its code with its environment.
-        const Node fn = flipped(held, kObjectTag);
-        readIs(enterable(fn, 0), entered(field(fn, BRONZE_ABI_FN_CODE_OFFSET), field(fn, BRONZE_ABI_FN_ENV_OFFSET), receiver_));
+        if (case_.found() && case_.depth) entryAnswers(receiver_, address_, shapeWord_, word_, *case_.depth, case_.epochStands, read_);
     }
 
     // `length` of an Array, of a String and of a typed array whose prototypes

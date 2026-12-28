@@ -105,9 +105,15 @@ void Shape::markObjectAsPrototype(NonMovingArena& arena, ObjectHeader* obj) {
     // holds already is what has to be asked about now.
     noteObjectBecomingPrototype(obj);
     // A dictionary shape is already private to the object, and no set-site
-    // entry is ever filled with one — marking it in place is the private copy.
+    // entry is ever filled with one: marking it in place is the private copy.
+    // Not so the shape that sealed or frozen objects of one layout share, which
+    // a set site may have cached (sealedWriteCacheable): the object leaves it.
     if (protoShape->isDictionary()) {
-        protoShape->used_as_prototype = true;
+        if (protoShape->dict->shared) {
+            Rooted<Value> self{Value::fromObject(obj)};
+            ObjectHeader::reshapeDictionary(self);
+        }
+        obj->shape->used_as_prototype = true;
         return;
     }
 
@@ -696,6 +702,7 @@ BRONZE_NOINLINE bool lookupPropertyDictSlow(const Shape* self, PropertyKey name,
     out.accessor = e->accessor;
     out.writable = e->writable;
     out.configurable = e->configurable;
+    out.frozen = e->frozen;
     out.repr = SlotRepr::Boxed;
     return true;
 }
@@ -708,7 +715,6 @@ void Shape::forgetLookupMemo() noexcept {
         m.arenaKey = nullptr;
         m.isMiss = false;
     }
-    runtime::rtForgetElemSetFastCache();
     runtime::rtForgetSpreadShapeHints();
     runtime::rtForgetSmallIntStrings();
     runtime::rtForgetRegExpLiteralMemo();

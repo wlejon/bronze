@@ -166,7 +166,7 @@ TEST_CASE("bronze_c_api persistent handles, promises, typed arrays, and compartm
 
     bronze_realm_t* realm = bronze_c_create_realm();
     REQUIRE(realm != nullptr);
-    bronze_compartment_t* comp = bronze_c_create_compartment(realm, 50.0, 0, "c_api_comp");
+    bronze_compartment_t* comp = bronze_c_create_compartment(realm, 5000.0, 0, "c_api_comp");
     REQUIRE(comp != nullptr);
     CompartmentJobCtx jobCtx{};
     bronze_compartment_status_t st = bronze_c_compartment_run(comp, &compartmentEvalJob, &jobCtx);

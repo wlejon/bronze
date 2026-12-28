@@ -293,7 +293,8 @@ void combinatorFinish(Rooted<Value>& shared) {
                                           "All promises were rejected")};
         Rooted<Value> errorsKey{rtMakeString("errors")};
         err.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), errorsKey, values,
-                                                    /*ic=*/nullptr, /*enumerable=*/false);
+                                                    /*ic=*/nullptr, /*enumerable=*/false,
+                                                    /*defineOwn=*/true);
         rtSettleCapability(cap, err, /*reject=*/true);
         return;
     }

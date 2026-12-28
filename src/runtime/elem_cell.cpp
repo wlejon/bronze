@@ -47,6 +47,7 @@
 #include "abi/bronze_abi.h"
 #include "runtime/dictionary.h"
 #include "runtime/elem_ic.h"
+#include "runtime/elem_table.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/shape.h"
@@ -58,6 +59,11 @@ namespace {
 
 constexpr uint64_t kDictSlotWord = uint64_t{BRONZE_ABI_ELEM_CELL_DICT} << 32;
 static_assert(BRONZE_ABI_ELEM_CELL_DICT > BRONZE_ABI_ELEM_CELL_MAX_DEPTH, "the dictionary form is no depth");
+
+struct CellWorld {
+    using Value = bronze::Value;
+    bool stays(Value string) const noexcept { return string.asString<StringHeader>()->isArena(); }
+};
 
 void fill(uint64_t* cell, const Shape* shape, uint64_t keyBits, uint64_t slotWord, uint64_t validity) {
     // The shape word last after clearing it first: a cell reads as a pair
@@ -79,8 +85,9 @@ bool readFilling(uint64_t objBits, uint64_t keyBits, uint64_t* cell, uint64_t& o
         return false;
     };
     const Value key(keyBits);
-    const bool arena = key.isString() && key.asString<StringHeader>()->isArena();
-    if (!arena && !key.isNumber()) return never();
+    CellWorld world;
+    const bool arena = key.isString() && world.stays(key);
+    if (!cellTakesKey(world, key)) return never();
     const Value obj(objBits);
     if (!obj.isObject() || obj.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return never();
     auto* plain = obj.asObject<ObjectHeader>();
