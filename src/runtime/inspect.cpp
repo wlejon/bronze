@@ -273,7 +273,11 @@ private:
             // A proxy shows its TARGET, as node does: asking the traps would
             // run user code.
             case ProxyHeader::kFlags: {
-                const Value target = reinterpret_cast<ProxyHeader*>(hdr)->target;
+                Value target = reinterpret_cast<ProxyHeader*>(hdr)->target;
+                while (target.isObject() &&
+                       target.asObject<HeapObjectHeader>()->flags == ProxyHeader::kFlags) {
+                    target = target.asObject<ProxyHeader>()->target;
+                }
                 return target.isObject() ? format(target, depth) : "<Revoked Proxy>";
             }
             default:

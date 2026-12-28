@@ -14,30 +14,34 @@
 #include "runtime/rt_receivers.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
+#include "runtime/tls_block.h"
 
 namespace bronze::runtime {
 
 namespace {
 
-void flattenIntoArray(Rooted<Value>& out, Rooted<Value>& source, uint32_t sourceLen,
+// 23.1.3.13.1 FlattenIntoArray; `at` is the target index the next element
+// takes. A nested array is IsArray's to name (step 5.c.v), not
+// @@isConcatSpreadable's.
+void flattenIntoArray(Rooted<Value>& out, uint32_t& at, Rooted<Value>& source, uint32_t sourceLen,
                       double depth, Rooted<Value>& mapperFn, Rooted<Value>& thisArg,
                       Rooted<Value>& originalThis) {
+    // One native frame a level, and `flat(Infinity)` of an array that holds
+    // itself has no last level.
+    rtCheckNativeStack();
     for (uint32_t k = 0; k < sourceLen; ++k) {
         if (!rtArrayLikeHasElement(source, k)) continue;
         Rooted<Value> elem{rtArrayLikeGetElement(source, k)};
         if (!mapperFn.get().isUndefined()) {
             elem.set(callBack(mapperFn, thisArg, elem, k, originalThis));
         }
-        bool shouldFlatten = false;
-        if (depth > 0.0 && rtIsConcatSpreadable(elem)) {
-            shouldFlatten = true;
-        }
-        if (shouldFlatten) {
+        if (depth > 0.0 && rtIsArray(elem.get())) {
             const uint32_t elemLen = isArray(elem.get()) ? lengthOf(elem.get()) : rtArrayLikeLength(elem);
             Rooted<Value> noMapper{Value::fromUndefined()};
-            flattenIntoArray(out, elem, elemLen, depth - 1.0, noMapper, thisArg, originalThis);
+            flattenIntoArray(out, at, elem, elemLen, depth - 1.0, noMapper, thisArg, originalThis);
         } else {
-            appendTo(out, elem);
+            rtCreateDataPropertyOrThrow(out, at, elem);
+            ++at;
         }
     }
 }
@@ -55,9 +59,11 @@ uint64_t arraySlice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
                        : len;
     const uint32_t count = end > start ? end - start : 0;
     // A hole is copied as a hole unless the chain answers it (23.1.3.28 step
-    // 15.b is HasProperty), which the generic walk asks.
+    // 15.b is HasProperty), which the generic walk asks. An argument's valueOf
+    // may have shortened the array since `len` was read, and the run copied
+    // must be elements it still has.
     if (isArray(self.get()) && self.get().asObject<ArrayHeader>()->isBare() &&
-        !rtArrayChainHoldsIndex(self.get())) {
+        end <= lengthOf(self.get()) && !rtArrayChainHoldsIndex(self.get())) {
         // At the bare array shape, so the species is %Array% (rtArraySpeciesCreate
         // says why) and the result is a plain array: made at its size and
         // filled by one copy.
@@ -65,28 +71,14 @@ uint64_t arraySlice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
         ArrayHeader::appendRange(rtHeap(), plain, self, start, count, /*holesAsUndefined=*/false);
         return plain.get().rawBits();
     }
-    Rooted<Value> out{rtArraySpeciesCreate(self, 0)};
-    if (isArray(self.get()) && !rtArrayChainHoldsIndex(self.get())) {
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t srcIdx = start + i;
-            if (!hasIndex(self.get(), srcIdx)) {
-                appendHole(out);
-                continue;
-            }
-            Rooted<Value> elem{elemOf(self.get(), srcIdx)};
-            appendTo(out, elem);
-        }
-    } else {
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t srcIdx = start + i;
-            if (!rtArrayLikeHasElement(self, srcIdx)) {
-                continue;
-            }
-            Rooted<Value> elem{rtArrayLikeGetElement(self, srcIdx)};
-            rtCreateDataPropertyOrThrow(out, i, elem);
-        }
-        rtArrayLikeSetLength(out, count);
+    Rooted<Value> out{rtArraySpeciesCreate(self, count)};
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t srcIdx = start + i;
+        if (!rtArrayLikeHasElement(self, srcIdx)) continue;
+        Rooted<Value> elem{rtArrayLikeGetElement(self, srcIdx)};
+        rtCreateDataPropertyOrThrow(out, i, elem);
     }
+    rtArrayLikeSetLength(out, count);
     return out.get().rawBits();
 }
 
@@ -568,6 +560,7 @@ uint64_t arrayFlat(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "flat")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
+    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
     double depth = 1.0;
     if (args.count() > 0 && !args[0].isUndefined()) {
         depth = toInteger(rtToNumber(args[0]));
@@ -576,8 +569,8 @@ uint64_t arrayFlat(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     Rooted<Value> out{rtArraySpeciesCreate(self, 0)};
     Rooted<Value> noMapper{Value::fromUndefined()};
     Rooted<Value> thisArg{Value::fromUndefined()};
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
-    flattenIntoArray(out, self, len, depth, noMapper, thisArg, self);
+    uint32_t at = 0;
+    flattenIntoArray(out, at, self, len, depth, noMapper, thisArg, self);
     return out.get().rawBits();
 }
 
@@ -585,13 +578,14 @@ uint64_t arrayFlatMap(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "flatMap")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
+    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
     Rooted<Value> fn{args[0]};
     if (!requireCallable(fn.get(), "flatMap")) return Value::fromUndefined().rawBits();
     Rooted<Value> thisArg{args[1]};
 
     Rooted<Value> out{rtArraySpeciesCreate(self, 0)};
-    const uint32_t len = isArray(self.get()) ? lengthOf(self.get()) : rtArrayLikeLength(self);
-    flattenIntoArray(out, self, len, 1.0, fn, thisArg, self);
+    uint32_t at = 0;
+    flattenIntoArray(out, at, self, len, 1.0, fn, thisArg, self);
     return out.get().rawBits();
 }
 

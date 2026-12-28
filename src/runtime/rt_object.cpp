@@ -826,6 +826,9 @@ uint64_t bronze_dynamic_call(uint64_t calleeBits, uint64_t thisBits, uint32_t ar
                              const uint64_t* argvBits) {
     recordCallSite("bronze_dynamic_call", calleeBits);
     recordDynamicCallMiss(calleeBits, thisBits, argc, argvBits);
+    // A builtin that calls a builtin (an array's join of the arrays in it, a
+    // bound function of a bound function) has no prologue to ask.
+    rtCheckNativeStack();
     Value calleeVal(calleeBits);
     // A runtime builtin called through a reference (`const sqrt = Math.sqrt;
     // sqrt(x)`, a callback a builtin was handed): C++ that needs neither the

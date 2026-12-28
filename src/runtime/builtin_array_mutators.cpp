@@ -386,13 +386,18 @@ uint64_t arraySplice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
         return rtThrowTypeError("Array.prototype.splice: length exceeds maximum").rawBits();
     }
 
-    Rooted<Value> removed{rtArraySpeciesCreate(self, 0)};
+    // At the bare array shape no constructor is there to be told the length,
+    // and an array filled from empty keeps its Numbers known as such.
+    const bool bareSelf = isArray(self.get()) && self.get().asObject<ArrayHeader>()->isBare();
+    Rooted<Value> removed{rtArraySpeciesCreate(self, bareSelf ? 0 : deleteCount)};
 
     // Growing writes past the old end, a Set the chain may take, so a splice
     // that grows needs a chain holding no index; one that does not needs only
-    // no hole that could see it.
+    // no hole that could see it. @@species may answer the receiver itself,
+    // which the copy below would then change under the move.
     const bool grows = insertCount > deleteCount;
     if (isArray(self.get()) && isArray(removed.get()) &&
+        removed.get().rawBits() != self.get().rawBits() &&
         !(grows ? rtArrayChainHoldsIndex(self.get()) : rtArrayHolesSeeChain(self.get())) &&
         self.get().asObject<ArrayHeader>()->length == len &&
         self.get().asObject<ArrayHeader>()->head_offset + len <=
@@ -402,13 +407,11 @@ uint64_t arraySplice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
         const uint32_t moveCount = len - start - deleteCount;
 
         for (uint32_t i = 0; i < deleteCount; ++i) {
-            if (!hasIndex(self.get(), start + i)) {
-                appendHole(removed);
-                continue;
-            }
+            if (!hasIndex(self.get(), start + i)) continue;
             Rooted<Value> elem{elemOf(self.get(), start + i)};
-            appendTo(removed, elem);
+            rtCreateDataPropertyOrThrow(removed, i, elem);
         }
+        rtArrayLikeSetLength(removed, deleteCount);
 
         if (newLen > len) {
             if (!requireExtensible(self.get(), "splice")) return Value::fromUndefined().rawBits();

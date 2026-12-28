@@ -48,6 +48,11 @@ inline constexpr uint64_t kInterruptArmed = UINT64_MAX;
 
 // The running stack's real limit; 0 is none (no check).
 uintptr_t rtStackLimit() noexcept;
+// Throws the RangeError generated prologues throw when the running stack is
+// past its limit. For C++ whose recursion follows a program's data (nested
+// arrays, a proxy of a proxy) without a generated frame at every level.
+// `reserve` is how much further than the limit the caller needs.
+void rtCheckNativeStack(size_t reserve = 0);
 // Sets the running stack's real limit (and the block's copy).
 void rtSetStackLimit(uintptr_t limit) noexcept;
 // The limit for a stack spanning [low, high): its low end plus the reserve

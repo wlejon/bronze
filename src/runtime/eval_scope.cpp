@@ -90,6 +90,9 @@ uint64_t declareVariables(uint64_t, uint64_t, uint32_t argc, const uint64_t* arg
 }  // namespace
 
 Value rtEvalSource(Value source, const std::string& scope) {
+    // The compiler runs on this stack, and asks nothing of it on the way.
+    constexpr size_t kCompileStackBytes = 128 * 1024;
+    rtCheckNativeStack(kCompileStackBytes);
     if (const DynamicEvalHost& host = rtDynamicEvalHost()) return host(source, scope);
     return rtThrowTypeError("eval: dynamic code compilation from strings is out of scope for an AOT compiler");
 }

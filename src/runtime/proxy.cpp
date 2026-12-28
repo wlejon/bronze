@@ -192,6 +192,9 @@ bool rtIsConstructorValue(Value v) {
 }
 
 bool rtProxyRefuseIfRevoked(Value proxyVal, const char* operation) {
+    // Every internal method opens here, and one with no trap forwards to a
+    // target that may be a proxy too.
+    rtCheckNativeStack();
     if (!proxyVal.asObject<ProxyHeader>()->revoked()) return false;
     // 10.5.1 step 2 and its siblings: every internal method of a revoked proxy
     // throws a TypeError, and the language names the error rather than bronze

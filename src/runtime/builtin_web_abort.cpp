@@ -401,6 +401,7 @@ bool mayBeHostObject(Value v) {
 Value cloneValueRec(Rooted<Value>& v, CloneContext& ctx) {
     if (v.get().isSymbol()) throwDataCloneError("Symbol cannot be cloned");
     if (!v.get().isObject()) return v.get();
+    rtCheckNativeStack();
 
     Value cached;
     if (findSeenClone(ctx, v.get(), cached)) return cached;

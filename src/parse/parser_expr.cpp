@@ -115,8 +115,10 @@ ExprPtr Parser::parseExpr() {
     if (!expr) return nullptr;
     while (check(TokenKind::Comma)) {
         advance();
+        const uint32_t height = exprHeight_;
         auto rhs = parseAssign();
-        if (!rhs) return nullptr;
+        if (!rhs || !growChain(height)) return nullptr;
+        noteInnerHeight();
         auto bin = std::make_unique<Binary>();
         bin->span = {expr->span.begin, rhs->span.end};
         bin->op = BinaryOp::Comma;
@@ -135,6 +137,10 @@ ExprPtr Parser::parseExpr() {
 ExprPtr Parser::parseAssign() {
     DepthGuard depthGuard(*this);
     if (!depthGuard) return nullptr;
+    struct NoteHeight {
+        Parser& p;
+        ~NoteHeight() { p.noteInnerHeight(); }
+    } const noteHeight{*this};
     // `yield` is not a reserved word: it is an ordinary identifier everywhere
     // except inside a generator body, where it is an operator whose production
     // is an AssignmentExpression (ECMA-262 15.5.1) — which is exactly this
@@ -212,6 +218,7 @@ ExprPtr Parser::parseConditional() {
     auto expr = parseBinary(kPrecNullish);
     if (!expr) return nullptr;
     if (!match(TokenKind::Question)) return expr;
+    noteInnerHeight();
     auto ternary = std::make_unique<Ternary>();
     ternary->span.begin = expr->span.begin;
     ternary->condition = std::move(expr);
@@ -276,8 +283,9 @@ ExprPtr Parser::parseBinary(int minPrecedence) {
         // `2 ** 3 ** 2` is `2 ** (3 ** 2)`.
         const int rhsMin =
             info->op == BinaryOp::Exp ? info->precedence : info->precedence + 1;
+        const uint32_t height = exprHeight_;
         auto rhs = parseBinary(rhsMin);
-        if (!rhs) return nullptr;
+        if (!rhs || !growChain(height)) return nullptr;
         if (info->op == BinaryOp::NullishCoalescing &&
             mixesWith(rhs.get(), BinaryOp::LogicalAnd, BinaryOp::LogicalOr)) {
             error("'?" "?' cannot be mixed with '&&' or '||' without parentheses");
@@ -509,7 +517,10 @@ bool Parser::parseMemberLink(ExprPtr& expr) {
 // this split parseNew returned straight to the caller, so the `.` after
 // the constructor's argument list read as a syntax error.
 ExprPtr Parser::parsePostfixOps(ExprPtr expr) {
-    for (;;) {
+    const InnerHeight inner(*this);
+    for (bool linked = false;; linked = true) {
+        if (linked && !growChain(innerHeight_)) return nullptr;
+        innerHeight_ = 0;
         if (check(TokenKind::QuestionDot)) {
             // `?.` is one punctuator in front of THREE productions — `?.name`,
             // `?.[i]` and `?.(args)` — so which link follows is decided here
@@ -669,7 +680,8 @@ ExprPtr Parser::parseNewCallee() {
     if (!expr) return nullptr;
     for (;;) {
         if (check(TokenKind::Dot) || check(TokenKind::LBracket)) {
-            if (!parseMemberLink(expr)) return nullptr;
+            const uint32_t height = exprHeight_;
+            if (!parseMemberLink(expr) || !growChain(height)) return nullptr;
             continue;
         }
         if (typescript_ && check(TokenKind::Bang) && !atLineBreak()) {
@@ -736,6 +748,11 @@ ExprPtr Parser::parseNew() {
 ExprPtr Parser::parsePrimary() {
     DepthGuard depthGuard(*this);
     if (!depthGuard) return nullptr;
+    // The operand stands one above the tallest expression inside it.
+    struct OperandHeight : InnerHeight {
+        using InnerHeight::InnerHeight;
+        ~OperandHeight() { p.exprHeight_ = p.innerHeight_ + 1; }
+    } const operandHeight(*this);
     const Token& t = peek();
     switch (t.kind) {
         case TokenKind::NumberLiteral: {

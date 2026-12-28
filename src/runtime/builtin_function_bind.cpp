@@ -66,6 +66,8 @@ Value readBoundSlot(Rooted<Value>& env, uint32_t slot) {
 // in the program into the first one, exactly as it would collapse closures.
 uint64_t boundCallTrampoline(uint64_t envBits, uint64_t thisBits, uint32_t argc,
                              const uint64_t* argv) {
+    // The target may be a bound function too, entered below with no prologue.
+    rtCheckNativeStack();
     // Fast path when total arguments fit on the stack (<= 8): skip RootedArgs
     // + RootedBlock allocation when calling directly into the same realm
     // without missing arguments.

@@ -1,0 +1,51 @@
+plain slice {"0":1,"1":2,"asked":2,"length":2}
+plain splice {"0":1,"1":2,"asked":2,"length":2}
+plain concat {"0":1,"1":2,"2":3,"3":4,"asked":0,"length":4}
+plain flat {"0":1,"1":2,"2":3,"asked":0}
+plain flatMap {"0":1,"1":2,"2":3,"asked":0}
+plain map {"0":1,"1":2,"2":3,"asked":3}
+plain filter {"0":1,"1":2,"2":3,"asked":0}
+frozen slice TypeError
+frozen splice TypeError
+frozen concat TypeError
+frozen flat TypeError
+frozen flatMap TypeError
+frozen map TypeError
+frozen filter TypeError
+typed slice TypeError
+typed splice TypeError
+typed concat TypeError
+typed flat TypeError
+typed flatMap TypeError
+typed map TypeError
+typed filter TypeError
+setter slice TypeError
+setter splice TypeError
+setter concat TypeError
+setter flat TypeError
+setter flatMap TypeError
+setter map TypeError
+setter filter TypeError
+longer slice [1,2]
+longer splice [1,2]
+longer concat [1,2,3,4]
+longer flat [1,2,3,9,9,9]
+longer flatMap [1,2,3,9,9,9]
+longer map [1,2,3,9,9,9]
+longer filter [1,2,3,9,9,9]
+self slice self [1,2]
+self splice self [null]
+self concat self [1,2,3,4]
+self flat self [1,2,3]
+self flatMap self [1,2,3]
+self map self [1,2,3]
+self filter self [1,2,3]
+proxy slice {"0!":1,"1!":2,"length!":2}
+proxy splice {"0!":1,"1!":2,"length!":2}
+proxy concat {"0!":1,"1!":2,"2!":3,"3!":4,"length!":4}
+proxy flat {"0!":1,"1!":2,"2!":3}
+proxy flatMap {"0!":1,"1!":2,"2!":3}
+proxy map {"0!":1,"1!":2,"2!":3}
+proxy filter {"0!":1,"1!":2,"2!":3}
+5000 1 undefined false
+true 5

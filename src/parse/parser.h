@@ -124,6 +124,41 @@ private:
         }
         explicit operator bool() const noexcept { return ok; }
     };
+
+    // The height of a chain. `a + b + c`, `a.b.c()` and `a, b, c` are parsed in
+    // a loop and nest no parser call, but the tree they make leans as deep as
+    // the chain is long, and everything after the parser walks it by recursion:
+    // an 8 MB stack holds about 1,700 links of `||`, the costliest.
+    static constexpr uint32_t kMaxTreeHeight = 1500;
+    // The height of the expression parsed last, and the tallest of the
+    // AssignmentExpressions finished inside what is being parsed now.
+    uint32_t exprHeight_ = 0;
+    uint32_t innerHeight_ = 0;
+
+    // One more link over a chain whose other operand is `other` high.
+    bool growChain(uint32_t other) {
+        exprHeight_ = (exprHeight_ > other ? exprHeight_ : other) + 1;
+        if (exprHeight_ <= kMaxTreeHeight) return true;
+        if (!diags_.hasErrors()) error("an expression chains more than 1500 operators");
+        return false;
+    }
+
+    void noteInnerHeight() {
+        if (exprHeight_ > innerHeight_) innerHeight_ = exprHeight_;
+    }
+
+    // Measures what is parsed inside one operand or link apart from its
+    // siblings, and gives the enclosing construct its own measure back.
+    struct InnerHeight {
+        Parser& p;
+        uint32_t outer;
+        explicit InnerHeight(Parser& parser) : p(parser), outer(parser.innerHeight_) {
+            p.innerHeight_ = 0;
+        }
+        ~InnerHeight() { p.innerHeight_ = outer; }
+        InnerHeight(const InnerHeight&) = delete;
+        InnerHeight& operator=(const InnerHeight&) = delete;
+    };
     // Which class a `super` in the body being parsed belongs to, and whether
     // there is one at all. A class body or an object literal method is where
     // `super` is legal.

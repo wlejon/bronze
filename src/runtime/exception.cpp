@@ -744,6 +744,14 @@ void bronze_stack_overflow(void) {
 
 }  // extern "C"
 
+void rtCheckNativeStack(size_t reserve) {
+    const char here = 0;
+    const uintptr_t limit = rtStackLimit();
+    if (limit != 0 && reinterpret_cast<uintptr_t>(&here) < limit + reserve) {
+        rtThrowRangeError("Maximum call stack size exceeded");
+    }
+}
+
 // A program whose top level threw. Reported on STDERR, which is what node
 // does and what keeps an uncaught-throw oracle case pinnable: stdout holds
 // exactly what the program printed before it died.

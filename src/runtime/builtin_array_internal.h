@@ -92,8 +92,11 @@ inline void rtArrayLikeDeleteElement(Rooted<Value>& src, uint32_t index) {
     bronze_elem_delete(src.get().rawBits(), key.get().rawBits(), /*strict=*/true);
 }
 
+// Set(O, "length", n, true). An array with an element that may not go (sealed,
+// frozen) takes the full write, which is what refuses.
 inline void rtArrayLikeSetLength(Rooted<Value>& src, uint32_t newLen) {
-    if (isArray(src.get())) {
+    if (isArray(src.get()) &&
+        (src.get().asObject<ArrayHeader>()->isBare() || rtArrayElementsConfigurable(src.get()))) {
         ArrayHeader::setLength(rtHeap(), src, newLen);
         return;
     }
@@ -102,8 +105,12 @@ inline void rtArrayLikeSetLength(Rooted<Value>& src, uint32_t newLen) {
     bronze_elem_set(src.get().rawBits(), lenKey.get().rawBits(), lenVal.get().rawBits(), /*strict=*/true);
 }
 
+// CreateDataPropertyOrThrow of an index, on what a method builds its result
+// in. @@species lets that be any object at all (a plain one, a typed array, a
+// proxy, a frozen array), so only an array at the bare array shape is written
+// in place; everything else takes the full define.
 inline void rtCreateDataPropertyOrThrow(Rooted<Value>& target, uint32_t index, Rooted<Value>& val) {
-    if (isArray(target.get())) {
+    if (isArray(target.get()) && target.get().asObject<ArrayHeader>()->isBare()) {
         if (index <= target.get().asObject<ArrayHeader>()->length) {
             target.get().asObject<ArrayHeader>()->setElem(rtHeap(), index, val);
             return;
@@ -113,8 +120,7 @@ inline void rtCreateDataPropertyOrThrow(Rooted<Value>& target, uint32_t index, R
             return;
         }
     }
-    Rooted<Value> key{Value::fromDouble(index)};
-    bronze_elem_set(target.get().rawBits(), key.get().rawBits(), val.get().rawBits(), /*strict=*/true);
+    bronze_elem_define(target.get().rawBits(), Value::fromDouble(index).rawBits(), val.get().rawBits());
 }
 
 inline uint32_t lengthOf(Value v) { return v.asObject<ArrayHeader>()->length; }
@@ -148,14 +154,11 @@ inline bool sameValueZero(Value a, Value b) {
 
 inline Value newArray() { return Value(bronze_create_array(0)); }
 
+// Append to a list the method made itself: `arrRoot` MUST hold an array. What
+// rtArraySpeciesCreate answers may not be one, and is written with
+// rtCreateDataPropertyOrThrow.
 inline void appendTo(Rooted<Value>& arrRoot, Rooted<Value>& val) {
     bronze_array_append(arrRoot.get().rawBits(), val.get().rawBits());
-}
-
-inline void appendHole(Rooted<Value>& out) {
-    const uint32_t at = lengthOf(out.get());
-    ArrayHeader::setLength(rtHeap(), out, at + 1);
-    out.get().asObject<ArrayHeader>()->deleteElem(at);
 }
 
 inline bool isCallable(Value v) {

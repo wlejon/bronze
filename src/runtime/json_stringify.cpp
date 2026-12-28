@@ -272,6 +272,7 @@ bool serializeProxy(State& state, Rooted<Value>& value, Units& out) {
 // whether that is an omission (an object member) or a `null` (an array
 // element), which is the whole difference between the two containers.
 bool serializeProperty(State& state, const Units& key, Rooted<Value>& holder, Units& out) {
+    rtCheckNativeStack();
     Rooted<Value> keyString{rtStringFromUnits(key)};
     Rooted<Value> value{
         Value(bronze_elem_get(holder.get().rawBits(), keyString.get().rawBits()))};
@@ -761,6 +762,7 @@ FastWrite fastSerializeValue(FastStringifyCtx& ctx, Value v, JsonOutBuf& out) {
     if (!v.isObject()) {
         return FastWrite::Fallback;  // BigInt, etc.
     }
+    rtCheckNativeStack();
     const auto* hdr = v.asObject<HeapObjectHeader>();
     if (hdr->flags == HeapKind::Function) return FastWrite::Omitted;
     if (hdr->flags == HeapKind::Array) {
