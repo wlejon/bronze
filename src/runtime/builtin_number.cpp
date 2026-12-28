@@ -148,7 +148,7 @@ double parseIntText(const std::string& s, int radix) {
 
 std::string textOf(Value v) {
     Rooted<Value> str{rtValueToString(v)};
-    return rtAsciiChars(str.get().asString<StringHeader>());
+    return rtNumericChars(str.get().asString<StringHeader>());
 }
 
 uint64_t numberParseFloat(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {

@@ -373,6 +373,21 @@ static bool isEcmaWhitespace(uint16_t u) {
     }
 }
 
+std::string rtNumericChars(const StringHeader* s) {
+    std::string out;
+    const uint32_t len = s->getLength();
+    out.reserve(len);
+    const bool latin1 = s->isLatin1();
+    const char* narrow = latin1 ? s->latin1Data() : nullptr;
+    const uint16_t* wide = latin1 ? nullptr : s->utf16Data();
+    for (uint32_t i = 0; i < len; ++i) {
+        const uint16_t u = latin1 ? static_cast<unsigned char>(narrow[i]) : wide[i];
+        if (u < 0x80) out.push_back(static_cast<char>(u));
+        else out.push_back(isEcmaWhitespace(u) ? ' ' : '\xFF');
+    }
+    return out;
+}
+
 // The common spelling, read in place: a Latin-1 string of an optional sign,
 // at most 15 decimal digits and at most one '.', nothing else (no
 // whitespace, exponent or radix prefix). The digits are an integer m < 10^15

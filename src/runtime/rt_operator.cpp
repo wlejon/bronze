@@ -31,6 +31,7 @@
 #include "runtime/fn.h"
 #include "runtime/gc.h"
 #include "runtime/iterator.h"
+#include "runtime/loose_eq.h"
 #include "runtime/namespace.h"
 #include "runtime/native_base.h"
 #include "runtime/object.h"
@@ -161,7 +162,7 @@ LessThan isLessThan(Rooted<Value>& x, Rooted<Value>& y, bool leftFirst) {
     // operators. These come before step 4 for the same reason step 3 does.
     if (px.get().isBigInt() && py.get().isString()) {
         BigNum rhs;
-        if (!rtStringToBigInt(rtAsciiChars(py.get().asString<StringHeader>()), rhs)) {
+        if (!rtStringToBigInt(rtNumericChars(py.get().asString<StringHeader>()), rhs)) {
             return LessThan::Undefined;
         }
         return BigNum::compare(rtBigIntValue(px.get()), rhs) < 0 ? LessThan::True
@@ -169,7 +170,7 @@ LessThan isLessThan(Rooted<Value>& x, Rooted<Value>& y, bool leftFirst) {
     }
     if (px.get().isString() && py.get().isBigInt()) {
         BigNum lhs;
-        if (!rtStringToBigInt(rtAsciiChars(px.get().asString<StringHeader>()), lhs)) {
+        if (!rtStringToBigInt(rtNumericChars(px.get().asString<StringHeader>()), lhs)) {
             return LessThan::Undefined;
         }
         return BigNum::compare(lhs, rtBigIntValue(py.get())) < 0 ? LessThan::True
@@ -203,122 +204,32 @@ LessThan isLessThan(Rooted<Value>& x, Rooted<Value>& y, bool leftFirst) {
     return nx < ny ? LessThan::True : LessThan::False;
 }
 
-// ECMA-262 7.2.14, IsLooselyEqual, in the order the spec states it. The
-// order is the specification: `null == 0` is false only because step 2
-// answers before any ToNumber can run, and reordering the coercions would
-// make it true.
-//
-// The RESTART the spec writes as recursion is a loop over two roots here, and
-// that is not a stylistic choice. Steps 9-12 each convert one operand and ask
-// the question again; a conversion can be a user `valueOf` and so can collect,
-// which would leave the operand it did NOT convert stale in any recursion that
-// passed raw bits. Two rooted slots, rewritten in place, is the shape that
-// survives. Each pass strictly reduces what is left to convert — an object
-// becomes a primitive, a boolean becomes a number — so the bound below is a
-// tripwire for a step that failed to make progress, not a real limit.
-bool looseEq(Rooted<Value>& aRoot, Rooted<Value>& bRoot) {
-    for (int pass = 0; pass < 8; ++pass) {
-        const Value a = aRoot.get();
-        const Value b = bRoot.get();
+// What `==` (runtime/loose_eq.h) runs over in the runtime: Values in roots, and
+// the conversions and comparisons their own files define.
+struct LooseEqWorld {
+    using Slot = Rooted<Value>;
+    using Integer = BigNum;
 
-        const bool aNullish = a.isNull() || a.isUndefined() || a.isHole();
-        const bool bNullish = b.isNull() || b.isUndefined() || b.isHole();
-        // null and undefined are loosely equal to each other and to NOTHING
-        // else — not to 0, not to false, not to "". This is checked before any
-        // conversion, which is exactly what makes that true.
-        if (aNullish || bNullish) return aNullish && bNullish;
-
-        const bool aNum = a.isNumber() || a.isInt32();
-        const bool bNum = b.isNumber() || b.isInt32();
-
-        // Same type: strict equality, NaN and signed zero included. The two
-        // numeric tags are one type here, which is the seam a BigInt does NOT
-        // join: 7.2.14 keeps Number and BigInt distinct and compares their
-        // mathematical values in steps 6-8, so that case needs its own arm
-        // rather than a wider `aNum`.
-        if (aNum && bNum) return rtToNumber(a) == rtToNumber(b);
-        if (a.isString() && b.isString()) {
-            return a.asString<StringHeader>()->equals(*b.asString<StringHeader>());
-        }
-        if (a.isBool() && b.isBool()) return a.asBool() == b.asBool();
-        if (a.isObject() && b.isObject()) return a.rawBits() == b.rawBits();
-        // Step 1 for two BigInts, which is BigInt::equal — a value compare, not
-        // the pointer compare `rawBits` would be.
-        if (a.isBigInt() && b.isBigInt()) {
-            return rtCompareBigInts(a, b) == 0;
-        }
-        // Steps 7 and 8: a BigInt against a String parses the string with
-        // StringToBigInt, and a string that is not one makes the answer FALSE
-        // rather than an error. `0n == ""` is true, because StringToBigInt of
-        // the empty string is 0n.
-        if ((a.isBigInt() && b.isString()) || (a.isString() && b.isBigInt())) {
-            const Value bigVal = a.isBigInt() ? a : b;
-            const Value strVal = a.isBigInt() ? b : a;
-            BigNum parsed;
-            if (!rtStringToBigInt(rtAsciiChars(strVal.asString<StringHeader>()), parsed)) {
-                return false;
-            }
-            return BigNum::compare(rtBigIntValue(bigVal), parsed) == 0;
-        }
-
-        // A symbol is loosely equal to the same symbol and to nothing else.
-        // 7.2.14 reaches that by omission — no step converts a Symbol — so the
-        // answer for every mixed pairing is false WITHOUT a conversion, which
-        // keeps `sym == "Symbol(tag)"` false rather than a TypeError. An object
-        // on the other side is the one exception: steps 11 and 12 name Symbol
-        // among the types whose object counterpart is ToPrimitive'd, so
-        // `sym == { [Symbol.toPrimitive]: () => sym }` is true.
-        if ((a.isSymbol() || b.isSymbol()) && !a.isObject() && !b.isObject()) {
-            return a.rawBits() == b.rawBits();
-        }
-
-        // A boolean operand is ToNumber'd and the comparison restarts, so
-        // `true == "1"` becomes `1 == "1"` becomes `1 == 1`.
-        if (a.isBool()) {
-            aRoot.set(Value::fromDouble(a.asBool() ? 1.0 : 0.0));
-            continue;
-        }
-        if (b.isBool()) {
-            bRoot.set(Value::fromDouble(b.asBool() ? 1.0 : 0.0));
-            continue;
-        }
-
-        // Number against string: the STRING is converted, never the number, so
-        // `2 == "2.0"` is true and `1 == "1x"` is false.
-        if (aNum && b.isString()) return rtToNumber(a) == rtToNumber(b);
-        if (a.isString() && bNum) return rtToNumber(a) == rtToNumber(b);
-
-        // Step 13: a BigInt against a Number, compared as MATHEMATICAL values
-        // with no conversion in either direction. A non-finite Number is never
-        // equal to any BigInt (step 13.a), which the exact comparison already
-        // answers — an infinity is ordered against every magnitude and a NaN is
-        // unordered against all of them.
-        if ((a.isBigInt() && bNum) || (aNum && b.isBigInt())) {
-            const Value bigVal = a.isBigInt() ? a : b;
-            const Value numVal = a.isBigInt() ? b : a;
-            return rtCompareBigIntWithNumber(bigVal, rtToNumber(numVal)) == 0;
-        }
-
-        // Steps 11 and 12: an object against a primitive is ToPrimitive'd with
-        // NO hint and the comparison restarts. Hint default is what makes
-        // `[1] == 1` true — `valueOf` is asked first, answers the array itself,
-        // and `toString` then gives "1" — and it is also what makes
-        // `new String("ab") == "ab"` true where `===` is false, which is the
-        // whole observable difference between a wrapper and what it wraps.
-        if (b.isObject()) {
-            bRoot.set(rtToPrimitive(bRoot, ToPrimitiveHint::Default));
-            continue;
-        }
-        if (a.isObject()) {
-            aRoot.set(rtToPrimitive(aRoot, ToPrimitiveHint::Default));
-            continue;
-        }
-        // Step 13: two primitives of types no step above paired up.
-        return false;
+    static double toNumber(Value v) { return rtToNumber(v); }
+    static Value number(double d) { return Value::fromDouble(d); }
+    static bool sameText(Value a, Value b) {
+        return a.asString<StringHeader>()->equals(*b.asString<StringHeader>());
     }
-    fatal("internal: '==' failed to reach an answer (7.2.14's restarts must strictly reduce "
-          "what is left to convert, and one of them did not)");
-}
+    static bool sameBits(Value a, Value b) { return a.rawBits() == b.rawBits(); }
+    static bool sameBigInt(Value a, Value b) { return rtCompareBigInts(a, b) == 0; }
+    static bool textToBigInt(Value v, BigNum& out) {
+        return rtStringToBigInt(rtNumericChars(v.asString<StringHeader>()), out);
+    }
+    static bool bigIntIsInteger(Value v, const BigNum& i) {
+        return BigNum::compare(rtBigIntValue(v), i) == 0;
+    }
+    static bool bigIntIsNumber(Value v, double n) { return rtCompareBigIntWithNumber(v, n) == 0; }
+    static void toPrimitive(Slot& slot) { slot.set(rtToPrimitive(slot, ToPrimitiveHint::Default)); }
+    [[noreturn]] static void noProgress() {
+        fatal("internal: '==' failed to reach an answer (its restarts must strictly reduce "
+              "what is left to convert, and one of them did not)");
+    }
+};
 
 }  // namespace
 
@@ -478,7 +389,8 @@ bool bronze_loose_eq(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_loose_eq");
     Rooted<Value> a{Value(aBits)};
     Rooted<Value> b{Value(bBits)};
-    return looseEq(a, b);
+    LooseEqWorld world;
+    return looselyEqual(world, a, b);
 }
 
 }  // extern "C"
