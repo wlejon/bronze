@@ -9,6 +9,10 @@
 #include "runtime/heap.h"
 #include "runtime/value.h"
 
+namespace bronze {
+struct StringHeader;
+}
+
 namespace bronze::runtime {
 
 // The BigInt VALUE — the bridge between bignum.h's pure arithmetic and the
@@ -80,7 +84,8 @@ BigNum rtBigIntValue(Value v);
 // nothing but whitespace) is 0n; anything the whole of which is not consumed is
 // UNDEFINED, which every caller turns into either a SyntaxError (`BigInt(s)`)
 // or `false` (`==` against a string).
-bool rtStringToBigInt(std::string_view text, BigNum& out);
+bool rtStringToBigInt(const StringHeader* s, BigNum& out);  // rt_convert.cpp
+bool rtStringToBigInt(std::string_view text, BigNum& out);  // of ASCII text
 
 // 6.1.6.2's ToString, which is also `BigInt.prototype.toString(radix)`.
 std::string rtBigIntToString(Value v, int radix);

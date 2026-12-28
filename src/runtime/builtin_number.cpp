@@ -77,88 +77,17 @@ uint64_t numberIsSafeInteger(uint64_t, uint64_t, uint32_t argc, const uint64_t* 
     return Value::fromBool(integral && std::abs(v.asNumber()) <= 9007199254740991.0).rawBits();
 }
 
-bool isTrimmable(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
-}
-
 // ECMA-262 19.2.4 parseFloat: the LONGEST PREFIX that is a StrDecimalLiteral,
 // which is what makes it different from ToNumber — `parseFloat("3.5px")` is
 // 3.5 where `Number("3.5px")` is NaN.
-double parseFloatText(const std::string& s) {
-    size_t i = 0;
-    while (i < s.size() && isTrimmable(s[i])) ++i;
-    size_t start = i;
-    if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
-    if (s.compare(i, 8, "Infinity") == 0) {
-        return s[start] == '-' ? -std::numeric_limits<double>::infinity()
-                               : std::numeric_limits<double>::infinity();
-    }
-    size_t digits = 0;
-    while (i < s.size() && s[i] >= '0' && s[i] <= '9') { ++i; ++digits; }
-    if (i < s.size() && s[i] == '.') {
-        ++i;
-        while (i < s.size() && s[i] >= '0' && s[i] <= '9') { ++i; ++digits; }
-    }
-    if (digits == 0) return std::numeric_limits<double>::quiet_NaN();
-    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
-        size_t save = i;
-        ++i;
-        if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
-        size_t expDigits = 0;
-        while (i < s.size() && s[i] >= '0' && s[i] <= '9') { ++i; ++expDigits; }
-        if (expDigits == 0) i = save;  // a bare `e` is not part of the literal
-    }
-    return std::strtod(s.substr(start, i - start).c_str(), nullptr);
-}
-
-// 19.2.5 parseInt, including the radix argument and the `0x` prefix that
-// selects radix 16 when no radix was given.
-double parseIntText(const std::string& s, int radix) {
-    size_t i = 0;
-    while (i < s.size() && isTrimmable(s[i])) ++i;
-    int sign = 1;
-    if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
-        if (s[i] == '-') sign = -1;
-        ++i;
-    }
-    if ((radix == 0 || radix == 16) && i + 1 < s.size() && s[i] == '0' &&
-        (s[i + 1] == 'x' || s[i + 1] == 'X')) {
-        i += 2;
-        radix = 16;
-    }
-    if (radix == 0) radix = 10;
-    if (radix < 2 || radix > 36) return std::numeric_limits<double>::quiet_NaN();
-
-    double value = 0.0;
-    size_t digits = 0;
-    for (; i < s.size(); ++i) {
-        int d;
-        const char c = s[i];
-        if (c >= '0' && c <= '9') d = c - '0';
-        else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
-        else break;
-        if (d >= radix) break;
-        value = value * radix + d;
-        ++digits;
-    }
-    if (digits == 0) return std::numeric_limits<double>::quiet_NaN();
-    return sign * value;
-}
-
-std::string textOf(Value v) {
-    Rooted<Value> str{rtValueToString(v)};
-    return rtNumericChars(str.get().asString<StringHeader>());
-}
-
 uint64_t numberParseFloat(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
-    return Value::fromDouble(parseFloatText(textOf(args[0]))).rawBits();
+    return Value::fromDouble(rtFloatPrefix(rtValueToString(args[0]).asString<StringHeader>())).rawBits();
 }
 
 uint64_t numberParseInt(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
-    const std::string text = textOf(args[0]);
+    const Rooted<Value> text{rtValueToString(args[0])};
     const Value radixVal = args[1];
     // 19.2.5 step 4 is ToInt32(radix), not a truncation: `parseInt("10",
     // Infinity)` is 10 because ToInt32(Infinity) is 0, which selects the
@@ -169,7 +98,7 @@ uint64_t numberParseInt(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv)
     if (!radixVal.isUndefined()) {
         radix = bronze_to_int32_f64(rtToNumber(radixVal));
     }
-    return Value::fromDouble(parseIntText(text, radix)).rawBits();
+    return Value::fromDouble(rtIntegerPrefix(text.get().asString<StringHeader>(), radix)).rawBits();
 }
 
 // ECMA-262 19.2.2 / 19.2.3: the GLOBAL predicates, which DO coerce. They are

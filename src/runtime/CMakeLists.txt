@@ -29,6 +29,7 @@ bronze_add_module(runtime
         fatal.cpp
         abi_guard.cpp
         number_format.cpp
+        numeric_text.cpp
         bignum.cpp
         bigint.cpp
         bigint_mod.cpp
@@ -264,6 +265,7 @@ bronze_add_module(runtime
         json
         regex
     TEST_SOURCES
+        numeric_text_tests.cpp
         text_segments_tests.cpp
 )
 if(TARGET bronze_runtime_tests)

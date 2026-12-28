@@ -50,10 +50,9 @@ double rtExponentiate(double base, double exponent);
 // builtins do, and never enough to be mistaken for a general conversion.
 std::string rtAsciiChars(const StringHeader* s);
 
-// The same for text about to be read as a number: a white space or line
-// terminator past U+007F (a no-break space, say) is a plain space, since every
-// numeric grammar trims it as one.
-std::string rtNumericChars(const StringHeader* s);
+// parseFloat and parseInt (ECMA-262 19.2.4, 19.2.5) of a string.
+double rtFloatPrefix(const StringHeader* s);
+double rtIntegerPrefix(const StringHeader* s, int32_t radix);
 
 // A string's UTF-16 code units, and the string a sequence of them makes.
 // This is the currency for anything defined PER CODE UNIT rather than per

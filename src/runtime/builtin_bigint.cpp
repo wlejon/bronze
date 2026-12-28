@@ -53,7 +53,7 @@ bool toBigIntPrimitive(Value prim, BigNum& out) {
         // 7.1.13 step 1's String row: StringToBigInt, and *undefined* — a
         // string that is not a StringIntegerLiteral — is the SyntaxError the
         // table names, not a TypeError and not NaN.
-        if (!rtStringToBigInt(rtNumericChars(prim.asString<StringHeader>()), out)) {
+        if (!rtStringToBigInt(prim.asString<StringHeader>(), out)) {
             rtThrowError(ErrorKind::SyntaxError, "Cannot convert this string to a BigInt");
             return false;
         }

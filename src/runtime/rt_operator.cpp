@@ -162,7 +162,7 @@ LessThan isLessThan(Rooted<Value>& x, Rooted<Value>& y, bool leftFirst) {
     // operators. These come before step 4 for the same reason step 3 does.
     if (px.get().isBigInt() && py.get().isString()) {
         BigNum rhs;
-        if (!rtStringToBigInt(rtNumericChars(py.get().asString<StringHeader>()), rhs)) {
+        if (!rtStringToBigInt(py.get().asString<StringHeader>(), rhs)) {
             return LessThan::Undefined;
         }
         return BigNum::compare(rtBigIntValue(px.get()), rhs) < 0 ? LessThan::True
@@ -170,7 +170,7 @@ LessThan isLessThan(Rooted<Value>& x, Rooted<Value>& y, bool leftFirst) {
     }
     if (px.get().isString() && py.get().isBigInt()) {
         BigNum lhs;
-        if (!rtStringToBigInt(rtNumericChars(px.get().asString<StringHeader>()), lhs)) {
+        if (!rtStringToBigInt(px.get().asString<StringHeader>(), lhs)) {
             return LessThan::Undefined;
         }
         return BigNum::compare(lhs, rtBigIntValue(py.get())) < 0 ? LessThan::True
@@ -218,7 +218,7 @@ struct LooseEqWorld {
     static bool sameBits(Value a, Value b) { return a.rawBits() == b.rawBits(); }
     static bool sameBigInt(Value a, Value b) { return rtCompareBigInts(a, b) == 0; }
     static bool textToBigInt(Value v, BigNum& out) {
-        return rtStringToBigInt(rtNumericChars(v.asString<StringHeader>()), out);
+        return rtStringToBigInt(v.asString<StringHeader>(), out);
     }
     static bool bigIntIsInteger(Value v, const BigNum& i) {
         return BigNum::compare(rtBigIntValue(v), i) == 0;

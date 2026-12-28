@@ -20,6 +20,7 @@
 #include "abi/bronze_abi.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
+#include "runtime/numeric_text.h"
 #include "runtime/rt_state.h"
 #include "runtime/string.h"
 
@@ -422,33 +423,8 @@ double rtBigIntToNumber(Value v) noexcept {
 
 std::string rtBigIntToString(Value v, int radix) { return rtBigIntValue(v).toString(radix); }
 
-// 7.1.14 StringToBigInt. The grammar is StringIntegerLiteral: optional
-// whitespace, an optional sign on a DECIMAL form only, digits, optional
-// whitespace. `0x`/`0o`/`0b` are accepted WITHOUT a sign (a NonDecimalIntegerLiteral
-// has none), a legacy octal is not a form at all, and — the case programs
-// actually notice — the EMPTY string is 0n, which is what makes `0n == ""` true.
 bool rtStringToBigInt(std::string_view text, BigNum& out) {
-    static constexpr std::string_view kSpace = " \t\n\r\f\v";
-    const size_t begin = text.find_first_not_of(kSpace);
-    if (begin == std::string_view::npos) {
-        out = BigNum();
-        return true;
-    }
-    const size_t end = text.find_last_not_of(kSpace) + 1;
-    std::string_view body = text.substr(begin, end - begin);
-    if (body.size() >= 2 && body[0] == '0') {
-        int radix = 0;
-        switch (body[1]) {
-            case 'x': case 'X': radix = 16; break;
-            case 'o': case 'O': radix = 8; break;
-            case 'b': case 'B': radix = 2; break;
-            default: break;
-        }
-        if (radix != 0) {
-            return BigNum::parse(body.substr(2), radix, /*allowSign=*/false, out);
-        }
-    }
-    return BigNum::parse(body, 10, /*allowSign=*/true, out);
+    return integerTextValue(reinterpret_cast<const unsigned char*>(text.data()), text.size(), out);
 }
 
 int rtCompareBigIntWithNumber(Value bigintVal, double number) noexcept {

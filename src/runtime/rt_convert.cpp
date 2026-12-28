@@ -25,19 +25,11 @@
 // first) and String reverses it, so a site that passes the wrong one produces a
 // plausible answer from the wrong method.
 
-#include <cerrno>
-#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <clocale>
-#include <locale.h>
-#if defined(__APPLE__) || defined(__FreeBSD__)
-#include <xlocale.h>
-#endif
 
 #include "abi/bronze_abi.h"
 #include "runtime/bigint.h"
@@ -45,6 +37,7 @@
 #include "runtime/fatal.h"
 #include "runtime/gc.h"
 #include "runtime/number_format.h"
+#include "runtime/numeric_text.h"
 #include "runtime/profile.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
@@ -357,156 +350,28 @@ std::string rtAsciiChars(const StringHeader* s) {
     return out;
 }
 
-// ECMA-262 StringNumericLiteral: leading/trailing whitespace is stripped, the
-// empty string is 0, `Infinity` is spelled out, the three radix prefixes are
-// unsigned, and anything the whole of which is not consumed is NaN.
-// Deliberately NOT std::strtod: that accepts `0x` forms with a sign, `nan`,
-// and locale decimal points, none of which JS does.
-static bool isEcmaWhitespace(uint16_t u) {
-    switch (u) {
-        case 0x0009: case 0x000A: case 0x000B: case 0x000C: case 0x000D:
-        case 0x0020: case 0x00A0: case 0x1680: case 0x2028: case 0x2029:
-        case 0x202F: case 0x205F: case 0x3000: case 0xFEFF:
-            return true;
-        default:
-            return u >= 0x2000 && u <= 0x200A;
-    }
-}
-
-std::string rtNumericChars(const StringHeader* s) {
-    std::string out;
-    const uint32_t len = s->getLength();
-    out.reserve(len);
-    const bool latin1 = s->isLatin1();
-    const char* narrow = latin1 ? s->latin1Data() : nullptr;
-    const uint16_t* wide = latin1 ? nullptr : s->utf16Data();
-    for (uint32_t i = 0; i < len; ++i) {
-        const uint16_t u = latin1 ? static_cast<unsigned char>(narrow[i]) : wide[i];
-        if (u < 0x80) out.push_back(static_cast<char>(u));
-        else out.push_back(isEcmaWhitespace(u) ? ' ' : '\xFF');
-    }
-    return out;
-}
-
-// The common spelling, read in place: a Latin-1 string of an optional sign,
-// at most 15 decimal digits and at most one '.', nothing else (no
-// whitespace, exponent or radix prefix). The digits are an integer m < 10^15
-// < 2^53 and the point scales by 10^k with k <= 15, both exact doubles, so
-// m / 10^k is the one correctly rounded division (Clinger's fast path) and
-// the answer strtod gives. Anything else answers false and takes the full
-// StringNumericLiteral below.
-static bool simpleDecimal(const StringHeader* s, double& out) {
-    if (!s->isLatin1()) return false;
-    const uint32_t len = s->getLength();
-    if (len == 0 || len > 17) return false;
-    const auto* c = reinterpret_cast<const unsigned char*>(s->latin1Data());
-    uint32_t i = 0;
-    const bool negative = c[0] == '-';
-    if (c[0] == '-' || c[0] == '+') ++i;
-    uint64_t mantissa = 0;
-    uint32_t digits = 0;
-    int32_t scale = -1;  // digits after the point, once one is seen
-    for (; i < len; ++i) {
-        const unsigned char ch = c[i];
-        if (ch >= '0' && ch <= '9') {
-            mantissa = mantissa * 10 + (ch - '0');
-            ++digits;
-            if (scale >= 0) ++scale;
-        } else if (ch == '.' && scale < 0) {
-            scale = 0;
-        } else {
-            return false;
-        }
-    }
-    if (digits == 0 || digits > 15) return false;
-    static constexpr double kPow10[] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
-                                        1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
-    double v = static_cast<double>(mantissa);
-    if (scale > 0) v /= kPow10[scale];
-    out = negative ? -v : v;
-    return true;
+// The text conversions of numeric_text.h, over a string's own units.
+template <class Fn>
+static auto withUnits(const StringHeader* s, Fn&& fn) {
+    if (s->isLatin1()) return fn(reinterpret_cast<const unsigned char*>(s->latin1Data()), size_t{s->getLength()});
+    return fn(s->utf16Data(), size_t{s->getLength()});
 }
 
 static double stringToNumber(const StringHeader* s) {
     if (!s) return 0.0;
-    if (double fast; simpleDecimal(s, fast)) return fast;
-    const uint32_t len = s->getLength();
-    uint32_t begin = 0;
-    while (begin < len && isEcmaWhitespace(s->charCodeAt(begin))) {
-        ++begin;
-    }
-    if (begin == len) return 0.0;
-    uint32_t end = len;
-    while (end > begin && isEcmaWhitespace(s->charCodeAt(end - 1))) {
-        --end;
-    }
-    std::string body;
-    body.reserve(end - begin);
-    for (uint32_t i = begin; i < end; ++i) {
-        uint16_t c = s->charCodeAt(i);
-        if (c > 0x7F) return std::numeric_limits<double>::quiet_NaN();
-        body.push_back(static_cast<char>(c));
-    }
-    if (body.empty()) return 0.0;
+    return withUnits(s, [](const auto* text, size_t length) { return numericTextValue(text, length); });
+}
 
-    if (body.size() > 2 && body[0] == '0') {
-        int base = 0;
-        switch (body[1]) {
-            case 'x': case 'X': base = 16; break;
-            case 'o': case 'O': base = 8; break;
-            case 'b': case 'B': base = 2; break;
-            default: break;
-        }
-        if (base != 0) {
-            uint64_t magnitude = 0;
-            auto [ptr, ec] = std::from_chars(body.data() + 2, body.data() + body.size(),
-                                             magnitude, base);
-            if (ec != std::errc{} || ptr != body.data() + body.size()) {
-                return std::numeric_limits<double>::quiet_NaN();
-            }
-            return static_cast<double>(magnitude);
-        }
-    }
+double rtFloatPrefix(const StringHeader* s) {
+    return withUnits(s, [](const auto* text, size_t length) { return floatPrefixValue(text, length); });
+}
 
-    std::string_view digits = body;
-    double sign = 1.0;
-    if (digits.front() == '+' || digits.front() == '-') {
-        sign = digits.front() == '-' ? -1.0 : 1.0;
-        digits.remove_prefix(1);
-    }
-    if (digits == "Infinity") return sign * std::numeric_limits<double>::infinity();
-    if (digits.empty()) return std::numeric_limits<double>::quiet_NaN();
+double rtIntegerPrefix(const StringHeader* s, int32_t radix) {
+    return withUnits(s, [&](const auto* text, size_t length) { return integerPrefixValue(text, length, radix); });
+}
 
-    char first = digits[0];
-    if (first == '.') {
-        if (digits.size() < 2 || digits[1] < '0' || digits[1] > '9') {
-            return std::numeric_limits<double>::quiet_NaN();
-        }
-    } else if (first < '0' || first > '9') {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-    for (char c : digits) {
-        if (c == 'p' || c == 'P' || c == 'x' || c == 'X') {
-            return std::numeric_limits<double>::quiet_NaN();
-        }
-    }
-
-    std::string str(digits);
-    char* endptr = nullptr;
-    errno = 0;
-#if defined(_WIN32)
-    static _locale_t c_loc = _create_locale(LC_ALL, "C");
-    double magnitude = _strtod_l(str.c_str(), &endptr, c_loc);
-#elif defined(__APPLE__)
-    double magnitude = strtod_l(str.c_str(), &endptr, NULL);
-#else
-    static locale_t c_loc = newlocale(LC_ALL_MASK, "C", nullptr);
-    double magnitude = strtod_l(str.c_str(), &endptr, c_loc);
-#endif
-    if (endptr != str.c_str() + str.size()) {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-    return sign * magnitude;
+bool rtStringToBigInt(const StringHeader* s, BigNum& out) {
+    return withUnits(s, [&](const auto* text, size_t length) { return integerTextValue(text, length, out); });
 }
 
 // ECMA-262 7.1.4 ToNumber, entire.

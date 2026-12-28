@@ -16,6 +16,7 @@
 
 #include "parse/parser.h"
 #include "regex/regex.h"
+#include "support/power_radix.h"
 
 namespace bronze {
 
@@ -377,7 +378,7 @@ bool Parser::decodeNumericLiteral(std::string_view raw, Span span, double& out) 
     }
 
     if (radix != 10) {
-        double value = 0;
+        PowerRadixValue value(radix == 16 ? 4 : radix == 8 ? 3 : 1);
         size_t digits = 0;
         for (size_t i = digitsBegin; i < raw.size(); ++i) {
             if (raw[i] == '_') continue;
@@ -387,7 +388,7 @@ bool Parser::decodeNumericLiteral(std::string_view raw, Span span, double& out) 
                                        radixName(radix) + " literal '" + std::string(raw) + "'");
                 return false;
             }
-            value = value * radix + v;
+            value.digit(static_cast<uint32_t>(v));
             ++digits;
         }
         if (digits == 0) {
@@ -395,7 +396,7 @@ bool Parser::decodeNumericLiteral(std::string_view raw, Span span, double& out) 
                                    std::string(raw) + "' has no digits after its prefix");
             return false;
         }
-        out = value;
+        out = value.value();
         return true;
     }
 

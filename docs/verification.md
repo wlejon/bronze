@@ -105,3 +105,11 @@ Taken as given:
 - The transcription of the standard, the C++ compiler, and the machine code brass makes of the IR (which has proofs of its own).
 
 The proofs run in `bronze_il_mir_tv_tests` (`-tc="== proof*"`), with wrong versions of `==` and altered machine IR that must be refuted.
+
+## Text Read as a Number
+
+ToNumber of a string, StringToBigInt and `parseFloat` read text through one finite state machine (`runtime/numeric_text.h`). `numeric_text_tests.cpp` writes out the standard's productions (StringNumericLiteral, StringIntegerLiteral, StrDecimalLiteral) and walks them beside the machine, over every pair of states the two reach and every UTF-16 unit. The three languages are therefore the standard's for text of every length, with no solver involved.
+
+What number a text is, is tested, not proven: each answer is checked in exact integer arithmetic to be the nearest Number, ties to even, over random texts, texts exactly between two Numbers and beside one, and the ends of the range. That covers decimals (a division of two exact doubles up to 15 digits, the C library's `strtod` past them), `0x`, `0o` and `0b` text, and `parseInt` in every radix. `parseInt` is exact in the radices where the standard allows an approximation too.
+
+The other way, the digits `String(x)` prints are checked the same way: they read back as `x`, no shorter ones do, and none of the same length are closer.
