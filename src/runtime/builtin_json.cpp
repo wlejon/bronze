@@ -93,7 +93,7 @@ private:
     uint32_t lastRecord_ = JsonParseRecord::kNone;
     // The records of the array or object that has just been read.
     std::vector<uint32_t> readElements_;
-    std::unique_ptr<JsonParseRecord::Entries> readEntries_;
+    JsonParseRecord::Members readMembers_;
     size_t pos_ = 0;
     uint32_t depth_ = 0;
     Shape* objRootShape_ = nullptr;
@@ -405,7 +405,7 @@ private:
             out = obj.get();
             return true;
         }
-        std::unique_ptr<JsonParseRecord::Entries> entries;
+        JsonParseRecord::Members members;
         for (;;) {
             skipWhitespace();
             if (peek() != '"') {
@@ -441,13 +441,11 @@ private:
             }
             Rooted<Value> val{rawVal};
             if (record_) {
-                if (!entries) entries = std::make_unique<JsonParseRecord::Entries>();
-                std::u16string name(data_ + keyStart, data_ + (keyEscaped ? keyStart : keyStart + keyLen));
                 if (keyEscaped) {
                     const auto units = rtStringUnits(escapedKey.get().asString<StringHeader>());
-                    name.assign(units.begin(), units.end());
+                    keyStart = record_->addName(std::u16string(units.begin(), units.end()));
                 }
-                (*entries)[std::move(name)] = lastRecord_;
+                members.list.push_back({keyStart, keyStart + keyLen, lastRecord_, keyEscaped});
             }
 
             // Fast shape-transition path: reuse cached (curShape, key) edge
@@ -490,6 +488,11 @@ private:
                 obj.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), keyStr, val,
                                                             /*ic=*/nullptr, /*enumerable=*/true,
                                                             /*defineOwn=*/true);
+                // Only a name not written before is a step from the shape it had.
+                if (const Shape* now = obj.get().asObject<ObjectHeader>()->shape;
+                    !now || now->isDictionary() || now->parent != curShape) {
+                    members.distinct = false;
+                }
                 if (!keyEscaped && curShape && !curShape->isDictionary()) {
                     Shape* next = obj.get().asObject<ObjectHeader>()->shape;
                     if (next && !next->isDictionary() && next->parent == curShape &&
@@ -508,7 +511,7 @@ private:
             if (peek() == '}') {
                 ++pos_;
                 --depth_;
-                readEntries_ = std::move(entries);
+                readMembers_ = std::move(members);
                 out = obj.get();
                 return true;
             }
@@ -571,7 +574,7 @@ private:
         if (!parseAnyValue(out)) return false;
         Rooted<Value> value{out};
         lastRecord_ = record_->add(start, pos_, value, std::exchange(readElements_, {}),
-                                   std::move(readEntries_));
+                                   std::exchange(readMembers_, {}));
         out = value.get();
         return true;
     }

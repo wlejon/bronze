@@ -19,30 +19,50 @@ namespace bronze::runtime {
 class JsonParseRecord {
 public:
     static constexpr uint32_t kNone = UINT32_MAX;
-    using Entries = std::unordered_map<std::u16string, uint32_t>;
+
+    // An object's member: its name, as a span of the text or, if that has an
+    // escape in it, as the number of a decoded name, and the record of its value.
+    struct Member {
+        size_t start;
+        size_t end;
+        uint32_t record;
+        bool decoded;
+    };
+    struct Members {
+        std::vector<Member> list;
+        // Whether every name is known to be written once.
+        bool distinct = true;
+    };
 
     JsonParseRecord();
 
     // The record of `value`, which may move while it is kept.
     uint32_t add(size_t start, size_t end, Rooted<Value>& value, std::vector<uint32_t> elements,
-                 std::unique_ptr<Entries> entries);
+                 Members members);
+    size_t addName(std::u16string name);
 
     // `record` if it is still the one of `value`: a reviver may have put
     // something else where the parse left it, and that has no source.
     uint32_t matching(uint32_t record, Value value);
 
     uint32_t element(uint32_t record, uint64_t index) const;
-    uint32_t entry(uint32_t record, Value key) const;
+    // The record of the member called `key`, tried first where it is likely to
+    // be: as the `at`th one.
+    uint32_t entry(uint32_t record, Value key, uint32_t at, const std::vector<uint16_t>& text);
     std::pair<size_t, size_t> span(uint32_t record) const;
 
 private:
+    using Index = std::unordered_map<std::u16string, uint32_t>;
     struct Node {
         size_t start;
         size_t end;
         std::vector<uint32_t> elements;
-        std::unique_ptr<Entries> entries;
+        Members members;
+        // By name, the last of a name winning; made when it is first needed.
+        std::unique_ptr<Index> index;
     };
     std::vector<Node> nodes_;
+    std::vector<std::u16string> names_;
     // An array holding each record's value at the record's own index.
     Rooted<Value> values_;
 };

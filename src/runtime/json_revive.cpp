@@ -3,6 +3,8 @@
 
 #include "runtime/json_revive.h"
 
+#include <algorithm>
+
 #include "abi/bronze_abi.h"
 #include "json/json.h"
 #include "runtime/array.h"
@@ -25,11 +27,16 @@ namespace bronze::runtime {
 JsonParseRecord::JsonParseRecord() : values_{Value(bronze_create_array(0))} {}
 
 uint32_t JsonParseRecord::add(size_t start, size_t end, Rooted<Value>& value,
-                              std::vector<uint32_t> elements, std::unique_ptr<Entries> entries) {
+                              std::vector<uint32_t> elements, Members members) {
     const auto id = static_cast<uint32_t>(nodes_.size());
-    nodes_.push_back(Node{start, end, std::move(elements), std::move(entries)});
+    nodes_.push_back(Node{start, end, std::move(elements), std::move(members), nullptr});
     values_.get().asObject<ArrayHeader>()->setElem(rtHeap(), id, value);
     return id;
+}
+
+size_t JsonParseRecord::addName(std::u16string name) {
+    names_.push_back(std::move(name));
+    return names_.size() - 1;
 }
 
 uint32_t JsonParseRecord::matching(uint32_t record, Value value) {
@@ -42,11 +49,34 @@ uint32_t JsonParseRecord::element(uint32_t record, uint64_t index) const {
     return nodes_[record].elements[static_cast<size_t>(index)];
 }
 
-uint32_t JsonParseRecord::entry(uint32_t record, Value key) const {
-    if (record == kNone || !nodes_[record].entries) return kNone;
-    const std::vector<uint16_t> units = rtStringUnits(key.asString<StringHeader>());
-    const auto it = nodes_[record].entries->find(std::u16string(units.begin(), units.end()));
-    return it == nodes_[record].entries->end() ? kNone : it->second;
+uint32_t JsonParseRecord::entry(uint32_t record, Value key, uint32_t at,
+                                const std::vector<uint16_t>& text) {
+    if (record == kNone) return kNone;
+    Node& node = nodes_[record];
+    const std::vector<Member>& members = node.members.list;
+    if (members.empty()) return kNone;
+    const auto* name = key.asString<StringHeader>();
+    if (node.members.distinct && at < members.size() && !members[at].decoded &&
+        members[at].end - members[at].start == name->getLength()) {
+        const uint16_t* written = text.data() + members[at].start;
+        const uint32_t length = name->getLength();
+        const bool same = name->isLatin1()
+                              ? std::equal(written, written + length,
+                                           reinterpret_cast<const uint8_t*>(name->latin1Data()))
+                              : std::equal(written, written + length, name->utf16Data());
+        if (same) return members[at].record;
+    }
+    if (!node.index) {
+        node.index = std::make_unique<Index>();
+        for (const Member& m : members) {
+            (*node.index)[m.decoded ? names_[m.start]
+                                    : std::u16string(text.begin() + static_cast<ptrdiff_t>(m.start),
+                                                     text.begin() + static_cast<ptrdiff_t>(m.end))] = m.record;
+        }
+    }
+    const std::vector<uint16_t> units = rtStringUnits(name);
+    const auto it = node.index->find(std::u16string(units.begin(), units.end()));
+    return it == node.index->end() ? kNone : it->second;
 }
 
 std::pair<size_t, size_t> JsonParseRecord::span(uint32_t record) const {
@@ -68,44 +98,84 @@ void createDataProperty(Rooted<Value>& holder, Rooted<Value>& key, Rooted<Value>
                                  /*throwOnRefusal=*/false);
 }
 
+// Whether `holder` already has `value` where `at` (an array's index, or
+// `key`) says, as the property CreateDataProperty would make of it: what a
+// reviver that hands back what it was given leaves to do is nothing.
+bool alreadyHolds(Value holder, Value key, Value at, Value value) {
+    const uint16_t kind = holder.asObject<HeapObjectHeader>()->flags;
+    if (kind == HeapKind::Array) {
+        const auto* arr = holder.asObject<ArrayHeader>();
+        if (!arr->isBare() || !at.isNumber()) return false;
+        const double index = at.asNumber();
+        return index < arr->length &&
+               arr->elementsData()[static_cast<uint32_t>(index)].rawBits() == value.rawBits();
+    }
+    if (kind != HeapKind::Plain) return false;
+    const auto* obj = holder.asObject<ObjectHeader>();
+    PropertyInfo info;
+    return obj->shape && !obj->shape->isDictionary() && obj->internalSlotCount() == 0 &&
+           obj->shape->lookupProperty(PropertyKey::fromValue(key), info) && !info.accessor &&
+           info.writable && info.enumerable && info.configurable &&
+           obj->getSlot(info.slot).rawBits() == value.rawBits();
+}
+
+// `{ source }`, by the shape every one of them has.
+Value sourceContext(Rooted<Value>& source) {
+    static thread_local Shape* shape = nullptr;
+    if (shape == nullptr) {
+        uint32_t slot = 0;
+        shape = rtPlainObjectShape()->addPropertyKey(
+            rtArena(), PropertyKey::forString(StringHeader::createLatin1InArena(rtArena(), "source", 6)), slot,
+            /*is_enumerable=*/true, /*is_accessor=*/false, /*is_writable=*/true, /*is_configurable=*/true,
+            SlotRepr::Boxed);
+    }
+    ObjectHeader* obj = ObjectHeader::create(rtHeap(), rtArena(), shape);
+    obj->header.flags = HeapKind::Plain;
+    static_assert(ObjectHeader::kInlineSlots >= 1, "the one slot is inline");
+    obj->setSlot(0, source.get());
+    return Value::fromObject(obj);
+}
+
 // 25.5.1.1 InternalizeJSONProperty: the reviver is called BOTTOM-UP, so a
 // nested object has already been rewritten by the time its parent sees it,
 // and a reviver that returns `undefined` DELETES the property rather than
-// setting it to undefined.
-Value internalize(Walk& walk, Rooted<Value>& holder, Rooted<Value>& key, uint32_t record) {
+// setting it to undefined. `at` is the key as it is quickest read by.
+Value internalize(Walk& walk, Rooted<Value>& holder, Rooted<Value>& key, Rooted<Value>& at,
+                  uint32_t record) {
     rtCheckNativeStack();
-    Rooted<Value> value{Value(bronze_elem_get(holder.get().rawBits(), key.get().rawBits()))};
+    Rooted<Value> value{Value(bronze_elem_get(holder.get().rawBits(), at.get().rawBits()))};
     record = walk.records.matching(record, value.get());
-    const auto child = [&](Rooted<Value>& childKey, uint32_t childRecord) {
-        Rooted<Value> replaced{internalize(walk, value, childKey, childRecord)};
+    const auto child = [&](Rooted<Value>& childKey, Rooted<Value>& childAt, uint32_t childRecord) {
+        Rooted<Value> replaced{internalize(walk, value, childKey, childAt, childRecord)};
         if (replaced.get().isUndefined()) {
             bronze_elem_delete(value.get().rawBits(), childKey.get().rawBits(), /*strict=*/false);
-        } else {
+        } else if (!alreadyHolds(value.get(), childKey.get(), childAt.get(), replaced.get())) {
             createDataProperty(value, childKey, replaced);
         }
     };
-    Rooted<Value> context{Value(bronze_create_object())};
+    Rooted<Value> context{Value::fromUndefined()};
     if (value.get().isObject()) {
         if (rtIsArray(value.get())) {
             const uint64_t length = rtLengthOfArrayLike(value);
             for (uint64_t i = 0; i < length; ++i) {
                 Rooted<Value> childKey{rtMakeString(std::to_string(i))};
-                child(childKey, walk.records.element(record, i));
+                Rooted<Value> childAt{Value::fromDouble(static_cast<double>(i))};
+                child(childKey, childAt, walk.records.element(record, i));
             }
         } else {
             Rooted<Value> keys{Value(bronze_object_keys(value.get().rawBits()))};
             const uint32_t count = keys.get().asObject<ArrayHeader>()->length;
             for (uint32_t i = 0; i < count; ++i) {
                 Rooted<Value> childKey{keys.get().asObject<ArrayHeader>()->getElem(i)};
-                child(childKey, walk.records.entry(record, childKey.get()));
+                child(childKey, childKey, walk.records.entry(record, childKey.get(), i, walk.text));
             }
         }
     } else if (record != JsonParseRecord::kNone) {
         const auto [start, end] = walk.records.span(record);
         Rooted<Value> source{rtStringFromUnits(walk.text.data() + start, end - start)};
-        Rooted<Value> name{rtMakeString("source")};
-        createDataProperty(context, name, source);
+        context.set(sourceContext(source));
     }
+    if (context.get().isUndefined()) context.set(Value(bronze_create_object()));
     uint64_t args[3] = {key.get().rawBits(), value.get().rawBits(), context.get().rawBits()};
     return Value(bronze_dynamic_call(walk.reviver.get().rawBits(), holder.get().rawBits(), 3, args));
 }
@@ -133,7 +203,7 @@ Value rtJsonRevive(Rooted<Value>& text, Rooted<Value>& parsed, Rooted<Value>& re
     Rooted<Value> wrapper{Value(bronze_create_object())};
     Rooted<Value> emptyKey{rtMakeString("")};
     createDataProperty(wrapper, emptyKey, parsed);
-    return internalize(walk, wrapper, emptyKey, root);
+    return internalize(walk, wrapper, emptyKey, emptyKey, root);
 }
 
 uint64_t rtJsonRawJSON(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
