@@ -191,10 +191,16 @@
      * call into the flow the fast path is optimized in. */ \
     X(bronze_env_access_failed,   BRONZE_ABI_VOID, (BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_U32)) \
     X(bronze_prop_get,            BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_MU64)) \
+    /* `delete super.k`: a ReferenceError, once the reference is evaluated\
+     * (13.5.1.2 step 5.b). */ \
+    X(bronze_delete_super,        BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
     X(bronze_get_prototype_of,    BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
     /* ToPropertyKey, for the key of a class field, which is made once where\
      * the class is defined and used by every instance. */ \
     X(bronze_to_property_key,     BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
+    /* The key of a property read and then written (`o[k] += v`), an object:\
+     * a null or undefined base throws first. */ \
+    X(bronze_reference_key,       BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_super_get,           BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_U64)) \
     X(bronze_super_elem_get,      BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     /* The trailing BOOL is the strictness of the code the write was written in,\

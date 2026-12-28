@@ -54,6 +54,7 @@ enum class BronzeOp {
     ToInt32,
     ToNumeric,
     NumericStep,
+    ToPropertyKey,
     CmpLt,
     CmpGt,
     CmpLe,

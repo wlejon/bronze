@@ -234,6 +234,10 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
             elem.target = std::move(value);
             return true;
         }
+        if (ast::nodeAs<SuperMember*>(value.get())) {
+            elem.target = std::move(value);
+            return true;
+        }
         // Not "unsupported construct" any more, because what is left here is
         // not a construct bronze has yet to build: 13.15.1 makes a target that
         // is not a simple assignment target — a call, a literal, an operator

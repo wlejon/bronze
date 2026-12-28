@@ -435,6 +435,8 @@ StmtPtr Parser::parseForAssignmentHead(const Token& kw, bool isAwait) {
         if (!pattern) return nullptr;
     } else if (auto* mem = ast::nodeAs<MemberAccess*>(lhs.get()); mem && !mem->optional) {
         memberTarget = std::move(lhs);
+    } else if (ast::nodeAs<SuperMember*>(lhs.get())) {
+        memberTarget = std::move(lhs);
     } else if (auto* idx = ast::nodeAs<IndexAccess*>(lhs.get()); idx && !idx->optional) {
         memberTarget = std::move(lhs);
     } else {

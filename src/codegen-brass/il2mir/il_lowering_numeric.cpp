@@ -690,4 +690,10 @@ Value* lower_dynamic_to_numeric(PropertyLoweringHelper& prop, Builder& b, Value*
     return close_arms(b, a, op0);
 }
 
+// to.property_key: a key that is no object is itself.
+Value* lower_reference_key(PropertyLoweringHelper& prop, Builder& b, Value* base, Value* key) {
+    Value* primitive = b.build_uge(object_address(b, key), iconst64(b, int64_t{1} << 48));
+    return close_arms(b, open_arms(prop, b, "refkey", primitive, "bronze_reference_key", {base, key}), key);
+}
+
 }  // namespace il2mir

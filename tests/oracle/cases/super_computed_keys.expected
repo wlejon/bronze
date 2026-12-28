@@ -1,0 +1,159 @@
+plain plain: v v v v v v v v 5
+plain arr: v v v v v v v v 5
+plain arr2: v v v v v v v v 5
+plain fn: v v v v v v v v 5
+plain D: v v v v v v v v 5
+plain Dp: v v v v v v v v 5
+plain inst: v v v v v v v v 5
+plain f64: TypeError NaN TypeError NaN v TypeError v v 5
+plain map: v v v v v v v v 5
+plain str: v TypeError v TypeError v v v v 5
+plain arg: v v v v v v v v 5
+plain date: v v v v v v v v 5
+plain px: v v v v v v v v 5
+plain nul: v v v v v v v v 5
+plain num: v v v v v v v v 5
+plain re: v v v v v v v v 5
+plain prom: v v v v v v v v 5
+null plain: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null arr: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null arr2: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null fn: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null D: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null Dp: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null inst: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null f64: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null map: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null str: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null arg: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null date: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null px: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null nul: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null num: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null re: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+null prom: TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+arr plain: v v v v v v v v 5
+arr arr: v v v v v v v v 5
+arr arr2: v v v v v v v v 5
+arr fn: v v v v v v v v 5
+arr D: v v v v v v v v 5
+arr Dp: v v v v v v v v 5
+arr inst: v v v v v v v v 5
+arr f64: TypeError NaN TypeError NaN v TypeError v v 5
+arr map: v v v v v v v v 5
+arr str: v TypeError v TypeError v v v v 5
+arr arg: v v v v v v v v 5
+arr date: v v v v v v v v 5
+arr px: v v v v v v v v 5
+arr nul: v v v v v v v v 5
+arr num: v v v v v v v v 5
+arr re: v v v v v v v v 5
+arr prom: v v v v v v v v 5
+fn plain: v v v v v v v v 5
+fn arr: v v v v v v v v 5
+fn arr2: v v v v v v v v 5
+fn fn: v v v v v v v v 5
+fn D: v v v v v v v v 5
+fn Dp: v v v v v v v v 5
+fn inst: v v v v v v v v 5
+fn f64: TypeError NaN TypeError NaN v TypeError v v 5
+fn map: v v v v v v v v 5
+fn str: v TypeError v TypeError v v v v 5
+fn arg: v v v v v v v v 5
+fn date: v v v v v v v v 5
+fn px: v v v v v v v v 5
+fn nul: v v v v v v v v 5
+fn num: v v v v v v v v 5
+fn re: v v v v v v v v 5
+fn prom: v v v v v v v v 5
+f64 plain: undefined v undefined v v undefined v v 5
+f64 arr: undefined v undefined v v undefined v v 5
+f64 arr2: undefined v undefined v v undefined v v 5
+f64 fn: undefined v undefined v v undefined v v 5
+f64 D: undefined v undefined v v undefined v v 5
+f64 Dp: undefined v undefined v v undefined v v 5
+f64 inst: undefined v undefined v v undefined v v 5
+f64 f64: undefined NaN undefined NaN v undefined v v 5
+f64 map: undefined v undefined v v undefined v v 5
+f64 str: undefined TypeError undefined TypeError v undefined v v 5
+f64 arg: undefined v undefined v v undefined v v 5
+f64 date: undefined v undefined v v undefined v v 5
+f64 px: undefined v undefined v v undefined v v 5
+f64 nul: undefined v undefined v v undefined v v 5
+f64 num: undefined v undefined v v undefined v v 5
+f64 re: undefined v undefined v v undefined v v 5
+f64 prom: undefined v undefined v v undefined v v 5
+str plain: v TypeError v TypeError v v v v 5
+str arr: v TypeError v TypeError v v v v 5
+str arr2: v TypeError v TypeError v v v v 5
+str fn: v TypeError v TypeError v v v v 5
+str D: v TypeError v TypeError v v v v 5
+str Dp: v TypeError v TypeError v v v v 5
+str inst: v TypeError v TypeError v v v v 5
+str f64: TypeError TypeError TypeError TypeError v TypeError v v 5
+str map: v TypeError v TypeError v v v v 5
+str str: v TypeError v TypeError v v v v 5
+str arg: v TypeError v TypeError v v v v 5
+str date: v TypeError v TypeError v v v v 5
+str px: v TypeError v TypeError v v v v 5
+str nul: v TypeError v TypeError v v v v 5
+str num: v TypeError v TypeError v v v v 5
+str re: v TypeError v TypeError v v v v 5
+str prom: v TypeError v TypeError v v v v 5
+px plain: v v v v v v v v 5
+px arr: v v v v v v v v 5
+px arr2: v v v v v v v v 5
+px fn: v v v v v v v v 5
+px D: v v v v v v v v 5
+px Dp: v v v v v v v v 5
+px inst: v v v v v v v v 5
+px f64: TypeError NaN TypeError NaN v TypeError v v 5
+px map: v v v v v v v v 5
+px str: v TypeError v TypeError v v v v 5
+px arg: v v v v v v v v 5
+px date: v v v v v v v v 5
+px px: v v v v v v v v 5
+px nul: v v v v v v v v 5
+px num: v v v v v v v v 5
+px re: v v v v v v v v 5
+px prom: v v v v v v v v 5
+map plain: v v v v v v v v 5
+map arr: v v v v v v v v 5
+map arr2: v v v v v v v v 5
+map fn: v v v v v v v v 5
+map D: v v v v v v v v 5
+map Dp: v v v v v v v v 5
+map inst: v v v v v v v v 5
+map f64: TypeError NaN TypeError NaN v TypeError v v 5
+map map: v v v v v v v v 5
+map str: v TypeError v TypeError v v v v 5
+map arg: v v v v v v v v 5
+map date: v v v v v v v v 5
+map px: v v v v v v v v 5
+map nul: v v v v v v v v 5
+map num: v v v v v v v v 5
+map re: v v v v v v v v 5
+map prom: v v v v v v v v 5
+1 g1true TypeError
+1.5 g1.5 TypeError
+true gt TypeError
+null gn TypeError
+undefined "undefined"() {} undefined
+NaN 1 TypeError
+0 z TypeError
+7 seven TypeError
+7 seven TypeError
+1 g1true TypeError
+99 undefined TypeError
+sy undefined TypeError
+2 undefined TypeError
+5,6,,,,3,,6 3
+a,b,,,,2,,b 2
+x,y,,,,3,,y 3
+TypeError TypeError
+,,,4,,0,, 0
+,,,,,,, undefined
+3,4,,,,2,,4 2
+1,2,,,,2,,2 2
+TypeError TypeError
+,,,,,2,, 2

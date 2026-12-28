@@ -612,7 +612,7 @@ static uint64_t elemGetHelperBody(uint64_t objBits, uint64_t idxBits) {
     // it. The receiver is rooted across the call and the whole helper is
     // re-entered with the converted key, so the fast paths below see exactly the
     // primitive they were written for. A null base is refused first (13.3.3).
-    if (Value(idxBits).isObject()) {
+    if (rtKeyNeedsConversion(Value(idxBits))) {
         if (objVal.isNull() || objVal.isUndefined()) {
             return rtThrowTypeError(objVal.isNull() ? "Cannot read properties of null"
                                                     : "Cannot read properties of undefined")

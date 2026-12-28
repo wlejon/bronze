@@ -381,6 +381,7 @@ bool rtArrayNamedDelete(Value arrVal, PropertyKey name);
 // an array length; the refusal is a frozen `length` or a sealed array's
 // elements refusing to be deleted.
 SetRefusal rtArraySetLength(Rooted<Value>& arr, Value newLenVal, bool define = false);
+uint32_t rtArrayLengthFrom(Value newLenVal);
 // The open-array truncation `arr.length = n` (n an integral Number in
 // [0, length]) done in place; false when the write is anything else.
 bool rtArrayTruncateFast(Value arrVal, uint32_t keyIndex, Value newLenVal);

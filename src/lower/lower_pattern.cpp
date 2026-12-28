@@ -177,80 +177,14 @@ bool Lowerer::bindPatternName(const std::string& name, Value value, const Patter
 }
 
 // The reference half of `({ k: o.a } = src)`, evaluated where the spec puts it:
-// before the element this target will receive is read. Nothing is stored yet —
-// `storePatternRef` does that once the value (and its default, if any) exists.
-std::optional<Lowerer::PatternRef> Lowerer::evalPatternRef(const ast::Expr& target,
-                                                           il::Function& ilFn) {
-    PatternRef ref;
-    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(&target)) {
-        auto objVal = lowerExpr(*mem->object, ilFn);
-        if (!objVal) return std::nullopt;
-        ref.object = boxValueIfNeeded(*objVal, ilFn);
-        // A private member is not a property, so it cannot take the key path:
-        // `mem->property` still spells `#x` and using it as a key would store an
-        // ordinary own property under that name — invisible to every private
-        // read and visible to `Object.getOwnPropertyNames`. Only the receiver is
-        // evaluated here, which is the whole of 6.2.12's reference: the element
-        // a private name denotes is fixed at parse time.
-        if (mem->isPrivate) {
-            ref.privateTarget = mem;
-            return ref;
-        }
-        ref.keyIndex = getKeyConstantIndex(mem->property);
-        ref.hasKeyIndex = true;
-        return ref;
-    }
-    const auto* idx = ast::exactAs<const ast::IndexAccess*>(&target);
-    if (!idx) {
-        diags_.error(target.span, "internal: a destructuring target that is not a reference");
-        return std::nullopt;
-    }
-    auto objVal = lowerExpr(*idx->object, ilFn);
-    if (!objVal) return std::nullopt;
-    ref.object = boxValueIfNeeded(*objVal, ilFn);
-    // `o["a"] = v` is the same write as `o.a = v`, and taking the constant-key
-    // path here is what lets it share the inline cache rather than falling to
-    // the generic element helper.
-    if (const std::optional<uint32_t> literalKey = literalIndexKey(*idx->index)) {
-        ref.keyIndex = *literalKey;
-        ref.hasKeyIndex = true;
-        return ref;
-    }
-    auto indexVal = lowerExpr(*idx->index, ilFn);
-    if (!indexVal) return std::nullopt;
-    ref.index = boxValueIfNeeded(*indexVal, ilFn);
+// before the element this target will receive is read (13.15.5.2). It is
+// written once the value (and its default, if any) exists.
+std::optional<Lowerer::PropertyReference> Lowerer::lowerPatternReference(const ast::Expr& target,
+                                                                         il::Function& ilFn) {
+    bool isProperty = false;
+    auto ref = lowerPropertyReference(target, /*again=*/false, isProperty, ilFn);
+    if (!isProperty) diags_.error(target.span, "internal: a destructuring target that is not a reference");
     return ref;
-}
-
-bool Lowerer::storePatternRef(const PatternRef& ref, Value value, il::Function& ilFn) {
-    // Before the box, so the value's static type is still readable � a
-    // destructuring store into a pinned field is a store like any other
-    // (lower_pin.cpp).
-    Value boxed = boxValueIfNeeded(value, ilFn);
-    // 13.15.5.6 step 5 sends a private target through PrivateSet, the same
-    // write `this.#x = v` performs — brand check, kind dispatch and all, which
-    // is why it is that function and not a second copy of it here.
-    if (ref.privateTarget != nullptr) {
-        return lowerPrivateWrite(*ref.privateTarget, ref.object, boxed, ilFn);
-    }
-    il::Instruction inst;
-    if (ref.hasKeyIndex) {
-        inst.op = il::Op::PropSet;
-        inst.operands = {ref.object.id, boxed.id};
-        inst.keyIndex = ref.keyIndex;
-        inst.icIndex = icSiteCounter_++;
-    } else {
-        inst.op = il::Op::ElemSet;
-        inst.operands = {ref.object.id, ref.index.id, boxed.id};
-    }
-    inst.type = il::Type::Void;
-    inst.result = il::kNoValue;
-    // Same rule as an ordinary assignment (13.15.2 PutValue step 6.d): whether
-    // a refused Set throws is decided by the strictness of the code that wrote
-    // the pattern, not by anything about the pattern.
-    inst.immI32 = strictFlag();
-    emitInst(ilFn, inst);
-    return true;
 }
 
 bool Lowerer::lowerPattern(const ast::BindingPattern& pattern, Value source,
@@ -531,9 +465,9 @@ bool Lowerer::lowerArrayPatternElements(const ast::BindingPattern& pattern, il::
 
         // 13.15.5.5 step 1: the target's reference is evaluated before the
         // iterator is stepped for it.
-        std::optional<PatternRef> ref;
+        std::optional<PropertyReference> ref;
         if (elem.target) {
-            ref = evalPatternRef(*elem.target, ilFn);
+            ref = lowerPatternReference(*elem.target, ilFn);
             if (!ref) return false;
         }
 
@@ -574,7 +508,7 @@ bool Lowerer::lowerArrayPatternElements(const ast::BindingPattern& pattern, il::
         if (elem.pattern) {
             if (!lowerPattern(*elem.pattern, value, target, ilFn)) return false;
         } else if (ref) {
-            if (!storePatternRef(*ref, value, ilFn)) return false;
+            if (!writeReference(*ref, boxValueIfNeeded(value, ilFn), ilFn)) return false;
         } else if (!elem.name.empty()) {
             if (!bindPatternName(elem.name, value, target, elem.span, ilFn)) return false;
         }
@@ -608,9 +542,9 @@ bool Lowerer::lowerObjectPattern(const ast::BindingPattern& pattern, Value sourc
 
     for (const auto& elem : pattern.elements) {
         if (elem.isRest) {
-            std::optional<PatternRef> ref;
+            std::optional<PropertyReference> ref;
             if (elem.target) {
-                ref = evalPatternRef(*elem.target, ilFn);
+                ref = lowerPatternReference(*elem.target, ilFn);
                 if (!ref) return false;
             }
 
@@ -626,7 +560,7 @@ bool Lowerer::lowerObjectPattern(const ast::BindingPattern& pattern, Value sourc
             if (elem.pattern) {
                 if (!lowerPattern(*elem.pattern, restVal, target, ilFn)) return false;
             } else if (ref) {
-                if (!storePatternRef(*ref, restVal, ilFn)) return false;
+                if (!writeReference(*ref, boxValueIfNeeded(restVal, ilFn), ilFn)) return false;
             } else if (!elem.name.empty()) {
                 if (!bindPatternName(elem.name, restVal, target, elem.span, ilFn)) {
                     return false;
@@ -640,7 +574,8 @@ bool Lowerer::lowerObjectPattern(const ast::BindingPattern& pattern, Value sourc
         if (elem.keyExpr) {
             auto keyOpt = lowerExpr(*elem.keyExpr, ilFn);
             if (!keyOpt) return false;
-            Value keyBoxed = boxValueIfNeeded(*keyOpt, ilFn);
+            // 13.2.5.5: a computed name is a property key once it is evaluated.
+            const Value keyBoxed = emitReferenceKey(source, *keyOpt, ilFn);
             readInst.op = il::Op::ElemGet;
             readInst.operands = {source.id, keyBoxed.id};
             if (hasRest) emitContainerOp(il::Op::ArrayAppend, excluded, keyBoxed, ilFn);
@@ -665,9 +600,9 @@ bool Lowerer::lowerObjectPattern(const ast::BindingPattern& pattern, Value sourc
         // 13.15.5.6 KeyedDestructuringAssignmentEvaluation step 1: the target's
         // reference is evaluated after the computed key above and before the
         // GetV below, so it is lowered between the two rather than at either.
-        std::optional<PatternRef> ref;
+        std::optional<PropertyReference> ref;
         if (elem.target) {
-            ref = evalPatternRef(*elem.target, ilFn);
+            ref = lowerPatternReference(*elem.target, ilFn);
             if (!ref) return false;
         }
 
@@ -685,7 +620,7 @@ bool Lowerer::lowerObjectPattern(const ast::BindingPattern& pattern, Value sourc
         if (elem.pattern) {
             if (!lowerPattern(*elem.pattern, value, target, ilFn)) return false;
         } else if (ref) {
-            if (!storePatternRef(*ref, value, ilFn)) return false;
+            if (!writeReference(*ref, boxValueIfNeeded(value, ilFn), ilFn)) return false;
         } else if (!bindPatternName(elem.name, value, target, elem.span, ilFn)) {
             return false;
         }

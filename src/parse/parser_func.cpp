@@ -413,7 +413,7 @@ ExprPtr Parser::parseSuper() {
             return mem;
         }
         if (match(TokenKind::LBracket)) {
-            auto keyExpr = parseAssign();
+            auto keyExpr = parseExpr();
             if (!keyExpr || !expect(TokenKind::RBracket, "']' after computed super member")) {
                 return nullptr;
             }
@@ -456,7 +456,7 @@ ExprPtr Parser::parseSuper() {
         return mem;
     }
     if (match(TokenKind::LBracket)) {
-        auto keyExpr = parseAssign();
+        auto keyExpr = parseExpr();
         if (!keyExpr || !expect(TokenKind::RBracket, "']' after computed super member")) {
             return nullptr;
         }

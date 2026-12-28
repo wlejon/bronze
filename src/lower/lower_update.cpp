@@ -84,11 +84,18 @@ Lowerer::Value Lowerer::emitUpdateStep(Value oldNumeric, ast::UnaryOp op, il::Fu
 }
 
 std::optional<Lowerer::Value> Lowerer::lowerUpdate(const ast::Unary& un, il::Function& ilFn) {
-    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(un.operand.get())) {
-        return lowerMemberUpdate(*mem, un.op, ilFn);
-    }
-    if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(un.operand.get())) {
-        return lowerIndexUpdate(*idx, un.op, ilFn);
+    // A property (lower_reference.cpp): an accessor pair sees one receiver for
+    // its getter and its setter.
+    bool isProperty = false;
+    const auto ref = lowerPropertyReference(*un.operand, /*again=*/true, isProperty, ilFn);
+    if (isProperty) {
+        if (!ref) return std::nullopt;
+        const auto current = readReference(*ref, ilFn);
+        if (!current) return std::nullopt;
+        const Value numOld = emitUpdateOld(*current, ilFn);
+        const Value newVal = emitUpdateStep(numOld, un.op, ilFn);
+        if (!writeReference(*ref, boxValueIfNeeded(newVal, ilFn), ilFn)) return std::nullopt;
+        return isPrefix(un.op) ? newVal : numOld;
     }
     const auto* ident = ast::exactAs<const ast::Ident*>(un.operand.get());
     if (!ident) {
@@ -139,102 +146,6 @@ std::optional<Lowerer::Value> Lowerer::lowerUpdate(const ast::Unary& un, il::Fun
         emitEnvSet(depth, index, newVal, ilFn, /*assigning=*/true);
     }
     return isPrefix(un.op) ? newVal : numOld;
-}
-
-// `o.k++`. The base is lowered once and both the read and the write name the
-// same value, so an accessor pair sees the same receiver for its getter and its
-// setter and `f().k++` calls `f` once.
-std::optional<Lowerer::Value> Lowerer::lowerMemberUpdate(const ast::MemberAccess& mem,
-                                                         ast::UnaryOp op, il::Function& ilFn) {
-    if (mem.isPrivate) return lowerPrivateUpdate(mem, op, ilFn);
-    auto objVal = lowerExpr(*mem.object, ilFn);
-    if (!objVal) return std::nullopt;
-    Value objBoxed = boxValueIfNeeded(*objVal, ilFn);
-    uint32_t keyIdx = getKeyConstantIndex(mem.property);
-
-    il::ValueId cur = ilFn.valueCount++;
-    il::Instruction getInst;
-    getInst.op = il::Op::PropGet;
-    getInst.type = il::Type::Dynamic;
-    getInst.result = cur;
-    getInst.operands = {objBoxed.id};
-    getInst.keyIndex = keyIdx;
-    getInst.icIndex = icSiteCounter_++;
-    emitInst(ilFn, getInst);
-
-    Value numOld = emitUpdateOld(Value{cur, il::Type::Dynamic}, ilFn);
-    Value newVal = emitUpdateStep(numOld, op, ilFn);
-    Value storedBoxed = boxValueIfNeeded(newVal, ilFn);
-
-    il::Instruction setInst;
-    setInst.op = il::Op::PropSet;
-    setInst.type = il::Type::Void;
-    setInst.result = il::kNoValue;
-    setInst.operands = {objBoxed.id, storedBoxed.id};
-    setInst.keyIndex = keyIdx;
-    setInst.icIndex = icSiteCounter_++;
-    setInst.immI32 = strictFlag();
-    emitInst(ilFn, setInst);
-
-    return isPrefix(op) ? newVal : numOld;
-}
-
-// `a[i]++`. Both halves of the reference — base AND index — are evaluated
-// once, which is the half of the contract a member update does not have:
-// lowering the index twice would make `a[i++]++` increment `i` twice.
-std::optional<Lowerer::Value> Lowerer::lowerIndexUpdate(const ast::IndexAccess& idxAccess,
-                                                        ast::UnaryOp op, il::Function& ilFn) {
-    auto objVal = lowerExpr(*idxAccess.object, ilFn);
-    if (!objVal) return std::nullopt;
-    Value objBoxed = boxValueIfNeeded(*objVal, ilFn);
-
-    // A literal key is a property name known at compile time, so it takes the
-    // same inline-cached path a member access does — the assignment path makes
-    // the same choice, and the two must agree or `a[0]++` and `a[0] += 1`
-    // would carry different caches for one site.
-    const std::optional<uint32_t> literalKey = literalIndexKey(*idxAccess.index);
-    std::optional<Value> idxBoxed;
-    if (!literalKey) {
-        auto indexVal = lowerExpr(*idxAccess.index, ilFn);
-        if (!indexVal) return std::nullopt;
-        idxBoxed = boxValueIfNeeded(*indexVal, ilFn);
-    }
-
-    il::ValueId cur = ilFn.valueCount++;
-    il::Instruction getInst;
-    if (literalKey) {
-        getInst.op = il::Op::PropGet;
-        getInst.operands = {objBoxed.id};
-        getInst.keyIndex = *literalKey;
-        getInst.icIndex = icSiteCounter_++;
-    } else {
-        getInst.op = il::Op::ElemGet;
-        getInst.operands = {objBoxed.id, idxBoxed->id};
-    }
-    getInst.type = il::Type::Dynamic;
-    getInst.result = cur;
-    emitInst(ilFn, getInst);
-
-    Value numOld = emitUpdateOld(Value{cur, il::Type::Dynamic}, ilFn);
-    Value newVal = emitUpdateStep(numOld, op, ilFn);
-    Value storedBoxed = boxValueIfNeeded(newVal, ilFn);
-
-    il::Instruction setInst;
-    if (literalKey) {
-        setInst.op = il::Op::PropSet;
-        setInst.operands = {objBoxed.id, storedBoxed.id};
-        setInst.keyIndex = *literalKey;
-        setInst.icIndex = icSiteCounter_++;
-    } else {
-        setInst.op = il::Op::ElemSet;
-        setInst.operands = {objBoxed.id, idxBoxed->id, storedBoxed.id};
-    }
-    setInst.type = il::Type::Void;
-    setInst.result = il::kNoValue;
-    setInst.immI32 = strictFlag();
-    emitInst(ilFn, setInst);
-
-    return isPrefix(op) ? newVal : numOld;
 }
 
 }  // namespace bronze::lower

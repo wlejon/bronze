@@ -497,8 +497,18 @@ std::optional<Lowerer::Value> Lowerer::lowerDeleteReference(const ast::Unary& de
         return Value{inst.result, il::Type::Bool};
     }
     if (ast::exactAs<const ast::SuperMember*>(&operand)) {
-        diags_.error(del.span, "`delete super.x` is always a ReferenceError (ECMA-262 13.5.1.2)");
-        return std::nullopt;
+        bool isProperty = false;
+        const auto ref = lowerPropertyReference(operand, /*again=*/false, isProperty, ilFn);
+        if (!ref) return std::nullopt;
+        il::Instruction refuse;
+        refuse.op = il::Op::Call;
+        refuse.type = il::Type::Dynamic;
+        refuse.span = del.span;
+        refuse.result = ilFn.valueCount++;
+        refuse.operands = {ref->base.id};
+        refuse.calleeIndex = registerExternalFunction("bronze_delete_super", il::Type::Dynamic, {il::Type::Dynamic});
+        emitInst(ilFn, refuse);
+        return Value{refuse.result, il::Type::Dynamic};
     }
 
     // Anything else is not a Reference at all: 13.5.1.2 step 3 evaluates the

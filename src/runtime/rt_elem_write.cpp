@@ -142,7 +142,13 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
     // across the key conversion. The receiver AND the value are rooted, because
     // the value is just as movable as the receiver and is not touched again
     // until the write itself.
-    if (Value(idxBits).isObject()) {
+    if (rtKeyNeedsConversion(Value(idxBits))) {
+        // 6.2.5.6 step 3.a: ToObject of the base comes before the key's conversion.
+        if (objVal.isNull() || objVal.isUndefined()) {
+            rtThrowTypeError(objVal.isNull() ? "Cannot set properties of null"
+                                             : "Cannot set properties of undefined");
+            return;
+        }
         Rooted<Value> objRoot{objVal};
         Rooted<Value> valRoot{Value(valBits)};
         Rooted<Value> keyRoot{Value(idxBits)};

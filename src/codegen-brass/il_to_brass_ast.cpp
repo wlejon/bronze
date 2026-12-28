@@ -155,6 +155,7 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
         case il::Op::Mod: out.op = il2mir::BronzeOp::Mod; break;
         case il::Op::Pow: out.op = il2mir::BronzeOp::Pow; break;
         case il::Op::ToNumeric: out.op = il2mir::BronzeOp::ToNumeric; break;
+        case il::Op::ToPropertyKey: out.op = il2mir::BronzeOp::ToPropertyKey; break;
         case il::Op::NumericStep:
             out.op = il2mir::BronzeOp::NumericStep;
             out.imm_i64 = (inst.immI32 > 0) ? 1 : -1;

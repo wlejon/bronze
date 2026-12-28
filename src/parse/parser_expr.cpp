@@ -417,13 +417,6 @@ ExprPtr Parser::parseUnaryPrefix() {
               "literal, or a binding pattern");
         return nullptr;
     }
-    if (check(TokenKind::KwSuper)) {
-        auto sup = parseSuper();
-        if (!sup) return nullptr;
-        auto suffixed = parsePostfixOps(std::move(sup));
-        lastOperandIsUnary_ = false;
-        return suffixed;
-    }
     // The six prefix operators that produce a *UnaryExpression*. One loop
     // over a table rather than six copies of the same five lines, which is
     // also what makes "this operand is a unary expression" one assignment
@@ -594,7 +587,7 @@ ExprPtr Parser::parsePostfixOps(ExprPtr expr) {
             callsEval_ = callsEval_ || with_scope::namesEval(*call);
             expr = std::move(call);
         } else if (check(TokenKind::TemplateWhole) || check(TokenKind::TemplateHead)) {
-            if (ast::containsOptionalLink(*expr)) {
+            if (!expr->parenthesized && ast::containsOptionalLink(*expr)) {
                 error("an optional chain may not be the tag of a template (ECMA-262 13.3.1.1)");
                 return nullptr;
             }
@@ -679,6 +672,11 @@ ExprPtr Parser::parseNewCallee() {
     // `new NewExpression`: the operand of a `new` may itself be one, so
     // `new new F()()` constructs the result of `new F()`.
     if (check(TokenKind::KwNew)) return parseNewCore();
+    // `super.k` is a MemberExpression and `super()` is not (13.3).
+    if (check(TokenKind::KwSuper) && peek(1).kind == TokenKind::LParen) {
+        error("`super()` may not be the callee of 'new'");
+        return nullptr;
+    }
     auto expr = parsePrimary();
     if (!expr) return nullptr;
     for (;;) {
@@ -920,16 +918,8 @@ ExprPtr Parser::parsePrimary() {
             }
             return nullptr;
         }
-        // `super` is a keyword, so reaching the default arm means it was
-        // written somewhere the call/member production does not look — inside a
-        // `new` callee (`new super.x()`), which is now a full expression.
-        // "expected expression" points the reader at the wrong thing: `super`
-        // IS the expression, it is just not one that may appear here (ECMA-262
-        // 13.3.7 restricts it to a method's [[HomeObject]]).
         case TokenKind::KwSuper:
-            error("unsupported construct: `super` is only supported as `super.x` or "
-                  "`super(...)` directly inside a class method");
-            return nullptr;
+            return parseSuper();
         // 13.10.1's RelationalExpression : PrivateIdentifier `in` ShiftExpression
         // is the one production where a private name stands where an expression
         // would. It is admitted here rather than at the `in` rung because the

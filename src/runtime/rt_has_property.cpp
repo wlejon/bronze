@@ -33,10 +33,6 @@
 namespace bronze::runtime {
 namespace {
 
-std::string keyText(Value key) {
-    Rooted<Value> str{rtValueToString(key)};
-    return rtAsciiChars(str.get().asString<StringHeader>());
-}
 
 bool plainObjectHas(ObjectHeader* holder, PropertyKey name) {
     for (uint32_t depth = 0; depth <= 1000; ++depth) {
@@ -117,7 +113,9 @@ bool hasSymbolProperty(Rooted<Value>& objRoot, Value key) {
     return plainObjectHas(holder, PropertyKey::fromValue(key));
 }
 
-bool hasNamedProperty(Rooted<Value>& objRoot, const std::string& key) {
+// `keyStr` is the key as a string: `key`, its text, is for comparing with names.
+bool hasNamedProperty(Rooted<Value>& objRoot, Rooted<Value>& keyStr) {
+    const std::string key = rtUtf8Chars(keyStr.get().asString<StringHeader>());
     HeapObjectHeader* hdr = objRoot.get().asObject<HeapObjectHeader>();
     uint32_t index = 0;
     switch (hdr->flags) {
@@ -129,7 +127,6 @@ bool hasNamedProperty(Rooted<Value>& objRoot, const std::string& key) {
                 if (rtArrayChainHoldsIndex(objRoot.get())) return rtArrayInheritedHas(objRoot, index);
             }
             {
-                Rooted<Value> keyStr{rtMakeString(key)};
                 PropertyInfo info;
                 if (rtArrayOwnNamed(objRoot.get(), keyStr.get().asString<StringHeader>(), info)) {
                     return true;
@@ -159,23 +156,19 @@ bool hasNamedProperty(Rooted<Value>& objRoot, const std::string& key) {
             if (Value data; rtStringWrapperData(objRoot.get(), data)) {
                 if (rtStringDataHasOwnKey(data, key)) return true;
             }
-            Rooted<Value> keyStr{rtMakeString(key)};
             auto* holder =
                 reinterpret_cast<ObjectHeader*>(objRoot.get().asObject<HeapObjectHeader>());
             return plainObjectHas(holder, keyStr.get().asString<StringHeader>());
         }
         case HeapKind::ModuleNamespace: {
-            Rooted<Value> keyStr{rtMakeString(key)};
             return rtModuleNamespaceHasExport(objRoot.get(),
                                               keyStr.get().asString<StringHeader>());
         }
         case HeapKind::Proxy: {
-            Rooted<Value> keyStr{rtMakeString(key)};
             return rtProxyHas(objRoot.get(), keyStr.get());
         }
         case HeapKind::Function: {
             // The function as the first link of its own chain.
-            Rooted<Value> keyStr{rtMakeString(key)};
             return rtLinkHas(objRoot, keyStr);
         }
         case HeapKind::Iterator:
@@ -220,7 +213,9 @@ bool hasPropertyWalk(uint64_t keyBits, uint64_t objBits) {
                                   PropertyKey::forString(Value(keyBits).asString<StringHeader>()));
         }
     }
-    return hasNamedProperty(objRoot, keyText(Value(keyBits)));
+    Rooted<Value> name{Value(keyBits)};
+    name.set(rtPropertyKeyValue(name.get()));
+    return hasNamedProperty(objRoot, name);
 }
 
 // The running realm's global object, whose absent names the host is asked for.
@@ -284,7 +279,7 @@ extern "C" {
 
 bool bronze_has_property(uint64_t keyBits, uint64_t objBits) {
     recordHelperCall("bronze_has_property");
-    if (Value(keyBits).isObject() && Value(objBits).isObject()) {
+    if (rtKeyNeedsConversion(Value(keyBits)) && Value(objBits).isObject()) {
         Rooted<Value> obj{Value(objBits)};
         Rooted<Value> key{Value(keyBits)};
         key.set(rtToPropertyKey(key));

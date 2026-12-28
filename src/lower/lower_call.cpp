@@ -289,151 +289,75 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
 
     Value calleeVal;
     Value thisArgVal;
-    // `super.m(...)` is the one call whose callee and receiver come from
-    // different objects: the function is found on the PARENT prototype, and it
-    // runs on the current receiver.
-    if (const auto* superMem = ast::exactAs<const ast::SuperMember*>(call->callee.get())) {
-        auto fnVal = lowerSuperMember(superMem, ilFn);
-        if (!fnVal) return std::nullopt;
-        auto thisVal = lowerThisValue(call->span, ilFn);
-        if (!thisVal) return std::nullopt;
-        calleeVal = boxValueIfNeeded(*fnVal, ilFn);
-        thisArgVal = boxValueIfNeeded(*thisVal, ilFn);
-    } else if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get())) {
-        // The callee is itself a chain link, so its base continues the spine
-        // and its own `?.` short-circuits the whole chain — and the RECEIVER
-        // is still `mem->object`, which is what keeps `o.m?.()` calling `m`
-        // on `o` rather than on undefined.
+    if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get());
+        mem != nullptr && !mem->isPrivate && !call->optional &&
+        !(mem->parenthesized && ast::containsOptionalLink(*mem))) {
+        // `o.m(...)`: the read of the method and the call of it are one
+        // instruction, which has a cache of its own.
         auto objVal = lowerChainBase(*mem->object, ilFn, onSpine);
         if (!objVal) return std::nullopt;
         thisArgVal = boxValueIfNeeded(*objVal, ilFn);
         if (mem->optional) emitChainShortCircuit(thisArgVal, ilFn);
+        uint32_t keyIdx = getKeyConstantIndex(mem->property);
+        uint32_t icIdx = icSiteCounter_++;
 
-        // `o.#m(...)` — the same rule 13.3.6.1 gives `o.m(...)`: the base is
-        // evaluated once and is the receiver. What differs is only where the
-        // callee is found.
-        if (mem->isPrivate) {
-            auto fnVal = lowerPrivateRead(*mem, thisArgVal, ilFn);
-            if (!fnVal) return std::nullopt;
-            calleeVal = boxValueIfNeeded(*fnVal, ilFn);
-        } else if (call->optional) {
-            uint32_t keyIdx = getKeyConstantIndex(mem->property);
-            uint32_t icIdx = icSiteCounter_++;
+        il::ValueId callRes = ilFn.valueCount++;
+        il::Instruction inst;
+        inst.keyIndex = keyIdx;
+        inst.icIndex = icIdx;
+        inst.span = nameSpan(*mem);
+        inst.type = il::Type::Dynamic;
+        inst.result = callRes;
 
-            il::ValueId getRes = ilFn.valueCount++;
-            il::Instruction inst;
-            inst.op = il::Op::PropGet;
-            inst.type = il::Type::Dynamic;
-            inst.result = getRes;
-            inst.operands = {thisArgVal.id};
-            inst.keyIndex = keyIdx;
-            inst.icIndex = icIdx;
-            inst.span = nameSpan(*mem);
-            emitInst(ilFn, inst);
-            calleeVal = Value{getRes, il::Type::Dynamic};
-        } else {
-            // Direct method call IC path:
-            uint32_t keyIdx = getKeyConstantIndex(mem->property);
-            uint32_t icIdx = icSiteCounter_++;
-
-            il::ValueId callRes = ilFn.valueCount++;
-            il::Instruction inst;
-            inst.keyIndex = keyIdx;
-            inst.icIndex = icIdx;
-            inst.span = nameSpan(*mem);
-            inst.type = il::Type::Dynamic;
-            inst.result = callRes;
-
-            // `f.apply(t, arguments)` in a counted function: the values
-            // the parameters arrived with, when the wrapper passed the count.
-            if (!spreadArgs && mem->property == "apply" && call->args.size() == 2 &&
-                ilFn.params.size() - ilFn.firstSourceParam() <= 16) {
-                if (const std::optional<Value> args = countedArguments(*call->args[1], ilFn)) {
-                    return lowerForwardedApply(thisArgVal, *call->args[0], *args, inst, ilFn);
-                }
+        // `f.apply(t, arguments)` in a counted function: the values
+        // the parameters arrived with, when the wrapper passed the count.
+        if (!spreadArgs && mem->property == "apply" && call->args.size() == 2 &&
+            ilFn.params.size() - ilFn.firstSourceParam() <= 16) {
+            if (const std::optional<Value> args = countedArguments(*call->args[1], ilFn)) {
+                return lowerForwardedApply(thisArgVal, *call->args[0], *args, inst, ilFn);
             }
-            if (spreadArgs) {
-                auto argsArr = lowerListToArray(call->args, ilFn);
-                if (!argsArr) return std::nullopt;
-                inst.op = il::Op::MethodCallSpread;
-                inst.operands = {thisArgVal.id, argsArr->id};
-            } else {
-                std::vector<il::ValueId> argVals;
-                argVals.push_back(thisArgVal.id);
-                for (const auto& argPtr : call->args) {
-                    auto argVal = lowerExpr(*argPtr, ilFn);
-                    if (!argVal) return std::nullopt;
-                    auto argBoxed = boxValueIfNeeded(*argVal, ilFn);
-                    argVals.push_back(argBoxed.id);
-                }
-                // `Math.min(a, b, c)` is min(min(a, b), c): the arguments are
-                // there already, they become Numbers in the same order, and
-                // which of them is least (NaN, -0) does not hang on how they
-                // are paired. Two at a time is what the machine has.
-                if (argVals.size() > 3 && argVals.size() <= 9 && (mem->property == "min" || mem->property == "max") &&
-                    isPinnedGlobal(*mem->object, "Math")) {
-                    for (size_t k = 2; k + 1 < argVals.size(); ++k) {
-                        il::Instruction pair = inst;
-                        pair.op = il::Op::MethodCall;
-                        pair.icIndex = icSiteCounter_++;
-                        pair.result = ilFn.valueCount++;
-                        pair.operands = {argVals[0], argVals[1], argVals[k]};
-                        argVals[1] = pair.result;
-                        emitInst(ilFn, pair);
-                    }
-                    argVals = {argVals[0], argVals[1], argVals.back()};
-                }
-                inst.op = il::Op::MethodCall;
-                inst.operands = std::move(argVals);
-            }
-            emitInst(ilFn, inst);
-            return Value{callRes, il::Type::Dynamic};
         }
-    } else if (const auto* idx = ast::exactAs<const ast::IndexAccess*>(call->callee.get())) {
-        // `o[k](...)` — the same rule as `o.m(...)`: 13.3.6.1 evaluates the
-        // MemberExpression once and passes its BASE as the this value. Read
-        // through `emitIndexRead` so the base is lowered once; reaching for
-        // `lowerIndexAccess` here would evaluate `o` twice, and passing no
-        // receiver at all (which is what this branch used to fall through to)
-        // made `v[Symbol.iterator]()` run with `this` undefined.
-        auto objVal = lowerChainBase(*idx->object, ilFn, onSpine);
-        if (!objVal) return std::nullopt;
-        thisArgVal = boxValueIfNeeded(*objVal, ilFn);
-        if (idx->optional) emitChainShortCircuit(thisArgVal, ilFn);
-        auto fnVal = emitIndexRead(*idx, thisArgVal, ilFn);
-        if (!fnVal) return std::nullopt;
-        calleeVal = boxValueIfNeeded(*fnVal, ilFn);
-    } else if (ast::exactAs<const ast::Ident*>(call->callee.get()) != nullptr) {
-        auto cVal = lowerChainBase(*call->callee, ilFn, onSpine);
-        if (!cVal) return std::nullopt;
-        calleeVal = boxValueIfNeeded(*cVal, ilFn);
-
-        il::ValueId undefRes = ilFn.valueCount++;
-        il::Instruction undefInst;
-        undefInst.op = il::Op::ConstUndefined;
-        undefInst.type = il::Type::Dynamic;
-        undefInst.result = undefRes;
-        emitInst(ilFn, undefInst);
-        thisArgVal = Value{undefRes, il::Type::Dynamic};
-    } else {
-        auto cVal = lowerChainBase(*call->callee, ilFn, onSpine);
-        if (!cVal) return std::nullopt;
-        calleeVal = boxValueIfNeeded(*cVal, ilFn);
-
-        // No receiver: `f()` is a call with no base, so 13.3.6.1 passes
-        // `undefined` as the this value. bronze has no global object to
-        // substitute for it in sloppy mode, so `undefined` is its one answer in
-        // every mode — which is also the strict one. It used to pass a boxed
-        // ZERO here, so `const g = o.m; g()` ran with `this === 0` while the
-        // direct-call path in the same program ran with `this` undefined.
-        il::ValueId undefRes = ilFn.valueCount++;
-        il::Instruction undefInst;
-        undefInst.op = il::Op::ConstUndefined;
-        undefInst.type = il::Type::Dynamic;
-        undefInst.result = undefRes;
-        emitInst(ilFn, undefInst);
-        thisArgVal = Value{undefRes, il::Type::Dynamic};
+        if (spreadArgs) {
+            auto argsArr = lowerListToArray(call->args, ilFn);
+            if (!argsArr) return std::nullopt;
+            inst.op = il::Op::MethodCallSpread;
+            inst.operands = {thisArgVal.id, argsArr->id};
+        } else {
+            std::vector<il::ValueId> argVals;
+            argVals.push_back(thisArgVal.id);
+            for (const auto& argPtr : call->args) {
+                auto argVal = lowerExpr(*argPtr, ilFn);
+                if (!argVal) return std::nullopt;
+                auto argBoxed = boxValueIfNeeded(*argVal, ilFn);
+                argVals.push_back(argBoxed.id);
+            }
+            // `Math.min(a, b, c)` is min(min(a, b), c): the arguments are
+            // there already, they become Numbers in the same order, and
+            // which of them is least (NaN, -0) does not hang on how they
+            // are paired. Two at a time is what the machine has.
+            if (argVals.size() > 3 && argVals.size() <= 9 && (mem->property == "min" || mem->property == "max") &&
+                isPinnedGlobal(*mem->object, "Math")) {
+                for (size_t k = 2; k + 1 < argVals.size(); ++k) {
+                    il::Instruction pair = inst;
+                    pair.op = il::Op::MethodCall;
+                    pair.icIndex = icSiteCounter_++;
+                    pair.result = ilFn.valueCount++;
+                    pair.operands = {argVals[0], argVals[1], argVals[k]};
+                    argVals[1] = pair.result;
+                    emitInst(ilFn, pair);
+                }
+                argVals = {argVals[0], argVals[1], argVals.back()};
+            }
+            inst.op = il::Op::MethodCall;
+            inst.operands = std::move(argVals);
+        }
+        emitInst(ilFn, inst);
+        return Value{callRes, il::Type::Dynamic};
     }
+    const auto parts = lowerCallee(*call->callee, ilFn, onSpine);
+    if (!parts) return std::nullopt;
+    calleeVal = parts->fn;
+    thisArgVal = parts->receiver;
 
     // `f?.()` — the CALLEE is what may be nullish here, and the check comes
     // after the receiver has been read but before a single argument is

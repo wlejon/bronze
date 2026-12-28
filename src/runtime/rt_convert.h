@@ -96,6 +96,8 @@ Value rtToPrimitive(Rooted<Value>& input, ToPrimitiveHint hint);
 Value rtOrdinaryToPrimitive(Rooted<Value>& input, ToPrimitiveHint hint);
 Value rtToStringValue(Rooted<Value>& v);
 Value rtToPropertyKey(Rooted<Value>& key);
+// What the entry points run it on before any fast path.
+inline bool rtKeyNeedsConversion(Value key) { return key.isObject() || key.isBigInt(); }
 
 // Drops the per-thread small-integer strings (rt_convert.cpp) when the arena
 // that holds them goes.

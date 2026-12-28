@@ -136,18 +136,18 @@ bool rtOrdinaryHasInstance(Value ctor, Value obj) {
         protoRoot.set(rtObjectPrototype());
     } else {
         if (!rtIsCallableValue(ctorRoot.get())) return false;
-        // An array is an Array and a function a Function. Any other object
-        // may still inherit from one (`Object.create([])`, an object whose
+        // An array at the bare shape has the prototype it was made with. Any
+        // other object, a function and an array of another prototype included,
+        // may inherit from anything (`Object.create([])`, an object whose
         // chain holds a function: rt_exotic_link.cpp), so it walks its chain
         // for the intrinsic prototype below.
         if (rtIsArrayConstructor(ctorRoot.get())) {
-            if (objRoot.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array) return true;
+            if (isBareArray(objRoot.get().asObject<HeapObjectHeader>())) return true;
             protoRoot.set(rtArrayPrototypeObject());
         } else if (rtIsFunctionConstructor(ctorRoot.get())) {
             // The byte-store family and a RegExp need no arm: each carries a
             // shape, so the chain walk below answers `instanceof` for the
             // intrinsic constructors and a subclass alike (7.3.22 step 4).
-            if (objRoot.get().asObject<HeapObjectHeader>()->flags == HeapKind::Function) return true;
             protoRoot.set(rtFunctionPrototypeObject());
         } else if (ctorRoot.get().asObject<HeapObjectHeader>()->flags == HeapKind::Proxy) {
             // 7.3.22 step 3: `Get(C, "prototype")` — through the proxy's own
@@ -166,35 +166,6 @@ bool rtOrdinaryHasInstance(Value ctor, Value obj) {
                 rtThrowTypeError("Function has non-object prototype in instanceof check");
                 return false;
             }
-        }
-    }
-
-    const uint16_t objKind = objRoot.get().asObject<HeapObjectHeader>()->flags;
-    if (!HeapKind::shapeNamesPrototype(objKind) && objKind != HeapKind::Proxy) {
-        if (protoRoot.get().rawBits() == rtObjectPrototype().rawBits()) {
-            return true;
-        }
-        if (objRoot.get().asObject<HeapObjectHeader>()->flags == HeapKind::Function &&
-            protoRoot.get().rawBits() == rtFunctionPrototypeObject().rawBits()) {
-            return true;
-        }
-        // A function's is what its [[GetPrototypeOf]] says (a class's parent,
-        // what Object.setPrototypeOf gave it): the walk below.
-        if (objKind != HeapKind::Function) {
-            // A SUBCLASS instance of an exotic kind does have a chain, at its
-            // shape's root (runtime/native_base.h) — so `sub instanceof
-            // MySubArray` walks it here rather than answering the false that every
-            // other exotic receiver gets. An instance that is not a subclass has
-            // no such root and falls straight through, unchanged.
-            Rooted<Value> chain{rtExoticSubclassPrototype(objRoot.get())};
-            for (uint32_t depth = 0;
-                 chain.get().isObject() && depth < ObjectHeader::kMaxPrototypeDepth; ++depth) {
-                if (protoRoot.get().rawBits() == chain.get().rawBits()) return true;
-                ObjectHeader* next = chain.get().asObject<ObjectHeader>()->protoAncestor(1);
-                if (!next) break;
-                chain.set(Value::fromObject(next));
-            }
-            return false;  // arrays, typed arrays
         }
     }
 

@@ -176,13 +176,18 @@ SetRefusal rtLinkSet(Rooted<Value>& link, Rooted<Value>& key, Rooted<Value>& val
             return ok ? SetRefusal::None : SetRefusal::TrapRefused;
         }
         if (typedArrayNumericKey(holder.get(), key.get())) {
-            // 10.4.5.5 step 1.b.ii: an invalid index is a successful no-op; a
-            // valid one is a writable data property, so the write lands on
-            // the receiver.
             uint32_t index = 0;
             const bool valid = rtValueToElementIndex(key.get(), index) &&
                                index < holder.get().asObject<TypedArrayHeader>()->length;
-            if (valid) addOwn = true;
+            if (holder.get().rawBits() == receiver.get().rawBits()) {
+                // 10.4.5.5 step 1.b.i: the view itself is written to, and the
+                // value converted, whether or not it has the index.
+                rtTypedArraySetElement(holder, valid ? index : kNoTypedArrayIndex, val.get());
+                return SetRefusal::None;
+            }
+            // Step 1.b.ii: an invalid index is a successful no-op; a valid one
+            // is a writable data property, so the write lands on the receiver.
+            addOwn = valid;
             return SetRefusal::None;
         }
         OwnPropertyDetail own;

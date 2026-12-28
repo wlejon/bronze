@@ -345,6 +345,7 @@ bool is_ops_il_op(BronzeOp op) {
         case BronzeOp::ToInt32:
         case BronzeOp::ToNumeric:
         case BronzeOp::NumericStep:
+        case BronzeOp::ToPropertyKey:
         case BronzeOp::RelLt:
         case BronzeOp::RelLe:
         case BronzeOp::RelGt:
@@ -618,6 +619,14 @@ bool lower_ops_instruction(
                 res_val = lower_dynamic_to_numeric(lowering->prop_lowering(), b,
                                                    lowering->ensure_type(op0, Type::i64(), b));
             }
+            return true;
+        }
+        case BronzeOp::ToPropertyKey: {
+            Value* base = get_opd(0);
+            Value* key = get_opd(1);
+            if (!base || !key) return false;
+            res_val = lower_reference_key(lowering->prop_lowering(), b, lowering->ensure_type(base, Type::i64(), b),
+                                          lowering->ensure_type(key, Type::i64(), b));
             return true;
         }
         case BronzeOp::NumericStep: {

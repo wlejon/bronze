@@ -734,11 +734,12 @@ void copyOwnEnumerable(Rooted<Value>& target, Rooted<Value>& src, CopyWrite mode
         }
         return;
     }
-    // Any other object kind whose own keys are not in a shape (an iterator, a
-    // generator): 7.3.25 as written, over the object's own internal methods —
+    // Any other object whose own keys are not all in a shape (an iterator, a
+    // generator, a String wrapper): 7.3.25 as written, over its internal methods —
     // its [[OwnPropertyKeys]] (both halves, Reflect.ownKeys's order), each
     // key's own descriptor for enumerability, and [[Get]].
-    if (!HeapKind::shapeNamesPrototype(srcVal.asObject<HeapObjectHeader>()->flags)) {
+    if (!HeapKind::shapeNamesPrototype(srcVal.asObject<HeapObjectHeader>()->flags) ||
+        (srcVal.asObject<HeapObjectHeader>()->flags == HeapKind::Plain && rtAnswersOffShape(srcVal))) {
         const uint64_t call[1] = {src.get().rawBits()};
         Rooted<Value> names{Value(rtObjectGetOwnPropertyNames(0, 0, 1, call))};
         const uint64_t symCall[1] = {src.get().rawBits()};
@@ -783,13 +784,6 @@ void copyOwnEnumerable(Rooted<Value>& target, Rooted<Value>& src, CopyWrite mode
     // OwnPropertyKeys, not the string half of it, so `{ ...o }` and
     // `Object.assign` carry a symbol-keyed property across. That is the one
     // enumeration in the language that does.
-    //
-    // A String exotic object reaches here as an ordinary plain object, and its
-    // synthesised index properties are NOT among the keys below — 10.4.3.3
-    // puts them ahead of the shape's and bronze answers them on the property
-    // path alone, which is the gap `cases/blocked/string_object_own_keys.js`
-    // is waiting on. So `{ ...new String("ab") }` is `{}` where `{ ..."ab" }`
-    // is two properties; closing it is that case's work and not this one's.
     for (PropertyKey name : rtOwnKeysOrdered(src.get().asObject<ObjectHeader>())) {
         // A symbol is never an own key of a String exotic object (10.4.3.3
         // reports the indices and `length`), so only a string key can collide.
@@ -825,11 +819,8 @@ uint64_t bronze_object_rest(uint64_t srcBits, uint64_t excludedBits) {
     // `{ [1]: v, ...rest }` exclude the properties "0" and "1" the reads took.
     // The pattern's read already converted for itself; the array holds the
     // key as the pattern wrote it, so the conversion is repeated here once
-    // per entry, ahead of the key walk. For a number, a boolean or a string
-    // that is the same pure ToString the read did. For an OBJECT it runs its
-    // `toString` a second time — a deviation the lowering cannot avoid
-    // without a ToPropertyKey op of its own, and `{ [obj]: v, ...rest }` is
-    // the only spelling that sees it.
+    // per entry, ahead of the key walk: a string for a Number or a boolean. An
+    // object was made a key where the pattern evaluated it.
     if (isArray(excluded.get())) {
         for (uint32_t i = 0;; ++i) {
             // Re-read per entry: the conversion below can allocate, and a
@@ -838,12 +829,7 @@ uint64_t bronze_object_rest(uint64_t srcBits, uint64_t excludedBits) {
             if (i >= keys->length) break;
             const Value rawKey = keys->getElem(i);
             if (rawKey.isString() || rawKey.isSymbol()) continue;
-            Rooted<Value> k{rawKey};
-            // Step 1 (ToPrimitive) for an object, then step 2's ToString for
-            // whatever primitive is left — two helpers because the first runs
-            // user code and the second only allocates.
-            Rooted<Value> prim{rtToPropertyKey(k)};
-            const Value asKey = prim.get().isSymbol() ? prim.get() : rtElemKeyAsString(prim.get());
+            const Value asKey = rtPropertyKeyValue(rawKey);
             excluded.get().asObject<ArrayHeader>()->setElem(rtHeap(), i, asKey);
         }
     }

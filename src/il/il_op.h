@@ -55,6 +55,11 @@ enum class Op : uint8_t {
     // that would be right for both types — a Number 1 against a BigInt is the
     // mixing TypeError.
     NumericStep,// a: dynamic = numeric.step b, <+1|-1>
+    // The key of a property that is read and then written (`o[k] += v`): c as
+    // the property key GetValue makes of it (6.2.5.5), once. An object is
+    // converted, which runs its code, after a null or undefined base b throws;
+    // a value of any other type is itself.
+    ToPropertyKey, // a: dynamic = to.property_key b, c
     ToInt32,    // a: i32 = to.int32 b        (b: f64, bool or dynamic)
     BitAnd,     // a: f64 = and b, c
     BitOr,

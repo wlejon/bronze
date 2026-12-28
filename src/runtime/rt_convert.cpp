@@ -223,12 +223,14 @@ Value rtToStringValue(Rooted<Value>& v) {
 // running ToString on one is the TypeError that would turn `o[sym]` into a
 // throw. That exception is why this is not simply `rtToStringValue`.
 //
-// A value that is not an object is handed back UNTOUCHED rather than
+// Any other value but a BigInt is handed back UNTOUCHED rather than
 // stringified here, so `a[0]` still reaches the element fast paths with a
 // number in hand. The conversion those paths need is `rtElemKeyAsString`
 // (rt_key.cpp), which is the rest of step 2 for the primitives; this function's
 // whole job is to make sure an object never gets that far.
 Value rtToPropertyKey(Rooted<Value>& key) {
+    // A BigInt as its digits here: no element path is written for one.
+    if (key.get().isBigInt()) return valueToString(key.get());
     if (!key.get().isObject()) return key.get();
     Rooted<Value> prim{rtToPrimitive(key, ToPrimitiveHint::String)};
     if (prim.get().isSymbol()) return prim.get();
@@ -750,4 +752,14 @@ Value rtPrimitiveToString(Value v) { return valueToString(v); }
 extern "C" uint64_t bronze_to_property_key(uint64_t keyBits) {
     bronze::Rooted<bronze::Value> key{bronze::Value(keyBits)};
     return bronze::runtime::rtToPropertyKey(key).rawBits();
+}
+
+extern "C" uint64_t bronze_reference_key(uint64_t baseBits, uint64_t keyBits) {
+    const bronze::Value base(baseBits);
+    if (base.isNull() || base.isUndefined()) {
+        return bronze::runtime::rtThrowTypeError(base.isNull() ? "Cannot read properties of null"
+                                                               : "Cannot read properties of undefined")
+            .rawBits();
+    }
+    return bronze_to_property_key(keyBits);
 }

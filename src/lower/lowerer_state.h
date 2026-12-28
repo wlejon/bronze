@@ -213,24 +213,17 @@ struct PatternTarget {
     bool isVar = false;
 };
 
-// A property reference used as a destructuring target, held open across the
-// element read. 13.15.5.2 evaluates the reference BEFORE the source element
-// it will receive, so `[o[i()]] = xs` calls `i` before the iterator steps —
-// which means the base and the key have to be lowered at one point and the
-// store emitted at another.
-struct PatternRef {
-    LowererValue object{il::kNoValue, il::Type::Dynamic};
-    // Exactly one of these: a constant key index, or a computed key value.
-    uint32_t keyIndex = 0;
-    bool hasKeyIndex = false;
-    LowererValue index{il::kNoValue, il::Type::Dynamic};
-    // `({ a: this.#x } = v)` — a PRIVATE member as the target. Not a key of
-    // any kind: the store is a private-element write, so the node that
-    // names the element is carried here and `keyIndex` means nothing. Held
-    // as a pointer to the AST rather than a resolved element because the
-    // kind dispatch (field / method / accessor) belongs to one place, and
-    // that place is `lowerPrivateWrite`.
-    const ast::MemberAccess* privateTarget = nullptr;
+// A property as the target of a read, a write or both (lower_reference.cpp).
+struct PropertyReference {
+    enum class Kind { Named, Keyed, SuperNamed, SuperKeyed, Private };
+    Kind kind = Kind::Named;
+    LowererValue base{il::kNoValue, il::Type::Dynamic};      // for `super`, the home object's prototype
+    LowererValue key{il::kNoValue, il::Type::Dynamic};       // Keyed, SuperKeyed
+    LowererValue receiver{il::kNoValue, il::Type::Dynamic};  // SuperNamed, SuperKeyed: `this`
+    uint32_t keyIndex = 0;                                   // Named, SuperNamed
+    // `o.#x` is not a property: the write is a private element's, and which
+    // kind of element the name is, is `lowerPrivateWrite`'s to ask.
+    const ast::MemberAccess* privateMember = nullptr;
 };
 
 // How one private name is stored, which is fixed by its declaration and so

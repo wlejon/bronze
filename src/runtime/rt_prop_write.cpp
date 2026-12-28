@@ -470,7 +470,7 @@ void bronze_super_elem_set(uint64_t protoBits, uint64_t keyBits, uint64_t thisBi
     Rooted<Value> receiver{Value(thisBits)};
     Rooted<Value> val{Value(valBits)};
 
-    keyRoot.set(rtToPropertyKey(keyRoot));
+    keyRoot.set(rtPropertyKeyValue(keyRoot.get()));
 
     const SetRefusal refusal = rtOrdinarySetWithReceiver(protoRoot, keyRoot, val, receiver);
     std::string keyStr = keyRoot.get().isString()

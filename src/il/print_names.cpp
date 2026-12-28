@@ -38,6 +38,7 @@ const char* opName(Op op) {
         case Op::Pow: return "pow";
         case Op::ToNumeric: return "to.numeric";
         case Op::NumericStep: return "numeric.step";
+        case Op::ToPropertyKey: return "to.property_key";
         case Op::ToInt32: return "to.int32";
         case Op::BitAnd: return "and";
         case Op::BitOr: return "or";

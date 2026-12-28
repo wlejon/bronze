@@ -41,7 +41,7 @@ public:
     using CoroContext = lower::CoroContext;
     using LoopParam = lower::LoopParam;
     using PatternTarget = lower::PatternTarget;
-    using PatternRef = lower::PatternRef;
+    using PropertyReference = lower::PropertyReference;
     using PrivateKind = lower::PrivateKind;
     using PrivateElement = lower::PrivateElement;
     using ChainExit = lower::ChainExit;
@@ -323,6 +323,13 @@ private:
     bool findStableFunctionSlot(const std::string& name, size_t& scopeIndex, uint32_t& slot) const;
     bool findStableFunctionCallee(const std::string& name, uint32_t& envHops,
                                   uint32_t& fnIndex) const;
+    // --- lower_callee.cpp ---
+    struct CalleeAndReceiver {
+        Value fn{il::kNoValue, il::Type::Dynamic};
+        Value receiver{il::kNoValue, il::Type::Dynamic};
+    };
+    std::optional<CalleeAndReceiver> lowerCallee(const ast::Expr& callee, il::Function& ilFn, bool onSpine);
+    std::optional<CalleeAndReceiver> lowerCalleeParts(const ast::Expr& callee, il::Function& ilFn, bool onSpine);
     std::optional<Value> lowerDirectCall(const ast::Call* call, uint32_t calleeIdx,
                                          il::ValueId envBase, uint32_t envHops,
                                          il::Function& ilFn);
@@ -362,8 +369,7 @@ private:
                             const PatternTarget& target, il::Function& ilFn);
     bool bindPatternName(const std::string& name, Value value, const PatternTarget& target,
                          Span span, il::Function& ilFn);
-    std::optional<PatternRef> evalPatternRef(const ast::Expr& target, il::Function& ilFn);
-    bool storePatternRef(const PatternRef& ref, Value value, il::Function& ilFn);
+    std::optional<PropertyReference> lowerPatternReference(const ast::Expr& target, il::Function& ilFn);
     std::optional<Value> emitDefaultIfUndefined(Value current, const ast::Expr& defaultExpr,
                                                 const std::string& bindingName,
                                                 il::Function& ilFn);
@@ -432,9 +438,6 @@ private:
                                           il::Function& ilFn);
     bool lowerPrivateWrite(const ast::MemberAccess& mem, Value objBoxed, Value valBoxed,
                            il::Function& ilFn);
-    std::optional<Value> lowerPrivateAssignment(const ast::Binary* bin, il::Function& ilFn);
-    std::optional<Value> lowerPrivateUpdate(const ast::MemberAccess& mem, ast::UnaryOp op,
-                                            il::Function& ilFn);
     std::optional<Value> lowerPrivateIn(const ast::Expr& nameExpr, const ast::Expr& objExpr,
                                         il::Function& ilFn);
     Value emitPrivateMisuse(const std::string& name, int32_t code, il::Function& ilFn);
@@ -568,8 +571,9 @@ private:
 
     // --- lower_expr_chain.cpp: optional chains ---
     std::optional<Value> lowerOptionalChain(const ast::Expr& expr, il::Function& ilFn);
+    // `carried`: a second value the chain hands on (undefined where it stopped).
     std::optional<Value> lowerChainJoin(const std::function<std::optional<Value>()>& body,
-                                        ChainMiss miss, il::Function& ilFn);
+                                        ChainMiss miss, il::Function& ilFn, Value* carried = nullptr);
     std::optional<Value> lowerChainBase(const ast::Expr& base, il::Function& ilFn, bool onSpine);
     void emitChainShortCircuit(Value base, il::Function& ilFn);
     std::vector<ChainExit> chainExits_;
@@ -579,12 +583,18 @@ private:
     std::optional<Value> lowerExpr(const ast::Expr& expr, il::Function& ilFn);
     std::optional<Value> lowerAssignment(const ast::Binary* bin, il::Function& ilFn);
 
+    // --- lower_reference.cpp: a property that is read, written or both ---
+    std::optional<PropertyReference> lowerPropertyReference(const ast::Expr& target, bool again, bool& known,
+                                                            il::Function& ilFn);
+    Value emitReferenceKey(Value base, Value key, il::Function& ilFn);
+    std::optional<Value> readReference(const PropertyReference& ref, il::Function& ilFn);
+    bool writeReference(const PropertyReference& ref, Value stored, il::Function& ilFn);
+    std::optional<Value> emitLogicalAssign(ast::BinaryOp op, Value current,
+                                           const std::function<std::optional<Value>()>& assign,
+                                           il::Function& ilFn);
+
     // --- lower_update.cpp: updates (++ / --) ---
     std::optional<Value> lowerUpdate(const ast::Unary& un, il::Function& ilFn);
-    std::optional<Value> lowerMemberUpdate(const ast::MemberAccess& mem, ast::UnaryOp op,
-                                           il::Function& ilFn);
-    std::optional<Value> lowerIndexUpdate(const ast::IndexAccess& idx, ast::UnaryOp op,
-                                          il::Function& ilFn);
     Value emitUpdateOld(Value oldVal, il::Function& ilFn);
     Value emitUpdateStep(Value oldNumeric, ast::UnaryOp op, il::Function& ilFn);
 

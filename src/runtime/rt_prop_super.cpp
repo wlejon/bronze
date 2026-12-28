@@ -124,6 +124,12 @@ uint64_t bronze_super_get(uint64_t protoBits, uint32_t keyIndex, uint64_t thisBi
         .rawBits();
 }
 
+uint64_t bronze_delete_super(uint64_t protoBits) {
+    recordHelperCall("bronze_delete_super");
+    (void)protoBits;
+    return rtThrowReferenceError("Unsupported reference to 'super'").rawBits();
+}
+
 uint64_t bronze_super_elem_get(uint64_t protoBits, uint64_t keyBits, uint64_t thisBits) {
     Value protoVal(protoBits);
     if (protoVal.isNull() || protoVal.isUndefined()) {
@@ -135,7 +141,8 @@ uint64_t bronze_super_elem_get(uint64_t protoBits, uint64_t keyBits, uint64_t th
     Rooted<Value> keyRoot{Value(keyBits)};
     Rooted<Value> receiver{Value(thisBits)};
 
-    keyRoot.set(rtToPropertyKey(keyRoot));
+    // A string or a symbol: the walks below take a key, not a Number or a boolean.
+    keyRoot.set(rtPropertyKeyValue(keyRoot.get()));
 
     if (protoVal.isObject() && protoVal.asObject<HeapObjectHeader>()->flags == HeapKind::Proxy) {
         return rtProxyGet(protoRoot.get(), keyRoot.get(), receiver.get()).rawBits();

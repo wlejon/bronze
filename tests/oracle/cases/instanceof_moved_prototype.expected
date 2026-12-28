@@ -1,0 +1,17 @@
+fn true,true,true,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+arrow true,true,true,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+cls true,true,true,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+sub true,true,true,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+arr true,true,false,true,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+obj true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+map true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+view true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+date true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+str true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+re true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+px true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+bound true,true,true,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+prom true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+err true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+bi true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false
+ab true,true,false,false,false,false,false,false,false,,true,true,false,false,true,true,true,true,false,false

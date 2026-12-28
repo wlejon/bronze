@@ -391,6 +391,8 @@ static bool applyArrayDescriptor(Rooted<Value>& self, PropertyKey name,
     }
 
     if (isLength) {
+        // The value is made a length, or a RangeError, before the rest is checked.
+        if (d.hasValue) value.set(Value::fromDouble(static_cast<double>(rtArrayLengthFrom(value.get()))));
         if (accessor || (d.hasConfigurable && d.wantConfigurable) ||
             (d.hasEnumerable && d.wantEnumerable)) {
             return refuseDefine(throwOnRefusal, "Cannot redefine property: length");

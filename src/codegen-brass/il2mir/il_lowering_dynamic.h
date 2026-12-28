@@ -35,6 +35,7 @@ Value* lower_dynamic_relational(PropertyLoweringHelper& prop, Builder& b, Bronze
 Value* lower_dynamic_loose_eq(PropertyLoweringHelper& prop, Builder& b, Value* op0, Value* op1);
 Value* lower_numeric_step(PropertyLoweringHelper& prop, Builder& b, Value* op0, int delta);
 Value* lower_dynamic_to_numeric(PropertyLoweringHelper& prop, Builder& b, Value* op0);
+Value* lower_reference_key(PropertyLoweringHelper& prop, Builder& b, Value* base, Value* key);
 // `arms`: the instruction's slow arm (il_property.h slow_branch), the
 // helper's call here and in lower_dynamic_truthy.
 Value* lower_dynamic_strict_eq(Builder& b, Value* op0, Value* op1, PropertyLoweringHelper* arms = nullptr);

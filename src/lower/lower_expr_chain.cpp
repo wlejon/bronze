@@ -54,7 +54,8 @@ void Lowerer::emitChainShortCircuit(Value base, il::Function& ilFn) {
 
 std::optional<Lowerer::Value> Lowerer::lowerChainBase(const ast::Expr& base, il::Function& ilFn,
                                                       bool onSpine) {
-    spinePos_ = onSpine;
+    // Parentheses end a chain: `(a?.b).c?.d` reads `.c` of undefined.
+    spinePos_ = onSpine && !base.parenthesized;
     auto val = lowerExpr(base, ilFn);
     spinePos_ = false;
     return val;
@@ -76,7 +77,7 @@ std::optional<Lowerer::Value> Lowerer::lowerOptionalChain(const ast::Expr& expr,
 // chain read, and a `delete` whose operand is one — which differ only in
 // what the short-circuit edges carry.
 std::optional<Lowerer::Value> Lowerer::lowerChainJoin(
-    const std::function<std::optional<Value>()>& body, ChainMiss miss, il::Function& ilFn) {
+    const std::function<std::optional<Value>()>& body, ChainMiss miss, il::Function& ilFn, Value* carried) {
     // A chain nested inside another — `a?.b(c?.d)` — is lowered to completion
     // with its own edge list, so the inner one's short circuit reaches the
     // inner join and not the outer.
@@ -104,6 +105,11 @@ std::optional<Lowerer::Value> Lowerer::lowerChainJoin(
     il::BlockId bJoin = createBlock(ilFn);
     il::ValueId resParam = ilFn.valueCount++;
     ilFn.blocks[bJoin].params.push_back({resParam, il::Type::Dynamic});
+    const Value carriedOut = carried ? *carried : Value{};
+    if (carried) {
+        *carried = Value{ilFn.valueCount++, il::Type::Dynamic};
+        ilFn.blocks[bJoin].params.push_back({carried->id, il::Type::Dynamic});
+    }
 
     // A binding needs a join parameter when the edges do not all carry the same
     // value for it. Declaration order, like every other join: map iteration
@@ -151,6 +157,7 @@ std::optional<Lowerer::Value> Lowerer::lowerChainJoin(
         } else {
             args.push_back(emitConstUndefined(ilFn));
         }
+        if (carried) args.push_back(edge.result != il::kNoValue ? carriedOut.id : emitConstUndefined(ilFn));
         for (const auto& name : joinVars) {
             Value v{edge.state.at(name).valueId, edge.state.at(name).type};
             args.push_back(coerceToType(v, il::Type::Dynamic, ilFn).id);

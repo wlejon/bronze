@@ -737,49 +737,15 @@ std::optional<Lowerer::Value> Lowerer::lowerSuperLookupStart(const ast::SuperMem
     return Value{protoRes, il::Type::Dynamic};
 }
 
+// The receiver is `this`, not the prototype the lookup starts from (13.3.7.3).
+// Indistinguishable from an ordinary read for a method and not at all for an
+// accessor, which is why this is no plain `prop.get`.
 std::optional<Lowerer::Value> Lowerer::lowerSuperMember(const ast::SuperMember* sm,
                                                         il::Function& ilFn) {
-    // 13.3.7.1: the receiver binding is read first, and throws first.
-    if (!emitThisBindingCheck(sm, sm->span, ilFn)) return std::nullopt;
-    auto protoOpt = lowerSuperLookupStart(*sm, ilFn);
-    if (!protoOpt) return std::nullopt;
-    const Value protoVal = *protoOpt;
-
-    // The receiver is `this`, not the prototype the lookup starts from
-    // (13.3.7.3). Indistinguishable from an ordinary read for a method and not
-    // at all for an accessor, which is why this stopped being a plain
-    // `prop.get` when accessors landed.
-    auto thisVal = lowerThisValue(sm->span, ilFn);
-    if (!thisVal) return std::nullopt;
-
-    if (sm->propertyExpr != nullptr) {
-        auto keyOpt = lowerExpr(*sm->propertyExpr, ilFn);
-        if (!keyOpt) return std::nullopt;
-        auto keyBoxed = boxValueIfNeeded(*keyOpt, ilFn);
-
-        const uint32_t elemGetFnIdx = registerExternalFunction(
-            "bronze_super_elem_get", il::Type::Dynamic,
-            {il::Type::Dynamic, il::Type::Dynamic, il::Type::Dynamic});
-        il::ValueId res = ilFn.valueCount++;
-        il::Instruction inst;
-        inst.op = il::Op::Call;
-        inst.type = il::Type::Dynamic;
-        inst.result = res;
-        inst.operands = {protoVal.id, keyBoxed.id, boxValueIfNeeded(*thisVal, ilFn).id};
-        inst.calleeIndex = elemGetFnIdx;
-        emitInst(ilFn, inst);
-        return Value{res, il::Type::Dynamic};
-    }
-
-    il::ValueId res = ilFn.valueCount++;
-    il::Instruction inst;
-    inst.op = il::Op::SuperGet;
-    inst.type = il::Type::Dynamic;
-    inst.result = res;
-    inst.operands = {protoVal.id, boxValueIfNeeded(*thisVal, ilFn).id};
-    inst.keyIndex = getKeyConstantIndex(sm->property);
-    emitInst(ilFn, inst);
-    return Value{res, il::Type::Dynamic};
+    bool isProperty = false;
+    const auto ref = lowerPropertyReference(*sm, /*again=*/false, isProperty, ilFn);
+    if (!ref) return std::nullopt;
+    return readReference(*ref, ilFn);
 }
 
 // `super(...)` — the parent constructor, run on the receiver this

@@ -21,6 +21,7 @@
 //                    int32 (no NaN, no -0).
 //   to.numeric of a Number                     -> the operand itself (7.1.3
 //                    returns a Number unchanged).
+//   to.property_key of a value no Object can be -> the value.
 //   to.int32 (boxed) of a Number or Boolean    -> to.int32 of the typed value:
 //                    7.1.6 step 1 is ToNumber, a machine conversion there.
 //   strict.eq / loose.eq of two Numbers        -> cmp.eq (Number::equal is the
@@ -118,6 +119,23 @@ private:
         return v;
     }
     std::optional<BoxSource> source(ValueId v) const { return boxSource(fn_, defs_, v); }
+    // A value that is never an Object: a boxed typed one, or what an operator
+    // or a conversion gives.
+    bool isPrimitiveKey(ValueId v) const {
+        if (source(v)) return true;
+        const il::Instruction* d = defs_.defInst(fn_, v);
+        if (d == nullptr) return false;
+        switch (d->op) {
+            case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::Pow:
+            case Op::Neg: case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::BitNot:
+            case Op::Shl: case Op::Shr: case Op::UShr: case Op::ToNumeric: case Op::NumericStep:
+            case Op::ToPropertyKey: case Op::ToStr: case Op::TypeOf: case Op::ConcatEnd:
+            case Op::ConcatN: case Op::ConstBigInt: case Op::ConstNull: case Op::ConstUndefined:
+                return true;
+            default:
+                return false;
+        }
+    }
 
     void visit(BlockId b, size_t i);
     // The instruction at (b, i) computes `by`; it goes.
@@ -364,6 +382,12 @@ void BoxFolder::visit(BlockId b, size_t i) {
         case Op::ToNumeric:
             if (s && isNumeric(s->type) && inst.type == Type::Dynamic) {
                 replaceBy(b, i, inst.operands[0]);
+                ++ctx_.stats.conversionsFolded;
+            }
+            return;
+        case Op::ToPropertyKey:
+            if (inst.operands.size() == 2 && isPrimitiveKey(inst.operands[1])) {
+                replaceBy(b, i, inst.operands[1]);
                 ++ctx_.stats.conversionsFolded;
             }
             return;

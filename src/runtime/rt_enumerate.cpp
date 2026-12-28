@@ -558,6 +558,13 @@ uint64_t forInKeys(uint64_t objBits, bool& askEachKey) {
         // invalidate it; the source is rooted anyway, because the array of
         // digit strings is built one allocation at a time.
         Rooted<Value> src{v};
+        // A wrapper or a view below a proxy or an exotic link: the walk over
+        // internal methods takes the whole chain. (An array asks below.)
+        if (v.isObject() && HeapKind::shapeNamesPrototype(v.asObject<HeapObjectHeader>()->flags) &&
+            chainHasProxyLink(v.asObject<ObjectHeader>())) {
+            askEachKey = true;
+            return proxyChainForInKeys(v);
+        }
         // Which of the three this receiver is, asked once. An array is the only
         // one that can have a HOLE — an index a `delete` turned into one is no
         // longer an own property, so the enumeration skips it (14.7.5.6 visits

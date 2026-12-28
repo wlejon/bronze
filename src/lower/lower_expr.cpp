@@ -491,9 +491,8 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
 
         setCurrentBlock(bJoin);
 
-        auto tagVal = lowerExpr(*tagged->tag, ilFn);
-        if (!tagVal) return std::nullopt;
-        auto tagBoxed = boxValueIfNeeded(*tagVal, ilFn);
+        const auto tag = lowerCallee(*tagged->tag, ilFn, /*onSpine=*/false);
+        if (!tag) return std::nullopt;
 
         std::vector<il::ValueId> callArgs;
         callArgs.push_back(joinedId);
@@ -508,8 +507,8 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         // with sixteen or more `${}`s is past the fixed-operand helpers
         // (`kFixedArgOperandLimit`) and hands the tag an array instead.
         std::vector<il::ValueId> callOperands;
-        callOperands.push_back(tagBoxed.id);
-        callOperands.push_back(emitConstUndefined(ilFn));
+        callOperands.push_back(tag->fn.id);
+        callOperands.push_back(tag->receiver.id);
         const bool asArray = callArgs.size() > kFixedArgOperandLimit;
         if (asArray) {
             callOperands.push_back(emitValuesAsArray(callArgs, ilFn).id);

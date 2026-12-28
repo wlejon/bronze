@@ -150,20 +150,24 @@ bool rtArrayTruncateFast(Value arrVal, uint32_t keyIndex, Value newLenVal) {
     return true;
 }
 
+// 10.4.2.4 steps 3 to 5: ToUint32 and then ToNumber of the value, each of which
+// runs an object's conversion, must have the same mathematical value, or it was
+// never an array length. NaN, a negative, a fraction and 2^32 all fail this and
+// all get the RangeError the specification names, the one `new Array(x)` raises.
+uint32_t rtArrayLengthFrom(Value newLenVal) {
+    Rooted<Value> given{newLenVal};
+    double asUint32 = rtToNumber(given.get());
+    const double num = given.get().isObject() ? rtToNumber(given.get()) : asUint32;
+    asUint32 = std::isfinite(asUint32) ? std::fmod(std::trunc(asUint32), 4294967296.0) : 0.0;
+    if (asUint32 < 0.0) asUint32 += 4294967296.0;
+    if (asUint32 != num) rtThrowRangeError("Invalid array length");
+    return static_cast<uint32_t>(asUint32);
+}
+
 SetRefusal rtArraySetLength(Rooted<Value>& arr, Value newLenVal, bool define) {
     // 10.1.9.2 step 2.a: an assignment asks for writability before anything.
     if (!define && !rtArrayLengthWritable(arr.get())) return SetRefusal::NotWritable;
-    // 10.4.2.4 steps 3 and 4: ToUint32 and ToNumber of the value must have the
-    // same mathematical value, or it was never an array length. NaN, a
-    // negative, a fraction and 2^32 all fail this and all get the RangeError
-    // the specification names — the same one `new Array(x)` raises, because it
-    // is the same test.
-    const double num = rtToNumber(newLenVal);
-    if (!(num >= 0.0) || num > 4294967295.0 || std::floor(num) != num) {
-        rtThrowRangeError("Invalid array length");
-        return SetRefusal::None;
-    }
-    const auto newLen = static_cast<uint32_t>(num);
+    const uint32_t newLen = rtArrayLengthFrom(newLenVal);
     const uint32_t oldLen = arr.get().asObject<ArrayHeader>()->length;
     // 10.1.6.3 step 4: a definition restating the value of a non-writable
     // property succeeds.
