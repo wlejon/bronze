@@ -192,17 +192,6 @@ bool rtStaticsCacheable(Value fnVal, const ObjectHeader* self) noexcept;
 ObjectHeader* rtStaticsAncestor(ObjectHeader* fnObj, uint32_t depth,
                                 bool* crossedDictionary = nullptr);
 
-// A key some static on the function's statics chain holds (own, or up the
-// chain `rtStaticsAncestor` walks), read off its holder with `receiver` as
-// `this` for an accessor: true with the value in `out`. False when no link
-// holds it: the answer is then the function's header properties' or
-// %Function.prototype%'s, which the caller asks. The one walk for every read
-// that starts at a function: `ObjectHeader::getProp` stops at a function link
-// (its root names the statics chain, not the [[Prototype]]: heap.h
-// shapeNamesPrototype), so reading a function's statics through it alone
-// misses every inherited one.
-bool rtFunctionStaticsGet(Rooted<Value>& fn, Rooted<Value>& key, Rooted<Value>& receiver, Value& out);
-
 // Whether the function arms of the read paths (the read stub's, and
 // rtFunctionCachedMember) serve this receiver: a function compiled from
 // source (BRONZE_ABI_FN_FLAG_NATIVE clear, so no intrinsic constructor, bound
@@ -391,7 +380,7 @@ bool rtArrayNamedDelete(Value arrVal, PropertyKey name);
 // a run of holes. Throws the RangeError 10.4.2.4 names for a value that is not
 // an array length; the refusal is a frozen `length` or a sealed array's
 // elements refusing to be deleted.
-SetRefusal rtArraySetLength(Rooted<Value>& arr, Value newLenVal);
+SetRefusal rtArraySetLength(Rooted<Value>& arr, Value newLenVal, bool define = false);
 // The open-array truncation `arr.length = n` (n an integral Number in
 // [0, length]) done in place; false when the write is anything else.
 bool rtArrayTruncateFast(Value arrVal, uint32_t keyIndex, Value newLenVal);

@@ -104,6 +104,12 @@ inline SetRefusal rtArrayElementWriteRefusal(Value arrVal, uint32_t index) {
 // SEALED, which is the only thing that makes an element non-configurable.
 bool rtArrayElementsConfigurable(Value arrVal);
 
+// An array's `length` is writable until the array is frozen or a definition
+// makes it read-only (10.4.2.4), which rtArrayFixLength records in the array's
+// dictionary: the array is then not bare, so no fast append takes it.
+bool rtArrayLengthWritable(Value arrVal);
+void rtArrayFixLength(Rooted<Value>& arr);
+
 // Whether `f.prototype = v` may proceed. A function's `prototype` is
 // non-configurable but WRITABLE (10.2.4), and freezing is what takes the second
 // half away — it lives in a slot rather than in the statics table, so nothing

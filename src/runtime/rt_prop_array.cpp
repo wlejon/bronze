@@ -73,14 +73,11 @@ SetRefusal rtArrayNamedSet(Rooted<Value>& arr, Rooted<Value>& key, Rooted<Value>
     // which is how `a.__proto__ = p` made an own property named `__proto__`
     // rather than running Object.prototype's setter. A define onto the array
     // (askChain false: the chain already answered) skips the walk.
-    if (askChain) {
-        OwnPropertyDetail own;
-        if (!rtOwnPropertyOf(arr, key.get(), own)) {
-            SetRefusal refusal = SetRefusal::None;
-            if (rtInheritedNamedSet(arr, key, val, refusal)) return refusal;
-        }
-    }
+    OwnPropertyDetail own;
+    const bool owned = rtOwnPropertyOf(arr, key.get(), own);
     SetRefusal refusal = SetRefusal::None;
+    if (askChain && !owned && rtInheritedNamedSet(arr, key, val, refusal)) return refusal;
+    // The chain has answered: a name still not owned is defined, not set.
     // The array's [[Extensible]] is its own dictionary's (integrity.h), which
     // is where `Object.preventExtensions(a); a.foo = 1` is refused. No inline
     // cache: the stores that reach here are the ones the miss path did not
@@ -88,7 +85,7 @@ SetRefusal rtArrayNamedSet(Rooted<Value>& arr, Rooted<Value>& key, Rooted<Value>
     // for a store.
     arr.get().asObject<ArrayHeader>()->object()->setProp(rtHeap(), rtArena(), key, val,
                                                         /*ic=*/nullptr, /*enumerable=*/true,
-                                                        /*defineOwn=*/false, arr.slot_ptr(),
+                                                        /*defineOwn=*/!owned, arr.slot_ptr(),
                                                         &refusal);
     return refusal;
 }
@@ -153,7 +150,9 @@ bool rtArrayTruncateFast(Value arrVal, uint32_t keyIndex, Value newLenVal) {
     return true;
 }
 
-SetRefusal rtArraySetLength(Rooted<Value>& arr, Value newLenVal) {
+SetRefusal rtArraySetLength(Rooted<Value>& arr, Value newLenVal, bool define) {
+    // 10.1.9.2 step 2.a: an assignment asks for writability before anything.
+    if (!define && !rtArrayLengthWritable(arr.get())) return SetRefusal::NotWritable;
     // 10.4.2.4 steps 3 and 4: ToUint32 and ToNumber of the value must have the
     // same mathematical value, or it was never an array length. NaN, a
     // negative, a fraction and 2^32 all fail this and all get the RangeError
@@ -166,13 +165,10 @@ SetRefusal rtArraySetLength(Rooted<Value>& arr, Value newLenVal) {
     }
     const auto newLen = static_cast<uint32_t>(num);
     const uint32_t oldLen = arr.get().asObject<ArrayHeader>()->length;
-    // 10.1.6.3 step 4: a write of the SAME value to a non-writable property
-    // succeeds, so the frozen check below asks about a change rather than about
-    // the write.
+    // 10.1.6.3 step 4: a definition restating the value of a non-writable
+    // property succeeds.
     if (newLen == oldLen) return SetRefusal::None;
-    // `Object.freeze` is what makes `length` non-writable (7.3.14 stamps
-    // `writable: false` on every own property, and `length` is one).
-    if (rtIntegrityLevel(arr.get()) == IntegrityLevel::Frozen) {
+    if (!rtArrayLengthWritable(arr.get())) {
         return SetRefusal::NotWritable;
     }
 

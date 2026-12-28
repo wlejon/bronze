@@ -20,22 +20,14 @@
 //  - `reverse` and `fill` only ever Set indices that are already there, so they
 //    need writability, which only `freeze` takes away.
 //
-// The three "nothing to do" lines are not padding. Each of them is a call whose
-// algorithm writes NOTHING for its arguments — `push()` with no arguments,
-// `pop()` on an empty array, `reverse()` on a one-element array, `fill` over an
-// empty range — and each therefore does not throw even on a frozen receiver.
-// That is 10.4.2.4 ArraySetLength step 10 and 10.1.6.3 read literally: writing
-// `length` to the value it already holds is accepted even when `length` is
-// non-writable, because the descriptor validation compares values before it
-// looks at the attribute. An implementation that guarded these methods with one
-// blanket "is it frozen" test would throw for all four.
+// The "nothing to do" lines are not padding. `reverse()` on a one-element array
+// and `fill` over an empty range write nothing at all, so they do not throw
+// even on a frozen receiver. `push()` and `unshift()` with no arguments and
+// `pop()` on an empty array do write: each ends in Set(O, "length", len, true),
+// and a Set asks whether `length` is writable before it looks at the value
+// (10.1.9.2 step 2.a), so on a frozen array each is a TypeError.
 //
-// `length` itself is only half observable here. It is non-configurable and
-// writable from birth (10.4.2 ArrayCreate) and `freeze` is what makes it
-// non-writable — but bronze refuses EVERY write to an array's `length` with a
-// hard error, so the only place that attribute shows through is
-// `Object.isFrozen`, which `cases/integrity_levels` pins. What is observable
-// here is that the refused mutators leave `length` where it was.
+// The refused mutators leave `length` where it was.
 
 function attempt(label, body) {
   try {

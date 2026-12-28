@@ -293,6 +293,9 @@ void buildKind(CollectionIntrinsics& out, bool isSet) {
                                      /*enumerable=*/false);
     }
 
+    // 24.1.2.2 and 24.2.2.2: `get [Symbol.species]`, of the constructor.
+    rtDefineSpeciesGetter(ctor);
+
     if (!isSet) {
         // 24.1.2.1 `Map.groupBy`, an ordinary own property of the constructor
         // — one of its statics, where a subclass reaches it by the statics

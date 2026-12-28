@@ -27,6 +27,8 @@ bronze_add_module(check
         operator_world.cpp
         prove_operators.cpp
         prove_operators_mir.cpp
+        prove_property_mir.cpp
+        prove_property_read.cpp
         prove_to_primitive.cpp
         prove_il_mir_equiv.cpp
         prove_js_il_ast_calls.cpp

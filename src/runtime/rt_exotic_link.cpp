@@ -32,6 +32,7 @@
 #include "runtime/fatal.h"
 #include "runtime/heap.h"
 #include "runtime/integrity.h"
+#include "runtime/intrinsic_additions.h"
 #include "runtime/object.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
@@ -132,6 +133,14 @@ Value rtLinkGet(Rooted<Value>& link, Rooted<Value>& key, Rooted<Value>& receiver
             Rooted<Value> getter{own.getter};
             return Value(bronze_dynamic_call(getter.get().rawBits(), receiver.get().rawBits(), 0, nullptr));
         }
+        // A realm's addition to a frozen builtin (intrinsic_additions.h).
+        if (kind == HeapKind::Function && rtIntrinsicAdditionsAny()) {
+            Rooted<Value> name{rtPropertyKeyValue(key.get())};
+            if (Value added; rtIntrinsicAdditionAt(holder.get().asObject<ObjectHeader>(),
+                                                   PropertyKey::fromValue(name.get()), added)) {
+                return added;
+            }
+        }
         holder.set(prototypeOf(holder.get()));
     }
     rtThrowTypeError("prototype chain too deep (a cycle?)");
@@ -188,7 +197,7 @@ SetRefusal rtLinkSet(Rooted<Value>& link, Rooted<Value>& key, Rooted<Value>& val
             }
             // Step 2.a, and the override-mistake fix of a hardened intrinsic
             // (lockdown.h), whose own property refuses only itself.
-            if (!own.writable && !rtIsHardened(holder.get())) return SetRefusal::NotWritable;
+            if (!own.writable && !rtShadowsReadOnly(holder.get(), key.get())) return SetRefusal::NotWritable;
             addOwn = true;
             return SetRefusal::None;
         }

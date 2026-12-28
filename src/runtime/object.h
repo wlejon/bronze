@@ -11,6 +11,7 @@
 #include "runtime/gc.h"
 #include "runtime/heap.h"
 #include "runtime/profile.h"
+#include "runtime/property_read.h"
 #include "runtime/shape.h"
 #include "runtime/string.h"
 #include "runtime/value.h"
@@ -124,7 +125,7 @@ struct InlineCache {
     }
 
     bool isAccessor() const noexcept {
-        return (cached_depth & BRONZE_ABI_IC_DEPTH_ACCESSOR_FLAG) != 0;
+        return runtime::entryIsAccessor(cached_depth);
     }
 
     // The NEGATIVE answer: the key is on neither the receiver nor any link of
@@ -133,14 +134,11 @@ struct InlineCache {
     // `describes` below refuses an absent entry outright rather than letting
     // one reach a walk with 0x40000000 links to take.
     bool isAbsent() const noexcept {
-        return (cached_depth & BRONZE_ABI_IC_DEPTH_ABSENT_FLAG) != 0;
+        return runtime::entryIsAbsent(cached_depth);
     }
 
     uint32_t realDepth() const noexcept {
-        return cached_depth & ~(BRONZE_ABI_IC_DEPTH_ACCESSOR_FLAG |
-                                BRONZE_ABI_IC_DEPTH_ABSENT_FLAG |
-                                BRONZE_ABI_IC_DEPTH_DOUBLE_FLAG |
-                                BRONZE_ABI_IC_DEPTH_OBJECT_FLAG);
+        return runtime::entryLinks(cached_depth);
     }
 
     // Does this entry name a slot the shape calls an f64 (slot_repr.h)? Only a
@@ -166,8 +164,7 @@ struct InlineCache {
     // whether the walk to the holder is safe to take; `cachedProtoHolder` owns
     // that, and a caller needs both.
     bool describes(const Shape* receiverShape) const noexcept {
-        return isRealShape() && !isAbsent() && !isStatics() && cached_shape == receiverShape &&
-               (realDepth() == 0 || cached_epoch == protoMutationEpoch());
+        return runtime::entryDescribes(*this, receiverShape, protoMutationEpoch);
     }
 
     // A function receiver's chain entry (BRONZE_ABI_IC_DEPTH_STATICS_FLAG):
@@ -176,7 +173,7 @@ struct InlineCache {
     // fn.h). realDepth() keeps the flag, so to every consumer that does not
     // ask this the depth is one no chain has.
     bool isStatics() const noexcept {
-        return (cached_depth & BRONZE_ABI_IC_DEPTH_STATICS_FLAG) != 0;
+        return runtime::entryIsStatics(cached_depth);
     }
     uint32_t staticsDepth() const noexcept {
         return realDepth() & ~BRONZE_ABI_IC_DEPTH_STATICS_FLAG;
@@ -200,8 +197,7 @@ struct InlineCache {
     // answers are different — a value from a slot, or `undefined` with no walk
     // — and a caller that confused them would read slot 0 of the receiver.
     bool describesAbsent(const Shape* receiverShape) const noexcept {
-        return isRealShape() && isAbsent() && cached_shape == receiverShape &&
-               cached_epoch == protoMutationEpoch();
+        return runtime::entryDescribesAbsent(*this, receiverShape, protoMutationEpoch);
     }
 
     // The same question for a WRITE, which additionally requires depth 0: the

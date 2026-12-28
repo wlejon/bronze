@@ -169,6 +169,7 @@ public:
     // with its tag a constant, what a value of one shape does is mostly folded
     // before the solver is asked. `given` gets what the bits alone do not say.
     static constexpr size_t kShapes = 9;
+    static constexpr size_t kStringShape = 5;
     static constexpr size_t kObjectShape = 8;
     static Node ofShape(brass::verify::BVContext& ctx, size_t shape, const std::string& name, Node& given);
     static const char* shapeName(size_t shape);

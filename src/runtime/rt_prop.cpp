@@ -41,6 +41,7 @@
 #include "runtime/profile.h"
 #include "runtime/ic_log.h"
 #include "runtime/exception.h"
+#include "runtime/property_read_world.h"
 #include "runtime/proxy.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
@@ -246,33 +247,7 @@ static uint64_t propGetHelperBody(uint64_t objBits, uint32_t keyIndex, uint64_t*
                     ic = rtMegaPropProbe(fastObj->shape, keyIndex);
                 }
             }
-            if (ic && ic->describesAbsent(fastObj->shape)) {
-                return BRONZE_ABI_UNDEFINED_BITS;
-            }
-            if (ic && ic->cached_shape) {
-                if (ic->describes(fastObj->shape)) {
-                    if (ic->isAccessor()) {
-                        uint32_t depth = ic->realDepth();
-                        ObjectHeader* holder = fastObj;
-                        if (depth > 0) {
-                            bool crossedDictionary = false;
-                            holder = fastObj->cachedProtoHolder(depth, crossedDictionary);
-                        }
-                        if (holder) {
-                            const Value getter = holder->getSlot(ic->cached_slot);
-                            Rooted<Value> self{objVal};
-                            return callGetter(getter, self).rawBits();
-                        }
-                    } else {
-                        if (ic->cached_depth == 0) return fastObj->getSlot(ic->cached_slot).rawBits();
-                        bool crossedDictionary = false;
-                        if (ObjectHeader* holder =
-                                fastObj->cachedProtoHolder(ic->cached_depth, crossedDictionary)) {
-                            return holder->getSlot(ic->cached_slot).rawBits();
-                        }
-                    }
-                }
-            }
+            if (Value answer; ic && rtReadThroughEntry(fastObj, objVal, *ic, answer)) return answer.rawBits();
         }
         if (fastHdr->flags == HeapKind::Array) {
             // Way 0 itself, not the shape scan's answer above: the array-method
@@ -767,6 +742,19 @@ static uint64_t elemGetHelperBody(uint64_t objBits, uint64_t idxBits) {
                     .rawBits();
             }
         }
+        // A function or an array with a prototype of its own (`extends`,
+        // Object.setPrototypeOf): that chain is the whole of what it inherits.
+        if (objVal.isObject()) {
+            const uint16_t kind = objVal.asObject<HeapObjectHeader>()->flags;
+            const Value parent = kind == HeapKind::Function ? objVal.asObject<FunctionHeader>()->parent
+                                                            : rtExoticSubclassPrototype(objVal);
+            if (!parent.isUndefined()) {
+                Rooted<Value> recv{objVal};
+                Rooted<Value> key{Value(idxBits)};
+                Rooted<Value> link{parent};
+                return rtLinkGet(link, key, recv).rawBits();
+            }
+        }
         // Rooted because a symbol-keyed property can be an accessor, and a
         // getter is a call — and because the walk below can build an intrinsic,
         // which allocates. No inline cache: a computed site has no entry.
@@ -785,12 +773,6 @@ static uint64_t elemGetHelperBody(uint64_t objBits, uint64_t idxBits) {
         bool handled = false;
         const Value wellKnown = rtWellKnownSymbolMember(recv, key, handled);
         if (handled) return wellKnown.rawBits();
-        // A function's symbol-keyed statics, own or inherited through
-        // `extends` (`static get [Symbol.species]` on a base class).
-        if (recv.get().isObject() && recv.get().asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-            Value found;
-            if (rtFunctionStaticsGet(recv, key, recv, found)) return found.rawBits();
-        }
         Rooted<Value> holderRoot{rtSymbolReadStart(recv.get())};
         // A receiver with neither own symbol-keyed storage nor a chain, such
         // as a module namespace: nothing here to inherit one from.

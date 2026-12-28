@@ -325,31 +325,16 @@ bool rtProxySet(Value proxyVal, Value keyVal, Value val, bool strict, Value rece
 
     Value trap = trapOf(handlerRoot, "set");
     if (trap.isUndefined()) {
-        // 10.5.9 step 6: the target's own [[Set]], receiver and all. Through
-        // the receiver-aware ordinary set when the receiver is not the target
-        // — a proxy on an ordinary object's chain hands the write back to
-        // that object (10.1.9.2 step 2.c) — and through the funnel otherwise,
-        // which is the same algorithm with the receiver folded in.
-        if (receiverRoot.get().rawBits() != targetRoot.get().rawBits() &&
-            receiverRoot.get().isObject() &&
-            targetRoot.get().asObject<HeapObjectHeader>()->flags != ProxyHeader::kFlags) {
-            const SetRefusal refusal =
-                rtOrdinarySetWithReceiver(targetRoot, keyRoot, valRoot, receiverRoot);
-            if (refusal != SetRefusal::None) {
-                Rooted<Value> keyText{rtValueToString(keyRoot.get())};
-                rtReportSetRefusal(refusal, strict,
-                                   rtUtf8Chars(keyText.get().asString<StringHeader>()));
-                return false;
-            }
-            return true;
+        // 10.5.9 step 6: the target's own [[Set]], receiver and all: a proxy
+        // on an ordinary object's chain hands the write back to that object
+        // (10.1.9.2 step 2.c).
+        const SetRefusal refusal = rtOrdinarySetWithReceiver(targetRoot, keyRoot, valRoot, receiverRoot);
+        if (refusal == SetRefusal::None) return true;
+        if (strict) {
+            Rooted<Value> keyText{keyRoot.get().isSymbol() ? rtMakeString("<symbol>") : rtValueToString(keyRoot.get())};
+            rtReportSetRefusal(refusal, strict, rtUtf8Chars(keyText.get().asString<StringHeader>()));
         }
-        if (targetRoot.get().asObject<HeapObjectHeader>()->flags == ProxyHeader::kFlags) {
-            return rtProxySet(targetRoot.get(), keyRoot.get(), valRoot.get(), strict,
-                              receiverRoot.get());
-        }
-        bronze_elem_set(targetRoot.get().rawBits(), keyRoot.get().rawBits(),
-                        valRoot.get().rawBits(), strict);
-        return true;
+        return false;
     }
     Rooted<Value> trapRoot{trap};
     rtProxyTrapKey(keyRoot);

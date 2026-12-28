@@ -729,6 +729,9 @@ void ensurePromiseIntrinsics() {
         }
     }
 
+    // 27.2.4.6 `get [Symbol.species]`.
+    rtDefineSpeciesGetter(ctor);
+
     // 27.2.5.2: the back-pointer, a DEFINITION so it does not write through.
     Rooted<Value> ctorKey{rtMakeString("constructor")};
     proto.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), ctorKey, ctor,

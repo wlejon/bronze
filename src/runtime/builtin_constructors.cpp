@@ -592,6 +592,8 @@ Value ctorObject(const CtorEntry& entry) {
         FunctionHeader* live = fn.get().asObject<FunctionHeader>();
         live->prototype = proto.get();
         live->instance_shape = rtRootShapeForPrototype(proto.get());
+        // 23.1.2.5 `get [Symbol.species]`.
+        rtDefineSpeciesGetter(fn);
     }
     if (entry.decorate) entry.decorate(fn);
     return fn.get();

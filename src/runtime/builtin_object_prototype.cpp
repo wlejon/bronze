@@ -1,6 +1,7 @@
 // Prototype operations on Object: getPrototypeOf, setPrototypeOf, and Object.create.
 
 #include "runtime/builtin_object.h"
+#include "runtime/bigint.h"
 
 #include <string>
 
@@ -124,6 +125,7 @@ uint64_t objectGetPrototypeOf(uint64_t, uint64_t, uint32_t argc, const uint64_t*
         if (args[0].isBool()) return rtBooleanPrototype().rawBits();
         if (args[0].isNumber()) return rtNumberPrototype().rawBits();
         if (args[0].isSymbol()) return rtSymbolPrototype().rawBits();
+        if (args[0].isBigInt()) return rtBigIntPrototype().rawBits();
         // 10.4.6.1 fixes a module namespace's [[Prototype]] at null, and it is
         // immutable — so this is the language's own answer and not the "no
         // prototype object exists" that an array's `null` would have been.
@@ -174,6 +176,27 @@ bool rtSamePrototypeAsCurrent(Value obj, Value proto) {
     return bronze_strict_eq(proto.rawBits(), current.rawBits());
 }
 
+// 10.1.2.1 step 8: would `proto` as the prototype of `self` make a chain that
+// loops back to it? Step 8.c.i stops the walk only at a link whose
+// [[GetPrototypeOf]] is not the ordinary one, a proxy being the case; an
+// exotic link (an array, a function, a typed array) is ordinary there and
+// walked through.
+static bool wouldLoop(Rooted<Value>& self, Rooted<Value>& proto) {
+    Value link = proto.get();
+    while (link.isObject()) {
+        if (link.rawBits() == self.get().rawBits()) return true;
+        if (isPlainObject(link)) {
+            Shape* shape = link.asObject<ObjectHeader>()->shape;
+            link = shape ? shape->prototypeValue() : Value::fromNull();
+            continue;
+        }
+        if (link.asObject<HeapObjectHeader>()->flags == HeapKind::Proxy) return false;
+        const uint64_t call[1] = {link.rawBits()};
+        link = Value(objectGetPrototypeOf(0, 0, 1, call));
+    }
+    return false;
+}
+
 bool rtObjectSetPrototypeOfOrdinary(Rooted<Value>& self, Rooted<Value>& proto) {
     if (!isPlainObject(self.get())) {
         if (self.get().asObject<HeapObjectHeader>()->flags == HeapKind::Proxy) {
@@ -191,21 +214,7 @@ bool rtObjectSetPrototypeOfOrdinary(Rooted<Value>& self, Rooted<Value>& proto) {
         if (!rtIsExtensible(self.get())) return false;
 
         if (self.get().asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-            // Check for cycle (10.1.2 step 8)
-            Value link = proto.get();
-            for (uint32_t depth = 0; link.isObject() && depth <= 1000; ++depth) {
-                if (link.rawBits() == self.get().rawBits()) return false;
-                if (link.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-                    Value next = link.asObject<FunctionHeader>()->parent;
-                    link = next.isUndefined() ? rtFunctionPrototypeObject() : next;
-                } else if (isPlainObject(link)) {
-                    Shape* shape = link.asObject<ObjectHeader>()->shape;
-                    link = shape ? shape->prototypeValue() : Value::fromNull();
-                } else {
-                    break;
-                }
-            }
-
+            if (wouldLoop(self, proto)) return false;
             self.get().asObject<FunctionHeader>()->parent = proto.get();
 
             // The statics chain follows, so the function inherits the new
@@ -222,21 +231,7 @@ bool rtObjectSetPrototypeOfOrdinary(Rooted<Value>& self, Rooted<Value>& proto) {
         }
 
         if (self.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array) {
-            // Check for cycle (10.1.2 step 8)
-            Value link = proto.get();
-            for (uint32_t depth = 0; link.isObject() && depth <= 1000; ++depth) {
-                if (link.rawBits() == self.get().rawBits()) return false;
-                Value next;
-                if (rtShapelessPrototypeOf(link, next)) {
-                    link = next;
-                } else if (isPlainObject(link)) {
-                    Shape* shape = link.asObject<ObjectHeader>()->shape;
-                    link = shape ? shape->prototypeValue() : Value::fromNull();
-                } else {
-                    break;
-                }
-            }
-
+            if (wouldLoop(self, proto)) return false;
             if (proto.get().isObject()) {
                 auto* protoHdr = proto.get().asObject<HeapObjectHeader>();
                 if (HeapKind::shapeNamesPrototype(protoHdr->flags)) {
@@ -273,24 +268,7 @@ bool rtObjectSetPrototypeOfOrdinary(Rooted<Value>& self, Rooted<Value>& proto) {
         if (bronze_strict_eq(proto.get().rawBits(), current.rawBits())) return true;
     }
     if (!rtIsExtensible(self.get())) return false;
-    // Step 8: a chain that would loop back to the object is refused. Step
-    // 8.c.i stops the walk only at a link whose [[GetPrototypeOf]] is not the
-    // ordinary one, a proxy being the case; an exotic link (an array, a
-    // function, a typed array) is ordinary there and walked through.
-    {
-        Value link = proto.get();
-        for (uint32_t depth = 0; link.isObject() && depth <= 1000; ++depth) {
-            if (link.rawBits() == self.get().rawBits()) return false;
-            if (isPlainObject(link)) {
-                Shape* shape = link.asObject<ObjectHeader>()->shape;
-                link = shape ? shape->prototypeValue() : Value::fromNull();
-                continue;
-            }
-            if (link.asObject<HeapObjectHeader>()->flags == HeapKind::Proxy) break;
-            const uint64_t call[1] = {link.rawBits()};
-            link = Value(objectGetPrototypeOf(0, 0, 1, call));
-        }
-    }
+    if (wouldLoop(self, proto)) return false;
     const bool hasInternal = isPlainObject(self.get()) &&
                              self.get().asObject<ObjectHeader>()->internalSlotCount() != 0;
     Shape* newRoot = hasInternal ? rtDefaultRootShapeForPrototype(proto.get())

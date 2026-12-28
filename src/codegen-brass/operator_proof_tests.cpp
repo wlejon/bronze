@@ -1,28 +1,20 @@
 #include <doctest/doctest.h>
 
-#include "check/prove_equiv.h"
 #include "check/prove_operators.h"
-#include "codegen-brass/il2mir/il_translator.h"
-#include "codegen-brass/il_to_brass_ast.h"
-#include "il/il.h"
-#include "opt/pipeline/pipeline.h"
+#include "codegen-brass/proof_tests.h"
 #include "runtime/loose_eq.h"
 #include "runtime/value.h"
-#include "support/diagnostics.h"
 
-#include <brass/mir/instruction.hpp>
-#include <brass/mir/module.hpp>
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
-#include <thread>
 #include <vector>
 
 using namespace bronze;
+using namespace bronze::proof_tests;
 using check::OperatorMeaning;
 using check::OperatorProof;
 using check::OperatorWorld;
@@ -39,76 +31,6 @@ void report(const std::string& name, const OperatorProof& p, std::chrono::steady
     MESSAGE(name << ": " << p.stats.paths << " paths, " << p.stats.queries << " queries, " << p.stats.ruledOut
                  << " ways ruled out, " << p.stats.proofSteps << " proof steps checked, " << p.stats.undecided
                  << " undecided, " << ms.count() << " ms " << p.failure);
-}
-
-// Each proof has its own terms and solver, so they run side by side.
-void sideBySide(size_t count, const std::function<void(size_t)>& run) {
-    std::atomic<size_t> next{0};
-    std::vector<std::thread> workers;
-    for (int w = 0; w < 10; ++w) {
-        workers.emplace_back([&] {
-            for (size_t i; (i = next++) < count;) run(i);
-        });
-    }
-    for (std::thread& w : workers) w.join();
-}
-
-struct Compiled {
-    il::Module il;
-    std::unique_ptr<brass::Module> mir;
-    std::string error;
-};
-
-// Checks nothing itself: also run off the test's own thread.
-Compiled tryCompile(const char* source, bool optimized) {
-    Compiled out;
-    if (!check::lowerSingleSourceForEquiv(source, "operators.js", out.il, &out.error)) {
-        if (out.error.empty()) out.error = "does not lower";
-        return out;
-    }
-    if (optimized) {
-        DiagnosticSink diags;
-        opt::OptimizeOptions opts;
-        opts.verify = true;
-        opts.diags = &diags;
-        if (!opt::optimizeModule(out.il, nullptr, opts).ok) {
-            out.error = "does not optimize";
-            return out;
-        }
-    }
-    std::vector<std::string> names;
-    for (size_t i = 0; i < out.il.functions.size(); ++i) {
-        const std::string& name = out.il.functions[i].name;
-        names.push_back(name.empty() ? "fn_" + std::to_string(i) : name);
-    }
-    il2mir::TranslatorOptions topts;
-    topts.enable_optimizations = optimized;
-    topts.pin_tls_register = true;
-    topts.per_thread_module_data = false;
-    brass::DiagnosticReporter diag;
-    il2mir::TranslationResult tr = il2mir::translate_bronze_ast(codegen::lowerToBrassAst(out.il, names), topts, &diag);
-    if (!tr.success) out.error = "does not translate: " + tr.error_message;
-    out.mir = std::move(tr.module);
-    return out;
-}
-
-const il::Function* findIl(const il::Module& il, const std::string& name) {
-    for (const auto& f : il.functions) {
-        if (!f.isExternal && !f.isEntryPoint && (f.name == name || f.displayName == name)) return &f;
-    }
-    return nullptr;
-}
-
-const brass::Function* findMir(const brass::Module& mir, const il::Function& f) {
-    const brass::Function* found = mir.get_function(f.name);
-    return found || f.displayName.empty() ? found : mir.get_function(f.displayName);
-}
-
-const brass::Function* findStub(const brass::Module& mir, const std::string& part) {
-    for (const auto& f : mir.functions()) {
-        if (std::string(f->name()).find(part) != std::string::npos) return f;
-    }
-    return nullptr;
 }
 
 struct Case {
@@ -349,50 +271,13 @@ const std::vector<Operator>& runtimeOperators() {
     return all;
 }
 
-// Every integer constant of `function` and of the stub named `stub` with its
-// low bit flipped, one at a time. A change the proof accepts is one no operands
-// can tell: a test that no longer matches, say, so that the runtime is asked
-// instead. Returns how many were refuted.
 size_t refutedMutations(const std::string& source, const std::string& function, const std::string& stub,
                         const OperatorMeaning& meaning) {
-    const auto constants = [&](const brass::Module& mir, const std::string& own) {
-        std::vector<brass::Instruction*> found;
-        for (const auto& fn : mir.functions()) {
-            if (fn->name() != own && std::string(fn->name()).find(stub) == std::string::npos) continue;
-            for (const auto& block : fn->blocks()) {
-                for (brass::Instruction* i = block->head(); i; i = i->next()) {
-                    if (i->opcode() == brass::Opcode::iconst_i64 || i->opcode() == brass::Opcode::iconst_i32) {
-                        found.push_back(i);
-                    }
-                }
-            }
-        }
-        return found;
-    };
-    const Compiled first = tryCompile(source.c_str(), false);
-    REQUIRE_MESSAGE(first.error.empty(), first.error);
-    const il::Function* f = findIl(first.il, function);
-    REQUIRE(f != nullptr);
-    const size_t count = constants(*first.mir, f->name).size();
-    std::vector<std::string> outcome(count);
-    std::atomic<size_t> refuted{0};
-    sideBySide(count, [&](size_t k) {
-        const Compiled own = tryCompile(source.c_str(), false);
-        brass::Instruction* changed = own.mir ? constants(*own.mir, f->name).at(k) : nullptr;
-        if (!changed) return;
-        outcome[k] = " " + std::to_string(static_cast<uint64_t>(changed->imm_i64()));
-        changed->set_imm_i64(changed->imm_i64() ^ 1);
-        const il::Function* il = findIl(own.il, function);
-        const brass::Function* mir = findMir(*own.mir, *il);
-        const size_t from = il->firstSourceParam();
-        if (check::proveCompiledOperator(*mir, from, mir->param_count() - from, meaning).proven) return;
-        ++refuted;
-        outcome[k].clear();
+    const Mutations m = mutateConstants(source, function, stub, [&](const brass::Function& mir, size_t from) {
+        return check::proveCompiledOperator(mir, from, mir.param_count() - from, meaning).proven;
     });
-    std::string accepted;
-    for (const std::string& o : outcome) accepted += o;
-    MESSAGE(function << ": " << count << " constants changed, " << refuted.load() << " refuted; accepted:" << accepted);
-    return refuted;
+    MESSAGE(function << ": " << m.made << " constants changed, " << m.refuted << " refuted; accepted:" << m.accepted);
+    return m.refuted;
 }
 
 }  // namespace

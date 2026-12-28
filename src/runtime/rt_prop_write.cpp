@@ -342,13 +342,14 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
             // 10.1.9.2: a name the function does not own is asked of its
             // chain first (rtInheritedNamedSet says why the own write cannot).
             OwnPropertyDetail own;
-            if (!rtOwnPropertyOf(fnRoot, key.get(), own) && rtInheritedNamedSet(fnRoot, key, val, refusal)) {
+            const bool owned = rtOwnPropertyOf(fnRoot, key.get(), own);
+            if (!owned && rtInheritedNamedSet(fnRoot, key, val, refusal)) {
                 rtReportSetRefusal(refusal, strict, keyStr);
                 return;
             }
             fnRoot.get().asObject<ObjectHeader>()->setProp(
                 rtHeap(), rtArena(), key, val, /*ic=*/nullptr, /*enumerable=*/true,
-                /*defineOwn=*/false, fnRoot.slot_ptr(), &refusal);
+                /*defineOwn=*/!owned, fnRoot.slot_ptr(), &refusal);
             if (refusal == SetRefusal::None && site != nullptr) {
                 auto* fnObj = fnRoot.get().asObject<ObjectHeader>();
                 if (Shape* sh = fnObj->shape;
@@ -357,7 +358,7 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
                     const PropertyKey propKey = PropertyKey::fromValue(key.get());
                     if (propKey.valid() && sh->lookupProperty(propKey, info) && !info.accessor && info.writable) {
                         if (InlineCache* into = site->slotForSetInstall(sh)) {
-                            into->fillForSet(sh, info.slot);
+                            into->fillForStore(sh, info.slot);
                         }
                         rtMegaPropSetFill(site, sh, keyIndex);
                     }
@@ -429,9 +430,6 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
 void bronze_super_set(uint64_t protoBits, uint32_t keyIndex, uint64_t thisBits,
                       uint64_t valBits, bool strict) {
     recordPropCall("bronze_super_set", keyIndex, nullptr);
-    // A plain object for an instance element, the base CONSTRUCTOR for a
-    // static one (`static m() { super.k = v; }`) — the OrdinarySet below
-    // steps onto a function's statics itself.
     Value protoVal(protoBits);
     if (protoVal.isNull() || protoVal.isUndefined()) {
         rtThrowTypeError("Cannot set properties of " +
@@ -439,11 +437,7 @@ void bronze_super_set(uint64_t protoBits, uint32_t keyIndex, uint64_t thisBits,
                          " (setting '" + std::string(rtKeyString(keyIndex)) + "')");
         return;
     }
-    if (!protoVal.isObject() ||
-        (!HeapKind::shapeNamesPrototype(protoVal.asObject<HeapObjectHeader>()->flags) &&
-         protoVal.asObject<HeapObjectHeader>()->flags != HeapKind::Function)) {
-        fatal("internal: super property write on a base whose prototype is not an object");
-    }
+    if (!protoVal.isObject()) fatal("internal: super property write on a base whose prototype is not an object");
     StringHeader* keyHeader = rtKeyHeader(keyIndex);
     if (!keyHeader) fatal("super property write with an unregistered key index");
 

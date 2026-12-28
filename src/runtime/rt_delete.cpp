@@ -84,6 +84,25 @@ bool refuseFunctionHeaderDelete(Value v, const std::string& key) {
     return false;
 }
 
+// A String wrapper's characters and `length` (10.4.3.4, 10.4.3.5) are
+// non-configurable, so deleting one is refused; its other keys are its shape's.
+bool stringWrapperOwns(Value v, Value keyVal, std::string& keyText) {
+    Value data;
+    if (keyVal.isSymbol() || !v.isObject() || v.asObject<HeapObjectHeader>()->flags != HeapKind::Plain ||
+        !rtStringWrapperData(v, data)) {
+        return false;
+    }
+    if (uint32_t index = 0; keyVal.isNumber()) {
+        if (!rtValueToElementIndex(keyVal, index)) return false;
+        keyText = std::to_string(index);
+    } else if (keyVal.isString()) {
+        keyText = rtUtf8Chars(keyVal.asString<StringHeader>());
+    } else {
+        return false;
+    }
+    return rtStringDataHasOwnKey(data, keyText);
+}
+
 // 10.4.5.4 [[Delete]] on a typed array, for the NUMERIC half of its keys: a
 // valid index names an element, which is non-configurable, so the delete
 // answers false; any other canonical numeric string names nothing and answers
@@ -164,13 +183,10 @@ bool deleteElementByIndex(Value objVal, Value idxVal, uint32_t& outIndex) {
 // `outKeyText` is what a refusal quotes, and it is the key's ToString spelling
 // in every arm — the digits of a canonical index, `length`, or the name.
 bool deleteArrayProperty(Rooted<Value>& objRoot, Value keyVal, std::string& outKeyText) {
-    // A SYMBOL is already a property key, and an array carries no symbol-keyed
-    // property: a symbol-keyed write to one is refused by name
-    // (rt_prop_write.cpp), so the key is absent and that is the state delete
-    // wants.
+    // A SYMBOL is already a property key, of a property in the array's shape.
     if (keyVal.isSymbol()) {
         outKeyText = "<symbol>";
-        return true;
+        return rtArrayNamedDelete(objRoot.get(), PropertyKey::fromValue(keyVal));
     }
     uint32_t idx = 0;
     if (keyVal.isNumber() || keyVal.isString()) {
@@ -238,6 +254,9 @@ bool bronze_prop_delete(uint64_t objBits, uint32_t keyIndex, bool strict) {
         bool answered = false;
         const bool removed = typedArrayNumericDelete(objVal, Value::fromString(keyHeader), answered);
         if (answered) return reportRefusedDelete(removed, strict, rtKeyString(keyIndex));
+    }
+    if (std::string text; stringWrapperOwns(objVal, Value::fromString(keyHeader), text)) {
+        return reportRefusedDelete(false, strict, text);
     }
     // 22.2.3.2: a RegExp's `lastIndex` is non-configurable, so its delete is
     // the refusal 10.1.10.1 step 3 gives — false, a TypeError in strict code.
@@ -312,6 +331,9 @@ bool bronze_elem_delete(uint64_t objBits, uint64_t idxBits, bool strict) {
                 idxVal.isString() ? rtUtf8Chars(idxVal.asString<StringHeader>())
                                   : rtUtf8Chars(rtValueToString(idxVal).asString<StringHeader>()));
         }
+    }
+    if (std::string text; stringWrapperOwns(objVal, idxVal, text)) {
+        return reportRefusedDelete(false, strict, text);
     }
     // The same non-configurable `lastIndex` as the named entry above; a key
     // that is already a string is the only spelling that can name it, the

@@ -219,11 +219,13 @@ uint64_t setIntegrity(Value receiver, IntegrityLevel want, const char* operation
     // [[DefineOwnProperty]] refuses any descriptor that asks an
     // integer-indexed element to stop being configurable or writable, so
     // 7.3.14's DefinePropertyOrThrow throws for both `seal` and `freeze` the
-    // moment the view has one element. `preventExtensions` is ordinary
-    // (10.1.4) and falls through to the dictionary below.
+    // moment the view has one element, its step 1's [[PreventExtensions]]
+    // already done. `preventExtensions` alone is ordinary (10.1.4) and falls
+    // through to the dictionary below.
     if (want != IntegrityLevel::Open &&
         receiver.asObject<HeapObjectHeader>()->flags == TypedArrayHeader::kFlags &&
         receiver.asObject<TypedArrayHeader>()->length > 0) {
+        setIntegrity(receiver, IntegrityLevel::Open, operation);
         return rtThrowTypeError(
                    std::string("Cannot ") + operation +
                    " a typed array that has elements: an integer-indexed property cannot "
@@ -280,6 +282,9 @@ uint64_t setIntegrity(Value receiver, IntegrityLevel want, const char* operation
     // difference `cases/object_prototype_statics` pins by deleting one
     // afterwards.
     if (want != IntegrityLevel::Open) stampEntries(d, want == IntegrityLevel::Frozen);
+    // Its names are read-only from here on, which a cached add of one of them to
+    // an object below was not made knowing.
+    if (want == IntegrityLevel::Frozen && owner->shape->used_as_prototype) bumpProtoMutationEpoch();
     // A frozen or sealed dictionary is read-cacheable (Shape::readCacheable):
     // inline caches, the element cache and the for-in cache may name its shape
     // and keep its keys by address from here on, for as long as they like. So
@@ -351,9 +356,11 @@ bool testIntegrity(Value receiver, bool frozen) {
     if (target == Target::Array) {
         const auto* arr = receiver.asObject<ArrayHeader>();
         // `length` is an own property of every array: non-configurable from
-        // birth and writable until `freeze` (10.4.2), so it alone decides the
-        // frozen answer and never affects the sealed one.
-        if (frozen && d->level != IntegrityLevel::Frozen) return false;
+        // birth and writable until `freeze` or a definition (10.4.2), so it
+        // decides the frozen answer and never affects the sealed one.
+        if (frozen && d->level != IntegrityLevel::Frozen && (!d->array_length_fixed || hasAnyElement(arr))) {
+            return false;
+        }
         // The elements. Non-configurable from `Sealed` up, so an array that is
         // merely non-extensible fails the sealed test as soon as it has one.
         if (!frozen && d->level == IntegrityLevel::Open && hasAnyElement(arr)) return false;
@@ -413,6 +420,8 @@ SetRefusal rtArrayElementWriteRefusalSlow(Value arrVal, uint32_t index) {
     if (!d) return SetRefusal::None;  // the ordinary array: open and extensible
     const bool creating = !arrVal.asObject<ArrayHeader>()->hasElem(index);
     if (creating) {
+        // 10.4.2.1 step 3.f: nothing is added at or past a read-only length.
+        if (d->array_length_fixed && index >= arrVal.asObject<ArrayHeader>()->length) return SetRefusal::NotExtensible;
         return d->extensible ? SetRefusal::None : SetRefusal::NotExtensible;
     }
     return d->level == IntegrityLevel::Frozen ? SetRefusal::NotWritable : SetRefusal::None;
@@ -420,6 +429,17 @@ SetRefusal rtArrayElementWriteRefusalSlow(Value arrVal, uint32_t index) {
 
 bool rtArrayElementsConfigurable(Value arrVal) {
     return rtIntegrityLevel(arrVal) == IntegrityLevel::Open;
+}
+
+bool rtArrayLengthWritable(Value arrVal) {
+    const Dictionary* d = rtIntegrityTable(arrVal);
+    return !d || (d->level != IntegrityLevel::Frozen && !d->array_length_fixed);
+}
+
+void rtArrayFixLength(Rooted<Value>& arr) {
+    ObjectHeader::toDictionary(rtArena(), arr);
+    if (arr.get().asObject<ObjectHeader>()->shape->dict->shared) ObjectHeader::reshapeDictionary(arr);
+    arr.get().asObject<ObjectHeader>()->shape->dict->array_length_fixed = true;
 }
 
 bool rtFunctionPrototypeWritable(Value fnVal) {

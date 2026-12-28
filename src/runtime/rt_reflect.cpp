@@ -138,42 +138,6 @@ static uint64_t reflectApply(uint64_t, uint64_t, uint32_t argc, const uint64_t* 
                                block.data());
 }
 
-// Where a receiver DISTINCT from the target can be observed, and where it
-// cannot.
-//
-// It is observable exactly where an accessor can be stored, because binding
-// `this` is the only thing a receiver does. That is a PLAIN object's shape, a
-// FUNCTION's statics object (which is a plain object, and is what
-// `Object.defineProperty` on a function writes into), and a PROXY — whose trap
-// is handed the receiver as an argument and may do anything with it.
-//
-// Every other kind stores no accessor: an array's, a Map's and a typed array's
-// members are answered from C tables beside the value (rt_prop.cpp), and
-// `Object.defineProperty` refuses all of them by name, so there is no route by
-// which one could hold a getter for a receiver to matter to. For those the
-// receiver is not ignored — it is unobservable, and the forward is exact.
-enum class ReceiverRoute {
-    Plain,     // the receiver reaches ObjectHeader::getProp / setProp
-    Function,  // ... after stepping onto the statics object
-    Proxy,     // ... as the trap's own argument
-    Unobservable,
-};
-
-static ReceiverRoute receiverRoute(Value target) {
-    if (!target.isObject()) return ReceiverRoute::Unobservable;
-    const uint16_t kind = target.asObject<HeapObjectHeader>()->flags;
-    // The byte-store family carries a shape and holds its accessors on an
-    // ordinary chain, so it takes the plain route — for a NAME. A typed
-    // array's numeric keys never reach its shape (10.4.5.4 answers them from
-    // the elements), and `typedArrayNumericKey` below diverts those first.
-    if (HeapKind::shapeNamesPrototype(kind)) return ReceiverRoute::Plain;
-    switch (kind) {
-        case HeapKind::Function: return ReceiverRoute::Function;
-        case HeapKind::Proxy: return ReceiverRoute::Proxy;
-        default: return ReceiverRoute::Unobservable;
-    }
-}
-
 // Is `key` (already a property key) one a typed array `target` answers from
 // its elements rather than its shape: a number, or a canonical numeric string
 // (10.4.5.4 step 1.b). False for any other target.
@@ -184,50 +148,6 @@ static bool typedArrayNumericKey(Value target, Value key) {
     }
     if (key.isNumber()) return true;
     return key.isString() && rtIsCanonicalNumericString(rtUtf8Chars(key.asString<StringHeader>()));
-}
-
-// 10.1.9.2 OrdinarySetWithOwnDescriptor, reduced to the one question bronze's
-// write funnel cannot answer for itself: WHERE does a write with a distinct
-// receiver land?
-//
-// Step 3 sends an accessor write to the setter the target's chain holds, with
-// the receiver as `this` — which the funnel has done since `super.k = v` needed
-// it. Step 2 sends a DATA write somewhere else entirely: to the RECEIVER, as a
-// new own property. `Reflect.set(o, 'a', 9, other)` leaves `o.a` at 1 and gives
-// `other` an `a` of 9, and the funnel would have written `o.a`. So the
-// destination is decided here and then dispatched to.
-//
-// The walk is the chain walk of step 1, and it stops at a kind whose prototype
-// cannot be asked for; that is not a shortcut — a kind with no shape holds no
-// accessor either (the enum above says why), so the answer past that point is
-// step 1.d's, which is this one.
-enum class SetDestination {
-    Accessor,           // the target's chain has a setter; the funnel runs it
-    DataOntoReceiver,   // step 2: a new own property of the receiver
-    Refused,            // a non-writable data property
-};
-
-static SetDestination setDestination(Rooted<Value>& target, Rooted<Value>& key) {
-    Rooted<Value> holder{target.get()};
-    for (uint32_t depth = 0; depth < 64; ++depth) {
-        OwnPropertyDetail found;
-        const bool own = rtOwnPropertyOf(holder, key.get(), found);
-        if (own) {
-            if (found.accessor) return SetDestination::Accessor;
-            // A hardened holder is shadowed rather than refusing (lockdown.h,
-            // the override mistake); when the receiver IS the holder, its own
-            // non-writable property refuses in receiverRefusalForData.
-            return found.writable || rtShadowsReadOnly(holder.get(), key.get())
-                       ? SetDestination::DataOntoReceiver
-                       : SetDestination::Refused;
-        }
-        if (receiverRoute(holder.get()) == ReceiverRoute::Unobservable) break;
-        const uint64_t call[1] = {holder.get().rawBits()};
-        Value proto = Value(objectGetPrototypeOf(0, 0, 1, call));
-        if (!proto.isObject()) break;  // step 1.d: the absent-everywhere case
-        holder.set(proto);
-    }
-    return SetDestination::DataOntoReceiver;
 }
 
 // Step 2's own last tests, asked of the RECEIVER: an own accessor or an own
@@ -301,7 +221,15 @@ SetRefusal rtSetDataOnReceiver(Rooted<Value>& receiver, Rooted<Value>& key, Root
     // write. A [[Set]] would walk the receiver's chain again, and when that
     // chain holds the proxy whose forward brought the write here, the walk
     // arrives back here forever.
-    if (rtObjectIsPlain(receiver.get())) {
+    if (typedArrayNumericKey(receiver.get(), key.get())) {
+        // 10.4.5.3: an index the view does not have is not defined on it.
+        if (!existed) return SetRefusal::NotExtensible;
+        bronze_elem_set(receiver.get().rawBits(), key.get().rawBits(), val.get().rawBits(), /*strict=*/false);
+        return SetRefusal::None;
+    }
+    const bool newStatic = !existed && receiver.get().asObject<HeapObjectHeader>()->flags == HeapKind::Function;
+    if (newStatic) rtPrepareFunctionOwnWrite(receiver);
+    if (newStatic || rtObjectIsPlain(receiver.get())) {
         // The key has been through ToPropertyKey by every caller; what is
         // left is the ToString of a primitive that is not yet a string (an
         // index), which `setProp` wants as one.
@@ -319,6 +247,16 @@ SetRefusal rtSetDataOnReceiver(Rooted<Value>& receiver, Rooted<Value>& key, Root
     // forward), and asking it again would arrive back here.
     uint32_t index = 0;
     if (receiver.get().asObject<HeapObjectHeader>()->flags == HeapKind::Array) {
+        if (PropertyInfo own; rtValueToElementIndex(key.get(), index) && rtArrayExoticEntry(receiver.get(), index, own)) {
+            // Step 2.c.i: an exotic element's value alone changes, a property
+            // of the array's own shape under its index key.
+            Rooted<Value> indexKey{rtElemKeyAsString(key.get())};
+            SetRefusal refusal = SetRefusal::None;
+            receiver.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), indexKey, val, /*ic=*/nullptr,
+                                                             /*enumerable=*/true, /*defineOwn=*/false,
+                                                             /*receiver=*/nullptr, &refusal);
+            return refusal;
+        }
         if (rtValueToElementIndex(key.get(), index)) return rtArrayOwnIndexWrite(receiver, index, val);
         // A named key the same way: its own property, the chain
         // (rtInheritedNamedSet) not asked again.
@@ -341,29 +279,13 @@ SetRefusal rtSetDataOnReceiver(Rooted<Value>& receiver, Rooted<Value>& key, Root
 // The refusal is RETURNED rather than raised, so each caller spends it its own
 // way. A throw on the way — a trap, a getter, a `toString` — propagates.
 //
-// `target` must not be a proxy: 10.5.9 makes a proxy's [[Set]] the trap rather
-// than this algorithm, so the two callers answer that case before arriving.
+// Whatever kind each link is, a proxy included, answers through the one walk
+// of rt_exotic_link.cpp; a data write then lands on the receiver.
 SetRefusal rtOrdinarySetWithReceiver(Rooted<Value>& target, Rooted<Value>& key,
                                      Rooted<Value>& val, Rooted<Value>& receiver) {
-    switch (setDestination(target, key)) {
-        case SetDestination::Refused:
-            // A non-writable data property on the chain (step 2.a).
-            return SetRefusal::NotWritable;
-        case SetDestination::DataOntoReceiver:
-            return rtSetDataOnReceiver(receiver, key, val);
-        case SetDestination::Accessor:
-            break;
-    }
-
-    // The setter, run by the funnel with the receiver bound as `this`. A
-    // FUNCTION target keeps its writable properties in its own shape, so the
-    // ordinary write over it (its statics chain) is what puts the receiver in
-    // front of `setProp`.
-    SetRefusal refusal = SetRefusal::None;
-    target.get().asObject<ObjectHeader>()->setProp(
-        rtHeap(), rtArena(), key, val, /*ic=*/nullptr, /*enumerable=*/true,
-        /*defineOwn=*/false, receiver.slot_ptr(), &refusal);
-    return refusal;
+    bool addOwn = false;
+    const SetRefusal refusal = rtLinkSet(target, key, val, receiver, addOwn);
+    return addOwn ? rtSetDataOnReceiver(receiver, key, val) : refusal;
 }
 
 // 28.1.6 Reflect.get(target, propertyKey, receiver).
@@ -382,43 +304,11 @@ static uint64_t reflectGet(uint64_t, uint64_t, uint32_t argc, const uint64_t* ar
     Rooted<Value> target{Value(argv[0])};
     Rooted<Value> key{Value(argv[1])};
     Rooted<Value> receiver{Value(argv[2])};
-    // An element read has no accessor for a receiver to matter to.
-    if (typedArrayNumericKey(target.get(), key.get())) {
-        return bronze_elem_get(target.get().rawBits(), key.get().rawBits());
-    }
-    // An exotic target other than a function (below): its own [[Get]] with
-    // the receiver, which an array's accessor element and a String wrapper's
-    // indices need (rt_exotic_link.cpp).
-    if (rtAnswersOffShape(target.get()) && target.get().asObject<HeapObjectHeader>()->flags != HeapKind::Function) {
-        key.set(rtToPropertyKey(key));
-        return rtLinkGet(target, key, receiver).rawBits();
-    }
-    switch (receiverRoute(target.get())) {
-        case ReceiverRoute::Proxy:
-            return rtProxyGet(target.get(), key.get(), receiver.get()).rawBits();
-        case ReceiverRoute::Function: {
-            // A function's own `name`, `length` and `prototype` are data
-            // properties in the header, so only its statics (own, or up the
-            // statics chain) can hold an accessor — and reading them off the
-            // holder is what makes the receiver arrive at `getProp`. A key no
-            // static holds is the target's own answer.
-            key.set(rtToPropertyKey(key));
-            Value found;
-            if (rtFunctionStaticsGet(target, key, receiver, found)) return found.rawBits();
-            return bronze_elem_get(target.get().rawBits(), key.get().rawBits());
-        }
-        case ReceiverRoute::Plain:
-            // No inline cache, for `bronze_super_get`'s reason: an entry
-            // describes ONE shape and this read has two objects.
-            key.set(rtToPropertyKey(key));
-            return target.get()
-                .asObject<ObjectHeader>()
-                ->getProp(rtHeap(), key, /*ic=*/nullptr, receiver.slot_ptr())
-                .rawBits();
-        case ReceiverRoute::Unobservable:
-            return bronze_elem_get(target.get().rawBits(), key.get().rawBits());
-    }
-    return BRONZE_ABI_UNDEFINED_BITS;
+    // The target's own [[Get]] with the receiver, whatever kind it is
+    // (rt_exotic_link.cpp). No inline cache: an entry describes one shape and
+    // this read has two objects.
+    key.set(rtToPropertyKey(key));
+    return rtLinkGet(target, key, receiver).rawBits();
 }
 
 Value rtGetWithReceiver(Rooted<Value>& target, Rooted<Value>& key, Rooted<Value>& receiver) {
@@ -462,7 +352,7 @@ static uint64_t reflectSet(uint64_t, uint64_t, uint32_t argc, const uint64_t* ar
         if (!valid) return Value::fromBool(true).rawBits();
     }
 
-    if (receiverRoute(target.get()) == ReceiverRoute::Proxy) {
+    if (target.get().asObject<HeapObjectHeader>()->flags == HeapKind::Proxy) {
         // 10.5.9 hands the receiver to the trap and stops there: a proxy's
         // [[Set]] is the trap, not OrdinarySet, so none of the chain walk below
         // applies to one.

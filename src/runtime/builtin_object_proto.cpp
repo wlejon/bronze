@@ -223,7 +223,7 @@ bool ownProperty(Rooted<Value>& self, Value keyVal, OwnPropertyDetail& out) {
             // there at all, which is the whole difference `delete a[1]` makes.
             if (key == "length") {
                 out.configurable = false;
-                out.writable = rtIntegrityLevel(self.get()) != IntegrityLevel::Frozen;
+                out.writable = rtArrayLengthWritable(self.get());
                 out.value = Value::fromDouble(self.get().asObject<ArrayHeader>()->length);
                 out.valueKnown = true;
                 return true;
@@ -255,10 +255,7 @@ bool ownProperty(Rooted<Value>& self, Value keyVal, OwnPropertyDetail& out) {
             // that has an opinion about an array's own properties asks.
             PropertyInfo info;
             if (!rtArrayOwnNamed(self.get(), name, info)) return false;
-            out.accessor = info.accessor;
-            out.writable = info.writable;
-            out.enumerable = info.enumerable;
-            out.configurable = info.configurable;
+            fillFromShape(self.get().asObject<ArrayHeader>()->object(), info, out);
             return true;
         }
         case HeapKind::TypedArray: {

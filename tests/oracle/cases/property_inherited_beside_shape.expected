@@ -1,0 +1,27 @@
+true true
+,, 5 undefined
+array object c of array s of array object true true true TypeError TypeError false false c of receiver tag,log
+array proxy c of array proxied s of array proxied proxy true true true TypeError TypeError false false c of receiver tag,log
+array link c of object s of object link true true true TypeError TypeError false false c of receiver own,log
+array super c of array home s of array home 3 true false TypeError TypeError
+fn object c of fn s of fn object true true true TypeError TypeError false false c of receiver tag,log
+fn proxy c of fn proxied s of fn proxied proxy true true true TypeError TypeError false false c of receiver tag,log
+fn link c of function s of function link true true true TypeError TypeError false false c of receiver own,log
+fn super c of fn home s of fn home 3 true false TypeError TypeError
+arrow object c of arrow s of arrow object true true true TypeError TypeError false false c of receiver tag,log
+arrow proxy c of arrow proxied s of arrow proxied proxy true true true TypeError TypeError false false c of receiver tag,log
+arrow link c of function s of function link true true true TypeError TypeError false false c of receiver own,log
+arrow super c of arrow home s of arrow home 3 true false TypeError TypeError
+view object c of view s of view object true true true TypeError TypeError false false c of receiver tag,log
+view proxy c of view proxied s of view proxied proxy true true true TypeError TypeError false false c of receiver tag,log
+view link c of object s of object link true true true TypeError TypeError false false c of receiver own,log
+view super c of view home s of view home 3 true false TypeError TypeError
+wrapper object c of wrapper s of wrapper object true true true TypeError TypeError false false c of receiver tag,log
+wrapper proxy c of wrapper proxied s of wrapper proxied proxy true true true TypeError TypeError false false c of receiver tag,log
+wrapper link c of object s of object link true true true TypeError TypeError false false c of receiver own,log
+wrapper super c of wrapper home s of wrapper home 3 true false TypeError TypeError
+9 g name TypeError
+1 parent 1
+true {"value":5,"writable":true,"enumerable":false,"configurable":true}
+true false TypeError
+false false false false

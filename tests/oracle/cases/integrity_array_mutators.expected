@@ -1,15 +1,15 @@
 push frozen: true TypeError
 push sealed: true TypeError
 push closed: true TypeError
-push nothing: 3
+push nothing: true TypeError
 pop closed: 3
 pop sealed: true TypeError
 pop frozen: true TypeError
-pop frozen empty: undefined
+pop frozen empty: true TypeError
 shift closed: 1
 shift sealed: true TypeError
 unshift closed: true TypeError
-unshift nothing: 3
+unshift nothing: true TypeError
 reverse frozen: true TypeError
 reverse sealed: 3,2,1
 reverse frozen one: 1

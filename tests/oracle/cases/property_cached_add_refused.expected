@@ -1,0 +1,8 @@
+p p p TypeError TypeError TypeError p p p TypeError TypeError TypeError p p p set 0 none set 1 none TypeError TypeError p p
+p p p TypeError TypeError TypeError p p p TypeError TypeError TypeError p p p set 0 none set 1 none TypeError TypeError p p
+preventExtensions false p p p p p
+preventExtensions true p p p p p
+seal false p p p p p
+seal true p p p p p
+freeze false p p p TypeError TypeError
+freeze true p p p TypeError TypeError

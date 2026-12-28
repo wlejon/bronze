@@ -176,10 +176,10 @@ void rtCheckNativeBaseExtends(Rooted<Value>& base);
 // `Object.getPrototypeOf` and the property path both ask.
 Value rtExoticSubclassPrototype(Value obj);
 
-// Read `key` off the ordinary half — own properties first, then the chain above
-// them. True when the name was found anywhere on it, which is the only answer
-// separating "the subclass defines this" from "the builtin table is the
-// answer"; a stored `undefined` is a real property and must not fall through.
+// Read `key` off the ordinary half — own named properties, then, for an array
+// with a prototype of its own, that chain to its end. True when `out` is the
+// read's answer; false when the name is not the array's own and its prototype
+// is %Array.prototype%, whose members are the builtin table.
 // `recv` is the receiver an accessor found on the chain is run against, so a
 // getter on a subclass prototype sees the array and not the prototype.
 bool rtExoticNamedRead(Rooted<Value>& recv, StringHeader* keyHeader, Value& out);

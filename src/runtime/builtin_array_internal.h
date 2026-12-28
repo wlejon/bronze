@@ -74,6 +74,15 @@ inline Value rtArrayLikeGetElement(Rooted<Value>& src, uint64_t index) {
     return Value(bronze_elem_get(src.get().rawBits(), indexKey(index).rawBits()));
 }
 
+// An array that takes every change: extensible, its elements and `length`
+// writable and configurable. Only such a one may have its block moved or
+// written as a whole; any other goes by the standard's steps, whose refusal
+// comes after the changes before it.
+inline bool isOpenArray(Value v) {
+    return isArray(v) && (v.asObject<ArrayHeader>()->isBare() ||
+                          (rtIsExtensible(v) && rtArrayElementsConfigurable(v) && rtArrayLengthWritable(v)));
+}
+
 // Set and DeletePropertyOrThrow of an index. An array at the bare array shape
 // is open — extensible, every element writable and configurable — so its block
 // takes the change directly; any other may be sealed, frozen or non-extensible
@@ -106,8 +115,7 @@ inline void rtArrayLikeDeleteElement(Rooted<Value>& src, uint64_t index) {
 // Set(O, "length", n, true). An array with an element that may not go (sealed,
 // frozen) takes the full write, which is what refuses.
 inline void rtArrayLikeSetLength(Rooted<Value>& src, uint64_t newLen) {
-    if (isArray(src.get()) && newLen <= 0xFFFFFFFFull &&
-        (src.get().asObject<ArrayHeader>()->isBare() || rtArrayElementsConfigurable(src.get()))) {
+    if (newLen <= 0xFFFFFFFFull && isOpenArray(src.get())) {
         ArrayHeader::setLength(rtHeap(), src, static_cast<uint32_t>(newLen));
         return;
     }
@@ -195,27 +203,6 @@ inline Value callBack(Rooted<Value>& fn, Rooted<Value>& thisArg, Rooted<Value>& 
     Value block[3] = {elem.get(), Value::fromDouble(static_cast<double>(index)), self.get()};
     return Value(bronze_dynamic_call(fn.get().rawBits(), thisArg.get().rawBits(), 3,
                                      reinterpret_cast<const uint64_t*>(block)));
-}
-
-inline bool requireExtensible(Value self, const char* method) {
-    if (rtIsExtensible(self)) return true;
-    rtThrowTypeError(std::string("Cannot add elements to an array that is not extensible (Array.prototype.") +
-                     method + ")");
-    return false;
-}
-
-inline bool requireConfigurableElements(Value self, const char* method) {
-    if (rtArrayElementsConfigurable(self)) return true;
-    rtThrowTypeError(std::string("Cannot modify elements of a sealed array (Array.prototype.") +
-                     method + ")");
-    return false;
-}
-
-inline bool requireWritableElements(Value self, const char* method) {
-    if (rtIntegrityLevel(self) != IntegrityLevel::Frozen) return true;
-    rtThrowTypeError(std::string("Cannot assign to read only element of a frozen array (Array.prototype.") +
-                     method + ")");
-    return false;
 }
 
 }  // namespace array_internal

@@ -110,6 +110,22 @@ Taken as given:
 - Two strings of one text have one length and one hash, and are one string if both are interned; the first units of two strings order them where they differ, and their lengths where one string is a single unit; the sign and the limb count of a BigInt say how it stands to 0; BigInts longer than 4 limbs are ordered by the loop that orders the shorter ones; heap addresses are multiples of 8; no hole reaches an operator; the garbage collector moves nothing the roots do not follow.
 - The transcription of the standard, the C++ compiler, and the machine code brass makes of the IR (which has proofs of its own).
 
+## Reading a Property Is the Standard's
+
+`prove_property_read.h` proves reading a named property (`o.x`, 10.1.8.1 OrdinaryGet up a prototype chain) in two steps, the caches included.
+
+- **The runtime's walk, and what it caches.** `runtime/property_read.h` holds the walk up the chain, the choice of what may be cached, and the read through a cache entry, as templates over the world they run in; the runtime instantiates them over its heap, the proof over a symbolic one, beside the standard's steps. The walk gives the standard's answer: the same value, or the same getter called on the receiver, or `undefined`, or the exotic object (a Proxy, a typed array, a String wrapper) that answers for itself. Then the heap changes in any way it may, and the entry the walk left is read through for any receiver: it gives what the standard's read gives then, or declines.
+- **The compiled read.** The machine IR of `o.x` and `o.length`, unoptimized and optimized, is run with the stub it calls, once for each thing the caches can say: the packed copy of a site's first way, each of its four ways, or the thread's table by shape and key; a value or a getter, 0 to 8 links up, or a name found nowhere; the epoch current or older; anything else. For every value read from, it returns what the entry was proven to say, enters the getter with the receiver as `this`, or asks the runtime for that object, key and site. It writes no memory. `length` of an Array, a String, and a typed array with untouched prototypes comes from their headers.
+
+Taken as given, beyond what the operators' proofs are:
+
+- The upkeep of the caches: a shape that is no dictionary's, or is sealed or frozen, says the same for good, and a dictionary read through a cache says the same while an object is at it; an object made a prototype is marked, or is a dictionary; a change to a marked shape moves the epoch; a typed array or String wrapper made a prototype sets the flag that stops caching. Random programs that change chains between reads test this (`tests/oracle/cases/property_random_chains.js` is one of them).
+- Chains of two links stand for longer ones in the first step: each link is the same code. A chain ends.
+- An Array's and a String's `length` is in its header, and is never an entry's; the typed arrays' latch says their prototypes are untouched.
+- What a getter entered directly does is what the runtime's call of it does.
+
+Reads by a computed key, reads through `super`, and method calls have stubs of their own, which are not proven.
+
 The proofs run in `bronze_il_mir_tv_tests` (`-tc="operator proof*"`), with wrong versions of the operators and altered machine IR that must be refuted.
 
 ## Text Read as a Number

@@ -22,17 +22,9 @@
 // itself has no such problem and is the one integrity operation a typed array
 // accepts in the language.
 //
-// bronze cannot record [[Extensible]] for a typed array: a view keeps no
-// property table, so `preventExtensions` on one is a hard error naming the kind
-// rather than a bit written where nothing would read it back. That is why the
-// predicates below are all safe to pin — the only route to a non-extensible
-// typed array is refused, so `isExtensible` answering true is a fact and not a
-// convention, and `isFrozen` / `isSealed` follow from 7.3.15 step 3 alone.
-//
-// The three lines after the throws are the point of the case: the view is
-// unchanged and still writable. A freeze that had quietly done nothing would
-// print exactly the same thing, which is why the throws above it are what make
-// this pinning worth anything.
+// So after the refusal the view is not extensible, and is neither sealed nor
+// frozen. (V8 seals a view with elements instead of refusing; this follows the
+// standard.) Its elements are unchanged and still writable.
 
 const view = new Uint8Array(3);
 view[0] = 1;
@@ -60,8 +52,5 @@ console.log(view[0], view[1], view[2], view.length);
 
 // The refusal is about the ELEMENTS, so it is the elements that decide: 7.3.14
 // step 3 finds no keys on an empty view and never reaches DefinePropertyOrThrow.
-// bronze stops earlier than that — it has nowhere to put the extensibility bit
-// the successful path would set — so the empty view is a named hard error and
-// is deliberately not exercised here.
 const empty = new Uint8Array(0);
 console.log(empty.length, Object.isExtensible(empty), Object.isFrozen(empty));

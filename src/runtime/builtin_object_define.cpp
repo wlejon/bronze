@@ -347,6 +347,10 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
         live->setSlot(slot, hasValue ? value.get() : keptValue.get());
     }
     DictEntry* entry = entryOf(target.get(), liveKey());
+    // A cached add of this name below here was one because nothing refused it.
+    if (entry->writable && !writable && target.get().asObject<ObjectHeader>()->shape->used_as_prototype) {
+        bumpProtoMutationEpoch();
+    }
     entry->writable = writable;
     entry->configurable = configurable;
     return true;
@@ -391,18 +395,15 @@ static bool applyArrayDescriptor(Rooted<Value>& self, PropertyKey name,
             (d.hasEnumerable && d.wantEnumerable)) {
             return refuseDefine(throwOnRefusal, "Cannot redefine property: length");
         }
-        const bool frozen = rtIntegrityLevel(self.get()) == IntegrityLevel::Frozen;
-        if (d.hasWritable && d.wantWritable && frozen) {
+        if (d.hasWritable && d.wantWritable && !rtArrayLengthWritable(self.get())) {
             return refuseDefine(throwOnRefusal, "Cannot redefine property: length");
         }
-        if (d.hasWritable && !d.wantWritable && !frozen) {
+        SetRefusal refusal = SetRefusal::None;
+        if (d.hasValue) refusal = rtArraySetLength(self, value.get(), /*define=*/true);
+        // Step 17.d: read-only even when an element stopped the shrink short.
+        if (d.hasWritable && !d.wantWritable) rtArrayFixLength(self);
+        if (refusal != SetRefusal::None) {
             return refuseDefine(throwOnRefusal, "Cannot redefine property: length");
-        }
-        if (d.hasValue) {
-            const SetRefusal refusal = rtArraySetLength(self, value.get());
-            if (refusal != SetRefusal::None) {
-                return refuseDefine(throwOnRefusal, "Cannot redefine property: length");
-            }
         }
         return true;
     }
@@ -568,6 +569,26 @@ static bool applyRegExpDescriptor(Rooted<Value>& self, PropertyKey name,
     return true;
 }
 
+// 10.4.3.2 over a String wrapper's own keys, its characters and `length`: each
+// is fixed, { writable: false, configurable: false } and enumerable only for a
+// character, so a descriptor passes only when it restates what is there.
+static bool applyStringWrapperDescriptor(Rooted<Value>& self, PropertyKey name,
+                                         const DecodedDescriptor& d, Rooted<Value>& value,
+                                         bool throwOnRefusal, bool& answered) {
+    answered = false;
+    if (!name.isString()) return false;
+    const std::string key = rtUtf8Chars(name.string());
+    Value own;
+    if (!rtStringExoticOwnProperty(self.get(), key, own)) return false;
+    answered = true;
+    if (d.hasGet || d.hasSet || (d.hasConfigurable && d.wantConfigurable) ||
+        (d.hasEnumerable && d.wantEnumerable != (key != "length")) || (d.hasWritable && d.wantWritable) ||
+        (d.hasValue && !sameValue(value.get(), own))) {
+        return refuseDefine(throwOnRefusal, "Cannot redefine property: " + key);
+    }
+    return true;
+}
+
 static bool applyFunctionDescriptor(Rooted<Value>& self, PropertyKey name,
                                     const DecodedDescriptor& d, Rooted<Value>& value,
                                     bool throwOnRefusal, bool& answered) {
@@ -625,6 +646,14 @@ static bool applyToReceiver(Rooted<Value>& self, PropertyKey name, const Decoded
         const bool ok = applyTypedArrayDescriptor(self, name, d, value, throwOnRefusal, answered);
         if (answered) return ok;
     }
+    if (Value data; kind == HeapKind::Plain && rtStringWrapperData(self.get(), data)) {
+        // The key may be a heap string, and the question can allocate.
+        Rooted<Value> keyRoot{name.toValue()};
+        bool answered = false;
+        const bool ok = applyStringWrapperDescriptor(self, name, d, value, throwOnRefusal, answered);
+        if (answered) return ok;
+        name = PropertyKey::fromValue(keyRoot.get());
+    }
     if (kind == HeapKind::RegExp) {
         bool answered = false;
         const bool ok = applyRegExpDescriptor(self, name, d, value, throwOnRefusal, answered);
@@ -653,10 +682,20 @@ static bool applyToReceiver(Rooted<Value>& self, PropertyKey name, const Decoded
             Rooted<Value> keyRoot{name.toValue()};
             PropertyInfo own;
             if (!fn->shape || !fn->shape->lookupProperty(name, own)) {
-                self.get().asObject<ObjectHeader>()->setProp(
-                    rtHeap(), rtArena(), keyRoot, held, /*ic=*/nullptr, /*enumerable=*/false,
-                    /*defineOwn=*/true, /*receiver=*/nullptr, /*refusal=*/nullptr, /*writable=*/false,
-                    /*configurable=*/true);
+                if (rtIsExtensible(self.get())) {
+                    self.get().asObject<ObjectHeader>()->setProp(
+                        rtHeap(), rtArena(), keyRoot, held, /*ic=*/nullptr, /*enumerable=*/false,
+                        /*defineOwn=*/true, /*receiver=*/nullptr, /*refusal=*/nullptr, /*writable=*/false,
+                        /*configurable=*/true);
+                } else {
+                    // Its own already, so nothing is added to it but the entry.
+                    uint32_t slot = 0;
+                    ObjectHeader* live = ObjectHeader::dictDefine(
+                        rtHeap(), rtArena(), self, PropertyKey::fromValue(keyRoot.get()),
+                        /*enumerable=*/false, /*accessor=*/false, slot);
+                    live->setSlot(slot, held.get());
+                    entryOf(self.get(), PropertyKey::fromValue(keyRoot.get()))->writable = false;
+                }
             }
             name = PropertyKey::fromValue(keyRoot.get());
         }

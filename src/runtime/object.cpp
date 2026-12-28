@@ -10,6 +10,7 @@
 #include "runtime/host_property_watch.h"
 #include "runtime/native_handle.h"
 #include "runtime/ic_harvest.h"
+#include "runtime/property_read_world.h"
 #include "runtime/proxy.h"
 #include "runtime/lockdown.h"
 #include "runtime/rt_builtins.h"
@@ -344,49 +345,18 @@ ObjectHeader* ObjectHeader::protoAncestor(uint32_t depth) noexcept {
 // prototype swap replaces the holder outright, and both leave a dictionary
 // behind. One pointer load per link rules both out, on the proto-hit path only.
 ObjectHeader* ObjectHeader::cachedProtoHolder(uint32_t depth, bool& crossedDictionary) noexcept {
-    crossedDictionary = false;
-    // A typed array or a String wrapper on the chain carries a shape but
-    // answers its numeric keys beside it (rt_exotic_link.cpp), so no entry
-    // crosses one; either on a chain set the hazard, and while it is clear
-    // that costs this one test.
-    const bool hazard = runtime::rtTls()->array_index_hazard != 0;
-    ObjectHeader* cur = this;
-    for (uint32_t i = 0; i < depth; ++i) {
-        if (!cur->shape) return nullptr;
-        Value proto = cur->shape->prototypeValue();
-        if (!proto.isObject()) return nullptr;
-        auto* hdr = proto.asObject<HeapObjectHeader>();
-        if (!HeapKind::shapeNamesPrototype(hdr->flags)) return nullptr;
-        if (hazard && runtime::rtIsExoticLink(proto)) return nullptr;
-        cur = reinterpret_cast<ObjectHeader*>(hdr);
-        if (cur->shape && !cur->shape->protoLinkCacheable()) {
-            crossedDictionary = true;
-            return nullptr;
-        }
-    }
-    return cur;
+    runtime::ChainWorld world;
+    const ObjectHeader* holder = nullptr;
+    if (!runtime::holderThroughLinks(world, this, depth, holder, crossedDictionary)) return nullptr;
+    return const_cast<ObjectHeader*>(holder);
 }
 
 bool ObjectHeader::chainIsCacheable(bool allowStableReceiverDict) const noexcept {
     if (!shape || !(allowStableReceiverDict ? shape->receiverReadCacheable() : shape->readCacheable())) {
         return false;
     }
-    // cachedProtoHolder's rule for a typed array or a String wrapper link.
-    const bool hazard = runtime::rtTls()->array_index_hazard != 0;
-    const ObjectHeader* cur = this;
-    for (uint32_t depth = 0; depth <= kMaxPrototypeDepth; ++depth) {
-        const Value proto = cur->shape->prototypeValue();
-        if (!proto.isObject()) return true;  // the chain ENDS here
-        const auto* hdr = proto.asObject<HeapObjectHeader>();
-        if (!HeapKind::shapeNamesPrototype(hdr->flags)) return false;
-        if (hazard && runtime::rtIsExoticLink(proto)) return false;
-        cur = reinterpret_cast<const ObjectHeader*>(hdr);
-        if (!cur->shape || !cur->shape->readCacheable()) return false;
-        // A frozen dictionary is exempt from the mark: the mark exists so an
-        // add bumps the epoch, and nothing can be added to one.
-        if (!cur->shape->used_as_prototype && !cur->shape->isDictionary()) return false;
-    }
-    return false;  // a cycle, or a chain past the bound: not an answer
+    runtime::ChainWorld world;
+    return runtime::chainEndsCacheable(world, this);
 }
 
 void ObjectHeader::notePrototypeSlotOverwrite(uint32_t slot) const noexcept {
@@ -430,6 +400,85 @@ void ObjectHeader::setPrototype(NonMovingArena& arena, Rooted<Value>& self, Shap
     }
 }
 
+namespace {
+// What the walk of one read asks and tells (property_read.h).
+struct WalkWorld : runtime::ChainWorld {
+    struct Own {
+        uint32_t slot = 0;
+        bool accessor = false;
+    };
+
+    WalkWorld(ObjectHeader* start, Rooted<Value>& key, const PropertyKey& name, InlineCacheSite* site,
+              const Value* receiver, bool* absentWitness)
+        : start_(start), key_(key), name_(name), site_(site), receiver_(receiver), absentWitness_(absentWitness) {}
+
+    bool own(Shape s, Own& out) const {
+        PropertyInfo info;
+        if (!s->lookupProperty(name_, info)) return false;
+        out.slot = info.slot;
+        out.accessor = info.accessor;
+        return true;
+    }
+
+    void found(Object start, Object holder, uint32_t depth, const Own& own) {
+        if (!site_ || !runtime::foundIsCacheable(*this, start, holder, depth)) return;
+        InlineCache* into = site_->slotForInstall(start->shape);
+        if (!into) return;
+        if (own.accessor) into->fillAccessor(start->shape, own.slot, depth);
+        else into->fill(start->shape, own.slot, depth);
+        if (start->shape->isDictionary()) start->shape->dict->was_read_cached = true;
+    }
+
+    Value callGetter(Value getter) const {
+        Rooted<Value> self{receiver()};
+        return bronze::callGetter(getter, self);
+    }
+
+    Value nowhere(Object start) const {
+        // Found nowhere: a realm's addition to a frozen intrinsic on the
+        // chain is where it would have been (intrinsic_additions.h). Not
+        // cached either way, and no miss is witnessed.
+        if (Value added; runtime::rtIntrinsicAdditionGet(start_, name_, added)) return added;
+        // The realm's global object: the host's named globals
+        // (host_globals.h), whose absence is no fact about the shape.
+        if (start->shape && name_.isString() && runtime::rtMaybeGlobalObjectShape(start->shape) &&
+            rtRealmOfGlobal(Value::fromObject(start_)) == rtCurrentRealm()) {
+            return runtime::rtNamedGlobalLookup(runtime::rtUtf8Chars(name_.string())).value;
+        }
+        if (absentWitness_) *absentWitness_ = true;
+        return Value::fromUndefined();
+    }
+
+    // 10.1.8.1 step 3: `parent.[[Get]](P, Receiver)` — a proxy's own [[Get]]
+    // (10.5.8), trap and all, or that of a link whose members its shape does
+    // not hold: an array's elements, a String wrapper's indices, ...
+    // (rt_exotic_link.cpp). Nothing is cached past either: a trap's answer is
+    // not a slot.
+    Value rest(Value link) const {
+        const Value self = receiver();
+        if (linkIsProxy(link)) return runtime::rtProxyGet(link, key_.get(), self);
+        // A function's shape root is its statics chain (the base class),
+        // which its own ladder walks (rt_prop_function.cpp).
+        if (start_->header.flags == HeapKind::Function) return Value::fromUndefined();
+        Rooted<Value> from{link};
+        Rooted<Value> self_root{self};
+        return runtime::rtLinkGet(from, key_, self_root);
+    }
+
+    [[noreturn]] void tooDeep() const { runtime::rtThrowTypeError("prototype chain too deep (a cycle?)"); }
+
+private:
+    Value receiver() const { return receiver_ ? *receiver_ : Value::fromObject(start_); }
+
+    ObjectHeader* start_;
+    Rooted<Value>& key_;
+    const PropertyKey& name_;
+    InlineCacheSite* site_;
+    const Value* receiver_;
+    bool* absentWitness_;
+};
+}  // namespace
+
 Value ObjectHeader::getProp(Heap& heap, Rooted<Value>& key, InlineCacheSite* site,
                             const Value* receiver, bool* absentWitness) {
     (void)heap;
@@ -446,111 +495,20 @@ Value ObjectHeader::getProp(Heap& heap, Rooted<Value>& key, InlineCacheSite* sit
     // key-representation change cannot desynchronise the open-coded fast path
     // in generated code — it compares a shape pointer and nothing else, and a
     // shape that gained a symbol-keyed transition is a different pointer.
-    InlineCache* ic = site ? site->find(shape) : nullptr;
-    if (ic && ic->describesAbsent(shape)) return Value::fromUndefined();
-    if (ic && ic->describes(shape)) {
-        if (ic->isAccessor()) {
-            uint32_t depth = ic->realDepth();
-            ObjectHeader* holder = this;
-            if (depth > 0) {
-                bool crossedDictionary = false;
-                holder = cachedProtoHolder(depth, crossedDictionary);
-            }
-            if (holder) {
-                Value getter = holder->getSlot(ic->cached_slot);
-                Rooted<Value> self{receiver ? *receiver : Value::fromObject(this)};
-                return callGetter(getter, self);
-            }
-        } else {
-            if (ic->cached_depth == 0) return getSlot(ic->cached_slot);
-            bool crossedDictionary = false;
-            ObjectHeader* holder = cachedProtoHolder(ic->cached_depth, crossedDictionary);
-            if (holder) return holder->getSlot(ic->cached_slot);
-            if (!crossedDictionary) {
-                // The chain got shorter than the cache says, which the shape check
-                // should have caught: the prototype lives on the shape, so it
-                // cannot change without the shape changing.
-                fatal("inline cache depth outruns the prototype chain (corrupt shape?)");
-            }
+    if (InlineCache* ic = site ? site->find(shape) : nullptr) {
+        Value answer;
+        if (runtime::rtReadThroughEntry(this, receiver ? *receiver : Value::fromObject(this), *ic, answer)) {
+            return answer;
         }
-        // Fall through and look it up properly; the entry is refilled below,
-        // or left alone if the answer is no longer cacheable.
+        // Not any more: look it up properly; the entry is refilled below, or
+        // left alone if the answer is no longer cacheable.
     }
 
-    // Own property first, then up the prototype chain. Nothing here
-    // allocates until an accessor is found, so these raw pointers stay valid
-    // for the whole walk — and the accessor branch stops using them.
-    ObjectHeader* holder = this;
-    for (uint32_t depth = 0; depth <= kMaxPrototypeDepth; ++depth) {
-        PropertyInfo info;
-        if (holder->shape && holder->shape->lookupProperty(prop_name, info)) {
-            if (info.accessor) {
-                bool crossedDictionary = false;
-                if (site && shape && shape->receiverReadCacheable() &&
-                    (depth == 0 || cachedProtoHolder(depth, crossedDictionary) == holder)) {
-                    if (InlineCache* into = site->slotForInstall(shape)) {
-                        into->fillAccessor(shape, info.slot, depth);
-                        if (shape->isDictionary()) shape->dict->was_read_cached = true;
-                    }
-                }
-                Rooted<Value> self{receiver ? *receiver : Value::fromObject(this)};
-                Value getter = holder->getSlot(info.slot);
-                return callGetter(getter, self);
-            }
-            bool crossedDictionary = false;
-            if (site && shape && shape->receiverReadCacheable() &&
-                (depth == 0 || cachedProtoHolder(depth, crossedDictionary) == holder)) {
-                if (InlineCache* into = site->slotForInstall(shape)) {
-                    into->fill(shape, info.slot, depth);
-                    if (shape->isDictionary()) shape->dict->was_read_cached = true;
-                }
-            }
-            return holder->getSlot(info.slot);
-        }
-        // One step up, with the two ways `protoAncestor` answers null told
-        // apart: a prototype that is not an object is the chain's END, and
-        // nothing having the key by then is what a negative entry records.
-        // A link that is not a plain object is a walk that STOPPED, which
-        // says nothing about whether the property exists.
-        if (!holder->shape) return Value::fromUndefined();
-        const Value proto = holder->shape->prototypeValue();
-        if (!proto.isObject()) {
-            // Found nowhere: a realm's addition to a frozen intrinsic on the
-            // chain is where it would have been (intrinsic_additions.h). Not
-            // cached either way, and no miss is witnessed.
-            if (Value added; runtime::rtIntrinsicAdditionGet(this, prop_name, added)) return added;
-            // The realm's global object: the host's named globals
-            // (host_globals.h), whose absence is no fact about the shape.
-            if (shape && prop_name.isString() && runtime::rtMaybeGlobalObjectShape(shape) &&
-                rtRealmOfGlobal(Value::fromObject(this)) == rtCurrentRealm()) {
-                return runtime::rtNamedGlobalLookup(runtime::rtUtf8Chars(prop_name.string())).value;
-            }
-            if (absentWitness) *absentWitness = true;
-            return Value::fromUndefined();
-        }
-        auto* protoHdr = proto.asObject<HeapObjectHeader>();
-        if (protoHdr->flags == ProxyHeader::kFlags) {
-            // 10.1.8.1 step 3: `parent.[[Get]](P, Receiver)` — the rest of the
-            // read belongs to the proxy's own [[Get]] (10.5.8), trap and all,
-            // with the receiver the read started from. Nothing is cached:
-            // a trap's answer is not a slot.
-            const Value self = receiver ? *receiver : Value::fromObject(this);
-            return runtime::rtProxyGet(proto, key.get(), self);
-        }
-        // A function's shape root is its statics chain (the base class),
-        // which its own ladder walks (rt_prop_function.cpp).
-        if (holder->header.flags != HeapKind::Function && runtime::rtIsExoticLink(proto)) {
-            // The same step at a link whose members its shape does not hold:
-            // an array's elements, a String wrapper's indices, ...
-            // (rt_exotic_link.cpp). Nothing is cached past it.
-            Rooted<Value> link{proto};
-            Rooted<Value> self{receiver ? *receiver : Value::fromObject(this)};
-            return runtime::rtLinkGet(link, key, self);
-        }
-        if (!HeapKind::shapeNamesPrototype(protoHdr->flags)) return Value::fromUndefined();
-        holder = reinterpret_cast<ObjectHeader*>(protoHdr);
-    }
-    return runtime::rtThrowTypeError("prototype chain too deep (a cycle?)");
+    // Own property first, then up the prototype chain (property_read.h).
+    // Nothing here allocates until an accessor is found, or a link that
+    // answers for itself, so raw pointers stay valid for the whole walk.
+    WalkWorld world{this, key, prop_name, site, receiver, absentWitness};
+    return runtime::readUpChain(world, static_cast<const ObjectHeader*>(this));
 }
 
 namespace {

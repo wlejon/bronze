@@ -83,6 +83,8 @@ bool chainHoldsIndex(Value link) {
     for (uint32_t depth = 0; depth < ObjectHeader::kMaxPrototypeDepth; ++depth) {
         if (!link.isObject()) return false;
         if (link.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return true;
+        // A String wrapper's characters are index properties (10.4.3.5).
+        if (rtAnswersOffShape(link)) return true;
         const auto* obj = link.asObject<ObjectHeader>();
         if (!obj->shape) return false;
         if (ownIndexKey(obj) || rtIntrinsicAdditionHoldsIndex(obj)) return true;
@@ -169,8 +171,9 @@ bool chainHoldsIndexLatched(Value arr) {
     if (!hasCustomPrototype(arr)) return ordinaryChainHoldsIndex();
     const Value proto = rtExoticSubclassPrototype(arr);
     if (!proto.isObject()) return false;
+    // What a String wrapper holds is its own, not its shape's.
     if (proto.asObject<HeapObjectHeader>()->flags != HeapKind::Plain ||
-        proto.asObject<ObjectHeader>()->shape == nullptr) {
+        proto.asObject<ObjectHeader>()->shape == nullptr || rtAnswersOffShape(proto)) {
         return chainHoldsIndex(proto);
     }
     const Shape* first = proto.asObject<ObjectHeader>()->shape;
@@ -281,33 +284,11 @@ bool rtArrayInheritedSet(Rooted<Value>& arr, uint32_t index, Rooted<Value>& val,
 }
 
 bool rtInheritedNamedSet(Rooted<Value>& arr, Rooted<Value>& key, Rooted<Value>& val, SetRefusal& refusal) {
-    refusal = SetRefusal::None;
     const uint64_t first[1] = {arr.get().rawBits()};
-    Rooted<Value> holder{Value(objectGetPrototypeOf(0, 0, 1, first))};
-    for (uint32_t depth = 0; depth <= ObjectHeader::kMaxPrototypeDepth; ++depth) {
-        if (!holder.get().isObject()) return false;
-        if (holder.get().asObject<HeapObjectHeader>()->flags == HeapKind::Proxy) {
-            // 10.5.9 with the array as the receiver; a forward that reaches
-            // the end defines onto the array (rtOrdinarySetWithReceiver), never
-            // back here. Non-strict: the caller reports a false per its mode.
-            const bool ok = rtProxySet(holder.get(), key.get(), val.get(), /*strict=*/false, arr.get());
-            if (!ok) refusal = SetRefusal::NotWritable;
-            return true;
-        }
-        OwnPropertyDetail found;
-        if (rtOwnPropertyOf(holder, key.get(), found)) {
-            if (found.accessor) {
-                refusal = rtOrdinarySetWithReceiver(holder, key, val, arr);
-                return true;
-            }
-            if (found.writable || rtShadowsReadOnly(holder.get(), key.get())) return false;
-            refusal = SetRefusal::NotWritable;
-            return true;
-        }
-        const uint64_t call[1] = {holder.get().rawBits()};
-        holder.set(Value(objectGetPrototypeOf(0, 0, 1, call)));
-    }
-    return false;
+    Rooted<Value> link{Value(objectGetPrototypeOf(0, 0, 1, first))};
+    bool addOwn = false;
+    refusal = rtLinkSet(link, key, val, arr, addOwn);
+    return !addOwn;
 }
 
 }  // namespace bronze::runtime

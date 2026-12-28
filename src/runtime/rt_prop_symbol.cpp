@@ -5,7 +5,7 @@
 // the receiver's kind, because each kind stores named properties somewhere
 // different. A symbol key stores the same way everywhere — the receiver's own
 // shape, found by `rtSymbolKeyHolder` — so the interesting question moves to the other
-// end: `@@toStringTag`, `@@species`, `@@iterator`, `@@hasInstance` and the five
+// end: `@@toStringTag`, `@@iterator`, `@@hasInstance` and the five
 // string/regexp keys of 22.2.6 are properties of intrinsic PROTOTYPE OBJECTS
 // that bronze does not build, so for an array or a RegExp there is no object
 // for the walk to find them on, and this file stands in for those objects. A
@@ -14,7 +14,7 @@
 // prototype carrying its tag and its iterator, found by the ordinary walk.
 //
 // Nothing here overrides what a program installs. Every answer is guarded by
-// "the receiver has no shape to have installed it on", or — for `@@species`,
+// "the receiver has no shape to have installed it on", or — for `@@hasInstance`,
 // where the receiver is a CONSTRUCTOR and does have one — by an explicit walk
 // for a user-defined key first. That is the whole correctness argument, and it
 // is why the two probes are in one file rather than beside their receivers.
@@ -142,40 +142,6 @@ Value rtWellKnownSymbolMember(Rooted<Value>& obj, Rooted<Value>& key, bool& hand
     handled = false;
     if (key.get().asSymbol<SymbolHeader>() == rtSymbolToStringTag()) {
         return toStringTagOf(obj.get(), handled);
-    }
-    if (key.get().asSymbol<SymbolHeader>() == rtSymbolSpecies()) {
-        // Every intrinsic that defines one defines it the same way — 23.1.2.5,
-        // 24.1.2.2, 24.2.2.2, 25.1.5.4, 27.2.4.6 and 23.2.2.4 are all
-        // `get [@@species]() { return this }` — so the answer is the RECEIVER
-        // and not the intrinsic. That is what makes a subclass its own species
-        // without defining anything: `A extends Array` inherits the accessor
-        // through its static chain and `A[@@species]` is `A`.
-        //
-        // `rtNativeBaseOf` is the "does this constructor inherit one" question
-        // already answered for construction, so `Array`, `Map`, `Set`,
-        // `Promise` and every class reaching one of them through `extends` are
-        // one line rather than five predicates and a chain walk.
-        //
-        // `rtNativeBaseOf` BUILDS an intrinsic on first use to compare against,
-        // and the receiver is read again afterwards — both by the chain walk and
-        // by the answer itself — so `obj` being a root is what keeps every read
-        // current. The other probes identify their constructor by code pointer
-        // and allocate nothing.
-        //
-        // The byte-store family and `RegExp` are NOT answered here:
-        // `%TypedArray%`, `ArrayBuffer`, `SharedArrayBuffer` and `RegExp`
-        // carry 23.2.2.4, 25.1.5.3, 25.2.4.2 and 22.2.5.3 as real accessors
-        // on their own boxes (rtDefineSpeciesGetter), which the twelve views
-        // and every subclass reach through the static chain — and the walk
-        // below finds them before this arm could. 25.3 defines no
-        // `DataView[@@species]` at all.
-        const uint8_t base = rtNativeBaseOf(obj.get());
-        const bool inheritsSpecies = base != NativeBase::None && base < NativeBase::ArrayBuffer;
-        if (inheritsSpecies && !symbolKeyOnChain(obj.get(), rtSymbolSpecies())) {
-            handled = true;
-            return obj.get();
-        }
-        return Value::fromUndefined();
     }
     if (key.get().asSymbol<SymbolHeader>() == rtSymbolHasInstance()) {
         // 20.2.3.6 is one of %Function.prototype%'s own statics

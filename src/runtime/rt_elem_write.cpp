@@ -257,7 +257,7 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
                         if (postSh && !postSh->isDictionary() &&
                             !postSh->used_as_prototype) {
                             InlineCache filled{};
-                            filled.fillForSet(postSh, own.slot);
+                            filled.fillForStore(postSh, own.slot);
                             if (setEntry) setEntry->ic = filled;
                             const StringHeader* ak =
                                 (setEntry && setEntry->key)
@@ -307,9 +307,23 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
             Rooted<Value> holderRoot{Value::fromObject(holder)};
             Rooted<Value> key{Value(idxBits)};
             SetRefusal refusal = SetRefusal::None;
+            // 10.1.9.2: a key an array or a function does not own is asked of
+            // its chain first (rtInheritedNamedSet says why the own write
+            // cannot).
+            bool define = false;
+            const uint16_t kind = recv.get().asObject<HeapObjectHeader>()->flags;
+            if (kind == HeapKind::Array || kind == HeapKind::Function) {
+                OwnPropertyDetail own;
+                define = !rtOwnPropertyOf(recv, key.get(), own);
+                if (define && rtInheritedNamedSet(recv, key, val, refusal)) {
+                    rtReportSetRefusal(refusal, strict, "<symbol>");
+                    return;
+                }
+                holderRoot.set(recv.get());
+            }
             holderRoot.get().asObject<ObjectHeader>()->setProp(
                 rtHeap(), rtArena(), key, val, /*ic=*/nullptr, /*enumerable=*/true,
-                /*defineOwn=*/false, recv.slot_ptr(), &refusal);
+                /*defineOwn=*/define, recv.slot_ptr(), &refusal);
             // A symbol has no spelling a message can quote back — its
             // description is not its identity — so the position is named
             // instead of the key.
@@ -466,13 +480,14 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
         // 10.1.9.2: a name the function does not own is asked of its chain
         // first (rtInheritedNamedSet says why the own write cannot).
         OwnPropertyDetail own;
-        if (!rtOwnPropertyOf(fnRoot, key.get(), own) && rtInheritedNamedSet(fnRoot, key, val, refusal)) {
+        const bool owned = rtOwnPropertyOf(fnRoot, key.get(), own);
+        if (!owned && rtInheritedNamedSet(fnRoot, key, val, refusal)) {
             rtReportSetRefusal(refusal, strict, keyText);
             return;
         }
         fnRoot.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, val,
                                                          /*ic=*/nullptr, /*enumerable=*/true,
-                                                         /*defineOwn=*/false,
+                                                         /*defineOwn=*/!owned,
                                                          /*receiver=*/nullptr, &refusal);
         rtReportSetRefusal(refusal, strict, keyText);
         return;

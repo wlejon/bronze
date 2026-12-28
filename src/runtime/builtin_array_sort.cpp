@@ -330,10 +330,8 @@ uint64_t sortWith(uint64_t thisBits, uint32_t argc, const uint64_t* argv, bronze
     }
     const Value* sorted = src;
 
-    // Steps 7-9, the write-back — refused BEFORE the first mutation, which is
-    // where the spec refuses it too: every write below is a Set with throw
-    // semantics, so on a frozen array the FIRST one throws with nothing yet
-    // moved, and on a non-extensible array the first hole it would fill does.
+    // Steps 7-9, the write-back: the block as a whole where nothing could
+    // refuse it, else each Set and DeletePropertyOrThrow the standard names.
     if (isArr) {
         auto* arr = self.get().asObject<ArrayHeader>();
         if (itemCount == len && arr->length == len && arr->isBare() &&
@@ -359,48 +357,15 @@ uint64_t sortWith(uint64_t thisBits, uint32_t argc, const uint64_t* argv, bronze
                     gcCopyValues(arr->elements.asObject<HeapObjectHeader>(), dstElems, sorted, len);
                 }
             }
-        } else {
-            for (uint32_t i = 0; i < itemCount; ++i) {
-                const SetRefusal refusal = rtArrayElementWriteRefusal(self.get(), i);
-                if (refusal == SetRefusal::NotWritable) {
-                    return rtThrowTypeError("Cannot assign to read only element of a frozen array "
-                                            "(Array.prototype.sort)")
-                        .rawBits();
-                }
-                if (refusal != SetRefusal::None) {
-                    return rtThrowTypeError("Cannot add elements to an array that is not extensible "
-                                            "(Array.prototype.sort)")
-                        .rawBits();
-                }
-                // A hole written back is a Set the chain may take (a setter at
-                // that index), which the full write asks.
-                if (!self.get().asObject<ArrayHeader>()->hasElem(i) && rtArrayChainHoldsIndex(self.get())) {
-                    rtArrayIndexSet(self.get(), i, sorted[i], /*strict=*/true);
-                    continue;
-                }
-                setAt(self, i, sorted[i]);
-            }
-            // Step 9: the tail past the items is DELETED, which is what moves the
-            // holes after the undefineds. DeletePropertyOrThrow, so a sealed array
-            // with a hole in it refuses here by name.
-            for (uint32_t i = itemCount; i < len; ++i) {
-                if (!self.get().asObject<ArrayHeader>()->hasElem(i)) continue;
-                if (!rtArrayElementsConfigurable(self.get())) {
-                    return rtThrowTypeError("Cannot delete property " + std::to_string(i) +
-                                            " of a sealed array (Array.prototype.sort)")
-                        .rawBits();
-                }
-                self.get().asObject<ArrayHeader>()->deleteElem(i);
-            }
+            return self.get().rawBits();
         }
-    } else {
-        for (uint32_t i = 0; i < itemCount; ++i) {
-            Rooted<Value> val{sorted[i]};
-            rtArrayLikeSetElement(self, i, val);
-        }
-        for (uint32_t i = itemCount; i < len; ++i) {
-            rtArrayLikeDeleteElement(self, i);
-        }
+    }
+    for (uint32_t i = 0; i < itemCount; ++i) {
+        Rooted<Value> val{sorted[i]};
+        rtArrayLikeSetElement(self, i, val);
+    }
+    for (uint32_t i = itemCount; i < len; ++i) {
+        rtArrayLikeDeleteElement(self, i);
     }
     return self.get().rawBits();  // sorts IN PLACE and answers the same array
 }

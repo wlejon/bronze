@@ -57,10 +57,7 @@ uint64_t arrayPush(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
     // 23.1.3.23's Set(O, len + i, E) per value: an array whose chain holds an
     // index takes the generic walk below, which asks the chain for each.
-    if (isArray(self.get()) && !rtArrayChainHoldsIndex(self.get())) {
-        if (args.count() > 0 && !requireExtensible(self.get(), "push")) {
-            return Value::fromUndefined().rawBits();
-        }
+    if (isOpenArray(self.get()) && !rtArrayChainHoldsIndex(self.get())) {
         Heap& heap = rtHeap();
         for (uint32_t i = 0; i < args.count(); ++i) {
             ArrayHeader* arr = self.get().asObject<ArrayHeader>();
@@ -127,10 +124,9 @@ extern "C" uint64_t bronze_array_pop(uint64_t env, uint64_t thisBits, uint32_t a
 uint64_t arrayPop(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     Rooted<Value> self{toObject(Value(thisBits), "pop")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    if (isArray(self.get())) {
+    if (isOpenArray(self.get())) {
         ArrayHeader* arr = self.get().asObject<ArrayHeader>();
         if (arr->length == 0) return Value::fromUndefined().rawBits();
-        if (!requireConfigurableElements(self.get(), "pop")) return Value::fromUndefined().rawBits();
         const uint32_t len = arr->length;
         if (!arr->hasElem(len - 1) && rtArrayChainHoldsIndex(self.get())) {
             // Get(len - 1) of a hole is the chain's answer, and it may run a
@@ -187,10 +183,9 @@ extern "C" uint64_t bronze_array_shift(uint64_t env, uint64_t thisBits, uint32_t
 uint64_t arrayShift(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     Rooted<Value> self{toObject(Value(thisBits), "shift")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    if (isArray(self.get())) {
+    if (isOpenArray(self.get())) {
         ArrayHeader* arr = self.get().asObject<ArrayHeader>();
         if (arr->length == 0) return Value::fromUndefined().rawBits();
-        if (!requireConfigurableElements(self.get(), "shift")) return Value::fromUndefined().rawBits();
         if (!rtArrayHolesSeeChain(self.get())) {
             Value first = arr->getElem(0);
             // The hole is left behind the new head: NUMBERS survives.
@@ -230,15 +225,10 @@ uint64_t arrayUnshift(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     RootedArgs args(argc, argv);
     Rooted<Value> self{toObject(Value(thisBits), "unshift")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    if (isArray(self.get())) {
-        const uint32_t n = args.count();
-        if (n == 0) return Value::fromDouble(lengthOf(self.get())).rawBits();
-        if (!requireExtensible(self.get(), "unshift")) return Value::fromUndefined().rawBits();
-    }
     // Unshift writes past the old end as well as into the holes it moves
     // over, so the block moves as it stands only while no chain holds an
     // index at all.
-    if (isArray(self.get()) && !rtArrayChainHoldsIndex(self.get())) {
+    if (isOpenArray(self.get()) && !rtArrayChainHoldsIndex(self.get())) {
         const uint32_t n = args.count();
         ArrayHeader* arr = self.get().asObject<ArrayHeader>();
         if (arr->head_offset >= n) {
@@ -288,11 +278,8 @@ uint64_t arrayUnshift(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
 uint64_t arrayReverse(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     Rooted<Value> self{toObject(Value(thisBits), "reverse")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
-    if (isArray(self.get())) {
+    if (isOpenArray(self.get())) {
         ArrayHeader* arr = self.get().asObject<ArrayHeader>();
-        if (arr->length > 1 && !requireWritableElements(self.get(), "reverse")) {
-            return Value::fromUndefined().rawBits();
-        }
         if (!rtArrayHolesSeeChain(self.get())) {
             HeapValue* data = arr->elementsData();
             for (uint32_t i = 0, j = arr->length; i + 1 < j; ++i, --j) {
@@ -336,14 +323,11 @@ uint64_t arrayFill(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
                        : len;
     // A hole in the range is a Set the chain may take, so the block is filled
     // in place only when no hole there could see the chain.
-    if (isArray(self.get()) && !rtArrayHolesSeeChain(self.get()) &&
+    if (isOpenArray(self.get()) && !rtArrayHolesSeeChain(self.get()) &&
         self.get().asObject<ArrayHeader>()->length == len &&
         self.get().asObject<ArrayHeader>()->head_offset + len <=
             self.get().asObject<ArrayHeader>()->capacity &&
         (len == 0 || self.get().asObject<ArrayHeader>()->elementsData() != nullptr)) {
-        if (start < end && !requireWritableElements(self.get(), "fill")) {
-            return Value::fromUndefined().rawBits();
-        }
         const Value rawFill = args[0];
         ArrayHeader* arr = self.get().asObject<ArrayHeader>();
         const bool wasNumbers = arr->elementsAreNumbers();
@@ -394,7 +378,7 @@ uint64_t arraySplice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
     // no hole that could see it. @@species may answer the receiver itself,
     // which the copy below would then change under the move.
     const bool grows = insertCount > deleteCount;
-    if (isArray(self.get()) && isArray(removed.get()) &&
+    if (isOpenArray(self.get()) && isArray(removed.get()) &&
         removed.get().rawBits() != self.get().rawBits() &&
         !(grows ? rtArrayChainHoldsIndex(self.get()) : rtArrayHolesSeeChain(self.get())) &&
         self.get().asObject<ArrayHeader>()->length == len &&
@@ -414,7 +398,6 @@ uint64_t arraySplice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
         rtArrayLikeSetLength(removed, deleteCount);
 
         if (newLen > len) {
-            if (!requireExtensible(self.get(), "splice")) return Value::fromUndefined().rawBits();
             for (auto i = static_cast<uint32_t>(len); i < newLen; ++i) {
                 Rooted<Value> filler{Value::fromUndefined()};
                 appendTo(self, filler);
@@ -423,20 +406,10 @@ uint64_t arraySplice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
             HeapValue* data = arr->elementsData();
             gcCopyValues(arr->elementsBlock(), data + start + insertCount, data + start + deleteCount, moveCount);
         } else if (newLen < len) {
-            if (moveCount > 0 && !requireWritableElements(self.get(), "splice")) {
-                return Value::fromUndefined().rawBits();
-            }
             ArrayHeader* arr = self.get().asObject<ArrayHeader>();
             HeapValue* data = arr->elementsData();
             gcCopyValues(arr->elementsBlock(), data + start + insertCount, data + start + deleteCount, moveCount);
-            if (!requireConfigurableElements(self.get(), "splice")) {
-                return Value::fromUndefined().rawBits();
-            }
             arr->length = newLen;
-        } else if (insertCount > 0) {
-            if (!requireWritableElements(self.get(), "splice")) {
-                return Value::fromUndefined().rawBits();
-            }
         }
 
         if (insertCount > 0) {
@@ -505,15 +478,11 @@ uint64_t arrayCopyWithin(uint64_t, uint64_t thisBits, uint32_t argc, const uint6
     uint64_t count = final > from ? std::min(final - from, len - to) : 0;
     if (count == 0) return self.get().rawBits();
 
-    if (isArray(self.get()) && !rtArrayHolesSeeChain(self.get()) &&
+    if (isOpenArray(self.get()) && !rtArrayHolesSeeChain(self.get()) &&
         self.get().asObject<ArrayHeader>()->length == len &&
         self.get().asObject<ArrayHeader>()->head_offset + len <=
             self.get().asObject<ArrayHeader>()->capacity &&
         self.get().asObject<ArrayHeader>()->elementsData() != nullptr) {
-        if (!requireWritableElements(self.get(), "copyWithin")) {
-            return Value::fromUndefined().rawBits();
-        }
-
         HeapValue* data = self.get().asObject<ArrayHeader>()->elementsData();
         if (from < to && to < from + count) {
             for (uint64_t i = count; i > 0; --i) {

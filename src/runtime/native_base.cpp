@@ -17,6 +17,7 @@
 #include "runtime/object.h"
 #include "runtime/promise.h"
 #include "runtime/rt_builtins.h"
+#include "runtime/rt_property.h"
 #include "runtime/rt_receivers.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_convert.h"
@@ -291,25 +292,21 @@ bool rtExoticNamedRead(Rooted<Value>& recv, StringHeader* keyHeader, Value& out)
         return false;
     }
 
-    const PropertyKey name = PropertyKey::forString(keyHeader);
-    Rooted<Value> holder{recv.get()};
-    for (uint32_t depth = 0; depth < ObjectHeader::kMaxPrototypeDepth; ++depth) {
-        ObjectHeader* obj = holder.get().asObject<ObjectHeader>();
-        PropertyInfo info;
-        if (obj->shape && obj->shape->lookupProperty(name, info)) {
-            Rooted<Value> key{Value::fromString(keyHeader)};
-            // The RECEIVER is the array, so an accessor defined on a subclass
-            // prototype runs against the array the program read from and not
-            // against the prototype it is stored on.
-            out = holder.get().asObject<ObjectHeader>()->getProp(rtHeap(), key, /*ic=*/nullptr,
-                                                                 recv.slot_ptr());
-            return true;
-        }
-        ObjectHeader* next = holder.get().asObject<ObjectHeader>()->protoAncestor(1);
-        if (!next) return false;
-        holder.set(Value::fromObject(next));
+    ObjectHeader* obj = recv.get().asObject<ObjectHeader>();
+    PropertyInfo info;
+    if (obj->shape && obj->shape->lookupProperty(PropertyKey::forString(keyHeader), info)) {
+        Rooted<Value> key{Value::fromString(keyHeader)};
+        out = obj->getProp(rtHeap(), key, /*ic=*/nullptr, recv.slot_ptr());
+        return true;
     }
-    rtThrowTypeError("prototype chain of a native subclass instance exceeds the bounded walk");
+    const Value proto = rtExoticSubclassPrototype(recv.get());
+    if (proto.isUndefined()) return false;
+    // A prototype of its own: that chain is the whole of what the array
+    // inherits, with the array as an accessor's receiver.
+    Rooted<Value> link{proto};
+    Rooted<Value> key{Value::fromString(keyHeader)};
+    out = rtLinkGet(link, key, recv);
+    return true;
 }
 
 }  // namespace bronze::runtime

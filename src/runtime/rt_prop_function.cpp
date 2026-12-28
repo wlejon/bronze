@@ -113,21 +113,6 @@ ObjectHeader* rtStaticsAncestor(ObjectHeader* fnObj, uint32_t depth, bool* cross
     return cur;
 }
 
-bool rtFunctionStaticsGet(Rooted<Value>& fn, Rooted<Value>& key, Rooted<Value>& receiver, Value& out) {
-    const PropertyKey pkey = PropertyKey::fromValue(key.get());
-    ObjectHeader* fnObj = fn.get().asObject<ObjectHeader>();
-    for (uint32_t depth = 0; depth <= ObjectHeader::kMaxPrototypeDepth; ++depth) {
-        ObjectHeader* holder = depth == 0 ? fnObj : rtStaticsAncestor(fnObj, depth);
-        if (!holder) return false;
-        PropertyInfo info;
-        if (holder->shape && holder->shape->lookupProperty(pkey, info)) {
-            out = holder->getProp(rtHeap(), key, /*ic=*/nullptr, receiver.slot_ptr());
-            return true;
-        }
-    }
-    return false;
-}
-
 bool rtStaticsArmServes(Value fnVal) noexcept {
     if (!fnVal.isObject() || fnVal.asObject<HeapObjectHeader>()->flags != HeapKind::Function) return false;
     const uint8_t flags = fnVal.asObject<FunctionHeader>()->function_flags;
@@ -161,8 +146,8 @@ bool tryFastBoxlessFunctionMember(Value fnVal, const FunctionHeader* fn,
     if (boxed && !hardenedStatics(fn)) return false;
     if (fn->isNativeCode() && rtIntrinsicConstructorHasTableStatics(fnVal)) return false;
     if (!boxed) {
-        if (keyHeader->equalsASCII("length")) {
-            out = Value::fromDouble(fn->ownsHeaderLength() ? static_cast<double>(fn->length) : 0.0).rawBits();
+        if (fn->ownsHeaderLength() && keyHeader->equalsASCII("length")) {
+            out = Value::fromDouble(static_cast<double>(fn->length)).rawBits();
             return true;
         }
         if (fn->ownsHeaderName() && keyHeader->equalsASCII("name")) {
@@ -287,11 +272,44 @@ void installStaticsCacheEntry(Value fnVal, InlineCacheSite* site, ObjectHeader* 
     }
 }
 
-// The keys a function's ladder answers between its own statics and the ones
-// `extends` linked in: an inherited entry for one would skip that answer.
-bool keyAnsweredBeforeInheritedStatics(const StringHeader* keyHeader) {
+// The keys a function link may answer beside its shape: a walk over shapes
+// alone, or an entry for what it found, could pass one by.
+bool keyBesideTheShape(const StringHeader* keyHeader) {
     return keyHeader->equalsASCII("prototype") || keyHeader->equalsASCII("length") ||
            keyHeader->equalsASCII("name") || keyHeader->equalsASCII("constructor");
+}
+
+// The rest of a read of a function that has a [[Prototype]] of its own (a base
+// class, or what `setPrototypeOf` gave it) and does not own the key: that
+// chain to its end. A static found in the shapes of base classes and ordinary
+// objects is cached; every other answer is the links' own (rtLinkGet).
+Value inheritedFromParent(Rooted<Value>& recv, StringHeader* keyHeader, InlineCacheSite* site) {
+    // A realm's addition to a frozen builtin is the function's own.
+    if (Value added; rtIntrinsicAdditionAt(recv.get().asObject<ObjectHeader>(),
+                                           PropertyKey::forString(keyHeader), added)) {
+        return added;
+    }
+    Rooted<Value> key(Value::fromString(keyHeader));
+    if (!keyBesideTheShape(keyHeader)) {
+        ObjectHeader* propsObj = recv.get().asObject<ObjectHeader>();
+        for (uint32_t depth = 1; depth <= ObjectHeader::kMaxPrototypeDepth; ++depth) {
+            ObjectHeader* ancestor = rtStaticsAncestor(propsObj, depth);
+            if (!ancestor) break;
+            if (ancestor->header.flags != HeapKind::Function && rtIsExoticLink(Value::fromObject(ancestor))) break;
+            PropertyInfo inherited;
+            if (ancestor->shape &&
+                ancestor->shape->lookupProperty(PropertyKey::forString(keyHeader), inherited)) {
+                if (statsChainMarked(propsObj, depth)) {
+                    installStaticsCacheEntry(recv.get(), site, propsObj, inherited, depth);
+                }
+                // Read off the holder, whose own property it is, with the
+                // receiver handed down so a getter sees the class.
+                return ancestor->getProp(rtHeap(), key, /*ic=*/nullptr, recv.slot_ptr());
+            }
+        }
+    }
+    Rooted<Value> link{recv.get().asObject<FunctionHeader>()->parent};
+    return rtLinkGet(link, key, recv);
 }
 
 uint64_t functionMemberImpl(Value objVal, const std::string* optKeyStr, StringHeader* keyHeader,
@@ -406,12 +424,16 @@ uint64_t functionMemberImpl(Value objVal, const std::string* optKeyStr, StringHe
     // method wins. An assignment could not have put anything there, so the
     // only thing this order can find first is a definition that really did
     // replace the property.
-    // One the function never had, or that was deleted, is
-    // %Function.prototype%'s: "" and 0 (20.2.3).
-    if (const FunctionHeader* fn = recv.get().asObject<FunctionHeader>(); keyHeader->equalsASCII("length")) {
+    // One the function never had, or that was deleted, is inherited: for a
+    // function given no prototype, %Function.prototype%'s "" and 0 (20.2.3).
+    if (const FunctionHeader* fn = recv.get().asObject<FunctionHeader>();
+        keyHeader->equalsASCII("length") && (fn->ownsHeaderLength() || fn->parent.isUndefined())) {
         return Value::fromDouble(fn->ownsHeaderLength() ? fn->length : 0.0).rawBits();
-    } else if (keyHeader->equalsASCII("name")) {
+    } else if (keyHeader->equalsASCII("name") && (fn->ownsHeaderName() || fn->parent.isUndefined())) {
         return (fn->ownsHeaderName() ? rtKeyAsValue(fn->name) : rtMakeString("")).rawBits();
+    }
+    if (!recv.get().asObject<FunctionHeader>()->parent.isUndefined()) {
+        return inheritedFromParent(recv, keyHeader, site).rawBits();
     }
     if (recv.get().asObject<FunctionHeader>()->isNativeCode()) {
         rtSymbolCheckMissingMember(recv.get(), keyText());
@@ -430,42 +452,6 @@ uint64_t functionMemberImpl(Value objVal, const std::string* optKeyStr, StringHe
     if (keyHeader->equalsASCII("constructor")) {
         if (Value ctor = rtFunctionKindConstructor(recv.get()); !ctor.isUndefined()) {
             return ctor.rawBits();
-        }
-    }
-    // The statics `extends` linked in, BEFORE %Function.prototype%'s own
-    // members below: a base class's `static call()` is nearer on the chain
-    // than 20.2.3.3, so a derived class reads the static — the ordinary
-    // shadowing rule, and the reason the cheaper lookup is not made first.
-    {
-        // The chain's end BEFORE the pointer that walks toward it:
-        // `rtObjectPrototype` builds %Object.prototype% on first use, so a
-        // `propsObj` read out first would be the address the function had
-        // before that allocation. Same statement, opposite order, and only one
-        // of the two orders survives a collection here. (A chain a program
-        // ran into %Object.prototype% with `setPrototypeOf` stops there: its
-        // members are the ladder's last step.)
-        const uint64_t objProtoBits = rtObjectPrototype().rawBits();
-        ObjectHeader* propsObj = recv.get().asObject<FunctionHeader>()->object();
-        for (uint32_t depth = 1; depth <= ObjectHeader::kMaxPrototypeDepth; ++depth) {
-            ObjectHeader* ancestor = rtStaticsAncestor(propsObj, depth);
-            if (!ancestor || Value::fromObject(ancestor).rawBits() == objProtoBits) break;
-            PropertyInfo inherited;
-            if (ancestor->shape &&
-                ancestor->shape->lookupProperty(PropertyKey::forString(keyHeader), inherited)) {
-                // The ladder's steps between the own statics and here
-                // answered nothing for this key (they returned above), and
-                // for any other function the arms serve they answer by key
-                // alone, so the entry is the answer for every function at
-                // this shape while the epoch holds.
-                if (!keyAnsweredBeforeInheritedStatics(keyHeader) &&
-                    statsChainMarked(propsObj, depth)) {
-                    installStaticsCacheEntry(recv.get(), site, propsObj, inherited, depth);
-                }
-                // Read off the holder, whose own property it is, with the
-                // receiver handed down so a getter sees the class.
-                Rooted<Value> key(Value::fromString(keyHeader));
-                return ancestor->getProp(rtHeap(), key, /*ic=*/nullptr, recv.slot_ptr()).rawBits();
-            }
         }
     }
     // %Function.prototype%'s own members (20.2.3): `call`, `apply`, `bind`,

@@ -135,6 +135,9 @@ public:
     // whole of an array's or a function's answer for the parts of it that are
     // not named properties (integrity.h says why the level is kept HERE).
     IntegrityLevel level{IntegrityLevel::Open};
+    // An array's `length` defined non-writable while the array itself stays
+    // open (10.4.2.4): what rtArrayLengthWritable asks beside the level.
+    bool array_length_fixed{false};
 
     // Frozen by lockdown (runtime/lockdown.h) rather than by a program: one of
     // the intrinsics every realm on the thread shares. Always with `level`

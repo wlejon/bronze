@@ -253,12 +253,11 @@ bool rtObjectProtoHasMember(const std::string& key);
 void rtDefineToStringTag(Rooted<Value>& obj, const char* tag);
 
 // `get [@@species]() { return this }` as a real accessor on a constructor's
-// own properties (23.2.2.4, 25.1.5.3, 25.2.4.2: `{ [[Enumerable]]: false,
+// own properties (23.1.2.5, 24.1.2.2, 27.2.4.6 and the rest: `{ [[Enumerable]]: false,
 // [[Configurable]]: true }`, no setter), so `Object.getOwnPropertyDescriptor
 // (C, Symbol.species)` describes it and a subclass reaches it through the
 // static chain `extends` builds — which is what makes `A[@@species]` answer
-// `A`. The intrinsics rt_prop_symbol.cpp still answers virtually are the
-// ones with no shape of their own to hold it.
+// `A`.
 void rtDefineSpeciesGetter(Rooted<Value>& ctor);
 
 // The intrinsics a function of a NON-ORDINARY form reports (27.3, 27.4, 27.7):

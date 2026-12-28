@@ -452,7 +452,7 @@ uint64_t rtObjectGetOwnPropertyDescriptor(uint64_t, uint64_t, uint32_t argc,
                     Rooted<Value> value{isLength ? Value::fromDouble(arr->length)
                                                  : arr->getElem(index)};
                     const bool writable =
-                        isLength ? rtIntegrityLevel(self.get()) != IntegrityLevel::Frozen
+                        isLength ? rtArrayLengthWritable(self.get())
                                  : rtArrayElementWriteRefusal(self.get(), index) ==
                                        SetRefusal::None;
                     const bool configurable =

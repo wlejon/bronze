@@ -23,26 +23,18 @@
 
 namespace bronze::runtime {
 
-// A static `super` read's statics walk: `key` on the base constructor `base`
-// or up its statics chain (rt_property.h rtStaticsAncestor), read off the
-// holder that owns it with `receiver` as `this`. False when no link holds it,
-// for the function member ladder to answer. Stops at %Object.prototype%,
-// whose members are the ladder's last step.
-static bool superStaticRead(Rooted<Value>& base, Rooted<Value>& key, Rooted<Value>& receiver,
-                            uint64_t& out) {
-    const uint64_t objProtoBits = rtObjectPrototype().rawBits();
-    const PropertyKey pkey = PropertyKey::fromValue(key.get());
-    ObjectHeader* fnObj = base.get().asObject<FunctionHeader>()->object();
-    for (uint32_t depth = 0; depth <= ObjectHeader::kMaxPrototypeDepth; ++depth) {
-        ObjectHeader* holder = depth == 0 ? fnObj : rtStaticsAncestor(fnObj, depth);
-        if (!holder || Value::fromObject(holder).rawBits() == objProtoBits) return false;
+// `super.k` where the home object's prototype keeps members beside its shape
+// (a static element's base constructor, an array): a static of its own, else
+// the generic walk from it (rt_exotic_link.cpp), `this` the receiver.
+static Value superLinkRead(Rooted<Value>& base, Rooted<Value>& key, Rooted<Value>& receiver) {
+    if (base.get().asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
+        auto* fnObj = base.get().asObject<ObjectHeader>();
         PropertyInfo info;
-        if (holder->shape && holder->shape->lookupProperty(pkey, info)) {
-            out = holder->getProp(rtHeap(), key, /*ic=*/nullptr, receiver.slot_ptr()).rawBits();
-            return true;
+        if (fnObj->shape && fnObj->shape->lookupProperty(PropertyKey::fromValue(key.get()), info)) {
+            return fnObj->getProp(rtHeap(), key, /*ic=*/nullptr, receiver.slot_ptr());
         }
     }
-    return false;
+    return rtLinkGet(base, key, receiver);
 }
 
 extern "C" {
@@ -75,25 +67,9 @@ uint64_t bronze_super_get(uint64_t protoBits, uint32_t keyIndex, uint64_t thisBi
         return rtProxyGet(protoRoot.get(), key.get(), receiver.get()).rawBits();
     }
 
-    // A STATIC element's `super.k`: the holder is the base CONSTRUCTOR, whose
-    // statics are its own and whose inherited statics live up its statics
-    // chain (`extends` roots it at the next base). A static found there runs
-    // with `this` as its receiver, the same as an instance read below; one
-    // found nowhere on the chain is answered by the function member ladder —
-    // an intrinsic's statics, `call`/`apply`/`bind`, `name` — on the holder's
-    // own terms, which is what `super.of()` in a subclass of Array reaches.
-    if (protoVal.isObject() && protoVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-        Rooted<Value> key(Value::fromString(keyHeader));
-        if (uint64_t out = 0; superStaticRead(protoRoot, key, receiver, out)) return out;
-        return rtFunctionMember(protoRoot.get(), rtKeyString(keyIndex), keyHeader, nullptr);
-    }
-
-    // An exotic home prototype (`{ __proto__: [1, 2], m() { return super[1]; } }`)
-    // answers from its own internal method with `this` as the receiver
-    // (rt_exotic_link.cpp).
     if (protoVal.isObject() && rtIsExoticLink(protoVal)) {
         Rooted<Value> key(Value::fromString(keyHeader));
-        return rtLinkGet(protoRoot, key, receiver).rawBits();
+        return superLinkRead(protoRoot, key, receiver).rawBits();
     }
     if (!protoVal.isObject() ||
         !HeapKind::shapeNamesPrototype(protoVal.asObject<HeapObjectHeader>()->flags)) {
@@ -165,17 +141,8 @@ uint64_t bronze_super_elem_get(uint64_t protoBits, uint64_t keyBits, uint64_t th
         return rtProxyGet(protoRoot.get(), keyRoot.get(), receiver.get()).rawBits();
     }
 
-    if (protoVal.isObject() && protoVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-        if (uint64_t out = 0; superStaticRead(protoRoot, keyRoot, receiver, out)) return out;
-        if (keyRoot.get().isString()) {
-            StringHeader* sh = keyRoot.get().asString<StringHeader>();
-            return rtFunctionMember(protoRoot.get(), sh, nullptr);
-        }
-        return Value::fromUndefined().rawBits();
-    }
-
     if (protoRoot.get().isObject() && rtIsExoticLink(protoRoot.get())) {
-        return rtLinkGet(protoRoot, keyRoot, receiver).rawBits();
+        return superLinkRead(protoRoot, keyRoot, receiver).rawBits();
     }
     if (!protoVal.isObject() ||
         !HeapKind::shapeNamesPrototype(protoVal.asObject<HeapObjectHeader>()->flags)) {

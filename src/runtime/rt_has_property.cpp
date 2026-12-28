@@ -49,14 +49,12 @@ bool plainObjectHas(ObjectHeader* holder, PropertyKey name) {
             const Value key = name.isSymbol() ? name.toValue() : rtKeyAsValue(name.string());
             return rtProxyHas(proto, key);
         }
-        if (holder->header.flags != HeapKind::Function && rtIsExoticLink(proto)) {
+        if (rtIsExoticLink(proto)) {
             Rooted<Value> link{proto};
             Rooted<Value> key{name.isSymbol() ? name.toValue() : rtKeyAsValue(name.string())};
             return rtLinkHas(link, key);
         }
-        ObjectHeader* next = holder->header.flags == HeapKind::Function
-                                 ? rtStaticsAncestor(holder, 1)
-                                 : holder->protoAncestor(1);
+        ObjectHeader* next = holder->protoAncestor(1);
         if (!next) return false;
         holder = next;
     }
@@ -89,12 +87,8 @@ bool hasSymbolProperty(Rooted<Value>& objRoot, Value key) {
             holder = reinterpret_cast<ObjectHeader*>(objRoot.get().asObject<HeapObjectHeader>());
             break;
         case HeapKind::Function: {
-            const PropertyKey name = PropertyKey::fromValue(key);
-            if (plainObjectHas(objRoot.get().asObject<ObjectHeader>(), name)) return true;
-            Rooted<Value> fp{rtFunctionPrototypeObject()};
-            if (plainObjectHas(fp.get().asObject<ObjectHeader>(), name)) return true;
-            holder = rtObjectPrototype().asObject<ObjectHeader>();
-            break;
+            Rooted<Value> keyRoot{key};
+            return rtLinkHas(objRoot, keyRoot);
         }
         case HeapKind::Array: {
             Rooted<Value> keyRoot{key};
@@ -180,26 +174,9 @@ bool hasNamedProperty(Rooted<Value>& objRoot, const std::string& key) {
             return rtProxyHas(objRoot.get(), keyStr.get());
         }
         case HeapKind::Function: {
-            if (key == "prototype") {
-                return objRoot.get().asObject<FunctionHeader>()->hasPrototypeProperty();
-            }
-            // Its own, or %Function.prototype%'s.
-            if ((key == "length" || key == "name") &&
-                (objRoot.get().asObject<FunctionHeader>()->ownsHeaderKey(key) ||
-                 objRoot.get().asObject<FunctionHeader>()->parent.isUndefined())) {
-                return true;
-            }
+            // The function as the first link of its own chain.
             Rooted<Value> keyStr{rtMakeString(key)};
-            if (plainObjectHas(objRoot.get().asObject<ObjectHeader>(),
-                               keyStr.get().asString<StringHeader>())) {
-                return true;
-            }
-            Rooted<Value> fpBox{rtFunctionPrototypeObject()};
-            if (plainObjectHas(fpBox.get().asObject<ObjectHeader>(),
-                               keyStr.get().asString<StringHeader>())) {
-                return true;
-            }
-            break;
+            return rtLinkHas(objRoot, keyStr);
         }
         case HeapKind::Iterator:
         case HeapKind::Env:
