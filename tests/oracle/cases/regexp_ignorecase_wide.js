@@ -35,15 +35,18 @@ for (let u = 0; u <= 0xffff; u++) {
 console.log('i disagreements', disagree);
 
 // Every BMP unit against its own one-unit upper and lower case, in both modes.
-// The case pairs Unicode 16.0 added are left out, so the sums do not depend on
-// which Unicode version an engine carries.
-const added16 = new Set([0x019b, 0x0264, 0x1c89, 0x1c8a, 0xa7cb, 0xa7cc, 0xa7cd, 0xa7da, 0xa7db, 0xa7dc]);
+// The case pairs Unicode 16.0 and 17.0 added are left out, so the sums do not
+// depend on which Unicode version an engine carries.
+const added = new Set([
+  0x019b, 0x0264, 0x1c89, 0x1c8a, 0xa7cb, 0xa7cc, 0xa7cd, 0xa7da, 0xa7db, 0xa7dc,
+  0xa7ce, 0xa7cf, 0xa7d2, 0xa7d3, 0xa7d4, 0xa7d5,
+]);
 function sweep(flags) {
   let sum = 0;
   let count = 0;
   for (let u = 0; u <= 0xffff; u++) {
     if (u >= 0xd800 && u <= 0xdfff) continue;
-    if (added16.has(u)) continue;
+    if (added.has(u)) continue;
     const hex = u.toString(16).padStart(4, '0');
     const r = new RegExp('^\\u' + hex + '$', flags);
     const ch = String.fromCharCode(u);

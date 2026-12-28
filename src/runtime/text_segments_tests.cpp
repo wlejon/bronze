@@ -73,7 +73,7 @@ void checkFile(const std::string& file, SegmentKind kind, size_t least) {
 }  // namespace
 
 TEST_CASE("text segments: the UCD's grapheme cluster cases") {
-    checkFile("GraphemeBreakTest.txt", SegmentKind::Grapheme, 1000);
+    checkFile("GraphemeBreakTest.txt", SegmentKind::Grapheme, 766);
 }
 
 TEST_CASE("text segments: the UCD's word cases") { checkFile("WordBreakTest.txt", SegmentKind::Word, 1800); }

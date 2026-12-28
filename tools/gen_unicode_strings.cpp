@@ -7,7 +7,7 @@
 //   - RGI_Emoji_ZWJ_Sequence
 //   (RGI_Emoji is the union of the six above, assembled at runtime in unicode.cpp.)
 //
-// Reads emoji-sequences.txt and emoji-zwj-sequences.txt (Unicode 16.0) under tools/ucd/.
+// Reads emoji-sequences.txt and emoji-zwj-sequences.txt (Unicode 17.0) under tools/ucd/.
 // Output: src/regex/unicode_data_strings.h, src/regex/unicode_data_strings.cpp,
 // and src/regex/unicode_data_strings_N.cpp (each < 960 lines).
 
@@ -56,14 +56,14 @@ void verifyEmojiVersion(const std::filesystem::path& path) {
     std::string line;
     bool found = false;
     while (std::getline(in, line)) {
-        if (line.find("# Version: 16.0") != std::string::npos) {
+        if (line.find("# Version: 17.0") != std::string::npos) {
             found = true;
             break;
         }
         if (!line.empty() && line[0] != '#') break;
     }
     if (!found) {
-        std::cerr << "error: " << path << " does not declare # Version: 16.0\n";
+        std::cerr << "error: " << path << " does not declare # Version: 17.0\n";
         std::exit(1);
     }
 }

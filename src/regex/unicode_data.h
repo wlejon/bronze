@@ -1,7 +1,7 @@
 // GENERATED FILE -- DO NOT EDIT BY HAND.
 //
 // Written by tools/gen_unicode_tables from the Unicode Character Database
-// version 16.0.0 vendored under tools/ucd/. To change anything here, change the
+// version 17.0.0 vendored under tools/ucd/. To change anything here, change the
 // generator and rerun it:
 //
 //     tools/gen_unicode_tables
@@ -27,7 +27,7 @@ struct GcRun {
 };
 
 extern const GcRun kGcRuns[];
-constexpr uint32_t kGcRunCount = 4099;
+constexpr uint32_t kGcRunCount = 4144;
 
 // The 30 General_Category values, by the two-letter alias UAX #44 gives them,
 // in the order `GcRun::category` indexes. Sorted, so the index is stable
@@ -45,7 +45,7 @@ struct FoldEntry {
 };
 
 extern const FoldEntry kSimpleCaseFolds[];
-constexpr uint32_t kSimpleCaseFoldCount = 1484;
+constexpr uint32_t kSimpleCaseFoldCount = 1512;
 
 // The Script of every code point (UAX #24), in exactly the shape the
 // General_Category runs take and for the same reason: Scripts.txt gives every
@@ -57,12 +57,12 @@ struct ScriptRun {
 };
 
 extern const ScriptRun kScriptRuns[];
-constexpr uint32_t kScriptRunCount = 1708;
+constexpr uint32_t kScriptRunCount = 1717;
 
-// The 172 script values by their canonical long name, sorted, so the index
+// The 176 script values by their canonical long name, sorted, so the index
 // `ScriptRun::script` carries is stable across regenerations.
 extern const char* const kScriptNames[];
-constexpr uint32_t kScriptCount = 172;
+constexpr uint32_t kScriptCount = 176;
 
 // Every spelling PropertyValueAliases.txt gives a script -- the four-letter
 // code, the long name, and the occasional third alias (`Qaac` for Coptic) --
@@ -74,7 +74,7 @@ struct ScriptAlias {
 };
 
 extern const ScriptAlias kScriptAliases[];
-constexpr uint32_t kScriptAliasCount = 338;
+constexpr uint32_t kScriptAliasCount = 346;
 
 // Script_Extensions, as the OVERRIDES it is: ScriptExtensions.txt lists only
 // the code points whose scx differs from their sc, and every other code point's
@@ -89,8 +89,8 @@ struct ScxRange {
 };
 
 extern const ScxRange kScxRanges[];
-constexpr uint32_t kScxRangeCount = 204;
+constexpr uint32_t kScxRangeCount = 206;
 extern const uint16_t kScxScripts[];
-constexpr uint32_t kScxScriptCount = 501;
+constexpr uint32_t kScxScriptCount = 536;
 
 }  // namespace bronze::regex::data

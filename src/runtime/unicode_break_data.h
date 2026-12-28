@@ -1,7 +1,7 @@
 // GENERATED FILE -- DO NOT EDIT BY HAND.
 //
 // Written by tools/gen_unicode_tables from the Unicode Character Database
-// version 16.0.0 vendored under tools/ucd/. To change anything here, change the
+// version 17.0.0 vendored under tools/ucd/. To change anything here, change the
 // generator and rerun it:
 //
 //     tools/gen_unicode_tables

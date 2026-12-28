@@ -1,7 +1,7 @@
 // GENERATED FILE -- DO NOT EDIT BY HAND.
 //
 // Written by tools/gen_unicode_tables from the Unicode Character Database
-// version 16.0.0 vendored under tools/ucd/. To change anything here, change the
+// version 17.0.0 vendored under tools/ucd/. To change anything here, change the
 // generator and rerun it:
 //
 //     tools/gen_unicode_tables
@@ -30,7 +30,7 @@ struct CccRun {
 };
 
 extern const CccRun kCccRuns[];
-constexpr uint32_t kCccRunCount = 393;
+constexpr uint32_t kCccRunCount = 403;
 
 // A decomposition STREAM, one record per code point that has a mapping, in
 // ascending order:
@@ -43,7 +43,7 @@ constexpr uint32_t kCccRunCount = 393;
 extern const uint32_t kCanonicalDecompStream[];
 constexpr uint32_t kCanonicalDecompStreamSize = 7271;
 extern const uint32_t kCompatDecompStream[];
-constexpr uint32_t kCompatDecompStreamSize = 9192;
+constexpr uint32_t kCompatDecompStreamSize = 9195;
 
 // CompositionExclusions.txt's explicit list, ascending: the script-specific
 // and post-composition-version exclusions. The rest of

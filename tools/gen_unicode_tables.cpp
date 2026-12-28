@@ -1,7 +1,7 @@
 // tools/gen_unicode_tables.cpp
 //
 // Generates the Unicode data tables bronze carries, from the published UCD
-// 16.0.0 data files vendored under tools/ucd/. Two modules are served and they
+// 17.0.0 data files vendored under tools/ucd/. Two modules are served and they
 // need different data, so the output goes to both:
 //
 //   src/regex/    General_Category runs, simple case FOLDING (22.2.2.9's

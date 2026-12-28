@@ -1,7 +1,7 @@
 // GENERATED FILE -- DO NOT EDIT BY HAND.
 //
 // Written by tools/gen_unicode_tables from the Unicode Character Database
-// version 16.0.0 vendored under tools/ucd/. To change anything here, change the
+// version 17.0.0 vendored under tools/ucd/. To change anything here, change the
 // generator and rerun it:
 //
 //     tools/gen_unicode_tables
@@ -26,19 +26,19 @@ const CodeRange kStrBasicEmojiRanges[] = {
     {0x1F337,0x1F37C}, {0x1F37E,0x1F393}, {0x1F3A0,0x1F3CA}, {0x1F3CF,0x1F3D3}, {0x1F3E0,0x1F3F0},
     {0x1F3F4,0x1F3F4}, {0x1F3F8,0x1F43E}, {0x1F440,0x1F440}, {0x1F442,0x1F4FC}, {0x1F4FF,0x1F53D},
     {0x1F54B,0x1F54E}, {0x1F550,0x1F567}, {0x1F57A,0x1F57A}, {0x1F595,0x1F596}, {0x1F5A4,0x1F5A4},
-    {0x1F5FB,0x1F64F}, {0x1F680,0x1F6C5}, {0x1F6CC,0x1F6CC}, {0x1F6D0,0x1F6D2}, {0x1F6D5,0x1F6D7},
+    {0x1F5FB,0x1F64F}, {0x1F680,0x1F6C5}, {0x1F6CC,0x1F6CC}, {0x1F6D0,0x1F6D2}, {0x1F6D5,0x1F6D8},
     {0x1F6DC,0x1F6DF}, {0x1F6EB,0x1F6EC}, {0x1F6F4,0x1F6FC}, {0x1F7E0,0x1F7EB}, {0x1F7F0,0x1F7F0},
-    {0x1F90C,0x1F93A}, {0x1F93C,0x1F945}, {0x1F947,0x1F9FF}, {0x1FA70,0x1FA7C}, {0x1FA80,0x1FA89},
-    {0x1FA8F,0x1FAC6}, {0x1FACE,0x1FADC}, {0x1FADF,0x1FAE9}, {0x1FAF0,0x1FAF8},
+    {0x1F90C,0x1F93A}, {0x1F93C,0x1F945}, {0x1F947,0x1F9FF}, {0x1FA70,0x1FA7C}, {0x1FA80,0x1FA8A},
+    {0x1FA8E,0x1FAC6}, {0x1FAC8,0x1FAC8}, {0x1FACD,0x1FADC}, {0x1FADF,0x1FAEA}, {0x1FAEF,0x1FAF8},
 };
 
 const StringPropertyTable kStringProperties[] = {
-    {"Basic_Emoji", kStrBasicEmojiRanges, 79, kStrBasicEmojiSeqs, 621},
+    {"Basic_Emoji", kStrBasicEmojiRanges, 80, kStrBasicEmojiSeqs, 621},
     {"Emoji_Keycap_Sequence", nullptr, 0, kStrEmojiKeycapSequenceSeqs, 48},
     {"RGI_Emoji_Flag_Sequence", nullptr, 0, kStrRGIEmojiFlagSequenceSeqs, 777},
-    {"RGI_Emoji_Modifier_Sequence", nullptr, 0, kStrRGIEmojiModifierSequenceSeqs, 1965},
+    {"RGI_Emoji_Modifier_Sequence", nullptr, 0, kStrRGIEmojiModifierSequenceSeqs, 1995},
     {"RGI_Emoji_Tag_Sequence", nullptr, 0, kStrRGIEmojiTagSequenceSeqs, 24},
-    {"RGI_Emoji_ZWJ_Sequence", nullptr, 0, kStrRGIEmojiZWJSequenceSeqs, 9382},
+    {"RGI_Emoji_ZWJ_Sequence", nullptr, 0, kStrRGIEmojiZWJSequenceSeqs, 10491},
 };
 
 }  // namespace bronze::regex::data

@@ -23,13 +23,13 @@
 namespace gen {
 
 constexpr uint32_t kMaxCodePoint = 0x10FFFF;
-constexpr const char* kUcdVersion = "16.0.0";
+constexpr const char* kUcdVersion = "17.0.0";
 
 inline const char* const kBanner =
     "// GENERATED FILE -- DO NOT EDIT BY HAND.\n"
     "//\n"
     "// Written by tools/gen_unicode_tables from the Unicode Character Database\n"
-    "// version 16.0.0 vendored under tools/ucd/. To change anything here, change the\n"
+    "// version 17.0.0 vendored under tools/ucd/. To change anything here, change the\n"
     "// generator and rerun it:\n"
     "//\n"
     "//     tools/gen_unicode_tables\n"
