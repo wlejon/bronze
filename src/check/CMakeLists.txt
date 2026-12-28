@@ -24,8 +24,9 @@ bronze_add_module(check
         prove_equiv_seq.cpp
         prove_equiv_seq_ret.cpp
         path_explorer.cpp
-        prove_loose_eq.cpp
-        prove_loose_eq_mir.cpp
+        operator_world.cpp
+        prove_operators.cpp
+        prove_operators_mir.cpp
         prove_il_mir_equiv.cpp
         prove_js_il_ast_calls.cpp
         prove_js_il_ast_exec.cpp

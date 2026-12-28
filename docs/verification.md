@@ -1,6 +1,6 @@
 # Static Verification & Equivalence Proving
 
-`src/check` provides static hazard verification and bitvector equivalence proving over straight-line JavaScript functions, backed by Brass's `BVSolver`, and a proof that `==` is ECMA-262's.
+`src/check` provides static hazard verification and bitvector equivalence proving over straight-line JavaScript functions, backed by Brass's `BVSolver`, and a proof that `==`, `===` and the relational operators are ECMA-262's.
 
 ## Static & Bitvector Hazard Checks (`bronze check`)
 
@@ -89,22 +89,22 @@ Performs a bitvector equivalence proof between each pair of same-named functions
 
 Passing `--changed` compares only functions whose IL (or the IL of a module function they call) differs between `<a.js>` and `<b.js>`, and marks functions whose own IL is unchanged.
 
-## `==` Is the Standard's
+## `==`, `===`, `<`, `>`, `<=` and `>=` Are the Standard's
 
-`prove_loose_eq.h` holds ECMA-262's IsLooselyEqual and IsStrictlyEqual written out a line for each step, and proves two things equal to it for every pair of values:
+`operator_world.h` holds ECMA-262's IsLooselyEqual, IsStrictlyEqual, IsLessThan and the evaluation of the relational operators written out a line for each step, and `prove_operators.h` proves two things equal to them for every pair of values:
 
-- **The runtime's `==`.** `runtime/loose_eq.h` is a template over the world it runs in. The runtime instantiates it over `Value`; the proof instantiates the same source over symbolic values, beside the standard's steps. On every path the two give one answer and convert the same object.
-- **The compiler's `==` and `===`.** The machine IR of a set of small functions (`a == b`, `a != b`, `a == null`, `true == a`, `a === b`, ...), with the inline tests and the stub it calls, returns what the standard says, converts an object exactly when the standard does and never twice, writes no memory, and reaches no call but the equality helpers. A call of a helper stands for the standard's answer. Both the unoptimized and the optimized IR are proven.
+- **The runtime's operators.** `runtime/loose_eq.h` and `runtime/relational.h` are templates over the world they run in. The runtime instantiates them over `Value`; the proof instantiates the same source over symbolic values, beside the standard's steps. On every path the two give one answer, or both raise, and convert the same objects in the same order with the same hint.
+- **The compiler's.** The machine IR of a set of small functions (`a == b`, `a == null`, `a === b`, `a < b`, `!(a <= b)`, `a < a`, `a >= 1`, ...), with the inline tests and the stubs it calls, returns what the standard says, raises and converts exactly when the standard does, writes no memory, and reaches no call but the operators' helpers. A call of a helper stands for the standard's answer. Both the unoptimized and the optimized IR are proven. The stub that orders two BigInts is proven apart, for every two of up to 4 limbs (256 bits).
 
 `PathExplorer` (`path_explorer.h`) runs the C++: where the code branches on a symbolic truth value, it takes each way the solver cannot rule out. A way is left out only on an UNSAT with a checked proof, so an undecided query costs an extra path, not a missed one. Each pair of value shapes (a Number, `false`, `true`, `null`, `undefined`, a String, a Symbol, a BigInt, an Object) is taken in turn.
 
 Taken as given:
 
-- The conversions and content compares themselves: `rtToNumber`, `rtStringToBigInt`, the BigInt compares, `StringHeader::equals`, `rtToPrimitive`. The proofs treat each as a function of its operand, the same one on both sides, so they show that the right one is asked at the right time, not that its answer is right.
-- Two strings of one text have one length and one hash, and are one string if both are interned; heap addresses are multiples of 8; no hole reaches an operator; the garbage collector moves nothing the roots do not follow.
+- The conversions and content compares themselves: `rtToNumber`, `rtStringToBigInt`, the BigInt compares, `StringHeader::equals` and `lessThan`, `rtToPrimitive`. The proofs treat each as a function of its operand, the same one on both sides, so they show that the right one is asked at the right time, not that its answer is right.
+- Two strings of one text have one length and one hash, and are one string if both are interned; the first units of two strings order them where they differ, and their lengths where one string is a single unit; the sign and the limb count of a BigInt say how it stands to 0; BigInts longer than 4 limbs are ordered by the loop that orders the shorter ones; heap addresses are multiples of 8; no hole reaches an operator; the garbage collector moves nothing the roots do not follow.
 - The transcription of the standard, the C++ compiler, and the machine code brass makes of the IR (which has proofs of its own).
 
-The proofs run in `bronze_il_mir_tv_tests` (`-tc="== proof*"`), with wrong versions of `==` and altered machine IR that must be refuted.
+The proofs run in `bronze_il_mir_tv_tests` (`-tc="operator proof*"`), with wrong versions of the operators and altered machine IR that must be refuted.
 
 ## Text Read as a Number
 

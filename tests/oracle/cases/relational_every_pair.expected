@@ -1,0 +1,85 @@
+00000000000000000000000000000!0000!00
+0c5ccc55a05a5c555000055c5a55a!5550!55
+0acaaac5a05a5ac55000055aca55a!c550!55
+0c5ccc55a05a5c555000055c5a55a!5550!55
+0c5ccc55a05a5c555000055c5a55a!5550!55
+0c5ccc55a05a5c555000055c5a55a!5550!55
+0acaaac5a05a5ac55000055aca55a!c550!55
+0aaaaaaca05a5aa5a00005aaaa55a!aa50!55
+05555555c05a5555500005555c55a!5550!55
+00000000000000000000000000000!0000!00
+0aaaaaaaa0caaaaaa0000aaaaaaaa!aaa0!aa
+05555555505c55555000055555555!5550!55
+0aaaaaaaa05acaaaa0000aaaaa55a!aaa0!aa
+0c5ccc55a05a5c555555555c5a55a!5550!55
+0acaaac5a05a5ac555555a5aca55a!c550!55
+0aaaaaaaa05a5aac55555aaaaa55a!a5a0!a5
+0aaaaaa5a05a5aaac5555aaaaa55a!ac50!55
+0000000000000aaaac555aa000000!0a00!0a
+0000000000000aaaaac55aa000000!0a00!0a
+0000000000000aaaaaac5aa000000!0a00!0a
+0000000000000aaaaaaacaa000000!0a00!0a
+0aaaaaaaa05a5a5555555c5aaa55a!a5a0!a5
+0aaaaaa5a05a5aa555555ac000000!a500!55
+0c5ccc55a05a5c555000050c5a55a!5550!55
+0acaaac5a05a5ac55000050aca55a!c550!55
+05555555c05a5555500005055c55a!5550!55
+0aaaaaaaa05aaaaaa0000a0aaac5a!aaa0!aa
+0aaaaaaaa05aaaaaa0000a0aaaaca!aaa0!aa
+05555555505a5555500005055555c!5550!55
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+0acaaac5a05a5ac55000055aca55a!c550!55
+0aaaaaa5a05a5aaac5555aaaaa55a!ac50!55
+0aaaaaaaa05a5aa5a000050aaa55a!aac0!55
+00000000000000000000000000000!0000!00
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+0aaaaaaaa05a5aa5a00005aaaa55a!aaa0!c5
+0aaaaaaaa05a5aaaa5555aaaaa55a!aaa0!ac
+one:number
+one:number
+one:number
+one:number TypeError
+one:number
+one:number one:number
+one:number symbol:number TypeError
+one:number valueOf
+text:number
+text:number
+text:number
+text:number TypeError
+text:number
+text:number one:number
+text:number symbol:number TypeError
+text:number valueOf
+big:number
+big:number
+big:number
+big:number TypeError
+big:number
+big:number one:number
+big:number symbol:number TypeError
+big:number valueOf
+nan:number
+nan:number
+nan:number
+nan:number TypeError
+nan:number
+nan:number one:number
+nan:number symbol:number TypeError
+nan:number valueOf
+symbol:number TypeError
+symbol:number TypeError
+symbol:number TypeError
+symbol:number TypeError
+symbol:number TypeError
+symbol:number one:number TypeError
+symbol:number symbol:number TypeError
+symbol:number valueOf TypeError
+valueOf
+valueOf
+valueOf
+valueOf TypeError
+valueOf
+valueOf one:number
+valueOf symbol:number TypeError
+valueOf valueOf

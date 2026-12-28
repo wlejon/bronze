@@ -38,6 +38,7 @@
 #include "runtime/profile.h"
 #include "runtime/proxy.h"
 #include "runtime/regexp.h"
+#include "runtime/relational.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
@@ -110,105 +111,28 @@ bool isCallable(Value v) {
     return rtIsCallableValue(v);
 }
 
-// ECMA-262 13.10.1 IsLessThan, whose result is a Boolean **or undefined**.
-// The third answer is the whole reason the four operators are not one compare
-// and its negation: 13.10 maps undefined to false for every one of them, while
-// `!` maps it to true for two of them.
-enum class LessThan { False, True, Undefined };
-
-// `x < y` in the spec's own terms.
-//
-// `leftFirst` is 13.10.1's own flag, and it is observable now that step 1 runs
-// user code: `a > b` converts `a` before `b` even though it asks
-// IsLessThan(b, a), so the operand order of the two `valueOf` calls follows the
-// SOURCE and not the argument list. Both operands are rooted before either
-// conversion runs, because the second call can collect and move what the first
-// returned — the two-object comparison is where that shows up.
-//
-// Step 4 is ToNumeric rather than ToNumber, which is the seam a BigInt lands on:
-// its else-branch compares a mathematical value, not a double, so the two
-// conversions below become one numeric-kind dispatch rather than growing a case.
-LessThan isLessThan(Rooted<Value>& x, Rooted<Value>& y, bool leftFirst) {
-    // Two numbers convert to themselves, so the whole algorithm collapses to
-    // the compare — and this is the shape inference-typed code that stayed
-    // boxed arrives in.
-    if (x.get().isNumber() && y.get().isNumber()) {
-        const double nx = x.get().asNumber();
-        const double ny = y.get().asNumber();
-        if (std::isnan(nx) || std::isnan(ny)) return LessThan::Undefined;
-        return nx < ny ? LessThan::True : LessThan::False;
-    }
-    Rooted<Value> px{Value::fromUndefined()};
-    Rooted<Value> py{Value::fromUndefined()};
-    if (leftFirst) {
-        px.set(rtToPrimitive(x, ToPrimitiveHint::Number));
-        py.set(rtToPrimitive(y, ToPrimitiveHint::Number));
-    } else {
-        py.set(rtToPrimitive(y, ToPrimitiveHint::Number));
-        px.set(rtToPrimitive(x, ToPrimitiveHint::Number));
-    }
-    // Step 3: both Strings, compared by code unit with NOTHING converted. It
-    // comes before ToNumeric, which is why `"2" < "10"` is true where
-    // `2 < 10` is false — the digits are never read as digits.
-    if (px.get().isString() && py.get().isString()) {
-        return px.get().asString<StringHeader>()->lessThan(*py.get().asString<StringHeader>())
-                   ? LessThan::True
-                   : LessThan::False;
-    }
-    // Steps 3.c and 3.d: a BigInt against a STRING parses the string with
-    // StringToBigInt rather than with ToNumber, and a string that is not a
-    // StringIntegerLiteral makes the whole comparison *undefined* — so
-    // `1n < "2"` is true and `1n < "2x"` is false for every one of the four
-    // operators. These come before step 4 for the same reason step 3 does.
-    if (px.get().isBigInt() && py.get().isString()) {
-        BigNum rhs;
-        if (!rtStringToBigInt(py.get().asString<StringHeader>(), rhs)) {
-            return LessThan::Undefined;
-        }
-        return BigNum::compare(rtBigIntValue(px.get()), rhs) < 0 ? LessThan::True
-                                                                 : LessThan::False;
-    }
-    if (px.get().isString() && py.get().isBigInt()) {
-        BigNum lhs;
-        if (!rtStringToBigInt(px.get().asString<StringHeader>(), lhs)) {
-            return LessThan::Undefined;
-        }
-        return BigNum::compare(lhs, rtBigIntValue(py.get())) < 0 ? LessThan::True
-                                                                 : LessThan::False;
-    }
-    if (px.get().isBigInt() && py.get().isBigInt()) {
-        return rtCompareBigInts(px.get(), py.get()) < 0 ? LessThan::True : LessThan::False;
-    }
-    // Step 4's mixed BigInt/Number arm, which compares MATHEMATICAL values —
-    // the one place the two numeric types meet without an error. It is exact by
-    // construction: `9007199254740993n < 9007199254740992` is false and
-    // `9007199254740993n > 9007199254740992` is true, which converting either
-    // side to the other's type could not both give.
-    if (px.get().isBigInt() || py.get().isBigInt()) {
-        const bool leftIsBig = px.get().isBigInt();
-        const double other = rtToNumber(leftIsBig ? py.get() : px.get());
-        const int order = leftIsBig ? rtCompareBigIntWithNumber(px.get(), other)
-                                    : -rtCompareBigIntWithNumber(py.get(), other);
-        if (order == BigNum::kUnordered || order == -BigNum::kUnordered) {
-            return LessThan::Undefined;
-        }
-        return order < 0 ? LessThan::True : LessThan::False;
-    }
-    // Step 4, the else-branch: ToNumeric on both, and step 4.c's undefined for
-    // a NaN on either side — which includes the case where one operand is a
-    // string that does not parse as a number. Both operands are primitive by
-    // now, so neither conversion can allocate; a Symbol is the one that raises.
-    const double nx = rtToNumber(px.get());
-    const double ny = rtToNumber(py.get());
-    if (std::isnan(nx) || std::isnan(ny)) return LessThan::Undefined;
-    return nx < ny ? LessThan::True : LessThan::False;
-}
-
-// What `==` (runtime/loose_eq.h) runs over in the runtime: Values in roots, and
-// the conversions and comparisons their own files define.
-struct LooseEqWorld {
+// What `==` (runtime/loose_eq.h) and the relational operators
+// (runtime/relational.h) run over in the runtime: Values in roots, and the
+// conversions and comparisons their own files define.
+struct OperatorWorld {
+    using Value = bronze::Value;
     using Slot = Rooted<Value>;
+    using Number = double;
     using Integer = BigNum;
+
+    static double numberOf(Value v) { return v.asNumber(); }
+    static double constant(double d) { return d; }
+    static double nan() { return std::numeric_limits<double>::quiet_NaN(); }
+    static bool isNaN(double d) { return std::isnan(d); }
+    static bool textLess(Value a, Value b) {
+        return a.asString<StringHeader>()->lessThan(*b.asString<StringHeader>());
+    }
+    static bool bigIntLess(Value a, Value b) { return rtCompareBigInts(a, b) < 0; }
+    static bool bigIntLessInteger(Value v, const BigNum& i) { return BigNum::compare(rtBigIntValue(v), i) < 0; }
+    static bool integerLessBigInt(const BigNum& i, Value v) { return BigNum::compare(i, rtBigIntValue(v)) < 0; }
+    static bool bigIntLessNumber(Value v, double n) { return rtCompareBigIntWithNumber(v, n) < 0; }
+    static bool numberLessBigInt(double n, Value v) { return rtCompareBigIntWithNumber(v, n) > 0; }
+    static void toPrimitiveNumber(Slot& slot) { slot.set(rtToPrimitive(slot, ToPrimitiveHint::Number)); }
 
     static double toNumber(Value v) { return rtToNumber(v); }
     static Value number(double d) { return Value::fromDouble(d); }
@@ -297,99 +221,35 @@ bool bronze_is_callable(uint64_t bits) {
     return rtIsCallableValue(Value(bits));
 }
 
-// The four relational operators of ECMA-262 13.10, each written as the
-// standard writes it: one IsLessThan call, with the operands in the order that
-// clause gives, and its undefined folded to false.
-//
-// The pairing is what matters. `a < b` and `a >= b` ask IsLessThan(a, b);
-// `a > b` and `a <= b` ask IsLessThan(b, a). Within a pair the two operators
-// differ only in which of the three answers they call true — and `<=` calls
-// true exactly one of them, so the undefined a NaN produces lands on false
-// where a negation of the boolean would have put it on true.
-//
-// The LeftFirst argument is what keeps the SWAPPED pair honest: `a > b` hands
-// IsLessThan (b, a) and false, so the conversions still run on `a` first, which
-// is the order a program with a `valueOf` on both sides can watch.
-// The operands IsLessThan converts to Numbers with no user code and nothing
-// allocated (7.1.1 ToPrimitive leaves a primitive alone, 7.1.4 ToNumber):
-// a Number, undefined (NaN), null (+0) and a Boolean. A pair of them is
-// compared here, without the roots and the conversions the general path
-// opens; three.js compares an undefined field with 0 on every draw. The C++
-// comparison of a NaN is false, which is each operator's answer for
-// IsLessThan's undefined.
-static inline bool plainRelNumber(Value v, double& out) {
-    if (v.isNumber()) {
-        out = v.asNumber();
-        return true;
-    }
-    if (v.isUndefined()) {
-        out = std::numeric_limits<double>::quiet_NaN();
-        return true;
-    }
-    if (v.isNull()) {
-        out = 0.0;
-        return true;
-    }
-    if (v.isBool()) {
-        out = v.asBool() ? 1.0 : 0.0;
-        return true;
-    }
-    return false;
-}
-
 bool bronze_rel_lt(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_rel_lt");
-    double na, nb;
-    if (plainRelNumber(Value(aBits), na) && plainRelNumber(Value(bBits), nb)) return na < nb;
-    if (Value(aBits).isBigInt() && Value(bBits).isBigInt()) {
-        return rtCompareBigInts(Value(aBits), Value(bBits)) < 0;
-    }
-    Rooted<Value> a{Value(aBits)};
-    Rooted<Value> b{Value(bBits)};
-    return isLessThan(a, b, /*leftFirst=*/true) == LessThan::True;
+    OperatorWorld world;
+    return relational<RelOp::Less>(world, Value(aBits), Value(bBits));
 }
 
 bool bronze_rel_gt(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_rel_gt");
-    double na, nb;
-    if (plainRelNumber(Value(aBits), na) && plainRelNumber(Value(bBits), nb)) return na > nb;
-    if (Value(aBits).isBigInt() && Value(bBits).isBigInt()) {
-        return rtCompareBigInts(Value(aBits), Value(bBits)) > 0;
-    }
-    Rooted<Value> a{Value(aBits)};
-    Rooted<Value> b{Value(bBits)};
-    return isLessThan(b, a, /*leftFirst=*/false) == LessThan::True;
+    OperatorWorld world;
+    return relational<RelOp::Greater>(world, Value(aBits), Value(bBits));
 }
 
 bool bronze_rel_le(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_rel_le");
-    double na, nb;
-    if (plainRelNumber(Value(aBits), na) && plainRelNumber(Value(bBits), nb)) return na <= nb;
-    if (Value(aBits).isBigInt() && Value(bBits).isBigInt()) {
-        return rtCompareBigInts(Value(aBits), Value(bBits)) <= 0;
-    }
-    Rooted<Value> a{Value(aBits)};
-    Rooted<Value> b{Value(bBits)};
-    return isLessThan(b, a, /*leftFirst=*/false) == LessThan::False;
+    OperatorWorld world;
+    return relational<RelOp::LessEqual>(world, Value(aBits), Value(bBits));
 }
 
 bool bronze_rel_ge(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_rel_ge");
-    double na, nb;
-    if (plainRelNumber(Value(aBits), na) && plainRelNumber(Value(bBits), nb)) return na >= nb;
-    if (Value(aBits).isBigInt() && Value(bBits).isBigInt()) {
-        return rtCompareBigInts(Value(aBits), Value(bBits)) >= 0;
-    }
-    Rooted<Value> a{Value(aBits)};
-    Rooted<Value> b{Value(bBits)};
-    return isLessThan(a, b, /*leftFirst=*/true) == LessThan::False;
+    OperatorWorld world;
+    return relational<RelOp::GreaterEqual>(world, Value(aBits), Value(bBits));
 }
 
 bool bronze_loose_eq(uint64_t aBits, uint64_t bBits) {
     recordHelperCall("bronze_loose_eq");
     Rooted<Value> a{Value(aBits)};
     Rooted<Value> b{Value(bBits)};
-    LooseEqWorld world;
+    OperatorWorld world;
     return looselyEqual(world, a, b);
 }
 

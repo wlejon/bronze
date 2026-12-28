@@ -4,7 +4,7 @@ namespace bronze::runtime {
 
 // ECMA-262 IsLooselyEqual, as a template over the world it runs in, so one
 // source is both what `==` runs (rt_operator.cpp, over Value and Rooted) and
-// what is proven equal to the standard's steps (check/prove_loose_eq.h, over
+// what is proven equal to the standard's steps (check/prove_operators.h, over
 // symbolic values, every path of it).
 //
 // A World has a Slot (a rooted operand: get and set) and

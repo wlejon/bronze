@@ -1,0 +1,65 @@
+#pragma once
+
+#include "check/operator_world.h"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace brass {
+class Function;
+}
+
+namespace bronze::check {
+
+// `==`, `===`, `<`, `>`, `<=` and `>=` against ECMA-262, for every pair of
+// values.
+//
+// Two proofs meet at the same transcription of the standard (OperatorWorld's
+// isLooselyEqual, isStrictlyEqual and relational, step for step):
+//   - the runtime's: the source the operator runs (runtime/loose_eq.h,
+//     runtime/relational.h) is executed beside the standard's steps on symbolic
+//     values, and on every path the two give one answer, or both raise, and
+//     convert the same objects in the same order with the same hint;
+//   - the compiler's: the machine IR a function with the operator in it
+//     compiles to, its inline tests and stubs included, returns what the
+//     standard says, with a call of the runtime standing for what the first
+//     proof established.
+//
+// Taken as given are the conversions and compares themselves (rtToNumber,
+// rtStringToBigInt, the BigInt compares, StringHeader::equals and lessThan,
+// rtToPrimitive), the facts of a String's and a BigInt's header that
+// operandFacts states, and that no hole reaches an operator.
+
+struct OperatorProof {
+    bool proven = false;
+    PathExplorer::Stats stats;
+    // Not proven: two operands that show it, or what could not be decided.
+    std::string failure;
+
+    void add(const PathExplorer::Stats& s);
+};
+
+// What the standard makes of some operands, asked through the world.
+using OperatorMeaning = std::function<bool(OperatorWorld&, const std::vector<SymValue>&)>;
+
+// An implementation of a binary operator over OperatorWorld against its
+// meaning. `raw` builds the queries without the solver's own rewrites.
+using OperatorBody = std::function<bool(OperatorWorld&, SymValue, SymValue)>;
+OperatorProof proveOperator(const OperatorBody& body, const OperatorMeaning& meaning, bool raw = false);
+
+// The runtime's own.
+bool runtimeLooselyEqual(OperatorWorld& w, SymValue a, SymValue b);
+bool runtimeRelational(runtime::RelOp op, OperatorWorld& w, SymValue a, SymValue b);
+
+// A compiled function of `paramCount` untyped parameters that returns a
+// boolean, against what the standard makes of it.
+OperatorProof proveCompiledOperator(const brass::Function& mir, size_t firstSourceParam, size_t paramCount,
+                                    const OperatorMeaning& meaning, bool raw = false);
+
+// The stub two BigInts are ordered by (-1, 0 or 1), for every two of up to
+// `maxLimbs` limbs of 64 bits.
+OperatorProof proveCompiledBigIntOrder(const brass::Function& stub, uint32_t maxLimbs);
+
+}  // namespace bronze::check
