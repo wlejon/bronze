@@ -10,6 +10,8 @@
 // memory there is.
 
 #include "check/operator_world.h"
+#include "check/prove_cases.h"
+#include "check/question_form.h"
 #include "check/prove_property_read.h"
 
 #include "abi/bronze_abi.h"
@@ -21,15 +23,11 @@
 #include <brass/mir/types.hpp>
 #include <verify/mir_sym_exec.hpp>
 
-#include <algorithm>
-#include <atomic>
 #include <map>
 #include <optional>
-#include <semaphore>
 #include <set>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -79,38 +77,6 @@ struct Case {
         return at + " " + says + (epochStands ? "" : ", of an older epoch");
     }
 };
-
-// `prove(i, proof)` for each of `n` cases, on the cores this process has free:
-// every caller takes its helpers from one count. The first failure ends it.
-template <typename Prove>
-void proveCases(size_t n, ReadProof& whole, const Prove& prove) {
-    static std::counting_semaphore<256> cores(std::clamp(int(std::thread::hardware_concurrency()) - 4, 1, 256));
-    std::vector<ReadProof> proofs(n);
-    std::atomic<size_t> next{0};
-    std::atomic<bool> failed{false};
-    const auto work = [&] {
-        for (size_t i; !failed && (i = next++) < n;) {
-            prove(i, proofs[i]);
-            if (!proofs[i].failure.empty()) failed = true;
-        }
-    };
-    std::vector<std::thread> helpers;
-    while (helpers.size() < 16 && helpers.size() + 1 < n && cores.try_acquire()) {
-        helpers.emplace_back([&] {
-            work();
-            cores.release();
-        });
-    }
-    work();
-    for (std::thread& t : helpers) t.join();
-    for (const ReadProof& p : proofs) {
-        whole.add(p.stats);
-        whole.answered += p.answered;
-        whole.left += p.left;
-        if (whole.failure.empty()) whole.failure = p.failure;
-    }
-    whole.proven = whole.failure.empty();
-}
 
 class CompiledAccess {
 protected:
@@ -448,76 +414,11 @@ protected:
         }
     }
 
-    // `cond` with every comparison in it a truth value of its own: more can be
-    // true of that than of `cond`, so where it is impossible, `cond` is.
-    bool byItsForm(Node cond) {
-        BVContext plain(false);
-        std::map<Node, Node> seen;
-        const Node form = formOf(plain, seen, cond);
-        PathExplorer solver(plain, plain.make_const(1, 1), 1000);
-        const bool ok = solver.impossible(form);
-        if (ok) proof_.add(solver.stats());
-        return ok;
-    }
-    // Is `n`, of any width, nothing but 0 or 1?
-    bool isTruth(Node n) const {
-        const auto& x = c_.nodes()[n];
-        switch (x.op) {
-            case BVOp::Const: return x.width <= 64 && x.imm <= 1;
-            case BVOp::ZExt: return isTruth(x.a);
-            case BVOp::And:
-            case BVOp::Or:
-            case BVOp::Xor: return x.width == 1 || (isTruth(x.a) && isTruth(x.b));
-            case BVOp::Ite: return x.width == 1 || (isTruth(x.b) && isTruth(x.c));
-            default: return x.width == 1;
-        }
-    }
-    // `a == b`, the one way it is written.
-    Node equality(Node a, Node b) {
-        if (constant(a)) std::swap(a, b);
-        while (c_.nodes()[a].op == BVOp::ZExt && constant(b) && *constant(b) >> c_.width(c_.nodes()[a].a) == 0) {
-            const uint64_t k = *constant(b);
-            a = c_.nodes()[a].a;
-            b = num(k, c_.width(a));
-        }
-        if (!constant(b) && b < a) std::swap(a, b);
-        return c_.make_binary(BVOp::Eq, a, b, 1);
-    }
-    Node formOf(BVContext& plain, std::map<Node, Node>& seen, Node n) {
-        if (const auto it = seen.find(n); it != seen.end()) return it->second;
-        const auto x = c_.nodes()[n];
-        const auto of = [&](Node a) { return formOf(plain, seen, a); };
-        const auto no = [&](Node a) { return plain.make_unary(BVOp::Not, a, 1); };
-        Node form = 0;
-        if (x.op == BVOp::Const) {
-            form = plain.make_const(x.imm, 1);
-        } else if (x.op == BVOp::ZExt) {
-            form = of(x.a);
-        } else if (x.op == BVOp::Not) {
-            form = no(of(x.a));
-        } else if (x.op == BVOp::And || x.op == BVOp::Or || x.op == BVOp::Xor) {
-            form = plain.make_binary(x.op, of(x.a), of(x.b), 1);
-        } else if (x.op == BVOp::Ite) {
-            form = plain.make_ite(of(x.a), of(x.b), of(x.c));
-        } else if (x.op == BVOp::Extract && x.width == 1 && x.extra == 0 && isTruth(x.a)) {
-            form = of(x.a);
-        } else if ((x.op == BVOp::Eq || x.op == BVOp::Ne) && isTruth(x.a) && isTruth(x.b)) {
-            form = plain.make_binary(BVOp::Xor, of(x.a), of(x.b), 1);
-            if (x.op == BVOp::Eq) form = no(form);
-        } else {
-            const Node atom = x.op == BVOp::Eq || x.op == BVOp::Ne ? equality(x.a, x.b) : n;
-            const auto at = seen.find(~atom);
-            form = at != seen.end() ? at->second : plain.make_var("t" + std::to_string(atom), 1);
-            seen[~atom] = form;
-            if (x.op == BVOp::Ne) form = no(form);
-        }
-        return seen[n] = form;
-    }
     void never(Node cond, const std::string& what) {
         cond = all(facts_, cond);
         if (constant(cond) == 0 || !asked_.insert(cond).second) return;
         // Most follow from how the tests are put together, whatever each says.
-        if (byItsForm(cond)) return;
+        if (impossibleByForm(c_, cond, proof_.stats)) return;
         PathExplorer solver(c_, bit(true), 200000);
         const bool ok = solver.impossible(cond);
         proof_.add(solver.stats());

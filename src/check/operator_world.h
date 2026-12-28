@@ -84,11 +84,30 @@ public:
     static constexpr size_t kErrors = 3;
     struct Raised {
         Error error = Error::Type;
+        Node value = 0;  // what a `throw` of the program's throws
     };
 
     // `before`: how many conversions the program has made already.
     explicit OperatorWorld(PathExplorer& explorer, uint32_t before = 0)
         : explorer_(explorer), ctx_(explorer.context()), before_(before) {}
+
+    // How the conversions end, in the order the program makes them: one that
+    // throws, or the primitive it answers. Without this, a conversion ends in
+    // any way there is; with it, one past the last is `Unsettled`. The object
+    // and the hint have no say in it here, so a proof that settles them has to
+    // show that the two sides make the same conversions. Of `objects` only: a
+    // path that converts something else is `NoObject`, for the proof to show
+    // that there is none.
+    struct Ending {
+        bool throws = false;
+        Node value = 0;
+    };
+    struct Unsettled {};
+    struct NoObject {};
+    void settle(const std::vector<Ending>* endings, const std::vector<Node>* objects) {
+        endings_ = endings;
+        objects_ = objects;
+    }
 
     // What the runtime's templates ask of their world.
     SymNumber toNumber(SymValue v);
@@ -128,6 +147,10 @@ public:
     [[noreturn]] void refuseSymbol() { throw Raised{}; }
     template <runtime::ArithOp Op>
     [[noreturn]] void refuseMixed(SymValue, SymValue) { throw Raised{}; }
+
+    // The value a raise throws: the program's own, or what a conversion or the
+    // operator threw, known by its kind and by how many conversions went before.
+    SymValue thrownValue(const Raised& r);
 
     // The standard's side.
     enum class Type { Undefined, Null, Boolean, Number, String, Symbol, BigInt, Object };
@@ -217,6 +240,8 @@ private:
     uint32_t epoch_ = 0;
     bool watching_ = false;
     std::vector<Conversion> conversions_;
+    const std::vector<Ending>* endings_ = nullptr;
+    const std::vector<Node>* objects_ = nullptr;
     std::vector<Node> facts_;
     std::vector<Node> contentFacts_;
 };

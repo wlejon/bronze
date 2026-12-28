@@ -1,4 +1,5 @@
 #include "check/path_explorer.h"
+#include "check/question_form.h"
 
 #include <algorithm>
 #include <utility>
@@ -40,6 +41,7 @@ bool PathExplorer::impossible(Node cond) {
     if (n.op == BVOp::Const) return n.imm == 0;
     const auto [at, asked] = answers_.try_emplace(cond, false);
     if (!asked) return at->second;
+    if (byForm_ && impossibleByForm(ctx_, cond, stats_)) return at->second = true;
     ++stats_.queries;
     CertifiedSolveOptions opts;
     opts.max_sat_conflicts = maxConflicts_;

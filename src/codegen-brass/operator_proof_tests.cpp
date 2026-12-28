@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <brass/mir/builder.hpp>
+
 #include "check/prove_operators.h"
 #include "codegen-brass/proof_tests.h"
 #include "runtime/loose_eq.h"
@@ -36,12 +38,19 @@ void report(const std::string& name, const OperatorProof& p, std::chrono::steady
 struct Case {
     const char* name;
     OperatorMeaning meaning;
-    // Whether its operands are taken to be Objects too. Not where an operator
-    // is given the results of others: those queries are not decided.
-    bool objects = true;
 };
 
 SymValue constant(OperatorWorld& w, Value v) { return w.value(w.context().make_const(v.rawBits(), 64)); }
+
+// `try { return body } catch (e) { return e }`.
+template <typename Body>
+check::OperatorAnswer caught(OperatorWorld& w, const Body& body) {
+    try {
+        return body();
+    } catch (const OperatorWorld::Raised& r) {
+        return w.thrownValue(r);
+    }
+}
 
 constexpr const char* kSource = R"JS(
 function eq(a, b) { return a == b; }
@@ -112,6 +121,13 @@ function chainIn(a, b) { return a + "," + b; }
 function chainLate(a, b) { return a + b + "!"; }
 function chainNest(a, b) { return "x" + (a + b); }
 function chainSub(a, b) { return "x" + (a - b) + "y"; }
+function caught(a, b) { try { return a + b; } catch (e) { return e; } }
+function caughtAfter(a, b) { let r = 1; try { r = 2; r = a - b; r = 3; } catch (e) { return r; } return r; }
+function caughtTwice(a, b) { try { try { return a < b; } catch (e) { return a * b; } } catch (e) { return e; } }
+function thrownOn(a, b) { try { return a + b; } catch (e) { throw e; } }
+function thrownHere(a, b) { try { if (a === null) throw b; return -a; } catch (e) { return e; } }
+function atLast(a, b) { let r = 0; try { r = a * b; } finally { r = 5; } return r; }
+function atLastOver(a, b) { try { return a - b; } finally { if (a === 1) return 7; } }
 )JS";
 
 const std::vector<Case>& cases() {
@@ -202,18 +218,64 @@ const std::vector<Case>& cases() {
         {"subZero", with(ArithOp::Sub, number(0))},
         {"mulOne", with(ArithOp::Mul, number(1))},
         {"mulTwo", before(ArithOp::Mul, number(2))},
+        {"caught", [](OperatorWorld& w, const V& v) { return caught(w, [&] { return plus(w, v[0], v[1]); }); }},
+        {"caughtAfter",
+         [](OperatorWorld& w, const V& v) {
+             try {
+                 w.applyBinary(ArithOp::Sub, v[0], v[1]);
+             } catch (const OperatorWorld::Raised&) {
+                 return constant(w, Value::fromDouble(2));
+             }
+             return constant(w, Value::fromDouble(3));
+         }},
+        {"caughtTwice",
+         [](OperatorWorld& w, const V& v) {
+             return caught(w, [&]() -> check::OperatorAnswer {
+                 try {
+                     return w.relational(RelOp::Less, v[0], v[1]);
+                 } catch (const OperatorWorld::Raised&) {
+                     return w.applyBinary(ArithOp::Mul, v[0], v[1]);
+                 }
+             });
+         }},
+        {"thrownOn", [](OperatorWorld& w, const V& v) { return plus(w, v[0], v[1]); }},
+        {"thrownHere",
+         [](OperatorWorld& w, const V& v) {
+             return caught(w, [&] {
+                 if (w.isStrictlyEqual(v[0], constant(w, Value::fromNull()))) {
+                     throw OperatorWorld::Raised{OperatorWorld::Error::Thrown, v[1].bits};
+                 }
+                 return w.unaryMinus(v[0]);
+             });
+         }},
+        {"atLast",
+         [](OperatorWorld& w, const V& v) {
+             w.applyBinary(ArithOp::Mul, v[0], v[1]);
+             return constant(w, Value::fromDouble(5));
+         }},
+        {"atLastOver",
+         [](OperatorWorld& w, const V& v) {
+             const auto over = [&] { return w.isStrictlyEqual(v[0], constant(w, Value::fromDouble(1))); };
+             try {
+                 const SymValue answer = w.applyBinary(ArithOp::Sub, v[0], v[1]);
+                 return over() ? constant(w, Value::fromDouble(7)) : answer;
+             } catch (const OperatorWorld::Raised&) {
+                 if (over()) return constant(w, Value::fromDouble(7));
+                 throw;
+             }
+         }},
         {"divTwo", with(ArithOp::Div, number(2))},
         {"modTen", with(ArithOp::Mod, number(10))},
         {"orZero", with(ArithOp::BitOr, number(0))},
         {"ushrZero", with(ArithOp::UShr, number(0))},
         {"notNot", [](OperatorWorld& w, const V& v) { return w.bitwiseNot(w.bitwiseNot(v[0])); }},
-        {"addMul", [](OperatorWorld& w, const V& v) { return plus(w, v[0], w.applyBinary(ArithOp::Mul, v[0], v[1])); }, false},
-        {"addAdd", [](OperatorWorld& w, const V& v) { return plus(w, plus(w, v[0], v[1]), v[0]); }, false},
-        {"chainNest", [](OperatorWorld& w, const V& v) { return plus(w, v[2], plus(w, v[0], v[1])); }, false},
+        {"addMul", [](OperatorWorld& w, const V& v) { return plus(w, v[0], w.applyBinary(ArithOp::Mul, v[0], v[1])); }},
+        {"addAdd", [](OperatorWorld& w, const V& v) { return plus(w, plus(w, v[0], v[1]), v[0]); }},
+        {"chainNest", [](OperatorWorld& w, const V& v) { return plus(w, v[2], plus(w, v[0], v[1])); }},
         {"chainSub",
          [](OperatorWorld& w, const V& v) {
              return plus(w, plus(w, v[2], w.applyBinary(ArithOp::Sub, v[0], v[1])), v[3]);
-         }, false},
+         }},
         // The strings a function spells follow its operands.
         {"text", [](OperatorWorld& w, const V& v) { return plus(w, v[1], v[0]); }},
         {"textAfter", [](OperatorWorld& w, const V& v) { return plus(w, v[0], v[1]); }},
@@ -521,7 +583,7 @@ TEST_CASE("operator proof: compiled operators are the standard's, inline tests a
         const size_t c = all.size() - 1 - k / 2;
         const size_t i = c + (k % 2) * all.size();
         const auto [mir, first] = jobs[i];
-        proofs[i] = check::proveCompiledOperator(*mir, first, mir->param_count() - first, all[c].meaning, all[c].objects);
+        proofs[i] = check::proveCompiledOperator(*mir, first, mir->param_count() - first, all[c].meaning);
     });
     OperatorProof total;
     for (size_t i = 0; i < jobs.size(); ++i) {
@@ -574,4 +636,67 @@ TEST_CASE("operator proof: a miscompiled operator is refuted") {
     CHECK(refutedMutations("function add(a, b) { return a + b; }", "add", "no stub", meaningOf("add")) >= 3);
     CHECK(refutedMutations("function mod(a, b) { return a % b; }", "mod", "no stub", meaningOf("mod")) >= 2);
     CHECK(refutedMutations("function shl(a, b) { return a << b; }", "shl", "no stub", meaningOf("shl")) >= 2);
+}
+
+TEST_CASE("operator proof: a throw that goes astray is refuted") {
+    const auto meaningOf = [](std::string_view name) -> OperatorMeaning {
+        for (const Case& one : cases()) {
+            if (name == one.name) return one.meaning;
+        }
+        return {};
+    };
+    const auto invokesOf = [](const brass::Function& fn) {
+        std::vector<brass::Instruction*> found;
+        for (const auto& block : fn.blocks()) {
+            for (brass::Instruction* i = block->head(); i; i = i->next()) {
+                // Two Strings joined throw nothing.
+                if (i->opcode() == brass::Opcode::invoke && i->symbol() != "bronze_string_concat") found.push_back(i);
+            }
+        }
+        return found;
+    };
+    // Each call the handlers of these cover, made a plain one, whose throw
+    // leaves the function; and its throw taken to the other handler there is.
+    size_t refuted = 0;
+    for (const char* name : {"caught", "caughtAfter", "caughtTwice", "thrownHere", "atLastOver"}) {
+        const size_t calls = [&] {
+            const Compiled c = tryCompile(kSource, false);
+            return invokesOf(*findMir(*c.mir, *findIl(c.il, name))).size();
+        }();
+        REQUIRE(calls > 0);
+        for (size_t k = 0; k < calls; ++k) {
+            for (const bool elsewhere : {false, true}) {
+                const Compiled c = tryCompile(kSource, false);
+                const il::Function* f = findIl(c.il, name);
+                const brass::Function* mir = findMir(*c.mir, *f);
+                const std::vector<brass::Instruction*> invokes = invokesOf(*mir);
+                brass::Instruction* call = invokes.at(k);
+                if (elsewhere) {
+                    const auto other = std::find_if(invokes.begin(), invokes.end(), [&](const brass::Instruction* i) {
+                        return i->unwind_target().block != call->unwind_target().block;
+                    });
+                    if (other == invokes.end()) continue;
+                    call->set_unwind_target((*other)->unwind_target());
+                } else {
+                    brass::BasicBlock* next = call->normal_target().block;
+                    call->set_opcode(brass::Opcode::call);
+                    brass::Builder b(*c.mir);
+                    b.position_at_end(call->parent());
+                    b.build_br(next);
+                }
+                const size_t from = f->firstSourceParam();
+                const OperatorProof p = check::proveCompiledOperator(*mir, from, mir->param_count() - from, meaningOf(name));
+                // Taken back to a handler before it, the code is a loop: not run.
+                if (p.failure.find("cannot be executed") != std::string::npos) continue;
+                ++refuted;
+                CHECK_MESSAGE(!p.proven, std::string(name) << ", call " << k << (elsewhere ? " to the other handler" : " uncovered"));
+            }
+        }
+    }
+    CHECK(refuted >= 7);
+    // And a throw the handler is taken to swallow.
+    const Compiled c = tryCompile(kSource, false);
+    const il::Function* f = findIl(c.il, "thrownOn");
+    const brass::Function* mir = findMir(*c.mir, *f);
+    CHECK(!check::proveCompiledOperator(*mir, f->firstSourceParam(), 2, meaningOf("caught")).proven);
 }

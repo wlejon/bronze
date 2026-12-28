@@ -31,6 +31,7 @@ bronze_add_module(check
         prove_property_read.cpp
         prove_property_write.cpp
         prove_property_write_mir.cpp
+        question_form.cpp
         prove_to_primitive.cpp
         prove_il_mir_equiv.cpp
         prove_js_il_ast_calls.cpp

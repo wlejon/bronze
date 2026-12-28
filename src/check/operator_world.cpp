@@ -3,6 +3,7 @@
 #include "abi/bronze_abi.h"
 #include "abi/bronze_abi_layout.h"
 
+#include <algorithm>
 #include <bit>
 
 namespace bronze::check {
@@ -163,11 +164,28 @@ void OperatorWorld::convert(Slot& slot, bool number) {
     if (!v.isObject()) throw PathExplorer::PathFailure("ToPrimitive of a primitive");
     const Conversion made{v.bits, number, before_ + static_cast<uint32_t>(conversions_.size())};
     conversions_.push_back(made);
+    if (endings_) {
+        if (std::find(objects_->begin(), objects_->end(), v.bits) == objects_->end()) throw NoObject{};
+        if (made.order >= endings_->size()) throw Unsettled{};
+        collected();
+        const Ending& end = (*endings_)[made.order];
+        if (end.throws) throw Raised{Error::Thrown};
+        slot.set(value(end.value));
+        return;
+    }
     facts_.push_back(conversionFacts(ctx_, made));
     explorer_.assume(facts_.back());
     collected();
     if (truth(throwsOf(ctx_, made))) throw Raised{Error::Thrown};
     slot.set(value(resultOf(ctx_, made)));
+}
+
+SymValue OperatorWorld::thrownValue(const Raised& r) {
+    if (r.value) return value(r.value);
+    const Node made = ctx_.make_const(before_ + conversions_.size(), 32);
+    const Node thrown = ctx_.make_uf("thrown", {ctx_.make_const(static_cast<uint64_t>(r.error), 32), made}, 64);
+    facts_.push_back(isValue(ctx_, thrown));
+    return value(thrown);
 }
 
 SymValue OperatorWorld::held(SymValue v) {

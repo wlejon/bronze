@@ -60,6 +60,8 @@ public:
     bool impossible(Node cond);
 
     brass::verify::BVContext& context() const noexcept { return ctx_; }
+    // Whether a question is first put to question_form.h.
+    void askForms(bool ask) { byForm_ = ask; }
     const Stats& stats() const noexcept { return stats_; }
 
 private:
@@ -80,6 +82,7 @@ private:
     std::vector<Node> assumption_;
     std::vector<Node> facts_;  // the path condition's conjuncts, in order
     uint32_t maxConflicts_;
+    bool byForm_ = true;
     std::unordered_map<Node, bool> answers_;
     std::unordered_map<Node, std::vector<uint32_t>> variables_;
     struct Choice {

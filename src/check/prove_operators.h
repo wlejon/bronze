@@ -41,6 +41,11 @@ struct OperatorProof {
     std::string failure;
 
     void add(const PathExplorer::Stats& s);
+    // With what a part of it, proven apart, found.
+    void join(const OperatorProof& part) {
+        add(part.stats);
+        if (failure.empty()) failure = part.failure;
+    }
 };
 
 // What an operator answers: a value, or a truth to be one.
@@ -72,10 +77,11 @@ bool runtimeRelational(runtime::RelOp op, OperatorWorld& w, SymValue a, SymValue
 SymValue runtimeArithmetic(runtime::ArithOp op, OperatorWorld& w, SymValue a, SymValue b);
 
 // A compiled function of `paramCount` untyped parameters, against what the
-// standard makes of it: for every value of each, or (`objects` false) every one
-// but an Object.
+// standard makes of it, for every value of each. Where that converts Objects,
+// each way every conversion can end (it throws, or answers a primitive of one
+// shape or another) is a case of its own.
 OperatorProof proveCompiledOperator(const brass::Function& mir, size_t firstSourceParam, size_t paramCount,
-                                    const OperatorMeaning& meaning, bool objects = true);
+                                    const OperatorMeaning& meaning);
 
 // The stub two BigInts are ordered by (-1, 0 or 1), for every two of up to
 // `maxLimbs` limbs of 64 bits.

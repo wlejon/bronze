@@ -154,6 +154,12 @@ ReadParts runtimeRead();
 struct ReadProof : OperatorProof {
     uint32_t left = 0;      // paths that left an entry
     uint32_t answered = 0;  // paths on which it answered a later read
+
+    void join(const ReadProof& part) {
+        OperatorProof::join(part);
+        left += part.left;
+        answered += part.answered;
+    }
 };
 ReadProof provePropertyRead(const ReadParts& parts, bool raw = false);
 

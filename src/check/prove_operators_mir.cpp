@@ -1,6 +1,8 @@
 // The compiled operators against the standard: prove_operators.h's second proof.
 
+#include "check/prove_cases.h"
 #include "check/prove_operators.h"
+#include "check/question_form.h"
 
 #include "abi/bronze_abi.h"
 #include "abi/bronze_abi_layout.h"
@@ -47,6 +49,7 @@ constexpr size_t kErrors = OperatorWorld::kErrors;
 struct Meaning {
     Node answer = 0;
     std::array<Node, kErrors> raises{};
+    Node thrown = 0;  // and what is thrown then
     std::map<Conversion, Node> converts;
 };
 
@@ -64,26 +67,43 @@ struct Failure {
 
 class CompiledProof {
 public:
-    // For operands of `shapes`, one each.
-    CompiledProof(const brass::Function& fn, size_t firstSourceParam, std::vector<size_t> shapes, OperatorProof& proof)
-        : fn_(fn), first_(firstSourceParam), shapes_(std::move(shapes)), count_(shapes_.size()), proof_(proof),
+    // For operands of `shapes`, one each, and conversions that end as
+    // `endings` says. One of the four constants is one ending, for no operator
+    // needs to be told beforehand which it is.
+    static constexpr size_t kEndings = 6, kThrows = 5;
+    static const char* endingName(size_t ending) {
+        static constexpr const char* kNames[kEndings] = {"a Number", "a constant", "a String", "a Symbol", "a BigInt", "throws"};
+        return kNames[ending];
+    }
+    CompiledProof(const brass::Function& fn, size_t firstSourceParam, std::vector<size_t> shapes,
+                  std::vector<size_t> endings, OperatorProof& proof)
+        : fn_(fn), first_(firstSourceParam), shapes_(std::move(shapes)), endings_(std::move(endings)),
+          count_(shapes_.size()), proof_(proof),
           ctx_(false), t_{ctx_} {}
 
-    void run(const OperatorMeaning& meaning) {
+    // False: there is a conversion more than `endings` tells of, and nothing
+    // is shown.
+    bool run(const OperatorMeaning& meaning) {
         try {
             prove(meaning);
+        } catch (const OperatorWorld::Unsettled&) {
+            return false;
         } catch (const Failure& f) {
             proof_.failure = f.what + " (";
             for (size_t i = 0; i < count_; ++i) {
                 proof_.failure += std::string(i ? ", " : "") + OperatorWorld::shapeName(shapes_[i]);
             }
+            for (const size_t end : endings_) {
+                proof_.failure += std::string("; converted: ") + endingName(end);
+            }
             proof_.failure += ")";
         }
+        return true;
     }
 
 private:
     Meaning meaningOf(const OperatorMeaning& meaning, const std::vector<Node>& operands,
-                      const std::map<Conversion, Node>& earlier = {}) {
+                      Node here, const std::map<Conversion, Node>& earlier = {}) {
         Node given = facts_;
         Node newFacts = t_.yes();
         for (const Node o : operands) given = t_.all(given, OperatorWorld::isValue(ctx_, o));
@@ -91,13 +111,17 @@ private:
         Meaning out;
         out.answer = ctx_.make_const(0, 64);  // where it raises: of no matter
         out.raises.fill(t_.no());
+        out.thrown = ctx_.make_const(0, 64);
         std::string failure;
+        bool unsettled = false;
+        Node strange = t_.no();
         const bool all = explorer.explore([&] {
             // How many conversions the calls before this one made, each at most
             // once: at the end of this, a number.
             uint32_t before = 0;
             for (const auto& [made, when] : earlier) before += explorer.decide(when) ? 1 : 0;
             OperatorWorld world(explorer, before);
+            world.settle(&settled_, &operands_);
             std::vector<SymValue> values;
             for (const Node o : operands) values.push_back(world.value(o));
             try {
@@ -106,8 +130,13 @@ private:
             } catch (const OperatorWorld::Raised& e) {
                 Node& raised = out.raises[static_cast<size_t>(e.error)];
                 raised = t_.any(raised, explorer.pathChoices());
+                out.thrown = ctx_.make_ite(explorer.pathChoices(), world.thrownValue(e).bits, out.thrown);
             } catch (const PathExplorer::PathFailure& e) {
                 failure = e.what();
+            } catch (const OperatorWorld::Unsettled&) {
+                unsettled = true;
+            } catch (const OperatorWorld::NoObject&) {
+                strange = t_.any(strange, explorer.pathCondition());
             }
             for (const Node fact : world.facts()) newFacts = t_.all(newFacts, fact);
             for (const Node fact : world.contentFacts()) lateFacts_ = t_.all(lateFacts_, fact);
@@ -118,6 +147,8 @@ private:
         });
         facts_ = t_.all(facts_, newFacts);
         proof_.add(explorer.stats());
+        if (unsettled) throw OperatorWorld::Unsettled{};
+        strange_ = t_.any(strange_, t_.all(here, strange));
         if (!failure.empty()) throw Failure{failure};
         if (!all) throw Failure{"too many paths"};
         return out;
@@ -186,17 +217,33 @@ private:
                                            ctx_.make_const(1, 32), ctx_.make_const(0, 32)));
     }
 
+    // An invoke's call: what it raises, itself or in a stub, is caught, and
+    // goes with the value to the landing pad.
+    bool modelCall(const brass::Instruction* call, const std::vector<Node>& args, Node& cond,
+                   std::vector<SymStore>& stores, Node& result) {
+        if (call->opcode() != brass::Opcode::invoke) return modelPlainCall(call, args, cond, stores, result);
+        escaped_ = anyRaised();
+        const auto outer = std::exchange(raised_, {t_.no(), t_.no(), t_.no()});
+        const Node outerThrown = thrown_;
+        const bool modelled = modelPlainCall(call, args, cond, stores, result);
+        escaped_ = t_.no();
+        caught_ = anyRaised();
+        caughtValue_ = std::exchange(thrown_, outerThrown);
+        raised_ = outer;
+        return modelled;
+    }
+
     // A call of the runtime. The operators' helpers answer what the standard
     // does: a value, or a truth in the low byte of the register a C++ bool comes
     // back in, the rest of it whatever it is. A helper that raises does not come
     // back, so nothing after it is held to anything.
-    bool modelCall(const brass::Instruction* call, const std::vector<Node>& args, Node& cond,
+    bool modelPlainCall(const brass::Instruction* call, const std::vector<Node>& args, Node& cond,
                    std::vector<SymStore>& stores, Node& result) {
-        const Node here = t_.all(t_.all(callCond_, cond), t_.isnt(anyRaised()));
+        const Node here = t_.all(t_.all(callCond_, cond), t_.isnt(t_.any(escaped_, anyRaised())));
         const std::string_view name = call->symbol();
         if (const Helper helper = helperOf(name, args); helper.meaning && args.size() >= helper.values) {
             const std::vector<Node> values(args.begin(), args.begin() + helper.values);
-            const Meaning m = meaningOf(helper.meaning, values, converted_);
+            const Meaning m = meaningOf(helper.meaning, values, here, converted_);
             for (const Node a : values) {
                 const Node right = helper.strings ? hasTag(a, BRONZE_ABI_TAG_STRING) : t_.yes();
                 badOperand_ = t_.any(badOperand_, t_.all(here, t_.isnt(t_.all(right, OperatorWorld::isValue(ctx_, a)))));
@@ -205,6 +252,9 @@ private:
                 const auto [at, added] = converted_.emplace(made, t_.no());
                 at->second = t_.any(at->second, t_.all(here, when));
             }
+            Node raises = t_.no();
+            for (const Node r : m.raises) raises = t_.any(raises, r);
+            thrown_ = ctx_.make_ite(t_.all(here, raises), m.thrown, thrown_);
             for (size_t kind = 0; kind < kErrors; ++kind) raised_[kind] = t_.any(raised_[kind], t_.all(here, m.raises[kind]));
             result = m.answer;
             if (helper.truth) {
@@ -224,6 +274,11 @@ private:
         }
         if (name.find("bigint_cmp_stub") != std::string_view::npos && args.size() == 2) {
             result = bigIntOrder(args, here);
+            return true;
+        }
+        if (name == "bronze_env_create") {
+            // A new record, its variables anything until they are written.
+            result = ctx_.make_const((uint64_t{BRONZE_ABI_TAG_OBJECT} << BRONZE_ABI_VALUE_TAG_SHIFT) | (kNew + 0x1000 * ++records_), 64);
             return true;
         }
         const brass::Module* module = fn_.parent();
@@ -260,8 +315,16 @@ private:
         }
     }
 
+    // The record of a function's variables is made in the thread's own memory:
+    // a write there, or of where that memory goes on, is no other's to see.
+    static constexpr uint64_t kNew = 0x10000, kNewEnd = 0x20000;
+    bool isNew(Node address) const {
+        const BVNode& n = ctx_.nodes()[address];
+        const uint64_t next = kTlsBase + BRONZE_TLS_ALLOC_CURSOR_OFF;
+        return n.op == BVOp::Const && ((n.imm >= kNew && n.imm < kNewEnd) || (n.imm >= next && n.imm < next + 8));
+    }
     void noteStore(const SymStore& s, Node here) {
-        if (!s.is_local_alloca && !s.is_synthetic_stack_arg) outsideStore_ = t_.any(outsideStore_, t_.all(here, s.guard));
+        if (!s.is_local_alloca && !s.is_synthetic_stack_arg && !isNew(s.addr)) outsideStore_ = t_.any(outsideStore_, t_.all(here, s.guard));
     }
 
     Node word(Node value, int64_t offset, uint32_t bytes = 4) {
@@ -342,8 +405,10 @@ private:
         }
     }
 
-    Node operandFacts(Node x, Node y) {
-        return t_.all(stringFacts(x, y), t_.all(textOrderFacts(x, y), bigIntFacts(x, y)));
+    // Of two operands of one shape.
+    Node operandFacts(size_t shape, Node x, Node y) {
+        if (shape == OperatorWorld::kStringShape) return t_.all(stringFacts(x, y), textOrderFacts(x, y));
+        return shape == OperatorWorld::kStringShape + 2 ? bigIntFacts(x, y) : t_.yes();
     }
 
     // The order of two strings by what their headers and first units say, of
@@ -415,8 +480,9 @@ private:
     }
 
     void never(Node cond, const std::string& what) {
-        PathExplorer solver(ctx_, t_.yes(), 200000);
         const Node bad = t_.all(facts_, cond);
+        if (impossibleByForm(ctx_, bad, proof_.stats)) return;
+        PathExplorer solver(ctx_, t_.yes(), 200000);
         const bool ok = solver.impossible(bad);
         proof_.add(solver.stats());
         if (ok) return;
@@ -447,10 +513,21 @@ private:
         return t_.all(OperatorWorld::isValue(ctx_, got), OperatorWorld::sameAnswer(ctx_, got, want));
     }
 
+    Node ending(size_t kind, const std::string& name, Node& given) {
+        static constexpr size_t kShape[] = {0, 0, OperatorWorld::kStringShape, OperatorWorld::kStringShape + 1, OperatorWorld::kStringShape + 2};
+        if (kind != 1) return OperatorWorld::ofShape(ctx_, kShape[kind], name, given);
+        static_assert(BRONZE_ABI_FALSE_BITS % 4 == 0 && BRONZE_ABI_TRUE_BITS == BRONZE_ABI_FALSE_BITS + 1 &&
+                      BRONZE_ABI_NULL_BITS == BRONZE_ABI_FALSE_BITS + 2 && BRONZE_ABI_UNDEFINED_BITS == BRONZE_ABI_FALSE_BITS + 3);
+        given = t_.yes();
+        return ctx_.make_concat(ctx_.make_const(BRONZE_ABI_FALSE_BITS >> 2, 62), ctx_.make_var(name, 2));
+    }
+
     void prove(const OperatorMeaning& meaning) {
         facts_ = lateFacts_ = t_.yes();
         callCond_ = t_.yes();
-        strayCall_ = badOperand_ = unfinished_ = outsideStore_ = t_.no();
+        strayCall_ = strange_ = badOperand_ = unfinished_ = outsideStore_ = t_.no();
+        escaped_ = caught_ = t_.no();
+        thrown_ = caughtValue_ = ctx_.make_const(0, 64);
         raised_.fill(t_.no());
         if (fn_.param_count() != first_ + count_) throw Failure{"the function's parameters are not the source's"};
 
@@ -459,6 +536,13 @@ private:
             Node given = 0;
             operands.push_back(OperatorWorld::ofShape(ctx_, shapes_[i], "arg_" + std::to_string(i), given));
             facts_ = t_.all(facts_, given);
+        }
+        for (size_t k = 0; k < endings_.size(); ++k) {
+            OperatorWorld::Ending end{endings_[k] == kThrows};
+            Node given = t_.yes();
+            if (!end.throws) end.value = ending(endings_[k], "converted_" + std::to_string(k), given);
+            facts_ = t_.all(facts_, given);
+            settled_.push_back(end);
         }
         std::vector<Node> params;
         for (size_t p = 0; p < fn_.param_count(); ++p) {
@@ -469,6 +553,10 @@ private:
 
         // No stack limit, so the prologue's check passes.
         put(kTlsBase + BRONZE_TLS_STACK_LIMIT_OFF, ctx_.make_const(0, 64), 8);
+        // And memory to make a record of variables in.
+        put(kTlsBase + BRONZE_TLS_ALLOC_CURSOR_OFF, ctx_.make_const(kNew, 64), 8);
+        put(kTlsBase + BRONZE_TLS_ALLOC_LIMIT_OFF, ctx_.make_const(kNewEnd, 64), 8);
+        put(kTlsBase + BRONZE_TLS_GC_CELL_HEADER_OFF, ctx_.make_const(uint64_t{1} << 32, 64), 8);
 
         placeLiterals();
         std::vector<Node> all = operands;
@@ -479,32 +567,42 @@ private:
                                              std::vector<SymStore>& stores, Node& scalar, std::vector<Node>&) {
             return modelCall(call, args, cond, stores, scalar);
         };
+        config_.model_throw = [this](const brass::Instruction*, Node& throws, Node& thrown) {
+            throws = caught_;
+            thrown = caughtValue_;
+        };
         config_.on_instruction = [this](SymInstEvent& e) { ran(e); };
         const SymExecOutput out = symbolically_execute_mir_region(ctx_, fn_, params, memory_, options_, config_);
         require(out, "the function");
         for (const SymStore& s : out.stores) noteStore(s, t_.yes());
 
-        const Meaning want = meaningOf(meaning, all);
+        const Meaning want = meaningOf(meaning, all, t_.yes());
         never(strayCall_, "reaches a call the proof does not cover: " + strayNames_);
-        never(t_.any(unfinished_, t_.isnt(out.returned)), "does not return");
+        never(t_.any(unfinished_, t_.isnt(t_.any(out.returned, out.thrown))), "does not return");
         never(outsideStore_, "writes memory");
 
         facts_ = t_.all(facts_, lateFacts_);
+        never(strange_, "converts what may be an Object and is no operand");
         never(badOperand_, "hands the runtime something that is not a value");
         for (size_t i = 0; i < count_; ++i) {
-            for (size_t j = i; j < count_; ++j) facts_ = t_.all(facts_, operandFacts(operands[i], operands[j]));
+            for (size_t j = i; j < count_; ++j) {
+                if (shapes_[i] == shapes_[j]) facts_ = t_.all(facts_, operandFacts(shapes_[i], operands[i], operands[j]));
+            }
         }
         const uint32_t w = type_bv_width(fn_.return_type());
         if (w != 64 && w != 32) throw Failure{"returns neither a value nor a boolean"};
         const Node answered =
             w == 64 ? answers(out.ret_val, want.answer)
                     : t_.same(out.ret_val, ctx_.make_zext(t_.same(want.answer, ctx_.make_const(BRONZE_ABI_TRUE_BITS, 64)), 31));
-        // What a conversion threw is known by which it was: the last one made.
-        for (size_t kind = 0; kind < kErrors; ++kind) {
-            never(ctx_.make_binary(BVOp::Xor, raised_[kind], want.raises[kind], 1),
-                  "raises, or does not, other than the standard for");
-        }
-        never(t_.all(t_.isnt(anyRaised()), t_.isnt(answered)), "answers other than the standard for");
+        // Out of a call, or by a `throw` of its own.
+        const Node own = t_.all(out.thrown, t_.isnt(anyRaised()));
+        const Node ends = t_.any(own, anyRaised());
+        Node raises = t_.no();
+        for (const Node r : want.raises) raises = t_.any(raises, r);
+        never(ctx_.make_binary(BVOp::Xor, ends, raises, 1), "raises, or does not, other than the standard for");
+        const Node thrown = ctx_.make_ite(own, out.thrown_val, thrown_);
+        if (thrown != want.thrown) never(t_.all(ends, t_.isnt(t_.same(thrown, want.thrown))), "throws something else than the standard for");
+        never(t_.all(t_.isnt(ends), t_.isnt(answered)), "answers other than the standard for");
 
         // The runtime makes a conversion exactly when the standard does, and as
         // the same one of all it makes: none twice, and none skipped by an
@@ -520,6 +618,8 @@ private:
     const brass::Function& fn_;
     size_t first_;
     std::vector<size_t> shapes_;
+    std::vector<size_t> endings_;
+    std::vector<OperatorWorld::Ending> settled_;
     size_t count_;
     OperatorProof& proof_;
     std::vector<Node> operands_;
@@ -533,13 +633,19 @@ private:
     Node callCond_ = 0;
     Node strayCall_ = 0;
     Node badOperand_ = 0;
+    Node strange_ = 0;  // something else than an operand converted as an Object
     Node unfinished_ = 0;
     Node outsideStore_ = 0;
     std::string strayNames_;
     std::array<Node, kErrors> raised_{};    // in each kind of error
+    Node thrown_ = 0;                       // and what is thrown
+    Node escaped_ = 0;                      // raised before the invoke that is being run
+    Node caught_ = 0;                       // raised in it
+    Node caughtValue_ = 0;
     std::vector<Node> literals_;
     std::map<Conversion, Node> converted_;  // when the runtime makes each
     uint32_t junk_ = 0;
+    uint64_t records_ = 0;
     uint64_t depth_ = 0;
 };
 
@@ -615,22 +721,36 @@ OperatorProof proveCompiledBigIntOrder(const brass::Function& stub, uint32_t max
 }
 
 OperatorProof proveCompiledOperator(const brass::Function& mir, size_t firstSourceParam, size_t paramCount,
-                                    const OperatorMeaning& meaning, bool objects) {
+                                    const OperatorMeaning& meaning) {
     static_assert(OperatorWorld::kObjectShape == OperatorWorld::kShapes - 1);
-    const size_t count = objects ? OperatorWorld::kShapes : OperatorWorld::kObjectShape;
+    struct Case {
+        std::vector<size_t> shapes;
+        std::vector<size_t> endings;
+        bool more = false;  // it makes one conversion more
+    };
+    std::vector<Case> cases;
+    size_t count = 1;
+    for (size_t p = 0; p < paramCount; ++p) count *= OperatorWorld::kShapes;
+    for (size_t n = 0; n < count; ++n) {
+        Case one;
+        for (size_t p = 0, rest = n; p < paramCount; ++p, rest /= OperatorWorld::kShapes) one.shapes.push_back(rest % OperatorWorld::kShapes);
+        cases.push_back(std::move(one));
+    }
     OperatorProof proof;
-    std::vector<size_t> shapes(paramCount, 0);
-    for (bool more = true; more && proof.failure.empty();) {
-        CompiledProof(mir, firstSourceParam, shapes, proof).run(meaning);
-        // The next combination, as the digits of a number count up.
-        more = false;
-        for (size_t& s : shapes) {
-            if (++s < count) {
-                more = true;
-                break;
+    while (!cases.empty() && proof.failure.empty()) {
+        proveCases(cases.size(), proof, [&](size_t i, OperatorProof& part) {
+            Case& one = cases[i];
+            one.more = !CompiledProof(mir, firstSourceParam, one.shapes, one.endings, part).run(meaning);
+        });
+        std::vector<Case> next;
+        for (const Case& one : cases) {
+            if (!one.more) continue;
+            for (size_t end = 0; end < CompiledProof::kEndings; ++end) {
+                next.push_back({one.shapes, one.endings});
+                next.back().endings.push_back(end);
             }
-            s = 0;
         }
+        cases = std::move(next);
     }
     proof.proven = proof.failure.empty();
     return proof;
