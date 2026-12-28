@@ -51,6 +51,7 @@ public:
     struct Own {
         Word slot;
         SymBool accessor;
+        SymBool writable;  // told apart only where writes are proven
     };
     struct Entry {
         Shape cached_shape;
@@ -112,7 +113,7 @@ public:
     uint32_t calls() const noexcept { return calls_; }
     OperatorWorld& values() noexcept { return values_; }
 
-private:
+protected:
     enum class Kind { Shaped, Beside, Shapeless, Proxy };
 
     Node at(const char* what, std::vector<Node> of, uint32_t width, bool now = true);
@@ -125,6 +126,8 @@ private:
     Node either(Node a, Node b) { return ctx_.make_binary(brass::verify::BVOp::Or, a, b, 1); }
     Node isnt(Node a) { return ctx_.make_unary(brass::verify::BVOp::Not, a, 1); }
     Node says(Node shape, Node earlierShape);
+    Node saysWritable(Node shape, Node earlierShape);
+    Node saysPlain(Node shape, Node slot);
 
     PathExplorer& explorer_;
     brass::verify::BVContext& ctx_;
@@ -135,6 +138,7 @@ private:
     std::optional<Entry> entry_;
     std::optional<Node> noted_;
     uint32_t calls_ = 0;
+    bool writes_ = false;
 };
 
 // The parts of a read: the walk; whether to leave an entry for what it found,

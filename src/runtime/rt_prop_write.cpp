@@ -46,6 +46,8 @@
 #include "runtime/profile.h"
 #include "runtime/ic_log.h"
 #include "runtime/namespace.h"
+#include "runtime/property_read_world.h"
+#include "runtime/property_write.h"
 #include "runtime/proxy.h"
 #include "runtime/regexp.h"
 #include "runtime/rt_builtins.h"
@@ -108,6 +110,31 @@ static bool stringExoticRefusesWrite(Value objVal, const std::string& key, bool 
     if (!rtStringWrapperData(objVal, data)) return false;
     return rtStringDataWriteRefused(data, key, strict);
 }
+
+// A write by an entry of the site or the table (property_write.h): ends in why
+// it was refused, if it was.
+struct EntryWriteWorld : ChainWorld {
+    using Done = SetRefusal;
+    Value receiver;
+    Value val;
+
+    Value setterValue(Object o, uint32_t slot) const { return o->getSlot(slot + 1); }
+    Done store(Object o, uint32_t slot) const {
+        // setSlot, which asks the shape what the slot holds (slot_repr.h).
+        const_cast<ObjectHeader*>(o)->setSlot(slot, val);
+        return SetRefusal::None;
+    }
+    Done callSetter(Value setter) const {
+        Rooted<Value> recv{receiver};
+        Rooted<Value> value{val};
+        bool noSetter = false;
+        bronze::callSetter(setter, recv, value, &noSetter);
+        return noSetter ? SetRefusal::NoSetter : SetRefusal::None;
+    }
+    Done refuseNoSetter() const { return SetRefusal::NoSetter; }
+    bool isPlainAddOf(Shape, Shape, uint32_t) const { return false; }
+    Done addAs(Object, Shape, uint32_t) const { return SetRefusal::None; }
+};
 
 extern "C" {
 
@@ -204,33 +231,14 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
             }
         }
     }
-    if (ic && ic->cached_shape && cacheableSetObj) {
-        auto* fastObj = reinterpret_cast<ObjectHeader*>(hdr);
-        if (ic->describesOwn(fastObj->shape)) {
-            // `setSlot` for both halves now, where the inline arm used to write
-            // the slot array directly. It is the same store — the inline arm of
-            // `setSlot` is exactly this line — and routing through it is what
-            // keeps the representation choke point total: no write path may
-            // reach a slot without the shape having been asked (slot_repr.h).
-            fastObj->setSlot(ic->cached_slot, valVal);
+    // A function's shape names its statics, not the chain a setter is looked for
+    // on. An add is setProp's, which has the key.
+    if (ic && cacheableSetObj && (plainOrProtoObj || !ic->isAccessor())) {
+        EntryWriteWorld world{{}, objVal, valVal};
+        SetRefusal refused = SetRefusal::None;
+        if (writeThroughEntry(world, reinterpret_cast<const ObjectHeader*>(hdr), *ic, refused)) {
+            if (refused != SetRefusal::None) rtReportSetRefusal(refused, strict, rtKeyString(keyIndex));
             return;
-        }
-        if (plainOrProtoObj && ic->isRealShape() && ic->describes(fastObj->shape) && ic->isAccessor()) {
-            uint32_t depth = ic->realDepth();
-            ObjectHeader* holder = fastObj;
-            if (depth > 0) {
-                bool crossedDictionary = false;
-                holder = fastObj->cachedProtoHolder(depth, crossedDictionary);
-            }
-            if (holder) {
-                const Value setter = holder->getSlot(ic->cached_slot + 1);
-                Rooted<Value> recv{objVal};
-                Rooted<Value> valRoot{valVal};
-                bool noSetter = false;
-                callSetter(setter, recv, valRoot, &noSetter);
-                if (noSetter) rtReportSetRefusal(SetRefusal::NoSetter, strict, rtKeyString(keyIndex));
-                return;
-            }
         }
     }
 

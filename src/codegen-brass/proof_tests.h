@@ -131,7 +131,7 @@ inline Mutations mutateConstants(const std::string& source, const std::string& f
         const Compiled own = tryCompile(source.c_str(), false);
         brass::Instruction* changed = own.mir ? constants(*own.mir, f->name).at(k) : nullptr;
         if (!changed) return;
-        outcome[k] = " " + std::to_string(static_cast<uint64_t>(changed->imm_i64()));
+        outcome[k] = " " + std::string(changed->parent()->name()) + ":" + std::to_string(static_cast<uint64_t>(changed->imm_i64()));
         changed->set_imm_i64(changed->imm_i64() ^ 1);
         const il::Function* il = findIl(own.il, function);
         if (proven(*findMir(*own.mir, *il), il->firstSourceParam())) return;

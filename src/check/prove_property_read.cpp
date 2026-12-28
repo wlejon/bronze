@@ -43,6 +43,16 @@ Node ReadWorld::says(Node shape, Node earlierShape) {
     return both(unchanged("holds", 1), both(unchanged("accessor", 1), both(unchanged("slot", kIdBits), both(unchanged("leads", 1), unchanged("prototype", kIdBits)))));
 }
 
+Node ReadWorld::saysWritable(Node shape, Node earlierShape) {
+    return ctx_.make_binary(BVOp::Eq, at("writable", {shape}, 1), at("writable", {earlierShape}, 1, false), 1);
+}
+
+// `shape` holds the key, a plain property at `slot`.
+Node ReadWorld::saysPlain(Node shape, Node slot) {
+    return both(both(at("holds", {shape}, 1), at("writable", {shape}, 1)),
+                both(isnt(at("accessor", {shape}, 1)), ctx_.make_binary(BVOp::Eq, at("slot", {shape}, kIdBits), slot, 1)));
+}
+
 Node ReadWorld::Object::value() const {
     BVContext& c = world->ctx_;
     return c.make_concat(c.make_const(uint64_t{BRONZE_ABI_TAG_OBJECT} << (BRONZE_ABI_VALUE_TAG_SHIFT - kIdBits), 64 - kIdBits), node);
@@ -61,6 +71,11 @@ ReadWorld::Shape ReadWorld::shapeOf(Object o) {
     explorer_.assume(either(isnt(both(leads, beside)), at("hazard", {}, 1)));
     const Node link = at("shape", {proto}, kIdBits);
     explorer_.assume(either(isnt(leads), either(at("dictionary", {link}, 1), at("marked", {link}, 1))));
+    if (writes_) {
+        explorer_.assume(either(isnt(leads), at("marked", {link}, 1)));
+        explorer_.assume(either(at("extensible", {shape}, 1), at("dictionary", {shape}, 1)));
+        explorer_.assume(isnt(ctx_.make_binary(BVOp::Eq, at("epoch", {}, kIdBits), ctx_.make_const((uint64_t{1} << kIdBits) - 1, kIdBits), 1)));
+    }
     if (earlier_) {
         // The shape says what it did.
         Node kept = settled(shape, false);
@@ -72,6 +87,13 @@ ReadWorld::Shape ReadWorld::shapeOf(Object o) {
                                     both(at("dictionary", {was}, 1, false), at("sealed", {was}, 1, false)));
         const Node stands = ctx_.make_binary(BVOp::Eq, at("epoch", {}, kIdBits), at("epoch", {}, kIdBits, false), 1);
         explorer_.assume(either(isnt(both(stands, watched)), says(shape, was)));
+        if (writes_) {
+            const Node plain = either(isnt(at("dictionary", {shape}, 1, false)), at("shared", {shape}, 1, false));
+            explorer_.assume(either(isnt(plain), saysWritable(shape, shape)));
+            explorer_.assume(either(isnt(both(stands, at("marked", {was}, 1, false))), saysWritable(shape, was)));
+            // A shape of the tree stays one.
+            explorer_.assume(either(at("dictionary", {shape}, 1, false), isnt(at("dictionary", {shape}, 1))));
+        }
     }
     return {{this, shape}};
 }
@@ -79,6 +101,7 @@ ReadWorld::Shape ReadWorld::shapeOf(Object o) {
 SymBool ReadWorld::own(Shape s, Own& out) {
     out.slot = {this, at("slot", {s.node}, kIdBits)};
     out.accessor = truth(at("accessor", {s.node}, 1));
+    if (writes_) out.writable = truth(at("writable", {s.node}, 1));
     return truth(at("holds", {s.node}, 1));
 }
 SymValue ReadWorld::slotValue(Object o, Word slot) { return values_.value(at("held", {o.node, slot.node}, 64)); }

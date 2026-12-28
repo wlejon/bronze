@@ -11,6 +11,7 @@
 #include "runtime/native_handle.h"
 #include "runtime/ic_harvest.h"
 #include "runtime/property_read_world.h"
+#include "runtime/property_write.h"
 #include "runtime/proxy.h"
 #include "runtime/lockdown.h"
 #include "runtime/rt_builtins.h"
@@ -523,6 +524,230 @@ bool indexKeyedMapAdd(const Shape* shape, PropertyKey added) noexcept {
 }
 }  // namespace
 
+namespace {
+// What a write asks of the object, and how it ends (property_write.h).
+struct SetWorld : runtime::ChainWorld {
+    using Done = ObjectHeader*;
+    struct Own {
+        uint32_t slot = 0;
+        bool accessor = false;
+        bool writable = false;
+    };
+
+    Heap& heap;
+    NonMovingArena& arena;
+    ObjectHeader* start;
+    Rooted<Value>& key;
+    const PropertyKey& name;
+    Rooted<Value>& val;
+    InlineCache* ic;
+    InlineCacheSite* site;
+    const Value* receiver;
+    SetRefusal* refused;
+    bool enumerable, writable, configurable, defineOwn;
+
+    bool own(Shape s, Own& out) const {
+        PropertyInfo info;
+        if (!s->lookupProperty(name, info)) return false;
+        out = {info.slot, info.accessor, info.writable};
+        return true;
+    }
+    Value setterValue(Object o, uint32_t slot) const { return o->getSlot(slot + 1); }
+    bool extensible(Shape s) const noexcept { return !s->isDictionary() || s->dict->extensible; }
+    // A HARDENED intrinsic's (lockdown.h): a write below it defines the
+    // receiver's own property, the override-mistake fix.
+    bool overridable(Shape s) const noexcept { return s->isDictionary() && s->dict->hardened; }
+    bool storeCacheable(Shape s) const noexcept { return !s->isDictionary() || s->sealedWriteCacheable(); }
+
+    // The shape-transition hit: the receiver is one property short of the
+    // shape this site cached, and that missing property is this site's key —
+    // which is what a constructor body's `this.x = x` is on every `new` after
+    // the first. Slots are unique along a chain, so a slot of the shape's own
+    // node says it is where the fill found the key; `key.matches` restates it
+    // directly. The attributes are those an assignment creates: a node
+    // recording anything else belongs to a definition. And the slot must take
+    // the value as it is (slot_repr.h).
+    bool isPlainAddOf(Shape next, Shape shape, uint32_t slot) const {
+        return next->parent == shape && next->slot_index == slot && next->enumerable && !next->accessor &&
+               next->writable && next->configurable && enumerable && writable && configurable &&
+               !next->repr_generalized && slotReprFits(next->repr, val.get()) && next->key.matches(name);
+    }
+
+    void foundOwn(Object, const Own& own) {
+        if ((site || ic) && runtime::storeIsCacheable(*this, static_cast<Object>(start))) {
+            if (InlineCache* dst = installAt(start->shape)) dst->fillForStore(start->shape, own.slot);
+        }
+        start->notePrototypeSlotOverwrite(own.slot);
+    }
+    void foundSetter(Object from, Object holder, uint32_t depth, const Own& own) {
+        if ((site || ic) && runtime::setterIsCacheable(*this, from, holder, depth)) {
+            if (InlineCache* dst = installAt(start->shape)) dst->fillAccessor(start->shape, own.slot, depth);
+        }
+    }
+
+    Done store(Object, uint32_t slot) const {
+        start->setSlot(slot, val.get());
+        return start;
+    }
+    Done callSetter(Value setter) const {
+        Rooted<Value> live{Value::fromObject(start)};
+        Rooted<Value> recv{receiver ? *receiver : live.get()};
+        bool noSetter = false;
+        bronze::callSetter(setter, recv, val, &noSetter);
+        if (noSetter) refuse(SetRefusal::NoSetter);
+        return live.get().asObject<ObjectHeader>();
+    }
+    Done refuseNoSetter() const {
+        refuse(SetRefusal::NoSetter);
+        return start;
+    }
+    // Discarded in sloppy mode; 13.15.2 PutValue throws for a STRICT
+    // reference, which is the caller's to do.
+    Done refuseReadOnly(Object holder, const Own&) const {
+        if (holder == start) {
+            // `Math.random` and `Date.now` take the write for the current
+            // realm (rt_replaceable_builtins.h).
+            Rooted<Value> live{Value::fromObject(start)};
+            if (runtime::rtReplaceBuiltinOnWrite(start, name, val.get())) return live.get().asObject<ObjectHeader>();
+        }
+        refuse(SetRefusal::NotWritable);
+        return start;
+    }
+    Done refuseClosed(Object) const {
+        // A frozen intrinsic takes the key as the realm's addition
+        // (intrinsic_additions.h).
+        if (!runtime::rtIntrinsicAdditionSet(start, PropertyKey::fromValue(key.get()), val.get())) {
+            refuse(SetRefusal::NotExtensible);
+        }
+        return start;
+    }
+    // `parent.[[Set]](P, V, Receiver)` of a link with one of its own.
+    Done restOfWrite(Value link) {
+        Rooted<Value> live{Value::fromObject(start)};
+        Rooted<Value> recv{receiver ? *receiver : live.get()};
+        if (linkIsProxy(link)) {
+            // 10.5.9: its trap, or the forward that hands the write back to
+            // the receiver as a definition.
+            if (!runtime::rtProxySet(link, key.get(), val.get(), /*strict=*/false, recv.get())) {
+                refuse(SetRefusal::TrapRefused);
+            }
+            return live.get().asObject<ObjectHeader>();
+        }
+        // A function's shape root is its statics chain, which its own ladder
+        // has asked already (rt_prop_write.cpp).
+        bool addOwn = start->header.flags == HeapKind::Function;
+        if (!addOwn) {
+            // rt_exotic_link.cpp: its setter runs, its read-only property
+            // refuses, or the write becomes this object's own property —
+            // defined with no cache, since a cached add would not see the
+            // link's elements change.
+            Rooted<Value> from{link};
+            const SetRefusal why = runtime::rtLinkSet(from, key, val, recv, addOwn);
+            if (!addOwn) {
+                if (why != SetRefusal::None) refuse(why);
+                return live.get().asObject<ObjectHeader>();
+            }
+        }
+        return live.get().asObject<ObjectHeader>()->setProp(heap, arena, key, val, /*ic=*/nullptr, enumerable,
+                                                            /*defineOwn=*/true, receiver, refused, writable,
+                                                            configurable, /*setSite=*/nullptr);
+    }
+    [[noreturn]] void tooDeep() const { runtime::rtThrowTypeError("prototype chain too deep (a cycle?)"); }
+
+    Done addAs(Object, Shape next, uint32_t slot) {
+        noteAdd(start->shape, next);
+        noteHarvestBirth(next, val.get(), true);
+        Rooted<Value> self{Value::fromObject(start)};
+        ObjectHeader* live = ObjectHeader::ensureSlots(heap, self, slot + 1);
+        live->shape = next;
+        // Refill rather than leave alone: the epoch may have moved just now,
+        // which would expire an entry that has proven itself.
+        if (InlineCache* entry = site ? &site->ways[0] : ic; !next->used_as_prototype) entry->fillForSet(next, slot);
+        live->setSlot(slot, val.get());
+        return live;
+    }
+    Done add(Object);
+
+private:
+    InlineCache* installAt(Shape s) const { return site ? site->slotForSetInstall(s) : ic; }
+    void refuse(SetRefusal why) const {
+        if (refused) *refused = why;
+    }
+    // If this object is somebody's prototype, the property just created shadows
+    // whatever the entries below it point at, and their receivers' shapes are
+    // untouched: those entries have to miss. One load and a not-taken branch
+    // for every other add, which keeps `new Point(x, y)` in a loop from
+    // retiring the whole program's prototype caches.
+    static void noteAdd(Shape before, Shape next) {
+        if (before->used_as_prototype) {
+            bumpProtoMutationEpoch();
+            runtime::rtNoteGlobalShapeChange(before);
+        }
+        runtime::noteShapeLeave(before, next, ShapeLeave::Add);
+    }
+};
+
+// Creates the own property: a shape transition, or an entry in the dictionary
+// once the chain cannot be used. Both may grow the overflow block, which
+// allocates and can move the object.
+//
+// There is no rule here about what a key is SPELLED like, and there must not
+// be one: a symbol key is enumerable too (10.1.9.2 -> 7.3.5
+// CreateDataProperty), absent from `Object.keys` and `for-in` because those
+// are of string keys. And the state the runtime's own objects carry is no
+// property at all (`ObjectHeader::internalSlot`).
+ObjectHeader* SetWorld::add(Object) {
+    Rooted<Value> self{Value::fromObject(start)};
+    uint32_t new_slot = 0;
+    ObjectHeader* live = nullptr;
+    // Past the threshold the object is a MAP the program keys by id, and the
+    // transition tree is the wrong structure for it: every lookup that misses
+    // its cache walks a chain as long as the key count. The table it moves to
+    // is hashed (dictionary.h), and the move is one-way, exactly as a delete's.
+    // The same move for a computed key the transition tree will not grow for
+    // (Shape::refusesNewTransition): a map keyed by names nobody else has.
+    if (Shape shape = start->shape; !shape->isDictionary() &&
+                                    (shape->slotsUsedAfterAdd() > bronze::Shape::kDictionaryThreshold ||
+                                     shape->refusesNewTransition(name) || indexKeyedMapAdd(shape, name))) {
+        runtime::ShapeLeaveReason why(ShapeLeave::Threshold);
+        ObjectHeader::toDictionary(arena, self);
+    }
+    Shape shape = self.get().asObject<ObjectHeader>()->shape;
+    if (shape->isDictionary()) {
+        live = ObjectHeader::dictAddAbsent(heap, arena, self, name, enumerable, writable, configurable, new_slot);
+    } else {
+        if (shape->used_as_prototype) {
+            bumpProtoMutationEpoch();
+            runtime::rtNoteGlobalShapeChange(shape);
+        }
+        Shape next = shape->addProperty(arena, heap, key, new_slot, enumerable, /*is_accessor=*/false, writable,
+                                        configurable,
+                                        desiredSlotRepr(name, val.get(), enumerable, /*accessor=*/false, writable,
+                                                        configurable));
+        runtime::noteShapeLeave(shape, next, ShapeLeave::Add);
+        noteHarvestBirth(next, val.get(), enumerable && writable && configurable);
+        live = ObjectHeader::ensureSlots(heap, self, new_slot + 1);
+        live->shape = next;
+        // A set-site entry is what generated code's inline store paths consume,
+        // and those store the value's bits with no question asked about the
+        // slot — unless the entry SAYS the slot is an f64 one, which is what
+        // the flag is for: the arm then tests the value for Number and misses
+        // to here when it is not, where `setSlot` below generalizes the slot
+        // and the next fill hands back an ordinary entry.
+        if ((site || ic) && !next->used_as_prototype) {
+            if (InlineCache* dst = site ? site->slotForSetTransition(next) : ic) dst->fillForSet(next, new_slot);
+        }
+    }
+    live->setSlot(new_slot, val.get());
+    if (const auto watch = runtime::g_hostPropertyWatch.load(std::memory_order_relaxed);
+        watch && !defineOwn && live->internalSlotCount() != 0 && runtime::rtIsHandle(self.get())) [[unlikely]] {
+        watch(self, key);
+        return self.get().asObject<ObjectHeader>();
+    }
+    return live;
+}
+}  // namespace
+
 ObjectHeader* ObjectHeader::setProp(Heap& heap, NonMovingArena& arena, Rooted<Value>& key,
                                     Rooted<Value>& val, InlineCache* ic, bool enumerable,
                                     bool defineOwn, const Value* receiver, SetRefusal* refused,
@@ -538,326 +763,43 @@ ObjectHeader* ObjectHeader::setProp(Heap& heap, NonMovingArena& arena, Rooted<Va
         // the cached bare-name writes (rt_global_cache.cpp) do not see.
         if (defineOwn) runtime::rtBumpGlobalReadEpoch();
     }
+    SetWorld world{{}, heap, arena, this, key, prop_name, val, ic, setSite, receiver, refused, enumerable, writable, configurable, defineOwn};
+    const auto* self = static_cast<const ObjectHeader*>(this);
 
-    InlineCache* hitIc = setSite ? setSite->findForSet(shape) : ic;
+    // An entry for the receiver's shape, and way 0, the only one that ever
+    // speaks of an add.
+    ObjectHeader* done = nullptr;
+    InlineCache* const hit = setSite ? setSite->findForSet(shape) : ic;
+    if (hit && runtime::writeThroughEntry(world, self, *hit, done)) return done;
+    if (setSite && hit != &setSite->ways[0] && runtime::writeThroughEntry(world, self, setSite->ways[0], done)) return done;
 
-    // A set-site entry only ever describes an OWN DATA property of a
-    // non-dictionary shape (below), so a shape match is a slot write with
-    // nothing left to check.
-    if (hitIc && hitIc->describesOwn(shape)) {
-        setSlot(hitIc->cached_slot, val.get());
+    if (!defineOwn) return runtime::writeUpChain(world, self);
+
+    // CreateDataProperty: no link is asked.
+    SetWorld::Own own;
+    if (!shape || !world.own(shape, own)) return world.extensible(shape) ? world.add(self) : world.refuseClosed(self);
+    if (!own.accessor) {
+        if (!own.writable) return world.refuseReadOnly(self, own);
+        world.foundOwn(self, own);
+        return world.store(self, own.slot);
+    }
+    // Over an accessor: the pair goes and the name keeps its place with a data
+    // slot, which a transition tree cannot say and a dictionary can.
+    PropertyInfo info;
+    shape->lookupProperty(prop_name, info);
+    if (!info.configurable) {
+        runtime::rtThrowTypeError("Cannot redefine property: a getter or setter that is not configurable");
         return this;
     }
-
-    if (hitIc && hitIc->isRealShape() && hitIc->describes(shape) && hitIc->isAccessor()) {
-        uint32_t depth = hitIc->realDepth();
-        ObjectHeader* holder = this;
-        if (depth > 0) {
-            bool crossedDictionary = false;
-            holder = cachedProtoHolder(depth, crossedDictionary);
-        }
-        if (holder) {
-            Value setter = holder->getSlot(hitIc->cached_slot + 1);
-            Rooted<Value> live{Value::fromObject(this)};
-            Rooted<Value> recv{receiver ? *receiver : live.get()};
-            bool noSetter = false;
-            callSetter(setter, recv, val, &noSetter);
-            if (noSetter && refused) *refused = SetRefusal::NoSetter;
-            return live.get().asObject<ObjectHeader>();
-        }
-    }
-
-    // The shape-transition hit: the receiver is one property short of the
-    // shape this site cached, and that missing property is this site's key —
-    // which is what a constructor body's `this.x = x` is on every `new` after
-    // the first. Taking the recorded transition skips the own-miss walk, the
-    // inherited-setter walk and the transition scan, and each guard is one of
-    // those walks' conclusions:
-    //  - `cached_shape->parent == shape`: one add above the receiver, on the
-    //    same chain (chains are immutable, so the fill-time layout still
-    //    holds).
-    //  - `slot_index == cached_slot`: the cached shape's OWN node is where
-    //    the fill found this site's key — slots are unique along a chain, so
-    //    this is the key-identity check — and `key.matches` restates it
-    //    directly because a guard whose soundness is an inference deserves
-    //    the direct form beside it.
-    //  - the attribute bytes: an assignment creates an enumerable, writable,
-    //    configurable DATA property; a node recording anything else belongs
-    //    to a definition and must not be reused by one.
-    //  - the epoch: the fill-time walk proved no inherited setter shadows
-    //    this key. Every way one could have appeared since — an add to any
-    //    marked-prototype shape, a dictionary define, a prototype swap —
-    //    bumps the epoch, exactly the discipline the depth > 0 read entries
-    //    already lean on.
-    InlineCache* trIc = setSite ? &setSite->ways[0] : ic;
-    if (trIc && trIc->isRealShape() && !trIc->isAccessor() && !trIc->isAbsent() &&
-        trIc->realDepth() == 0 && shape && !shape->isDictionary() &&
-        !trIc->cached_shape->repr_generalized &&
-        slotReprFits(trIc->cached_shape->repr, val.get()) &&
-        trIc->cached_shape->parent == shape &&
-        trIc->cached_shape->slot_index == trIc->cached_slot &&
-        trIc->cached_shape->enumerable && !trIc->cached_shape->accessor &&
-        trIc->cached_shape->writable && trIc->cached_shape->configurable &&
-        enumerable && writable && configurable &&
-        trIc->cached_epoch == protoMutationEpoch() &&
-        trIc->cached_shape->key.matches(prop_name)) {
-        Shape* next = trIc->cached_shape;
-        const uint32_t slot = trIc->cached_slot;
-        // Same bump the slow path performs: if this object is somebody's
-        // prototype, the add shadows what depth > 0 entries below it point at.
-        if (shape->used_as_prototype) {
-            bumpProtoMutationEpoch();
-            runtime::rtNoteGlobalShapeChange(shape);
-        }
-        runtime::noteShapeLeave(shape, next, ShapeLeave::Add);
-        noteHarvestBirth(next, val.get(), true);
-        Rooted<Value> self{Value::fromObject(this)};
-        ObjectHeader* live = ensureSlots(heap, self, slot + 1);
-        live->shape = next;
-        // Refill rather than leave alone: the bump above (or an epoch the
-        // entry outlived) would otherwise expire an entry that has just
-        // proven itself.
-        if (!next->used_as_prototype) {
-            trIc->fillForSet(next, slot);
-        }
-        live->setSlot(slot, val.get());
-        return live;
-    }
-
-    PropertyInfo own;
-    if (shape && shape->lookupProperty(prop_name, own)) {
-        if (own.accessor) {
-            if (defineOwn) {
-                // CreateDataProperty over an accessor: the pair goes and the
-                // name keeps its place with a data slot, which a transition
-                // tree cannot say and a dictionary can.
-                if (!own.configurable) {
-                    runtime::rtThrowTypeError("Cannot redefine property: a getter or setter that is not configurable");
-                    return this;
-                }
-                if (shape && runtime::rtMaybeGlobalObjectShape(shape)) runtime::rtBumpGlobalReadEpoch();
-                Rooted<Value> self{Value::fromObject(this)};
-                toDictionary(arena, self);
-                uint32_t slot = 0;
-                ObjectHeader* live = dictDefine(heap, arena, self, PropertyKey::fromValue(key.get()), enumerable,
-                                                /*accessor=*/false, slot, configurable);
-                live->setSlot(slot, val.get());
-                live->shape->dict->find(PropertyKey::fromValue(key.get()))->writable = writable;
-                return live;
-            }
-            if ((setSite || ic) && !shape->isDictionary()) {
-                InlineCache* dst = setSite ? setSite->slotForSetInstall(shape) : ic;
-                dst->fillAccessor(shape, own.slot, /*depth=*/0);
-            }
-            Rooted<Value> live{Value::fromObject(this)};
-            Rooted<Value> recv{receiver ? *receiver : live.get()};
-            bool noSetter = false;
-            callSetter(getSlot(own.slot + 1), recv, val, &noSetter);
-            if (noSetter && refused) *refused = SetRefusal::NoSetter;
-            return live.get().asObject<ObjectHeader>();
-        }
-        // A non-writable own property discards the write in sloppy mode
-        // (10.1.9.2 -> 10.1.6.3 returns false, and 13.15.2 PutValue only throws
-        // for a STRICT reference — the same reading given to a getter-only
-        // property). Reachable only through `Object.defineProperty` or
-        // `Object.freeze`, both of which put the object in dictionary mode, so
-        // the IC fill below is already unreachable for it — but the guard is
-        // written here rather than inferred from that, because "the cache
-        // happens to miss" is not a reason a write is discarded.
-        if (!own.writable) {
-            // `Math.random` and `Date.now` take the write for the current
-            // realm (rt_replaceable_builtins.h).
-            {
-                Rooted<Value> live{Value::fromObject(this)};
-                if (runtime::rtReplaceBuiltinOnWrite(this, prop_name, val.get())) {
-                    return live.get().asObject<ObjectHeader>();
-                }
-            }
-            if (refused) *refused = SetRefusal::NotWritable;
-            return this;
-        }
-        // A prototype's shape is never cached for a store: generated code's
-        // inline store would overwrite a method without the epoch moving
-        // (Shape::markObjectAsPrototype). Every such write lands here instead.
-        if ((setSite || ic) && (!shape->isDictionary() || shape->sealedWriteCacheable()) &&
-            !shape->used_as_prototype) {
-            if (InlineCache* dst = setSite ? setSite->slotForSetInstall(shape) : ic) {
-                dst->fillForStore(shape, own.slot);
-            }
-        }
-        notePrototypeSlotOverwrite(own.slot);
-        setSlot(own.slot, val.get());
-        return this;
-    }
-
-    // No own property. An assignment then walks the prototype chain looking
-    // for an ACCESSOR to run (ECMA-262 10.1.9.2): an inherited setter takes
-    // the write, an inherited data property is merely shadowed by the new own
-    // one. Before accessors existed this walk could be skipped outright,
-    // which is why the write path used to say it never walked.
-    if (!defineOwn) {
-        ObjectHeader* holder = this;
-        for (uint32_t depth = 1; depth <= kMaxPrototypeDepth; ++depth) {
-            // A PROXY link takes the rest of the write: 10.1.9.1 step 2.c is
-            // `parent.[[Set]](P, V, Receiver)`, which is the proxy's own
-            // [[Set]] (10.5.9) — its trap, or the forward that hands the
-            // write back to the receiver as a definition. A false answer is
-            // the refusal 13.15.2 spends as strict code's TypeError.
-            if (holder->shape) {
-                const Value parent = holder->shape->prototypeValue();
-                if (parent.isObject() &&
-                    parent.asObject<HeapObjectHeader>()->flags == ProxyHeader::kFlags) {
-                    Rooted<Value> live{Value::fromObject(this)};
-                    Rooted<Value> recv{receiver ? *receiver : live.get()};
-                    const bool ok = runtime::rtProxySet(parent, key.get(), val.get(),
-                                                        /*strict=*/false, recv.get());
-                    // A trap that throws never returns here; a false is the
-                    // trap's refusal, for the caller to report.
-                    if (!ok && refused) {
-                        *refused = SetRefusal::TrapRefused;
-                    }
-                    return live.get().asObject<ObjectHeader>();
-                }
-                // The same step at a link whose members its shape does not
-                // hold (rt_exotic_link.cpp): its setter runs, its read-only
-                // property refuses, or the write becomes this object's own
-                // property — defined with no cache, since a cached add would
-                // not see the link's elements change.
-                if (parent.isObject() && holder->header.flags != HeapKind::Function &&
-                    runtime::rtIsExoticLink(parent)) {
-                    Rooted<Value> live{Value::fromObject(this)};
-                    Rooted<Value> recv{receiver ? *receiver : live.get()};
-                    Rooted<Value> link{parent};
-                    bool addOwn = false;
-                    const SetRefusal why = runtime::rtLinkSet(link, key, val, recv, addOwn);
-                    if (!addOwn) {
-                        if (why != SetRefusal::None && refused) *refused = why;
-                        return live.get().asObject<ObjectHeader>();
-                    }
-                    return live.get().asObject<ObjectHeader>()->setProp(
-                        heap, arena, key, val, /*ic=*/nullptr, enumerable, /*defineOwn=*/true,
-                        receiver, refused, writable, configurable, /*setSite=*/nullptr);
-                }
-            }
-            holder = holder->protoAncestor(1);
-            if (!holder) break;
-            PropertyInfo info;
-            if (!holder->shape || !holder->shape->lookupProperty(prop_name, info)) continue;
-            if (!info.accessor) {
-                // 10.1.9.2 step 2: an inherited NON-WRITABLE data property
-                // refuses the write outright. It does not merely fail to be
-                // shadowed — OrdinarySetWithOwnDescriptor reaches step 2.a with
-                // the PARENT's descriptor and returns false there, so no own
-                // property is created and a strict assignment throws. A
-                // WRITABLE one is shadowed by the own property created below,
-                // which is the case this loop used to be the whole of.
-                //
-                // Except where the holder is a HARDENED intrinsic (lockdown.h):
-                // there the write defines the receiver's own property, the
-                // override-mistake fix. The holder is never `this` here — an
-                // own property was answered above — so the intrinsic itself
-                // still refuses every write.
-                if (!info.writable && !(holder->shape->isDictionary() &&
-                                        holder->shape->dict->hardened)) {
-                    if (refused) *refused = SetRefusal::NotWritable;
-                    return this;
-                }
-                break;
-            }
-            bool crossedDictionary = false;
-            if ((setSite || ic) && shape && !shape->isDictionary() &&
-                cachedProtoHolder(depth, crossedDictionary) == holder) {
-                InlineCache* dst = setSite ? setSite->slotForSetInstall(shape) : ic;
-                dst->fillAccessor(shape, info.slot, depth);
-            }
-            Rooted<Value> live{Value::fromObject(this)};
-            Rooted<Value> recv{receiver ? *receiver : live.get()};
-            bool noSetter = false;
-            callSetter(holder->getSlot(info.slot + 1), recv, val, &noSetter);
-            if (noSetter && refused) *refused = SetRefusal::NoSetter;
-            return live.get().asObject<ObjectHeader>();
-        }
-    }
-
-    // A frozen or sealed object adds nothing (10.1.9.2 step 3 -> 10.1.6.3
-    // step 2.b), silently, for the same sloppy-mode reason a non-writable
-    // property discards its write.
-    if (shape->isDictionary() && !shape->dict->extensible) {
-        // A frozen intrinsic takes the key as the realm's addition
-        // (intrinsic_additions.h).
-        if (runtime::rtIntrinsicAdditionSet(this, PropertyKey::fromValue(key.get()), val.get())) return this;
-        if (refused) *refused = SetRefusal::NotExtensible;
-        return this;
-    }
-
-    // There is no rule here about what a key is SPELLED like, and there must not
-    // be one. A symbol key is enumerable (10.1.9.2 -> 7.3.5 CreateDataProperty:
-    // `enumerable: true`) and is absent from `Object.keys` and `for-in` because
-    // those are defined over string keys, not because it is hidden — so forcing
-    // one non-enumerable would make `Object.assign` and `{ ...o }` drop
-    // symbol-keyed properties 10.1.9.2 requires them to copy. And the state the
-    // runtime's iterator objects carry is not a property at all now
-    // (`ObjectHeader::internalSlot`), so nothing needs a reserved prefix either.
-
-    // Create the own property: a shape transition, or an entry in the
-    // dictionary once one delete has made the chain unusable. Both may grow
-    // the overflow block, which allocates and can move this object — operate
-    // through a root from here on.
-    Rooted<Value> self{Value::fromObject(this)};
-    uint32_t new_slot = 0;
-    ObjectHeader* live = nullptr;
-    // Past the threshold the object is a MAP the program keys by id, and the
-    // transition tree is the wrong structure for it: every lookup that misses
-    // its cache walks a chain as long as the key count. The table it moves to
-    // is hashed (dictionary.h), and the move is one-way, exactly as a delete's.
-    // The same move for a computed key the transition tree will not grow for
-    // (Shape::refusesNewTransition): a map keyed by names nobody else has.
-    if (!shape->isDictionary() && (shape->slotsUsedAfterAdd() > Shape::kDictionaryThreshold ||
-                                   shape->refusesNewTransition(prop_name) ||
-                                   indexKeyedMapAdd(shape, prop_name))) {
-        runtime::ShapeLeaveReason why(ShapeLeave::Threshold);
-        toDictionary(arena, self);
-    }
-    if (self.get().asObject<ObjectHeader>()->shape->isDictionary()) {
-        live = dictAddAbsent(heap, arena, self, prop_name, enumerable, writable, configurable,
-                             new_slot);
-    } else {
-        // If this object is somebody's prototype, the property just created
-        // shadows whatever the depth > 0 entries below it point at, and their
-        // receivers' shapes are untouched — so those entries have to miss. One
-        // load and a not-taken branch for every other add, which is what keeps
-        // `new Point(x, y)` in a loop from invalidating the whole program's
-        // proto caches.
-        if (shape->used_as_prototype) {
-            bumpProtoMutationEpoch();
-            runtime::rtNoteGlobalShapeChange(shape);
-        }
-        Shape* next_shape = shape->addProperty(
-            arena, heap, key, new_slot, enumerable, /*is_accessor=*/false, writable, configurable,
-            desiredSlotRepr(prop_name, val.get(), enumerable, /*accessor=*/false, writable,
-                            configurable));
-        runtime::noteShapeLeave(shape, next_shape, ShapeLeave::Add);
-        noteHarvestBirth(next_shape, val.get(), enumerable && writable && configurable);
-        live = ensureSlots(heap, self, new_slot + 1);
-        live->shape = next_shape;
-        // A set-site entry is what generated code's inline store paths consume,
-        // and those store the value's bits with no question asked about the
-        // slot — unless the entry SAYS the slot is an f64 one, which is what
-        // the flag is for: the arm then tests the value for Number and misses
-        // to here when it is not, where `setSlot` below generalizes the slot
-        // and the next fill hands back an ordinary entry.
-        if ((setSite || ic) && !next_shape->used_as_prototype) {
-            InlineCache* dst = setSite ? setSite->slotForSetTransition(next_shape) : ic;
-            dst->fillForSet(next_shape, new_slot);
-        }
-    }
-    live->setSlot(new_slot, val.get());
-    if (const auto watch = runtime::g_hostPropertyWatch.load(std::memory_order_relaxed);
-        watch && !defineOwn && live->internalSlotCount() != 0 && runtime::rtIsHandle(self.get())) [[unlikely]] {
-        watch(self, key);
-        return self.get().asObject<ObjectHeader>();
-    }
-    return live;
+    if (runtime::rtMaybeGlobalObjectShape(shape)) runtime::rtBumpGlobalReadEpoch();
+    Rooted<Value> live{Value::fromObject(this)};
+    toDictionary(arena, live);
+    uint32_t slot = 0;
+    ObjectHeader* obj = dictDefine(heap, arena, live, PropertyKey::fromValue(key.get()), enumerable,
+                                   /*accessor=*/false, slot, configurable);
+    obj->setSlot(slot, val.get());
+    obj->shape->dict->find(PropertyKey::fromValue(key.get()))->writable = writable;
+    return obj;
 }
 
 }  // namespace bronze

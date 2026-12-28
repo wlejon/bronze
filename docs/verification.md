@@ -126,6 +126,20 @@ Taken as given, beyond what the operators' proofs are:
 
 Reads by a computed key, reads through `super`, and method calls have stubs of their own, which are not proven.
 
+## Writing a Property Is the Standard's
+
+`prove_property_write.h` proves writing a named property (`o.x = v`, 10.1.9.1 OrdinarySet up a prototype chain) the same two ways.
+
+- **The runtime's walk, and what it caches.** `runtime/property_write.h` holds the walk that finds what a write does, the choice of what may be cached, and the write through a cache entry. The object's `setProp` and the runtime's entry for compiled code run it over the heap; the proof runs it over symbolic objects beside the standard's steps. A write ends as the standard's does: a store to the object's own property, a new plain property, the same setter called on the object, a refusal, or the exotic object on the chain deciding for itself. Then the heap changes in any way it may, and the entry the walk left, written through for any object, does what the standard's write does then, or declines. An entry that adds a property speaks for an object one property short of the shape it names, and only while no prototype has changed.
+- **The compiled write.** The machine IR of `o.x = v`, sloppy and strict, unoptimized and optimized, is run with the stub it calls, once for each thing the caches can say, for a value that is a Number and one that is not. Every word it writes is one the write calls for, and every such word is written: the slot, and for a new property the object's shape and, where it needs one, a new block of slots with its header, its empty slots and the end of the thread's memory. A slot kept for Numbers or for plain objects takes nothing else. A setter is entered with the object as `this` and the value. The collector is told of every stored value that may be young. Otherwise the runtime is asked, once, to do that write.
+
+What the reads take as given is taken here too, and:
+
+- A shape made by adding a property says the same of the others as the one it was made from, so an object at it never has the property already.
+- What the runtime does at each end (growing an object, moving one to a hash table, a representation given up, a built-in's own rules) does what the end's name says. Random programs compared by result test this.
+
+Definitions (`{x: v}`, class fields, `Object.defineProperty`), writes by a computed key and through `super` have paths of their own, which are not proven.
+
 The proofs run in `bronze_il_mir_tv_tests` (`-tc="operator proof*"`), with wrong versions of the operators and altered machine IR that must be refuted.
 
 ## Text Read as a Number
