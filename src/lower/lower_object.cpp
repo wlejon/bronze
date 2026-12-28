@@ -180,6 +180,11 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
         emitEnvSet(0, 0, Value{res, il::Type::Dynamic}, ilFn);
     }
 
+    // Known here for the reason the initializer below is: a pattern may.
+    if (objLit->duplicateProto) {
+        diags_.error(objLit->span, "an object literal may set '__proto__' only once (ECMA-262 13.2.5.1)");
+        return std::nullopt;
+    }
     for (const auto& prop : objLit->props) {
         // `{ x = 1 }` parses only because `{ x = 1 } = o` might follow: it is
         // the cover grammar for an object PATTERN and means nothing on its

@@ -170,7 +170,8 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     // definition has been evaluated. `class C { static inst = new C(); }` read
     // `C` in its dead zone without it.
     //
-    // A DERIVED class needs it for the bindings every `super` reads (ast.h
+    // A class with a HOME SUFFIX — a derived one, or one whose body reads
+    // `super.x` — needs it for the bindings every `super` reads (ast.h
     // kClassCtorBinding, kClassProtoBinding): the heritage is evaluated once,
     // below, and never again. Unless the class is one the top level defines
     // exactly once, whose pair the module record holds (planModuleEnv): a
@@ -178,7 +179,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     // of its own, which is what lets a member call reach it directly.
     const bool hasPrivate = !privateElements.empty() || hasStaticBlock;
     const bool bindsName = !name.empty() && (hasPrivate || bindsOwnName || hasStaticInitializer);
-    const bool homeInScope = hasSuper && !moduleHomeSuffixes_.contains(homeSuffix);
+    const bool homeInScope = !homeSuffix.empty() && !moduleHomeSuffixes_.contains(homeSuffix);
     const bool hasScope = hasPrivate || homeInScope || bindsName;
     if (hasScope && !openClassScope(bindsName ? name : std::string(), homeInScope ? homeSuffix : std::string(),
                                     privateElements, ilFn)) {
@@ -307,9 +308,12 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
         inst.result = il::kNoValue;
         inst.operands = {ctorVal->id, baseBoxed->id};
         emitInst(ilFn, inst);
+    }
+    if (!homeSuffix.empty()) {
         // The home bindings, before any element can run. The prototype is
-        // the one ClassExtend made, and a class's `prototype` is neither
-        // writable nor configurable, so the binding never goes stale.
+        // the one ClassExtend made, if there is a heritage, and a class's
+        // `prototype` is neither writable nor configurable, so the binding
+        // never goes stale.
         if (!writeHomeBinding(ast::kClassCtorBinding + homeSuffix, *ctorVal, span, ilFn) ||
             !writeHomeBinding(ast::kClassProtoBinding + homeSuffix, emitPrototypeOf(*ctorVal, ilFn), span, ilFn)) {
             return std::nullopt;

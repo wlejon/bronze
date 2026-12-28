@@ -223,9 +223,10 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
     // Process-wide, so no two classes of one compile share a name even when
     // their modules' top levels are lowered together.
     static std::atomic<uint32_t> classHomes{0};
-    homeSuffix.clear();
-    if (!superName.empty() || superClass != nullptr) homeSuffix = "#" + std::to_string(classHomes.fetch_add(1) + 1);
+    homeSuffix = "#" + std::to_string(classHomes.fetch_add(1) + 1);
     currentClassHome_ = homeSuffix;
+    const bool savedHomeUsed = currentClassHomeUsed_;
+    currentClassHomeUsed_ = !superName.empty() || superClass != nullptr;
     inClassMethod_ = true;
     superBindingKind_ = SuperBindingKind::Class;
 
@@ -367,15 +368,13 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
             // The `super` of a static block is the class's, exactly as a
             // static method's is: the block is class code, not a nested
             // function written inside it.
-            const bool savedAsync = inAsyncBody_;
-            const bool savedGen = inGeneratorBody_;
-            inAsyncBody_ = false;
-            inGeneratorBody_ = false;
-            ++functionDepth_;
-            fn->body = parseBlock();
-            --functionDepth_;
-            inGeneratorBody_ = savedGen;
-            inAsyncBody_ = savedAsync;
+            {
+                FunctionScope scope(*this, FunctionForm::Function, /*generator=*/false, /*async=*/false);
+                nameRules_.inStaticBlock = true;
+                nameRules_.argumentsBarred = true;
+                nameRules_.returnBarred = true;
+                fn->body = parseBlock();
+            }
             if (diags_.hasErrors()) {
                 ok = false;
                 break;
@@ -487,6 +486,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                 const std::string sym = member.isStatic ? "static.computed" : "computed";
                 fn->name = name.empty() ? sym : (name + "." + sym);
                 TypeScopeGuard typeScope(*this);  // the method's type parameters
+                FunctionScope scope(*this, FunctionForm::Function, /*generator=*/false, /*async=*/false);
                 if (check(TokenKind::Less) && !parseTypeParams()) return false;
                 if (!expect(TokenKind::LParen, "'(' after computed method name")) return false;
                 if (!parseParams(fn->params)) return false;
@@ -496,10 +496,8 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                     if (!consumeSemicolon("computed method signature")) return false;
                     continue;
                 }
-                {
-                    GeneratorScopeGuard guard(*this);
-                    fn->body = parseFunctionBody(fn->strict);
-                }
+                scope.enterBody();
+                fn->body = parseFunctionBody(fn->strict);
                 if (!checkStrictParams(fn->params, fn->strict)) return false;
                 if (diags_.hasErrors()) return false;
                 fn->span.end = previous().span.end;
@@ -519,13 +517,16 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                 member.hasTypeAnnotation = true;
             }
             if (match(TokenKind::Assign)) {
-                member.init = parseAssign();
+                member.init = parseFieldInitializer();
                 if (!member.init) {
                     ok = false;
                     break;
                 }
             }
-            match(TokenKind::Semicolon);
+            if (!consumeSemicolon("class field")) {
+                ok = false;
+                break;
+            }
             if (!isDeclareMember && !isAbstractMember) {
                 methods.push_back(std::move(member));
             }
@@ -696,7 +697,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                 member.hasTypeAnnotation = true;
             }
             if (match(TokenKind::Assign)) {
-                member.init = parseAssign();
+                member.init = parseFieldInitializer();
                 if (!member.init) {
                     ok = false;
                     break;
@@ -722,6 +723,8 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                                         : ast::FunctionKind::Method;
         fn->name = name.empty() ? member.name : (name + "." + member.name);
         TypeScopeGuard typeScope(*this);  // the method's type parameters
+        FunctionScope scope(*this, FunctionForm::Function, /*generator=*/false, /*async=*/false);
+        nameRules_.superCallAllowed = member.isConstructor;
         if (check(TokenKind::Less) && !parseTypeParams()) return false;
         if (!expect(TokenKind::LParen, "'(' after method name")) return false;
         if (!parseParams(fn->params)) return false;
@@ -734,10 +737,8 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
             }
             continue;
         }
-        {
-            GeneratorScopeGuard guard(*this);
-            fn->body = parseFunctionBody(fn->strict);
-        }
+        scope.enterBody();
+        fn->body = parseFunctionBody(fn->strict);
         if (!checkStrictParams(fn->params, fn->strict)) return false;
         if (diags_.hasErrors()) return false;
         fn->span.end = previous().span.end;
@@ -751,12 +752,15 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
 
     currentClassSuper_ = savedSuper;
     currentClassHome_ = savedHome;
+    if (!currentClassHomeUsed_) homeSuffix.clear();
+    currentClassHomeUsed_ = savedHomeUsed;
     currentClassSuperExpr_ = savedSuperExpr;
     inClassMethod_ = savedInMethod;
     inStaticElement_ = savedInStatic;
     superBindingKind_ = savedSuperKind;
     if (!ok) return false;
     if (!expect(TokenKind::RBrace, "'}' to close a class body")) return false;
+    if (!checkClassElementNames(methods, span)) return false;
     if (!lowerClassElements(name, methods, extras, span)) return false;
 
     // Lowering wants exactly one constructor, always, so a class that writes
@@ -864,7 +868,7 @@ ast::StmtPtr Parser::parseClass(const std::string& defaultName) {
     } else {
         const Token* nameTok = expect(TokenKind::Identifier, "class name");
         if (!nameTok) return nullptr;
-        if (!checkStrictBindingName(nameTok->text, nameTok->span, "class name")) return nullptr;
+        if (!checkBindingName(nameTok->text, nameTok->span, "class name")) return nullptr;
         cls->name = std::string(nameTok->text);
     }
     // The class is a type in the scope it is declared in; its type
@@ -926,7 +930,7 @@ ast::ExprPtr Parser::parseClassExpr() {
     cls->span.begin = kw.span.begin;
     if (check(TokenKind::Identifier) || check(TokenKind::KwOf)) {
         const Token& nameTok = advance();
-        if (!checkStrictBindingName(nameTok.text, nameTok.span, "class name")) return nullptr;
+        if (!checkBindingName(nameTok.text, nameTok.span, "class name")) return nullptr;
         cls->name = std::string(nameTok.text);
     }
     // A class expression's name is a type only inside the class.

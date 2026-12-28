@@ -146,6 +146,16 @@ std::string Parser::decodeEscapes(std::string_view raw, bool isTemplate, std::st
                 i = at - 1;
                 break;
             }
+            // NonOctalDecimalEscapeSequence (B.1.2) denotes the digit, in a
+            // string of sloppy code only.
+            case '8': case '9':
+                if (strict_ || isTemplate) {
+                    error = isTemplate ? "'\\8' and '\\9' are not allowed in template strings"
+                                       : "'\\8' and '\\9' are not allowed in strict mode";
+                    return out;
+                }
+                out.push_back(raw[i]);
+                break;
             case '\n': break;  // line continuation: denotes nothing
             case '\r':
                 if (i + 1 < raw.size() && raw[i + 1] == '\n') ++i;
@@ -681,6 +691,10 @@ ExprPtr Parser::parseObjectLit() {
                 if (!match(TokenKind::Comma)) break;
                 continue;
             }
+            if (!reserved && (check(TokenKind::Assign) || check(TokenKind::Comma) || check(TokenKind::RBrace)) &&
+                !checkIdentifierName(nameTok.text, nameTok.span)) {
+                return nullptr;
+            }
             if (!reserved && check(TokenKind::Assign)) {
                 // `{ x = 1 }` is a CoverInitializedName: the cover grammar
                 // admits it so that `({ x = 1 } = o)` can parse, and it is
@@ -772,7 +786,16 @@ ExprPtr Parser::parseObjectLit() {
             return nullptr;
         }
         if (!match(TokenKind::Comma)) break;
+        if (ast::exactAs<const SpreadElement*>(obj->props.back().value.get())) obj->commaAfterSpread = true;
     }
+    size_t protos = 0;
+    for (const ObjectProp& p : obj->props) {
+        if (p.key == "__proto__" && !p.keyExpr && !p.shorthand && !p.isMethod && !p.coverInitialized &&
+            p.accessor == AccessorKind::None) {
+            ++protos;
+        }
+    }
+    obj->duplicateProto = protos > 1;
 
     if (!expect(TokenKind::RBrace, "'}' after object literal")) return nullptr;
     if (objectUsesSuper) {
@@ -808,6 +831,7 @@ ExprPtr Parser::parseArrayLit() {
             arr->elements.push_back(std::move(elemExpr));
         }
         if (!match(TokenKind::Comma)) break;
+        if (ast::exactAs<const SpreadElement*>(arr->elements.back().get())) arr->commaAfterSpread = true;
     }
 
     if (!expect(TokenKind::RBracket, "']' after array literal")) return nullptr;

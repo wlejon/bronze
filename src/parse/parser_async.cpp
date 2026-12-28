@@ -62,6 +62,7 @@ bool Parser::parseAsyncFnTail(ast::FunctionExpr& fn) {
     fn.isAsync = true;
     TypeScopeGuard typeScope(*this);  // the function's type parameters
     if (check(TokenKind::Less) && !parseTypeParams()) return false;
+    FunctionScope scope(*this, FunctionForm::Function, fn.isGenerator, /*async=*/true);
     if (!expect(TokenKind::LParen, "'(' after an async function name")) return false;
     if (!parseParams(fn.params)) return false;
     if (!expect(TokenKind::RParen, "')' after async function parameters")) return false;
@@ -74,13 +75,8 @@ bool Parser::parseAsyncFnTail(ast::FunctionExpr& fn) {
         return false;
     }
 
-    const bool savedAsync = inAsyncBody_;
-    const bool savedGen = inGeneratorBody_;
-    inAsyncBody_ = true;
-    inGeneratorBody_ = fn.isGenerator;
+    scope.enterBody();
     fn.body = parseFunctionBody(fn.strict);
-    inGeneratorBody_ = savedGen;
-    inAsyncBody_ = savedAsync;
     if (diags_.hasErrors()) return false;
 
     fn.span.end = previous().span.end;
@@ -108,19 +104,20 @@ StmtPtr Parser::parseAsyncFunctionDecl(bool isExported, const std::string& defau
     } else {
         const Token* name = expect(TokenKind::Identifier, "function name");
         if (!name) return nullptr;
-        if (!checkStrictBindingName(name->text, name->span, "function name")) return nullptr;
+        if (!checkBindingName(name->text, name->span, "function name")) return nullptr;
         fn->name = std::string(name->text);
     }
 
     // The same shell dance a generator declaration does, for the same reason:
     // a declaration and an expression differ in where the value lands and in
     // nothing about the body.
-    GeneratorScopeGuard guard(*this);
+    FunctionSuperScopeGuard superGuard(*this);
     ast::FunctionExpr shell;
     shell.span = fn->span;
     shell.name = fn->name;
     shell.isGenerator = isGenerator;
     if (!parseAsyncFnTail(shell)) return nullptr;
+    if (!checkFunctionName(fn->name, fn->span, shell.strict)) return nullptr;
     fn->params = std::move(shell.params);
     fn->returnType = std::move(shell.returnType);
     fn->body = std::move(shell.body);
@@ -137,13 +134,18 @@ ExprPtr Parser::parseAsyncFunctionExpr() {
     fn->span.begin = asyncKw.span.begin;
     fn->isGenerator = isGenerator;
     fn->kind = ast::FunctionKind::Normal;
+    // An expression's own name is bound inside it (see parseFunctionExpr).
+    FunctionSuperScopeGuard superGuard(*this);
+    FunctionScope scope(*this, FunctionForm::Function, isGenerator, /*async=*/true);
+    Span nameSpan;
     if (check(TokenKind::Identifier) || check(TokenKind::KwOf)) {
         const Token& nameTok = advance();
-        if (!checkStrictBindingName(nameTok.text, nameTok.span, "function name")) return nullptr;
+        nameSpan = nameTok.span;
+        if (!checkBindingName(nameTok.text, nameTok.span, "function name")) return nullptr;
         fn->name = std::string(nameTok.text);
     }
-    GeneratorScopeGuard guard(*this);
     if (!parseAsyncFnTail(*fn)) return nullptr;
+    if (!checkFunctionName(fn->name, nameSpan, fn->strict)) return nullptr;
     return fn;
 }
 
@@ -163,8 +165,11 @@ ExprPtr Parser::parseAsyncArrow() {
     TypeScopeGuard typeScope(*this);  // the arrow's type parameters
     if (check(TokenKind::Less) && !parseTypeParams()) return nullptr;
 
+    FunctionScope scope(*this, FunctionForm::Arrow, /*generator=*/false, /*async=*/true);
     if (check(TokenKind::Identifier) || check(TokenKind::KwOf)) {
         Param p;
+        p.span = peek().span;
+        if (!checkBindingName(peek().text, p.span, "parameter")) return nullptr;
         p.name = std::string(advance().text);
         fn->params.push_back(std::move(p));
     } else {
@@ -175,27 +180,22 @@ ExprPtr Parser::parseAsyncArrow() {
     }
     if (!expect(TokenKind::Arrow, "'=>' after arrow parameters")) return nullptr;
 
-    GeneratorScopeGuard guard(*this);
-    const bool savedAsync = inAsyncBody_;
-    inAsyncBody_ = true;
+    scope.enterBody();
     if (check(TokenKind::LBrace)) {
         fn->body = parseFunctionBody(fn->strict);
     } else {
+        bodySaysStrict_ = false;
         // A concise body: strict exactly when the surrounding code is, and
         // stored as the `return` it is — the same two rules the plain arrow
         // records, for the same reasons.
         fn->strict = strict_;
         auto value = parseAssign();
-        if (!value) {
-            inAsyncBody_ = savedAsync;
-            return nullptr;
-        }
+        if (!value) return nullptr;
         auto ret = std::make_unique<ReturnStmt>();
         ret->span = value->span;
         ret->value = std::move(value);
         fn->body.push_back(std::move(ret));
     }
-    inAsyncBody_ = savedAsync;
     if (diags_.hasErrors()) return nullptr;
     if (!checkStrictParams(fn->params, fn->strict)) return nullptr;
     fn->span.end = previous().span.end;
@@ -240,7 +240,6 @@ std::unique_ptr<ast::FunctionExpr> Parser::parseAsyncMethodTail(const std::strin
         currentClassSuper_.clear();
         currentClassSuperExpr_ = nullptr;
     }
-    GeneratorScopeGuard guard(*this);
     const bool ok = parseAsyncFnTail(*fn);
     if (clearSuper) {
         superBindingKind_ = savedSuperKind;

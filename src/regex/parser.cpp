@@ -326,7 +326,15 @@ NodePtr PatternParser::parseAtom() {
             return fail("a lone `]`, which the `u` and `v` flags make a syntax error "
                         "(write `\\]` for the character)");
         case '{':
-            if (!flags_.unicodeMode()) break;
+            if (!flags_.unicodeMode()) {
+                // B.1.2 InvalidBracedQuantifier: a whole quantifier here is an
+                // error, and any other `{` is the character.
+                uint32_t min = 0;
+                uint32_t max = 0;
+                bool greedy = true;
+                if (readQuantifier(min, max, greedy)) return fail("a quantifier with nothing to repeat");
+                break;
+            }
             return fail("a `{` that does not begin a quantifier, which the `u` and `v` flags "
                         "make a syntax error (write `\\{` for the character)");
         case '}':

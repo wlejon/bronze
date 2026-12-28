@@ -103,6 +103,7 @@ bool Parser::parseGeneratorTail(ast::FunctionExpr& fn) {
     fn.isGenerator = true;
     TypeScopeGuard typeScope(*this);  // the generator's type parameters
     if (check(TokenKind::Less) && !parseTypeParams()) return false;
+    FunctionScope scope(*this, FunctionForm::Function, /*generator=*/true, /*async=*/false);
     if (!expect(TokenKind::LParen, "'(' after a generator name")) return false;
     if (!parseParams(fn.params)) return false;
     if (!expect(TokenKind::RParen, "')' after generator parameters")) return false;
@@ -116,11 +117,9 @@ bool Parser::parseGeneratorTail(ast::FunctionExpr& fn) {
     }
 
     // A parameter list is NOT part of the generator body: 15.5.1 forbids
-    // `yield` in one, and the flag is raised only over the braces.
-    const bool savedInBody = inGeneratorBody_;
-    inGeneratorBody_ = true;
+    // `yield` in one, and it is an operator only between the braces.
+    scope.enterBody();
     fn.body = parseFunctionBody(fn.strict);
-    inGeneratorBody_ = savedInBody;
     if (diags_.hasErrors()) return false;
 
     fn.span.end = previous().span.end;

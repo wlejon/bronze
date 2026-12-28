@@ -1,0 +1,10 @@
+2 undefined 2
+[ 3, 2, 1, 3 ]
+41
+function function function function
+[ 'hoisted', 5 ]
+kept
+[ 2, 2, 'assigned', 'assigned' ] [ 2, 2, 'assigned', 'assigned' ]
+3
+[ 'function', 3 ]
+[ 5, 13 ]

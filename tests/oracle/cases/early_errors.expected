@@ -1,0 +1,78 @@
+redeclaration
+  bad  let a; let a; -> SyntaxError
+  bad  let a; var a; -> SyntaxError
+  bad  { var b; } let b; -> SyntaxError
+  bad  const c = 1; function c() {} -> SyntaxError
+  bad  var f; function f() {} -> SyntaxError
+  bad  class D {} let D; -> SyntaxError
+  bad  try {} catch (e) { let e; } -> SyntaxError
+  bad  function f(p) { let p; } -> SyntaxError
+  bad  switch (0) { case 0: let s; default: let s; } -> SyntaxError
+  good var a; var a; -> ok
+  good function g() { var f; function f() {} } -> ok
+  good try {} catch (e) { var e; } -> ok
+  good let a; { let a; } -> ok
+  good function f(p) { var p; } -> ok
+strict names
+  bad  function f() { 'use strict'; var eval; } -> SyntaxError
+  bad  function f() { 'use strict'; arguments = 1; } -> SyntaxError
+  bad  function f(a, a) { 'use strict'; } -> SyntaxError
+  bad  function f() { 'use strict'; '\8'; } -> SyntaxError
+  bad  function f(a = 1) { 'use strict'; } -> SyntaxError
+  good function f(a, a) {} -> ok
+  good function f() { '\8'; } -> ok
+  good function f() { 'use strict'; return arguments; } -> ok
+labels and jumps
+  bad  a: a: ; -> SyntaxError
+  bad  break; -> SyntaxError
+  bad  continue; -> SyntaxError
+  bad  a: { continue a; } -> SyntaxError
+  bad  while (0) { break missing; } -> SyntaxError
+  good a: { break a; } -> ok
+  good a: while (0) { continue a; } -> ok
+  good a: ; a: ; -> ok
+for heads
+  bad  for (true ? 0 : 0 in {}; false;) ; -> SyntaxError
+  bad  for (let x of [], []) ; -> SyntaxError
+  bad  for (async of [1]) ; -> SyntaxError
+  bad  for (let i, j of []) ; -> SyntaxError
+  good for (true ? 0 in {} : 0; false;) ; -> ok
+  good for (var i = (0 in {}); false;) ; -> ok
+  good for (var x in {}, {}) ; -> ok
+  good for (async of => {}; false;) ; -> ok
+  good for (var f = [0 in []]; false;) ; -> ok
+operands
+  bad  3in [] -> SyntaxError
+  bad  --a?.b -> SyntaxError
+  bad  a?.b = 1 -> SyntaxError
+  bad  `\8` -> SyntaxError
+  bad  `\00` -> SyntaxError
+  bad  new.target -> SyntaxError
+  bad  class C { #f; m() { 1 + #f in this; } } -> SyntaxError
+  bad  class C { #f; m() { #f in #f in this; } } -> SyntaxError
+  bad  class C { constructor() { super(); } } -> SyntaxError
+  bad  ({ __proto__: 1, __proto__: 2 }) -> SyntaxError
+  bad  [...a, ] = b -> SyntaxError
+  good 3 in [] -> ok
+  good --a[b?.c] -> ok
+  good class C { #f; m() { return #f in this; } } -> ok
+  good ({ __proto__: 1, ['__proto__']: 2 }) -> ok
+  good [a, ] = b -> ok
+regular expressions
+  bad  /{2}/ -> SyntaxError
+  bad  /[\d-a]/u -> SyntaxError
+  bad  /(/ -> SyntaxError
+  good /a{/ -> ok
+  good /[\d-a]/ -> ok
+  good /x{2}/ -> ok
+1-a
+contextual words
+  bad  let let = 1; -> SyntaxError
+  bad  let
+[a] = b; let a; -> SyntaxError
+  bad  async () => { var await; } -> SyntaxError
+  good var let; let = 1; -> ok
+  good var await; -> ok
+  good var using = []; using[0] = 1; -> ok
+  good var yield; -> ok
+  good class C { static { (() => 0)(); } } -> ok

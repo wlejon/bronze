@@ -3,6 +3,8 @@
 // statements live in lower_control.cpp.
 
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "lower/lowerer.h"
@@ -14,15 +16,31 @@ bool Lowerer::lowerStmtList(const std::vector<const ast::Stmt*>& stmts, il::Func
     // Function declarations hoist: every one in this list is bound before any
     // statement runs, so code above a declaration can call it. A nested
     // declaration IS a closure — there is no second code path for it.
+    //
+    // Of several with one name the last is the only one instantiated (10.2.11
+    // step 14 walks them backwards).
+    std::unordered_map<std::string_view, const ast::Stmt*> lastOfName;
+    for (const auto* stmt : stmts) {
+        if (const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmt)) lastOfName[fnDecl->name] = stmt;
+    }
     for (const auto* stmt : stmts) {
         const auto* fnDecl = ast::exactAs<const ast::FunctionDecl*>(stmt);
-        if (!fnDecl) continue;
+        if (!fnDecl || lastOfName.at(fnDecl->name) != stmt) continue;
         auto closure = lowerClosure(*fnDecl, fnDecl->name, fnDecl->name, fnDecl->params,
                                     fnDecl->returnType, fnDecl->body, fnDecl->span, ilFn);
         if (!closure) return false;
-        if (!declareVariable(fnDecl->name, il::Type::Dynamic, /*isConst=*/false,
-                             /*isLet=*/true, /*isVar=*/false, /*isInitialized=*/true,
-                             closure->id, fnDecl->span)) {
+        auto held = activeVarMap_.find(fnDecl->name);
+        if (held != activeVarMap_.end() && varBindings_[held->second].scopeDepth == currentScopeDepth_ &&
+            !varBindings_[held->second].isTdzHoisted) {
+            // A parameter or a `var` of the same function: one binding, whose
+            // first value the function is.
+            VarBinding& same = varBindings_[held->second];
+            same.type = il::Type::Dynamic;
+            same.isInitialized = true;
+            if (!same.inEnv) same.valueId = closure->id;
+        } else if (!declareVariable(fnDecl->name, il::Type::Dynamic, /*isConst=*/false,
+                                    /*isLet=*/true, /*isVar=*/false, /*isInitialized=*/true,
+                                    closure->id, fnDecl->span)) {
             return false;
         }
         VarBinding& b = varBindings_[activeVarMap_[fnDecl->name]];

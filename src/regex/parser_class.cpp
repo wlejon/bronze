@@ -52,18 +52,27 @@ NodePtr PatternParser::parseCharacterClass() {
     while (!atEnd() && peek() != ']') {
         EscapeValue lhs;
         if (!readClassAtom(lhs)) return nullptr;
-        // A `-` is a range only between two SINGLE characters: `[\d-x]`
-        // is three members, not a range from a set, which is what
-        // 22.2.1's NonemptyClassRangesNoDash says and what a `-` at the
-        // end of a class relies on.
-        if (!lhs.isSet && peek() == '-' && pos_ + 1 < src_.size() && src_[pos_ + 1] != ']') {
+        // A `-` at the end of a class is the character.
+        if (peek() == '-' && pos_ + 1 < src_.size() && src_[pos_ + 1] != ']') {
             ++pos_;
             EscapeValue rhs;
             if (!readClassAtom(rhs)) return nullptr;
-            if (rhs.isSet) {
-                // `[a-\d]` is a syntax error in the specification, and
-                // reading it as three members would be a guess.
-                return fail("a character class escape cannot be the end of a range");
+            if (lhs.isSet || rhs.isSet) {
+                // An error with `u`; without it Annex B (B.1.2.5
+                // CharacterRangeOrUnion) reads both ends and the `-` as three
+                // members.
+                if (flags_.unicodeMode()) {
+                    return fail("a character class escape cannot be the end of a range");
+                }
+                for (const EscapeValue* end : {&lhs, &rhs}) {
+                    if (end->isSet) {
+                        node->ranges.insert(node->ranges.end(), end->set.begin(), end->set.end());
+                    } else {
+                        addRange(node->ranges, end->code, end->code);
+                    }
+                }
+                addRange(node->ranges, '-', '-');
+                continue;
             }
             if (lhs.code > rhs.code) {
                 return fail("a character class range whose start is after its end");

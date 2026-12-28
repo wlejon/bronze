@@ -145,7 +145,7 @@ ExprPtr Parser::parseAssign() {
     // except inside a generator body, where it is an operator whose production
     // is an AssignmentExpression (ECMA-262 15.5.1) — which is exactly this
     // level. Anywhere lower and `yield a + 1` would yield `a` and then add.
-    if (inGeneratorBody_ && check(TokenKind::Identifier) && peek().text == "yield") {
+    if (inGeneratorBody_ && peek().isWord("yield")) {
         return parseYieldExpr();
     }
     // `async x =>` / `async (…) =>` — decided before the plain arrow test,
@@ -185,6 +185,10 @@ ExprPtr Parser::parseAssign() {
     const bool literalTarget =
         ast::nodeAs<ArrayLit*>(lhs.get()) != nullptr || ast::nodeAs<ObjectLit*>(lhs.get()) != nullptr;
     if (literalTarget) {
+        if (lhs->parenthesized) {
+            error("a destructuring pattern may not be parenthesized");
+            return nullptr;
+        }
         if (op != BinaryOp::Assign) {
             error("a destructuring pattern may only be the target of '='");
             return nullptr;
@@ -237,9 +241,10 @@ ExprPtr Parser::parseConditional() {
 ExprPtr Parser::parseBinary(int minPrecedence) {
     DepthGuard depthGuard(*this);
     if (!depthGuard) return nullptr;
-    auto lhs = parseUnaryPrefix();
+    const bool privateIn = check(TokenKind::PrivateName) && minPrecedence <= kPrecRelational;
+    auto lhs = privateIn ? parsePrivateNameOperand() : parseUnaryPrefix();
     if (!lhs) return nullptr;
-    bool lhsIsUnary = lastOperandIsUnary_;
+    bool lhsIsUnary = !privateIn && lastOperandIsUnary_;
     for (;;) {
         // `expr as T` / `expr satisfies T`, TypeScript only. Never across a
         // line break, which is TypeScript's own rule and the one that keeps
@@ -313,7 +318,7 @@ ExprPtr Parser::parseUnaryPrefix() {
     DepthGuard depthGuard(*this);
     if (!depthGuard) return nullptr;
     const Token& t = peek();
-    if (check(TokenKind::Identifier) && t.text == "await") {
+    if (t.isWord("await")) {
         if (inAsyncBody_ || functionDepth_ == 0) {
             // An AwaitExpression is a *UnaryExpression* (13.3), so it parses
             // at exactly this rung — which is also what refuses it on the
@@ -443,26 +448,20 @@ ExprPtr Parser::parseUnaryPrefix() {
         lastOperandIsUnary_ = true;
         return u;
     }
-    if (match(TokenKind::PlusPlus)) {
+    if (check(TokenKind::PlusPlus) || check(TokenKind::MinusMinus)) {
+        const bool increments = advance().kind == TokenKind::PlusPlus;
         auto sub = parseUnaryPrefix();
         if (!sub) return nullptr;
+        if (ast::containsOptionalLink(*sub)) {
+            error("an optional chain is not a valid target for '++' or '--'");
+            return nullptr;
+        }
         // An update operator writes its operand, so 13.15.1's rule about
         // `eval` and `arguments` as targets covers it too (13.4.2.1).
         if (!checkStrictAssignmentTarget(*sub)) return nullptr;
         auto u = std::make_unique<Unary>();
         u->span = {t.span.begin, sub->span.end};
-        u->op = UnaryOp::PreInc;
-        u->operand = std::move(sub);
-        lastOperandIsUnary_ = false;
-        return u;
-    }
-    if (match(TokenKind::MinusMinus)) {
-        auto sub = parseUnaryPrefix();
-        if (!sub) return nullptr;
-        if (!checkStrictAssignmentTarget(*sub)) return nullptr;
-        auto u = std::make_unique<Unary>();
-        u->span = {t.span.begin, sub->span.end};
-        u->op = UnaryOp::PreDec;
+        u->op = increments ? UnaryOp::PreInc : UnaryOp::PreDec;
         u->operand = std::move(sub);
         lastOperandIsUnary_ = false;
         return u;
@@ -595,6 +594,10 @@ ExprPtr Parser::parsePostfixOps(ExprPtr expr) {
             callsEval_ = callsEval_ || with_scope::namesEval(*call);
             expr = std::move(call);
         } else if (check(TokenKind::TemplateWhole) || check(TokenKind::TemplateHead)) {
+            if (ast::containsOptionalLink(*expr)) {
+                error("an optional chain may not be the tag of a template (ECMA-262 13.3.1.1)");
+                return nullptr;
+            }
             auto tmpl = parseTemplateLiteral(/*tagged=*/true);
             if (!tmpl) return nullptr;
             auto tagged = std::make_unique<TaggedTemplate>();
@@ -715,8 +718,14 @@ ExprPtr Parser::parseNewCore() {
     const Token& kw = advance();  // 'new'
     if (check(TokenKind::Dot)) {
         advance();  // '.'
-        if (!check(TokenKind::Identifier) || peek().text != "target") {
+        if (!peek().isWord("target")) {
             error("expected 'target' after 'new.'");
+            return nullptr;
+        }
+        // (Eval code has its caller's, which parse/eval_code.h looks for, and
+        // a file run by its path can be a CommonJS module's function.)
+        if (!nameRules_.hasNewTarget && !evalCode_ && (classicScript_ || moduleCode_)) {
+            error("new.target outside a function (ECMA-262 13.3.1.1)");
             return nullptr;
         }
         const Token& targetTok = advance();
@@ -779,12 +788,12 @@ ExprPtr Parser::parsePrimary() {
             return lit;
         }
         case TokenKind::TemplateWhole: {
-            // No substitutions: exactly a string literal, and lowered as
-            // one. The token text includes both backticks.
+            // No substitutions: lowered as a string literal. The token text
+            // includes both backticks.
             advance();
             auto lit = std::make_unique<StringLit>();
             lit->span = t.span;
-            lit->value = decodeStringLiteral(t.text.substr(1, t.text.size() - 2), t.span);
+            lit->value = decodeStringLiteral(t.text.substr(1, t.text.size() - 2), t.span, /*isTemplate=*/true);
             return lit;
         }
         case TokenKind::TemplateHead:
@@ -823,6 +832,13 @@ ExprPtr Parser::parsePrimary() {
             self->span = t.span;
             return self;
         }
+        case TokenKind::KwLet:
+            if (strict_) {
+                error("strict mode: 'let' is a reserved word and may not be used as an identifier "
+                      "(ECMA-262 12.7.2)");
+                return nullptr;
+            }
+            [[fallthrough]];
         case TokenKind::Identifier:
         case TokenKind::KwOf: {
             // `async function () {}` in expression position. Ahead of the
@@ -830,7 +846,7 @@ ExprPtr Parser::parsePrimary() {
             // newline rule inside the test is what keeps `async\nfunction`
             // reading as the identifier `async` and then a declaration.
             if (asyncModifiesFunction()) return parseAsyncFunctionExpr();
-            if (!checkStrictIdentifierReference(t.text, t.span)) return nullptr;
+            if (!checkIdentifierName(t.text, t.span)) return nullptr;
             advance();
             auto ident = std::make_unique<Ident>();
             ident->span = t.span;
@@ -887,8 +903,12 @@ ExprPtr Parser::parsePrimary() {
                 // so there is no binding for `.meta` to read off. Nothing else
                 // may follow the dot.
                 advance();  // '.'
-                if (!check(TokenKind::Identifier) || peek().text != "meta") {
+                if (!peek().isWord("meta")) {
                     error("expected 'meta' after 'import.'");
+                    return nullptr;
+                }
+                if (classicScript_ || evalCode_) {
+                    error("import.meta outside a module (ECMA-262 13.3.12.1)");
                     return nullptr;
                 }
                 const Token& metaTok = advance();
@@ -915,8 +935,10 @@ ExprPtr Parser::parsePrimary() {
         // would. It is admitted here rather than at the `in` rung because the
         // operand is parsed before the operator is seen; what makes it legal is
         // the `in` that follows, which the handler checks.
+        // An operator that binds tighter than `in` cannot take it.
         case TokenKind::PrivateName:
-            return parsePrivateNameOperand();
+            error("a private name may only be the whole left side of 'in' (ECMA-262 13.10)");
+            return nullptr;
         default:
             error("expected expression");
             return nullptr;

@@ -156,11 +156,16 @@ public:
     }
 };
 
-bool hasModuleDeclaration(const ast::Module& mod) {
+bool hasImportOrExport(const ast::Module& mod) {
     for (const auto& stmt : mod.body) {
         if (ast::exactAs<const ast::ImportDecl*>(stmt.get())) return true;
         if (ast::exactAs<const ast::ExportNamesDecl*>(stmt.get())) return true;
     }
+    return false;
+}
+
+bool hasModuleDeclaration(const ast::Module& mod) {
+    if (hasImportOrExport(mod)) return true;
     DynamicImportFinder finder;
     for (const auto& stmt : mod.body) {
         finder.scan(stmt.get());
@@ -369,7 +374,7 @@ public:
         // parameter name, an octal literal, `delete x` — and those are raised
         // during the parse that has already happened. It costs one extra parse
         // of one file per build.
-        auto parse = [&](bool forceStrict, DiagnosticSink& sink) {
+        auto parse = [&](bool forceStrict, DiagnosticSink& sink, bool scriptGoal = false) {
             // The first parse takes the tokens the reading was decided from.
             std::vector<Token> tokens =
                 reading.hasTokens ? std::move(reading.tokens) : reader_.lex(buffer, reading, sink);
@@ -377,6 +382,7 @@ public:
             if (sink.hasErrors()) return std::unique_ptr<ast::Module>();
             Parser parser(std::move(tokens), sink, file->id);
             parser.setSourceOptions(reading.source, &buffer).setKeepsOpenNames(options_.debugScripts != nullptr);
+            parser.setScriptGoal(scriptGoal);
             if (file->id == 0) {
                 parser.setClassicScript(options_.classicScript).setClassicScriptMarker(options_.classicScriptMarker);
                 parser.setEvalCode(options_.evalCode);
@@ -393,7 +399,10 @@ public:
             file->ast = parse(/*forceStrict=*/false, sloppySink);
             if (file->ast && !sloppySink.hasErrors()) {
                 if (!file->ast->strict && hasModuleDeclaration(*file->ast)) {
-                    file->ast = parse(/*forceStrict=*/true, diags_);
+                    // `import()` alone links as a module does, and a script
+                    // may write it.
+                    const bool scriptGoal = !hasImportOrExport(*file->ast);
+                    file->ast = parse(/*forceStrict=*/true, diags_, scriptGoal);
                     if (!file->ast || diags_.hasErrors()) return false;
                 } else {
                     for (const auto& d : sloppySink.all()) {

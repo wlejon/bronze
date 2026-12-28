@@ -29,7 +29,7 @@ StmtPtr Parser::parseFunctionDecl(bool isExported, const std::string& defaultNam
     } else {
         const Token* name = expect(TokenKind::Identifier, "function name");
         if (!name) return nullptr;
-        if (!checkStrictBindingName(name->text, name->span, "function name")) return nullptr;
+        if (!checkBindingName(name->text, name->span, "function name")) return nullptr;
         fn->name = std::string(name->text);
     }
 
@@ -40,11 +40,11 @@ StmtPtr Parser::parseFunctionDecl(bool isExported, const std::string& defaultNam
     // declaration and an expression differ in where the value lands and in
     // nothing about the body.
     if (isGenerator) {
-        GeneratorScopeGuard guard(*this);
         ast::FunctionExpr shell;
         shell.span = fn->span;
         shell.name = fn->name;
         if (!parseGeneratorTail(shell)) return nullptr;
+        if (!checkFunctionName(fn->name, fn->span, shell.strict)) return nullptr;
         fn->params = std::move(shell.params);
         fn->returnType = std::move(shell.returnType);
         fn->body = std::move(shell.body);
@@ -54,6 +54,7 @@ StmtPtr Parser::parseFunctionDecl(bool isExported, const std::string& defaultNam
         return fn;
     }
 
+    FunctionScope scope(*this, FunctionForm::Function, /*generator=*/false, /*async=*/false);
     if (!expect(TokenKind::LParen, "'(' after function name")) return nullptr;
     if (!parseParams(fn->params)) return nullptr;
     if (!expect(TokenKind::RParen, "')' after parameters")) return nullptr;
@@ -68,11 +69,10 @@ StmtPtr Parser::parseFunctionDecl(bool isExported, const std::string& defaultNam
         return nullptr;
     }
 
-    {
-        GeneratorScopeGuard guard(*this);
-        fn->body = parseFunctionBody(fn->strict);
-    }
+    scope.enterBody();
+    fn->body = parseFunctionBody(fn->strict);
     if (!checkStrictParams(fn->params, fn->strict)) return nullptr;
+    if (!checkFunctionName(fn->name, fn->span, fn->strict)) return nullptr;
     if (diags_.hasErrors()) return nullptr;
     fn->span.end = previous().span.end;
     return fn;
@@ -91,8 +91,13 @@ ExprPtr Parser::parseArrowFunction() {
     TypeScopeGuard typeScope(*this);  // the arrow's type parameters
     if (check(TokenKind::Less) && !parseTypeParams()) return nullptr;
 
+    // Its parameters are read as an expression would be until the `=>` says
+    // what they are, so the operators of the code around are errors in them.
+    FunctionScope scope(*this, FunctionForm::Arrow, /*generator=*/false, /*async=*/false);
     if (check(TokenKind::Identifier) || check(TokenKind::KwOf)) {
         Param p;
+        p.span = peek().span;
+        if (!checkBindingName(peek().text, p.span, "parameter")) return nullptr;
         p.name = std::string(advance().text);
         fn->params.push_back(std::move(p));
     } else {
@@ -105,10 +110,11 @@ ExprPtr Parser::parseArrowFunction() {
 
     // An arrow written inside a generator body is not itself a generator, so
     // `yield` is an ordinary identifier in it and `return` an ordinary return.
-    GeneratorScopeGuard guard(*this);
+    scope.enterBody();
     if (check(TokenKind::LBrace)) {
         fn->body = parseFunctionBody(fn->strict);
     } else {
+        bodySaysStrict_ = false;
         // A concise body has no Directive Prologue to read — there is no
         // StatementList for one to be the head of — so an arrow written this
         // way is strict exactly when the code around it is.
@@ -192,10 +198,6 @@ bool Parser::parseParams(std::vector<ast::Param>& out) {
         p.isRest = isRest;
 
         if (check(TokenKind::LBracket) || check(TokenKind::LBrace)) {
-            if (isRest) {
-                error("a rest parameter must be a plain name");
-                return false;
-            }
             p.pattern = parsePattern();
             if (!p.pattern) return false;
         } else {
@@ -204,7 +206,7 @@ bool Parser::parseParams(std::vector<ast::Param>& out) {
             // What fires here is the ENCLOSING code's mode. A list belonging to
             // a function whose own directive has not been read yet is checked
             // again by `checkStrictParams`, once the body has said so.
-            if (!checkStrictBindingName(param->text, param->span, "parameter")) return false;
+            if (!checkBindingName(param->text, param->span, "parameter")) return false;
             p.name = std::string(param->text);
         }
 
@@ -321,6 +323,7 @@ std::unique_ptr<ast::FunctionExpr> Parser::parseAccessorMember(ast::AccessorKind
     fn->name = (outKeyExpr && *outKeyExpr)
                    ? outName
                    : (std::string(isGetter ? "get " : "set ") + outName);
+    FunctionScope scope(*this, FunctionForm::Function, /*generator=*/false, /*async=*/false);
     if (!expect(TokenKind::LParen, "'(' after an accessor name")) return nullptr;
     if (!parseParams(fn->params)) return nullptr;
     if (!expect(TokenKind::RParen, "')' after accessor parameters")) return nullptr;
@@ -338,10 +341,8 @@ std::unique_ptr<ast::FunctionExpr> Parser::parseAccessorMember(ast::AccessorKind
         return nullptr;
     }
 
-    {
-        GeneratorScopeGuard guard(*this);
-        fn->body = parseFunctionBody(fn->strict);
-    }
+    scope.enterBody();
+    fn->body = parseFunctionBody(fn->strict);
     if (!checkStrictParams(fn->params, fn->strict)) return nullptr;
     if (diags_.hasErrors()) return nullptr;
     fn->span.end = previous().span.end;
@@ -369,13 +370,14 @@ std::unique_ptr<ast::FunctionExpr> Parser::parseMethodTail(const std::string& na
     fn->kind = ast::FunctionKind::Method;
     TypeScopeGuard typeScope(*this);  // the method's type parameters
     if (check(TokenKind::Less) && !parseTypeParams()) return nullptr;
+    ObjectMethodSuperScopeGuard superGuard(*this, homeName, usedSuper);
+    FunctionScope scope(*this, FunctionForm::Function, /*generator=*/false, /*async=*/false);
     if (!expect(TokenKind::LParen, "'(' after a method name")) return nullptr;
     if (!parseParams(fn->params)) return nullptr;
     if (!expect(TokenKind::RParen, "')' after method parameters")) return nullptr;
     if (match(TokenKind::Colon)) fn->returnType = parseTypeAnnotation();
 
-    ObjectMethodSuperScopeGuard superGuard(*this, homeName, usedSuper);
-    GeneratorScopeGuard guard(*this);
+    scope.enterBody();
     fn->body = parseFunctionBody(fn->strict);
 
     if (!checkStrictParams(fn->params, fn->strict)) return nullptr;
@@ -427,11 +429,14 @@ ExprPtr Parser::parseSuper() {
     }
 
     // superBindingKind_ == SuperBindingKind::Class
-    if (currentClassSuper_.empty() && !currentClassSuperExpr_) {
-        error("super in a class with no 'extends'");
-        return nullptr;
-    }
+    // `super.x` needs no `extends`: the lookup starts at %Object.prototype%, or
+    // at %Function.prototype% for a static element. `super()` does.
+    currentClassHomeUsed_ = true;
     if (check(TokenKind::LParen)) {
+        if (!nameRules_.superCallAllowed || (currentClassSuper_.empty() && !currentClassSuperExpr_)) {
+            error("super() may only be called in the constructor of a class that extends another");
+            return nullptr;
+        }
         advance();
         auto call = std::make_unique<SuperCall>();
         call->span.begin = kw.span.begin;
@@ -473,19 +478,24 @@ ExprPtr Parser::parseFunctionExpr() {
     fn->kind = ast::FunctionKind::Normal;
     const bool isGenerator = match(TokenKind::Star);
 
+    // An expression's own name is bound inside it, so what is reserved there
+    // is reserved of the name (15.5: `function* yield() {}` is an error).
+    FunctionSuperScopeGuard superGuard(*this);
+    FunctionScope scope(*this, FunctionForm::Function, isGenerator, /*async=*/false);
+    Span nameSpan;
     if (check(TokenKind::Identifier) || check(TokenKind::KwOf)) {
         const Token& nameTok = advance();
-        if (!checkStrictBindingName(nameTok.text, nameTok.span, "function name")) return nullptr;
+        nameSpan = nameTok.span;
+        if (!checkBindingName(nameTok.text, nameTok.span, "function name")) return nullptr;
         fn->name = std::string(nameTok.text);
     }
 
     TypeScopeGuard typeScope(*this);  // the function's type parameters
     if (check(TokenKind::Less) && !parseTypeParams()) return nullptr;
 
-    FunctionSuperScopeGuard superGuard(*this);
-    GeneratorScopeGuard guard(*this);
     if (isGenerator) {
         if (!parseGeneratorTail(*fn)) return nullptr;
+        if (!checkFunctionName(fn->name, nameSpan, fn->strict)) return nullptr;
         return fn;
     }
 
@@ -494,8 +504,10 @@ ExprPtr Parser::parseFunctionExpr() {
     if (!expect(TokenKind::RParen, "')' after parameters")) return nullptr;
     if (match(TokenKind::Colon)) fn->returnType = parseTypeAnnotation();
 
+    scope.enterBody();
     fn->body = parseFunctionBody(fn->strict);
     if (!checkStrictParams(fn->params, fn->strict)) return nullptr;
+    if (!checkFunctionName(fn->name, nameSpan, fn->strict)) return nullptr;
     if (diags_.hasErrors()) return nullptr;
     fn->span.end = previous().span.end;
     return fn;

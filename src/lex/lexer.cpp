@@ -375,6 +375,12 @@ Token Lexer::lexNumber() {
     // behind made them lex as a number followed by the identifier `n`, and the
     // message that came out was about a stray identifier.
     if (peek() == 'n' || peek() == 'N') ++pos_;
+    // 12.9.3: the character after a NumericLiteral may not start an
+    // identifier, so `3in xs` is no program.
+    const auto after = peekCodePoint(0);
+    if (after.len > 0 && isIdentStart(after.cp)) {
+        diags_.error({begin, pos_, buffer_.fileId()}, "a number may not run into a name (ECMA-262 12.9.3)");
+    }
     return make(TokenKind::NumberLiteral, begin);
 }
 

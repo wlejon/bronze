@@ -71,6 +71,13 @@ public:
         return *this;
     }
 
+    // The file is parsed strict, as module code is, and yet declares nothing a
+    // module does: the early errors of module code alone are not its own.
+    Parser& setScriptGoal(bool on) {
+        scriptGoal_ = on;
+        return *this;
+    }
+
     // The file is a classic script, or a joined unit of them
     // (ast::Module::classicScript).
     Parser& setClassicScript(bool on) {
@@ -169,9 +176,10 @@ private:
     };
     SuperBindingKind superBindingKind_ = SuperBindingKind::None;
     std::string currentClassSuper_;
-    // The home-binding suffix of the derived class whose body is being
-    // parsed (ast.h ClassDecl::homeSuffix).
+    // The home-binding suffix of the class whose body is being parsed (ast.h
+    // ClassDecl::homeSuffix), and whether a `super.x` in it has used it.
     std::string currentClassHome_;
+    bool currentClassHomeUsed_ = false;
     const ast::Expr* currentClassSuperExpr_ = nullptr;
     bool inClassMethod_ = false;
     // For object literal methods: the name of the synthetic closure slot
@@ -217,6 +225,7 @@ private:
     bool callsEval_ = false;  // by its name
     bool keepsOpenNames_ = false;
     bool classicScript_ = false;
+    bool scriptGoal_ = false;
     std::optional<std::string> evalCode_;
     // Async state, the shape of the generator flag above: `await` is not a
     // reserved word — it is contextual, and only inside an async function
@@ -224,6 +233,24 @@ private:
     // is an operator here or an ordinary name.
     bool inAsyncBody_ = false;
     size_t functionDepth_ = 0;
+    // What the code under the cursor may not spell as a name, and whether it
+    // may call the parent constructor (FunctionScope).
+    struct NameRules {
+        bool yieldReserved = false;
+        bool awaitReserved = false;
+        // A class static block's body bars `await`, arrows in it included, and
+        // that body and a field's initializer bar `arguments` (15.7.1).
+        bool inStaticBlock = false;
+        bool argumentsBarred = false;
+        bool superCallAllowed = false;
+        bool returnBarred = false;  // a static block itself, not a function in it
+        bool hasNewTarget = false;
+    };
+    NameRules nameRules_;
+    // Module code, where `await` is a reserved word throughout (12.7.2).
+    bool moduleCode_ = false;
+    // Whether the function body just read has a `"use strict"` of its own.
+    bool bodySaysStrict_ = false;
     // Whether the code under the cursor is STRICT (ECMA-262 11.2.2).
     // Strictness is a property of a Script or a function body, decided by that
     // body's Directive Prologue and fixed for good at parse time — so a flag
@@ -250,7 +277,15 @@ private:
     // namespace be declared. Cleared by parseStatement the way
     // atModuleTopLevel_ is, so a nested block sees false.
     bool atNamespaceTopLevel_ = false;
-    bool inSingleStatement_ = false;
+    // Where the statement about to be parsed stands: in a statement list, as
+    // the branch of an `if`, after a label in a list, or as another
+    // statement's whole body. Cleared as atNamespaceTopLevel_ is.
+    enum class StatementPosition : uint8_t { List, IfBranch, Labelled, Body };
+    StatementPosition statementPosition_ = StatementPosition::List;
+    bool checkSingleStatement(StatementPosition position);
+    // Whether a `let` under the cursor is a name here, which sloppy code
+    // allows (14.3.1, 13.1): one that starts no declaration.
+    bool letIsName(StatementPosition position) const;
     bool inSwitchClause_ = false;
     ast::Module* currentModule_ = nullptr;
     bool inConditionalThen_ = false;
@@ -306,6 +341,11 @@ private:
     // of `Map.prototype.delete`. Only the position decides: a reserved word
     // is a name only after `.`, `?.` or in a property-key slot.
     const Token* expectPropertyName(const char* what);
+    // A ModuleExportName: an IdentifierName, or a string with no lone
+    // surrogate in it. `out` is the name it denotes.
+    const Token* expectModuleExportName(const char* what, std::string& out);
+    // Every name an import declaration binds is a BindingIdentifier.
+    bool checkImportBindings(const ast::ImportDecl& decl);
     static bool isIdentifierName(TokenKind kind);
     static bool isIdentifier(TokenKind kind) {
         return kind == TokenKind::Identifier || kind == TokenKind::KwOf;
@@ -368,7 +408,7 @@ private:
     // `label: statement`. Separate from the statement it fronts because the
     // label binds nothing and produces no value — it names a jump target, and
     // only for the statement it wraps (ECMA-262 14.13).
-    ast::StmtPtr parseLabeled();
+    ast::StmtPtr parseLabeled(StatementPosition position);
     // The binding target of a `for-in` / `for-of` head, which the two forms
     // spell identically: one declaration keyword and one name or pattern.
     struct ForBindingHead {
@@ -602,31 +642,53 @@ private:
     // the KEY EXPRESSION with the cursor past the `]`, or null with the cursor
     // unmoved when the bracketed key is anything else.
     ast::ExprPtr matchSymbolIteratorKey();
-    // Saves and restores the generator AND async state across a nested
-    // function body: a `yield` inside a function written inside a generator
-    // belongs to that function, which is not a generator, so it is an ordinary
-    // identifier there and `return` is an ordinary return — and `await` inside
-    // a function written inside an async body follows the identical rule.
-    // One guard for both flags because every function boundary clears both,
-    // and a boundary that cleared only one would leak the other's operator
-    // into a body it does not belong to.
-    struct GeneratorScopeGuard {
+    // A function being read, from its parameters to the end of its body. It
+    // decides what `yield`, `await`, `arguments` and `super()` are in it: in
+    // the PARAMETERS of a generator or an async function the operator is not
+    // allowed and neither is a name of that spelling (15.5.1, 15.8.1), and
+    // `enterBody` makes it an operator. An arrow keeps what the code around
+    // it says of `arguments` and `super()`; every other form begins afresh.
+    enum class FunctionForm : uint8_t { Arrow, Function };
+    struct FunctionScope {
         Parser& p;
-        bool savedInBody;
-        bool savedInAsync;
-        explicit GeneratorScopeGuard(Parser& parser)
+        const bool savedInBody;
+        const bool savedInAsync;
+        const NameRules savedRules;
+        const bool isGenerator;
+        const bool isAsync;
+        FunctionScope(Parser& parser, FunctionForm form, bool generator, bool async)
             : p(parser),
               savedInBody(parser.inGeneratorBody_),
-              savedInAsync(parser.inAsyncBody_) {
+              savedInAsync(parser.inAsyncBody_),
+              savedRules(parser.nameRules_),
+              isGenerator(generator),
+              isAsync(async) {
+            if (form == FunctionForm::Function) {
+                p.nameRules_ = NameRules{};
+                p.nameRules_.hasNewTarget = true;
+            }
+            p.nameRules_.yieldReserved |= generator;
+            p.nameRules_.awaitReserved |= async;
             p.inGeneratorBody_ = false;
             p.inAsyncBody_ = false;
             ++p.functionDepth_;
         }
-        ~GeneratorScopeGuard() {
+        void enterBody() {
+            p.nameRules_.yieldReserved = isGenerator;
+            p.nameRules_.awaitReserved = isAsync;
+            p.nameRules_.inStaticBlock = false;
+            p.nameRules_.returnBarred = false;
+            p.inGeneratorBody_ = isGenerator;
+            p.inAsyncBody_ = isAsync;
+        }
+        ~FunctionScope() {
+            p.nameRules_ = savedRules;
             p.inGeneratorBody_ = savedInBody;
             p.inAsyncBody_ = savedInAsync;
             --p.functionDepth_;
         }
+        FunctionScope(const FunctionScope&) = delete;
+        FunctionScope& operator=(const FunctionScope&) = delete;
     };
     // `yield`, `yield <expr>` and `yield* <expr>` under the cursor.
     // Null on a diagnosed error.
@@ -695,20 +757,26 @@ private:
     // the strictness of the body — the enclosing code's, raised by the
     // prologue — and is what the FunctionExpr/FunctionDecl node records.
     std::vector<ast::StmtPtr> parseFunctionBody(bool& outStrict);
-    // The strict-mode early errors, each named after the rule it enforces.
-    // All are no-ops in sloppy code, where the construct is legal.
+    // The early errors about a name, each called after the rule it enforces.
     //
-    // A BINDING name (12.7.2 / 13.15.1): `eval` and `arguments` may not be
-    // bound, and the nine future reserved words may not be used at all.
-    // `role` names the position for the diagnostic ("parameter", "variable").
-    bool checkStrictBindingName(std::string_view name, Span span, const char* role);
-    // An identifier REFERENCE: the future reserved words only — `eval` and
-    // `arguments` are legal to read, and illegal only as a target.
-    bool checkStrictIdentifierReference(std::string_view name, Span span);
+    // A BINDING name (12.7.2 / 13.15.1): in strict code `eval` and `arguments`
+    // may not be bound, and no reserved word may be anywhere. `role` names the
+    // position for the diagnostic ("parameter", "variable").
+    bool checkBindingName(std::string_view name, Span span, const char* role);
+    bool checkLabelName(const Token& name);
+    // An identifier REFERENCE: what is reserved here — the nine
+    // future reserved words in strict code, `yield` and `await` where they are
+    // operators, `arguments` in a class field — and nothing else: `eval` is
+    // legal to read, and illegal only as a target.
+    bool checkIdentifierName(std::string_view name, Span span);
+    // A function's own name, once its body has said whether it is strict.
+    bool checkFunctionName(std::string_view name, Span span, bool bodyStrict);
+    bool checkClassElementNames(const std::vector<ast::ClassMethod>& methods, Span classSpan);
+    ast::ExprPtr parseFieldInitializer();
     // An assignment or update TARGET (13.15.1): `eval` and `arguments`.
     bool checkStrictAssignmentTarget(const ast::Expr& target);
     // A parameter list, once the body's strictness is known: duplicates
-    // (15.1.2 / 15.2.1), and every name through checkStrictBindingName. Run
+    // (15.1.2 / 15.2.1), and every name through checkBindingName. Run
     // after the body because a function's own `"use strict"` is what makes its
     // parameter list subject to the rule.
     bool checkStrictParams(const std::vector<ast::Param>& params, bool bodyStrict);
@@ -738,9 +806,10 @@ private:
     // tokens from the cursor are one LeftHandSideExpression followed by `in`
     // or `of`; the second parses such a loop, `kw` being its `for`.
     bool isAssignmentForHead() const;
+    bool checkNoInInForInit();
     ast::StmtPtr parseForAssignmentHead(const Token& kw, bool isAwait);
     std::vector<ast::StmtPtr> parseBlock();
-    std::vector<ast::StmtPtr> parseBlockOrSingleStmt();
+    std::vector<ast::StmtPtr> parseBlockOrSingleStmt(StatementPosition position = StatementPosition::Body);
     // --- parser_type*.cpp: TypeScript types ------------------------------
     // A type, as a tree (ast/type.h). Null on a diagnosed error.
     // `inArrowReturn` is set for an arrow function's return annotation, where

@@ -31,7 +31,7 @@ bool Parser::parsePatternTarget(PatternElement& elem) {
     }
     const Token* name = expect(TokenKind::Identifier, "a binding name in a pattern");
     if (!name) return false;
-    if (!checkStrictBindingName(name->text, name->span, "binding")) return false;
+    if (!checkBindingName(name->text, name->span, "binding")) return false;
     elem.name = std::string(name->text);
     return true;
 }
@@ -120,7 +120,7 @@ PatternPtr Parser::parseObjectPattern() {
             // target is a name and never a nested pattern: there is no
             // property to read it from.
             const Token* name = expect(TokenKind::Identifier, "a name after '...' in an object pattern");
-            if (!name) return nullptr;
+            if (!name || !checkBindingName(name->text, name->span, "binding")) return nullptr;
             elem.name = std::string(name->text);
         } else if (check(TokenKind::LBracket)) {
             advance();
@@ -164,7 +164,7 @@ PatternPtr Parser::parseObjectPattern() {
                                  "a reserved word may not be used as a shorthand property in a pattern");
                     return nullptr;
                 }
-                if (!checkStrictBindingName(keyTok->text, keyTok->span, "binding")) return nullptr;
+                if (!checkBindingName(keyTok->text, keyTok->span, "binding")) return nullptr;
                 elem.name = elem.key;  // shorthand: one token, one meaning
             }
         }
@@ -208,8 +208,13 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
     // a nested literal (refined in turn), or a diagnosed non-target.
     const auto takeTarget = [&](ExprPtr value, PatternElement& elem) -> bool {
         if (auto* ident = ast::nodeAs<Ident*>(value.get())) {
+            if (!checkStrictAssignmentTarget(*ident)) return false;
             elem.name = ident->name;
             return true;
+        }
+        if (value->parenthesized && (ast::nodeAs<ArrayLit*>(value.get()) || ast::nodeAs<ObjectLit*>(value.get()))) {
+            diags_.error(value->span, "a destructuring pattern may not be parenthesized");
+            return false;
         }
         if (ast::nodeAs<ArrayLit*>(value.get()) || ast::nodeAs<ObjectLit*>(value.get())) {
             elem.pattern = patternFromLiteral(std::move(value));
@@ -244,6 +249,12 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
     // assignment to evaluate — the same text means both, and only the
     // enclosing pattern decides which.
     const auto takeTargetAndDefault = [&](ExprPtr value, PatternElement& elem) -> bool {
+        // `[(a = 1)] = xs`: in parentheses it is only an assignment.
+        if (value->parenthesized &&
+            (ast::nodeAs<Binary*>(value.get()) || ast::nodeAs<DestructuringAssign*>(value.get()))) {
+            diags_.error(value->span, "a destructuring target with a default may not be parenthesized");
+            return false;
+        }
         if (auto* bin = ast::nodeAs<Binary*>(value.get())) {
             if (bin->op == BinaryOp::Assign) {
                 elem.defaultValue = std::move(bin->rhs);
@@ -264,6 +275,10 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
 
     if (auto* arr = ast::nodeAs<ArrayLit*>(expr.get())) {
         pat->isObject = false;
+        if (arr->commaAfterSpread) {
+            diags_.error(arr->span, "a rest element must be the last element of an array pattern");
+            return nullptr;
+        }
         for (size_t i = 0; i < arr->elements.size(); ++i) {
             PatternElement elem;
             // An ELISION: `[, a] = xs`. An array literal spells a hole as a
@@ -299,6 +314,10 @@ PatternPtr Parser::patternFromLiteral(ExprPtr expr) {
         return nullptr;
     }
     pat->isObject = true;
+    if (obj->commaAfterSpread) {
+        diags_.error(obj->span, "a rest element must be the last element of an object pattern");
+        return nullptr;
+    }
     for (size_t i = 0; i < obj->props.size(); ++i) {
         auto& prop = obj->props[i];
         PatternElement elem;

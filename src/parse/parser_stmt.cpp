@@ -9,6 +9,7 @@
 #include "parse/parser.h"
 #include "parse/parser_ts_rewrite.h"
 #include "parse/rebindable.h"
+#include "parse/redeclarations.h"
 #include "parse/with_scope.h"
 
 namespace bronze {
@@ -32,7 +33,27 @@ bool Parser::match(TokenKind kind) {
     return true;
 }
 
+bool Parser::letIsName(StatementPosition position) const {
+    if (!check(TokenKind::KwLet) || strict_) return false;
+    const Token& next = peek(1);
+    switch (next.kind) {
+        case TokenKind::LBracket:
+            return false;
+        case TokenKind::Identifier:
+        case TokenKind::EscapedKeyword:
+        case TokenKind::KwLet:
+        case TokenKind::KwOf:
+        case TokenKind::KwUndefined:
+        case TokenKind::LBrace:
+            // Where a declaration may not stand, a line break ends the name.
+            return position != StatementPosition::List && next.newlineBefore;
+        default:
+            return true;
+    }
+}
+
 const Token* Parser::expect(TokenKind kind, const char* what) {
+    if (kind == TokenKind::Identifier && check(TokenKind::KwLet) && !strict_) return &advance();
     if (check(kind) || (kind == TokenKind::Identifier && check(TokenKind::KwOf))) return &advance();
     // `undefined` is an identifier, not a reserved word: only the global
     // property is read-only, so a parameter, a variable, a catch binding or a
@@ -100,6 +121,7 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
     // 11.2.2 first, because it is not a property of the text: module code is
     // strict whether or not it says so, and the caller is the only thing that
     // knows this file is module code.
+    moduleCode_ = forceStrict && !scriptGoal_;
     if (forceStrict || (evalCode_ && with_scope::isStrictScope(*evalCode_))) strict_ = true;
     // The Script's own Directive Prologue, read before the first statement so
     // that every early error below is decided in the mode the file asked for.
@@ -129,6 +151,8 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
         error("unconsumed input after last declaration");
         return nullptr;
     }
+    // (TypeScript merges declarations, by rules its own compiler checks.)
+    if (!typescript_ && !checkRedeclarations(*mod, moduleCode_, diags_)) return nullptr;
     if (bindsUndefined_ && !ts_rewrite::bindUndefinedReferences(mod->body, diags_)) return nullptr;
     mod->classicScript = classicScript_;
     mod->evalCode = evalCode_;
@@ -155,16 +179,37 @@ bool Parser::isClassicScriptMarker(const ast::Stmt* s) const {
     return g && g->name == "globalThis";
 }
 
-std::vector<StmtPtr> Parser::parseBlockOrSingleStmt() {
+std::vector<StmtPtr> Parser::parseBlockOrSingleStmt(StatementPosition position) {
     if (check(TokenKind::LBrace)) {
         return parseBlock();
     }
     std::vector<StmtPtr> res;
-    const bool savedSingle = inSingleStatement_;
-    inSingleStatement_ = true;
+    const StatementPosition saved = std::exchange(statementPosition_, position);
     parseStatement(res);
-    inSingleStatement_ = savedSingle;
+    statementPosition_ = saved;
     return res;
+}
+
+// A Statement is not a Declaration (ECMA-262 14): the body of an `if`, of a
+// loop or of a `with`, and what a label fronts, may be the one and not the
+// other. The exception is sloppy code's, for a plain function in the branch of
+// an `if` (B.3.3) or after a label that is in a list itself (B.3.1).
+bool Parser::checkSingleStatement(StatementPosition position) {
+    if (position == StatementPosition::List) return true;
+    const char* what = nullptr;
+    if (check(TokenKind::KwClass)) {
+        what = "a class";
+    } else if (check(TokenKind::KwConst) || (check(TokenKind::KwLet) && !letIsName(position))) {
+        what = "a lexical";
+    } else if (asyncModifiesFunction()) {
+        what = "an async function";
+    } else if (check(TokenKind::KwFunction)) {
+        if (peek(1).kind == TokenKind::Star) what = "a generator";
+        else if (strict_ || position == StatementPosition::Body) what = "a function";
+    }
+    if (!what) return true;
+    error((std::string(what) + " declaration may not be the body of another statement (ECMA-262 14)").c_str());
+    return false;
 }
 
 namespace {
@@ -184,8 +229,9 @@ bool Parser::parseStatement(std::vector<StmtPtr>& out) {
     atModuleTopLevel_ = false;
     const bool atNamespaceTop = atNamespaceTopLevel_;
     atNamespaceTopLevel_ = false;
-    const bool inSingle = inSingleStatement_;
-    inSingleStatement_ = false;
+    const StatementPosition position = std::exchange(statementPosition_, StatementPosition::List);
+    const bool inSingle = position != StatementPosition::List;
+    if (!checkSingleStatement(position)) return false;
     const bool inSwitch = inSwitchClause_;
     inSwitchClause_ = false;
     // ECMA-262 14.4: `;` on its own is the EmptyStatement, which evaluates to
@@ -271,7 +317,8 @@ bool Parser::parseStatement(std::vector<StmtPtr>& out) {
         advance();  // 'abstract'
         return one(out, parseClass());
     }
-    if (check(TokenKind::KwConst) || check(TokenKind::KwLet) || check(TokenKind::KwVar)) {
+    if (check(TokenKind::KwConst) || check(TokenKind::KwVar) ||
+        (check(TokenKind::KwLet) && !letIsName(position))) {
         return parseVarDecl(out);
     }
     if (isAwaitUsingDeclStart() || isUsingDeclStart()) {
@@ -314,15 +361,15 @@ bool Parser::parseStatement(std::vector<StmtPtr>& out) {
         blk->stmts = std::move(stmts);
         return one(out, std::move(blk));
     }
-    if (check(TokenKind::Identifier) && peek().text == "with" &&
-        peek(1).kind == TokenKind::LParen) {
+    if (peek().isWord("with") && peek(1).kind == TokenKind::LParen) {
         return one(out, parseWith());
     }
     // `name:` at the head of a statement is a label and can be nothing else —
     // no expression statement begins with an identifier followed by a colon,
     // which is why one token of lookahead settles it (ECMA-262 14.13).
-    if ((check(TokenKind::Identifier) || check(TokenKind::KwOf)) && peek(1).kind == TokenKind::Colon) {
-        return one(out, parseLabeled());
+    if ((check(TokenKind::Identifier) || check(TokenKind::KwOf) || (check(TokenKind::KwLet) && !strict_)) &&
+        peek(1).kind == TokenKind::Colon) {
+        return one(out, parseLabeled(position));
     }
 
     auto expr = parseExpr();
@@ -382,7 +429,11 @@ bool Parser::parseVarDecl(std::vector<StmtPtr>& out, bool isStatement) {
         } else {
             const Token* name = expect(TokenKind::Identifier, "variable name");
             if (!name) return false;
-            if (!checkStrictBindingName(name->text, name->span, "variable")) return false;
+            if (!checkBindingName(name->text, name->span, "variable")) return false;
+            if (!isVar && name->text == "let") {
+                diags_.error(name->span, "'let' may not be the name of a let or const (ECMA-262 14.3.1.1)");
+                return false;
+            }
             decl->name = std::string(name->text);
         }
 
@@ -420,6 +471,13 @@ bool Parser::parseVarDecl(std::vector<StmtPtr>& out, bool isStatement) {
 
 StmtPtr Parser::parseReturn() {
     const Token& kw = advance();
+    // A script, a module or eval code has nothing to return from. (A file run
+    // by its path may: it can be a CommonJS module, whose code is a function.)
+    if (nameRules_.returnBarred ||
+        (functionDepth_ == 0 && (classicScript_ || moduleCode_ || evalCode_))) {
+        diags_.error(kw.span, "'return' outside a function (ECMA-262 14.10)");
+        return nullptr;
+    }
     auto ret = std::make_unique<ReturnStmt>();
     ret->span = kw.span;
     // `return` is a restricted production: a line terminator after it ends the
@@ -443,8 +501,8 @@ StmtPtr Parser::parseIf() {
     stmt->condition = parseExpr();
     if (!stmt->condition) return nullptr;
     if (!expect(TokenKind::RParen, "')' after condition")) return nullptr;
-    stmt->thenBody = parseBlockOrSingleStmt();
-    if (match(TokenKind::KwElse)) stmt->elseBody = parseBlockOrSingleStmt();
+    stmt->thenBody = parseBlockOrSingleStmt(StatementPosition::IfBranch);
+    if (match(TokenKind::KwElse)) stmt->elseBody = parseBlockOrSingleStmt(StatementPosition::IfBranch);
     return stmt;
 }
 
@@ -481,6 +539,7 @@ StmtPtr Parser::parseBreak() {
     // Restricted, like `return`: the identifier on the next line is the next
     // statement, not this one's label.
     if ((check(TokenKind::Identifier) || check(TokenKind::KwOf)) && !atLineBreak()) {
+        if (!checkLabelName(peek())) return nullptr;
         stmt->label = std::string(advance().text);
     }
     consumeSemicolon("break");
@@ -492,6 +551,7 @@ StmtPtr Parser::parseContinue() {
     auto stmt = std::make_unique<ContinueStmt>();
     stmt->span = kw.span;
     if ((check(TokenKind::Identifier) || check(TokenKind::KwOf)) && !atLineBreak()) {
+        if (!checkLabelName(peek())) return nullptr;
         stmt->label = std::string(advance().text);
     }
     consumeSemicolon("continue");
@@ -557,8 +617,9 @@ StmtPtr Parser::parseSwitch() {
     return stmt;
 }
 
-StmtPtr Parser::parseLabeled() {
+StmtPtr Parser::parseLabeled(StatementPosition position) {
     const Token& name = advance();
+    if (!checkLabelName(name)) return nullptr;
     advance();  // ':'
     auto stmt = std::make_unique<LabeledStmt>();
     stmt->span = name.span;
@@ -568,17 +629,28 @@ StmtPtr Parser::parseLabeled() {
     // and for a reason worth restating: the label would name a jump target
     // into the middle of a binding's initialization.
     if (check(TokenKind::KwConst) || check(TokenKind::KwLet) || check(TokenKind::KwClass) ||
-        check(TokenKind::KwFunction) || isUsingDeclStart() || isAwaitUsingDeclStart()) {
+        isUsingDeclStart() || isAwaitUsingDeclStart()) {
         error("a label may not front a declaration");
         return nullptr;
     }
+    // A label may stand before a sloppy function where the function could
+    // stand without it, and names nothing a jump could reach: the function is
+    // the statement.
+    const bool isFunction = check(TokenKind::KwFunction);
+    statementPosition_ = position == StatementPosition::List ? StatementPosition::Labelled
+                                                             : StatementPosition::Body;
     std::vector<StmtPtr> body;
     if (!parseStatement(body)) return nullptr;
+    if (isFunction && body.size() == 1) return std::move(body[0]);
     if (body.size() != 1) {
-        // The empty statement contributes no node, and a BindingList
-        // contributes several; a LabelledItem is exactly one Statement.
-        error("a label must front exactly one statement");
-        return nullptr;
+        // The empty statement contributes no node, and a `var` list several,
+        // which declare the same names from inside a block.
+        auto block = std::make_unique<BlockStmt>();
+        block->span = {name.span.begin, previous().span.end};
+        block->stmts = std::move(body);
+        stmt->span.end = block->span.end;
+        stmt->body = std::move(block);
+        return stmt;
     }
     stmt->body = std::move(body[0]);
     stmt->span.end = stmt->body->span.end;
@@ -617,7 +689,7 @@ StmtPtr Parser::parseTry() {
             } else {
                 const Token* name = expect(TokenKind::Identifier, "a catch parameter name");
                 if (!name) return nullptr;
-                if (!checkStrictBindingName(name->text, name->span, "catch parameter")) {
+                if (!checkBindingName(name->text, name->span, "catch parameter")) {
                     return nullptr;
                 }
                 stmt->catchName = std::string(name->text);

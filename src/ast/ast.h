@@ -493,6 +493,10 @@ struct ObjectProp {
 
 struct ObjectLit final : Expr {
     std::vector<ObjectProp> props;
+    bool commaAfterSpread = false;  // see ArrayLit
+    // `{ __proto__: a, __proto__: b }`: an error in a literal (13.2.5.1), and
+    // allowed in the pattern it may turn out to be.
+    bool duplicateProto = false;
     // A MODULE NAMESPACE (ECMA-262 10.4.6): the literal's properties are the
     // getters over an exported binding that `import * as ns` needs, and the
     // object built from them is the exotic one — sorted own keys, a [[Set]]
@@ -515,6 +519,9 @@ struct ArrayLit final : Expr {
     // A `SpreadElement` among them contributes its source's elements rather
     // than one value, so the literal's length is not its element count.
     std::vector<ExprPtr> elements;
+    // `[...a, ]`: nothing here, and an error in the pattern it may turn out to
+    // be (Parser::patternFromLiteral).
+    bool commaAfterSpread = false;
     void accept(Visitor& v) const override;
 };
 
@@ -810,8 +817,8 @@ struct ClassDecl final : Stmt {
     std::string name;
     std::string superName;  // empty when the class has no `extends`
     ExprPtr superClass;
-    // A derived class's own suffix to its home bindings (kClassCtorBinding);
-    // empty when there is no `extends`.
+    // The class's own suffix to its home bindings (kClassCtorBinding); empty
+    // when it has no `extends` and nothing in it reads `super.x`.
     std::string homeSuffix;
     std::vector<ClassMethod> methods;
     void accept(Visitor& v) const override;
@@ -821,8 +828,7 @@ struct ClassExpr final : Expr {
     std::string name;       // empty when anonymous
     std::string superName;  // empty when no extends
     ExprPtr superClass;
-    // A derived class's own suffix to its home bindings (kClassCtorBinding);
-    // empty when there is no `extends`.
+    // As ClassDecl::homeSuffix.
     std::string homeSuffix;
     std::vector<ClassMethod> methods;
     void accept(Visitor& v) const override;

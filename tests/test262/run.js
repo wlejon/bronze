@@ -20,6 +20,14 @@
 // Results: pass; fail; timeout; crash (a process that ended by a signal or an
 // exception code); skip, with the reason: a test of something this host does
 // not have (another realm, agents, IsHTMLDDA) or of a proposal.
+//
+// Some failures are how bronze is meant to work. The built-in objects are
+// read-only, which is what lets the compiler call them directly and lets
+// compartments share them: a test that replaces, deletes or redefines one of
+// their properties fails, and one that replaces a method and then walks an
+// endless iterator times out. A module `import()` names by a literal is
+// compiled with the program, so an error in it is an error of the build and
+// not a rejected promise.
 
 const fs = Bronze.fs;
 const path = Bronze.path;

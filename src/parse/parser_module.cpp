@@ -23,6 +23,31 @@ bool isContextual(const Token& t, std::string_view word) {
 }
 }  // namespace
 
+const Token* Parser::expectModuleExportName(const char* what, std::string& out) {
+    if (!check(TokenKind::StringLiteral)) {
+        const Token* name = expectPropertyName(what);
+        if (name) out = std::string(name->text);
+        return name;
+    }
+    const Token& tok = advance();
+    out = decodeStringLiteral(tok.text.substr(1, tok.text.size() - 2), tok.span);
+    // A surrogate alone is the three bytes ED A0..BF xx (WTF-8).
+    for (size_t i = 0; i + 1 < out.size(); ++i) {
+        if (static_cast<unsigned char>(out[i]) == 0xED && static_cast<unsigned char>(out[i + 1]) >= 0xA0) {
+            diags_.error(tok.span, "an export name may not hold a lone surrogate (ECMA-262 16.2)");
+            return nullptr;
+        }
+    }
+    return diags_.hasErrors() ? nullptr : &tok;
+}
+
+bool Parser::checkImportBindings(const ImportDecl& decl) {
+    for (const ImportSpecifier& spec : decl.specifiers) {
+        if (!checkBindingName(spec.local, spec.span, "import")) return false;
+    }
+    return true;
+}
+
 void Parser::declaredNamesOf(const Stmt& stmt, std::vector<std::string>& out) {
     if (const auto* v = ast::exactAs<const VarDecl*>(&stmt)) {
         if (v->pattern) {
@@ -45,6 +70,7 @@ bool Parser::parseImportAttributes(std::string* attributeType) {
     if (peek(1).kind != TokenKind::LBrace) return true;
     advance();
     advance();  // '{'
+    bool hasType = false;
     while (!check(TokenKind::RBrace)) {
         const Token& key = peek();
         std::string name;
@@ -55,6 +81,11 @@ bool Parser::parseImportAttributes(std::string* attributeType) {
             if (!expectPropertyName("an import attribute's name")) return false;
             name = std::string(key.text);
         }
+        if (name == "type" && hasType) {
+            diags_.error(key.span, "the import attribute 'type' is written twice (ECMA-262 16.2.2.1)");
+            return false;
+        }
+        hasType = true;
         if (name != "type") {
             diags_.error(key.span, "unknown import attribute '" + name + "': only 'type' is defined");
             return false;
@@ -325,10 +356,9 @@ bool Parser::parseImportDecl(std::vector<StmtPtr>& out) {
             // The imported name is an IdentifierName — `import { default as d }`
             // and `import { delete as del }` are both legal — while the local
             // binding is an Identifier, because it is a binding.
-            const Token* importedTok = expectPropertyName("an imported name");
-            if (!importedTok) return false;
             ImportSpecifier spec;
-            spec.imported = std::string(importedTok->text);
+            const Token* importedTok = expectModuleExportName("an imported name", spec.imported);
+            if (!importedTok) return false;
             spec.local = spec.imported;
             spec.span = importedTok->span;
             if (isContextual(peek(), "as")) {
@@ -359,6 +389,7 @@ bool Parser::parseImportDecl(std::vector<StmtPtr>& out) {
         return false;
     }
 
+    if (!checkImportBindings(*decl)) return false;
     if (!parseFromClause(decl->specifier, decl->specifierSpan, &decl->attributeType)) return false;
     if (!consumeSemicolon("an import declaration")) return false;
     for (auto& imp : inlineTypeImports) {
@@ -516,9 +547,7 @@ bool Parser::parseExportDecl(std::vector<StmtPtr>& out) {
         names->isStar = true;
         if (isContextual(peek(), "as")) {
             advance();
-            const Token* aliasTok = expectPropertyName("an export name after 'as'");
-            if (!aliasTok) return false;
-            names->starAlias = std::string(aliasTok->text);
+            if (!expectModuleExportName("an export name after 'as'", names->starAlias)) return false;
         }
         if (!parseFromClause(names->fromSpecifier, names->fromSpan, &names->attributeType)) {
             return false;
@@ -534,6 +563,7 @@ bool Parser::parseExportDecl(std::vector<StmtPtr>& out) {
     if (check(TokenKind::LBrace)) {
         advance();
         bool skippedInlineType = false;
+        const Token* stringLocal = nullptr;
         std::vector<TypeExport> inlineTypeExports;
         while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile) && !diags_.hasErrors()) {
             const bool isInlineType =
@@ -544,17 +574,15 @@ bool Parser::parseExportDecl(std::vector<StmtPtr>& out) {
                 advance();  // 'type'
                 skippedInlineType = true;
             }
-            const Token* localTok = expectPropertyName("an exported name");
-            if (!localTok) return false;
             ExportSpecifier spec;
-            spec.local = std::string(localTok->text);
+            const Token* localTok = expectModuleExportName("an exported name", spec.local);
+            if (!localTok) return false;
+            if (localTok->kind == TokenKind::StringLiteral && stringLocal == nullptr) stringLocal = localTok;
             spec.exported = spec.local;
             spec.span = localTok->span;
             if (isContextual(peek(), "as")) {
                 advance();
-                const Token* asTok = expectPropertyName("an export name after 'as'");
-                if (!asTok) return false;
-                spec.exported = std::string(asTok->text);
+                if (!expectModuleExportName("an export name after 'as'", spec.exported)) return false;
             }
             if (isInlineType) {
                 TypeExport exp;
@@ -573,6 +601,9 @@ bool Parser::parseExportDecl(std::vector<StmtPtr>& out) {
                 return false;
             }
             names->hasFrom = true;
+        } else if (stringLocal != nullptr) {
+            diags_.error(stringLocal->span, "a string names an export of another module: it needs a 'from'");
+            return false;
         }
         for (auto& exp : inlineTypeExports) {
             exp.hasFrom = names->hasFrom;

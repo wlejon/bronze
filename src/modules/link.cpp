@@ -512,6 +512,17 @@ bool Linker::run(ast::Module& out) {
             if (!expandStarExports(*graph_.modules[id], changed)) return false;
         }
     }
+    // 16.2.1.6.4 step 1: a name a module says it re-exports has to exist. A
+    // star's are the target's own.
+    for (const uint16_t id : graph_.evaluationOrder) {
+        for (const std::string& name : info_[id].exportOrder) {
+            const ExportEntry& entry = info_[id].exports.at(name);
+            if (!entry.indirect || entry.fromStar || exportsType(entry.targetModule, entry.targetName)) continue;
+            uint16_t defModule = 0;
+            std::string defLocal;
+            if (!resolveExport(id, name, entry.span, &diags_, defModule, defLocal)) return false;
+        }
+    }
     for (const uint16_t id : graph_.evaluationOrder) {
         if (!buildRenames(*graph_.modules[id])) return false;
     }

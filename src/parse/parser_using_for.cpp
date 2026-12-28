@@ -17,10 +17,9 @@ bool isUsingTargetToken(const Token& t, bool inForHead) {
     // In `for (using of arr)`, `of` starts the for-of separator rather than a
     // binding named `of`; outside `for (` heads, `using of = ...` is a binding.
     if (!inForHead && t.kind == TokenKind::KwOf) return true;
-    // Destructuring after `using` / `await using` without a newline is never
-    // valid JS expression syntax; route it here so we emit the ES2026 error.
-    if (t.kind == TokenKind::LBrace || t.kind == TokenKind::LBracket) return true;
-    return false;
+    // `using {` is no expression either, so it is routed here for the ES2026
+    // error. `using[x]` is one: an element of a variable named `using`.
+    return t.kind == TokenKind::LBrace;
 }
 
 bool patternHasMemberTarget(const BindingPattern& pattern) {
@@ -35,6 +34,9 @@ bool patternHasMemberTarget(const BindingPattern& pattern) {
 
 bool Parser::isUsingDeclStart(bool inForHead) const {
     if (!peek().isWord("using")) return false;
+    // `for (using of = r;;)` declares `of`; `for (using of xs)` assigns to
+    // `using`.
+    if (inForHead && peek(1).kind == TokenKind::KwOf) return peek(2).kind == TokenKind::Assign;
     return isUsingTargetToken(peek(1), inForHead);
 }
 
@@ -42,6 +44,9 @@ bool Parser::isAwaitUsingDeclStart(bool inForHead) const {
     if (!peek().isWord("await")) return false;
     const Token& second = peek(1);
     if (second.newlineBefore || !second.isWord("using")) return false;
+    if (inForHead && peek(2).kind == TokenKind::KwOf) {
+        return peek(3).kind == TokenKind::KwOf || peek(3).kind == TokenKind::Assign;
+    }
     return isUsingTargetToken(peek(2), inForHead);
 }
 
@@ -66,7 +71,7 @@ bool Parser::parseUsingDecl(std::vector<StmtPtr>& out, bool isAwait, bool isStat
         }
         const Token* name = expect(TokenKind::Identifier, "variable name");
         if (!name) return false;
-        if (!checkStrictBindingName(name->text, name->span, "variable")) return false;
+        if (!checkBindingName(name->text, name->span, "variable")) return false;
         if (isAwait && name->text == "await") {
             diags_.error(name->span, "'await' cannot be bound by an 'await using' declaration");
             return false;
@@ -138,7 +143,7 @@ bool Parser::parseForBindingHead(ForBindingHead& head, bool hasDecl) {
     } else {
         const Token* name = expect(TokenKind::Identifier, "loop variable name");
         if (!name) return false;
-        if (!checkStrictBindingName(name->text, name->span, "loop variable")) return false;
+        if (!checkBindingName(name->text, name->span, "loop variable")) return false;
         head.name = std::string(name->text);
     }
     if (check(TokenKind::Colon)) {
@@ -148,11 +153,60 @@ bool Parser::parseForBindingHead(ForBindingHead& head, bool hasDecl) {
     return true;
 }
 
+// The first clause of a `for (;;)` is parsed [~In] (14.7.4): an `in` operator
+// may stand in it only inside brackets or between the `?` and the `:` of a
+// conditional. Asked of the tokens, so no expression production has to carry
+// the parameter.
+bool Parser::checkNoInInForInit() {
+    size_t depth = 0;
+    size_t conditionals = 0;
+    for (size_t i = 0;; ++i) {
+        const Token& t = peek(i);
+        switch (t.kind) {
+            case TokenKind::EndOfFile:
+                return true;
+            case TokenKind::LParen:
+            case TokenKind::LBracket:
+            case TokenKind::LBrace:
+            case TokenKind::TemplateHead:
+                ++depth;
+                break;
+            case TokenKind::RParen:
+            case TokenKind::RBracket:
+            case TokenKind::RBrace:
+            case TokenKind::TemplateTail:
+                if (depth == 0) return true;
+                --depth;
+                break;
+            case TokenKind::Semicolon:
+                if (depth == 0) return true;
+                break;
+            case TokenKind::Question:
+                if (depth == 0) ++conditionals;
+                break;
+            case TokenKind::Colon:
+                if (depth == 0 && conditionals > 0) --conditionals;
+                break;
+            case TokenKind::KwIn:
+                if (depth > 0 || conditionals > 0) break;
+                if (i > 0 && (peek(i - 1).kind == TokenKind::Dot || peek(i - 1).kind == TokenKind::QuestionDot)) break;
+                diags_.error(t.span, "an 'in' in the first clause of a 'for' needs parentheses (ECMA-262 14.7.4)");
+                return false;
+            default:
+                break;
+        }
+    }
+}
+
 StmtPtr Parser::parseFor() {
     const Token& kw = advance();
     // `for await (const x of y)` — async iteration (ECMA-262 14.7.5).
     bool isAwait = false;
-    if (check(TokenKind::Identifier) && peek().text == "await") {
+    if (peek().isWord("await")) {
+        if (!inAsyncBody_ && functionDepth_ > 0) {
+            error("'for await' outside an async function");
+            return nullptr;
+        }
         advance();
         isAwait = true;
     }
@@ -160,10 +214,12 @@ StmtPtr Parser::parseFor() {
 
     const bool hasAwaitUsing = isAwaitUsingDeclStart(/*inForHead=*/true);
     const bool hasUsing = !hasAwaitUsing && isUsingDeclStart(/*inForHead=*/true);
-    const bool hasDecl = check(TokenKind::KwConst) || check(TokenKind::KwLet) ||
+    const bool hasDecl = check(TokenKind::KwConst) ||
+                         (check(TokenKind::KwLet) && !letIsName(StatementPosition::List)) ||
                          check(TokenKind::KwVar) || hasUsing || hasAwaitUsing;
     if (!hasDecl && isAssignmentForHead()) return parseForAssignmentHead(kw, isAwait);
     const bool hasTarget = hasDecl || check(TokenKind::Identifier) || check(TokenKind::KwOf) ||
+                           check(TokenKind::KwLet) ||
                            check(TokenKind::LBracket) || check(TokenKind::LBrace);
     if (hasTarget) {
         // What comes after the binding TARGET decides which of the three
@@ -197,7 +253,15 @@ StmtPtr Parser::parseFor() {
             stmt->body = parseBlockOrSingleStmt();
             return stmt;
         }
-        if (peek(lookahead).kind == TokenKind::KwOf) {
+        // `for (async of => {};;)` is an arrow function in an ordinary `for`,
+        // and `for (async of xs)` nothing (14.7.5's lookahead restriction).
+        const bool asyncHead = !hasDecl && peek().isWord("async");
+        if (peek(lookahead).kind == TokenKind::KwOf &&
+            !(asyncHead && peek(lookahead + 1).kind == TokenKind::Arrow)) {
+            if (asyncHead && !isAwait && lookahead == 1) {
+                error("a 'for-of' loop may not assign to a variable named 'async' (ECMA-262 14.7.5)");
+                return nullptr;
+            }
             ForBindingHead head;
             if (!parseForBindingHead(head, hasDecl)) return nullptr;
             auto stmt = std::make_unique<ForOfStmt>();
@@ -209,7 +273,8 @@ StmtPtr Parser::parseFor() {
             stmt->name = std::move(head.name);
             stmt->pattern = std::move(head.pattern);
             if (!expect(TokenKind::KwOf, "'of' in a for-of header")) return nullptr;
-            stmt->iterable = parseExpr();
+            // An AssignmentExpression, where `in` takes a whole Expression.
+            stmt->iterable = parseAssign();
             if (!stmt->iterable) return nullptr;
             if (!expect(TokenKind::RParen, "')' after the iterable")) return nullptr;
             std::vector<StmtPtr> parsedBody = parseBlockOrSingleStmt();
@@ -253,10 +318,11 @@ StmtPtr Parser::parseFor() {
     auto stmt = std::make_unique<ForStmt>();
     stmt->span = kw.span;
 
+    if (!checkNoInInForInit()) return nullptr;
     if (!check(TokenKind::Semicolon)) {
         if (hasAwaitUsing || hasUsing) {
             if (!parseUsingDecl(stmt->init, hasAwaitUsing, /*isStatement=*/false)) return nullptr;
-        } else if (check(TokenKind::KwConst) || check(TokenKind::KwLet) || check(TokenKind::KwVar)) {
+        } else if (hasDecl) {
             // The header takes a whole BindingList: `for (let i = 0, j = n;
             // ...)` declares both in the loop's own scope.
             if (!parseVarDecl(stmt->init, /*isStatement=*/false)) return nullptr;
@@ -330,6 +396,7 @@ bool Parser::isAssignmentForHead() const {
                 afterDot = true;
                 continue;
             case TokenKind::Identifier:
+            case TokenKind::KwLet:
             case TokenKind::KwThis:
             case TokenKind::KwSuper:
                 continue;
@@ -377,7 +444,7 @@ StmtPtr Parser::parseForAssignmentHead(const Token& kw, bool isAwait) {
         return nullptr;
     }
 
-    ExprPtr source = parseExpr();
+    ExprPtr source = isIn ? parseExpr() : parseAssign();
     if (!source) return nullptr;
     if (!expect(TokenKind::RParen, isIn ? "')' after the enumerated object"
                                         : "')' after the iterable")) {

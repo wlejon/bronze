@@ -277,7 +277,7 @@ ExprPtr metadataTypes(const std::vector<Param>& params, Span span) {
 bool Parser::parseDecorators(std::vector<ExprPtr>& out) {
     // They are evaluated in the arrow the class becomes, where neither
     // operator could reach the function around it.
-    GeneratorScopeGuard guard(*this);
+    FunctionScope scope(*this, FunctionForm::Arrow, /*generator=*/false, /*async=*/false);
     while (check(TokenKind::At)) {
         advance();
         ExprPtr expr;
