@@ -126,8 +126,7 @@ bool Lowerer::emitResumeDispatch(Value sent, il::Function& ilFn) {
 // runs, then the body returns. In an async generator the value is awaited
 // first (27.6.3.8 AsyncGeneratorYield for a `return` resumption, and 15.6.2's
 // `return` statement), inside the protected region, so a rejection is thrown
-// at the return point. Lowering may go on elsewhere in the body (a `yield` has
-// other ways on), where nothing a `finally` on this path assigned was seen.
+// at the return point.
 bool Lowerer::emitCoroutineReturn(Value value, il::Function& ilFn) {
     Value result = boxValueIfNeeded(value, ilFn);
     if (coro_->isAsyncGenerator()) {
@@ -135,17 +134,7 @@ bool Lowerer::emitCoroutineReturn(Value value, il::Function& ilFn) {
         if (!awaited) return false;
         result = *awaited;
     }
-    const auto here = snapshotVarStates();
-    if (!runCleanups(0, ilFn)) return false;
-    restoreVarStates(here);
-    if (currentBlockIsTerminated(ilFn)) return true;
-    il::Instruction ret;
-    ret.op = il::Op::Ret;
-    ret.type = il::Type::Dynamic;
-    ret.result = il::kNoValue;
-    ret.operands = {result.id};
-    emitInst(ilFn, ret);
-    return true;
+    return leaveFunction(Leaving{}, result, ilFn);
 }
 
 // `return;` and `return <expr>;` in a coroutine body. 14.15.3's rule about

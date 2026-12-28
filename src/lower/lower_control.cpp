@@ -672,17 +672,15 @@ bool Lowerer::lowerForStmtBody(const ast::ForStmt* forStmt, const std::string& l
 
 // A jump out of a `try` runs every `finally` it crosses, innermost first,
 // before it lands. The target is re-read from the index afterwards rather than
-// held as a pointer: lowering a finally body pushes and pops jump targets of
-// its own, and `jumpStack_` can reallocate.
+// held as a pointer: `jumpStack_` can reallocate.
 //
-// If one of those finallys completes abruptly — a `return` or a `throw` of
-// its own — the current block is already terminated and the jump is simply
-// not emitted, which is how the override of 14.15.3 happens without a rule.
+// The first `finally` it crosses takes the jump over: the current block goes to
+// that body, and the end of the body comes back here for the rest of the way.
 bool Lowerer::emitJumpCrossingFinallys(size_t targetIndex, bool toExit,
                                        il::Function& ilFn) {
     const size_t downTo = toExit ? jumpStack_[targetIndex].cleanupDepthAtEntry
                                  : jumpStack_[targetIndex].cleanupDepthInBody;
-    if (!runCleanups(downTo, ilFn)) return false;
+    if (!runCleanups(downTo, Leaving{.target = targetIndex, .toExit = toExit}, std::nullopt, ilFn)) return false;
     if (currentBlockIsTerminated(ilFn)) return true;
     const JumpTarget& target = jumpStack_[targetIndex];
     emitJumpToTarget(target, toExit ? target.exitBlock : target.updateBlock, {}, ilFn);

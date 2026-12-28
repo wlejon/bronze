@@ -488,7 +488,7 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
         currentHandler_ = bClose;
         enter(createBlock(ilFn));
         cleanupStack_.push_back(
-            CleanupFrame{CleanupKind::IteratorClose, nullptr, recId, jumpStack_.size(), outerHandler});
+            CleanupFrame{CleanupKind::IteratorClose, recId, jumpStack_.size(), outerHandler});
     }
 
     bool sawRest = false;

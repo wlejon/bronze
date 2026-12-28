@@ -483,7 +483,7 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
     jumpStack_.push_back(ctx);
     jumpStack_.back().scopeDepth = currentScopeDepth_;
     cleanupStack_.push_back(CleanupFrame{
-        isAwait ? CleanupKind::AsyncIteratorClose : CleanupKind::IteratorClose, nullptr, recVal,
+        isAwait ? CleanupKind::AsyncIteratorClose : CleanupKind::IteratorClose, recVal,
         jumpStack_.size(), outerHandler, isArrVal});
     jumpStack_.back().cleanupDepthInBody = cleanupStack_.size();
 

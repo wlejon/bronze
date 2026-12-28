@@ -532,14 +532,15 @@ private:
     bool lowerTryCatch(const ast::TryStmt* tryStmt, il::Function& ilFn);
     bool lowerTryBlock(const ast::TryStmt* tryStmt, il::Function& ilFn);
     bool lowerThrowStmt(const ast::ThrowStmt* throwStmt, il::Function& ilFn);
-    bool runCleanups(size_t downTo, il::Function& ilFn);
+    bool runCleanups(size_t downTo, const Leaving& leaving, std::optional<Value> value, il::Function& ilFn);
+    bool leaveFunction(const Leaving& leaving, std::optional<Value> value, il::Function& ilFn);
+    void enterFinally(il::BlockId block, int32_t completion, std::optional<Value> value, il::Function& ilFn);
     size_t cleanupDepthForJump(size_t targetIndex) const;
     // `noRecordIf`: a Bool under which there is no record and nothing to
     // close (a for-of walking a plain array by index).
     void emitIterClose(il::ValueId record, bool suppress, il::Function& ilFn, bool isAsync = false,
                        il::ValueId noRecordIf = il::kNoValue);
     bool lowerFinallyBody(const ast::TryStmt& stmt, il::Function& ilFn);
-    bool lowerFinallyWhereItsTryStands(const CleanupFrame& frame, il::Function& ilFn);
     void openBlockUnderHandler(il::BlockId handler, il::Function& ilFn);
 
     // --- lower_using.cpp: ES2026 `using` and `await using` disposal scopes ---

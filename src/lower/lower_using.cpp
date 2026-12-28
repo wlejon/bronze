@@ -111,7 +111,7 @@ bool Lowerer::lowerStmtListWithDispose(const std::vector<const ast::Stmt*>& stmt
 
     disposeScopeStack_.push_back(scope);
     cleanupStack_.push_back(CleanupFrame{isAsync ? CleanupKind::DisposeAsync : CleanupKind::DisposeSync,
-                                         nullptr, scope, jumpStack_.size(), outerHandler});
+                                         scope, jumpStack_.size(), outerHandler});
 
     bool bodyOk = true;
     for (const auto* stmt : stmts) {
@@ -177,7 +177,7 @@ bool Lowerer::lowerForStmtWithDispose(const ast::ForStmt* forStmt, const std::st
 
     disposeScopeStack_.push_back(scope);
     cleanupStack_.push_back(CleanupFrame{isAsync ? CleanupKind::DisposeAsync : CleanupKind::DisposeSync,
-                                         nullptr, scope, jumpStack_.size(), outerHandler});
+                                         scope, jumpStack_.size(), outerHandler});
 
     const bool bodyOk = lowerForStmtBody(forStmt, label, ilFn);
 

@@ -15,15 +15,16 @@
 // is in an environment record before lowering gets here, which is why the joins
 // below are all parameterless.
 //
-// `finally` is duplicated per exit path. There is one copy for normal
-// completion, one for the exception path, and one in front of each `return` /
-// `break` / `continue` that crosses it. Nothing dispatches on a completion
-// record, so `try { return 1 } finally { return 2 }` falls out: the inline
-// copy's own `ret` terminates the block, and the outer one is unreachable code
-// that the statement-list rule already drops.
+// A `finally` body is lowered once. Whatever ends the `try` jumps to it with a
+// completion record (6.2.4): a number that says how, and a value. The end of the
+// body goes on by the number, to the statement after, a jump's target, the
+// function's return, or the exception thrown again. A body that completes by
+// itself does not reach its end, so `try { return 1 } finally { return 2 }`
+// needs no rule. One copy for each way out would multiply where one `finally`
+// stands in another.
 
 #include <algorithm>
-#include <iterator>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -170,42 +171,41 @@ bool Lowerer::lowerFinallyBody(const ast::TryStmt& stmt, il::Function& ilFn) {
     return ok;
 }
 
-bool Lowerer::lowerFinallyWhereItsTryStands(const CleanupFrame& frame, il::Function& ilFn) {
-    // What was opened between the `try` and the jump that runs its `finally`:
-    // the scopes, whose names the body does not see, and the loops, switches and
-    // labels, which a `break` in it does not mean.
-    std::vector<JumpTarget> jumps(std::make_move_iterator(jumpStack_.begin() + frame.jumpDepth),
-                                  std::make_move_iterator(jumpStack_.end()));
-    jumpStack_.resize(frame.jumpDepth);
-    const size_t scopes = currentScopeDepth_ - frame.scopeDepth;
-    const auto names = activeVarMap_;
-    const auto hasEnv = scopeHasEnv_;
-    const auto envValues = savedEnvValues_;
-    const il::ValueId envValue = currentEnvValue_;
-    const auto envs = std::count(hasEnv.end() - static_cast<ptrdiff_t>(scopes), hasEnv.end(), true);
-    std::vector<EnvScopeInfo> envScopes(std::make_move_iterator(envScopes_.end() - envs),
-                                        std::make_move_iterator(envScopes_.end()));
-    for (size_t i = 0; i < scopes; ++i) exitScope();
-
-    const bool ok = lowerFinallyBody(*frame.stmt, ilFn);
-
-    currentScopeDepth_ += scopes;
-    activeVarMap_ = names;
-    scopeHasEnv_ = hasEnv;
-    savedEnvValues_ = envValues;
-    currentEnvValue_ = envValue;
-    std::move(envScopes.begin(), envScopes.end(), std::back_inserter(envScopes_));
-    std::move(jumps.begin(), jumps.end(), std::back_inserter(jumpStack_));
-    return ok;
+// What the number in a completion record says; the ways out that cross the
+// `finally` follow, in the order they were met.
+namespace {
+constexpr int32_t kNormal = 0, kThrow = 1, kLeaving = 2;
 }
 
-bool Lowerer::runCleanups(size_t downTo, il::Function& ilFn) {
+void Lowerer::enterFinally(il::BlockId block, int32_t completion, std::optional<Value> value, il::Function& ilFn) {
+    const il::ValueId held = value && value->type != il::Type::Void ? boxValueIfNeeded(*value, ilFn).id
+                                                                    : emitConstUndefined(ilFn);
+    const il::ValueId how = ilFn.valueCount++;
+    il::Instruction c;
+    c.op = il::Op::ConstI32;
+    c.type = il::Type::I32;
+    c.result = how;
+    c.immI32 = completion;
+    emitInst(ilFn, c);
+    il::Instruction jump = jumpTo(block);
+    jump.target.args = {how, held};
+    emitInst(ilFn, jump);
+}
+
+// Runs the cleanups above `downTo` on the way out `leaving` names, innermost
+// first. The first `finally` ends the current block: the end of its body goes on
+// with the rest of the way, `value` in hand.
+bool Lowerer::runCleanups(size_t downTo, const Leaving& leaving, std::optional<Value> value, il::Function& ilFn) {
     for (size_t i = cleanupStack_.size(); i-- > downTo;) {
-        // A completion from inside a `finally` overrides the one that was on
-        // its way out, and the way that happens here is that the block is
-        // already terminated: there is nothing left to emit the pending jump
-        // or return into.
         if (currentBlockIsTerminated(ilFn)) break;
+        if (cleanupStack_[i].kind == CleanupKind::Finally) {
+            auto& ways = cleanupStack_[i].leavings;
+            const auto at = std::find_if(ways.begin(), ways.end(), [&](const Leaving& w) { return w.sameAs(leaving); });
+            const auto way = static_cast<int32_t>(at - ways.begin());
+            if (at == ways.end()) ways.push_back(leaving);
+            enterFinally(cleanupStack_[i].finallyBlock, kLeaving + way, value, ilFn);
+            break;
+        }
         const CleanupFrame frame = cleanupStack_[i];
         if (frame.kind == CleanupKind::IteratorClose || frame.kind == CleanupKind::AsyncIteratorClose) {
             // No block of its own and no handler dance: closing an iterator
@@ -225,16 +225,6 @@ bool Lowerer::runCleanups(size_t downTo, il::Function& ilFn) {
             currentHandler_ = savedHandler;
             continue;
         }
-        // Truncated below this entry while its body runs, so a `break` inside
-        // a `finally` does not run that same `finally` again on its way out.
-        auto saved = cleanupStack_;
-        cleanupStack_.resize(i);
-        const il::BlockId savedHandler = currentHandler_;
-        openBlockUnderHandler(frame.outerHandler, ilFn);
-        const bool ok = lowerFinallyWhereItsTryStands(frame, ilFn);
-        currentHandler_ = savedHandler;
-        cleanupStack_ = std::move(saved);
-        if (!ok) return false;
     }
     return true;
 }
@@ -247,10 +237,14 @@ bool Lowerer::lowerTryStmt(const ast::TryStmt* tryStmt, il::Function& ilFn) {
     // inside `catch` still runs it.
     const il::BlockId bHandler = createBlock(ilFn);
     const il::BlockId bJoin = createBlock(ilFn);
-    // Both were created BEFORE currentHandler_ moves, so an exception thrown
+    const il::BlockId bFinally = createBlock(ilFn);
+    // All were created BEFORE currentHandler_ moves, so an exception thrown
     // by the finally body itself propagates outward rather than back into
     // this handler.
     const il::BlockId outerHandler = currentHandler_;
+    const Value how{ilFn.valueCount++, il::Type::I32};
+    const Value held{ilFn.valueCount++, il::Type::Dynamic};
+    ilFn.blocks[bFinally].params = {{how.id, how.type}, {held.id, held.type}};
 
     const auto stateBefore = snapshotVarStates();
 
@@ -259,46 +253,55 @@ bool Lowerer::lowerTryStmt(const ast::TryStmt* tryStmt, il::Function& ilFn) {
     emitInst(ilFn, jumpTo(bProtected));
     setCurrentBlock(bProtected);
 
-    cleanupStack_.push_back(CleanupFrame{CleanupKind::Finally, tryStmt, il::kNoValue,
-                                        jumpStack_.size(), outerHandler, il::kNoValue,
-                                        currentScopeDepth_});
+    CleanupFrame frame;
+    frame.finallyBlock = bFinally;
+    frame.jumpDepth = jumpStack_.size();
+    frame.outerHandler = outerHandler;
+    cleanupStack_.push_back(std::move(frame));
     const bool protectedOk =
         tryStmt->hasCatch ? lowerTryCatch(tryStmt, ilFn) : lowerTryBlock(tryStmt, ilFn);
+    const std::vector<Leaving> ways = std::move(cleanupStack_.back().leavings);
     cleanupStack_.pop_back();
     currentHandler_ = outerHandler;
     if (!protectedOk) return false;
+    if (!currentBlockIsTerminated(ilFn)) enterFinally(bFinally, kNormal, std::nullopt, ilFn);
 
-    // Normal completion: the finally runs, then control leaves the statement.
-    // In a block of its own, under the OUTER handler — the block lowering is
-    // in here was made inside the protected region and still names this try's
-    // handler, which would send an exception raised by the finally straight
-    // back into the finally.
-    if (!currentBlockIsTerminated(ilFn)) {
-        openBlockUnderHandler(outerHandler, ilFn);
-        if (!lowerFinallyBody(*tryStmt, ilFn)) return false;
-        if (!currentBlockIsTerminated(ilFn)) emitInst(ilFn, jumpTo(bJoin));
-    }
-
-    // The exception path. `exc.take` holds the thrown value while the finally
-    // body runs, which is what lets a `return` inside it discard the exception
-    // simply by terminating the block before the re-raise.
     restoreVarStates(stateBefore);
     setCurrentBlock(bHandler);
-    il::ValueId pending = ilFn.valueCount++;
+    const Value pending{ilFn.valueCount++, il::Type::Dynamic};
     il::Instruction take;
     take.op = il::Op::ExcTake;
     take.type = il::Type::Dynamic;
-    take.result = pending;
+    take.result = pending.id;
     emitInst(ilFn, take);
+    enterFinally(bFinally, kThrow, pending, ilFn);
 
+    setCurrentBlock(bFinally);
     if (!lowerFinallyBody(*tryStmt, ilFn)) return false;
-
     if (!currentBlockIsTerminated(ilFn)) {
+        const auto stateAfter = snapshotVarStates();
+        const auto goOnIf = [&](int32_t completion, il::BlockId there) {
+            const il::BlockId other = createBlock(ilFn);
+            emitInst(ilFn, branchOn(emitModeIs(how, static_cast<uint32_t>(completion), ilFn), there, other));
+            return other;
+        };
+        il::BlockId rest = goOnIf(kNormal, bJoin);
+        for (size_t k = 0; k < ways.size(); ++k) {
+            setCurrentBlock(rest);
+            const il::BlockId there = createBlock(ilFn);
+            rest = goOnIf(kLeaving + static_cast<int32_t>(k), there);
+            setCurrentBlock(there);
+            restoreVarStates(stateAfter);
+            const bool ok = ways[k].isJump() ? emitJumpCrossingFinallys(ways[k].target, ways[k].toExit, ilFn)
+                                             : leaveFunction(ways[k], held, ilFn);
+            if (!ok) return false;
+        }
+        setCurrentBlock(rest);
         il::Instruction rethrow;
         rethrow.op = il::Op::Throw;
         rethrow.type = il::Type::Void;
         rethrow.result = il::kNoValue;
-        rethrow.operands = {pending};
+        rethrow.operands = {held.id};
         emitInst(ilFn, rethrow);
     }
 

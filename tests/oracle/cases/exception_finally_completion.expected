@@ -1,0 +1,42 @@
+early 1 f returns 1
+early 1.5 f returns 1.5
+early true f returns true
+early s f returns s
+early null f returns null
+early undefined f returns undefined
+early 7 f returns 7
+ways 0 f:0:10 f:0:20 inner done:0 f:1:10 f:1:20 inner done:1 f:2:10 f:2:20 inner done:2 returns end
+ways 1 f:0:10 inner done:0 f:1:10 inner done:1 f:2:10 inner done:2 returns end
+ways 2 f:0:10 f:1:10 f:2:10 returns end
+ways 3 f:0:10 returns end
+ways 4 f:0:10 returns 10
+ways 5 f:0:10 returns undefined
+ways 6 f:0:10 throws t10
+ways 7 end:0:10 f:0:10 after:0:10 end:0:20 f:0:20 after:0:20 inner done:0 end:1:10 f:1:10 after:1:10 end:1:20 f:1:20 after:1:20 inner done:1 end:2:10 f:2:10 after:2:10 end:2:20 f:2:20 after:2:20 inner done:2 returns end
+through 0 a b caught:first c a b caught:first c returns end
+through 1 a b c returns first
+through 2 a b caught:second c a b caught:second c returns end
+through 3 a b caught:second c a b caught:second c returns end
+through 4 a b c a b c returns end
+through 5 a b c a b c returns end
+through 6 a b c a b c returns end
+through 7 a b c a b c returns end
+through 8 a b caught:first c returns third
+through 9 a b c returns third
+through 10 a b caught:second c returns third
+through 11 a b caught:second c returns third
+through 12 a b c returns third
+through 13 a b c returns third
+through 14 a b c returns third
+through 15 a b c returns third
+nested 0 deep:e0:2 returns e0
+nested 1 in:1 deep:e0:2 throws e1
+nested 2 in:2 deep:e0:2 returns 2
+nested 3 deep:e0:2 returns -2
+nested 4 deep:e0:2 throws e02
+nested 5 deep:e0:2 after:e0 returns end
+closes 0 f closed last returns undefined
+closes 1 f closed last returns 1
+gen next resumed returns held,end,true
+gen return resumed returns held,v,true
+gen throw resumed throws v

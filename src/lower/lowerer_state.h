@@ -70,18 +70,33 @@ enum class CleanupKind {
     DisposeAsync,
 };
 
+// A way out of a function's code that crosses cleanups: a `return`, or a
+// `break` or `continue` to the target at an index of the jump stack.
+struct Leaving {
+    // The `return`; null for a jump, and for a coroutine's return completion.
+    const ast::ReturnStmt* ret = nullptr;
+    size_t target = SIZE_MAX;
+    bool toExit = false;
+
+    bool isJump() const { return target != SIZE_MAX; }
+    // Whether the code that follows the cleanups is the same.
+    bool sameAs(const Leaving& o) const {
+        return target == o.target && toExit == o.toExit && !ret == !o.ret && (!ret || !ret->value == !o.ret->value);
+    }
+};
+
 struct CleanupFrame {
     CleanupKind kind = CleanupKind::Finally;
-    const ast::TryStmt* stmt = nullptr;
     il::ValueId iterRecord = il::kNoValue;
     size_t jumpDepth = 0;
     il::BlockId outerHandler = il::kNoBlock;
     // An iterator close's: the Bool that says the loop walks a plain array by
     // index and opened no record to close (lowerIteratorLoop), or kNoValue.
     il::ValueId noRecordIf = il::kNoValue;
-    // A `finally`'s: the scope its `try` stands in, where its body's names are
-    // looked up whatever the jump that runs it has opened since.
-    size_t scopeDepth = 0;
+    // A `finally`'s: the block its body starts in, which takes how the `try`
+    // completed and with what value, and the ways out that go through it.
+    il::BlockId finallyBlock = il::kNoBlock;
+    std::vector<Leaving> leavings;
 };
 
 // The two immutable-binding forms ECMA-262 creates, told apart by the S that

@@ -303,12 +303,33 @@ bool Lowerer::lowerReturnStmt(const ast::ReturnStmt* retStmt, il::Function& ilFn
         }
 
         // 14.15.3: the try's completion is [return, V] and the finally runs
-        // AFTER V is computed — so the expression is lowered above, then every
-        // enclosing `finally` runs, then the value leaves. A `return` inside
-        // one of them terminates the block first and wins, which is the whole
-        // of "a completion from inside finally overrides the pending one".
-        if (!runCleanups(0, ilFn)) return false;
-        if (currentBlockIsTerminated(ilFn)) return true;
+        // AFTER V is computed.
+        return leaveFunction(Leaving{.ret = retStmt}, val, ilFn);
+    }
+    return leaveFunction(Leaving{.ret = retStmt}, std::nullopt, ilFn);
+}
+
+// The end of a `return` whose expression, if it has one, is evaluated: every
+// enclosing cleanup runs, then `value` leaves. A `finally` on the way takes
+// both over, and the end of its body comes back here with the value it held.
+bool Lowerer::leaveFunction(const Leaving& leaving, std::optional<Value> val, il::Function& ilFn) {
+    if (!runCleanups(0, leaving, val, ilFn)) return false;
+    if (currentBlockIsTerminated(ilFn)) return true;
+    const ast::ReturnStmt* retStmt = leaving.ret;
+    if (!retStmt) {
+        il::Instruction ret;
+        ret.op = il::Op::Ret;
+        ret.type = il::Type::Dynamic;
+        ret.result = il::kNoValue;
+        ret.operands = {val->id};
+        emitInst(ilFn, ret);
+        return true;
+    }
+    if (retStmt->value) {
+        // Held by a `finally`, the value was boxed.
+        if (val->type == il::Type::Dynamic && ilFn.returnType != il::Type::Void) {
+            val = unboxValueIfNeeded(*val, ilFn.returnType, ilFn);
+        }
 
         // 10.2.2 step 10: a derived constructor returns the object it names,
         // its receiver for `undefined`, and raises a TypeError for anything
@@ -324,8 +345,6 @@ bool Lowerer::lowerReturnStmt(const ast::ReturnStmt* retStmt, il::Function& ilFn
         inst.operands = {val->id};
         emitInst(ilFn, inst);
     } else {
-        if (!runCleanups(0, ilFn)) return false;
-        if (currentBlockIsTerminated(ilFn)) return true;
         il::Instruction inst;
         inst.op = il::Op::Ret;
         inst.type = il::Type::Void;
