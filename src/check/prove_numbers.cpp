@@ -12,7 +12,6 @@ namespace {
 
 Word bin(BVOp op, Word a, Word b) { return {a.explorer, a.explorer->context().make_binary(op, a.node, b.node, 64)}; }
 SymBool test(BVOp op, Word a, Word b) { return {a.explorer, a.explorer->context().make_binary(op, a.node, b.node, 1)}; }
-SymBool both(SymBool a, SymBool b) { return {a.explorer, a.explorer->context().make_binary(BVOp::And, a.node, b.node, 1)}; }
 SymBool isnt(SymBool a) { return {a.explorer, a.explorer->context().make_unary(BVOp::Not, a.node, 1)}; }
 
 struct NotShown {

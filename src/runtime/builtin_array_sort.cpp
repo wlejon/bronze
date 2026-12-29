@@ -50,17 +50,6 @@ namespace bronze::runtime {
 
 namespace {
 
-// Element writes through a ROOT, because everything in this file runs between
-// comparator calls that can move the array. `setAt` writes an index that
-// already exists, so it cannot grow the block — but `setElem` is used anyway,
-// through the root, so the invariant is the callee's and not this comment's.
-void setAt(Rooted<Value>& arr, uint32_t i, Value v) {
-    // The plain-Value write roots `v` only on the growth edge, which an index
-    // that exists never takes: a rooted temporary per element was most of
-    // the write-back.
-    arr.get().asObject<ArrayHeader>()->setElem(rtHeap(), i, v);
-}
-
 // ---- the merge engine --------------------------------------------------------
 //
 // three.js sorts its render list with a user comparator every frame — a
