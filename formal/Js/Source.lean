@@ -76,6 +76,10 @@ def sloppyThis : String := "%this"
 /-- Whether that is bound yet, in a constructor that `super()` binds it in -/
 def isBound : String := "%this is bound"
 
+/-- What has the `prototype` of the class `x`. That is neither writable nor configurable (15.7.14, step 16), so it is what it was at first,
+and a compiled function reads it once. -/
+def prototypeName (x : String) : String := "%prototype of " ++ x
+
 /-- 10.2.1.2: what is no object is made one. -/
 def bindsThis : R Expr := steps do
   let given ← eval (.ident "this")
@@ -129,6 +133,7 @@ mutual
 /-- `none` where that has no `?.` around it that could end it -/
 partial def place (strict : Bool) (undef : Option Nat) : Sx → B (Option Ref)
   | .list [.word "member", o, .text key] => return some (.prop (← link strict undef o) key)
+  | .list [.word "prototype-of", .text x] => return some (.prop (← eval (.ident (← named x))) (Str.of "prototype"))
   | .list [.word "index", o, k] => do
     let o ← link strict undef o
     return some (.at_ o (← eval (← expr strict k)))
@@ -407,7 +412,8 @@ partial def expr (strict : Bool) : Sx → R Expr
       else host (.other "super call") (base :: (← args.mapM fun a => do eval (← expr strict a)))
     return bindsMade (.ident isBound) sloppyThis made (.assign isBound (.lit (.bool true)) :: (← its.mapM (expr strict)))
   | .list [.word "class-made", name, base, .text suffix, ctor, .list tables, .list elements, .list its] =>
-    classMade name base suffix ctor tables elements its
+    classMade none name base suffix ctor tables elements its
+  | .list [.word "prototype-of", .text x] => return .seq (.ident (← named x)) (.ident (prototypeName (← named x)))
   | .list [.word "await", e] => return other "await" [← expr strict e]
   | .list [.word "yield", e] => return other "yield" [← expr strict e]
   | .list [.word "async-yield", e] => return asyncYield (other "await" [← expr strict e])      -- 27.5.3.7, 27.6.3.8
@@ -523,8 +529,8 @@ partial def classOf (name base : Sx) (suffix : Str) (ctor its ofClass : Sx) (ele
     | none => whole
 
 /-- The same in a compiled function: the constructor does itself what an object gets of the class, and what the class gets is done here. The
-names of its bindings are those that bronze's own comparison has for them. -/
-partial def classMade (name base : Sx) (suffix : Str) (ctor : Sx) (tables elements its : List Sx) : R Expr := do
+names of its bindings are those that bronze's own comparison has for them. `held` is a variable that gets its `prototype`. -/
+partial def classMade (held : Option String) (name base : Sx) (suffix : Str) (ctor : Sx) (tables elements its : List Sx) : R Expr := do
   let suffix ← named suffix
   let ctorName := "%class.ctor" ++ suffix
   let protoName := "%class.proto" ++ suffix
@@ -555,7 +561,8 @@ partial def classMade (name base : Sx) (suffix : Str) (ctor : Sx) (tables elemen
   let statics := if its.isEmpty then [] else [Expr.scope [(sloppyThis, true)] (inTurn (.init sloppyThis (.ident ctorName) :: its))]
   let inner : Expr := .scope ((ctorName :: protoName :: hidden).map (·, true)) <| inTurn <|
     tables.map (fun x => .init x (plain "private name" [])) ++
-    [.init ctorName made, .init protoName (plain "prototype of the class" [.ident ctorName])] ++ defined.reverse ++ init ++ statics ++ [.ident ctorName]
+    [.init ctorName made, .init protoName (plain "prototype of the class" [.ident ctorName])] ++
+    held.toList.map (.assign · (.ident protoName)) ++ defined.reverse ++ init ++ statics ++ [.ident ctorName]
   let whole ← match base with
     | .word "none" => pure inner
     | b => return .scope scope (holding "%base" (← expr true b) inner)
@@ -622,7 +629,8 @@ partial def pattern (strict : Bool) (into : Into) (d : Nat) (from_ : String) : S
   -- The same in a compiled function. The iterator knows whether it is done: a step of one that is gives nothing, and closing it does nothing. A
   -- short pattern reads the elements of an array, that has them all and is gone through as arrays are, at once.
   | .list (.word "array-record" :: .word reads :: elements) => do
-    let once := reads = "once"
+    let once := reads.startsWith "once"
+    let closes := reads.endsWith "closing"
     let it := s!"%iterator{d}"
     let was := s!"%read{d}"
     let place (i : Nat) : String := s!"%read{d} {i}"
@@ -638,7 +646,7 @@ partial def pattern (strict : Bool) (into : Into) (d : Nat) (from_ : String) : S
       else begins
     let at_ (i : Nat) (e : Expr) : Expr := if once then .cond (.ident was) (.ident (place i)) e else e
     -- An iterator that throws is done, and is not closed (8.6.2, 7.4.8). Closing it does nothing, so that this says so only where nothing but
-    -- its steps is likely to throw: compiled code has no close there.
+    -- its steps is likely to throw: compiled code has no close there, most often. `closing` is the pattern written with one.
     let isName : Sx → Bool
       | .list [.word "name", _] => true
       | _ => false
@@ -649,7 +657,7 @@ partial def pattern (strict : Bool) (into : Into) (d : Nat) (from_ : String) : S
         | _ => true)
       | .list [.word "rest", target] => isName target
       | _ => false
-    let onlySteps := elements.all isPlain
+    let onlySteps := !closes && elements.all isPlain
     let steps_ := s!"%stepping{d}"
     let set (b : Bool) : Expr := .assign steps_ (.lit (.bool b))
     let stepped (e : Expr) : Expr := if onlySteps then .steps [.eval (.seq (set true) e), .eval (set false)] 0 else e
@@ -729,6 +737,10 @@ partial def stmt (strict : Bool) (labels : List String) : Sx → R (List Stmt)
     | "var" => return [.var x none, .block (run ++ [.expr (.assign x (.ident "%out"))])]
     | _ => .error "a statement of another kind"
   | .list [.word "expr", e] => return [.expr (← expr strict e)]
+  -- A class whose name is bound to nothing else, in the function that declares it
+  | .list [.word "let-class", .text x, .list [.word "class-made", name, base, .text suffix, ctor, .list tables, .list elements, .list its]] => do
+    let x ← named x
+    return [.let (prototypeName x) none, .let x (some (← classMade (some (prototypeName x)) name base suffix ctor tables elements its))]
   | .list [.word "let", .text x, e] => return [.let (← named x) (← optional strict e)]
   | .list [.word "var", .text x, e] => return [.var (← named x) (← optional strict e)]
   | .list [.word "const", .text x, e] => return [.const (← named x) (← expr strict e)]

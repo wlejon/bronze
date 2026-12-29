@@ -129,6 +129,7 @@ structure One where
   maker : Option Nat               -- the function that makes it
   extending : Option Bool          -- of a class's constructor, whether that extends another
   fn : R Fn
+  closing : Option (R Fn)          -- the same with its array patterns written the other way (Source.lean), if it has any
   code : R Code
   hints : List Hint
   unmade : List (Nat × Nat × Nat)  -- the functions it makes that compiled code has no object of, and the block and the instruction they are made before
@@ -145,6 +146,17 @@ where
     | .list [.word "var", _, .word "none"] :: rest => go rest
     | .list [.word "expr", .list [.word "binary", .word "=", .list [.word "name", _], .list [.word "function", .nat g]]] :: rest => g :: go rest
     | _ => []
+
+/-- The source with its array patterns written the other way -/
+partial def closingPatterns : Sx → Sx
+  | .list (.word "array-record" :: .word reads :: es) => .list (.word "array-record" :: .word (reads ++ " closing") :: es.map closingPatterns)
+  | .list xs => .list (xs.map closingPatterns)
+  | x => x
+
+partial def hasPatterns : Sx → Bool
+  | .list (.word "array-record" :: _) => true
+  | .list xs => xs.any hasPatterns
+  | _ => false
 
 structure Program where
   bound : Std.HashSet String := {}
@@ -167,8 +179,8 @@ def one (maker : Sx) (kind : String) (source compiled : Sx) (why : Option Str) (
   let hints ← hints.mapM hint
   let extending : Option Bool := if kind = "plain" then none else some (kind == "extending")
   match why with
-  | some why => return ⟨name.shown, top, from_, extending, .error why.shown, .error why.shown, hints, unmade, []⟩
-  | none => return ⟨name.shown, top, from_, extending, function source, code compiled, hints, unmade, firstMade source⟩
+  | some why => return ⟨name.shown, top, from_, extending, .error why.shown, none, .error why.shown, hints, unmade, []⟩
+  | none => return ⟨name.shown, top, from_, extending, function source, if hasPatterns source then some (function (closingPatterns source)) else none, code compiled, hints, unmade, firstMade source⟩
 
 def Program.add (p : Program) : Sx → R Program
   | .list [.word "module", .nat n] => .ok { p with slots := n }
@@ -227,6 +239,7 @@ def operator? : String → Option BinOp
 
 /-- What a compiled function's instructions are read with: the function, and values that it has here besides its own -/
 structure With where
+  exact : Bool             -- a call by a name was written with each argument it has
   program : Program
   self : Nat
   one : One
@@ -295,7 +308,7 @@ def With.computed (w : With) (r : Raw) : R (Option (String × Nat × Nat × Nat)
 /-- What a function is given by a call by its name, without what is there only for the parameters that the call has nothing for: the function
 has no `arguments` to tell -/
 def With.passed (w : With) (args : List Nat) : List Nat :=
-  (args.reverse.dropWhile w.isBlank).reverse
+  if w.exact then args else (args.reverse.dropWhile w.isBlank).reverse
 
 /-- What is in an array that is made only to be the rest of what a function is given by a call by its name: here the call is given that -/
 def With.restOf (w : With) (a : Nat) : Option (List Nat) :=
@@ -628,13 +641,18 @@ partial def With.scopeOf (w : With) (g : Nat) (deep : Nat := 0) : List Il.Ins ×
     inner.getD ([.const w.free' .undef], w.free')
 
 /-- What there is before an instruction besides: the functions made there that compiled code has no object of -/
-def With.before (w : With) (code : List Raw) (block i : Nat) : List Il.Ins := w.one.unmade.flatMap fun (g, b, at_) =>
-  if b ≠ block then [] else
-  let (is, e) := w.scopeOf g
-  -- A declaration's function is made before what does nothing yet.
-  let quiet (r : Raw) : Bool := r.result ≠ some e && (r.op.startsWith "const." || r.op = "box" || r.op = "global.get")
-  let at_ := if w.one.first.contains g then at_ - ((code.take at_).reverse.takeWhile quiet).length else at_
-  if at_ = i then is ++ w.makes w.held g e else []
+def With.before (w : With) (code : List Raw) (block i : Nat) : List Il.Ins :=
+  let order (g : Nat) : Nat := (w.one.first.idxOf? g).getD w.one.first.length
+  (w.one.unmade.mergeSort fun x y => order x.1 ≤ order y.1).flatMap fun (g, b, at_) =>
+    if b ≠ block then [] else
+    let (is, e) := w.scopeOf g
+    -- A declaration's function is made before anything is done: as soon as there is the scope it is made in, and those declared before it are made.
+    let from_ := match is with
+      | .envUp _ e _ :: _ => e
+      | _ => e
+    let waitsFor (r : Raw) : Bool := r.result = some from_ || r.result = some w.own || (r.op = "create.func" && order r.slot < order g)
+    let at_ := if w.one.first.contains g then at_ - ((code.take at_).reverse.takeWhile (!waitsFor ·)).length else at_
+    if at_ = i then is ++ w.makes w.held g e else []
 
 /-- Whether something new is given to nothing before the call of a method. bronze has the look-up of the method and the call in one
 instruction, and makes what the call is given before that; here it is made between the two. Nothing can tell, as nothing has it before. -/
@@ -645,6 +663,8 @@ def waits (r : Raw) : List Raw → Bool
     | some d =>
       if q.args.contains d then
         (q.op = "method.call" && q.args.head? ≠ some d) ||
+        -- It is kept in a scope first, that nothing else has yet.
+        (q.op = "env.set" && q.args.drop 1 = [d] && r.op = "create.func" && r.args.head? = q.args.head? && waits r rest) ||
         (["method.def.computed", "accessor.def.computed"].contains q.op && !(q.args.take 2).contains d) || waits q rest
       else (q.isConst || q.isNew || q.op = "env.get" || q.op = "module.env.get") && waits r rest
 
@@ -710,16 +730,17 @@ def With.block (w : With) (k : Nat) (start : List Il.Ins) (b : RawBlock) : R Il.
   let (body, last) ← go 0 start.toArray [] [] b.code
   return ⟨b.params, body, last, b.handler⟩
 
-/-- A function of the program, and what it was compiled to -/
-def Program.pair (p : Program) (i : Nat) : R (Fn × Il.Func) := do
+/-- A function of the program, and what it was compiled to. Two things are read in either of two ways, which say the same: whether an array
+pattern says that it closes an iterator that threw, and whether an `undefined` that ends a call by a name is one the call was written with. -/
+def Program.pair (p : Program) (i : Nat) (closing exact : Bool := false) : R (Fn × Il.Func) := do
   let some o := p.ones[i]? | throw "no function"
-  let f ← o.fn
+  let f ← if closing then o.closing.getD o.fn else o.fn
   let c ← o.code
   let n := c.values
   let kept := (p.kept.getD i []).length
   let module := if o.top then c.all.findSome? fun r => if r.op = "module.env.set" then r.args.head? else none else none
   let own := if o.top then module.getD (n + 2) else if kept = 0 then n + 1 else n + 2
-  let w : With := { program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given := n + 1, own, free := n + 3, free' := n + 4, held := n + 5 }
+  let w : With := { exact, program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given := n + 1, own, free := n + 3, free' := n + 4, held := n + 5 }
   let start : List Il.Ins :=
     if o.top then (if module.isSome then [] else [.const w.free .undef, .envCreate own w.free kept])
     else if kept = 0 then [] else [.envCreate own w.given kept]
@@ -727,5 +748,16 @@ def Program.pair (p : Program) (i : Nat) : R (Fn × Il.Func) := do
   let params := (List.range c.params).drop (if c.scope then 1 else 0)
   return (f, ⟨c.this, w.env :: w.given :: params, if c.all.any w.isClass then 3 * n + 6 else if c.all.any (·.op = "global.get") then 2 * n + 6 else n + 6,
     blocks.toArray⟩)
+
+/-- The ways to read it (`closing`, `exact`), those that differ -/
+def Program.readings (p : Program) (i : Nat) : List (Bool × Bool) :=
+  match p.ones[i]? with
+  | none => []
+  | some o =>
+    let blankEnds := match o.code with
+      | .error _ => false
+      | .ok c => c.all.any fun r => r.op = "call.direct" && r.args.getLast?.any fun a => c.all.any fun q => q.op = "const.undefined" && q.result = some a
+    [(false, false), (true, false), (false, true), (true, true)].filter fun (closing, exact) =>
+      (!closing || o.closing.isSome) && (!exact || blankEnds)
 
 end Js.Read

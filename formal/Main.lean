@@ -51,8 +51,8 @@ def spoilt (f : Il.Func) : List (String × Il.Func) :=
       | .br c yes no => [(s!"block {b}: the ways changed about", on { block with last := .br c no yes })]
       | _ => []
 
-def judge (spoil : Bool) (p : Read.Program) (spec : Std.HashMap Nat Around) (i : Nat) : Verdict :=
-  match p.pair i, spec[i]? with
+def judged (spoil : Bool) (p : Read.Program) (spec : Std.HashMap Nat Around) (i : Nat) (closing exact : Bool) : Verdict :=
+  match p.pair i closing exact, spec[i]? with
   | .error why, _ => .notCovered why
   | .ok _, none => .notCovered "no function"
   | .ok (f, il), some s =>
@@ -66,6 +66,18 @@ def judge (spoil : Bool) (p : Read.Program) (spec : Std.HashMap Nat Around) (i :
         | .ok () => some what
         | .error _ => none)
     | .error why => .notShown why
+
+/-- By the first of the ways to read it that it is shown in, or else by the first of them all -/
+def judge (spoil : Bool) (p : Read.Program) (spec : Std.HashMap Nat Around) (i : Nat) : Verdict :=
+  let first := judged spoil p spec i false false
+  let rec go : List (Bool × Bool) → Verdict
+    | [] => first
+    | (closing, exact) :: rest => match judged spoil p spec i closing exact with
+      | .notShown _ => go rest
+      | v => v
+  match first with
+  | .notShown _ => go ((p.readings i).drop 1)
+  | v => v
 
 structure Judged where
   program : Nat

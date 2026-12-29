@@ -575,14 +575,14 @@ def search (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around) (
   let c := beginning f il s
   let first : Row := { key := keyOf c, block := 0, conf := c }
   match (fill spec f.strict il at_ merge).run { table := #[first], todo := [0], left := steps } with
-  | (.ok (), s) => .ok ⟨s.table.map (·.conf), policy f.strict il at_ merge s.table, 1000000⟩
+  | (.ok (), s) => .ok ⟨s.table.map (·.conf), policy f.strict il at_ merge s.table, 10000000⟩
   | (.error why, _) => .error why
 
 /-- Whether the function is accepted, with a table found for it -/
 def shownSame (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around) : Except String Unit := do
   let tries := match search spec f il s false 4000 with
     | .ok t => .ok t
-    | .error first => match search spec f il s true 60000 with
+    | .error first => match search spec f il s true 1000000 with
       | .ok t => .ok t
       | .error why => .error (if first = "too many ways through it" then why else first)
   let t ← tries

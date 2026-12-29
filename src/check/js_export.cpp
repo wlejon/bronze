@@ -3,6 +3,7 @@
 #include "check/js_comparison.h"
 #include "check/js_loops_back.h"
 #include "check/js_steps_descriptors.h"
+#include "ast/assigned.h"
 #include "check/prove_js_il_find.h"
 #include "lex/lexer.h"
 #include "parse/parser.h"
@@ -115,6 +116,7 @@ public:
 private:
     std::string functionWith(const std::vector<ast::Param>& params, const std::vector<ast::StmtPtr>& body, bool strict, const std::string& first) {
         strict_ = strict;
+        rebound_ = ast::getDeeplyReboundNames(body);
         const std::string in = parameters(params);
         const std::string its = list(body, true);
         const std::string out = std::string(strict ? "(strict " : "(sloppy ") + (constructs_ ? "derived " : usesThis_ && !isArrow_ ? "this " : "none ") + in + " " + its + " " + first + "))";
@@ -370,11 +372,16 @@ private:
     // strict code has so (B.3.2).
     std::string list(const std::vector<ast::StmtPtr>& body, bool isBody = false) {
         std::string first, out;
+        const std::set<std::string> around = classes_;
+        for (const ast::StmtPtr& s : body) {
+            const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get());
+            if (c && !functions_ && !rebound_.contains(c->name)) classes_.insert(c->name);
+        }
         for (const ast::StmtPtr& s : body) {
             const auto* f = dynamic_cast<const ast::FunctionDecl*>(s.get());
             if (!f) {
                 if (const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get())) {
-                    out += "(let " + text(c->name) + " " + classOf(*c, c->name, c->superClass.get(), c->superName, c->homeSuffix, c->methods, c->name) + ") ";
+                    out += (classes_.contains(c->name) ? "(let-class " : "(let ") + text(c->name) + " " + classOf(*c, c->name, c->superClass.get(), c->superName, c->homeSuffix, c->methods, c->name) + ") ";
                 } else if (s) {
                     out += statement(*s) + " ";
                 }
@@ -386,6 +393,7 @@ private:
             const std::string x = name(f->name);
             first += isBody ? "(var " + x + " none) (expr (binary = (name " + x + ") " + fn + ")) " : "(let " + x + " " + fn + ") ";
         }
+        classes_ = around;
         return "(" + first + out + ")";
     }
     std::string optional(const ast::ExprPtr& e) { return e ? value(*e) : "none"; }
@@ -504,7 +512,7 @@ private:
             if (!p.computed() && !p.shorthand && p.key == "__proto__") out += "(proto " + value(*p.value) + ") ";
             else if (!p.computed()) out += "(is " + text(p.key) + " " + named(*p.value, p.key) + ") ";
             else if (written) out += "(is " + text(written->value) + " " + named(*p.value, written->value) + ") ";
-            else out += (functions_ && isUnnamed(*p.value) ? "(method computed " : "(computed ") + value(*p.keyExpr) + " " + value(*p.value) + ") ";
+            else out += (isUnnamed(*p.value) ? "(method computed " : "(computed ") + value(*p.keyExpr) + " " + value(*p.value) + ") ";
         }
         return out + "))";
     }
@@ -590,6 +598,9 @@ private:
                 return "(arguments-length)";
             }
             if (m->isPrivate) return (m->optional ? "(maybe-private " : "(private ") + before(*m->object) + " " + text(m->property) + ")";
+            if (const auto* of = dynamic_cast<const ast::Ident*>(m->object.get()); of && !m->optional && m->property == "prototype" && classes_.contains(of->name)) {
+                return "(prototype-of " + text(of->name) + ")";
+            }
             return (m->optional ? "(maybe-member " : "(member ") + before(*m->object) + " " + text(m->property) + ")";
         }
         if (const auto* m = dynamic_cast<const ast::IndexAccess*>(&e)) {
@@ -673,6 +684,8 @@ private:
     const std::vector<ast::ClassMethod>* constructs_ = nullptr;  // the class it is the constructor of, if that extends another
     bool strict_ = false;
     bool usesArguments_ = false;
+    std::unordered_set<std::string> rebound_;        // of one that is compiled: every name that is bound to more than one value in it, or twice
+    std::set<std::string> classes_;                  // the classes declared around what is written, in the same function, that are not
     // It is compiled to one that may be given how many `arguments` there are instead of them, and has this many parameters for them.
     const std::optional<size_t> givenCount_;
     bool inAsync_ = false;
