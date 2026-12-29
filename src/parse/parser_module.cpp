@@ -111,24 +111,19 @@ ExprPtr Parser::parseImportCallTail(Span kw) {
     node->specifier = parseAssign();
     if (!node->specifier) return nullptr;
     if (match(TokenKind::Comma) && !check(TokenKind::RParen)) {
-        const Span at = peek().span;
-        auto options = parseAssign();
-        if (!options) return nullptr;
-        // Which file an import() reads is decided when the program is built,
-        // so what it is read as has to be written out.
+        node->options = parseAssign();
+        if (!node->options) return nullptr;
+        // Which file an import() reads may be decided when the program is
+        // built, where what it is read as is written out.
         const auto valueOf = [](const Expr* e, std::string_view key) -> const Expr* {
             const auto* obj = ast::exactAs<const ObjectLit*>(e);
             if (!obj || obj->props.size() != 1 || obj->props[0].key != key) return nullptr;
             return obj->props[0].value.get();
         };
-        const Expr* with = valueOf(options.get(), "with");
-        const auto* type = ast::exactAs<const StringLit*>(valueOf(with, "type"));
-        if (!type) {
-            diags_.error(at, "unsupported construct: import() options other than a literal "
-                             "'{ with: { type: \"...\" } }'");
-            return nullptr;
+        const Expr* with = valueOf(node->options.get(), "with");
+        if (const auto* type = ast::exactAs<const StringLit*>(valueOf(with, "type"))) {
+            node->attributeType = type->value;
         }
-        node->attributeType = type->value;
         match(TokenKind::Comma);
     }
     if (!expect(TokenKind::RParen, "')' after dynamic import specifier")) return nullptr;

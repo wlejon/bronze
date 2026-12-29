@@ -184,10 +184,6 @@ bool Linker::collectExports(ModuleFile& file) {
         if (exp->hasFrom) {
             const uint16_t target = file.deps.at(edgeKey(exp->fromSpecifier, exp->attributeType));
             for (const auto& spec : exp->specifiers) {
-                // A re-exported type binds no value; linkTypes exported it.
-                if (!info_[target].exports.count(spec.local) && exportsType(target, spec.local)) {
-                    continue;
-                }
                 ExportEntry entry;
                 entry.indirect = true;
                 entry.targetModule = target;
@@ -209,9 +205,6 @@ bool Linker::collectExports(ModuleFile& file) {
                 // what keeps it live through two hops.
                 if (imported->second.isNamespace) {
                     entry.localName = spec.local;
-                } else if (!info_[imported->second.module].exports.count(imported->second.exportName) &&
-                           exportsType(imported->second.module, imported->second.exportName)) {
-                    continue;
                 } else {
                     entry.indirect = true;
                     entry.targetModule = imported->second.module;
@@ -237,70 +230,107 @@ bool Linker::expandStarExports(ModuleFile& file, bool& changed) {
     for (const auto* exp : file.exports) {
         if (!exp->isStar || !exp->starAlias.empty()) continue;
         const uint16_t target = file.deps.at(edgeKey(exp->fromSpecifier, exp->attributeType));
-        // 16.2.3.7: `export *` does not re-export `default`. The target's
-        // table may still be GROWING — a cycle can put a star edge between two
-        // modules that each star from the other — so the caller runs this to a
-        // fixpoint and a pass that copies a name into place is enough.
-        //
-        // Iterating `exportOrder` by index: expanding into a module that stars
-        // back can append to the very vector being walked.
+        // 16.2.1.7.2.1: `export *` does not re-export `default`, and an
+        // explicit export wins over a starred one. The target's table may still
+        // be growing (a cycle of stars), so the caller runs this to a fixpoint;
+        // by index, as a module that stars itself appends to what is walked.
         for (size_t i = 0; i < info_[target].exportOrder.size(); ++i) {
             const std::string name = info_[target].exportOrder[i];
             if (name == "default") continue;
             auto existing = mi.exports.find(name);
-            if (existing != mi.exports.end()) {
-                if (!existing->second.fromStar) continue;  // an explicit export wins
-                // Two stars offering one name. ECMA-262 makes the name
-                // ambiguous and therefore absent, which is a silent hole; two
-                // stars naming the SAME definition is legal and harmless.
-                uint16_t aMod = 0, bMod = 0;
-                std::string aLocal, bLocal;
-                const bool a = resolveExport(existing->second.targetModule,
-                                             existing->second.targetName, exp->span, nullptr, aMod,
-                                             aLocal);
-                const bool b = resolveExport(target, name, exp->span, nullptr, bMod, bLocal);
-                if (a && b && aMod == bMod && aLocal == bLocal) continue;
-                diags_.error(exp->span, "ambiguous export '" + name + "' in " + file.displayName +
-                                            ": two 'export * from' sources provide it");
-                return false;
+            if (existing == mi.exports.end()) {
+                ExportEntry entry;
+                entry.indirect = true;
+                entry.fromStar = true;
+                entry.span = exp->span;
+                if (!addExport(file, name, std::move(entry))) return false;
+                existing = mi.exports.find(name);
+            } else if (!existing->second.fromStar) {
+                continue;
             }
-            ExportEntry entry;
-            entry.indirect = true;
-            entry.targetModule = target;
-            entry.targetName = name;
-            entry.fromStar = true;
-            entry.span = exp->span;
-            if (!addExport(file, name, std::move(entry))) return false;
+            auto& from = existing->second.starFrom;
+            if (std::find(from.begin(), from.end(), target) != from.end()) continue;
+            from.push_back(target);
             changed = true;
         }
     }
     return true;
 }
 
+void Linker::dropUnresolvedExports(ModuleFile& file) {
+    ModuleInfo& mi = info_[file.id];
+    std::erase_if(mi.exportOrder, [&](const std::string& name) {
+        const ExportEntry& entry = mi.exports.at(name);
+        if (!entry.fromStar && !(entry.indirect && exportsType(entry.targetModule, entry.targetName))) return false;
+        std::set<std::pair<uint16_t, std::string>> seen;
+        return resolve(file.id, name, seen).kind != ResolvedExport::Kind::Found;
+    });
+}
+
+Linker::ResolvedExport Linker::resolve(uint16_t moduleId, const std::string& name,
+                                       std::set<std::pair<uint16_t, std::string>>& seen) const {
+    using Kind = ResolvedExport::Kind;
+    if (!seen.emplace(moduleId, name).second) return {Kind::None, moduleId, name};
+    const auto it = info_[moduleId].exports.find(name);
+    if (it == info_[moduleId].exports.end()) return {Kind::None, moduleId, name};
+    const ExportEntry& entry = it->second;
+    if (!entry.indirect) return {Kind::Found, moduleId, entry.localName};
+    if (!entry.fromStar) return resolve(entry.targetModule, entry.targetName, seen);
+
+    // The module a local holds the namespace of, or none: two files' names for
+    // one module's namespace are one binding.
+    const auto namespaceOf = [this](const ResolvedExport& r) -> int {
+        for (const auto& ns : info_[r.module].namespaceLocals) {
+            if (ns.first == r.name) return ns.second;
+        }
+        return -1;
+    };
+    ResolvedExport found{Kind::None, moduleId, name};
+    for (const uint16_t target : entry.starFrom) {
+        ResolvedExport next = resolve(target, name, seen);
+        if (next.kind == Kind::Ambiguous) return next;
+        if (next.kind == Kind::None) continue;
+        if (found.kind == Kind::None) {
+            found = std::move(next);
+            continue;
+        }
+        if (next.module == found.module && next.name == found.name) continue;
+        if (const int ns = namespaceOf(found); ns >= 0 && ns == namespaceOf(next)) continue;
+        return {Kind::Ambiguous, moduleId, name};
+    }
+    return found;
+}
+
 bool Linker::resolveExport(uint16_t moduleId, const std::string& name, Span span,
                            DiagnosticSink* report, uint16_t& outModule, std::string& outLocal) {
-    uint16_t current = moduleId;
-    std::string want = name;
-    for (int hop = 0; hop < 64; ++hop) {
-        const ModuleInfo& mi = info_[current];
-        auto it = mi.exports.find(want);
-        if (it == mi.exports.end()) {
-            if (report) {
-                report->error(span, "module " + graph_.modules[current]->displayName +
-                                        " has no export named '" + want + "'");
-            }
-            return false;
-        }
-        if (!it->second.indirect) {
-            outModule = current;
-            outLocal = it->second.localName;
-            return true;
-        }
-        current = it->second.targetModule;
-        want = it->second.targetName;
+    std::set<std::pair<uint16_t, std::string>> seen;
+    ResolvedExport r = resolve(moduleId, name, seen);
+    if (r.kind == ResolvedExport::Kind::Found) {
+        outModule = r.module;
+        outLocal = std::move(r.name);
+        return true;
     }
-    if (report) report->error(span, "export chain for '" + name + "' is too deep to resolve");
+    if (!report) return false;
+    const std::string& where = graph_.modules[r.module]->displayName;
+    report->error(span, r.kind == ResolvedExport::Kind::Ambiguous
+                            ? "ambiguous export '" + r.name + "' in " + where +
+                                  ": two 'export * from' sources provide it"
+                            : "module " + where + " has no export named '" + r.name + "'");
     return false;
+}
+
+void Linker::findEntryNamesUsedElsewhere() {
+    const ModuleInfo& entry = info_[0];
+    if (graph_.evaluationOrder.size() == 1 || entry.localNames.empty()) return;
+    for (const uint16_t id : graph_.evaluationOrder) {
+        const ModuleFile& file = *graph_.modules[id];
+        if (id == 0 || file.isExternal) continue;
+        for (const std::string& name : ast::getReferencedNames(file.ast->body)) {
+            if (!entry.localNames.count(name)) continue;
+            if (info_[id].localNames.count(name) || info_[id].imports.count(name)) continue;
+            entryRenamed_.insert(name);
+        }
+    }
 }
 
 bool Linker::buildRenames(ModuleFile& file) {

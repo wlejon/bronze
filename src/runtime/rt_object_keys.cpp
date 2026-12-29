@@ -222,20 +222,16 @@ uint64_t bronze_object_keys(uint64_t objBits) {
         return out.get().rawBits();
     }
     // A module namespace: 10.4.6.2's export names, SORTED by code unit, and
-    // every one of them enumerable (10.4.6.5), so `Object.keys` and
-    // `getOwnPropertyNames` report the same list. The sort happened once at
-    // construction — this only copies it out, which is what makes the order a
-    // function of the export names rather than of any table walked here.
+    // every one of them enumerable (10.4.6.5). Finding that out is a
+    // [[GetOwnProperty]] of each, which reads the binding: the ReferenceError of
+    // one still uninitialized is this operation's.
     if (hdr->flags == ModuleNamespaceHeader::kFlags) {
         Rooted<Value> src{objVal};
-        const std::vector<StringHeader*> names = rtModuleNamespaceKeys(src.get());
-        Rooted<Value> out{Value(bronze_create_array(static_cast<uint32_t>(names.size())))};
-        uint32_t at = 0;
-        for (StringHeader* name : names) {
-            Rooted<Value> key{rtKeyAsValue(name)};
-            out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
+        for (StringHeader* name : rtModuleNamespaceKeys(src.get())) {
+            Value read;
+            rtModuleNamespaceGet(src.get(), name, read);
         }
-        return out.get().rawBits();
+        return rtModuleNamespaceKeyArray(src.get()).rawBits();
     }
     // A function's own keys are `length`, `name` and `prototype` — every one of
     // them non-enumerable (10.2.4, 20.2.4) — plus the statics it was assigned,

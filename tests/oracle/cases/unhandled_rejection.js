@@ -9,8 +9,8 @@
 // pinnable byte-for-byte.
 //
 // So the expectation below is the claim that MATTERS and cannot be made any
-// other way: a dropped rejection does not stop the program, does not stop the
-// queue, and does not change the exit status. Every line after the two dropped
+// other way: a dropped rejection does not stop the program and does not stop
+// the queue. Every line after the two dropped
 // rejections is there because the drain kept going.
 //
 // Every line was derived BY HAND from ECMA-262 before bronze was run on this

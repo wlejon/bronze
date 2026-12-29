@@ -343,6 +343,8 @@ BRONZE_EMBED_API void unloadModule(ModuleHandle module);
 // declared with `let`, `const` and `class` (runtime/script_scope.h) goes too.
 BRONZE_EMBED_API void clearModuleRegistry();
 BRONZE_EMBED_API bool invalidateModuleRegistryEntry(const std::string& path);
+// The entry of a module that has run; false for one still running, or waiting
+// at a top-level `await`.
 BRONZE_EMBED_API bool lookupModuleRegistryEntry(const std::string& path, Value& out);
 
 // The same, where the entry is an ES module's namespace: what an `import * as`
@@ -496,6 +498,10 @@ BRONZE_EMBED_API CompiledBodyStats getCompiledBodyStats();
 // (the GC contract above). It is safe to call with an empty queue, and
 // safe to call from a stack with no bronze frame on it.
 BRONZE_EMBED_API void drainMicrotasks();
+
+// Whether a drain on this thread has reported a rejection nothing handled: the
+// program it is of exits 1.
+BRONZE_EMBED_API bool rejectionReported();
 
 // Is there anything queued, a job or an atCheckpoint() call? For a host that
 // wants to know whether a frame's work actually finished — and for a shutdown

@@ -146,6 +146,7 @@ public:
     }
     void visit(const ast::DynamicImportExpr& n) override {
         if (n.specifier) n.specifier->accept(*this);
+        if (n.options) n.options->accept(*this);
     }
     void visit(const ast::DestructuringAssign& n) override {
         visitPattern(n.pattern.get(), /*declareInCurrentScope=*/false, /*isConst=*/false);

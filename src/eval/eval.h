@@ -105,6 +105,12 @@ struct EvalOptions {
     // src>`. Never for a driver script or inline script text.
     bool publishEntry = false;
     std::vector<std::string> externalModules = {};
+    std::vector<std::string> runningModules = {};  // captured with them (modules::ModuleOptions::runningModules)
+    // With moduleRegistry: an `import()` is answered as the program runs
+    // (modules::ModuleOptions::importsAtRun), by the hook that
+    // installDefaultDynamicHooks installs, which `madeByImport` is for.
+    bool importsAtRun = false;
+    bool madeByImport = false;
     // Compile once for every thread that runs the same program. A tiered
     // program's writable module data is per thread (bronze_module_instance),
     // so one compiled program can run on any number of threads, each run

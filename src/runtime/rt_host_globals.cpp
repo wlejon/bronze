@@ -374,7 +374,13 @@ static thread_local DynamicImportHost g_dynamicImportHost;
 
 void rtSetDynamicImportHost(DynamicImportHost host) { g_dynamicImportHost = std::move(host); }
 
-const DynamicImportHost& rtDynamicImportHost() { return g_dynamicImportHost; }
+static DynamicImportHost g_defaultDynamicImportHost;
+
+void rtSetDefaultDynamicImportHost(DynamicImportHost host) { g_defaultDynamicImportHost = std::move(host); }
+
+const DynamicImportHost& rtDynamicImportHost() {
+    return g_dynamicImportHost ? g_dynamicImportHost : g_defaultDynamicImportHost;
+}
 
 static thread_local ModuleResolveHost g_moduleResolveHost;
 

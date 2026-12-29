@@ -189,5 +189,5 @@ int main(int argc, char** argv) {
     // heap their shapes name is still live (runtime/ic_harvest.h). Nothing
     // to do otherwise.
     bronze::embed::writeInlineCacheHarvests();
-    return 0;
+    return bronze::embed::rejectionReported() ? 1 : 0;
 }

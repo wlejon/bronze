@@ -65,13 +65,8 @@ ast::StmtPtr Linker::synthesizeNamespace(uint16_t owner, const std::string& loca
         renames[placeholder] = canonicalName(defModule, defLocal);
         // The key is a string literal, not an identifier: an export name may
         // be a reserved word, and `get default()` does not parse.
-        std::string quoted;
-        for (char c : name) {
-            if (c == '\\' || c == '"') quoted += '\\';
-            quoted += c;
-        }
         if (slot > 1) src += ",";
-        src += " get \"" + quoted + "\"() { return " + placeholder + "; }";
+        src += " get " + jsStringLiteral(name) + "() { return " + placeholder + "; }";
     }
     src += " };\n";
 
@@ -223,8 +218,11 @@ bool Linker::synthesizeExternalBindings(uint16_t id, std::vector<ast::StmtPtr>& 
     const std::string nsPlaceholder = "bz_ext_" + std::to_string(syntheticCounter_++);
     renames[nsPlaceholder] = canonicalName(id, syntheticLocal("ext"));
 
-    std::string src = "const " + nsPlaceholder + " = __bronze_module_lookup(\"" +
-                      quoteForJs(graph_.modules[id]->displayName) + "\");\n";
+    const std::string path = "(\"" + quoteForJs(graph_.modules[id]->displayName) + "\")";
+    std::string src = "const " + nsPlaceholder + " = __bronze_module_lookup" + path + ";\n";
+    // One waiting at a top-level `await` is waited for (16.2.1.6.1.3.1 step
+    // 12.d.v).
+    if (graph_.modules[id]->isRunning) src = "await __bronze_module_ready" + path + ";\n" + src;
     size_t slot = 0;
     // One local exported under two names (`export { y, y as alsoY }`) is one
     // binding, declared once.
@@ -233,7 +231,7 @@ bool Linker::synthesizeExternalBindings(uint16_t id, std::vector<ast::StmtPtr>& 
         uint16_t defModule = 0;
         std::string defLocal;
         if (!resolveExport(id, name, Span{}, &diags_, defModule, defLocal)) return false;
-        if (defModule != id) continue;
+        if (defModule != id || graph_.modules[id]->isRunning) continue;
         if (!bound.insert(defLocal).second) continue;
         const std::string placeholder = nsPlaceholder + "_v" + std::to_string(slot++);
         renames[placeholder] = canonicalName(defModule, defLocal);
@@ -285,9 +283,14 @@ bool Linker::synthesizePublish(uint16_t id, std::vector<ast::StmtPtr>& out) {
     std::map<std::string, std::string> renames{{placeholder, moduleNamespaceName(id)}};
     const std::string src = "__bronze_module_publish(\"" +
                             quoteForJs(graph_.modules[id]->displayName) + "\", " + placeholder +
-                            ");\n";
+                            ", \"" + quoteForJs(graph_.unit) + "\");\n";
     return emitSynthesized(graph_.modules[id]->displayName + " (module registry publish)", src,
                            renames, out);
+}
+
+bool Linker::synthesizeRan(uint16_t id, std::vector<ast::StmtPtr>& out) {
+    const std::string src = "__bronze_module_ran(\"" + quoteForJs(graph_.modules[id]->displayName) + "\");\n";
+    return emitSynthesized(graph_.modules[id]->displayName + " (module registry ran)", src, {}, out);
 }
 
 // An `import()` of a module the graph holds, as the rename meets it (graph.h
@@ -308,6 +311,7 @@ ast::ExprPtr Linker::rewriteDynamicImport(uint16_t id, ast::DynamicImportExpr& d
         n->name = name;
         return n;
     };
+    if (di.options && di.attributeType.empty()) return nullptr;
     if (const auto* str = ast::exactAs<const ast::StringLit*>(di.specifier.get())) {
         auto it = file.deps.find(edgeKey(str->value, di.attributeType));
         if (it == file.deps.end()) return nullptr;
@@ -513,6 +517,8 @@ bool Linker::run(ast::Module& out) {
             if (!expandStarExports(*graph_.modules[id], changed)) return false;
         }
     }
+    for (const uint16_t id : graph_.evaluationOrder) dropUnresolvedExports(*graph_.modules[id]);
+    findEntryNamesUsedElsewhere();
     // 16.2.1.6.4 step 1: a name a module says it re-exports has to exist. A
     // star's are the target's own.
     for (const uint16_t id : graph_.evaluationOrder) {
@@ -562,7 +568,7 @@ bool Linker::run(ast::Module& out) {
         if (!graph_.modules[id]->isExternal) continue;
         const std::string ns = canonicalName(id, syntheticLocal("ext"));
         // A WebAssembly file's globals change with no assignment to see.
-        const auto fixed = isWasmFile(graph_.modules[id]->path)
+        const auto fixed = isWasmFile(graph_.modules[id]->path) || graph_.modules[id]->isRunning
                                ? std::unordered_set<std::string>{}
                                : fixedBindings(graph_.modules[id]->ast->body);
         for (const auto& name : info_[id].exportOrder) {
@@ -582,8 +588,7 @@ bool Linker::run(ast::Module& out) {
         // Every import binding this file has, namespace locals included: each
         // is an immutable view of another module's slot, and the rename has
         // just made it literally that slot, so an assignment through one is
-        // refused rather than silently stored (graph.h says why, and why a
-        // property write through a namespace is NOT the same question).
+        // made to `kImportWritten` instead (graph.h).
         std::map<std::string, std::string> importedBindings;
         for (const auto& entry : mi.imports) {
             importedBindings[entry.first] = graph_.modules[entry.second.module]->displayName;
@@ -611,9 +616,14 @@ bool Linker::run(ast::Module& out) {
         };
         if (!skipRename &&
             !renameModuleScope(file.ast->body, mi.renames, id, importedBindings, diags_,
-                               &liveReads_, &dynImports, file.commonjs ? &requires_ : nullptr)) {
+                               &liveReads_, &dynImports, file.commonjs ? &requires_ : nullptr,
+                               &importWritten_)) {
             return false;
         }
+    }
+    if (importWritten_ && !emitSynthesized("(assigned imports)", "const bz_import = undefined;\n",
+                                           {{"bz_import", kImportWritten}}, out.body)) {
+        return false;
     }
 
     // The merge below produces exactly one top level: N files' statements
@@ -700,19 +710,23 @@ bool Linker::run(ast::Module& out) {
             if (!synthesizePicker(id, picker, out.body)) return false;
         }
         if (file.commonjs && !declareRequired(id, out.body)) return false;
+        // Published before its statements run, as a module that imports it back
+        // binds it, and marked when they have. The entry (id 0) only when the
+        // host said it is a module file (`publishEntry`): otherwise it is the
+        // program being run, not an instance another unit imports.
+        const bool publish = graph_.publishModules && (id != 0 || graph_.publishEntry);
+        if (publish && !file.commonjs && !synthesizePublish(id, out.body)) return false;
         for (auto& stmt : file.ast->body) {
             if (ast::exactAs<const ast::ImportDecl*>(stmt.get())) continue;
             if (ast::exactAs<const ast::ExportNamesDecl*>(stmt.get())) continue;
             out.body.push_back(std::move(stmt));
         }
-        // AFTER the statements, because what is published is the module's
-        // state once its top level has run. The entry (id 0) only when the
-        // host said it is a module file (`publishEntry`): otherwise it is the
-        // program being run, not an instance another unit imports.
-        if (graph_.publishModules && (id != 0 || graph_.publishEntry) &&
-            !(file.commonjs && file.commonjs->published)) {
-            const bool ran = !file.commonjs || file.commonjs->evaluated;
-            if (!(ran ? synthesizePublish(id, out.body) : synthesizeCommonJsPublish(id, out.body))) {
+        if (publish && !file.commonjs && !synthesizeRan(id, out.body)) return false;
+        // A CommonJS file's exports are what running it left.
+        if (publish && file.commonjs && !file.commonjs->published) {
+            const bool ran = file.commonjs->evaluated;
+            if (!(ran ? synthesizePublish(id, out.body) && synthesizeRan(id, out.body)
+                      : synthesizeCommonJsPublish(id, out.body))) {
                 return false;
             }
         }

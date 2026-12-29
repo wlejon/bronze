@@ -497,6 +497,8 @@ void atCheckpoint(void (*fn)(void*), void* data) { checkpointCalls().push_back({
 // reference to `bronze_main` — a test binary pumping the queue must not have
 // to link the compiled program. Its own root frame, per this file's rooting
 // pattern, so a host may pump from a stack with no bronze frame on it.
+bool rejectionReported() { return runtime::rtRejectionReported(); }
+
 void drainMicrotasks() {
     {
         ShadowStackFrame frame;

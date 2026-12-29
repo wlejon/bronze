@@ -18,6 +18,23 @@
 
 namespace bronze {
 
+namespace runtime {
+// A module's instance in a realm (module_registry.h).
+struct ModuleInstance {
+    enum class State : uint8_t { Running, Ran, Failed };
+    std::string path;
+    Value ns;
+    // The entry of the program that evaluates it, and how far that is; what it
+    // threw is what every later import of it throws.
+    std::string unit;
+    State state = State::Ran;
+    Value error;
+    // While it runs: the promise of a program that awaits at its top level,
+    // which a program that imports the module waits for.
+    Value completion;
+};
+}  // namespace runtime
+
 class Realm {
 public:
     explicit Realm(bool deferInit = false);
@@ -35,13 +52,13 @@ public:
     Value globalEnv() const noexcept { return globalEnv_; }
     void setGlobalEnv(Value env) noexcept { globalEnv_ = env; }
 
-    // The module instances this realm holds: canonical file path -> the
+    // The module instances this realm holds: canonical file path and the
     // module namespace object a compilation unit left behind for it. See
     // runtime/module_registry.h for why a realm is the right owner and what a
-    // later compilation unit does with the list. A vector of pairs rather than
+    // later compilation unit does with the list. A vector rather than
     // a map for the reason the host-global registry is one: it is written once
     // per module per unit and read once per specifier at compile time.
-    std::vector<std::pair<std::string, Value>>& moduleRegistry() noexcept {
+    std::vector<runtime::ModuleInstance>& moduleRegistry() noexcept {
         return moduleRegistry_;
     }
 
@@ -160,7 +177,7 @@ private:
     uint32_t group_ = 0;
     Value globalObject_{Value::fromUndefined()};
     Value globalEnv_{Value::fromUndefined()};
-    std::vector<std::pair<std::string, Value>> moduleRegistry_;
+    std::vector<runtime::ModuleInstance> moduleRegistry_;
     std::unordered_map<std::string, runtime::ScriptBinding> scriptScope_;
     std::vector<std::pair<std::string, Value>> hostGlobals_;
     std::vector<std::pair<std::string, std::function<void()>>> lazyHostGlobals_;

@@ -15,7 +15,7 @@ async function run() {
         const dynamicSpecifier = "nonexistent.js";
         await import(dynamicSpecifier);
     } catch (e) {
-        console.log("caught unresolvable import:", e);
+        console.log("caught unresolvable import:", e.name, e.message.startsWith("Cannot resolve module"));
     }
 }
 

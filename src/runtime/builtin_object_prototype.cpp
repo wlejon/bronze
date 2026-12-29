@@ -55,6 +55,10 @@ uint64_t refuseInextensiblePrototype() {
 bool rtShapelessPrototypeOf(Value obj, Value& out) {
     if (!obj.isObject()) return false;
     const uint16_t kind = obj.asObject<HeapObjectHeader>()->flags;
+    if (kind == HeapKind::ModuleNamespace) {
+        out = Value::fromNull();  // 10.4.6.1
+        return true;
+    }
     // A SUBCLASS instance stores its [[Prototype]] after all — at its shape's
     // root (runtime/native_base.h) — so it is asked
     // FIRST, ahead of the fixed intrinsic answer below. Without this line

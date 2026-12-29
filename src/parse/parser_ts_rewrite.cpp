@@ -265,6 +265,7 @@ void ScopedWalk::expr(Expr& e) {
         slot(y->argument);
     } else if (auto* di = ast::nodeAs<DynamicImportExpr*>(&e)) {
         if (di->specifier) slot(di->specifier);
+        if (di->options) slot(di->options);
     } else if (auto* da = ast::nodeAs<DestructuringAssign*>(&e)) {
         pattern(*da->pattern, /*declaring=*/false);
         slot(da->value);

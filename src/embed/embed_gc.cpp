@@ -384,10 +384,10 @@ bool captureHeapSnapshot(HeapSnapshot& out, bool collectFirst) {
             if (gc.is_valid_object(ge)) knownLabels[ge] = "GlobalEnv";
         }
         for (const auto& entry : realm->moduleRegistry()) {
-            if (entry.second.isObject()) {
-                const uintptr_t ma = reinterpret_cast<uintptr_t>(entry.second.asObject<void>());
+            if (entry.ns.isObject()) {
+                const uintptr_t ma = reinterpret_cast<uintptr_t>(entry.ns.asObject<void>());
                 if (gc.is_valid_object(ma)) {
-                    knownLabels[ma] = "Module:" + shortenModulePath(entry.first);
+                    knownLabels[ma] = "Module:" + shortenModulePath(entry.path);
                     moduleAddrs.push_back(ma);
                 }
             }

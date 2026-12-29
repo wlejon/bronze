@@ -106,6 +106,15 @@ void publishScriptNames(std::vector<ast::StmtPtr>& script, const std::unordered_
 // Gives the debugger (embed/embed_debug.h) its evaluator (debug_eval.cpp).
 void installSnippetCompiler();
 
+// `import()` as a program runs (import_call.cpp), and the program it is asked in.
+Value answerImport(Value specifier, const std::string& referrerUrl, const std::string& attributeType);
+void noteImportingProgram(const EvalOptions& options);
+
+// What a program that awaits at its top level is worth, given its `promise`: a
+// promise of its last statement's value, which it leaves in the global
+// `resName`. The modules it is still evaluating wait for it from here on.
+Value endOfAsyncProgram(Value promise, const std::string& resName, const EvalOptions& options);
+
 // Platform dynamic-image loader shared by aot_module.cpp and code_cache_native.cpp.
 void* openModuleImage(const std::filesystem::path& path, std::string& error);
 void* moduleImageSymbol(void* image, const std::string& name);

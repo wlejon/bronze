@@ -507,6 +507,7 @@ void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const 
     // Of the realm of this thread, which the building one does not have.
     if (options.moduleRegistry && options.externalModules.empty() && !options.externalModulesCaptured) {
         job.options.externalModules = runtime::rtModuleRegistryPaths();
+        job.options.runningModules = runtime::rtModuleRegistryRunning();
     }
     job.options.externalModulesCaptured = true;
     job.options.moduleHandleOut = nullptr;

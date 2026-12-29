@@ -2,6 +2,7 @@ bronze_add_module(eval
     SOURCES
         eval.cpp
         eval_front.cpp
+        import_call.cpp
         classic_script.cpp
         script_scope.cpp
         aot_module.cpp

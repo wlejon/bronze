@@ -136,7 +136,11 @@ public:
     void mention(const std::string&) override {}
     using IdentVisitor::visit;
     void visit(const ast::DynamicImportExpr& di) override {
-        if (const auto* s = ast::exactAs<const ast::StringLit*>(di.specifier.get())) {
+        const auto* s = ast::exactAs<const ast::StringLit*>(di.specifier.get());
+        if (di.options && di.attributeType.empty()) {
+            unfollowed.emplace_back("import() whose options are not a literal '{ with: { type: \"...\" } }' is not followed "
+                                    "at compile time", di.span);
+        } else if (s) {
             list.push_back({s->value, di.span, di.attributeType});
         } else {
             DynamicImportPattern p;
@@ -153,6 +157,7 @@ public:
             }
         }
         scan(di.specifier.get());
+        scan(di.options.get());
     }
 };
 
@@ -164,8 +169,10 @@ bool hasImportOrExport(const ast::Module& mod) {
     return false;
 }
 
-bool hasModuleDeclaration(const ast::Module& mod) {
+// `importsAtRun`: an `import()` makes nothing a module.
+bool hasModuleDeclaration(const ast::Module& mod, bool importsAtRun) {
     if (hasImportOrExport(mod)) return true;
+    if (importsAtRun) return false;
     DynamicImportFinder finder;
     for (const auto& stmt : mod.body) {
         finder.scan(stmt.get());
@@ -338,6 +345,9 @@ public:
         // non-entry file: the entry is the program being compiled now, and a
         // driver script run twice must run twice (graph.h states the rule).
         file->isExternal = buffer.fileId() != 0 && isPublished(key);
+        file->isRunning = file->isExternal &&
+                          std::find(options_.runningModules.begin(), options_.runningModules.end(), key) !=
+                              options_.runningModules.end();
 
         FileReading reading;
         if (!reader_.read(buffer, path, resolvesFrom(*file), arrival, importSpan, diags_, reading)) {
@@ -398,7 +408,7 @@ public:
             DiagnosticSink sloppySink;
             file->ast = parse(/*forceStrict=*/false, sloppySink);
             if (file->ast && !sloppySink.hasErrors()) {
-                if (!file->ast->strict && hasModuleDeclaration(*file->ast)) {
+                if (!file->ast->strict && hasModuleDeclaration(*file->ast, options_.importsAtRun)) {
                     // `import()` alone links as a module does, and a script
                     // may write it.
                     const bool scriptGoal = !hasImportOrExport(*file->ast);
@@ -443,7 +453,7 @@ private:
         if (!options_.debugScripts) return;
         InstrumentOptions how;
         how.commonJs = file.commonjs != nullptr;
-        how.isModule = file.id != 0 || hasModuleDeclaration(*file.ast);
+        how.isModule = file.id != 0 || hasModuleDeclaration(*file.ast, options_.importsAtRun);
         if (file.id == 0) how.classicScriptMarker = options_.classicScriptMarker;
         instrumentForDebugging(*file.ast, buffer, file.displayName, how, options_.debugScripts);
     }
@@ -508,19 +518,26 @@ private:
     }
 
     bool loadDependencies(ModuleFile& file) {
-        // Imports first, then `export ... from`, each in source order. Both
-        // are edges: a re-export needs the target instantiated exactly as an
-        // import does.
+        // The imports and the `export ... from`s, in source order together
+        // (16.2.1.3 ModuleRequests): a re-export evaluates its target exactly
+        // as an import does.
+        auto followExportsUpTo = [&, next = size_t{0}](uint32_t end) mutable {
+            for (; next < file.exports.size(); ++next) {
+                const auto* exp = file.exports[next];
+                if (!exp->hasFrom) continue;
+                if (exp->fromSpan.begin > end) return true;
+                if (!follow(file, exp->fromSpecifier, exp->fromSpan, exp->attributeType)) return false;
+            }
+            return true;
+        };
         for (const auto* imp : file.imports) {
+            if (!followExportsUpTo(imp->specifierSpan.begin)) return false;
             if (!follow(file, imp->specifier, imp->specifierSpan, imp->attributeType, edgeKey(*imp),
                         imp->isRequire ? RequestKind::Require : RequestKind::Import)) {
                 return false;
             }
         }
-        for (const auto* exp : file.exports) {
-            if (!exp->hasFrom) continue;
-            if (!follow(file, exp->fromSpecifier, exp->fromSpan, exp->attributeType)) return false;
-        }
+        if (!followExportsUpTo(UINT32_MAX)) return false;
         if (file.commonjs) {
             for (const std::string& specifier : file.commonjs->specifiers) {
                 if (!followRequire(file, specifier)) return false;
@@ -529,6 +546,10 @@ private:
         DynamicImportFinder finder;
         for (const auto& stmt : file.ast->body) {
             finder.scan(stmt.get());
+        }
+        if (options_.importsAtRun) {
+            graph_.importsAtRun |= !finder.list.empty() || !finder.patterns.empty() || !finder.unfollowed.empty();
+            return true;
         }
         for (const auto& item : finder.list) {
             if (!follow(file, item.specifier, item.span, item.attributeType)) return false;
@@ -802,6 +823,13 @@ private:
     std::map<std::string, uint16_t> byPath_;
 };
 
+void publishAsAsked(Graph& graph, const ModuleOptions& options) {
+    if (!options.importsAtRun || options.madeByImport) return;
+    graph.publishModules &= graph.importsAtRun;
+    // A Script is in no module map.
+    graph.publishEntry &= graph.importsAtRun && hasImportOrExport(*graph.modules[0]->ast);
+}
+
 }  // namespace
 
 bool loadGraph(const std::string& entryPath, SourceSet& sources, DiagnosticSink& diags,
@@ -826,6 +854,7 @@ bool loadGraph(const std::string& entryPath, SourceSet& sources, DiagnosticSink&
         return false;
     }
     uint16_t entryId = 0;
+    out.unit = entryPath;
     out.publishModules = effectiveOptions.publishModules;
     out.publishEntry = effectiveOptions.publishModules && effectiveOptions.publishEntry;
     if (effectiveOptions.dependencyLog) {
@@ -835,6 +864,7 @@ bool loadGraph(const std::string& entryPath, SourceSet& sources, DiagnosticSink&
     Loader loader(sources, diags, out, effectiveOptions);
     if (!loader.load(entry, Span{}, entryId)) return false;
     if (!finishCommonJs(out, diags)) return false;
+    publishAsAsked(out, effectiveOptions);
     loader.resolveTypeSpecifiers();
     return entryId == 0;
 }
@@ -866,6 +896,7 @@ bool loadGraphSource(const std::string& code, const std::string& entryPath,
     const std::string dispName = entryPath.empty() ? "<eval>" : entryPath;
     std::filesystem::path entry(dispName);
     uint16_t entryId = 0;
+    out.unit = entryPath;
     out.publishModules = effectiveOptions.publishModules;
     out.publishEntry = effectiveOptions.publishModules && effectiveOptions.publishEntry &&
                        !entryPath.empty();
@@ -884,6 +915,7 @@ bool loadGraphSource(const std::string& code, const std::string& entryPath,
     Loader loader(sources, diags, out, effectiveOptions);
     if (!loader.loadSource(entry, code, Span{}, entryId)) return false;
     if (!finishCommonJs(out, diags)) return false;
+    publishAsAsked(out, effectiveOptions);
     loader.resolveTypeSpecifiers();
     return entryId == 0;
 }

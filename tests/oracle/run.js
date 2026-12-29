@@ -106,6 +106,7 @@ if (allModes.length > 0) {
   const every = entries
     .filter(f => f.endsWith('.js') && expectedSet.has(f.slice(0, -3) + '.expected'))
     .map(f => f.slice(0, -3))
+    .concat(entries.filter(f => Bronze.fs.isFile(Bronze.path.join(casesDir, f, 'main.expected'))))
     .sort();
   if (manifestCases) {
     const missing = [];
@@ -164,6 +165,13 @@ function lastNonEmptyLine(text, maxLen = 160) {
 
 function hasTrainingLine(stderr) {
   return splitLines(stderr).includes('TRAINING');
+}
+
+// A case of several files is a folder, whose program is its main.js or main.ts.
+function sourceOf(name) {
+  const folder = Bronze.fs.isFile(Bronze.path.join(casesDir, name, 'main.expected'));
+  const base = Bronze.path.join(casesDir, folder ? name + '/main' : name);
+  return base + (Bronze.fs.isFile(base + '.ts') ? '.ts' : '.js');
 }
 
 function isSwitching(srcPath) {
@@ -266,10 +274,9 @@ async function runAdversarial(name, srcPath, srcDir, switchingCase, d, tfb, want
 }
 
 async function runCase(name) {
-  const srcPath = Bronze.path.join(casesDir, name + '.js');
+  const srcPath = sourceOf(name);
   const caseModes = isRunOnly(srcPath) ?allModes.filter(m => m === 'run') : allModes;
-  const expPath = Bronze.path.join(casesDir, name + '.expected');
-  const want = Bronze.fs.readText(expPath);
+  const want = Bronze.fs.readText(srcPath.slice(0, -3) + '.expected');
   const switchingCase = isSwitching(srcPath);
   const d = Bronze.path.join(work, name);
   Bronze.fs.rm(d);
@@ -428,9 +435,9 @@ for (const [name, mode, why] of allFailed) {
 }
 
 const switchCount = allModes.includes('switch')
-  ? names.filter(n => isSwitching(Bronze.path.join(casesDir, n + '.js'))).length
+  ? names.filter(n => isSwitching(sourceOf(n))).length
   : 0;
-const runOnlyCount = names.filter(n => isRunOnly(Bronze.path.join(casesDir, n + '.js'))).length;
+const runOnlyCount = names.filter(n => isRunOnly(sourceOf(n))).length;
 
 for (const mode of modes) {
   const bad = allFailed.filter(f => f[1] === mode).length;

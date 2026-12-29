@@ -57,6 +57,10 @@ void rtUnparkRejection(Value promise);
 // only until the hook's first allocation.
 using RejectionHook = void (*)(uint32_t op, Value promise, Value reason);
 void rtSetRejectionHook(RejectionHook hook);
+
+// Whether a rejection nothing handled has been reported on stderr. The program
+// goes on after the report, and then exits 1: an error it did not answer for.
+bool rtRejectionReported() noexcept;
 // promise.cpp's "handle" half: the promise was Reported and just got its
 // first handler. A no-op with no hook installed.
 void rtNotifyRejectionHandled(Value promise);

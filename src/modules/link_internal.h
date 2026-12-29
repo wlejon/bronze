@@ -35,7 +35,11 @@ struct ExportEntry {
     bool indirect = false;
     uint16_t targetModule = 0;
     std::string targetName;
+    // A name `export * from` contributes, and every module one of this file's
+    // stars offers it from. What it names, if anything, is `resolveExport`'s
+    // to say.
     bool fromStar = false;
+    std::vector<uint16_t> starFrom;
     Span span;
 };
 
@@ -87,9 +91,31 @@ public:
     bool collectImports(ModuleFile& file);
     bool collectExports(ModuleFile& file);
     bool expandStarExports(ModuleFile& file, bool& changed);
+    // Drops from `exportOrder` each starred name that resolves to nothing or to
+    // two different bindings: a namespace has no such export (16.2.1.10 step
+    // 3.b), and an import of one is an error where it is written. And each
+    // re-exported name that is only a type, which linkTypes exports.
+    void dropUnresolvedExports(ModuleFile& file);
     bool buildRenames(ModuleFile& file);
     bool resolveExport(uint16_t moduleId, const std::string& name, Span span,
                        DiagnosticSink* report, uint16_t& outModule, std::string& outLocal);
+    // 16.2.1.7.2.2 ResolveExport. `seen` is its resolveSet; a request already
+    // in it is circular and names nothing.
+    struct ResolvedExport {
+        enum class Kind { None, Ambiguous, Found } kind = Kind::None;
+        uint16_t module = 0;  // None and Ambiguous: where the search ended
+        std::string name;     // Found: the local; otherwise the export asked for there
+    };
+    ResolvedExport resolve(uint16_t moduleId, const std::string& name,
+                           std::set<std::pair<uint16_t, std::string>>& seen) const;
+    // The names of the entry that another file mentions without declaring:
+    // there they are the global object's, so the entry's own are renamed like
+    // every other file's.
+    void findEntryNamesUsedElsewhere();
+    std::string canonicalName(uint16_t moduleId, const std::string& local) const {
+        if (moduleId == 0 && entryRenamed_.count(local)) return "mod0." + local;
+        return modules::canonicalName(moduleId, local);
+    }
     bool addExport(ModuleFile& file, const std::string& exported, ExportEntry entry);
 
     // TypeScript types (link_types.cpp): every module's type exports, and its
@@ -108,6 +134,7 @@ public:
                           std::vector<ast::StmtPtr>& out);
     bool synthesizeExternalBindings(uint16_t id, std::vector<ast::StmtPtr>& out);
     bool synthesizePublish(uint16_t id, std::vector<ast::StmtPtr>& out);
+    bool synthesizeRan(uint16_t id, std::vector<ast::StmtPtr>& out);
     std::string moduleNamespaceName(uint16_t target) const;
     ast::ExprPtr rewriteDynamicImport(uint16_t id, ast::DynamicImportExpr& di);
     bool ensureModuleNamespace(uint16_t target, std::vector<ast::StmtPtr>& out);
@@ -125,6 +152,9 @@ public:
     SourceSet& sources_;
     DiagnosticSink& diags_;
     std::vector<ModuleInfo> info_;
+    std::set<std::string> entryRenamed_;
+    // Whether an assignment was redirected to `kImportWritten`.
+    bool importWritten_ = false;
     // Every binding an EXTERNAL module declares and exports, by canonical
     // name: a read of one is a read through the published namespace
     // (graph.h `ExternalRead`). Built once the renames exist.

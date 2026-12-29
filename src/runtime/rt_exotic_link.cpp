@@ -190,6 +190,8 @@ SetRefusal rtLinkSet(Rooted<Value>& link, Rooted<Value>& key, Rooted<Value>& val
             addOwn = valid;
             return SetRefusal::None;
         }
+        // 10.4.6.9: false for every key, and nothing is read.
+        if (kind == HeapKind::ModuleNamespace) return SetRefusal::NotWritable;
         OwnPropertyDetail own;
         if (rtOwnPropertyOf(holder, key.get(), own)) {
             if (own.accessor) {

@@ -56,8 +56,15 @@ public:
     // under them suspends the body being scanned.
     void visit(const FunctionExpr&) override {}
     void visit(const FunctionDecl&) override {}
-    void visit(const ClassDecl&) override {}
-    void visit(const ClassExpr&) override {}
+    // A class's heritage and computed keys are the surrounding body's; its
+    // members are functions of their own.
+    void visit(const ClassDecl& n) override { classHead(n.superClass, n.methods); }
+    void visit(const ClassExpr& n) override { classHead(n.superClass, n.methods); }
+    template <typename Super, typename Members>
+    void classHead(const Super& super, const Members& members) {
+        walk(super);
+        for (const auto& m : members) walk(m.keyExpr);
+    }
 
     void visit(const SpreadElement& n) override { walk(n.argument); }
     void visit(const Unary& n) override { walk(n.operand); }
@@ -101,6 +108,7 @@ public:
     }
     void visit(const DynamicImportExpr& n) override {
         walk(n.specifier);
+        walk(n.options);
     }
     void visit(const ObjectLit& n) override {
         for (const auto& p : n.props) {

@@ -361,6 +361,9 @@ embed::CallResult runModule(const LoadedModule& module, const EvalOptions& optio
         threw = runtime::rtTryCatch([&] { entryOut = Value(callEntry(module.entry)); }, entryOut);
     }
     embed::Persistent entryVal{entryOut};
+    if (!threw && embed::isPromise(entryVal.get())) {
+        entryVal.set(detail::endOfAsyncProgram(entryVal.get(), module.resName, options));
+    }
     embed::drainMicrotasks();
     if (options.moduleHandleOut) embed::endModuleLoad(epoch);
 

@@ -633,6 +633,23 @@ static bool applyFunctionDescriptor(Rooted<Value>& self, PropertyKey name,
     return true;
 }
 
+// 10.4.6.7: a namespace takes a definition that says of an own property what is
+// already so, and no other.
+static bool applyNamespaceDescriptor(Rooted<Value>& self, PropertyKey name, const DecodedDescriptor& d,
+                                     Rooted<Value>& value, bool throwOnRefusal) {
+    Rooted<Value> key{name.toValue()};
+    OwnPropertyDetail own;
+    if (!rtOwnPropertyOf(self, key.get(), own)) {
+        return refuseDefine(throwOnRefusal, "Cannot define property, object is not extensible");
+    }
+    if (d.hasGet || d.hasSet || (d.hasConfigurable && d.wantConfigurable) ||
+        (d.hasEnumerable && d.wantEnumerable != own.enumerable) ||
+        (d.hasWritable && d.wantWritable != own.writable) || (d.hasValue && !sameValue(value.get(), own.value))) {
+        return refuseDefine(throwOnRefusal, "Cannot redefine property: " + keyText(PropertyKey::fromValue(key.get())));
+    }
+    return true;
+}
+
 // 10.1.6.3, 10.4.2.1, 10.4.5.3 or 10.5.6, by the receiver's kind, over a table
 // the receiver keeps somewhere: a function's own shape, an array's three
 // stories above, a typed array's elements, a RegExp's `lastIndex`, a proxy's
@@ -641,6 +658,7 @@ static bool applyToReceiver(Rooted<Value>& self, PropertyKey name, const Decoded
                             Rooted<Value>& value, Rooted<Value>& getter, Rooted<Value>& setter,
                             bool throwOnRefusal) {
     const uint16_t kind = self.get().asObject<HeapObjectHeader>()->flags;
+    if (kind == HeapKind::ModuleNamespace) return applyNamespaceDescriptor(self, name, d, value, throwOnRefusal);
     if (kind == HeapKind::Array) {
         return applyArrayDescriptor(self, name, d, value, getter, setter, throwOnRefusal);
     }

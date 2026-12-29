@@ -412,7 +412,9 @@ void Realm::visitRoots(const Heap::RootVisitor& visit) {
     // the namespace objects live in the moving heap, and a later unit reads
     // them through the registry long after the unit that published them ran.
     for (auto& entry : moduleRegistry_) {
-        if (entry.second.isObject()) visit(entry.second);
+        if (entry.ns.isObject()) visit(entry.ns);
+        visit(entry.error);
+        visit(entry.completion);
     }
     for (auto& [name, binding] : scriptScope_) {
         visit(binding.read);

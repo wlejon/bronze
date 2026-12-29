@@ -1,5 +1,7 @@
 // The three shapes of a dynamic import() specifier, and what the module graph
-// does with each. A CONSTANT string is followed at compile time and resolves
+// of a BUILT program does with each. (`bronze run` answers every import() as it
+// is made, so the specifiers that must reject here name no file.)
+// A CONSTANT string is followed at compile time and resolves
 // to the compiled namespace. A template bounded by a module extension is a
 // glob over one directory, and a string it did not find rejects. Everything
 // else — a variable, or a template whose interpolation is followed by no
@@ -13,18 +15,18 @@ async function run() {
     const mod = await import('./helper.js');
     console.log('constant:', mod.answer);
 
-    const name = 'helper.js';
+    const name = 'absent.js';
     try {
         await import(`./${name}`);
     } catch (e) {
-        console.log('unbounded template:', e instanceof TypeError, e.message);
+        console.log('unbounded template:', e instanceof TypeError, e.message.startsWith('Cannot resolve module'));
     }
 
-    const spec = './helper.js';
+    const spec = './absent.js';
     try {
         await import(spec);
     } catch (e) {
-        console.log('variable specifier:', e instanceof TypeError, e.message);
+        console.log('variable specifier:', e instanceof TypeError, e.message.startsWith('Cannot resolve module'));
     }
 
     // Bounded, so it IS a glob — over a directory that does not exist, which
@@ -33,7 +35,7 @@ async function run() {
     try {
         await import(`./missing/${stem}.js`);
     } catch (e) {
-        console.log('empty glob:', e instanceof TypeError, e.message);
+        console.log('empty glob:', e instanceof TypeError, e.message.startsWith('Cannot resolve module'));
     }
 }
 

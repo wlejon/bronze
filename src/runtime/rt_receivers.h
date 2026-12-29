@@ -43,6 +43,8 @@ bool rtIsModuleNamespace(Value v);
 // unit, so `z` declared first still comes back after `a`. The strings are
 // arena-interned and immortal, like every other own-key answer here.
 std::vector<StringHeader*> rtModuleNamespaceKeys(Value nsVal);
+// The same list as an array.
+Value rtModuleNamespaceKeyArray(Value nsVal);
 
 // 10.4.6.7 [[Get]]. False means the receiver is not a namespace at all; true
 // with `out` undefined is the answer for a name the module does not export,

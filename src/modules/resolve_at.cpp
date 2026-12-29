@@ -9,7 +9,8 @@ namespace bronze::modules {
 std::string resolveForProgram(const std::string& specifier, const std::filesystem::path& importer,
                               const std::vector<ModuleRoot>& moduleRoots,
                               const std::vector<std::string>& extraExtensions,
-                              const CompileSettings& settings, std::string& error) {
+                              const CompileSettings& settings, std::string& error, bool* names) {
+    if (names) *names = false;
     ProjectConfigs configs(settings.tsconfigPath);
     Request request;
     request.specifier = specifier;
@@ -27,6 +28,7 @@ std::string resolveForProgram(const std::string& specifier, const std::filesyste
         error = diags.all().empty() ? "it names no file" : diags.all().front().message;
         return {};
     }
+    if (names) *names = true;
     if (const std::string host = hostModuleName(path); !host.empty()) {
         error = "\"" + host + "\" is the host's, and has no file";
         return {};

@@ -94,6 +94,8 @@ void ensureQueueRoots() {
     }
 }
 
+thread_local bool g_rejectionReported = false;
+
 // The report for one promise nothing handled. Stderr, so an oracle case can
 // still pin stdout byte-for-byte around it; `Uncaught` is not borrowed
 // because this is a different fact — the value was never thrown, it is a
@@ -125,18 +127,14 @@ void reportParkedRejections() {
         g_parked.erase(g_parked.begin());
         const std::string text = rtPromiseRejectionText(promise.get());
         std::fprintf(stderr, "Unhandled promise rejection: %s\n", text.c_str());
+        g_rejectionReported = true;
     }
     std::fflush(stderr);
-    // The exit code stays 0, deliberately. node made the same report fatal in
-    // v15, but bronze's drain runs once at program end — there is no later
-    // turn the program could have attached a handler on, so a rejection that
-    // reaches here is far more often a fire-and-forget async call than a
-    // lost error. The report is the loud part; the exit code stays the
-    // program's own, so a program that printed its output and ignored a
-    // promise still exits the way it observably behaved.
 }
 
 }  // namespace
+
+bool rtRejectionReported() noexcept { return g_rejectionReported; }
 
 void rtEnqueueReactionJob(Value handler, Value capability, Value argument, bool rejected) {
     ensureQueueRoots();

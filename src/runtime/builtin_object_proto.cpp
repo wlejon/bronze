@@ -320,6 +320,10 @@ bool ownProperty(Rooted<Value>& self, Value keyVal, OwnPropertyDetail& out) {
                 return true;
             }
             if (!rtModuleNamespaceHasExport(self.get(), name.string())) return false;
+            // 10.4.6.5 step 4 reads the binding, which throws while it is
+            // uninitialized.
+            rtModuleNamespaceGet(self.get(), name.string(), out.value);
+            out.valueKnown = true;
             out.enumerable = true;
             // 10.4.6.5: writable (the EXPORTING module may still assign) and
             // NON-configurable, which is the half a proxy over a namespace can

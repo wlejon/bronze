@@ -152,7 +152,10 @@ public:
     }
     void visit(const DynamicImportExpr& n) override {
         emit("(dynamic-import");
-        indented([&] { if (n.specifier) n.specifier->accept(*this); });
+        indented([&] {
+            if (n.specifier) n.specifier->accept(*this);
+            if (n.options) n.options->accept(*this);
+        });
         emit(")");
     }
     void visit(const DestructuringAssign& n) override {

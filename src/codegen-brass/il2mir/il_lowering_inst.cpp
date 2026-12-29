@@ -464,9 +464,10 @@ bool IlLowering::lower_instruction(
 
         case BronzeOp::DynamicImport: {
             Value* spec = ensure_type(get_opd(0), Type::i64(), b);
+            Value* options = ensure_type(get_opd(1), Type::i64(), b);
             uint32_t key_idx = inst_ast.string_literal.empty() ? inst_ast.index : find_key_constant(inst_ast.string_literal);
             Value* kidx = get_key_id(b, key_idx);
-            res_val = b.build_call("bronze_dynamic_import", Type::i64(), {spec, kidx});
+            res_val = b.build_call("bronze_dynamic_import", Type::i64(), {spec, options, kidx});
             break;
         }
 

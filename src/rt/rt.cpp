@@ -49,12 +49,10 @@ int main() {
     // suspended async frame rooted while its resumption allocates.
     //
     // The drain reports every rejection nothing ever handled, on STDERR, and
-    // the process still exits 0: a program that printed its output and dropped
-    // a promise exits the way it observably behaved (microtask.cpp says why at
-    // length, beside the report).
+    // the process then exits 1.
     bronze::runtime::rtDrainMicrotasks();
     // `--harvest-out`: the inline caches as the run left them, read while the
     // heap their shapes name is still live (ic_harvest.h). Nothing otherwise.
     bronze::runtime::rtIcHarvestWriteAll();
-    return 0;
+    return bronze::runtime::rtRejectionReported() ? 1 : 0;
 }

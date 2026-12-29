@@ -138,10 +138,10 @@ bool invalidateModuleRegistryEntry(const std::string& path) {
     return runtime::rtModuleRegistryInvalidate(path);
 }
 bool lookupModuleRegistryEntry(const std::string& path, Value& out) {
-    return runtime::rtModuleLookup(path, out);
+    return runtime::rtModuleHasRun(path) && runtime::rtModuleLookup(path, out);
 }
 bool lookupModuleNamespace(const std::string& path, Value& out) {
-    return runtime::rtModuleLookup(path, out) && runtime::rtIsModuleNamespace(out);
+    return lookupModuleRegistryEntry(path, out) && runtime::rtIsModuleNamespace(out);
 }
 
 void collectGarbage() { runtime::rtHeap().collect(); }

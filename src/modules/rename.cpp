@@ -42,10 +42,11 @@ public:
           diags_(diags),
           fileId_(fileId) {}
 
-    bool run(std::vector<ast::StmtPtr>& stmts) {
+    bool run(std::vector<ast::StmtPtr>& stmts, bool* importWritten) {
         // The module's own top level pushes NO scope: its declarations are
         // exactly what is being renamed.
         stmtList(stmts);
+        if (importWritten && importWritten_) *importWritten = true;
         return ok_;
     }
 
@@ -292,13 +293,10 @@ private:
                 scope.insert(name);
             }
         } else {
-            // No declaration keyword: the head ASSIGNS on every iteration, so
-            // an import binding in it is refused exactly as `x = ...` is.
-            if (pat) refuseImportedWrites(*pat, pat->span);
-            if (!name.empty()) {
-                refuseImportedWrite(name, Span{});
-                rewrite(name);
-            }
+            // No declaration keyword: the head ASSIGNS on every iteration.
+            if (pat) redirectImportWrites(*pat);
+            if (writesImport(name, Span{})) name = kImportWritten;
+            else if (!name.empty()) rewrite(name);
         }
         shadow_.push_back(std::move(scope));
         if (pat) pattern(*pat);
@@ -323,6 +321,7 @@ private:
     // `DynamicImportRewrite`), after its specifier has been walked.
     void slot(ast::ExprPtr& p, bool callee = false) {
         if (!p) return;
+        if (!importedBindings_.empty()) redirectImportWrite(p);
         if (calls_) {
             if (auto* call = ast::nodeAs<ast::Call*>(p.get())) {
                 const auto* name = ast::exactAs<const ast::Ident*>(call->callee.get());
@@ -389,21 +388,8 @@ private:
         } else if (auto* tpl = ast::nodeAs<ast::TemplateLit*>(&e)) {
             for (auto& sub : tpl->exprs) slot(sub);
         } else if (auto* un = ast::nodeAs<ast::Unary*>(&e)) {
-            // `x++` writes `x` exactly as `x = x + 1` does (13.4.2.1 step 5
-            // PutValue), so an import binding is refused under both spellings.
-            if (un->op == ast::UnaryOp::PreInc || un->op == ast::UnaryOp::PreDec ||
-                un->op == ast::UnaryOp::PostInc || un->op == ast::UnaryOp::PostDec) {
-                if (const auto* target = ast::exactAs<const ast::Ident*>(un->operand.get())) {
-                    refuseImportedWrite(target->name, un->span);
-                }
-            }
             slot(un->operand);
         } else if (auto* bin = ast::nodeAs<ast::Binary*>(&e)) {
-            if (ast::isAssignOp(bin->op)) {
-                if (const auto* target = ast::exactAs<const ast::Ident*>(bin->lhs.get())) {
-                    refuseImportedWrite(target->name, bin->span);
-                }
-            }
             slot(bin->lhs);
             slot(bin->rhs);
         } else if (auto* ter = ast::nodeAs<ast::Ternary*>(&e)) {
@@ -441,11 +427,11 @@ private:
             slot(y->argument);
         } else if (auto* di = ast::nodeAs<ast::DynamicImportExpr*>(&e)) {
             if (di->specifier) slot(di->specifier);
+            if (di->options) slot(di->options);
         } else if (auto* da = ast::nodeAs<ast::DestructuringAssign*>(&e)) {
-            // Every element of this pattern is an assignment TARGET — it
-            // declares nothing — so each name it writes is refused like the
-            // left side of an `=`.
-            refuseImportedWrites(*da->pattern, da->span);
+            // Every element of this pattern is an assignment TARGET: it
+            // declares nothing.
+            redirectImportWrites(*da->pattern);
             pattern(*da->pattern);
             slot(da->value);
         } else if (auto* obj = ast::nodeAs<ast::ObjectLit*>(&e)) {
@@ -487,34 +473,85 @@ private:
     }
 
     // An assignment to an IMPORT BINDING. 16.2.1.6.1 CreateImportBinding makes
-    // one an immutable indirect binding — the local is a second name for
-    // another module's slot — and linking has renamed it to exactly that slot.
-    // So a write bronze let through would not fail: it would succeed, into the
-    // exporting module's binding, which is the silent wrong answer the house
-    // rules rank worst.
+    // one an immutable indirect binding, and the rename has made the local
+    // literally the exporting module's slot, so the write is redirected to
+    // `kImportWritten`, a constant the linker declares: everything the
+    // assignment evaluates is evaluated, and the store is the TypeError a write
+    // to any constant is (9.1.1.1.5 step 9).
     //
-    // What this deliberately does NOT cover is `ns.z = 5`. That is a write to a
-    // PROPERTY of an ordinary object value, not to the binding `ns`; ECMA-262
-    // 10.4.6.9 answers it with a [[Set]] that returns false, which strict code
-    // turns into a runtime TypeError. Conflating the two refused a whole
-    // correct program at compile time.
-    void refuseImportedWrite(const std::string& name, Span span) {
-        if (name.empty() || shadowed(name)) return;
+    // `ns.z = 5` is a write to a PROPERTY, not to the binding `ns`, and is the
+    // namespace's own [[Set]] to refuse (10.4.6.9).
+    bool writesImport(const std::string& name, Span span) {
+        if (name.empty() || shadowed(name)) return false;
         auto it = importedBindings_.find(name);
-        if (it == importedBindings_.end()) return;
-        if (!ok_) return;
-        ok_ = false;
-        diags_.error(span, "cannot assign to '" + name +
-                               "': it is an import binding of " + it->second +
-                               ", and an import is an immutable view of that module's binding "
-                               "(ECMA-262 16.2.1.6.1). Assign in the module that declares it.");
+        if (it == importedBindings_.end()) return false;
+        diags_.warning(span, "assigning to '" + name + "' will throw: it is an import of " + it->second +
+                                 ", and only the module that declares a binding can assign it");
+        importWritten_ = true;
+        return true;
     }
 
-    // Every name a destructuring TARGET writes. `patternBoundNames` is the same
-    // walk a declaration uses to find what it binds, which is what keeps the
-    // two spellings of "these names are written" from drifting.
-    void refuseImportedWrites(const ast::BindingPattern& pat, Span span) {
-        for (const auto& name : ast::patternBoundNames(pat)) refuseImportedWrite(name, span);
+    static ast::ExprPtr importWrittenIdent(Span span) {
+        auto id = std::make_unique<ast::Ident>();
+        id->span = span;
+        id->name = kImportWritten;
+        return id;
+    }
+
+    static ast::ExprPtr binary(ast::BinaryOp op, ast::ExprPtr lhs, ast::ExprPtr rhs, Span span) {
+        auto node = std::make_unique<ast::Binary>();
+        node->span = span;
+        node->op = op;
+        node->lhs = std::move(lhs);
+        node->rhs = std::move(rhs);
+        return node;
+    }
+
+    // `x = v`, `x += v`, `x ||= v` and `x++` of an import `x`, as the same
+    // evaluation with its store made to `kImportWritten`: `k = v`, `k = x + v`,
+    // `x || (k = v)` and `k = x - 1`.
+    void redirectImportWrite(ast::ExprPtr& p) {
+        const Span span = p->span;
+        if (auto* un = ast::nodeAs<ast::Unary*>(p.get())) {
+            if (un->op != ast::UnaryOp::PreInc && un->op != ast::UnaryOp::PreDec &&
+                un->op != ast::UnaryOp::PostInc && un->op != ast::UnaryOp::PostDec) {
+                return;
+            }
+            const auto* target = ast::exactAs<const ast::Ident*>(un->operand.get());
+            if (!target || !writesImport(target->name, span)) return;
+            auto one = std::make_unique<ast::NumberLit>();
+            one->span = span;
+            one->value = 1;
+            p = binary(ast::BinaryOp::Assign, importWrittenIdent(span),
+                       binary(ast::BinaryOp::Sub, std::move(un->operand), std::move(one), span), span);
+            return;
+        }
+        auto* bin = ast::nodeAs<ast::Binary*>(p.get());
+        if (!bin || !ast::isAssignOp(bin->op)) return;
+        const auto* target = ast::exactAs<const ast::Ident*>(bin->lhs.get());
+        if (!target || !writesImport(target->name, span)) return;
+        if (bin->op == ast::BinaryOp::Assign) {
+            bin->lhs = importWrittenIdent(span);
+            return;
+        }
+        const ast::BinaryOp base = ast::compoundAssignBase(bin->op);
+        const bool logical = base == ast::BinaryOp::LogicalAnd || base == ast::BinaryOp::LogicalOr ||
+                             base == ast::BinaryOp::NullishCoalescing;
+        if (logical) {
+            bin->rhs = binary(ast::BinaryOp::Assign, importWrittenIdent(span), std::move(bin->rhs), span);
+            bin->op = base;
+            return;
+        }
+        p = binary(ast::BinaryOp::Assign, importWrittenIdent(span),
+                   binary(base, std::move(bin->lhs), std::move(bin->rhs), span), span);
+    }
+
+    // The names a destructuring TARGET writes, of a pattern and those in it.
+    void redirectImportWrites(ast::BindingPattern& pat) {
+        for (auto& elem : pat.elements) {
+            if (writesImport(elem.name, pat.span)) elem.name = kImportWritten;
+            if (elem.pattern) redirectImportWrites(*elem.pattern);
+        }
     }
 
     const std::map<std::string, std::string>& renames_;
@@ -525,6 +562,7 @@ private:
     DiagnosticSink& diags_;
     uint16_t fileId_ = 0;
     bool ok_ = true;
+    bool importWritten_ = false;
     std::vector<std::set<std::string>> shadow_;
 };
 
@@ -536,9 +574,9 @@ bool renameModuleScope(std::vector<ast::StmtPtr>& stmts,
                        DiagnosticSink& diags,
                        const std::map<std::string, ExternalRead>* liveReads,
                        const DynamicImportRewrite* dynImports,
-                       const ModuleCallRewrite* calls) {
+                       const ModuleCallRewrite* calls, bool* importWritten) {
     return Renamer(renames, fileId, importedBindings, diags, liveReads, dynImports, calls)
-        .run(stmts);
+        .run(stmts, importWritten);
 }
 
 }  // namespace bronze::modules

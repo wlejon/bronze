@@ -347,6 +347,17 @@ bool bronze_elem_delete(uint64_t objBits, uint64_t idxBits, bool strict) {
         return rtProxyDelete(objVal, idxVal, strict);
     }
 
+    // 10.4.6.10: an export and `@@toStringTag` stay; nothing else was there.
+    if (objVal.asObject<HeapObjectHeader>()->flags == HeapKind::ModuleNamespace) {
+        if (idxVal.isSymbol()) {
+            return reportRefusedDelete(idxVal.asSymbol<SymbolHeader>() != rtSymbolToStringTag(), strict, "<symbol>");
+        }
+        Rooted<Value> ns{objVal};
+        Rooted<Value> key{rtValueToString(idxVal)};
+        const auto* name = key.get().asString<StringHeader>();
+        return reportRefusedDelete(!rtModuleNamespaceHasExport(ns.get(), name), strict, rtUtf8Chars(name));
+    }
+
     // Only a function has the sealed header keys, so only a function's delete
     // spells the key out to ask.
     if (idxVal.isString() && objVal.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {

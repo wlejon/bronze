@@ -101,12 +101,14 @@ std::string packNativeBuildJob(const NativeBuildJob& job) {
         putPath(out, r.target);
     }
     for (const bool b : {o.retainSource, o.classicScript, o.publishTopLevel, o.emitDebugInfo, o.moduleRegistry,
-                         o.publishEntry, o.evalCode.has_value(), o.customModuleLoader != nullptr}) {
+                         o.publishEntry, o.importsAtRun, o.madeByImport, o.evalCode.has_value(),
+                         o.customModuleLoader != nullptr}) {
         putU32(out, b ? 1 : 0);
     }
     putStr(out, o.classicScriptMarker);
     putStr(out, o.evalCode.value_or(""));
     putStrs(out, o.externalModules);
+    putStrs(out, o.runningModules);
     putStrs(out, o.extraModuleExtensions);
     const modules::CompileSettings& s = o.settings;
     putStr(out, s.tsconfigPath);
@@ -152,6 +154,8 @@ bool unpackNativeBuildJob(std::string_view bytes, NativeBuildJob& job) {
     o.emitDebugInfo = flag();
     o.moduleRegistry = flag();
     o.publishEntry = flag();
+    o.importsAtRun = flag();
+    o.madeByImport = flag();
     const bool evalCode = flag();
     // (A program that used the loader is not cached: only that there is one
     // is part of the key.)
@@ -160,6 +164,7 @@ bool unpackNativeBuildJob(std::string_view bytes, NativeBuildJob& job) {
     std::string evalText = str();
     if (evalCode) o.evalCode = std::move(evalText);
     o.externalModules = strs(c);
+    o.runningModules = strs(c);
     o.externalModulesCaptured = true;
     o.extraModuleExtensions = strs(c);
     modules::CompileSettings& s = o.settings;

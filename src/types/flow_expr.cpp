@@ -381,6 +381,7 @@ Type FlowAnalyzer::exprKind(const ast::Expr& e) {
     }
     if (const auto* di = ast::exactAs<const ast::DynamicImportExpr*>(&e)) {
         if (di->specifier) expr(*di->specifier);
+        if (di->options) expr(*di->options);
         return Type::dynamic();
     }
     // A spread contributes its argument's effects and nothing about the

@@ -42,6 +42,17 @@ namespace bronze::runtime {
 // page again, and the new instance is the one the next unit must see.
 void rtModulePublish(const std::string& path, Value ns);
 
+// As a program publishes the modules it evaluates: before the module's
+// statements run, so that one which imports it back finds it. `unit` is the
+// program's entry. Then it has run, or, of every module of the unit that has
+// not, that it threw `error`: ECMA-262 16.2.1.6.1.3 keeps a module's evaluation
+// error, and every later import of the module throws it.
+void rtModuleBegin(const std::string& path, Value ns, const std::string& unit);
+void rtModuleRan(const std::string& path);
+void rtModuleUnitFailed(const std::string& unit, Value error);
+// Whether the module's evaluation threw, and what.
+bool rtModuleError(const std::string& path, Value& error);
+
 // The namespace published for `path` in the current realm, or false when the
 // realm has none. False is not "an empty module" — it is the answer that makes
 // the caller compile the file instead.
@@ -49,6 +60,15 @@ bool rtModuleLookup(const std::string& path, Value& out);
 
 // Forget every published entry for `path` in the current realm (in-place
 // hot-swap of one module without clearing sibling modules in the realm).
+// Whether it has: false while its statements are running, or waiting at an
+// `await`.
+bool rtModuleHasRun(const std::string& path);
+
+// The program `unit` awaits at its top level: `promise` is its end. And that
+// promise for a module still running, undefined for any other.
+void rtModuleUnitWaits(const std::string& unit, Value promise);
+Value rtModuleCompletion(const std::string& path);
+
 bool rtModuleRegistryInvalidate(const std::string& path);
 
 // Forget every module published in the current realm. A host that RELOADS a
@@ -62,14 +82,17 @@ void rtModuleRegistryClear();
 // what a compiler consults to decide which specifiers resolve to an instance
 // that already exists, so it is a list of keys and never of values.
 std::vector<std::string> rtModuleRegistryPaths();
+// Those whose statements have not all run.
+std::vector<std::string> rtModuleRegistryRunning();
 
-// The two intrinsics the linker's generated source calls. Named with the
+// The intrinsics the linker's generated source calls. Named with the
 // `__bronze_` prefix every synthetic identifier uses, resolved by the builtin
 // ladder (`rtResolveBuiltinGlobal`) and admitted by lowering
 // (`Lowerer::isProvidedGlobal`) so that a generated call lowers to `global.get`
 // like any other builtin.
 //
-// `publish(path, ns)` returns undefined; `lookup(path)` throws a catchable
+// `publish(path, ns)`, or with a unit `publish(path, ns, unit)` and `ran(path)`,
+// return undefined; `lookup(path)` throws what the module threw, or a catchable
 // TypeError for a path the realm never published, which is a compiler bug
 // rather than a program's doing and so is reported rather than fatal.
 Value rtModuleRegistryIntrinsic(const std::string& name);

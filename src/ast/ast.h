@@ -443,7 +443,8 @@ struct DestructuringAssign final : Expr {
 // Evaluates to a Promise resolving to the module's namespace object.
 struct DynamicImportExpr final : Expr {
     ExprPtr specifier;
-    std::string attributeType;  // see ImportDecl
+    ExprPtr options;            // the second argument, or none
+    std::string attributeType;  // of options that are `{ with: { type: "..." } }`, as in ImportDecl
     void accept(Visitor& v) const override;
 };
 

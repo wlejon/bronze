@@ -14,6 +14,8 @@
 #include "host/cli_sys.h"
 #include "runtime/exception.h"
 #include "runtime/gc.h"
+#include "runtime/microtask.h"
+#include "runtime/module_registry.h"
 #include "runtime/runtime_profile_umbrella.h"
 #include "runtime/sampler.h"
 
@@ -84,7 +86,7 @@ int runEvalReal(std::string_view code, bool emitDebugInfo) {
         std::string out = embed::toUtf8(res.value);
         std::printf("%s\n", out.c_str());
     }
-    return 0;
+    return runtime::rtRejectionReported() ? 1 : 0;
 }
 
 int runFileInJitReal(const std::string& filePath, const std::vector<std::string>& hostGlobals,
@@ -118,6 +120,9 @@ int runFileInJitReal(const std::string& filePath, const std::vector<std::string>
                           .publishTopLevel = !classic.has_value(),
                           .livesForProcess = true,
                           .emitDebugInfo = emitDebugInfo,
+                          .moduleRegistry = true,
+                          .publishEntry = true,
+                          .importsAtRun = true,
                           .settings = settings});
     eval::stopBackgroundCompiles();
     std::string explained;
@@ -126,6 +131,14 @@ int runFileInJitReal(const std::string& filePath, const std::vector<std::string>
         embed::debug::detach();
     }
     if (res.thrown) return reportUncaught(res.value, {}, explained);
+    if (runtime::rtRejectionReported()) return 1;
+    // Nothing is left to run, and a module of the program still waits: what it
+    // imports waits for it.
+    if (const std::vector<std::string> waiting = runtime::rtModuleRegistryRunning(); !waiting.empty()) {
+        std::fflush(stdout);
+        std::fprintf(stderr, "The top-level await of %s was never settled\n", waiting.front().c_str());
+        return 13;
+    }
     return 0;
 }
 

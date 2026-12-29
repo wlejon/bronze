@@ -443,7 +443,8 @@ static std::string printImpl(const Module& module, const std::vector<std::string
                         break;
                     case Op::DynamicImport:
                         out += "dynamic_import %" +
-                               std::to_string(inst.operands.empty() ? 0 : inst.operands[0]) +
+                               std::to_string(inst.operands.empty() ? 0 : inst.operands[0]) + ", %" +
+                               std::to_string(inst.operands.size() < 2 ? 0 : inst.operands[1]) +
                                ", \"" +
                                (inst.keyIndex < module.keyConstants.size()
                                     ? module.keyConstants[inst.keyIndex]

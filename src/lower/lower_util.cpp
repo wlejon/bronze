@@ -218,7 +218,8 @@ bool Lowerer::isProvidedGlobal(const std::string& name) const {
            // call because the generated source calls them as ordinary
            // functions, which is what keeps `modules/link.cpp` generating
            // SOURCE rather than hand-built AST.
-           name == "__bronze_module_publish" || name == "__bronze_module_lookup" ||
+           name == "__bronze_module_publish" || name == "__bronze_module_ran" || name == "__bronze_module_lookup" ||
+           name == "__bronze_module_ready" ||
            // What a `with` statement's names ask of its object
            // (runtime/with_scope.h), called the same way.
            name == "__bronze_with_object" || name == "__bronze_with_has" ||

@@ -257,6 +257,7 @@ bronze_add_module(runtime
         rt_print.cpp
         builtin_console.cpp
         namespace.cpp
+        import_call.cpp
         proxy.cpp
         proxy_invariant.cpp
         proxy_reflect.cpp

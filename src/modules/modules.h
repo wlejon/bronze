@@ -173,6 +173,17 @@ struct ModuleOptions {
     // it never reads is a namespace object per module for nothing.
     bool publishModules = false;
     std::vector<std::string> externalModules;
+    // Those of `externalModules` whose statements have not all run: this unit
+    // is part of a cycle of imports, and reads each of their exports where it
+    // uses it, since one may not be initialized yet.
+    std::vector<std::string> runningModules;
+    // An `import()` is left to the run (runtime/host_globals.h
+    // DynamicImportHost): its module is loaded, evaluated and refused when the
+    // call is made, as ECMA-262 has it, rather than being part of this
+    // program. And with `publishModules`, only a program that has one publishes
+    // its modules, unless it is itself the program an `import()` made.
+    bool importsAtRun = false;
+    bool madeByImport = false;
     // Publish the ENTRY as well (with `publishModules`). The entry is normally
     // the program being run, not an instance anyone imports — a driver script
     // run twice must run twice. A host's `<script type="module" src=x.js>` is
@@ -233,11 +244,13 @@ bool resolveSpecifier(const std::string& specifier, const std::filesystem::path&
                       const std::vector<std::string>& extraExtensions = {});
 
 // `specifier` as an import in `importer` would resolve it, for a program that
-// asks as it runs: the file's generic path, or "" with `error` set.
+// asks as it runs: the file's generic path, or "" with `error` set. `names` is
+// whether it names a module at all, which one of the host's, having no file, does.
 std::string resolveForProgram(const std::string& specifier, const std::filesystem::path& importer,
                               const std::vector<ModuleRoot>& moduleRoots,
                               const std::vector<std::string>& extraExtensions,
-                              const CompileSettings& settings, std::string& error);
+                              const CompileSettings& settings, std::string& error,
+                              bool* names = nullptr);
 
 // The DIRECTORY a specifier prefix names — `./panels/`, `three/addons/loaders/`
 // — honouring module roots and the import map exactly as a full specifier

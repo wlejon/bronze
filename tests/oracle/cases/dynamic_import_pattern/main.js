@@ -26,14 +26,14 @@ async function run() {
     try {
         await load('../README');
     } catch (e) {
-        console.log('escape refused:', e.message);
+        console.log('escape refused:', e.message.split('.js')[0]);
     }
 
     // A name the directory does not hold.
     try {
         await load('Missing');
     } catch (e) {
-        console.log('miss rejects:', e.message);
+        console.log('miss rejects:', e.message.split('.js')[0]);
     }
 
     // The specifier is ToString()ed before it is looked up, per 16.2.1.8.

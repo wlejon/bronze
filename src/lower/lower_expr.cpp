@@ -598,12 +598,15 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         auto specOpt = lowerExpr(*di->specifier, ilFn);
         if (!specOpt) return std::nullopt;
         Value specVal = boxValueIfNeeded(*specOpt, ilFn);
+        std::optional<Value> optionsOpt = di->options ? lowerExpr(*di->options, ilFn) : Value{emitConstUndefined(ilFn), il::Type::Dynamic};
+        if (!optionsOpt) return std::nullopt;
+        Value optionsVal = boxValueIfNeeded(*optionsOpt, ilFn);
         il::ValueId res = ilFn.valueCount++;
         il::Instruction inst;
         inst.op = il::Op::DynamicImport;
         inst.type = il::Type::Dynamic;
         inst.result = res;
-        inst.operands = {specVal.id};
+        inst.operands = {specVal.id, optionsVal.id};
         // The importer's URL, the same key `import.meta` reads: the runtime
         // hands it to the host as the base for a relative specifier.
         inst.keyIndex = getKeyConstantIndex(moduleUrl(di->span.file));

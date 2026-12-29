@@ -168,6 +168,7 @@ bool rtObjectRequirePropertyTable(Value v, const char* member) {
     if (v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Proxy) return true;
     if (v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::TypedArray) return true;
     if (v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::RegExp) return true;
+    if (rtIsModuleNamespace(v)) return true;
     if (!v.isObject()) {
         rtThrowTypeError(std::string("Object.") + member +
                          " called on a value that is not an object");
@@ -273,6 +274,7 @@ uint64_t objectHasOwn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
         case ObjectOwnKeys::Array:
         case ObjectOwnKeys::TypedArray:
         case ObjectOwnKeys::RegExp:
+        case ObjectOwnKeys::Namespace:
         case ObjectOwnKeys::Proxy: {
             // The one [[GetOwnProperty]] `hasOwnProperty` asks
             // (builtin_object_proto.cpp): an element, `length`, a RegExp's
@@ -305,14 +307,6 @@ uint64_t objectHasOwn(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
             // walk below.
             if (!args[0].isObject()) return Value::fromBool(false).rawBits();
             break;
-        }
-        case ObjectOwnKeys::Namespace: {
-            // The exports are the complete list of own keys (10.4.6.2), and
-            // "is this an own property" is the same question 10.4.6.5 answers —
-            // asked through the same helper, so the two cannot drift.
-            Value ignored;
-            return Value::fromBool(rtModuleNamespaceOwnProperty(args[0], args[1], ignored))
-                .rawBits();
         }
         case ObjectOwnKeys::Shape:
             break;
@@ -372,10 +366,7 @@ uint64_t rtObjectGetOwnPropertyNames(uint64_t, uint64_t, uint32_t argc, const ui
             // member is OwnPropertyKeys without the enumerable filter.
             return rtStringOwnKeyNames(args[0], /*enumerableOnly=*/false).rawBits();
         case ObjectOwnKeys::Namespace:
-            // Every export is enumerable (10.4.6.5), so dropping the filter
-            // changes nothing and this is the same list `Object.keys` gives —
-            // answered by the same function, so the two cannot drift.
-            return bronze_object_keys(args[0].rawBits());
+            return rtModuleNamespaceKeyArray(args[0]).rawBits();
         case ObjectOwnKeys::Proxy: {
             // 10.5.11 [[OwnPropertyKeys]] — the `ownKeys` trap's list, in the
             // trap's order — with 20.1.2.10's string filter over it. The trap

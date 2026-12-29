@@ -195,6 +195,17 @@ std::vector<StringHeader*> rtModuleNamespaceKeys(Value nsVal) {
     return out;
 }
 
+Value rtModuleNamespaceKeyArray(Value nsVal) {
+    const std::vector<StringHeader*> names = rtModuleNamespaceKeys(nsVal);
+    Rooted<Value> out{Value(bronze_create_array(static_cast<uint32_t>(names.size())))};
+    uint32_t at = 0;
+    for (StringHeader* name : names) {
+        Rooted<Value> key{rtKeyAsValue(name)};
+        out.get().asObject<ArrayHeader>()->setElem(rtHeap(), at++, key);
+    }
+    return out.get();
+}
+
 // 10.4.6.4 [[HasProperty]], which is the whole of it: a namespace's
 // [[Prototype]] is null (10.4.6.1), so there is no chain to continue on and
 // being one of the export names is the only way to be true. It is the same
@@ -368,29 +379,6 @@ uint64_t bronze_import_meta(uint32_t urlKeyIndex) {
     hidden("resolve", rtMakeNativeClosure(importMetaResolve, url, 1));
     cache[urlKeyIndex] = meta.get();
     return meta.get().rawBits();
-}
-
-// The `import()` the module graph did NOT answer: a specifier that was no
-// constant at compile time (host_globals.h DynamicImportHost says what the
-// host may do with it). Without a host the call rejects — never throws, since
-// the caller is awaiting a promise — with a TypeError whose text is the same
-// one the graph's own lookup tables use for a miss.
-uint64_t bronze_dynamic_import(uint64_t specifierBits, uint32_t referrerKey) {
-    Rooted<Value> specifier{Value::fromRawBits(specifierBits)};
-    // ToString first; what it throws is the promise's reason (13.3.10.1).
-    if (Value thrown; rtTryCatch([&] { specifier.set(rtValueToString(specifier.get())); }, thrown)) {
-        Rooted<Value> reason{thrown};
-        Rooted<Value> refused{rtNewPromise()};
-        rtRejectPromise(refused, reason);
-        return refused.get().rawBits();
-    }
-    if (const DynamicImportHost& host = rtDynamicImportHost()) {
-        return host(specifier.get(), rtKeyString(referrerKey)).rawBits();
-    }
-    Rooted<Value> promise{rtNewPromise()};
-    Rooted<Value> err{rtNewErrorValue(ErrorKind::TypeError, "Cannot resolve module")};
-    rtRejectPromise(promise, err);
-    return promise.get().rawBits();
 }
 
 }  // extern "C"

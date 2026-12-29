@@ -89,6 +89,7 @@ void Mutator::children(Expr& e) {
         if (destructure->pattern) pattern(*destructure->pattern);
     } else if (auto* dynamicImport = nodeAs<DynamicImportExpr*>(&e)) {
         expr(dynamicImport->specifier);
+        expr(dynamicImport->options);
     } else if (auto* object = nodeAs<ObjectLit*>(&e)) {
         for (ObjectProp& prop : object->props) {
             expr(prop.keyExpr);

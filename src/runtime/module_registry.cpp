@@ -4,6 +4,8 @@
 
 #include "runtime/module_registry.h"
 
+#include "runtime/promise.h"
+
 #include <string>
 #include <vector>
 
@@ -39,8 +41,24 @@ uint64_t modulePublish(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) 
         return rtThrowTypeError("__bronze_module_publish: the first argument must be a string")
             .rawBits();
     }
-    rtModulePublish(path, args[1]);
+    if (std::string unit; pathArgument(args[2], unit)) rtModuleBegin(path, args[1], unit);
+    else rtModulePublish(path, args[1]);
     return Value::fromUndefined().rawBits();
+}
+
+uint64_t moduleRan(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    if (std::string path; pathArgument(args[0], path)) rtModuleRan(path);
+    return Value::fromUndefined().rawBits();
+}
+
+ModuleInstance* instanceOf(const std::string& path) {
+    Realm* realm = rtCurrentRealm();
+    if (!realm) return nullptr;
+    for (ModuleInstance& entry : realm->moduleRegistry()) {
+        if (entry.path == path) return &entry;
+    }
+    return nullptr;
 }
 
 uint64_t moduleLookup(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
@@ -50,6 +68,7 @@ uint64_t moduleLookup(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
         return rtThrowTypeError("__bronze_module_lookup: the first argument must be a string")
             .rawBits();
     }
+    if (Value error; rtModuleError(path, error)) rtThrow(error);
     Value found;
     if (!rtModuleLookup(path, found)) {
         // The compiler only emits this call for a path it SAW in the registry,
@@ -62,30 +81,80 @@ uint64_t moduleLookup(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     return found.rawBits();
 }
 
+uint64_t moduleReady(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    std::string path;
+    return (pathArgument(args[0], path) ? rtModuleCompletion(path) : Value::fromUndefined()).rawBits();
+}
+
 }  // namespace
 
 void rtModulePublish(const std::string& path, Value ns) {
+    rtModuleBegin(path, ns, {});
+    rtModuleRan(path);
+}
+
+void rtModuleBegin(const std::string& path, Value ns, const std::string& unit) {
     Realm* realm = rtCurrentRealm();
     if (!realm) return;
-    for (auto& entry : realm->moduleRegistry()) {
-        if (entry.first == path) {
-            entry.second = ns;
-            return;
-        }
+    ModuleInstance now{path, ns, unit, ModuleInstance::State::Running, Value::fromUndefined(), Value::fromUndefined()};
+    if (ModuleInstance* before = instanceOf(path)) *before = std::move(now);
+    else realm->moduleRegistry().push_back(std::move(now));
+}
+
+void rtModuleRan(const std::string& path) {
+    ModuleInstance* entry = instanceOf(path);
+    if (!entry) return;
+    entry->state = ModuleInstance::State::Ran;
+    entry->completion = Value::fromUndefined();
+}
+
+void rtModuleUnitWaits(const std::string& unit, Value promise) {
+    Realm* realm = rtCurrentRealm();
+    if (!realm || unit.empty()) return;
+    for (ModuleInstance& entry : realm->moduleRegistry()) {
+        if (entry.unit == unit && entry.state == ModuleInstance::State::Running) entry.completion = promise;
     }
-    realm->moduleRegistry().emplace_back(path, ns);
+}
+
+Value rtModuleCompletion(const std::string& path) {
+    const ModuleInstance* entry = instanceOf(path);
+    return entry && entry->state == ModuleInstance::State::Running ? entry->completion : Value::fromUndefined();
+}
+
+void rtModuleUnitFailed(const std::string& unit, Value error) {
+    Realm* realm = rtCurrentRealm();
+    if (!realm || unit.empty()) return;
+    for (ModuleInstance& entry : realm->moduleRegistry()) {
+        if (entry.unit != unit || entry.state != ModuleInstance::State::Running) continue;
+        entry.state = ModuleInstance::State::Failed;
+        entry.error = error;
+    }
+}
+
+bool rtModuleError(const std::string& path, Value& error) {
+    const ModuleInstance* entry = instanceOf(path);
+    if (!entry) return false;
+    if (entry->state == ModuleInstance::State::Running && entry->completion.isObject() &&
+        rtPromiseStateOf(entry->completion) == PromiseState::Rejected) {
+        const std::string unit = entry->unit;
+        rtModuleUnitFailed(unit, rtPromiseResultOf(entry->completion));
+    }
+    if (entry->state != ModuleInstance::State::Failed) return false;
+    error = entry->error;
+    return true;
 }
 
 bool rtModuleLookup(const std::string& path, Value& out) {
-    Realm* realm = rtCurrentRealm();
-    if (!realm) return false;
-    for (const auto& entry : realm->moduleRegistry()) {
-        if (entry.first == path) {
-            out = entry.second;
-            return true;
-        }
-    }
-    return false;
+    const ModuleInstance* entry = instanceOf(path);
+    if (!entry || entry->state == ModuleInstance::State::Failed) return false;
+    out = entry->ns;
+    return true;
+}
+
+bool rtModuleHasRun(const std::string& path) {
+    const ModuleInstance* entry = instanceOf(path);
+    return entry && entry->state == ModuleInstance::State::Ran;
 }
 
 bool rtModuleRegistryInvalidate(const std::string& path) {
@@ -93,7 +162,7 @@ bool rtModuleRegistryInvalidate(const std::string& path) {
     if (!realm) return false;
     auto& reg = realm->moduleRegistry();
     for (auto it = reg.begin(); it != reg.end(); ++it) {
-        if (it->first == path) {
+        if (it->path == path) {
             reg.erase(it);
             return true;
         }
@@ -114,14 +183,26 @@ std::vector<std::string> rtModuleRegistryPaths() {
     Realm* realm = rtCurrentRealm();
     if (!realm) return out;
     out.reserve(realm->moduleRegistry().size());
-    for (const auto& entry : realm->moduleRegistry()) out.push_back(entry.first);
+    for (const auto& entry : realm->moduleRegistry()) out.push_back(entry.path);
+    return out;
+}
+
+std::vector<std::string> rtModuleRegistryRunning() {
+    std::vector<std::string> out;
+    if (Realm* realm = rtCurrentRealm()) {
+        for (const ModuleInstance& entry : realm->moduleRegistry()) {
+            if (entry.state == ModuleInstance::State::Running) out.push_back(entry.path);
+        }
+    }
     return out;
 }
 
 Value rtModuleRegistryIntrinsic(const std::string& name) {
     if (name == "__bronze_module_publish") {
-        return rtNativeFunction(modulePublish, 2, "__bronze_module_publish", 2);
+        return rtNativeFunction(modulePublish, 2, "__bronze_module_publish", 3);
     }
+    if (name == "__bronze_module_ran") return rtNativeFunction(moduleRan, 1, "__bronze_module_ran", 1);
+    if (name == "__bronze_module_ready") return rtNativeFunction(moduleReady, 1, "__bronze_module_ready", 1);
     if (name == "__bronze_module_lookup") {
         return rtNativeFunction(moduleLookup, 1, "__bronze_module_lookup", 1);
     }

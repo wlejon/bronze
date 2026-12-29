@@ -202,7 +202,7 @@ enum class Op : uint8_t {
     // How the latest resumption asked the body to continue: next, throw or
     // return (CoroResumeMode; bronze_abi.h). Read right after a suspension.
     CoroMode,    // a: i32 = coro.mode
-    DynamicImport,      // a = dynamic_import specifier, <url_const_index of the importer>
+    DynamicImport,      // a = dynamic_import specifier, options, <url_const_index of the importer>
     // A MODULE NAMESPACE EXOTIC OBJECT (ECMA-262 10.4.6), built from the object
     // of getters the operand holds. Its own op for the reason
     // `create.generator_object` is one: what it produces is not an object

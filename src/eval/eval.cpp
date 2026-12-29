@@ -448,9 +448,11 @@ std::shared_ptr<BrassTieredProgram> compileUnit(
 embed::CallResult runProgramAndCollectResult(
     std::shared_ptr<BrassTieredProgram> program,
     const std::string& resName,
-    embed::ModuleHandle* moduleHandleOut,
-    bool freedWithThreads,
-    bool checkpoint) {  // for promise jobs, once it has run
+    const EvalOptions& options) {
+    embed::ModuleHandle* const moduleHandleOut = options.moduleHandleOut;
+    const bool freedWithThreads = options.freedWithThreads;
+    // For promise jobs, once it has run.
+    const bool checkpoint = !options.evalCode && !options.madeByImport;
 
     auto* programPtr = program.get();
     // A program whose functions are entered directly must outlive every thread
@@ -527,6 +529,9 @@ embed::CallResult runProgramAndCollectResult(
                 [&] { entryOut = Value(programPtr->run().as_u64()); }, entryOut);
             outcome.set(entryOut);
             if (threw) debugged.threw(outcome.get());
+        }
+        if (!threw && embed::isPromise(outcome.get())) {
+            outcome.set(detail::endOfAsyncProgram(outcome.get(), resName, options));
         }
         entryOut = outcome.get();
         if (checkpoint) {
@@ -661,7 +666,10 @@ void captureThreadInputs(EvalOptions& options) {
         for (const auto& entry : runtime::rtHostGlobalEntries()) options.hostGlobals.push_back(entry.first);
     }
     if (options.moduleRegistry && !options.externalModulesCaptured) {
-        if (options.externalModules.empty()) options.externalModules = runtime::rtModuleRegistryPaths();
+        if (options.externalModules.empty()) {
+            options.externalModules = runtime::rtModuleRegistryPaths();
+            options.runningModules = runtime::rtModuleRegistryRunning();
+        }
         options.externalModulesCaptured = true;
     }
     if (!options.nativeManifestJson) {
@@ -816,6 +824,7 @@ namespace {
 void answerModuleResolve(const EvalOptions& options) {
     const bool program = options.livesForProcess || options.moduleRegistry || options.moduleHandleOut ||
                          options.shareAcrossThreads;
+    if (program && options.importsAtRun) detail::noteImportingProgram(options);
     if (!program && runtime::rtModuleResolveHost()) return;
     runtime::rtSetModuleResolveHost(
         [roots = options.moduleRoots, extensions = options.extraModuleExtensions, settings = options.settings,
@@ -828,7 +837,20 @@ void answerModuleResolve(const EvalOptions& options) {
 
 }  // namespace
 
+namespace {
+embed::CallResult runCompiled(std::unique_ptr<CompiledScript> script, const EvalOptions& options);
+
+}
+
 embed::CallResult runCompiledScript(std::unique_ptr<CompiledScript> script, const EvalOptions& options) {
+    embed::CallResult result = runCompiled(std::move(script), options);
+    if (result.thrown && options.moduleRegistry) runtime::rtModuleUnitFailed(options.filename, result.value);
+    return result;
+}
+
+namespace {
+
+embed::CallResult runCompiled(std::unique_ptr<CompiledScript> script, const EvalOptions& options) {
     bronze::ShadowStackFrame rootFrame;
     answerModuleResolve(options);
     if (!script) {
@@ -849,7 +871,7 @@ embed::CallResult runCompiledScript(std::unique_ptr<CompiledScript> script, cons
         if (mod.moduleSlotCell && runtime::rtThreadHasModuleInstance(mod.moduleSlotCell)) {
             auto fallback = compileEntry(script->nativeFallbackEntryText, /*entryKnown=*/true, /*fromFile=*/false,
                                          options.filename, options, /*allowNativeCache=*/false);
-            return runCompiledScript(std::move(fallback), options);
+            return runCompiled(std::move(fallback), options);
         }
         if (mod.nativeImportsTable) {
             std::vector<std::string> missing;
@@ -884,9 +906,10 @@ embed::CallResult runCompiledScript(std::unique_ptr<CompiledScript> script, cons
     }
     // Before the entry, whose init registers the caches the harvest reads.
     if (script->harvestIdentity) embed::harvestInlineCaches(script->harvestIdentity, script->harvestOutPath);
-    return runProgramAndCollectResult(std::move(script->program), script->resName, options.moduleHandleOut,
-                                      options.freedWithThreads, /*checkpoint=*/!options.evalCode);
+    return runProgramAndCollectResult(std::move(script->program), script->resName, options);
 }
+
+}  // namespace
 
 embed::CallResult evalScript(std::string_view source, const EvalOptions& options) {
     auto script = compileScript(source, options);
@@ -959,6 +982,7 @@ void installDefaultDynamicHooks() {
     runtime::rtSetDefaultDynamicFunctionHost(funcHook);
     embed::setDynamicEvalHook(evalHook);
     embed::setDynamicFunctionHook(funcHook);
+    runtime::rtSetDefaultDynamicImportHost(detail::answerImport);
 }
 
 }  // namespace bronze::eval

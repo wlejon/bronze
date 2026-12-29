@@ -65,6 +65,7 @@ struct ModuleFile {
     // so an importer reads the instance that exists rather than making a second
     // one. Never true of the entry: the entry is the program being run now.
     bool isExternal = false;
+    bool isRunning = false;  // external, and one of ModuleOptions::runningModules
     std::unique_ptr<ast::Module> ast;
     // The top-level import and export nodes, in source order, borrowed from
     // `ast`. Source order is what makes the load deterministic: the DFS follows
@@ -117,6 +118,11 @@ struct Graph {
     // `ModuleOptions::publishEntry`, carried the same way: the entry is
     // published too, under its canonical path.
     bool publishEntry = false;
+    // The entry as the caller named it: what the realm's module registry knows
+    // the running program by (ModuleInstance::unit).
+    std::string unit;
+    // Some file has an `import()` that the run will answer.
+    bool importsAtRun = false;
 };
 
 // Reads, lexes and parses the entry and everything it reaches. False on a
@@ -147,17 +153,11 @@ bool linkGraph(Graph& graph, SourceSet& sources, DiagnosticSink& diags, ast::Mod
 //
 // `importedBindings` are this file's import bindings — every `import { x }`,
 // `import d`, `import * as ns` local — mapped to the module each names. An
-// ASSIGNMENT to one is refused here, because 16.2.1.6.1 CreateImportBinding
-// makes an import an immutable indirect binding: the local is a view of another
-// module's slot, and linking has renamed it to that slot, so a write bronze let
-// through would silently store into the exporting module's binding.
-//
-// A property write THROUGH a namespace local — `ns.z = 5` — is deliberately not
-// refused here, and the two are not the same operation. That one assigns to a
-// property of an ordinary object VALUE; ECMA-262 10.4.6.9 makes it a [[Set]]
-// that returns false, which is a runtime TypeError in strict code and nothing
-// the compiler can decide. Refusing it here is what kept a whole correct
-// program from building (`tests/oracle/cases/module_namespace_object`).
+// ASSIGNMENT to one is made to `kImportWritten` instead, because 16.2.1.6.1
+// CreateImportBinding makes an import an immutable indirect binding: the local
+// is a view of another module's slot, and linking has renamed it to that slot,
+// so the write would otherwise store into the exporting module's binding.
+// `importWritten` then reports that the constant has to be declared.
 //
 // A node kind the walk does not know is an internal error, not a subtree left
 // alone: leaving one alone is a reference that keeps a name the linker has
@@ -199,7 +199,12 @@ bool renameModuleScope(std::vector<ast::StmtPtr>& stmts,
                        DiagnosticSink& diags,
                        const std::map<std::string, ExternalRead>* liveReads = nullptr,
                        const DynamicImportRewrite* dynImports = nullptr,
-                       const ModuleCallRewrite* calls = nullptr);
+                       const ModuleCallRewrite* calls = nullptr, bool* importWritten = nullptr);
+
+// What an assignment to an import writes instead: a constant the linker
+// declares, so the store throws as one to any constant does. No source can
+// spell it.
+inline constexpr const char* kImportWritten = "*import*";
 
 // esbuild lowers object spread and object rest to calls of helpers it emits
 // into the file (`__spreadValues`, `__objRest`), which copy one key at a time

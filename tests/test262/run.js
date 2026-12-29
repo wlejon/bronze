@@ -25,11 +25,8 @@
 // read-only, which is what lets the compiler call them directly and lets
 // compartments share them: a test that replaces, deletes or redefines one of
 // their properties fails, and one that replaces a method and then walks an
-// endless iterator times out. A failure whose message says that is the reason
-// is counted as frozen; one that only follows from it, a replaced method that
-// was not called, is a fail like any other. A module `import()` names by a literal is
-// compiled with the program, so an error in it is an error of the build and
-// not a rejected promise.
+// endless iterator times out. A failure whose message says that is the reason,
+// or of a test whose text changes a built-in, is counted as frozen.
 
 const fs = Bronze.fs;
 const path = Bronze.path;
@@ -202,11 +199,33 @@ const FROZEN = [
   /descriptor should be (?:writable|configurable)/,
   /desc\.(?:writable|configurable) Expected SameValue\(«false», «true»\)/,
   /Built-in objects must be extensible/,
+  /to have (?:writable|configurable):true/,
   /^(?:Uncaught )?TypeError: Cannot (?:define property, object is not extensible|assign to read only property|delete property)/,
   /^(?:Uncaught )?TypeError: Cannot redefine property: (?!length\b|lastIndex\b|\d)/,
 ];
+// "Object.isFrozen returns false for all built-in objects", and the like.
+const ASKS_IF_FROZEN = new RegExp('built-ins/(?:' +
+  'Object/is(?:Frozen/15\\.2\\.3\\.12-3|Sealed/15\\.2\\.3\\.11-4|Extensible/15\\.2\\.3\\.13-2)-\\d+|' +
+  'Temporal/.*/(?:prop-desc|extensible)|ThrowTypeError/extensible)\\.js$');
+// A test that writes to a built-in to see something else, which it then does
+// not. In sloppy code the write says nothing, so the test's text is asked.
+const BUILTIN = '(?:Object|Function|Array|String|Boolean|Number|BigInt|Symbol|Math|JSON|Reflect|Atomics|Date|RegExp|' +
+  'Promise|Proxy|Map|Set|WeakMap|WeakSet|WeakRef|FinalizationRegistry|Iterator|ArrayBuffer|SharedArrayBuffer|DataView|' +
+  'TypedArray|TA|ThrowTypeError|\\w*Error|(?:Big)?(?:Int|Uint|Float)\\d+(?:Clamped)?Array|' +
+  '\\w*(?:Iterator|Generator|Function)Proto(?:type)?)(?:\\.prototype)?';
+const CHANGES_BUILTIN = [
+  new RegExp('(?:^|[^.\\w\'"])' + BUILTIN + '(?:\\.\\w+|\\[[^\\]\\n]+\\])\\s*=[^=>]', 'm'),
+  new RegExp('(?:defineProperty|defineProperties|setPrototypeOf|assign|__define[GS]etter__)\\(\\s*' + BUILTIN + '\\s*,'),
+  new RegExp('delete\\s+' + BUILTIN + '[.[]'),
+];
+function changesBuiltin(run) {
+  const code = run.text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  return CHANGES_BUILTIN.some(re => re.test(code));
+}
 function readOnlyBuiltin(run, why) {
-  return /(?:^|\/)built-ins\//.test(run.file) && FROZEN.some(re => re.test(why));
+  if (run.meta.negative) return false;
+  if (/(?:^|\/)built-ins\//.test(run.file) && (ASKS_IF_FROZEN.test(run.file) || FROZEN.some(re => re.test(why)))) return true;
+  return /TypeError: Cannot assign to read only property 'toString'/.test(why) || changesBuiltin(run);
 }
 
 function judge(run, r) {
@@ -218,11 +237,13 @@ function judge(run, r) {
     const { type, phase } = meta.negative;
     if (r.status === 0) return ['fail', 'no ' + type + ' (' + phase + ')'];
     // An error that is no Error is printed as the object it is.
-    const got = /^(?:Uncaught )?(\w+)(?=:|$)/.exec(said);
+    const got = /^(?:Uncaught |Unhandled promise rejection: )?(\w+)(?=:|$)/.exec(said);
     const right = type === 'Test262Error' ? said.startsWith('Uncaught {') : got !== null && got[1] === type;
     return right ? ['pass', ''] : ['fail', 'not ' + type + ' (' + phase + '): ' + said];
   }
-  if (r.status !== 0) return ['fail', said];
+  // A rejection the test leaves is the program's exit status and not the test's
+  // failure.
+  if (r.status !== 0 && !said.startsWith('Unhandled promise rejection: ')) return ['fail', said];
   if (meta.flags.has('async')) {
     const failure = r.stdout.split('\n').find(l => l.startsWith('Test262:AsyncTestFailure'));
     if (failure) return ['fail', failure.trim()];

@@ -677,6 +677,11 @@ ExprPtr Parser::parseNewCallee() {
         error("`super()` may not be the callee of 'new'");
         return nullptr;
     }
+    // ImportCall is a CallExpression, and so is what follows it (13.3).
+    if (check(TokenKind::KwImport) && peek(1).kind == TokenKind::LParen) {
+        error("`import()` may not be the callee of 'new'");
+        return nullptr;
+    }
     auto expr = parsePrimary();
     if (!expr) return nullptr;
     for (;;) {
@@ -826,6 +831,12 @@ ExprPtr Parser::parsePrimary() {
         }
         case TokenKind::KwThis: {
             advance();
+            // A module's own `this` is undefined (16.2.1.7.3.2 GetThisBinding).
+            if (moduleCode_ && !nameRules_.hasNewTarget) {
+                auto none = std::make_unique<UndefinedLit>();
+                none->span = t.span;
+                return none;
+            }
             auto self = std::make_unique<ThisExpr>();
             self->span = t.span;
             return self;
