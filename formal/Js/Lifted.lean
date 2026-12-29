@@ -130,12 +130,16 @@ theorem lifts_perform (o : Op) (args : List Value) : Lifts (perform h.lift o arg
   · exact .pure _
   · exact .pure _
   · exact .pure _
+  · exact .pure _
   · exact lifts_toNumeric h _
   · exact .pure _
   · exact ((lifts_toPrimitive h _ .string).bind fun _ => lifts_primitiveToString h _).bind fun _ => .pure _
   · exact .pure _
   · exact lifts_fail h _ _
-  · exact fun _ _ => rfl
+  · split
+    · exact fun _ _ => rfl
+    · exact .pure _
+  · exact Lifts.bind (m := h.perform _ _) (fun _ _ => rfl) fun _ => .pure _
   · exact .pure _
 
 /-- Two of one operation in one world, each beside records of its own -/

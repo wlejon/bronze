@@ -10,10 +10,6 @@ variable {V V' V'' : Type}
 
 def Cell.map (g : V → V') (c : Cell V) : Cell V' := ⟨c.value.map g, c.constant⟩
 def mapCells (g : V → V') (cells : List (Key × Cell V)) : List (Key × Cell V') := cells.map fun p => (p.1, p.2.map g)
-def Cond.map (g : V → V') : Cond V → Cond V'
-  | .truthy v => .truthy (g v)
-  | .nullish v => .nullish (g v)
-  | .same a b => .same (g a) (g b)
 
 def Req.map {S S' : Type} (g : V → V') (k : S → S') : Req V S → Req V' S'
   | .next s => .next (k s)
@@ -59,10 +55,7 @@ def Frame.map (g : V → V') : Frame V → Frame V'
   | .updNumeric u p r x => .updNumeric u p (r.map g) x
   | .updStep u p r x => .updStep u p (r.map g) x
   | .updPut p r x old => .updPut p (r.map g) x (g old)
-  | .callObject k es => .callObject k es
-  | .callKey k es => .callKey k es
-  | .callKeyed o es => .callKeyed (g o) es
-  | .callArgs o es => .callArgs (g o) es
+  | .steps vs rest i => .steps (vs.map g) rest i
   | .exprDone => .exprDone
   | .decl x => .decl x
   | .ite a b => .ite a b
@@ -97,6 +90,7 @@ def Frame.map (g : V → V') : Frame V → Frame V'
 def Ctl.map (g : V → V') : Ctl V → Ctl V'
   | .expr e => .expr e
   | .args op es => .args op es
+  | .steps vs rest i => .steps (vs.map g) rest i
   | .val v => .val (g v)
   | .thr v => .thr (g v)
   | .raise k m => .raise k m
@@ -132,6 +126,10 @@ theorem mapCells_lift (cells : List (Key × Cell Value)) : mapCells g (liftCells
   obtain ⟨k, ⟨v, c⟩⟩ := p
   cases v <;> simp [Cell.map, hg]
 
+theorem pick_map (vs : List V) (i : Nat) : pick (vs.map g) i = g (pick vs i) := by
+  simp only [pick, List.getD_eq_getElem?_getD, List.getElem?_map]
+  cases vs[i]? <;> simp [hg]
+
 namespace J
 
 theorem step_map (strict : Bool) (s : J V) : step strict (s.map g) = (step strict s).map g (J.map g) := by
@@ -150,7 +148,7 @@ theorem step_map (strict : Bool) (s : J V) : step strict (s.map g) = (step stric
     cases u
     case typeOf =>
       cases r with
-      | none => simp [useRef, Req.map, J.map, Ctl.map, lits]
+      | none => simp [useRef, Req.map, J.map, Ctl.map, Frame.map, lits]
       | some a => exact readM env (.args (.un .typeOf) [] [] :: K) (some a) x
     case read => exact readM env K r x
     case assign e => simp [useRef, Req.map, J.map, Ctl.map, Frame.map]
@@ -181,6 +179,15 @@ theorem step_map (strict : Bool) (s : J V) : step strict (s.map g) = (step stric
       | exact resolveM _ _ _ _
       | simp [step, expr, J.map, Ctl.map, Frame.map, Req.map, lits]
   | args op args => exact operands0 _ _ _ _
+  | steps vs rest i =>
+    have at_ : ∀ j, pick (vs.map g) j = g (pick vs j) := fun j => pick_map hg vs j
+    have all : pick (vs.map g) = g ∘ pick vs := funext at_
+    match rest with
+    | [] => simp [step, steps, J.map, Ctl.map, Req.map, at_]
+    | .eval e :: rest => simp [step, steps, J.map, Ctl.map, Frame.map, Req.map]
+    | .op o args :: rest => simp [step, steps, J.map, Ctl.map, Frame.map, Req.map, lits, all]
+    | .only q want j :: rest =>
+      cases want <;> simp [step, steps, J.map, Ctl.map, Req.map, at_, all, Cond.map_map]
   | val v =>
     cases K with
     | nil => rfl
@@ -194,7 +201,6 @@ theorem step_map (strict : Bool) (s : J V) : step strict (s.map g) = (step stric
       case updPut p r x old =>
         have := putM env K r x v (if p then v else old)
         cases p <;> exact this
-      case callArgs o args => exact operandsM env K (.host .call) [o, v] args
       case enterNext l t e u b => cases u <;> simp [Req.map, J.map, Ctl.map, Frame.map]
       all_goals simp [Req.map, J.map, Ctl.map, Frame.map, CompV.map, Cond.map, lits, cells]
   | thr v =>

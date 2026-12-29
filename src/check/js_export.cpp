@@ -6,6 +6,8 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
+#include <set>
 #include <vector>
 
 namespace bronze::check {
@@ -56,15 +58,17 @@ std::string bits(double d) { return "#" + std::to_string(std::bit_cast<uint64_t>
 class Source {
 public:
     // `consoleKept`: `console` is what it is at the start, and no name of the program's.
-    explicit Source(bool consoleKept) : consoleKept_(consoleKept) {}
-    std::string function(const js_il_detail::JsFunction& js, bool strict) {
+    Source(bool consoleKept, const std::set<std::string>& bound) : consoleKept_(consoleKept), bound_(bound) {}
+    std::string function(const js_il_detail::JsFunction& js, bool strict, bool isArrow) {
         if (js.isAsync || js.isGenerator) throw NotWritten{"a generator or an async function"};
-        std::string out = strict ? "(strict (" : "(sloppy (";
+        const std::string body = list(*js.body);
+        if (usesThis_ && isArrow) throw NotWritten{"the `this` around an arrow"};
+        std::string out = std::string(strict ? "(strict " : "(sloppy ") + (usesThis_ ? "this (" : "none (");
         for (const ast::Param& p : *js.params) {
             if (p.pattern || p.defaultValue || p.isRest) throw NotWritten{"a parameter that is more than a name"};
             out += text(p.name) + " ";
         }
-        return out + ") " + list(*js.body) + ")";
+        return out + ") " + body + ")";
     }
 
 private:
@@ -134,6 +138,47 @@ private:
         return out + ")";
     }
 
+    // What a `.`, a `[` or a `(` comes after. Parentheses end a chain with a `?.` in it.
+    std::string before(const ast::Expr& e) {
+        return e.parenthesized && ast::containsOptionalLink(e) ? "(parenthesized " + value(e) + ")" : value(e);
+    }
+
+    std::string object(const ast::ObjectLit& o) {
+        if (o.isModuleNamespace || !o.homeName.empty()) throw NotWritten{"an object literal of another kind"};
+        std::string out = "(object (";
+        for (const ast::ObjectProp& p : o.props) {
+            if (p.accessor != ast::AccessorKind::None || p.isMethod) throw NotWritten{"a function in it"};
+            if (p.coverInitialized) throw NotWritten{"a pattern"};
+            if (const auto* spread = dynamic_cast<const ast::SpreadElement*>(p.value.get())) {
+                out += "(spread " + value(*spread->argument) + ") ";
+                continue;
+            }
+            const auto* written = dynamic_cast<const ast::StringLit*>(p.keyExpr.get());
+            if (!p.computed() && !p.shorthand && p.key == "__proto__") out += "(proto " + value(*p.value) + ") ";
+            else if (!p.computed()) out += "(is " + text(p.key) + " " + value(*p.value) + ") ";
+            else if (written) out += "(is " + text(written->value) + " " + value(*p.value) + ") ";
+            else out += "(computed " + value(*p.keyExpr) + " " + value(*p.value) + ") ";
+        }
+        return out + "))";
+    }
+    std::string array(const ast::ArrayLit& a) {
+        bool whole = true, spreads = false;
+        for (const ast::ExprPtr& x : a.elements) {
+            whole = whole && x;
+            spreads = spreads || dynamic_cast<const ast::SpreadElement*>(x.get());
+        }
+        if (spreads && !whole) throw NotWritten{"an array literal with a spread and a hole"};
+        std::string out = "(";
+        for (const ast::ExprPtr& x : a.elements) {
+            const auto* spread = dynamic_cast<const ast::SpreadElement*>(x.get());
+            out += (spread ? "(spread " + value(*spread->argument) + ")" : optional(x)) + " ";
+        }
+        out += "))";
+        if (spreads) return "(array-each " + out;
+        if (whole && a.elements.size() <= 64) return "(array " + out;
+        return "(array-of " + std::to_string(a.elements.size()) + " " + out;
+    }
+
     std::string value(const ast::Expr& e) {
         if (const auto* n = dynamic_cast<const ast::NumberLit*>(&e)) return bits(n->value);
         if (const auto* s = dynamic_cast<const ast::StringLit*>(&e)) return "(string " + text(s->value) + ")";
@@ -141,7 +186,12 @@ private:
         if (dynamic_cast<const ast::NullLit*>(&e)) return "null";
         if (dynamic_cast<const ast::UndefinedLit*>(&e)) return "undefined";
         if (const auto* i = dynamic_cast<const ast::BigIntLit*>(&e)) return "(bigint " + text(i->digits) + ")";
-        if (const auto* i = dynamic_cast<const ast::Ident*>(&e)) return "(name " + name(i->name) + ")";
+        if (const auto* i = dynamic_cast<const ast::Ident*>(&e)) {
+            // 19.1.2, 19.1.1: neither can be changed.
+            if (i->name == "NaN" && !bound_.contains("NaN")) return bits(std::numeric_limits<double>::quiet_NaN());
+            if (i->name == "Infinity" && !bound_.contains("Infinity")) return bits(std::numeric_limits<double>::infinity());
+            return "(name " + name(i->name) + ")";
+        }
         if (const auto* t = dynamic_cast<const ast::TemplateLit*>(&e)) {
             std::string out = "(template";
             for (size_t i = 0; i < t->quasis.size(); ++i) {
@@ -161,36 +211,40 @@ private:
             return "(cond " + value(*t->condition) + " " + value(*t->thenExpr) + " " + value(*t->elseExpr) + ")";
         }
         if (const auto* m = dynamic_cast<const ast::MemberAccess*>(&e)) {
-            if (m->optional) throw NotWritten{"an optional chain"};
             if (m->isPrivate || m->isPrivateDefine || m->isFieldDefine) throw NotWritten{"a private name"};
-            return "(member " + value(*m->object) + " " + text(m->property) + ")";
+            return (m->optional ? "(maybe-member " : "(member ") + before(*m->object) + " " + text(m->property) + ")";
         }
         if (const auto* m = dynamic_cast<const ast::IndexAccess*>(&e)) {
-            if (m->optional) throw NotWritten{"an optional chain"};
             if (m->isFieldDefine) throw NotWritten{"a field"};
-            return "(index " + value(*m->object) + " " + value(*m->index) + ")";
+            return (m->optional ? "(maybe-index " : "(index ") + before(*m->object) + " " + value(*m->index) + ")";
         }
         if (const auto* c = dynamic_cast<const ast::Call*>(&e)) {
-            if (c->optional) throw NotWritten{"an optional chain"};
             if (c->evalSite || c->isObjectRest) throw NotWritten{"a call of another kind"};
             if (const auto* m = dynamic_cast<const ast::MemberAccess*>(c->callee.get()); m && !m->optional && !m->isPrivate && consoleKept_) {
                 const auto* of = dynamic_cast<const ast::Ident*>(m->object.get());
                 const auto to = of && of->name == "console" ? ast::consoleStreamOf("console." + m->property) : ast::ConsoleStream::None;
+                if (to != ast::ConsoleStream::None && c->optional) throw NotWritten{"an optional call of the console's"};
                 if (to != ast::ConsoleStream::None) return (to == ast::ConsoleStream::Err ? "(printerr " : "(print ") + values(c->args) + ")";
             }
-            return "(call " + value(*c->callee) + " " + values(c->args) + ")";
+            return (c->optional ? "(maybe-call " : "(call ") + before(*c->callee) + " " + values(c->args) + ")";
         }
         if (const auto* n = dynamic_cast<const ast::NewExpr*>(&e)) return "(new " + value(*n->callee) + " " + values(n->args) + ")";
-        if (dynamic_cast<const ast::ThisExpr*>(&e)) throw NotWritten{"`this`"};
+        if (dynamic_cast<const ast::ThisExpr*>(&e)) {
+            usesThis_ = true;
+            return "this";
+        }
+        if (const auto* r = dynamic_cast<const ast::RegExpLit*>(&e)) return "(regexp " + text(r->pattern) + " " + text(r->flags) + ")";
         if (dynamic_cast<const ast::FunctionExpr*>(&e)) throw NotWritten{"a function in it"};
         if (dynamic_cast<const ast::ClassExpr*>(&e)) throw NotWritten{"a class in it"};
-        if (dynamic_cast<const ast::ObjectLit*>(&e)) throw NotWritten{"an object literal"};
-        if (dynamic_cast<const ast::ArrayLit*>(&e)) throw NotWritten{"an array literal"};
+        if (const auto* o = dynamic_cast<const ast::ObjectLit*>(&e)) return object(*o);
+        if (const auto* a = dynamic_cast<const ast::ArrayLit*>(&e)) return array(*a);
         if (dynamic_cast<const ast::DestructuringAssign*>(&e)) throw NotWritten{"a pattern"};
         throw NotWritten{"an expression of another kind"};
     }
 
     bool consoleKept_;
+    const std::set<std::string>& bound_;
+    bool usesThis_ = false;
 };
 
 std::string target(const il::BlockTarget& t) {
@@ -200,11 +254,25 @@ std::string target(const il::BlockTarget& t) {
 }
 
 // (<op> <type> <type boxed> <result> #<number> <integer> <depth> <slot> <text> (<operands>) <target> <else target>)
+// The text of an object literal is `object` and each of its keys after its length.
 std::string instruction(const il::Module& module, const il::Instruction& i) {
-    std::string out = "(" + std::string(il::opName(i.op)) + " " + il::typeName(i.type) + " " + il::typeName(i.boxType) + " " +
+    std::string op = il::opName(i.op);
+    std::string says = i.keyIndex < module.keyConstants.size() ? text(module.keyConstants[i.keyIndex]) : "none";
+    if (i.op == il::Op::Call) {
+        const il::Function& callee = module.functions.at(i.calleeIndex);
+        if (callee.isExternal) op = "call.external";
+        says = text(callee.name);
+    } else if (i.op == il::Op::ObjectLiteral) {
+        std::string made = "object";
+        for (const uint32_t k : module.objectLiterals.at(static_cast<size_t>(i.immI32)).keys) {
+            const std::string& key = module.keyConstants.at(k);
+            made += " " + std::to_string(key.size()) + ":" + key;
+        }
+        says = text(made);
+    }
+    std::string out = "(" + op + " " + il::typeName(i.type) + " " + il::typeName(i.boxType) + " " +
                       (i.result == il::kNoValue ? "none" : std::to_string(i.result)) + " " + bits(i.immF64) + " " +
-                      std::to_string(i.immI32) + " " + std::to_string(i.envDepth) + " " + std::to_string(i.envIndex) + " " +
-                      (i.keyIndex < module.keyConstants.size() ? text(module.keyConstants[i.keyIndex]) : "none") + " (";
+                      std::to_string(i.immI32) + " " + std::to_string(i.envDepth) + " " + std::to_string(i.envIndex) + " " + says + " (";
     for (il::ValueId v : i.operands) out += std::to_string(v) + " ";
     out += ")";
     if (i.op == il::Op::Jump) out += " " + target(i.target) + " none";
@@ -213,10 +281,12 @@ std::string instruction(const il::Module& module, const il::Instruction& i) {
     return out + ")";
 }
 
-// (<how many parameters> <how many values> (<block> ...)), a block (<handler> (<parameters>) (<instruction> ...))
+// (<`this` if that is its first parameter, else `none`> <how many parameters> <how many values> (<block> ...)),
+// a block (<handler> (<parameters>) (<instruction> ...))
 std::string compiled(const il::Module& module, const il::Function& fn) {
-    if (fn.firstSourceParam() != 0) throw NotWritten{"a compiled function given more than its arguments"};
-    std::string out = "(" + std::to_string(fn.params.size()) + " " + std::to_string(fn.valueCount) + " (";
+    if (fn.needsEnv) throw NotWritten{"a compiled function given its scope"};
+    if (fn.needsArguments) throw NotWritten{"a compiled function given its `arguments`"};
+    std::string out = std::string(fn.needsThis ? "(this " : "(none ") + std::to_string(fn.params.size()) + " " + std::to_string(fn.valueCount) + " (";
     for (size_t b = 0; b < fn.blocks.size(); ++b) {
         const il::Block& block = fn.blocks[b];
         if (block.id != b) throw NotWritten{"blocks out of order"};
@@ -244,11 +314,14 @@ std::string exportFunctions(const ast::Module& source, const il::Module& lowered
         try {
             js_il_detail::JsFunction js;
             std::string why;
-            if (!js_il_detail::findJsFunction(source, fn, js, why)) throw NotWritten{"no one function of the source"};
+            if (!js_il_detail::findJsFunction(source, fn, js, why)) {
+                throw NotWritten{why.starts_with("class constructor") ? "a class's constructor" : "no one function of the source"};
+            }
             const auto* declared = dynamic_cast<const ast::FunctionDecl*>(js.node);
             const auto* made = dynamic_cast<const ast::FunctionExpr*>(js.node);
             if (!declared && !made) throw NotWritten{"no function of the source"};
-            const std::string its = Source(facts.consoleKept && !facts.bound.contains("console")).function(js, declared ? declared->strict : made->strict);
+            const std::string its = Source(facts.consoleKept && !facts.bound.contains("console"), facts.bound)
+                                        .function(js, declared ? declared->strict : made->strict, made && made->isArrow);
             out += "(function " + called + "\n " + its + "\n " + compiled(lowered, fn) + ")\n";
         } catch (const NotWritten& n) {
             out += "(skipped " + called + " " + text(n.why) + ")\n";

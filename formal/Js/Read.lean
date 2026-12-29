@@ -51,7 +51,112 @@ def joined : List Expr → Expr
   | [] => .lit (text "")
   | e :: rest => rest.foldl (fun a b => .opr .concat [a, b]) e
 
+/-- The steps of an expression, one after the other: `next` is what the value of the next one is called. -/
+structure Doing where
+  steps : Array Step := #[]
+  next : Nat := 0
+
+abbrev B := StateT Doing R
+
+def step (s : Step) : B Nat := modifyGet fun b => (b.next, ⟨b.steps.push s, b.next + 1⟩)
+def only (c : Cond Nat) (want : Bool) (gives : Nat) : B Unit := modify fun b => { b with steps := b.steps.push (.only c want gives) }
+def eval (e : Expr) : B Nat := step (.eval e)
+def host (o : HostOp) (args : List Nat) : B Nat := step (.op (.host o) args)
+def steps (b : B Nat) : R Expr := do
+  let (gives, b) ← b {}
+  return .steps b.steps.toList gives
+
+/-- Goes on where `x op= y` does more than read `x`, whose value is that of step `old`. -/
+def goesOn (k : LogicOp) (old : Nat) : B Unit := match k with
+  | .and => only (.truthy old) true old
+  | .or => only (.truthy old) false old
+  | .nullish => only (.nullish old) true old
+
+/-- 13.3.9: a nullish value before a `?.` ends the chain, which has the value of step `ended` then. -/
+def ends (ended : Option Nat) (v : Nat) : B Unit := match ended with
+  | some e => only (.nullish v) false e
+  | none => throw "a `?.` that ends nothing"
+
+/-- The name `this` is bound to in a function that is not in strict mode -/
+def sloppyThis : String := "%this"
+
+/-- 10.2.1.2: what is no object is made one. -/
+def bindsThis : R Expr := steps do
+  let given ← eval (.ident "this")
+  let is ← step (.op .isObject [given])
+  only (.truthy is) false given
+  host .thisOf [given]
+
+/-- 6.1.7: what an array's elements are found by -/
+def isIndex (s : Str) : Bool :=
+  s.size > 0 && s.all (fun u => 48 ≤ u && u ≤ 57) && (s.size = 1 || s[0]? != some 48) &&
+    s.size ≤ 10 && s.foldl (fun n u => n * 10 + (u.toNat - 48)) 0 < 2 ^ 32 - 1
+
+/-- As many elements or properties as bronze makes at once -/
+def mostAtOnce : Nat := 64
+
+/-- An object made with its properties: the operation is one that no code of the program's can tell from making it empty and then giving it
+each, once their values are there. -/
+def objectOf (keys : List String) : String := keys.foldl (fun s k => s!"{s} {k.utf8ByteSize}:{k}") "object"
+
+/-- Whether an expression has a `?.` that ends it (13.3.9) -/
+partial def isChain : Sx → Bool
+  | .list (.word "maybe-member" :: _) | .list (.word "maybe-index" :: _) | .list (.word "maybe-call" :: _) => true
+  | .list [.word "member", o, _] | .list [.word "index", o, _] | .list [.word "call", o, _] => isChain o
+  | _ => false
+
 mutual
+/-- What a reference to a property is of, and its key (13.3.2.1); `none` where that has no `?.` around it that could end it -/
+partial def place (strict : Bool) (undef : Option Nat) : Sx → B (Option (Nat × (Nat ⊕ Str)))
+  | .list [.word "member", o, .text key] => return some (← link strict undef o, .inr key)
+  | .list [.word "index", o, k] => do
+    let o ← link strict undef o
+    return some (o, .inl (← eval (← expr strict k)))
+  | .list [.word "maybe-member", o, .text key] => do
+    let o ← link strict undef o
+    ends undef o
+    return some (o, .inr key)
+  | .list [.word "maybe-index", o, k] => do
+    let o ← link strict undef o
+    ends undef o
+    return some (o, .inl (← eval (← expr strict k)))
+  | _ => return none
+
+partial def readAt : Nat × (Nat ⊕ Str) → B Nat
+  | (o, .inr key) => host (.get key) [o]
+  | (o, .inl key) => host .getAt [o, key]
+
+partial def writeAt (strict : Bool) (v : Nat) : Nat × (Nat ⊕ Str) → B Nat
+  | (o, .inr key) => host (.set key strict) [o, v]
+  | (o, .inl key) => host (.setAt strict) [o, key, v]
+
+/-- Of a place that is used twice, whose key is made a property key once (13.15.2, 13.4) -/
+partial def keyed : Nat × (Nat ⊕ Str) → B (Nat × (Nat ⊕ Str))
+  | (o, .inl key) => return (o, .inl (← step (.op .toKey [o, key])))
+  | p => return p
+
+/-- What is called, and what it is called on (13.3.6.1) -/
+partial def called (strict : Bool) (undef : Option Nat) (f : Sx) : B (Nat × Nat) := do
+  if let some p ← place strict undef f then return (← readAt p, p.1)
+  let f ← link strict undef f
+  return (f, ← eval (.lit .undef))
+
+/-- A link of a chain; `undef` is the step whose value it has where a `?.` ends it. -/
+partial def link (strict : Bool) (undef : Option Nat) (e : Sx) : B Nat := do
+  if undef.isNone || !isChain e then return ← eval (← expr strict e)
+  let args (args : List Sx) : B (List Nat) := args.mapM fun a => do eval (← expr strict a)
+  match e with
+  | .list [.word "call", f, .list given] =>
+    let (f, on_) ← called strict undef f
+    host .call (f :: on_ :: (← args given))
+  | .list [.word "maybe-call", f, .list given] =>
+    let (f, on_) ← called strict undef f
+    ends undef f
+    host .call (f :: on_ :: (← args given))
+  | e => match ← place strict undef e with
+    | some p => readAt p
+    | none => eval (← expr strict e)
+
 partial def expr (strict : Bool) : Sx → R Expr
   | .num n => .ok (.lit (.num n))
   | .word "true" => .ok (.lit (.bool true))
@@ -69,11 +174,33 @@ partial def expr (strict : Bool) : Sx → R Expr
       | e => return some (.opr .toStr [← expr strict e])
     return joined pieces
   | .list [.word "unary", .word "typeof", .list [.word "name", .text x]] => return .typeofName (← named x)
+  | .list [.word "unary", .word "delete", a] => match a with
+    | .list [.word "name", _] => .error "`delete` of a name"
+    | a => steps do
+      -- 13.5.1.2; a `?.` that ends it gives true.
+      let ended ← if isChain a then some <$> eval (.lit (.bool true)) else pure none
+      let how := if strict then "delete strict" else "delete"
+      -- A Number written as the key is its text.
+      let a := match a with
+        | .list [.word how, o, .num n] => .list [.word how, o, .list [.word "string", .text (Str.of n.toText)]]
+        | a => a
+      match ← place strict ended a with
+      | some (o, .inr key) => host (.other how) [o, ← eval (.lit (.str key))]
+      | some (o, .inl key) => host (.other how) [o, key]
+      | none =>
+        let _ ← eval (← expr strict a)
+        eval (.lit (.bool true))
   | .list [.word "unary", .word op, a] => match unary? op, update? op with
     | some op, _ => return .opr (.un op) [← expr strict a]
     | _, some (up, isPrefix) => match a with
       | .list [.word "name", .text x] => return .update up isPrefix (← named x)
-      | _ => .error s!"`{op}` of a property"
+      | a => steps do
+        let some p ← place strict none a | throw s!"`{op}` of this"
+        let p ← keyed p
+        let old ← step (.op .toNumeric [← readAt p])
+        let now ← step (.op (.step up) [old])
+        let _ ← writeAt strict now p
+        return if isPrefix then now else old
     | _, _ => .error s!"`{op}`"
   | .list [.word "binary", .word op, a, b] => do
     if op = "," then return .seq (← expr strict a) (← expr strict b)
@@ -86,26 +213,89 @@ partial def expr (strict : Bool) : Sx → R Expr
       if let some op := compound? op then return .assignOp op x (← expr strict b)
       if let some k := compoundLogic? op then return .assignLogic k x (← expr strict b)
       .error s!"`{op}`"
-    | .list [.word "member", o, .text key] =>
-      if op = "=" then return .opr (.host (.set (← named key) strict)) [← expr strict o, ← expr strict b]
-      .error s!"`{op}` of a property"
-    | .list [.word "index", o, k] =>
-      if op = "=" then return .opr (.host (.setAt strict)) [← expr strict o, ← expr strict k, ← expr strict b]
-      .error s!"`{op}` of a property"
-    | _ => .error s!"`{op}`"
+    | a => steps do
+      let some p ← place strict none a | throw s!"`{op}` of this"
+      if op = "=" then return ← writeAt strict (← eval (← expr strict b)) p
+      let p ← keyed p
+      let old ← readAt p
+      if let some op := compound? op then
+        return ← writeAt strict (← step (.op (.bin op) [old, ← eval (← expr strict b)])) p
+      if let some k := compoundLogic? op then
+        goesOn k old
+        return ← writeAt strict (← eval (← expr strict b)) p
+      throw s!"`{op}`"
   | .list [.word "cond", c, a, b] => return .cond (← expr strict c) (← expr strict a) (← expr strict b)
-  | .list [.word "member", o, .text key] => return .opr (.host (.get (← named key))) [← expr strict o]
-  | .list [.word "index", o, k] => return .opr (.host .getAt) [← expr strict o, ← expr strict k]
-  | .list [.word "call", .list [.word "member", o, .text key], .list args] =>
-    return .callMember (← expr strict o) (← named key) (← args.mapM (expr strict))
-  | .list [.word "call", .list [.word "index", o, k], .list args] =>
-    return .callAt (← expr strict o) (← expr strict k) (← args.mapM (expr strict))
-  | .list [.word "call", f, .list args] => return .opr (.host .call) ((← expr strict f) :: .lit .undef :: (← args.mapM (expr strict)))
+  | .word "this" => return .ident (if strict then "this" else sloppyThis)
+  -- What parentheses are around is no link of a chain that goes on after them, but `a` is what `(a?.b)()` is called on.
+  | .list [.word "parenthesized", e] => expr strict e
+  | .list [.word "call", .list [.word "parenthesized", f], .list args] =>
+    if isChain f then .error "a call of a chain in parentheses" else expr strict (.list [.word "call", f, .list args])
+  | .list [.word "array", .list items] => return .opr (.host (.other "array")) (← items.mapM (expr strict))
+  | .list [.word "array-each", .list items] => steps do
+    let all ← host (.other "array") []
+    for x in items do
+      let _ ← match x with
+        | .list [.word "spread", x] => do host (.other "append each") [all, ← eval (← expr strict x)]
+        | x => do host (.other "append") [all, ← eval (← expr strict x)]
+    return all
+  | .list [.word "array-of", .nat n, .list items] => steps do
+    let made ← host (.other "array of length") [← eval (.lit (.num (Num.ofNat n)))]
+    for (x, i) in items.zipIdx do
+      if let .word "none" := x then continue
+      let _ ← host (.other "define") [made, ← eval (.lit (text (toString i))), ← eval (← expr strict x)]
+    return made
+  | .list [.word "object", .list items] => do
+    let plain ← items.mapM fun
+      | .list [.word "is", .text key, v] => return some (key, v)
+      | _ => .ok none
+    if plain.all Option.isSome then
+      let plain := plain.filterMap id
+      let keys := plain.map (·.1)
+      if plain.length ≤ mostAtOnce && keys.eraseDups.length = keys.length && keys.all (fun k => !isIndex k && k ≠ Str.of "__proto__") then
+        return .opr (.host (.other (objectOf (← keys.mapM named)))) (← plain.mapM fun p => expr strict p.2)
+      return ← steps do
+        let vs ← plain.mapM fun p => do eval (← expr strict p.2)
+        let made ← host (.other "object") []
+        for (k, v) in keys.zip vs do
+          let _ ← host (.other "define") [made, ← eval (.lit (.str k)), v]
+        return made
+    steps do
+      let made ← host (.other "object") []
+      for x in items do
+        let _ ← match x with
+          | .list [.word "is", .text key, v] => do host (.other "define") [made, ← eval (.lit (.str key)), ← eval (← expr strict v)]
+          | .list [.word "computed", k, v] => do
+            let k ← host (.other "to property key") [← eval (← expr strict k)]
+            host (.other "define") [made, k, ← eval (← expr strict v)]
+          | .list [.word "spread", v] => do host (.other "copy properties") [made, ← eval (← expr strict v)]
+          | .list [.word "proto", v] => do host (.other "set prototype") [made, ← eval (← expr strict v)]
+          | _ => throw "a property of another kind"
+      return made
+  | .list [.word "regexp", .text p, .text f] => return .opr (.host (.other "regular expression")) [.lit (.str p), .lit (.str f)]
+  | .list [.word "member", o, .text key] => do
+    if isChain o then return ← chain (.list [.word "member", o, .text key])
+    return .opr (.host (.get key)) [← expr strict o]
+  | .list [.word "index", o, k] => do
+    if isChain o then return ← chain (.list [.word "index", o, k])
+    return .opr (.host .getAt) [← expr strict o, ← expr strict k]
+  | .list [.word "call", f, .list args] => do
+    if isChain f then return ← chain (.list [.word "call", f, .list args])
+    let args ← args.mapM (expr strict)
+    match f with
+    | .list (.word "member" :: _) | .list (.word "index" :: _) => steps do
+      let (f, on_) ← called strict none f
+      host .call (f :: on_ :: (← args.mapM eval))
+    | f => return .opr (.host .call) ((← expr strict f) :: .lit .undef :: args)
   | .list [.word "new", f, .list args] => return .opr (.host .new) ((← expr strict f) :: (← args.mapM (expr strict)))
   | .list [.word "print", .list args] => return .opr (.un .void) [.opr (.host (.other "print")) (← args.mapM (expr strict))]
   | .list [.word "printerr", .list args] => return .opr (.un .void) [.opr (.host (.other "print error")) (← args.mapM (expr strict))]
+  | e@(.list (.word "maybe-member" :: _)) | e@(.list (.word "maybe-index" :: _)) | e@(.list (.word "maybe-call" :: _)) => chain e
   | .list (.word k :: _) => .error s!"an expression `{k}`"
   | _ => .error "an expression of another kind"
+where
+  chain (e : Sx) : R Expr := steps do
+    let undef ← eval (.lit .undef)
+    link strict (some undef) e
 
 partial def optional (strict : Bool) : Sx → R (Option Expr)
   | .word "none" => .ok none
@@ -157,13 +347,16 @@ partial def stmts (strict : Bool) : Sx → R (List Stmt)
   | _ => .error "a list of statements that is none"
 end
 
+/-- A function; `usesThis` is whether `this` is in it, which it is bound to only then where it is not in strict mode, as nothing can tell. -/
 def function : Sx → R Fn
-  | .list [.word mode, .list params, body] => do
+  | .list [.word mode, .word usesThis, .list params, body] => do
     let strict := mode = "strict"
     let params ← params.mapM fun
       | .text x => named x
       | _ => .error "a parameter that is no name"
-    return ⟨params, ← stmts strict body, strict⟩
+    let body ← stmts strict body
+    let this ← bindsThis
+    return ⟨params, if usesThis = "this" && !strict then .const sloppyThis this :: body else body, strict⟩
   | _ => .error "a function of another kind"
 
 /-! ## Names -/
@@ -176,8 +369,9 @@ partial def namesOf : Expr → List String
   | .logic _ a b | .seq a b => namesOf a ++ namesOf b
   | .cond c a b => namesOf c ++ namesOf a ++ namesOf b
   | .assign x e | .assignOp _ x e | .assignLogic _ x e => x :: namesOf e
-  | .callMember o _ args => namesOf o ++ args.flatMap namesOf
-  | .callAt o k args => namesOf o ++ namesOf k ++ args.flatMap namesOf
+  | .steps ss _ => ss.flatMap fun
+    | .eval e => namesOf e
+    | _ => []
 
 mutual
 /-- The names looked up from outside the statements of a list, which `own` are bound around -/
@@ -266,9 +460,14 @@ def operator? : String → Option BinOp
 def ins (free : Nat) (r : Raw) : R (List Il.Ins) := do
   let d := r.result.getD free
   let no {α : Type} : R α := .error s!"the instruction {r.op} {r.type}"
-  let key : R String := match r.key with
-    | some k => named k
+  let text : R Str := match r.key with
+    | some k => .ok k
     | none => .error "an instruction without its text"
+  let key : R String := do named (← text)
+  let other (name : String) : R (List Il.Ins) := return [.op d (.host (.other name)) r.args]
+  -- bronze's modes of a write: 0, 1 in strict mode, and those that define a property.
+  let mode := (r.integer % 256).toNat
+  let removes := if r.integer ≠ 0 then "delete strict" else "delete"
   let one (o : Op) : R (List Il.Ins) := match r.args with
     | [a] => return [.op d o [a]]
     | _ => no
@@ -310,15 +509,60 @@ def ins (free : Nat) (r : Raw) : R (List Il.Ins) := do
     | a :: b :: rest => return .op d .concat [a, b] :: rest.map fun c => .op d .concat [d, c]
     | [a] => return [.move d a]
     | [] => no
-  | "prop.get" => return [.op d (.host (.get (← key))) r.args]
+  | "is.object" => one .isObject
+  | "is.number" => match r.args with
+    | [a] => return [.op d (.un .typeOf) [a], .const free (.str (Str.of "number")), .op d (.bin .seq) [d, free]]
+    | _ => no
+  | "typeof.is" => match r.args, ["undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function"][r.integer.toNat]? with
+    | [a], some is => return [.op d (.un .typeOf) [a], .const free (.str (Str.of is)), .op d (.bin .seq) [d, free]]
+    | _, _ => no
+  | "to.property_key" => match r.args with
+    | [o, k] => return [.op d .toKey [o, k]]
+    | _ => no
+  | "prop.set" => match r.args with
+    | [o, v] => match mode with
+      | 0 => return [.op free (.host (.set (← text) false)) [o, v]]
+      | 1 => return [.op free (.host (.set (← text) true)) [o, v]]
+      | 2 | 3 => return [.const free (.str (← text)), .op free (.host (.other "define")) [o, free, v]]
+      | _ => no
+    | _ => no
+  | "elem.set" => match mode with
+    | 0 => return [.op free (.host (.setAt false)) r.args]
+    | 1 => return [.op free (.host (.setAt true)) r.args]
+    | 2 | 3 => return [.op free (.host (.other "define")) r.args]
+    | _ => no
+  | "prop.delete" => match r.args with
+    | [o] => return [.const free (.str (← text)), .op d (.host (.other removes)) [o, free]]
+    | _ => no
+  | "elem.delete" => other removes
+  -- Its text is that of its keys, as `objectOf` has them.
+  | "object.literal" => other (← key)
+  | "create.object" => other "object"
+  | "array.literal" => other "array"
+  | "create.array" => if r.integer = 0 then other "array" else
+    return [.const free (.num (Num.ofInt r.integer)), .op d (.host (.other "array of length")) [free]]
+  | "object.spread" => other "copy properties"
+  | "object.proto" => other "set prototype"
+  | "array.append" => other "append"
+  | "array.spread" => other "append each"
+  | "call.external" => match ← key with
+    | "bronze_sloppy_this" => return [.op d (.host .thisOf) r.args]
+    | "bronze_to_property_key" => other "to property key"
+    | "bronze_regexp_literal" => other "regular expression"
+    | name => .error s!"a call of {name}"
+  | "name.resolve" => do
+    let x ← key
+    return [.op d (.host (if r.integer ≠ 0 then .typeofGlobal x else .global x)) []]
+  | "prop.get" => return [.op d (.host (.get (← text))) r.args]
   | "elem.get" => return [.op d (.host .getAt) r.args]
   | "method.call" => match r.args with
-    | o :: args => return [.op free (.host (.get (← key))) [o], .op d (.host .call) (free :: o :: args)]
+    | o :: args => return [.op free (.host (.get (← text))) [o], .op d (.host .call) (free :: o :: args)]
     | [] => no
   | "call.dynamic" => return [.op d (.host .call) r.args]
   | "new" => return [.op d (.host .new) r.args]
   | "global.get" => return [.op d (.host (.global (← key))) []]
-  | "print" => return [.op d (.host (.other "print")) r.args]
+  | "print" => other "print"
+  | "print.err" => other "print error"
   | "env.create" => match r.args with
     | [p] => return [.envCreate d p r.integer.toNat]
     | _ => no
@@ -368,9 +612,9 @@ def block (free : Nat) : Sx → R Il.Block
   | _ => .error "a block of another kind"
 
 def compiled : Sx → R Il.Func
-  | .list [.nat params, .nat values, .list blocks] => do
+  | .list [.word given, .nat params, .nat values, .list blocks] => do
     let blocks ← blocks.mapM (block values)
-    return ⟨params, values + 1, blocks.toArray⟩
+    return ⟨given = "this", params, values + 1, blocks.toArray⟩
   | _ => .error "a compiled function of another kind"
 
 end Js.Read

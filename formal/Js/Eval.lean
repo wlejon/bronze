@@ -91,7 +91,7 @@ structure Ctx (W : Type) where
 /-- 6.2.5.5 GetValue of a name's reference -/
 def getValue (c : Ctx W) (ref : Option Nat) (x : String) : M (State W) Value := fun s =>
   match ref with
-  | none => c.host.perform (.global x) [] s
+  | none => perform c.host (.host (.global x)) [] s
   | some a => match s.cell a (.name x) with
     | some ⟨some v, _⟩ => some (.ok v, s)
     | _ => fail c.host .reference (uninitializedMessage x) s
@@ -99,7 +99,7 @@ def getValue (c : Ctx W) (ref : Option Nat) (x : String) : M (State W) Value := 
 /-- 6.2.5.6 PutValue to a name's reference, and the value -/
 def putValue (c : Ctx W) (ref : Option Nat) (x : String) (v : Value) : M (State W) Unit := fun s =>
   match ref with
-  | none => match c.host.perform (.setGlobal x c.strict) [v] s with
+  | none => match perform c.host (.host (.setGlobal x c.strict)) [v] s with
     | none => none
     | some (.ok _, s) => some (.ok (), s)
     | some (.thr e, s) => some (.thr e, s)
@@ -128,7 +128,9 @@ def evalExpr (c : Ctx W) (env : Value) : Nat → Expr → M (State W) Value
   | _ + 1, .typeofName x => do                                  -- 13.5.3.1
     let ref ← resolve env x
     match ref with
-    | none => perform c.host (.host (.typeofGlobal x)) []
+    | none => do
+      let v ← perform c.host (.host (.typeofGlobal x)) []
+      perform c.host (.un .typeOf) [v]
     | some _ => do
       let v ← getValue c ref x
       perform c.host (.un .typeOf) [v]
@@ -171,17 +173,20 @@ def evalExpr (c : Ctx W) (env : Value) : Nat → Expr → M (State W) Value
     let v ← perform c.host (.step up) [old]
     putValue c ref x v
     pure (if isPrefix then v else old)
-  | n + 1, .callMember o key args => do                         -- 13.3.6.1
-    let this ← evalExpr c env n o
-    let f ← perform c.host (.host (.get key)) [this]
-    let vs ← evalArgs c env n args
-    perform c.host (.host .call) (f :: this :: vs)
-  | n + 1, .callAt o k args => do
-    let this ← evalExpr c env n o
-    let key ← evalExpr c env n k
-    let f ← perform c.host (.host .getAt) [this, key]
-    let vs ← evalArgs c env n args
-    perform c.host (.host .call) (f :: this :: vs)
+  | n + 1, .steps ss g => evalSteps c env n [] ss g
+
+/-- Each step in turn; `vs` is the values of those before. -/
+def evalSteps (c : Ctx W) (env : Value) : Nat → List Value → List Step → Nat → M (State W) Value
+  | 0, _, _, _ => fun _ => none
+  | _ + 1, vs, [], g => pure (pick vs g)
+  | n + 1, vs, .eval e :: rest, g => do
+    let v ← evalExpr c env n e
+    evalSteps c env n (vs ++ [v]) rest g
+  | n + 1, vs, .op o args :: rest, g => do
+    let v ← perform c.host o (args.map (pick vs))
+    evalSteps c env n (vs ++ [v]) rest g
+  | n + 1, vs, .only q want g' :: rest, g =>
+    if (q.map (pick vs)).holds = want then evalSteps c env n vs rest g else pure (pick vs g')
 
 /-- 13.3.8.1 ArgumentListEvaluation: each in turn -/
 def evalArgs (c : Ctx W) (env : Value) : Nat → List Expr → M (State W) (List Value)

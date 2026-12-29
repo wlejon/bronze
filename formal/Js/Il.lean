@@ -42,6 +42,7 @@ structure Block where
   deriving Inhabited
 
 structure Func where
+  this : Bool := false    -- whether its first parameter is what it is called on
   params : Nat
   values : Nat            -- how many values it has; the parameters are the first
   blocks : Array Block
@@ -144,6 +145,9 @@ def start (args : List V) : I V where
   block := 0
   vals := setAll (List.replicate f.values (lit .undef)) (List.range f.params) ((List.range f.params).map fun i => args.getD i (lit .undef))
   exc := lit .undef
+
+/-- What a call of the function gives its parameters -/
+def passed {V : Type} (il : Func) (this : V) (args : List V) : List V := if il.this then this :: args else args
 
 end
 end Js.Il

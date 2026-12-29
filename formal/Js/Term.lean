@@ -30,6 +30,8 @@ def plainTags : Tags := [.undef, .null, .bool, .num, .str]
 def bigTags : Tags := [.big, .undef, .null, .bool, .num, .str]
 def primitiveTags : Tags := [.big, .sym, .undef, .null, .bool, .num, .str]
 def within (a b : Tags) : Bool := a.all fun t => b.contains t
+def noneTags : Tags := [.undef, .null]
+def keyTags : Tags := [.undef, .null, .bool, .num, .str, .big, .sym, .record]
 
 theorem mem_anyTag (t : Tag) : t ∈ anyTag := by cases t <;> decide
 theorem within_mem {a b : Tags} (h : within a b = true) {t : Tag} (m : t ∈ a) : t ∈ b := by
@@ -41,15 +43,16 @@ def isQuiet : Op → List Tags → Bool
   | .bin op, [a, b] => match op with
     | .seq | .sne => true
     | .«in» | .instanceOf => false
-    | .eq | .ne => within a primitiveTags && within b primitiveTags
+    | .eq | .ne => (within a primitiveTags && within b primitiveTags) || within a noneTags || within b noneTags
     | _ => within a plainTags && within b plainTags
   | .un op, [a] => match op with
     | .not | .typeOf | .void => true
     | .pos => within a plainTags
     | .neg | .bnot => within a bigTags
-  | .truthy, [_] | .nullish, [_] | .isUndef, [_] | .step _, [_] => true
+  | .truthy, [_] | .nullish, [_] | .isUndef, [_] | .isObject, [_] | .step _, [_] => true
   | .toNumeric, [a] | .toStr, [a] => within a bigTags
   | .concat, [_, _] => true
+  | .toKey, [_, k] => within k keyTags
   | _, _ => false
 
 /-- The operands are of the types -/
@@ -131,6 +134,26 @@ theorem equal_settled {a b : Value} (p : a.tag ≠ .obj) (q : b.tag ≠ .obj) :
   intro W h
   cases a <;> first | (exact absurd rfl p) | (cases b <;> first | (exact absurd rfl q) | rfl)
 
+/-- What is `undefined` or `null` is equal to nothing else, and no code runs to find that. -/
+theorem equal_none {a b : Value} (p : a.tag ∈ noneTags ∨ b.tag ∈ noneTags) :
+    ∃ u, ∀ {W : Type} (h : Host W), isLooselyEqual h a b = M.pure u := by
+  rcases p with p | p
+  · cases a <;> first
+      | (cases b <;> exact ⟨_, fun _ => rfl⟩)
+      | (exfalso; revert p; simp [Value.tag, noneTags]; done)
+  · cases b <;> first
+      | (cases a <;> exact ⟨_, fun _ => rfl⟩)
+      | (exfalso; revert p; simp [Value.tag, noneTags]; done)
+
+theorem equal_quiet {a b : Tags} {v w : Value}
+    (q : ((within a primitiveTags && within b primitiveTags) || within a noneTags || within b noneTags) = true) (x : v.tag ∈ a) (y : w.tag ∈ b) :
+    ∃ u, ∀ {W : Type} (h : Host W), isLooselyEqual h v w = M.pure u := by
+  simp only [Bool.or_eq_true, Bool.and_eq_true] at q
+  rcases q with (⟨p, q⟩ | q) | q
+  · exact ⟨_, equal_settled (primitive_not_obj (within_mem p x)) (primitive_not_obj (within_mem q y))⟩
+  · exact equal_none (.inl (within_mem q x))
+  · exact equal_none (.inr (within_mem q y))
+
 theorem within2 {a b : Tags} {v w : Value} {t : Tags} (q : (within a t && within b t) = true) (x : v.tag ∈ a) (y : w.tag ∈ b) :
     v.tag ∈ t ∧ w.tag ∈ t := by
   rw [Bool.and_eq_true] at q
@@ -144,11 +167,11 @@ theorem binary_settled (op : BinOp) {a b : Tags} {v w : Value} (q : isQuiet (.bi
   case «in» => cases q
   case instanceOf => cases q
   case eq =>
-    obtain ⟨p, q⟩ := within2 q x y
-    exact ⟨_, fun h => by simp only [binary, equal_settled (primitive_not_obj p) (primitive_not_obj q), pure_bind', pure_eq]; rfl⟩
+    obtain ⟨u, e⟩ := equal_quiet q x y
+    exact ⟨_, fun h => by simp only [binary, e, pure_bind', pure_eq]; rfl⟩
   case ne =>
-    obtain ⟨p, q⟩ := within2 q x y
-    exact ⟨_, fun h => by simp only [binary, equal_settled (primitive_not_obj p) (primitive_not_obj q), pure_bind', pure_eq]; rfl⟩
+    obtain ⟨u, e⟩ := equal_quiet q x y
+    exact ⟨_, fun h => by simp only [binary, e, pure_bind', pure_eq]; rfl⟩
   case lt =>
     obtain ⟨p, q⟩ := within2 q x y
     obtain ⟨u, e⟩ := less_settled p q
@@ -193,6 +216,7 @@ theorem settled {o : Op} {ts : List Tags} {args : List Value} (q : isQuiet o ts 
     | truthy => exact ⟨_, fun _ => rfl⟩
     | nullish => exact ⟨_, fun _ => rfl⟩
     | isUndef => exact ⟨_, fun _ => rfl⟩
+    | isObject => exact ⟨_, fun _ => rfl⟩
     | step => exact ⟨_, fun _ => rfl⟩
     | toNumeric =>
       rcases big_numeric (within_mem q x) with ⟨n, e⟩ | ⟨n, e⟩ <;> exact ⟨_, fun h => e h⟩
@@ -205,6 +229,9 @@ theorem settled {o : Op} {ts : List Tags} {args : List Value} (q : isQuiet o ts 
     cases o with
     | bin op => exact binary_settled op q x y
     | concat => cases v <;> cases w <;> exact ⟨_, fun _ => rfl⟩
+    | toKey =>
+      have p : w.tag ≠ .obj := fun e => absurd (within_mem q y) (by rw [e]; decide)
+      exact ⟨w, fun h => by simp only [perform, p, ite_false, pure_eq]⟩
     | _ => cases q
   | _ :: _ :: _ :: _, _ :: _ :: _ :: _, _ => cases o <;> cases q
 
@@ -231,10 +258,11 @@ def givesTags : Op → List Tags → Tags
     | .void => [.undef]
     | .pos => [.num]
     | .neg | .bnot => if within a plainTags then [.num] else [.num, .big]
-  | .truthy, [_] | .nullish, [_] | .isUndef, [_] => [.bool]
+  | .truthy, [_] | .nullish, [_] | .isUndef, [_] | .isObject, [_] => [.bool]
   | .toStr, [_] => [.str]
   | .toNumeric, [a] => if within a plainTags then [.num] else [.num, .big]
   | .step _, [a] => a
+  | .concat, [_, _] => [.str, .undef]
   | _, _ => anyTag
 
 /-- Every value it gives is so. -/
@@ -388,6 +416,7 @@ theorem gives_tag (o : Op) {ts : List Tags} {args : List Value} (g : Tagged args
     | truthy => exact Always.pure (by simp [Value.tag, givesTags])
     | nullish => exact Always.pure (by simp [Value.tag, givesTags])
     | isUndef => exact Always.pure (by simp [Value.tag, givesTags])
+    | isObject => exact Always.pure (by simp [Value.tag, givesTags])
     | toStr => exact Always.bind (Always.any _) fun _ _ => Always.pure (by simp [Value.tag, givesTags])
     | step up => exact Always.pure (by cases v <;> exact x)
     | toNumeric =>
@@ -400,6 +429,9 @@ theorem gives_tag (o : Op) {ts : List Tags} {args : List Value} (g : Tagged args
   | [_, _], [_, _], ⟨x, y, _⟩ =>
     cases o with
     | bin op => exact always_binary h op x y
+    | concat =>
+      rename_i v w _
+      cases v <;> cases w <;> exact Always.pure (by simp [Value.tag, givesTags])
     | _ => exact any
   | _ :: _ :: _ :: _, _ :: _ :: _ :: _, _ => cases o <;> exact any
 end

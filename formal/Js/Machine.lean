@@ -11,16 +11,6 @@ to do written down as a stack of frames. `JsMachine.lean` shows it is the same.
 import Js.Eval
 namespace Js
 
-class Lit (V : Type) where
-  lit : Value → V
-export Lit (lit)
-instance : Lit Value := ⟨id⟩
-
-inductive Cond (V : Type) where
-  | truthy (v : V)
-  | nullish (v : V)
-  | same (a b : V)      -- IsStrictlyEqual
-
 /-- What a machine asks for. A state after which a value is delivered is
 followed by that value. -/
 inductive Req (V S : Type) where
@@ -76,10 +66,7 @@ inductive Frame (V : Type) where
   | updNumeric (up isPrefix : Bool) (at_ : Option V) (x : String)
   | updStep (up isPrefix : Bool) (at_ : Option V) (x : String)
   | updPut (isPrefix : Bool) (at_ : Option V) (x : String) (old : V)
-  | callObject (key : String) (args : List Expr)
-  | callKey (k : Expr) (args : List Expr)
-  | callKeyed (o : V) (args : List Expr)
-  | callArgs (o : V) (args : List Expr)
+  | steps (vs : List V) (rest : List Step) (gives : Nat)   -- `vs` is the values of the steps before
   -- waiting for an expression of a statement
   | exprDone
   | decl (x : String)
@@ -117,6 +104,7 @@ inductive Frame (V : Type) where
 inductive Ctl (V : Type) where
   | expr (e : Expr)
   | args (op : Op) (args : List Expr)
+  | steps (vs : List V) (rest : List Step) (gives : Nat)
   | val (v : V)
   | thr (v : V)
   | raise (k : ErrorKind) (message : String)
@@ -159,7 +147,7 @@ def read (ref : Option V) (x : String) : Req V (J V) :=
 def useRef (ref : Option V) (x : String) : RefUse → Req V (J V)
   | .read => read env K ref x
   | .typeOf => match ref with
-    | none => .op (.host (.typeofGlobal x)) [] ⟨.val (lit .undef), env, K⟩
+    | none => .op (.host (.typeofGlobal x)) [] ⟨.val (lit .undef), env, .args (.un .typeOf) [] [] :: K⟩
     | some a => read env (.args (.un .typeOf) [] [] :: K) (some a) x
   | .assign e => .next ⟨.expr e, env, .put ref x none :: K⟩
   | .op op e => read env (.opRight op ref x e :: K) ref x
@@ -187,8 +175,17 @@ def expr : Expr → Req V (J V)
   | .assignOp op x e => resolve env K x (.op op e)
   | .assignLogic k x e => resolve env K x (.logic k e)
   | .update up isPrefix x => resolve env K x (.update up isPrefix)
-  | .callMember o key args => .next ⟨.expr o, env, .callObject key args :: K⟩
-  | .callAt o k args => .next ⟨.expr o, env, .callKey k args :: K⟩
+  | .steps ss g => .next ⟨.steps [] ss g, env, K⟩
+
+/-- The steps that are left, after those whose values are `vs` -/
+def steps (vs : List V) (gives : Nat) : List Step → Req V (J V)
+  | [] => .next ⟨.val (pick vs gives), env, K⟩
+  | .eval e :: rest => .next ⟨.expr e, env, .steps vs rest gives :: K⟩
+  | .op o args :: rest => .op o (args.map (pick vs)) ⟨.val (lit .undef), env, .steps vs rest gives :: K⟩
+  | .only c want g :: rest =>
+    let on : J V := ⟨.steps vs rest gives, env, K⟩
+    let ends : J V := ⟨.val (pick vs g), env, K⟩
+    .test (c.map (pick vs)) (if want then on else ends) (if want then ends else on)
 
 /-- PutValue of `v` to a reference; the state after is given a value. -/
 def put (ref : Option V) (x : String) (v : V) (gives : V) : Req V (J V) :=
@@ -212,10 +209,7 @@ def value (v : V) : Frame V → Req V (J V)
   | .updNumeric up isPrefix ref x => .op .toNumeric [v] ⟨.val (lit .undef), env, .updStep up isPrefix ref x :: K⟩
   | .updStep up isPrefix ref x => .op (.step up) [v] ⟨.val (lit .undef), env, .updPut isPrefix ref x v :: K⟩
   | .updPut isPrefix ref x old => put strict env K ref x v (if isPrefix then v else old)
-  | .callObject key args => .op (.host (.get key)) [v] ⟨.val (lit .undef), env, .callArgs v args :: K⟩
-  | .callKey k args => .next ⟨.expr k, env, .callKeyed v args :: K⟩
-  | .callKeyed o args => .op (.host .getAt) [o, v] ⟨.val (lit .undef), env, .callArgs o args :: K⟩
-  | .callArgs o args => operands env K (.host .call) [o, v] args
+  | .steps vs rest g => .next ⟨.steps (vs ++ [v]) rest g, env, K⟩
   | .exprDone => .next ⟨.comp .normal, env, K⟩
   | .decl x => .init env (.name x) v ⟨.comp .normal, env, K⟩
   | .ite a b => .test (.truthy v) ⟨.block a, env, K⟩ ⟨.block b, env, K⟩
@@ -317,6 +311,7 @@ def step (s : J V) : Req V (J V) :=
   match s.ctl with
   | .expr e => expr env s.stack e
   | .args op args => operands env s.stack op [] args
+  | .steps vs rest g => steps env s.stack vs g rest
   | .val v => match s.stack with
     | [] => .stuck
     | f :: K => value strict env K v f
@@ -351,12 +346,6 @@ def machine : Machine V (J V) where
   raise s v := { s with ctl := .thr v }
 
 end J
-
-/-- Whether the condition holds of values. -/
-def Cond.holds : Cond Value → Bool
-  | .truthy v => toBoolean v
-  | .nullish v => isNullish v
-  | .same a b => strictEqual a b
 
 inductive Next (W S : Type) where
   | on (s : S) (w : State W)

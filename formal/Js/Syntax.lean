@@ -3,14 +3,44 @@ The syntax the definition is given for. A form whose evaluation is only to
 evaluate its operands from left to right and then do one operation on their
 values (`a + b`, `a.k`, `f(x)`, `a.k = v`, `new C(x)`, a template's
 substitution) is `opr`; `this` is the name "this".
+
+A form that does more with the values it has (`a.k(x)`, `a.k += v`, `a?.b`) is
+the list of its steps, as the standard writes them.
 -/
 import Js.Operation
 namespace Js
+
+/-- What has the language's values in it -/
+class Lit (V : Type) where
+  lit : Value → V
+export Lit (lit)
+instance : Lit Value := ⟨id⟩
+
+inductive Cond (V : Type) where
+  | truthy (v : V)
+  | nullish (v : V)
+  | same (a b : V)      -- IsStrictlyEqual
+  deriving DecidableEq, Repr
+
+def Cond.map {V V' : Type} (g : V → V') : Cond V → Cond V'
+  | .truthy v => .truthy (g v)
+  | .nullish v => .nullish (g v)
+  | .same a b => .same (g a) (g b)
+
+/-- Whether the condition holds of values -/
+def Cond.holds : Cond Value → Bool
+  | .truthy v => toBoolean v
+  | .nullish v => isNullish v
+  | .same a b => strictEqual a b
+
+/-- The value of a step before -/
+def pick {V : Type} [Lit V] (vs : List V) (i : Nat) : V := vs.getD i (lit .undef)
 
 inductive LogicOp where
   | and | or | nullish
   deriving DecidableEq, Repr, Hashable
 
+mutual
 inductive Expr where
   | lit (v : Value)
   | ident (x : String)
@@ -23,9 +53,16 @@ inductive Expr where
   | assignOp (op : BinOp) (x : String) (e : Expr)            -- `x += e`
   | assignLogic (k : LogicOp) (x : String) (e : Expr)        -- `x ??= e`
   | update (up isPrefix : Bool) (x : String)                 -- `++x`, `x--`
-  | callMember (o : Expr) (key : String) (args : List Expr)  -- `o.key(...)`
-  | callAt (o k : Expr) (args : List Expr)                   -- `o[k](...)`
-  deriving Inhabited, Repr, BEq
+  | steps (ss : List Step) (gives : Nat)                     -- the value of step `gives`, the first being 0
+  deriving Repr, BEq
+/-- One step. Each has a value but `only`. -/
+inductive Step where
+  | eval (e : Expr)
+  | op (o : Op) (args : List Nat)                            -- of the values of steps before
+  | only (c : Cond Nat) (want : Bool) (gives : Nat)          -- goes on if the condition is so, and else gives that value
+  deriving Repr, BEq
+end
+instance : Inhabited Expr := ⟨.lit .undef⟩
 
 inductive Stmt where
   | expr (e : Expr)

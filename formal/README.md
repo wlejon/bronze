@@ -29,9 +29,9 @@ bronze check-source <file.js or folder> --export functions.txt
 formal/.lake/build/bin/check functions.txt [--all] [--fn <name>] [--at-least <n>] [--spoil <n>]
 ```
 
-`check` runs the proved checker on every function that was written out. It says of each that it is the same as its source, that something in it is not covered, or that it could not be shown to be the same. `--spoil <n>` changes the compiled code of every n-th function in one place at a time, and shows which changes are accepted: those of code that does nothing.
+`check` runs the proved checker on every function that was written out. It says of each that it is the same as its source, that something in it is not covered, or that it could not be shown to be the same. `--spoil <n>` changes the compiled code of every n-th function in one place at a time, and shows which changes are accepted: those that make no difference to any call.
 
-Covered: literals, names, all operators, assignments, calls and property accesses, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. A function's parameters are names. Not covered: functions inside functions, literals of objects and arrays, destructuring, spread, `for`-`of` and `for`-`in`, classes, generators and async functions.
+Covered: literals, those of objects and arrays too, names, `this`, all operators, assignments, calls and property accesses, optional chains, `delete` of properties, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. A function's parameters are names. Not covered: functions inside functions, names of a scope around the function, destructuring, spread arguments, `for`-`of` and `for`-`in`, classes, generators and async functions.
 
 ## What is proved
 
@@ -47,4 +47,5 @@ No proof uses `sorry` or an axiom of its own; `#print axioms` names Lean's three
 - That `Js/Il.lean` says what the IL's instructions do, and that a value the IL keeps unboxed is of the type its instruction asks for.
 - `+ - * /` and `**` of Numbers are Lean's `Float`, the processor's and the C library's.
 - bronze's parser, that a function is written out as it was parsed and lowered (`src/check/js_export.cpp`), and that `Js/Read.lean` reads it for what it is. A call of `console.log` where nothing can replace `console` is written out as one of printing.
+- That no code of the program's can tell an object or array made with what is in it from one made empty and then given each, once their values are there; nor, in a function that has no `this` in it, whether that was made an object. `Js/Read.lean` reads literals and `this` so.
 - Lean's kernel, and its compiler, since `check` is a compiled program.

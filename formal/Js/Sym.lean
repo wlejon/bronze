@@ -75,6 +75,7 @@ theorem tagged {K : Kinds} {ρ : Valuation} (h : Fits K ρ) : ∀ args : List T,
 def one : T := .val (.num (Num.ofNat 1))
 def not (a : T) : T := match a with
   | .val v => .val (quiet (.un .not) [v])
+  | .app1 .truthy a => .app1 (.un .not) a
   | a => .app1 (.un .not) a
 
 /-- `o` of a term -/
@@ -87,14 +88,24 @@ def mk1 (K : Kinds) (o : Op) (a : T) : T :=
     | .toNumeric => if within (a.tags K) [.num, .big] then a else .app1 o a
     | .un .pos => if within (a.tags K) [.num] then a else .app1 o a
     | .step up => if within (a.tags K) [.num] then .app2 (.bin (if up then .add else .sub)) a one else .app1 o a
+    | .un .void => .val .undef
+    | .toStr => if within (a.tags K) [.str] then a else .app1 o a
     | o => .app1 o a
+
+/-- `a == b`: with `undefined` or `null`, whether the other is one of them -/
+def equal (a b : T) : T := match a, b with
+  | a, .val .undef | a, .val .null => .app1 .nullish a
+  | .val .undef, b | .val .null, b => .app1 .nullish b
+  | a, b => .app2 (.bin .eq) a b
 
 def mk2 (K : Kinds) (o : Op) (a b : T) : T :=
   match a, b with
   | .val v, .val w => .val (quiet o [v, w])
   | a, b => match o with
     | .bin .sne => not (.app2 (.bin .seq) a b)
-    | .bin .ne => not (.app2 (.bin .eq) a b)
+    | .bin .eq => equal a b
+    | .bin .ne => not (equal a b)
+    | .toKey => if within (b.tags K) keyTags then b else .app2 o a b
     | .bin .seq => match b with
       | .val (.bool c) => if within (a.tags K) [.bool] then (if c then a else not a) else .app2 o a b
       | b => .app2 o a b
@@ -106,6 +117,16 @@ theorem eval_not (ρ : Valuation) (a : T) : (not a).eval ρ = quiet (.un .not) [
 
 theorem tag_bool {v : Value} (h : v.tag ∈ [Tag.bool]) : ∃ b, v = .bool b := by
   cases v <;> first | exact ⟨_, rfl⟩ | (exfalso; revert h; simp [Value.tag]; done)
+theorem tag_str {v : Value} (h : v.tag ∈ [Tag.str]) : ∃ s, v = .str s := by
+  cases v <;> first | exact ⟨_, rfl⟩ | (exfalso; revert h; simp [Value.tag]; done)
+theorem eval_equal (ρ : Valuation) (a b : T) : (equal a b).eval ρ = quiet (.bin .eq) [a.eval ρ, b.eval ρ] := by
+  unfold equal
+  split
+  · simp only [eval]; cases a.eval ρ <;> rfl
+  · simp only [eval]; cases a.eval ρ <;> rfl
+  · simp only [eval]; cases b.eval ρ <;> rfl
+  · simp only [eval]; cases b.eval ρ <;> rfl
+  · rfl
 theorem tag_num {v : Value} (h : v.tag ∈ [Tag.num]) : ∃ n, v = .num n := by
   cases v <;> first | exact ⟨_, rfl⟩ | (exfalso; revert h; simp [Value.tag]; done)
 
@@ -136,6 +157,10 @@ theorem eval_mk1 {K : Kinds} {ρ : Valuation} (h : Fits K ρ) (o : Op) (a : T) :
         cases up <;> rfl
       · rfl
     · rfl
+    · split
+      · next q => obtain ⟨s, e⟩ := tag_str (within_mem q m); rw [e]; rfl
+      · rfl
+    · rfl
 
 theorem quiet_ne (v w : Value) : quiet (.bin .ne) [v, w] = quiet (.un .not) [quiet (.bin .eq) [v, w]] := by
   have : ∃ b, isLooselyEqual silentHost v w () = some (.ok b, ()) := by
@@ -152,7 +177,13 @@ theorem eval_mk2 {K : Kinds} {ρ : Valuation} (h : Fits K ρ) (o : Op) (a b : T)
   · rfl
   · split
     · rw [eval_not]; rfl
-    · rw [eval_not]; exact (quiet_ne _ _).symm
+    · exact eval_equal ρ _ _
+    · rw [eval_not, eval_equal]; exact (quiet_ne _ _).symm
+    · split
+      · next q =>
+        have p : (b.eval ρ).tag ≠ .obj := fun e => absurd (within_mem q (tags_ok h b)) (by rw [e]; decide)
+        simp only [quiet, perform, p, ite_false]; rfl
+      · rfl
     · split
       · next c _ =>
         split
@@ -193,8 +224,6 @@ end T
 
 abbrev Fact := Cond T × Bool
 def Fact.Holds (ρ : Valuation) (f : Fact) : Prop := (f.1.map (T.eval ρ)).holds = f.2
-
-deriving instance DecidableEq for Cond
 
 /-- The condition that a term is truthy, in one form, and whether it is the opposite of that -/
 def canonTruthy : T → Cond T × Bool

@@ -37,8 +37,7 @@ def frameM : Frame T → m (Frame T)
   | .updNumeric u p r x => return .updNumeric u p (← r.mapM g) x
   | .updStep u p r x => return .updStep u p (← r.mapM g) x
   | .updPut p r x old => return .updPut p (← r.mapM g) x (← g old)
-  | .callKeyed o es => return .callKeyed (← g o) es
-  | .callArgs o es => return .callArgs (← g o) es
+  | .steps vs rest i => return .steps (← vs.mapM g) rest i
   | .caseTest v h a => return .caseTest (← g v) h a
   | .enterSwitch v cs => return .enterSwitch (← g v) cs
   | .leave env => return .leave (← g env)
@@ -50,6 +49,7 @@ def frameM : Frame T → m (Frame T)
 
 def ctlM : Ctl T → m (Ctl T)
   | .val v => return .val (← g v)
+  | .steps vs rest i => return .steps (← vs.mapM g) rest i
   | .thr v => return .thr (← g v)
   | .comp c => return .comp (← compM g c)
   | .cases v r a => return .cases (← g v) r a
@@ -388,11 +388,12 @@ partial def visit (strict : Bool) (il : Il.Func) (at_ : Places) (merge p₁ p₂
       | _ => differ
     | .both => match m₁.step c.a.state, m₂.step c.b.state with
       | .op o args s, .op o' args' s' => do
-        if (asked o args).1 ≠ (asked o' args').1 || args ≠ args' then differ
+        let q := asked o args
+        let q' := asked o' args'
+        if q.op ≠ q'.op || q.args ≠ q'.args then differ
         if !isRaise o then
-          on true true ⟨c.K.push (givesTags (asked o args).1 (args.map (T.tags c.K))), c.facts,
-            { c.a with state := m₁.deliver s (answer (asked o args).2 (.sym c.K.size)) },
-            { c.b with state := m₂.deliver s' (answer (asked o' args').2 (.sym c.K.size)) }⟩
+          on true true ⟨c.K.push (givesTags q.op (q.args.map (T.tags c.K))), c.facts,
+            { c.a with state := m₁.deliver s (answer q (.sym c.K.size)) }, { c.b with state := m₂.deliver s' (answer q' (.sym c.K.size)) }⟩
         on true true ⟨c.K.push anyTag, c.facts, { c.a with state := m₁.raise s (.sym c.K.size) }, { c.b with state := m₂.raise s' (.sym c.K.size) }⟩
       | .ret v, .ret v' => if v = v' then return else differ
       | .thr v, .thr v' => if v = v' then return else differ

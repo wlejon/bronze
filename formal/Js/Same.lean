@@ -18,8 +18,16 @@ def Expr.same : Expr → Expr → Bool
   | .assignOp op x e, .assignOp op' x' e' => op = op' && x = x' && e.same e'
   | .assignLogic k x e, .assignLogic k' x' e' => k = k' && x = x' && e.same e'
   | .update u p x, .update u' p' x' => u = u' && p = p' && x = x'
-  | .callMember o k args, .callMember o' k' args' => o.same o' && k = k' && sameExprs args args'
-  | .callAt o k args, .callAt o' k' args' => o.same o' && k.same k' && sameExprs args args'
+  | .steps ss g, .steps ss' g' => sameSteps ss ss' && g = g'
+  | _, _ => false
+def Step.same : Step → Step → Bool
+  | .eval e, .eval e' => e.same e'
+  | .op o args, .op o' args' => o = o' && args = args'
+  | .only c w g, .only c' w' g' => c = c' && w = w' && g = g'
+  | _, _ => false
+def sameSteps : List Step → List Step → Bool
+  | [], [] => true
+  | a :: as, b :: bs => a.same b && sameSteps as bs
   | _, _ => false
 def sameExprs : List Expr → List Expr → Bool
   | [], [] => true
@@ -28,20 +36,29 @@ def sameExprs : List Expr → List Expr → Bool
 end
 
 mutual
-theorem Expr.same_iff : ∀ a b : Expr, a.same b = true ↔ a = b := by
-  intro a b
+theorem Expr.same_iff (a b : Expr) : a.same b = true ↔ a = b := by
   cases a <;> cases b <;>
-    simp [Expr.same, Expr.same_iff, sameExprs_iff, and_assoc]
-theorem sameExprs_iff : ∀ a b : List Expr, sameExprs a b = true ↔ a = b := by
-  intro a b
+    simp [Expr.same, Expr.same_iff, sameExprs_iff, sameSteps_iff, and_assoc]
+termination_by structural a
+theorem Step.same_iff (a b : Step) : a.same b = true ↔ a = b := by
+  cases a <;> cases b <;> simp [Step.same, Expr.same_iff, and_assoc]
+termination_by structural a
+theorem sameSteps_iff (a b : List Step) : sameSteps a b = true ↔ a = b := by
+  cases a <;> cases b <;> simp [sameSteps, Step.same_iff, sameSteps_iff]
+termination_by structural a
+theorem sameExprs_iff (a b : List Expr) : sameExprs a b = true ↔ a = b := by
   cases a <;> cases b <;> simp [sameExprs, Expr.same_iff, sameExprs_iff]
+termination_by structural a
 end
 
 instance : DecidableEq Expr := fun a b =>
   decidable_of_iff (withPtrEq a b (fun _ => a.same b) (fun e => (Expr.same_iff a b).2 e) = true) (Expr.same_iff a b)
 
+instance : DecidableEq Step := fun a b =>
+  decidable_of_iff (withPtrEq a b (fun _ => a.same b) (fun e => (Step.same_iff a b).2 e) = true) (Step.same_iff a b)
+
 mutual
-def Stmt.same : Stmt → Stmt → Bool
+def Stmt.same: Stmt → Stmt → Bool
   | .expr e, .expr e' => e = e'
   | .let x e, .let x' e' => x = x' && e = e'
   | .const x e, .const x' e' => x = x' && e = e'

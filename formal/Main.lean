@@ -20,7 +20,12 @@ def otherOp : Op → Option Op
   | .bin .seq => some (.bin .sne) | .bin .sne => some (.bin .seq) | .bin .eq => some (.bin .seq)
   | .bin .shr => some (.bin .ushr) | .bin .ushr => some (.bin .shr) | .bin .band => some (.bin .bor) | .bin .bor => some (.bin .bxor)
   | .step up => some (.step !up)
-  | .host (.get k) => some (.host (.get (k ++ "_")))
+  | .host (.get k) => some (.host (.get (k.push 95)))
+  | .host (.set k strict) => some (.host (.set (k.push 95) strict))
+  | .host (.setAt strict) => some (.host (.setAt !strict))
+  | .host (.other name) => some (.host (.other (name ++ "_")))
+  | .toKey => some (.host .getAt)
+  | .isObject => some .truthy
   | .host (.global x) => some (.host (.global (x ++ "_")))
   | _ => none
 
@@ -54,7 +59,7 @@ def judge (spoil : Bool) (bound : Std.HashSet String) (source compiled : Sx) : V
     | none => match Read.compiled compiled with
       | .error why => .notCovered why
       | .ok il =>
-        if il.params ≠ f.params.length then .notCovered "a compiled function with other parameters" else
+        if il.params ≠ f.params.length + (if il.this then 1 else 0) then .notCovered "a compiled function with other parameters" else
         match Search.shownSame f il with
         | .ok () =>
           if !spoil then .same else
@@ -64,7 +69,7 @@ def judge (spoil : Bool) (bound : Std.HashSet String) (source compiled : Sx) : V
             | .error _ => none)
         | .error why => .notShown why
 
-structure Asked where
+structure Judged where
   file : String
   name : String
   verdict : Task Verdict
@@ -86,7 +91,7 @@ def main (args : List String) : IO UInt32 := do
     | "--fn" :: x :: r => only := some x; rest := r
     | "--at-least" :: n :: r => atLeast := n.toNat?.getD 0; rest := r
     | x :: r => files := files.push x; rest := r
-  let mut asked : Array Asked := #[]
+  let mut asked : Array Judged := #[]
   let mut reasons : Std.HashMap String Nat := {}
   for file in files do
     let forms ← match Sx.readAll (← IO.FS.readBinFile file) with

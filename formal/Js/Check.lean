@@ -162,14 +162,31 @@ inductive Act where
 /-- What to do next, told whether each side has taken a step -/
 abbrev Policy := Bool → Bool → Conf → Act
 
-/-- An operation as it is asked for: `!=` is the opposite of `==`. -/
-def asked (o : Op) (args : List T) : Op × Bool :=
-  match o, args with
-  | .bin .ne, [_, _] => (.bin .eq, true)
-  | o, _ => (o, false)
+/-- An operation as it is asked for, in one form where two say the same -/
+structure Asked where
+  op : Op
+  args : List T
+  negates : Bool := false      -- what the side is given is the opposite of what the operation gives
+  deriving DecidableEq
 
-/-- What is delivered of what was asked for -/
-def answer (negates : Bool) (t : T) : T := if negates then T.not t else t
+def termKey : T → Option Str
+  | .val v => keyText v
+  | _ => none
+
+/-- `!=` is the opposite of `==`, and `a[0]` is `a["0"]`. -/
+def asked (o : Op) (args : List T) : Asked :=
+  match o, args with
+  | .bin .ne, [a, b] => ⟨.bin .eq, [a, b], true⟩
+  | .host op, args => ⟨.host (op.named termKey args).1, (op.named termKey args).2, false⟩
+  | o, args => ⟨o, args, false⟩
+
+def Op.stores : Op → Bool
+  | .host op => op.stores
+  | _ => false
+
+/-- What is delivered of what was asked for, if that gives `t` -/
+def answer (q : Asked) (t : T) : T :=
+  if q.op.stores then q.args.getLastD (.val .undef) else if q.negates then T.not t else t
 
 def isRaise : Op → Bool
   | .raise _ _ => true
@@ -196,11 +213,11 @@ def explore (m₁ : Machine T (J T)) (m₂ : Machine T (Il.I T)) (tab : Array Co
       | _ => false
     | .both => match m₁.step c.a.state, m₂.step c.b.state with
       | .op o args s, .op o' args' s' =>
-        (asked o args).1 = (asked o' args').1 && args = args' &&
+        (asked o args).op = (asked o' args').op && (asked o args).args = (asked o' args').args &&
         (isRaise o || explore m₁ m₂ tab policy n true true
-          ⟨c.K.push (givesTags (asked o args).1 (args.map (T.tags c.K))), c.facts,
-            { c.a with state := m₁.deliver s (answer (asked o args).2 (.sym c.K.size)) },
-            { c.b with state := m₂.deliver s' (answer (asked o' args').2 (.sym c.K.size)) }⟩) &&
+          ⟨c.K.push (givesTags (asked o args).op ((asked o args).args.map (T.tags c.K))), c.facts,
+            { c.a with state := m₁.deliver s (answer (asked o args) (.sym c.K.size)) },
+            { c.b with state := m₂.deliver s' (answer (asked o' args') (.sym c.K.size)) }⟩) &&
         explore m₁ m₂ tab policy n true true
           ⟨c.K.push anyTag, c.facts, { c.a with state := m₁.raise s (.sym c.K.size) }, { c.b with state := m₂.raise s' (.sym c.K.size) }⟩
       | .ret v, .ret v' => v = v'
@@ -218,10 +235,50 @@ def Table (m₁ : Machine T (J T)) (m₂ : Machine T (Il.I T)) (tab : Array Conf
 /-- The pairs of states that one of the table stands for -/
 def InTable (tab : Array Conf) : Pairs (J Value) (Il.I Value) := fun s₁ r₁ s₂ r₂ => ∃ e ∈ tab, ∃ ρ, ConfOk ρ e s₁ r₁ s₂ r₂
 
+/-- An access by a key that is told is the one by its text, with whatever the terms stand for. -/
+theorem named_eval (ρ : Valuation) (op : HostOp) (args : List T) :
+    (op.named termKey args).1.named keyText ((op.named termKey args).2.map (T.eval ρ)) = op.named keyText (args.map (T.eval ρ)) := by
+  have told : ∀ {k : T} {s : Str}, termKey k = some s → keyText (k.eval ρ) = some s := by
+    intro k s e
+    cases k <;> first | exact e | cases e
+  cases op
+  case getAt =>
+    match args with
+    | [a, k] =>
+      cases q : termKey k with
+      | none => simp only [HostOp.named, q]
+      | some s => simp only [HostOp.named, q, List.map_cons, List.map_nil, told q]
+    | [] | [_] | _ :: _ :: _ :: _ => rfl
+  case setAt st =>
+    match args with
+    | [a, k, v] =>
+      cases q : termKey k with
+      | none => simp only [HostOp.named, q]
+      | some s => simp only [HostOp.named, q, List.map_cons, List.map_nil, told q]
+    | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ => rfl
+  all_goals rfl
+
+theorem named_stores {V : Type} (key : V → Option Str) (d : V) (op : HostOp) (args : List V) :
+    (op.named key args).1.stores = op.stores ∧ (op.stores = true → (op.named key args).2.getLastD d = args.getLastD d) := by
+  unfold HostOp.named
+  split
+  · split <;> exact ⟨rfl, fun e => by cases e⟩
+  · split <;> exact ⟨rfl, fun _ => rfl⟩
+  · exact ⟨rfl, fun _ => rfl⟩
+
+theorem stores_ok {o : Op} {args : List Value} {W : Type} {h : Host W} {w u : W} {v : Value} (s : o.stores = true)
+    (e : perform h o args w = some (.ok v, u)) : v = args.getLastD .undef := by
+  cases o <;> first | (cases s; done) | skip
+  next op =>
+  obtain ⟨a, b⟩ := named_stores keyText .undef op args
+  simp only [perform, bind, M.bind, a, show op.stores = true from s, ite_true, b s, Pure.pure, M.pure] at e
+  split at e <;> cases e
+  rfl
+
 theorem asked_ok {o : Op} {args : List T} {ρ : Valuation} {W : Type} (h : Host W) (w : W) :
-    perform h o (args.map (T.eval ρ)) w = match perform h (asked o args).1 (args.map (T.eval ρ)) w with
+    perform h o (args.map (T.eval ρ)) w = match perform h (asked o args).op ((asked o args).args.map (T.eval ρ)) w with
       | none => none
-      | some (.ok v, w) => some (.ok (if (asked o args).2 then quiet (.un .not) [v] else v), w)
+      | some (.ok v, w) => some (.ok (if (asked o args).negates then quiet (.un .not) [v] else v), w)
       | some (.thr v, w) => some (.thr v, w) := by
   have same : ∀ x : Option (Res Value × W), x = match x with
       | none => none
@@ -232,22 +289,65 @@ theorem asked_ok {o : Op} {args : List T} {ρ : Valuation} {W : Type} (h : Host 
     | none => rfl
     | some (.ok _, _) => rfl
     | some (.thr _, _) => rfl
-  have either : asked o args = (o, false) ∨ ∃ a b, o = .bin .ne ∧ args = [a, b] := by
+  have either : asked o args = ⟨o, args, false⟩ ∨ (∃ a b, o = .bin .ne ∧ args = [a, b]) ∨ ∃ op, o = .host op := by
     unfold asked
     split
-    · next a b => exact .inr ⟨a, b, rfl, rfl⟩
+    · next a b => exact .inr (.inl ⟨a, b, rfl, rfl⟩)
+    · exact .inr (.inr ⟨_, rfl⟩)
     · exact .inl rfl
-  rcases either with e | ⟨a, b, rfl, rfl⟩
+  rcases either with e | ⟨a, b, rfl, rfl⟩ | ⟨op, rfl⟩
   · rw [e]; exact same _
+  rotate_left
+  · have e : perform h (.host op) (args.map (T.eval ρ)) = perform h (asked (.host op) args).op ((asked (.host op) args).args.map (T.eval ρ)) := by
+      simp only [asked, perform, named_eval]
+    rw [e]; exact same _
   · simp only [asked, List.map_cons, List.map_nil, perform, binary, bind, M.bind, ite_true]
     cases isLooselyEqual h (a.eval ρ) (b.eval ρ) w with
     | none => rfl
     | some r => obtain ⟨r, w⟩ := r; cases r <;> rfl
 
-theorem answer_ok (n : Bool) (t : T) (ρ : Valuation) : (answer n t).eval ρ = if n then quiet (.un .not) [t.eval ρ] else t.eval ρ := by
-  cases n
-  · rfl
-  · exact T.eval_not ρ t
+/-- What is delivered stands for what the side is given. -/
+theorem answer_ok {q : Asked} {t : T} {ρ : Valuation} {W : Type} {h : Host W} {w u : W} (n : q.negates = true → q.op.stores = false)
+    (e : perform h q.op (q.args.map (T.eval ρ)) w = some (.ok (t.eval ρ), u)) :
+    (answer q t).eval ρ = if q.negates then quiet (.un .not) [t.eval ρ] else t.eval ρ := by
+  unfold answer
+  split
+  · next s =>
+    have : q.negates = false := by
+      cases x : q.negates
+      · rfl
+      · rw [n x] at s; cases s
+    rw [this, stores_ok s e]
+    simp only [Bool.false_eq_true, ite_false, List.getLastD_eq_getLast?, List.getLast?_map]
+    cases q.args.getLast? <;> rfl
+  · split
+    · exact T.eval_not ρ t
+    · rfl
+
+theorem asked_negates (o : Op) (args : List T) : (asked o args).negates = true → (asked o args).op.stores = false := by
+  unfold asked
+  split
+  · exact fun _ => rfl
+  · exact fun e => by cases e
+  · exact fun e => by cases e
+
+/-- Operands that are the same are so in the one form. -/
+theorem asked_same {o : Op} {args : List T} {ρ ρ' : Valuation} (e : args.map (T.eval ρ') = args.map (T.eval ρ)) :
+    (asked o args).args.map (T.eval ρ') = (asked o args).args.map (T.eval ρ) := by
+  unfold asked
+  split
+  · exact e
+  · next op args =>
+    simp only [HostOp.named]
+    split
+    · split
+      · simp only [List.map_cons, List.map_nil, List.cons.injEq] at e ⊢; exact ⟨e.1, trivial⟩
+      · exact e
+    · split
+      · simp only [List.map_cons, List.map_nil, List.cons.injEq] at e ⊢; exact ⟨e.1, e.2.2.1, trivial⟩
+      · exact e
+    · exact e
+  · exact e
 
 section
 variable {W : Type} {m₁ : Machine T (J T)} {m₂ : Machine T (Il.I T)} {v₁ : Machine Value (J Value)} {v₂ : Machine Value (Il.I Value)}
@@ -291,11 +391,11 @@ theorem test_ok {S S' : Type} {mt : Machine T S} {mv : Machine Value S'} {map : 
 theorem op_ok {S S' : Type} {mt : Machine T S} {mv : Machine Value S'} {map : (T → Value) → S → S'} (C : Carries mt mv map) (h : Host (State W))
     {K : T.Kinds} {side : Side S} {ρ : Valuation} {s : S'} {w : State W} {o : Op} {args : List T} {s₁ : S}
     (ok : SideOk map K.size ρ side s w.records) (e : mt.step side.state = .op o args s₁) :
-    (perform h (asked o args).1 (args.map (T.eval ρ)) w = none → mv.run1 h s w = .hangs) ∧
-    (∀ v u ts, u.records = w.records → perform h (asked o args).1 (args.map (T.eval ρ)) w = some (.ok v, u) →
+    (perform h (asked o args).op ((asked o args).args.map (T.eval ρ)) w = none → mv.run1 h s w = .hangs) ∧
+    (∀ v u ts, u.records = w.records → perform h (asked o args).op ((asked o args).args.map (T.eval ρ)) w = some (.ok v, u) →
       ∃ s', mv.run1 h s w = .on s' u ∧
-        SideOk map (K.push ts).size (set ρ K.size v) { side with state := mt.deliver s₁ (answer (asked o args).2 (.sym K.size)) } s' u.records) ∧
-    (∀ v u ts, u.records = w.records → perform h (asked o args).1 (args.map (T.eval ρ)) w = some (.thr v, u) →
+        SideOk map (K.push ts).size (set ρ K.size v) { side with state := mt.deliver s₁ (answer (asked o args) (.sym K.size)) } s' u.records) ∧
+    (∀ v u ts, u.records = w.records → perform h (asked o args).op ((asked o args).args.map (T.eval ρ)) w = some (.thr v, u) →
       ∃ s', mv.run1 h s w = .on s' u ∧
         SideOk map (K.push ts).size (set ρ K.size v) { side with state := mt.raise s₁ (.sym K.size) } s' u.records) := by
   have at_ : ∀ ρ', Agree K.size ρ ρ' → mv.step s = .op o (args.map (T.eval ρ')) (map (T.eval ρ') s₁) := by
@@ -309,6 +409,11 @@ theorem op_ok {S S' : Type} {mt : Machine T S} {mv : Machine Value S'} {map : (T
     have := (at_ ρ' a).symm.trans here
     simp only [Req.op.injEq] at this
     exact this.2.2
+  have sameArgs : ∀ ρ', Agree K.size ρ ρ' → args.map (T.eval ρ') = args.map (T.eval ρ) := by
+    intro ρ' a
+    have := (at_ ρ' a).symm.trans here
+    simp only [Req.op.injEq] at this
+    exact this.2.1
   have later : ∀ {v : Value} {ts : Tags} {ρ' : Valuation}, Agree (K.push ts).size (set ρ K.size v) ρ' → Agree K.size ρ ρ' ∧ ρ' K.size = v := by
     intro v ts ρ' a
     refine ⟨(set_agree ρ K.size v).trans (by simp) a, ?_⟩
@@ -321,7 +426,9 @@ theorem op_ok {S S' : Type} {mt : Machine T S} {mv : Machine Value S'} {map : (T
     refine ⟨_, by simp only [Machine.run1, here, p]; rfl, fun ρ' a => ?_⟩
     obtain ⟨a, ev⟩ := later a
     refine ⟨?_, by rw [er]; exact (ok ρ' a).2⟩
-    simp only [C.deliver, same ρ' a, answer_ok, T.eval, ev]
+    have given : perform h (asked o args).op ((asked o args).args.map (T.eval ρ')) w = some (.ok ((T.sym K.size).eval ρ'), u) := by
+      rw [asked_same (sameArgs ρ' a), q]; simp only [T.eval, ev]
+    simp only [C.deliver, same ρ' a, answer_ok (asked_negates o args) given, T.eval, ev]
   · rw [q] at p
     refine ⟨_, by simp only [Machine.run1, here, p]; rfl, fun ρ' a => ?_⟩
     obtain ⟨a, ev⟩ := later a
@@ -372,11 +479,10 @@ theorem explore_ok (C₁ : Carries m₁ v₁ J.map) (C₂ : Carries m₂ v₂ Il
       · next o args s o' args' s' e₁ e₂ =>
         simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true] at e
         obtain ⟨⟨⟨same, ea⟩, value⟩, thrown⟩ := e
-        subst ea
         obtain ⟨none₁, ok₁, thr₁⟩ := op_ok C₁ h.lift ok.a e₁
         obtain ⟨none₂, ok₂, thr₂⟩ := op_ok C₂ h.lift ok.b e₂
-        rw [← same] at none₂ ok₂ thr₂
-        rcases perform_twice h (asked o args).1 (args.map (T.eval ρ)) w₁ w₂ ew with ⟨x, y⟩ | ⟨r, u, x, y⟩
+        rw [← same, ← ea] at none₂ ok₂ thr₂
+        rcases perform_twice h (asked o args).op ((asked o args).args.map (T.eval ρ)) w₁ w₂ ew with ⟨x, y⟩ | ⟨r, u, x, y⟩
         · exact .hang (none₁ x) (none₂ y)
         · have grow : ∀ v, ∀ ts : Tags, c.K.size ≤ (c.K.push ts).size ∧ Agree c.K.size ρ (set ρ c.K.size v) := fun v ts =>
             ⟨by simp, set_agree _ _ _⟩
@@ -387,11 +493,11 @@ theorem explore_ok (C₁ : Carries m₁ v₁ J.map) (C₂ : Carries m₂ v₂ Il
               cases o <;> first | (cases bad; done) | skip
               simp only [asked, perform, fail] at x
               cases x
-            · have tag := gives_tag h.lift (asked o args).1 (T.tagged ok.fits args) _ _ _ x
-              obtain ⟨t₁, run₁, ok₁⟩ := ok₁ v ⟨w₁.records, u⟩ (givesTags (asked o args).1 (args.map (T.tags c.K))) rfl x
-              obtain ⟨t₂, run₂, ok₂⟩ := ok₂ v ⟨w₂.records, u⟩ (givesTags (asked o args).1 (args.map (T.tags c.K))) rfl y
+            · have tag := gives_tag h.lift (asked o args).op (T.tagged ok.fits (asked o args).args) _ _ _ x
+              obtain ⟨t₁, run₁, ok₁⟩ := ok₁ v ⟨w₁.records, u⟩ (givesTags (asked o args).op ((asked o args).args.map (T.tags c.K))) rfl x
+              obtain ⟨t₂, run₂, ok₂⟩ := ok₂ v ⟨w₂.records, u⟩ (givesTags (asked o args).op ((asked o args).args.map (T.tags c.K))) rfl y
               exact .left run₁ (.right run₂ (ih _ _ _ value _ _ _ _ _
-                ⟨fits_push ok.fits tag, facts_later ok.facts (grow v _).1 (grow v (givesTags (asked o args).1 (args.map (T.tags c.K)))).2, ok₁, ok₂⟩ rfl))
+                ⟨fits_push ok.fits tag, facts_later ok.facts (grow v _).1 (grow v (givesTags (asked o args).op ((asked o args).args.map (T.tags c.K)))).2, ok₁, ok₂⟩ rfl))
           | thr v =>
             obtain ⟨t₁, run₁, ok₁⟩ := thr₁ v ⟨w₁.records, u⟩ anyTag rfl x
             obtain ⟨t₂, run₂, ok₂⟩ := thr₂ v ⟨w₂.records, u⟩ anyTag rfl y

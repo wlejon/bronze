@@ -133,8 +133,7 @@ theorem puts {ref : Option Nat} {x : String} {v g : Value} (e : step c.strict s 
     have p := Does.op (n := n) (w := w) (c := c) e
     show Does c n s w (M.bind (putValue c none x v) (fun _ => Pure.pure g) w) K (valAt env K)
     simp only [M.bind, putValue]
-    simp only [perform] at p
-    cases q : c.host.perform (.setGlobal x c.strict) [v] w with
+    cases q : perform c.host (.host (.setGlobal x c.strict)) [v] w with
     | none => rw [q] at p; exact p
     | some r =>
       obtain ⟨r, w'⟩ := r
@@ -185,9 +184,10 @@ structure SameExpr (c : Ctx W) (n : Nat) : Prop where
   expr : ∀ e env K w, Does c n ⟨.expr e, env, K⟩ w (evalExpr c env n e w) K (valAt env K)
   args : ∀ es op done env K s w, step c.strict s = operands env K op done es →
     Does c n s w ((evalArgs c env n es >>= fun vs => perform c.host op (done.reverse ++ vs)) w) K (valAt env K)
+  steps : ∀ ss vs g env K w, Does c n ⟨.steps vs ss g, env, K⟩ w (evalSteps c env n vs ss g w) K (valAt env K)
 
 theorem sameExpr (c : Ctx W) : ∀ n, SameExpr c n
-  | 0 => ⟨fun _ _ _ _ => rfl, fun _ _ _ _ _ _ _ _ => rfl⟩
+  | 0 => ⟨fun _ _ _ _ => rfl, fun _ _ _ _ _ _ _ _ => rfl, fun _ _ _ _ _ _ => rfl⟩
   | n + 1 => by
     have ih := sameExpr c n
     constructor
@@ -198,7 +198,10 @@ theorem sameExpr (c : Ctx W) : ∀ n, SameExpr c n
       | typeofName x =>
         refine resolves (by rfl) fun ref s e => ?_
         cases ref with
-        | none => exact Does.op e
+        | none =>
+          refine Does.bind (Does.op e) (by falls) ?_
+          rintro v _ w rfl
+          exact Does.op (by rfl)
         | some a =>
           refine Does.bind (reads e) (by falls) ?_
           rintro v _ w rfl
@@ -248,20 +251,7 @@ theorem sameExpr (c : Ctx W) : ∀ n, SameExpr c n
         refine Does.bind (Does.op (by rfl)) (by falls) ?_
         rintro v _ w rfl
         exact puts (by rfl)
-      | callMember o key args =>
-        refine Does.next (by rfl) (Does.bind (ih.expr o env _ w) (by falls) ?_)
-        rintro this _ w rfl
-        refine Does.bind (Does.op (by rfl)) (by falls) ?_
-        rintro f _ w rfl
-        exact ih.args args (.host .call) [f, this].reverse env K _ w (by rfl)
-      | callAt o k args =>
-        refine Does.next (by rfl) (Does.bind (ih.expr o env _ w) (by falls) ?_)
-        rintro this _ w rfl
-        refine Does.next' (by rfl) (Does.bind (ih.expr k env _ w) (by falls) ?_)
-        rintro key _ w rfl
-        refine Does.bind (Does.op (by rfl)) (by falls) ?_
-        rintro f _ w rfl
-        exact ih.args args (.host .call) [f, this].reverse env K _ w (by rfl)
+      | steps ss g => exact Does.next (by rfl) (ih.steps ss [] g env K w)
     · intro es op done env K s w e
       cases es with
       | nil =>
@@ -289,6 +279,21 @@ theorem sameExpr (c : Ctx W) : ∀ n, SameExpr c n
         refine Does.next e (Does.bind (ih.expr a env _ w) (by falls) ?_)
         rintro v _ w rfl
         exact ih.args rest op (v :: done) env K _ w (by rfl)
+    · intro ss vs g env K w
+      match ss with
+      | [] => exact Does.next (by rfl) okVal
+      | .eval e :: rest =>
+        refine Does.next (by rfl) (Does.bind (ih.expr e env _ w) (by falls) ?_)
+        rintro v _ w rfl
+        exact Does.next' (by rfl) (ih.steps rest _ g env K w)
+      | .op o args :: rest =>
+        refine Does.bind (Does.op (by rfl)) (by falls) ?_
+        rintro v _ w rfl
+        exact Does.next (by rfl) (ih.steps rest _ g env K w)
+      | .only q want g' :: rest =>
+        refine Gives.on (run1_test (by rfl)) ?_
+        simp only [evalSteps]
+        cases (q.map (pick vs)).holds <;> cases want <;> first | exact ih.steps rest vs g env K w | exact okVal
 
 theorem afterBreak_up (r : Comp) : J.afterBreak r.up = (Js.afterBreak r).up := by
   cases r with

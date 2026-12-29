@@ -53,14 +53,16 @@ inductive UnOp where
 standard on objects, properties or the global object. `other` is any more there
 are, by a name. -/
 inductive HostOp where
-  | get (key : String)                    -- of a value: GetValue of `a.key` (6.2.5.5)
+  | get (key : Str)                       -- of a value: GetValue of `a.key` (6.2.5.5)
   | getAt                                 -- of a value and a key: GetValue of `a[k]`
-  | set (key : String) (strict : Bool)    -- of a value and a value: PutValue to `a.key`, the value stored
+  | set (key : Str) (strict : Bool)       -- of a value and a value: PutValue to `a.key` (6.2.5.6)
   | setAt (strict : Bool)
+  | toKey                                 -- of a value and a key that is an object: ToPropertyKey (7.1.19) for `a[k]`
+  | thisOf                                -- of what a function not in strict mode is called on: its `this` (10.2.1.2)
   | call                                  -- of a function, `this` and the arguments (7.3.14, 13.3.6.2)
   | new                                   -- of a constructor and the arguments (13.3.5.1.1)
   | global (name : String)                -- GetValue of a name no scope of the program binds
-  | typeofGlobal (name : String)
+  | typeofGlobal (name : String)          -- the same, and undefined if there is none
   | setGlobal (name : String) (strict : Bool)
   | other (name : String)
   deriving DecidableEq, Repr, Hashable
@@ -318,8 +320,10 @@ inductive Op where
   | truthy                                 -- ToBoolean
   | nullish                                -- whether it is undefined or null
   | isUndef
+  | isObject
   | toNumeric
   | step (up : Bool)                       -- of what ToNumeric gave
+  | toKey                                  -- of a value and a key: what the key is, for more than one use of it
   | toStr                                  -- a substitution of a template (13.2.8.6)
   | concat                                 -- of two Strings
   | raise (k : ErrorKind) (message : String)
@@ -328,12 +332,39 @@ inductive Op where
 
 variable {W : Type}
 
+/-- 7.1.19 ToPropertyKey of what is no object and no Symbol: its text -/
+def keyText : Value → Option Str
+  | .undef => some (Str.of "undefined")
+  | .null => some (Str.of "null")
+  | .bool b => some (Str.of (if b then "true" else "false"))
+  | .num n => some (Str.of n.toText)
+  | .str s => some s
+  | .big i => some (Str.of (toString i))
+  | _ => none
+
+/-- An access by a key whose text is known is one by that text: `a[0]` is `a["0"]`. -/
+def HostOp.named {V : Type} (key : V → Option Str) (op : HostOp) (args : List V) : HostOp × List V :=
+  match op, args with
+  | .getAt, [a, k] => match key k with
+    | some s => (.get s, [a])
+    | none => (op, args)
+  | .setAt strict, [a, k, v] => match key k with
+    | some s => (.set s strict, [a, v])
+    | none => (op, args)
+  | op, args => (op, args)
+
+/-- Whether what it gives is its last operand, as an assignment does (13.15.2) -/
+def HostOp.stores : HostOp → Bool
+  | .set .. | .setAt .. => true
+  | _ => false
+
 def perform (h : Host W) : Op → List Value → M W Value
   | .bin op, [a, b] => binary h op a b
   | .un op, [a] => unary h op a
   | .truthy, [a] => pure (.bool (toBoolean a))
   | .nullish, [a] => pure (.bool (isNullish a))
   | .isUndef, [a] => pure (.bool (a == .undef))
+  | .isObject, [a] => pure (.bool (a.tag = .obj))
   | .toNumeric, [a] => toNumeric h a
   | .step up, [a] => pure (step up a)
   | .toStr, [a] => do
@@ -341,7 +372,11 @@ def perform (h : Host W) : Op → List Value → M W Value
     pure (.str s)
   | .concat, [.str a, .str b] => pure (.str (a ++ b))
   | .raise k message, _ => fail h k message
-  | .host op, args => h.perform op args
+  | .toKey, [a, k] => if k.tag = .obj then h.perform .toKey [a, k] else pure k
+  | .host op, args => do
+    let (op, args) := op.named keyText args
+    let v ← h.perform op args
+    pure (if op.stores then args.getLastD .undef else v)
   | _, _ => pure .undef
 
 end Js
