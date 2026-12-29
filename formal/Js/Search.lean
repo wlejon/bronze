@@ -18,16 +18,18 @@ def keep {σ : Type} {m : Type → Type} [MonadStateOf σ m] (s : σ) : m Unit :
 /-! ## The terms in a state -/
 
 section
-variable {m : Type → Type} [Monad m] (g : T → m T)
+variable {m : Type → Type} [Monad m] {V V' : Type} (g : V → m V')
 
-def cellsM (cells : List (Key × Cell T)) : m (List (Key × Cell T)) :=
+def cellsM (cells : List (Key × Cell V)) : m (List (Key × Cell V')) :=
   cells.mapM fun (k, c) => return (k, ⟨← c.value.mapM g, c.constant⟩)
 
-def compM : CompV T → m (CompV T)
+def compM : CompV V → m (CompV V')
   | .ret v => return .ret (← g v)
-  | c => return c
+  | .normal => return .normal
+  | .brk l => return .brk l
+  | .cont l => return .cont l
 
-def frameM : Frame T → m (Frame T)
+def frameM : Frame V → m (Frame V')
   | .args op done rest => return .args op (← done.mapM g) rest
   | .put r x v => return .put (← r.mapM g) x (← v.mapM g)
   | .putDone v => return .putDone (← g v)
@@ -47,20 +49,57 @@ def frameM : Frame T → m (Frame T)
   | .tryFinally env f => return .tryFinally (← g env) f
   | .finallyComp c => return .finallyComp (← compM g c)
   | .finallyThrow v => return .finallyThrow (← g v)
-  | f => return f
+  | .logic k b => return .logic k b
+  | .cond a b => return .cond a b
+  | .seq b => return .seq b
+  | .ref u x => return .ref u x
+  | .initName x => return .initName x
+  | .enterExpr e => return .enterExpr e
+  | .exprDone => return .exprDone
+  | .decl x => return .decl x
+  | .ite a b => return .ite a b
+  | .ret => return .ret
+  | .throw => return .throw
+  | .whileTest l e b => return .whileTest l e b
+  | .doTest l e b => return .doTest l e b
+  | .forTest l t e u b => return .forTest l t e u b
+  | .forUpdate l t e u b => return .forUpdate l t e u b
+  | .switchValue cs => return .switchValue cs
+  | .enterCall b => return .enterCall b
+  | .enterBlock b => return .enterBlock b
+  | .enterCatch h => return .enterCatch h
+  | .enterFor l i e u b => return .enterFor l i e u b
+  | .enterPass l t e u b => return .enterPass l t e u b
+  | .enterNext l t e u b => return .enterNext l t e u b
+  | .list r => return .list r
+  | .breakable => return .breakable
+  | .labeled l => return .labeled l
+  | .whileBody l e b => return .whileBody l e b
+  | .doBody l e b => return .doBody l e b
+  | .forInit l t e u b => return .forInit l t e u b
+  | .forBody l t e u b => return .forBody l t e u b
 
-def ctlM : Ctl T → m (Ctl T)
+def ctlM : Ctl V → m (Ctl V')
   | .val v => return .val (← g v)
   | .steps vs rest i => return .steps (← vs.mapM g) rest i
   | .thr v => return .thr (← g v)
   | .comp c => return .comp (← compM g c)
   | .cases v r a => return .cases (← g v) r a
   | .begin b cells => return .begin b (← cellsM g cells)
-  | c => return c
+  | .expr e => return .expr e
+  | .args o as_ => return .args o as_
+  | .raise k t => return .raise k t
+  | .unbound u x => return .unbound u x
+  | .stmt l s => return .stmt l s
+  | .block b => return .block b
+  | .list b => return .list b
+  | .while l e b => return .while l e b
+  | .doWhile l e b => return .doWhile l e b
+  | .for l t e u b => return .for l t e u b
 
-def jM (s : J T) : m (J T) := return ⟨← ctlM g s.ctl, ← g s.env, ← s.stack.mapM (frameM g)⟩
+def jM (s : J V) : m (J V') := return ⟨← ctlM g s.ctl, ← g s.env, ← s.stack.mapM (frameM g)⟩
 
-def iM (s : Il.I T) : m (Il.I T) := do
+def iM (g : T → m T) (s : Il.I T) : m (Il.I T) := do
   let ctl ← match s.ctl with
     | .value v d i => pure (.value (← g v) d i)
     | .walk e k n (.set v) i => pure (.walk (← g e) k n (.set (← g v)) i)
@@ -330,6 +369,49 @@ def general (e c : Conf) : Option Conf :=
 structure Places where
   heads : Array Bool      -- the blocks a loop goes back to
   joins : Array Bool      -- and those entered from more than one place
+  live : Array (Std.HashSet Nat)   -- the values that are of use yet where a block begins
+
+/-- The values an instruction goes by, and the one it makes -/
+def usedBy : Il.Ins → List Nat × Option Nat
+  | .const d _ | .take d => ([], some d)
+  | .move d a => ([a], some d)
+  | .op d _ args => (args, some d)
+  | .envCreate d p _ => ([p], some d)
+  | .envGet d e _ _ _ | .envUp d e _ => ([e], some d)
+  | .envSet e _ _ a => ([e, a], none)
+  | .envBlank e _ _ => ([e], none)
+
+partial def liveOf (f : Il.Func) : Array (Std.HashSet Nat) :=
+  let into (live : Array (Std.HashSet Nat)) (b : Il.Block) : Std.HashSet Nat :=
+    let of (k : Nat) := live.getD k {}
+    let to (t : Il.Target) (s : Std.HashSet Nat) : Std.HashSet Nat :=
+      let ps := ((f.blocks[t.block]?).map (·.params)).getD []
+      t.args.foldl (·.insert ·) ((ps.take t.args.length).foldl (·.erase ·) (of t.block) |>.fold (·.insert ·) s)
+    let out : Std.HashSet Nat := match b.last with
+      | .jump t => to t {}
+      | .br c y n => to y (to n (match c with
+        | .truthy a | .nullish a => {a}
+        | .same a a' => {a, a'}))
+      | .ret a | .thr a => {a}
+      | .none => {}
+    let s := b.body.foldr (init := out) fun x s =>
+      let (uses, d) := usedBy x
+      uses.foldl (·.insert ·) (match d with
+        | some d => s.erase d
+        | none => s)
+    match b.handler with
+    | some h => (of h).fold (·.insert ·) s
+    | none => s
+  let rec go (n : Nat) (live : Array (Std.HashSet Nat)) : Array (Std.HashSet Nat) :=
+    let (live, more) := (List.range f.blocks.size).foldr (init := (live, false)) fun b (live, more) => match f.blocks[b]? with
+      | none => (live, more)
+      | some block =>
+        let s := into live block
+        if s.size = (live.getD b {}).size then (live, more) else (live.set! b s, true)
+    match n, more with
+    | n + 1, true => go n live
+    | _, _ => live
+  go 60 (Array.replicate f.blocks.size {})
 
 def ways (b : Il.Block) : List Nat :=
   (match b.last with
@@ -350,7 +432,14 @@ partial def placesOf (f : Il.Func) : Places :=
   let n := f.blocks.size
   let heads := (go 0 (Array.replicate n 0, Array.replicate n false)).2
   let counts := f.blocks.foldl (fun c b => (ways b).foldl (fun c t => c.modify t (· + 1)) c) (Array.replicate n 0)
-  ⟨heads, counts.map (· > 1)⟩
+  ⟨heads, counts.map (· > 1), liveOf f⟩
+
+/-- The pair with nothing said of the values that are of no use any more. A record one of them still has would else be two that may be one. -/
+def loosened (at_ : Places) (c : Conf) : Conf :=
+  let live := at_.live.getD c.b.state.block {}
+  let (vals, K) := (c.b.state.vals.zipIdx.foldl (init := (([] : List T), c.K)) fun (out, K) (t, i) =>
+    if live.contains i then (t :: out, K) else (.sym K.size :: out, K.push anyTag))
+  { c with K, b := { c.b with state := { c.b.state with vals := vals.reverse } } }
 
 inductive Stand where
   | goes | asks | makes | does | stops
@@ -445,6 +534,7 @@ def meet (at_ : Places) (c : Conf) : F Unit := do
   for i in places do
     let some e := s.table[i]? | continue
     if e.conf.covers (matching e.conf c) c then return
+  let c := loosened at_ c
   for i in places do
     let some e := s.table[i]? | continue
     if e.widened > 60 then throw "a loop whose states do not settle"

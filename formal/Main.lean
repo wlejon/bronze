@@ -3,10 +3,13 @@
 that `bronze check-source --export` wrote out, by the proved checker. With
 `--spoil <n>`, one thing after the other is changed in the compiled code of every
 n-th function, if it is accepted, and those that are accepted still are shown.
+With `--simple`, what bronze compiled is left out, and each function is lowered
+from its source (Simple.lean).
 -/
 import Js.Search
 import Js.Scopes
 import Js.Rearranged
+import Js.Simple
 open Js
 
 inductive Verdict where
@@ -98,8 +101,22 @@ def programs (forms : Array Sx) : Except String (Array Read.Program) := do
       out := out.pop.push (← p.add form)
   return out.map (·.whole.completed)
 
+/-- Every function of a program lowered from its source (Simple.lean), and whether the checker accepts that -/
+def simply (p : Read.Program) : List (String × Task Verdict) :=
+  let needs := Simple.needsOf p
+  let tops := (p.ones.toList.filter (·.2.top)).map (·.1)
+  let all : Std.HashMap Nat (Around × Except String Simple.Lowered) := tops.foldl (init := {}) fun out i => (Simple.tree p needs i ⟨false, [], [], none, none⟩).fold (fun out k v => out.insert k v) out
+  let spec := all.map fun _ v => v.1
+  (p.ones.toList.mergeSort fun a b => a.1 ≤ b.1).map fun (i, o) => (o.name, Task.spawn fun _ => match all[i]? with
+    | none => .notCovered "in a function that is not lowered"
+    | some (_, .error why) => .notCovered why
+    | some (s, .ok l) => match Search.shownSame (spec[·]?) l.fn l.code s with
+      | .ok () => .same []
+      | .error why => .notShown why)
+
 def main (args : List String) : IO UInt32 := do
   let mut files := #[]
+  let mut simple := false
   let mut all := false
   let mut spoil := false
   let mut every := 1
@@ -111,6 +128,7 @@ def main (args : List String) : IO UInt32 := do
     match rest with
     | [] => break
     | "--all" :: r => all := true; rest := r
+    | "--simple" :: r => simple := true; rest := r
     | "--spoil" :: n :: r => spoil := true; every := n.toNat?.getD 1; rest := r
     | "--fn" :: x :: r => only := some x; rest := r
     | "--at-least" :: n :: r => atLeast := n.toNat?.getD 0; rest := r
@@ -127,6 +145,13 @@ def main (args : List String) : IO UInt32 := do
       | .ok programs => pure programs
       | .error why => IO.eprintln s!"{file}: {why}"; return 1
     for p in programs do
+      if simple then
+        for (name, verdict) in simply p do
+          if only.isNone || only = some name then
+            count := count + 1
+            asked := asked.push ⟨seen, name, verdict⟩
+        seen := seen + 1
+        continue
       let spec := Task.spawn fun _ => p.arounds
       for i in (p.ones.toList.map (·.1)).mergeSort do
         let some o := p.ones[i]? | continue

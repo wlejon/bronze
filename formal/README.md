@@ -26,6 +26,7 @@ cd formal && lake build        # checks every proof; needs elan (https://github.
 | `Js/Real.lean` | what compiled code does that calls a function by its name, with a scope and without its object, and what is asked of a platform for no one to tell (`Uniform`) |
 | `Js/Uniform.lean`, `Js/Alike.lean` | a small platform that has all that is asked; two programs whose functions do alike are alike in all the platform does. `check` does not use these four |
 | `Js/Search.lean`, `Js/Scopes.lean` | find the table the checker is given, and what is said of the scopes around each function; nothing in them needs to be right |
+| `Js/Simple.lean` | a lowering of the source that does nothing clever, for the checker to accept; nothing in it needs to be right |
 | `Js/Source.lean`, `Js/Forms.lean`, `Js/Functions.lean` | read source that bronze wrote out, and write patterns, spread, `for`-`of` and `for`-`in`, default parameters, `super`, classes and `yield*` as the steps the standard has them do |
 | `Js/Text.lean`, `Js/Read.lean` | reads the compiled functions bronze writes out, and says what each instruction of its IL is |
 | `Js/Rearranged.lean` | which functions `Js/Read.lean` reads otherwise than one instruction after the other, and by which rules |
@@ -38,16 +39,22 @@ cd formal && lake build        # checks every proof; needs elan (https://github.
 
 ```bash
 bronze check-source <file.js or folder> --export functions.txt
-formal/.lake/build/bin/check functions.txt [--all] [--fn <name>] [--at-least <n>] [--spoil <n>]
+formal/.lake/build/bin/check functions.txt [--all] [--fn <name>] [--at-least <n>] [--spoil <n>] [--simple]
 ```
 
 `check` runs the proved checker on every function that was written out. It says of each that it is the same as its source, that something in it is not covered, or that it could not be shown to be the same, and how many programs have every function the same, their top level among them. `--spoil <n>` changes the compiled code of every n-th function in one place at a time, and shows which changes are accepted: those that make no difference to any call.
 
 Covered: literals, those of objects and arrays too, names, `this`, all operators, assignments, calls and property accesses, optional chains, `delete` of properties, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. Functions may make functions, which use names of the scopes around them, and arrows the `this` around them. Patterns, defaults, rest parameters and spread, `for`-`of` and `for`-`in`, and classes, with fields, private names, accessors and `super`. A function's `arguments`. Generators, async functions and async generators, with `yield*` and `for await`: each is two functions, one that a call runs, which starts the other, its body. Not covered: `eval`, `with`, `using`, tagged templates, private accessors, `super()` and `new.target` in arrows, and calls of the parts of the library that bronze has written in JavaScript.
 
-Of the 17,677 functions of `tests/oracle/cases`, 16,779 are proved the same as their source, 433 have something in them that is not covered, and 465 are not shown to be the same, for many small reasons. Of 1,367 programs 971 are the same as a whole.
+Of the 17,677 functions of `tests/oracle/cases`, 16,795 are proved the same as their source, 433 have something in them that is not covered, and 449 are not shown to be the same, for many small reasons. Of 1,367 programs 987 are the same as a whole.
 
-Of the 16,779, 13,199 are read one instruction after the other, each for what it does itself. The other 3,580 are read by a rule that says more than that, and which is trusted: `check` prints how many are read by each rule, and how many by that one alone. The most used are that a function called by its name is one that was made (1,977), that a method of a built-in object is looked up when the object is (1,273), and that something new is made after the method it is for is looked up (952). Of the 971 whole programs, 83 have no function that is read by such a rule.
+Of the 16,795, 13,200 are read one instruction after the other, each for what it does itself. The other 3,595 are read by a rule that says more than that, and which is trusted: `check` prints how many are read by each rule, and how many by that one alone. The most used are that a function called by its name is one that was made (1,991), that a method of a built-in object is looked up when the object is (1,279), and that something new is made after the method it is for is looked up (955). Of the 987 whole programs, 83 have no function that is read by such a rule.
+
+## A lowering that does nothing clever
+
+`check --simple functions.txt` leaves out what bronze compiled, and lowers each function from its source by `Js/Simple.lean`. That runs the source's machine ahead of time, with registers for its values, and writes down what the machine asks for: so it has no rule for any one form of the language. Each binding has a slot in a record that is made where the source makes its own, and each call looks its function up. The checker is then given what was lowered as it is given bronze's, and `accepted` is what is proved of it: the lowering itself is neither proved nor trusted, and a function it lowers wrongly is not accepted.
+
+Of the 17,677 functions, 16,198 are lowered and proved the same, 187 are lowered and not shown to be the same, and 1,292 are not lowered: they have something in them that is not covered, or are in a function that has. Of the 1,367 programs 1,146 are the same as a whole. What is lowered is not written out, and bronze does not compile from it.
 
 ## test262 against the definition
 
