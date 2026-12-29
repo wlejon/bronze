@@ -5,7 +5,7 @@ that `bronze check-source --export` wrote out, by the proved checker. With
 n-th function, if it is accepted, and those that are accepted still are shown.
 -/
 import Js.Search
-import Js.Read
+import Js.Scopes
 open Js
 
 inductive Verdict where
@@ -51,24 +51,38 @@ def spoilt (f : Il.Func) : List (String × Il.Func) :=
       | .br c yes no => [(s!"block {b}: the ways changed about", on { block with last := .br c no yes })]
       | _ => []
 
-def judge (spoil : Bool) (bound : Std.HashSet String) (source compiled : Sx) (outers : List Sx) : Verdict :=
-  match Read.pair bound.contains source compiled outers with
-  | .error why => .notCovered why
-  | .ok (f, il) =>
-    if il.params.length ≠ f.params.length + (if il.this then 1 else 0) then .notCovered "a compiled function with other parameters" else
-    match Search.shownSame f il with
+def judge (spoil : Bool) (p : Read.Program) (spec : Std.HashMap Nat Around) (i : Nat) : Verdict :=
+  match p.pair i, spec[i]? with
+  | .error why, _ => .notCovered why
+  | .ok _, none => .notCovered "no function"
+  | .ok (f, il), some s =>
+    if il.params.length ≠ f.params.length + (if il.this then 3 else 2) then .notCovered "a compiled function with other parameters" else
+    if p.unknown i f then .notCovered "a name of a scope around it" else
+    match Search.shownSame (spec[·]?) f il s with
     | .ok () =>
       if !spoil then .same else
       let ways := (spoilt il).take 40
-      .spoiled ways.length (ways.filterMap fun (what, il) => match Search.shownSame f il with
+      .spoiled ways.length (ways.filterMap fun (what, il) => match Search.shownSame (spec[·]?) f il s with
         | .ok () => some what
         | .error _ => none)
     | .error why => .notShown why
 
 structure Judged where
-  file : String
+  program : Nat
   name : String
   verdict : Task Verdict
+
+/-- The programs that were written out one after the other, each beginning with the names that it binds -/
+def programs (forms : Array Sx) : Except String (Array Read.Program) := do
+  let mut out : Array Read.Program := #[]
+  for form in forms do
+    match form with
+    | .list (.word "bound" :: names) =>
+      out := out.push { bound := names.foldl (fun s x => match x with | .text x => s.insert x.shown | _ => s) {} }
+    | form =>
+      let some p := out.back? | throw "a form before any program"
+      out := out.pop.push (← p.add form)
+  return out.map (·.whole)
 
 def main (args : List String) : IO UInt32 := do
   let mut files := #[]
@@ -88,26 +102,25 @@ def main (args : List String) : IO UInt32 := do
     | "--at-least" :: n :: r => atLeast := n.toNat?.getD 0; rest := r
     | x :: r => files := files.push x; rest := r
   let mut asked : Array Judged := #[]
+  let mut seen := 0                          -- how many programs
+  let mut broken : Std.HashSet Nat := {}     -- those with a function that is not proved the same
   let mut reasons : Std.HashMap String Nat := {}
   for file in files do
     let forms ← match Sx.readAll (← IO.FS.readBinFile file) with
       | .ok forms => pure forms
       | .error why => IO.eprintln s!"{file}: {why}"; return 1
-    let mut bound : Std.HashSet String := {}
-    for form in forms do
-      match form with
-      | .list (.word "bound" :: names) =>
-        bound := names.foldl (fun s x => match x with | .text x => s.insert x.shown | _ => s) {}
-      | .list [.word "function", .text name, source, compiled, .list outers] =>
+    let programs ← match programs forms with
+      | .ok programs => pure programs
+      | .error why => IO.eprintln s!"{file}: {why}"; return 1
+    for p in programs do
+      let spec := Task.spawn fun _ => p.arounds
+      for i in (p.ones.toList.map (·.1)).mergeSort do
+        let some o := p.ones[i]? | continue
         count := count + 1
-        if (only.isNone || only = some name.shown) && count % every = 0 then
-          let b := bound
+        if (only.isNone || only = some o.name) && count % every = 0 then
           let s := spoil
-          asked := asked.push ⟨file, name.shown, Task.spawn fun _ => judge s b source compiled outers⟩
-      | .list [.word "skipped", .text name, .text why] =>
-        if only.isNone || only = some name.shown then
-          asked := asked.push ⟨file, name.shown, Task.pure (.notCovered why.shown)⟩
-      | _ => IO.eprintln s!"{file}: a form that is none"; return 1
+          asked := asked.push ⟨seen, o.name, Task.spawn fun _ => judge s p spec.get i⟩
+      seen := seen + 1
   let mut same := 0
   let mut notCovered := 0
   let mut notShown := 0
@@ -120,10 +133,12 @@ def main (args : List String) : IO UInt32 := do
       if all then IO.println s!"{a.name}: same"
     | .notCovered why =>
       notCovered := notCovered + 1
+      broken := broken.insert a.program
       reasons := reasons.insert why (reasons.getD why 0 + 1)
       if all then IO.println s!"{a.name}: not covered: {why}"
     | .notShown why =>
       notShown := notShown + 1
+      broken := broken.insert a.program
       IO.println s!"{a.name}: not shown: {why}"
     | .spoiled n accepted =>
       same := same + 1
@@ -133,6 +148,7 @@ def main (args : List String) : IO UInt32 := do
   for (why, n) in reasons.toArray.qsort (fun a b => a.2 > b.2) |>.toList.take 30 do
     IO.println s!"{n} not covered: {why}"
   IO.println s!"{asked.size} functions: {same} proved the same as the source, {notCovered} not covered, {notShown} not shown"
+  if only.isNone && !spoil then IO.println s!"{seen} programs: {seen - broken.size} the same as a whole"
   if spoil then IO.println s!"of {tried} compiled functions with one thing changed, {passed} are accepted"
   if same < atLeast then
     IO.println s!"fewer than the {atLeast} there should be"

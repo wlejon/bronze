@@ -18,9 +18,11 @@ cd formal && lake build        # checks every proof; needs elan (https://github.
 | `Js/Il.lean` | compiled functions (bronze's IL), and the machine that runs them |
 | `Js/Term.lean`, `Js/Sym.lean` | terms that stand for values: which operations run no code, what is known of a term's type, and conditions |
 | `Js/Carry.lean`, `Js/Same.lean` | the machines do with terms what they do with the values they stand for; equality of syntax and states |
-| `Js/Side.lean`, `Js/Lifted.lean`, `Js/Meets.lean` | a step over terms is a step of every run; two machines that keep meeting end alike |
-| `Js/Check.lean`, `Js/Accept.lean` | the checker, and what it means that it accepts a function |
-| `Js/Search.lean` | finds the table the checker is given; nothing in it needs to be right |
+| `Js/Whole.lean`, `Js/Simulate.lean` | what a program with functions does on any platform; two programs that keep asking a platform for the same do the same |
+| `Js/Shared.lean`, `Js/Held.lean`, `Js/Reach.lean` | bindings that functions share: what holds of them whenever the platform is asked for something, and what a function that is made reaches |
+| `Js/Side.lean`, `Js/Asked.lean`, `Js/Cover.lean` | a step over terms is a step of every run; when two operations ask for the same; when a pair of states is a case of another |
+| `Js/Check.lean`, `Js/Accept.lean` | the checker, what it means that it accepts a function, and the theorem of whole programs |
+| `Js/Search.lean`, `Js/Scopes.lean` | find the table the checker is given, and what is said of the scopes around each function; nothing in them needs to be right |
 | `Js/Source.lean` | reads source that bronze wrote out, and writes patterns, spread, `for`-`of` and `for`-`in`, default parameters, `super`, classes and `yield*` as the steps the standard has them do |
 | `Js/Text.lean`, `Js/Read.lean` | reads the compiled functions bronze writes out, and says what each instruction of its IL is |
 | `Js/Objects.lean` | objects as the standard has them, and the `Host` they make |
@@ -35,9 +37,9 @@ bronze check-source <file.js or folder> --export functions.txt
 formal/.lake/build/bin/check functions.txt [--all] [--fn <name>] [--at-least <n>] [--spoil <n>]
 ```
 
-`check` runs the proved checker on every function that was written out. It says of each that it is the same as its source, that something in it is not covered, or that it could not be shown to be the same. `--spoil <n>` changes the compiled code of every n-th function in one place at a time, and shows which changes are accepted: those that make no difference to any call.
+`check` runs the proved checker on every function that was written out. It says of each that it is the same as its source, that something in it is not covered, or that it could not be shown to be the same, and how many programs have every function the same, their top level among them. `--spoil <n>` changes the compiled code of every n-th function in one place at a time, and shows which changes are accepted: those that make no difference to any call.
 
-Covered: literals, those of objects and arrays too, names, `this`, all operators, assignments, calls and property accesses, optional chains, `delete` of properties, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. A function's parameters are names. A function may use names of the scopes around it. Not covered: functions inside functions, destructuring, spread arguments, `for`-`of` and `for`-`in`, classes, generators and async functions.
+Covered: literals, those of objects and arrays too, names, `this`, all operators, assignments, calls and property accesses, optional chains, `delete` of properties, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. A function's parameters are names. Functions may make functions, which use names of the scopes around them. Not covered: destructuring, spread arguments, `for`-`of` and `for`-`in`, classes, generators and async functions.
 
 ## test262 against the definition
 
@@ -53,7 +55,8 @@ Of 35,538 runs of the tests of the language, 31,782 pass, 1 fails, and 3,755 are
 ## What is proved
 
 - `J.machine_eval`: for every function of this syntax, host, arguments and state of the world, the machine ends with a result exactly when the definition does, and with the same one, in the same state. So where the definition goes on for ever, so does the machine.
-- `accepted`: if the checker (`accept`) accepts a source function and a compiled one, then for every host, `this`, arguments and state of the world, the call as ECMA-262 has it evaluated comes to a result and a state of the world exactly when the compiled function comes to them. The checker is given a table of pairs of states and advice on what to look at next; the theorem holds whatever those are. The function in it is one that no scope of the program is around: one that has some is read (`Js/Read.lean`) as one that has not, whose host has those names.
+- `accepted`: if the checker (`accept`) accepts a source function and a compiled one, the two agree wherever they are made and whatever they are called with, on every platform, if the scopes around them are what is said of them (`Around`): where compiled code has each binding, and which have a value by then, are never written again, or are always one number. The checker is given a table of pairs of states and advice on what to look at next; the theorem holds whatever those are.
+- `program_same`: if every function of a program is accepted, then on every platform a call of any of its functions comes to a result and a state of the platform exactly when the compiled one does. What is said of the scopes around a function is not taken for granted here: the checker accepts a function only if those that it makes are made in such scopes. A platform is any functions there may be for objects, properties and what is built in, and it may call the program's functions as often as it likes with whatever it likes.
 
 No proof uses `sorry` or an axiom of its own; `#print axioms` names Lean's three (`propext`, `Classical.choice`, `Quot.sound`).
 
@@ -64,7 +67,9 @@ No proof uses `sorry` or an axiom of its own; `#print axioms` names Lean's three
 - That `Js/Il.lean` says what the IL's instructions do, and that a value the IL keeps unboxed is of the type its instruction asks for.
 - `+ - * /` and `**` of Numbers are Lean's `Float`, the processor's and the C library's.
 - bronze's parser, that a function is written out as it was parsed and lowered (`src/check/js_export.cpp`), and that `Js/Source.lean` and `Js/Read.lean` read it for what it is. A call of `console.log` where nothing can replace `console` is written out as one of printing.
-- What a function takes for granted of the scopes around it, which bronze's own comparison (`src/check/js_compare.cpp`) finds and writes out with it, and nothing in Lean checks: which name's binding each slot around it holds, that a name read without asking has a value by then, that one read once is not written while the function runs, and the number that one is always taken for. A name around the function is otherwise the host's, read and written by operations of its own.
-- That a function of the module that is called by its name, and has no `arguments`, is called as it would be through its binding.
+- Of a function that is accepted in a program that is not the same as a whole: that the scopes around it are what is said of them. bronze's own comparison (`src/check/js_compare.cpp`) finds that, and the checker sees it only where the function that makes this one is accepted too.
+- How `Js/Read.lean` reads calls by a function's name. Compiled code has no object of a function that it only calls so, or makes one for each use. It is read as making one object where the source does, in a slot of a record that only the reading has, and as calling the one in that slot; so it is trusted that such a call gives the function the scope it was made in, and that no code can tell how often such an object was made. A parameter that the call has nothing for is not passed.
+- Two orders that `Js/Read.lean` changes, since nothing can tell: a new function, object or array that is given only to the call of a method is made after the method is looked up, and a method of one of the language's own objects, such as `Math`, is looked up when the object is, as bronze has those read-only.
+- A function's name, length and kind, which are not compared.
 - That no code of the program's can tell an object or array made with what is in it from one made empty and then given each, once their values are there; nor, in a function that has no `this` in it, whether that was made an object. `Js/Source.lean` reads literals and `this` so.
 - Lean's kernel, and its compiler, since `check` is a compiled program.

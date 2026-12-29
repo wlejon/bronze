@@ -257,6 +257,7 @@ bool Comparison::neverMade(State& s, const Stop& a) {
     // A declaration of the top level is made once.
     const Term made = isTop_ && program_.isTopLevel(*f) ? functionItself(*f) : terms_.symbol(Kind::Object);
     closureMade(s, a, *f, kNoTerm, made);
+    needs_.unmade.try_emplace(*f, s.block, s.instruction);
     const Step& step = steps_.steps[s.at];
     s.registers[step.out] = made;
     sourceGoesOn(s, step.next);

@@ -2,10 +2,21 @@
 
 // A program's functions, the source and what each was lowered to, written out
 // for the checker proved in Lean (formal/). It says what the two trees hold and
-// nothing of what they mean: that is formal/'s to read (formal/Read.lean).
+// nothing of what they mean: that is formal/'s to read (formal/Js/Read.lean).
 //
-//   (function <name> <source> <compiled>)    one for each compiled function
-//   (skipped <name> <why>)                   where the source has something not written out
+//   (bound <name> ...)        every name that something in the program binds
+//   (module <slots>)          how many slots the module's own record has
+//   (function <index> <maker> <name> <source> <compiled> (<hint> ...) (<unmade> ...))
+//   (skipped <index> <maker> <name> <why> (<hint> ...) (<unmade> ...))
+//                             where the source has something not written out
+//
+// The index is that of the compiled function, which the source has as
+// `(function <index>)` where it makes it. The maker is the index of the
+// function that makes it, `none`, or `top` for the program's top level. A hint
+// is what js_compare found of a name of a scope around the function: whether it
+// is asked for having a value, whether it is written, and where compiled code
+// has it. An unmade one is a function that compiled code makes no object of:
+// its index, and the block and the instruction before which the source does.
 //
 // An atom is digits, a word, or text: `'` and its UTF-16 code units, four hex
 // digits each. A Number is `#` and its bits.

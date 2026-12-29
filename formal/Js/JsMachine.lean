@@ -711,15 +711,11 @@ theorem sameStmt (c : Ctx W) : ∀ n, SameStmt c n
           rintro t _ w rfl
           exact Does.test (t := .same v t) (by rfl) (hg' (some ((some e, body) :: rest)) w) (ih.cases v rest all env K w g hg')
 
-/-- The machine, begun on a call, ends as the evaluator says, and does not end if that does not. -/
-theorem machine_eval (h : Host (State W)) (f : Fn) (scope this : Value) (args : List Value) (w : State W) (r : Res Value × State W) :
-    (∃ n, evalCall h f scope this args n w = some r) ↔
-      ∃ n, (machine f.strict).run h n (.start f scope (entryCells f this args)) w = some r := by
-  let c : Ctx W := ⟨h, f.strict⟩
-  have key : ∀ n, match evalCall h f scope this args n w with
+theorem machine_key (h : Host (State W)) (f : Fn) (scope this : Value) (args : List Value) (w : State W) (n : Nat) :
+    match evalCall h f scope this args n w with
       | some r => ∃ k, (machine f.strict).run h k (.start f scope (entryCells f this args)) w = some r
       | none => (machine f.strict).run h n (.start f scope (entryCells f this args)) w = none := by
-    intro n
+    let c : Ctx W := ⟨h, f.strict⟩
     have g : Gives (machine f.strict) h n (.start f scope (entryCells f this args)) w
         (evalBlock c (.record w.records.size) n f.body { w with records := w.records.push ⟨scope, entryCells f this args⟩ })
         (thrAt []) (compAt (.record w.records.size) []) := by
@@ -742,22 +738,31 @@ theorem machine_eval (h : Host (State W)) (f : Fn) (scope this : Value) (args : 
       | ok r =>
         obtain ⟨_, rfl, k, g⟩ := g
         cases r <;> exact ⟨1 + k, by rw [g.run 1]; rfl⟩
+
+/-- What the machine, begun on a call, ends with in so many steps the evaluator does in as many. -/
+theorem machine_fuel (h : Host (State W)) (f : Fn) (scope this : Value) (args : List Value) (w : State W) (r : Res Value × State W) (n : Nat)
+    (e : (machine f.strict).run h n (.start f scope (entryCells f this args)) w = some r) : evalCall h f scope this args n w = some r := by
+  have g := machine_key h f scope this args w n
+  cases q : evalCall h f scope this args n w with
+  | none => rw [q] at g; simp only at g; rw [g] at e; cases e
+  | some r' =>
+    rw [q] at g
+    obtain ⟨k, g⟩ := g
+    have a := run_some (k := k) e
+    have b := run_some (k := n) g
+    rw [Nat.add_comm, b] at a
+    exact a
+
+/-- The machine, begun on a call, ends as the evaluator says, and does not end if that does not. -/
+theorem machine_eval (h : Host (State W)) (f : Fn) (scope this : Value) (args : List Value) (w : State W) (r : Res Value × State W) :
+    (∃ n, evalCall h f scope this args n w = some r) ↔
+      ∃ n, (machine f.strict).run h n (.start f scope (entryCells f this args)) w = some r := by
   constructor
   · rintro ⟨n, e⟩
-    have g := key n
+    have g := machine_key h f scope this args w n
     rw [e] at g
     exact g
-  · rintro ⟨n, e⟩
-    have g := key n
-    cases q : evalCall h f scope this args n w with
-    | none => rw [q] at g; simp only at g; rw [g] at e; cases e
-    | some r' =>
-      rw [q] at g
-      obtain ⟨k, g⟩ := g
-      have a := run_some (k := k) e
-      have b := run_some (k := n) g
-      rw [Nat.add_comm, b] at a
-      exact ⟨n, by rw [q, a]⟩
+  · exact fun ⟨n, e⟩ => ⟨n, machine_fuel h f scope this args w r n e⟩
 
 end J
 end Js

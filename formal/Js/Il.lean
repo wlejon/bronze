@@ -18,6 +18,7 @@ inductive Ins where
   | envGet (d env depth slot : Nat) (name : Option String)   -- with a name: it throws of one that has no value yet
   | envSet (env depth slot a : Nat)
   | envBlank (env depth slot : Nat)
+  | envUp (d env depth : Nat)                                -- the record so many out
   | take (d : Nat)                                           -- what was thrown
   deriving DecidableEq, Repr, Inhabited
 
@@ -42,7 +43,7 @@ structure Block where
   deriving Inhabited
 
 structure Func where
-  this : Bool := false    -- whether its first parameter is what it is called on
+  this : Bool := false    -- whether its first parameter after the scope is what it is called on
   params : List Nat       -- the values that are its parameters
   values : Nat            -- how many values it has
   blocks : Array Block
@@ -53,6 +54,7 @@ inductive Use (V : Type) where
   | get (d : Nat) (name : Option String)
   | set (v : V)
   | blank
+  | here (d : Nat)
   deriving DecidableEq
 
 inductive Ctl (V : Type) where
@@ -96,6 +98,7 @@ def ins (s : I V) (i : Nat) : Ins → Req V (I V)
   | .envGet d env depth slot name => .next { s with ctl := .walk (val s.vals env) depth slot (.get d name) i }
   | .envSet env depth slot a => .next { s with ctl := .walk (val s.vals env) depth slot (.set (val s.vals a)) i }
   | .envBlank env depth slot => .next { s with ctl := .walk (val s.vals env) depth slot .blank i }
+  | .envUp d env depth => .next { s with ctl := .walk (val s.vals env) depth 0 (.here d) i }
   | .take d => .next { s with ctl := .value s.exc d i }
 
 def last (s : I V) : Last → Req V (I V)
@@ -123,6 +126,7 @@ def step (s : I V) : Req V (I V) :=
       | none => { s with ctl := .stuck })
     | .set v => .init env (.slot slot) v { s with ctl := .run i }
     | .blank => .blank env (.slot slot) { s with ctl := .run i }
+    | .here d => .next { s with ctl := .value env d i }
   | .raise k message => .op (.raise k message) [] { s with ctl := .stuck }
   | .thrown v => match f.blocks[s.block]? with
     | some b => match b.handler with
@@ -146,8 +150,8 @@ def start (args : List V) : I V where
   vals := setAll (List.replicate f.values (lit .undef)) f.params ((List.range f.params.length).map fun i => args.getD i (lit .undef))
   exc := lit .undef
 
-/-- What a call of the function gives its parameters -/
-def passed {V : Type} (il : Func) (this : V) (args : List V) : List V := if il.this then this :: args else args
+/-- What a call of the function gives its parameters: first the scope it was made in, two values, the record around it and the module's -/
+def passed {V : Type} (il : Func) (scope : List V) (this : V) (args : List V) : List V := scope ++ if il.this then this :: args else args
 
 end
 end Js.Il

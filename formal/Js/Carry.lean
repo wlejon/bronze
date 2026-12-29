@@ -272,6 +272,7 @@ def Use.map (g : V → V') : Use V → Use V'
   | .get d n => .get d n
   | .set v => .set (g v)
   | .blank => .blank
+  | .here d => .here d
 
 def Ctl.map (g : V → V') : Ctl V → Ctl V'
   | .run i => .run i

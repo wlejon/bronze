@@ -357,7 +357,7 @@ partial def expr (strict : Bool) : Sx → R Expr
     return made
   | .list [.word "object", .list items] => do
     let plain ← items.mapM fun
-      | .list [.word "is", .text key, v] => return some (key, v)
+      | .list [.word "is", .text key, v] | .list [.word "method", .list [.word "string", .text key], v] => return some (key, v)
       | _ => .ok none
     if plain.all Option.isSome then
       let plain := plain.filterMap id

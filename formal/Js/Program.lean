@@ -3,7 +3,7 @@ Whole programs: classic scripts that run one after the other in one realm
 (ECMA-262 16.1), with functions, whose calls are the definition's (Eval.lean).
 -/
 import Js.Coroutine
-import Js.Read
+import Js.Source
 namespace Js
 
 /-- As deep as the evaluation of one function goes. A program that goes on past it is taken for one that does not end. -/
@@ -153,6 +153,34 @@ def definition : Sx → R Def
     let p ← withParams strict uses params rest body
     return ⟨⟨p.names, p.body, strict⟩, kind, name, own matches .word "own", p.rest, uses, p.length, p.simple, suspends⟩
   | _ => .error "a function of another kind"
+
+mutual
+/-- The names that something is assigned to, wherever they are bound -/
+partial def writtenIn : Expr → List String
+  | .update _ _ x => [x]
+  | .opr _ args => args.flatMap writtenIn
+  | .logic _ a b | .seq a b => writtenIn a ++ writtenIn b
+  | .cond c a b => writtenIn c ++ writtenIn a ++ writtenIn b
+  | .assign x e | .assignOp _ x e | .assignLogic _ x e => x :: writtenIn e
+  | .steps ss _ => ss.flatMap fun
+    | .eval e => writtenIn e
+    | _ => []
+  | .throw e | .init _ e => writtenIn e
+  | .scope names e => (writtenIn e).filter fun x => !(names.map (·.1)).contains x
+  | .caught e x handler => writtenIn e ++ (writtenIn handler).filter (· ≠ x)
+  | _ => []
+partial def writtenOf (body : List Stmt) : List String := body.flatMap fun
+  | .expr e | .throw e | .ret (some e) | .let _ (some e) | .const _ e | .var _ (some e) => writtenIn e
+  | .block body => writtenOf body
+  | .ite c a b => writtenIn c ++ writtenOf a ++ writtenOf b
+  | .while c body | .doWhile body c => writtenIn c ++ writtenOf body
+  | .for init c u body => writtenOf init ++ (c.toList ++ u.toList).flatMap writtenIn ++ writtenOf body
+  | .labeled _ s => writtenOf [s]
+  | .tryCatch body _ handler => writtenOf body ++ writtenOf handler
+  | .tryFinally body final => writtenOf body ++ writtenOf final
+  | .switch e cases => writtenIn e ++ cases.flatMap fun (t, body) => t.toList.flatMap writtenIn ++ writtenOf body
+  | _ => []
+end
 
 /-- A script whose functions are the `slot`th array of the world's code -/
 def script (slot : Nat) (mode : String) (functions : List Sx) (body : Sx) : R Script := do

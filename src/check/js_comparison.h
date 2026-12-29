@@ -50,6 +50,9 @@ constexpr size_t kStatesApart = 4;      // at one point of both, before they are
 struct Needs {
     std::map<std::string, Use> uses;
     std::map<Place, std::string> places;
+    // The functions it makes in the source that compiled code has no object of,
+    // and the instruction it was at when the source did.
+    std::map<uint32_t, std::pair<il::BlockId, size_t>> unmade;
 };
 
 // What one side comes to when it goes on alone.
