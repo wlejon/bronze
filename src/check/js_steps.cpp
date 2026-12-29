@@ -565,7 +565,7 @@ private:
             if (p.accessor != ast::AccessorKind::None) {
                 const bool gets = p.accessor == ast::AccessorKind::Getter;
                 const Reg key = p.computed() ? value(*p.keyExpr) : string(name);
-                const Reg fn = method(p, isKnown ? (gets ? "get " : "set ") + name : std::string{});
+                const Reg fn = method(p, isKnown ? (gets ? "get " : "set ") + name : kUnnamed);
                 const Reg none = literal(Literal::Undefined);
                 perform("define accessor enumerable", {made, key, gets ? fn : none, gets ? none : fn});
                 continue;

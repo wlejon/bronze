@@ -137,12 +137,13 @@ function gives(a) { const all = arguments; return [all, () => arguments[a]]; }
 function mapped(a, b) { arguments[0] = b; return a; }
 function defines(o, v) { return Object.defineProperty(o, 'x', { value: v, writable: true, enumerable: false }); }
 function definesAll(o, f) { Object.defineProperties(o, { a: { value: () => o }, b: { value: f(o), configurable: true }, c: { enumerable: true } }); return o; }
+function keyed(o, k) { return { get [k]() { return o; }, set [k](v) { o = v; }, get 0() { return k; } }; }
 function finds(n) { return (function down(k) { return k ? down(k - 1) : n; })(n); }
 function above(o) { return { x: o, m(k) { super.x = k; return super.m(k); }, get y() { return super.y; } }; }
 function picks(x, f) { switch (x) { case f(() => y): let y = 1; case 2: y = 3; f(z); break; default: class C { } function z() { return C; } } return x; }
 function within(f, c) { if (c) { function g() { return f; } f(g); } return g; }
 function ends(o, k) { return (o?.a.b)(k) + (o?.[k])?.(o) + (o?.f())(k); }
-hands(count, 1); handsLate({ g: count }, {}); gives(0); mapped(1, 2); defines({}, 1); definesAll({}, finds); finds(2);
+hands(count, 1); handsLate({ g: count }, {}); gives(0); mapped(1, 2); defines({}, 1); definesAll({}, finds); keyed({}, 'k'); finds(2);
 above(1); picks(2, count); within(count, 1); ends({ a: { b: count }, x: count, f: () => count }, 'x');
 )JS";
 

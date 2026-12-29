@@ -463,7 +463,10 @@ void Comparison::walk(State s) {
         const Stop b = compiled(s);
         if (a.what == Stop::Operation && a.name == "closure" && b.what != Stop::Question) {
             if (neverMade(s, a)) continue;
-            if (b.name != "closure") throw NotCovered{"it makes a function that is compiled as more than one, or none"};
+            if (b.name != "closure") {
+                throw NotCovered{"it makes a function where the compiled code " + (b.what == Stop::Operation ? "does " + b.name : std::string("ends")) +
+                                 ", and is compiled as more than one, or as one that is made elsewhere"};
+            }
         }
         if (b.what == Stop::Question) {
             State other = s;
