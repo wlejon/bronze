@@ -307,10 +307,17 @@ def general (e c : Conf) : Option Conf :=
     let cells := r.cells.filter fun (k, _) =>
       known.any (fun x => x.left = (r.id, k) || x.right = some (r.id, k)) || !(sharedOf e true (r.id, k) || sharedOf c false (r.id, k))
     { r with cells, whole := r.whole && cells.length = r.cells.length }
+  -- Of records that are one in either of the two, only that with the most in it is known: those of a pair are apart.
+  let apart (s : List SRec) : List SRec :=
+    let one (r q : SRec) : Bool := match j.pairs[r.id]?, j.pairs[q.id]? with
+      | some (t, u), some (t', u') => t == t' || u == u'
+      | _, _ => false
+    (s.mergeSort fun r q => r.cells.length + r.finds.length ≥ q.cells.length + q.finds.length).foldl
+      (fun kept r => if kept.any (one r) then kept else kept ++ [r]) []
   some (tidy
     { K := j.K, facts := joinFacts j e c
-      a := ⟨refill (fun g => jM g) e.a.state a.toArray, drop sa⟩
-      b := ⟨refill (fun g => iM g) e.b.state b.toArray, drop sb⟩
+      a := ⟨refill (fun g => jM g) e.a.state a.toArray, apart (drop sa)⟩
+      b := ⟨refill (fun g => iM g) e.b.state b.toArray, apart (drop sb)⟩
       shared := known, unsure := sh.filter fun x => x.outer && !known.contains x })
 
 /-! ## Where to stop -/

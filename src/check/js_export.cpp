@@ -2,6 +2,7 @@
 
 #include "check/js_comparison.h"
 #include "check/js_loops_back.h"
+#include "check/js_steps_descriptors.h"
 #include "check/prove_js_il_find.h"
 #include "lex/lexer.h"
 #include "parse/parser.h"
@@ -74,17 +75,20 @@ public:
     using Which = std::function<Made(const ast::Node*, const std::string&)>;
     // `consoleKept`: `console` is what it is at the start, and no name of the program's.
     // `bound`: what any scope of the program binds; `around`: what those around the function do, of what is in it.
-    Source(bool consoleKept, const std::set<std::string>& bound, std::set<std::string> around)
-        : consoleKept_(consoleKept), bound_(bound), around_(std::move(around)) {}
+    Source(bool consoleKept, const std::set<std::string>& bound, std::set<std::string> around, bool givenCount = false)
+        : consoleKept_(consoleKept), bound_(bound), around_(std::move(around)), givenCount_(givenCount) {}
     // `which`: the number of the compiled function that one made in it is, told its node and the name it has in itself.
     // (<mode> <`this`, `none`, or `derived` of the constructor of a class that extends another> (<parameter> ...) <the rest parameter>
     // (<statement> ...) (<what an object gets of the class whose constructor it is, before anything else> ...))
     std::string function(const js_il_detail::JsFunction& js, bool strict, bool isArrow, Which which) {
-        if (js.isAsync || js.isGenerator) throw NotWritten{"a generator or an async function"};
         which_ = std::move(which);
         isArrow_ = isArrow;
+        inAsync_ = js.isAsync;
         return functionWith(*js.params, *js.body, strict, "(");
     }
+    // Of the function that was written last: whether it is given a `this`.
+    bool givenThis() const { return usesThis_ && !isArrow_; }
+    bool givenArguments() const { return usesArguments_ && !isArrow_; }
     std::string constructor(const std::vector<ast::ClassMethod>& elements, bool extends, Which which) {
         which_ = std::move(which);
         strict_ = true;
@@ -113,7 +117,10 @@ private:
         strict_ = strict;
         const std::string in = parameters(params);
         const std::string its = list(body, true);
-        return std::string(strict ? "(strict " : "(sloppy ") + (constructs_ ? "derived " : usesThis_ && !isArrow_ ? "this " : "none ") + in + " " + its + " " + first + "))";
+        const std::string out = std::string(strict ? "(strict " : "(sloppy ") + (constructs_ ? "derived " : usesThis_ && !isArrow_ ? "this " : "none ") + in + " " + its + " " + first + "))";
+        if (!usesArguments_ || isArrow_) return out;
+        // (with-arguments <`count` if it may be given how many there are instead, else `list`> <function>)
+        return std::string("(with-arguments ") + (givenCount_ ? "count " : "list ") + out + ")";
     }
     // (<parameter> ...) <the rest parameter>, where a parameter is `<name>`, or (param <target> <default>).
     std::string parameters(const std::vector<ast::Param>& params) {
@@ -427,7 +434,7 @@ private:
         if (dynamic_cast<const ast::ClassDecl*>(&stmt)) throw NotWritten{"a class in it"};
         if (const auto* f = dynamic_cast<const ast::ForOfStmt*>(&stmt)) {
             if (f->isUsing || f->isAwaitUsing) throw NotWritten{"`using`"};
-            if (!functions_ && f->isAwait) throw NotWritten{"`for await`"};
+            if (!functions_ && f->isAwait) return each("(await-values ", *f, value(*f->iterable));
             if (!functions_) return each("(through-values ", *f, ownKeys(*f->iterable));
             return each(f->isAwait ? "(for-of await-" : "(for-of ", *f, value(*f->iterable));
         }
@@ -454,7 +461,6 @@ private:
         if (n.starts_with('#')) throw NotWritten{"a private name"};
         if (n == "__bronze_direct_eval") throw NotWritten{"a direct `eval`"};
         if (n == "arguments") {
-            if (!functions_) throw NotWritten{"`arguments`"};
             usesArguments_ = true;
         }
         return text(n);
@@ -547,6 +553,10 @@ private:
             // 19.1.2, 19.1.1: neither can be changed.
             if (i->name == "NaN" && !bound_.contains("NaN")) return bits(std::numeric_limits<double>::quiet_NaN());
             if (i->name == "Infinity" && !bound_.contains("Infinity")) return bits(std::numeric_limits<double>::infinity());
+            if (givenCount_ && i->name == "arguments") {
+                usesArguments_ = true;
+                return "(arguments-list)";
+            }
             return "(name " + name(i->name) + ")";
         }
         if (const auto* t = dynamic_cast<const ast::TemplateLit*>(&e)) {
@@ -575,6 +585,10 @@ private:
         }
         if (const auto* m = dynamic_cast<const ast::MemberAccess*>(&e)) {
             if (m->isPrivateDefine || m->isFieldDefine) throw NotWritten{"a field"};
+            if (const auto* of = dynamic_cast<const ast::Ident*>(m->object.get()); givenCount_ && of && of->name == "arguments" && m->property == "length") {
+                usesArguments_ = true;
+                return "(arguments-length)";
+            }
             if (m->isPrivate) return (m->optional ? "(maybe-private " : "(private ") + before(*m->object) + " " + text(m->property) + ")";
             return (m->optional ? "(maybe-member " : "(member ") + before(*m->object) + " " + text(m->property) + ")";
         }
@@ -590,6 +604,15 @@ private:
                 if (to != ast::ConsoleStream::None && c->optional) throw NotWritten{"an optional call of the console's"};
                 if (to != ast::ConsoleStream::None) return (to == ast::ConsoleStream::Err ? "(printerr " : "(print ") + values(c->args) + ")";
             }
+            // Properties whose descriptors the text says all of: (define-own <object> (<key> <which attributes there are> <value>) ...).
+            if (const auto* m = dynamic_cast<const ast::MemberAccess*>(c->callee.get()); m && !functions_ && !m->optional && !m->isPrivate && !c->optional) {
+                const auto* of = dynamic_cast<const ast::Ident*>(m->object.get());
+                if (const auto all = js_steps::definitions(*c, m->property); all && of && of->name == "Object" && !bound_.contains("Object")) {
+                    std::string out = "(define-own " + value(*c->args[0]);
+                    for (const js_steps::Definition& d : *all) out += " (" + text(d.key) + " " + text(d.operation) + " " + (d.value ? named(*d.value, "value") : "undefined") + ")";
+                    return out + ")";
+                }
+            }
             return (c->optional ? "(maybe-call " : "(call ") + before(*c->callee) + " " + values(c->args) + ")";
         }
         if (const auto* n = dynamic_cast<const ast::NewExpr*>(&e)) return "(new " + value(*n->callee) + " " + values(n->args) + ")";
@@ -604,6 +627,10 @@ private:
         }
         if (const auto* d = dynamic_cast<const ast::DestructuringAssign*>(&e)) return "(assign-pattern " + pattern(*d->pattern, true) + " " + value(*d->value) + ")";
         if (!functions_) {
+            if (const auto* y = dynamic_cast<const ast::YieldExpr*>(&e)) {
+                const char* how = y->isAwait ? "(awaited " : y->delegate ? (inAsync_ ? "(async-delegated " : "(delegated ") : inAsync_ ? "(async-yielded " : "(yielded ";
+                return how + value(*y->argument) + ")";
+            }
             if (dynamic_cast<const ast::NewTargetExpr*>(&e)) {
                 if (isArrow_) throw NotWritten{"the `new.target` around an arrow"};
                 return "(new-target)";
@@ -646,6 +673,7 @@ private:
     const std::vector<ast::ClassMethod>* constructs_ = nullptr;  // the class it is the constructor of, if that extends another
     bool strict_ = false;
     bool usesArguments_ = false;
+    const bool givenCount_;  // it is compiled to one that may be given how many `arguments` there are instead of them
     bool inAsync_ = false;
 };
 
@@ -672,11 +700,12 @@ std::string instruction(const il::Module& module, const il::Instruction& i) {
         }
         says = text(made);
     }
-    // Of a function by its name, which it is, and which of its operands are no arguments (1 its scope, 2 its `this`).
+    // Of a function by its name, which it is, and which of its operands are no arguments (1 its scope, 2 its `this`, 4 its `arguments`), and
+    // whether the last is an array of the rest (8).
     uint32_t depth = i.envDepth, slot = i.envIndex;
-    if (op == "call.direct" || i.op == il::Op::FunctionRef) {
+    if (op == "call.direct" || i.op == il::Op::FunctionRef || i.op == il::Op::CoroStart) {
         const il::Function& callee = module.functions.at(i.calleeIndex);
-        depth = (callee.needsEnv ? 1u : 0u) + (callee.needsThis ? 2u : 0u) + (callee.needsArguments || callee.hasRestParam ? 4u : 0u);
+        depth = (callee.needsEnv ? 1u : 0u) + (callee.needsThis ? 2u : 0u) + (callee.needsArguments ? 4u : 0u) + (callee.hasRestParam ? 8u : 0u);
         slot = i.calleeIndex;
     } else if (i.op == il::Op::CreateFunction) {
         slot = i.calleeIndex;
@@ -697,7 +726,6 @@ std::string instruction(const il::Module& module, const il::Instruction& i) {
 // (<`scope` if its first parameter is that, else `none`> <`this` if the next is that, else `none`> <how many parameters> <how many values> (<block> ...)),
 // a block (<handler> (<parameters>) (<instruction> ...))
 std::string compiled(const il::Module& module, const il::Function& fn) {
-    if (fn.needsArguments) throw NotWritten{"a compiled function given its `arguments`"};
     std::string out = std::string(fn.needsEnv ? "(scope " : "(none ") + (fn.needsThis ? "this " : "none ") + std::to_string(fn.params.size()) + " " + std::to_string(fn.valueCount) + " (";
     for (size_t b = 0; b < fn.blocks.size(); ++b) {
         const il::Block& block = fn.blocks[b];
@@ -782,6 +810,16 @@ static std::optional<bool> classExtends(const ast::Node* node) {
     return std::nullopt;
 }
 
+// The body that a function which can stop starts.
+static std::optional<uint32_t> startedBy(const il::Function& fn) {
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& i : b.instructions) {
+            if (i.op == il::Op::CoroStart) return i.calleeIndex;
+        }
+    }
+    return std::nullopt;
+}
+
 std::string exportFunctions(const ast::Module& source, const il::Module& compiledModule) {
     const std::optional<il::Module> back = withLoopsBack(compiledModule);
     const il::Module& lowered = back ? *back : compiledModule;
@@ -811,7 +849,8 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
         }
         if (fn.isCoroutineBody() || (!fn.isEntryPoint && fn.sourceEnd == 0)) continue;
         needs[index] = &program.of(index).needs;
-        for (const auto& [made, at] : needs[index]->unmade) maker.at(made) = std::to_string(index);
+        const uint32_t makes = startedBy(fn).value_or(index);
+        for (const auto& [made, at] : needs[index]->unmade) maker.at(made) = std::to_string(makes);
     }
     for (uint32_t index = 0; index < lowered.functions.size(); ++index) {
         if (!needs[index]) continue;
@@ -826,8 +865,11 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
                                  (!extends ? "plain " : *extends ? "extending " : "class ") +
                                  text(fn.isEntryPoint ? "the top level" : fn.displayName.empty() ? fn.name : fn.displayName);
         const std::string tail = "\n " + outside(*needs[index]) + "\n " + unmade + "))\n";
+        const std::optional<uint32_t> body = fn.isEntryPoint ? std::nullopt : startedBy(fn);
+        const std::string ofBody = body ? std::to_string(*body) + " " + std::to_string(index) + " plain " + text((fn.displayName.empty() ? fn.name : fn.displayName) + ", its body") : "";
         try {
-            Source writes(facts.consoleKept && !facts.bound.contains("console"), facts.bound, {});
+            const bool counts = body ? lowered.functions.at(*body).argumentsIsCount : fn.argumentsIsCount;
+            Source writes(facts.consoleKept && !facts.bound.contains("console"), facts.bound, {}, counts);
             std::string its;
             js_il_detail::JsFunction js;
             const std::vector<ast::Param> none;
@@ -850,9 +892,21 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
                 js.isGenerator = declared ? declared->isGenerator : made->isGenerator;
                 its = writes.function(js, declared ? declared->strict : made->strict, made && made->isArrow, which);
             }
+            // One that can stop is two functions: one that a call runs, which starts the other, its body, with what it is given.
+            // (starts <kind> <`this` if it gives that on, else `none`> <how many parameters> <the body's function>)
+            if (js.isAsync || js.isGenerator) {
+                if (!body) throw NotWritten{"a generator or an async function without a body of its own"};
+                const std::string of = !js.isGenerator ? "async " : js.isAsync ? "async-generator " : "generator ";
+                const std::string starts = "\n (starts " + of + (writes.givenThis() ? "this " : "none ") + std::to_string(js.params->size() + (writes.givenArguments() ? 1 : 0)) + " " + std::to_string(*body) +
+                                           ")\n " + compiled(lowered, fn) + "\n " + outside(*needs[index]) + "\n ())\n";
+                const std::string runs = "\n (coroutine " + of + its + ")\n " + compiled(lowered, lowered.functions.at(*body)) + tail;
+                out += "(function " + head + starts + "(function " + ofBody + runs;
+                continue;
+            }
             out += "(function " + head + "\n " + its + "\n " + compiled(lowered, fn) + tail;
         } catch (const NotWritten& n) {
             out += "(skipped " + head + " " + text(n.why) + tail;
+            if (body) out += "(skipped " + ofBody + " " + text(n.why) + tail;
         }
     }
     return out;

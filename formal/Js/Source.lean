@@ -7,8 +7,7 @@ standard has it do: patterns (8.6.2, 13.15.5, 14.3.3), spread, `for`-`of` and
 
 A name that starts with `%` is one no source can have.
 -/
-import Js.Text
-import Js.Syntax
+import Js.Forms
 namespace Js.Read
 
 abbrev R := Except String
@@ -45,71 +44,6 @@ def unary? : String → Option UnOp
 def update? : String → Option (Bool × Bool)
   | "++pre" => some (true, true) | "--pre" => some (false, true) | "++post" => some (true, false) | "--post" => some (false, false)
   | _ => none
-
-/-! ## Expressions made of others -/
-
-/-- The pieces of a template joined, one after the other -/
-def joined : List Expr → Expr
-  | [] => .lit (text "")
-  | e :: rest => rest.foldl (fun a b => .opr .concat [a, b]) e
-
-def undefined : Expr := .lit .undef
-def other (name : String) (args : List Expr) : Expr := .opr (.host (.other name)) args
-/-- What is done without a throw or a call, whatever it is given here -/
-def plain (name : String) (args : List Expr) : Expr := .opr (.host (.plain name)) args
-def getOf (key : String) (e : Expr) : Expr := .opr (.host (.get (Str.of key))) [e]
-
-/-- One after the other; the value of the last -/
-def inTurn : List Expr → Expr
-  | [] => undefined
-  | [e] => e
-  | e :: rest => .seq e (inTurn rest)
-
-/-- `body`, where `x` is the value of `v` -/
-def holding (x : String) (v body : Expr) : Expr := .scope [(x, true)] (.seq (.init x v) body)
-
-/-- 27.6.3.8 AsyncGeneratorYield; 27.6.3.7: what it is made to return with is awaited. -/
-def asyncYield (e : Expr) : Expr :=
-  let given := .ident "%given"
-  .caught (other "yield" [e]) "%given" (.throw (.cond (other "is a return" [given])
-    (other "return of" [other "await" [other "value of return" [given]]]) given))
-
-/-- The iterator of `e`, and its `next`, handed to an operation -/
-def through (gets does_ : String) (e : Expr) : Expr :=
-  .scope [("%it", true), ("%next", true)] (inTurn [.init "%it" (other gets [e]), .init "%next" (getOf "next" (.ident "%it")),
-    other does_ [.ident "%it", .ident "%next"]])
-
-/-- 7.4.13 AsyncIteratorClose, of a completion that is no throw -/
-def asyncClose (it : Expr) : Expr :=
-  holding "%return" (other "method" [it, .lit (text "return")]) (.cond (.opr .isUndef [.ident "%return"]) undefined
-    (other "check iterator result" [other "await" [.opr (.host .call) [.ident "%return", it]]]))
-
-/-- 15.5.5, `yield*`: what is done with the iterator `it` until it is done -/
-def delegated (async : Bool) : List Stmt :=
-  let wait (e : Expr) : Expr := if async then other "await" [e] else e
-  let name (x : String) : Expr := .ident x
-  let how (is : String) : Expr := .opr (.bin .seq) [name "how", .lit (text is)]
-  let set (x : String) (e : Expr) : Stmt := .expr (.assign x e)
-  let method (k : String) : Stmt := .const "f" (other "method" [name "it", .lit (text k)])
-  let call (f : String) : Stmt := set "r" (wait (.opr (.host .call) [name f, name "it", name "got"]))
-  [.let "got" none, .let "how" (some (.lit (text "next"))),
-   .while (.lit (.bool true)) [
-    .let "r" none,
-    .ite (how "next") [call "next"] [.ite (how "throw")
-      [method "throw",
-       .ite (.opr .isUndef [name "f"])
-         [.expr (if async then asyncClose (name "it") else other "close" [name "it"]), .expr (.opr (.raise .type "The iterator does not provide a throw method") [])] [],
-       call "f"]
-      [method "return",
-       .ite (.opr .isUndef [name "f"]) [.throw (other "return of" [wait (name "got")])] [],
-       call "f"]],
-    .expr (other "check iterator result" [name "r"]),
-    .ite (getOf "done" (name "r"))
-      [.ite (how "return") [.throw (other "return of" [getOf "value" (name "r")])] [], .ret (some (getOf "value" (name "r")))] [],
-    .const "v" (if async then getOf "value" (name "r") else undefined),
-    .tryCatch [set "got" (if async then asyncYield (name "v") else other "yield whole" [name "r"]), set "how" (.lit (text "next"))] (some "e")
-      [.ite (other "is a return" [name "e"]) [set "how" (.lit (text "return")), set "got" (other "value of return" [name "e"])]
-        [set "how" (.lit (text "throw")), set "got" (name "e")]]]]
 
 /-- The steps of an expression, one after the other: `next` is what the value of the next one is called. -/
 structure Doing where
@@ -477,6 +411,23 @@ partial def expr (strict : Bool) : Sx → R Expr
   | .list [.word "await", e] => return other "await" [← expr strict e]
   | .list [.word "yield", e] => return other "yield" [← expr strict e]
   | .list [.word "async-yield", e] => return asyncYield (other "await" [← expr strict e])      -- 27.5.3.7, 27.6.3.8
+  -- In a compiled function that may be given how many arguments there are instead of a list of them: then what its parameters came with, which
+  -- `%came` has in turn, is that many of them.
+  | .list [.word "arguments-length"] => return .cond isCount (.ident "arguments") (getOf "length" (.ident "arguments"))
+  | .list [.word "arguments-list"] => return .cond isCount (.opr (.host (.other "%list of arguments")) []) (.ident "arguments")
+  | .list [.word "awaited", e] => return awaited (← expr strict e)
+  | .list [.word "yielded", e] => return yielded false (← expr strict e)
+  | .list [.word "async-yielded", e] => return yielded true (← expr strict e)
+  | .list [.word "delegated", _] | .list [.word "async-delegated", _] => .error "a `yield*` inside another expression"
+  -- 20.1.2.3, 20.1.2.4 and 6.2.6.5, where each descriptor is a literal: the values first, and then each property.
+  | .list (.word "define-own" :: o :: all) => steps do
+    let o ← eval (← expr strict o)
+    let all ← all.mapM fun
+      | .list [.text key, .text how, v] => return (key, how, ← eval (← expr strict v))
+      | _ => throw "a property that is defined, of another kind"
+    for (key, how, v) in all do
+      let _ ← host (.other (← named how)) [o, ← eval (.lit (.str key)), v]
+    return o
   | .list [.word "yield-each", e] => return through "iterator" "yield each" (← expr strict e)
   | .list [.word "async-yield-each", e] => return through "async iterator" "async yield each" (← expr strict e)
   | .list [.word "call-on", f, on_] => return .opr (.host .call) [← expr strict f, ← expr strict on_]
@@ -686,17 +637,36 @@ partial def pattern (strict : Bool) (into : Into) (d : Nat) (from_ : String) : S
           (.cond (other "is a Float32Array as made" [.ident from_]) readAll begins)
       else begins
     let at_ (i : Nat) (e : Expr) : Expr := if once then .cond (.ident was) (.ident (place i)) e else e
+    -- An iterator that throws is done, and is not closed (8.6.2, 7.4.8). Closing it does nothing, so that this says so only where nothing but
+    -- its steps is likely to throw: compiled code has no close there.
+    let isName : Sx → Bool
+      | .list [.word "name", _] => true
+      | _ => false
+    let isPlain : Sx → Bool
+      | .word "none" => true
+      | .list [.word "element", target, filler] => isName target && (match filler with
+        | .list _ => false
+        | _ => true)
+      | .list [.word "rest", target] => isName target
+      | _ => false
+    let onlySteps := elements.all isPlain
+    let steps_ := s!"%stepping{d}"
+    let set (b : Bool) : Expr := .assign steps_ (.lit (.bool b))
+    let stepped (e : Expr) : Expr := if onlySteps then .steps [.eval (.seq (set true) e), .eval (set false)] 0 else e
+    let quietly : Expr := other "close quietly" [.ident it]
     let all ← elements.zipIdx.mapM fun
-      | (.word "none", i) => .ok (at_ i (other "iterator skip" [.ident it]))
+      | (.word "none", i) => .ok (at_ i (stepped (other "iterator skip" [.ident it])))
       | (.list [.word "element", target, filler], i) =>
-        goesTo strict into d target (at_ i (.seq (other "iterator step" [.ident it]) (other "iterator value" [.ident it]))) filler
-      | (.list [.word "rest", target], _) => goesTo strict into d target (other "iterator rest" [.ident it]) (.word "none")
+        goesTo strict into d target (at_ i (stepped (.seq (other "iterator step" [.ident it]) (other "iterator value" [.ident it])))) filler
+      | (.list [.word "rest", target], _) => goesTo strict into d target (stepped (other "iterator rest" [.ident it])) (.word "none")
       | _ => .error "an element of a pattern of another kind"
     let drained := elements.any fun
       | .list [.word "rest", _] => true
       | _ => false
-    return .scope ((it :: was :: places.map place).map (·, true)) <| inTurn <| [other "check for a pattern" [.ident from_], start,
-      .caught (inTurn (all ++ [undefined])) "%error" (.seq (unlessRead (other "close quietly" [.ident it])) (.throw (.ident "%error")))] ++
+    return .scope ((steps_, false) :: (it :: was :: places.map place).map (·, true)) <| inTurn <|
+      [other "check for a pattern" [.ident from_], start, .init steps_ (.lit (.bool false)),
+      .caught (inTurn (all ++ [undefined])) "%error"
+        (.seq (unlessRead (if onlySteps then .cond (.ident steps_) undefined quietly else quietly)) (.throw (.ident "%error")))] ++
       if drained then [] else [unlessRead (other "close the iterator" [.ident it])]
   | _ => .error "a pattern of another kind"
 
@@ -743,6 +713,21 @@ def head (strict : Bool) (kind : String) (target : Sx) : R (List Stmt × List St
 mutual
 /-- A statement; `labels` are those right before it. A declaration with a pattern is more than one. -/
 partial def stmt (strict : Bool) (labels : List String) : Sx → R (List Stmt)
+  -- A `yield*` is a loop: a statement that is no more than one, or that gives its value to a name or returns it, is that and then the rest.
+  | .list [.word "expr", .list [.word "delegated", e]] => return [.block (handsOn false (← expr strict e))]
+  | .list [.word "expr", .list [.word "async-delegated", e]] => return [.block (handsOn true (← expr strict e))]
+  | .list [.word "return", .list [.word "delegated", e]] => return [.block (handsOn false (← expr strict e) ++ [.ret (some (.ident "%out"))])]
+  | .list [.word "return", .list [.word "async-delegated", e]] => return [.block (handsOn true (← expr strict e) ++ [.ret (some (.ident "%out"))])]
+  | .list [.word "expr", .list [.word "binary", .word "=", .list [.word "name", .text x], .list [.word "delegated", e]]] =>
+    return [.block (handsOn false (← expr strict e) ++ [.expr (.assign (← named x) (.ident "%out"))])]
+  | .list [.word how, .text x, .list [.word "delegated", e]] => do
+    let x ← named x
+    let run := handsOn false (← expr strict e)
+    match how with
+    | "let" => return [.declare x false, .block (run ++ [.expr (.init x (.ident "%out"))])]
+    | "const" => return [.declare x true, .block (run ++ [.expr (.init x (.ident "%out"))])]
+    | "var" => return [.var x none, .block (run ++ [.expr (.assign x (.ident "%out"))])]
+    | _ => .error "a statement of another kind"
   | .list [.word "expr", e] => return [.expr (← expr strict e)]
   | .list [.word "let", .text x, e] => return [.let (← named x) (← optional strict e)]
   | .list [.word "var", .text x, e] => return [.var (← named x) (← optional strict e)]
@@ -790,6 +775,25 @@ partial def stmt (strict : Bool) (labels : List String) : Sx → R (List Stmt)
         .const "%value" (other "next key" [.ident "%keys"]),
         .ite (.opr .isUndef [.ident "%value"]) [.brk none] [],
         .block (declares ++ [.expr bind, .labeled (nextPass labels) (.block body)])]]]
+  -- `for await` in a compiled function. An iterator whose own step fails is not closed.
+  | .list [.word "await-values", .word kind, target, e, body] => do
+    let (vars, declares, bind) ← head strict kind target
+    let around (e : Expr) : Expr := if declares.isEmpty then e else .scope (lexical declares) e
+    let body := endsPass labels false (← stmts strict body)
+    let it := Expr.ident "%iterator"
+    let open_ (is : Bool) : Stmt := .expr (.assign "%open" (.lit (.bool is)))
+    return vars ++ [.block [
+      .const "%iterator" (other "async iterate" [around (← expr strict e)]),
+      .while (.lit (.bool true)) [
+        .const "%result" (other "check iterator result" [awaited (other "async iterator next" [it])]),
+        .ite (getOf "done" (.ident "%result")) [.brk none] [],
+        .const "%value" (getOf "value" (.ident "%result")),
+        .let "%open" (some (.lit (.bool true))),
+        .tryCatch [.tryFinally [
+          .tryCatch (declares ++ [.expr bind, .labeled (nextPass labels) (.block body)]) (some "%error") [open_ false, .throw (.ident "%error")],
+          open_ false]
+          [.ite (.ident "%open") [.expr (closesAsync false it)] []]]
+          (some "%error") [.expr (closesAsync true it), .throw (.ident "%error")]]]]
   -- The same in a compiled function: arrays, and typed arrays that are as they were made, are gone through by index, and the keys of an object
   -- are listed first, and each asked for again if anything was removed since.
   | .list [.word through, .word kind, target, e, body] => do
