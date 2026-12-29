@@ -123,4 +123,9 @@ struct Source {
 };
 bool stepsOf(const Source& source, Steps& out, std::string& unsupported);
 
+// Whether nothing between two steps of an array pattern can change the array's
+// elements, `assigned` being whether its names are whatever they find: such a
+// one reads a dense array at once.
+bool readsAtOnce(const ast::BindingPattern& p, bool assigned);
+
 }  // namespace bronze::check::js_steps

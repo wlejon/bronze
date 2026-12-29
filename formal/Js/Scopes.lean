@@ -65,6 +65,31 @@ partial def constantsOf (body : List Stmt) : List String := body.flatMap fun
   | .switch _ cases => constantsOf (cases.flatMap (·.2))
   | _ => []
 
+/-- The expressions in statements -/
+partial def expressionsOf (body : List Stmt) : List Expr := body.flatMap fun
+  | .expr e | .throw e | .ret (some e) | .let _ (some e) | .const _ e | .var _ (some e) => [e]
+  | .block body => expressionsOf body
+  | .while c body | .doWhile body c => c :: expressionsOf body
+  | .ite c a b => c :: expressionsOf a ++ expressionsOf b
+  | .tryCatch a _ b | .tryFinally a b => expressionsOf a ++ expressionsOf b
+  | .for init c u body => c.toList ++ u.toList ++ expressionsOf init ++ expressionsOf body
+  | .labeled _ s => expressionsOf [s]
+  | .switch e cases => e :: cases.flatMap fun (t, body) => t.toList ++ expressionsOf body
+  | _ => []
+
+/-- The functions an expression makes, each with the constants that scopes of the expression itself bind around it: a class has such -/
+partial def madeIn (own : List String) : Expr → List (Nat × List String)
+  | .func g => [(g, own)]
+  | .opr _ args => args.flatMap (madeIn own)
+  | .logic _ a b | .seq a b | .caught a _ b => madeIn own a ++ madeIn own b
+  | .cond c a b => madeIn own c ++ madeIn own a ++ madeIn own b
+  | .assign _ e | .assignOp _ _ e | .assignLogic _ _ e | .init _ e | .throw e => madeIn own e
+  | .steps ss _ => ss.flatMap fun
+    | .eval e => madeIn own e
+    | _ => []
+  | .scope names e => madeIn ((names.filter (·.2)).map (·.1) ++ own) e
+  | _ => []
+
 /-! ## The scopes -/
 
 def One.has (o : One) (x : String) : Bool := o.hints.any fun h => h.name = x && (!h.elsewhere || !h.places.isEmpty)
@@ -73,21 +98,32 @@ def One.has (o : One) (x : String) : Bool := o.hints.any fun h => h.name = x && 
 def Program.owner (p : Program) (i : Nat) (x : String) : Option Nat :=
   (p.makers i).find? fun m => !(p.ones[m]?).any (·.has x)
 
-abbrev Shared := Std.HashMap (Option Nat × String) Flags
+/-- The function that has the scope a name is bound in, and whether that is a scope of one of its expressions -/
+abbrev Shared := Std.HashMap (Option Nat × String × Bool) Flags
+
+/-- The names that expressions bind around each function -/
+def Program.bindings (p : Program) : Std.HashMap Nat (List String) := p.ones.fold (init := {}) fun s _ o => match o.fn with
+  | .ok f => ((expressionsOf f.body).flatMap (madeIn [])).foldl (init := s) fun s (g, names) => if names.isEmpty then s else s.insert g names
+  | .error _ => s
+
+def Program.binder (p : Program) (inside : Std.HashMap Nat (List String)) (i : Nat) (x : String) : Option Nat × String × Bool :=
+  let by_ := p.owner i x
+  let child := (i :: p.makers i).find? fun g => ((p.ones[g]?).bind (·.maker)) = by_
+  (by_, x, by_.isSome && (child.bind (inside[·]?)).any (·.contains x))
 
 /-- What all that reach a binding take for granted of it, together -/
-def Program.flags (p : Program) : Shared :=
+def Program.flags (p : Program) (inside : Std.HashMap Nat (List String)) : Shared :=
   let constants : Std.HashMap Nat (List String) := p.ones.fold (init := {}) fun s i o => match o.fn with
     | .ok f => s.insert i (constantsOf f.body)
     | .error _ => s
   p.ones.fold (init := {}) fun s i o => o.hints.foldl (init := s) fun s h =>
     if !o.has h.name then s else
-    let by_ := p.owner i h.name
-    let constant := match by_.bind (constants[·]?) with
+    let binder := p.binder inside i h.name
+    let constant := binder.2.2 || match binder.1.bind (constants[·]?) with
       | some all => all.contains h.name
       | none => h.constant || h.number.isSome
-    let old := s.getD (by_, h.name) ⟨false, false, false, none⟩
-    s.insert (by_, h.name) ⟨old.init || h.initialized, old.fixed || h.fixed, old.constant || constant, old.number.or h.number⟩
+    let old := s.getD binder ⟨false, false, false, none⟩
+    s.insert binder ⟨old.init || h.initialized, old.fixed || h.fixed, old.constant || constant, old.number.or h.number⟩
 
 partial def Program.absent (p : Program) (i : Nat) : List String := match p.ones[i]? with
   | none => []
@@ -98,7 +134,7 @@ partial def Program.absent (p : Program) (i : Nat) : List String := match p.ones
     let inner := p.ones.fold (init := []) fun s k q => if q.maker = some i then p.absent k ++ s else s
     ((mine ++ inner).filter fun x => !o.has x).eraseDups
 
-def Program.around (p : Program) (flags : Shared) (i : Nat) (o : One) : Around :=
+def Program.around (p : Program) (inside : Std.HashMap Nat (List String)) (flags : Shared) (i : Nat) (o : One) : Around :=
   if o.top then ⟨false, [], [], none, none⟩ else
   let level := p.level i
   let outers := (o.hints.filter fun h => o.has h.name).map fun h =>
@@ -111,7 +147,7 @@ def Program.around (p : Program) (flags : Shared) (i : Nat) (o : One) : Around :
         | .ok (up, slot) => some ⟨true, up, slot⟩
         | .error _ => none
       | _ => none
-    (⟨h.name, place, flags.getD (p.owner i h.name, h.name) ⟨false, false, false, none⟩⟩ : Outer)
+    (⟨h.name, place, flags.getD (p.binder inside i h.name) ⟨false, false, false, none⟩⟩ : Outer)
   let reach (ofModule : Bool) (least : Option Nat) : Option Nat := outers.foldl (init := least) fun d q => match q.place with
     | some at_ => if at_.ofModule = ofModule then some (max (d.getD 0) at_.up) else d
     | none => d
@@ -122,8 +158,9 @@ def Program.around (p : Program) (flags : Shared) (i : Nat) (o : One) : Around :
 
 /-- What is said of each function -/
 def Program.arounds (p : Program) : Std.HashMap Nat Around :=
-  let flags := p.flags
-  p.ones.map fun i o => p.around flags i o
+  let inside := p.bindings
+  let flags := p.flags inside
+  p.ones.map fun i o => p.around inside flags i o
 
 /-- A name that a scope of the program binds, and that nothing is known of for the function -/
 def Program.unknown (p : Program) (i : Nat) (f : Fn) : Bool := (freeNames f).any fun x => p.bound.contains x && !(p.ones[i]?).any (·.has x)

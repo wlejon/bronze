@@ -341,7 +341,7 @@ partial def placesOf (f : Il.Func) : Places :=
   ⟨heads, counts.map (· > 1)⟩
 
 inductive Stand where
-  | goes | asks | makes | stops
+  | goes | asks | makes | does | stops
   | reveals (i : Nat)     -- it needs the value of the `i`th of the shared bindings that it is not known of whether they have one
   deriving BEq
 
@@ -352,6 +352,7 @@ inductive Plan where
 def stand {S : Type} (m : Machine T S) (c : Conf) (side : Side S) : Stand :=
   if (silent m c.K c.facts side).isSome then .goes else match m.step side.state with
     | .test .. => .asks
+    | .op (.host (.plain _)) .. => .does
     | .op o .. => if o.makes.isSome then .makes else .stops
     | .get a k .. | .set a k .. | .init a k .. | .blank a k .. => match look side.store a with
       | some r => match c.unsure.findIdx? fun e => e.left = (r.id, k) || e.right = some (r.id, k) with
@@ -374,7 +375,8 @@ def plan (strict : Bool) (il : Il.Func) (at_ : Places) (merge p₁ p₂ : Bool) 
   let joinB := first && merge && at_.joins.getD c.b.state.block false
   let out (p : Plan) : Plan := if c.pending.isEmpty then p else .act .publish
   if a == .goes && !headA then .act .left
-  else if joinB && !headB && p₁ then out .meet
+  -- Not where the source is at a loop already: that is where the two are to meet, a step further.
+  else if joinB && !headB && p₁ && !headA then out .meet
   else if b == .goes && !headB then .act .right
   else if headA && headB then out .meet
   else if a == .goes then .act .left
@@ -384,6 +386,7 @@ def plan (strict : Bool) (il : Il.Func) (at_ : Places) (merge p₁ p₂ : Bool) 
     | .asks, _ => .act .splitLeft
     | _, .asks => .act .splitRight
     | .makes, .makes => .act .made
+    | .does, .does => .act .plain
     | _, _ => out (.act .both)
 
 structure Row where
@@ -411,8 +414,12 @@ structure Seek where
 
 abbrev F := ExceptT String (StateM Seek)
 
-def meet (c : Conf) : F Unit := do
+/-- What is thrown when a loop turned out to be more general: what was found from what it was before is of no use. -/
+def again : String := "again"
+
+def meet (at_ : Places) (c : Conf) : F Unit := do
   let s ← get
+  let head (b : Nat) : Bool := at_.heads.getD b false
   let key := keyOf c
   let places := (Array.range s.table.size).filter fun i => match s.table[i]? with
     | some e => i ≠ 0 && e.block == c.b.state.block && decide (e.key = key)
@@ -425,7 +432,12 @@ def meet (c : Conf) : F Unit := do
     if e.widened > 60 then throw "a loop whose states do not settle"
     if let some g := general e.conf c then
       if !g.covers (matching g c) c then throw "a pair of states that is no case of the one made from it"
-      keep { s with table := s.table.set! i { e with conf := g, widened := e.widened + 1 }, todo := if s.todo.contains i then s.todo else i :: s.todo }
+      let table := s.table.set! i { e with conf := g, widened := e.widened + 1 }
+      if head e.block && table.any (fun r => r.block ≠ 0 && !head r.block) then
+        let table := (table.toList.zipIdx.filter fun (r, i) => i = 0 || head r.block).map (·.1) |>.toArray
+        keep { s with table, todo := (List.range table.size).reverse }
+        throw again
+      keep { s with table, todo := if s.todo.contains i then s.todo else i :: s.todo }
       return
   if s.table.size > 400 then throw "too many places"
   let t := tidy c
@@ -466,7 +478,7 @@ partial def visit (spec : Nat → Option Around) (strict : Bool) (il : Il.Func) 
   let m₂ := Il₂ il
   let differ {α : Type} : F α := throw s!"does {shown m₂ c.b.state} where the source has {shown m₁ c.a.state}"
   match plan strict il at_ merge p₁ p₂ c with
-  | .meet => meet c
+  | .meet => meet at_ c
   | .act a => match a with
     | .left => match silent m₁ c.K c.facts c.a with
       | some (K, a) => on true p₂ { c with K, a }
@@ -506,6 +518,12 @@ partial def visit (spec : Nat → Option Around) (strict : Bool) (il : Il.Func) 
             a := ⟨m₁.deliver s (.sym c.K.size), c.a.store⟩, b := ⟨m₂.deliver s' (.sym c.K.size), c.b.store⟩ }
         | _, _ => differ
       | _, _ => differ
+    | .plain => match m₁.step c.a.state, m₂.step c.b.state with
+      | .op o args s, .op o' args' s' => do
+        if o ≠ o' || args ≠ args' then differ
+        on true true { c with
+          K := c.K.push anyTag, a := ⟨m₁.deliver s (.sym c.K.size), c.a.store⟩, b := ⟨m₂.deliver s' (.sym c.K.size), c.b.store⟩ }
+      | _, _ => differ
     | .publish => match c.published spec with
       | some d => on p₁ p₂ d
       | none => throw (notPublished spec c)
@@ -522,7 +540,8 @@ partial def fill (spec : Nat → Option Around) (strict : Bool) (il : Il.Func) (
   | [] => return
   | i :: rest =>
     keep { s with todo := rest }
-    if let some e := s.table[i]? then visit spec strict il at_ merge false false e.conf
+    if let some e := s.table[i]? then
+      tryCatch (visit spec strict il at_ merge false false e.conf) fun why => if why = again then return else throw why
     fill spec strict il at_ merge
 
 /-- The table as the checker is told to go through it -/

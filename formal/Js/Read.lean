@@ -12,7 +12,7 @@ call by a name is then one of the object in that slot.
 
 A form there is no meaning for here is not covered, and is never guessed at.
 -/
-import Js.Source
+import Js.Functions
 import Js.Il
 import Std.Data.HashMap
 import Std.Data.HashSet
@@ -127,6 +127,7 @@ structure One where
   name : String
   top : Bool                       -- it is the program's top level
   maker : Option Nat               -- the function that makes it
+  extending : Option Bool          -- of a class's constructor, whether that extends another
   fn : R Fn
   code : R Code
   hints : List Hint
@@ -135,7 +136,7 @@ structure One where
 
 /-- The functions that a body begins with making -/
 def firstMade : Sx → List Nat
-  | .list [_, _, _, .list body] => go body
+  | .list [_, _, _, _, .list body, _] => go body
   | _ => []
 where
   go : List Sx → List Nat
@@ -150,7 +151,7 @@ structure Program where
   /-- Of each function, those it makes that are in a slot of a record that only this has -/
   kept : Std.HashMap Nat (List Nat) := {}
 
-def one (maker source compiled : Sx) (why : Option Str) (name : Str) (hints unmade : List Sx) : R One := do
+def one (maker : Sx) (kind : String) (source compiled : Sx) (why : Option Str) (name : Str) (hints unmade : List Sx) : R One := do
   let from_ ← match maker with
     | .nat n => .ok (some n)
     | .word _ => .ok none
@@ -162,16 +163,17 @@ def one (maker source compiled : Sx) (why : Option Str) (name : Str) (hints unma
     | .word "top" => true
     | _ => false
   let hints ← hints.mapM hint
+  let extending : Option Bool := if kind = "plain" then none else some (kind == "extending")
   match why with
-  | some why => return ⟨name.shown, top, from_, .error why.shown, .error why.shown, hints, unmade, []⟩
-  | none => return ⟨name.shown, top, from_, function source, code compiled, hints, unmade, firstMade source⟩
+  | some why => return ⟨name.shown, top, from_, extending, .error why.shown, .error why.shown, hints, unmade, []⟩
+  | none => return ⟨name.shown, top, from_, extending, function source, code compiled, hints, unmade, firstMade source⟩
 
 def Program.add (p : Program) : Sx → R Program
   | .list [.word "module", .nat n] => .ok { p with slots := n }
-  | .list [.word "function", .nat i, maker, .text name, source, compiled, .list hints, .list unmade] =>
-    return { p with ones := p.ones.insert i (← one maker source compiled none name hints unmade) }
-  | .list [.word "skipped", .nat i, maker, .text name, .text why, .list hints, .list unmade] =>
-    return { p with ones := p.ones.insert i (← one maker (.word "") (.word "") (some why) name hints unmade) }
+  | .list [.word "function", .nat i, maker, .word kind, .text name, source, compiled, .list hints, .list unmade] =>
+    return { p with ones := p.ones.insert i (← one maker kind source compiled none name hints unmade) }
+  | .list [.word "skipped", .nat i, maker, .word kind, .text name, .text why, .list hints, .list unmade] =>
+    return { p with ones := p.ones.insert i (← one maker kind (.word "") (.word "") (some why) name hints unmade) }
   | _ => .error "a form that is none"
 
 /-- With what each function keeps, of those that it makes, for calls by their names -/
@@ -265,11 +267,21 @@ def Raw.isConst (r : Raw) : Bool := r.op.startsWith "const." || r.op = "box"
 /-- Whether it makes something new of values and does nothing else -/
 def Raw.isNew (r : Raw) : Bool := ["create.func", "object.literal", "array.literal", "create.object"].contains r.op
 
+/-- Whether it is the function of bronze's own that names a function (10.2.9): what is done with that is done at once, by a call of it -/
+def Raw.namesFunctions (r : Raw) : Bool := r.op = "global.get" && r.key = some (Str.of "__bronze_name_function")
+
+def With.isBlank (w : With) (a : Nat) : Bool := w.code.all.any fun q => q.op = "const.undefined" && q.result = some a
+
+/-- Whether something is a class made here -/
+def With.isClass (w : With) (r : Raw) : Bool := r.op = "create.func" && ((w.program.ones[r.slot]?).bind (·.extending)).isSome
+
+/-- Where the `prototype` of the class `d` is, which nothing can change: it is read once here, when the class is made -/
+def With.prototypeOf (w : With) (d : Nat) : Nat := w.held + 1 + w.code.values + d
+
 /-- What a function is given by a call by its name, without what is there only for the parameters that the call has nothing for: the function
 has no `arguments` to tell -/
 def With.passed (w : With) (args : List Nat) : List Nat :=
-  let blank (a : Nat) : Bool := w.code.all.any fun q => q.op = "const.undefined" && q.result = some a
-  (args.reverse.dropWhile blank).reverse
+  (args.reverse.dropWhile w.isBlank).reverse
 
 /-- An instruction, as those of the machine -/
 def ins (w : With) (r : Raw) : R (List Il.Ins) := do
@@ -286,6 +298,14 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
   let removes := if r.integer ≠ 0 then "delete strict" else "delete"
   let one (o : Op) : R (List Il.Ins) := match r.args with
     | [a] => return [.op d o [a]]
+    | _ => no
+  let define (name : String) : R (List Il.Ins) := match r.args with
+    | [o, f] => return [.const free (.str (← text)), .op d (.host (.plain name)) [o, free, f]]
+    | _ => no
+  let plain (name : String) : R (List Il.Ins) := return [.op d (.host (.plain name)) r.args]
+  -- What a private name is of comes second.
+  let second (name : String) : R (List Il.Ins) := match r.args with
+    | x :: o :: rest => return [.op d (.host (.other name)) (o :: x :: rest)]
     | _ => no
   if let some op := operator? r.op then match r.args with
     | [a, b] =>
@@ -353,11 +373,62 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     | _ => no
   | "elem.delete" => other removes
   -- Its text is that of its keys, as `objectOf` has them.
-  | "object.literal" => other (← key)
-  | "create.object" => other "object"
-  | "array.literal" => other "array"
-  | "create.array" => if r.integer = 0 then other "array" else
+  | "object.literal" => plain (← key)
+  | "create.object" => plain "object"
+  | "array.literal" => plain "array"
+  | "create.array" => if r.integer = 0 then plain "array" else
     return [.const free (.num (Num.ofInt r.integer)), .op d (.host (.other "array of length")) [free]]
+  | "method.def" => define "class method"
+  | "accessor.def" => match r.args with
+    -- One of the two is undefined.
+    | [o, g, s] => match w.isBlank g, w.isBlank s with
+      | false, true => return [.const free (.str (← text)), .op d (.host (if r.integer = 0 then .plain "class get" else .other "getter")) [o, free, g]]
+      | true, false => return [.const free (.str (← text)), .op d (.host (if r.integer = 0 then .plain "class set" else .other "setter")) [o, free, s]]
+      | _, _ => no
+    | _ => no
+  | "call.super" => match r.args with
+    | f :: this :: args => if this = (if w.code.scope then 1 else 0) then return [.op d (.host (.other "super call")) (f :: args)] else no
+    | _ => no
+  | "call.super.spread" => match r.args with
+    | [f, this, args] => if this = (if w.code.scope then 1 else 0) then return [.op d (.host (.other "super call with each")) [f, args]] else no
+    | _ => no
+  | "super.get" => match r.args with
+    | [o, this] => return [.const free (.str (← text)), .op d (.host (.other "super get")) [o, this, free]]
+    | _ => no
+  | "super.set" => match r.args with
+    | [o, this, v] => return [.const free (.str (← text)), .op d (.host (.other (if r.integer ≠ 0 then "super set strict" else "super set"))) [o, this, free, v]]
+    | _ => no
+  | "get.new_target" => other "new target"
+  | "private.new" => plain "private name"
+  | "private.get" => second "private get"
+  | "private.set" => second "private set"
+  | "private.add" => second "private add"
+  | "private.has" => other "private in"
+  | "iter.open" => other "iterate"
+  | "iter.step" => other "iterator step"
+  | "iter.value" => other "iterator value"
+  | "iter.rest" => other "iterator rest"
+  | "iter.close" => other (if r.integer ≠ 0 then "close quietly" else "close the iterator")
+  | "pattern.check" => match r.args with
+    | [a] => return [.op free (.host (.other "check for a pattern")) [a], .move d a]
+    | _ => no
+  | "object.rest" => other "rest of"
+  | "is.plain_array" => other "is a plain array"
+  | "is.dense_array" => match r.args with
+    | [a] => if r.integer < 0 || r.integer > 64 then no else
+      return [.const free (.num (Num.ofInt r.integer)), .op d (.host (.other "is a dense array to")) [a, free]]
+    | _ => no
+  | "is.typed_array" =>
+    -- What `length` is as it was made, 256, and of which kind it is: any of them, 255, or a Float32Array, 7.
+    if r.integer = 256 + 255 then other "is a typed array as made" else if r.integer = 256 + 7 then other "is a Float32Array as made" else no
+  | "forin.keys" => match r.args with
+    | [_, _] => other "own keys to visit"
+    | _ => other "keys to visit"
+  | "forin.guard" => other "removals before"
+  | "forin.same" => other "is without removals since"
+  | "forin.live" => other "still has"
+  | "call.dynamic.spread" => other "call with each"
+  | "new.spread" => other "new with each"
   | "object.spread" => other "copy properties"
   | "object.proto" => other "set prototype"
   | "array.append" => other "append"
@@ -366,18 +437,42 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     | "bronze_sloppy_this" => return [.op d (.host .thisOf) r.args]
     | "bronze_to_property_key" => one .toKey
     | "bronze_regexp_literal" => other "regular expression"
+    | "bronze_iter_skip" => other "iterator skip"
+    | "bronze_get_prototype_of" => other "super base"
+    | "bronze_super_elem_get" => match r.args with
+      | [o, k, this] => return [.op d (.host (.other "super get")) [o, this, k]]
+      | _ => no
+    -- Of which error it is, the kind.
+    | "bronze_this_unbound" => return [.op d (.raise .reference (uninitializedMessage sloppyThis)) []]
+    | "bronze_derived_return_error" => return [.op d (.raise .type "Derived constructors may only return object or undefined") []]
+    | "bronze_put_unresolved" => match r.args with
+      | [x, v, strict] => match (w.code.all.find? (·.result = some x)).bind (·.key), (w.code.all.find? (·.result = some strict)).map (·.integer != 0) with
+        | some x, some strict => return [.op d (.host (.setGlobal (← named x) strict)) [v]]
+        | _, _ => no
+      | _ => no
     | name => .error s!"a call of {name}"
   | "name.resolve" => do
     let x ← key
     return [.op d (.host (if r.integer ≠ 0 then .typeofGlobal x else .global x)) []]
-  | "prop.get" => return [.op d (.host (.get (← text))) r.args]
+  | "prop.get" => match r.args with
+    | [o] =>
+      if r.key = some (Str.of "prototype") && w.code.all.any (fun q => w.isClass q && q.result = some o) then return [.move d (w.prototypeOf o)]
+      return [.op d (.host (.get (← text))) r.args]
+    | _ => no
   | "elem.get" => return [.op d (.host .getAt) r.args]
   | "method.call" => match r.args with
     | o :: args => return [.op free (.host (.get (← text))) [o], .op d (.host .call) (free :: o :: args)]
     | [] => no
-  | "call.dynamic" => return [.op d (.host .call) r.args]
+  | "call.dynamic" => match r.args with
+    | f :: _ :: args =>
+      if !w.code.all.any (fun q => q.namesFunctions && q.result = some f) then return [.op d (.host .call) r.args]
+      match args with
+      | [f, k] => return [.const free (.str #[]), .op d (.host (.plain "name")) [f, k, free]]
+      | [f, k, before] => return [.op d (.host (.plain "name")) [f, k, before]]
+      | _ => no
+    | _ => no
   | "new" => return [.op d (.host .new) r.args]
-  | "global.get" => return [.op d (.host (.global (← key))) []]
+  | "global.get" => if r.namesFunctions then return [] else return [.op d (.host (.global (← key))) []]
   | "print" => other "print"
   | "print.err" => other "print error"
   | "env.create" => match r.args with
@@ -463,7 +558,8 @@ def waits (r : Raw) : List Raw → Bool
   | q :: rest => r.isNew && match r.result with
     | none => false
     | some d =>
-      if q.args.contains d then (q.op = "method.call" && q.args.head? ≠ some d) || waits q rest
+      if q.args.contains d then
+        ((q.op = "method.call" || q.op = "method.def.computed") && q.args.head? ≠ some d && !(q.op ≠ "method.call" && q.args[1]? = some d)) || waits q rest
       else (q.isConst || q.isNew || q.op = "env.get" || q.op = "module.env.get") && waits r rest
 
 /-- The objects of the language whose methods are as they were made for good: bronze has them read-only -/
@@ -492,7 +588,28 @@ def With.block (w : With) (k : Nat) (start : List Il.Ins) (b : RawBlock) : R Il.
         | [] => return (out ++ more.toArray, l)
         | _ => .error "a block that goes on after its end"
       | none =>
+        -- A class: its function, what it extends, and its `prototype`.
+        if w.isClass r then
+          let some d := r.result | throw "a class that is not kept"
+          let some e := r.args.head? | throw "a class without a scope"
+          let get : Il.Ins := .op (w.prototypeOf d) (.host (.plain "prototype of the class")) [d]
+          let keeps := (w.makes d r.slot e).drop 1
+          let closure : List Il.Ins := (w.makes d r.slot e).take 1
+          if ((w.program.ones[r.slot]?).bind (·.extending)) = some false then
+            return ← go (i + 1) (out ++ (closure ++ [Il.Ins.op d (.host (.plain "class")) [d]] ++ keeps ++ [get]).toArray) waiting found rest
+          match rest with
+          | q :: rest =>
+            let [d', base] := q.args | throw "a class that extends nothing"
+            if q.op ≠ "class.extend" || d' ≠ d then throw "a class that extends nothing"
+            -- What it extends is looked at first: nothing can tell that from after the function is made.
+            let looks := Il.Ins.op w.free (.host (.other "what a class extends")) [base]
+            return ← go (i + 2) (out ++ (looks :: closure ++ [Il.Ins.op d (.host (.plain "class extending")) [d, base, w.free]] ++ keeps ++ [get]).toArray) waiting found rest
+          | [] => throw "a class that extends nothing"
         let is ← ins w r
+        -- The key of what is defined is made a property key before the function is made.
+        if r.op = "method.def.computed" then
+          let [o, k, f] := r.args | throw "a method of another kind"
+          return ← go (i + 1) (out ++ ([Il.Ins.op w.free .toKey [k]] ++ waiting ++ [Il.Ins.op w.free' (.host (.other "class method")) [o, w.free, f]]).toArray) [] found rest
         if waits r rest then go (i + 1) out (waiting ++ is) found rest else
         if let some method := ← early r rest w.code then
           let at_ := w.held + 1 + r.result.getD 0
@@ -523,6 +640,7 @@ def Program.pair (p : Program) (i : Nat) : R (Fn × Il.Func) := do
     else if kept = 0 then [] else [.envCreate own w.given kept]
   let blocks ← c.blocks.zipIdx.mapM fun (b, k) => w.block k (if k = 0 then start else []) b
   let params := (List.range c.params).drop (if c.scope then 1 else 0)
-  return (f, ⟨c.this, w.env :: w.given :: params, if c.all.any (·.op = "global.get") then 2 * n + 6 else n + 6, blocks.toArray⟩)
+  return (f, ⟨c.this, w.env :: w.given :: params, if c.all.any w.isClass then 3 * n + 6 else if c.all.any (·.op = "global.get") then 2 * n + 6 else n + 6,
+    blocks.toArray⟩)
 
 end Js.Read

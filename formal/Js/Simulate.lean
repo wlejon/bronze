@@ -254,6 +254,10 @@ inductive Game (R : Relation W X) (m₁ : Machine Value S₁) (m₂ : Machine Va
       (g : ∀ i w, Game R m₁ m₂ Again Fin true true (m₁.deliver t₁ (.obj i true)) { a with world := ⟨a.world.made.push ⟨c, e₁⟩, w⟩ }
         (m₂.deliver t₂ (.obj i true)) { b with world := ⟨b.world.made.push ⟨c, e₂⟩, w⟩ }) :
       Game R m₁ m₂ Again Fin p₁ p₂ s₁ a s₂ b
+  | plain {p₁ p₂ s₁ a s₂ b x args t₁ t₂} (same : a.world.rest = b.world.rest)
+      (q₁ : m₁.step s₁ = .op (.host (.plain x)) args t₁) (q₂ : m₂.step s₂ = .op (.host (.plain x)) args t₂)
+      (g : ∀ v w, Game R m₁ m₂ Again Fin true true (m₁.deliver t₁ v) (a.now w) (m₂.deliver t₂ v) (b.now w)) :
+      Game R m₁ m₂ Again Fin p₁ p₂ s₁ a s₂ b
   | again {p₁ p₂ s₁ a s₂ b} (l₁ : p₁ = true) (l₂ : p₂ = true) (q : Again s₁ a s₂ b) : Game R m₁ m₂ Again Fin p₁ p₂ s₁ a s₂ b
 
 theorem Game.swap {m₁ : Machine Value S₁} {m₂ : Machine Value S₂} {Again : S₁ → St W → S₂ → St W → Prop} {Fin : St W → St W → Prop}
@@ -265,22 +269,30 @@ theorem Game.swap {m₁ : Machine Value S₁} {m₂ : Machine Value S₂} {Again
   | stop r e₁ e₂ f => exact .stop r e₂ e₁ f
   | ask x o args f₁ f₂ good e₁ e₂ n q₁ q₂ _ ih => exact .ask x o args f₂ f₁ good e₂ e₁ n q₂ q₁ fun r y a' b' m g s => ih r y b' a' m g s
   | made same q₁ q₂ _ ih => exact .made ⟨same.1.symm, same.2.symm⟩ q₂ q₁ ih
+  | plain same q₁ q₂ _ ih => exact .plain same.symm q₂ q₁ ih
   | again l₁ l₂ q => exact .again l₂ l₁ q
 
-/-- What a host does when a function is made -/
+/-- What a host does when a function is made, and at once -/
 structure Makes (P : Platform W) (h : Host (St W)) : Prop where
   is : ∀ c args, h.perform (.closure c) args = P.makes c args
+  does : ∀ x args, h.perform (.plain x) args = P.does x args
+
+theorem then_pure (m : M (St W) Value) : (m >>= fun v => (Pure.pure v : M (St W) Value)) = m := by
+  funext w
+  simp only [Bind.bind, M.bind]
+  cases q : m w with
+  | none => rfl
+  | some r => obtain ⟨r, w'⟩ := r; cases r <;> rfl
 
 theorem perform_closure {P : Platform W} {h : Host (St W)} (mk : Makes P h) (c : Nat) (args : List Value) :
     perform h (.host (.closure c)) args = P.makes c args := by
-  have e : ∀ m : M (St W) Value, (m >>= fun v => (Pure.pure v : M (St W) Value)) = m := by
-    intro m; funext w
-    simp only [Bind.bind, M.bind]
-    cases q : m w with
-    | none => rfl
-    | some r => obtain ⟨r, w'⟩ := r; cases r <;> rfl
   show (h.perform (.closure c) args >>= fun v => (Pure.pure v : M (St W) Value)) = _
-  rw [e, mk.is]
+  rw [then_pure, mk.is]
+
+theorem perform_plain {P : Platform W} {h : Host (St W)} (mk : Makes P h) (x : String) (args : List Value) :
+    perform h (.host (.plain x)) args = P.does x args := by
+  show (h.perform (.plain x) args >>= fun v => (Pure.pure v : M (St W) Value)) = _
+  rw [then_pure, mk.does]
 
 /-- Where the first side of a game ends, the second does, alike. -/
 theorem game_ends {P : Platform W} {h₁ : Host (St W)} {h₂ : Nat → Host (St W)} (H : HostSim R h₁ h₂) (M₁ : Makes P h₁) (M₂ : ∀ n, Makes P (h₂ n))
@@ -347,6 +359,17 @@ theorem game_ends {P : Platform W} {h₁ : Host (St W)} {h₂ : Nat → Host (St
       obtain ⟨i, rfl⟩ : ∃ j, i = j + 1 := ⟨i - 1, by omega⟩
       simp only [Machine.run, Machine.run1, q₂, perform_closure (M₂ n), Platform.makes, ← same.1, ← same.2]
       exact z n (by omega) i (by omega)
+  | @plain p₁ p₂ s₁ a s₂ b x args t₁ t₂ same q₁ q₂ _ ih =>
+    intro ag r a'' run
+    cases k with
+    | zero => cases run
+    | succ k =>
+      simp only [Machine.run, Machine.run1, q₁, perform_plain M₁, Platform.does] at run
+      obtain ⟨b₂, N, z, f⟩ := ih _ _ k (fun j l => ag j (by simp only [ite_true] at l; split <;> omega)) r a'' run
+      refine ⟨b₂, N + 1, fun n l i li => ?_, f⟩
+      obtain ⟨i, rfl⟩ : ∃ j, i = j + 1 := ⟨i - 1, by omega⟩
+      simp only [Machine.run, Machine.run1, q₂, perform_plain (M₂ n), Platform.does, ← same]
+      exact z n (by omega) i (by omega)
   | @again p₁ p₂ s₁ a s₂ b l₁ l₂ q =>
     intro ag r a'' run
     exact ag k (by rw [l₁]; simp) s₁ a s₂ b q r a'' run
@@ -398,7 +421,7 @@ theorem Linked.swap {code₁ : Nat → Option (Platform.Coded S₁)} {code₂ : 
 
 variable (P : Platform W)
 
-theorem host_makes (call : CallOf W) (n : Nat) : Makes P (P.host call n) := ⟨fun _ _ => rfl⟩
+theorem host_makes (call : CallOf W) (n : Nat) : Makes P (P.host call n) := ⟨fun _ _ => rfl, fun _ _ => rfl⟩
 
 theorem sim_run {call₁ : CallOf W} {call₂ : Nat → CallOf W} (C : ∀ i this args, Sim R (call₁ i this args) (fun n => call₂ n i this args)) :
     ∀ k q, Sim R (P.run call₁ k q) (fun n => P.run (call₂ n) n q) := by
@@ -460,6 +483,11 @@ theorem sim_host {call₁ : CallOf W} {call₂ : Nat → CallOf W} (C : ∀ i th
   perform op args n := by
     cases op
     case closure c => exact absurd rfl (n c)
+    case plain x' =>
+      intro x a b g r a' e
+      cases e
+      refine ⟨x, b.now (P.plain x' args a.world.rest).2, 0, fun _ _ => ?_, R.now _ g⟩
+      simp only [Platform.host, Platform.does, (R.rest g).1]
     all_goals exact sim_run P C k _
 
 /-- Of two programs whose functions are linked: where a call ends in the one it does in the other, with one result. -/

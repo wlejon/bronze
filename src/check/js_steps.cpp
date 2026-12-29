@@ -893,6 +893,22 @@ private:
 
 }  // namespace
 
+// Whether evaluating it is seen by nothing.
+static bool doesNothing(const ast::Expr& e) {
+    if (const auto* a = dynamic_cast<const ast::ArrayLit*>(&e)) return a->elements.empty();
+    if (const auto* o = dynamic_cast<const ast::ObjectLit*>(&e)) return o->props.empty();
+    return dynamic_cast<const ast::NumberLit*>(&e) || dynamic_cast<const ast::StringLit*>(&e) || dynamic_cast<const ast::BoolLit*>(&e) ||
+           dynamic_cast<const ast::NullLit*>(&e) || dynamic_cast<const ast::UndefinedLit*>(&e) || dynamic_cast<const ast::FunctionExpr*>(&e);
+}
+
+bool readsAtOnce(const ast::BindingPattern& p, bool assigned) {
+    return !p.elements.empty() && p.elements.size() <= 8 && std::all_of(p.elements.begin(), p.elements.end(), [&](const ast::PatternElement& e) {
+        if (e.isRest || e.target) return false;
+        if (assigned && (e.pattern || e.defaultValue || e.name.empty())) return false;
+        return !e.defaultValue || doesNothing(*e.defaultValue);
+    });
+}
+
 bool stepsOf(const Source& source, Steps& out, std::string& unsupported) {
     try {
         Translation(source, out).run();

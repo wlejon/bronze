@@ -33,6 +33,8 @@ structure Platform (W : Type) where
   error : ErrorKind → String → W → Value × W
   /-- The object of the `i`th function that is made, whose code is `c` -/
   function : Nat → Nat → W → Nat × W
+  /-- What is done at once, without a throw or a call -/
+  plain : String → List Value → W → Value × W
 
 /-- A function that was made: which one of the program, and the scope it was made in -/
 structure Made where
@@ -68,6 +70,10 @@ def makes (c : Nat) (scope : List Value) : M (St W) Value := fun s =>
   let (o, w) := P.function s.world.made.size c s.world.rest
   some (.ok (.obj o true), { s with world := ⟨s.world.made.push ⟨c, scope⟩, w⟩ })
 
+def does (x : String) (args : List Value) : M (St W) Value := fun s =>
+  let (v, w) := P.plain x args s.world.rest
+  some (.ok v, s.now w)
+
 /-- What is no object, or nothing -/
 def noObject (v : Value) : M (St W) Value := if v.tag = .obj then fun _ => none else pure v
 
@@ -92,6 +98,7 @@ def host (call : CallOf W) (n : Nat) : Host (St W) where
   has a b := P.run call n (P.ask (.has a b)) >>= fun r => pure (toBoolean r)
   perform op args := match op with
     | .closure c => P.makes c args
+    | .plain x => P.does x args
     | op => P.run call n (P.ask (.perform op args))
 
 /-- The program as ECMA-262 has it: a call of the `i`th function that was made, with calls in it at most `n` deep and no more than so many

@@ -66,6 +66,7 @@ inductive HostOp where
   | setGlobal (name : String) (strict : Bool)
   | closure (i : Nat)                     -- of the running scope: the `i`th function of the program with it (10.2.3)
   | other (name : String)
+  | plain (name : String)                 -- one that neither throws nor calls anything: making an object of values, giving a new class a method
   deriving DecidableEq, Repr, Hashable
 
 inductive Hint where

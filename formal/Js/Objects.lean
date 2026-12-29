@@ -764,13 +764,16 @@ def addPrivate (o : Value) (x : Nat) (p : Private) : H Value := do
 def performClass (name : String) (args : List Value) : H Value := do
   match name, args with
   | "class", [f] => newClass f (.obj Id.object false)
-  | "class extending", [f, base] =>
-    if base == .null then return ← newClass f .null
+  | "what a class extends", [base] =>                              -- the prototype its instances' has
+    if base == .null then return .null
     if !(← isConstructor base) then raise .type "Class extends value is not a constructor or null"
     let p ← getV c base (key "prototype")
     if !p.isObj && p != .null then raise .type "Class extends value does not have a valid prototype property"
-    changeObject (idOf f) fun o => { o with proto := base }
+    return p
+  | "class extending", [f, base, p] =>
+    if base != .null then changeObject (idOf f) fun o => { o with proto := base }
     newClass f p
+  | "prototype of the class", [f] => getV c f (key "prototype")
   | "class method", [o, k, f] =>
     if !(← defineOwn c (idOf o) (← toPropKey c k) (.all f true false true)) then raise .type "Cannot redefine property"
     return .undef
@@ -956,7 +959,7 @@ def performHost (op : HostOp) (args : List Value) : H Value := do
     putV c (.obj Id.global false) (key x) v strict
     return v
   | .closure i, [env] => newClosure i env
-  | .other name, args => performOther c name args
+  | .other name, args | .plain name, args => performOther c name args
   | _, _ => unknown "a step of an object's"
 
 end

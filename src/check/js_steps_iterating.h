@@ -133,27 +133,11 @@ protected:
         }
     }
 
-    // Whether evaluating it is seen by nothing.
-    static bool doesNothing(const ast::Expr& e) {
-        if (const auto* a = dynamic_cast<const ast::ArrayLit*>(&e)) return a->elements.empty();
-        if (const auto* o = dynamic_cast<const ast::ObjectLit*>(&e)) return o->props.empty();
-        return dynamic_cast<const ast::NumberLit*>(&e) || dynamic_cast<const ast::StringLit*>(&e) || dynamic_cast<const ast::BoolLit*>(&e) ||
-               dynamic_cast<const ast::NullLit*>(&e) || dynamic_cast<const ast::UndefinedLit*>(&e) || dynamic_cast<const ast::FunctionExpr*>(&e);
-    }
-    // Whether nothing between two steps can change an array's elements.
-    static bool readsAtOnce(const ast::BindingPattern& p, Into into) {
-        return !p.elements.empty() && p.elements.size() <= 8 && std::all_of(p.elements.begin(), p.elements.end(), [&](const ast::PatternElement& e) {
-            if (e.isRest || e.target) return false;
-            if (into == Into::Assigned && (e.pattern || e.defaultValue || e.name.empty())) return false;
-            return !e.defaultValue || doesNothing(*e.defaultValue);
-        });
-    }
-
     void arrayPattern(const ast::BindingPattern& p, Reg from, Into into) {
         const Reg iterator = reg();
         std::vector<Reg> read;
         Reg wasRead = kNone;
-        if (readsAtOnce(p, into)) {
+        if (readsAtOnce(p, into == Into::Assigned)) {
             wasRead = reg();
             for (size_t i = 0; i < p.elements.size(); ++i) read.push_back(reg());
             Place ready;

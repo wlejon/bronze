@@ -6,13 +6,14 @@
 //
 //   (bound <name> ...)        every name that something in the program binds
 //   (module <slots>)          how many slots the module's own record has
-//   (function <index> <maker> <name> <source> <compiled> (<hint> ...) (<unmade> ...))
-//   (skipped <index> <maker> <name> <why> (<hint> ...) (<unmade> ...))
+//   (function <index> <maker> <kind> <name> <source> <compiled> (<hint> ...) (<unmade> ...))
+//   (skipped <index> <maker> <kind> <name> <why> (<hint> ...) (<unmade> ...))
 //                             where the source has something not written out
 //
 // The index is that of the compiled function, which the source has as
 // `(function <index>)` where it makes it. The maker is the index of the
-// function that makes it, `none`, or `top` for the program's top level. A hint
+// function that makes it, `none`, or `top` for the program's top level. The
+// kind is `plain`, or `class` or `extending` for a class's constructor. A hint
 // is what js_compare found of a name of a scope around the function: whether it
 // is asked for having a value, whether it is written, and where compiled code
 // has it. An unmade one is a function that compiled code makes no object of:

@@ -18,6 +18,7 @@ inductive Act where
   | splitLeft | splitRight                -- a condition of one side, both ways
   | both                                  -- an operation both ask for, or the end
   | made                                  -- a function both make
+  | plain                                 -- what both have done at once, so that no function that was made runs meanwhile
   | publish                               -- the functions that were made are out in the world from here on
   | reveal (i : Nat)                      -- whether the binding, of those of which it is not known, has a value, both ways
   | cover (i : Nat) (θ : Array T)         -- a pair of the table
@@ -72,6 +73,11 @@ def explore (spec : Nat → Option Around) (m₁ : Machine T (J T)) (m₂ : Mach
           { c with K := c.K.push [.obj], pending := c.pending ++ [⟨i, v, e, m⟩]
                    a := ⟨m₁.deliver s (.sym c.K.size), c.a.store⟩, b := ⟨m₂.deliver s' (.sym c.K.size), c.b.store⟩ }
         | _, _ => false
+      | _, _ => false
+    | .plain => match m₁.step c.a.state, m₂.step c.b.state with
+      | .op (.host (.plain x)) args s, .op (.host (.plain x')) args' s' => decide (x = x') && decide (args = args') &&
+        explore spec m₁ m₂ tab policy n true true
+          { c with K := c.K.push anyTag, a := ⟨m₁.deliver s (.sym c.K.size), c.a.store⟩, b := ⟨m₂.deliver s' (.sym c.K.size), c.b.store⟩ }
       | _, _ => false
     | .publish => match c.published spec with
       | some d => explore spec m₁ m₂ tab policy n p₁ p₂ d
@@ -439,6 +445,30 @@ theorem explore_ok (hz : ∀ k ∈ β₀, k.left.1 < z₁.size) (some_host : Hos
               rest := rfl, touch₁ := h.touch₁, touch₂ := h.touch₂, mine₁ := h.mine₁, mine₂ := h.mine₂, shared₁ := h.shared₁, shared₂ := h.shared₂
               listed := h.listed, unsure := h.unsure }
         · cases e
+      · cases e
+    · -- what both have done at once
+      split at e
+      · next x args s x' args' s' e₁ e₂ =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at e
+        obtain ⟨⟨rfl, rfl⟩, e⟩ := e
+        obtain ⟨st₁, sm₁⟩ := op_ok C₁ ok.a e₁
+        obtain ⟨st₂, sm₂⟩ := op_ok C₂ ok.b e₂
+        obtain ⟨β, u₁, u₂, own₁, own₂, held⟩ := ok.held
+        refine .plain (held ρ (.refl _ _)).rest st₁ st₂ fun v w => ?_
+        have ag := set_agree ρ c.K.size v
+        have grow : c.K.size ≤ (c.K.push anyTag).size := by simp
+        have new : ∀ ρ', Agree (c.K.push anyTag).size (set ρ c.K.size v) ρ' → ρ' c.K.size = v := fun ρ' a => by
+          rw [a _ (by simp), set_same]
+        refine ih _ _ _ e (set ρ c.K.size v) _ _ _ _ ⟨fits_push ok.fits (mem_anyTag _), facts_later ok.facts grow ag,
+          fun ρ' a => ⟨?_, (ok.a ρ' (ag.trans grow a)).2⟩, fun ρ' a => ⟨?_, (ok.b ρ' (ag.trans grow a)).2⟩,
+          ok.ids.later grow (fun r m => Nat.lt_of_lt_of_le (ok.ids.a r m) grow) (fun r m => Nat.lt_of_lt_of_le (ok.ids.b r m) grow) rfl fun _ m => m,
+          β, u₁, u₂, own₁, own₂, fun ρ' a => ?_⟩
+        · simp only [C₁.deliver, T.eval, new ρ' a, (sm₁ ρ' (ag.trans grow a)).2]
+        · simp only [C₂.deliver, T.eval, new ρ' a, (sm₂ ρ' (ag.trans grow a)).2]
+        · have h := held ρ' (ag.trans grow a)
+          exact { h with
+            world₁ := h.world₁, world₂ := h.world₂, rest := rfl, touch₁ := h.touch₁, touch₂ := h.touch₂, mine₁ := h.mine₁, mine₂ := h.mine₂
+            shared₁ := h.shared₁, shared₂ := h.shared₂, listed := h.listed, unsure := h.unsure }
       · cases e
     · -- what was made is out in the world
       split at e

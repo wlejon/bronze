@@ -3,7 +3,7 @@ Whole programs: classic scripts that run one after the other in one realm
 (ECMA-262 16.1), with functions, whose calls are the definition's (Eval.lean).
 -/
 import Js.Coroutine
-import Js.Source
+import Js.Functions
 namespace Js
 
 /-- As deep as the evaluation of one function goes. A program that goes on past it is taken for one that does not end. -/
