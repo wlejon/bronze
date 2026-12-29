@@ -321,6 +321,54 @@ def With.restOf (w : With) (a : Nat) : Option (List Nat) :=
     else if r.op = "array.literal" then some r.args else if r.op = "create.array" && r.integer = 0 then some [] else none
   | _, _ => none
 
+/-- A record so many out from a value of the code, as one so many out from the value nearest to it that no `env.create` there makes -/
+def Code.outward (c : Code) : Nat → Nat → Nat → Nat × Nat
+  | 0, e, up => (e, up)
+  | _, e, 0 => (e, 0)
+  | n + 1, e, up + 1 => match c.all.find? fun r => r.op = "env.create" && r.result = some e with
+    | some r => match r.args with
+      | [p] => c.outward n p up
+      | _ => (e, up + 1)
+    | none => (e, up + 1)
+
+mutual
+/-- The record so many out from the value `e` of the function `f`, as one from a value of `m`, which is `f` or makes it, or what makes that -/
+partial def Program.recordIn (p : Program) (m f e up : Nat) (deep : Nat) : Option (Nat × Nat) := do
+  if deep = 0 then none
+  let o ← p.ones[f]?
+  let .ok c := o.code | none
+  let (e, up) := c.outward 64 e up
+  if f = m then return (e, up)
+  -- From another function there is only what that was made in.
+  if !(c.scope && e = 0) then none
+  let maker ← o.maker
+  let (e, out) ← p.recordOf maker f (deep - 1)
+  p.recordIn m maker e (up + out) (deep - 1)
+/-- The record that the function `g` is made in, from a value of `m`, which makes it: the one its object is made with, or its body started
+with, and if it has none the one that the first call of it gives -/
+partial def Program.recordOf (p : Program) (m g : Nat) (deep : Nat) : Option (Nat × Nat) := do
+  if deep = 0 then none
+  let o ← p.ones[m]?
+  let .ok c := o.code | none
+  if let some r := c.all.find? fun r => r.op = "create.func" && r.slot = g then return c.outward 64 (← r.args.head?) 0
+  if c.all.any fun r => r.op = "coro.start" && r.slot = g then return (0, 0)
+  let calls (f : Nat) (c : Code) : Option (Nat × Nat) := c.all.findSome? fun r =>
+    if r.op = "call.direct" && r.slot = g && r.depth % 2 = 1 then r.args.head?.bind fun e => p.recordIn m f e r.integer.toNat (deep - 1) else none
+  match calls m c with
+  | some found => return found
+  | none => (p.ones.toList.mergeSort fun a b => a.1 ≤ b.1).findSome? fun (f, o) => match o.code with
+    | .ok c => if f ≠ m && (p.makers f).contains m then calls f c else none
+    | .error _ => none
+end
+
+/-- Whether a call of `g` by its name gives it the record that it was made in -/
+def With.rightScope (w : With) (r : Raw) : Bool :=
+  match (w.program.ones[r.slot]?).bind (·.maker), r.args.head? with
+  | some m, some e => match w.program.recordIn m w.self e r.integer.toNat 16, w.program.recordOf m r.slot 16 with
+    | some given, some made => given = made
+    | _, _ => false
+  | _, _ => false
+
 /-- An instruction, as those of the machine -/
 def ins (w : With) (r : Raw) : R (List Il.Ins) := do
   let free := w.free
@@ -600,6 +648,7 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
   -- A call of a function of the program by its name, which is given the scope that function was made in.
   | "call.direct" => do
     if r.depth / 4 % 2 = 1 then .error "a direct call of a function with `arguments`"
+    if r.depth % 2 = 1 && !w.rightScope r then .error "a direct call with a scope that is not seen to be the function's"
     let args := r.args.drop (r.depth % 2)
     let f ← w.function free r.slot
     if r.depth ≥ 8 then
