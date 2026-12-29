@@ -22,6 +22,9 @@ cd formal && lake build        # checks every proof; needs elan (https://github.
 | `Js/Shared.lean`, `Js/Held.lean`, `Js/Reach.lean` | bindings that functions share: what holds of them whenever the platform is asked for something, and what a function that is made reaches |
 | `Js/Side.lean`, `Js/Asked.lean`, `Js/Cover.lean` | a step over terms is a step of every run; when two operations ask for the same; when a pair of states is a case of another |
 | `Js/Check.lean`, `Js/Accept.lean` | the checker, what it means that it accepts a function, and the theorem of whole programs |
+| `Js/Renamed.lean` | values that are the same but for which object is which, and the proof that every operation does the same with those |
+| `Js/Real.lean` | what compiled code does that calls a function by its name, with a scope and without its object, and what is asked of a platform for no one to tell (`Uniform`) |
+| `Js/Uniform.lean`, `Js/Alike.lean` | a small platform that has all that is asked; two programs whose functions do alike are alike in all the platform does. `check` does not use these four |
 | `Js/Search.lean`, `Js/Scopes.lean` | find the table the checker is given, and what is said of the scopes around each function; nothing in them needs to be right |
 | `Js/Source.lean`, `Js/Forms.lean`, `Js/Functions.lean` | read source that bronze wrote out, and write patterns, spread, `for`-`of` and `for`-`in`, default parameters, `super`, classes and `yield*` as the steps the standard has them do |
 | `Js/Text.lean`, `Js/Read.lean` | reads the compiled functions bronze writes out, and says what each instruction of its IL is |

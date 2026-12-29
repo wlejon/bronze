@@ -65,6 +65,7 @@ inductive HostOp where
   | typeofGlobal (name : String)          -- the same, and undefined if there is none
   | setGlobal (name : String) (strict : Bool)
   | closure (i : Nat)                     -- of the running scope: the `i`th function of the program with it (10.2.3)
+  | direct (i : Nat)                      -- of two scopes, `this` and the arguments: the code of the `i`th function is run with them. Only compiled code asks for it.
   | other (name : String)
   | plain (name : String)                 -- one that neither throws nor calls anything: making an object of values, giving a new class a method
   deriving DecidableEq, Repr, Hashable
