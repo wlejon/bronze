@@ -1,0 +1,13 @@
+OfParameter outer given
+OfVar outer body
+OfLet outer body
+OfPattern outer given
+Derived outer given
+InBlock outer block
+InArrow outer given
+mine
+a,d
+order: field default pattern body
+2
+{"a":1,"b":[],"o":{},"n":2}
+key,text,c,key2,[Symbol.iterator],keys,#p,#q

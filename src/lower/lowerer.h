@@ -481,6 +481,17 @@ private:
     void emitDefineWrite(Value target, const std::string& key, Value value, Span span,
                          il::Function& ilFn);
     void emitDefineElemWrite(Value target, Value key, Value value, Span span, il::Function& ilFn);
+    std::optional<Value> lowerEvaluationNamedBy(const ast::Expr& expr, Value key, il::Function& ilFn);
+    Value emitNameFunction(Value function, Value key, il::Function& ilFn);
+    // The initializers as a function of the class, where they cannot be lowered
+    // in the constructor's body.
+    static const char* const kFieldsSlot;
+    static bool fieldsAreAFunction(const std::vector<ast::ClassMethod>& methods, const ast::FunctionExpr& ctor,
+                                   bool derived);
+    bool makeFieldsFunction(std::vector<ast::StmtPtr>& fields, Span span, il::Function& ilFn);
+    static const ast::Call* fieldsCallOf(const ast::Stmt& stmt);
+    bool lowerFieldsCall(const ast::Call& call, il::Function& ilFn);
+    const ast::Call* earlyFieldsCall_ = nullptr;  // the one lowered ahead of the parameters
     // --- lower_derived_ctor.cpp: the receiver binding before super() ---
     void emitRaisingHelper(const char* symbol, const std::vector<il::ValueId>& args, Span span,
                            il::Function& ilFn);

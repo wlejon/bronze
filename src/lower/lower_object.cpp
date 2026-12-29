@@ -287,21 +287,8 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
                     valOpt = lowerNamedEvaluation(*prop.value, strLit->value, ilFn);
                 }
             } else {
-                valOpt = lowerExpr(*prop.value, ilFn);
-                const auto* fn = ast::exactAs<const ast::FunctionExpr*>(prop.value.get());
-                const auto* cls = ast::exactAs<const ast::ClassExpr*>(prop.value.get());
-                if (valOpt && (prop.isMethod || (fn && fn->name.empty()) || (cls && cls->name.empty()))) {
-                    const Value made = boxValueIfNeeded(*valOpt, ilFn);
-                    il::Instruction naming;
-                    naming.op = il::Op::GlobalGet;
-                    naming.type = il::Type::Dynamic;
-                    naming.result = ilFn.valueCount++;
-                    naming.keyIndex = getKeyConstantIndex("__bronze_name_function");
-                    emitInst(ilFn, naming);
-                    const Value none{emitConstUndefined(ilFn), il::Type::Dynamic};
-                    emitPrivateCall(Value{naming.result, il::Type::Dynamic}, none, {made.id, keyBoxed->id}, ilFn);
-                    valOpt = made;
-                }
+                valOpt = prop.isMethod ? lowerExpr(*prop.value, ilFn) : lowerEvaluationNamedBy(*prop.value, *keyBoxed, ilFn);
+                if (valOpt && prop.isMethod) valOpt = emitNameFunction(boxValueIfNeeded(*valOpt, ilFn), *keyBoxed, ilFn);
             }
         } else if (prop.isMethod) {
             const auto& fn = static_cast<const ast::FunctionExpr&>(*prop.value);

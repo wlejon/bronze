@@ -177,6 +177,13 @@ bool Lowerer::lowerBodyWithPlan(const std::vector<ast::Param>& params,
         argumentsBinding_ = activeVarMap_.at("arguments");
     }
 
+    // A base class's fields, where they are a function of their own: before the
+    // parameters have values (lower_class_fields.cpp).
+    if (const ast::Call* fields = body.empty() ? nullptr : fieldsCallOf(*body.front())) {
+        if (!lowerFieldsCall(*fields, ilFn)) return false;
+        earlyFieldsCall_ = fields;
+    }
+
     if (!lowerParamBindings(params, body, paramBase, ilFn)) return false;
 
     const auto allHoistedVars = ast::getHoistedVarDeclarations(body);

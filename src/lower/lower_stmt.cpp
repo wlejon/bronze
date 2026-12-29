@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "lower/lowerer.h"
@@ -109,6 +110,11 @@ bool Lowerer::lowerStmt(const ast::Stmt& stmt, il::Function& ilFn) {
     currentStmtSpan_ = stmt.span;
 
     if (const auto* exprStmt = ast::exactAs<const ast::ExprStmt*>(&stmt)) {
+        if (const ast::Call* fields = fieldsCallOf(stmt)) {
+            // Once: the next class's call may be made where this one was.
+            if (fields == std::exchange(earlyFieldsCall_, nullptr)) return true;
+            return lowerFieldsCall(*fields, ilFn);
+        }
         auto val = lowerExpr(*exprStmt->expr, ilFn);
         if (!val) return false;
         return true;

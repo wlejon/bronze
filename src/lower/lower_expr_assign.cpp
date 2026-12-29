@@ -48,7 +48,10 @@ std::optional<Lowerer::Value> Lowerer::lowerAssignment(const ast::Binary* bin,
             if (!current) return std::nullopt;
         }
         const auto assign = [&]() -> std::optional<Value> {
-            auto rhsVal = lowerExpr(*bin->rhs, ilFn);
+            // A private field's initializer is named like a public one's.
+            const auto* mem = ast::exactAs<const ast::MemberAccess*>(bin->lhs.get());
+            auto rhsVal = mem && mem->isPrivateDefine ? lowerNamedEvaluation(*bin->rhs, mem->property, ilFn)
+                                                      : lowerExpr(*bin->rhs, ilFn);
             if (!rhsVal) return std::nullopt;
             const Value stored = boxValueIfNeeded(
                 compound && !isLogical ? emitCompoundCombine(*current, *rhsVal, bin->op, ilFn) : *rhsVal, ilFn);

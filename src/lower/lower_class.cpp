@@ -205,6 +205,8 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     for (size_t i = 0; i < methods.size(); ++i) {
         if (std::string slot = fieldKeySlot(methods, i); !slot.empty()) fieldKeys.push_back(std::move(slot));
     }
+    const bool fieldsFunction = fieldsAreAFunction(methods, *ctor->fn, hasSuper);
+    if (fieldsFunction) fieldKeys.emplace_back(kFieldsSlot);
     const bool hasScope = hasPrivate || homeInScope || bindsName || !fieldKeys.empty();
     if (hasScope && !openClassScope(bindsName ? name : std::string(), homeInScope ? homeSuffix : std::string(),
                                     privateElements, fieldKeys, ilFn)) {
@@ -246,6 +248,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     // definition order (lower_private.cpp says why the order is observable).
     //
     std::vector<ast::StmtPtr> fieldStmts = buildFieldInitStatements(methods, privateElements, span);
+    if (fieldsFunction && !makeFieldsFunction(fieldStmts, span, ilFn)) return std::nullopt;
 
     // The copy is what lets the field initializers be spliced in without
     // editing the tree the parser built. When there are no field initializers,
@@ -504,7 +507,8 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     } staticThisEnvGuard{this, hasStaticInitializer};
 
     auto evalStaticFieldInit = [&](const ast::Expr& initExpr,
-                                   const std::string& namedAs) -> std::optional<Value> {
+                                   const std::string& namedAs,
+                                   const Value* namedBy = nullptr) -> std::optional<Value> {
         const il::ValueId savedThis = currentThisValue_;
         const bool savedArrow = currentFunctionIsArrow_;
         const bool savedDerived = derivedCtorThis_;
@@ -526,6 +530,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
         currentFunctionIsArrow_ = false;
         derivedCtorThis_ = false;
         strictCode_ = true;
+        if (namedBy) return lowerEvaluationNamedBy(initExpr, *namedBy, ilFn);
         return namedAs.empty() ? lowerExpr(initExpr, ilFn)
                                : lowerNamedEvaluation(initExpr, namedAs, ilFn);
     };
@@ -571,7 +576,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
             auto keyBoxed = boxValueIfNeeded(*keyOpt, ilFn);
             std::optional<Value> initVal;
             if (m.init) {
-                initVal = evalStaticFieldInit(*m.init, std::string());
+                initVal = evalStaticFieldInit(*m.init, std::string(), &keyBoxed);
             } else {
                 initVal = Value{emitConstUndefined(ilFn), il::Type::Dynamic};
             }
