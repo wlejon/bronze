@@ -1,5 +1,9 @@
 name = "formal"
-defaultTargets = ["Js"]
+defaultTargets = ["Js", "check"]
 
 [[lean_lib]]
 name = "Js"
+
+[[lean_exe]]
+name = "check"
+root = "Main"

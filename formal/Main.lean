@@ -1,0 +1,139 @@
+/-
+`check <file>... [--all] [--fn <name>] [--at-least <n>]`: each function
+that `bronze check-source --export` wrote out, by the proved checker. With
+`--spoil <n>`, one thing after the other is changed in the compiled code of every
+n-th function, if it is accepted, and those that are accepted still are shown.
+-/
+import Js.Search
+import Js.Read
+open Js
+
+inductive Verdict where
+  | same | notCovered (why : String) | notShown (why : String)
+  | spoiled (tried : Nat) (accepted : List String)
+
+/-! ## Compiled code that is wrong -/
+
+def otherOp : Op → Option Op
+  | .bin .add => some (.bin .sub) | .bin .sub => some (.bin .add) | .bin .mul => some (.bin .div) | .bin .div => some (.bin .mul)
+  | .bin .lt => some (.bin .le) | .bin .le => some (.bin .lt) | .bin .gt => some (.bin .ge) | .bin .ge => some (.bin .gt)
+  | .bin .seq => some (.bin .sne) | .bin .sne => some (.bin .seq) | .bin .eq => some (.bin .seq)
+  | .bin .shr => some (.bin .ushr) | .bin .ushr => some (.bin .shr) | .bin .band => some (.bin .bor) | .bin .bor => some (.bin .bxor)
+  | .step up => some (.step !up)
+  | .host (.get k) => some (.host (.get (k ++ "_")))
+  | .host (.global x) => some (.host (.global (x ++ "_")))
+  | _ => none
+
+def otherIns : Il.Ins → Option Il.Ins
+  | .const d (.num n) => some (.const d (.num (n.add (Num.ofNat 1))))
+  | .const d (.bool b) => some (.const d (.bool !b))
+  | .const d (.str s) => some (.const d (.str (s.push 33)))
+  | .const d .undef => some (.const d .null)
+  | .op d o args => (otherOp o).map fun o => .op d o args
+  | _ => none
+
+/-- The function with one thing in it changed, each way there is -/
+def spoilt (f : Il.Func) : List (String × Il.Func) :=
+  (List.range f.blocks.size).flatMap fun b => match f.blocks[b]? with
+    | none => []
+    | some block =>
+      let on (block : Il.Block) : Il.Func := { f with blocks := f.blocks.set! b block }
+      ((List.range block.body.size).filterMap fun i => do
+        let x ← block.body[i]?
+        let y ← otherIns x
+        return (s!"block {b}: {repr y} for {repr x}", on { block with body := block.body.set! i y })) ++
+      match block.last with
+      | .br c yes no => [(s!"block {b}: the ways changed about", on { block with last := .br c no yes })]
+      | _ => []
+
+def judge (spoil : Bool) (bound : Std.HashSet String) (source compiled : Sx) : Verdict :=
+  match Read.function source with
+  | .error why => .notCovered why
+  | .ok f => match (Read.freeNames f).find? bound.contains with
+    | some _ => .notCovered "a name of a scope around it"
+    | none => match Read.compiled compiled with
+      | .error why => .notCovered why
+      | .ok il =>
+        if il.params ≠ f.params.length then .notCovered "a compiled function with other parameters" else
+        match Search.shownSame f il with
+        | .ok () =>
+          if !spoil then .same else
+          let ways := (spoilt il).take 40
+          .spoiled ways.length (ways.filterMap fun (what, il) => match Search.shownSame f il with
+            | .ok () => some what
+            | .error _ => none)
+        | .error why => .notShown why
+
+structure Asked where
+  file : String
+  name : String
+  verdict : Task Verdict
+
+def main (args : List String) : IO UInt32 := do
+  let mut files := #[]
+  let mut all := false
+  let mut spoil := false
+  let mut every := 1
+  let mut count := 0
+  let mut only : Option String := none
+  let mut atLeast := 0
+  let mut rest := args
+  repeat
+    match rest with
+    | [] => break
+    | "--all" :: r => all := true; rest := r
+    | "--spoil" :: n :: r => spoil := true; every := n.toNat?.getD 1; rest := r
+    | "--fn" :: x :: r => only := some x; rest := r
+    | "--at-least" :: n :: r => atLeast := n.toNat?.getD 0; rest := r
+    | x :: r => files := files.push x; rest := r
+  let mut asked : Array Asked := #[]
+  let mut reasons : Std.HashMap String Nat := {}
+  for file in files do
+    let forms ← match Sx.readAll (← IO.FS.readBinFile file) with
+      | .ok forms => pure forms
+      | .error why => IO.eprintln s!"{file}: {why}"; return 1
+    let mut bound : Std.HashSet String := {}
+    for form in forms do
+      match form with
+      | .list (.word "bound" :: names) =>
+        bound := names.foldl (fun s x => match x with | .text x => s.insert x.shown | _ => s) {}
+      | .list [.word "function", .text name, source, compiled] =>
+        count := count + 1
+        if (only.isNone || only = some name.shown) && count % every = 0 then
+          let b := bound
+          let s := spoil
+          asked := asked.push ⟨file, name.shown, Task.spawn fun _ => judge s b source compiled⟩
+      | .list [.word "skipped", .text name, .text why] =>
+        if only.isNone || only = some name.shown then
+          asked := asked.push ⟨file, name.shown, Task.pure (.notCovered why.shown)⟩
+      | _ => IO.eprintln s!"{file}: a form that is none"; return 1
+  let mut same := 0
+  let mut notCovered := 0
+  let mut notShown := 0
+  let mut tried := 0
+  let mut passed := 0
+  for a in asked do
+    match a.verdict.get with
+    | .same =>
+      same := same + 1
+      if all then IO.println s!"{a.name}: same"
+    | .notCovered why =>
+      notCovered := notCovered + 1
+      reasons := reasons.insert why (reasons.getD why 0 + 1)
+      if all then IO.println s!"{a.name}: not covered: {why}"
+    | .notShown why =>
+      notShown := notShown + 1
+      IO.println s!"{a.name}: not shown: {why}"
+    | .spoiled n accepted =>
+      same := same + 1
+      tried := tried + n
+      passed := passed + accepted.length
+      for what in accepted do IO.println s!"{a.name}: accepted with {what}"
+  for (why, n) in reasons.toArray.qsort (fun a b => a.2 > b.2) |>.toList.take 30 do
+    IO.println s!"{n} not covered: {why}"
+  IO.println s!"{asked.size} functions: {same} proved the same as the source, {notCovered} not covered, {notShown} not shown"
+  if spoil then IO.println s!"of {tried} compiled functions with one thing changed, {passed} are accepted"
+  if same < atLeast then
+    IO.println s!"fewer than the {atLeast} there should be"
+    return 1
+  return 0

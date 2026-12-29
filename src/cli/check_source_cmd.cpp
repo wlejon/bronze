@@ -1,6 +1,7 @@
 #include "cli/check_source_cmd.h"
 
 #include "check/js_compare.h"
+#include "check/js_export.h"
 #include "cli/driver_helpers.h"
 #include "lower/lower.h"
 #include "modules/modules.h"
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <string>
@@ -28,27 +30,29 @@ using Function = check::JsFunctionCheck;
 struct Checked {
     std::optional<check::JsProgramCheck> functions;
     std::string refused;  // why the program does not compile
+    std::string written;  // the functions, if they are to be written out
 };
 
-Checked checkOne(const std::string& path) {
+Checked checkOne(const std::string& path, bool write) {
     SourceSet sources;
     DiagnosticSink diags;
     modules::ModuleOptions options;
     options.settings = commandLineSettings();
     const auto source = modules::loadProgram(path, sources, diags, options);
-    if (!source) return {std::nullopt, diags.render(sources)};
+    if (!source) return {std::nullopt, diags.render(sources), {}};
     const auto inferred = types::inferModule(*source, diags, nullptr);
-    if (diags.hasErrors() || !inferred) return {std::nullopt, diags.render(sources)};
+    if (diags.hasErrors() || !inferred) return {std::nullopt, diags.render(sources), {}};
     const auto lowered = lower::lowerModule(*source, diags, &*inferred, nullptr, &sources);
-    if (diags.hasErrors() || !lowered) return {std::nullopt, diags.render(sources)};
-    return {check::compareWithSource(*source, *lowered), {}};
+    if (diags.hasErrors() || !lowered) return {std::nullopt, diags.render(sources), {}};
+    if (write) return {check::JsProgramCheck{}, {}, check::exportFunctions(*source, *lowered)};
+    return {check::compareWithSource(*source, *lowered), {}, {}};
 }
 
 }  // namespace
 
 int dispatchCheckSourceArgs(int argc, char** argv) {
     std::vector<std::string> paths;
-    std::string only;
+    std::string only, to;
     bool all = false, folder = false;
     size_t atLeast = 0;
     for (int i = 2; i < argc; ++i) {
@@ -58,6 +62,8 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
             all = true;
         } else if (arg == "--fn" && i + 1 < argc) {
             only = argv[++i];
+        } else if (arg == "--export" && i + 1 < argc) {
+            to = argv[++i];
         } else if (arg == "--at-least" && i + 1 < argc) {
             atLeast = std::strtoull(argv[++i], nullptr, 10);
         } else if (arg.starts_with("-")) {
@@ -73,20 +79,31 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
         }
     }
     if (paths.empty()) {
-        std::fputs("usage: bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>]\n", stderr);
+        std::fputs("usage: bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>] [--export <file>]\n", stderr);
         return 1;
     }
     std::sort(paths.begin(), paths.end());
     std::vector<Checked> checked(paths.size());
     std::atomic<size_t> next{0};
     const auto work = [&] {
-        for (size_t i; (i = next++) < paths.size();) checked[i] = checkOne(paths[i]);
+        for (size_t i; (i = next++) < paths.size();) checked[i] = checkOne(paths[i], !to.empty());
     };
     std::vector<std::thread> others;
     const size_t threads = std::min<size_t>({paths.size(), 8, std::max(1u, std::thread::hardware_concurrency() / 4)});
     for (size_t t = 1; t < threads; ++t) others.emplace_back(work);
     work();
     for (std::thread& t : others) t.join();
+
+    if (!to.empty()) {
+        std::ofstream out(to, std::ios::binary);
+        for (size_t i = 0; i < paths.size(); ++i) {
+            if (checked[i].functions) out << "; " << paths[i] << "\n" << checked[i].written;
+            else if (!folder) std::fputs(checked[i].refused.c_str(), stderr);
+        }
+        out.flush();
+        if (!out) std::fprintf(stderr, "error: cannot write '%s'\n", to.c_str());
+        return out ? 0 : 1;
+    }
 
     size_t count[4] = {}, functions = 0, refused = 0;
     std::map<std::string, size_t> reasons;

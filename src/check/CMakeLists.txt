@@ -53,6 +53,7 @@ bronze_add_module(check
         prove_il_mir_equiv.cpp
         js_compare.cpp
         js_compare_steps.cpp
+        js_export.cpp
         js_facts.cpp
         js_loops_back.cpp
         js_state.cpp
