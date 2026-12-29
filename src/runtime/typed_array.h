@@ -237,6 +237,14 @@ struct TypedArrayHeader {
     // buffer's current byteLength by every resize — rather than a count?
     bool isTracking() const noexcept { return constructedLength == kAutoLength; }
 
+    // 10.4.5.15 IsTypedArrayFixedLength: a shared buffer only grows, which
+    // takes no element from a view of a length of its own.
+    bool isFixedLength() const noexcept {
+        if (isTracking()) return false;
+        const auto* buf = buffer.asObject<const ArrayBufferHeader>();
+        return !buf->isResizable() || buf->isShared();
+    }
+
     ElementKind elementKind() const noexcept { return static_cast<ElementKind>(kind); }
     uint32_t bytesPerElement() const noexcept { return elementKindBytes(elementKind()); }
     uint32_t byteLength() const noexcept { return length * bytesPerElement(); }

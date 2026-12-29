@@ -359,7 +359,14 @@ bool Lowerer::lowerTryCatch(const ast::TryStmt* tryStmt, il::Function& ilFn) {
             bound.push_back(tryStmt->catchName);
         }
     }
-    enterScope(tryStmt->catchBody, ilFn, bound);
+    // A pattern may hold code of its own, which sees the parameter's names and
+    // not the block's (14.15.2 steps 2 to 8).
+    const bool ownScope = tryStmt->catchPattern != nullptr;
+    if (ownScope) {
+        enterScope({}, ilFn, bound);
+    } else {
+        enterScope(tryStmt->catchBody, ilFn, bound);
+    }
 
     bool bindOk = true;
     if (tryStmt->hasCatchParam) {
@@ -383,9 +390,11 @@ bool Lowerer::lowerTryCatch(const ast::TryStmt* tryStmt, il::Function& ilFn) {
 
     bool catchOk = bindOk;
     if (catchOk) {
+        if (ownScope) enterScope(tryStmt->catchBody, ilFn);
         std::vector<const ast::Stmt*> catchStmts;
         for (const auto& s : tryStmt->catchBody) catchStmts.push_back(s.get());
         catchOk = lowerStmtList(catchStmts, ilFn);
+        if (ownScope) exitScope();
     }
     exitScope();
     if (!catchOk) return false;

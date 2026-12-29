@@ -302,7 +302,8 @@ void Realm::initGlobalObject(Value customGlobal) {
     } else {
         Rooted<Value> glob{Value::fromObject(
             ObjectHeader::create(runtime::rtHeap(), runtime::rtArena(),
-                                 runtime::rtRootShapeForPrototype(Value::fromNull())))};
+                                 runtime::rtRootShapeForPrototype(
+                                     runtime::rtPlainObjectShape()->prototypeValue())))};
         glob.get().asObject<HeapObjectHeader>()->flags = BRONZE_ABI_OBJ_FLAGS_PLAIN;
         globalObject_ = glob.get();
     }

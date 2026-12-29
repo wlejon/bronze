@@ -316,6 +316,14 @@ bool Lowerer::leaveFunction(const Leaving& leaving, std::optional<Value> val, il
     if (!runCleanups(0, leaving, val, ilFn)) return false;
     if (currentBlockIsTerminated(ilFn)) return true;
     const ast::ReturnStmt* retStmt = leaving.ret;
+    // What a derived constructor returns is looked at when its body is over
+    // (10.2.2 steps 10 to 12): no `catch` around the `return` sees the error.
+    struct HandlerRestore {
+        il::BlockId& handler;
+        il::BlockId saved;
+        ~HandlerRestore() { handler = saved; }
+    } restore{currentHandler_, currentHandler_};
+    if (retStmt && derivedCtorThis_ && currentHandler_ != il::kNoBlock) openBlockUnderHandler(il::kNoBlock, ilFn);
     if (!retStmt) {
         il::Instruction ret;
         ret.op = il::Op::Ret;

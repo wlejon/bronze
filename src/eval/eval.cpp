@@ -941,7 +941,7 @@ Value evalFunction(runtime::DynamicFunctionKind kind, std::span<const Value> arg
         if (last) {
             body = std::move(text);
         } else {
-            if (!params.empty()) params += ", ";
+            if (!params.empty()) params += ",";
             params += text;
         }
     }
@@ -952,7 +952,7 @@ Value evalFunction(std::span<const std::string> params, std::string_view body,
                    runtime::DynamicFunctionKind kind) {
     std::string paramList;
     for (size_t i = 0; i < params.size(); ++i) {
-        if (i > 0) paramList += ", ";
+        if (i > 0) paramList += ",";
         paramList += params[i];
     }
     return evalFunctionSource(functionPrefix(kind), paramList, body);

@@ -579,7 +579,9 @@ template <typename Loop>
 std::optional<Lowerer::Value> Lowerer::lowerLoopSubject(const Loop& loop, const ast::Expr& subject,
                                                         il::Function& ilFn) {
     std::vector<std::string> dead;
-    if (loop.isConst || loop.isLet) {
+    bool lexical = loop.isConst || loop.isLet;
+    if constexpr (requires { loop.isUsing; }) lexical = lexical || loop.isUsing || loop.isAwaitUsing;
+    if (lexical) {
         const std::vector<std::string> names =
             loop.pattern ? ast::patternBoundNames(*loop.pattern) : std::vector<std::string>{loop.name};
         const std::unordered_set<std::string> used = ast::getReferencedNames(subject);

@@ -10,11 +10,12 @@ namespace bronze::runtime {
 // coroutine frame (runtime/coro.h).
 namespace AsyncGeneratorSlot {
 enum : uint32_t {
-    State = 0,
-    Frame = 1,
-    Queue = 2,
-    CurrentPromise = 3,
-    kCount = 4,
+    Brand = 0,  // `true`, as a generator's
+    State = 1,
+    Frame = 2,
+    Function = 3,  // as a generator's
+    Queue = 4,
+    kCount = 5,
 };
 }
 
@@ -22,7 +23,7 @@ enum class AsyncGeneratorState : uint32_t {
     SuspendedStart = 0,
     SuspendedYield = 1,
     Executing = 2,
-    AwaitingReturn = 3,
+    DrainingQueue = 3,
     Completed = 4,
 };
 

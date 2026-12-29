@@ -29,6 +29,7 @@
 #include "runtime/selfhost.h"
 #include "runtime/gc.h"
 #include "runtime/integrity.h"
+#include "runtime/generator.h"
 #include "runtime/iterator.h"
 #include "runtime/map.h"
 #include "runtime/namespace.h"
@@ -182,6 +183,7 @@ void rtEnsureFunctionPrototype(Rooted<Value>& fnVal) {
     fn->instance_shape = rtInstanceRootShapeForPrototype(fn->prototype, rtInstanceInlineSlots(fn));
     if (!generator) rtInstallPrototypeConstructor(fnVal);
     rtShapeCellsNoteShape(fnVal.get().asObject<FunctionHeader>()->instance_shape);
+    if (generator) rtLinkFirstGenerator(fnVal);
 }
 
 void rtEnsureFunctionProperties(Rooted<Value>& fnVal) {
@@ -339,6 +341,11 @@ uint64_t throwSuperNotConstructor(Value base) {
 // filled, or the object it built of its own, on the receiver's prototype
 // (native_base.h).
 Value constructNativeOn(Rooted<Value>& base, Rooted<Value>& self, uint32_t argc, const uint64_t* argv) {
+    // 20.4.1.1 step 1, 21.2.1.1 step 1: these two are called, never constructed.
+    if (rtIsSymbolConstructor(base.get()) || rtIsBigIntConstructor(base.get())) {
+        return rtThrowTypeError(std::string(rtIsSymbolConstructor(base.get()) ? "Symbol" : "BigInt") +
+                                " is not a constructor");
+    }
     Value result = Value::fromUndefined();
     if (!rtConstructValueBuiltin(base.get(), argc, argv, result)) {
         result = base.get().asObject<FunctionHeader>()->call(

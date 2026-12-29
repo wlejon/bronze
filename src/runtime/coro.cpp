@@ -11,11 +11,16 @@
 
 #include "abi/bronze_abi.h"
 #include "runtime/async_generator.h"
+#include "runtime/builtin_object.h"
+#include "runtime/env.h"
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
+#include "runtime/fn.h"
 #include "runtime/generator.h"
 #include "runtime/iterator.h"
 #include "runtime/promise.h"
+#include "runtime/object.h"
+#include "runtime/rt_builtins.h"
 #include "runtime/rt_roots.h"
 #include "runtime/rt_state.h"
 
@@ -80,6 +85,68 @@ uint64_t awaitRejected(uint64_t env, uint64_t, uint32_t argc, const uint64_t* ar
 
 }  // namespace
 
+namespace {
+
+// The record a generator closure was made in: the function, and the first
+// generator it made (lower_closure.cpp). A top-level function has none.
+EnvHeader* recordOf(Value fn) {
+    const Value env = fn.asObject<FunctionHeader>()->env_record;
+    if (!env.isObject() || env.asObject<HeapObjectHeader>()->flags != EnvHeader::kFlags) return nullptr;
+    auto* record = env.asObject<EnvHeader>();
+    const bool own = record->slotCount() == 2 && Value(record->slotsData()[0]).rawBits() == fn.rawBits();
+    return own ? record : nullptr;
+}
+
+// At the shape of the function's instances. The object may have properties of
+// its own by now.
+void takePrototypeOf(Rooted<Value>& gen, Rooted<Value>& fn) {
+    rtEnsureFunctionPrototype(fn);
+    const auto* header = fn.get().asObject<FunctionHeader>();
+    if (!header->prototype.isObject()) return;
+    auto* object = gen.get().asObject<ObjectHeader>();
+    if (object->shape == object->shape->root && header->instance_shape &&
+        header->instance_shape->inline_slots == object->shape->inline_slots) {
+        object->shape = header->instance_shape;
+        return;
+    }
+    Rooted<Value> proto{header->prototype};
+    rtObjectSetPrototypeOfOrdinary(gen, proto);
+}
+
+}  // namespace
+
+bool rtGeneratorAwaitsPrototype(Value v) noexcept {
+    const auto* object = v.asObject<ObjectHeader>();
+    if (object->internalSlotCount() <= GeneratorSlot::Function) return false;
+    if (!rtIsIteratorObject(v, IteratorProto::Generator) && !rtIsIteratorObject(v, IteratorProto::AsyncGenerator)) {
+        return false;
+    }
+    return object->internalSlot(GeneratorSlot::Function).isObject();
+}
+
+void rtGeneratorTakePrototype(Rooted<Value>& gen) {
+    Rooted<Value> fn{gen.get().asObject<ObjectHeader>()->internalSlot(GeneratorSlot::Function)};
+    rtEnsureFunctionPrototype(fn);
+    // Not made where the program had assigned another first.
+    gen.get().asObject<ObjectHeader>()->setInternalSlot(GeneratorSlot::Function, Value::fromUndefined());
+}
+
+void rtLinkFirstGenerator(Rooted<Value>& fn) {
+    EnvHeader* record = recordOf(fn.get());
+    if (!record) return;
+    Rooted<Value> gen{Value(record->slotsData()[1])};
+    if (!gen.get().isObject()) return;
+    bronze_env_set(Value::fromObject(record).rawBits(), 0, 1, Value::fromUndefined().rawBits());
+    if (!rtGeneratorAwaitsPrototype(gen.get())) return;
+    gen.get().asObject<ObjectHeader>()->setInternalSlot(GeneratorSlot::Function, Value::fromUndefined());
+    // One given another prototype since keeps it.
+    const Shape* root = gen.get().asObject<ObjectHeader>()->shape->root;
+    const Value intrinsic = rtIteratorPrototype(fn.get().asObject<FunctionHeader>()->isAsyncFunction()
+                                                    ? IteratorProto::AsyncGenerator
+                                                    : IteratorProto::Generator);
+    if (root && root->prototype.rawBits() == intrinsic.rawBits()) takePrototypeOf(gen, fn);
+}
+
 CoroStep rtCoroResume(Rooted<Value>& frame, uint32_t mode, Rooted<Value>& sent,
                       Rooted<Value>& out) {
     // The body reads the sent value through this cell's address, right after
@@ -132,6 +199,26 @@ uint64_t bronze_coro_start(uint32_t kind, uint64_t frameAddr) {
         default: break;
     }
     bronze::fatal("internal: coro.start with an unknown coroutine kind");
+}
+
+// 10.1.13 OrdinaryCreateFromConstructor, once the arguments are bound: the
+// object inherits from the function's `prototype`, or from the intrinsic where
+// that is no object. A closure's first one waits (generator.h).
+uint64_t bronze_generator_adopt(uint64_t genBits, uint64_t fnBits) {
+    using namespace bronze;
+    using namespace bronze::runtime;
+    Rooted<Value> gen{Value(genBits)};
+    Rooted<Value> fn{Value(fnBits)};
+    const auto* header = fn.get().asObject<FunctionHeader>();
+    if (!header->prototype.isObject() && !header->prototype_assigned) {
+        if (EnvHeader* record = recordOf(fn.get()); record && !Value(record->slotsData()[1]).isObject()) {
+            gen.get().asObject<ObjectHeader>()->setInternalSlot(GeneratorSlot::Function, fn.get());
+            bronze_env_set(Value::fromObject(record).rawBits(), 0, 1, gen.get().rawBits());
+            return gen.get().rawBits();
+        }
+    }
+    takePrototypeOf(gen, fn);
+    return gen.get().rawBits();
 }
 
 }  // extern "C"

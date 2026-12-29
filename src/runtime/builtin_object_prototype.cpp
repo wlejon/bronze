@@ -10,6 +10,7 @@
 #include "runtime/exception.h"
 #include "runtime/fatal.h"
 #include "runtime/fn.h"
+#include "runtime/generator.h"
 #include "runtime/heap.h"
 #include "runtime/integrity.h"
 #include "runtime/namespace.h"
@@ -114,6 +115,11 @@ bool rtShapelessPrototypeOf(Value obj, Value& out) {
 // off it.
 uint64_t objectGetPrototypeOf(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     if (argc >= 1 && isPlainObject(Value(argv[0]))) {
+        if (rtGeneratorAwaitsPrototype(Value(argv[0]))) {
+            Rooted<Value> gen{Value(argv[0])};
+            rtGeneratorTakePrototype(gen);
+            return gen.get().asObject<ObjectHeader>()->shape->prototypeValue().rawBits();
+        }
         Shape* shape = Value(argv[0]).asObject<ObjectHeader>()->shape;
         const Value proto = shape ? shape->prototypeValue() : Value::fromUndefined();
         if (proto.isObject() || proto.isNull()) return proto.rawBits();
@@ -345,7 +351,7 @@ extern "C" uint64_t bronze_get_prototype_of(uint64_t objBits) {
     const Value obj(objBits);
     if (obj.isObject()) {
         const uint16_t kind = obj.asObject<HeapObjectHeader>()->flags;
-        if (kind == HeapKind::Plain) {
+        if (kind == HeapKind::Plain && !runtime::rtGeneratorAwaitsPrototype(obj)) {
             if (const Shape* shape = obj.asObject<ObjectHeader>()->shape) {
                 const Value proto = shape->prototypeValue();
                 if (proto.isObject() || proto.isNull()) return proto.rawBits();

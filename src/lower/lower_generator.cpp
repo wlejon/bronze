@@ -147,7 +147,8 @@ bool Lowerer::lowerCoroutineReturn(const ast::ReturnStmt* retStmt, il::Function&
         if (!lowered) return false;
         value = *lowered;
     } else {
-        value = Value{emitConstUndefined(ilFn), il::Type::Dynamic};
+        // Nothing to await (14.10.1), in an async generator too.
+        return leaveFunction(Leaving{}, Value{emitConstUndefined(ilFn), il::Type::Dynamic}, ilFn);
     }
     return emitCoroutineReturn(value, ilFn);
 }
@@ -184,6 +185,12 @@ std::optional<Lowerer::Value> Lowerer::lowerYield(const ast::YieldExpr& yield,
 //     %r = coro.start <kind> @<name>.body(<every parameter>)
 //     ret %r
 //
+// A generator object inherits from what the function's `prototype` is once its
+// arguments are bound (15.5.3 step 3), so a generator's stub also hands the
+// object to `bronze_generator_adopt` with the function: a top-level function is
+// read by its index, a closure from the first slot of the record made for it
+// (lower_closure.cpp).
+//
 // The body takes the parameters the function was called with, hidden ones
 // included, so everything the prologue reads is where it was.
 void Lowerer::splitCoroutineBody(il::Function& ilFn, int32_t kind) {
@@ -193,6 +200,10 @@ void Lowerer::splitCoroutineBody(il::Function& ilFn, int32_t kind) {
     body.returnType = il::Type::Dynamic;
     body.isEntryPoint = false;
     body.isExported = false;
+    const bool isAsync = kind == BRONZE_ABI_CORO_ASYNC;
+    const uint32_t adopt = isAsync ? 0
+                                   : registerExternalFunction("bronze_generator_adopt", il::Type::Dynamic,
+                                                              {il::Type::Dynamic, il::Type::Dynamic});
     const auto bodyIndex = static_cast<uint32_t>(ilModule_.functions.size());
 
     ilFn.blocks.clear();
@@ -209,6 +220,30 @@ void Lowerer::splitCoroutineBody(il::Function& ilFn, int32_t kind) {
     start.immI32 = kind;
     for (uint32_t i = 0; i < ilFn.params.size(); ++i) start.operands.push_back(i);
     ilFn.blocks[0].instructions.push_back(start);
+
+    if (!isAsync) {
+        il::Instruction self;
+        self.type = il::Type::Dynamic;
+        self.result = ilFn.valueCount++;
+        if (ilFn.needsEnv) {
+            self.op = il::Op::EnvGet;
+            self.operands = {0};
+            self.envDepth = 0;
+            self.envIndex = 0;
+        } else {
+            self.op = il::Op::FunctionRef;
+            self.calleeIndex = functionIndices_.at(ilFn.name);
+        }
+        ilFn.blocks[0].instructions.push_back(self);
+        il::Instruction link;
+        link.op = il::Op::Call;
+        link.type = il::Type::Dynamic;
+        link.result = ilFn.valueCount++;
+        link.calleeIndex = adopt;
+        link.operands = {start.result, self.result};
+        ilFn.blocks[0].instructions.push_back(link);
+        start.result = link.result;
+    }
 
     il::Instruction ret;
     ret.op = il::Op::Ret;

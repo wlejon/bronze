@@ -219,6 +219,13 @@ uint64_t setIntegrity(Value receiver, IntegrityLevel want, const char* operation
         refuseKind(receiver, operation);
         return Value::fromUndefined().rawBits();
     }
+    // 10.4.5.1 [[PreventExtensions]] of a view whose length can change: false.
+    if (receiver.asObject<HeapObjectHeader>()->flags == TypedArrayHeader::kFlags &&
+        !receiver.asObject<TypedArrayHeader>()->isFixedLength()) {
+        return rtThrowTypeError(std::string("Cannot ") + operation +
+                                " a typed array whose length can change with its buffer")
+            .rawBits();
+    }
     // A typed array's elements have a SPECIFIED answer: 10.4.5.3
     // [[DefineOwnProperty]] refuses any descriptor that asks an
     // integer-indexed element to stop being configurable or writable, so

@@ -70,8 +70,13 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     // an ordinary capture: the body resolves `fact` through the environment
     // chain like any other free name, one hop further out than its own record.
     //
-    // Built only where the body (or a parameter default, which is code of this
-    // function that the body does not contain) actually mentions the name. The
+    // A generator has such a record whatever its body mentions: its stub finds
+    // the function there, for the prototype of the object it makes, and the
+    // runtime keeps that function's first generator in a second slot
+    // (coro.cpp, bronze_generator_adopt).
+    //
+    // Built otherwise only where the body (or a parameter default, which is code of
+    // this function that the body does not contain) actually mentions the name. The
     // binding is unobservable otherwise, and paying a record per evaluation for
     // it would change the IL of every `function f() {}` in the program.
     //
@@ -82,21 +87,27 @@ std::optional<Lowerer::Value> Lowerer::lowerClosure(const ast::Node& site,
     // enclosing function's first slot out of the record and got the closure.
     const il::ValueId outerEnvValue = currentEnvValue_;
     il::ValueId nfeEnv = il::kNoValue;
-    if (bindsOwnName && !isArrow && !declaredName.empty()) {
-        auto referenced = ast::getReferencedNames(body);
-        for (auto& name : ast::getParamReferencedNames(params)) {
-            referenced.insert(std::move(name));
+    {
+        std::string slot = isGenerator ? "%generator" : "";
+        if (bindsOwnName && !isArrow && !declaredName.empty()) {
+            auto referenced = ast::getReferencedNames(body);
+            for (auto& name : ast::getParamReferencedNames(params)) {
+                referenced.insert(std::move(name));
+            }
+            if (referenced.contains(declaredName)) slot = declaredName;
         }
-        if (referenced.contains(declaredName)) {
-            nfeEnv = emitEnvCreate(1, ilFn);
+        if (!slot.empty()) {
+            const uint32_t slots = isGenerator ? 2 : 1;
+            nfeEnv = emitEnvCreate(slots, ilFn);
             EnvScopeInfo info;
-            info.slotOf[declaredName] = 0;
-            info.slotNames = {declaredName};
-            info.slotIsLexical.assign(1, false);
-            info.slotIsDefiniteInit.assign(1, false);
+            info.slotOf[slot] = 0;
+            info.slotNames = {slot};
+            if (isGenerator) info.slotNames.push_back("%first");
+            info.slotIsLexical.assign(slots, false);
+            info.slotIsDefiniteInit.assign(slots, false);
             // The whole point of the record: 15.2.5 step 3 is
             // CreateImmutableBinding, so an inner `fact = x` stores nothing.
-            info.slotImmutable.assign(1, SlotImmutability::Silent);
+            info.slotImmutable.assign(slots, SlotImmutability::Silent);
             info.envValue = nfeEnv;
             envScopes_.push_back(std::move(info));
             currentEnvValue_ = nfeEnv;

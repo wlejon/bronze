@@ -556,6 +556,10 @@ static uint64_t reflectPreventExtensions(uint64_t, uint64_t, uint32_t argc,
         const bool ok = rtProxyPreventExtensions(self.get());
         return Value::fromBool(ok).rawBits();
     }
+    if (self.get().asObject<HeapObjectHeader>()->flags == HeapKind::TypedArray &&
+        !self.get().asObject<TypedArrayHeader>()->isFixedLength()) {
+        return Value::fromBool(false).rawBits();
+    }
     // Every other kind the member handles answers true or raises — 10.1.4.1
     // has no false — so the member's own answer is the boolean.
     const uint64_t call[1] = {self.get().rawBits()};

@@ -304,6 +304,12 @@ bool rtIsIteratorObject(Value v, IteratorProto kind) {
     if (hdr->flags != BRONZE_ABI_OBJ_FLAGS_PLAIN) return false;
     auto* obj = reinterpret_cast<ObjectHeader*>(hdr);
     if (obj->internalSlotCount() != kInternalSlots[static_cast<uint32_t>(kind)]) return false;
+    // A generator inherits from its function's `prototype`, whatever that is.
+    if (kind == IteratorProto::Generator || kind == IteratorProto::AsyncGenerator) {
+        static_assert(uint32_t{GeneratorSlot::Brand} == uint32_t{AsyncGeneratorSlot::Brand} &&
+                      uint32_t{GeneratorSlot::Function} == uint32_t{AsyncGeneratorSlot::Function});
+        return obj->internalSlot(GeneratorSlot::Brand).rawBits() == Value::fromBool(true).rawBits();
+    }
     const Shape* root = obj->shape ? obj->shape->root : nullptr;
     return root && root->prototype.rawBits() == rtIteratorPrototype(kind).rawBits();
 }

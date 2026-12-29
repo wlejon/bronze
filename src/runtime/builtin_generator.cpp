@@ -159,7 +159,9 @@ struct GenIterCacheEntry {
     bool returnOk = false;
 };
 
-thread_local GenIterCacheEntry g_genIterCache[8];
+// By shape, and each generator function has one of its own.
+constexpr size_t kGenIterCacheSize = 64;
+thread_local GenIterCacheEntry g_genIterCache[kGenIterCacheSize];
 
 bool lookupInheritedNative(const ObjectHeader* start, PropertyKey pk, NativeFunctionCode& outCode) {
     if (!start->shape || !start->shape->readCacheable()) return false;
@@ -195,7 +197,7 @@ const GenIterCacheEntry* lookupGeneratorIterCache(Value v) noexcept {
     const Shape* shape = obj->shape;
     if (!shape || !shape->readCacheable()) return nullptr;
     const uint64_t epoch = protoMutationEpoch();
-    GenIterCacheEntry& entry = g_genIterCache[(reinterpret_cast<uintptr_t>(shape) >> 4) & 7u];
+    GenIterCacheEntry& entry = g_genIterCache[(reinterpret_cast<uintptr_t>(shape) >> 4) & (kGenIterCacheSize - 1)];
     if (entry.shape == shape && entry.epoch == epoch) return &entry;
 
     NativeFunctionCode iterCode = nullptr;
@@ -245,6 +247,7 @@ void rtInstallGeneratorPrototype(Rooted<Value>& proto) {
 // binding leaves the call, and the generator object is never handed out.
 Value rtCreateGeneratorObject(Rooted<Value>& frame) {
     Rooted<Value> gen{rtNewIteratorObject(IteratorProto::Generator)};
+    writeSlot(gen, GeneratorSlot::Brand, Value::fromBool(true));
     gen.get().asObject<ObjectHeader>()->setInternalSlot(
         GeneratorSlot::State, Value::fromDouble(GeneratorState::Executing));
     gen.get().asObject<ObjectHeader>()->setInternalSlot(GeneratorSlot::Frame, frame.get());

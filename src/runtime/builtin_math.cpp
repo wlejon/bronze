@@ -297,7 +297,10 @@ uint64_t mathSumPrecise(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv)
     bool allMinusZero = true;
     int64_t countPosInf = 0;
     int64_t countNegInf = 0;
+    // Shewchuk's non-overlapping parts of the sum, smallest first; `big` counts
+    // whole 2^1024s apart from them, where one would leave the range on the way.
     std::vector<double> partials;
+    double big = 0;
 
     while (bronze_iter_step(rec.get().rawBits())) {
         Rooted<Value> item{Value(bronze_iter_value(rec.get().rawBits()))};
@@ -322,6 +325,13 @@ uint64_t mathSumPrecise(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv)
                 double y = partials[j];
                 if (std::abs(x) < std::abs(y)) std::swap(x, y);
                 double hi = x + y;
+                if (std::isinf(hi)) {
+                    const double sign = hi > 0 ? 1.0 : -1.0;
+                    big += sign;
+                    x = (x - sign * 0x1p1023) - sign * 0x1p1023;
+                    if (std::abs(x) < std::abs(y)) std::swap(x, y);
+                    hi = x + y;
+                }
                 double lo = y - (hi - x);
                 x = hi;
                 if (lo != 0.0) {
@@ -343,18 +353,49 @@ uint64_t mathSumPrecise(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv)
     if (countNegInf > 0) {
         return Value::fromDouble(-std::numeric_limits<double>::infinity()).rawBits();
     }
-    if (partials.empty()) {
+    if (partials.empty() && big == 0) {
         return Value::fromDouble(allMinusZero ? -0.0 : 0.0).rawBits();
     }
 
-    double sum = 0.0;
-    for (double p : partials) {
-        sum += p;
+    const auto twoSum = [](double x, double y, double& lo) {
+        const double hi = x + y;
+        lo = y - (hi - x);
+        return hi;
+    };
+    // From the largest down, until a part is lost to rounding.
+    auto n = static_cast<int64_t>(partials.size()) - 1;
+    double hi = 0.0, lo = 0.0;
+    if (big != 0) {
+        const double next = n >= 0 ? partials[n] : 0.0;
+        --n;
+        if (std::abs(big) > 1 || big * next > 0) {
+            return Value::fromDouble(big * std::numeric_limits<double>::infinity()).rawBits();
+        }
+        // 2^1024 less something, which may be in range again: at half the size.
+        hi = twoSum(big * 0x1p1023, next / 2, lo);
+        lo *= 2;
+        if (std::isinf(2 * hi)) {
+            // Half a unit below 2^1024 rounds to infinity, unless what is left
+            // takes it further from there.
+            const bool below = lo == big * -0x1p970 && n >= 0 && partials[n] * big < 0;
+            return Value::fromDouble(big * (below ? std::numeric_limits<double>::max()
+                                                  : std::numeric_limits<double>::infinity()))
+                .rawBits();
+        }
+        if (lo != 0) partials[++n] = lo;
+        lo = 0;
+        hi *= 2;
     }
-    if (sum == 0.0 && !allMinusZero) {
-        sum = 0.0;
+    while (n >= 0 && lo == 0.0) {
+        hi = twoSum(hi, partials[n], lo);
+        --n;
     }
-    return Value::fromDouble(sum).rawBits();
+    // The rest of the parts break a tie.
+    if (n >= 0 && ((lo > 0 && partials[n] > 0) || (lo < 0 && partials[n] < 0))) {
+        const double y = lo * 2, x = hi + y;
+        if (y == x - hi) hi = x;
+    }
+    return Value::fromDouble(hi == 0.0 ? 0.0 : hi).rawBits();
 }
 
 using MathFn = NativeMethod;

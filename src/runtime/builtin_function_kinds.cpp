@@ -159,7 +159,12 @@ void ensureKind(uint32_t slot) {
         Rooted<Value> protoKey{rtMakeString("prototype")};
         proto.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), protoKey, instanceProto,
                                                       /*ic=*/nullptr, /*enumerable=*/false,
-                                                      /*defineOwn=*/true);
+                                                      /*defineOwn=*/true, /*receiver=*/nullptr,
+                                                      /*refused=*/nullptr, /*writable=*/false);
+        // 27.5.1.1, 27.6.1.1: which has it for its `constructor`.
+        instanceProto.get().asObject<ObjectHeader>()->setProp(
+            rtHeap(), rtArena(), ctorKey, proto, /*ic=*/nullptr, /*enumerable=*/false,
+            /*defineOwn=*/true, /*receiver=*/nullptr, /*refused=*/nullptr, /*writable=*/false);
     }
     rtDefineToStringTag(proto, name);
     // Re-read through the local roots: every write above can collect, and the

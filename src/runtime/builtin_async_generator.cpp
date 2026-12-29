@@ -67,24 +67,102 @@ void queuePopFront(Rooted<Value>& queue) {
     arr->length--;
 }
 
-Value iterResult(Rooted<Value>& value, bool done) { return rtCreateIterResult(value, done); }
+void setDone(Rooted<Value>& gen) { setState(gen, static_cast<uint32_t>(AsyncGeneratorState::Completed)); }
 
-void asyncGeneratorResumeNext(Rooted<Value>& gen);
+// The mode, the value and the promise of the request at the head of the queue.
+Value requestField(Rooted<Value>& gen, uint32_t field) {
+    Rooted<Value> queue{readSlot(gen, AsyncGeneratorSlot::Queue)};
+    return queuePeek(queue, 0).asObject<ArrayHeader>()->getElem(field);
+}
 
-void processResumeResult(Rooted<Value>& gen, bool done, Rooted<Value>& valueVal);
+uint32_t requestMode(Rooted<Value>& gen) { return static_cast<uint32_t>(requestField(gen, 0).asNumber()); }
 
-// A completed async generator never enters its body again, so it lets go of
-// the frame and everything the frame held.
-void complete(Rooted<Value>& gen) {
-    setState(gen, static_cast<uint32_t>(AsyncGeneratorState::Completed));
+bool hasRequests(Rooted<Value>& gen) {
+    Rooted<Value> queue{readSlot(gen, AsyncGeneratorSlot::Queue)};
+    return queueLength(queue) > 0;
+}
+
+// 27.6.3.4 AsyncGeneratorCompleteStep: the first request leaves the queue with
+// its answer.
+void completeStep(Rooted<Value>& gen, bool threw, Rooted<Value>& value, bool done) {
+    Rooted<Value> promise{requestField(gen, 2)};
+    Rooted<Value> queue{readSlot(gen, AsyncGeneratorSlot::Queue)};
+    queuePopFront(queue);
+    if (threw) {
+        rtRejectPromise(promise, value);
+        return;
+    }
+    Rooted<Value> result{rtCreateIterResult(value, done)};
+    rtResolvePromise(promise, result);
+}
+
+void drainQueue(Rooted<Value>& gen);
+
+uint64_t returnAwaited(Value env, bool threw, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    Rooted<Value> gen{env};
+    Rooted<Value> value{args[0]};
+    completeStep(gen, threw, value, /*done=*/true);
+    drainQueue(gen);
+    return Value::fromUndefined().rawBits();
+}
+
+uint64_t returnFulfilled(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
+    return returnAwaited(Value(env), /*threw=*/false, argc, argv);
+}
+
+uint64_t returnRejected(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
+    return returnAwaited(Value(env), /*threw=*/true, argc, argv);
+}
+
+// 27.6.3.9 AsyncGeneratorAwaitReturn, of the `return` at the head of the queue
+// of a generator whose body is over: its value is awaited. False where there
+// was nothing to wait for, the promise being a broken one.
+bool awaitReturn(Rooted<Value>& gen) {
+    setState(gen, static_cast<uint32_t>(AsyncGeneratorState::DrainingQueue));
+    Rooted<Value> value{requestField(gen, 1)};
+    Rooted<Value> promise{Value::fromUndefined()};
+    Value caught;
+    if (rtTryCatch([&] { promise.set(rtPromiseResolveValue(value)); }, caught)) {
+        Rooted<Value> thrown{caught};
+        completeStep(gen, /*threw=*/true, thrown, /*done=*/true);
+        return false;
+    }
+    Rooted<Value> onFulfilled{rtMakeNativeClosure(returnFulfilled, gen, 1)};
+    Rooted<Value> onRejected{rtMakeNativeClosure(returnRejected, gen, 1)};
+    Rooted<Value> noCapability{Value::fromUndefined()};
+    rtPerformPromiseThen(promise, onFulfilled, onRejected, noCapability);
+    return true;
+}
+
+// 27.6.3.10 AsyncGeneratorDrainQueue: what was asked while the body ran, once
+// it is over.
+void drainQueue(Rooted<Value>& gen) {
+    while (hasRequests(gen)) {
+        const uint32_t mode = requestMode(gen);
+        if (mode == GeneratorResumeMode::Return) {
+            if (awaitReturn(gen)) return;
+            continue;
+        }
+        const bool threw = mode == GeneratorResumeMode::Throw;
+        Rooted<Value> value{threw ? requestField(gen, 1) : Value::fromUndefined()};
+        completeStep(gen, threw, value, /*done=*/true);
+    }
+    setDone(gen);
+}
+
+// The body is over: it never runs again, so the generator lets go of the frame
+// and everything the frame held.
+void bodyEnded(Rooted<Value>& gen, bool threw, Rooted<Value>& value) {
+    setState(gen, static_cast<uint32_t>(AsyncGeneratorState::DrainingQueue));
     writeSlot(gen, AsyncGeneratorSlot::Frame, Value::fromUndefined());
+    completeStep(gen, threw, value, /*done=*/true);
+    drainQueue(gen);
 }
 
 // Runs the body one resumption and hands its completion on: to the request at
 // the head of the queue for a `yield` or the body's end, to the awaited
-// value's subscription for an `await`. A throw out of the body completes the
-// generator and rejects every queued request with it; with no request queued
-// there is nothing to reject, and it propagates.
+// value's subscription for an `await`.
 void resumeBody(Rooted<Value>& gen, uint32_t mode, Rooted<Value>& sent) {
     Rooted<Value> value{sent.get()};
     for (;;) {
@@ -92,155 +170,60 @@ void resumeBody(Rooted<Value>& gen, uint32_t mode, Rooted<Value>& sent) {
         Rooted<Value> out{Value::fromUndefined()};
         CoroStep step;
         Value caught;
-        const bool threw =
-            rtTryCatch([&] { step = rtCoroResume(frame, mode, value, out); }, caught);
-        if (!threw) {
-            if (!step.done && step.kind == BRONZE_ABI_SUSPEND_AWAIT) {
-                // Still executing as far as the queue is concerned: a request
-                // made meanwhile waits its turn.
-                Rooted<Value> thrown{Value::fromUndefined()};
-                if (rtCoroAwait(gen, out, thrown)) return;
-                mode = GeneratorResumeMode::Throw;
-                value.set(thrown.get());
-                continue;
-            }
-            processResumeResult(gen, step.done, out);
+        if (rtTryCatch([&] { step = rtCoroResume(frame, mode, value, out); }, caught)) {
+            Rooted<Value> thrown{caught};
+            return bodyEnded(gen, /*threw=*/true, thrown);
+        }
+        if (step.done) return bodyEnded(gen, /*threw=*/false, out);
+        if (step.kind == BRONZE_ABI_SUSPEND_AWAIT) {
+            // Still executing as far as the queue is concerned: a request
+            // made meanwhile waits its turn.
+            Rooted<Value> thrown{Value::fromUndefined()};
+            if (rtCoroAwait(gen, out, thrown)) return;
+            mode = GeneratorResumeMode::Throw;
+            value.set(thrown.get());
+            continue;
+        }
+        // 27.6.3.8 AsyncGeneratorYield: a request already waiting goes on at once.
+        completeStep(gen, /*threw=*/false, out, /*done=*/false);
+        if (!hasRequests(gen)) {
+            setState(gen, static_cast<uint32_t>(AsyncGeneratorState::SuspendedYield));
             return;
         }
-        Rooted<Value> thrown{caught};
-        Rooted<Value> queue{readSlot(gen, AsyncGeneratorSlot::Queue)};
-        complete(gen);
-        if (queueLength(queue) == 0) rtThrow(thrown.get());
-        Rooted<Value> req{queuePeek(queue, 0)};
-        Rooted<Value> promise{req.get().asObject<ArrayHeader>()->getElem(2)};
-        queuePopFront(queue);
-        rtRejectPromise(promise, thrown);
-        while (queueLength(queue) > 0) {
-            Rooted<Value> nextReq{queuePeek(queue, 0)};
-            queuePopFront(queue);
-            Rooted<Value> p{nextReq.get().asObject<ArrayHeader>()->getElem(2)};
-            rtRejectPromise(p, thrown);
-        }
-        return;
+        mode = requestMode(gen);
+        value.set(requestField(gen, 1));
     }
 }
 
-void processResumeResult(Rooted<Value>& gen, bool done, Rooted<Value>& valueVal) {
-    Rooted<Value> queue{readSlot(gen, AsyncGeneratorSlot::Queue)};
-    if (done) {
-        complete(gen);
-    } else {
-        setState(gen, static_cast<uint32_t>(AsyncGeneratorState::SuspendedYield));
-    }
-    if (queueLength(queue) == 0) return;
-    Rooted<Value> req{queuePeek(queue, 0)};
-    Rooted<Value> promise{req.get().asObject<ArrayHeader>()->getElem(2)};
-    queuePopFront(queue);
-
-    if (done) {
-        Rooted<Value> res{iterResult(valueVal, true)};
-        rtResolvePromise(promise, res);
-        while (queueLength(queue) > 0) {
-            asyncGeneratorResumeNext(gen);
-        }
-    } else {
-        Rooted<Value> res{iterResult(valueVal, false)};
-        rtResolvePromise(promise, res);
-        if (queueLength(queue) > 0) {
-            asyncGeneratorResumeNext(gen);
-        }
-    }
-}
-
-void asyncGeneratorResumeNext(Rooted<Value>& gen) {
-    Rooted<Value> queue{readSlot(gen, AsyncGeneratorSlot::Queue)};
-    if (queueLength(queue) == 0) return;
-    const uint32_t state = stateOf(gen);
-    if (state == static_cast<uint32_t>(AsyncGeneratorState::Executing)) return;
-
-    Rooted<Value> req{queuePeek(queue, 0)};
-    Rooted<Value> modeVal{req.get().asObject<ArrayHeader>()->getElem(0)};
-    Rooted<Value> sent{req.get().asObject<ArrayHeader>()->getElem(1)};
-    Rooted<Value> promise{req.get().asObject<ArrayHeader>()->getElem(2)};
-
-    const uint32_t mode = static_cast<uint32_t>(modeVal.get().asNumber());
-
-    if (state == static_cast<uint32_t>(AsyncGeneratorState::Completed)) {
-        queuePopFront(queue);
-        if (mode == GeneratorResumeMode::Throw) {
-            rtRejectPromise(promise, sent);
-        } else {
-            Rooted<Value> val{mode == GeneratorResumeMode::Return ? sent.get()
-                                                                  : Value::fromUndefined()};
-            Rooted<Value> res{iterResult(val, true)};
-            rtResolvePromise(promise, res);
-        }
-        asyncGeneratorResumeNext(gen);
-        return;
-    }
-
-    if (state == static_cast<uint32_t>(AsyncGeneratorState::SuspendedStart) &&
-        mode != GeneratorResumeMode::Next) {
-        queuePopFront(queue);
-        complete(gen);
-        if (mode == GeneratorResumeMode::Throw) {
-            rtRejectPromise(promise, sent);
-        } else {
-            Rooted<Value> res{iterResult(sent, true)};
-            rtResolvePromise(promise, res);
-        }
-        asyncGeneratorResumeNext(gen);
-        return;
-    }
-
-    setState(gen, static_cast<uint32_t>(AsyncGeneratorState::Executing));
-    writeSlot(gen, AsyncGeneratorSlot::CurrentPromise, promise.get());
-    resumeBody(gen, mode, sent);
-}
-
+// 27.6.1.2 to 27.6.1.4. A receiver that is no async generator is a rejection,
+// never a throw.
 uint64_t enqueueRequest(uint64_t thisBits, uint32_t mode, Rooted<Value>& sent,
                         const char* method) {
     Rooted<Value> self{Value(thisBits)};
+    Rooted<Value> promise{rtNewPromise()};
     if (!rtIsIteratorObject(self.get(), IteratorProto::AsyncGenerator)) {
-        Rooted<Value> promise{rtNewPromise()};
-        Rooted<Value> err{Value::fromString(StringHeader::createFromUTF8(
-            rtHeap(), "AsyncGenerator.prototype." + std::string(method) +
-                          " called on an incompatible receiver"))};
+        Rooted<Value> err{rtNewErrorValue(ErrorKind::TypeError, "AsyncGenerator.prototype." + std::string(method) +
+                                                                    " called on a value that is not an async generator")};
         rtRejectPromise(promise, err);
         return promise.get().rawBits();
     }
 
-    Rooted<Value> promise{rtNewPromise()};
-    const uint32_t state = stateOf(self);
-
-    if (state == static_cast<uint32_t>(AsyncGeneratorState::Completed)) {
+    auto state = static_cast<AsyncGeneratorState>(stateOf(self));
+    if (state == AsyncGeneratorState::SuspendedStart && mode != GeneratorResumeMode::Next) {
+        // The body never runs.
+        writeSlot(self, AsyncGeneratorSlot::Frame, Value::fromUndefined());
+        setDone(self);
+        state = AsyncGeneratorState::Completed;
+    }
+    if (state == AsyncGeneratorState::Completed && mode != GeneratorResumeMode::Return) {
         if (mode == GeneratorResumeMode::Throw) {
             rtRejectPromise(promise, sent);
         } else {
-            Rooted<Value> val{mode == GeneratorResumeMode::Return ? sent.get()
-                                                                  : Value::fromUndefined()};
-            Rooted<Value> res{iterResult(val, true)};
-            rtResolvePromise(promise, res);
+            Rooted<Value> none{Value::fromUndefined()};
+            Rooted<Value> result{rtCreateIterResult(none, true)};
+            rtResolvePromise(promise, result);
         }
         return promise.get().rawBits();
-    }
-
-    if (state == static_cast<uint32_t>(AsyncGeneratorState::SuspendedStart) &&
-        mode != GeneratorResumeMode::Next) {
-        complete(self);
-        if (mode == GeneratorResumeMode::Throw) {
-            rtRejectPromise(promise, sent);
-        } else {
-            Rooted<Value> res{iterResult(sent, true)};
-            rtResolvePromise(promise, res);
-        }
-        return promise.get().rawBits();
-    }
-
-    Rooted<Value> queue{readSlot(self, AsyncGeneratorSlot::Queue)};
-    if (!queue.get().isObject()) {
-        queue = Value(bronze_create_array(0));
-        writeSlot(self, AsyncGeneratorSlot::Queue, queue.get());
     }
 
     Rooted<Value> req{Value(bronze_create_array(3))};
@@ -248,14 +231,16 @@ uint64_t enqueueRequest(uint64_t thisBits, uint32_t mode, Rooted<Value>& sent,
     req.get().asObject<ArrayHeader>()->setElem(rtHeap(), 0, modeRoot);
     req.get().asObject<ArrayHeader>()->setElem(rtHeap(), 1, sent);
     req.get().asObject<ArrayHeader>()->setElem(rtHeap(), 2, promise);
-
+    Rooted<Value> queue{readSlot(self, AsyncGeneratorSlot::Queue)};
     const uint32_t at = queue.get().asObject<ArrayHeader>()->length;
     queue.get().asObject<ArrayHeader>()->setElem(rtHeap(), at, req);
 
-    if (state != static_cast<uint32_t>(AsyncGeneratorState::Executing)) {
-        asyncGeneratorResumeNext(self);
+    if (state == AsyncGeneratorState::Completed) {
+        if (!awaitReturn(self)) drainQueue(self);
+    } else if (state == AsyncGeneratorState::SuspendedStart || state == AsyncGeneratorState::SuspendedYield) {
+        setState(self, static_cast<uint32_t>(AsyncGeneratorState::Executing));
+        resumeBody(self, mode, sent);
     }
-
     return promise.get().rawBits();
 }
 
@@ -308,7 +293,7 @@ Value rtCreateAsyncGeneratorObject(Rooted<Value>& frame) {
     setState(gen, static_cast<uint32_t>(AsyncGeneratorState::Executing));
     writeSlot(gen, AsyncGeneratorSlot::Frame, frame.get());
     writeSlot(gen, AsyncGeneratorSlot::Queue, queue.get());
-    writeSlot(gen, AsyncGeneratorSlot::CurrentPromise, Value::fromUndefined());
+    writeSlot(gen, AsyncGeneratorSlot::Brand, Value::fromBool(true));
     rtCoroAdopt(frame);
     Rooted<Value> undef{Value::fromUndefined()};
     Rooted<Value> out{Value::fromUndefined()};

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "abi/bronze_abi.h"
+#include "ast/assigned.h"
 #include "ast/ast.h"
 #include "ast/clone.h"
 #include "ast/queries.h"
@@ -183,7 +184,13 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     // its body reads is the inner binding, which keeps the class and refuses
     // an assignment. Where nothing assigns to it the two bindings hold the
     // same value, and the methods read the outer one.
-    const bool nameAssigned = !name.empty() && !envScopes_.empty() && [&] {
+    const auto bodyAssigns = [&](const ast::ClassMethod& m) {
+        return (m.fn && ast::getDeeplyReboundNames(m.fn->body).contains(name)) ||
+               (m.init && ast::getDeeplyReboundNames(*m.init).contains(name)) ||
+               (m.keyExpr && ast::getDeeplyReboundNames(*m.keyExpr).contains(name));
+    };
+    const bool nameAssigned = !name.empty() && [&] {
+        if (std::any_of(methods.begin(), methods.end(), bodyAssigns)) return true;
         for (size_t i = envScopes_.size(); i-- > 0;) {
             if (!envScopes_[i].slotOf.contains(name)) continue;
             return envScopes_[i].rebindsKnown && envScopes_[i].deeplyAssigned.contains(name);

@@ -69,6 +69,9 @@
      * and its BRONZE_ABI_CORO_* kind; answers the generator object or the\
      * async function's promise. */ \
     X(bronze_coro_start,          BRONZE_ABI_U64,  (BRONZE_ABI_U32, BRONZE_ABI_U64)) \
+    /* The generator object a call of the function made, now inheriting from the\
+     * function's `prototype`. */ \
+    X(bronze_generator_adopt,     BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_async_iter_open,     BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
     X(bronze_async_iter_next,     BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
     X(bronze_async_iter_close,    BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_BOOL)) \

@@ -18,7 +18,11 @@ namespace bronze::runtime {
 // held as an object reference so the collector traces it through the
 // generator object.
 namespace GeneratorSlot {
-enum : uint32_t { State, Frame, kCount };
+// Brand is `true`: `g.prototype` may be any object, so a generator is told by
+// its slots (rtIsIteratorObject), and no other kind has a boolean in the first.
+// Function: the one whose `prototype` the object is still to inherit from, or
+// undefined (rtGeneratorTakePrototype).
+enum : uint32_t { Brand, State, Frame, Function, kCount };
 }
 
 // [[GeneratorState]] (27.5.1.1). `executing` is the one that exists only while
@@ -47,6 +51,16 @@ void rtInstallGeneratorPrototype(Rooted<Value>& proto);
 // A generator object over `frame`, a body that has bound its arguments and
 // stopped at its START suspension (runtime/coro.cpp).
 Value rtCreateGeneratorObject(Rooted<Value>& frame);
+
+// A closure's FIRST generator does not make the function's `prototype`: many a
+// generator function is made, called once and dropped, and that object with its
+// shapes would be all it leaves behind. Nothing tells the two apart until
+// something asks for that object. When something does, the function's side is
+// rtLinkFirstGenerator (`fn`'s `prototype` has just been made), and the
+// object's is rtGeneratorTakePrototype (its [[GetPrototypeOf]]).
+void rtLinkFirstGenerator(Rooted<Value>& fn);
+bool rtGeneratorAwaitsPrototype(Value v) noexcept;
+void rtGeneratorTakePrototype(Rooted<Value>& gen);
 
 // Fast-path queries and direct resumption helpers for unmodified generator
 // objects walked by `for..of` / spread / destructuring (iterator_records.cpp).

@@ -191,7 +191,10 @@ std::vector<std::string> rtModuleRegistryRunning() {
     std::vector<std::string> out;
     if (Realm* realm = rtCurrentRealm()) {
         for (const ModuleInstance& entry : realm->moduleRegistry()) {
-            if (entry.state == ModuleInstance::State::Running) out.push_back(entry.path);
+            // One whose await was rejected has failed, whoever has asked since.
+            if (Value error; !rtModuleError(entry.path, error) && entry.state == ModuleInstance::State::Running) {
+                out.push_back(entry.path);
+            }
         }
     }
     return out;

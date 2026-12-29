@@ -1,0 +1,23 @@
+true true true
+next true
+next true
+next true
+return true
+return true
+return true
+throw true
+throw true
+throw true
+return broken threw Error true
+return promise {"value":7,"done":true}
+return rejected threw RangeError false
+a {"value":1,"done":false}
+b {"value":"x","done":true}
+c {"done":true}
+d threw Error false
+e threw Error true
+f {"done":true}
+bare end boom! 1 undef 2 3 4
+closing {"value":"cleanup","done":false}
+closed {"value":5,"done":true}
+after {"done":true}
