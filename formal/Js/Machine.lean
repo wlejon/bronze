@@ -34,6 +34,7 @@ inductive Req (V S : Type) where
   | get (record : V) (k : Key) (s empty : S)               -- the binding's value is delivered
   | set (record : V) (k : Key) (v : V) (s empty constant : S)
   | init (record : V) (k : Key) (v : V) (s : S)
+  | blank (record : V) (k : Key) (s : S)                   -- the binding is one that has no value yet
   | ret (v : V)
   | thr (v : V)
   | stuck
@@ -362,6 +363,14 @@ inductive Next (W S : Type) where
   | ends (r : Res Value) (w : State W)
   | hangs                                    -- a step that does not end, or a request that makes no sense
 
+def blankCell {V : Type} (cells : List (Key × Cell V)) (k : Key) : List (Key × Cell V) :=
+  match cells with
+  | [] => []
+  | (k', c) :: rest => if k' = k then (k', { c with value := none }) :: rest else (k', c) :: blankCell rest k
+
+def State.blank {W : Type} (s : State W) (a : Nat) (k : Key) : State W :=
+  { s with records := s.records.modify a fun r => { r with cells := blankCell r.cells k } }
+
 /-- One step of a machine on values, in a state of the program's records and the world -/
 def Machine.run1 {S W : Type} (m : Machine Value S) (h : Host (State W)) (s : S) (w : State W) : Next W S :=
   match m.step s with
@@ -399,6 +408,9 @@ def Machine.run1 {S W : Type} (m : Machine Value S) (h : Host (State W)) (s : S)
   | .init a k v s => match a with
     | .record i => .on s (w.put i k v)
     | _ => .on s w
+  | .blank a k s => match a with
+    | .record i => .on s (w.blank i k)
+    | _ => .hangs
   | .ret v => .ends (.ok v) w
   | .thr v => .ends (.thr v) w
   | .stuck => .hangs

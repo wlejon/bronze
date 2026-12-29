@@ -15,12 +15,18 @@ cd formal && lake build        # checks every proof; needs elan (https://github.
 | `Js/Eval.lean` | the definition: evaluation of a function's body, with environment records and the temporal dead zone |
 | `Js/Machine.lean` | the same as a machine that takes one step at a time, for any kind of value |
 | `Js/Runs.lean`, `Js/JsMachine.lean` | the proof that the machine does what the definition says |
+| `Js/Il.lean` | compiled functions (bronze's IL), and the machine that runs them |
+| `Js/Term.lean`, `Js/Sym.lean` | terms that stand for values: which operations run no code, what is known of a term's type, and conditions |
+| `Js/Carry.lean`, `Js/Same.lean` | the machines do with terms what they do with the values they stand for; equality of syntax and states |
+| `Js/Side.lean`, `Js/Lifted.lean`, `Js/Meets.lean` | a step over terms is a step of every run; two machines that keep meeting end alike |
+| `Js/Check.lean`, `Js/Accept.lean` | the checker, and what it means that it accepts a function |
 
 Covered: literals, names, all operators, assignments, calls and property accesses, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. A function's parameters are names. Not covered: functions inside functions, literals of objects and arrays, destructuring, spread, `for`-`of` and `for`-`in`, classes, generators and async functions.
 
 ## What is proved
 
 - `J.machine_eval`: for every function of this syntax, host, arguments and state of the world, the machine ends with a result exactly when the definition does, and with the same one, in the same state. So where the definition goes on for ever, so does the machine.
+- `accepted`: if the checker (`accept`) accepts a source function and a compiled one, then for every host, `this`, arguments and state of the world, the call as ECMA-262 has it evaluated comes to a result and a state of the world exactly when the compiled function comes to them. The checker is given a table of pairs of states and advice on what to look at next; the theorem holds whatever those are. It is of functions that no scope of the program is around.
 
 No proof uses `sorry` or an axiom of its own; `#print axioms` names Lean's three (`propext`, `Classical.choice`, `Quot.sound`).
 
@@ -28,5 +34,6 @@ No proof uses `sorry` or an axiom of its own; `#print axioms` names Lean's three
 
 - That `Js/Number.lean`, `Js/Value.lean`, `Js/Operation.lean`, `Js/Syntax.lean` and `Js/Eval.lean` say what ECMA-262 does.
 - Objects, properties and calls are a `Host`: any functions of the world there may be. What is proved holds for all of them, and says nothing of what a property read or a call does.
+- That `Js/Il.lean` says what the IL's instructions do, and that a value the IL keeps unboxed is of the type its instruction asks for.
 - `+ - * /` and `**` of Numbers are Lean's `Float`, the processor's and the C library's.
 - Lean's kernel.
