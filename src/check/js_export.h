@@ -6,8 +6,8 @@
 //
 //   (bound <name> ...)        every name that something in the program binds
 //   (module <slots>)          how many slots the module's own record has
-//   (function <index> <maker> <kind> <name> <source> <compiled> (<hint> ...) (<unmade> ...))
-//   (skipped <index> <maker> <kind> <name> <why> (<hint> ...) (<unmade> ...))
+//   (function <index> <maker> <kind> <name> <source> <compiled> (<hint> ...) (<unmade> ...) (<later> ...))
+//   (skipped <index> <maker> <kind> <name> <why> (<hint> ...) (<unmade> ...) (<later> ...))
 //                             where the source has something not written out
 //
 // The index is that of the compiled function, which the source has as
@@ -17,7 +17,10 @@
 // is what js_compare found of a name of a scope around the function: whether it
 // is asked for having a value, whether it is written, and where compiled code
 // has it. An unmade one is a function that compiled code makes no object of:
-// its index, and the block and the instruction before which the source does.
+// its index, and the block and the instruction before which the source does. A
+// later one is a function declared that nothing can have before a later
+// statement (js_later.h): the source is written with it made there, and compiled
+// code, which makes it at once, is at that instruction then.
 //
 // An atom is digits, a word, or text: `'` and its UTF-16 code units, four hex
 // digits each. A Number is `#` and its bits.

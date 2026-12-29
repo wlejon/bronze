@@ -1,3 +1,4 @@
+#include "check/js_later.h"
 #include "check/js_steps_class.h"
 #include "check/js_steps_descriptors.h"
 
@@ -173,8 +174,17 @@ private:
         scope_ = was;
     }
     void statements(const std::vector<ast::StmtPtr>& list) {
+        const auto first = reachedFirstBy(list);
         for (const ast::StmtPtr& s : list) {
             if (!open_) return;  // nothing leads there
+            if (const auto at = first.find(s.get()); at != first.end()) {
+                for (const ast::FunctionDecl* f : at->second) {
+                    Step reaches;
+                    reaches.what = Do::Reaches;
+                    reaches.function = f;
+                    add(std::move(reaches));
+                }
+            }
             statement(*s, {});
         }
     }

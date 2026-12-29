@@ -53,6 +53,9 @@ struct Needs {
     // The functions it makes in the source that compiled code has no object of,
     // and the instruction it was at when the source did.
     std::map<uint32_t, std::pair<il::BlockId, size_t>> unmade;
+    // Of the functions it declares and first speaks of later (js_later.h),
+    // the instructions it was at when it came to that.
+    std::map<uint32_t, std::set<std::pair<il::BlockId, size_t>>> reached;
 };
 
 // What one side comes to when it goes on alone.

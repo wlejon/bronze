@@ -90,6 +90,10 @@ std::optional<Stop> Comparison::sourceStep(State& s) {
         }
         case Do::IsUndefined: return gives(terms_.same(in(s, step, 0), terms_.undefined()));
         case Do::IsNullish: return gives(terms_.isNullish(in(s, step, 0)));
+        case Do::Reaches:
+            if (const auto f = program_.functionOf(step.function)) needs_.reached[*f].insert({s.block, s.instruction});
+            sourceGoesOn(s, step.next);
+            return std::nullopt;
         case Do::Jump: sourceGoesOn(s, step.next); return std::nullopt;
         case Do::Test: {
             const Term c = in(s, step, 0);

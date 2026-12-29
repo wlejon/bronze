@@ -1,6 +1,7 @@
 #include "check/js_export.h"
 
 #include "check/js_comparison.h"
+#include "check/js_later.h"
 #include "check/js_loops_back.h"
 #include "check/js_steps_descriptors.h"
 #include "ast/assigned.h"
@@ -377,8 +378,19 @@ private:
             const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get());
             if (c && !functions_ && !rebound_.contains(c->name)) classes_.insert(c->name);
         }
+        // Of a compiled function, those are made when something can first have them (js_later.h).
+        const auto later = functions_ ? decltype(reachedFirstBy(body)){} : reachedFirstBy(body);
+        std::set<const ast::FunctionDecl*> waiting;
+        for (const auto& [_, fs] : later) waiting.insert(fs.begin(), fs.end());
+        const auto makes = [&](const ast::FunctionDecl& f, const std::string& fn) {
+            const std::string x = name(f.name);
+            return isBody ? "(expr (binary = (name " + x + ") " + fn + ")) " : "(let " + x + " " + fn + ") ";
+        };
         for (const ast::StmtPtr& s : body) {
             const auto* f = dynamic_cast<const ast::FunctionDecl*>(s.get());
+            if (const auto at = later.find(s.get()); at != later.end()) {
+                for (const ast::FunctionDecl* g : at->second) out += makes(*g, madeHere(g, {}));
+            }
             if (!f) {
                 if (const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get())) {
                     out += (classes_.contains(c->name) ? "(let-class " : "(let ") + text(c->name) + " " + classOf(*c, c->name, c->superClass.get(), c->superName, c->homeSuffix, c->methods, c->name) + ") ";
@@ -390,8 +402,8 @@ private:
             if (!isBody && !strict_) throw NotWritten{"a function in a block of code that is not strict"};
             const std::string fn = functions_ ? made(f->params, f->body, f->strict, "normal", f->name, false, f->isAsync, f->isGenerator)
                                               : madeHere(f, {});
-            const std::string x = name(f->name);
-            first += isBody ? "(var " + x + " none) (expr (binary = (name " + x + ") " + fn + ")) " : "(let " + x + " " + fn + ") ";
+            if (isBody) first += "(var " + name(f->name) + " none) ";
+            if (!waiting.contains(f)) first += makes(*f, fn);
         }
         classes_ = around;
         return "(" + first + out + ")";
@@ -869,16 +881,23 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
     for (uint32_t index = 0; index < lowered.functions.size(); ++index) {
         if (!needs[index]) continue;
         const il::Function& fn = lowered.functions[index];
-        std::string unmade = "(";
+        std::string unmade = "(", later = "(";
+        const il::Function& runs_ = startedBy(fn) ? lowered.functions.at(*startedBy(fn)) : fn;
+        const auto spot = [](uint32_t made, const Spot& at) {
+            return "(" + std::to_string(made) + " " + std::to_string(at.first) + " " + std::to_string(at.second) + ")";
+        };
         for (const auto& [made, at] : needs[index]->unmade) {
-            unmade += "(" + std::to_string(made) + " " + std::to_string(at.first) + " " + std::to_string(at.second) + ")";
+            if (!needs[index]->reached.contains(made)) unmade += spot(made, at);
+        }
+        for (const auto& [made, found] : needs[index]->reached) {
+            if (const auto at = spotOf(runs_, made, found)) (needs[index]->unmade.contains(made) ? unmade : later) += spot(made, *at);
         }
         const ast::Node* node = fn.isEntryPoint ? nullptr : program.nodeOf(index);
         const std::optional<bool> extends = classExtends(node);
         const std::string head = std::to_string(index) + " " + (fn.isEntryPoint ? "top" : maker[index]) + " " +
                                  (!extends ? "plain " : *extends ? "extending " : "class ") +
                                  text(fn.isEntryPoint ? "the top level" : fn.displayName.empty() ? fn.name : fn.displayName);
-        const std::string tail = "\n " + outside(*needs[index]) + "\n " + unmade + "))\n";
+        const std::string tail = "\n " + outside(*needs[index]) + "\n " + unmade + ")\n " + later + "))\n";
         const std::optional<uint32_t> body = fn.isEntryPoint ? std::nullopt : startedBy(fn);
         const std::string ofBody = body ? std::to_string(*body) + " " + std::to_string(index) + " plain " + text((fn.displayName.empty() ? fn.name : fn.displayName) + ", its body") : "";
         try {
@@ -913,7 +932,7 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
                 if (!body) throw NotWritten{"a generator or an async function without a body of its own"};
                 const std::string of = !js.isGenerator ? "async " : js.isAsync ? "async-generator " : "generator ";
                 const std::string starts = "\n (starts " + of + (writes.givenThis() ? "this " : "none ") + std::to_string(writes.givenArguments() ? 1 + counted.value_or(js.params->size()) : js.params->size()) + " " + std::to_string(*body) +
-                                           ")\n " + compiled(lowered, fn) + "\n " + outside(*needs[index]) + "\n ())\n";
+                                           ")\n " + compiled(lowered, fn) + "\n " + outside(*needs[index]) + "\n () ())\n";
                 const std::string runs = "\n (coroutine " + of + its + ")\n " + compiled(lowered, lowered.functions.at(*body)) + tail;
                 out += "(function " + head + starts + "(function " + ofBody + runs;
                 continue;

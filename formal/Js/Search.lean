@@ -270,6 +270,11 @@ def second (j : Join) : T → T
   | .app2 o a b => .app2 o (second j a) (second j b)
 
 def joinFacts (j : Join) (e c : Conf) : List Fact :=
+  -- What is `true` in one of them and only known to be so in the other
+  (j.pairs.toList.zipIdx.filterMap fun ((t, u), i) => match t, u with
+    | .val (.bool b), _ | _, .val (.bool b) =>
+      if known e.K e.facts (.truthy t) = some b && known c.K c.facts (.truthy u) = some b then some (.truthy (.sym i), b) else none
+    | _, _ => none) ++
   e.facts.flatMap fun (q, b) =>
     let all : List (Cond T) := match q with
       | .truthy a => (candidates j a).map fun a => .truthy a
@@ -418,18 +423,24 @@ structure Seek where
   table : Array Row
   todo : List Nat
   left : Nat              -- how many steps more it may take
+  fine : Bool := false    -- whether pairs in which compiled code has other Booleans are kept apart, but at the start of a loop
 
 abbrev F := ExceptT String (StateM Seek)
 
 /-- What is thrown when a loop turned out to be more general: what was found from what it was before is of no use. -/
 def again : String := "again"
 
+/-- Whether they have the same Booleans, where both have one that is known -/
+def alike (e c : Conf) : Bool := ((iTerms e.b.state).zip (iTerms c.b.state)).toList.all fun
+  | (.val (.bool a), .val (.bool b)) => a == b
+  | _ => true
+
 def meet (at_ : Places) (c : Conf) : F Unit := do
   let s ← get
   let head (b : Nat) : Bool := at_.heads.getD b false
   let key := keyOf c
   let places := (Array.range s.table.size).filter fun i => match s.table[i]? with
-    | some e => i ≠ 0 && e.block == c.b.state.block && decide (e.key = key)
+    | some e => i ≠ 0 && e.block == c.b.state.block && decide (e.key = key) && (!s.fine || head e.block || alike e.conf c)
     | none => false
   for i in places do
     let some e := s.table[i]? | continue
@@ -570,11 +581,11 @@ structure Found where
   policy : Policy
   fuel : Nat
 
-def search (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around) (merge : Bool) (steps : Nat) : Except String Found :=
+def search (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around) (merge : Bool) (steps : Nat) (fine : Bool := false) : Except String Found :=
   let at_ := placesOf il
   let c := beginning f il s
   let first : Row := { key := keyOf c, block := 0, conf := c }
-  match (fill spec f.strict il at_ merge).run { table := #[first], todo := [0], left := steps } with
+  match (fill spec f.strict il at_ merge).run { table := #[first], todo := [0], left := steps, fine } with
   | (.ok (), s) => .ok ⟨s.table.map (·.conf), policy f.strict il at_ merge s.table, 10000000⟩
   | (.error why, _) => .error why
 
@@ -582,9 +593,12 @@ def search (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around) (
 def shownSame (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around) : Except String Unit := do
   let tries := match search spec f il s false 4000 with
     | .ok t => .ok t
-    | .error first => match search spec f il s true 1000000 with
+    | .error first =>
+      if first ≠ "too many ways through it" then .error first else match search spec f il s true 1000000 with
       | .ok t => .ok t
-      | .error why => .error (if first = "too many ways through it" then why else first)
+      | .error why => match search spec f il s true 200000 true with
+        | .ok t => .ok t
+        | .error _ => .error why
   let t ← tries
   if accept spec f il s t.table t.policy t.fuel then .ok () else .error "the table that was found is not accepted"
 

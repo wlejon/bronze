@@ -133,6 +133,7 @@ structure One where
   code : R Code
   hints : List Hint
   unmade : List (Nat × Nat × Nat)  -- the functions it makes that compiled code has no object of, and the block and the instruction they are made before
+  later : List (Nat × Nat × Nat)   -- those declared that nothing can have before a later statement, and where the source, as it is written, makes them
   first : List Nat                 -- the functions it makes before it does anything else: those of its declarations
 
 /-- The functions that a body begins with making -/
@@ -165,29 +166,31 @@ structure Program where
   /-- Of each function, those it makes that are in a slot of a record that only this has -/
   kept : Std.HashMap Nat (List Nat) := {}
 
-def one (maker : Sx) (kind : String) (source compiled : Sx) (why : Option Str) (name : Str) (hints unmade : List Sx) : R One := do
+def one (maker : Sx) (kind : String) (source compiled : Sx) (why : Option Str) (name : Str) (hints unmade later : List Sx) : R One := do
   let from_ ← match maker with
     | .nat n => .ok (some n)
     | .word _ => .ok none
     | _ => .error "a maker of another kind"
-  let unmade ← unmade.mapM fun
+  let spot : Sx → R (Nat × Nat × Nat)
     | .list [.nat g, .nat b, .nat i] => .ok (g, b, i)
-    | _ => .error "a function that is not made, of another kind"
+    | _ => .error "a function made elsewhere, of another kind"
+  let unmade ← unmade.mapM spot
+  let later ← later.mapM spot
   let top := match maker with
     | .word "top" => true
     | _ => false
   let hints ← hints.mapM hint
   let extending : Option Bool := if kind = "plain" then none else some (kind == "extending")
   match why with
-  | some why => return ⟨name.shown, top, from_, extending, .error why.shown, none, .error why.shown, hints, unmade, []⟩
-  | none => return ⟨name.shown, top, from_, extending, function source, if hasPatterns source then some (function (closingPatterns source)) else none, code compiled, hints, unmade, firstMade source⟩
+  | some why => return ⟨name.shown, top, from_, extending, .error why.shown, none, .error why.shown, hints, unmade, later, []⟩
+  | none => return ⟨name.shown, top, from_, extending, function source, if hasPatterns source then some (function (closingPatterns source)) else none, code compiled, hints, unmade, later, firstMade source⟩
 
 def Program.add (p : Program) : Sx → R Program
   | .list [.word "module", .nat n] => .ok { p with slots := n }
-  | .list [.word "function", .nat i, maker, .word kind, .text name, source, compiled, .list hints, .list unmade] =>
-    return { p with ones := p.ones.insert i (← one maker kind source compiled none name hints unmade) }
-  | .list [.word "skipped", .nat i, maker, .word kind, .text name, .text why, .list hints, .list unmade] =>
-    return { p with ones := p.ones.insert i (← one maker kind (.word "") (.word "") (some why) name hints unmade) }
+  | .list [.word "function", .nat i, maker, .word kind, .text name, source, compiled, .list hints, .list unmade, .list later] =>
+    return { p with ones := p.ones.insert i (← one maker kind source compiled none name hints unmade later) }
+  | .list [.word "skipped", .nat i, maker, .word kind, .text name, .text why, .list hints, .list unmade, .list later] =>
+    return { p with ones := p.ones.insert i (← one maker kind (.word "") (.word "") (some why) name hints unmade later) }
   | _ => .error "a form that is none"
 
 /-- With what each function keeps, of those that it makes, for calls by their names -/
@@ -640,11 +643,25 @@ partial def With.scopeOf (w : With) (g : Nat) (deep : Nat := 0) : List Il.Ins ×
           | _ => none
     inner.getD ([.const w.free' .undef], w.free')
 
-/-- What there is before an instruction besides: the functions made there that compiled code has no object of -/
-def With.before (w : With) (code : List Raw) (block i : Nat) : List Il.Ins :=
+/-- The instructions that make a function which is made later here: what makes it, and what keeps it in its scope -/
+def With.moved (w : With) (g : Nat) : List Raw := match w.code.all.find? fun r => r.op = "create.func" && r.slot = g with
+  | some r => r :: (w.code.all.filter fun q => q.op = "env.set" && (q.args.drop 1).head? = r.result).take 1
+  | none => []
+
+def With.isMoved (w : With) (r : Raw) : Bool :=
+  (r.op = "create.func" && w.one.later.any (·.1 = r.slot)) ||
+  (r.op = "env.set" && w.one.later.any fun (g, _) => match w.moved g with
+    | [_, q] => q.args = r.args && q.slot = r.slot && q.depth = r.depth
+    | _ => false)
+
+/-- What there is before an instruction besides: the functions made there that compiled code has no object of, or that it made before -/
+def With.before (w : With) (code : List Raw) (block i : Nat) : R (List Il.Ins) := do
   let order (g : Nat) : Nat := (w.one.first.idxOf? g).getD w.one.first.length
-  (w.one.unmade.mergeSort fun x y => order x.1 ≤ order y.1).flatMap fun (g, b, at_) =>
-    if b ≠ block then [] else
+  let all := (w.one.unmade.map (·, false)) ++ w.one.later.map (·, true)
+  let all := all.mergeSort fun (x, _) (y, _) => order x.1 < order y.1 || (order x.1 = order y.1 && x.1 ≤ y.1)
+  return (← all.mapM fun ((g, b, at_), made) => do
+    if b ≠ block then return [] else
+    if made then return ← if at_ = i then (w.moved g).flatMapM (ins w) else return []
     let (is, e) := w.scopeOf g
     -- A declaration's function is made before anything is done: as soon as there is the scope it is made in, and those declared before it are made.
     let from_ := match is with
@@ -652,7 +669,7 @@ def With.before (w : With) (code : List Raw) (block i : Nat) : List Il.Ins :=
       | _ => e
     let waitsFor (r : Raw) : Bool := r.result = some from_ || r.result = some w.own || (r.op = "create.func" && order r.slot < order g)
     let at_ := if w.one.first.contains g then at_ - ((code.take at_).reverse.takeWhile (!waitsFor ·)).length else at_
-    if at_ = i then is ++ w.makes w.held g e else []
+    return if at_ = i then is ++ w.makes w.held g e else []).flatten
 
 /-- Whether something new is given to nothing before the call of a method. bronze has the look-up of the method and the call in one
 instruction, and makes what the call is given before that; here it is made between the two. Nothing can tell, as nothing has it before. -/
@@ -688,7 +705,8 @@ def With.block (w : With) (k : Nat) (start : List Il.Ins) (b : RawBlock) : R Il.
   let rec go (i : Nat) (out : Array Il.Ins) (waiting : List Il.Ins) (found : List (Nat × Nat)) : List Raw → R (Array Il.Ins × Il.Last)
     | [] => .ok (out, .none)
     | r :: rest => do
-      let out := out ++ (w.before b.code k i).toArray
+      let out := out ++ (← w.before b.code k i).toArray
+      if w.isMoved r then return ← go (i + 1) out waiting found rest
       match ← last w.free r with
       | some (more, l) => match rest with
         | [] => return (out ++ more.toArray, l)

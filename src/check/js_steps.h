@@ -32,6 +32,7 @@ enum class Do : uint8_t {
     CopyRecord,   // out = a record with the bindings and values of in[0], within what in[0] is within
     Initialize,   // the binding `text` of the record in[0] = in[1]
     Closure,      // out = a function object of `function`, its scope in[0]
+    Reaches,      // nothing: the declared `function` can first be had by what follows (js_later.h)
     Test,         // goes to `next` if in[0] is true, a Boolean, and else to `other`
     IsUndefined,  // out = whether in[0] is undefined
     IsNullish,    // out = whether in[0] is undefined or null
