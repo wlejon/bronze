@@ -676,7 +676,7 @@ private:
     std::optional<Value> countedArguments(const ast::Expr& object, const il::Function& ilFn) const;
     void emitArgumentsIsCountBranch(Value args, il::BlockId onCount, il::BlockId onList, il::Function& ilFn);
     Value lazyArgumentsList(Value args, il::Function& ilFn);
-    std::optional<Value> lowerForwardedApply(Value recv, const ast::Expr& thisExpr, Value args,
+    std::optional<Value> lowerForwardedApply(Value recv, Value thisBoxed, Value args,
                                              const il::Instruction& site, il::Function& ilFn);
     std::optional<Value> emitIndexRead(const ast::IndexAccess& idxAccess, Value objBoxed,
                                        il::Function& ilFn);

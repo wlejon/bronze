@@ -245,7 +245,8 @@ std::optional<Lowerer::Value> Lowerer::lowerDefinePropertiesLiteral(
             values.push_back(Value{emitConstUndefined(ilFn), il::Type::Dynamic});
             continue;
         }
-        auto v = lowerExpr(*valueExpr, ilFn);
+        // An anonymous function in the literal is named by its key, "value".
+        auto v = lowerNamedEvaluation(*valueExpr, "value", ilFn);
         if (!v) return std::nullopt;
         values.push_back(boxValueIfNeeded(*v, ilFn));
     }

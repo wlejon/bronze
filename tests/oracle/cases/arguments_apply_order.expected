@@ -1,0 +1,16 @@
+read
+this
+call this 0
+read
+this
+call this 2
+read
+this
+call this 20
+3
+late
+TypeError
+TypeError
+evaluated
+TypeError
+RangeError

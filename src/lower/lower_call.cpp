@@ -331,14 +331,6 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
         inst.type = il::Type::Dynamic;
         inst.result = callRes;
 
-        // `f.apply(t, arguments)` in a counted function: the values
-        // the parameters arrived with, when the wrapper passed the count.
-        if (!spreadArgs && mem->property == "apply" && call->args.size() == 2 &&
-            ilFn.params.size() - ilFn.firstSourceParam() <= 16) {
-            if (const std::optional<Value> args = countedArguments(*call->args[1], ilFn)) {
-                return lowerForwardedApply(thisArgVal, *call->args[0], *args, inst, ilFn);
-            }
-        }
         const size_t readBlock = currentBlockIdx_;
         const size_t readIndex = ilFn.blocks[readBlock].instructions.size();
         const size_t blocksBefore = ilFn.blocks.size();
@@ -361,6 +353,23 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
             if (blind) insts.erase(insts.begin() + static_cast<std::ptrdiff_t>(readIndex));
             return !blind;
         };
+        // `f.apply(t, arguments)` in a counted function: the values the
+        // parameters arrived with, when the wrapper passed the count.
+        if (!spreadArgs && mem->property == "apply" && call->args.size() == 2 &&
+            ilFn.params.size() - ilFn.firstSourceParam() <= 16) {
+            if (const std::optional<Value> args = countedArguments(*call->args[1], ilFn)) {
+                const auto applied = lowerExpr(*call->args[0], ilFn);
+                if (!applied) return std::nullopt;
+                const Value to = boxValueIfNeeded(*applied, ilFn);
+                if (!callsWhatWasRead()) return lowerForwardedApply(thisArgVal, to, *args, inst, ilFn);
+                inst.op = il::Op::DynamicCall;
+                inst.operands = {method, thisArgVal.id, to.id, lazyArgumentsList(*args, ilFn).id};
+                inst.keyIndex = 0;
+                inst.icIndex = 0;
+                emitInst(ilFn, inst);
+                return Value{callRes, il::Type::Dynamic};
+            }
+        }
         bool split = false;
         if (spreadArgs) {
             auto argsArr = lowerListToArray(call->args, ilFn);
@@ -453,11 +462,8 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
 // values the parameters arrived with, and where it is the list, the method
 // call. `site` is the method call's instruction as far as it was made (its
 // key, site, span and result).
-std::optional<Lowerer::Value> Lowerer::lowerForwardedApply(Value recv, const ast::Expr& thisExpr, Value args,
+std::optional<Lowerer::Value> Lowerer::lowerForwardedApply(Value recv, Value thisBoxed, Value args,
                                                           const il::Instruction& site, il::Function& ilFn) {
-    auto thisVal = lowerExpr(thisExpr, ilFn);
-    if (!thisVal) return std::nullopt;
-    const Value thisBoxed = boxValueIfNeeded(*thisVal, ilFn);
     const il::BlockId bCount = createBlock(ilFn);
     const il::BlockId bList = createBlock(ilFn);
     const il::BlockId bJoin = createBlock(ilFn);

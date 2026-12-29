@@ -1,0 +1,9 @@
+plain "value" false false false
+arrow "value" false true false
+cls "value" false false false
+own "mine" false false false
+inside "value" false false false
+comma "" false false false
+several "value" true false false
+more "itself" false false false
+target value TypeError target a b TypeError a b c TypeError b,a true true undefined
