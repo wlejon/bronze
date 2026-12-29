@@ -6,6 +6,7 @@
 // ahead of time must be the program compileScript would have run, so both
 // read their inputs, key them and lower them through exactly these functions.
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -109,6 +110,21 @@ void installSnippetCompiler();
 // `import()` as a program runs (import_call.cpp), and the program it is asked in.
 Value answerImport(Value specifier, const std::string& referrerUrl, const std::string& attributeType);
 void noteImportingProgram(const EvalOptions& options);
+
+// Calls `then` in a job when `promise` settles, with its value or its reason.
+using Settled = std::function<void(Value, bool rejected)>;
+void whenSettled(Value promise, Settled then);
+
+// Evaluates a program in the steps of `plan` (module_steps.cpp). `run` compiles
+// and runs the program with the options of one step; `done` is called once,
+// before this returns where nothing waits, with the program's value or what it
+// threw. The other is the program's result as evalFile gives it.
+using StepRunner = std::function<embed::CallResult(const EvalOptions&)>;
+void evaluateInSteps(const EvalOptions& options, modules::EvaluationPlan plan, StepRunner run, Settled done);
+embed::CallResult evaluateInSteps(const EvalOptions& options, modules::EvaluationPlan plan, StepRunner run);
+
+// What the realm's module registry knows the program by.
+inline const std::string& unitOf(const EvalOptions& options) { return options.part ? options.part->unit : options.filename; }
 
 // What a program that awaits at its top level is worth, given its `promise`: a
 // promise of its last statement's value, which it leaves in the global

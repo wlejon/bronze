@@ -234,6 +234,8 @@ void applyModuleRegistry(const EvalOptions& options, modules::ModuleOptions& mod
     modOpts.publishEntry = options.publishEntry;  // a page's module FILE entry
     modOpts.importsAtRun = options.importsAtRun;
     modOpts.madeByImport = options.madeByImport;
+    modOpts.plan = options.plan;
+    modOpts.part = options.part;
     if (!options.externalModules.empty() || options.externalModulesCaptured) {
         modOpts.externalModules = options.externalModules;
         modOpts.runningModules = options.runningModules;
@@ -343,6 +345,10 @@ cache::Digest programKey(std::string_view processMaterial, const EvalOptions& op
     std::sort(externals.begin(), externals.end());
     for (const auto& ext : externals) k.field(ext);
     for (const auto& running : modOpts.runningModules) k.field("running:" + running);
+    if (modOpts.part) {
+        for (const auto& own : modOpts.part->modules) k.field("part:" + own);
+        k.field((modOpts.part->entry ? "part+entry:" : "part:") + modOpts.part->unit);
+    }
     k.field(modOpts.importsAtRun ? (modOpts.madeByImport ? "imports-at-run+made" : "imports-at-run") : "imports-in");
     k.part("host globals");
     k.field("|globals");

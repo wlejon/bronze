@@ -3,6 +3,7 @@ bronze_add_module(eval
         eval.cpp
         eval_front.cpp
         import_call.cpp
+        module_steps.cpp
         classic_script.cpp
         script_scope.cpp
         aot_module.cpp

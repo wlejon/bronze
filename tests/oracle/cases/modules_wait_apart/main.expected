@@ -1,0 +1,25 @@
+1 slow starts
+2 quick
+3 slow ends
+4 on slow
+5 main slow quick on slow data
+6 wait left
+7 shared
+8 left fulfilled data,token
+9 right fulfilled data,token
+10 one instance true true
+11 ring two
+12 ring one 2
+13 ring one fulfilled one
+14 ring two fulfilled both,two
+15 later
+16 asker 42
+17 asks fulfilled asked
+18 waits first
+19 stops rejected now
+20 reached by its own import
+21 after the throw fulfilled reached
+22 fails late rejected late
+23 beside
+24 beside it fulfilled beside
+25 end

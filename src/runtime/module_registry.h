@@ -50,6 +50,13 @@ void rtModulePublish(const std::string& path, Value ns);
 void rtModuleBegin(const std::string& path, Value ns, const std::string& unit);
 void rtModuleRan(const std::string& path);
 void rtModuleUnitFailed(const std::string& unit, Value error);
+// Before any of them: the program `unit` will evaluate the module, and `end` is
+// the promise of when it has. Then, for one it has not begun: that a module it
+// imports threw `error` (false where it has been begun, or is not claimed); and
+// that none of those will be evaluated after all.
+void rtModuleClaim(const std::string& path, const std::string& unit, Value end);
+bool rtModuleClaimFailed(const std::string& path, Value error);
+void rtModuleReleaseUnit(const std::string& unit);
 // Whether the module's evaluation threw, and what.
 bool rtModuleError(const std::string& path, Value& error);
 
@@ -65,7 +72,7 @@ bool rtModuleLookup(const std::string& path, Value& out);
 bool rtModuleHasRun(const std::string& path);
 
 // The program `unit` awaits at its top level: `promise` is its end. And that
-// promise for a module still running, undefined for any other.
+// promise for a module that has not run yet, undefined for any other.
 void rtModuleUnitWaits(const std::string& unit, Value promise);
 Value rtModuleCompletion(const std::string& path);
 

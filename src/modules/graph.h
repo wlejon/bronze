@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -123,7 +124,20 @@ struct Graph {
     std::string unit;
     // Some file has an `import()` that the run will answer.
     bool importsAtRun = false;
+    // `ModuleOptions::part`.
+    std::optional<EvaluationPart> part;
 };
+
+// The modules a file's imports and re-exports name, in source order. (An
+// `import()` is evaluated by itself.)
+std::vector<uint16_t> importedModules(const ModuleFile& file);
+
+// By module id: the modules that have been evaluated when its statements have
+// run. Itself, or for the last of a cycle of imports the whole cycle.
+std::vector<std::vector<uint16_t>> evaluatedAfter(const Graph& graph);
+
+// `ModuleOptions::plan`. False, and no steps, where the program is one.
+bool planEvaluation(const Graph& graph, EvaluationPlan& plan);
 
 // Reads, lexes and parses the entry and everything it reaches. False on a
 // diagnosed error, which includes an unresolvable specifier.

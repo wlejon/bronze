@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -136,6 +137,30 @@ bool dependenciesUnchanged(const DependencyLog& log, const std::vector<ModuleRoo
 std::string packResolutions(const DependencyLog& log);
 bool unpackResolutions(std::string_view bytes, DependencyLog& log);
 
+// How a graph is evaluated in which a module awaits at its top level and others
+// come after it (ECMA-262 16.2.1.6.1.3): those that import it wait for it, and
+// the rest do not. Each step is a program of its own, and nothing else runs
+// between its modules.
+struct EvaluationStep {
+    std::vector<std::string> modules;  // by path, the entry apart
+    std::vector<std::string> data;     // JSON, text and byte modules, likewise
+    bool entry = false;
+    std::vector<size_t> needs;          // the steps it imports from
+    std::vector<size_t> after;          // those of them it has to wait for
+    std::vector<std::string> waitsFor;  // and the modules other programs are still evaluating
+};
+struct EvaluationPlan {
+    std::vector<EvaluationStep> steps;  // in the order they start; none: the graph is one program
+    std::string entryPath;              // what the entry is published as, "" for not at all
+    std::map<std::string, std::vector<std::string>> imports;  // by path: the modules each imports
+};
+// The step a program evaluates, of the graph it is compiled with.
+struct EvaluationPart {
+    std::vector<std::string> modules;
+    bool entry = false;
+    std::string unit;  // what the realm's module registry knows the program by
+};
+
 struct ModuleOptions {
     std::vector<ModuleRoot> moduleRoots;
     std::string importMapPath;
@@ -184,6 +209,11 @@ struct ModuleOptions {
     // its modules, unless it is itself the program an `import()` made.
     bool importsAtRun = false;
     bool madeByImport = false;
+    // Set: where the graph has to be evaluated in steps, they go here and there
+    // is no program (loadProgram answers null, with nothing diagnosed).
+    EvaluationPlan* plan = nullptr;
+    // Set: the program is this step of the graph alone.
+    std::optional<EvaluationPart> part;
     // Publish the ENTRY as well (with `publishModules`). The entry is normally
     // the program being run, not an instance anyone imports — a driver script
     // run twice must run twice. A host's `<script type="module" src=x.js>` is

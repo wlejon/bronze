@@ -109,6 +109,12 @@ std::string packNativeBuildJob(const NativeBuildJob& job) {
     putStr(out, o.evalCode.value_or(""));
     putStrs(out, o.externalModules);
     putStrs(out, o.runningModules);
+    putU32(out, o.part ? 1 : 0);
+    if (o.part) {
+        putStrs(out, o.part->modules);
+        putU32(out, o.part->entry ? 1 : 0);
+        putStr(out, o.part->unit);
+    }
     putStrs(out, o.extraModuleExtensions);
     const modules::CompileSettings& s = o.settings;
     putStr(out, s.tsconfigPath);
@@ -166,6 +172,12 @@ bool unpackNativeBuildJob(std::string_view bytes, NativeBuildJob& job) {
     o.externalModules = strs(c);
     o.runningModules = strs(c);
     o.externalModulesCaptured = true;
+    if (flag()) {
+        o.part.emplace();
+        o.part->modules = strs(c);
+        o.part->entry = flag();
+        o.part->unit = str();
+    }
     o.extraModuleExtensions = strs(c);
     modules::CompileSettings& s = o.settings;
     s.tsconfigPath = str();

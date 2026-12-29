@@ -844,7 +844,7 @@ embed::CallResult runCompiled(std::unique_ptr<CompiledScript> script, const Eval
 
 embed::CallResult runCompiledScript(std::unique_ptr<CompiledScript> script, const EvalOptions& options) {
     embed::CallResult result = runCompiled(std::move(script), options);
-    if (result.thrown && options.moduleRegistry) runtime::rtModuleUnitFailed(options.filename, result.value);
+    if (result.thrown && options.moduleRegistry) runtime::rtModuleUnitFailed(detail::unitOf(options), result.value);
     return result;
 }
 
@@ -917,6 +917,15 @@ embed::CallResult evalScript(std::string_view source, const EvalOptions& options
 }
 
 embed::CallResult evalFile(const std::string& filePath, const EvalOptions& options) {
+    if (options.importsAtRun && options.moduleRegistry && !options.part && !options.plan) {
+        modules::EvaluationPlan plan;
+        EvalOptions planning = options;
+        planning.plan = &plan;
+        auto script = compileFile(filePath, planning);
+        if (plan.steps.empty()) return runCompiledScript(std::move(script), options);
+        return detail::evaluateInSteps(options, std::move(plan),
+                                       [filePath](const EvalOptions& step) { return evalFile(filePath, step); });
+    }
     auto script = compileFile(filePath, options);
     return runCompiledScript(std::move(script), options);
 }

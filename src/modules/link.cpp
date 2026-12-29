@@ -293,6 +293,30 @@ bool Linker::synthesizeRan(uint16_t id, std::vector<ast::StmtPtr>& out) {
     return emitSynthesized(graph_.modules[id]->displayName + " (module registry ran)", src, {}, out);
 }
 
+std::vector<bool> Linker::partOf(const EvaluationPart& part) const {
+    std::vector<bool> own(graph_.modules.size()), reached(graph_.modules.size());
+    std::vector<uint16_t> next;
+    for (const uint16_t id : graph_.evaluationOrder) {
+        const ModuleFile& file = *graph_.modules[id];
+        own[id] = !file.isExternal && (id == 0 ? part.entry : std::ranges::find(part.modules, file.displayName) != part.modules.end());
+        if (own[id]) next.push_back(id);
+    }
+    while (!next.empty()) {
+        const uint16_t id = next.back();
+        next.pop_back();
+        if (reached[id]) continue;
+        reached[id] = true;
+        for (const uint16_t dep : importedModules(*graph_.modules[id])) next.push_back(dep);
+    }
+    // Of what its modules import, the program binds what has been evaluated.
+    for (const uint16_t id : graph_.evaluationOrder) {
+        const ModuleFile& file = *graph_.modules[id];
+        const bool isThere = (file.isExternal && !file.isRunning) || (file.commonjs && file.commonjs->published);
+        if (reached[id] && isThere) own[id] = true;
+    }
+    return own;
+}
+
 // An `import()` of a module the graph holds, as the rename meets it (graph.h
 // `DynamicImportRewrite`). What it returns is already in canonical names: the
 // rename has walked the specifier and will not walk the replacement.
@@ -659,7 +683,12 @@ bool Linker::run(ast::Module& out) {
     // module bodies, and graph-wide function hoisting comes free, because
     // `lower()` lifts every top-level FunctionDecl out of the statement list
     // before it lowers any body.
+    const auto published = [&](uint16_t id) { return graph_.publishModules && (id != 0 || graph_.publishEntry); };
+    const std::vector<std::vector<uint16_t>> evaluated =
+        graph_.publishModules ? evaluatedAfter(graph_) : std::vector<std::vector<uint16_t>>(graph_.modules.size());
+    const std::vector<bool> part = graph_.part ? partOf(*graph_.part) : std::vector<bool>(graph_.modules.size(), true);
     for (const uint16_t id : graph_.evaluationOrder) {
+        if (!part[id]) continue;
         ModuleFile& file = *graph_.modules[id];
         // An EXTERNAL module's instance already exists: its exports are bound
         // from the realm's registry and its statements are not merged, so the
@@ -714,14 +743,16 @@ bool Linker::run(ast::Module& out) {
         // binds it, and marked when they have. The entry (id 0) only when the
         // host said it is a module file (`publishEntry`): otherwise it is the
         // program being run, not an instance another unit imports.
-        const bool publish = graph_.publishModules && (id != 0 || graph_.publishEntry);
+        const bool publish = published(id);
         if (publish && !file.commonjs && !synthesizePublish(id, out.body)) return false;
         for (auto& stmt : file.ast->body) {
             if (ast::exactAs<const ast::ImportDecl*>(stmt.get())) continue;
             if (ast::exactAs<const ast::ExportNamesDecl*>(stmt.get())) continue;
             out.body.push_back(std::move(stmt));
         }
-        if (publish && !file.commonjs && !synthesizeRan(id, out.body)) return false;
+        for (const uint16_t member : evaluated[id]) {
+            if (published(member) && !graph_.modules[member]->commonjs && !synthesizeRan(member, out.body)) return false;
+        }
         // A CommonJS file's exports are what running it left.
         if (publish && file.commonjs && !file.commonjs->published) {
             const bool ran = file.commonjs->evaluated;

@@ -111,6 +111,11 @@ struct EvalOptions {
     // installDefaultDynamicHooks installs, which `madeByImport` is for.
     bool importsAtRun = false;
     bool madeByImport = false;
+    // Where the program's modules wait for each other: the steps to evaluate
+    // them in, and one of those (modules::ModuleOptions). evalFile and
+    // `import()` set them.
+    modules::EvaluationPlan* plan = nullptr;
+    std::optional<modules::EvaluationPart> part = {};
     // Compile once for every thread that runs the same program. A tiered
     // program's writable module data is per thread (bronze_module_instance),
     // so one compiled program can run on any number of threads, each run

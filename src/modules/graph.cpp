@@ -830,6 +830,21 @@ void publishAsAsked(Graph& graph, const ModuleOptions& options) {
     graph.publishEntry &= graph.importsAtRun && hasImportOrExport(*graph.modules[0]->ast);
 }
 
+// The loaded graph as a program, or the plan of its steps (ModuleOptions::plan).
+std::unique_ptr<ast::Module> linked(Graph& graph, SourceSet& sources, DiagnosticSink& diags,
+                                    const ModuleOptions& options) {
+    const bool inSteps = options.plan && planEvaluation(graph, *options.plan);
+    if (inSteps && options.publishEntry && hasImportOrExport(*graph.modules[0]->ast)) {
+        options.plan->entryPath = graph.modules[0]->displayName;
+    }
+    auto merged = std::make_unique<ast::Module>();
+    merged->name = graph.modules[0]->displayName;
+    // In steps too: what does not link is said before anything runs.
+    const bool links = linkGraph(graph, sources, diags, *merged);
+    if (!links && options.plan) *options.plan = {};
+    return links && !inSteps ? std::move(merged) : nullptr;
+}
+
 }  // namespace
 
 bool loadGraph(const std::string& entryPath, SourceSet& sources, DiagnosticSink& diags,
@@ -854,7 +869,8 @@ bool loadGraph(const std::string& entryPath, SourceSet& sources, DiagnosticSink&
         return false;
     }
     uint16_t entryId = 0;
-    out.unit = entryPath;
+    out.part = effectiveOptions.part;
+    out.unit = out.part ? out.part->unit : entryPath;
     out.publishModules = effectiveOptions.publishModules;
     out.publishEntry = effectiveOptions.publishModules && effectiveOptions.publishEntry;
     if (effectiveOptions.dependencyLog) {
@@ -874,11 +890,7 @@ std::unique_ptr<ast::Module> loadProgram(const std::string& entryPath, SourceSet
                                          const ModuleOptions& options) {
     Graph graph;
     if (!loadGraph(entryPath, sources, diags, graph, options)) return nullptr;
-
-    auto merged = std::make_unique<ast::Module>();
-    merged->name = graph.modules[0]->displayName;
-    if (!linkGraph(graph, sources, diags, *merged)) return nullptr;
-    return merged;
+    return linked(graph, sources, diags, options);
 }
 
 bool loadGraphSource(const std::string& code, const std::string& entryPath,
@@ -896,7 +908,8 @@ bool loadGraphSource(const std::string& code, const std::string& entryPath,
     const std::string dispName = entryPath.empty() ? "<eval>" : entryPath;
     std::filesystem::path entry(dispName);
     uint16_t entryId = 0;
-    out.unit = entryPath;
+    out.part = effectiveOptions.part;
+    out.unit = out.part ? out.part->unit : entryPath;
     out.publishModules = effectiveOptions.publishModules;
     out.publishEntry = effectiveOptions.publishModules && effectiveOptions.publishEntry &&
                        !entryPath.empty();
@@ -927,11 +940,7 @@ std::unique_ptr<ast::Module> loadProgramSource(const std::string& code,
                                                const ModuleOptions& options) {
     Graph graph;
     if (!loadGraphSource(code, entryPath, sources, diags, graph, options)) return nullptr;
-
-    auto merged = std::make_unique<ast::Module>();
-    merged->name = graph.modules[0]->displayName;
-    if (!linkGraph(graph, sources, diags, *merged)) return nullptr;
-    return merged;
+    return linked(graph, sources, diags, options);
 }
 
 }  // namespace bronze::modules

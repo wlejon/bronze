@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <memory>
 #include <string>
-#include <unordered_map>
 
 #include "embed/embed.h"
 #include "eval/eval.h"
@@ -36,9 +35,7 @@ struct Import {
     std::string referrer;  // the importer's path
     std::string type;
     std::string path;  // the module's
-    std::string unit;  // the entry of the program that loads it
 };
-thread_local std::unordered_map<uint64_t, std::unique_ptr<Import>> g_imports;
 thread_local uint64_t g_made = 0;
 
 std::string jsText(const std::string& s) {
@@ -78,42 +75,7 @@ bool answerFromRealm(Import& import) {
     return true;
 }
 
-std::unique_ptr<Import> take(uint64_t env) {
-    const auto it = g_imports.find(static_cast<uint64_t>(Value::fromRawBits(env).asNumber()));
-    if (it == g_imports.end()) return nullptr;
-    std::unique_ptr<Import> import = std::move(it->second);
-    g_imports.erase(it);
-    return import;
-}
-
-// `then(fulfilled, rejected)` on `promise`, for `import`.
-void whenSettled(Value promise, std::unique_ptr<Import> import, NativeFunctionCode fulfilled,
-                 NativeFunctionCode rejected) {
-    const uint64_t id = ++g_made;
-    g_imports.emplace(id, std::move(import));
-    Rooted<Value> held{promise}, env{Value::fromDouble(static_cast<double>(id))}, none{Value::fromUndefined()};
-    Rooted<Value> onFulfilled{runtime::rtMakeNativeClosure(fulfilled, env, 0)};
-    Rooted<Value> onRejected{rejected ? runtime::rtMakeNativeClosure(rejected, env, 1) : Value::fromUndefined()};
-    runtime::rtPerformPromiseThen(held, onFulfilled, onRejected, none);
-}
-
-uint64_t evaluated(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
-    Rooted<Value> ns{argc ? Value::fromRawBits(argv[0]) : Value::fromUndefined()};
-    if (const auto import = take(env)) settle(*import, ns.get(), false);
-    return Value::fromUndefined().rawBits();
-}
-
-uint64_t failed(uint64_t env, uint64_t, uint32_t argc, const uint64_t* argv) {
-    Rooted<Value> reason{argc ? Value::fromRawBits(argv[0]) : Value::fromUndefined()};
-    if (const auto import = take(env)) {
-        settle(*import, reason.get(), true);
-    }
-    return Value::fromUndefined().rawBits();
-}
-
-uint64_t load(uint64_t env, uint64_t, uint32_t, const uint64_t*) {
-    std::unique_ptr<Import> import = take(env);
-    if (!import) return Value::fromUndefined().rawBits();
+void load(const std::shared_ptr<Import>& import) {
     std::string why;
     bool named = false;
     const std::string specifier = pathOfUrl(import->specifier);
@@ -122,10 +84,18 @@ uint64_t load(uint64_t env, uint64_t, uint32_t, const uint64_t*) {
     if (!named) {
         const std::string message = "Cannot resolve module " + import->specifier + ": " + why;
         settle(*import, runtime::rtNewErrorValue(runtime::ErrorKind::TypeError, message), true);
-        return Value::fromUndefined().rawBits();
+        return;
     }
-    if (import->type.empty() && !import->path.empty() && answerFromRealm(*import)) {
-        return Value::fromUndefined().rawBits();
+    if (import->type.empty() && !import->path.empty()) {
+        if (answerFromRealm(*import)) return;
+        if (const Value end = runtime::rtModuleCompletion(import->path);
+            end.isObject() && runtime::rtPromiseStateOf(end) == runtime::PromiseState::Pending) {
+            whenSettled(end, [import](Value reason, bool rejected) {
+                if (rejected) settle(*import, reason, true);
+                else load(import);
+            });
+            return;
+        }
     }
     EvalOptions options;
     options.moduleRoots = g_program.moduleRoots;
@@ -139,16 +109,22 @@ uint64_t load(uint64_t env, uint64_t, uint32_t, const uint64_t*) {
     options.livesWithFunctions = true;
     // Beside the importer, and never the importer: a module that imports that
     // one back is to find it, not this program.
-    import->unit = options.filename = import->referrer + " import() " + std::to_string(++g_made);
+    options.filename = import->referrer + " import() " + std::to_string(++g_made);
     const std::string with = import->type.empty() ? "" : " with { type: " + jsText(import->type) + " }";
-    const embed::CallResult result =
-        evalScript("import * as ns from " + jsText(specifier) + with + ";\nns\n", options);
-    if (!result.thrown && embed::isPromise(result.value)) {
-        whenSettled(result.value, std::move(import), evaluated, failed);
-    } else {
-        settle(*import, result.value, result.thrown);
+    const std::string source = "import * as ns from " + jsText(specifier) + with + ";\nns\n";
+    modules::EvaluationPlan plan;
+    options.plan = &plan;
+    auto script = compileScript(source, options);
+    options.plan = nullptr;
+    const Settled done = [import](Value value, bool rejected) { settle(*import, value, rejected); };
+    if (!plan.steps.empty()) {
+        const auto run = [source](const EvalOptions& step) { return evalScript(source, step); };
+        evaluateInSteps(options, std::move(plan), run, done);
+        return;
     }
-    return Value::fromUndefined().rawBits();
+    const embed::CallResult result = runCompiledScript(std::move(script), options);
+    if (!result.thrown && embed::isPromise(result.value)) whenSettled(result.value, done);
+    else done(result.value, result.thrown);
 }
 
 // `env` is the name of the global that holds the program's value.
@@ -164,18 +140,20 @@ uint64_t takeProgramValue(uint64_t env, uint64_t, uint32_t, const uint64_t*) {
 
 Value endOfAsyncProgram(Value promise, const std::string& resName, const EvalOptions& options) {
     Rooted<Value> program{promise};
-    if (options.moduleRegistry) runtime::rtModuleUnitWaits(options.filename, program.get());
     Rooted<Value> name{embed::fromUtf8(resName)}, none{Value::fromUndefined()};
     Rooted<Value> end{runtime::rtNewPromiseCapability(none)};
     Rooted<Value> onFulfilled{runtime::rtMakeNativeClosure(takeProgramValue, name, 0)};
     runtime::rtPerformPromiseThen(program, onFulfilled, none, end);
+    // The promise the program is known by, so that whoever loads it hears of its
+    // end before those who found it loading.
+    if (options.moduleRegistry) runtime::rtModuleUnitWaits(unitOf(options), runtime::rtCapabilityPromise(end.get()));
     return runtime::rtCapabilityPromise(end.get());
 }
 
 void noteImportingProgram(const EvalOptions& options) { g_program = options; }
 
 Value answerImport(Value specifier, const std::string& referrerUrl, const std::string& attributeType) {
-    auto import = std::make_unique<Import>();
+    const auto import = std::make_shared<Import>();
     import->specifier = embed::toUtf8(specifier);
     import->referrer = pathOfUrl(referrerUrl);
     import->type = attributeType;
@@ -189,7 +167,7 @@ Value answerImport(Value specifier, const std::string& referrerUrl, const std::s
     // In a job of its own, after the code that asked (13.3.10.3 ContinueDynamicImport).
     Rooted<Value> now{runtime::rtNewPromise()}, none{Value::fromUndefined()};
     runtime::rtResolvePromise(now, none);
-    whenSettled(now.get(), std::move(import), load, nullptr);
+    whenSettled(now.get(), [import](Value, bool) { load(import); });
     return answer.get();
 }
 

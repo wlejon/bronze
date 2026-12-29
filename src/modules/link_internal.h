@@ -135,6 +135,8 @@ public:
     bool synthesizeExternalBindings(uint16_t id, std::vector<ast::StmtPtr>& out);
     bool synthesizePublish(uint16_t id, std::vector<ast::StmtPtr>& out);
     bool synthesizeRan(uint16_t id, std::vector<ast::StmtPtr>& out);
+    // By module id: whether the program that evaluates `part` holds it.
+    std::vector<bool> partOf(const EvaluationPart& part) const;
     std::string moduleNamespaceName(uint16_t target) const;
     ast::ExprPtr rewriteDynamicImport(uint16_t id, ast::DynamicImportExpr& di);
     bool ensureModuleNamespace(uint16_t target, std::vector<ast::StmtPtr>& out);

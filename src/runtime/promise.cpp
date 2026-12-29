@@ -294,6 +294,8 @@ bool rtIsUntouchedPromise(Value v) {
     return self.get().asObject<ObjectHeader>()->shape == plain;
 }
 
+void rtMarkPromiseHandled(Value promise) { writeSlot(promise, PromiseSlot::IsHandled, Value::fromBool(true)); }
+
 Value rtNewPromiseWithShape(Shape* shape) {
     if (!shape) fatal("internal: a promise allocated with no instance shape");
     ObjectHeader* p =

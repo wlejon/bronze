@@ -16,6 +16,7 @@ bronze_add_module(modules
         commonjs_scan.cpp
         ts_commonjs.cpp
         decorator_runtime.cpp
+        evaluation_plan.cpp
         link.cpp
         link_commonjs.cpp
         link_exports.cpp

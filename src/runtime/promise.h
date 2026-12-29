@@ -89,6 +89,9 @@ bool rtIsPromise(Value v);
 // property of its own, so its `constructor` and `then` are the intrinsics.
 bool rtIsUntouchedPromise(Value v);
 
+// Sets [[PromiseIsHandled]]: its rejection is nobody's to report.
+void rtMarkPromiseHandled(Value promise);
+
 // A fresh pending intrinsic promise. ALLOCATES.
 Value rtNewPromise();
 

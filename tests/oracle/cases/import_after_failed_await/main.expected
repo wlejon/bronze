@@ -1,0 +1,16 @@
+waits ran
+throws ran
+user rejected after an await 0
+throws rejected after an await 0
+user again rejected after an await 0
+before it fulfilled waited
+ring two ran
+ring one ran function2
+ring one fulfilled one
+ring two fulfilled both,two
+sync member ran
+sync root rejected without waiting 1
+sync member rejected without waiting 1
+late member ran
+late root rejected after waiting 2
+late member rejected after waiting 2

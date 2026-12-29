@@ -21,17 +21,18 @@ namespace bronze {
 namespace runtime {
 // A module's instance in a realm (module_registry.h).
 struct ModuleInstance {
-    enum class State : uint8_t { Running, Ran, Failed };
+    enum class State : uint8_t { Claimed, Running, Ran, Failed };
     std::string path;
-    Value ns;
+    Value ns;  // none while Claimed
     // The entry of the program that evaluates it, and how far that is; what it
     // threw is what every later import of it throws.
     std::string unit;
     State state = State::Ran;
     Value error;
-    // While it runs: the promise of a program that awaits at its top level,
+    // Until it has run: the promise of a program that awaits at its top level,
     // which a program that imports the module waits for.
     Value completion;
+    bool isPending() const noexcept { return state == State::Claimed || state == State::Running; }
 };
 }  // namespace runtime
 
@@ -61,6 +62,9 @@ public:
     std::vector<runtime::ModuleInstance>& moduleRegistry() noexcept {
         return moduleRegistry_;
     }
+    // The programs that wait at a top-level `await`, and the promise of each
+    // one's end: a module it comes to later is waited for as one before is.
+    std::vector<std::pair<std::string, Value>>& waitingUnits() noexcept { return waitingUnits_; }
 
     // The top-level `let`, `const` and `class` bindings of this realm's
     // classic scripts, by name (runtime/script_scope.h).
@@ -178,6 +182,7 @@ private:
     Value globalObject_{Value::fromUndefined()};
     Value globalEnv_{Value::fromUndefined()};
     std::vector<runtime::ModuleInstance> moduleRegistry_;
+    std::vector<std::pair<std::string, Value>> waitingUnits_;
     std::unordered_map<std::string, runtime::ScriptBinding> scriptScope_;
     std::vector<std::pair<std::string, Value>> hostGlobals_;
     std::vector<std::pair<std::string, std::function<void()>>> lazyHostGlobals_;

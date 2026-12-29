@@ -98,8 +98,39 @@ void rtModuleBegin(const std::string& path, Value ns, const std::string& unit) {
     Realm* realm = rtCurrentRealm();
     if (!realm) return;
     ModuleInstance now{path, ns, unit, ModuleInstance::State::Running, Value::fromUndefined(), Value::fromUndefined()};
-    if (ModuleInstance* before = instanceOf(path)) *before = std::move(now);
-    else realm->moduleRegistry().push_back(std::move(now));
+    // One that is come to after the program's first `await`.
+    for (const auto& [waiting, promise] : realm->waitingUnits()) {
+        if (!unit.empty() && waiting == unit) now.completion = promise;
+    }
+    if (ModuleInstance* before = instanceOf(path)) {
+        if (before->state == ModuleInstance::State::Claimed && before->unit == unit) now.completion = before->completion;
+        *before = std::move(now);
+    } else {
+        realm->moduleRegistry().push_back(std::move(now));
+    }
+}
+
+void rtModuleClaim(const std::string& path, const std::string& unit, Value end) {
+    Realm* realm = rtCurrentRealm();
+    if (!realm || instanceOf(path)) return;
+    const Value none = Value::fromUndefined();
+    realm->moduleRegistry().push_back({path, none, unit, ModuleInstance::State::Claimed, none, end});
+}
+
+bool rtModuleClaimFailed(const std::string& path, Value error) {
+    ModuleInstance* entry = instanceOf(path);
+    if (!entry || entry->state != ModuleInstance::State::Claimed) return false;
+    entry->state = ModuleInstance::State::Failed;
+    entry->error = error;
+    return true;
+}
+
+void rtModuleReleaseUnit(const std::string& unit) {
+    Realm* realm = rtCurrentRealm();
+    if (!realm) return;
+    std::erase_if(realm->moduleRegistry(), [&](const ModuleInstance& entry) {
+        return entry.unit == unit && entry.state == ModuleInstance::State::Claimed;
+    });
 }
 
 void rtModuleRan(const std::string& path) {
@@ -112,14 +143,22 @@ void rtModuleRan(const std::string& path) {
 void rtModuleUnitWaits(const std::string& unit, Value promise) {
     Realm* realm = rtCurrentRealm();
     if (!realm || unit.empty()) return;
+    // Those that have ended come to no further module.
+    std::erase_if(realm->waitingUnits(), [&](const auto& waiting) {
+        return waiting.first == unit || rtPromiseStateOf(waiting.second) != PromiseState::Pending;
+    });
+    realm->waitingUnits().emplace_back(unit, promise);
     for (ModuleInstance& entry : realm->moduleRegistry()) {
-        if (entry.unit == unit && entry.state == ModuleInstance::State::Running) entry.completion = promise;
+        // (One that was claimed has its own.)
+        if (entry.unit == unit && entry.state == ModuleInstance::State::Running && !entry.completion.isObject()) {
+            entry.completion = promise;
+        }
     }
 }
 
 Value rtModuleCompletion(const std::string& path) {
     const ModuleInstance* entry = instanceOf(path);
-    return entry && entry->state == ModuleInstance::State::Running ? entry->completion : Value::fromUndefined();
+    return entry && entry->isPending() ? entry->completion : Value::fromUndefined();
 }
 
 void rtModuleUnitFailed(const std::string& unit, Value error) {
@@ -147,7 +186,7 @@ bool rtModuleError(const std::string& path, Value& error) {
 
 bool rtModuleLookup(const std::string& path, Value& out) {
     const ModuleInstance* entry = instanceOf(path);
-    if (!entry || entry->state == ModuleInstance::State::Failed) return false;
+    if (!entry || entry->state == ModuleInstance::State::Failed || entry->state == ModuleInstance::State::Claimed) return false;
     out = entry->ns;
     return true;
 }
@@ -172,7 +211,10 @@ bool rtModuleRegistryInvalidate(const std::string& path) {
 
 void rtModuleRegistryClear() {
     Realm* realm = rtCurrentRealm();
-    if (realm) realm->moduleRegistry().clear();
+    if (realm) {
+        realm->moduleRegistry().clear();
+        realm->waitingUnits().clear();
+    }
     // The old page's scripts go with its modules: the new one declares the
     // same names again.
     rtScriptScopeClear();
@@ -192,7 +234,7 @@ std::vector<std::string> rtModuleRegistryRunning() {
     if (Realm* realm = rtCurrentRealm()) {
         for (const ModuleInstance& entry : realm->moduleRegistry()) {
             // One whose await was rejected has failed, whoever has asked since.
-            if (Value error; !rtModuleError(entry.path, error) && entry.state == ModuleInstance::State::Running) {
+            if (Value error; !rtModuleError(entry.path, error) && entry.isPending()) {
                 out.push_back(entry.path);
             }
         }

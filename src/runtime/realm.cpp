@@ -417,6 +417,7 @@ void Realm::visitRoots(const Heap::RootVisitor& visit) {
         visit(entry.error);
         visit(entry.completion);
     }
+    for (auto& entry : waitingUnits_) visit(entry.second);
     for (auto& [name, binding] : scriptScope_) {
         visit(binding.read);
         visit(binding.write);
