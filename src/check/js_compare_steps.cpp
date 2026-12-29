@@ -118,7 +118,7 @@ std::optional<Stop> Comparison::sourceStep(State& s) {
                 place({Place::Fixed, 0, name == "undefined" ? 0u : name == "NaN" ? 1u : 2u}, name);
                 return gives(name == "undefined" ? terms_.undefined() : terms_.number(name == "NaN" ? std::nan("") : HUGE_VAL));
             }
-            if (name == "arguments" || name == "eval") throw NotCovered{"`" + name + "`"};
+            if (name == "eval") throw NotCovered{"`" + name + "`"};
             const auto written = s.sourceOutside.find(name);
             const Term held = written != s.sourceOutside.end() ? written->second : outside(s, name);
             unasked(name);
@@ -212,6 +212,35 @@ std::optional<Stop> Comparison::performs(State& s, const il::Instruction& i, std
     return stop;
 }
 
+bool Comparison::areParameters(const il::Instruction& i, size_t from) const {
+    const size_t first = fn_.firstSourceParam();
+    if (i.operands.size() - from != fn_.params.size() - first) return false;
+    for (size_t k = from; k < i.operands.size(); ++k) {
+        if (i.operands[k] != first + k - from) return false;
+    }
+    return true;
+}
+
+// Where a function was given only how many arguments there are, it makes the
+// list of them by itself: an array of what each parameter came with, as long as
+// that. The instruction past such a list made here, or 0.
+size_t Comparison::listMadeAt(const State& s) const {
+    if (!isCounted(s)) return 0;
+    const std::vector<il::Instruction>& all = fn_.blocks[s.block].instructions;
+    const il::Instruction& made = all[s.instruction];
+    const size_t first = fn_.firstSourceParam(), n = fn_.params.size() - first;
+    const size_t last = s.instruction + n + 1;
+    if (static_cast<size_t>(made.immI32) != n || last >= all.size()) return 0;
+    const auto puts = [&](const il::Instruction& i, const std::string& name) {
+        return i.op == il::Op::PropSet && key(i.keyIndex) == name && i.operands[0] == made.result;
+    };
+    for (size_t k = 0; k < n; ++k) {
+        const il::Instruction& i = all[s.instruction + 1 + k];
+        if (!puts(i, std::to_string(k)) || i.immI32 != il::kWriteLiteralElement || i.operands[1] != first + k) return 0;
+    }
+    return puts(all[last], "length") && value(s, all[last].operands[1]) == count_ ? last + 1 : 0;
+}
+
 std::optional<Stop> Comparison::compiledStep(State& s) {
     if (s.instruction == 0 && s.phase == 0 && live_.isLoopHead(s.block) && !s.compiledPasses) return Stop{};
     const il::Instruction& i = fn_.blocks[s.block].instructions.at(s.instruction);
@@ -294,6 +323,7 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
             // Of the `this` around an arrow, it asks whether `super()` has bound it.
             if (unbound_.contains(i.operands[0]) && terms_.isApply(of[0], "outside")) return gives(hasValue(s, "this") ? terms_.boolean(false) : isEmpty(of[0]));
             return gives(terms_.isNullish(of[0]));
+        case Op::IsNumber: return gives(terms_.same(terms_.typeOf(of[0]), terms_.string("number")));
         case Op::IsObject: return gives(terms_.isObject(of[0]));
         case Op::TypeOfIs: {
             static constexpr const char* kNames[] = {"undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function", "none of them"};
@@ -312,6 +342,17 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
             return as(i.immI32 == 0 ? "define accessor" : "define accessor enumerable");
         case Op::MethodDef: return performs(s, i, "define method", {of[0], terms_.string(key(i.keyIndex)), of[1]});
         case Op::MethodDefComputed: return as("define method");
+        case Op::DefineOwnAttr: {
+            const auto says = [&](int32_t there, int32_t is, const char* name) {
+                return (i.immI32 & there) == 0 ? std::string{} : std::string((i.immI32 & is) != 0 ? " " : " not ") + name;
+            };
+            return performs(s, i,
+                            "define own" + says(BRONZE_ABI_DESC_HAS_VALUE, BRONZE_ABI_DESC_HAS_VALUE, "value") +
+                                says(BRONZE_ABI_DESC_HAS_WRITABLE, BRONZE_ABI_DESC_WRITABLE, "writable") +
+                                says(BRONZE_ABI_DESC_HAS_ENUMERABLE, BRONZE_ABI_DESC_ENUMERABLE, "enumerable") +
+                                says(BRONZE_ABI_DESC_HAS_CONFIGURABLE, BRONZE_ABI_DESC_CONFIGURABLE, "configurable"),
+                            {of[0], terms_.string(key(i.keyIndex)), of[1]});
+        }
         case Op::ClassExtend: return as("extend class");
         case Op::PrivateNew: return as("object of a private name");
         case Op::PrivateGet: return as("private get");
@@ -381,6 +422,11 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
             }
             return as("append");
         case Op::ArraySpread: return as("append each");
+        case Op::ApplyArgs:
+            // The list is as many of the parameters as there are arguments.
+            if (!isCounted(s) || of[2] != count_ || !areParameters(i, 3)) part(s, "forwards something else than its arguments");
+            of = {of[0], of[1], list_};
+            [[fallthrough]];
         case Op::MethodCall:
         case Op::MethodCallSpread: {
             // The property is read, and then what it is is called.
@@ -397,7 +443,7 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
                 s.phase = 1;
             }
             of.insert(of.begin(), s.held);
-            return as(i.op == Op::MethodCall || unpack(s, of) ? "call" : "call with each");
+            return as(i.op != Op::MethodCallSpread || unpack(s, of) ? "call" : "call with each");
         }
         case Op::DynamicCall:
             if (terms_.isApply(of[0], kNamesFunction)) return performs(s, i, "name function", {of.at(2), of.at(3)});
@@ -509,6 +555,11 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
         case Op::CreateObject: return as("object");
         case Op::ArrayLiteral: return as("array");
         case Op::CreateArray:
+            if (const size_t past = listMadeAt(s); past != 0) {
+                s.values[i.result] = list_;
+                s.instruction = past;
+                return std::nullopt;
+            }
             if (lists_.contains(i.result)) {
                 const Term list = terms_.symbol(Kind::Object);
                 s.lists[list] = {};

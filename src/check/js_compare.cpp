@@ -298,6 +298,10 @@ void Comparison::operation(State s, const Stop& a, const Stop& b) {
     ++result_.events;
     const Step& step = steps_.steps[s.at];
     const il::Instruction& i = fn_.blocks[s.block].instructions[s.instruction];
+    // A list made anew at each use is as good as one until somebody has it.
+    if (s.counted == State::IsCounted && i.op != il::Op::ApplyArgs && std::count(a.args.begin(), a.args.end(), list_) != (a.name == "get" && a.args[0] == list_ ? 1 : 0)) {
+        s.counted = State::IsGivenAway;
+    }
     if (a.name == "closure") {
         const Term made = terms_.symbol(a.gives);
         closureMade(s, a, b.function, b.scope, made);
@@ -353,7 +357,7 @@ void Comparison::operation(State s, const Stop& a, const Stop& b) {
     };
     if (step.out != js_steps::kNone) s.registers[step.out] = comesTo(a);
     sourceGoesOn(s, step.next);
-    if ((i.op == il::Op::MethodCall || i.op == il::Op::MethodCallSpread) && s.phase == 0) {
+    if ((i.op == il::Op::MethodCall || i.op == il::Op::MethodCallSpread || i.op == il::Op::ApplyArgs) && s.phase == 0) {
         s.phase = 1;
         s.held = gives;
     } else {
@@ -505,12 +509,21 @@ void Comparison::run() {
         if (!isTop_ && !isArrow_) s.registers[steps_.newTarget] = newTarget_ = terms_.symbol();
         else s.registers[steps_.newTarget] = terms_.undefined();
         if (fn_.needsThis) s.values[static_cast<il::ValueId>(p++)] = self;
+        list_ = terms_.symbol(Kind::Object);
+        count_ = terms_.symbol(Kind::Number);
+        const auto listParam = static_cast<il::ValueId>(p);
+        if (fn_.needsArguments) s.values[static_cast<il::ValueId>(p++)] = list_;
+        if (steps_.list != js_steps::kNone) s.registers[steps_.list] = list_;
         for (const js_steps::Reg r : steps_.arguments) {
             if (p >= fn_.params.size()) throw Parted{"has fewer parameters than the source"};
             const bool isRest = steps_.rest && r == steps_.arguments.back();
             s.registers[r] = s.values[static_cast<il::ValueId>(p++)] = terms_.symbol(isRest ? Kind::Object : Kind::Any);
         }
         if (steps_.rest != fn_.hasRestParam) throw Parted{"has a rest parameter where the source has none, or none where it has one"};
+        // One that hands its arguments on has parameters for more of them than the source names.
+        if (isGivenCount_) {
+            for (; p < fn_.params.size(); ++p) s.values[static_cast<il::ValueId>(p)] = terms_.symbol();
+        }
         if (p != fn_.params.size()) throw NotCovered{"parameters of its own"};
         for (const il::Block& b : fn_.blocks) {
             for (const il::Instruction& i : b.instructions) {
@@ -532,7 +545,6 @@ void Comparison::run() {
                     unbound_.insert(i.result);
                     asks_.insert("this");
                 }
-                if (i.op == il::Op::DefineOwnAttr) throw NotCovered{"a property defined where `Object.defineProperty` is called"};
                 if (i.op == il::Op::GlobalGet && key(i.keyIndex) == "__bronze_direct_eval") throw NotCovered{"a direct `eval`"};
                 if (i.op == il::Op::ConstF64) numbers_.insert(i.immF64);
                 if (i.op == il::Op::ResolveName) resolved_.insert(key(i.keyIndex));
@@ -541,16 +553,14 @@ void Comparison::run() {
         }
         findLists();
         again_ = false;
-        // 10.2.1.2: sloppy code's `this` is an object.
         s.registers[steps_.self] = self;
-        if (!fn_.isStrict && !isTop_) {
-            State other = s;
-            learn(other, terms_.isObject(self), false);
-            other.registers[steps_.self] = terms_.apply("sloppy this", {self}, Kind::Object);
-            left_.push_back(std::move(other));
-            learn(s, terms_.isObject(self), true);
+        std::vector<State> starts{s};
+        if (isGivenCount_) {
+            starts.push_back(s);
+            starts.back().counted = State::IsCounted;
+            starts.back().values[listParam] = count_;
         }
-        left_.push_back(std::move(s));
+        for (State& start : starts) begin(std::move(start));
         while (!left_.empty()) {
             State next = std::move(left_.back());
             left_.pop_back();
@@ -571,6 +581,32 @@ void Comparison::run() {
     }
 }
 
+// 10.2.1.2: sloppy code's `this` is an object.
+void Comparison::begin(State s) {
+    if (!fn_.isStrict && !isTop_) {
+        State other = s;
+        learn(other, terms_.isObject(self_), false);
+        other.registers[steps_.self] = terms_.apply("sloppy this", {self_}, Kind::Object);
+        left_.push_back(std::move(other));
+        learn(s, terms_.isObject(self_), true);
+    }
+    left_.push_back(std::move(s));
+}
+
+// Of functions the parser made of one text, the one with the compiled one's name.
+bool Program::find(const il::Function& fn, js_il_detail::JsFunction& js, std::string& why, const ast::Node** ofClass) const {
+    std::vector<js_il_detail::JsFunction> several;
+    if (js_il_detail::findJsFunction(source_, fn, js, why, ofClass, &several)) return true;
+    const std::string& name = fn.displayName.empty() ? fn.name : fn.displayName;
+    std::erase_if(several, [&](const js_il_detail::JsFunction& f) {
+        const auto named = facts_.named.find(f.node);
+        return (named != facts_.named.end() ? named->second : f.name) != name;
+    });
+    if (several.size() != 1) return false;
+    js = several[0];
+    return true;
+}
+
 const ast::Node* Program::nodeOf(uint32_t function) {
     if (nodes_.empty()) nodes_.resize(module_.functions.size());
     if (!nodes_[function]) {
@@ -580,7 +616,7 @@ const ast::Node* Program::nodeOf(uint32_t function) {
         // A constructor's is its class.
         const ast::Node* ofClass = nullptr;
         // Of a function that can stop, only the one its callers know.
-        const bool found = !fn.isExternal && !fn.isCoroutineBody() && js_il_detail::findJsFunction(source_, fn, js, why, &ofClass);
+        const bool found = !fn.isExternal && !fn.isCoroutineBody() && find(fn, js, why, &ofClass);
         nodes_[function] = found ? js.node : ofClass;
     }
     return *nodes_[function];
@@ -674,7 +710,7 @@ Program::Done Program::compare(uint32_t index) {
         if (!source_.scriptStrictness.empty()) return notCovered("scripts of more than one kind");
         js.params = &none;
         js.body = &source_.body;
-    } else if (!js_il_detail::findJsFunction(source_, fn, js, why, &ofClass)) {
+    } else if (!find(fn, js, why, &ofClass)) {
         const Elements* elements = elementsOf(ofClass);
         if (!elements) return notCovered(why);
         for (const ast::ClassMethod& m : *elements) {
@@ -696,7 +732,6 @@ Program::Done Program::compare(uint32_t index) {
         d.check.why = "is a generator or async where the source is not, or not where it is";
         return d;
     }
-    if (fn.needsArguments) return notCovered("`arguments`");
     for (const il::Param& p : fn.params) {
         if (p.type != il::Type::Dynamic) return notCovered("a parameter of a machine type");
     }
@@ -705,6 +740,7 @@ Program::Done Program::compare(uint32_t index) {
     js_steps::Source source;
     source.params = js.params;
     source.body = js.body;
+    source.isTop = isTop;
     source.isAsync = js.isAsync;
     source.isGenerator = js.isGenerator;
     source.strict = isTop ? source_.strict : e ? e->strict : f ? f->strict : true;

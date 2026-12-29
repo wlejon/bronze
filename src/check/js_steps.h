@@ -82,6 +82,7 @@ struct Steps {
     Reg scope = kNone;  // the record it closes over
     Reg self = kNone;   // `this`
     Reg newTarget = kNone;
+    Reg list = kNone;  // `arguments`, where the function has one
     std::vector<Reg> arguments;
     bool rest = false;  // the last is an array of every argument from there on
 };
@@ -93,6 +94,7 @@ struct Source {
     const std::vector<ast::StmtPtr>* body = nullptr;
     bool strict = false;
     bool isArrow = false;  // its `this` is that of the function around it
+    bool isTop = false;    // the statements of the module
     // One that can stop in the middle (js_steps_suspending.h). The top level is async if it awaits.
     bool isAsync = false;
     bool isGenerator = false;

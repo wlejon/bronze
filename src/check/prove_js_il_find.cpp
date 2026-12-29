@@ -129,7 +129,8 @@ JsFunction jsFunctionOf(const ast::FunctionDecl& decl) {
 }
 
 bool findJsFunction(const ast::Module& mod, const il::Function& ilFn,
-                    JsFunction& out, std::string& err, const ast::Node** ofClass) {
+                    JsFunction& out, std::string& err, const ast::Node** ofClass,
+                    std::vector<JsFunction>* several) {
     if (ofClass) *ofClass = nullptr;
     const std::string& shown = ilFn.displayName.empty() ? ilFn.name : ilFn.displayName;
     if (ilFn.sourceEnd == 0) {
@@ -168,6 +169,7 @@ bool findJsFunction(const ast::Module& mod, const il::Function& ilFn,
     if (at.found.size() != 1) {
         err = (at.found.empty() ? "no JS function" : "more than one JS function") +
               std::string(" at the source text of '") + shown + "'";
+        if (several) *several = std::move(at.found);
         return false;
     }
     out = at.found.front();

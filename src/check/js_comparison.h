@@ -5,6 +5,7 @@
 #include "abi/bronze_abi.h"
 #include "check/js_compare.h"
 #include "check/js_facts.h"
+#include "check/prove_js_il_find.h"
 #include "types/math_builtins.h"
 
 #include <optional>
@@ -97,6 +98,7 @@ public:
 private:
     Done compare(uint32_t index);
     Done starts(uint32_t index);
+    bool find(const il::Function& fn, js_il_detail::JsFunction& js, std::string& why, const ast::Node** ofClass) const;
 
     const ast::Module& source_;
     const il::Module& module_;
@@ -224,6 +226,11 @@ private:
                 return o;
             }
         }
+        if (name == "get" && args[0] == list_ && isCounted(s) && args[1] == terms_.string("length")) {
+            Outcome o;
+            o.value = count_;
+            return o;
+        }
         if (name == "get" && module_.mathPinned && args[0] == outsideValue(terms_, "Math", terms_.undefined())) {
             Outcome o;
             if (terms_.isConstant(args[1]) && terms_.kind(args[1]) == Kind::String) {
@@ -246,6 +253,16 @@ private:
         }
         return terms_.perform(name, args);
     }
+    // -- `arguments` ---------------------------------------------------------------
+    // A function that only reads them is given their number in place of the
+    // list, where they are no more than its parameters.
+    bool isCounted(const State& s) const {
+        // Who has the list may change it, and one made after is another.
+        if (s.counted == State::IsGivenAway) throw NotCovered{"`arguments` used again after it was given away, where each use makes it"};
+        return s.counted == State::IsCounted;
+    }
+    bool areParameters(const il::Instruction& i, size_t from) const;
+    size_t listMadeAt(const State& s) const;
     Term referenceError(const std::string& name) { return terms_.apply("ReferenceError", {terms_.string(name)}, Kind::Object); }
     Term immutableError(const std::string& name) { return terms_.apply("TypeError", {terms_.string(name)}, Kind::Object); }
 
@@ -406,6 +423,7 @@ private:
     void ends(State& s, const Stop& a, const Stop& b);
     void goOn(State s);
     void walk(State s);
+    void begin(State s);
     void findLists();
     // The binding of the standard's a slot is held to.
     static const std::string& standsFor(const std::string& slot) {
@@ -421,9 +439,9 @@ private:
         return true;
     }
 
-    using Point = std::tuple<js_steps::At, il::BlockId, size_t, uint32_t, bool, bool, Term, Term>;
+    using Point = std::tuple<js_steps::At, il::BlockId, size_t, uint32_t, State::Counted, bool, bool, Term, Term>;
     Point pointOf(const State& s) const {
-        return {s.at, s.block, s.instruction, s.phase, s.sourceThrew != kNoTerm, s.compiledThrew != kNoTerm, s.sourceResumed, s.compiledResumed};
+        return {s.at, s.block, s.instruction, s.phase, s.counted,s.sourceThrew != kNoTerm, s.compiledThrew != kNoTerm, s.sourceResumed, s.compiledResumed};
     }
     // The ways a function goes on after a suspension.
     std::vector<uint32_t> resumptions(const State& s, const Stop& a) {
@@ -467,6 +485,9 @@ private:
     const bool isTop_;  // the statements of the module
     Term self_ = kNoTerm;       // the receiver it is called with
     Term newTarget_ = kNoTerm;
+    Term list_ = kNoTerm;   // `arguments`
+    Term count_ = kNoTerm;  // how many there are
+    const bool isGivenCount_ = fn_.argumentsIsCount;
     Term closure_ = kNoTerm;
     Term moduleRecord_ = kNoTerm;
     std::map<Point, std::vector<State>> walked_;

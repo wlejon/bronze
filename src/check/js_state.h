@@ -97,6 +97,9 @@ struct State {
     Term held = kNoTerm;
     Term thrown = kNoTerm;
     std::map<il::ValueId, Term> values;
+    // Whether it was given the number of its arguments (Comparison::isCounted), and
+    // whether a list it made of them is somebody's now.
+    enum Counted : uint8_t { NotCounted, IsCounted, IsGivenAway } counted = NotCounted;
     // How the function was resumed, a number, until each side has asked.
     Term sourceResumed = kNoTerm;
     Term compiledResumed = kNoTerm;

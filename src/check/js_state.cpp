@@ -345,6 +345,7 @@ bool join(Terms& terms, MadeFunctions& made, const Liveness& live, const State& 
     s.block = known.block;
     s.instruction = known.instruction;
     s.phase = known.phase;
+    s.counted = known.counted;
     Joiner j(terms, made, known, met, s);
     try {
         for (const js_steps::Reg r : live.registersAt(known.at)) {

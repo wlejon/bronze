@@ -31,9 +31,11 @@ JsFunction jsFunctionOf(const ast::FunctionDecl& decl);
 /// class constructor (the value of its call is not what its body returns) and
 /// for the module's own top-level code.
 /// `ofClass`, if given, is set to the class a constructor is of, null for any
-/// other function and where there is more than one.
+/// other function and where there is more than one. `several`, if given, is set
+/// to the functions there are where there is more than one.
 bool findJsFunction(const ast::Module& mod, const il::Function& ilFn,
-                    JsFunction& out, std::string& err, const ast::Node** ofClass = nullptr);
+                    JsFunction& out, std::string& err, const ast::Node** ofClass = nullptr,
+                    std::vector<JsFunction>* several = nullptr);
 
 /// Every name bound anywhere below the module's top level, and whether the
 /// module mentions `eval`, which can bind any other. A name a nested function

@@ -127,6 +127,24 @@ function nested(n) { function* down(k) { if (k) yield* down(k - 1); yield n; } r
 gives(1); cleans(gives); closes([], {}); waits(1, later); sums([]); each([], later); streams([], later); ends(0); new Queue().take(1); nested(1);
 )JS";
 
+// `arguments`, definitions, and the functions and objects with a scope of their own.
+constexpr const char* kDefines = R"JS(
+function hands(f, a) { return f.apply(a, arguments); }
+function handsLate(f, a) { return f.g.apply(a.x, arguments); }
+function count() { return arguments.length > 1 ? arguments[1] : arguments.length; }
+function gives(a) { const all = arguments; return [all, () => arguments[a]]; }
+function mapped(a, b) { arguments[0] = b; return a; }
+function defines(o, v) { return Object.defineProperty(o, 'x', { value: v, writable: true, enumerable: false }); }
+function definesAll(o, f) { Object.defineProperties(o, { a: { value: () => o }, b: { value: f(o), configurable: true }, c: { enumerable: true } }); return o; }
+function finds(n) { return (function down(k) { return k ? down(k - 1) : n; })(n); }
+function above(o) { return { x: o, m(k) { super.x = k; return super.m(k); }, get y() { return super.y; } }; }
+function picks(x, f) { switch (x) { case f(() => y): let y = 1; case 2: y = 3; f(z); break; default: class C { } function z() { return C; } } return x; }
+function within(f, c) { if (c) { function g() { return f; } f(g); } return g; }
+function ends(o, k) { return (o?.a.b)(k) + (o?.[k])?.(o) + (o?.f())(k); }
+hands(count, 1); handsLate({ g: count }, {}); gives(0); mapped(1, 2); defines({}, 1); definesAll({}, finds); finds(2);
+above(1); picks(2, count); within(count, 1); ends({ a: { b: count }, x: count, f: () => count }, 'x');
+)JS";
+
 // Every function of the program is shown to be its source's.
 void allTheirOwn(const char* program, size_t least) {
     const Compiled c = compile(program);
@@ -155,6 +173,10 @@ TEST_CASE("compared with the source: every generator and async function is shown
     allTheirOwn("const x = await 1;\nfor (const f of [x, () => x]) await f;\nfor await (const y of [x]) await y;\n", 2);
 }
 
+TEST_CASE("compared with the source: functions with `arguments`, definitions and scopes of their own are shown to be theirs") {
+    allTheirOwn(kDefines, 20);
+}
+
 TEST_CASE("compared with the source: a number a function has for a constant is the constant's") {
     Compiled c = compile("const LIMIT = 40;\nfunction below(x) { return x < LIMIT; }\nbelow(1);\n");
     const auto same = [&] {
@@ -175,12 +197,18 @@ TEST_CASE("compared with the source: a number a function has for a constant is t
 }
 
 TEST_CASE("compared with the source: what it does not walk is said to be not covered") {
-    const Compiled c = compile("function kept(a) { return a`x`; }\nkept([]);\n");
+    const Compiled c = compile(
+        "function kept(a) { return a`x`; }\n"
+        "function twice(f) { f.g.apply(f.x, arguments); return arguments.length; }\n"  // what `apply` is may have changed them
+        "kept([]); twice({});\n");
+    int seen = 0;
     for (const JsFunctionCheck& f : check::compareWithSource(*c.source, c.lowered).functions) {
-        if (f.name != "kept") continue;
-        CHECK(f.verdict == JsFunctionCheck::NotCovered);
+        if (f.name != "kept" && f.name != "twice") continue;
+        ++seen;
+        CHECK_MESSAGE(f.verdict == JsFunctionCheck::NotCovered, f.name);
         CHECK(!f.why.empty());
     }
+    CHECK(seen == 2);
 }
 
 TEST_CASE("compared with the source: a function changed in any instruction is not taken for its own") {
@@ -226,6 +254,22 @@ TEST_CASE("compared with the source: a function that can stop changed in any ins
                       {"streams: const.i32 of block 30 one more", 1}});
 }
 
+TEST_CASE("compared with the source: a definition or a use of `arguments` changed is not taken for its own") {
+    noneTakenChanged(kDefines, 250,
+                     {// A new record's undefined.
+                      {"picks: env.set of block 0 left out", 1},
+                      {"within: env.set of block 0 left out", 1},
+                      // The function `z` has its value before anything can ask.
+                      {"picks: env.init.tdz of block 0 left out", 1},
+                      {"picks: env.get.tdz of block 2 another", 1},
+                      {"picks: env.get.tdz of block 3 another", 1},
+                      // `y` is written again before anything reads it.
+                      {"picks: const.f64 of block 1 one more", 1},
+                      // Both are undefined.
+                      {"ends: jump of block 1 arguments turned", 1},
+                      {"ends: jump of block 4 arguments turned", 1}});
+}
+
 // Each instruction of each function made another in one way at a time.
 static void noneTakenChanged(const char* program, size_t least, std::map<std::string, int> noChange) {
     const Compiled c = compile(program);
@@ -258,7 +302,8 @@ static void noneTakenChanged(const char* program, size_t least, std::map<std::st
     const std::map<Op, Op> kOther = {
         {Op::Add, Op::Sub},         {Op::Mul, Op::Div},       {Op::CmpLt, Op::CmpLe},   {Op::RelLt, Op::RelLe},
         {Op::RelLe, Op::RelLt},     {Op::StrictEq, Op::LooseEq}, {Op::BitOr, Op::BitAnd}, {Op::EnvGetTdz, Op::EnvGet},
-        {Op::IsNullish, Op::IsObject}, {Op::ToNumeric, Op::ToStr}, {Op::Neg, Op::BitNot}};
+        {Op::IsNullish, Op::IsObject}, {Op::ToNumeric, Op::ToStr}, {Op::Neg, Op::BitNot},
+        {Op::IsNumber, Op::IsObject}};
     for (const auto& entry : all) {
         const uint32_t f = entry.first;
         const std::string& name = entry.second;
@@ -281,6 +326,22 @@ static void noneTakenChanged(const char* program, size_t least, std::map<std::st
                 }
                 if (isAny(was.op, {Op::AccessorDef, Op::AccessorDefComputed, Op::SuperSet})) {
                     with("of the other kind", [](il::Block&, il::Instruction& x) { x.immI32 ^= 1; });
+                }
+                if (was.op == Op::DefineOwnAttr) {
+                    with("left out", [&](il::Block& all, il::Instruction&) { all.instructions.erase(all.instructions.begin() + static_cast<std::ptrdiff_t>(i)); });
+                    with("another key", [&](il::Block&, il::Instruction& x) { x.keyIndex = x.keyIndex == 0 ? 1 : 0; });
+                    // Whether each field is there; and what it is, where it is.
+                    for (int32_t field : {0x01, 0x02, 0x08, 0x20}) {
+                        with("with a field more or less", [&](il::Block&, il::Instruction& x) { x.immI32 ^= field; });
+                        if (field != 0x01 && (was.immI32 & field) != 0) {
+                            with("with an attribute turned", [&](il::Block&, il::Instruction& x) { x.immI32 ^= field << 1; });
+                        }
+                    }
+                }
+                if (was.op == Op::ApplyArgs) {
+                    with("of another number", [](il::Block&, il::Instruction& x) { x.operands[2] = x.operands[1]; });
+                    if (was.operands.size() > 3) with("of one less", [](il::Block&, il::Instruction& x) { x.operands.pop_back(); });
+                    if (was.operands.size() > 4) with("in another order", [](il::Block&, il::Instruction& x) { std::swap(x.operands[3], x.operands[4]); });
                 }
                 if (was.op == Op::PrivateMisuse) with("for another reason", [](il::Block&, il::Instruction& x) { x.immI32 = (x.immI32 + 1) % 3; });
                 if (isAny(was.op, {Op::MethodDef, Op::SuperGet, Op::SuperSet, Op::PrivateMisuse})) {

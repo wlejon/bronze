@@ -1,4 +1,5 @@
 #include "check/js_steps_class.h"
+#include "check/js_steps_descriptors.h"
 
 #include "ast/queries.h"
 
@@ -51,8 +52,14 @@ private:
     }
 
     // The names a list of statements declares for itself (8.2.6), and its functions made
-    // (14.2.3 BlockDeclarationInstantiation).
-    void declare(const std::vector<ast::StmtPtr>& list, bool ofFunction) {
+    // (14.2.3 BlockDeclarationInstantiation). The `var` a function in a block of
+    // sloppy code has too is in the source here (parse/block_functions.h).
+    void declare(const std::vector<ast::StmtPtr>& list) {
+        std::vector<const ast::Stmt*> all;
+        for (const ast::StmtPtr& s : list) all.push_back(s.get());
+        declare(all);
+    }
+    void declare(const std::vector<const ast::Stmt*>& list) {
         std::vector<std::string> names;
         std::vector<bool> immutable;
         std::vector<const ast::FunctionDecl*> functions;
@@ -62,8 +69,8 @@ private:
             names.push_back(n);
             immutable.push_back(fixed);
         };
-        for (const ast::StmtPtr& s : list) {
-            if (const auto* v = dynamic_cast<const ast::VarDecl*>(s.get())) {
+        for (const ast::Stmt* s : list) {
+            if (const auto* v = dynamic_cast<const ast::VarDecl*>(s)) {
                 if (v->isUsing || v->isAwaitUsing) throw Unsupported{"`using`"};
                 if (v->isVar) continue;
                 if (v->pattern) {
@@ -71,11 +78,10 @@ private:
                 } else {
                     name(v->name, v->isConst);
                 }
-            } else if (const auto* f = dynamic_cast<const ast::FunctionDecl*>(s.get())) {
-                if (!ofFunction && !strict_) throw Unsupported{"a function declared in a block of sloppy code"};
+            } else if (const auto* f = dynamic_cast<const ast::FunctionDecl*>(s)) {
                 name(f->name, false);
                 functions.push_back(f);
-            } else if (const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get())) {
+            } else if (const auto* c = dynamic_cast<const ast::ClassDecl*>(s)) {
                 name(c->name, false);
             }
         }
@@ -102,6 +108,9 @@ private:
                 names.push_back(n);
             }
         }
+        // Bound before the parameters are, and as they are (10.2.11 step 22).
+        const bool hasList = !source_.isArrow && !source_.isTop && ast::usesArguments(*source_.params, *source_.body);
+        if (hasList) names.push_back("arguments");
         const std::vector<std::string> params = names;
         // `this` is a binding of the function's scope (9.1.1.3), which an arrow has none of.
         if (!source_.isArrow) {
@@ -122,6 +131,7 @@ private:
             scope_ = record(names, std::vector<bool>(names.size(), false));
             for (size_t i = plain ? params.size() : names.size(); i < names.size(); ++i) initialize(names[i], literal(Literal::Undefined));
         }
+        if (hasList) initialize("arguments", out_.list = reg());
         for (size_t i = 0; i < source_.params->size(); ++i) {
             const ast::Param& p = (*source_.params)[i];
             Reg value = out_.arguments[i];
@@ -152,13 +162,13 @@ private:
         }
         // Before the body's functions are made, which nothing can tell.
         suspendAtStart();
-        declare(*source_.body, true);
+        declare(*source_.body);
     }
 
     // -- statements ---------------------------------------------------------------------
     void block(const std::vector<ast::StmtPtr>& list) override {
         const Reg was = scope_;
-        declare(list, false);
+        declare(list);
         statements(list);
         scope_ = was;
     }
@@ -283,7 +293,7 @@ private:
     // 14.7.4: the head's `let`s are copied for each pass.
     void forLoop(const std::vector<std::string>& labels, const ast::ForStmt& f) {
         const Reg was = scope_;
-        declare(f.init, false);
+        declare(f.init);
         for (const ast::StmtPtr& s : f.init) statement(*s, {});
         const bool copied = std::any_of(f.init.begin(), f.init.end(), [](const ast::StmtPtr& s) {
             const auto* v = dynamic_cast<const ast::VarDecl*>(s.get());
@@ -307,14 +317,12 @@ private:
     void switched(const std::vector<std::string>& labels, const ast::SwitchStmt& s) {
         const Reg on = value(*s.discriminant);
         const Reg was = scope_;
+        // One scope of them all, and there before the tests.
+        std::vector<const ast::Stmt*> all;
         for (const ast::SwitchCase& c : s.cases) {
-            for (const ast::StmtPtr& st : c.body) {
-                const auto* v = dynamic_cast<const ast::VarDecl*>(st.get());
-                if ((v && !v->isVar) || dynamic_cast<const ast::FunctionDecl*>(st.get()) || dynamic_cast<const ast::ClassDecl*>(st.get())) {
-                    throw Unsupported{"a `switch` with bindings of its own"};
-                }
-            }
+            for (const ast::StmtPtr& st : c.body) all.push_back(st.get());
         }
+        declare(all);
         std::vector<Place> bodies(s.cases.size());
         Place after;
         size_t byDefault = s.cases.size();
@@ -435,8 +443,14 @@ private:
             return give(Do::Read, {scope_}, n->name);
         }
         if (const auto* f = dynamic_cast<const ast::FunctionExpr*>(&e)) {
-            if (!f->name.empty() && !f->isArrow) throw Unsupported{"a function expression with a name"};
-            return closure(*f, {});
+            if (f->name.empty() || f->isArrow) return closure(*f, {});
+            // 15.2.5: it has its name in a scope of its own.
+            const Reg was = scope_;
+            scope_ = record({f->name}, {true});
+            const Reg made = closure(*f, f->name);
+            initialize(f->name, made);
+            scope_ = was;
+            return made;
         }
         if (const auto* m = dynamic_cast<const ast::MemberAccess*>(&e)) {
             const Reference r = reference(*m);
@@ -504,11 +518,19 @@ private:
     }
 
     Reg object(const ast::ObjectLit& o) {
-        if (o.isModuleNamespace || !o.homeName.empty()) throw Unsupported{"an object literal whose methods use `super`"};
+        if (o.isModuleNamespace) throw Unsupported{"the object of a module"};
+        // Its methods find it, where `super` starts from, in a scope around it.
+        const Reg was = scope_;
+        if (!o.homeName.empty()) scope_ = record({o.homeName}, {true});
+        const Reg made = objectIn(o);
+        scope_ = was;
+        return made;
+    }
+    Reg objectIn(const ast::ObjectLit& o) {
         const auto method = [&](const ast::ObjectProp& p, const std::string& name) {
             return closure(dynamic_cast<const ast::FunctionExpr&>(*p.value), name);
         };
-        const bool plain = std::all_of(o.props.begin(), o.props.end(), [](const ast::ObjectProp& p) {
+        const bool plain = o.homeName.empty() && std::all_of(o.props.begin(), o.props.end(), [](const ast::ObjectProp& p) {
             return !p.computed() && p.accessor == ast::AccessorKind::None && !p.coverInitialized && !dynamic_cast<const ast::SpreadElement*>(p.value.get()) &&
                    (p.key != "__proto__" || p.isMethod || p.shorthand);
         });
@@ -529,6 +551,7 @@ private:
             return made;
         }
         const Reg made = perform("object", {});
+        if (!o.homeName.empty()) initialize(o.homeName, made);
         for (const ast::ObjectProp& p : o.props) {
             if (p.coverInitialized) throw Unsupported{"a pattern"};
             if (const auto* spread = dynamic_cast<const ast::SpreadElement*>(p.value.get())) {
@@ -563,12 +586,6 @@ private:
             perform("define", {made, key, v});
         }
         return made;
-    }
-    // Whether a property of this name is an element: a canonical index below 2^32 - 1.
-    static bool isIndex(const std::string& name) {
-        if (name.empty() || name.size() > 10 || (name[0] == '0' && name.size() > 1)) return false;
-        if (!std::all_of(name.begin(), name.end(), [](char c) { return c >= '0' && c <= '9'; })) return false;
-        return std::stoull(name) < 4294967295ull;
     }
 
     static bool spreads(const std::vector<ast::ExprPtr>& list) {
@@ -676,8 +693,26 @@ private:
     }
     Reg call(const ast::Call& c) {
         if (c.evalSite || c.isObjectRest) throw Unsupported{"a call of another kind"};
-        if (c.callee->parenthesized && ast::containsOptionalLink(*c.callee)) throw Unsupported{"a call of a chain in parentheses"};
         std::vector<Reg> in;
+        if (c.callee->parenthesized && ast::containsOptionalLink(*c.callee)) {
+            // `(a?.b)()`: the chain ends in the parentheses, and `a` is still what `b` is called on.
+            const Reg on = reg();
+            moveTo(on, literal(Literal::Undefined));
+            const Reg callee = chained(Literal::Undefined, [&] {
+                if (!isProperty(*c.callee)) {
+                    inChain_ = true;
+                    return valueOf(*c.callee);
+                }
+                const Reference r = reference(*c.callee);
+                const Reg found = read(r);
+                moveTo(on, r.receiver != kNone ? r.receiver : r.base);
+                return found;
+            });
+            in = {callee, on};
+            if (c.optional) unlessNullish(in[0]);
+            std::string calls = arguments(c.args, in, "call");
+            return perform(std::move(calls), std::move(in));
+        }
         if (const auto* m = dynamic_cast<const ast::MemberAccess*>(c.callee.get()); m && !m->isPrivate) {
             const auto* of = dynamic_cast<const ast::Ident*>(m->object.get());
             if (of && of->name == "console" && ast::consoleStreamOf("console." + m->property) != ast::ConsoleStream::None && isGlobal("console") && source_.consoleKept) {
@@ -686,6 +721,15 @@ private:
                 std::string prints = arguments(c.args, in, to == ast::ConsoleStream::Err ? "print error" : "print");
                 perform(std::move(prints), std::move(in));
                 return literal(Literal::Undefined);
+            }
+            if (of && of->name == "Object" && !c.optional && !m->optional) {
+                if (const auto all = definitions(c, m->property); all && isGlobal("Object")) {
+                    const Reg to = value(*c.args[0]);
+                    std::vector<Reg> values;
+                    for (const Definition& d : *all) values.push_back(d.value ? named(*d.value, "value") : literal(Literal::Undefined));
+                    for (size_t i = 0; i < all->size(); ++i) perform((*all)[i].operation, {to, string((*all)[i].key), values[i]});
+                    return to;
+                }
             }
             if (of && of->name == "Math" && source_.mathKept && (m->property == "min" || m->property == "max") &&
                 c.args.size() > 2 && c.args.size() <= 8 && !spreads(c.args) && !c.optional && !m->optional && isGlobal("Math")) {
