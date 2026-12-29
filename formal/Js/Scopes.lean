@@ -92,6 +92,38 @@ partial def madeIn (own : List String) : Expr → List (Nat × List String)
 
 /-! ## The scopes -/
 
+/-- Where compiled code itself looks a name up, and whether it takes for granted that this has a value by then -/
+def Code.placeOf (c : Code) (x : String) : Option (Where × Bool) := c.all.findSome? fun r => do
+  if !(← r.key).shown = x then none
+  if r.op = "call.direct" || r.op = "func.ref" then return (.function r.slot, true)
+  if !["env.get", "env.get.tdz", "env.set"].contains r.op then none
+  let (e, up) := c.outward 64 (← r.args.head?) r.depth
+  if c.scope && e = 0 then return (.closure up r.slot, r.op = "env.get")
+  let q ← c.all.find? fun q => q.result = some e
+  if q.op = "module.env.get" then return (.module up r.slot, r.op = "env.get")
+  none
+
+/-- Whether a scope of the program may bind it: what it names, and what `Source.lean` and bronze name for themselves, which is no name of the
+language's and so none of the global object's -/
+def Program.binds (p : Program) (x : String) : Bool := p.bound.contains x || x.startsWith "%"
+
+/-- With what bronze's own checker left out, where it stopped before the end of a function: a name that no scope of the program binds is of
+the global object, and where the others are is in the compiled code. -/
+def Program.completed (p : Program) : Program :=
+  { p with ones := p.ones.map fun _ o => match o.code, o.fn with
+      | .ok c, .ok f =>
+        let whole (h : Hint) : Hint :=
+          if !h.places.isEmpty || h.elsewhere || h.number.isSome then h
+          else if !p.binds h.name then { h with elsewhere := true }
+          else match c.placeOf h.name with
+            | some (at_, sure) => { h with places := [at_], initialized := h.initialized || sure }
+            | none => h
+        let more := (freeNames f).filterMap fun x =>
+          if !p.binds x || o.hints.any (·.name = x) then none else
+          (c.placeOf x).map fun (at_, sure) => (⟨x, sure, false, false, none, [at_], false⟩ : Hint)
+        { o with hints := o.hints.map whole ++ more }
+      | _, _ => { o with hints := o.hints.map fun h => if h.places.isEmpty && h.number.isNone && !p.binds h.name then { h with elsewhere := true } else h } }
+
 def One.has (o : One) (x : String) : Bool := o.hints.any fun h => h.name = x && (!h.elsewhere || !h.places.isEmpty)
 
 /-- The function that has the scope a name is bound in, for one that has it from around it -/
@@ -128,7 +160,8 @@ def Program.flags (p : Program) (inside : Std.HashMap Nat (List String)) : Share
 partial def Program.absent (p : Program) (i : Nat) : List String := match p.ones[i]? with
   | none => []
   | some o =>
-    let mine := match o.fn with
+    -- One of its own names that it is not known where they are is not said to be in none.
+    let mine := List.filter (!·.startsWith "%") <| match o.fn with
       | .ok f => freeNames f
       | .error _ => (o.hints.filter fun h => !o.has h.name).map (·.name)
     let inner := p.ones.fold (init := []) fun s k q => if q.maker = some i then p.absent k ++ s else s

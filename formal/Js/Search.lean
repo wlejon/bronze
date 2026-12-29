@@ -481,7 +481,12 @@ def notPublished (spec : Nat → Option Around) (c : Conf) : String :=
     (c.pending.findSome? fun p => match spec p.code with
       | none => some s!"makes function {p.code}, of which nothing is known"
       | some s =>
-        if !c.fitsAround s p.v p.e p.m then some s!"makes function {p.code} in other scopes than it is said to have" else
+        if !c.fitsAround s p.v p.e p.m then
+          let why := match s.absent.find? fun x => walk c.a.store (.name x) (c.a.store.length + 1) p.v ≠ some none with
+            | some x => s!"`{x}` is in one"
+            | none => if !{ c with }.fitsAround { s with depth := none, ofModule := none } p.v p.e p.m then "the source has none, or one that is not known"
+              else s!"compiled code has fewer than {repr s.depth}, or than {repr s.ofModule} to the module's"
+          some s!"makes function {p.code} in other scopes than it is said to have: {why}" else
         (s.outers.find? fun o => (c.shares p.v p.e p.m [o] c.shared).isNone).map fun o =>
           s!"makes function {p.code}, and its `{o.name}` is not where it is said to be, or not as it is said to be").getD
       "makes functions that take different things for granted"

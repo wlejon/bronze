@@ -96,7 +96,7 @@ def programs (forms : Array Sx) : Except String (Array Read.Program) := do
     | form =>
       let some p := out.back? | throw "a form before any program"
       out := out.pop.push (← p.add form)
-  return out.map (·.whole)
+  return out.map (·.whole.completed)
 
 def main (args : List String) : IO UInt32 := do
   let mut files := #[]
