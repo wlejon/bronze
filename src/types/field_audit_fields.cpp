@@ -54,8 +54,18 @@ public:
         if (n.isArrow) Walker::visit(n);
     }
     void visit(const ast::FunctionDecl&) override {}
-    void visit(const ast::ClassDecl&) override {}
-    void visit(const ast::ClassExpr&) override {}
+    void visit(const ast::ClassDecl& n) override { head(n); }
+    void visit(const ast::ClassExpr& n) override { head(n); }
+
+private:
+    // What a class extends and its computed keys have the receiver around it.
+    template <class Class>
+    void head(const Class& n) {
+        if (n.superClass) n.superClass->accept(*this);
+        for (const auto& m : n.methods) {
+            if (m.keyExpr) m.keyExpr->accept(*this);
+        }
+    }
 };
 
 bool mentionsThis(const ast::Expr& e) {

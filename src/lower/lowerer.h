@@ -423,13 +423,14 @@ private:
     // `inferredName`: the name NamedEvaluation gives an anonymous class
     // expression (`var K = class {}` makes `K.name === "K"`); it names the
     // class and binds nothing.
+    // `nameKey`: the property key an anonymous class takes its name from.
     std::optional<Value> lowerClassExpr(const ast::ClassExpr* cls, il::Function& ilFn,
-                                        const std::string& inferredName = {});
+                                        const std::string& inferredName = {}, const Value* nameKey = nullptr);
     std::optional<Value> lowerClass(const std::string& name, const ast::Expr* superClass,
                                     const std::string& superName, const std::string& homeSuffix,
                                     const std::vector<ast::ClassMethod>& methods, Span span,
                                     il::Function& ilFn, bool bindsOwnName = false,
-                                    const std::string& inferredName = {});
+                                    const std::string& inferredName = {}, const Value* nameKey = nullptr);
     Value emitPrototypeOf(Value ctorVal, il::Function& ilFn);
     // The inline capacity predicted for a class's instances (lower_class.cpp).
     uint32_t classInstanceInlineSlots(const std::string& name, const std::string& superName,
@@ -467,6 +468,9 @@ private:
     bool openClassScope(const std::string& className, const std::string& homeSuffix,
                         const std::vector<PrivateElement>& elements,
                         const std::vector<std::string>& fieldKeys, il::Function& ilFn);
+    std::unordered_map<std::string, uint32_t> hideOwnPrivateNames(const std::vector<PrivateElement>& elements);
+    void showOwnPrivateNames(const std::unordered_map<std::string, uint32_t>& slots,
+                             const std::vector<PrivateElement>& elements);
     bool initClassNameBinding(const std::string& className, Value ctorVal, Span span,
                               il::Function& ilFn);
     std::vector<ast::StmtPtr> buildFieldInitStatements(

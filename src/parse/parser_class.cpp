@@ -219,12 +219,12 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
 
     // Every `super` inside a method belongs to THIS class, and the parser is
     // the only place that knows which class that is.
-    const SuperBindingKind savedSuperKind = superBindingKind_;
-    const std::string savedSuper = currentClassSuper_;
-    const std::string savedHome = currentClassHome_;
+    SuperBindingKind savedSuperKind = superBindingKind_;
+    std::string savedSuper = currentClassSuper_;
+    std::string savedHome = currentClassHome_;
     const ast::Expr* savedSuperExpr = currentClassSuperExpr_;
-    const bool savedInMethod = inClassMethod_;
-    const bool savedInStatic = inStaticElement_;
+    bool savedInMethod = inClassMethod_;
+    bool savedInStatic = inStaticElement_;
     currentClassSuper_ = superName;
     currentClassSuperExpr_ = superClass;
     // Process-wide, so no two classes of one compile share a name even when
@@ -232,10 +232,28 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
     static std::atomic<uint32_t> classHomes{0};
     homeSuffix = "#" + std::to_string(classHomes.fetch_add(1) + 1);
     currentClassHome_ = homeSuffix;
-    const bool savedHomeUsed = currentClassHomeUsed_;
+    bool savedHomeUsed = currentClassHomeUsed_;
     currentClassHomeUsed_ = !superName.empty() || superClass != nullptr;
     inClassMethod_ = true;
     superBindingKind_ = SuperBindingKind::Class;
+
+    // A computed key is code of the function around the class, and `super` in
+    // it is that function's.
+    const auto parseKey = [&] {
+        const auto trade = [&] {
+            std::swap(superBindingKind_, savedSuperKind);
+            std::swap(currentClassSuper_, savedSuper);
+            std::swap(currentClassHome_, savedHome);
+            std::swap(currentClassSuperExpr_, savedSuperExpr);
+            std::swap(inClassMethod_, savedInMethod);
+            std::swap(inStaticElement_, savedInStatic);
+            std::swap(currentClassHomeUsed_, savedHomeUsed);
+        };
+        trade();
+        ast::ExprPtr key = parseAssign();
+        trade();
+        return key;
+    };
 
     // A ClassElementName is a PropertyName OR a PrivateIdentifier (15.7), and
     // the four places a member name is read all need every spelling. The name
@@ -406,7 +424,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                 member.name.clear();
             } else if (check(TokenKind::LBracket)) {
                 advance();  // '['
-                member.keyExpr = parseAssign();
+                member.keyExpr = parseKey();
                 if (!member.keyExpr ||
                     !expect(TokenKind::RBracket, "']' after computed generator name")) {
                     ok = false;
@@ -478,7 +496,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                 }
             } else {
                 advance();  // '['
-                member.keyExpr = parseAssign();
+                member.keyExpr = parseKey();
                 if (!member.keyExpr ||
                     !expect(TokenKind::RBracket, "']' after computed class member name")) {
                     ok = false;
@@ -566,7 +584,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                     member.name.clear();
                 } else if (check(TokenKind::LBracket)) {
                     advance();  // '['
-                    member.keyExpr = parseAssign();
+                    member.keyExpr = parseKey();
                     if (!member.keyExpr ||
                         !expect(TokenKind::RBracket, "']' after computed async generator name")) {
                         ok = false;
@@ -614,7 +632,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                 member.name.clear();
             } else if (check(TokenKind::LBracket)) {
                 advance();  // '['
-                member.keyExpr = parseAssign();
+                member.keyExpr = parseKey();
                 if (!member.keyExpr ||
                     !expect(TokenKind::RBracket, "']' after computed async method name")) {
                     ok = false;
@@ -660,7 +678,7 @@ bool Parser::parseClassBodyCommon(const std::string& name, const ast::Expr* supe
                 peek().text == "get" ? ast::AccessorKind::Getter : ast::AccessorKind::Setter;
             advance();  // 'get' / 'set'
             const Span accessorNameSpan = peek().span;
-            auto accessorFn = parseAccessorMember(kind, member.name, &member.keyExpr);
+            auto accessorFn = parseAccessorMember(kind, member.name, &member.keyExpr, parseKey);
             if (!accessorFn) {
                 ok = false;
                 break;

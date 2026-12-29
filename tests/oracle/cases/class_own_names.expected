@@ -1,0 +1,9 @@
+a private name in the heritage: 5 1
+a private method, and a function made there: ownown outer
+one in a key is its own: TypeError
+typeof its name in a key: ReferenceError
+its name in a key: ReferenceError
+its name in the heritage: ReferenceError
+typeof it in the heritage: ReferenceError
+a function made in a key, later: true
+an assignment there: TypeError

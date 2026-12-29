@@ -1,0 +1,14 @@
+a method key: TypeError
+a getter key: TypeError
+a field key: TypeError
+a static field key: TypeError
+a static field: TypeError
+the heritage: TypeError
+the heritage of an expression: TypeError
+a delete: TypeError
+a name nothing binds, in the heritage: ReferenceError
+a name nothing binds, in a key: ReferenceError
+a function made in a key: number
+after a class: ran
+after a class that throws: ran
+undefined undefined q

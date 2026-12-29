@@ -100,8 +100,16 @@ public:
         if (n.isArrow) Walker::visit(n);
     }
     void visit(const ast::FunctionDecl&) override {}
-    void visit(const ast::ClassDecl&) override {}
-    void visit(const ast::ClassExpr&) override {}
+    // Of a class, what it extends and its computed keys are this body's code.
+    void visit(const ast::ClassDecl& n) override { visitClassHead(n); }
+    void visit(const ast::ClassExpr& n) override { visitClassHead(n); }
+    template <class Class>
+    void visitClassHead(const Class& n) {
+        if (n.superClass) n.superClass->accept(*this);
+        for (const auto& m : n.methods) {
+            if (m.keyExpr) m.keyExpr->accept(*this);
+        }
+    }
 
     // `if (c) { this.k = a } else { this.k = b }` installs `k` on EVERY path,
     // at the same position on every path, so it is not conditional at all. It

@@ -49,6 +49,16 @@ QueryCacheSuspend::~QueryCacheSuspend() {
 
 namespace {
 
+// What a class extends and its computed keys, which are code of the function
+// the class is in: `this`, `arguments` and `new.target` there are that one's.
+template <class Class>
+void visitClassHead(const Class& c, Visitor& v) {
+    if (c.superClass) c.superClass->accept(v);
+    for (const auto& m : c.methods) {
+        if (m.keyExpr) m.keyExpr->accept(v);
+    }
+}
+
 // Finds `this` in a function body, stopping at any nested function: each binds
 // its own receiver. Reuses CaptureVisitor's traversal shape, which already
 // stops at function boundaries — it just records something else. Does this body
@@ -69,13 +79,14 @@ public:
     void visit(const SuperMember&) override { found = true; }
     void visit(const FunctionExpr& f) override {
         if (!f.isArrow) return;
+        visitParamExprs(f.params, *this);
         for (const auto& s : f.body) {
             if (s) s->accept(*this);
         }
     }
     void visit(const FunctionDecl&) override {}
-    void visit(const ClassDecl&) override {}
-    void visit(const ClassExpr&) override {}
+    void visit(const ClassDecl& c) override { visitClassHead(c, *this); }
+    void visit(const ClassExpr& c) override { visitClassHead(c, *this); }
 };
 
 // Finds what reads the function's new.target in a body, descending into
@@ -98,8 +109,8 @@ public:
         }
     }
     void visit(const FunctionDecl&) override {}
-    void visit(const ClassDecl&) override {}
-    void visit(const ClassExpr&) override {}
+    void visit(const ClassDecl& c) override { visitClassHead(c, *this); }
+    void visit(const ClassExpr& c) override { visitClassHead(c, *this); }
 };
 
 // Finds `arguments` in a function body, descending into ARROWS and stopping at
@@ -124,8 +135,8 @@ public:
         }
     }
     void visit(const FunctionDecl&) override {}
-    void visit(const ClassDecl&) override {}
-    void visit(const ClassExpr&) override {}
+    void visit(const ClassDecl& c) override { visitClassHead(c, *this); }
+    void visit(const ClassExpr& c) override { visitClassHead(c, *this); }
 };
 
 // Does a function body bind `name` itself, so that every reference to it
@@ -174,6 +185,7 @@ bool functionBindsName(const std::vector<Param>& params, const std::vector<StmtP
 
 bool functionFreelyReferences(const std::vector<Param>& params, const std::vector<StmtPtr>& body,
                               const std::string& name);
+bool expressionFreelyReferences(const Expr& e, const std::string& name);
 
 // Does a function nested under this node reach `name` in the scope the node
 // sits in? CaptureVisitor's traversal already stops at every function
@@ -194,8 +206,14 @@ public:
     }
     // `super` in a method resolves against the class's BASE, so a method body
     // reaches the base name without ever spelling it as an identifier.
-    void visit(const ClassDecl& c) override {
+    void visit(const ClassDecl& c) override { visitClass(c); }
+    void visit(const ClassExpr& c) override { visitClass(c); }
+
+protected:
+    template <class Class>
+    void visitClass(const Class& c) {
         if (c.superName == name_) found = true;
+        if (c.superClass) c.superClass->accept(*this);
         for (const auto& m : c.methods) {
             // A computed member name is not inside a function at all, so this
             // over-approximates for the nested-function question and answers
@@ -203,19 +221,14 @@ public:
             // environment slot; the other direction is a wrong capture.
             if (m.keyExpr) m.keyExpr->accept(*this);
             if (m.fn && functionFreelyReferences(m.fn->params, m.fn->body, name_)) found = true;
-            if (m.init) m.init->accept(*this);
-        }
-    }
-    void visit(const ClassExpr& c) override {
-        if (c.superName == name_) found = true;
-        for (const auto& m : c.methods) {
-            if (m.keyExpr) m.keyExpr->accept(*this);
-            if (m.fn && functionFreelyReferences(m.fn->params, m.fn->body, name_)) found = true;
-            if (m.init) m.init->accept(*this);
+            if (!m.init) continue;
+            // An instance field's initializer is a function (15.7.10), run by
+            // each construction; a static one's runs where the class is made.
+            if (m.isField && !m.isStatic && expressionFreelyReferences(*m.init, name_)) found = true;
+            m.init->accept(*this);
         }
     }
 
-protected:
     std::string name_;
 };
 
@@ -273,6 +286,12 @@ bool functionFreelyReferences(const std::vector<Param>& params, const std::vecto
     for (const auto& s : body) {
         if (s) s->accept(v);
     }
+    return v.found;
+}
+
+bool expressionFreelyReferences(const Expr& e, const std::string& name) {
+    FreeMentionVisitor v{name};
+    e.accept(v);
     return v.found;
 }
 
@@ -479,8 +498,8 @@ public:
         --arrowDepth_;
     }
     void visit(const FunctionDecl&) override {}
-    void visit(const ClassDecl&) override {}
-    void visit(const ClassExpr&) override {}
+    void visit(const ClassDecl& c) override { visitClassHead(c, *this); }
+    void visit(const ClassExpr& c) override { visitClassHead(c, *this); }
 
 private:
     size_t arrowDepth_ = 0;

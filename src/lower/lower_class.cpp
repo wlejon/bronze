@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "abi/bronze_abi.h"
@@ -121,7 +122,14 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
                                                   const std::vector<ast::ClassMethod>& methods,
                                                   Span span, il::Function& ilFn,
                                                   bool bindsOwnName,
-                                                  const std::string& inferredName) {
+                                                  const std::string& inferredName, const Value* nameKey) {
+    // All of a class is strict code (11.2.2), its heritage and computed keys too.
+    struct Strict {
+        bool& code;
+        bool outer = std::exchange(code, true);
+        ~Strict() { code = outer; }
+    } strict{strictCode_};
+
     const ast::ClassMethod* ctor = nullptr;
     for (const auto& m : methods) {
         if (m.isConstructor) {
@@ -197,8 +205,13 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
         }
         return false;
     }();
+    // And one its own head mentions, where it has no value yet.
+    const auto headNames = [&](const ast::Expr* e) { return e && ast::getReferencedNames(*e).contains(name); };
+    const bool nameInHead = !name.empty() && (superName == name || headNames(superClass) || std::any_of(methods.begin(), methods.end(), [&](const ast::ClassMethod& m) {
+        return headNames(m.keyExpr.get());
+    }));
     const bool bindsName =
-        !name.empty() && (hasPrivate || bindsOwnName || hasStaticInitializer || nameAssigned);
+        !name.empty() && (hasPrivate || bindsOwnName || hasStaticInitializer || nameAssigned || nameInHead);
     const bool homeInScope = !homeSuffix.empty() && !moduleHomeSuffixes_.contains(homeSuffix);
     // The keys of its computed fields, which its constructor reads.
     std::vector<std::string> fieldKeys;
@@ -231,7 +244,11 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     // is still in its dead zone.
     std::optional<Value> baseBoxed;
     if (superClass) {
+        // A private name in it is one of a class around this one (15.7.14 sets
+        // this class's PrivateEnvironment only after it).
+        const auto hidden = hasPrivate ? std::optional(hideOwnPrivateNames(privateElements)) : std::nullopt;
         auto baseVal = lowerExpr(*superClass, ilFn);
+        if (hidden) showOwnPrivateNames(*hidden, privateElements);
         if (!baseVal) return std::nullopt;
         baseBoxed = boxValueIfNeeded(*baseVal, ilFn);
     } else if (!superName.empty()) {
@@ -337,6 +354,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
         inst.operands = {ctorVal->id, baseBoxed->id};
         emitInst(ilFn, inst);
     }
+    if (nameKey) emitNameFunction(*ctorVal, *nameKey, ilFn);
     if (!homeSuffix.empty()) {
         // The home bindings, before any element can run. The prototype is
         // the one ClassExtend made, if there is a heritage, and a class's
@@ -512,24 +530,20 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
         const il::ValueId savedThis = currentThisValue_;
         const bool savedArrow = currentFunctionIsArrow_;
         const bool savedDerived = derivedCtorThis_;
-        const bool savedStrict = strictCode_;
         struct Restore {
             Lowerer* self;
             il::ValueId t;
             bool a;
             bool d;
-            bool s;
             ~Restore() {
                 self->currentThisValue_ = t;
                 self->currentFunctionIsArrow_ = a;
                 self->derivedCtorThis_ = d;
-                self->strictCode_ = s;
             }
-        } restore{this, savedThis, savedArrow, savedDerived, savedStrict};
+        } restore{this, savedThis, savedArrow, savedDerived};
         currentThisValue_ = boxedCtor.id;
         currentFunctionIsArrow_ = false;
         derivedCtorThis_ = false;
-        strictCode_ = true;
         if (namedBy) return lowerEvaluationNamedBy(initExpr, *namedBy, ilFn);
         return namedAs.empty() ? lowerExpr(initExpr, ilFn)
                                : lowerNamedEvaluation(initExpr, namedAs, ilFn);
@@ -614,9 +628,9 @@ bool Lowerer::lowerClassDecl(const ast::ClassDecl* cls, il::Function& ilFn) {
 }
 
 std::optional<Lowerer::Value> Lowerer::lowerClassExpr(const ast::ClassExpr* cls, il::Function& ilFn,
-                                                      const std::string& inferredName) {
+                                                      const std::string& inferredName, const Value* nameKey) {
     return lowerClass(cls->name, cls->superClass.get(), cls->superName, cls->homeSuffix, cls->methods, cls->span,
-                      ilFn, /*bindsOwnName=*/true, inferredName);
+                      ilFn, /*bindsOwnName=*/true, inferredName, nameKey);
 }
 
 // The object test is spelled with the ops the IL already has — `typeof` is

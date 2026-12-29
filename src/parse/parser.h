@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -563,7 +564,8 @@ private:
     // on each half. Null on error.
     std::unique_ptr<ast::FunctionExpr> parseAccessorMember(ast::AccessorKind kind,
                                                            std::string& outName,
-                                                           ast::ExprPtr* outKeyExpr = nullptr);
+                                                           ast::ExprPtr* outKeyExpr = nullptr,
+                                                           const std::function<ast::ExprPtr()>& parseKey = {});
     // `m(params) { body }`, with the NAME already consumed and the cursor on
     // the '('. The tail is the same production in an object literal and in a
     // class body (ECMA-262 15.4 MethodDefinition), so there is one copy;

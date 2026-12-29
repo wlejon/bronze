@@ -192,6 +192,27 @@ bool Lowerer::openClassScope(const std::string& className, const std::string& ho
     return true;
 }
 
+// Takes the private names of the class whose scope was opened last out of
+// sight, for its heritage, and gives what puts them back.
+std::unordered_map<std::string, uint32_t> Lowerer::hideOwnPrivateNames(const std::vector<PrivateElement>& elements) {
+    std::unordered_map<std::string, uint32_t>& slots = envScopes_.back().slotOf;
+    std::unordered_map<std::string, uint32_t> all = slots;
+    for (const PrivateElement& el : elements) {
+        for (const std::string& slot : {privateTableSlot(el.name), privateSetterTableSlot(el.name), privateFnSlot(el.name),
+                                        privateSetterFnSlot(el.name)}) {
+            slots.erase(slot);
+        }
+    }
+    privateScopes_.back().clear();
+    return all;
+}
+
+void Lowerer::showOwnPrivateNames(const std::unordered_map<std::string, uint32_t>& slots,
+                                  const std::vector<PrivateElement>& elements) {
+    envScopes_.back().slotOf = slots;
+    privateScopes_.back() = elements;
+}
+
 std::optional<Lowerer::Value> Lowerer::emitPrivateSlotRead(const std::string& slotName, Span span,
                                                            il::Function& ilFn) {
     uint32_t depth = 0;

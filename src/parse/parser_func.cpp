@@ -267,7 +267,8 @@ bool Parser::parseParams(std::vector<ast::Param>& out) {
 // took none would silently discard every write.
 std::unique_ptr<ast::FunctionExpr> Parser::parseAccessorMember(ast::AccessorKind kind,
                                                                std::string& outName,
-                                                               ast::ExprPtr* outKeyExpr) {
+                                                               ast::ExprPtr* outKeyExpr,
+                                                               const std::function<ast::ExprPtr()>& parseKey) {
     const bool isGetter = kind == ast::AccessorKind::Getter;
     const char* word = isGetter ? "getter" : "setter";
 
@@ -285,7 +286,7 @@ std::unique_ptr<ast::FunctionExpr> Parser::parseAccessorMember(ast::AccessorKind
             return nullptr;
         }
         advance();  // '['
-        *outKeyExpr = parseAssign();
+        *outKeyExpr = parseKey ? parseKey() : parseAssign();
         if (!*outKeyExpr || !expect(TokenKind::RBracket, "']' after computed accessor name")) {
             return nullptr;
         }

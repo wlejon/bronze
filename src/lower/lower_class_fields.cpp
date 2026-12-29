@@ -89,10 +89,12 @@ std::optional<Lowerer::Value> Lowerer::lowerComputedFieldDefinition(const ast::I
 // NamedEvaluation (8.4.5) with a name that is a value, a computed key: an
 // anonymous function or class is named once it is made.
 std::optional<Lowerer::Value> Lowerer::lowerEvaluationNamedBy(const ast::Expr& expr, Value key, il::Function& ilFn) {
+    // A class before its static elements, which can ask for the name.
+    const auto* cls = ast::exactAs<const ast::ClassExpr*>(&expr);
+    if (cls && cls->name.empty()) return lowerClassExpr(cls, ilFn, std::string(), &key);
     auto value = lowerExpr(expr, ilFn);
     const auto* fn = ast::exactAs<const ast::FunctionExpr*>(&expr);
-    const auto* cls = ast::exactAs<const ast::ClassExpr*>(&expr);
-    if (!value || !((fn && fn->name.empty()) || (cls && cls->name.empty()))) return value;
+    if (!value || !fn || !fn->name.empty()) return value;
     return emitNameFunction(boxValueIfNeeded(*value, ilFn), key, ilFn);
 }
 
