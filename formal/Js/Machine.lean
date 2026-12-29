@@ -167,6 +167,7 @@ def expr : Expr → Req V (J V)
   | .lit v => .next ⟨.val (lit v), env, K⟩
   | .ident x => resolve env K x .read
   | .typeofName x => resolve env K x .typeOf
+  | .func i => .op (.host (.closure i)) [env] ⟨.val (lit .undef), env, K⟩
   | .opr op args => .next ⟨.args op args, env, K⟩
   | .logic k a b => .next ⟨.expr a, env, .logic k b :: K⟩
   | .cond c a b => .next ⟨.expr c, env, .cond a b :: K⟩

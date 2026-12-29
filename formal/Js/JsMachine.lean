@@ -206,6 +206,7 @@ theorem sameExpr (c : Ctx W) : ∀ n, SameExpr c n
           refine Does.bind (reads e) (by falls) ?_
           rintro v _ w rfl
           exact Does.op (by rfl)
+      | func i => exact Does.op (by rfl)
       | opr op args =>
         exact Does.next (by rfl) (ih.args args op [] env K ⟨.args op args, env, K⟩ w rfl)
       | logic k a b =>

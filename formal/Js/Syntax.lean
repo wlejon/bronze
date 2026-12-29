@@ -45,6 +45,7 @@ inductive Expr where
   | lit (v : Value)
   | ident (x : String)
   | typeofName (x : String)                                  -- `typeof x`
+  | func (i : Nat)                                           -- the `i`th function of the program, made here (15.2.5, 15.3.4)
   | opr (op : Op) (args : List Expr)
   | logic (k : LogicOp) (a b : Expr)
   | cond (c a b : Expr)

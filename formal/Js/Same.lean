@@ -10,6 +10,7 @@ def Expr.same : Expr → Expr → Bool
   | .lit v, .lit v' => v = v'
   | .ident x, .ident x' => x = x'
   | .typeofName x, .typeofName x' => x = x'
+  | .func i, .func i' => i = i'
   | .opr op args, .opr op' args' => op = op' && sameExprs args args'
   | .logic k a b, .logic k' a' b' => k = k' && a.same a' && b.same b'
   | .cond c a b, .cond c' a' b' => c.same c' && a.same a' && b.same b'

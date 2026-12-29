@@ -3,6 +3,10 @@
 #include "check/js_comparison.h"
 #include "check/js_loops_back.h"
 #include "check/prove_js_il_find.h"
+#include "lex/lexer.h"
+#include "parse/parser.h"
+#include "support/diagnostics.h"
+#include "support/source.h"
 
 #include <bit>
 #include <cstdint>
@@ -74,13 +78,72 @@ public:
         return out + ") " + body + ")";
     }
 
-private:
-    std::string list(const std::vector<ast::StmtPtr>& body) {
+    // A whole script, `(<definition> ...) (<statement> ...)`: each function in it is
+    // in a list by itself, and is told by its place there where it is made.
+    std::string script(const ast::Module& m) {
+        std::vector<std::string> functions;
+        functions_ = &functions;
+        strict_ = m.strict;
+        const std::string body = list(m.body, true);
         std::string out = "(";
-        for (const ast::StmtPtr& s : body) {
-            if (s) out += statement(*s) + " ";
+        for (const std::string& f : functions) out += "\n " + f;
+        return out + ")\n " + body;
+    }
+
+private:
+    // (define <mode> <kind> <name> <whether it has its name in a scope of its own>
+    // (<parameter> ...) <the rest parameter> <whether it uses `arguments`> (<statement> ...))
+    // and, where it is made, (function <which>).
+    std::string made(const std::vector<ast::Param>& params, const std::vector<ast::StmtPtr>& body, bool strict, const char* kind, const std::string& called,
+                     bool named, bool stops) {
+        if (!functions_) throw NotWritten{"a function in it"};
+        if (stops) throw NotWritten{"a generator or an async function"};
+        const size_t at = functions_->size();
+        functions_->emplace_back();
+        std::string in = "(", rest = "none";
+        for (const ast::Param& p : params) {
+            if (p.pattern || p.defaultValue) throw NotWritten{"a parameter that is more than a name"};
+            if (p.isRest) rest = text(p.name);
+            else in += text(p.name) + " ";
         }
-        return out + ")";
+        const bool isArrow = kind == std::string("arrow");
+        const bool wasStrict = std::exchange(strict_, strict), used = std::exchange(usesArguments_, false);
+        const std::string its = list(body, true);
+        const bool uses = usesArguments_;
+        // An arrow's `arguments` are those of the function around it.
+        usesArguments_ = isArrow ? used || uses : used;
+        strict_ = wasStrict;
+        (*functions_)[at] = std::string(strict ? "(define strict " : "(define sloppy ") + kind + " " + text(called) + (named ? " own " : " none ") + in + ") " +
+                            rest + (uses && !isArrow ? " arguments " : " none ") + its + ")";
+        return "(function " + std::to_string(at) + ")";
+    }
+    std::string made(const ast::FunctionExpr& f, const std::string& called) {
+        const bool own = f.kind == ast::FunctionKind::Normal && !f.name.empty();
+        const char* kind = f.isArrow ? "arrow" : f.kind == ast::FunctionKind::Normal ? "normal" : "method";
+        return made(f.params, f.body, f.strict, kind, own ? f.name : called, own, f.isAsync || f.isGenerator);
+    }
+    // A value something is named by, which gives a function without a name that (8.4.5).
+    std::string named(const ast::Expr& e, const std::string& by) {
+        const auto* f = dynamic_cast<const ast::FunctionExpr*>(&e);
+        return f && f->name.empty() ? made(*f, by) : value(e);
+    }
+
+    // `isBody`: of a function or a script. There a function declared is a `var`,
+    // made before anything else; in a block it is a `let` that is, which only
+    // strict code has so (B.3.2).
+    std::string list(const std::vector<ast::StmtPtr>& body, bool isBody = false) {
+        std::string first, out;
+        for (const ast::StmtPtr& s : body) {
+            const auto* f = dynamic_cast<const ast::FunctionDecl*>(s.get());
+            if (!f) {
+                if (s) out += statement(*s) + " ";
+                continue;
+            }
+            if (functions_ && !isBody && !strict_) throw NotWritten{"a function in a block of code that is not strict"};
+            const std::string fn = made(f->params, f->body, f->strict, "normal", f->name, false, f->isAsync || f->isGenerator), x = name(f->name);
+            first += isBody ? "(var " + x + " none) (expr (binary = (name " + x + ") " + fn + ")) " : "(let " + x + " " + fn + ") ";
+        }
+        return "(" + first + out + ")";
     }
     std::string optional(const ast::ExprPtr& e) { return e ? value(*e) : "none"; }
     std::string label(const std::string& l) { return l.empty() ? "none" : text(l); }
@@ -90,7 +153,7 @@ private:
         if (const auto* v = dynamic_cast<const ast::VarDecl*>(&stmt)) {
             if (v->pattern) throw NotWritten{"a pattern"};
             if (v->isUsing || v->isAwaitUsing) throw NotWritten{"`using`"};
-            return std::string(v->isVar ? "(var " : v->isConst ? "(const " : "(let ") + text(v->name) + " " + optional(v->init) + ")";
+            return std::string(v->isVar ? "(var " : v->isConst ? "(const " : "(let ") + text(v->name) + " " + (v->init ? named(*v->init, v->name) : "none") + ")";
         }
         if (const auto* b = dynamic_cast<const ast::BlockStmt*>(&stmt)) {
             if (b->isWith) throw NotWritten{"`with`"};
@@ -116,6 +179,11 @@ private:
         }
         if (const auto* s = dynamic_cast<const ast::SwitchStmt*>(&stmt)) {
             std::string out = "(switch " + value(*s->discriminant) + " (";
+            for (const ast::SwitchCase& c : s->cases) {
+                for (const ast::StmtPtr& x : c.body) {
+                    if (dynamic_cast<const ast::FunctionDecl*>(x.get())) throw NotWritten{"a function in a `switch`"};
+                }
+            }
             for (const ast::SwitchCase& c : s->cases) out += "(" + optional(c.test) + " " + list(c.body) + ") ";
             return out + "))";
         }
@@ -129,7 +197,11 @@ private:
 
     std::string name(const std::string& n) {
         if (n.starts_with('#')) throw NotWritten{"a private name"};
-        if (n == "arguments") throw NotWritten{"`arguments`"};
+        if (n == "__bronze_direct_eval") throw NotWritten{"a direct `eval`"};
+        if (n == "arguments") {
+            if (!functions_) throw NotWritten{"`arguments`"};
+            usesArguments_ = true;
+        }
         return text(n);
     }
     std::string values(const std::vector<ast::ExprPtr>& all) {
@@ -150,17 +222,29 @@ private:
         if (o.isModuleNamespace || !o.homeName.empty()) throw NotWritten{"an object literal of another kind"};
         std::string out = "(object (";
         for (const ast::ObjectProp& p : o.props) {
-            if (p.accessor != ast::AccessorKind::None || p.isMethod) throw NotWritten{"a function in it"};
             if (p.coverInitialized) throw NotWritten{"a pattern"};
+            if (p.accessor != ast::AccessorKind::None || p.isMethod) {
+                // (method <key> <function>) or (get <key> <function>); the key is `(string <text>)` or an expression after `computed`.
+                const auto& f = dynamic_cast<const ast::FunctionExpr&>(*p.value);
+                const auto* told = dynamic_cast<const ast::StringLit*>(p.keyExpr.get());
+                const char* how = p.isMethod ? "method " : p.accessor == ast::AccessorKind::Getter ? "get " : "set ";
+                const std::string key = told ? told->value : p.key;
+                const std::string where = p.computed() && !told ? "computed " + value(*p.keyExpr) : "(string " + text(key) + ")";
+                out += "(" + std::string(how) + where + " " + made(f, p.isMethod ? key : how + key) + ") ";
+                continue;
+            }
             if (const auto* spread = dynamic_cast<const ast::SpreadElement*>(p.value.get())) {
                 out += "(spread " + value(*spread->argument) + ") ";
                 continue;
             }
             const auto* written = dynamic_cast<const ast::StringLit*>(p.keyExpr.get());
             if (!p.computed() && !p.shorthand && p.key == "__proto__") out += "(proto " + value(*p.value) + ") ";
-            else if (!p.computed()) out += "(is " + text(p.key) + " " + value(*p.value) + ") ";
-            else if (written) out += "(is " + text(written->value) + " " + value(*p.value) + ") ";
-            else out += "(computed " + value(*p.keyExpr) + " " + value(*p.value) + ") ";
+            else if (!p.computed()) out += "(is " + text(p.key) + " " + named(*p.value, p.key) + ") ";
+            else if (written) out += "(is " + text(written->value) + " " + named(*p.value, written->value) + ") ";
+            else {
+                const auto* f = dynamic_cast<const ast::FunctionExpr*>(p.value.get());
+                out += (f && f->name.empty() ? "(method computed " : "(computed ") + value(*p.keyExpr) + " " + value(*p.value) + ") ";
+            }
         }
         return out + "))";
     }
@@ -209,8 +293,11 @@ private:
             return "(unary " + std::string(ast::unaryOpName(u->op)) + " " + value(*u->operand) + ")";
         }
         if (const auto* b = dynamic_cast<const ast::Binary*>(&e)) {
-            if (ast::isAssignOp(b->op) && dynamic_cast<const ast::FunctionExpr*>(b->rhs.get())) throw NotWritten{"a function in it"};
-            return "(binary " + std::string(ast::binaryOpName(b->op)) + " " + value(*b->lhs) + " " + value(*b->rhs) + ")";
+            const auto* to = dynamic_cast<const ast::Ident*>(b->lhs.get());
+            const bool names = to && !to->parenthesized && (b->op == ast::BinaryOp::Assign || b->op == ast::BinaryOp::LogicalAndAssign ||
+                                                             b->op == ast::BinaryOp::LogicalOrAssign || b->op == ast::BinaryOp::NullishAssign);
+            const std::string left = value(*b->lhs);
+            return "(binary " + std::string(ast::binaryOpName(b->op)) + " " + left + " " + (names ? named(*b->rhs, to->name) : value(*b->rhs)) + ")";
         }
         if (const auto* t = dynamic_cast<const ast::Ternary*>(&e)) {
             return "(cond " + value(*t->condition) + " " + value(*t->thenExpr) + " " + value(*t->elseExpr) + ")";
@@ -236,10 +323,10 @@ private:
         if (const auto* n = dynamic_cast<const ast::NewExpr*>(&e)) return "(new " + value(*n->callee) + " " + values(n->args) + ")";
         if (dynamic_cast<const ast::ThisExpr*>(&e)) {
             usesThis_ = true;
-            return "this";
+            return functions_ ? "(name " + text("this") + ")" : "this";
         }
         if (const auto* r = dynamic_cast<const ast::RegExpLit*>(&e)) return "(regexp " + text(r->pattern) + " " + text(r->flags) + ")";
-        if (dynamic_cast<const ast::FunctionExpr*>(&e)) throw NotWritten{"a function in it"};
+        if (const auto* f = dynamic_cast<const ast::FunctionExpr*>(&e)) return made(*f, {});
         if (dynamic_cast<const ast::ClassExpr*>(&e)) throw NotWritten{"a class in it"};
         if (const auto* o = dynamic_cast<const ast::ObjectLit*>(&e)) return object(*o);
         if (const auto* a = dynamic_cast<const ast::ArrayLit*>(&e)) return array(*a);
@@ -251,6 +338,9 @@ private:
     const std::set<std::string>& bound_;
     const std::set<std::string> around_;
     bool usesThis_ = false;
+    std::vector<std::string>* functions_ = nullptr;  // of a whole script
+    bool strict_ = false;
+    bool usesArguments_ = false;
 };
 
 std::string target(const il::BlockTarget& t) {
@@ -334,6 +424,29 @@ std::string outside(const js_compare::Needs& needs) {
 }
 
 }  // namespace
+
+std::string exportScript(const std::string& path, const std::string& source, bool strict) {
+    const std::string head = " " + text(path) + (strict ? " strict " : " sloppy ");
+    SourceSet sources;
+    DiagnosticSink diags;
+    const SourceBuffer& buffer = sources.add(path, source);
+    std::vector<Token> tokens = Lexer(buffer, diags).setHtmlComments(true).lex();
+    std::unique_ptr<ast::Module> script;
+    if (!diags.hasErrors()) {
+        Parser parser(std::move(tokens), diags);
+        parser.setScriptGoal(true).setClassicScript(true).setKeepsAsWritten(true);
+        script = parser.parseModule(path, strict);
+    }
+    if (!script || diags.hasErrors()) return "(refused" + head + ")\n";
+    try {
+        if (script->hasOpenNames) throw NotWritten{"`with` or `eval`"};
+        // Names are the global object's here, `NaN` too.
+        const std::set<std::string> bound{"NaN", "Infinity"};
+        return "(script" + head + Source(false, bound, {}).script(*script) + ")\n";
+    } catch (const NotWritten& n) {
+        return "(unwritten" + head + text(n.why) + ")\n";
+    }
+}
 
 std::string exportFunctions(const ast::Module& source, const il::Module& lowered) {
     const std::optional<il::Module> back = withLoopsBack(lowered);

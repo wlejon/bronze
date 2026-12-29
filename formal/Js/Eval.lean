@@ -134,6 +134,7 @@ def evalExpr (c : Ctx W) (env : Value) : Nat → Expr → M (State W) Value
     | some _ => do
       let v ← getValue c ref x
       perform c.host (.un .typeOf) [v]
+  | _ + 1, .func i => perform c.host (.host (.closure i)) [env]
   | n + 1, .opr op args => do
     let vs ← evalArgs c env n args
     perform c.host op vs

@@ -1,0 +1,133 @@
+/-
+Whole programs: classic scripts that run one after the other in one realm
+(ECMA-262 16.1), with functions, whose calls are the definition's (Eval.lean).
+-/
+import Js.Builtins
+import Js.Read
+namespace Js
+
+/-- As deep as the evaluation of one function goes. A program that goes on past it is taken for one that does not end. -/
+def fuel : Nat := 1000000
+
+/-- 10.4.4.6 CreateUnmappedArgumentsObject, 10.4.4.7 CreateMappedArgumentsObject -/
+def newArguments (f : Value) (d : Def) (record : Nat) (args : List Value) : H Value := do
+  let mapped := !d.fn.strict && d.rest.isNone
+  let map := if !mapped then [] else (d.fn.params.zipIdx.filter fun (x, i) =>
+    i < args.length && !(d.fn.params.drop (i + 1)).contains x).map fun (x, i) => (Str.of (toString i), x)
+  let o : Obj := { kind := .arguments record map, proto := .obj Id.object false }
+  let o := o.hidden (key "length") (nat args.length)
+  let o := args.zipIdx.foldl (fun o (v, i) => o.put (indexKey i) ⟨.data v true, true, true⟩) o
+  let values := ((← fromWorld fun w => (w.objects.getD Id.array default).props[key "values"]?).map (·.2.slot)).getD default
+  let values := match values with
+    | .data v _ => v
+    | _ => .undef
+  let o := o.hidden (.sym Sym.iterator) values
+  let thrower := Value.obj Id.throwTypeError true
+  allocate (if mapped then o.hidden (key "callee") f else o.put (key "callee") ⟨.accessor thrower thrower, false, false⟩)
+
+/-- 10.2.1 [[Call]] of a function of the program's, 10.2.11 FunctionDeclarationInstantiation -/
+def callClosure (c : Calls) (f : Value) (code : Nat) (scope this : Value) (args : List Value) : H Value := do
+  let d ← fromWorld (·.definition code)
+  let this ← if d.kind = .arrow || d.fn.strict then pure this else sloppyThis this
+  let cells := entryCells d.fn this args
+  let cells := if d.kind = .arrow then cells.filter (fun (k, _) => k ≠ .name "this") else cells
+  let cells ← match d.rest with
+    | some x => do pure ((.name x, ⟨some (← newArray (args.drop d.fn.params.length)), false⟩) :: cells)
+    | none => pure cells
+  let ctx : Ctx World := ⟨hostOf c, d.fn.strict⟩
+  let given := d.usesArguments && !d.fn.params.contains "arguments" && d.rest != some "arguments"
+  let env ← newRecord scope (if given then (.name "arguments", ⟨none, false⟩) :: cells else cells)
+  if given then
+    if let .record a := env then initBinding env "arguments" (← newArguments f d a args)
+  match ← evalBlock ctx env fuel d.fn.body with
+  | .ret v => return v
+  | _ => return .undef
+
+/-- Calls that go at most so deep -/
+def callsOf : Nat → Calls
+  | 0 => ⟨fun _ _ _ _ => none, fun _ _ _ _ => none⟩
+  | n + 1 => {
+    call f this args := do
+      match (← objectAt (idOf f)).kind with
+      | .closure code scope => callClosure (callsOf n) f code scope this args
+      | .native name _ => native (callsOf n) name this args none
+      | .bound target this given => (callsOf n).call target this (given ++ args)
+      | _ => raise .type "What is called is not a function"
+    construct f args newTarget := do
+      match (← objectAt (idOf f)).kind with
+      | .closure code scope => do                                -- 10.2.2
+        let p ← getV (callsOf n) newTarget (key "prototype")
+        let this ← allocate { kind := .ordinary, proto := if p.isObj then p else .obj Id.object false }
+        let r ← callClosure (callsOf n) f code scope this args
+        return if r.isObj then r else this
+      | .native name _ => native (callsOf n) name .undef args (some newTarget)
+      | .bound target _ given => (callsOf n).construct target (given ++ args) (if newTarget == f then target else newTarget)
+      | _ => raise .type "What `new` is used on is not a constructor" }
+
+def deepest : Nat := 400
+
+structure Script where
+  code : Array Def
+  body : List Stmt
+  strict : Bool
+  deriving Inhabited
+
+/-- The global environment: record 0 has `this`, and record 1 what scripts declare that is no property of the global object. -/
+def start : State World :=
+  { world := Realm.make, records := #[⟨.undef, [(.name "this", ⟨some (.obj Id.global false), true⟩)]⟩, ⟨.record 0, []⟩] }
+
+/-- 16.1.6 ScriptEvaluation, with 16.1.7 GlobalDeclarationInstantiation -/
+def Script.run (script : Script) : H Unit := do
+  let names := (lexical script.body).map (·.1)
+  let vars := varsOf script.body
+  let declared ← fun s => some (.ok (((s.records[1]?).map (·.cells)).getD []), s)
+  for x in names do
+    if (cellOf declared (.name x)).isSome then raise .syntax "Identifier has already been declared"
+    if let some p ← getOwn Id.global (key x) then if !p.configurable then raise .syntax "Identifier has already been declared"
+  for x in vars do
+    if (cellOf declared (.name x)).isSome then raise .syntax "Identifier has already been declared"
+    if (← getOwn Id.global (key x)).isNone then
+      if !(← ordinaryDefine Id.global (key x) (.all .undef true true false)) then raise .type "Cannot declare a global variable"
+  fun s => some (.ok (), { s with records := s.records.modify 1 fun r => { r with cells := r.cells ++ lexicalCells script.body } })
+  let _ ← evalList (⟨hostOf (callsOf deepest), script.strict⟩ : Ctx World) (.record 1) fuel script.body
+  return ()
+
+def withCode (s : State World) (code : Array Def) : State World := { s with world := { s.world with code := s.world.code.push code } }
+
+namespace Read
+
+/-- The numbers of the functions as they are in the whole program, where `first` is that of this script's first -/
+partial def numbered (first : Nat) : Sx → Sx
+  | .list [.word "function", .nat i] => .list [.word "function", .nat (first + i)]
+  | .list xs => .list (xs.map (numbered first))
+  | x => x
+
+def definition : Sx → R Def
+  | .list [.word "define", .word mode, .word kind, .text name, own, .list params, rest, uses, body] => do
+    let strict := mode = "strict"
+    let params ← params.mapM fun
+      | .text x => named x
+      | _ => .error "a parameter that is no name"
+    let rest ← label rest
+    let kind ← match kind with
+      | "normal" => pure .normal
+      | "arrow" => pure .arrow
+      | "method" => pure .method
+      | _ => .error "a function of another kind"
+    return ⟨⟨params, ← stmts strict body, strict⟩, kind, name, own matches .word "own", rest, uses matches .word "arguments"⟩
+  | _ => .error "a function of another kind"
+
+/-- A script whose functions are the `slot`th array of the world's code -/
+def script (slot : Nat) (mode : String) (functions : List Sx) (body : Sx) : R Script := do
+  let first := slot * perScript
+  let code ← functions.mapM fun f => definition (numbered first f)
+  let strict := mode = "strict"
+  let body ← stmts strict (numbered first body)
+  -- 9.1.1.1.5: an assignment to it does nothing where the code is not strict, which the definition has no binding for.
+  let written := writtenOf body ++ code.flatMap fun d => writtenOf d.fn.body
+  if code.any fun d => d.own && !d.fn.strict && written.contains d.name.shown then
+    .error "an assignment to the name of a function expression that is not strict"
+  return ⟨code.toArray, body, strict⟩
+
+end Read
+end Js

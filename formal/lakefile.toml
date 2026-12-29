@@ -7,3 +7,7 @@ name = "Js"
 [[lean_exe]]
 name = "check"
 root = "Main"
+
+[[lean_exe]]
+name = "test262"
+root = "Test262"

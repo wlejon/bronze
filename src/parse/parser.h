@@ -110,6 +110,14 @@ public:
         return *this;
     }
 
+    // Leaves out what the parser rewrites for lowering's sake alone
+    // (mapped_arguments.h, rebindable.h), for a reader of the program as it is
+    // written.
+    Parser& setKeepsAsWritten(bool on) {
+        keepsAsWritten_ = on;
+        return *this;
+    }
+
 private:
     std::vector<Token> tokens_;
     DiagnosticSink& diags_;
@@ -227,6 +235,7 @@ private:
     size_t withOrdinal_ = 0;
     bool callsEval_ = false;  // by its name
     bool keepsOpenNames_ = false;
+    bool keepsAsWritten_ = false;
     bool classicScript_ = false;
     bool scriptGoal_ = false;
     std::optional<std::string> evalCode_;

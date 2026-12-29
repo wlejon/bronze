@@ -158,13 +158,13 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
     // (TypeScript merges declarations, by rules its own compiler checks.)
     const bool namesAreOpen = classicScript_ || withOrdinal_ > 0 || callsEval_ || evalCode_;
     if (!typescript_ && !checkRedeclarations(*mod, moduleCode_, namesAreOpen, diags_)) return nullptr;
-    if (!typescript_) linkArgumentsToParameters(*mod);
+    if (!typescript_ && !keepsAsWritten_) linkArgumentsToParameters(*mod);
     if (bindsUndefined_ && !ts_rewrite::bindUndefinedReferences(mod->body, diags_)) return nullptr;
     mod->classicScript = classicScript_;
     mod->evalCode = evalCode_;
     mod->hasOpenNames = withOrdinal_ > 0 || callsEval_ || evalCode_;
     if (!mod->hasOpenNames) {
-        rebindableFunctionsToVars(mod->body);
+        if (!keepsAsWritten_) rebindableFunctionsToVars(mod->body);
     } else if (!keepsOpenNames_) {
         with_scope::resolveNames(*mod, fileId_, diags_);
         if (diags_.hasErrors()) return nullptr;

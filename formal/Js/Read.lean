@@ -270,10 +270,19 @@ partial def expr (strict : Bool) : Sx → R Expr
           | .list [.word "computed", k, v] => do
             let k ← step (.op .toKey [← eval (← expr strict k)])
             host (.other "define") [made, k, ← eval (← expr strict v)]
+          | .list [.word how, .list [.word "string", .text key], f] => do      -- 15.4.5
+            let how := if how = "get" then "getter" else if how = "set" then "setter" else "define"
+            host (.other how) [made, ← eval (.lit (.str key)), ← eval (← expr strict f)]
+          | .list [.word how, .word "computed", k, f] => do
+            let k ← step (.op .toKey [← eval (← expr strict k)])
+            let f ← eval (← expr strict f)
+            let _ ← host (.other "name") [f, k, ← eval (.lit (text (if how = "method" then "" else how)))]
+            host (.other (if how = "get" then "getter" else if how = "set" then "setter" else "define")) [made, k, f]
           | .list [.word "spread", v] => do host (.other "copy properties") [made, ← eval (← expr strict v)]
           | .list [.word "proto", v] => do host (.other "set prototype") [made, ← eval (← expr strict v)]
           | _ => throw "a property of another kind"
       return made
+  | .list [.word "function", .nat i] => .ok (.func i)
   | .list [.word "regexp", .text p, .text f] => return .opr (.host (.other "regular expression")) [.lit (.str p), .lit (.str f)]
   | .list [.word "member", o, .text key] => do
     if isChain o then return ← chain (.list [.word "member", o, .text key])
@@ -366,7 +375,7 @@ def function : Sx → R Fn
 
 /-- The names an expression looks up, wherever they are bound -/
 partial def namesOf : Expr → List String
-  | .lit _ => []
+  | .lit _ | .func _ => []
   | .ident x | .typeofName x | .update _ _ x => [x]
   | .opr _ args => args.flatMap namesOf
   | .logic _ a b | .seq a b => namesOf a ++ namesOf b

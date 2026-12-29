@@ -19,4 +19,11 @@ namespace bronze::check {
 
 std::string exportFunctions(const ast::Module& source, const il::Module& lowered);
 
+// A classic script by itself, only parsed, for the definition in formal/ to run:
+//
+//   (script <path> <strict or sloppy> (<function> ...) (<statement> ...))
+//   (unwritten <path> <strict or sloppy> <why>)   it has something not written out
+//   (refused <path> <strict or sloppy>)           it is no script
+std::string exportScript(const std::string& path, const std::string& source, bool strict);
+
 }  // namespace bronze::check

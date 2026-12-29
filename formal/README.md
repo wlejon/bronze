@@ -22,7 +22,11 @@ cd formal && lake build        # checks every proof; needs elan (https://github.
 | `Js/Check.lean`, `Js/Accept.lean` | the checker, and what it means that it accepts a function |
 | `Js/Search.lean` | finds the table the checker is given; nothing in it needs to be right |
 | `Js/Text.lean`, `Js/Read.lean` | reads the functions bronze writes out, and says what each instruction of its IL is |
+| `Js/Objects.lean` | objects as the standard has them, and the `Host` they make |
+| `Js/Builtins.lean` | a realm, with the built-ins test262's harness and its tests of the language use |
+| `Js/Program.lean` | functions with their scopes, and scripts that run one after the other |
 | `Main.lean` | the program `check` |
+| `Test262.lean` | the program `test262` |
 
 ```bash
 bronze check-source <file.js or folder> --export functions.txt
@@ -33,6 +37,17 @@ formal/.lake/build/bin/check functions.txt [--all] [--fn <name>] [--at-least <n>
 
 Covered: literals, those of objects and arrays too, names, `this`, all operators, assignments, calls and property accesses, optional chains, `delete` of properties, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. A function's parameters are names. A function may use names of the scopes around it. Not covered: functions inside functions, destructuring, spread arguments, `for`-`of` and `for`-`in`, classes, generators and async functions.
 
+## test262 against the definition
+
+```bash
+bronze check-source --scripts ../test262/harness ../test262/test/language --export scripts.txt
+formal/.lake/build/bin/test262 scripts.txt [--all] [--only <part of a path>] [--at-least <n>]
+```
+
+`test262` runs the tests by the definition itself: `Js/Eval.lean` evaluates each function, in the realm of `Js/Builtins.lean`, and no code of bronze's but its parser has a part in it. A test runs strict and not, as its flags say. Tests of modules, of what is no program, and those that end later than the script are left out. A test with syntax that is not written out, or that needs a built-in there is none of, is counted as not covered and never as passed.
+
+Of 26,317 runs of the tests of the language, 6,122 pass, 1 fails, and 20,194 are not covered, half of them for a class. Functions, methods, accessors, closures, rest parameters and `arguments` are covered here, beyond what `check` covers. The one that fails is `identifier-resolution/assign-to-global-undefined.js`: whether a name that no scope binds is there is asked when it is assigned to, where the standard asks before the value is evaluated. bronze does as the definition does.
+
 ## What is proved
 
 - `J.machine_eval`: for every function of this syntax, host, arguments and state of the world, the machine ends with a result exactly when the definition does, and with the same one, in the same state. So where the definition goes on for ever, so does the machine.
@@ -42,7 +57,7 @@ No proof uses `sorry` or an axiom of its own; `#print axioms` names Lean's three
 
 ## What is trusted
 
-- That `Js/Number.lean`, `Js/Value.lean`, `Js/Operation.lean`, `Js/Syntax.lean` and `Js/Eval.lean` say what ECMA-262 does.
+- That `Js/Number.lean`, `Js/Value.lean`, `Js/Operation.lean`, `Js/Syntax.lean` and `Js/Eval.lean` say what ECMA-262 does. test262, above, is the evidence for it.
 - Objects, properties and calls are a `Host`: any functions of the world there may be. What is proved holds for all of them, and says nothing of what a property read or a call does.
 - That `Js/Il.lean` says what the IL's instructions do, and that a value the IL keeps unboxed is of the type its instruction asks for.
 - `+ - * /` and `**` of Numbers are Lean's `Float`, the processor's and the C library's.

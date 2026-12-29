@@ -48,12 +48,29 @@ Checked checkOne(const std::string& path, bool write) {
     return {check::compareWithSource(*source, *lowered), {}, {}};
 }
 
+// Each file as a classic script, as it is and in strict mode.
+int writeScripts(const std::vector<std::string>& paths, const std::string& to) {
+    std::ofstream out(to, std::ios::binary);
+    for (const std::string& path : paths) {
+        std::ifstream in(path, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (!in) {
+            std::fprintf(stderr, "error: cannot read '%s'\n", path.c_str());
+            return 1;
+        }
+        out << check::exportScript(path, text, false) << check::exportScript(path, text, true);
+    }
+    out.flush();
+    if (!out) std::fprintf(stderr, "error: cannot write '%s' (--scripts needs --export <file>)\n", to.c_str());
+    return out ? 0 : 1;
+}
+
 }  // namespace
 
 int dispatchCheckSourceArgs(int argc, char** argv) {
     std::vector<std::string> paths;
     std::string only, to;
-    bool all = false, folder = false;
+    bool all = false, folder = false, scripts = false;
     size_t atLeast = 0;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -64,6 +81,12 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
             only = argv[++i];
         } else if (arg == "--export" && i + 1 < argc) {
             to = argv[++i];
+        } else if (arg == "--scripts") {
+            scripts = true;
+        } else if (scripts && std::filesystem::is_directory(arg, ec)) {
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(arg, ec)) {
+                if (entry.path().extension() == ".js") paths.push_back(entry.path().generic_string());
+            }
         } else if (arg == "--at-least" && i + 1 < argc) {
             atLeast = std::strtoull(argv[++i], nullptr, 10);
         } else if (arg.starts_with("-")) {
@@ -83,6 +106,7 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
         return 1;
     }
     std::sort(paths.begin(), paths.end());
+    if (scripts) return writeScripts(paths, to);
     std::vector<Checked> checked(paths.size());
     std::atomic<size_t> next{0};
     const auto work = [&] {

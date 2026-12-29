@@ -64,6 +64,7 @@ inductive HostOp where
   | global (name : String)                -- GetValue of a name no scope of the program binds
   | typeofGlobal (name : String)          -- the same, and undefined if there is none
   | setGlobal (name : String) (strict : Bool)
+  | closure (i : Nat)                     -- of the running scope: the `i`th function of the program with it (10.2.3)
   | other (name : String)
   deriving DecidableEq, Repr, Hashable
 
