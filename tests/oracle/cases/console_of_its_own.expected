@@ -1,0 +1,9 @@
+parameter
+block
+a+b
+closure
+ReferenceError
+late
+global replaced
+global 1
+global 2

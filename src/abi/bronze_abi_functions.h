@@ -193,6 +193,9 @@
     /* `delete super.k`: a ReferenceError, once the reference is evaluated\
      * (13.5.1.2 step 5.b). */ \
     X(bronze_delete_super,        BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
+    /* A step of an iteration record for an elision of a pattern: `value` is\
+     * not read of what `next` gave. Undefined. */ \
+    X(bronze_iter_skip,           BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
     X(bronze_get_prototype_of,    BRONZE_ABI_U64,  (BRONZE_ABI_U64)) \
     /* ToPropertyKey, for the key of a class field, which is made once where\
      * the class is defined and used by every instance. */ \

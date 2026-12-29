@@ -242,6 +242,8 @@ private:
     // `expr` is the name of a global lockdown pins (`Math`, `Number`) and
     // means it here: no binding of the program's or the host's has the name.
     bool isPinnedGlobal(const ast::Expr& expr, std::string_view name) const;
+    ast::ConsoleStream printsTo(const ast::Expr& callee);
+    std::optional<bool> consoleKept_;  // ast::mayReplaceConsole, asked once
     uint32_t getKeyConstantIndex(const std::string& key);
     std::string moduleUrl(uint16_t fileId) const;
     std::optional<uint32_t> literalIndexKey(const ast::Expr& index);
@@ -370,7 +372,17 @@ private:
                       const PatternTarget& target, il::Function& ilFn, Span at = {});
     bool lowerArrayPattern(const ast::BindingPattern& pattern, Value source,
                            const PatternTarget& target, il::Function& ilFn, Span at);
-    bool lowerArrayPatternElements(const ast::BindingPattern& pattern, il::ValueId recId,
+    std::vector<il::ValueId> emitFirstElements(Value source, size_t n, bool ofView, il::Function& ilFn);
+    il::ValueId emitIteratorElement(il::ValueId record, const ast::PatternElement& elem, il::Function& ilFn);
+    bool patternIsSeen(const ast::BindingPattern& pattern, const PatternTarget& target) const;
+    // What an array pattern's elements come from: the iterator's record; or,
+    // where `wasRead` holds, `read`, and there is no record.
+    struct PatternWalk {
+        il::ValueId record = il::kNoValue;
+        std::vector<il::ValueId> read;
+        il::ValueId wasRead = il::kNoValue;
+    };
+    bool lowerArrayPatternElements(const ast::BindingPattern& pattern, const PatternWalk& walk,
                                    const PatternTarget& target, bool& sawRest, il::Function& ilFn);
     bool lowerObjectPattern(const ast::BindingPattern& pattern, Value source,
                             const PatternTarget& target, il::Function& ilFn);
@@ -525,8 +537,8 @@ private:
     // --- lower_iter_loop.cpp: container loops (for-of, for-in) ---
     bool lowerForOfStmt(const ast::ForOfStmt* forOf, il::Function& ilFn);
     bool lowerForInStmt(const ast::ForInStmt* forIn, il::Function& ilFn);
-    template <typename Loop>
-    std::optional<Value> lowerLoopSubject(const Loop& loop, const ast::Expr& subject, il::Function& ilFn);
+    template <typename Loop, typename Evaluate>
+    std::optional<Value> lowerLoopSubject(const Loop& loop, const ast::Expr& subject, il::Function& ilFn, Evaluate&& evaluate);
     bool lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal, const std::string& headName,
                            const ast::BindingPattern* headPattern, bool isConst, bool isLet,
                            const std::vector<ast::StmtPtr>& body,

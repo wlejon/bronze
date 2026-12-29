@@ -219,6 +219,11 @@ bool usesNewTarget(const std::vector<Param>& params, const std::vector<StmtPtr>&
 // and appears nowhere in its body.
 bool usesArguments(const std::vector<Param>& params, const std::vector<StmtPtr>& body);
 
+// Whether anything in the module but a call of one of its methods, or a
+// `typeof`, names `console`: the global, a member of any object, a key or a
+// text. A module where nothing does keeps the console it starts with.
+bool mayReplaceConsole(const Module& module);
+
 // Whether a function that uses `arguments` only READS it as a list: every
 // mention is `arguments.length` or `arguments[i]` as a value (not assigned,
 // updated, deleted or called), or the list of `f.apply(t, arguments)`.

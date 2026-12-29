@@ -51,6 +51,12 @@ bronze_add_module(check
         prove_signed_limbs.cpp
         prove_to_primitive.cpp
         prove_il_mir_equiv.cpp
+        js_compare.cpp
+        js_compare_steps.cpp
+        js_facts.cpp
+        js_state.cpp
+        js_steps.cpp
+        js_terms.cpp
         prove_js_il_ast_calls.cpp
         prove_js_il_ast_exec.cpp
         prove_js_il_equiv.cpp
@@ -90,6 +96,7 @@ bronze_add_module(check
         check_foundation_advanced_tests.cpp
         il_verifier_tests.cpp
         js_il_and_audit_tests.cpp
+        js_compare_tests.cpp
         js_il_nested_tests.cpp
         limb_proof_tests.cpp
         opt_diff_tests.cpp

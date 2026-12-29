@@ -28,7 +28,7 @@ bool doesNothing(const ast::Expr& e) {
     if (const auto* object = ast::exactAs<const ast::ObjectLit*>(&e)) return object->props.empty();
     return ast::exactAs<const ast::NumberLit*>(&e) || ast::exactAs<const ast::StringLit*>(&e) ||
            ast::exactAs<const ast::BoolLit*>(&e) || ast::exactAs<const ast::NullLit*>(&e) ||
-           ast::exactAs<const ast::UndefinedLit*>(&e) || ast::exactAs<const ast::Ident*>(&e) ||
+           ast::exactAs<const ast::UndefinedLit*>(&e) ||
            ast::exactAs<const ast::FunctionExpr*>(&e);
 }
 }  // namespace
@@ -195,6 +195,60 @@ bool Lowerer::lowerPattern(const ast::BindingPattern& pattern, Value source,
                             : lowerArrayPattern(pattern, checked, target, ilFn, at);
 }
 
+// The first `n` elements of a dense array, or of a view that is that long.
+std::vector<il::ValueId> Lowerer::emitFirstElements(Value source, size_t n, bool ofView, il::Function& ilFn) {
+    std::vector<il::ValueId> read;
+    for (size_t i = 0; i < n; ++i) {
+        il::Instruction get;
+        get.type = il::Type::Dynamic;
+        if (ofView) {
+            il::Instruction index;
+            index.op = il::Op::ConstF64;
+            index.type = il::Type::F64;
+            index.result = ilFn.valueCount++;
+            index.immF64 = static_cast<double>(i);
+            emitInst(ilFn, index);
+            get.op = il::Op::ElemGet;
+            get.operands = {source.id, boxValueIfNeeded(Value{index.result, il::Type::F64}, ilFn).id};
+            get.immI32 = il::kElemFlagWordViewReceiver | il::kElemFlagProvenIntegralIndex;
+        } else {
+            get.op = il::Op::PropGet;
+            get.operands = {source.id};
+            get.keyIndex = getKeyConstantIndex(std::to_string(i));
+            get.icIndex = icSiteCounter_++;
+        }
+        get.result = ilFn.valueCount++;
+        emitInst(ilFn, get);
+        read.push_back(get.result);
+    }
+    return read;
+}
+
+// The next value of an open record, for `elem`. An elision has the iterator
+// stepped and its result's `value` not read (8.6.2, Elision).
+il::ValueId Lowerer::emitIteratorElement(il::ValueId record, const ast::PatternElement& elem, il::Function& ilFn) {
+    il::Instruction step;
+    step.result = ilFn.valueCount++;
+    step.operands = {record};
+    if (elem.name.empty() && !elem.pattern && !elem.target) {
+        step.op = il::Op::Call;
+        step.type = il::Type::Dynamic;
+        step.calleeIndex = registerExternalFunction("bronze_iter_skip", il::Type::Dynamic, {il::Type::Dynamic});
+        emitInst(ilFn, step);
+        return step.result;
+    }
+    step.op = il::Op::IterStep;
+    step.type = il::Type::Bool;
+    emitInst(ilFn, step);
+    il::Instruction read;
+    read.op = il::Op::IterValue;
+    read.type = il::Type::Dynamic;
+    read.result = ilFn.valueCount++;
+    read.operands = {record};
+    emitInst(ilFn, read);
+    return read.result;
+}
+
 // `[a, b = 1, [c],...rest]` — 8.6.2 ArrayBindingPattern, which is defined over
 // an ITERATOR and not over indices. That is what makes `const [first] = mySet`
 // work, and it is why the reads below are a straight-line chain of `iter.step`
@@ -223,7 +277,8 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
         return true;
     };
 
-    if (isSimplePositional()) {
+    const bool simple = isSimplePositional();
+    if (simple && !patternIsSeen(pattern, target)) {
         const size_t n = pattern.elements.size();
         il::BlockId bFast = createBlock(ilFn);
         il::BlockId bCheckTa = createBlock(ilFn);
@@ -256,20 +311,7 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
 
         // Fast path 1: direct property get by index on proven dense array
         setCurrentBlock(bFast);
-        std::vector<il::ValueId> fastArgs;
-        fastArgs.reserve(n);
-        for (size_t i = 0; i < n; ++i) {
-            il::ValueId readId = ilFn.valueCount++;
-            il::Instruction readInst;
-            readInst.op = il::Op::PropGet;
-            readInst.type = il::Type::Dynamic;
-            readInst.result = readId;
-            readInst.operands = {source.id};
-            readInst.keyIndex = getKeyConstantIndex(std::to_string(i));
-            readInst.icIndex = icSiteCounter_++;
-            emitInst(ilFn, readInst);
-            fastArgs.push_back(readId);
-        }
+        std::vector<il::ValueId> fastArgs = emitFirstElements(source, n, /*ofView=*/false, ilFn);
         il::Instruction jmpFast;
         jmpFast.op = il::Op::Jump;
         jmpFast.type = il::Type::Void;
@@ -298,30 +340,7 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
         emitInst(ilFn, brTa);
 
         setCurrentBlock(bFastTa);
-        std::vector<il::ValueId> fastTaArgs;
-        fastTaArgs.reserve(n);
-        for (size_t i = 0; i < n; ++i) {
-            il::ValueId idxF64 = ilFn.valueCount++;
-            il::Instruction idxInst;
-            idxInst.op = il::Op::ConstF64;
-            idxInst.type = il::Type::F64;
-            idxInst.result = idxF64;
-            idxInst.immF64 = static_cast<double>(i);
-            emitInst(ilFn, idxInst);
-
-            Value idxBoxed = boxValueIfNeeded(Value{idxF64, il::Type::F64}, ilFn);
-
-            il::ValueId elemVal = ilFn.valueCount++;
-            il::Instruction getInst;
-            getInst.op = il::Op::ElemGet;
-            getInst.type = il::Type::Dynamic;
-            getInst.result = elemVal;
-            getInst.operands = {source.id, idxBoxed.id};
-            getInst.immI32 = il::kElemFlagWordViewReceiver | il::kElemFlagProvenIntegralIndex;
-            emitInst(ilFn, getInst);
-
-            fastTaArgs.push_back(elemVal);
-        }
+        std::vector<il::ValueId> fastTaArgs = emitFirstElements(source, n, /*ofView=*/true, ilFn);
         il::Instruction jmpFastTa;
         jmpFastTa.op = il::Op::Jump;
         jmpFastTa.type = il::Type::Void;
@@ -343,22 +362,7 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
         std::vector<il::ValueId> slowArgs;
         slowArgs.reserve(n);
         for (size_t i = 0; i < n; ++i) {
-            il::ValueId stepId = ilFn.valueCount++;
-            il::Instruction stepInst;
-            stepInst.op = il::Op::IterStep;
-            stepInst.type = il::Type::Bool;
-            stepInst.result = stepId;
-            stepInst.operands = {recId};
-            emitInst(ilFn, stepInst);
-
-            il::ValueId readId = ilFn.valueCount++;
-            il::Instruction readInst;
-            readInst.op = il::Op::IterValue;
-            readInst.type = il::Type::Dynamic;
-            readInst.result = readId;
-            readInst.operands = {recId};
-            emitInst(ilFn, readInst);
-            slowArgs.push_back(readId);
+            slowArgs.push_back(emitIteratorElement(recId, pattern.elements[i], ilFn));
         }
         emitIterClose(recId, /*suppress=*/false, ilFn);
 
@@ -389,6 +393,76 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
         return true;
     }
 
+    // A dense array's elements are read at once: nothing between two of them
+    // runs code that could change one. Of anything else each step is taken when
+    // the one before has been bound, as its code may read what was.
+    PatternWalk walk;
+    il::BlockId bJoin = il::kNoBlock;
+    const auto enter = [&](il::BlockId block, std::vector<il::ValueId> args) {
+        il::Instruction jump;
+        jump.op = il::Op::Jump;
+        jump.type = il::Type::Void;
+        jump.result = il::kNoValue;
+        jump.target = il::BlockTarget{.block = block, .args = std::move(args)};
+        emitInst(ilFn, jump);
+        setCurrentBlock(block);
+    };
+    const auto constBool = [&](bool v) {
+        il::Instruction c;
+        c.op = il::Op::ConstBool;
+        c.type = il::Type::Bool;
+        c.result = ilFn.valueCount++;
+        c.immI32 = v ? 1 : 0;
+        emitInst(ilFn, c);
+        return c.result;
+    };
+    const size_t n = pattern.elements.size();
+    if (simple) {
+        const il::BlockId bDense = createBlock(ilFn);
+        const il::BlockId bOpen = createBlock(ilFn);
+        bJoin = createBlock(ilFn);
+        il::Instruction dense;
+        dense.op = il::Op::IsDenseArray;
+        dense.type = il::Type::Bool;
+        dense.result = ilFn.valueCount++;
+        dense.operands = {source.id};
+        dense.immI32 = static_cast<int32_t>(n - 1);
+        emitInst(ilFn, dense);
+        il::Instruction br;
+        br.op = il::Op::Branch;
+        br.type = il::Type::Void;
+        br.operands = {dense.result};
+        br.target = il::BlockTarget{.block = bDense, .args = {}};
+        br.elseTarget = il::BlockTarget{.block = bOpen, .args = {}};
+        emitInst(ilFn, br);
+        setCurrentBlock(bDense);
+        std::vector<il::ValueId> read = emitFirstElements(source, n, /*ofView=*/false, ilFn);
+        read.push_back(emitConstUndefined(ilFn));
+        read.push_back(constBool(true));
+        enter(bJoin, std::move(read));
+        setCurrentBlock(bOpen);
+
+        // And so are those of a Float32Array as it was made.
+        const il::BlockId bView = createBlock(ilFn);
+        const il::BlockId bIterate = createBlock(ilFn);
+        il::Instruction view;
+        view.op = il::Op::IsTypedArray;
+        view.type = il::Type::Bool;
+        view.result = ilFn.valueCount++;
+        view.operands = {source.id};
+        view.immI32 = static_cast<int32_t>(BRONZE_ABI_TA_KIND_FLOAT32) | il::kTypedArrayPristineLength;
+        emitInst(ilFn, view);
+        br.operands = {view.result};
+        br.target = il::BlockTarget{.block = bView, .args = {}};
+        br.elseTarget = il::BlockTarget{.block = bIterate, .args = {}};
+        emitInst(ilFn, br);
+        setCurrentBlock(bView);
+        std::vector<il::ValueId> viewed = emitFirstElements(source, n, /*ofView=*/true, ilFn);
+        viewed.push_back(emitConstUndefined(ilFn));
+        viewed.push_back(constBool(true));
+        enter(bJoin, std::move(viewed));
+        setCurrentBlock(bIterate);
+    }
     il::ValueId recId = ilFn.valueCount++;
     il::Instruction openInst;
     openInst.op = il::Op::IterOpen;
@@ -397,50 +471,56 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
     openInst.operands = {source.id};
     openInst.span = at;
     emitInst(ilFn, openInst);
+    if (simple) {
+        std::vector<il::ValueId> none(n, emitConstUndefined(ilFn));
+        none.push_back(recId);
+        none.push_back(constBool(false));
+        enter(bJoin, std::move(none));
+        for (size_t i = 0; i < n; ++i) {
+            walk.read.push_back(ilFn.valueCount++);
+            ilFn.blocks[bJoin].params.push_back({walk.read.back(), il::Type::Dynamic});
+        }
+        recId = ilFn.valueCount++;
+        ilFn.blocks[bJoin].params.push_back({recId, il::Type::Dynamic});
+        walk.wasRead = ilFn.valueCount++;
+        ilFn.blocks[bJoin].params.push_back({walk.wasRead, il::Type::Bool});
+    }
+    walk.record = recId;
 
     // What a target or a default runs can throw, or be left by a generator's
     // `return`: either closes the iterator (13.15.5.2 step 4). A step that
     // throws marks the record done, and the close is then nothing.
-    const bool guarded = std::any_of(pattern.elements.begin(), pattern.elements.end(), [](const auto& elem) {
-        return elem.target || elem.defaultValue || elem.pattern;
+    const bool guarded = std::any_of(pattern.elements.begin(), pattern.elements.end(), [&](const auto& elem) {
+        return elem.target || elem.defaultValue || elem.pattern || (!target.declare && !elem.name.empty());
     });
     const il::BlockId outerHandler = currentHandler_;
     il::BlockId bAfter = il::kNoBlock;
     il::BlockId bClose = il::kNoBlock;
-    const auto enter = [&](il::BlockId block) {
-        il::Instruction jump;
-        jump.op = il::Op::Jump;
-        jump.type = il::Type::Void;
-        jump.result = il::kNoValue;
-        jump.target = il::BlockTarget{.block = block, .args = {}};
-        emitInst(ilFn, jump);
-        setCurrentBlock(block);
-    };
     if (guarded) {
         bAfter = createBlock(ilFn);
         bClose = createBlock(ilFn);
         currentHandler_ = bClose;
-        enter(createBlock(ilFn));
+        enter(createBlock(ilFn), {});
         cleanupStack_.push_back(
-            CleanupFrame{CleanupKind::IteratorClose, recId, jumpStack_.size(), outerHandler});
+            CleanupFrame{CleanupKind::IteratorClose, recId, jumpStack_.size(), outerHandler, walk.wasRead});
     }
 
     bool sawRest = false;
-    const bool lowered = lowerArrayPatternElements(pattern, recId, target, sawRest, ilFn);
+    const bool lowered = lowerArrayPatternElements(pattern, walk, target, sawRest, ilFn);
     if (guarded) {
         cleanupStack_.pop_back();
         currentHandler_ = outerHandler;
     }
     if (!lowered) return false;
     if (guarded) {
-        enter(bAfter);
+        enter(bAfter, {});
         setCurrentBlock(bClose);
         il::Instruction take;
         take.op = il::Op::ExcTake;
         take.type = il::Type::Dynamic;
         take.result = ilFn.valueCount++;
         emitInst(ilFn, take);
-        emitIterClose(recId, /*suppress=*/true, ilFn);
+        emitIterClose(recId, /*suppress=*/true, ilFn, /*isAsync=*/false, walk.wasRead);
         il::Instruction rethrow;
         rethrow.op = il::Op::Throw;
         rethrow.type = il::Type::Void;
@@ -453,12 +533,28 @@ bool Lowerer::lowerArrayPattern(const ast::BindingPattern& pattern, Value source
     // closes it. A rest element drained it, so there is nothing left to close
     // — and every fast kind treats this as a no-op, so an array destructuring
     // pays one call and no user code.
-    if (!sawRest) emitIterClose(recId, /*suppress=*/false, ilFn);
+    if (!sawRest) emitIterClose(recId, /*suppress=*/false, ilFn, /*isAsync=*/false, walk.wasRead);
     return true;
 }
 
-// The elements in order, read off the open record.
-bool Lowerer::lowerArrayPatternElements(const ast::BindingPattern& pattern, il::ValueId recId,
+// Whether code of an iterator's could see that a pattern's names are written
+// one by one: one of them is a closure's or the module's, or an element is a
+// pattern of its own, which can throw and runs what it reads.
+bool Lowerer::patternIsSeen(const ast::BindingPattern& pattern, const PatternTarget& target) const {
+    return std::any_of(pattern.elements.begin(), pattern.elements.end(), [&](const auto& elem) {
+        if (elem.pattern) return true;
+        if (elem.name.empty()) return false;
+        const auto bound = activeVarMap_.find(elem.name);
+        if (!target.declare) {
+            return bound == activeVarMap_.end() || varBindings_[bound->second].inEnv || varBindings_[bound->second].isConst;
+        }
+        if (functionEnvScope_ != SIZE_MAX && envScopes_[functionEnvScope_].slotOf.contains(elem.name)) return true;
+        return envScopes_.size() > functionEnvBase_ && envScopes_.back().slotOf.contains(elem.name);
+    });
+}
+
+// The elements in order, read off the open record, or read before.
+bool Lowerer::lowerArrayPatternElements(const ast::BindingPattern& pattern, const PatternWalk& walk,
                                         const PatternTarget& target, bool& sawRest, il::Function& ilFn) {
     for (size_t i = 0; i < pattern.elements.size(); ++i) {
         const auto& elem = pattern.elements[i];
@@ -471,9 +567,24 @@ bool Lowerer::lowerArrayPatternElements(const ast::BindingPattern& pattern, il::
             if (!ref) return false;
         }
 
-        il::ValueId readId = ilFn.valueCount++;
+        const il::ValueId recId = walk.record;
+        il::ValueId readId = il::kNoValue;
+        il::BlockId bBound = il::kNoBlock;
+        if (walk.wasRead != il::kNoValue) {
+            const il::BlockId bStep = createBlock(ilFn);
+            bBound = createBlock(ilFn);
+            il::Instruction br;
+            br.op = il::Op::Branch;
+            br.type = il::Type::Void;
+            br.operands = {walk.wasRead};
+            br.target = il::BlockTarget{.block = bBound, .args = {walk.read[i]}};
+            br.elseTarget = il::BlockTarget{.block = bStep, .args = {}};
+            emitInst(ilFn, br);
+            setCurrentBlock(bStep);
+        }
         if (elem.isRest) {
             // Everything the cursor has left, as one fresh array.
+            readId = ilFn.valueCount++;
             il::Instruction restInst;
             restInst.op = il::Op::IterRest;
             restInst.type = il::Type::Dynamic;
@@ -482,20 +593,17 @@ bool Lowerer::lowerArrayPatternElements(const ast::BindingPattern& pattern, il::
             emitInst(ilFn, restInst);
             sawRest = true;
         } else {
-            il::ValueId stepId = ilFn.valueCount++;
-            il::Instruction stepInst;
-            stepInst.op = il::Op::IterStep;
-            stepInst.type = il::Type::Bool;
-            stepInst.result = stepId;
-            stepInst.operands = {recId};
-            emitInst(ilFn, stepInst);
-
-            il::Instruction readInst;
-            readInst.op = il::Op::IterValue;
-            readInst.type = il::Type::Dynamic;
-            readInst.result = readId;
-            readInst.operands = {recId};
-            emitInst(ilFn, readInst);
+            readId = emitIteratorElement(recId, elem, ilFn);
+        }
+        if (bBound != il::kNoBlock) {
+            il::Instruction jump;
+            jump.op = il::Op::Jump;
+            jump.type = il::Type::Void;
+            jump.target = il::BlockTarget{.block = bBound, .args = {readId}};
+            emitInst(ilFn, jump);
+            readId = ilFn.valueCount++;
+            ilFn.blocks[bBound].params.push_back({readId, il::Type::Dynamic});
+            setCurrentBlock(bBound);
         }
 
         Value value{readId, il::Type::Dynamic};
@@ -720,8 +828,33 @@ std::optional<Lowerer::Value> Lowerer::lowerListToArray(const std::vector<ast::E
 
     for (const auto& elemPtr : list) {
         if (!elemPtr) {
-            il::ValueId undef = emitConstUndefined(ilFn);
-            emitContainerOp(il::Op::ArrayAppend, container, Value{undef, il::Type::Dynamic}, ilFn);
+            // A hole: the length, and no element.
+            const auto length = [&](il::Op op, il::Type type, std::vector<il::ValueId> operands) {
+                il::Instruction inst;
+                inst.op = op;
+                inst.type = type;
+                inst.result = type == il::Type::Void ? il::kNoValue : ilFn.valueCount++;
+                inst.operands = std::move(operands);
+                inst.keyIndex = getKeyConstantIndex("length");
+                inst.icIndex = icSiteCounter_++;
+                if (op == il::Op::PropSet) inst.immI32 = il::kWriteStrict;
+                emitInst(ilFn, inst);
+                return Value{inst.result, type};
+            };
+            const Value was = unboxValueIfNeeded(length(il::Op::PropGet, il::Type::Dynamic, {arr}), il::Type::F64, ilFn);
+            il::Instruction one;
+            one.op = il::Op::ConstF64;
+            one.type = il::Type::F64;
+            one.result = ilFn.valueCount++;
+            one.immF64 = 1;
+            emitInst(ilFn, one);
+            il::Instruction add;
+            add.op = il::Op::Add;
+            add.type = il::Type::F64;
+            add.result = ilFn.valueCount++;
+            add.operands = {was.id, one.result};
+            emitInst(ilFn, add);
+            length(il::Op::PropSet, il::Type::Void, {arr, boxValueIfNeeded(Value{add.result, il::Type::F64}, ilFn).id});
             continue;
         }
         const auto* spread = ast::exactAs<const ast::SpreadElement*>(elemPtr.get());

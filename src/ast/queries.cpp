@@ -279,6 +279,37 @@ bool functionFreelyReferences(const std::vector<Param>& params, const std::vecto
 // Finds a `return <expr>;` in a function body, stopping at any nested
 // function: an inner `return` returns from that function, not this one.
 // Same traversal shape as ThisVisitor, recording something else again.
+class ConsoleVisitor final : public detail::IdentVisitor {
+public:
+    bool replaces = false;
+    bool cacheableIdentWalk() const noexcept override { return false; }
+    using detail::IdentVisitor::visit;
+    void mention(const std::string& name) override { replaces = replaces || name == "console"; }
+    void visit(const StringLit& s) override { mention(s.value); }
+    void visit(const Unary& u) override {
+        if (u.op != UnaryOp::TypeOf || !isConsole(*u.operand)) u.operand->accept(*this);
+    }
+    void visit(const MemberAccess& m) override {
+        mention(m.property);
+        m.object->accept(*this);
+    }
+    void visit(const Call& c) override {
+        const auto* method = exactAs<const MemberAccess*>(c.callee.get());
+        if (!method || !isConsole(*method->object)) c.callee->accept(*this);
+        for (const auto& arg : c.args) arg->accept(*this);
+    }
+    void visit(const ObjectLit& o) override {
+        for (const auto& prop : o.props) mention(prop.key);
+        detail::IdentVisitor::visit(o);
+    }
+
+private:
+    static bool isConsole(const Expr& e) {
+        const auto* name = exactAs<const Ident*>(&e);
+        return name && name->name == "console";
+    }
+};
+
 class ValueReturnVisitor final : public CaptureVisitor {
 public:
     bool found = false;
@@ -584,6 +615,14 @@ bool usesNewTarget(const std::vector<Param>& params, const std::vector<StmtPtr>&
         if (s) s->accept(v);
     }
     return v.found;
+}
+
+bool mayReplaceConsole(const Module& module) {
+    ConsoleVisitor v;
+    for (const auto& s : module.body) {
+        if (s) s->accept(v);
+    }
+    return v.replaces;
 }
 
 }  // namespace bronze::ast

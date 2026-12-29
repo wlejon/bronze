@@ -1,0 +1,523 @@
+// One step of each side of a comparison (js_comparison.h).
+
+#include "check/js_comparison.h"
+
+#include "abi/bronze_abi.h"
+
+#include <cmath>
+
+namespace bronze::check::js_compare {
+
+using js_steps::Do;
+using js_steps::Literal;
+
+namespace {
+
+// The runtime's function that gives a function its name (8.4.5).
+constexpr const char* kNamesFunction = "names functions";
+
+const char* writes(int32_t mode) {
+    switch (mode) {
+        case 0: return "set";
+        case il::kWriteStrict: return "set strict";
+        // An array literal's element is defined as any property of a literal.
+        case il::kWriteDefine:
+        case il::kWriteLiteralElement: return "define";
+        default: throw NotCovered{"a write of another kind"};
+    }
+}
+
+}  // namespace
+
+// -- the standard's steps -------------------------------------------------------------
+
+std::optional<Stop> Comparison::sourceStep(State& s) {
+    const Step& step = steps_.steps[s.at];
+    if (step.loops && !s.sourcePasses) return Stop{};
+    const auto gives = [&](Term v) {
+        s.registers[step.out] = v;
+        sourceGoesOn(s, step.next);
+        return std::nullopt;
+    };
+    const auto throws = [&](Term v) -> std::optional<Stop> {
+        if (sourceThrows(s, v)) return std::nullopt;
+        Stop stop;
+        stop.what = Stop::Throws;
+        stop.value = v;
+        return stop;
+    };
+    const auto asks = [&](Term condition) {
+        Stop stop;
+        stop.what = Stop::Question;
+        stop.condition = condition;
+        return stop;
+    };
+    switch (step.what) {
+        case Do::Const:
+            switch (step.kind) {
+                case Literal::Undefined: return gives(terms_.undefined());
+                case Literal::Null: return gives(terms_.null());
+                case Literal::True: return gives(terms_.boolean(true));
+                case Literal::False: return gives(terms_.boolean(false));
+                case Literal::Number: return gives(terms_.number(step.number));
+                case Literal::String: return gives(terms_.string(step.text));
+                case Literal::BigInt: return gives(terms_.constant(Kind::BigInt, step.text));
+            }
+            break;
+        case Do::Move: return gives(in(s, step, 0));
+        case Do::NewRecord: {
+            SourceRecord r;
+            r.parent = in(s, step, 0);
+            for (size_t i = 0; i < step.names.size(); ++i) {
+                r.values[step.names[i]] = kNoTerm;
+                if (step.immutable[i]) r.constants.insert(step.names[i]);
+            }
+            const Term t = terms_.record(true);
+            s.source[t] = std::move(r);
+            return gives(t);
+        }
+        case Do::CopyRecord: {
+            const Term t = terms_.record(true);
+            s.source[t] = s.source.at(in(s, step, 0));
+            return gives(t);
+        }
+        case Do::Initialize: {
+            const Term r = in(s, step, 0), v = in(s, step, 1);
+            s.source.at(r).values.at(step.text) = v;
+            sourceGoesOn(s, step.next);
+            return std::nullopt;
+        }
+        case Do::IsUndefined: return gives(terms_.same(in(s, step, 0), terms_.undefined()));
+        case Do::IsNullish: return gives(terms_.isNullish(in(s, step, 0)));
+        case Do::Jump: sourceGoesOn(s, step.next); return std::nullopt;
+        case Do::Test: {
+            const Term c = in(s, step, 0);
+            const auto is = known(s, c);
+            if (!is) return asks(c);
+            sourceGoesOn(s, *is ? step.next : step.other);
+            return std::nullopt;
+        }
+        case Do::Read:
+        case Do::Write: {
+            const bool reads = step.what == Do::Read;
+            const std::string& name = step.text;
+            Term r = in(s, step, 0);
+            while (s.source.contains(r) && !s.source.at(r).values.contains(name)) r = s.source.at(r).parent;
+            if (const auto at = s.source.find(r); at != s.source.end()) {
+                Term& held = at->second.values.at(name);
+                if (held == kNoTerm) return throws(referenceError(name));
+                if (reads) return gives(held);
+                if (at->second.constants.contains(name)) return throws(immutableError(name));
+                // No function made here runs now, so one that reads it once a run is none the wiser.
+                held = in(s, step, 1);
+                sourceGoesOn(s, step.next);
+                return std::nullopt;
+            }
+            if (name == "undefined" || name == "NaN" || name == "Infinity") {
+                if (!reads) throw NotCovered{"a write of `" + name + "`"};
+                place({Place::Fixed, 0, name == "undefined" ? 0u : name == "NaN" ? 1u : 2u}, name);
+                return gives(name == "undefined" ? terms_.undefined() : terms_.number(name == "NaN" ? std::nan("") : HUGE_VAL));
+            }
+            if (name == "arguments" || name == "eval") throw NotCovered{"`" + name + "`"};
+            const auto written = s.sourceOutside.find(name);
+            const Term held = written != s.sourceOutside.end() ? written->second : outside(s, name);
+            unasked(name);
+            // Lockdown keeps these two, and what is in them.
+            if (((name == "Math" && module_.mathPinned) || (name == "Number" && module_.numberPinned)) && !program_.facts().bound.contains(name)) {
+                need(name, [](Use& u) { u.fixed = u.initialized = true; });
+            }
+            if (!reads && name == steps_.itself) throw NotCovered{"a write of the function expression's own name"};
+            takesForNumber(name);
+            if (const auto f = calls_.find(name); f != calls_.end()) need(name, [&](Use& u) { u.function = f->second; });
+            const Term empty = isEmpty(held);
+            const auto is = hasValue(s, name) ? std::optional(false) : known(s, empty);
+            if (!is) return asks(empty);
+            if (*is) {
+                // Compiled so only where no scope around has the name (closureMade).
+                if (step.ofTypeOf && soft_.contains(name)) return gives(terms_.undefined());
+                return throws(referenceError(name));
+            }
+            if (reads) return gives(inIt(name, held));
+            if (refused_.contains(name)) need(name, [](Use& u) { u.constant = true; });
+            if (use(name).constant) return throws(immutableError(name));
+            need(name, [](Use& u) { u.written = u.assigned = true; });
+            if (use(name).fixed) part(s, "`" + name + "` is written here and read once for all");
+            s.sourceOutside[name] = in(s, step, 1);
+            sourceGoesOn(s, step.next);
+            return std::nullopt;
+        }
+        case Do::Closure: {
+            Stop stop;
+            stop.what = Stop::Operation;
+            stop.name = "closure";
+            stop.args = {terms_.string(step.text)};
+            stop.node = step.function;
+            stop.scope = in(s, step, 0);
+            return stop;
+        }
+        case Do::Perform: {
+            std::vector<Term> args;
+            for (size_t i = 0; i < step.in.size(); ++i) args.push_back(in(s, step, i));
+            if (closesNothing(s, step.text, args)) return gives(terms_.undefined());
+            const Outcome o = perform(step.text, args);
+            if (!o.event) return gives(o.value);
+            Stop stop;
+            stop.what = Stop::Operation;
+            stop.name = o.name;
+            stop.args = o.args;
+            stop.gives = o.gives;
+            stop.squares = o.squares;
+            stop.negates = o.negates;
+            return stop;
+        }
+        case Do::Return: {
+            Stop stop;
+            stop.what = Stop::Returns;
+            stop.value = in(s, step, 0);
+            return stop;
+        }
+        case Do::Throw: return throws(in(s, step, 0));
+    }
+    throw NotCovered{"a step of another kind"};
+}
+
+// -- the compiled function --------------------------------------------------------------
+
+std::optional<Stop> Comparison::performs(State& s, const il::Instruction& i, std::string_view name, std::vector<Term> args) {
+    const Outcome o = perform(name, args);
+    if (!o.event) {
+        if (i.result != il::kNoValue) s.values[i.result] = o.value;
+        ++s.instruction;
+        s.phase = 0;
+        s.held = kNoTerm;
+        return std::nullopt;
+    }
+    Stop stop;
+    stop.what = Stop::Operation;
+    stop.name = o.name;
+    stop.args = o.args;
+    stop.gives = o.gives;
+    stop.squares = o.squares;
+            stop.negates = o.negates;
+    return stop;
+}
+
+std::optional<Stop> Comparison::compiledStep(State& s) {
+    if (s.instruction == 0 && s.phase == 0 && live_.isLoopHead(s.block) && !s.compiledPasses) return Stop{};
+    const il::Instruction& i = fn_.blocks[s.block].instructions.at(s.instruction);
+    using il::Op;
+    std::vector<Term> of;
+    for (const il::ValueId v : i.operands) of.push_back(value(s, v));
+    const auto gives = [&](Term v) {
+        s.values[i.result] = v;
+        ++s.instruction;
+        return std::nullopt;
+    };
+    const auto throws = [&](Term v) -> std::optional<Stop> {
+        if (compiledThrows(s, v)) return std::nullopt;
+        Stop stop;
+        stop.what = Stop::Throws;
+        stop.value = v;
+        return stop;
+    };
+    const auto asks = [&](Term condition) {
+        Stop stop;
+        stop.what = Stop::Question;
+        stop.condition = condition;
+        return stop;
+    };
+    const auto as = [&](std::string_view name) { return performs(s, i, name, of); };
+    switch (i.op) {
+        case Op::ConstF64: return gives(terms_.number(i.immF64));
+        case Op::ConstI32: return gives(terms_.number(i.immI32));
+        case Op::ConstBool: return gives(terms_.boolean(i.immI32 != 0));
+        case Op::ConstUndefined: return gives(terms_.undefined());
+        case Op::ConstNull: return gives(terms_.null());
+        case Op::ConstBigInt: return gives(terms_.constant(Kind::BigInt, key(i.keyIndex)));
+        case Op::Box: return gives(of.empty() ? terms_.string(key(i.keyIndex)) : of[0]);
+        case Op::Unbox:
+            if (i.type == il::Type::F64) return as("to number");
+            if (i.type == il::Type::Bool) return as("to boolean");
+            break;
+        case Op::NumTruthy: return as("to boolean");
+        case Op::Add: return as("+");
+        case Op::Sub:
+            if (i.type == il::Type::Dynamic && i.immI32 == il::kSubConvertsPowBase) {
+                if (of[1] != terms_.number(0)) part(s, "takes something from the base of a power");
+                return performs(s, i, "power base", {of[0]});
+            }
+            return as("-");
+        case Op::Mul: return as("*");
+        case Op::Div: return as("/");
+        case Op::Mod: return as("%");
+        case Op::Pow: return as("**");
+        case Op::Neg: return as("negate");
+        case Op::BitAnd: return as("&");
+        case Op::BitOr: return as("|");
+        case Op::BitXor: return as("^");
+        case Op::Shl: return as("<<");
+        case Op::Shr: return as(">>");
+        case Op::UShr: return as(">>>");
+        case Op::BitNot: return as("bitwise not");
+        case Op::ToInt32: return as("to int32");
+        case Op::ToNumeric: return as("to numeric");
+        case Op::NumericStep: return as(i.immI32 > 0 ? "step up" : "step down");
+        case Op::ToPropertyKey: return as("to property key");
+        case Op::Print: return as("print");
+        case Op::PrintErr: return as("print error");
+        case Op::ToStr: return as("to string");
+        case Op::TypeOf: return as("typeof");
+        case Op::ConcatBegin:
+        case Op::ConcatAppend: return as("+");
+        case Op::ConcatEnd: return gives(of[0]);
+        case Op::ConcatN: return as("join");
+        case Op::CmpLt: case Op::RelLt: return as("<");
+        case Op::CmpGt: case Op::RelGt: return as(">");
+        case Op::CmpLe: case Op::RelLe: return as("<=");
+        case Op::CmpGe: case Op::RelGe: return as(">=");
+        case Op::CmpEq: case Op::StrictEq: return as("===");
+        case Op::CmpNe: return as("!==");
+        case Op::LooseEq: return as("==");
+        case Op::In: return as("in");
+        case Op::InstanceOf: return as("instanceof");
+        case Op::IsNullish: return gives(terms_.isNullish(of[0]));
+        case Op::IsObject: return gives(terms_.isObject(of[0]));
+        case Op::TypeOfIs: {
+            static constexpr const char* kNames[] = {"undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function", "none of them"};
+            return gives(terms_.same(terms_.apply("typeof", of, Kind::String), terms_.string(kNames[i.immI32])));
+        }
+        case Op::PropGet: return performs(s, i, "get", {of[0], terms_.string(key(i.keyIndex))});
+        case Op::ElemGet: return as("get");
+        case Op::PropSet:
+            return performs(s, i, writes(i.immI32), {of[0], terms_.string(key(i.keyIndex)), of[1]});
+        case Op::ElemSet: return as(writes(il::writeMode(i)));
+        case Op::PropDelete: return performs(s, i, i.immI32 != 0 ? "delete strict" : "delete", {of[0], terms_.string(key(i.keyIndex))});
+        case Op::ElemDelete: return as(i.immI32 != 0 ? "delete strict" : "delete");
+        case Op::AccessorDef:
+        case Op::AccessorDefComputed:
+            if (i.immI32 == 0) break;
+            if (i.op == Op::AccessorDef) of.insert(of.begin() + 1, terms_.string(key(i.keyIndex)));
+            return as("define accessor enumerable");
+        case Op::IterOpen: return as("iterate");
+        case Op::IterStep: return as("iterator step");
+        case Op::IterValue: return as("iterator value");
+        case Op::IterRest: return as("iterator rest");
+        case Op::IterClose:
+            if (closesNothing(s, "iterator close", of)) {
+                ++s.instruction;
+                return std::nullopt;
+            }
+            return as(i.immI32 != 0 ? "iterator close quietly" : "iterator close");
+        case Op::PatternCheck: return as(i.immI32 != 0 ? "check for an object pattern" : "check for an array pattern");
+        case Op::ObjectRest: return as("rest of");
+        case Op::IsPlainArray: return as("is a plain array");
+        case Op::IsDenseArray:
+            if ((i.immI32 & ~il::kDenseIndexMask) != 0) break;
+            return performs(s, i, "is a dense array to", {of[0], terms_.number(i.immI32)});
+        case Op::IsTypedArray:
+            if (i.immI32 == (il::kTypedArrayAnyKind | il::kTypedArrayPristineLength)) return as("is a typed array as made");
+            if (i.immI32 == (static_cast<int32_t>(BRONZE_ABI_TA_KIND_FLOAT32) | il::kTypedArrayPristineLength)) return as("is a Float32Array as made");
+            break;
+        case Op::ForInKeys: return as(i.immI32 == il::kForInOwnKeysForOf ? "own keys to visit" : "keys to visit");
+        case Op::ForInGuard: return as("removals before");
+        case Op::ForInSame: return as("is without removals since");
+        case Op::ForInLive: return as("still has");
+        case Op::ObjectLitProto: return as("set prototype");
+        case Op::ObjectSpread: return as("copy properties");
+        case Op::ArrayAppend:
+            if (const auto list = s.lists.find(of[0]); list != s.lists.end()) {
+                list->second.push_back(of[1]);
+                ++s.instruction;
+                return std::nullopt;
+            }
+            return as("append");
+        case Op::ArraySpread: return as("append each");
+        case Op::MethodCall:
+        case Op::MethodCallSpread: {
+            // The property is read, and then what it is is called.
+            if (s.phase == 0) {
+                const Outcome o = perform("get", {of[0], terms_.string(key(i.keyIndex))});
+                if (o.event) {
+                    Stop stop;
+                    stop.what = Stop::Operation;
+                    stop.name = o.name;
+                    stop.args = o.args;
+                    return stop;
+                }
+                s.held = o.value;
+                s.phase = 1;
+            }
+            of.insert(of.begin(), s.held);
+            return as(i.op == Op::MethodCall || unpack(s, of) ? "call" : "call with each");
+        }
+        case Op::DynamicCall:
+            if (terms_.isApply(of[0], kNamesFunction)) return performs(s, i, "name function", {of.at(2), of.at(3)});
+            return as("call");
+        case Op::DynamicCallSpread: return as(unpack(s, of) ? "call" : "call with each");
+        case Op::Construct: return as("construct");
+        case Op::ConstructSpread: return as(unpack(s, of) ? "construct" : "construct with each");
+        case Op::PrintSpread: return as(unpack(s, of) ? "print" : "print with each");
+        case Op::PrintSpreadErr: return as(unpack(s, of) ? "print error" : "print error with each");
+        case Op::Call: {
+            const il::Function& callee = module_.functions[i.calleeIndex];
+            if (callee.isExternal) {
+                if (callee.name == "bronze_iter_skip") return as("iterator skip");
+                if (callee.name == "bronze_regexp_literal") return as("regular expression");
+                if (callee.name == "bronze_sloppy_this") return gives(terms_.apply("sloppy this", of, Kind::Object));
+                throw NotCovered{"a call of the runtime's " + callee.name};
+            }
+            // A function of the module by its name; what it has no argument for is undefined.
+            std::vector<Term> args(of.begin() + static_cast<std::ptrdiff_t>(callee.firstSourceParam()), of.end());
+            if (callee.needsArguments) throw NotCovered{"a direct call of a function with `arguments`"};
+            if (callee.hasRestParam && !unpack(s, args)) throw NotCovered{"a direct call with an array for a rest parameter"};
+            if (!program_.nodeOf(i.calleeIndex)) throw NotCovered{"a call of a function that is not one of the source's"};
+            if (callee.needsThis && of[callee.needsEnv ? 1 : 0] != terms_.undefined()) throw NotCovered{"a direct call with a receiver"};
+            Term scope = kNoTerm;
+            if (callee.needsEnv) {
+                scope = of[0];
+                for (uint32_t up = i.callEnvHops == il::Instruction::kNoEnvHops ? 0 : i.callEnvHops; up > 0; --up) {
+                    const auto r = s.compiled.find(scope);
+                    if (r == s.compiled.end()) throw NotCovered{"a call of a function of a scope around it by itself"};
+                    scope = r->second.parent;
+                }
+            }
+            Term called;
+            if (program_.isTopLevel(i.calleeIndex) && !isTop_) {
+                if (callee.needsEnv) throw NotCovered{"a call of a function of the module with a scope"};
+                need(callee.name, [](Use& u) { u.fixed = u.initialized = true; });
+                place({Place::Function, 0, i.calleeIndex}, callee.name);
+                called = outside(s, callee.name);
+            } else {
+                called = functionItself(i.calleeIndex);
+            }
+            args.insert(args.begin(), {called, terms_.undefined()});
+            Stop stop = *performs(s, i, "call", args);
+            stop.function = i.calleeIndex;
+            stop.scope = scope;
+            return stop;
+        }
+        case Op::FunctionRef: {
+            if (isTop_ && program_.isTopLevel(i.calleeIndex)) return gives(functionItself(i.calleeIndex));
+            if (!program_.isTopLevel(i.calleeIndex)) throw NotCovered{"a function object of a scope's function that is one for all"};
+            const std::string& name = module_.functions[i.calleeIndex].name;
+            need(name, [](Use& u) { u.fixed = u.initialized = true; });
+            place({Place::Function, 0, i.calleeIndex}, name);
+            return gives(outside(s, name));
+        }
+        case Op::GlobalGet: {
+            const std::string& name = key(i.keyIndex);
+            if (name == "__bronze_name_function") return gives(terms_.apply(kNamesFunction, {}, Kind::Object));
+            place({Place::Global, 0, i.keyIndex}, name);
+            const bool pinned = name == "Math" && module_.mathPinned;
+            need(name, [&](Use& u) {
+                u.initialized = true;
+                u.fixed = u.fixed || pinned;
+            });
+            return gives(outside(s, name));
+        }
+        case Op::ResolveName: {
+            const std::string& name = key(i.keyIndex);
+            place({Place::Global, 0, i.keyIndex}, name);
+            const Term v = outside(s, name);
+            const auto is = known(s, isEmpty(v));
+            if (!is) return asks(isEmpty(v));
+            if (*is && i.immI32 != 0) return gives(terms_.undefined());
+            return *is ? throws(referenceError(name)) : gives(v);
+        }
+        case Op::CreateFunction: {
+            Stop stop;
+            stop.what = Stop::Operation;
+            stop.name = "closure";
+            const uint32_t name = module_.functions[i.calleeIndex].nameKeyIndex;
+            stop.args = {terms_.string(name < module_.keyConstants.size() ? key(name) : "?")};
+            stop.function = i.calleeIndex;
+            stop.scope = of[0];
+            return stop;
+        }
+        case Op::ObjectLiteral: {
+            std::string name = "object";
+            for (const uint32_t k : module_.objectLiterals.at(static_cast<size_t>(i.immI32)).keys) {
+                name += " " + std::to_string(key(k).size()) + ":" + key(k);
+            }
+            return as(name);
+        }
+        case Op::CreateObject: return as("object");
+        case Op::ArrayLiteral: return as("array");
+        case Op::CreateArray:
+            if (lists_.contains(i.result)) {
+                const Term list = terms_.symbol(Kind::Object);
+                s.lists[list] = {};
+                return gives(list);
+            }
+            if (i.immI32 == 0) return as("array");
+            return performs(s, i, "array of length", {terms_.number(i.immI32)});
+        case Op::EnvCreate: {
+            const Term t = terms_.record(false);
+            s.compiled[t] = {of[0], std::vector<Term>(static_cast<size_t>(i.immI32), terms_.undefined())};
+            return gives(t);
+        }
+        case Op::ModuleEnvGet: return gives(isTop_ ? s.module : moduleRecord_);
+        case Op::ModuleEnvSet:
+            if (!isTop_ || s.module != kNoTerm) break;
+            s.module = of[0];
+            ++s.instruction;
+            return std::nullopt;
+        case Op::EnvInitTdz: {
+            const Found f = slot(s, i, of[0]);
+            if (f.record == kNoTerm) break;
+            s.compiled.at(f.record).slots[f.slot] = kNoTerm;
+            ++s.instruction;
+            return std::nullopt;
+        }
+        case Op::EnvSet: {
+            const Found f = slot(s, i, of[0]);
+            if (f.record != kNoTerm) s.compiled.at(f.record).slots[f.slot] = of[1];
+            else s.compiledOutside[f.place] = of[1];
+            ++s.instruction;
+            return std::nullopt;
+        }
+        case Op::EnvGet:
+        case Op::EnvGetTdz: {
+            const Found f = slot(s, i, of[0]);
+            const bool asked = i.op == Op::EnvGetTdz;
+            if (f.record != kNoTerm) {
+                const Term v = s.compiled.at(f.record).slots[f.slot];
+                if (v != kNoTerm) return gives(v);
+                if (!asked) part(s, "a slot without a value is read unasked");
+                return throws(referenceError(key(i.keyIndex)));
+            }
+            need(f.name, [&](Use& u) {
+                u.initialized |= !asked;
+                u.fixed |= i.envImmutable;
+            });
+            const Term v = outsideCompiled(s, f);
+            const auto is = hasValue(s, f.name) ? std::optional(false) : known(s, isEmpty(v));
+            if (!is) return asks(isEmpty(v));
+            return *is ? throws(referenceError(f.name)) : gives(inIt(f.name, v));
+        }
+        case Op::ImmutableAssign: return throws(immutableError(key(i.keyIndex)));
+        case Op::ExcTake: {
+            if (s.thrown == kNoTerm) part(s, "takes an exception where there is none");
+            const Term v = std::exchange(s.thrown, kNoTerm);
+            return gives(v);
+        }
+        case Op::Jump: enter(s, i.target); return std::nullopt;
+        case Op::Branch: {
+            const auto is = known(s, of[0]);
+            if (!is) return asks(of[0]);
+            enter(s, *is ? i.target : i.elseTarget);
+            return std::nullopt;
+        }
+        case Op::Ret: {
+            Stop stop;
+            stop.what = Stop::Returns;
+            stop.value = of.empty() ? terms_.undefined() : of[0];
+            return stop;
+        }
+        case Op::Throw: return throws(of[0]);
+        default: break;
+    }
+    throw NotCovered{std::string("the instruction ") + il::opName(i.op)};
+}
+
+}  // namespace bronze::check::js_compare

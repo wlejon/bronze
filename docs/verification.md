@@ -89,6 +89,28 @@ Performs a bitvector equivalence proof between each pair of same-named functions
 
 Passing `--changed` compares only functions whose IL (or the IL of a module function they call) differs between `<a.js>` and `<b.js>`, and marks functions whose own IL is unchanged.
 
+## Each Function Against Its Source (`bronze check-source`)
+
+```bash
+bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>]
+```
+
+Compares every function of a program, and its top level, as it was lowered to IL, with what ECMA-262 has its source do: scopes, closures, the temporal dead zone, the order of evaluation and all ways through `if`, loops, `switch`, labels and `try`. The programs of `tests/oracle/cases` take about a second.
+
+- **The standard's side** (`src/check/js_steps.h`) is a second translation of the syntax tree, written to be literal and sharing nothing with `src/lower`: every binding is in an environment record, a record is made for each scope and each pass of a loop, every read asks whether the binding has a value, and a `finally` is written out for each way into it.
+- **The comparison** (`js_compare.h`) walks those steps and the IL side by side over values nothing is known of (`js_terms.h`). Between two operations that may run code of the program's, each side goes on alone. At one, both must do the same operation on the same operands, and go on alike whether it gives a value or throws. What is returned or thrown must be the same.
+- **Loops and joins** go on as one state that stands for every state met there (`js_state.h`), so what is shown holds for any number of passes.
+- **Iterators** (`js_steps_iterating.h`). A `for`-`of` and an array pattern open, step, read and close an iterator where the standard does, on every way out: `break`, `return`, an outer `continue`, and a throw. A step that throws leaves the iterator done, and closing one that is done does nothing.
+- **Closures.** Each time code runs that could call a function made here, the bindings that function reaches must hold the same in the standard's records and the compiled ones, and what it may write is unknown on both sides after. What a compiled function takes for granted of a scope around it (a binding has its value, is never written while it runs, is a `const`, is this number or this function) is asked of the function that makes it, up to the top level.
+
+A function is `same`, `DIFFERENT` (there is a way through it on which the two part), `not shown` (they part in a state that may stand for no run) or `not covered`, with the reason. A function that makes one that is not covered is not covered either.
+
+Not covered: classes, generators and async functions, `arguments`, `with`, `using`, `super`, direct `eval` and tagged templates, and functions with a call of `Object.defineProperty` that is compiled in place.
+
+Taken as given: that an IL instruction does the operation it is compared as, which the sections below prove of the compiled code; that `Math` and `Number` are the ones the program starts with, as lockdown sees to; that `Math.min` of many arguments is that of two at a time; that going through a plain array or an unchanged typed array by index, and reading the first elements of a dense one at once, is what its iterator gives; that a `for`-`in` visits the keys the runtime lists for it, less those removed before their turn; and that `console.log` prints, where nothing in the program can replace `console` (`ast::mayReplaceConsole`).
+
+`js_compare_tests.cpp` changes each instruction of a program that is shown, one at a time and in several ways (another operator, slot, scope, key or target, a write or a handler left out, operands turned): all 617 are found out. Changes that make no difference are left out of the count: two equal values turned, and a missing handler where only an iterator's own step can throw.
+
 ## The Operators Are the Standard's
 
 `operator_world.h` holds ECMA-262's IsLooselyEqual, IsStrictlyEqual, IsLessThan, the evaluation of the relational operators, ApplyStringOrNumericBinaryOperator, ToNumeric, and unary `-`, `~`, `++` and `--`, written out a line for each step, and `prove_operators.h` proves two things equal to them for every pair of values. The operators are `==`, `===`, `<`, `>`, `<=`, `>=`, `+`, `-`, `*`, `/`, `%`, `**`, `&`, `|`, `^`, `<<`, `>>`, `>>>` and the unary four.

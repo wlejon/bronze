@@ -1,0 +1,20 @@
+elision 1: next0 done0 next1 done1 value1 return
+two elisions: next0 done0 next1 done1 return
+empty: return
+past the end undefined: next0 done0 next1 done1
+rest 1 2,3: next0 done0 next1 done1 value1 next2 done2 value2 next3 done3 value3 next4 done4
+seen 1: next0 done0 next1 done1 value1 return
+2 2 y
+ReferenceError
+ReferenceError
+ReferenceError
+ran a
+RangeError
+a failing step: nothing
+RangeError
+a failing step of a loop: nothing
+done
+finally: next0 done0 value0 next1 done1 value1 return
+done
+continue outer: next0 done0 value0 next0 done0 value0 return next1 done1 value1 next0 done0 value0 return next2 done2
+{"x":2,"y":3,"z":"q"}

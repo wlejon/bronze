@@ -537,8 +537,7 @@ uint64_t bronze_iter_open(uint64_t srcBits) {
     return rtOpenIterator(Value(srcBits), /*named=*/true).rawBits();
 }
 
-bool bronze_iter_step(uint64_t recBits) {
-    recordHelperCall("bronze_iter_step");
+static bool stepRecord(uint64_t recBits, bool readsValue) {
     Value recVal(recBits);
     if (!recVal.isObject() ||
         recVal.asObject<HeapObjectHeader>()->flags != IterRecordHeader::kFlags) {
@@ -643,7 +642,7 @@ bool bronze_iter_step(uint64_t recBits) {
                 rtThrowTypeError("the iterator result is not an object");
             }
             finished = bronze_truthy(namedProp(result.get(), keyDone()).rawBits());
-            if (!finished) produced.set(namedProp(result.get(), keyValue()));
+            if (!finished && readsValue) produced.set(namedProp(result.get(), keyValue()));
         },
         thrown);
     rec = recRoot.get().asObject<IterRecordHeader>();
@@ -658,6 +657,17 @@ bool bronze_iter_step(uint64_t recBits) {
     }
     rec->current = produced.get();
     return true;
+}
+
+bool bronze_iter_step(uint64_t recBits) {
+    recordHelperCall("bronze_iter_step");
+    return stepRecord(recBits, /*readsValue=*/true);
+}
+
+uint64_t bronze_iter_skip(uint64_t recBits) {
+    recordHelperCall("bronze_iter_skip");
+    stepRecord(recBits, /*readsValue=*/false);
+    return Value::fromUndefined().rawBits();
 }
 
 uint64_t bronze_iter_value(uint64_t recBits) {

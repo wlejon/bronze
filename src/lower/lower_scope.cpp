@@ -332,6 +332,10 @@ void Lowerer::emitEnvSet(uint32_t depth, uint32_t index, Value val, il::Function
     inst.operands = {currentEnv(ilFn), boxed.id};
     inst.envDepth = depth;
     inst.envIndex = index;
+    // Of an outer scope's binding, its name, as emitEnvGet has it.
+    if (const size_t scope = envScopes_.size() - 1 - depth; depth < envScopes_.size() && scope < functionEnvBase_) {
+        inst.keyIndex = getKeyConstantIndex(envScopes_[scope].slotNames[index]);
+    }
     emitInst(ilFn, inst);
 }
 

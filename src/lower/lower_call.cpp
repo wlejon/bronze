@@ -8,6 +8,7 @@
 
 #include "lower/lowerer.h"
 #include "ast/ast.h"
+#include "ast/queries.h"
 #include "il/effects.h"
 
 namespace bronze::lower {
@@ -54,6 +55,17 @@ bool blindToPropertyRead(const il::Instruction& inst) {
 }
 
 }  // namespace
+
+// The stream a call of this callee prints to: a method of the console the
+// program starts with, where nothing in the program replaces that console or
+// what is in it, no scope here has a `console` of its own, and no host does.
+// Any other is an ordinary call.
+ast::ConsoleStream Lowerer::printsTo(const ast::Expr& callee) {
+    const auto* method = ast::exactAs<const ast::MemberAccess*>(&callee);
+    if (!method || method->isPrivate || !isPinnedGlobal(*method->object, "console")) return ast::ConsoleStream::None;
+    if (!consoleKept_) consoleKept_ = !ast::mayReplaceConsole(astModule_);
+    return *consoleKept_ ? ast::consoleStreamOf("console." + method->property) : ast::ConsoleStream::None;
+}
 
 std::optional<Lowerer::Value> Lowerer::lowerDirectCall(const ast::Call* call, uint32_t calleeIdx,
                                                        il::ValueId envBase, uint32_t envHops,
@@ -182,21 +194,7 @@ std::optional<Lowerer::Value> Lowerer::lowerCall(const ast::Call* call, il::Func
         }
     }
 
-    // Which console method this is, if any. The parser folded the whole
-    // member expression into one `Ident`, so the name is the only thing to
-    // ask, and `consoleStreamOf` is the one table that answers.
-    auto consoleStream = ast::ConsoleStream::None;
-    if (const auto* calleeIdent = ast::exactAs<const ast::Ident*>(call->callee.get())) {
-        consoleStream = ast::consoleStreamOf(calleeIdent->name);
-    } else if (const auto* mem = ast::exactAs<const ast::MemberAccess*>(call->callee.get())) {
-        if (const auto* baseIdent = ast::exactAs<const ast::Ident*>(mem->object.get())) {
-            if (baseIdent->name == "console" && !hostGlobals_.contains("console")) {
-                // Any other member is an ordinary method call on the console.
-                consoleStream = ast::consoleStreamOf("console." + mem->property);
-            }
-        }
-    }
-
+    const ast::ConsoleStream consoleStream = printsTo(*call->callee);
     if (consoleStream != ast::ConsoleStream::None) {
         bool hasSpread = false;
         for (const auto& argPtr : call->args) {

@@ -16,7 +16,7 @@ JsFunction jsFunctionOf(const ast::FunctionExpr& fn) {
 class FunctionAtVisitor final : public ast::detail::IdentVisitor {
 public:
     using IdentVisitor::visit;
-    FunctionAtVisitor(uint32_t begin, uint32_t end) : begin_(begin), end_(end) {}
+    FunctionAtVisitor(uint32_t file, uint32_t begin, uint32_t end) : file_(file), begin_(begin), end_(end) {}
 
     std::vector<JsFunction> found;
     bool classConstructor = false;
@@ -48,7 +48,8 @@ public:
     }
 
 private:
-    bool at(const ast::Node& n) const { return n.span.begin == begin_ && n.span.end == end_; }
+    bool at(const ast::Node& n) const { return n.span.file == file_ && n.span.begin == begin_ && n.span.end == end_; }
+    uint32_t file_;
     uint32_t begin_;
     uint32_t end_;
 };
@@ -132,13 +133,17 @@ bool findJsFunction(const ast::Module& mod, const il::Function& ilFn,
         err = "'" + shown + "' is the module's top-level code, not a function";
         return false;
     }
-    FunctionAtVisitor at(ilFn.sourceBegin, ilFn.sourceEnd);
+    FunctionAtVisitor at(ilFn.sourceFile, ilFn.sourceBegin, ilFn.sourceEnd);
     for (const auto& stmt : mod.body) {
         if (stmt) stmt->accept(at);
     }
     if (at.classConstructor) {
         err = "class constructor '" + shown + "' unsupported in JS->IL TV";
         return false;
+    }
+    // The walk may come to one twice.
+    for (size_t i = at.found.size(); i-- > 1;) {
+        if (at.found[i].node == at.found[0].node) at.found.erase(at.found.begin() + static_cast<std::ptrdiff_t>(i));
     }
     if (at.found.size() != 1) {
         err = (at.found.empty() ? "no JS function" : "more than one JS function") +

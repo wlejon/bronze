@@ -575,9 +575,9 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
 
 // What a loop walks, evaluated where the names its head declares are in their
 // dead zone (14.7.5.6 step 2): `for (const x of x)` reads its own `x`.
-template <typename Loop>
+template <typename Loop, typename Evaluate>
 std::optional<Lowerer::Value> Lowerer::lowerLoopSubject(const Loop& loop, const ast::Expr& subject,
-                                                        il::Function& ilFn) {
+                                                        il::Function& ilFn, Evaluate&& evaluate) {
     std::vector<std::string> dead;
     bool lexical = loop.isConst || loop.isLet;
     if constexpr (requires { loop.isUsing; }) lexical = lexical || loop.isUsing || loop.isAwaitUsing;
@@ -589,9 +589,9 @@ std::optional<Lowerer::Value> Lowerer::lowerLoopSubject(const Loop& loop, const 
             if (used.contains(name)) dead.push_back(name);
         }
     }
-    if (dead.empty()) return lowerExpr(subject, ilFn);
+    if (dead.empty()) return evaluate();
     enterScope({}, ilFn, {}, dead);
-    auto value = lowerExpr(subject, ilFn);
+    auto value = evaluate();
     exitScope();
     return value;
 }
@@ -622,7 +622,7 @@ bool Lowerer::lowerForOfStmt(const ast::ForOfStmt* forOf, il::Function& ilFn) {
                         auto ctorOpt = lowerExpr(*mem->object, ilFn);
                         if (!ctorOpt) return false;
                         const Value ctorVal = boxValueIfNeeded(*ctorOpt, ilFn);
-                        auto argOpt = lowerExpr(*call->args[0], ilFn);
+                        auto argOpt = lowerLoopSubject(*forOf, *call->args[0], ilFn, [&] { return lowerExpr(*call->args[0], ilFn); });
                         if (!argOpt) return false;
                         const Value argVal = boxValueIfNeeded(*argOpt, ilFn);
                         const il::ValueId keysVal = ilFn.valueCount++;
@@ -641,7 +641,7 @@ bool Lowerer::lowerForOfStmt(const ast::ForOfStmt* forOf, il::Function& ilFn) {
         }
     }
     if (!loweredObjectKeys) {
-        auto iterOpt = lowerLoopSubject(*forOf, *forOf->iterable, ilFn);
+        auto iterOpt = lowerLoopSubject(*forOf, *forOf->iterable, ilFn, [&] { return lowerExpr(*forOf->iterable, ilFn); });
         if (!iterOpt) return false;
         iterVal = boxValueIfNeeded(*iterOpt, ilFn);
     }
@@ -665,7 +665,7 @@ bool Lowerer::lowerForOfStmt(const ast::ForOfStmt* forOf, il::Function& ilFn) {
 bool Lowerer::lowerForInStmt(const ast::ForInStmt* forIn, il::Function& ilFn) {
     const std::string label = takePendingLabel();
     enterScope();
-    auto objOpt = lowerLoopSubject(*forIn, *forIn->object, ilFn);
+    auto objOpt = lowerLoopSubject(*forIn, *forIn->object, ilFn, [&] { return lowerExpr(*forIn->object, ilFn); });
     if (!objOpt) return false;
     const Value objVal = boxValueIfNeeded(*objOpt, ilFn);
 
