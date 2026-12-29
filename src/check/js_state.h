@@ -97,6 +97,9 @@ struct State {
     Term held = kNoTerm;
     Term thrown = kNoTerm;
     std::map<il::ValueId, Term> values;
+    // How the function was resumed, a number, until each side has asked.
+    Term sourceResumed = kNoTerm;
+    Term compiledResumed = kNoTerm;
 
     std::map<Term, SourceRecord> source;
     std::map<Term, CompiledRecord> compiled;

@@ -16,7 +16,7 @@ constexpr size_t kMostAtOnce = 64;
 
 class Translation final : private Defining {
 public:
-    Translation(const Source& source, Steps& out) : Defining(out, source.classes), source_(source) { strict_ = source.strict; }
+    Translation(const Source& source, Steps& out) : Defining(out, source), source_(source) { strict_ = source.strict; }
 
     void run() {
         out_.scope = reg();
@@ -150,6 +150,8 @@ private:
             scope_ = record(vars, std::vector<bool>(vars.size(), false));
             for (size_t i = 0; i < vars.size(); ++i) initialize(vars[i], starts[i]);
         }
+        // Before the body's functions are made, which nothing can tell.
+        suspendAtStart();
         declare(*source_.body, true);
     }
 
@@ -192,6 +194,7 @@ private:
             });
         } else if (const auto* r = dynamic_cast<const ast::ReturnStmt*>(&stmt)) {
             const Reg result = r->value ? value(*r->value) : literal(Literal::Undefined);
+            if (r->value && isGenerator_) return returnsAwaited(result);
             const Context was = context();
             leave(0);
             if (open_ && source_.constructs == Source::OfDerived) returnFromDerived(result);
@@ -496,7 +499,7 @@ private:
         if (const auto* s = dynamic_cast<const ast::SuperCall*>(&e)) return superCall(*s);
         if (dynamic_cast<const ast::TaggedTemplate*>(&e)) throw Unsupported{"a tagged template"};
         if (dynamic_cast<const ast::NewTargetExpr*>(&e)) return give(Do::Read, {scope_}, "new.target");
-        if (dynamic_cast<const ast::YieldExpr*>(&e)) throw Unsupported{"`await` or `yield`"};
+        if (const auto* y = dynamic_cast<const ast::YieldExpr*>(&e)) return suspension(*y);
         throw Unsupported{"an expression of another kind"};
     }
 

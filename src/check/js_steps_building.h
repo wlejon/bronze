@@ -29,6 +29,7 @@ protected:
 
     // The statements of a block, in a scope of its own.
     virtual void block(const std::vector<ast::StmtPtr>& list) = 0;
+    virtual void closeAsync(Reg iterator, bool quietly) = 0;
 
     Reg reg() { return out_.registers++; }
     bool open() const { return open_; }
@@ -142,7 +143,8 @@ protected:
         Place* again = nullptr;
         const std::vector<ast::StmtPtr>* body = nullptr;  // of the `finally`
         Reg iterator = kNone;
-        Reg unless = kNone;  // a Boolean: there is no iterator if it holds
+        bool isAsync = false;  // the iterator, which is waited for
+        Reg unless = kNone;    // a Boolean: there is no iterator if it holds
         // What stood around the statement itself.
         Reg scope = kNone;
         At handler = kNone;
@@ -183,7 +185,8 @@ protected:
             handler_ = a.handler;
             thrown_ = a.thrown;
             if (a.kind == Around::Close) {
-                closeIterator(a.iterator, a.unless, false);
+                if (a.isAsync) closeAsync(a.iterator, false);
+                else closeIterator(a.iterator, a.unless, false);
                 continue;
             }
             // What is written after it at this height stays as it is.

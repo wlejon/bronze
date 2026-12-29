@@ -93,6 +93,9 @@ struct Source {
     const std::vector<ast::StmtPtr>* body = nullptr;
     bool strict = false;
     bool isArrow = false;  // its `this` is that of the function around it
+    // One that can stop in the middle (js_steps_suspending.h). The top level is async if it awaits.
+    bool isAsync = false;
+    bool isGenerator = false;
     // Whether `console` and `Math` are the ones a program starts with wherever
     // no scope binds the name. A call of one of console's printing methods is then
     // the operation "print" or "print error", and Math.min and Math.max of many

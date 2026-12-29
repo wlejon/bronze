@@ -360,6 +360,8 @@ bool join(Terms& terms, MadeFunctions& made, const Liveness& live, const State& 
         s.sourceThrew = j.value(known.sourceThrew, met.sourceThrew);
         s.compiledThrew = j.value(known.compiledThrew, met.compiledThrew);
         s.held = j.value(known.held, met.held);
+        s.sourceResumed = j.value(known.sourceResumed, met.sourceResumed);
+        s.compiledResumed = j.value(known.compiledResumed, met.compiledResumed);
         s.thrown = known.thrown == kNoTerm || met.thrown == kNoTerm ? kNoTerm : j.value(known.thrown, met.thrown);
         s.epoch = j.value(known.epoch, met.epoch);
         s.module = j.value(known.module, met.module);

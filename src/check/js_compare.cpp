@@ -312,7 +312,7 @@ void Comparison::operation(State s, const Stop& a, const Stop& b) {
         sharedAgree(s, "when code runs that may read it");
         codeRan(s);
     }
-    if (a.name.starts_with("iterator close")) s.facts[isDone(a.args[0])] = true;
+    if (closes(a.name)) s.facts[isDone(a.args[0])] = true;
     if (effect.throws) {
         State other = s;
         const Term thrown = terms_.symbol();
@@ -338,6 +338,7 @@ void Comparison::operation(State s, const Stop& a, const Stop& b) {
     if (onlyMakes(a.name)) holds(gives, a.args);
     if (a.name == "to property key") s.facts[isKey(gives)] = true;
     if (a.name == "extend class") s.facts[isExtended(a.args[0])] = true;
+    if (a.name == "async iterator close quietly") s.facts[neverFails(gives)] = true;
     if (const auto of = a.args.empty() ? std::nullopt : classOf(a.args[0]); of && (a.name == "define method" || a.name == "define accessor" || a.name == "extend class")) {
         // Who has the class has its methods, and the class it extends.
         for (size_t k = 1; k < a.args.size(); ++k) {
@@ -363,6 +364,14 @@ void Comparison::operation(State s, const Stop& a, const Stop& b) {
         // It throws next what this gives, whatever the object.
         if (i.op == il::Op::Call && module_.functions[i.calleeIndex].name == kSuperAgain) s.values[i.result] = referenceError("this");
         ++s.instruction;
+    }
+    if (a.name.starts_with("suspend ")) {
+        for (const uint32_t how : resumptions(s, a)) {
+            State one = s;
+            if (a.name != "suspend start") one.sourceResumed = one.compiledResumed = terms_.number(how);
+            goOn(std::move(one));
+        }
+        return;
     }
     goOn(std::move(s));
 }
@@ -465,6 +474,19 @@ void Comparison::findLists() {
     for (const il::ValueId v : others) lists_.erase(v);
 }
 
+namespace {
+
+// Whether the generator function `made` makes is the first thing in the record
+// it closes over, where the call that starts a generator finds it (Program::starts).
+bool knowsItself(const il::Block& b, const il::Instruction& made) {
+    const auto at = std::find_if(b.instructions.begin(), b.instructions.end(), [&](const il::Instruction& i) { return i.result == made.result; });
+    if (at == b.instructions.end() || at + 1 == b.instructions.end()) return false;
+    const il::Instruction& put = *(at + 1);
+    return put.op == il::Op::EnvSet && put.envDepth == 0 && put.envIndex == 0 && put.operands == std::vector<il::ValueId>{made.operands.at(0), made.result};
+}
+
+}  // namespace
+
 void Comparison::run() {
     State s;
     try {
@@ -476,9 +498,10 @@ void Comparison::run() {
         s.registers[steps_.scope] = scope_;
         size_t p = 0;
         if (fn_.needsEnv) s.values[static_cast<il::ValueId>(p++)] = closure_;
-        // What `new` calls a constructor with is an object.
+        // What `new` calls a constructor with is an object. A script has the
+        // global object, and a module's `this` is written as undefined already.
         const bool constructs = (fn_.descFlags & BRONZE_FN_DESC_CONSTRUCTOR) != 0;
-        const Term self = self_ = isTop_ ? terms_.undefined() : terms_.symbol(constructs ? Kind::Object : Kind::Any);
+        const Term self = self_ = isTop_ ? outsideValue(terms_, "globalThis", terms_.undefined()) : terms_.symbol(constructs ? Kind::Object : Kind::Any);
         if (!isTop_ && !isArrow_) s.registers[steps_.newTarget] = newTarget_ = terms_.symbol();
         else s.registers[steps_.newTarget] = terms_.undefined();
         if (fn_.needsThis) s.values[static_cast<il::ValueId>(p++)] = self;
@@ -493,7 +516,10 @@ void Comparison::run() {
             for (const il::Instruction& i : b.instructions) {
                 if (i.op == il::Op::ImmutableAssign) refused_.insert(key(i.keyIndex));
                 if (i.op == il::Op::ResolveName || i.op == il::Op::EnvGetTdz) asks_.insert(key(i.keyIndex));
-                if (i.op == il::Op::CreateFunction) creates_.insert(i.calleeIndex);
+                if (i.op == il::Op::CreateFunction) {
+                    creates_.insert(i.calleeIndex);
+                    if (module_.functions[i.calleeIndex].isGenerator && !knowsItself(b, i)) throw Parted{"makes a generator function that does not find itself"};
+                }
                 if (i.op == il::Op::Call && !module_.functions[i.calleeIndex].isExternal && !program_.isTopLevel(i.calleeIndex)) {
                     const ast::Node* node = program_.nodeOf(i.calleeIndex);
                     const auto* d = dynamic_cast<const ast::FunctionDecl*>(node);
@@ -553,7 +579,8 @@ const ast::Node* Program::nodeOf(uint32_t function) {
         const il::Function& fn = module_.functions[function];
         // A constructor's is its class.
         const ast::Node* ofClass = nullptr;
-        const bool found = !fn.isExternal && js_il_detail::findJsFunction(source_, fn, js, why, &ofClass);
+        // Of a function that can stop, only the one its callers know.
+        const bool found = !fn.isExternal && !fn.isCoroutineBody() && js_il_detail::findJsFunction(source_, fn, js, why, &ofClass);
         nodes_[function] = found ? js.node : ofClass;
     }
     return *nodes_[function];
@@ -574,8 +601,62 @@ bool Program::isTopLevel(uint32_t function) {
     return node && std::any_of(source_.body.begin(), source_.body.end(), [&](const ast::StmtPtr& s) { return s.get() == node; });
 }
 
+// A function that can stop is compiled as two: the one its callers know starts
+// the other with everything it was given, and gives what the runtime makes of
+// that, a promise or a generator. A generator is given the function it is of.
+Program::Done Program::starts(uint32_t index) {
+    const il::Function& fn = module_.functions[index];
+    const std::vector<il::Instruction>& does = fn.blocks[0].instructions;
+    const il::Instruction& start = does[0];
+    const il::Function& body = module_.functions[start.calleeIndex];
+    if (body.blocks.empty() || !body.isCoroutineBody()) {
+        Done none;
+        none.check.verdict = JsFunctionCheck::Different;
+        none.check.why = "starts what is not the body of such a function";
+        none.check.function = index;
+        none.check.name = fn.displayName.empty() ? fn.name : fn.displayName;
+        return none;
+    }
+    Done d = of(start.calleeIndex);
+    d.check.function = index;
+    const auto parts = [&](const char* why) {
+        if (d.check.verdict != JsFunctionCheck::NotCovered) {
+            d.check.verdict = JsFunctionCheck::Different;
+            d.check.why = why;
+        }
+        return d;
+    };
+    const bool makesGenerator = start.immI32 != BRONZE_ABI_CORO_ASYNC;
+    if (body.coroKind != start.immI32) return parts("starts a body of another kind");
+    if (body.params.size() != fn.params.size() || body.needsEnv != fn.needsEnv || body.needsThis != fn.needsThis || body.hasRestParam != fn.hasRestParam ||
+        body.isStrict != fn.isStrict || start.operands.size() != fn.params.size()) {
+        return parts("starts its body with other parameters");
+    }
+    for (size_t i = 0; i < start.operands.size(); ++i) {
+        if (start.operands[i] != i) return parts("starts its body with other parameters");
+    }
+    if (fn.blocks.size() != 1 || does.size() != (makesGenerator ? 4u : 2u) || does.back().op != il::Op::Ret) return parts("does more than start its body");
+    if (makesGenerator) {
+        const il::Instruction &self = does[1], &link = does[2];
+        const bool finds = fn.needsEnv ? self.op == il::Op::EnvGet && self.operands == std::vector<il::ValueId>{0} && self.envDepth == 0 && self.envIndex == 0
+                                       : self.op == il::Op::FunctionRef && self.calleeIndex == index;
+        if (!finds) return parts("gives its generator the prototype of another function");
+        if (link.op != il::Op::Call || module_.functions[link.calleeIndex].name != "bronze_generator_adopt" ||
+            link.operands != std::vector<il::ValueId>{start.result, self.result}) {
+            return parts("does not give its generator a prototype");
+        }
+    }
+    if (does.back().operands != std::vector<il::ValueId>{does[does.size() - 2].result}) return parts("does not return what it started");
+    return d;
+}
+
 Program::Done Program::compare(uint32_t index) {
     const il::Function& fn = module_.functions[index];
+    if (!fn.blocks.empty() && !fn.blocks[0].instructions.empty() && fn.blocks[0].instructions[0].op == il::Op::CoroStart) return starts(index);
+    // The body of a top level that awaits.
+    const bool isTop = fn.isEntryPoint || (fn.isCoroutineBody() && std::any_of(module_.functions.begin(), module_.functions.end(), [&](const il::Function& f) {
+        return f.isEntryPoint && !f.blocks.empty() && f.blocks[0].instructions[0].op == il::Op::CoroStart && f.blocks[0].instructions[0].calleeIndex == index;
+    }));
     Done d;
     d.check.function = index;
     d.check.name = fn.displayName.empty() ? fn.name : fn.displayName;
@@ -588,7 +669,7 @@ Program::Done Program::compare(uint32_t index) {
         d.check.why = std::move(what);
         return d;
     };
-    if (fn.isEntryPoint) {
+    if (isTop) {
         d.check.name = "the top level";
         if (!source_.scriptStrictness.empty()) return notCovered("scripts of more than one kind");
         js.params = &none;
@@ -604,7 +685,17 @@ Program::Done Program::compare(uint32_t index) {
         js.node = ofClass;
     }
     d.node = js.node;
-    if (js.isAsync || js.isGenerator || fn.isCoroutineBody()) return notCovered("a generator or an async function");
+    // What stops is compiled as what stops, in the same way.
+    if (isTop) js.isAsync = fn.isCoroutineBody();
+    const int wanted = js.isGenerator && js.isAsync ? BRONZE_ABI_CORO_ASYNC_GENERATOR
+                       : js.isGenerator             ? BRONZE_ABI_CORO_GENERATOR
+                       : js.isAsync                 ? BRONZE_ABI_CORO_ASYNC
+                                                    : il::Function::kNotCoroutine;
+    if (fn.coroKind != wanted) {
+        d.check.verdict = JsFunctionCheck::Different;
+        d.check.why = "is a generator or async where the source is not, or not where it is";
+        return d;
+    }
     if (fn.needsArguments) return notCovered("`arguments`");
     for (const il::Param& p : fn.params) {
         if (p.type != il::Type::Dynamic) return notCovered("a parameter of a machine type");
@@ -614,7 +705,9 @@ Program::Done Program::compare(uint32_t index) {
     js_steps::Source source;
     source.params = js.params;
     source.body = js.body;
-    source.strict = fn.isEntryPoint ? source_.strict : e ? e->strict : f ? f->strict : true;
+    source.isAsync = js.isAsync;
+    source.isGenerator = js.isGenerator;
+    source.strict = isTop ? source_.strict : e ? e->strict : f ? f->strict : true;
     source.isArrow = e && e->isArrow;
     source.consoleKept = facts_.consoleKept;
     source.mathKept = module_.mathPinned;
@@ -633,7 +726,7 @@ Program::Done Program::compare(uint32_t index) {
         for (size_t round = 0; round < 40; ++round) {
             d.check.states = d.check.events = 0;
             try {
-                Comparison(*this, module_, fn, steps, d.needs, joins, source.isArrow, d.check).run();
+                Comparison(*this, module_, fn, steps, d.needs, joins, source.isArrow, isTop, d.check).run();
             } catch (const Again&) {
                 continue;
             }
@@ -653,7 +746,8 @@ JsProgramCheck compareWithSource(const ast::Module& source, const il::Module& lo
     JsProgramCheck all;
     for (uint32_t i = 0; i < lowered.functions.size(); ++i) {
         const il::Function& fn = lowered.functions[i];
-        if (fn.isExternal || (fn.sourceEnd == 0 && !fn.isEntryPoint)) continue;
+        // A body is told of with the function that starts it.
+        if (fn.isExternal || fn.isCoroutineBody() || (fn.sourceEnd == 0 && !fn.isEntryPoint)) continue;
         all.functions.push_back(program.of(i).check);
     }
     return all;

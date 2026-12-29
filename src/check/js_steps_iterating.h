@@ -13,7 +13,7 @@
 // a `for`-`in` are listed first, and each asked for again before its turn if
 // anything was removed since.
 
-#include "check/js_steps_building.h"
+#include "check/js_steps_suspending.h"
 
 #include "ast/queries.h"
 
@@ -24,9 +24,9 @@
 
 namespace bronze::check::js_steps {
 
-class Iterating : protected Building {
+class Iterating : protected Suspending {
 protected:
-    using Building::Building;
+    using Suspending::Suspending;
     ~Iterating() = default;
 
     // A property reference (6.2.5): what it is of, and its key.
@@ -36,7 +36,6 @@ protected:
         Reg receiver = kNone;     // of `super.x`: `this`, where `base` is where the search starts
         std::string privateName;  // `#x`, where there is no key
     };
-    virtual Reg value(const ast::Expr& e) = 0;
     virtual Reg named(const ast::Expr& e, const std::string& name) = 0;
     virtual Reference reference(const ast::Expr& e) = 0;
     virtual void write(const Reference& r, Reg v) = 0;
@@ -184,6 +183,12 @@ protected:
             handler_ = is ? land : outer.handler;
             thrown_ = is ? pending : outer.thrown;
         };
+        // So does a generator told to return from a `yield` in here.
+        Around closes;
+        closes.kind = Around::Close;
+        closes.iterator = iterator;
+        closes.unless = wasRead;
+        push(std::move(closes));
         bool drained = false;
         for (size_t i = 0; i < p.elements.size(); ++i) {
             const ast::PatternElement& e = p.elements[i];
@@ -213,6 +218,7 @@ protected:
             element(e, v, target, into);
         }
         guarded(false);
+        pop();
         go(bound);
         here(threw);
         closeIterator(iterator, wasRead, true);
@@ -241,7 +247,8 @@ protected:
     }
 
     void forOf(const std::vector<std::string>& labels, const ast::ForOfStmt& f) {
-        if (f.isAwait || f.isUsing || f.isAwaitUsing) throw Unsupported{"`for await`, or `using` in a loop"};
+        if (f.isUsing || f.isAwaitUsing) throw Unsupported{"`using` in a loop"};
+        if (f.isAwait) return forAwait(labels, f);
         // The keys of `Object.keys(o)` go no further than the loop.
         const auto* call = dynamic_cast<const ast::Call*>(f.iterable.get());
         const auto* m = call ? dynamic_cast<const ast::MemberAccess*>(call->callee.get()) : nullptr;
@@ -261,6 +268,59 @@ protected:
         const Reg keys = perform("keys to visit", {object});
         const Reg mark = perform("removals before", {keys});
         through(labels, f, keys, object, mark);
+    }
+
+    // One pass of a loop, with the value `v`: whatever throws goes to `land`.
+    template <class Loop>
+    void pass(const std::vector<std::string>& labels, const Loop& f, Reg v, Around closes, Place& after, Place& again, At land, Reg pending,
+              const std::function<void()>& first) {
+        Around target;
+        target.labels = labels;
+        target.isLoop = target.breaks = target.closes = true;
+        target.after = &after;
+        target.again = &again;
+        push(std::move(target));
+        push(std::move(closes));
+        handler_ = land;
+        thrown_ = pending;
+        first();
+        const std::vector<std::string> names = headNames(f);
+        if (!names.empty()) scope_ = record(names, std::vector<bool>(names.size(), f.isConst));
+        const Into into = names.empty() ? Into::Assigned : Into::New;
+        if (f.pattern) pattern(*f.pattern, v, into);
+        else bind(f.name, v, into);
+        block(f.body);
+        pop();
+        pop();
+    }
+
+    // 14.7.5.7 of an async iterator. One whose own step fails is not closed.
+    void forAwait(const std::vector<std::string>& labels, const ast::ForOfStmt& f) {
+        const Reg iterator = perform("async iterate", {subject(f, [&] { return value(*f.iterable); })});
+        const Context outer = context();
+        Place top, again, after, threw;
+        const Reg pending = reg();
+        const At land = landing(threw);
+        here(top, true);
+        const Reg result = awaitedResult(perform("async iterator next", {iterator}));
+        const At done = test(perform("to boolean", {ofResult(result, "done")}));
+        go(after);
+        otherwise(done);
+        const Reg v = ofResult(result, "value");
+        Around closes;
+        closes.kind = Around::Close;
+        closes.iterator = iterator;
+        closes.isAsync = true;
+        pass(labels, f, v, std::move(closes), after, again, land, pending, [] {});
+        restore(outer);
+        if (open_ || !again.from.empty()) {
+            here(again);
+            go(top);
+        }
+        here(threw);
+        closeAsync(iterator, true);
+        give2(Do::Throw, {pending});
+        here(after);
     }
 
     // 14.7.5.7, of the values of `from`. `object` and `mark` are of a `for`-`in`.
@@ -314,20 +374,12 @@ protected:
         }, [&] { return perform("iterator step", {iterator}); }));
         const Reg v = either([&] { return perform("get", {from, position()}); }, [&] { return perform("iterator value", {iterator}); });
 
-        Around target;
-        target.labels = labels;
-        target.isLoop = target.breaks = target.closes = true;
-        target.after = &after;
-        target.again = &again;
-        push(std::move(target));
         Around closes;
         closes.kind = Around::Close;
         closes.iterator = iterator;
         closes.unless = byIndex;
-        push(std::move(closes));
-        handler_ = land;
-        thrown_ = pending;
-        if (ofKeys) {
+        pass(labels, f, v, std::move(closes), after, again, land, pending, [&] {
+            if (!ofKeys) return;
             Place visits;
             const At same = test(perform("is without removals since", {mark}));
             go(visits);
@@ -337,15 +389,7 @@ protected:
             otherwise(there);
             go(again);
             here(visits);
-        }
-        const std::vector<std::string> names = headNames(f);
-        if (!names.empty()) scope_ = record(names, std::vector<bool>(names.size(), f.isConst));
-        const Into into = names.empty() ? Into::Assigned : Into::New;
-        if (f.pattern) pattern(*f.pattern, v, into);
-        else bind(f.name, v, into);
-        block(f.body);
-        pop();
-        pop();
+        });
         restore(outer);
         if (open_ || !again.from.empty()) {
             here(again);

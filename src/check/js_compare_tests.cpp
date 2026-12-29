@@ -112,6 +112,21 @@ function again(f) { class Twice extends Base { constructor() { super(1); try { s
 again((e) => e);
 )JS";
 
+constexpr const char* kSuspending = R"JS(
+function* gives(a, b = a) { const c = yield a; if (c) return b; yield* [b, c]; return (yield) + 1; }
+function* cleans(f) { let s = 0; try { for (;;) s += yield f(s); } catch (e) { yield e; } finally { f(yield s); } }
+function* closes(all, o) { for (const x of all) { [o.x, o[yield x]] = x; if (yield* o.of(x)) return x; } }
+async function waits(p, f) { try { return await p; } catch (e) { return f(await e); } finally { await f(); } }
+async function sums(ps) { let s = 0; for (const p of ps) s += await p; return s; }
+async function each(all, f) { outer: for await (const x of all) { if (x < 0) continue; for await (f.x of x) { if (f.x) break outer; if (f(x)) return f.x; } } }
+async function* streams(all, f) { try { for await (const [a] of all) yield a; return f(); } finally { yield* f; } }
+async function* ends(f) { if (f) return; yield f; return f; }
+const later = async (x) => (await x).y;
+class Queue { #n = 0; async take(x) { this.#n += await x; return this.#n; } *[Symbol.iterator]() { yield this.#n; } static async *of(...all) { for (const x of all) yield () => x; } }
+function nested(n) { function* down(k) { if (k) yield* down(k - 1); yield n; } return down(n); }
+gives(1); cleans(gives); closes([], {}); waits(1, later); sums([]); each([], later); streams([], later); ends(0); new Queue().take(1); nested(1);
+)JS";
+
 // Every function of the program is shown to be its source's.
 void allTheirOwn(const char* program, size_t least) {
     const Compiled c = compile(program);
@@ -135,6 +150,10 @@ TEST_CASE("compared with the source: every class and its functions are shown to 
     allTheirOwn(kClasses, 30);
     allTheirOwn(kTwice, 4);
 }
+TEST_CASE("compared with the source: every generator and async function is shown to be its own") {
+    allTheirOwn(kSuspending, 16);
+    allTheirOwn("const x = await 1;\nfor (const f of [x, () => x]) await f;\nfor await (const y of [x]) await y;\n", 2);
+}
 
 TEST_CASE("compared with the source: a number a function has for a constant is the constant's") {
     Compiled c = compile("const LIMIT = 40;\nfunction below(x) { return x < LIMIT; }\nbelow(1);\n");
@@ -156,7 +175,7 @@ TEST_CASE("compared with the source: a number a function has for a constant is t
 }
 
 TEST_CASE("compared with the source: what it does not walk is said to be not covered") {
-    const Compiled c = compile("function* kept(a) { yield a; }\nkept([]);\n");
+    const Compiled c = compile("function kept(a) { return a`x`; }\nkept([]);\n");
     for (const JsFunctionCheck& f : check::compareWithSource(*c.source, c.lowered).functions) {
         if (f.name != "kept") continue;
         CHECK(f.verdict == JsFunctionCheck::NotCovered);
@@ -188,15 +207,39 @@ TEST_CASE("compared with the source: a class changed in any instruction is not t
                       {"Gives: strict.eq of block 5 another", 1}});
 }
 
+TEST_CASE("compared with the source: a function that can stop changed in any instruction is not taken for its own") {
+    noneTakenChanged(kSuspending, 300,
+                     {// As of the classes above.
+                      {"the top level: env.init.tdz of block 0 left out", 1},
+                      {"the top level: env.set of block 0 left out", 1},
+                      // Closing an iterator that was closed already, or failed closing, does nothing.
+                      {"each: no handler of block 24", 1},
+                      {"each: no handler of block 30", 1},
+                      {"each: no handler of block 35", 1},
+                      {"each: no handler of block 41", 1},
+                      // What closing one quietly gives to wait for never fails.
+                      {"each: coro.mode of block 42 always the next", 1},
+                      {"each: const.i32 of block 42 one more", 1},
+                      {"each: coro.mode of block 46 always the next", 1},
+                      {"each: const.i32 of block 46 one more", 1},
+                      {"streams: coro.mode of block 30 always the next", 1},
+                      {"streams: const.i32 of block 30 one more", 1}});
+}
+
 // Each instruction of each function made another in one way at a time.
 static void noneTakenChanged(const char* program, size_t least, std::map<std::string, int> noChange) {
     const Compiled c = compile(program);
     std::map<uint32_t, std::string> covered;
+    std::vector<std::pair<uint32_t, std::string>> all;  // with the bodies some of them start
     for (const JsFunctionCheck& f : check::compareWithSource(*c.source, c.lowered).functions) {
-        if (f.verdict == JsFunctionCheck::Same) covered[f.function] = f.name;
+        if (f.verdict != JsFunctionCheck::Same) continue;
+        covered[f.function] = f.name;
+        all.emplace_back(f.function, f.name);
+        const il::Instruction& first = c.lowered.functions[f.function].blocks.at(0).instructions.at(0);
+        if (first.op == il::Op::CoroStart) all.emplace_back(first.calleeIndex, f.name);
     }
     size_t changed = 0, taken = 0;
-    const auto compareChanged = [&](uint32_t function, const std::string& what, const il::Module& m) {
+    const auto compareChanged = [&](const std::string& name, const std::string& what, const il::Module& m) {
         ++changed;
         // What a function takes for granted of a scope around it is found wrong where that is.
         const auto all = check::compareWithSource(*c.source, m).functions;
@@ -205,9 +248,9 @@ static void noneTakenChanged(const char* program, size_t least, std::map<std::st
         });
         if (!same) return;
         ++taken;
-        const auto known = noChange.find(covered.at(function) + ": " + what);
+        const auto known = noChange.find(name + ": " + what);
         const bool expected = known != noChange.end() && known->second > 0;
-        CHECK_MESSAGE(expected, covered.at(function) << " is taken for its own with " << what);
+        CHECK_MESSAGE(expected, name <<" is taken for its own with " << what);
         if (expected) --known->second;
     };
     using il::Op;
@@ -216,7 +259,9 @@ static void noneTakenChanged(const char* program, size_t least, std::map<std::st
         {Op::Add, Op::Sub},         {Op::Mul, Op::Div},       {Op::CmpLt, Op::CmpLe},   {Op::RelLt, Op::RelLe},
         {Op::RelLe, Op::RelLt},     {Op::StrictEq, Op::LooseEq}, {Op::BitOr, Op::BitAnd}, {Op::EnvGetTdz, Op::EnvGet},
         {Op::IsNullish, Op::IsObject}, {Op::ToNumeric, Op::ToStr}, {Op::Neg, Op::BitNot}};
-    for (const auto& [f, name] : covered) {
+    for (const auto& entry : all) {
+        const uint32_t f = entry.first;
+        const std::string& name = entry.second;
         const il::Function& fn = c.lowered.functions[f];
         for (size_t b = 0; b < fn.blocks.size(); ++b) {
             for (size_t i = 0; i < fn.blocks[b].instructions.size(); ++i) {
@@ -226,7 +271,7 @@ static void noneTakenChanged(const char* program, size_t least, std::map<std::st
                     il::Module m = c.lowered;
                     il::Block& block = m.functions[f].blocks[b];
                     change(block, block.instructions[i]);
-                    compareChanged(f, at + " " + how, m);
+                    compareChanged(name, at + " " + how, m);
                 };
                 if (const auto o = kOther.find(was.op); o != kOther.end()) {
                     with("another", [&](il::Block&, il::Instruction& x) { x.op = o->second; });
@@ -244,6 +289,23 @@ static void noneTakenChanged(const char* program, size_t least, std::map<std::st
                 if (was.op == Op::CreateFunction) {
                     with("another function", [&](il::Block&, il::Instruction& x) { x.calleeIndex = x.calleeIndex == f ? f + 1 : f; });
                 }
+                if (isAny(was.op, {Op::CoroStart, Op::CoroSuspend})) {
+                    for (int32_t kind = 0; kind < 4; ++kind) {
+                        if (kind != was.immI32) with("of another kind", [&](il::Block&, il::Instruction& x) { x.immI32 = kind; });
+                    }
+                }
+                // How it was resumed, and what is asked of that.
+                const bool ofMode = std::any_of(fn.blocks[b].instructions.begin(), fn.blocks[b].instructions.end(), [&](const il::Instruction& x) {
+                    return (x.op == Op::CmpEq || x.op == Op::Box) && std::find(x.operands.begin(), x.operands.end(), was.result) != x.operands.end();
+                });
+                if (was.op == Op::ConstI32 && ofMode) with("one more", [](il::Block&, il::Instruction& x) { ++x.immI32; });
+                if (was.op == Op::CoroMode) {
+                    with("always the next", [](il::Block&, il::Instruction& x) {
+                        x.op = Op::ConstI32;
+                        x.immI32 = 0;
+                    });
+                }
+                if (isAny(was.op, {Op::IterClose, Op::AsyncIterClose})) with("of the other kind", [](il::Block&, il::Instruction& x) { x.immI32 ^= 1; });
                 if (was.op == Op::ConstF64) with("one more", [](il::Block&, il::Instruction& x) { x.immF64 += 1; });
                 const bool fills = was.op == Op::ArrayAppend || was.op == Op::ArraySpread || was.op == Op::ObjectSpread || was.op == Op::ObjectLitProto || was.op == Op::AccessorDef;
                 if (was.op == Op::EnvSet || was.op == Op::PropSet || was.op == Op::EnvInitTdz || fills) {
@@ -276,13 +338,15 @@ static void noneTakenChanged(const char* program, size_t least, std::map<std::st
                 // has nothing to do where only the iterator itself, or a read by index, throws.
                 if (std::none_of(fn.blocks[b].instructions.begin(), fn.blocks[b].instructions.end(), [&](const il::Instruction& x) {
                         const bool ofIteration = x.op == Op::IterStep || x.op == Op::IterValue || x.op == Op::IterRest || x.op == Op::IterClose ||
-                                                 x.op == Op::ElemGet || (x.op == Op::PropGet && x.immI32 == il::kPropGetArrayLength) || x.op == Op::Unbox;
+                                                 x.op == Op::ElemGet || (x.op == Op::PropGet && x.immI32 == il::kPropGetArrayLength) || x.op == Op::Unbox ||
+                                                 // A throw it is resumed with is one of the block after.
+                                                 x.op == Op::CoroSuspend || (x.op == Op::AsyncIterClose && x.immI32 != 0);
                         const bool skips = x.op == Op::Call && c.lowered.functions[x.calleeIndex].name == "bronze_iter_skip";
                         return il::canThrow(x) && !ofIteration && !skips;
                     })) continue;
                 il::Module m = c.lowered;
                 m.functions[f].blocks[b].handler = il::kNoBlock;
-                compareChanged(f, "no handler of block " + std::to_string(b), m);
+                compareChanged(name, "no handler of block " + std::to_string(b), m);
             }
         }
     }

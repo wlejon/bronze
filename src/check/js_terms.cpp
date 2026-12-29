@@ -264,7 +264,7 @@ Outcome Terms::perform(std::string_view name, const std::vector<Term>& given) {
     if (isAny(name, {"super call", "super call with each"})) return happens(Kind::Object);
     if (name == "type error") return is(apply("TypeError", in, Kind::Object));
     if (isAny(name, {"in", "instanceof", "iterator step", "still has", "has private"}) || name.starts_with("is ")) return happens(Kind::Boolean);
-    if (isAny(name, {"iterator rest", "rest of", "regular expression"})) return happens(Kind::Object);
+    if (isAny(name, {"iterator rest", "rest of", "regular expression", "check iterator result"})) return happens(Kind::Object);
     return happens(Kind::Any);
 }
 

@@ -21,7 +21,7 @@ class Defining : protected Iterating {
 protected:
     using Elements = std::vector<ast::ClassMethod>;
 
-    Defining(Steps& out, std::vector<const Elements*> around) : Iterating(out), classes_(std::move(around)) {}
+    Defining(Steps& out, const Source& source) : Iterating(out, source.isAsync, source.isGenerator), classes_(source.classes) {}
     ~Defining() = default;
 
     virtual Reg closure(const ast::Node& function, const std::string& name) = 0;

@@ -2,6 +2,7 @@
 
 // The walk of one function beside its source (js_compare.h), and the program it is of.
 
+#include "abi/bronze_abi.h"
 #include "check/js_compare.h"
 #include "check/js_facts.h"
 #include "types/math_builtins.h"
@@ -75,7 +76,16 @@ public:
         const ast::Node* node = nullptr;
     };
     const Done& of(uint32_t index) {
-        if (!done_[index]) done_[index] = compare(index);
+        if (done_[index]) return *done_[index];
+        // No source has a function in itself.
+        if (!running_.insert(index).second) throw Parted{"makes a function it is itself in"};
+        try {
+            done_[index] = compare(index);
+        } catch (...) {
+            running_.erase(index);
+            throw;
+        }
+        running_.erase(index);
         return *done_[index];
     }
     const SourceFacts& facts() const { return facts_; }
@@ -86,10 +96,12 @@ public:
 
 private:
     Done compare(uint32_t index);
+    Done starts(uint32_t index);
 
     const ast::Module& source_;
     const il::Module& module_;
     std::vector<std::optional<Done>> done_;
+    std::set<uint32_t> running_;  // those being compared, each made in the one before
     const SourceFacts facts_;
     std::vector<std::optional<const ast::Node*>> nodes_;
 };
@@ -97,8 +109,9 @@ private:
 class Comparison {
 public:
     Comparison(Program& program, const il::Module& module, const il::Function& fn, const Steps& steps, Needs& needs, bool joins,
-               bool isArrow, JsFunctionCheck& result)
-        : program_(program), module_(module), fn_(fn), steps_(steps), needs_(needs), joins_(joins), isArrow_(isArrow), result_(result), live_(steps, fn) {}
+               bool isArrow, bool isTop, JsFunctionCheck& result)
+        : program_(program), module_(module), fn_(fn), steps_(steps), needs_(needs), joins_(joins), isArrow_(isArrow), result_(result), live_(steps, fn),
+          isTop_(isTop) {}
 
     void run();
 
@@ -191,6 +204,8 @@ private:
             return known ? Effect{} : Effect{true, true, {a.args[1]}};
         }
         if (a.name == "name function") return {};  // of a new function, whose `name` nothing has touched (10.2.9)
+        // A throw it is resumed with is one of the ways it is resumed.
+        if (a.name.starts_with("suspend ")) return {false, true, a.args};
         if (a.name == "private get" || a.name == "has private") return {true, false, {}};
         if (a.name == "private set" || a.name == "private add") return {true, false, {a.args[2]}};
         return {mayThrow(a.name), runsCode(a.name), onlyMakes(a.name) ? std::vector<Term>{} : a.args};
@@ -374,8 +389,9 @@ private:
     // Known of an iterator once a step of it has thrown, or it was closed: closing it does nothing then.
     Term isDone(Term iterator) { return terms_.apply("done", {iterator}, Kind::Boolean); }
     bool closesNothing(const State& s, std::string_view name, const std::vector<Term>& args) {
-        return name.starts_with("iterator close") && s.facts.contains(isDone(args[0]));
+        return closes(name) && s.facts.contains(isDone(args[0]));
     }
+    static bool closes(std::string_view name) { return name.starts_with("iterator close") || name.starts_with("async iterator close"); }
     void escape(State& s, Term v);
     void escapeAll(State& s);
     void sharedAgree(State& s, const char* when);
@@ -405,10 +421,19 @@ private:
         return true;
     }
 
-    using Point = std::tuple<js_steps::At, il::BlockId, size_t, uint32_t, bool, bool>;
+    using Point = std::tuple<js_steps::At, il::BlockId, size_t, uint32_t, bool, bool, Term, Term>;
     Point pointOf(const State& s) const {
-        return {s.at, s.block, s.instruction, s.phase, s.sourceThrew != kNoTerm, s.compiledThrew != kNoTerm};
+        return {s.at, s.block, s.instruction, s.phase, s.sourceThrew != kNoTerm, s.compiledThrew != kNoTerm, s.sourceResumed, s.compiledResumed};
     }
+    // The ways a function goes on after a suspension.
+    std::vector<uint32_t> resumptions(const State& s, const Stop& a) {
+        if (a.name == "suspend start") return {BRONZE_ABI_RESUME_NEXT};
+        if (a.name != "suspend await") return {BRONZE_ABI_RESUME_NEXT, BRONZE_ABI_RESUME_THROW, BRONZE_ABI_RESUME_RETURN};
+        if (s.facts.contains(neverFails(a.args[0]))) return {BRONZE_ABI_RESUME_NEXT};
+        return {BRONZE_ABI_RESUME_NEXT, BRONZE_ABI_RESUME_THROW};
+    }
+    // Of what quietly closing an async iterator gives to wait for.
+    Term neverFails(Term promise) { return terms_.apply("never fails", {promise}, Kind::Boolean); }
     // Whether the state goes on, or what it does was walked already.
     bool isNew(State& s, bool atLoop);
 
@@ -439,7 +464,7 @@ private:
     // The reads of kSuperState.
     std::set<il::ValueId> unbound_;
     Term scope_ = kNoTerm;
-    const bool isTop_ = fn_.isEntryPoint;
+    const bool isTop_;  // the statements of the module
     Term self_ = kNoTerm;       // the receiver it is called with
     Term newTarget_ = kNoTerm;
     Term closure_ = kNoTerm;

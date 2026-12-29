@@ -122,8 +122,8 @@ std::optional<Stop> Comparison::sourceStep(State& s) {
             const auto written = s.sourceOutside.find(name);
             const Term held = written != s.sourceOutside.end() ? written->second : outside(s, name);
             unasked(name);
-            // Lockdown keeps these two, and what is in them.
-            if (((name == "Math" && module_.mathPinned) || (name == "Number" && module_.numberPinned)) && !program_.facts().bound.contains(name)) {
+            // Lockdown keeps the first two, and what is in them. No program can write the last.
+            if (((name == "Math" && module_.mathPinned) || (name == "Number" && module_.numberPinned) || name == "globalThis") && !program_.facts().bound.contains(name)) {
                 need(name, [](Use& u) { u.fixed = u.initialized = true; });
             }
             if (!reads && name == steps_.itself) throw NotCovered{"a write of the function expression's own name"};
@@ -168,6 +168,7 @@ std::optional<Stop> Comparison::sourceStep(State& s) {
             std::vector<Term> args;
             for (size_t i = 0; i < step.in.size(); ++i) args.push_back(in(s, step, i));
             if (closesNothing(s, step.text, args)) return gives(terms_.undefined());
+            if (step.text == "resumption") return gives(std::exchange(s.sourceResumed, kNoTerm));
             const Outcome o = perform(s, step.text, args);
             if (!o.event) return gives(o.value);
             Stop stop;
@@ -341,6 +342,21 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
                 return std::nullopt;
             }
             return as(i.immI32 != 0 ? "iterator close quietly" : "iterator close");
+        case Op::AsyncIterOpen: return as("async iterate");
+        case Op::AsyncIterNext: return as("async iterator next");
+        case Op::AsyncIterClose:
+            if (closesNothing(s, "async iterator close", of)) return gives(terms_.undefined());
+            return as(i.immI32 != 0 ? "async iterator close quietly" : "async iterator close");
+        case Op::IterDelegate:
+            if (of[1] == terms_.number(BRONZE_ABI_DELEGATE_CHECK)) return performs(s, i, "check iterator result", {of[2]});
+            return as("delegate to iterator");
+        case Op::CoroSuspend: {
+            static constexpr const char* kKinds[] = {"suspend start", "suspend yield", "suspend await", "suspend delegate"};
+            return as(kKinds[static_cast<uint32_t>(i.immI32) & BRONZE_ABI_SUSPEND_KIND_MASK]);
+        }
+        case Op::CoroMode:
+            if (s.compiledResumed == kNoTerm) part(s, "asks how it was resumed where it was not just resumed");
+            return gives(std::exchange(s.compiledResumed, kNoTerm));
         case Op::PatternCheck: return as(i.immI32 != 0 ? "check for an object pattern" : "check for an array pattern");
         case Op::ObjectRest: return as("rest of");
         case Op::IsPlainArray: return as("is a plain array");
@@ -457,7 +473,7 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
             const std::string& name = key(i.keyIndex);
             if (name == "__bronze_name_function") return gives(terms_.apply(kNamesFunction, {}, Kind::Object));
             place({Place::Global, 0, i.keyIndex}, name);
-            const bool pinned = name == "Math" && module_.mathPinned;
+            const bool pinned = (name == "Math" && module_.mathPinned) || (name == "globalThis" && !program_.facts().bound.contains(name));
             need(name, [&](Use& u) {
                 u.initialized = true;
                 u.fixed = u.fixed || pinned;
