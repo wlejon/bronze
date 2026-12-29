@@ -39,19 +39,6 @@
 
 namespace bronze::runtime {
 
-namespace {
-
-// Is the property already on `obj` one a define may simply overwrite? Only an
-// own DATA property that is writable, enumerable and configurable: 10.1.6.3
-// over the complete descriptor changes nothing about it but its value. Any
-// other own property (an accessor, a non-writable or non-enumerable one) is
-// the general case — a redefinition, or a refusal for a non-configurable one.
-bool ownIsPlainData(const PropertyInfo& p) {
-    return !p.accessor && p.writable && p.enumerable && p.configurable;
-}
-
-}  // namespace
-
 // 7.3.7 CreateDataPropertyOrThrow(target, name, value). `ic` is the define
 // site's own cache entry or null. Returns false when it threw.
 bool rtCreateDataPropertyOrThrow(Rooted<Value>& target, PropertyKey name, Rooted<Value>& value,
@@ -61,61 +48,7 @@ bool rtCreateDataPropertyOrThrow(Rooted<Value>& target, PropertyKey name, Rooted
         // anything else is a lowering bug, not a program.
         fatal("internal: a data-property definition on a value that is not an object");
     }
-    auto* hdr = target.get().asObject<HeapObjectHeader>();
-    if (hdr->flags == HeapKind::Plain) {
-        auto* obj = reinterpret_cast<ObjectHeader*>(hdr);
-        Shape* shape = obj->shape;
-        // The site's own entry: filled below only for an own all-true data
-        // property, so a shape match is the whole define.
-        if (ic && shape && ic->describesOwn(shape)) {
-            obj->setSlot(ic->cached_slot, value.get());
-            return true;
-        }
-        // A String exotic object's characters and `length` are own,
-        // non-configurable properties its shape does not record (10.4.3); the
-        // general path below refuses them.
-        Value stringData;
-        const bool stringWrapper = rtStringWrapperData(target.get(), stringData);
-        if (shape && !stringWrapper) {
-            bool present = false;
-            bool plainData = false;
-            if (shape->isDictionary()) {
-                if (const DictEntry* e = shape->dict->find(name)) {
-                    present = true;
-                    plainData = !e->accessor && e->writable && e->enumerable && e->configurable;
-                }
-            } else {
-                PropertyInfo own;
-                present = shape->lookupProperty(name, own);
-                plainData = present && ownIsPlainData(own);
-            }
-            if (!present || plainData) {
-                // setProp's define form: no chain walk, and for a present key
-                // a slot store (it may fill `ic` with the own slot — all-true by
-                // the test above); for an absent one an add of an enumerable,
-                // writable, configurable data property (which it may publish to
-                // `ic` as a transition). The only refusal it can answer is a
-                // non-extensible receiver, which 7.3.7 raises.
-                Rooted<Value> key{name.toValue()};
-                SetRefusal refusal = SetRefusal::None;
-                target.get().asObject<ObjectHeader>()->setProp(
-                    rtHeap(), rtArena(), key, value, ic, /*enumerable=*/true,
-                    /*defineOwn=*/true, /*receiver=*/nullptr, &refusal);
-                if (refusal == SetRefusal::NotExtensible) {
-                    rtThrowTypeError("Cannot define property " +
-                                     (name.isSymbol() ? std::string("a symbol")
-                                                      : std::string(rtUtf8Chars(name.string()))) +
-                                     ", object is not extensible");
-                    return false;
-                }
-                if (refusal != SetRefusal::None) {
-                    fatal("internal: a define-form setProp refused for a reason other than extensibility");
-                }
-                return true;
-            }
-        }
-    }
-    return rtDefineDataPropertyComplete(target, name, value);
+    return rtDefineDataPropertyComplete(target, name, value, /*throwOnRefusal=*/true, ic);
 }
 
 extern "C" {
@@ -127,6 +60,8 @@ void bronze_prop_define(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, u
     recordPropCall("bronze_prop_define", keyIndex, icEntry);
     Value objVal(objBits);
     InlineCache* ic = rtAsCache(icEntry);
+    // The site's own entry, left only for a property the definition gives
+    // nothing but its value (property_define.h): a shape match is all of it.
     if (ic && objVal.isObject()) {
         auto* hdr = objVal.asObject<HeapObjectHeader>();
         if (hdr->flags == HeapKind::Plain) {

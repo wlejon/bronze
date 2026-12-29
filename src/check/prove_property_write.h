@@ -86,11 +86,13 @@ WriteOnto runtimeWriteOnto();
 ReadProof proveWriteOnto(const WriteOnto& walk, bool raw = false);
 
 // A compiled function of two parameters that writes the second to a named
-// property of the first, in strict code or not: its inline store, the stub and
+// property of the first, in strict code or not, or gives the first that
+// property (`{x: v}`, a class field: 7.3.7 CreateDataProperty): its inline store, the stub and
 // the thread's table behind that, do what the standard's write does. As in
 // proveCompiledRead, an entry stands for what the first proof shows of it, and
 // a call of the runtime for the write itself. `left` counts the cases where it
 // may add the property, `answered` those where it stores or calls a setter.
-ReadProof proveCompiledWrite(const brass::Function& mir, size_t firstSourceParam, bool strict);
+enum class WriteMode { Sloppy, Strict, Define };  // as il.h has them
+ReadProof proveCompiledWrite(const brass::Function& mir, size_t firstSourceParam, WriteMode mode);
 
 }  // namespace bronze::check

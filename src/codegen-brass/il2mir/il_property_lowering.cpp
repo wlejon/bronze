@@ -184,8 +184,7 @@ bool lower_property_instruction(
             Value* value = ensure_type(get_opd(1), Type::i64());
             Value* key_id = get_key_id(inst_ast.index);
             b.build_call("bronze_define_own_attr", Type::void_type(),
-                         {target, key_id, value, b.build_iconst_i32(static_cast<int32_t>(inst_ast.imm_i64)),
-                          b.build_iconst_i64(0)});
+                         {target, key_id, value, b.build_iconst_i32(static_cast<int32_t>(inst_ast.imm_i64))});
             return true;
         }
 

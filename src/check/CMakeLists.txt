@@ -31,6 +31,7 @@ bronze_add_module(check
         prove_element_mir.cpp
         prove_element_table.cpp
         prove_element_write_mir.cpp
+        prove_property_define.cpp
         prove_property_mir.cpp
         prove_property_read.cpp
         prove_property_write.cpp
@@ -46,6 +47,7 @@ bronze_add_module(check
         integer_facts.cpp
         limb_world.cpp
         prove_limbs.cpp
+        prove_literal_mir.cpp
         prove_signed_limbs.cpp
         prove_to_primitive.cpp
         prove_il_mir_equiv.cpp

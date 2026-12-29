@@ -38,6 +38,8 @@
 #include "runtime/rt_replaceable_builtins.h"
 #include "runtime/map.h"
 #include "runtime/object.h"
+#include "runtime/property_define.h"
+#include "runtime/property_write_world.h"
 #include "runtime/proxy.h"
 #include "runtime/realm.h"
 #include "runtime/rt_builtins.h"
@@ -73,21 +75,6 @@ DictEntry* entryOf(Value objVal, PropertyKey name) {
     return obj->shape->dict->find(name);
 }
 
-// The attributes a DICTIONARY object's own property carries, in the same shape
-// `Shape::lookupProperty` answers in. The two roads to "what is there now" are
-// asked the same question by the descriptor defaults below, so they answer in
-// the same type rather than in two.
-bool dictAttributes(Value objVal, PropertyKey name, PropertyInfo& out) {
-    const DictEntry* entry = entryOf(objVal, name);
-    if (entry == nullptr) return false;
-    out.slot = entry->slot;
-    out.enumerable = entry->enumerable;
-    out.accessor = entry->accessor;
-    out.writable = entry->writable;
-    out.configurable = entry->configurable;
-    return true;
-}
-
 // A [[DefineOwnProperty]] that REFUSED. 20.1.2.4 `Object.defineProperty` turns
 // the refusal into a TypeError (step 4 is `DefinePropertyOrThrow`); 28.1.3
 // `Reflect.defineProperty` returns the boolean instead and must not throw for
@@ -100,261 +87,151 @@ bool refuseDefine(bool throwOnRefusal, const std::string& message) {
 
 }  // namespace
 
-// ECMA-262 10.1.6.3 DefineOwnProperty over a descriptor that is already
-// decoded. Plain data and accessor properties on shape-chain objects extend
-// their shape transition tree rather than unconditionally degrading to
-// dictionary mode.
-//
-// The RESULT is the boolean [[DefineOwnProperty]] answers, not a throw: the two
-// members defined over it disagree about what a refusal means (20.1.2.4 raises,
-// 28.1.3 returns false). `throwOnRefusal` chooses which of the two this call
-// is; the errors of the DECODE are raised by the decode, above this.
-//
-// `target` is the receiver itself, whose own shape holds the properties (a
-// function's statics, an array's named properties); `name` must already be
-// interned.
-static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
-                                   const DecodedDescriptor& d, Rooted<Value>& value,
-                                   Rooted<Value>& getter, Rooted<Value>& setter,
-                                   bool throwOnRefusal) {
-    const bool hasValue = d.hasValue;
-    const bool hasWritable = d.hasWritable;
-    const bool hasEnumerable = d.hasEnumerable;
-    const bool hasConfigurable = d.hasConfigurable;
-    const bool hasGet = d.hasGet;
-    const bool hasSet = d.hasSet;
-    const bool wantWritable = d.wantWritable;
-    const bool wantEnumerable = d.wantEnumerable;
-    const bool wantConfigurable = d.wantConfigurable;
-    const bool accessor = hasGet || hasSet;
-    // 6.2.6.1 IsGenericDescriptor: a descriptor that names neither a data field
-    // nor an accessor field. 10.1.6.3 lets one through every kind test — it
-    // changes attributes and says nothing about what the property HOLDS — so it
-    // must not be read as "an accessor descriptor with no accessors".
-    const bool descGeneric = !hasValue && !hasWritable && !hasGet && !hasSet;
+namespace {
 
-    auto* obj = target.get().asObject<ObjectHeader>();
+// Defining a property of an ordinary object (property_define.h): the receiver,
+// whose own shape or table holds the properties (a function's statics, an
+// array's named ones), its key and what the descriptor holds.
+struct DefineWorld : NamedWriteWorld {
+    using Done = bool;
+    struct Own : NamedWriteWorld::Own {
+        bool enumerable = false;
+        bool configurable = false;
+    };
 
+    Rooted<Value>& target;
+    Rooted<Value>& key;
+    const DecodedDescriptor& d;
+    Rooted<Value>& value;
+    Rooted<Value>* getter;  // null for a descriptor that never has one
+    Rooted<Value>* setter;
+    bool throwOnRefusal;
+    InlineCache* ic;
+
+    bool own(Shape s, Own& out) const {
+        PropertyInfo info;
+        if (!s->lookupProperty(name, info)) return false;
+        static_cast<NamedWriteWorld::Own&>(out) = {info.slot, info.accessor, info.writable, info.frozen};
+        out.enumerable = info.enumerable;
+        out.configurable = info.configurable;
+        return true;
+    }
+    // A sealed shape's properties are not configurable, so a site has no entry
+    // for one.
+    bool storeCacheable(Shape s) const noexcept { return !s->isDictionary(); }
+
+    bool sameValue(Object o, uint32_t slot) const { return bronze::sameValue(o->getSlot(slot), value.get()); }
+    bool sameGetter(Object o, uint32_t slot) const { return bronze::sameValue(o->getSlot(slot), getter->get()); }
+    bool sameSetter(Object o, uint32_t slot) const { return bronze::sameValue(o->getSlot(slot + 1), setter->get()); }
+
+    ObjectHeader* object() const { return target.get().asObject<ObjectHeader>(); }
+    PropertyKey liveKey() const { return PropertyKey::fromValue(key.get()); }
+
+    Done addValue(Object, bool writable, bool enumerable, bool configurable) const {
+        SetRefusal refusal = SetRefusal::None;
+        object()->setProp(rtHeap(), rtArena(), key, value, ic, enumerable, /*defineOwn=*/true, /*receiver=*/nullptr,
+                          &refusal, writable, configurable);
+        if (refusal != SetRefusal::None) fatal("internal: a new property refused after all");
+        return true;
+    }
+    Done addPair(Object, bool enumerable, bool configurable) const {
+        ObjectHeader::defineAccessor(rtHeap(), rtArena(), target, key, *getter, *setter, enumerable, configurable);
+        return true;
+    }
+
+    void foundValue(Object o, const Own& own) const {
+        object()->notePrototypeSlotOverwrite(own.slot);
+        if (ic && definedIsCacheable(*this, o, own)) ic->fillForStore(object()->shape, own.slot);
+    }
+    Done store(Object, uint32_t slot) const {
+        object()->setSlot(slot, value.get());
+        return true;
+    }
+    Done storePair(Object, uint32_t slot) const {
+        // What trusts a prototype's getter asks the epoch alone.
+        if (object()->shape->used_as_prototype) bumpProtoMutationEpoch();
+        if (d.hasGet) object()->setSlot(slot, getter->get());
+        if (d.hasSet) object()->setSlot(slot + 1, setter->get());
+        return true;
+    }
+    Done leaveAsIs(Object) const { return true; }
+
+    // A shape speaks for every object at it, so an object with a property of
+    // other attributes than its shape says gets a table.
+    Done becomeValue(Object o, const Own& own, bool kept, bool writable, bool enumerable, bool configurable) const {
+        Rooted<Value> held{d.hasValue ? value.get() : kept ? o->getSlot(own.slot) : Value::fromUndefined()};
+        ObjectHeader::toDictionary(rtArena(), target);
+        uint32_t slot = 0;
+        ObjectHeader* live = ObjectHeader::dictDefine(rtHeap(), rtArena(), target, liveKey(), enumerable,
+                                                      /*accessor=*/false, slot, configurable);
+        if (d.hasValue) live->notePrototypeSlotOverwrite(slot);
+        live->setSlot(slot, held.get());
+        // A cached add of this name below here was one because nothing refused it.
+        if (!writable && entryOf(target.get(), liveKey())->writable) rtReadyTable(live, TableChange::Refuse);
+        entryOf(target.get(), liveKey())->writable = writable;
+        return true;
+    }
+    Done becomePair(Object o, const Own& own, bool kept, bool enumerable, bool configurable) const {
+        Rooted<Value> get{d.hasGet ? getter->get() : kept ? o->getSlot(own.slot) : Value::fromUndefined()};
+        Rooted<Value> set{d.hasSet ? setter->get() : kept ? o->getSlot(own.slot + 1) : Value::fromUndefined()};
+        ObjectHeader::toDictionary(rtArena(), target);
+        uint32_t slot = 0;
+        ObjectHeader* live = ObjectHeader::dictDefine(rtHeap(), rtArena(), target, liveKey(), enumerable,
+                                                      /*accessor=*/true, slot, configurable);
+        if (live->shape->used_as_prototype) bumpProtoMutationEpoch();
+        live->setSlot(slot, get.get());
+        live->setSlot(slot + 1, set.get());
+        return true;
+    }
+
+    // A value defined on a frozen intrinsic is the realm's addition
+    // (intrinsic_additions.h, rt_replaceable_builtins.h).
+    bool value_only() const { return !d.hasGet && !d.hasSet; }
+    Done refuseClosed(Object) const {
+        if (value_only() && rtIntrinsicAdditionSet(object(), liveKey(), value.get())) return true;
+        return refuseDefine(throwOnRefusal, "Cannot define property " + keyText(liveKey()) + ", object is not extensible");
+    }
+    Done refuseChange(Object) const {
+        if (d.hasValue && rtReplaceBuiltinOnWrite(object(), liveKey(), value.get())) return true;
+        return refuseDefine(throwOnRefusal, "Cannot redefine property: " + keyText(liveKey()));
+    }
+};
+
+// The descriptor of 7.3.6 CreateDataProperty.
+constexpr DecodedDescriptor kValueAndEveryAttribute{.hasValue = true,
+                                                    .hasWritable = true,
+                                                    .hasEnumerable = true,
+                                                    .hasConfigurable = true,
+                                                    .wantWritable = true,
+                                                    .wantEnumerable = true,
+                                                    .wantConfigurable = true};
+
+}  // namespace
+
+// 10.1.6.3 over a descriptor that is already decoded. The answer is
+// [[DefineOwnProperty]]'s: a refusal throws only where `throwOnRefusal` says so
+// (20.1.2.4 raises it, 28.1.3 returns false). `ic` is the entry of the site of
+// a literal or a field, or null.
+static bool defineOrdinary(Rooted<Value>& target, PropertyKey name, const DecodedDescriptor& d, Rooted<Value>& value,
+                           Rooted<Value>* getter, Rooted<Value>* setter, bool throwOnRefusal, InlineCache* ic) {
+    Rooted<Value> key{name.toValue()};
     // A definition on a global object: a builtin's or a host global's binding
     // redefined is the program's from now on, and the cached bare-name reads
-    // and writes (rt_global_cache.cpp) are retired, since the paths below may
-    // change a property's attributes in place.
-    if (obj->shape && rtMaybeGlobalObjectShape(obj->shape)) {
+    // and writes (rt_global_cache.cpp) are retired, since a property's
+    // attributes may change in place.
+    if (auto* obj = target.get().asObject<ObjectHeader>(); obj->shape && rtMaybeGlobalObjectShape(obj->shape)) {
         rtNoteGlobalObjectWrite(obj, name);
         rtBumpGlobalReadEpoch();
-        obj = target.get().asObject<ObjectHeader>();
     }
+    const PropertyKey live = PropertyKey::fromValue(key.get());
+    DefineWorld world{{{}, live}, target, key, d, value, getter, setter, throwOnRefusal, ic};
+    return defineProperty(world, static_cast<const ObjectHeader*>(target.get().asObject<ObjectHeader>()), d);
+}
 
-    // 10.1.6.3 step 4: "For each field of Desc, set the corresponding attribute
-    // of the property named P to the value of the field." A field the
-    // descriptor does NOT mention is left alone on an EXISTING property, and
-    // only defaults to false on a new one (step 3, through
-    // CompletePropertyDescriptor). Reading the three defaults as false either
-    // way turned `Object.defineProperty(o, 'x', { value: 42 })` on a live
-    // property into a silent freeze — non-writable, non-enumerable and
-    // non-configurable — which is how three.js's `Object3D` gives itself an
-    // `id` and how any code updates one value through a descriptor.
-    PropertyInfo current;
-    const bool present =
-        obj->shape != nullptr &&
-        (obj->shape->isDictionary() ? dictAttributes(target.get(), name, current)
-                                    : obj->shape->lookupProperty(name, current));
-    // An accessor made a data property had no [[Writable]] to keep (step 6.a).
-    const bool becomesData = present && current.accessor && (hasValue || hasWritable);
-    const bool writable = hasWritable ? wantWritable : (present && !becomesData && current.writable);
-    const bool enumerable = hasEnumerable ? wantEnumerable : (present && current.enumerable);
-    const bool configurable =
-        hasConfigurable ? wantConfigurable : (present && current.configurable);
-    if (obj->shape && !obj->shape->isDictionary()) {
-        // The same lookup the defaults above already made: this branch is
-        // reached only when the shape is not a dictionary, which is exactly the
-        // case `present` answered with `lookupProperty`. Asking twice is a
-        // chain walk and a key compare per define, and a constructor that
-        // defines six properties pays it six times.
-        const bool hasExisting = present;
-        const PropertyInfo& existing = current;
-        if (!hasExisting) {
-            Rooted<Value> keyRoot{name.toValue()};
-            if (accessor) {
-                ObjectHeader::defineAccessor(rtHeap(), rtArena(), target, keyRoot, getter, setter,
-                                             enumerable, configurable);
-                return true;
-            } else {
-                SetRefusal refusal = SetRefusal::None;
-                target.get().asObject<ObjectHeader>()->setProp(
-                    rtHeap(), rtArena(), keyRoot, value, /*ic=*/nullptr, enumerable,
-                    /*defineOwn=*/true, /*receiver=*/nullptr, &refusal, writable, configurable);
-                if (refusal == SetRefusal::NotExtensible) {
-                    return refuseDefine(throwOnRefusal,
-                                        "Cannot define property, object is not extensible");
-                }
-                return true;
-            }
-        } else {
-            if (!existing.configurable) {
-                // 10.1.6.3 step 4, over a property whose attributes a SHAPE
-                // carries. A GENERIC descriptor passes the kind test (4.c) —
-                // it says nothing about the kind — which is what lets
-                // `{ enumerable: true }` describe an accessor without claiming
-                // to be one.
-                if (!descGeneric && existing.accessor != accessor) {
-                    return refuseDefine(throwOnRefusal,
-                                        "Cannot redefine property: " + keyText(name));
-                }
-                if (!existing.accessor) {
-                    // 4.a and 4.b: the two attributes a non-configurable
-                    // property may not be given, whatever kind it is.
-                    if (hasConfigurable && configurable) {
-                        return refuseDefine(throwOnRefusal,
-                                            "Cannot redefine property: " + keyText(name));
-                    }
-                    if (hasEnumerable && existing.enumerable != enumerable) {
-                        return refuseDefine(throwOnRefusal,
-                                            "Cannot redefine property: " + keyText(name));
-                    }
-                    if (!existing.writable) {
-                        // 4.e: a frozen property still accepts a redefinition
-                        // that CHANGES NOTHING, which is why the value is
-                        // compared rather than the presence of the field. The
-                        // relation is 7.2.11 SameValue and not a bit compare:
-                        // two strings with the same characters are the same
-                        // value and two distinct heap strings are not the same
-                        // pointer, so `defineProperty(frozen, k, {value: s})`
-                        // refused a redefinition to the value already there.
-                        if (hasWritable && writable) {
-                            return refuseDefine(throwOnRefusal,
-                                                "Cannot redefine property: " + keyText(name));
-                        }
-                        if (hasValue && !sameValue(obj->getSlot(existing.slot), value.get())) {
-                            return refuseDefine(throwOnRefusal,
-                                                "Cannot redefine property: " + keyText(name));
-                        }
-                    }
-                    if (existing.writable && hasValue) {
-                        obj->notePrototypeSlotOverwrite(existing.slot);
-                        obj->setSlot(existing.slot, value.get());
-                    }
-                    if (existing.writable && hasWritable && !writable) {
-                        // The one attribute change 10.1.6.3 still permits when
-                        // configurable is false: writable true -> false. A
-                        // Shape is shared by every object that reached it, so
-                        // the demotion cannot be written into the shape — this
-                        // object diverges into dictionary mode instead, the
-                        // same escape `delete` takes.
-                        Rooted<Value> keyRoot{name.toValue()};
-                        rtReadyTable(target.get().asObject<ObjectHeader>(), TableChange::Refuse);
-                        entryOf(target.get(), PropertyKey::fromValue(keyRoot.get()))->writable = false;
-                    }
-                    return true;
-                }
-            } else if (!(hasGet && getter.get().isUndefined()) && !(hasSet && setter.get().isUndefined()) &&
-                       // (defineAccessor keeps the half it is given as
-                       // undefined; here undefined is what the half becomes.)
-                       existing.accessor == accessor && existing.enumerable == enumerable &&
-                       existing.writable == writable && existing.configurable == configurable) {
-                Rooted<Value> keyRoot{name.toValue()};
-                if (accessor) {
-                    ObjectHeader::defineAccessor(rtHeap(), rtArena(), target, keyRoot, getter, setter,
-                                                 enumerable, configurable);
-                } else if (hasValue) {
-                    obj->notePrototypeSlotOverwrite(existing.slot);
-                    obj->setSlot(existing.slot, value.get());
-                }
-                return true;
-            }
-        }
-    }
-
-    // Root the property key across all allocations below (toDictionary,
-    // dictDefine -> dictKeyToStore/ensureSlots), because a young heap string
-    // key can move during GC while `name` is held on the C++ stack.
-    Rooted<Value> nameRoot{name.toValue()};
-    auto liveKey = [&]() noexcept { return PropertyKey::fromValue(nameRoot.get()); };
-
-    ObjectHeader::toDictionary(rtArena(), target);
-    DictEntry* existing = entryOf(target.get(), liveKey());
-    if (!existing) {
-        if (!target.get().asObject<ObjectHeader>()->shape->dict->extensible) {
-            // A data property defined on a frozen intrinsic is the realm's
-            // addition (intrinsic_additions.h); an accessor stays refused.
-            if (!accessor && rtIntrinsicAdditionSet(target.get().asObject<ObjectHeader>(), liveKey(),
-                                                    hasValue ? value.get() : Value::fromUndefined())) {
-                return true;
-            }
-            return refuseDefine(throwOnRefusal, "Cannot define property, object is not extensible");
-        }
-    } else if (!existing->configurable) {
-        // 10.1.6.3 step 4, the same five tests the shape branch above spells,
-        // over the storage a dictionary uses. A non-configurable property is
-        // not simply closed: it still accepts a redefinition that changes
-        // NOTHING, and a writable one still accepts the demotion to
-        // non-writable, so what decides is a comparison and not the presence
-        // of the field. Refusing on presence alone is what made
-        // `defineProperty(Object.freeze({x: 1}), 'x', {value: 1})` a TypeError.
-        auto* live = target.get().asObject<ObjectHeader>();
-        bool valid = true;
-        if (hasConfigurable && configurable) {
-            valid = false;  // 4.a
-        } else if (hasEnumerable && existing->enumerable != enumerable) {
-            valid = false;  // 4.b
-        } else if (!descGeneric && existing->accessor != accessor) {
-            valid = false;  // 4.c
-        } else if (existing->accessor) {
-            // 4.d, and SameValue on each half: the same accessor function
-            // redefined onto itself is a define that changes nothing.
-            valid = (!hasGet || sameValue(getter.get(), live->getSlot(existing->slot))) &&
-                    (!hasSet || sameValue(setter.get(), live->getSlot(existing->slot + 1)));
-        } else if (!existing->writable) {
-            // 4.e, as above.
-            valid = !(hasWritable && writable) &&
-                    (!hasValue || sameValue(value.get(), live->getSlot(existing->slot)));
-        }
-        if (!valid) {
-            if (!accessor && hasValue && rtReplaceBuiltinOnWrite(live, liveKey(), value.get())) {
-                return true;
-            }
-            return refuseDefine(throwOnRefusal, "Cannot redefine property: " + keyText(liveKey()));
-        }
-    }
-
-    // 10.1.6.3 step 4: a GENERIC descriptor does not change the property's
-    // KIND, so `{ enumerable: false }` on an accessor leaves an accessor.
-    const bool resultAccessor = (descGeneric && existing) ? existing->accessor : accessor;
-    // And step 5 sets only the fields the descriptor HAS. What it omits keeps
-    // the value the property already holds — an absent `value` on a live data
-    // property, an absent `get` on a live accessor — which is what separates a
-    // partial redefinition from a replacement. Writing `value` unconditionally
-    // is what turned `defineProperty(o, 'a', {writable: false})` into a store
-    // of `undefined` over whatever `o.a` was.
-    //
-    // Read here, because `dictDefine` below can move the object and reallocate
-    // the slots it is being read out of.
-    Rooted<Value> keptValue{Value::fromUndefined()};
-    Rooted<Value> keptSetter{Value::fromUndefined()};
-    if (existing != nullptr && existing->accessor == resultAccessor) {
-        auto* live = target.get().asObject<ObjectHeader>();
-        keptValue.set(live->getSlot(existing->slot));
-        if (resultAccessor) keptSetter.set(live->getSlot(existing->slot + 1));
-    }
-
-    uint32_t slot = 0;
-    ObjectHeader* live = ObjectHeader::dictDefine(rtHeap(), rtArena(), target, liveKey(), enumerable,
-                                                  resultAccessor, slot);
-    if (resultAccessor) {
-        live->setSlot(slot, hasGet ? getter.get() : keptValue.get());
-        live->setSlot(slot + 1, hasSet ? setter.get() : keptSetter.get());
-    } else {
-        if (existing != nullptr && hasValue) live->notePrototypeSlotOverwrite(slot);
-        live->setSlot(slot, hasValue ? value.get() : keptValue.get());
-    }
-    // A cached add of this name below here was one because nothing refused it.
-    if (!writable && entryOf(target.get(), liveKey())->writable) {
-        rtReadyTable(target.get().asObject<ObjectHeader>(), TableChange::Refuse);
-    }
-    DictEntry* entry = entryOf(target.get(), liveKey());
-    entry->writable = writable;
-    entry->configurable = configurable;
-    return true;
+static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name, const DecodedDescriptor& d,
+                                   Rooted<Value>& value, Rooted<Value>& getter, Rooted<Value>& setter,
+                                   bool throwOnRefusal) {
+    return defineOrdinary(target, name, d, value, &getter, &setter, throwOnRefusal, /*ic=*/nullptr);
 }
 
 // ECMA-262 10.4.2.1, an ARRAY's [[DefineOwnProperty]], over a decoded
@@ -718,20 +595,19 @@ static bool applyToReceiver(Rooted<Value>& self, PropertyKey name, const Decoded
     return applyDecodedDescriptor(self, name, d, value, getter, setter, throwOnRefusal);
 }
 
-// 7.3.7 CreateDataPropertyOrThrow's general case (rt_prop_define.cpp takes the
-// plain-object cases before reaching here): the complete descriptor
+// 7.3.7 CreateDataPropertyOrThrow: the complete descriptor
 // { value, writable, enumerable, configurable: true } through the receiver's
 // own [[DefineOwnProperty]], a refusal raised or answered.
+// `ic` is the site's own entry, or null.
 bool rtDefineDataPropertyComplete(Rooted<Value>& self, PropertyKey name, Rooted<Value>& value,
-                                  bool throwOnRefusal) {
-    DecodedDescriptor d;
-    d.hasValue = true;
-    d.hasWritable = d.wantWritable = true;
-    d.hasEnumerable = d.wantEnumerable = true;
-    d.hasConfigurable = d.wantConfigurable = true;
+                                  bool throwOnRefusal, InlineCache* ic) {
+    if (Value data; self.get().asObject<HeapObjectHeader>()->flags == HeapKind::Plain &&
+                    !rtStringWrapperData(self.get(), data)) {
+        return defineOrdinary(self, name, kValueAndEveryAttribute, value, nullptr, nullptr, throwOnRefusal, ic);
+    }
     Rooted<Value> noGetter{Value::fromUndefined()};
     Rooted<Value> noSetter{Value::fromUndefined()};
-    return applyToReceiver(self, name, d, value, noGetter, noSetter, throwOnRefusal);
+    return applyToReceiver(self, name, kValueAndEveryAttribute, value, noGetter, noSetter, throwOnRefusal);
 }
 
 // ECMA-262 6.2.6.5 ToPropertyDescriptor followed by 10.1.6.3, which is what
@@ -859,50 +735,6 @@ uint64_t rtObjectDefineProperties(uint64_t, uint64_t, uint32_t argc, const uint6
     return target.get().rawBits();
 }
 
-namespace {
-
-// THE ADD CACHE of a `define.own.attr` site (il.h `defineAddCell`, the arm in
-// codegen-brass il_define_add.cpp). The arm repeats an add for a receiver whose
-// shape is the parent of the shape the cells hold, so what is published must be
-// exactly that: this receiver, a bare plain object at `start`, given one new
-// own property — this site's key, with the attributes the mask completes to
-// (absent fields false, 10.1.6.3 step 2 through 6.2.5.6) — and nothing else.
-//
-// The receiver's start, when it is one an add can be published from: a plain
-// object with no internal slots at a tree shape that is no prototype's, and no
-// global object.
-Shape* defineAddStart(Value objVal, const uint64_t* cells) {
-    if (cells == nullptr || !objVal.isObject()) return nullptr;
-    auto* hdr = objVal.asObject<HeapObjectHeader>();
-    if (hdr->flags != HeapKind::Plain || !reinterpret_cast<ObjectHeader*>(hdr)->isBarePlain()) return nullptr;
-    Shape* start = reinterpret_cast<ObjectHeader*>(hdr)->shape;
-    if (start == nullptr || start->isDictionary() || start->used_as_prototype) return nullptr;
-    if (rtRealmOfGlobal(objVal) != nullptr) return nullptr;
-    return start;
-}
-
-void publishDefineAdd(Value objVal, Shape* start, PropertyKey key, const DecodedDescriptor& d, uint64_t* cells) {
-    if (!objVal.isObject()) return;
-    auto* hdr = objVal.asObject<HeapObjectHeader>();
-    if (hdr->flags != HeapKind::Plain || !reinterpret_cast<ObjectHeader*>(hdr)->isBarePlain()) return;
-    const Shape* end = reinterpret_cast<ObjectHeader*>(hdr)->shape;
-    if (end == nullptr || end->isDictionary() || end->parent != start || end->accessor) return;
-    // Defines run user code only before this helper, so the shape it started
-    // from is still a non-prototype tree node; asked again because the arm's
-    // epoch compare is only sound if the add did not bump it.
-    if (start->isDictionary() || start->used_as_prototype || end->used_as_prototype) return;
-    if (!end->key.valid() || !end->key.matches(key)) return;
-    if (end->writable != (d.hasWritable && d.wantWritable) ||
-        end->enumerable != (d.hasEnumerable && d.wantEnumerable) ||
-        end->configurable != (d.hasConfigurable && d.wantConfigurable)) {
-        return;
-    }
-    cells[BRONZE_ABI_DEFINE_ADD_END] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(end));
-    cells[BRONZE_ABI_DEFINE_ADD_EPOCH] = protoMutationEpoch();
-}
-
-}  // namespace
-
 extern "C" {
 
 // One key of an `Object.defineProperties(o, { k: { ... }, ... })` whose
@@ -916,7 +748,7 @@ extern "C" {
 // itself is 10.1.6.3 through the same `applyDecodedDescriptor` the decode
 // hands its result to.
 void bronze_define_own_attr(uint64_t objBits, uint32_t keyIndex, uint64_t valBits,
-                            uint32_t mask, uint64_t* cells) {
+                            uint32_t mask) {
     Value objVal(objBits);
     // 20.1.2.3 step 1 (20.1.2.4's for the single-key spelling). The lowering
     // emits a run of these for one call, and the first of them stands where
@@ -973,11 +805,9 @@ void bronze_define_own_attr(uint64_t objBits, uint32_t keyIndex, uint64_t valBit
     Rooted<Value> noGetter{Value::fromUndefined()};
     Rooted<Value> noSetter{Value::fromUndefined()};
     const PropertyKey key = PropertyKey::forString(keyHeader);
-    Shape* start = defineAddStart(objVal, cells);
     // 20.1.2.3.1 step 5 is DefinePropertyOrThrow, so a refusal is 20.1.2.4's
     // TypeError and the keys already defined stay defined.
-    if (!applyToReceiver(self, key, d, value, noGetter, noSetter, /*throwOnRefusal=*/true)) return;
-    if (start != nullptr) publishDefineAdd(self.get(), start, key, d, cells);
+    applyToReceiver(self, key, d, value, noGetter, noSetter, /*throwOnRefusal=*/true);
 }
 
 }  // extern "C"

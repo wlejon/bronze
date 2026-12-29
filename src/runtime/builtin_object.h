@@ -26,6 +26,10 @@
 // Object, throw" wants a property TABLE), and the two members each half is
 // defined in terms of one of the other's.
 
+namespace bronze {
+struct InlineCache;
+}
+
 namespace bronze::runtime {
 
 // Where a receiver's OWN KEYS come from — which is what the members whose step
@@ -97,11 +101,10 @@ bool rtObjectDefineOwnProperty(uint32_t argc, const uint64_t* argv, bool throwOn
 // The same internal method handed the COMPLETE data descriptor 7.3.7
 // CreateDataPropertyOrThrow builds ({ value, writable, enumerable,
 // configurable: true }), a refusal raised as a TypeError or, for 7.3.6
-// CreateDataProperty, answered false. `name` must already be interned. The
-// general case of rtCreateDataPropertyOrThrow (rt_prop_define.cpp), which
-// answers the plain-object cases before this.
+// CreateDataProperty, answered false. `name` must already be interned. `ic` is
+// the entry of a literal's or a field's site, or null.
 bool rtDefineDataPropertyComplete(Rooted<Value>& self, PropertyKey name, Rooted<Value>& value,
-                                  bool throwOnRefusal = true);
+                                  bool throwOnRefusal = true, InlineCache* ic = nullptr);
 
 // 20.1.2.1 Object.assign's copy of ONE source into `target` (rt_spread.cpp):
 // the own-enumerable walk an object spread makes, each key ASSIGNED (Set,

@@ -340,7 +340,7 @@ TEST_CASE("operator proof: a compiled property write is the standard's, its cach
         const Compiled c = tryCompile(all[i / 2].first, i % 2 != 0);
         const il::Function* f = c.error.empty() ? findIl(c.il, "put") : nullptr;
         const brass::Function* mir = f ? findMir(*c.mir, *f) : nullptr;
-        if (mir) proofs[i] = check::proveCompiledWrite(*mir, f->firstSourceParam(), all[i / 2].second);
+        if (mir) proofs[i] = check::proveCompiledWrite(*mir, f->firstSourceParam(), all[i / 2].second ? check::WriteMode::Strict : check::WriteMode::Sloppy);
     });
     for (size_t i = 0; i < std::size(proofs); ++i) {
         MESSAGE((all[i / 2].second ? "strict" : "sloppy") << (i % 2 ? ", optimized: " : ": ") << proofs[i].stats.queries
@@ -355,7 +355,7 @@ TEST_CASE("operator proof: a compiled property write is the standard's, its cach
 TEST_CASE("operator proof: a miscompiled property write is refuted") {
     const Mutations m = mutateConstants(
         "function put(o, v) { o.field = v; }", "put", {"prop_set_stub"},
-        [](const brass::Function& mir, size_t from) { return check::proveCompiledWrite(mir, from, false).proven; });
+        [](const brass::Function& mir, size_t from) { return check::proveCompiledWrite(mir, from, check::WriteMode::Sloppy).proven; });
     MESSAGE(m.made << " constants changed, " << m.refuted << " refuted; accepted:" << m.accepted);
     CHECK(m.refuted >= 95);
 }

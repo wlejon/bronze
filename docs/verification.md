@@ -206,7 +206,20 @@ Taken as given, beyond what property reads take:
 
 Tested and not proven: the order itself and the split on a built-in's name (`tests/oracle/cases/method_call_order.js`, `builtin_call_order.js`), the ways of `push`, `pop`, `call`, `apply` and `charCodeAt` that are compiled in place, and calls with a spread. `f.apply(x, arguments)`, where it passes the arguments on without an Array, evaluates `x` before it reads `apply`.
 
-Definitions (`{x: v}`, class fields, `Object.defineProperty`) have a path of their own, which is not proven.
+## Definitions
+
+`Object.defineProperty`, a class field and a property of an object literal or a spread define (10.1.6.3): no prototype is asked, and no setter runs.
+
+- **The runtime's definition, and what it caches.** `runtime/property_define.h` decides what an object may refuse and what the property is afterwards. The runtime runs it for every object whose properties are in its shape or table: ordinary objects, functions, the named properties of Arrays. `prove_property_define.h` runs it for each of the 81 descriptors there may be, over any object, beside the standard's steps: a definition is refused exactly when the standard refuses it, and otherwise the property has the same value or functions and the same attributes. Then the heap changes in any way it may, and the entry that the site of a literal or a field left gives any object at its shape what the standard's definition gives it, or declines. Fifteen wrong versions are refuted.
+- **The compiled definition.** `proveCompiledWrite` runs the machine IR of a definition by name, unoptimized and optimized, with the stub it calls, as it runs an assignment's. It stores what its site's one entry says, or adds the property that entry was made for, or asks the runtime once to define it. It enters no setter.
+- **The compiled object literal.** `prove_literal_mir.h` runs the machine IR of `{x: a, y: b}`, with keys a profile saw only Numbers under and without. The runtime defines the properties one by one the first time, and remembers the object's shape if each key is a plain property at the slot of its position and there is no other. The code then makes the whole object at that shape, in the thread's own memory: every word of it is as it should be, each value is in its slot, and where a slot takes only Numbers the value is one. Otherwise the runtime is asked once, with the values and the keys in order.
+
+Taken as given, beyond what writes take:
+
+- The site of a definition has one entry, which only the runtime's definition fills.
+- What the runtime does at each end (a new property, a table made for an object whose property has other attributes than its shape says) does what the end's name says.
+
+Tested and not proven: the reading of a descriptor object, and the kinds with rules of their own (an Array's `length` and elements, a typed array's elements, a RegExp's `lastIndex`, a String wrapper, a Proxy, a module namespace). `tests/oracle/cases/define_every_descriptor.js` defines every descriptor over every property, open and closed, on objects of each kind.
 
 ## The Upkeep of the Caches
 

@@ -60,9 +60,9 @@ std::vector<WriteCase> casesOf(size_t shape) {
 
 class CompiledWrite : CompiledAccess {
 public:
-    CompiledWrite(const brass::Function& fn, size_t first, size_t shape, const WriteCase& one, bool strict, ReadProof& proof)
+    CompiledWrite(const brass::Function& fn, size_t first, size_t shape, const WriteCase& one, WriteMode mode, ReadProof& proof)
         : CompiledAccess(fn, first, shape, one, BRONZE_ABI_IC_SET_WAYS, BRONZE_ABI_MEGA_PROP_SET_KEY_BIT, proof),
-          number_(one.number), block_(one.block), strict_(strict), write_proof_(proof) {}
+          number_(one.number), block_(one.block), mode_(mode), write_proof_(proof) {}
 
     void run() {
         try {
@@ -74,18 +74,36 @@ public:
     }
 
 private:
+    bool defines() const { return mode_ == WriteMode::Define; }
     // The object, the key, the value, the site and the mode.
     void asked(std::string_view, const std::vector<Node>& args, Node here) override {
         if (args.size() != 5) return;
+        askedFor(args, here);
+        wrong_ = any(wrong_, all(here, isnt(is(args[4], static_cast<uint64_t>(mode_)))));
+    }
+    void askedFor(const std::vector<Node>& args, Node here) {
         siteIs(args[3]);
         const Node right = all(all(same(args[0], receiver_), same(args[1], runtimeKey_)),
-                               all(all(same(args[2], value_), same(args[3], site_)), is(args[4], strict_ ? 1 : 0)));
+                               all(same(args[2], value_), same(args[3], site_)));
         wrong_ = any(wrong_, all(here, isnt(right)));
+    }
+    // The site of a definition has one entry, its first way, for the runtime's
+    // definition fills no other.
+    std::optional<bool> equal(Node a, Node b) override {
+        if (defines() && site_ != 0) {
+            for (int way = 1; way < BRONZE_ABI_IC_SET_WAYS; ++way) {
+                const Node shape = field(site_, way * int64_t{BRONZE_ABI_IC_ENTRY_SIZE} + BRONZE_ABI_IC_SHAPE_OFFSET);
+                if (a != shape && b != shape) continue;
+                const auto other = constant(a == shape ? b : a);
+                return other ? *other == 0 : false;
+            }
+        }
+        return CompiledAccess::equal(a, b);
     }
     // The runtime's write, which is the standard's.
     bool helper(std::string_view name, const std::vector<Node>& args, Node here, Node&) override {
-        if (name != "bronze_prop_set" || args.size() != 5) return false;
-        asked(name, args, here);
+        if (name != (defines() ? "bronze_prop_define" : "bronze_prop_set") || args.size() != (defines() ? 4 : 5)) return false;
+        defines() ? askedFor(args, here) : asked(name, args, here);
         wrong_ = any(wrong_, all(here, runtimes_));
         runtimes_ = any(runtimes_, here);
         return true;
@@ -266,7 +284,7 @@ private:
 
     bool number_;
     bool block_;
-    bool strict_;
+    WriteMode mode_;
     ReadProof& write_proof_;
     Node value_ = 0;
     Node runtimes_ = 0;  // when the runtime was asked to write
@@ -277,14 +295,22 @@ private:
 
 }  // namespace
 
-ReadProof proveCompiledWrite(const brass::Function& mir, size_t firstSourceParam, bool strict) {
+ReadProof proveCompiledWrite(const brass::Function& mir, size_t firstSourceParam, WriteMode mode) {
     ReadProof proof;
     std::vector<std::pair<size_t, WriteCase>> cases;
     for (size_t shape = 0; shape < OperatorWorld::kShapes; ++shape) {
-        for (const WriteCase& one : casesOf(shape)) cases.emplace_back(shape, one);
+        for (const WriteCase& one : casesOf(shape)) {
+            // The one entry of a definition's site names a property that has its
+            // value in the object: the first proof leaves no other.
+            if (mode == WriteMode::Define && ((one.found() && one.entry != Case::kWay0) || one.entry == Case::kOtherKey ||
+                                              (one.found() && (!one.depth || (*one.depth & kAccessor) != 0)))) {
+                continue;
+            }
+            cases.emplace_back(shape, one);
+        }
     }
     proveCases(cases.size(), proof, [&](size_t i, ReadProof& part) {
-        CompiledWrite(mir, firstSourceParam, cases[i].first, cases[i].second, strict, part).run();
+        CompiledWrite(mir, firstSourceParam, cases[i].first, cases[i].second, mode, part).run();
     });
     return proof;
 }

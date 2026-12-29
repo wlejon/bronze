@@ -154,6 +154,7 @@ if(BRONZE_BUILD_TESTS)
         il_mir_tv_math_calls_tests.cpp
         operator_proof_tests.cpp
         property_proof_tests.cpp
+        define_proof_tests.cpp
         element_proof_tests.cpp
         super_proof_tests.cpp
         upkeep_proof_tests.cpp

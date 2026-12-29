@@ -43,13 +43,17 @@ struct Compiled {
     std::string error;
 };
 
-// Checks nothing itself: also run off the test's own thread.
-inline Compiled tryCompile(const char* source, bool optimized) {
+// Checks nothing itself: also run off the test's own thread. `edit`: a change
+// to the IL before it is optimized and compiled, for an instruction no source
+// has on its own.
+using EditIl = std::function<void(il::Module&)>;
+inline Compiled tryCompile(const char* source, bool optimized, const EditIl& edit = {}) {
     Compiled out;
     if (!check::lowerSingleSourceForEquiv(source, "operators.js", out.il, &out.error)) {
         if (out.error.empty()) out.error = "does not lower";
         return out;
     }
+    if (edit) edit(out.il);
     if (optimized) {
         DiagnosticSink diags;
         opt::OptimizeOptions opts;
@@ -109,7 +113,7 @@ struct Mutations {
 };
 inline Mutations mutateConstants(const std::string& source, const std::string& function, const std::vector<std::string>& stubs,
                                  const std::function<bool(const brass::Function&, size_t firstSourceParam)>& proven,
-                                 size_t every = 1, bool onlyStubs = false) {
+                                 size_t every = 1, bool onlyStubs = false, const EditIl& edit = {}) {
     const auto constants = [&](const brass::Module& mir, const std::string& own) {
         std::vector<brass::Instruction*> found;
         for (const auto& fn : mir.functions()) {
@@ -127,7 +131,7 @@ inline Mutations mutateConstants(const std::string& source, const std::string& f
         return found;
     };
     Mutations all;
-    const Compiled first = tryCompile(source.c_str(), false);
+    const Compiled first = tryCompile(source.c_str(), false, edit);
     const il::Function* f = first.error.empty() ? findIl(first.il, function) : nullptr;
     if (!f) return all;
     all.made = (constants(*first.mir, f->name).size() + every - 1) / every;
@@ -140,7 +144,7 @@ inline Mutations mutateConstants(const std::string& source, const std::string& f
     std::vector<std::string> outcome(all.made);
     std::atomic<size_t> refuted{0};
     sideBySide(all.made, [&](size_t k) {
-        const Compiled own = tryCompile(source.c_str(), false);
+        const Compiled own = tryCompile(source.c_str(), false, edit);
         brass::Instruction* changed = own.mir ? constants(*own.mir, f->name).at(k * every) : nullptr;
         if (!changed) return;
         outcome[k] = " " + std::string(changed->parent()->name()) + ":" + std::to_string(static_cast<uint64_t>(changed->imm_i64()));
