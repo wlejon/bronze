@@ -81,4 +81,4 @@ console.log(names(function () { return new RegExp("\\p{Greek}", "u"); }, "lone")
             names(function () { return new RegExp("\\p{Greek}", "u"); }, "Script=Greek"));
 
 // And the escape is still a +UnicodeMode production, script or not.
-console.log(names(function () { return new RegExp("\\p{Script=Greek}"); }, "`u` flag"));
+console.log(new RegExp("^\\p{Script=Greek}$").test("p{Script=Greek}"));

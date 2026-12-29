@@ -82,10 +82,18 @@ void coerceReceiver(Rooted<Value>& self) {
 }
 
 // The RegExp a pattern argument denotes, made if the argument was not one.
+// Whether a RegExp argument rtPatternMethod found no method on is one it did
+// not look at, the caller running the algorithm itself. On any other the
+// method is really absent (`re[Symbol.replace] = undefined`), and the RegExp is
+// an object like any other: its text.
+bool runsDirectly(Value arg) {
+    return rtIsRegExp(arg) && rtRegExpChainPristine(arg.asObject<RegExpHeader>());
+}
+
 // `extraFlags` is what `matchAll` needs: 22.1.3.14 requires a `g` pattern, and
 // a bare string argument becomes one.
 Value patternArgument(Value arg, const char* extraFlags) {
-    if (rtIsRegExp(arg)) return arg;
+    if (runsDirectly(arg)) return arg;
     Rooted<Value> source{arg.isUndefined() ? rtMakeString("") : rtValueToString(arg)};
     return rtRegExpFromParts(source, extraFlags);
 }
@@ -114,30 +122,6 @@ const char* patternSymbolName(PatternSymbol which) {
     fatal("internal: a pattern dispatch on an unknown well-known symbol");
 }
 
-// 7.2.8 IsRegExp, as `matchAll` and `replaceAll` ask it (22.1.3.14 step 2.a,
-// 22.1.3.20 step 2.a): an object whose `[Symbol.match]` is truthy is a regular
-// expression for the purpose of the `g` requirement below, whether or not it
-// carries a matcher.
-//
-// A RegExp with its chain as built is answered with no property read: its
-// `[Symbol.match]` is `RegExp.prototype[@@match]`, which is a function and so
-// truthy. Any other RegExp has the property READ like any object, because an
-// own or subclass `[Symbol.match] = false` opts it out (step 2).
-bool argumentIsRegExpLike(Rooted<Value>& arg, bool& threw) {
-    threw = false;
-    if (!arg.get().isObject()) return false;
-    if (rtIsRegExp(arg.get()) && rtRegExpChainPristine(arg.get().asObject<RegExpHeader>())) {
-        return true;
-    }
-    Rooted<Value> key{Value::fromSymbol(rtSymbolMatch())};
-    const Value matcher = Value(bronze_elem_get(arg.get().rawBits(), key.get().rawBits()));
-    // Step 2: `undefined` falls through to the [[RegExpMatcher]] question,
-    // which for a non-RegExp object is `false`. Anything else is ToBoolean —
-    // so an explicit `[Symbol.match] = false` opts an object OUT.
-    if (matcher.isUndefined()) return false;
-    return bronze_truthy(matcher.rawBits());
-}
-
 // 22.1.3.14 step 2.b and 22.1.3.20 step 2.b: `matchAll` and `replaceAll` given
 // a regexp-like argument require its flags to contain `g`, and the check runs
 // BEFORE the dispatch — a non-global pattern is a TypeError even when the
@@ -145,8 +129,7 @@ bool argumentIsRegExpLike(Rooted<Value>& arg, bool& threw) {
 // "All of them" is not something a non-global pattern can deliver, so the
 // method refuses rather than silently delivering one.
 bool requireGlobalPattern(Rooted<Value>& arg, const char* method) {
-    bool threw = false;
-    if (!argumentIsRegExpLike(arg, threw)) return !threw;
+    if (!rtIsRegExpLike(arg)) return true;
     const std::string message =
         std::string("String.prototype.") + method + " called with a non-global RegExp argument";
     // Step 2.b.i is Get(searchValue, "flags"), which for a RegExp with its
@@ -190,7 +173,7 @@ uint64_t stringSearch(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t
     }
     coerceReceiver(self);
 
-    if (!rtIsRegExp(args[0])) {
+    if (!runsDirectly(args[0])) {
         // Step 3 creates a RegExp from the argument, so a string argument is
         // PATTERN TEXT here — unlike `replace` and `split`, where a string is
         // matched literally. `"a.c".search(".")` is 0.
@@ -244,7 +227,7 @@ uint64_t stringMatchAll(uint64_t, uint64_t thisBits, uint32_t argc, const uint64
     // Steps 4-5: a non-RegExp argument becomes a `g` pattern, and the operation
     // is then 22.2.6.9 on it — which clones, so the iterator's cursor is its
     // own either way and a `for-of` never moves the caller's `lastIndex`.
-    if (rtIsRegExp(args[0])) {
+    if (runsDirectly(args[0])) {
         Rooted<Value> re{args[0]};
         return rtRegExpMatchAll(re, self).rawBits();
     }
@@ -330,7 +313,7 @@ uint64_t stringReplacePattern(uint64_t, uint64_t thisBits, uint32_t argc, const 
     }
     coerceReceiver(self);
 
-    if (rtIsRegExp(args[0])) {
+    if (runsDirectly(args[0])) {
         Rooted<Value> re{args[0]};
         return rtRegExpReplace(re, self, replaceValue).rawBits();
     }

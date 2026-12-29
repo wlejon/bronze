@@ -12,8 +12,8 @@ static uint64_t arrayReduceImpl(uint64_t, uint64_t thisBits, uint32_t argc, cons
     Rooted<Value> self{toObject(Value(thisBits), "reduce")};
     if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
     Rooted<Value> fn{args[0]};
-    if (!requireCallable(fn.get(), "reduce")) return Value::fromUndefined().rawBits();
     const uint64_t len = anyLengthOf(self);
+    if (!requireCallable(fn.get(), "reduce")) return Value::fromUndefined().rawBits();
 
     Rooted<Value> acc{Value::fromUndefined()};
     uint64_t next = 0;

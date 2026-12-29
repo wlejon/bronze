@@ -98,7 +98,10 @@ std::optional<Lowerer::Value> Lowerer::lowerAssignment(const ast::Binary* bin,
             const auto result = emitLogicalAssign(
                 bin->op, readTarget(),
                 [&]() -> std::optional<Value> {
-                    auto rhsVal = lowerNamedEvaluation(*bin->rhs, sourceSpelling(ident->name), ilFn);
+                    // 13.15.2: only a target written without parentheses names
+                    // the function assigned to it.
+                    auto rhsVal = ident->parenthesized ? lowerExpr(*bin->rhs, ilFn)
+                                                       : lowerNamedEvaluation(*bin->rhs, sourceSpelling(ident->name), ilFn);
                     if (rhsVal) writeTarget(*rhsVal);
                     return rhsVal;
                 },
@@ -114,7 +117,7 @@ std::optional<Lowerer::Value> Lowerer::lowerAssignment(const ast::Binary* bin,
         std::optional<Value> curVal;
         if (compound) curVal = readTarget();
 
-        auto rhsVal = compound ? lowerExpr(*bin->rhs, ilFn)
+        auto rhsVal = compound || ident->parenthesized ? lowerExpr(*bin->rhs, ilFn)
                                : lowerNamedEvaluation(*bin->rhs, sourceSpelling(ident->name), ilFn);
         if (!rhsVal) return std::nullopt;
 

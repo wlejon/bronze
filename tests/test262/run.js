@@ -99,6 +99,7 @@ function skipReason(text, meta) {
   if (proposal) return 'proposal ' + proposal;
   if (text.includes('createRealm') || meta.features.includes('cross-realm')) return 'needs another realm';
   if (text.includes('$262.agent') || meta.includes.includes('atomicsHelper.js')) return 'needs agents';
+  if (meta.features.includes('caller')) return 'an extension outside the standard';
   if (meta.features.includes('IsHTMLDDA')) return 'needs IsHTMLDDA';
   if (text.includes('AbstractModuleSource')) return 'needs AbstractModuleSource';
   if (meta.flags.has('CanBlockIsFalse')) return 'needs an agent that can not block';

@@ -490,6 +490,9 @@ Value rtReflectOwnKeys(Rooted<Value>& target) {
 }
 
 static uint64_t reflectGetPrototypeOf(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    if (argc == 0 || !Value(argv[0]).isObject()) {
+        return rtThrowTypeError("Reflect.getPrototypeOf called on a value that is not an object").rawBits();
+    }
     return objectGetPrototypeOf(0, 0, argc, argv);
 }
 
@@ -665,6 +668,10 @@ uint64_t rtConstructWithNewTarget(Rooted<Value>& targetRoot, uint32_t count, con
 }
 
 static uint64_t reflectGetOwnPropertyDescriptor(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    if (argc == 0 || !Value(argv[0]).isObject()) {
+        return rtThrowTypeError("Reflect.getOwnPropertyDescriptor called on a value that is not an object")
+            .rawBits();
+    }
     return rtObjectGetOwnPropertyDescriptor(0, 0, argc, argv);
 }
 

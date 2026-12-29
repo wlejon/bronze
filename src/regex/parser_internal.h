@@ -34,11 +34,9 @@ inline bool isIdentifierStart(uint16_t c) {
 
 inline bool isIdentifierPart(uint16_t c) { return isIdentifierStart(c) || isDecimalDigit(c); }
 
-// What an IdentityEscape may NOT be. 22.2.1 lets `\` precede a SyntaxCharacter
-// — `^ $ \ . * + ? ( ) [ ] { } |` — or `/`, and Annex B widens that to almost
-// anything; a LETTER OR DIGIT is where the two readings stop agreeing, and a
-// pattern written for another engine's `\q` extension would otherwise match a
-// plain `q` here. `$` and `_` are neither, so `\$` is the ordinary dollar sign.
+// What an IdentityEscape may not be under `u` or `v`. 22.2.1 lets `\` precede a
+// SyntaxCharacter — `^ $ \ . * + ? ( ) [ ] { } |` — or `/`; without the flags
+// Annex B widens that to every character but `c`, and `k` where groups have names.
 inline bool isAlphanumeric(uint16_t c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isDecimalDigit(c);
 }
@@ -122,10 +120,7 @@ inline bool hexDigitValue(uint16_t c, uint32_t& out) {
 inline bool isLeadSurrogate(uint32_t c) { return c >= 0xD800 && c <= 0xDBFF; }
 inline bool isTrailSurrogate(uint32_t c) { return c >= 0xDC00 && c <= 0xDFFF; }
 
-// A group name is written back out in diagnostics and used as a property key,
-// so it is carried as UTF-8. Names are restricted to ASCII identifiers
-// (bronze's own identifier rule), which is narrower than the
-// specification's IdentifierName and is refused by name rather than silently.
+// The text of a property name, whose characters are ASCII.
 inline std::string asciiOf(UnitsView units) {
     std::string out;
     out.reserve(units.size());
@@ -142,6 +137,11 @@ struct GroupInfo {
 };
 
 GroupInfo prescanGroups(UnitsView src, bool unicodeSets = false);
+
+// 22.2.1's GroupName from after its `<` to past its `>`, as UTF-8: it is written
+// back out in diagnostics and is a property key. False for one that is no
+// identifier.
+bool readGroupName(UnitsView src, size_t& at, std::string& name);
 
 class PatternParser {
 public:
@@ -253,6 +253,16 @@ private:
     bool readPropertyEscape(EscapeValue& out, bool negated);
     bool readUnicodeEscape(EscapeValue& out);
     bool readHex(size_t at, size_t count, uint32_t& out);
+    uint32_t readLegacyOctal();
+    void readLegacyControl(EscapeValue& out, bool inClass);
+    // 22.2.1's +NamedCaptureGroups, which is read again for a pattern that has
+    // a named group, and which `u` and `v` imply.
+    bool namedGroupsMode() const {
+        for (const std::string& name : groups_.names) {
+            if (!name.empty()) return true;
+        }
+        return flags_.unicodeMode();
+    }
 
     // ---- Character class (parser_class.cpp) --------------------------------
 

@@ -153,6 +153,14 @@ std::string Parser::decodeEscapes(std::string_view raw, bool isTemplate, std::st
                 out.push_back(raw[i]);
                 break;
             case '\n': break;  // line continuation: denotes nothing
+            // So do U+2028 and U+2029, E2 80 A8 and E2 80 A9.
+            case '\xE2':
+                if (i + 2 < raw.size() && raw[i + 1] == '\x80' && (raw[i + 2] == '\xA8' || raw[i + 2] == '\xA9')) {
+                    i += 2;
+                } else {
+                    out.push_back(raw[i]);
+                }
+                break;
             case '\r':
                 if (i + 1 < raw.size() && raw[i + 1] == '\n') ++i;
                 break;

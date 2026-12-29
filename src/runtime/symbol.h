@@ -117,6 +117,7 @@ std::string rtSymbolDescriptiveString(Value symbol);
 // "an object is not callable", and so its statics reach the function property
 // path.
 Value rtSymbolFunction();
+bool rtIsSymbolConstructor(Value v);
 void rtSymbolCheckMissingMember(Value fn, const std::string& key);
 
 // `Symbol.prototype` (20.4.3): a real object on the real chain, which a

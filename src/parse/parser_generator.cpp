@@ -53,6 +53,7 @@ ExprPtr Parser::parseYieldExpr() {
     const bool bare = check(TokenKind::Semicolon) || check(TokenKind::RBrace) ||
                       check(TokenKind::RParen) || check(TokenKind::RBracket) ||
                       check(TokenKind::Comma) || check(TokenKind::Colon) ||
+                      check(TokenKind::TemplateMiddle) || check(TokenKind::TemplateTail) ||
                       check(TokenKind::EndOfFile) || atLineBreak();
     if (bare) {
         auto undef = std::make_unique<UndefinedLit>();

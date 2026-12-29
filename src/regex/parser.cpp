@@ -62,10 +62,8 @@ GroupInfo prescanGroups(UnitsView src, bool unicodeSets) {
                 src[i + 3] != '=' && src[i + 3] != '!') {
                 size_t j = i + 3;
                 std::string name;
-                while (j < src.size() && src[j] != '>') {
-                    name.push_back(static_cast<char>(src[j]));
-                    ++j;
-                }
+                // The parse says what is wrong with one that is no name.
+                if (!readGroupName(src, j, name)) name = "?";
                 ++info.count;
                 info.names.push_back(name);
             }
@@ -203,11 +201,9 @@ NodePtr PatternParser::parseTerm() {
         return atom;
     }
     // 22.2.1's Term production has no `Assertion Quantifier`: `^*` is a
-    // syntax error, and a lookahead is quantifiable only under Annex B,
-    // which bronze does not take (a quantified lookahead consumes nothing
-    // and its only effect is on captures). A lookbehind is not quantifiable
-    // even there.
-    if (atom->kind == NodeKind::Assertion || atom->kind == NodeKind::Lookahead ||
+    // syntax error. A lookahead is quantifiable under Annex B, without `u` and
+    // `v`; a lookbehind is not quantifiable even there.
+    if (atom->kind == NodeKind::Assertion || (atom->kind == NodeKind::Lookahead && flags_.unicodeMode()) ||
         atom->kind == NodeKind::Lookbehind) {
         return fail("a quantifier applied to an assertion");
     }
@@ -379,13 +375,11 @@ NodePtr PatternParser::parseGroup() {
             pos_ += 2;
             kind = NodeKind::Lookbehind;
         } else if (eat('<')) {
-            const size_t begin = pos_;
-            if (atEnd() || !isIdentifierStart(peek())) {
-                return fail("a capture group name must start with a letter, `_` or `$`");
+            size_t at = pos_;
+            if (!readGroupName(src_, at, name)) {
+                return fail("a capture group name must be an identifier closed by `>`");
             }
-            while (!atEnd() && isIdentifierPart(peek())) ++pos_;
-            name = asciiOf(src_.substr(begin, pos_ - begin));
-            if (!eat('>')) return fail("`>` was expected to close a capture group name");
+            pos_ = at;
             captureIndex = ++captureCounter_;
         } else if (peek() == 'i' || peek() == 'm' || peek() == 's' || peek() == '-') {
             // ES2025 Regular Expression Pattern Modifiers `(?ims-ims:...)`.
@@ -466,13 +460,13 @@ NodePtr PatternParser::parseAtomEscape() {
                                    : AssertionKind::NotWordBoundary;
         return node;
     }
-    if (c == 'k') {
+    if (c == 'k' && namedGroupsMode()) {
         ++pos_;
         if (!eat('<')) return fail("`<` was expected after `\\k`");
-        const size_t begin = pos_;
-        while (!atEnd() && isIdentifierPart(peek())) ++pos_;
-        const std::string name = asciiOf(src_.substr(begin, pos_ - begin));
-        if (!eat('>')) return fail("`>` was expected to close `\\k<`");
+        size_t at = pos_;
+        std::string name;
+        if (!readGroupName(src_, at, name)) return fail("`\\k<` was expected to hold a group name closed by `>`");
+        pos_ = at;
         std::vector<uint32_t> matches;
         for (size_t i = 0; i < groups_.names.size(); ++i) {
             if (groups_.names[i] == name) matches.push_back(static_cast<uint32_t>(i + 1));
@@ -487,8 +481,7 @@ NodePtr PatternParser::parseAtomEscape() {
     }
     // A DecimalEscape. `\0` is NUL and is handled with the other character
     // escapes; `\1`..`\9` is a backreference, and a number past the group
-    // count is refused rather than read as Annex B's legacy octal escape —
-    // `/\1/` matching a control character is a wrong answer given quietly.
+    // count is an error under `u` and `v` and Annex B's octal escape without.
     if (c >= '1' && c <= '9') {
         size_t at = pos_;
         uint64_t value = 0;
@@ -497,11 +490,11 @@ NodePtr PatternParser::parseAtomEscape() {
             if (value > 0xFFFFFFull) break;
             ++at;
         }
+        if (value > groups_.count && !flags_.unicodeMode()) return charNode(readLegacyOctal());
         if (value > groups_.count) {
             return fail("`\\" + std::to_string(value) + "` refers to capture group " +
                         std::to_string(value) + ", and this pattern has " +
-                        std::to_string(groups_.count) +
-                        " (legacy octal escapes are not implemented)");
+                        std::to_string(groups_.count));
         }
         pos_ = at;
         NodePtr node = make(NodeKind::Backreference);
@@ -562,12 +555,12 @@ bool PatternParser::readEscapeValue(EscapeValue& out, bool inClass) {
             return true;
         case 'p':
         case 'P':
+            // The letter, without the flags that make it a property escape.
+            if (!flags_.unicodeMode()) break;
             return readPropertyEscape(out, /*negated=*/c == 'P');
         case 'q':
             // ClassStringDisjunction exists only inside a `v`-mode class.
-            // Anywhere else `\q` is an ordinary alphanumeric identity escape,
-            // and refusing it here would answer the wrong question about
-            // `/\q/`, which has never been legal for its own reason.
+            // Anywhere else `\q` is an identity escape like any letter's.
             if (!flags_.unicodeSets || !inClass) break;
             // `readClassSetOperand` takes `\q` before ever calling this, so
             // reaching here means a ClassStringDisjunction was written somewhere
@@ -583,20 +576,26 @@ bool PatternParser::readEscapeValue(EscapeValue& out, bool inClass) {
         case 'r': ++pos_; out.code = 0x000D; return true;
         case 't': ++pos_; out.code = 0x0009; return true;
         case 'v': ++pos_; out.code = 0x000B; return true;
-        case '0':
-            ++pos_;
-            if (!atEnd() && isDecimalDigit(peek())) {
-                return refuse("a legacy octal escape is not implemented");
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            if (!flags_.unicodeMode()) {
+                out.code = readLegacyOctal();
+                return true;
             }
+            if (c != '0' || (pos_ + 1 < src_.size() && isDecimalDigit(src_[pos_ + 1]))) {
+                return refuse("an octal escape, which the `u` and `v` flags make a syntax error");
+            }
+            ++pos_;
             out.code = 0;
             return true;
         case 'c': {
-            if (pos_ + 1 >= src_.size()) {
-                return refuse("a control letter was expected after `\\c`");
-            }
-            const uint16_t letter = src_[pos_ + 1];
+            const uint16_t letter = pos_ + 1 < src_.size() ? src_[pos_ + 1] : uint16_t{0};
             const bool ok = (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z');
             if (!ok) {
+                if (!flags_.unicodeMode()) {
+                    readLegacyControl(out, inClass);
+                    return true;
+                }
                 return refuse("a control letter was expected after `\\c`");
             }
             pos_ += 2;
@@ -606,6 +605,7 @@ bool PatternParser::readEscapeValue(EscapeValue& out, bool inClass) {
         case 'x': {
             uint32_t v = 0;
             if (!readHex(pos_ + 1, 2, v)) {
+                if (!flags_.unicodeMode()) break;
                 return refuse("two hexadecimal digits were expected after `\\x`");
             }
             pos_ += 3;
@@ -623,13 +623,10 @@ bool PatternParser::readEscapeValue(EscapeValue& out, bool inClass) {
         default:
             break;
     }
-    // IdentityEscape. Annex B lets a `\` precede almost any character, but
-    // an ALPHANUMERIC one is refused: `\q` reading as `q` is how a pattern
-    // meant for another engine's extension silently matches the wrong
-    // thing. Every escape bronze implements is named above.
-    if (isAlphanumeric(c)) {
-        return refuse("`\\" + std::string(1, static_cast<char>(c)) +
-                      "` is not an escape sequence bronze implements");
+    // IdentityEscape. Annex B lets a `\` precede any character but a `k` that
+    // begins a reference to a named group.
+    if (isAlphanumeric(c) && (flags_.unicodeMode() || (c == 'k' && namedGroupsMode()))) {
+        return refuse("`\\" + std::string(1, static_cast<char>(c)) + "` is not an escape sequence");
     }
     // Under `v` a class escape may also precede a ClassSetReservedPunctuator,
     // which is what makes `[\&]` and `[\!]` writable where the bare character
@@ -655,10 +652,7 @@ bool PatternParser::readEscapeValue(EscapeValue& out, bool inClass) {
 
 // 22.2.1's `p{ UnicodePropertyValueExpression }`, and its negated twin.
 //
-// The production exists only under +UnicodeMode, and that is not a detail
-// bronze can be lenient about: without `u`, Annex B would read `\p{L}` as
-// the letter `p` quantified, so a pattern meant to match letters would
-// match the letter p. Refused by name there rather than reinterpreted.
+// The production exists only under +UnicodeMode; without it `\p` is the letter.
 //
 // The expression itself is two productions that look alike — `name=value`
 // and a lone name-or-value — and they mean different things: the lone form
@@ -667,11 +661,6 @@ bool PatternParser::readEscapeValue(EscapeValue& out, bool inClass) {
 // where the tables are; here the job is only to read the text exactly and
 // hand on whatever a refusal says.
 bool PatternParser::readPropertyEscape(EscapeValue& out, bool negated) {
-    if (!flags_.unicodeMode()) {
-        return refuse("unsupported: unicode property escapes `\\p{...}` are a +UnicodeMode "
-                      "production and this pattern has no `u` flag (bronze does not implement "
-                      "Annex B's reading of `\\p` as the letter `p`)");
-    }
     ++pos_;  // `p` or `P`
     if (!eat('{')) {
         return refuse("`{` was expected after `\\p`, which begins a unicode property escape");
@@ -682,6 +671,7 @@ bool PatternParser::readPropertyEscape(EscapeValue& out, bool negated) {
     std::string name;
     std::string value = first;
     if (eat('=')) {
+        if (first.empty()) return refuse("a unicode property escape names no property");
         name = first;
         const size_t valueBegin = pos_;
         while (!atEnd() && isPropertyCharacter(peek())) ++pos_;
@@ -729,16 +719,14 @@ bool PatternParser::readPropertyEscape(EscapeValue& out, bool negated) {
 // escape immediately followed by a TrailSurrogate escape as ONE code point
 // there, and `\u{...}` there alone.
 bool PatternParser::readUnicodeEscape(EscapeValue& out) {
+    uint32_t v = 0;
+    if (!flags_.unicodeMode() && !readHex(pos_ + 1, 4, v)) {
+        // Annex B: the letter, so that `/\u{2}/` is `uu`.
+        ++pos_;
+        out.code = 'u';
+        return true;
+    }
     if (pos_ + 1 < src_.size() && src_[pos_ + 1] == '{') {
-        if (!flags_.unicodeMode()) {
-            // Annex B keeps this legal without `u` — `/\u{2}/` is `\u`
-            // quantified — and bronze has always refused it rather than
-            // implementing that reading. Refused still, and now for the
-            // reason that survives: the flag says which grammar is in play.
-            return refuse("unsupported: `\\u{...}` is a code point escape only under the `u` "
-                          "flag; without it, `\\u` takes exactly four hexadecimal digits and "
-                          "bronze does not implement Annex B's quantified reading");
-        }
         size_t at = pos_ + 2;
         uint64_t value = 0;
         size_t digits = 0;
@@ -762,7 +750,6 @@ bool PatternParser::readUnicodeEscape(EscapeValue& out) {
         out.code = static_cast<uint32_t>(value);
         return true;
     }
-    uint32_t v = 0;
     if (!readHex(pos_ + 1, 4, v)) {
         return refuse("four hexadecimal digits were expected after `\\u`");
     }

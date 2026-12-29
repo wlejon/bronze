@@ -228,6 +228,8 @@ uint64_t sortWith(uint64_t thisBits, uint32_t argc, const uint64_t* argv, bronze
 
     const bool isArr = isArray(self.get());
     const uint32_t len = isArr ? self.get().asObject<ArrayHeader>()->length : rtArrayLikeLength(self);
+    // Nothing to order, and nothing read or written.
+    if (len <= 1) return self.get().rawBits();
 
     // SortIndexedProperties with SKIP-HOLES: what is sorted is the elements
     // that are THERE. A hole is not an undefined — undefined is in the list

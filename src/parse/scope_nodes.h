@@ -24,9 +24,15 @@ inline constexpr const char* kCaller = "evalcaller.0";     // in eval code, the 
 inline constexpr const char* kAccess = "evalaccess.0";     // and the function in it
 inline constexpr const char* kIndex = "eval.index";        // the parameters of such a function
 inline constexpr const char* kWrite = "eval.write";
+inline constexpr const char* kValue = "with.value";
+inline constexpr const char* kHolder = "eval.holder";
+inline constexpr const char* kPrivate = "evalprivate.0";   // in eval code, references to its caller's
+inline constexpr const char* kSuper = "evalsuper.0";       // private names, and through its `super`
 inline constexpr size_t kThisIndex = 0;
 inline constexpr size_t kNewTargetIndex = 1;
-inline constexpr size_t kFirstName = 2;
+inline constexpr size_t kSuperIndex = 2;
+inline constexpr size_t kSuperCallIndex = 3;
+inline constexpr size_t kFirstPrivate = 4;  // and after them the names in scope
 
 inline bool hasPrefix(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
 

@@ -25,10 +25,13 @@
 // the names of the scopes around the call, innermost first, a `!` before one a
 // let, const or class declares; `@` where a `with` object comes between them;
 // `=` where the variables a sloppy text declares go. Before the `;`, an `s`
-// says that the caller is strict, which makes the text strict, and an `n` that
-// `new.target` means something there. `access` is an arrow function
-// that reads and writes the names by number, 0 being `this`, 1 `new.target`
-// and 2 the first name, and gives its caller what a closure there would see:
+// says that the caller is strict, which makes the text strict, an `n` that
+// `new.target` means something there, a `p` and a `c` that `super.x` and
+// `super()` do, an `a` that `arguments` may not be written (a class field's
+// initializer), and the private names in scope follow, as `#x,#y`. `access` is
+// an arrow function that reads and writes by number: 0 is `this`, 1
+// `new.target`, 2 `super[key]`, 3 `super(...args)`, then come the private
+// names and then the names. It gives its caller what a closure there would see:
 // the dead zone, a constant's TypeError, `this` before `super()`.
 //
 // The variables go into an object of the function that calls `eval` in sloppy
@@ -39,8 +42,11 @@
 //
 // Eval code is compiled inside the objects its scope names, and inside one
 // more, `evalframe.N`, for each run of names between them: an accessor for each
-// of the names the text mentions. What it does not support is `super` and a
-// private name of the class around the call, which are SyntaxErrors in it.
+// of the names the text mentions. A private name of the class around the call,
+// and a `super.x`, are references through `access` as well:
+//
+//     o.#x = v     ->  evalprivate.0(4, o, false).value = v
+//     super.m(a)   ->  evalsuper.0(<this>, "m").call(a)
 //
 // The functions are the runtime's (runtime/with_scope.h, runtime/eval_scope.h).
 

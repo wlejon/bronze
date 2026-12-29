@@ -158,12 +158,12 @@ struct ArrayBufferHeader {
     static ArrayBufferHeader* create(Heap& heap, Shape* shape, uint32_t byte_length);
     static ArrayBufferHeader* createResizable(Heap& heap, Shape* shape, uint32_t byte_length,
                                               uint32_t max_byte_length);
-    // 25.2.3.1 AllocateSharedArrayBuffer. `max_byte_length` equal to
-    // `byte_length` means not growable; anything larger reserves the maximum up
-    // front, exactly as a resizable ArrayBuffer does, because a moving collector
+    // 25.2.3.1 AllocateSharedArrayBuffer. The maximum is reserved up front, exactly as a resizable ArrayBuffer does, because a moving collector
     // cannot hand out a block that later moves under a view.
+    // `growable` is whether a maximum was given, which one equal to the length
+    // is too.
     static ArrayBufferHeader* createShared(Heap& heap, Shape* shape, uint32_t byte_length,
-                                           uint32_t max_byte_length);
+                                           uint32_t max_byte_length, bool growable);
     static ArrayBufferHeader* createSharedOverStore(Heap& heap, Shape* shape, void* store);
     // A header over bytes that live OUTSIDE the heap (external_store.cpp): the
     // prefix and the fields, no inline bytes, `externalPtrBits` left for the

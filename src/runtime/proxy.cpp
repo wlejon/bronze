@@ -140,13 +140,11 @@ Value trapOf(Rooted<Value>& handlerRoot, const char* name) {
 
 }  // namespace
 
-// A proxy's own keys, as the target answers them. `bronze_object_keys` reports
-// own ENUMERABLE string keys and 10.5.11 wants every own key, so this asks the
-// broader question the own-key walk already knows how to answer for the kinds
-// a target can be.
+// A proxy's own keys, as the target answers them: 10.5.11 wants every own key,
+// the symbols and the names that are not enumerable too.
 Value rtProxyTargetOwnKeys(Rooted<Value>& targetRoot) {
     Value t = targetRoot.get();
-    if (t.isObject() && t.asObject<HeapObjectHeader>()->flags == BRONZE_ABI_OBJ_FLAGS_PLAIN) {
+    if (t.isObject() && t.asObject<HeapObjectHeader>()->flags == BRONZE_ABI_OBJ_FLAGS_PLAIN && !rtAnswersOffShape(t)) {
         // The vector of PropertyKeys is safe where a vector of VALUES would not
         // be: a PropertyKey names an arena-interned shape string, which is
         // immortal and never moves, and each key is copied into the heap
@@ -161,11 +159,7 @@ Value rtProxyTargetOwnKeys(Rooted<Value>& targetRoot) {
         }
         return out.get();
     }
-    // Every other target kind: the enumerable string keys the own-key walk
-    // gives, which is the complete answer for an array (its indices and named
-    // properties) and for a collection, and which is what every caller of this
-    // in bronze — spread, `Object.keys`, `for-in` — asked for anyway.
-    return Value(bronze_object_keys(targetRoot.get().rawBits()));
+    return rtReflectOwnKeys(targetRoot);
 }
 
 bool rtIsCallableValue(Value v) {
@@ -186,9 +180,8 @@ bool rtIsConstructorValue(Value v) {
     if (Value target, boundThis, boundArgs; rtBoundFunctionState(v, target, boundThis, boundArgs)) {
         return rtIsConstructorValue(target);
     }
-    // 21.2.1.1: `BigInt` is callable and carries no [[Construct]], and it is
-    // the one native whose function object says otherwise.
-    return v.asObject<FunctionHeader>()->hasConstruct() && !rtIsBigIntConstructor(v);
+    // (`BigInt` and `Symbol` are constructors, whose bodies refuse `new`.)
+    return v.asObject<FunctionHeader>()->hasConstruct();
 }
 
 bool rtProxyRefuseIfRevoked(Value proxyVal, const char* operation) {
@@ -245,7 +238,16 @@ bool requireProxyOperands(uint32_t argc, const uint64_t* argv) {
 
 }  // namespace
 
-uint64_t rtProxyConstructor(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+uint64_t rtProxyConstructor(uint64_t, uint64_t, uint32_t, const uint64_t*) {
+    return rtThrowTypeError("Constructor Proxy requires 'new'").rawBits();
+}
+
+bool rtIsProxyConstructor(Value v) {
+    return v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Function &&
+           v.asObject<FunctionHeader>()->code == rtProxyConstructor;
+}
+
+uint64_t rtConstructProxy(uint32_t argc, const uint64_t* argv) {
     if (!requireProxyOperands(argc, argv)) return Value::fromUndefined().rawBits();
     Rooted<Value> targetRoot{Value(argv[0])};
     Rooted<Value> handlerRoot{Value(argv[1])};

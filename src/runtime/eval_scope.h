@@ -16,6 +16,7 @@ namespace bronze::runtime {
 //       f.call(self, ...args). `scope` says what the caller's names are, for
 //       the compile; `caller` is [access, ...objects], for the run.
 //   __bronze_eval_caller()          that array, in the code being run
+//   __bronze_eval_key(v)            7.1.19 ToPropertyKey
 //   __bronze_eval_declare(o, "x,y") 19.2.1.3: gives o the variables it does
 //       not have; the global object when o is undefined, and then a
 //       SyntaxError where a script declared the name with let, const or class

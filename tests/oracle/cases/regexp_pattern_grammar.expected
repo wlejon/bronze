@@ -1,0 +1,316 @@
+"\\1"  "\u0001" ["\u0001"] @0
+"\\1" u "\u0001" SyntaxError
+"\\1" v "\u0001" SyntaxError
+"\\1(a)"  "aa" ["a","a"] @0
+"\\1(a)" u "aa" ["a","a"] @0
+"\\1(a)" v "aa" ["a","a"] @0
+"\\8"  "8" ["8"] @0
+"\\8" u "8" SyntaxError
+"\\8" v "8" SyntaxError
+"\\9(a)"  "9a" ["9a","a"] @0
+"\\9(a)" u "9a" SyntaxError
+"\\9(a)" v "9a" SyntaxError
+"\\07"  "\u0007" ["\u0007"] @0
+"\\07" u "\u0007" SyntaxError
+"\\07" v "\u0007" SyntaxError
+"\\018"  "\u00018" ["\u00018"] @0
+"\\018" u "\u00018" SyntaxError
+"\\018" v "\u00018" SyntaxError
+"\\377"  "ÿ" ["ÿ"] @0
+"\\377" u "ÿ" SyntaxError
+"\\377" v "ÿ" SyntaxError
+"\\400"  " 0" [" 0"] @0
+"\\400" u " 0" SyntaxError
+"\\400" v " 0" SyntaxError
+"\\0"  "\u0000" ["\u0000"] @0
+"\\0" u "\u0000" ["\u0000"] @0
+"\\0" v "\u0000" ["\u0000"] @0
+"[\\1]"  "\u0001" ["\u0001"] @0
+"[\\1]" u "\u0001" SyntaxError
+"[\\1]" v "\u0001" SyntaxError
+"[\\8]"  "8" ["8"] @0
+"[\\8]" u "8" SyntaxError
+"[\\8]" v "8" SyntaxError
+"[\\377]"  "ÿ" ["ÿ"] @0
+"[\\377]" u "ÿ" SyntaxError
+"[\\377]" v "ÿ" SyntaxError
+"\\c"  "\\c" ["\\c"] @0
+"\\c" u "\\c" SyntaxError
+"\\c" v "\\c" SyntaxError
+"\\cA"  "\u0001" ["\u0001"] @0
+"\\cA" u "\u0001" ["\u0001"] @0
+"\\cA" v "\u0001" ["\u0001"] @0
+"\\c1"  "\\c1" ["\\c1"] @0
+"\\c1" u "\\c1" SyntaxError
+"\\c1" v "\\c1" SyntaxError
+"[\\c]"  "\\" ["\\"] @0
+"[\\c]" u "\\" SyntaxError
+"[\\c]" v "\\" SyntaxError
+"[\\c]"  "c" ["c"] @0
+"[\\c]" u "c" SyntaxError
+"[\\c]" v "c" SyntaxError
+"[\\cA]"  "\u0001" ["\u0001"] @0
+"[\\cA]" u "\u0001" ["\u0001"] @0
+"[\\cA]" v "\u0001" ["\u0001"] @0
+"[\\c1]"  "\u0011" ["\u0011"] @0
+"[\\c1]" u "\u0011" SyntaxError
+"[\\c1]" v "\u0011" SyntaxError
+"[\\c_]"  "\u001f" ["\u001f"] @0
+"[\\c_]" u "\u001f" SyntaxError
+"[\\c_]" v "\u001f" SyntaxError
+"[\\c*]"  "*" ["*"] @0
+"[\\c*]" u "*" SyntaxError
+"[\\c*]" v "*" SyntaxError
+"[\\c*]"  "\\" ["\\"] @0
+"[\\c*]" u "\\" SyntaxError
+"[\\c*]" v "\\" SyntaxError
+"\\k<a>"  "k<a>" ["k<a>"] @0
+"\\k<a>" u "k<a>" SyntaxError
+"\\k<a>" v "k<a>" SyntaxError
+"\\k"  "k" ["k"] @0
+"\\k" u "k" SyntaxError
+"\\k" v "k" SyntaxError
+"\\k<a"  "k<a" ["k<a"] @0
+"\\k<a" u "k<a" SyntaxError
+"\\k<a" v "k<a" SyntaxError
+"(?<b>x)\\k<a>"  "" SyntaxError
+"(?<b>x)\\k<a>" u "" SyntaxError
+"(?<b>x)\\k<a>" v "" SyntaxError
+"(?<b>x)\\k"  "" SyntaxError
+"(?<b>x)\\k" u "" SyntaxError
+"(?<b>x)\\k" v "" SyntaxError
+"\\x"  "x" ["x"] @0
+"\\x" u "x" SyntaxError
+"\\x" v "x" SyntaxError
+"\\x1"  "x1" ["x1"] @0
+"\\x1" u "x1" SyntaxError
+"\\x1" v "x1" SyntaxError
+"\\u"  "u" ["u"] @0
+"\\u" u "u" SyntaxError
+"\\u" v "u" SyntaxError
+"\\u1"  "u1" ["u1"] @0
+"\\u1" u "u1" SyntaxError
+"\\u1" v "u1" SyntaxError
+"\\u{1}"  "u" ["u"] @0
+"\\u{1}" u "u" null
+"\\u{1}" v "u" null
+"\\a"  "a" ["a"] @0
+"\\a" u "a" SyntaxError
+"\\a" v "a" SyntaxError
+"\\z"  "z" ["z"] @0
+"\\z" u "z" SyntaxError
+"\\z" v "z" SyntaxError
+"\\-"  "-" ["-"] @0
+"\\-" u "-" SyntaxError
+"\\-" v "-" SyntaxError
+"(?=a)*a"  "a" ["a"] @0
+"(?=a)*a" u "a" SyntaxError
+"(?=a)*a" v "a" SyntaxError
+"(?=a){0}b"  "b" ["b"] @0
+"(?=a){0}b" u "b" SyntaxError
+"(?=a){0}b" v "b" SyntaxError
+"(?!a)+b"  "b" ["b"] @0
+"(?!a)+b" u "b" SyntaxError
+"(?!a)+b" v "b" SyntaxError
+"(?=(a))?ab"  "ab" ["ab",null] @0
+"(?=(a))?ab" u "ab" SyntaxError
+"(?=(a))?ab" v "ab" SyntaxError
+"(?<=a)*"  "" SyntaxError
+"(?<=a)*" u "" SyntaxError
+"(?<=a)*" v "" SyntaxError
+"{"  "{" ["{"] @0
+"{" u "{" SyntaxError
+"{" v "{" SyntaxError
+"a{"  "a{" ["a{"] @0
+"a{" u "a{" SyntaxError
+"a{" v "a{" SyntaxError
+"a{1"  "a{1" ["a{1"] @0
+"a{1" u "a{1" SyntaxError
+"a{1" v "a{1" SyntaxError
+"a{,2}"  "a{,2}" ["a{,2}"] @0
+"a{,2}" u "a{,2}" SyntaxError
+"a{,2}" v "a{,2}" SyntaxError
+"{1}"  "{1}" SyntaxError
+"{1}" u "{1}" SyntaxError
+"{1}" v "{1}" SyntaxError
+"x{1}{1}"  "" SyntaxError
+"x{1}{1}" u "" SyntaxError
+"x{1}{1}" v "" SyntaxError
+"}"  "}" ["}"] @0
+"}" u "}" SyntaxError
+"}" v "}" SyntaxError
+"]"  "]" ["]"] @0
+"]" u "]" SyntaxError
+"]" v "]" SyntaxError
+"a{2,1}"  "" SyntaxError
+"a{2,1}" u "" SyntaxError
+"a{2,1}" v "" SyntaxError
+"[b-\\d]"  "-" ["-"] @0
+"[b-\\d]" u "-" SyntaxError
+"[b-\\d]" v "-" SyntaxError
+"[\\d-z]"  "-" ["-"] @0
+"[\\d-z]" u "-" SyntaxError
+"[\\d-z]" v "-" SyntaxError
+"[\\d-\\w]"  "-" ["-"] @0
+"[\\d-\\w]" u "-" SyntaxError
+"[\\d-\\w]" v "-" SyntaxError
+"[a-\\w]"  "-" ["-"] @0
+"[a-\\w]" u "-" SyntaxError
+"[a-\\w]" v "-" SyntaxError
+"[z-a]"  "" SyntaxError
+"[z-a]" u "" SyntaxError
+"[z-a]" v "" SyntaxError
+"(?<𝒜>.)"  "x" ["x","x"] @0
+"(?<𝒜>.)" u "x" ["x","x"] @0
+"(?<𝒜>.)" v "x" ["x","x"] @0
+"(?<\\u{1d49c}>.)"  "x" ["x","x"] @0
+"(?<\\u{1d49c}>.)" u "x" ["x","x"] @0
+"(?<\\u{1d49c}>.)" v "x" ["x","x"] @0
+"(?<\\ud835\\udc9c>.)"  "x" ["x","x"] @0
+"(?<\\ud835\\udc9c>.)" u "x" ["x","x"] @0
+"(?<\\ud835\\udc9c>.)" v "x" ["x","x"] @0
+"(?<a\\ud835>.)"  "x" SyntaxError
+"(?<a\\ud835>.)" u "x" SyntaxError
+"(?<a\\ud835>.)" v "x" SyntaxError
+"(?<$>.)(?<_\\u200C>.)"  "xy" ["xy","x","y"] @0
+"(?<$>.)(?<_\\u200C>.)" u "xy" ["xy","x","y"] @0
+"(?<$>.)(?<_\\u200C>.)" v "xy" ["xy","x","y"] @0
+"(?<π>a)"  "a" ["a","a"] @0
+"(?<π>a)" u "a" ["a","a"] @0
+"(?<π>a)" v "a" ["a","a"] @0
+"(?<a>.)(?<a>.)"  "xy" SyntaxError
+"(?<a>.)(?<a>.)" u "xy" SyntaxError
+"(?<a>.)(?<a>.)" v "xy" SyntaxError
+"(?<a>x)|(?<a>y)"  "y" ["y",null,"y"] @0
+"(?<a>x)|(?<a>y)" u "y" ["y",null,"y"] @0
+"(?<a>x)|(?<a>y)" v "y" ["y",null,"y"] @0
+"(?<1a>.)"  "" SyntaxError
+"(?<1a>.)" u "" SyntaxError
+"(?<1a>.)" v "" SyntaxError
+"(?<>.)"  "" SyntaxError
+"(?<>.)" u "" SyntaxError
+"(?<>.)" v "" SyntaxError
+"(?<a"  "" SyntaxError
+"(?<a" u "" SyntaxError
+"(?<a" v "" SyntaxError
+"(?<ਊ>.)"  "x" ["x","x"] @0
+"(?<ਊ>.)" u "x" ["x","x"] @0
+"(?<ਊ>.)" v "x" ["x","x"] @0
+"\\p{L}"  "p{L}" ["p{L}"] @0
+"\\p{L}" u "p{L}" ["p"] @0
+"\\p{L}" v "p{L}" ["p"] @0
+"\\P"  "P" ["P"] @0
+"\\P" u "P" SyntaxError
+"\\P" v "P" SyntaxError
+"(?:a|b)??"  "a" [""] @0
+"(?:a|b)??" u "a" [""] @0
+"(?:a|b)??" v "a" [""] @0
+"a**"  "" SyntaxError
+"a**" u "" SyntaxError
+"a**" v "" SyntaxError
+"*"  "" SyntaxError
+"*" u "" SyntaxError
+"*" v "" SyntaxError
+"(?"  "" SyntaxError
+"(?" u "" SyntaxError
+"(?" v "" SyntaxError
+"(?a)"  "" SyntaxError
+"(?a)" u "" SyntaxError
+"(?a)" v "" SyntaxError
+"(?i:a)b"  "Ab" ["Ab"] @0
+"(?i:a)b" u "Ab" ["Ab"] @0
+"(?i:a)b" v "Ab" ["Ab"] @0
+"(?-i:a)"  "a" ["a"] @0
+"(?-i:a)" u "a" ["a"] @0
+"(?-i:a)" v "a" ["a"] @0
+"(?i-i:a)"  "" SyntaxError
+"(?i-i:a)" u "" SyntaxError
+"(?i-i:a)" v "" SyntaxError
+"(?ii:a)"  "" SyntaxError
+"(?ii:a)" u "" SyntaxError
+"(?ii:a)" v "" SyntaxError
+"(?-:a)"  "" SyntaxError
+"(?-:a)" u "" SyntaxError
+"(?-:a)" v "" SyntaxError
+"\\"  "" SyntaxError
+"\\" u "" SyntaxError
+"\\" v "" SyntaxError
+"["  "" SyntaxError
+"[" u "" SyntaxError
+"[" v "" SyntaxError
+"("  "" SyntaxError
+"(" u "" SyntaxError
+"(" v "" SyntaxError
+")"  "" SyntaxError
+")" u "" SyntaxError
+")" v "" SyntaxError
+"\\_"  "_" ["_"] @0
+"\\_" u "_" SyntaxError
+"\\_" v "_" SyntaxError
+"\\ "  " " [" "] @0
+"\\ " u " " SyntaxError
+"\\ " v " " SyntaxError
+"(?:)"  "" [""] @0
+"(?:)" u "" [""] @0
+"(?:)" v "" [""] @0
+"^*"  "" SyntaxError
+"^*" u "" SyntaxError
+"^*" v "" SyntaxError
+"$+"  "" SyntaxError
+"$+" u "" SyntaxError
+"$+" v "" SyntaxError
+"\\b+"  "" SyntaxError
+"\\b+" u "" SyntaxError
+"\\b+" v "" SyntaxError
+"\\p{=L}" u "aΩ" SyntaxError
+"\\p{=L}" v "aΩ" SyntaxError
+"\\p{L=}" u "aΩ" SyntaxError
+"\\p{L=}" v "aΩ" SyntaxError
+"\\p{=}" u "aΩ" SyntaxError
+"\\p{=}" v "aΩ" SyntaxError
+"\\P{=L}" u "aΩ" SyntaxError
+"\\P{=L}" v "aΩ" SyntaxError
+"\\p{gc=L}" u "aΩ" ["a"] @0
+"\\p{gc=L}" v "aΩ" ["a"] @0
+"\\p{sc=Grek}" u "aΩ" ["Ω"] @1
+"\\p{sc=Grek}" v "aΩ" ["Ω"] @1
+"\\p{Script=Greek}" u "aΩ" ["Ω"] @1
+"\\p{Script=Greek}" v "aΩ" ["Ω"] @1
+"\\p{Any}" u "aΩ" ["a"] @0
+"\\p{Any}" v "aΩ" ["a"] @0
+"\\p{ASCII}" u "aΩ" ["a"] @0
+"\\p{ASCII}" v "aΩ" ["a"] @0
+"\\p{foo}" u "aΩ" SyntaxError
+"\\p{foo}" v "aΩ" SyntaxError
+"\\p{ L}" u "aΩ" SyntaxError
+"\\p{ L}" v "aΩ" SyntaxError
+"\\p{L " u "aΩ" SyntaxError
+"\\p{L " v "aΩ" SyntaxError
+"\\p{}" u "aΩ" SyntaxError
+"\\p{}" v "aΩ" SyntaxError
+"\\p{RGI_Emoji}" u "aΩ" SyntaxError
+"\\p{RGI_Emoji}" v "aΩ" null
+"\\P{RGI_Emoji}" u "aΩ" SyntaxError
+"\\P{RGI_Emoji}" v "aΩ" SyntaxError
+"[^\\p{RGI_Emoji}]" u "aΩ" SyntaxError
+"[^\\p{RGI_Emoji}]" v "aΩ" SyntaxError
+"[\\p{L}--[a-z]]" u "aΩ" SyntaxError
+"[\\p{L}--[a-z]]" v "aΩ" ["Ω"] @1
+"[a-z&&[aeiou]]" u "aΩ" SyntaxError
+"[a-z&&[aeiou]]" v "aΩ" SyntaxError
+"[a--b&&c]" u "aΩ" SyntaxError
+"[a--b&&c]" v "aΩ" SyntaxError
+"[\\q{abc|d}]" u "aΩ" SyntaxError
+"[\\q{abc|d}]" v "aΩ" null
+"[(]" u "aΩ" null
+"[(]" v "aΩ" SyntaxError
+"[a&&&b]" u "aΩ" ["a"] @0
+"[a&&&b]" v "aΩ" SyntaxError
+"[&&a]" u "aΩ" ["a"] @0
+"[&&a]" v "aΩ" SyntaxError
+"[\\-]" u "aΩ" null
+"[\\-]" v "aΩ" null
+"[a-z--b]" u "aΩ" ["a"] @0
+"[a-z--b]" v "aΩ" SyntaxError
+[ '𝒜' ]
+xx

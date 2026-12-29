@@ -1,4 +1,5 @@
 #include <bit>
+#include <limits>
 
 #include "runtime/bigint.h"
 #include "runtime/builtin_typed_array_internal.h"
@@ -24,8 +25,6 @@ void writeSlot(Rooted<Value>& obj, uint32_t slot, Value val) {
     obj.get().asObject<ObjectHeader>()->setInternalSlot(slot, val);
 }
 
-Value iterResult(Rooted<Value>& value, bool done) { return rtCreateIterResult(value, done); }
-
 Value makePair(Rooted<Value>& a, Rooted<Value>& b) {
     Rooted<Value> pair{Value(bronze_create_array(2))};
     pair.get().asObject<ArrayHeader>()->setElem(rtHeap(), 0, a);
@@ -36,53 +35,12 @@ Value makePair(Rooted<Value>& a, Rooted<Value>& b) {
     return pair.get();
 }
 
-uint64_t taIterNext(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
-    Rooted<Value> self{Value(thisBits)};
-    if (!rtIsIteratorObject(self.get(), IteratorProto::Array)) {
-        return rtThrowTypeError("next called on an incompatible receiver").rawBits();
-    }
-    Rooted<Value> target{readSlot(self, ArrayIteratorSlot::IteratedArrayLike)};
-    Rooted<Value> none;
-    if (!isTypedArray(target.get())) return iterResult(none, true).rawBits();
-    auto* view = target.get().asObject<TypedArrayHeader>();
-    if (view->buffer.isObject() &&
-        view->buffer.asObject<ArrayBufferHeader>()->isDetached()) {
-        return rtThrowTypeError("ArrayBuffer is detached").rawBits();
-    }
-    // 23.1.5.1 asks IsTypedArrayOutOfBounds before the length: iterating a
-    // view a shrinking `resize` stranded is a TypeError, not an early `done`.
-    if (view->isOutOfBounds()) {
-        return rtThrowTypeError("TypedArray is out of bounds of its ArrayBuffer").rawBits();
-    }
-
-    const auto at = static_cast<uint32_t>(readSlot(self, ArrayIteratorSlot::NextIndex).asNumber());
-    if (at >= lengthOf(target.get())) return iterResult(none, true).rawBits();
-    const auto kind = static_cast<uint32_t>(readSlot(self, ArrayIteratorSlot::Kind).asNumber());
-
-    writeSlot(self, ArrayIteratorSlot::NextIndex, Value::fromDouble(static_cast<double>(at + 1)));
-
-    Rooted<Value> produced;
-    if (kind == Keys) {
-        produced.set(Value::fromDouble(static_cast<double>(at)));
-    } else if (kind == Values) {
-        produced.set(rtTypedArrayElement(target.get(), at));
-    } else {
-        Rooted<Value> index{Value::fromDouble(static_cast<double>(at))};
-        Rooted<Value> val{rtTypedArrayElement(target.get(), at)};
-        produced.set(makePair(index, val));
-    }
-    return iterResult(produced, false).rawBits();
-}
-
 uint64_t makeTypedArrayIterator(uint64_t thisBits, uint32_t kind, const char* method) {
     Rooted<Value> self{Value(thisBits)};
     if (!requireTypedArray(self.get(), method)) {
         return Value::fromUndefined().rawBits();
     }
     Rooted<Value> it{rtNewIteratorObject(IteratorProto::Array)};
-    Rooted<Value> nextFn{rtNativeFunction(taIterNext, 0, "next", 0)};
-    Rooted<Value> nk{rtMakeString("next")};
-    it.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), nk, nextFn);
     writeSlot(it, ArrayIteratorSlot::IteratedArrayLike, self.get());
     writeSlot(it, ArrayIteratorSlot::NextIndex, Value::fromDouble(0.0));
     writeSlot(it, ArrayIteratorSlot::Kind, Value::fromDouble(static_cast<double>(kind)));
@@ -91,10 +49,48 @@ uint64_t makeTypedArrayIterator(uint64_t thisBits, uint32_t kind, const char* me
 
 }  // namespace
 
+// 23.1.5.2.1 %ArrayIteratorPrototype%.next over a typed array, without the
+// result object (iterator.h).
+bool rtTypedArrayIteratorStep(Rooted<Value>& self, Value& produced) {
+    Rooted<Value> target{readSlot(self, ArrayIteratorSlot::IteratedArrayLike)};
+    auto* view = target.get().asObject<TypedArrayHeader>();
+    if (view->buffer.isObject() && view->buffer.asObject<ArrayBufferHeader>()->isDetached()) {
+        rtThrowTypeError("ArrayBuffer is detached");
+        return false;
+    }
+    // 23.1.5.1 asks IsTypedArrayOutOfBounds before the length: iterating a
+    // view a shrinking `resize` stranded is a TypeError, not an early `done`.
+    if (view->isOutOfBounds()) {
+        rtThrowTypeError("TypedArray is out of bounds of its ArrayBuffer");
+        return false;
+    }
+
+    const auto at = static_cast<uint32_t>(readSlot(self, ArrayIteratorSlot::NextIndex).asNumber());
+    if (at >= lengthOf(target.get())) {
+        writeSlot(self, ArrayIteratorSlot::IteratedArrayLike, Value::fromUndefined());
+        return false;
+    }
+    const auto kind = static_cast<uint32_t>(readSlot(self, ArrayIteratorSlot::Kind).asNumber());
+    writeSlot(self, ArrayIteratorSlot::NextIndex, Value::fromDouble(static_cast<double>(at + 1)));
+
+    if (kind == Keys) {
+        produced = Value::fromDouble(static_cast<double>(at));
+    } else if (kind == Values) {
+        produced = rtTypedArrayElement(target.get(), at);
+    } else {
+        Rooted<Value> index{Value::fromDouble(static_cast<double>(at))};
+        Rooted<Value> val{rtTypedArrayElement(target.get(), at)};
+        produced = makePair(index, val);
+    }
+    return true;
+}
+
 uint64_t taIndexOf(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
     if (!requireTypedArray(self.get(), "indexOf")) return Value::fromUndefined().rawBits();
+    // Step 4, before the index is converted.
+    if (lengthOf(self.get()) == 0) return Value::fromDouble(-1.0).rawBits();
 
     if (isBigIntView(self.get())) {
         const uint32_t len = lengthOf(self.get());
@@ -105,7 +101,9 @@ uint64_t taIndexOf(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
         // ever equal answers -1 by comparison, not by a wrapping shortcut.
         uint32_t from = 0;
         relativeArg(args[1], len, from, 0);
-        for (uint32_t i = from; i < len; ++i) {
+        // An index the conversion's own code cut off is not a property any more.
+        const uint32_t live = std::min(len, lengthOf(self.get()));
+        for (uint32_t i = from; i < live; ++i) {
             Rooted<Value> elem{rtTypedArrayElement(self.get(), i)};
             if (bronze_strict_eq(elem.get().rawBits(), args[0].rawBits())) {
                 return Value::fromDouble(i).rawBits();
@@ -141,7 +139,8 @@ uint64_t taLastIndexOf(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
     const uint32_t len = lengthOf(self.get());
     if (len == 0) return Value::fromDouble(-1.0).rawBits();
 
-    double fromNum = args.count() > 1 && !args[1].isUndefined()
+    // Step 5 asks whether the argument is present: an `undefined` is 0.
+    double fromNum = argc > 1
                          ? toInteger(rtToNumber(args[1]))
                          : static_cast<double>(len - 1);
     double k = fromNum >= 0 ? std::min(fromNum, static_cast<double>(len - 1))
@@ -173,6 +172,7 @@ uint64_t taIncludes(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* 
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
     if (!requireTypedArray(self.get(), "includes")) return Value::fromUndefined().rawBits();
+    if (lengthOf(self.get()) == 0) return Value::fromBool(false).rawBits();
 
     if (isBigIntView(self.get())) {
         // SameValueZero on BigInts IS strict equality — no NaN and one zero —
@@ -304,14 +304,18 @@ uint64_t taFilter(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* ar
     // collect, and a staged vector of BigInt VALUES would be invisible to the
     // collector.
     std::vector<uint64_t> kept;
+    bool keptUndefined = false;  // an element past what a callback left of the view
     const ElementCallback call(fn, thisArg, 3);
     for (uint32_t i = 0; i < len; ++i) {
-        const uint64_t raw =
-            big ? bitsOf(self.get(), i) : std::bit_cast<uint64_t>(elemOf(self.get(), i));
+        const bool present = i < lengthOf(self.get());
+        const uint64_t raw = big ? bitsOf(self.get(), i)
+                                 : std::bit_cast<uint64_t>(present ? elemOf(self.get(), i)
+                                                                   : std::numeric_limits<double>::quiet_NaN());
         Rooted<Value> elem{rtTypedArrayElement(self.get(), i)};
         Rooted<Value> res{call(elem.get(), Value::fromDouble(i), self.get())};
         if (bronze_truthy(res.get().rawBits())) {
             kept.push_back(raw);
+            if (!present) keptUndefined = true;
         }
     }
     // 23.2.3.11 step 9: TypedArraySpeciesCreate, whose result is of the
@@ -319,6 +323,7 @@ uint64_t taFilter(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* ar
     // goes in as the eight bytes it is, and a staged double through the
     // result kind's own narrowing.
     Rooted<Value> out{rtTypedArraySpeciesCreate(self, static_cast<uint32_t>(kept.size()))};
+    if (big && keptUndefined) return rtThrowTypeError("Cannot convert undefined to a BigInt").rawBits();
     auto* dst = out.get().asObject<TypedArrayHeader>();
     for (uint32_t i = 0; i < kept.size(); ++i) {
         if (big) {

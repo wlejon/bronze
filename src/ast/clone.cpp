@@ -194,6 +194,7 @@ ExprPtr cloneExprNode(const Expr& expr, CloneOrigins* origins) {
         for (const auto& a : c->args) res->args.push_back(cloneExpr(*a, origins));
         res->optional = c->optional;
         res->isObjectRest = c->isObjectRest;
+        res->evalSite = c->evalSite;
         return res;
     }
     if (const auto* ne = ast::exactAs<const NewExpr*>(&expr)) {
@@ -322,6 +323,7 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
     if (const auto* b = ast::exactAs<const BlockStmt*>(&stmt)) {
         auto res = std::make_unique<BlockStmt>();
         res->span = b->span;
+        res->isWith = b->isWith;
         for (const auto& s : b->stmts) res->stmts.push_back(cloneStmt(*s, origins));
         return res;
     }

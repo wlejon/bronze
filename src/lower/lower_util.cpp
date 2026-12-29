@@ -225,7 +225,7 @@ bool Lowerer::isProvidedGlobal(const std::string& name) const {
            name == "__bronze_with_object" || name == "__bronze_with_has" ||
            name == "__bronze_with_find" || name == "__bronze_with_bind" ||
            // And a direct eval's (runtime/eval_scope.h).
-           name == "__bronze_direct_eval" || name == "__bronze_eval_caller" ||
+           name == "__bronze_direct_eval" || name == "__bronze_eval_caller" || name == "__bronze_eval_key" ||
            name == "__bronze_eval_declare" ||
            // Names a function by a computed key (runtime/function_naming.h).
            name == "__bronze_name_function" ||

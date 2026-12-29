@@ -543,10 +543,7 @@ static bool applyTypedArrayDescriptor(Rooted<Value>& self, PropertyKey name,
 // 10.1.6.3 over a RegExp's `lastIndex` (22.2.3.2: { writable: true,
 // enumerable: false, configurable: false }, held in the header). A descriptor
 // that contradicts the fixed two attributes, or an accessor, is refused; a
-// value is stored; on a frozen RegExp only a SameValue restatement passes.
-// `writable: false` on an unfrozen RegExp is refused BY NAME: the header
-// records writability only as the whole object's integrity level, so a
-// non-writable `lastIndex` beside writable expandos has nowhere to go.
+// value is stored; on a non-writable one only a SameValue restatement passes.
 static bool applyRegExpDescriptor(Rooted<Value>& self, PropertyKey name,
                                   const DecodedDescriptor& d, Rooted<Value>& value,
                                   bool throwOnRefusal, bool& answered) {
@@ -557,18 +554,15 @@ static bool applyRegExpDescriptor(Rooted<Value>& self, PropertyKey name,
         (d.hasEnumerable && d.wantEnumerable)) {
         return refuseDefine(throwOnRefusal, "Cannot redefine property: lastIndex");
     }
-    const bool frozen = rtIntegrityLevel(self.get()) == IntegrityLevel::Frozen;
-    if (frozen) {
+    if (!rtRegExpLastIndexWritable(self.get())) {
         if ((d.hasWritable && d.wantWritable) ||
             (d.hasValue && !sameValue(value.get(), rtRegExpLastIndexValue(self.get())))) {
             return refuseDefine(throwOnRefusal, "Cannot redefine property: lastIndex");
         }
         return true;
     }
-    if (d.hasWritable && !d.wantWritable) {
-        return refuseDefine(throwOnRefusal, "Cannot redefine property: lastIndex");
-    }
     if (d.hasValue) rtRegExpRestoreLastIndex(self.get(), value.get());
+    if (d.hasWritable && !d.wantWritable) rtRegExpFixLastIndex(self);
     return true;
 }
 
@@ -752,6 +746,8 @@ bool rtObjectDefineOwnProperty(uint32_t argc, const uint64_t* argv, bool throwOn
     }
     Rooted<Value> self{args[0]};
     Rooted<Value> desc{args[2]};
+    // The key first, and rooted: a store makes whatever copy its storage keeps.
+    Rooted<Value> keyRoot{rtPropertyKeyValue(args[1])};
 
     DecodedDescriptor d;
     Rooted<Value> value{Value::fromUndefined()};
@@ -759,9 +755,6 @@ bool rtObjectDefineOwnProperty(uint32_t argc, const uint64_t* argv, bool throwOn
     Rooted<Value> setter{Value::fromUndefined()};
     if (!decodeDescriptor(desc, d, value, getter, setter)) return false;
 
-    // The key is built before the object is disturbed, and rooted: a store
-    // makes whatever copy its storage keeps.
-    Rooted<Value> keyRoot{rtPropertyKeyValue(args[1])};
     PropertyKey name = PropertyKey::fromValue(keyRoot.get());
     return applyToReceiver(self, name, d, value, getter, setter, throwOnRefusal);
 }
@@ -784,6 +777,7 @@ bool rtObjectDefineFromDescriptors(Rooted<Value>& target, Rooted<Value>& descrip
     // property to define.
     const Value given = descriptors.get();
     if (!given.isObject() && !given.isString() && !given.isUndefined() && !given.isNull()) return true;
+    if (given.isString() && given.asString<StringHeader>()->getLength() == 0) return true;
     if (!given.isObject()) {
         rtThrowTypeError("Property descriptors must be an object");
         return false;

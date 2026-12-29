@@ -122,11 +122,17 @@ Value rtCreateIterResult(Rooted<Value>& value, bool done);
 // False is exhaustion, with the iterator latched exactly as `next` latches it.
 // Implemented beside each `next` (builtin_map.cpp, builtin_array_iterator.cpp)
 // so the two cannot drift; the code pointer is what `rtOpenIterator` compares
-// an object's own `next` against before it trusts the step.
+// the `next` an object has, its own or its prototype's, against before it
+// trusts the step. A typed array's iterator is an Array Iterator (23.2.5.2);
+// its step is in builtin_typed_array_iteration.cpp.
 bool rtMapIteratorStep(Rooted<Value>& it, Value& produced);
 bool rtArrayIteratorStep(Rooted<Value>& it, Value& produced);
+bool rtTypedArrayIteratorStep(Rooted<Value>& it, Value& produced);
 bronze_fn_code rtMapIteratorNextCode();
+bronze_fn_code rtSetIteratorNextCode();
 bronze_fn_code rtArrayIteratorNextCode();
+bronze_fn_code rtStringIteratorNextCode();
+bronze_fn_code rtRegExpStringIteratorNextCode();
 Value rtOpenAsyncIterator(Value source, bool named = false);
 void rtForgetPlainIterCache() noexcept;
 bool rtIsIteratorProtoSelfCode(bronze_fn_code code) noexcept;
@@ -190,7 +196,7 @@ namespace ArrayIteratorSlot {
 enum : uint32_t { IteratedArrayLike, NextIndex, Kind, kCount };
 }
 namespace RegExpStringIteratorSlot {
-enum : uint32_t { IteratingRegExp, IteratedString, Done, kCount };
+enum : uint32_t { IteratingRegExp, IteratedString, Done, Global, kCount };
 }
 // 22.1.5.1: [[IteratedString]] and [[StringNextIndex]]. The cursor counts CODE
 // UNITS while the iterator steps code POINTS, which is why a step can advance

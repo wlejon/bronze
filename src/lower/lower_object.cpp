@@ -257,6 +257,9 @@ std::optional<Lowerer::Value> Lowerer::lowerObjectLit(const ast::ObjectLit* objL
             auto keyOpt = lowerExpr(*prop.keyExpr, ilFn);
             if (!keyOpt) return std::nullopt;
             keyBoxed = boxValueIfNeeded(*keyOpt, ilFn);
+            // 13.2.5.5 step 1 is ToPropertyKey of it too, which runs an
+            // object's `toString` before the value.
+            if (keyOpt->type == il::Type::Dynamic) keyBoxed = emitReferenceKey(Value{res, il::Type::Dynamic}, *keyBoxed, ilFn);
         }
 
         // 13.2.5.5 PropertyDefinitionEvaluation: an anonymous function value

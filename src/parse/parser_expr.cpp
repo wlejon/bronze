@@ -2,6 +2,7 @@
 // suffix forms, and the primary operands that are not literals.
 
 #include "parse/parser.h"
+#include "parse/scope_nodes.h"
 #include "ast/ast.h"
 #include "ast/mutate.h"
 #include "parse/with_scope.h"
@@ -296,6 +297,16 @@ ExprPtr Parser::parseBinary(int minPrecedence) {
             error("'?" "?' cannot be mixed with '&&' or '||' without parentheses");
             return nullptr;
         }
+        // `#x in o` of a name the caller of eval code has.
+        const auto* name = ast::exactAs<const Ident*>(lhs.get());
+        if (const size_t callers = name && name->name.starts_with('#') && !privateNameInScope(name->name)
+                                       ? evalCaller_.numberOf(name->name)
+                                       : 0) {
+            const Span span{lhs->span.begin, rhs->span.end};
+            lhs = with_scope::callersPrivateIn(callers, std::move(rhs), span);
+            lhsIsUnary = false;
+            continue;
+        }
         auto bin = std::make_unique<Binary>();
         bin->span = {lhs->span.begin, rhs->span.end};
         bin->op = info->op;
@@ -319,7 +330,22 @@ ExprPtr Parser::parseUnaryPrefix() {
     if (!depthGuard) return nullptr;
     const Token& t = peek();
     if (t.isWord("await")) {
-        if (inAsyncBody_ || functionDepth_ == 0) {
+        // A script's own code may `await`, which is bronze's extension of it.
+        // The word is a name there too where nothing it could wait for follows:
+        // `await = 1`, `await.x`, `f(await)`.
+        const auto namesBinding = [&] {
+            if (moduleCode_ || inAsyncBody_) return false;
+            switch (peek(1).kind) {
+                case TokenKind::Assign: case TokenKind::Semicolon: case TokenKind::EndOfFile:
+                case TokenKind::Comma: case TokenKind::Dot: case TokenKind::RParen:
+                case TokenKind::RBracket: case TokenKind::RBrace: case TokenKind::Colon:
+                case TokenKind::Question:
+                    return true;
+                default:
+                    return false;
+            }
+        };
+        if (inAsyncBody_ || (functionDepth_ == 0 && !namesBinding())) {
             // An AwaitExpression is a *UnaryExpression* (13.3), so it parses
             // at exactly this rung — which is also what refuses it on the
             // left of `**`, the same way every other unary operand is.
@@ -394,7 +420,7 @@ ExprPtr Parser::parseUnaryPrefix() {
         // error is stated over the syntax rather than left to a run-time
         // answer that could not be right either way.
         if (const auto* mem = ast::exactAs<const MemberAccess*>(operand.get());
-            mem && mem->isPrivate) {
+            mem && (mem->isPrivate || with_scope::isCallersReference(mem, with_scope::kPrivate))) {
             diags_.error({kw.span.begin, operand->span.end},
                          "'delete' of the private member '" + mem->property +
                              "' is a SyntaxError (ECMA-262 13.5.1.1): a private element cannot "
@@ -584,20 +610,17 @@ ExprPtr Parser::parsePostfixOps(ExprPtr expr) {
             call->callee = std::move(expr);
             if (!parseArgumentList(call->args)) return nullptr;
             call->span.end = peek().span.begin;
-            callsEval_ = callsEval_ || with_scope::namesEval(*call);
+            if (with_scope::namesEval(*call)) {
+                callsEval_ = true;
+                call->evalSite = evalSite();
+            }
             expr = std::move(call);
         } else if (check(TokenKind::TemplateWhole) || check(TokenKind::TemplateHead)) {
             if (!expr->parenthesized && ast::containsOptionalLink(*expr)) {
                 error("an optional chain may not be the tag of a template (ECMA-262 13.3.1.1)");
                 return nullptr;
             }
-            auto tmpl = parseTemplateLiteral(/*tagged=*/true);
-            if (!tmpl) return nullptr;
-            auto tagged = std::make_unique<TaggedTemplate>();
-            tagged->span = {expr->span.begin, tmpl->span.end};
-            tagged->tag = std::move(expr);
-            tagged->templateLit.reset(static_cast<TemplateLit*>(tmpl.release()));
-            expr = std::move(tagged);
+            if (!parseTemplateLink(expr)) return nullptr;
         } else if ((check(TokenKind::PlusPlus) || check(TokenKind::MinusMinus)) &&
                    !atLineBreak() && ast::containsOptionalLink(*expr)) {
             // An UpdateExpression's operand must be a valid assignment target,
@@ -668,6 +691,17 @@ bool Parser::parseArgumentList(std::vector<ExprPtr>& args) {
 // here; `new a.b().c` constructs `a.b` and reads `.c` off the result because
 // the `(` stopped this loop and `parseNew`'s trailing `parsePostfixOps`
 // picked the `.c` up.
+bool Parser::parseTemplateLink(ExprPtr& tag) {
+    auto tmpl = parseTemplateLiteral(/*tagged=*/true);
+    if (!tmpl) return false;
+    auto tagged = std::make_unique<TaggedTemplate>();
+    tagged->span = {tag->span.begin, tmpl->span.end};
+    tagged->tag = std::move(tag);
+    tagged->templateLit.reset(static_cast<TemplateLit*>(tmpl.release()));
+    tag = std::move(tagged);
+    return true;
+}
+
 ExprPtr Parser::parseNewCallee() {
     // `new NewExpression`: the operand of a `new` may itself be one, so
     // `new new F()()` constructs the result of `new F()`.
@@ -698,6 +732,11 @@ ExprPtr Parser::parseNewCallee() {
         if (typescript_ && check(TokenKind::Less) && !atLineBreak() &&
             tryConsumeTypeArgsForCall()) {
             return expr;
+        }
+        // MemberExpression TemplateLiteral: the tag's result is constructed.
+        if (check(TokenKind::TemplateWhole) || check(TokenKind::TemplateHead)) {
+            if (!parseTemplateLink(expr)) return nullptr;
+            continue;
         }
         if (check(TokenKind::QuestionDot)) {
             // ECMA-262 13.3 has no OptionalExpression under `new`, precisely
@@ -732,6 +771,13 @@ ExprPtr Parser::parseNewCore() {
             return nullptr;
         }
         const Token& targetTok = advance();
+        // A field's initializer and a static block are functions of their own,
+        // called and never constructed (15.7.10, 15.7.11).
+        if (nameRules_.argumentsBarred) {
+            auto none = std::make_unique<ast::UndefinedLit>();
+            none->span = {kw.span.begin, targetTok.span.end};
+            return none;
+        }
         auto nt = std::make_unique<NewTargetExpr>();
         nt->span = {kw.span.begin, targetTok.span.end};
         return nt;

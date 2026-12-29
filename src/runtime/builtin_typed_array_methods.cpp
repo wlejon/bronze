@@ -341,10 +341,11 @@ uint64_t taSlice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* arg
 
     // Step 9: TypedArraySpeciesCreate, which can run a subclass constructor.
     Rooted<Value> out{rtTypedArraySpeciesCreate(self, count)};
-    // The copy is clamped to the source's window as it is NOW, because
-    // relativeArg's ToNumber and the species constructor can both run user
-    // code that shrank it; the tail of a clamped copy stays the zero-fill the
-    // allocation gave it, as 23.2.3.27's re-validation leaves it.
+    // Steps 14.a-c: the source is asked again, because relativeArg's ToNumber
+    // and the species constructor can both run user code that shrank it. One
+    // that is out of bounds now is a TypeError, and what is left of a shorter
+    // one is copied, the tail staying the zero-fill the allocation gave it.
+    if (count > 0 && !requireTypedArray(self.get(), "slice")) return Value::fromUndefined().rawBits();
     auto* src = self.get().asObject<TypedArrayHeader>();
     auto* dst = out.get().asObject<TypedArrayHeader>();
     const uint32_t copyable =
@@ -355,8 +356,17 @@ uint64_t taSlice(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* arg
         // which is also the only road a BigInt element has: a double cannot
         // carry it.
         const uint32_t bpe = src->bytesPerElement();
-        std::memcpy(dst->bytes(), src->bytes() + static_cast<size_t>(begin) * bpe,
-                    static_cast<size_t>(copyable) * bpe);
+        const size_t bytes = static_cast<size_t>(copyable) * bpe;
+        const uint8_t* const from = src->bytes() + static_cast<size_t>(begin) * bpe;
+        uint8_t* const to = dst->bytes();
+        // A species can answer a view of the source's own buffer. The step
+        // list copies byte by byte upwards, so a target that starts inside the
+        // source reads bytes this copy has already written.
+        if (to > from && to < from + bytes) {
+            for (size_t i = 0; i < bytes; ++i) to[i] = from[i];
+        } else {
+            std::memmove(to, from, bytes);
+        }
         return out.get().rawBits();
     }
     // Step 14.b: a species of another kind (of the same content type, which
@@ -467,6 +477,7 @@ uint64_t taFill(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv
     // (a Number is the TypeError 7.1.13 names), ToNumber for the rest — and
     // start/end after it.
     const bool big = isBigIntView(self.get());
+    const uint32_t len = lengthOf(self.get());  // step 3, before any conversion
     uint64_t bits = 0;
     double value = 0;
     if (big) {
@@ -475,15 +486,15 @@ uint64_t taFill(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv
         value = rtToNumber(args[0]);
     }
 
-    const uint32_t len = lengthOf(self.get());
     uint32_t start = 0;
     uint32_t end = len;
     relativeArg(args[1], len, start, 0);
     relativeArg(args[2], len, end, len);
 
     // Every conversion above can run user code that shrank the window;
-    // 23.2.3.8 step 9 re-reads the length, and the maintained field IS that
-    // re-read.
+    // 23.2.3.8 steps 9-12 validate the view again and re-read the length, and
+    // the maintained field IS that re-read.
+    if (!requireTypedArray(self.get(), "fill")) return Value::fromUndefined().rawBits();
     auto* view = self.get().asObject<TypedArrayHeader>();
     end = std::min(end, view->length);
     fillConvertedSlice(view, start, end, big, bits, value);
@@ -628,8 +639,6 @@ uint64_t taJoin(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv
     if (!requireTypedArray(self.get(), "join")) return Value::fromUndefined().rawBits();
 
     const uint32_t len = lengthOf(self.get());
-    if (len == 0) return rtMakeString("").rawBits();
-
     std::string sep = ",";
     if (args.count() > 0 && !args[0].isUndefined()) {
         Rooted<Value> sepVal{rtValueToString(args[0])};
@@ -712,18 +721,25 @@ uint64_t taWith(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv
     } else {
         val = rtToNumber(args[1]);
     }
-    if (k < 0 || k >= static_cast<double>(len)) {
+    // Step 9, IsValidIntegerIndex: the view as the conversions left it.
+    if (k < 0 || k >= static_cast<double>(lengthOf(self.get()))) {
         return rtThrowRangeError("Invalid index").rawBits();
+    }
+    if (big && lengthOf(self.get()) < len) {
+        return rtThrowTypeError("Cannot convert undefined to a BigInt").rawBits();
     }
 
     Rooted<Value> out{newViewLike(self.get(), len)};
     auto* src = self.get().asObject<TypedArrayHeader>();
     auto* dst = out.get().asObject<TypedArrayHeader>();
-    // The conversions can shrink the source's window; the clamped tail stays
-    // the allocation's zero-fill.
+    // The conversions can shrink the source's window: what is past its end now
+    // reads as undefined, a NaN in a Number view. And they can grow it, when
+    // the index can be one the copy does not have.
     const uint32_t copyable = std::min(len, src->length);
     std::memcpy(dst->bytes(), src->bytes(),
                 static_cast<size_t>(copyable) * src->bytesPerElement());
+    for (uint32_t i = copyable; i < len; ++i) dst->set(i, std::numeric_limits<double>::quiet_NaN());
+    if (k >= static_cast<double>(len)) return out.get().rawBits();
     if (big) {
         dst->setRawBits64(static_cast<uint32_t>(k), bits);
     } else {

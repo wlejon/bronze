@@ -61,18 +61,15 @@ console.log(new RegExp("\\]\\}\\{\\$\\/", "u").test("]}{$/"),
 console.log(new RegExp("a{2,3}", "u").test("aa"), new RegExp("[\\]]", "u").test("]"));
 
 // `\u{...}` is a code point escape only under `u`. Without it the sequence is
-// Annex B's quantified `\u`, which bronze has never implemented and still
-// refuses by name rather than quietly reading it one way or the other.
-console.log(names(function () { return new RegExp("\\u{2}"); }, "only under the `u` flag"));
+// Annex B's quantified letter `u`.
+console.log(new RegExp("^\\u{2}$").test("uu"));
 console.log(names(function () { return new RegExp("\\u{}", "u"); },
                   "at least one hexadecimal digit"));
 console.log(names(function () { return new RegExp("\\u{110000}", "u"); }, "above U+10FFFF"));
 
-// `\p{...}`: a set with the flag, and still a named refusal without it, since
-// the production does not exist there and Annex B would read it as the letter
-// `p`.
+// `\p{...}`: a set with the flag, and the letter `p` without it.
 console.log(new RegExp("\\p{L}", "u").test("a"), new RegExp("\\P{L}", "u").test("1"));
-console.log(names(function () { return new RegExp("\\P{L}"); }, "unicode property escapes"));
+console.log(new RegExp("^\\P{L}$").test("P{L}"));
 
 // `u` with `i`: a COMBINATION that compiles, and whose whole effect is which
 // table 22.2.2.9 reads. The second line is the difference in one character —

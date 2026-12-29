@@ -68,7 +68,7 @@ int hexDecodeChar(uint16_t c) noexcept {
     return -1;
 }
 
-bool requireUint8ArrayReceiver(Value self, const char* method) {
+bool requireUint8Brand(Value self, const char* method) {
     if (!self.isObject() || self.asObject<HeapObjectHeader>()->flags != TypedArrayHeader::kFlags) {
         rtThrowTypeError(std::string("Uint8Array.prototype.") + method +
                          " requires a Uint8Array receiver");
@@ -80,6 +80,12 @@ bool requireUint8ArrayReceiver(Value self, const char* method) {
                          " requires a Uint8Array receiver");
         return false;
     }
+    return true;
+}
+
+bool requireUint8ArrayReceiver(Value self, const char* method) {
+    if (!requireUint8Brand(self, method)) return false;
+    auto* ta = self.asObject<TypedArrayHeader>();
     if (ta->buffer.asObject<ArrayBufferHeader>()->isDetached() || ta->isOutOfBounds()) {
         rtThrowTypeError(std::string("Uint8Array.prototype.") + method +
                          " called on a detached or out-of-bounds buffer");
@@ -334,7 +340,7 @@ uint64_t uint8ToHex(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
 uint64_t uint8ToBase64(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
-    if (!requireUint8ArrayReceiver(self.get(), "toBase64")) return Value::fromUndefined().rawBits();
+    if (!requireUint8Brand(self.get(), "toBase64")) return Value::fromUndefined().rawBits();
     B64EncodeOptions opts;
     if (!parseEncodeOptions(args[0], opts)) return Value::fromUndefined().rawBits();
     if (!requireUint8ArrayReceiver(self.get(), "toBase64")) return Value::fromUndefined().rawBits();

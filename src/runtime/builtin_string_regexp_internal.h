@@ -148,12 +148,11 @@ inline Units substitute(const Units& replacement, const Units& input, size_t mat
         }
         if (next == '<' && !captureNames.empty()) {
             size_t close = i + 2;
-            std::string name;
-            while (close < replacement.size() && replacement[close] != '>') {
-                name.push_back(static_cast<char>(replacement[close]));
-                ++close;
-            }
+            while (close < replacement.size() && replacement[close] != '>') ++close;
             if (close < replacement.size()) {
+                // The names are held as UTF-8.
+                const Rooted<Value> written{stringOfSlice(replacement, i + 2, close)};
+                const std::string name = rtUtf8Chars(written.get().asString<StringHeader>());
                 i = close;
                 for (size_t g = 0; g < captureNames.size(); ++g) {
                     if (captureNames[g] != name) continue;

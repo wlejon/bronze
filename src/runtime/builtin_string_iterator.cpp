@@ -101,9 +101,6 @@ uint64_t stringIterator(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) 
     }
     Rooted<Value> str{data};
     Rooted<Value> it{rtNewIteratorObject(IteratorProto::String)};
-    Rooted<Value> nextFn{rtNativeFunction(stringIterNext, 0, "next", 0)};
-    Rooted<Value> nk{rtMakeString("next")};
-    it.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), nk, nextFn);
     writeSlot(it, StringIteratorSlot::IteratedString, str.get());
     writeSlot(it, StringIteratorSlot::NextIndex, Value::fromDouble(0.0));
     return it.get().rawBits();
@@ -112,6 +109,8 @@ uint64_t stringIterator(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) 
 thread_local Value g_pristineStringIterator = Value::fromUndefined();
 
 }  // namespace
+
+bronze_fn_code rtStringIteratorNextCode() { return stringIterNext; }
 
 // Installed by builtin_wrappers.cpp's one intrinsic initializer, beside the
 // string methods — a DEFINITION with `enumerable: false`, which is what

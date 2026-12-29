@@ -35,6 +35,7 @@
 #include "runtime/intrinsic_additions.h"
 #include "runtime/object.h"
 #include "runtime/proxy.h"
+#include "runtime/regexp.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
@@ -75,7 +76,9 @@ Value prototypeOf(Value obj) {
 // the rest of the operation from it?
 bool ordinaryLink(Value link) {
     const uint16_t kind = link.asObject<HeapObjectHeader>()->flags;
-    return HeapKind::shapeNamesPrototype(kind) && kind != TypedArrayHeader::kFlags && !nonEmptyStringWrapper(link);
+    // A RegExp's `lastIndex` is in its header.
+    return HeapKind::shapeNamesPrototype(kind) && kind != TypedArrayHeader::kFlags && kind != RegExpHeader::kFlags &&
+           !nonEmptyStringWrapper(link);
 }
 
 }  // namespace

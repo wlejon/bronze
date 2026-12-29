@@ -243,9 +243,11 @@ bool validateWaitable(const char* method, Rooted<Value>& view, Value indexVal, V
         syncGrowableSharedLength(buf, buf->externalPtrBits);
         ta = view.get().asObject<TypedArrayHeader>();
     }
+    if (!typed_array_internal::requireTypedArray(view.get(), method, "Atomics.")) return false;
+    const uint32_t length = ta->length;  // before the index is converted
     Rooted<Value> indexRoot{indexVal};
     if (!typed_array_internal::toIndex(indexRoot.get(), "index", 1, out.index)) return false;
-    if (out.index >= view.get().asObject<TypedArrayHeader>()->length) {
+    if (out.index >= length) {
         rtThrowRangeError("Invalid atomic access index");
         return false;
     }

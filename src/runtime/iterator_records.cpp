@@ -206,10 +206,13 @@ Value iteratorMethodOf(Value v) {
 
 bool pristineBuiltinIterator(Value v, IteratorProto kind, bronze_fn_code nextCode) {
     if (!rtIsIteratorObject(v, kind)) return false;
+    // Its own `next`, or the prototype's, which the kind just said it has.
     auto* obj = v.asObject<ObjectHeader>();
     PropertyInfo info;
-    if (!obj->shape || !obj->shape->lookupProperty(PropertyKey::forString(keyNext()), info)) {
-        return false;
+    if (!obj->shape) return false;
+    if (!obj->shape->lookupProperty(PropertyKey::forString(keyNext()), info)) {
+        obj = rtIteratorPrototype(kind).asObject<ObjectHeader>();
+        if (!obj->shape->lookupProperty(PropertyKey::forString(keyNext()), info)) return false;
     }
     if (info.accessor) return false;
     const Value next = obj->getSlot(info.slot);
@@ -229,11 +232,9 @@ void openProtocolFromMethod(Rooted<Value>& recRoot, Rooted<Value>& srcRoot,
         rtThrowTypeError("the result of Symbol.iterator is not an object");
         return;
     }
+    // 7.4.4: whatever `next` holds, which the first step's call may find is no
+    // function.
     Rooted<Value> next{namedProp(iter.get(), keyNext())};
-    if (!isCallable(next.get())) {
-        rtThrowTypeError("the iterator has no `next` method");
-        return;
-    }
     auto* rec = recRoot.get().asObject<IterRecordHeader>();
     rec->kind = Value::fromDouble(static_cast<double>(IterRecordHeader::Protocol));
     rec->target = iter.get();
@@ -463,7 +464,7 @@ Value rtOpenIterator(Value source, bool named) {
                     return rtGetIteratorFromMethod(srcRoot, method);
                 }
                 if (pristineBuiltinIterator(source, IteratorProto::Map, rtMapIteratorNextCode()) ||
-                    pristineBuiltinIterator(source, IteratorProto::Set, rtMapIteratorNextCode())) {
+                    pristineBuiltinIterator(source, IteratorProto::Set, rtSetIteratorNextCode())) {
                     kind = IterRecordHeader::MapIterator;
                 } else if (pristineBuiltinIterator(source, IteratorProto::Array,
                                                    rtArrayIteratorNextCode())) {
@@ -636,6 +637,7 @@ bool bronze_iter_step(uint64_t recBits) {
     Value thrown;
     const bool threw = rtTryCatch(
         [&] {
+            if (!isCallable(nextFn.get())) rtThrowTypeError("the iterator has no `next` method");
             result.set(callMethod(nextFn, iterObj));
             if (!result.get().isObject()) {
                 rtThrowTypeError("the iterator result is not an object");
@@ -707,7 +709,11 @@ void bronze_iter_close(uint64_t recBits, bool suppress) {
         return;
     }
     Rooted<Value> ret{namedProp(iterObj.get(), keyReturn())};
-    if (!isCallable(ret.get())) return;
+    if (ret.get().isUndefined() || ret.get().isNull()) return;
+    if (!isCallable(ret.get())) {
+        rtThrowTypeError("iterator return property is not callable");
+        return;
+    }
     Rooted<Value> result{callMethod(ret, iterObj)};
     if (!result.get().isObject()) {
         rtThrowTypeError("iterator return() result is not an object");

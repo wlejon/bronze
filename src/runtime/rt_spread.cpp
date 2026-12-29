@@ -70,10 +70,6 @@ void appendTo(Rooted<Value>& arrRoot, Rooted<Value>& val) {
 // one loud answer covers both modes and names the gap, which is the house rule
 // applied to the alternative: a silent `undefined`, which is what a program
 // feature-detecting `callee` used to read.
-uint64_t argumentsCalleePill(uint64_t, uint64_t, uint32_t, const uint64_t*) {
-    return rtThrowTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them").rawBits();
-}
-
 // The other half of the same gap, and the reason it is a second pill rather
 // than an `undefined`.
 //
@@ -112,11 +108,10 @@ StringHeader* calleeKey() {
 void installArgumentsCallee(Rooted<Value>& args, Value calleeVal, bool strict) {
     Rooted<Value> key{Value::fromString(calleeKey())};
     if (strict || !rtIsCallableValue(calleeVal)) {
-        auto* code = strict ? &argumentsCalleePill : &argumentsCalleeCapturedPill;
-        // 10.2.4.1: %ThrowTypeError% has `name` "" and `length` 0.
-        Rooted<Value> pill{rtNativeFunction(reinterpret_cast<bronze_fn_code>(code), 0, "", 0)};
+        Rooted<Value> pill{strict ? rtThrowTypeErrorFunction()
+                                  : rtNativeFunction(argumentsCalleeCapturedPill, 0, "", 0)};
         ObjectHeader::defineAccessor(rtHeap(), rtArena(), args, key, pill, pill,
-                                     /*enumerable=*/false);
+                                     /*enumerable=*/false, /*configurable=*/!strict);
     } else {
         Rooted<Value> val{calleeVal};
         args.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), key, val, nullptr,

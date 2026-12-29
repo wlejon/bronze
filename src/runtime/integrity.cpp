@@ -351,7 +351,7 @@ bool testIntegrity(Value receiver, bool frozen) {
     // respect: non-configurable from birth and writable until `freeze`, so
     // it alone decides the frozen answer and never affects the sealed one.
     if (frozen && receiver.asObject<HeapObjectHeader>()->flags == RegExpHeader::kFlags &&
-        d->level != IntegrityLevel::Frozen) {
+        d->level != IntegrityLevel::Frozen && !d->array_length_fixed) {
         return false;
     }
 

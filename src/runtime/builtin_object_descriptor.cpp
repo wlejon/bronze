@@ -498,14 +498,14 @@ uint64_t rtObjectGetOwnPropertyDescriptor(uint64_t, uint64_t, uint32_t argc,
             break;
         }
         case ObjectOwnKeys::RegExp: {
-            // 22.2.3.2: `lastIndex` is { value, writable: true (until frozen),
+            // 22.2.3.2: `lastIndex` is { value, writable: true (until defined otherwise),
             // enumerable: false, configurable: false }, held in the header;
             // any other key is the ordinary walk below over the shape.
             if (!args[1].isSymbol()) {
                 const std::string key = rtObjectKeyTextOf(args[1]);
                 if (key == "lastIndex") {
                     Rooted<Value> value{rtRegExpLastIndexValue(args[0])};
-                    const bool writable = rtIntegrityLevel(args[0]) != IntegrityLevel::Frozen;
+                    const bool writable = rtRegExpLastIndexWritable(args[0]);
                     Rooted<Value> out{Value(bronze_create_object())};
                     putField(out, "value", value);
                     Rooted<Value> w{Value::fromBool(writable)};
@@ -570,13 +570,22 @@ uint64_t rtObjectGetOwnPropertyDescriptors(uint64_t, uint64_t, uint32_t argc,
     // ALL own keys, not just the enumerable ones (20.1.2.9 step 2 is
     // OwnPropertyKeys), which is where this differs from `Object.keys`.
     const uint64_t ownCall[1] = {self.get().rawBits()};
-    Rooted<Value> names{Value(rtObjectGetOwnPropertyNames(0, 0, 1, ownCall))};
-    const uint32_t count = names.get().asObject<ArrayHeader>()->length;
-    for (uint32_t i = 0; i < count; ++i) {
-        Rooted<Value> key{names.get().asObject<ArrayHeader>()->getElem(i)};
-        const uint64_t call[2] = {self.get().rawBits(), key.get().rawBits()};
-        Rooted<Value> desc{Value(rtObjectGetOwnPropertyDescriptor(0, 0, 2, call))};
-        putField(out, key, desc);
+    Rooted<Value> names{Value::fromUndefined()};
+    const auto describeAll = [&] {
+        const uint32_t count = names.get().asObject<ArrayHeader>()->length;
+        for (uint32_t i = 0; i < count; ++i) {
+            Rooted<Value> key{names.get().asObject<ArrayHeader>()->getElem(i)};
+            const uint64_t call[2] = {self.get().rawBits(), key.get().rawBits()};
+            Rooted<Value> desc{Value(rtObjectGetOwnPropertyDescriptor(0, 0, 2, call))};
+            if (!desc.get().isUndefined()) putField(out, key, desc);
+        }
+    };
+    if (self.get().isObject()) {
+        names.set(rtReflectOwnKeys(self));
+        describeAll();
+    } else {
+        names.set(Value(rtObjectGetOwnPropertyNames(0, 0, 1, ownCall)));
+        describeAll();
     }
     return out.get().rawBits();
 }

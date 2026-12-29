@@ -697,6 +697,30 @@ uint64_t arrayWith(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
     return out.get().rawBits();
 }
 
+// 23.1.3.32 Array.prototype.toLocaleString: each element's own
+// `toLocaleString`, joined with the list separator, which is a comma.
+uint64_t rtArrayToLocaleStringBuiltin(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    Rooted<Value> self{toObject(Value(thisBits), "toLocaleString")};
+    if (self.get().isUndefined()) return Value::fromUndefined().rawBits();
+    const uint64_t len = anyLengthOf(self);
+    Rooted<Value> key{rtMakeString("toLocaleString")};
+    JoinBuffer result;
+    for (uint64_t i = 0; i < len; ++i) {
+        if (i > 0) result.appendComma();
+        Rooted<Value> elem{rtArrayLikeGetElement(self, i)};
+        if (elem.get().isNull() || elem.get().isUndefined()) continue;
+        Rooted<Value> method{Value(bronze_elem_get(elem.get().rawBits(), key.get().rawBits()))};
+        if (!isCallable(method.get())) {
+            return rtThrowTypeError("toLocaleString is not a function").rawBits();
+        }
+        Rooted<Value> said{
+            Value(bronze_dynamic_call(method.get().rawBits(), elem.get().rawBits(), 0, nullptr))};
+        Rooted<Value> text{rtValueToString(said.get())};
+        result.append(text.get().asString<StringHeader>());
+    }
+    return result.finish().rawBits();
+}
+
 uint64_t rtArrayToStringBuiltin(uint64_t, uint64_t thisBits, uint32_t argc,
                                 const uint64_t* argv) {
     RootedArgs args(argc, argv);
@@ -706,7 +730,7 @@ uint64_t rtArrayToStringBuiltin(uint64_t, uint64_t thisBits, uint32_t argc,
     }
     Rooted<Value> joinKey{rtMakeString("join")};
     Value joinMethod = Value::fromUndefined();
-    if (isArray(self.get())) {
+    if (isArray(self.get()) && self.get().asObject<ArrayHeader>()->isBare()) {
         joinMethod = rtNativeFunction(arrayJoin, 0, "join", 1);
     } else if (self.get().isObject()) {
         // 23.1.3.36 step 2 is Get(array, "join") — for a typed array that is

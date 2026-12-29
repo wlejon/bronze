@@ -59,7 +59,10 @@ struct ProxyHeader {
 namespace runtime {
 
 // 28.2.1.1 Proxy(target, handler).
+// `Proxy` called without `new`, a TypeError, and the construction itself.
 uint64_t rtProxyConstructor(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv);
+bool rtIsProxyConstructor(Value v);
+uint64_t rtConstructProxy(uint32_t argc, const uint64_t* argv);
 
 // 28.2.2.1 Proxy.revocable(target, handler): `{ proxy, revoke }`.
 uint64_t rtProxyRevocable(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv);

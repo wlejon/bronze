@@ -141,6 +141,7 @@ void ensureKind(uint32_t slot) {
                                                      : dynamicFunctionRefusal<kAsyncGenerator>,
                                         1, name, 1)};
     ctor.get().asObject<FunctionHeader>()->prototype = proto.get();
+    ctor.get().asObject<FunctionHeader>()->parent = rtFunctionConstructorObject();
     // 27.3.2.2: the `prototype` of each of these is non-writable and
     // non-configurable, unlike an ordinary function's.
     ctor.get().asObject<FunctionHeader>()->prototype_readonly = true;

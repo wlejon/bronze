@@ -157,13 +157,21 @@ uint64_t bronze_private_get(uint64_t tableBits, uint64_t objBits, uint32_t nameK
 // it once per private element while initializing the instance, and the class
 // evaluation runs it for the static ones on the constructor itself.
 //
-// A duplicate add cannot happen — 6.2.12.4's "already present" step is an
-// error the early rules make unreachable — so the update MapHeader::set would
-// perform for a repeated key is not a path a program can reach.
+// A second add to one object — a base constructor that answers an object the
+// class has already initialised — is a TypeError.
 void bronze_private_add(uint64_t tableBits, uint64_t objBits, uint64_t valueBits) {
     const Value rawTable(tableBits);
     const Value rawObj(objBits);
     const Value rawVal(valueBits);
+    if (isPrivateTable(rawTable) && rawObj.isObject()) {
+        bool found = false;
+        Value ignored;
+        if (map_probe::probeValue<true>(rtHeap(), rawTable.asObject<MapHeader>(), rawObj, found, ignored) &&
+            found) {
+            rtThrowTypeError("Cannot initialize a private element twice on the same object");
+            return;
+        }
+    }
     if (isPrivateTable(rawTable) && rawObj.isObject() &&
         map_probe::setFast<true>(rtHeap(), rawTable.asObject<MapHeader>(), rawObj, rawVal)) {
         return;
@@ -175,6 +183,10 @@ void bronze_private_add(uint64_t tableBits, uint64_t objBits, uint64_t valueBits
         fatal("internal: private.add on a receiver that is not an object");
     }
     Rooted<Value> val{rawVal};
+    if (tableHas(table, obj)) {
+        rtThrowTypeError("Cannot initialize a private element twice on the same object");
+        return;
+    }
     MapHeader::setAfterFastMiss(rtHeap(), table, obj, val);
 }
 

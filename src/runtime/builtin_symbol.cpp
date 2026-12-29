@@ -244,6 +244,10 @@ void ensureSymbolPrototype() {
 
 }  // namespace
 
+bool rtIsSymbolConstructor(Value v) {
+    return g_symbolFunction.isObject() && v.rawBits() == g_symbolFunction.rawBits();
+}
+
 Value rtSymbolFunction() {
     if (g_symbolFunction.isObject()) return g_symbolFunction;
     // 20.4.1: `Symbol` has length 0 — its one parameter is optional.

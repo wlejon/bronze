@@ -31,6 +31,7 @@ namespace {
 // block or a labelled statement gives what its statements gave; a
 // declaration, an empty block and a finally clause give nothing.
 bool isCompound(const ast::Stmt* s) {
+    if (const auto* b = ast::exactAs<const ast::BlockStmt*>(s)) return b->isWith;
     return ast::exactAs<const ast::IfStmt*>(s) || ast::exactAs<const ast::WhileStmt*>(s) ||
            ast::exactAs<const ast::DoWhileStmt*>(s) || ast::exactAs<const ast::ForStmt*>(s) ||
            ast::exactAs<const ast::ForInStmt*>(s) || ast::exactAs<const ast::ForOfStmt*>(s) ||

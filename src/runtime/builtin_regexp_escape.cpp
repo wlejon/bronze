@@ -84,9 +84,8 @@ void encodeForRegExpEscape(std::string& out, uint32_t cp) {
             appendHex(out, cp, 2);
             return;
         }
-        out += "\\u{";
-        appendHex(out, cp, 1);
-        out += "}";
+        out += "\\u";
+        appendHex(out, cp, 4);
         return;
     }
     // Anything else is itself. Written back as UTF-8, which is the encoding

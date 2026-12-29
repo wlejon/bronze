@@ -14,8 +14,8 @@ null
 bb 0
 p0;q1; 0
 1
-TypeError: RegExp.prototype[Symbol.replace] called on a receiver that is not a RegExp
-TypeError: RegExp.prototype[Symbol.split] called on a receiver that is not a RegExp
+TypeError: RegExp.prototype[Symbol.replace] called on a receiver that is not an object
+TypeError: RegExp.prototype[Symbol.split] called on a receiver that is not an object
 [-1-2]
 <1>,<2>,<3>
 20

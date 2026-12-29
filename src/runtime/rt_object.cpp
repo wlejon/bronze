@@ -680,6 +680,11 @@ uint64_t bronze_construct(uint64_t fnBits, uint32_t argc, const uint64_t* argvBi
     if (rtIsBigIntConstructor(fnVal)) {
         return rtThrowTypeError("BigInt is not a constructor").rawBits();
     }
+    // 28.2.1.1: no receiver is allocated for it, a proxy having no prototype
+    // of its own.
+    if (rtIsProxyConstructor(fnVal)) return rtConstructProxy(argc, argvBits);
+    // 20.4.1.1 step 1, the same of `new Symbol()`.
+    if (rtIsSymbolConstructor(fnVal)) return rtThrowTypeError("Symbol is not a constructor").rawBits();
 
     // 10.2.2: an arrow, a method, an accessor, a generator and an async
     // function have no [[Construct]] at all, so `new` on one is a TypeError

@@ -178,7 +178,20 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
     // method reading the module record is still a function of no environment
     // of its own, which is what lets a member call reach it directly.
     const bool hasPrivate = !privateElements.empty() || hasStaticBlock;
-    const bool bindsName = !name.empty() && (hasPrivate || bindsOwnName || hasStaticInitializer);
+    //
+    // And a class whose name is ASSIGNED somewhere in the name's reach: what
+    // its body reads is the inner binding, which keeps the class and refuses
+    // an assignment. Where nothing assigns to it the two bindings hold the
+    // same value, and the methods read the outer one.
+    const bool nameAssigned = !name.empty() && !envScopes_.empty() && [&] {
+        for (size_t i = envScopes_.size(); i-- > 0;) {
+            if (!envScopes_[i].slotOf.contains(name)) continue;
+            return envScopes_[i].rebindsKnown && envScopes_[i].deeplyAssigned.contains(name);
+        }
+        return false;
+    }();
+    const bool bindsName =
+        !name.empty() && (hasPrivate || bindsOwnName || hasStaticInitializer || nameAssigned);
     const bool homeInScope = !homeSuffix.empty() && !moduleHomeSuffixes_.contains(homeSuffix);
     // The keys of its computed fields, which its constructor reads.
     std::vector<std::string> fieldKeys;
@@ -530,7 +543,7 @@ std::optional<Lowerer::Value> Lowerer::lowerClass(const std::string& name,
         // the class itself.
         if (m.isPrivate()) {
             std::optional<Value> initVal =
-                m.init ? evalStaticFieldInit(*m.init, std::string())
+                m.init ? evalStaticFieldInit(*m.init, m.name)
                        : std::optional<Value>{Value{emitConstUndefined(ilFn), il::Type::Dynamic}};
             if (!initVal) return std::nullopt;
             auto table = emitPrivateSlotRead(privateTableSlot(m.name), span, ilFn);

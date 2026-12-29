@@ -127,6 +127,9 @@ std::unique_ptr<Module> Parser::parseModule(std::string name, bool forceStrict) 
     // The Script's own Directive Prologue, read before the first statement so
     // that every early error below is decided in the mode the file asked for.
     if (prologueSelectsStrict()) strict_ = true;
+    nameRules_.callersSuper = evalCaller_.superMember;
+    nameRules_.callersSuperCall = evalCaller_.superCall;
+    nameRules_.argumentsBarred = evalCaller_.argumentsBarred;
     mod->strict = strict_;
     while (!check(TokenKind::EndOfFile) && !diags_.hasErrors()) {
         // The one position ECMA-262 16.2 allows an `import` or an `export`.
@@ -626,8 +629,8 @@ StmtPtr Parser::parseLabeled(StatementPosition position) {
     // ECMA-262 14.13.1 makes a labelled lexical declaration an early error,
     // and for a reason worth restating: the label would name a jump target
     // into the middle of a binding's initialization.
-    if (check(TokenKind::KwConst) || check(TokenKind::KwLet) || check(TokenKind::KwClass) ||
-        isUsingDeclStart() || isAwaitUsingDeclStart()) {
+    if (check(TokenKind::KwConst) || (check(TokenKind::KwLet) && !letIsName(StatementPosition::Labelled)) ||
+        check(TokenKind::KwClass) || isUsingDeclStart() || isAwaitUsingDeclStart()) {
         error("a label may not front a declaration");
         return nullptr;
     }

@@ -10,7 +10,7 @@
 //
 // `for-of` over `map.values()` never calls `next`: iterator.cpp's MapIterator
 // record kind steps the slots directly through `rtMapIteratorStep` once
-// `rtOpenIterator` has checked the object's own `next` is still the native one.
+// `rtOpenIterator` has checked the object's `next` is still the native one.
 
 #include <bit>
 
@@ -58,16 +58,17 @@ Value makePair(Rooted<Value>& a, Rooted<Value>& b) {
     return pair.get();
 }
 
-uint64_t mapIterNext(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+uint64_t collectionIterNext(uint64_t thisBits, IteratorProto kind) {
     Rooted<Value> self{Value(thisBits)};
     // 24.1.5.1 step 3: a receiver without the internal slots is a TypeError,
     // not an exhausted iterator. `rtIsIteratorObject` is how bronze asks "does
     // it have an [[IteratedMap]]" — the kind's prototype and the kind's slots —
     // and it is a memory-safety check as much as a semantic one, since the
     // reads below address fields only an object created here has.
-    if (!rtIsIteratorObject(self.get(), IteratorProto::Map) &&
-        !rtIsIteratorObject(self.get(), IteratorProto::Set)) {
-        return rtThrowTypeError("next called on an incompatible receiver").rawBits();
+    if (!rtIsIteratorObject(self.get(), kind)) {
+        return rtThrowTypeError(kind == IteratorProto::Map ? "Map Iterator next called on an incompatible receiver"
+                                                           : "Set Iterator next called on an incompatible receiver")
+            .rawBits();
     }
     Value out = Value::fromUndefined();
     const bool more = rtMapIteratorStep(self, out);
@@ -75,31 +76,21 @@ uint64_t mapIterNext(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     return rtCreateIterResult(produced, !more).rawBits();
 }
 
+uint64_t mapIterNext(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    return collectionIterNext(thisBits, IteratorProto::Map);
+}
+
+uint64_t setIterNext(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
+    return collectionIterNext(thisBits, IteratorProto::Set);
+}
+
 }  // namespace
 
 Value rtMakeMapIterator(Rooted<Value>& map, uint32_t kind) {
-    // `next` is an OWN property of the iterator rather than a member of
-    // %MapIteratorPrototype% — the divergence cases/collection_internal_slots.js
-    // records for every iterator kind, and the arrangement the array and
-    // string iterators share. The `[Symbol.iterator]` self-hook is INHERITED
-    // from %IteratorPrototype% (27.1.2.1), so the object has no own
-    // symbol-keyed property at all.
-    static thread_local Value s_mapIterNextFn = Value::fromUndefined();
-    static thread_local Value s_keyNext = Value::fromUndefined();
-    if (s_mapIterNextFn.isUndefined()) {
-        s_mapIterNextFn = rtNativeFunction(mapIterNext, 0, "next", 0);
-        rtHeap().add_permanent_root(&s_mapIterNextFn);
-        s_keyNext = rtMakeString("next");
-        rtHeap().add_permanent_root(&s_keyNext);
-    }
+    // `next` and the `[Symbol.iterator]` self-hook are inherited
+    // (24.1.5.2, 27.1.2.1), so the object has no own property at all.
     const bool set = rtIsSetKind(map.get());
     Rooted<Value> it{rtNewIteratorObject(set ? IteratorProto::Set : IteratorProto::Map)};
-    Rooted<Value> nextFn{s_mapIterNextFn};
-    Rooted<Value> nk{s_keyNext};
-    it.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), nk, nextFn);
-    // Written AFTER the property above, which is the only thing here that can
-    // allocate: `writeSlot` re-derives the object from its root, so the order
-    // is not load-bearing, but reading it in this order is.
     writeSlot(it, MapIteratorSlot::IteratedMap, map.get());
     writeSlot(it, MapIteratorSlot::NextIndex, Value::fromDouble(0.0));
     writeSlot(it, MapIteratorSlot::Kind, Value::fromDouble(static_cast<double>(kind)));
@@ -108,8 +99,8 @@ Value rtMakeMapIterator(Rooted<Value>& map, uint32_t kind) {
 
 // 24.1.5.1 %MapIteratorPrototype%.next steps 4-12, without the result object.
 // `for-of` over `map.values()` steps through here (iterator.cpp's MapIterator
-// kind) after `rtOpenIterator` has checked the object's own `next` is still
-// `mapIterNext`, so the brand check is the caller's; a foreign receiver never
+// kind) after `rtOpenIterator` has checked the object's `next` is still
+// the native one, so the brand check is the caller's; a foreign receiver never
 // arrives.
 bool rtMapIteratorStep(Rooted<Value>& self, Value& produced) {
     auto* selfObj = self.get().asObject<ObjectHeader>();
@@ -148,5 +139,6 @@ bool rtMapIteratorStep(Rooted<Value>& self, Value& produced) {
 }
 
 bronze_fn_code rtMapIteratorNextCode() { return mapIterNext; }
+bronze_fn_code rtSetIteratorNextCode() { return setIterNext; }
 
 }  // namespace bronze::runtime

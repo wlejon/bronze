@@ -371,7 +371,7 @@ void bronze_elem_set(uint64_t objBits, uint64_t idxBits, uint64_t valBits, bool 
         // the shape, as `bronze_prop_set` says of `re.lastIndex = n`.
         if (objRoot.get().asObject<HeapObjectHeader>()->flags == HeapKind::RegExp &&
             key.get().asString<StringHeader>()->equalsASCII("lastIndex")) {
-            if (rtIntegrityLevel(objRoot.get()) == IntegrityLevel::Frozen) {
+            if (!rtRegExpLastIndexWritable(objRoot.get())) {
                 rtReportSetRefusal(SetRefusal::NotWritable, strict, "lastIndex");
                 return;
             }

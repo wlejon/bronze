@@ -386,11 +386,14 @@ uint64_t objectProtoHasOwnProperty(uint64_t, uint64_t thisBits, uint32_t argc,
     if (plainOwnLookup(thisBits, argc, argv, hit, hitInfo)) return Value::fromBool(hit).rawBits();
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
+    // 20.1.3.2: the key's conversion, which can run code, is the first step.
+    Rooted<Value> key{args[0]};
+    key.set(rtToPropertyKey(key));
     if (!requireNonNullish(self.get(), "hasOwnProperty")) {
         return Value::fromUndefined().rawBits();
     }
     OwnPropertyDetail found;
-    return Value::fromBool(ownProperty(self, args[0], found)).rawBits();
+    return Value::fromBool(ownProperty(self, key.get(), found)).rawBits();
 }
 
 // 20.1.3.4. Own AND enumerable — a name that is only inherited answers false
@@ -434,12 +437,11 @@ uint64_t objectProtoIsPrototypeOf(uint64_t, uint64_t thisBits, uint32_t argc,
                                   const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
+    if (!args[0].isObject()) return Value::fromBool(false).rawBits();
     if (!requireNonNullish(self.get(), "isPrototypeOf")) {
         return Value::fromUndefined().rawBits();
     }
-    if (!args[0].isObject() || !self.get().isObject()) {
-        return Value::fromBool(false).rawBits();
-    }
+    if (!self.get().isObject()) return Value::fromBool(false).rawBits();
     // Before any raw pointer is taken: the first call builds the intrinsic.
     const uint64_t objectProto = rtObjectPrototype().rawBits();
     const uint64_t target = self.get().rawBits();
@@ -683,7 +685,8 @@ uint64_t objectProtoSetProto(uint64_t, uint64_t thisBits, uint32_t argc, const u
     // what keeps `a.__proto__ = Array.prototype` and
     // `Object.setPrototypeOf(a, Array.prototype)` from disagreeing.
     const uint64_t args[2] = {self.get().rawBits(), protoVal.rawBits()};
-    return objectSetPrototypeOf(0, 0, 2, args);
+    objectSetPrototypeOf(0, 0, 2, args);
+    return BRONZE_ABI_UNDEFINED_BITS;
 }
 
 namespace {

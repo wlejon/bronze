@@ -140,6 +140,7 @@ public:
     IntegrityLevel level{IntegrityLevel::Open};
     // An array's `length` defined non-writable while the array itself stays
     // open (10.4.2.4): what rtArrayLengthWritable asks beside the level.
+    // (Also a RegExp's `lastIndex`, held in its header the same way.)
     bool array_length_fixed{false};
 
     // Frozen by lockdown (runtime/lockdown.h) rather than by a program: one of

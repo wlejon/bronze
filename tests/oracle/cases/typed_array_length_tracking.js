@@ -138,7 +138,7 @@ var dv = new DataView(dab, 4);
 console.log(dv.byteLength);        // 4
 dab.resize(2);
 console.log(kind(function(){ return dv.byteLength; }),
-            kind(function(){ return dv.getUint8(0); }));  // TypeError TypeError
+            kind(function(){ return dv.getUint8(0); }));  // ok:0 TypeError
 dab.resize(16);
 console.log(dv.byteLength);        // 12
 dv.setUint8(11, 5);

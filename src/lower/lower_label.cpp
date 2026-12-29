@@ -25,6 +25,24 @@
 
 namespace bronze::lower {
 
+namespace {
+
+// A loop or a switch can stand behind several labels, `a: b: for (;;)`, and
+// each of them names it (14.13.4 LabelledEvaluation's labelSet): its jump
+// target's label is all of them, one to a line.
+bool labelsInclude(const std::string& labels, const std::string& label) {
+    size_t at = 0;
+    for (;;) {
+        const size_t end = labels.find('\n', at);
+        const size_t length = (end == std::string::npos ? labels.size() : end) - at;
+        if (length == label.size() && labels.compare(at, length, label) == 0) return true;
+        if (end == std::string::npos) return false;
+        at = end + 1;
+    }
+}
+
+}  // namespace
+
 std::string Lowerer::takePendingLabel() {
     std::string label;
     label.swap(pendingLabel_);
@@ -48,7 +66,7 @@ const Lowerer::JumpTarget* Lowerer::findJumpTarget(const std::string& label, boo
     }
     for (size_t i = jumpStack_.size(); i-- > 0;) {
         const JumpTarget& t = jumpStack_[i];
-        if (t.label != label) continue;
+        if (!labelsInclude(t.label, label)) continue;
         if (forContinue && t.kind != JumpKind::Loop) {
             // ECMA-262 14.9.1 makes this an early error, and it is worth
             // naming rather than treating as "jump to the end": a `continue`
@@ -112,15 +130,18 @@ bool Lowerer::lowerLabeledStmt(const ast::LabeledStmt* labeled, il::Function& il
     // A loop or a switch already builds an exit block and pushes a jump
     // target; handing it the label is the whole of labelling it. Anything
     // else needs an exit block of its own.
-    const bool ownsTarget = ast::exactAs<const ast::WhileStmt*>(labeled->body.get()) ||
-                            ast::exactAs<const ast::DoWhileStmt*>(labeled->body.get()) ||
-                            ast::exactAs<const ast::ForStmt*>(labeled->body.get()) ||
-                            ast::exactAs<const ast::ForOfStmt*>(labeled->body.get()) ||
-                            ast::exactAs<const ast::ForInStmt*>(labeled->body.get()) ||
-                            ast::exactAs<const ast::SwitchStmt*>(labeled->body.get());
+    const ast::Stmt* target = labeled->body.get();
+    while (const auto* inner = ast::exactAs<const ast::LabeledStmt*>(target)) target = inner->body.get();
+    const bool ownsTarget = ast::exactAs<const ast::WhileStmt*>(target) ||
+                            ast::exactAs<const ast::DoWhileStmt*>(target) ||
+                            ast::exactAs<const ast::ForStmt*>(target) ||
+                            ast::exactAs<const ast::ForOfStmt*>(target) ||
+                            ast::exactAs<const ast::ForInStmt*>(target) ||
+                            ast::exactAs<const ast::SwitchStmt*>(target);
     bool ok = false;
     if (ownsTarget) {
-        pendingLabel_ = labeled->label;
+        if (!pendingLabel_.empty()) pendingLabel_ += '\n';
+        pendingLabel_ += labeled->label;
         ok = lowerStmt(*labeled->body, ilFn);
         // A statement that did not claim the label is a drift between this
         // list and the statements that call takePendingLabel().

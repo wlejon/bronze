@@ -567,6 +567,8 @@ inline constexpr uint32_t kNoTypedArrayIndex = 0xFFFFFFFFu;
 // the SAME function object — an identity the code-pointer intern table gives
 // for free.
 uint64_t rtArraySortBuiltin(uint64_t env, uint64_t thisBits, uint32_t argc, const uint64_t* argv);
+uint64_t rtArrayToLocaleStringBuiltin(uint64_t env, uint64_t thisBits, uint32_t argc,
+                                      const uint64_t* argv);
 uint64_t rtArrayToStringBuiltin(uint64_t env, uint64_t thisBits, uint32_t argc,
                                 const uint64_t* argv);
 uint64_t rtArrayValuesBuiltin(uint64_t env, uint64_t thisBits, uint32_t argc,
@@ -637,6 +639,9 @@ bool rtBoundFunctionState(Value fn, Value& target, Value& boundThis, Value& boun
 
 // `Function` and `Function.prototype` (builtin_function.cpp).
 Value rtFunctionConstructorObject();
+// %ThrowTypeError% (10.2.4.1): the one function behind `Function.prototype`'s
+// `caller` and `arguments` and a strict `arguments.callee`.
+Value rtThrowTypeErrorFunction();
 Value rtFunctionPrototypeObject();
 Value rtFunctionPrototypeIfBuilt();
 bool rtIsFunctionConstructor(Value fn);

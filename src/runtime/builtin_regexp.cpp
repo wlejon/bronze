@@ -135,33 +135,36 @@ uint64_t regexpConstructor(uint64_t, uint64_t thisBits, uint32_t argc, const uin
     Rooted<Value> pattern{args[0]};
     Rooted<Value> flagsArg{args[1]};
     const bool constructing = rtIsNativeConstructReceiver(receiver.get()) && isRegExp(receiver.get());
-    const bool patternIsRegExp = isInitializedRegExp(pattern.get());
-
-    // Step 2: a plain call with a RegExp whose `constructor` is this very
-    // function, and no flags, answers the pattern unchanged.
+    // Steps 1-2: IsRegExp first, and a plain call with a pattern whose
+    // `constructor` is this very function, and no flags, answers the pattern.
+    const bool patternIsRegExp = rtIsRegExpLike(pattern);
     if (!constructing && patternIsRegExp && flagsArg.get().isUndefined()) {
         Rooted<Value> ctorKey{rtMakeString("constructor")};
         const Value ctor = Value(bronze_elem_get(pattern.get().rawBits(), ctorKey.get().rawBits()));
         if (ctor.rawBits() == g_regexp.ctor.rawBits()) return pattern.get().rawBits();
     }
 
-    // Steps 4-6: the source and the flags, from a RegExp's slots or from the
-    // arguments. 22.2.4.1 step 5's absent pattern is the EMPTY pattern, not
-    // the string "undefined"; what the empty pattern's source reads as is
-    // rtInitializeRegExp's.
-    Rooted<Value> source;
-    std::string flagsText;
-    if (patternIsRegExp) {
+    // Steps 4-6: the source and the flags: a RegExp's slots, what a regexp-like
+    // object says, or the arguments.
+    Rooted<Value> source{pattern.get()};
+    Rooted<Value> flags{flagsArg.get()};
+    if (isInitializedRegExp(pattern.get())) {
         source.set(pattern.get().asObject<RegExpHeader>()->source);
-        if (flagsArg.get().isUndefined()) {
-            flagsText = rtUtf8Chars(
-                pattern.get().asObject<RegExpHeader>()->flagsText.asString<StringHeader>());
+        if (flags.get().isUndefined()) flags.set(pattern.get().asObject<RegExpHeader>()->flagsText);
+    } else if (patternIsRegExp) {
+        Rooted<Value> sourceKey{rtMakeString("source")};
+        source.set(Value(bronze_elem_get(pattern.get().rawBits(), sourceKey.get().rawBits())));
+        if (flags.get().isUndefined()) {
+            Rooted<Value> flagsKey{rtMakeString("flags")};
+            flags.set(Value(bronze_elem_get(pattern.get().rawBits(), flagsKey.get().rawBits())));
         }
-    } else {
-        source.set(pattern.get().isUndefined() ? rtMakeString("") : rtValueToString(pattern.get()));
     }
-    if (!flagsArg.get().isUndefined()) {
-        flagsText = rtUtf8Chars(rtValueToString(flagsArg.get()).asString<StringHeader>());
+    // 22.2.3.3: an absent pattern is the EMPTY pattern, not "undefined"; what
+    // its source reads as is rtInitializeRegExp's.
+    source.set(source.get().isUndefined() ? rtMakeString("") : rtValueToString(source.get()));
+    std::string flagsText;
+    if (!flags.get().isUndefined()) {
+        flagsText = rtUtf8Chars(rtValueToString(flags.get()).asString<StringHeader>());
     }
 
     if (constructing) {
@@ -344,6 +347,18 @@ bool rtRegExpChainPristine(const RegExpHeader* re) noexcept {
     if (re->object.shape != g_regexp.instanceShape) return false;
     if (!g_regexp.protoHardened) g_regexp.protoHardened = rtIsHardened(g_regexp.proto);
     return g_regexp.protoHardened;
+}
+
+// A RegExp with its chain as built is answered with no property read: its
+// `[Symbol.match]` is the prototype's, a function. An own or subclass
+// `[Symbol.match] = false` opts any object out.
+bool rtIsRegExpLike(Rooted<Value>& v) {
+    if (!v.get().isObject()) return false;
+    if (isRegExp(v.get()) && rtRegExpChainPristine(v.get().asObject<RegExpHeader>())) return true;
+    Rooted<Value> key{Value::fromSymbol(rtSymbolMatch())};
+    const Value matcher(bronze_elem_get(v.get().rawBits(), key.get().rawBits()));
+    if (!matcher.isUndefined()) return bronze_truthy(matcher.rawBits());
+    return isInitializedRegExp(v.get());
 }
 
 std::string rtRegExpText(Value re) {

@@ -491,8 +491,8 @@ size_t lastIndexOf(Rooted<Value>& re, bool& ok) {
 // v, true), a TypeError when the property is not writable — which a frozen
 // RegExp's is not.
 bool storeLastIndex(Rooted<Value>& re, double value) {
-    if (rtIntegrityLevel(re.get()) == IntegrityLevel::Frozen) {
-        rtThrowTypeError("Cannot assign to read only property 'lastIndex' of a frozen RegExp");
+    if (!rtRegExpLastIndexWritable(re.get())) {
+        rtThrowTypeError("Cannot assign to read only property 'lastIndex' of a RegExp");
         return false;
     }
     re.get().asObject<RegExpHeader>()->lastIndex = Value::fromDouble(value);
@@ -651,8 +651,8 @@ bool rtIsRegExp(Value v) {
 namespace {
 
 // 22.2.7.2 steps 4-12 for an initialised RegExp: its program and where the
-// match starts. A pattern with neither `g` nor `y` ignores `lastIndex`
-// entirely (step 6), which is what makes `/a/.exec(s)` idempotent and
+// match starts. A pattern with neither `g` nor `y` converts `lastIndex`
+// (step 4) and does not use it (step 8), which is what makes `/a/.exec(s)` idempotent and
 // `/a/g.exec(s)` a cursor. A `lastIndex` holding a number converts without
 // running anything, so the program is read once; any other value goes
 // through ToLength, which can run user code (an object's `valueOf`) that may
@@ -664,15 +664,17 @@ const regex::Pattern& patternAndStart(Rooted<Value>& re, size_t& from) {
     const regex::Pattern& pattern = programOf(re.get());
     from = 0;
     const regex::Flags& f = regex::patternFlags(pattern);
-    if (!f.global && !f.sticky) return pattern;
+    const bool cursor = f.global || f.sticky;
+    bool ok = true;
     if (re.get().asObject<RegExpHeader>()->lastIndex.isNumber()) {
-        bool ok = true;
-        from = lastIndexOf(re, ok);
+        if (cursor) from = lastIndexOf(re, ok);
         return pattern;
     }
-    bool ok = true;
-    from = lastIndexOf(re, ok);
-    return programOf(re.get());
+    const size_t at = lastIndexOf(re, ok);
+    const regex::Pattern& now = programOf(re.get());
+    const regex::Flags& flags = regex::patternFlags(now);
+    if (flags.global || flags.sticky) from = at;
+    return now;
 }
 
 // The match itself, on the input's UTF-16 units: a Latin-1 string is widened
@@ -681,6 +683,12 @@ regex::ExecStatus runMatch(const regex::Pattern& pattern, Value inputStr, size_t
                            regex::MatchResult& result, std::string& error, bool extractCaptures) {
     ScopedRegexUnits input(inputStr.asString<StringHeader>());
     if (from > input.size()) return regex::ExecStatus::NoMatch;
+    // 22.2.7.2 steps 9-11: under `u` the input is a list of code points, and an
+    // index into the middle of a surrogate pair is the pair's.
+    if (from > 0 && from < input.size() && regex::patternFlags(pattern).unicodeMode()) {
+        const auto view = input.view();
+        if ((view[from] & 0xFC00) == 0xDC00 && (view[from - 1] & 0xFC00) == 0xD800) --from;
+    }
     return regex::patternFlags(pattern).sticky
                ? regex::matchAt(pattern, input.view(), from, result, error, extractCaptures)
                : regex::search(pattern, input.view(), from, result, error, extractCaptures);
@@ -750,6 +758,10 @@ Value rtRegExpBuildMatchArray(const regex::Pattern& pattern, Rooted<Value>& inpu
                               const regex::MatchResult& match) {
     return buildMatchArray(pattern, inputStr, match);
 }
+
+bool rtRegExpLastIndexWritable(Value re) { return rtArrayLengthWritable(re); }
+
+void rtRegExpFixLastIndex(Rooted<Value>& re) { rtArrayFixLength(re); }
 
 bool rtRegExpSetLastIndex(Rooted<Value>& re, double value) { return storeLastIndex(re, value); }
 

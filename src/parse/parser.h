@@ -10,6 +10,7 @@
 #include "ast/ast.h"
 #include "ast/clone.h"
 #include "lex/token.h"
+#include "parse/eval_code.h"
 #include "parse/source_options.h"
 #include "support/diagnostics.h"
 #include "support/source.h"
@@ -88,6 +89,7 @@ public:
     // The file is the text of an `eval` (ast::Module::evalCode).
     Parser& setEvalCode(std::optional<std::string> scope) {
         evalCode_ = std::move(scope);
+        if (evalCode_) evalCaller_ = with_scope::readCaller(*evalCode_);
         return *this;
     }
 
@@ -227,6 +229,9 @@ private:
     bool classicScript_ = false;
     bool scriptGoal_ = false;
     std::optional<std::string> evalCode_;
+    with_scope::Caller evalCaller_;
+    // For a call of `eval` by its name under the cursor.
+    std::shared_ptr<const ast::EvalSite> evalSite();
     // Async state, the shape of the generator flag above: `await` is not a
     // reserved word — it is contextual, and only inside an async function
     // BODY — so this one flag decides whether the identifier spelled `await`
@@ -245,6 +250,9 @@ private:
         bool superCallAllowed = false;
         bool returnBarred = false;  // a static block itself, not a function in it
         bool hasNewTarget = false;
+        // The `super` of the caller of eval code, in no function of the text.
+        bool callersSuper = false;
+        bool callersSuperCall = false;
     };
     NameRules nameRules_;
     // Module code, where `await` is a reserved word throughout (12.7.2).
@@ -546,6 +554,7 @@ private:
     // position: the left operand of `in`. Null on a diagnosed error.
     ast::ExprPtr parsePrivateNameOperand();
     ast::ExprPtr parseSuper();
+    ast::ExprPtr parseCallersSuper(const Token& kw);
     bool parseParams(std::vector<ast::Param>& out);
     // `get k() {}` / `set k(v) {}`, with the `get`/`set` already consumed. One
     // copy for object literals and class bodies, because the only thing that
@@ -973,6 +982,7 @@ private:
     ast::ExprPtr parseNew();
     ast::ExprPtr parseNewCore();
     ast::ExprPtr parseNewCallee();
+    bool parseTemplateLink(ast::ExprPtr& tag);
     ast::ExprPtr parsePrimary();
     // Parses "expr, expr, ..." up to and including the closing ')' (the
     // caller has already consumed the opening '('). False on error.

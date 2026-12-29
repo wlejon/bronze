@@ -199,6 +199,12 @@ constexpr uint32_t kInternalSlots[] = {
     IteratorHelperSlot::kCount,
 };
 
+// The one method of an iterator prototype that has no more than one.
+void installNext(Rooted<Value>& proto, bronze_fn_code code) {
+    const NativeMethod method[] = {{"next", code, 0, 0}};
+    rtDefineMethods(proto, method, 1);
+}
+
 Shape* iteratorObjectShape(IteratorProto kind) {
     ProtoEntry& entry = protoEntry(kind);
     if (entry.shape) return entry.shape;
@@ -223,21 +229,26 @@ Shape* iteratorObjectShape(IteratorProto kind) {
     }
     switch (kind) {
         case IteratorProto::Map:
+            installNext(proto, rtMapIteratorNextCode());
             rtDefineToStringTag(proto, "Map Iterator");
             break;
         case IteratorProto::Set:
+            installNext(proto, rtSetIteratorNextCode());
             rtDefineToStringTag(proto, "Set Iterator");
             break;
         case IteratorProto::Array:
+            installNext(proto, rtArrayIteratorNextCode());
             rtDefineToStringTag(proto, "Array Iterator");
             break;
         case IteratorProto::RegExpString:
+            installNext(proto, rtRegExpStringIteratorNextCode());
             rtDefineToStringTag(proto, "RegExp String Iterator");
             break;
         case IteratorProto::Generator:
             rtDefineToStringTag(proto, "Generator");
             break;
         case IteratorProto::String:
+            installNext(proto, rtStringIteratorNextCode());
             rtDefineToStringTag(proto, "String Iterator");
             break;
         case IteratorProto::AsyncGenerator:

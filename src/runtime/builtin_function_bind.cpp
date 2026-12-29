@@ -252,6 +252,7 @@ uint64_t rtFunctionBindBuiltin(uint64_t, uint64_t thisBits, uint32_t argc, const
                                    : target.get().asObject<FunctionHeader>()->ownsHeaderLength() ||
                                          rtOwnPropertyOf(target, lengthKey.get(), ignored);
         uint32_t length = 0;
+        double wide = 0;  // a length the header's word can not hold, or 0
         if (hasLength) {
             const Value targetLen(bronze_elem_get(target.get().rawBits(), lengthKey.get().rawBits()));
             // Step 5.b: a Number's ToIntegerOrInfinity, less the bound count,
@@ -259,9 +260,8 @@ uint64_t rtFunctionBindBuiltin(uint64_t, uint64_t thisBits, uint32_t argc, const
             if (targetLen.isNumber() && targetLen.asNumber() > 0) {
                 const double whole = std::floor(targetLen.asNumber());
                 const double left = whole - static_cast<double>(boundCount);
-                length = left > 0 ? static_cast<uint32_t>(left > 4294967295.0 ? 4294967295.0
-                                                                                : left)
-                                  : 0;
+                if (left > 4294967295.0) wide = left;
+                else if (left > 0) length = static_cast<uint32_t>(left);
             }
         }
         Rooted<Value> nameKey{rtMakeString("name")};
@@ -274,6 +274,14 @@ uint64_t rtFunctionBindBuiltin(uint64_t, uint64_t thisBits, uint32_t argc, const
         FunctionHeader* live = fnRoot.get().asObject<FunctionHeader>();
         live->name = named;
         live->length = length;
+        if (wide > 0) {
+            Rooted<Value> desc{Value(bronze_create_object())};
+            Rooted<Value> valueKey{rtMakeString("value")};
+            bronze_elem_set(desc.get().rawBits(), valueKey.get().rawBits(), Value::fromDouble(wide).rawBits(),
+                            /*strict=*/false);
+            const uint64_t define[3] = {fnRoot.get().rawBits(), lengthKey.get().rawBits(), desc.get().rawBits()};
+            rtObjectDefineProperty(0, 0, 3, define);
+        }
         return fnRoot.get().rawBits();
     }
 

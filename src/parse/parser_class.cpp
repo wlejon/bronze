@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "parse/parser.h"
+#include "parse/scope_nodes.h"
 #include "ast/ast.h"
 
 namespace bronze {
@@ -122,6 +123,11 @@ static const char* kNoScopeHint =
 bool Parser::parsePrivateMemberLink(ExprPtr& expr, bool optional) {
     const Token& nameTok = advance();  // `#x`
     const std::string name(nameTok.text);
+    if (const size_t callers = privateNameInScope(name) ? 0 : evalCaller_.numberOf(name)) {
+        const Span span{expr->span.begin, nameTok.span.end};
+        expr = with_scope::callersPrivate(callers, std::move(expr), optional, span);
+        return true;
+    }
     if (privateScopes_.empty()) {
         diags_.error(nameTok.span, "private name '" + name + "' outside a class body: " +
                                        std::string(kNoScopeHint));
@@ -156,12 +162,13 @@ ExprPtr Parser::parsePrivateNameOperand() {
                          "' may only appear after '.' or on the left of 'in' (ECMA-262 13.10.1)");
         return nullptr;
     }
-    if (privateScopes_.empty()) {
+    const bool callers = evalCaller_.numberOf(name) != 0;
+    if (privateScopes_.empty() && !callers) {
         diags_.error(nameTok.span, "private name '" + name + "' outside a class body: " +
                                        std::string(kNoScopeHint));
         return nullptr;
     }
-    if (!privateNameInScope(name)) {
+    if (!privateNameInScope(name) && !callers) {
         diags_.error(nameTok.span,
                      "private name '" + name + "' is not declared by any enclosing class");
         return nullptr;

@@ -272,7 +272,6 @@ uint64_t errorCtorSuppressedError(uint64_t, uint64_t thisBits, uint32_t argc,
         Rooted<Value> message{rtValueToString(args[2])};
         setMessage(self, message);
     }
-    bronze_install_stack(self.get());
     Rooted<Value> errVal{argc >= 1 ? args[0] : Value::fromUndefined()};
     Rooted<Value> supVal{argc >= 2 ? args[1] : Value::fromUndefined()};
     Rooted<Value> errKey{rtMakeString("error")};
@@ -283,6 +282,7 @@ uint64_t errorCtorSuppressedError(uint64_t, uint64_t thisBits, uint32_t argc,
     self.get().asObject<ObjectHeader>()->setProp(rtHeap(), rtArena(), supKey, supVal,
                                                  /*ic=*/nullptr, /*enumerable=*/false,
                                                  /*defineOwn=*/true);
+    bronze_install_stack(self.get());
     return self.get().rawBits();
 }
 
@@ -613,6 +613,10 @@ bool rtIsErrorInstance(Value v) {
     if (!v.isObject() || v.asObject<HeapObjectHeader>()->flags != HeapKind::Plain) return false;
     ObjectHeader* obj = v.asObject<ObjectHeader>();
     const uint64_t errorProtoBits = g_errorClasses[0].prototype.rawBits();
+    // `TypeError.prototype` and its like have no [[ErrorData]].
+    for (const auto& kind : g_errorClasses) {
+        if (kind.prototype.rawBits() == v.rawBits()) return false;
+    }
     for (uint32_t depth = 1; depth <= ObjectHeader::kMaxPrototypeDepth; ++depth) {
         ObjectHeader* ancestor = obj->protoAncestor(depth);
         if (!ancestor) return false;

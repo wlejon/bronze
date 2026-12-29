@@ -290,7 +290,7 @@ uint64_t stringSplit(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t*
         // A RegExp separator is a different algorithm entirely (22.2.6.14
         // SplitMatcher, which also yields the separator's captures), so it is
         // handed to the module that owns the matcher.
-        if (rtIsRegExp(args[0])) {
+        if (rtIsRegExp(args[0]) && rtRegExpChainPristine(args[0].asObject<RegExpHeader>())) {
             Rooted<Value> str{rtValueToString(receiver.get())};
             return rtStringSplitWithRegExp(str.get().rawBits(), argc, argv);
         }

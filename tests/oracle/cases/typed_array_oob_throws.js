@@ -3,7 +3,7 @@
 // answers 0 — and this case pins everything that THROWS instead: prototype
 // methods and iteration over a closed window (23.2.3's ValidateTypedArray,
 // 23.1.5.1's next), every DataView access over one (25.3.1.1-.2 step 6, the
-// 25.3.4.2-.3 getters, the 25.3.2.1 constructor), and the one store that owes
+// 25.3.2.1 constructor), and the one store that owes
 // a conversion even when the window is closed (ToBigInt of a Number).
 function kind(fn) {
   try {
@@ -69,8 +69,8 @@ rbuf2.resize(16);
 console.log(it.next().value, it.next().done);
 
 // DataView: every access is a TypeError over a closed window — deliberately
-// unlike a typed array's soft element answers — and the byteLength/byteOffset
-// getters throw where the typed-array ones answer 0. A merely-too-far index
+// unlike a typed array's soft element answers — while the byteLength/byteOffset
+// getters answer 0, as the typed-array ones do. A merely-too-far index
 // on a HEALTHY buffer stays the RangeError it always was.
 const dbuf = new ArrayBuffer(8);
 const dv = new DataView(dbuf);

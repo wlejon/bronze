@@ -17,7 +17,7 @@
 //    b. the five control characters take their named escape (\t \n \v \f \r);
 //    c. anything in ,-=<>#&!%:;@~'`" or matched by WhiteSpace or
 //       LineTerminator, or a lone surrogate, takes `\xHH` when it fits in a byte
-//       and `\u{...}` when it does not.
+//       and `\uHHHH` when it does not.
 // 4. Everything else — a letter that is not first, a non-ASCII letter, an astral
 //    character — is itself. StringToCodePoints pairs surrogates first, so an
 //    astral character is ONE code point and does not reach the lone-surrogate

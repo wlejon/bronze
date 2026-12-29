@@ -275,10 +275,10 @@ void bronze_prop_set(uint64_t objBits, uint32_t keyIndex, uint64_t valBits, uint
     if (hdr->flags == RegExpHeader::kFlags && keyStr == "lastIndex") {
         // 22.2.4.1: `lastIndex` is an own writable data property held in the
         // header, so the write is OrdinarySet's store of the VALUE as given —
-        // ToLength runs when a match reads it (22.2.7.2 step 2), not here. A
-        // frozen RegExp's is non-writable, which is the one refusal. Any other
-        // name is an ordinary property of the shape the RegExp carries.
-        if (rtIntegrityLevel(objVal) == IntegrityLevel::Frozen) {
+        // ToLength runs when a match reads it (22.2.7.2 step 2), not here. One
+        // frozen or defined non-writable is the one refusal. Any other name is
+        // an ordinary property of the shape the RegExp carries.
+        if (!rtRegExpLastIndexWritable(objVal)) {
             rtReportSetRefusal(SetRefusal::NotWritable, strict, keyStr);
             return;
         }

@@ -1,0 +1,53 @@
+"'a\\ b'" ab
+"'a\\ b'" ab
+"`a\\ b`" ab
+"String.raw`a\\ b`" a\ b
+"'a b'.length" 3
+"(function(){return 1} / 2)" NaN
+"({} / 2)" NaN
+"isNaN(function(){} / function(){return 1})" true
+"function* g(){ return `1${yield}3` } g().next(); 1" 1
+"function* g2(){ return [yield, yield] } 2" 2
+"function* g3(){ return {a: yield} } 3" 3
+"function* g4(){ (yield) ? yield : yield } 4" 4
+"function* g5(){ yield\n/1/g } 5" 5
+"function*g6(){ yield /1/g } 6" 6
+"a: b: for (var i=0;i<3;i++) { continue a } i" 3
+"a: b: c: for (var i=0;i<3;i++) { continue b } i" 3
+"a: { b: for (var i=0;i<3;i++) { continue a } } i" SyntaxError
+"if (false) { L: let\n{} } 7" 7
+"var let; let = 8; let" 8
+"var o={let:1}; let\no" SyntaxError
+"var await; await = 9; await" 9
+"var await=1; (function(){ return await })()" 1
+"async function f(){ var await }" SyntaxError
+"var {await:zz}={await:3}; zz" 3
+"await: 5" 5
+"var yield=3; yield" 3
+"l\\u0065t = 4; let" 4
+"L: let\nx" ReferenceError
+"do ; while(0) 5" 5
+"var x\\u{61}=5; xa" 5
+"x𐊧=1" 1
+"var 𠀀=6; 𠀀" 6
+"var \\u{20000}=7; \\u{20000}" 7
+"var a\\u200c=1;a\\u200c" 1
+"with({}) label: function g(){}" SyntaxError
+"x = 5\n++\ny" ReferenceError
+"var a=1;a\n/1/g" NaN
+"a++ / 2" 0.5
+"a\n++\na" 3
+"1; with({}) { }" undefined
+"2; with({}) { 3; }" 3
+"1; do { 2; with({}) { 3; break; } 4; } while (false);" 3
+"1; if (false) {}" undefined
+"3; switch(1){ case 1: }" undefined
+"4; try { } finally { }" undefined
+"5; L: { 6; break L }" 6
+"1; var x=2" 1
+"1; function zz(){}" 1
+"1; class ZZ{}" 1
+"1;;;;" 1
+"1; do { } while(false)" undefined
+"1; do { 2; break } while(false)" 2
+"1; for (var i of [1,2]) { i; if (i==2) break; }" undefined

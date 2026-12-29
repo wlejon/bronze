@@ -645,8 +645,8 @@ uint64_t staticWithResolvers(uint64_t, uint64_t thisBits, uint32_t, const uint64
 // same path as a throwing one: the TypeError `Call` raises is captured, and
 // `Promise.try(5)` rejects rather than throwing.
 //
-// The capability comes first (step 2), before `f` runs, so a subclass whose
-// constructor throws does so before any side effect of `f`.
+// The constructor runs once, after `f`: for the rejected promise, or in
+// PromiseResolve for the answer.
 uint64_t staticTry(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args{argc, argv};
     Rooted<Value> ctor{Value(thisBits)};
@@ -654,22 +654,28 @@ uint64_t staticTry(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* a
         return rtThrowTypeError("Promise.try called on a value that is not a constructor")
             .rawBits();
     }
-    Rooted<Value> cap{rtNewPromiseCapability(ctor)};
     Rooted<Value> fn{args[0]};
     Rooted<Value> receiver{Value::fromUndefined()};
     // The trailing arguments, read from the rooted block: the collector keeps
-    // those slots current across whatever the constructor above allocated.
+    // those slots current.
     const uint32_t rest = argc > 0 ? argc - 1 : 0;
     const uint64_t* restArgv = rest > 0 ? reinterpret_cast<const uint64_t*>(args.data() + 1)
                                         : nullptr;
     Rooted<Value> result{Value::fromUndefined()};
-    if (rtRejectCapabilityOnThrow(cap, [&] {
-            result.set(Value(bronze_dynamic_call(fn.get().rawBits(), receiver.get().rawBits(),
-                                                 rest, restArgv)));
-        })) {
-        rtSettleCapability(cap, result, /*reject=*/false);
+    Value thrown;
+    if (rtTryCatch(
+            [&] {
+                result.set(Value(bronze_dynamic_call(fn.get().rawBits(), receiver.get().rawBits(), rest, restArgv)));
+            },
+            thrown)) {
+        Rooted<Value> reason{thrown};
+        Rooted<Value> cap{rtNewPromiseCapability(ctor)};
+        rtSettleCapability(cap, reason, /*reject=*/true);
+        return rtCapabilityPromise(cap.get()).rawBits();
     }
-    return rtCapabilityPromise(cap.get()).rawBits();
+    // PromiseResolve(C, result): a promise of this constructor is itself.
+    const uint64_t resolved[1] = {result.get().rawBits()};
+    return staticResolve(0, ctor.get().rawBits(), 1, resolved);
 }
 
 // ---- building the intrinsics ------------------------------------------------

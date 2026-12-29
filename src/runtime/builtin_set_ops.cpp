@@ -361,6 +361,10 @@ uint64_t setSymmetricDifference(uint64_t, uint64_t thisBits, uint32_t argc,
 
 // ---- the three predicates (24.2.4.11-13) ------------------------------------
 
+// The first two read this set's own list while the other side's `has` runs, so
+// an element that code has taken out is not asked about. (An element it adds
+// is asked about by the standard and not here.)
+
 uint64_t setIsSubsetOf(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     Rooted<Value> self{Value(thisBits)};
@@ -378,6 +382,7 @@ uint64_t setIsSubsetOf(uint64_t, uint64_t thisBits, uint32_t argc, const uint64_
     for (uint32_t i = 0; i < block.count(); ++i) {
         Rooted<Value> element{Value(block.data()[i])};
         bool present = false;
+        if (!setHas(self, element)) continue;
         if (!otherHas(rec, element, present)) return Value::fromUndefined().rawBits();
         if (!present) return Value::fromBool(false).rawBits();
     }
@@ -422,6 +427,7 @@ uint64_t setIsDisjointFrom(uint64_t, uint64_t thisBits, uint32_t argc, const uin
         for (uint32_t i = 0; i < block.count(); ++i) {
             Rooted<Value> element{Value(block.data()[i])};
             bool present = false;
+            if (!setHas(self, element)) continue;
             if (!otherHas(rec, element, present)) return Value::fromUndefined().rawBits();
             if (present) return Value::fromBool(false).rawBits();
         }

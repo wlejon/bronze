@@ -1,0 +1,121 @@
+super.hello("a"): hello a from derived
+  arrow: hello a from derived
+super["hel" + "lo"]("b"): hello b from derived
+  arrow: hello b from derived
+super.name: base of 7
+  arrow: base of 7
+() => super.name: base of 7
+  arrow: base of 7
+(() => super.name)(): base of 7
+  arrow: base of 7
+super.plain = 3; this.stored: base setter 3
+  arrow: base setter 3
+super.fresh = 4; this.fresh: 4
+  arrow: 4
+super.name = 5: TypeError
+  arrow: TypeError
+super.fresh += 5; super.fresh: undefined
+  arrow: undefined
+delete super.name: ReferenceError
+  arrow: ReferenceError
+typeof super.none: undefined
+  arrow: undefined
+super.none(): TypeError
+  arrow: TypeError
+super.hello`x`: hello x from derived
+  arrow: hello x from derived
+eval("super.name"): base of 7
+  arrow: base of 7
+(function () { return super.name; })(): SyntaxError
+  arrow: SyntaxError
+super(): SyntaxError
+  arrow: SyntaxError
+({ m() { return super.toString === Object.prototype.toString; } }).m(): true
+  arrow: true
+this.#secret: 40
+  arrow: 40
+this.#secret = 1; this.#secret: 1
+  arrow: 1
+this.#secret += 4: 5
+  arrow: 9
+this.#secret++; ++this.#secret: 11
+  arrow: 13
+this.#method(1, 2): 16
+  arrow: 16
+this.#method?.(1, 2): 16
+  arrow: 16
+this.#method = 1: TypeError
+  arrow: TypeError
+this?.#list.deep[1]: 2
+  arrow: 2
+null?.#list.deep[1]: undefined
+  arrow: undefined
+null.#list: TypeError
+  arrow: TypeError
+({}).#secret: TypeError
+  arrow: TypeError
+#secret in this: true
+  arrow: true
+#secret in {}: false
+  arrow: false
+#secret in 1: TypeError
+  arrow: TypeError
+this.#pair: [ 'pair', 13 ]
+  arrow: [ 'pair', 13 ]
+this.#pair = 6; this.#secret: 12
+  arrow: 12
+this.#readOnly = 2: TypeError
+  arrow: TypeError
+delete this.#secret: SyntaxError
+  arrow: SyntaxError
+this.#nowhere: SyntaxError
+  arrow: SyntaxError
+#nowhere in this: SyntaxError
+  arrow: SyntaxError
+[this.#secret, this.#list] = [8, 9]; this.#secret: 8
+  arrow: 8
+({ a: this.#secret } = { a: 10 }); this.#secret: 10
+  arrow: 10
+eval("this.#secret + 1"): 11
+  arrow: 11
+(function (o) { return o.#secret; })(this): 10
+  arrow: 10
+(class { #secret = 1; read() { return this.#secret; } outer(o) { return o.#method; } }).name.length: 0
+  arrow: 0
+new (class { #secret = 1; read() { return this.#secret; } })().read(): 1
+  arrow: 1
+new.target: undefined
+  arrow: undefined
+static super.make(): made by Derived
+static ++this.#count: 1
+static this.#count: 1
+static super.prototype === Base.prototype: true
+static #count in this: true
+constructor super(1, 2): Base(1,2)
+constructor super(...[3, 4]); this.made: Base(3,4)
+constructor (() => super(5))(): Base(5)
+constructor this: ReferenceError
+constructor super.name: ReferenceError
+constructor super(1); super(2): ReferenceError
+constructor 1: ReferenceError
+no parent: SyntaxError
+object super: proto of object
+object super(): SyntaxError
+object generator: proto of object
+object getter: undefined
+field ran = true; arguments: SyntaxError
+field ran = true; () => arguments: SyntaxError
+field new.target: undefined
+field () => new.target: undefined
+field super.name: base of undefined
+field super(): SyntaxError
+field this.#p: 3
+field this.made: Base()
+field (function () { return arguments.length; })(1, 2): 2
+field eval("arguments"): SyntaxError
+field "arguments": arguments
+field ({ arguments: 1 }).arguments: 1
+plain function: SyntaxError
+indirect: SyntaxError
+expr,value,key
+later proto of object

@@ -13,18 +13,18 @@ TypeError
 RangeError
 TypeError
 TypeError
-TypeError
-TypeError
+no throw
+no throw
 true true
 TypeError
 3.25
 TypeError
 true
 42
-TypeError TypeError
+TypeError no throw
 0 8
 5
 TypeError
 undefined 0
 0 TypeError
-TypeError
+no throw

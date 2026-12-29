@@ -59,10 +59,8 @@ console.log(names(function () { return new RegExp("\\p{General_Category=Nope}", 
                   "Nope"),
             names(function () { return new RegExp("\\p{Bidi_Class=L}", "u"); }, "Bidi_Class"));
 
-// Without `u` the production does not exist, and the refusal says which of the
-// two things is missing -- the flag, not the table.
-console.log(names(function () { return new RegExp("\\p{L}"); }, "unicode property escapes"),
-            names(function () { return new RegExp("\\P{L}"); }, "`u` flag"));
+// Without `u` the production does not exist, and `\p` is the letter (B.1.2).
+console.log(new RegExp("^\\p{L}$").test("p{L}"), new RegExp("^\\P{L}$").test("P{L}"));
 // With it, the same pattern is an ordinary class.
 console.log(new RegExp("\\p{L}", "u").test("a"));
 

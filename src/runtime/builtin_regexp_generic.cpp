@@ -286,6 +286,13 @@ Value rtRegExpGenericSearch(Rooted<Value>& re, Rooted<Value>& str) {
     return result.get().isNull() ? Value::fromDouble(-1) : read(result, "index");
 }
 
+double rtSplitLimit(Value limit) {
+    if (limit.isUndefined()) return kMaxSplit;
+    const double n = std::trunc(rtToNumber(limit));
+    const double wrapped = std::isfinite(n) ? std::fmod(n, kMaxSplit + 1) : 0;
+    return wrapped < 0 ? wrapped + kMaxSplit + 1 : wrapped;
+}
+
 Value rtRegExpGenericSplit(Rooted<Value>& re, Rooted<Value>& str, Value limitArg) {
     Rooted<Value> limitValue{limitArg};
     const Units input = unitsOf(str.get());
@@ -295,13 +302,7 @@ Value rtRegExpGenericSplit(Rooted<Value>& re, Rooted<Value>& str, Value limitArg
     Rooted<Value> splitter{constructLike(re, flags)};
 
     Rooted<Value> out{Value(bronze_create_array(0))};
-    double limit = kMaxSplit;
-    if (!limitValue.get().isUndefined()) {
-        // ToUint32.
-        const double n = std::trunc(rtToNumber(limitValue.get()));
-        limit = std::isfinite(n) ? std::fmod(n, kMaxSplit + 1) : 0;
-        if (limit < 0) limit += kMaxSplit + 1;
-    }
+    const double limit = rtSplitLimit(limitValue.get());
     const auto full = [&] { return static_cast<double>(out.get().asObject<ArrayHeader>()->length) >= limit; };
     if (full()) return out.get();
     if (input.empty()) {
@@ -340,20 +341,18 @@ Value rtRegExpGenericSplit(Rooted<Value>& re, Rooted<Value>& str, Value limitArg
     return out.get();
 }
 
-Value rtRegExpGenericMatcher(Rooted<Value>& re) {
+Value rtRegExpGenericMatcher(Rooted<Value>& re, bool& global) {
     const std::string flags = flagsOf(re);
+    global = hasFlag(flags, 'g');
     Rooted<Value> matcher{constructLike(re, flags)};
     writeLastIndex(matcher, Value::fromDouble(toLength(read(re, "lastIndex"))));
     return matcher.get();
 }
 
-Value rtRegExpGenericNext(Rooted<Value>& matcher, Rooted<Value>& str, bool& last) {
+Value rtRegExpGenericNext(Rooted<Value>& matcher, Rooted<Value>& str, bool global) {
     Rooted<Value> result{rtRegExpExecOf(matcher, str)};
-    last = true;
-    if (result.get().isNull()) return result.get();
+    if (result.get().isNull() || !global) return result.get();
     const std::string flags = flagsOf(matcher);
-    if (!hasFlag(flags, 'g')) return result.get();
-    last = false;
     Rooted<Value> text{matchedText(result)};
     if (isEmptyString(text.get())) advanceLastIndex(matcher, unitsOf(str.get()), isUnicode(flags));
     return result.get();

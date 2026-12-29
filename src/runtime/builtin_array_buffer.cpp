@@ -146,7 +146,7 @@ uint64_t resizableGetter(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*)
     const Value self{Value(thisBits)};
     if (!requireBuffer(self, "resizable")) return Value::fromUndefined().rawBits();
     const auto* buf = self.asObject<ArrayBufferHeader>();
-    return Value::fromBool(buf->isDetached() ? false : buf->isResizable()).rawBits();
+    return Value::fromBool(buf->isResizable()).rawBits();
 }
 
 uint64_t detachedGetter(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {

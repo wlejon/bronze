@@ -3,6 +3,7 @@
 // bookkeeping that tells each `super` which class it belongs to.
 
 #include "parse/parser.h"
+#include "parse/scope_nodes.h"
 
 namespace bronze {
 
@@ -390,6 +391,9 @@ std::unique_ptr<ast::FunctionExpr> Parser::parseMethodTail(const std::string& na
 // or inside an object-literal method.
 ExprPtr Parser::parseSuper() {
     const Token& kw = advance();  // 'super'
+    if (superBindingKind_ == SuperBindingKind::None && (nameRules_.callersSuper || nameRules_.callersSuperCall)) {
+        return parseCallersSuper(kw);
+    }
     if (superBindingKind_ == SuperBindingKind::None) {
         error("unsupported construct: super outside a class method");
         return nullptr;
@@ -469,6 +473,63 @@ ExprPtr Parser::parseSuper() {
     }
     error("super must be called or have a property read from it");
     return nullptr;
+}
+
+// `super` in eval code, outside its own functions: its caller's.
+ExprPtr Parser::parseCallersSuper(const Token& kw) {
+    if (check(TokenKind::LParen) && nameRules_.callersSuperCall) {
+        advance();
+        std::vector<ExprPtr> args;
+        if (!parseArgumentList(args)) return nullptr;
+        return with_scope::callersSuperCall(std::move(args), {kw.span.begin, previous().span.end});
+    }
+    if (nameRules_.callersSuper && match(TokenKind::Dot)) {
+        const Token* member = expectPropertyName("property name after 'super.'");
+        if (!member) return nullptr;
+        const Span span{kw.span.begin, member->span.end};
+        return with_scope::callersSuper(with_scope::text(std::string(member->text), span), span);
+    }
+    if (nameRules_.callersSuper && match(TokenKind::LBracket)) {
+        auto key = parseExpr();
+        if (!key || !expect(TokenKind::RBracket, "']' after computed super member")) return nullptr;
+        return with_scope::callersSuper(std::move(key), {kw.span.begin, previous().span.end});
+    }
+    error("'super' may not be written here in eval code");
+    return nullptr;
+}
+
+std::shared_ptr<const ast::EvalSite> Parser::evalSite() {
+    auto site = std::make_shared<ast::EvalSite>();
+    if (superBindingKind_ == SuperBindingKind::ObjectLiteral) {
+        if (currentHomeObjectUsedSuper_) *currentHomeObjectUsedSuper_ = true;
+        site->superMember = true;
+        site->superHome = currentHomeObjectName_;
+        site->superFromObjectLiteral = true;
+    } else if (superBindingKind_ == SuperBindingKind::Class) {
+        currentClassHomeUsed_ = true;
+        site->superMember = true;
+        site->superHome = (inStaticElement_ ? ast::kClassCtorBinding : ast::kClassProtoBinding) + currentClassHome_;
+        site->superFromStatic = inStaticElement_;
+        site->superCall = nameRules_.superCallAllowed && (!currentClassSuper_.empty() || currentClassSuperExpr_);
+        if (site->superCall) site->superCallHome = ast::kClassCtorBinding + currentClassHome_;
+    } else {
+        site->superMember = site->callersSuper = nameRules_.callersSuper;
+        site->superCall = nameRules_.callersSuperCall;
+    }
+    site->argumentsBarred = nameRules_.argumentsBarred && !nameRules_.inStaticBlock;
+    site->hasNewTarget = nameRules_.hasNewTarget;
+    site->newTargetUndefined = nameRules_.argumentsBarred;
+    const auto add = [&](const std::string& name, size_t callers) {
+        for (const auto& [seen, number] : site->privateNames) {
+            if (seen == name) return;
+        }
+        site->privateNames.emplace_back(name, callers);
+    };
+    for (size_t i = privateScopes_.size(); i-- > 0;) {
+        for (const std::string& name : privateScopes_[i].declared) add(name, 0);
+    }
+    for (const std::string& name : evalCaller_.privateNames) add(name, evalCaller_.numberOf(name));
+    return site;
 }
 
 ExprPtr Parser::parseFunctionExpr() {

@@ -1,0 +1,14 @@
+TypeError: Assignment to constant variable.
+5 true true
+true TypeError
+true
+ReferenceError Cannot access 'X' before initialization
+1
+{"ReferenceError":1}
+block TypeError
+true
+TypeError
+function
+b TypeError
+c TypeError
+d TypeError

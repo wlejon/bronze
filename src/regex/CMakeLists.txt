@@ -15,6 +15,7 @@ bronze_add_module(regex
         first_units.cpp
         parser.cpp
         parser_class.cpp
+        parser_names.cpp
         matcher.cpp
         program.cpp
         regex_jit.cpp

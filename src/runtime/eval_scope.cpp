@@ -60,6 +60,11 @@ uint64_t callerOfEval(uint64_t, uint64_t, uint32_t, const uint64_t*) {
     return (evalCaller ? *evalCaller : Value::fromUndefined()).rawBits();
 }
 
+uint64_t propertyKeyOf(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    return bronze_to_property_key(args[0].rawBits());
+}
+
 uint64_t declareVariables(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     const std::string list = rtUtf8Chars(args[1].asString<StringHeader>());
@@ -100,6 +105,7 @@ Value rtEvalSource(Value source, const std::string& scope) {
 Value rtEvalIntrinsic(const std::string& name) {
     if (name == "__bronze_direct_eval") return rtNativeFunction(directEval, 0, "__bronze_direct_eval", 4);
     if (name == "__bronze_eval_caller") return rtNativeFunction(callerOfEval, 0, "__bronze_eval_caller", 0);
+    if (name == "__bronze_eval_key") return rtNativeFunction(propertyKeyOf, 1, "__bronze_eval_key", 1);
     if (name == "__bronze_eval_declare") return rtNativeFunction(declareVariables, 2, "__bronze_eval_declare", 2);
     return Value::fromUndefined();
 }

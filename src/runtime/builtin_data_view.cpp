@@ -715,9 +715,7 @@ uint64_t dvByteLengthGetter(uint64_t, uint64_t thisBits, uint32_t, const uint64_
     const Value self{Value(thisBits)};
     if (!requireDataView(self, "byteLength")) return Value::fromUndefined().rawBits();
     const auto* view = self.asObject<DataViewHeader>();
-    if (view->isOutOfBounds()) {
-        return rtThrowTypeError("DataView is out of bounds of its ArrayBuffer").rawBits();
-    }
+    if (view->isOutOfBounds()) return Value::fromDouble(0.0).rawBits();
     return Value::fromDouble(view->trackedByteLength()).rawBits();
 }
 
@@ -725,9 +723,7 @@ uint64_t dvByteOffsetGetter(uint64_t, uint64_t thisBits, uint32_t, const uint64_
     const Value self{Value(thisBits)};
     if (!requireDataView(self, "byteOffset")) return Value::fromUndefined().rawBits();
     const auto* view = self.asObject<DataViewHeader>();
-    if (view->isOutOfBounds()) {
-        return rtThrowTypeError("DataView is out of bounds of its ArrayBuffer").rawBits();
-    }
+    if (view->isOutOfBounds()) return Value::fromDouble(0.0).rawBits();
     return Value::fromDouble(view->byteOffset).rawBits();
 }
 

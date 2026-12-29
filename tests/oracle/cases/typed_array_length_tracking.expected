@@ -27,7 +27,7 @@ RangeError
 ok:12
 TypeError
 4
-TypeError TypeError
+ok:0 TypeError
 12
 5
 4

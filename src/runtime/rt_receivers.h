@@ -257,6 +257,12 @@ bool rtRegExpSetLastIndex(Rooted<Value>& re, double value);
 double rtRegExpLastIndexLength(Rooted<Value>& re, bool& ok);
 Value rtRegExpLastIndexValue(Value re);
 void rtRegExpRestoreLastIndex(Value re, Value saved);
+// `lastIndex` is writable until the RegExp is frozen or a definition makes it
+// read-only, recorded as an array's `length` is (dictionary.h).
+bool rtRegExpLastIndexWritable(Value re);
+void rtRegExpFixLastIndex(Rooted<Value>& re);
+// 7.2.8 IsRegExp, which may read `[Symbol.match]`.
+bool rtIsRegExpLike(Rooted<Value>& v);
 
 // ---- the string/regexp protocol (22.1.3 dispatches, 22.2.6 implements) ------
 //

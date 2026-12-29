@@ -15,6 +15,7 @@
 #include "runtime/fn.h"
 #include "runtime/heap.h"
 #include "runtime/object.h"
+#include "runtime/proxy.h"
 #include "runtime/promise.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_property.h"
@@ -200,7 +201,7 @@ Value allocateNativeBase(uint8_t kind, Rooted<Value>& proto, Shape* shape) {
         case NativeBase::ArrayBuffer:
             return Value::fromObject(ArrayBufferHeader::create(rtHeap(), shape, 0));
         case NativeBase::SharedArrayBuffer:
-            return Value::fromObject(ArrayBufferHeader::createShared(rtHeap(), shape, 0, 0));
+            return Value::fromObject(ArrayBufferHeader::createShared(rtHeap(), shape, 0, 0, /*growable=*/false));
         case NativeBase::DataView:
             return Value::fromObject(DataViewHeader::createUninitialized(rtHeap(), shape));
         case NativeBase::RegExp:
@@ -239,6 +240,10 @@ bool rtIsNativeConstructReceiver(Value v) {
 bool rtConstructValueBuiltin(Value ctor, uint32_t argc, const uint64_t* argv, Value& out) {
     if (rtIsDateConstructor(ctor)) {
         out = rtConstructDate(argc, argv);
+        return true;
+    }
+    if (rtIsProxyConstructor(ctor)) {
+        out = Value(rtConstructProxy(argc, argv));
         return true;
     }
     return rtConstructPrimitiveWrapper(ctor, argc, argv, out);

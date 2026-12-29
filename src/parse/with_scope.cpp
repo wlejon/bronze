@@ -23,7 +23,6 @@ using ast::nodeAs;
 
 constexpr const char* kRef = "with.ref";
 constexpr const char* kOld = "with.old";
-constexpr const char* kValue = "with.value";
 
 // An object that stands for bindings, which a function called by such a name
 // is not handed as `this`.
@@ -89,6 +88,10 @@ public:
         } else if (auto* unary = nodeAs<ast::Unary*>(e.get()); unary && takesReference(unary->op)) {
             const auto* target = nodeAs<ast::Ident*>(unary->operand.get());
             const Objects objects = target ? crossed(target->name) : Objects{};
+            if (unary->op == ast::UnaryOp::Delete && isCallersReference(unary->operand.get(), kSuper)) {
+                e = std::move(unary->operand);
+                static_cast<ast::MemberAccess&>(*e).property = "delete";
+            }
             if (objects.empty()) return children(*e);
             const std::string name = target->name;
             const ast::UnaryOp op = unary->op;
@@ -114,7 +117,7 @@ public:
             const bool direct = namesEval(*c) && !isBound("eval");
             if (!direct) callee(c->callee);
             for (ExprPtr& arg : c->args) expr(arg);
-            if (direct) e = directEval(std::move(c->args), span);
+            if (direct) e = directEval(std::move(c->args), c->evalSite ? *c->evalSite : ast::EvalSite{}, span);
         } else if (auto* tagged = nodeAs<ast::TaggedTemplate*>(e.get())) {
             callee(tagged->tag);
             if (tagged->templateLit) {
@@ -356,6 +359,9 @@ private:
     // (9.1.1.2.10 WithBaseObject). `require` is left as written: the module
     // graph finds the files of a program by such calls.
     void callee(ExprPtr& e) {
+        if (isCallersReference(e.get(), kPrivate) || isCallersReference(e.get(), kSuper)) {
+            static_cast<ast::MemberAccess&>(*e).property = "call";
+        }
         const auto* id = nodeAs<ast::Ident*>(e.get());
         const Objects objects = id && id->name != "require" ? crossed(id->name) : Objects{};
         if (objects.empty()) {
@@ -386,8 +392,9 @@ private:
     // ---- eval, at the call ------------------------------------------------
 
     // `args` are walked already.
-    ExprPtr directEval(std::vector<ExprPtr> args, Span span) {
-        std::string scope = std::string(strict_ ? "s" : "") + (hasNewTarget_ ? "n" : "") + ";";
+    ExprPtr directEval(std::vector<ExprPtr> args, const ast::EvalSite& site, Span span) {
+        const bool hasNewTarget = hasNewTarget_ || site.hasNewTarget;
+        std::string scope = writeCaller(site, strict_, hasNewTarget);
         auto caller = node<ast::ArrayLit>(span);
         caller->elements.push_back(nullptr);  // `access`, once it is made
         auto choice = node<ast::SwitchStmt>(span);
@@ -405,10 +412,12 @@ private:
             answer(index, std::move(body));
         };
         answerWith(kThisIndex, node<ast::ThisExpr>(span));
-        if (hasNewTarget_) answerWith(kNewTargetIndex, node<ast::NewTargetExpr>(span));
+        if (site.newTargetUndefined) answerWith(kNewTargetIndex, node<ast::UndefinedLit>(span));
+        else if (hasNewTarget) answerWith(kNewTargetIndex, node<ast::NewTargetExpr>(span));
+        for (auto& [index, body] : siteAnswers(site, span)) answer(index, std::move(body));
 
         std::unordered_set<std::string> seen;
-        size_t next = kFirstName;
+        size_t next = kFirstPrivate + site.privateNames.size();
         bool first = true;
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
             if (!it->object.empty() && !it->isFrame()) {
@@ -434,7 +443,7 @@ private:
         access->isArrow = true;
         access->kind = ast::FunctionKind::Arrow;
         access->strict = strict_;
-        for (const char* p : {kIndex, kWrite, kValue}) access->params.push_back(parameter(p, span));
+        for (const char* p : {kIndex, kWrite, kValue, kHolder}) access->params.push_back(parameter(p, span));
         access->body.push_back(std::move(choice));
         caller->elements.front() = std::move(access);
 
@@ -485,14 +494,15 @@ private:
 
     void evalCode(Statements& body, const std::string& scope) {
         const Span span = module_.span;
-        const size_t flags = scope.find(';');
-        const bool direct = flags != std::string::npos;
-        hasNewTarget_ = direct && scope.substr(0, flags).find('n') != std::string::npos;
+        const Caller caller = readCaller(scope);
+        const bool direct = caller.direct;
+        hasNewTarget_ = caller.hasNewTarget;
         Statements head;
         if (direct) {
             head.push_back(constant(kCaller, call(ident("__bronze_eval_caller", span), span), span));
             head.push_back(constant(kAccess, handed(0, span), span));
-            enterScope(scope.substr(flags + 1), head, span);
+            for (StmtPtr& s : referenceMakers(caller, span)) head.push_back(std::move(s));
+            enterScope(scope.substr(caller.end), caller.firstName(), head, span);
         }
         const size_t frames = scopes_.size();
         Names own = bodyNames(body);
@@ -528,9 +538,8 @@ private:
     }
 
     // Opens the scopes `list` names, which begins with the innermost.
-    void enterScope(const std::string& list, Statements& head, Span span) {
+    void enterScope(const std::string& list, size_t name, Statements& head, Span span) {
         std::vector<Scope> inner;
-        size_t name = kFirstName;
         size_t object = 1;
         for (size_t at = 0; at <= list.size();) {
             const size_t end = std::min(list.find('|', at), list.size());
@@ -852,6 +861,7 @@ StmtPtr makeStatement(ExprPtr object, Statements body, const std::string& ordina
     auto inner = node<ast::BlockStmt>(span);
     inner->stmts = std::move(body);
     auto block = node<ast::BlockStmt>(span);
+    block->isWith = true;
     block->stmts.push_back(std::move(decl));
     block->stmts.push_back(std::move(inner));
     return block;
@@ -868,7 +878,7 @@ bool namesEval(const ast::Call& call) {
 }
 
 bool isStrictScope(const std::string& evalCode) {
-    return evalCode.find(';') != std::string::npos && evalCode.front() == 's';
+    return readCaller(evalCode).strict;
 }
 
 void resolveNames(ast::Module& module, uint16_t fileId, DiagnosticSink& diags) {

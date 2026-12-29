@@ -26,7 +26,14 @@ namespace {
 // and not a program error.
 Value callHalf(Value half, const char* which, Rooted<Value>& receiver, uint32_t argc, Value* argv) {
     if (half.isObject() && half.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-        return half.asObject<FunctionHeader>()->call(receiver.get(), argc, argv);
+        // 10.2.1 [[Call]]: `new.target` is undefined in it, whatever the
+        // construction it is reached from.
+        if (rtEntersWithoutScope(half.asObject<FunctionHeader>())) {
+            return half.asObject<FunctionHeader>()->call(receiver.get(), argc, argv);
+        }
+        Rooted<Value> held{half};
+        runtime::NewTargetScope scope(Value::fromUndefined());
+        return held.get().asObject<FunctionHeader>()->call(receiver.get(), argc, argv);
     }
     if (!runtime::rtIsCallableValue(half)) {
         fatal((std::string("internal: a property's ") + which + " slot holds something that is not callable").c_str());

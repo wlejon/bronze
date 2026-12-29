@@ -71,9 +71,10 @@ inline bool isArray(Value v) {
     return v.isObject() && v.asObject<HeapObjectHeader>()->flags == HeapKind::Array;
 }
 
-inline bool requireTypedArray(Value v, const char* method) {
+inline bool requireTypedArray(Value v, const char* method,
+                              const char* family = "%TypedArray%.prototype.") {
     if (!isTypedArray(v)) {
-        rtThrowTypeError(std::string("%TypedArray%.prototype.") + method +
+        rtThrowTypeError(std::string(family) + method +
                          " called on a value that is not a typed array");
         return false;
     }
@@ -83,7 +84,7 @@ inline bool requireTypedArray(Value v, const char* method) {
     // a ReferenceError there, and a member read off it here is refused
     // rather than answered from a window that does not exist.
     if (!view->buffer.isObject()) {
-        rtThrowTypeError(std::string("%TypedArray%.prototype.") + method +
+        rtThrowTypeError(std::string(family) + method +
                          " called on a typed array whose constructor has not run "
                          "(`this` before `super()`)");
         return false;

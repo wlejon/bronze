@@ -566,12 +566,11 @@ ArrayBufferHeader* ArrayBufferHeader::createResizable(Heap& heap, Shape* shape,
 }
 
 ArrayBufferHeader* ArrayBufferHeader::createShared(Heap& heap, Shape* shape, uint32_t byte_length,
-                                                   uint32_t max_byte_length) {
+                                                   uint32_t max_byte_length, bool growable) {
     // SharedArrayBuffer always lives in a process-wide ref-counted non-moving
     // store so Worker threads can share its bytes concurrently and grow
     // reservations stay fixed in address space.
     const uint32_t reserve = max_byte_length > byte_length ? max_byte_length : byte_length;
-    const bool growable = reserve > byte_length;
     ArrayBufferHeader* buf = allocateBuffer(heap, shape, 0);
     buf->byteLength = byte_length;
     buf->maxByteLength = reserve;

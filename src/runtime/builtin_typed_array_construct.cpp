@@ -134,6 +134,7 @@ bool fillFromTypedArray(Rooted<Value>& view, ElementKind kind, Rooted<Value>& so
                          " (one holds BigInts and the other Numbers)");
         return false;
     }
+    if (!requireTypedArray(source.get(), "constructor", "%TypedArray% ")) return false;
     const uint32_t length = lengthOf(source.get());
     if (!fillFromLength(view, kind, length)) return false;
     auto* src = source.get().asObject<TypedArrayHeader>();
@@ -296,7 +297,8 @@ Value rtTypedArrayConstructBody(ElementKind kind, Rooted<Value>& receiver, uint3
     bool ok = false;
     if (arg.get().isUndefined()) {
         ok = fillFromLength(receiver, kind, 0);
-    } else if (arg.get().isNumber()) {
+    } else if (!arg.get().isObject()) {
+        // Step 7: ToIndex, whatever primitive it is.
         uint32_t length = 0;
         if (!toIndex(arg.get(), "typed array", elementKindInfo(kind).bytesPerElement, length)) {
             return Value::fromUndefined();
@@ -308,14 +310,9 @@ Value rtTypedArrayConstructBody(ElementKind kind, Rooted<Value>& receiver, uint3
         const uint16_t flags = arg.get().asObject<HeapObjectHeader>()->flags;
         if (flags == TypedArrayHeader::kFlags) {
             ok = fillFromTypedArray(receiver, kind, arg);
-        } else if (flags == HeapKind::Function) {
-            return rtThrowTypeError(std::string(name) + " constructor: a function is not iterable");
         } else {
             ok = fillFromArrayLike(receiver, kind, arg);
         }
-    } else {
-        return rtThrowTypeError(std::string(name) +
-                                " constructor requires a length, a buffer, an array or an iterable");
     }
     if (!ok) return Value::fromUndefined();
     return receiver.get();

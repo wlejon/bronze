@@ -47,14 +47,16 @@ void rtInstallRegExpSymbolMethods(Rooted<Value>& proto);
 // specification has them (builtin_regexp_generic.cpp). `rtRegExpExecOf` is
 // 22.2.7.1 RegExpExec: the receiver's `exec`, else the intrinsic one. `Matcher`
 // is the copy `[@@matchAll]` iterates with, and `Next` its next match or null;
-// `last` says that there is none after it.
+// 7.1.6 ToUint32 of a `split`'s limit: -1 is 4294967295, and 2^32 is 0.
+double rtSplitLimit(Value limit);
 Value rtRegExpExecOf(Rooted<Value>& re, Rooted<Value>& str);
 Value rtRegExpGenericMatch(Rooted<Value>& re, Rooted<Value>& str);
 Value rtRegExpGenericReplace(Rooted<Value>& re, Rooted<Value>& str, Rooted<Value>& replaceValue);
 Value rtRegExpGenericSearch(Rooted<Value>& re, Rooted<Value>& str);
 Value rtRegExpGenericSplit(Rooted<Value>& re, Rooted<Value>& str, Value limitArg);
-Value rtRegExpGenericMatcher(Rooted<Value>& re);
-Value rtRegExpGenericNext(Rooted<Value>& matcher, Rooted<Value>& str, bool& last);
+// `global` is whether the flags of `re` held a `g`.
+Value rtRegExpGenericMatcher(Rooted<Value>& re, bool& global);
+Value rtRegExpGenericNext(Rooted<Value>& matcher, Rooted<Value>& str, bool global);
 
 // Cache inspection for testing.
 size_t rtRegExpCacheSize();

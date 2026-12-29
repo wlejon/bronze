@@ -505,9 +505,7 @@ bool usesArguments(const std::vector<Param>& params, const std::vector<StmtPtr>&
     for (const auto& name : getScopeDeclarations(body)) {
         if (name == "arguments") return false;
     }
-    for (const auto& name : getHoistedVarDeclarations(body)) {
-        if (name == "arguments") return false;
-    }
+    // A `var arguments` is the same binding, and starts as the object.
     ArgumentsVisitor v;
     // A parameter DEFAULT runs inside the function and appears nowhere in its
     // body, so it is scanned here for the reason `getParamReferencedNames`

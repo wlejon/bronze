@@ -546,6 +546,91 @@ Token Lexer::lexTemplatePart(bool isHead) {
     }
 }
 
+namespace {
+
+// Whether what stands behind this token is an operand, so that a `{` there
+// opens an object literal and a `function` there is an expression.
+bool operandFollows(TokenKind kind) {
+    switch (kind) {
+        case TokenKind::LParen:
+        case TokenKind::LBracket:
+        case TokenKind::Comma:
+        case TokenKind::Assign:
+        case TokenKind::PlusAssign:
+        case TokenKind::MinusAssign:
+        case TokenKind::StarAssign:
+        case TokenKind::SlashAssign:
+        case TokenKind::PercentAssign:
+        case TokenKind::StarStarAssign:
+        case TokenKind::AmpAssign:
+        case TokenKind::PipeAssign:
+        case TokenKind::CaretAssign:
+        case TokenKind::LessLessAssign:
+        case TokenKind::GreaterGreaterAssign:
+        case TokenKind::GreaterGreaterGreaterAssign:
+        case TokenKind::AmpAmpAssign:
+        case TokenKind::PipePipeAssign:
+        case TokenKind::QuestionQuestionAssign:
+        case TokenKind::Plus:
+        case TokenKind::Minus:
+        case TokenKind::Star:
+        case TokenKind::Slash:
+        case TokenKind::Percent:
+        case TokenKind::StarStar:
+        case TokenKind::AmpAmp:
+        case TokenKind::PipePipe:
+        case TokenKind::QuestionQuestion:
+        case TokenKind::EqualEqual:
+        case TokenKind::EqualEqualEqual:
+        case TokenKind::BangEqual:
+        case TokenKind::BangEqualEqual:
+        case TokenKind::Less:
+        case TokenKind::LessEqual:
+        case TokenKind::Greater:
+        case TokenKind::GreaterEqual:
+        case TokenKind::Amp:
+        case TokenKind::Pipe:
+        case TokenKind::Caret:
+        case TokenKind::LessLess:
+        case TokenKind::GreaterGreater:
+        case TokenKind::GreaterGreaterGreater:
+        case TokenKind::Question:
+        case TokenKind::Colon:
+        case TokenKind::Bang:
+        case TokenKind::Tilde:
+        case TokenKind::KwReturn:
+        case TokenKind::KwThrow:
+        case TokenKind::KwTypeof:
+        case TokenKind::KwVoid:
+        case TokenKind::KwDelete:
+        case TokenKind::KwIn:
+        case TokenKind::KwInstanceof:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Whether the `{` at `brace` opens the body of a function EXPRESSION, whose
+// `}` ends an operand: `(function () {} / 2)`.
+bool isFunctionExpressionBody(const std::vector<Token>& tokens, int brace) {
+    int i = brace - 1;
+    if (i < 0 || tokens[i].kind != TokenKind::RParen) return false;
+    for (int depth = 0; i >= 0; --i) {
+        if (tokens[i].kind == TokenKind::RParen) ++depth;
+        if (tokens[i].kind == TokenKind::LParen && --depth == 0) break;
+    }
+    --i;
+    if (i >= 0 && tokens[i].kind == TokenKind::Identifier) --i;
+    if (i >= 0 && tokens[i].kind == TokenKind::Star) --i;
+    if (i < 0 || tokens[i].kind != TokenKind::KwFunction) return false;
+    --i;
+    if (i >= 0 && tokens[i].isWord("async")) --i;
+    return i >= 0 && operandFollows(tokens[i].kind);
+}
+
+}  // namespace
+
 // The `/` ambiguity, decided the only way a lexer can decide it: `a / b`
 // divides and `/ab/` is a literal, and the two are told apart by whether the
 // token before the slash could END an expression. Everything that could is
@@ -640,63 +725,8 @@ bool Lexer::regexAllowedAfter(const std::vector<Token>& tokens) {
                     --depth;
                     if (depth == 0) {
                         if (i > 0) {
-                            switch (tokens[i - 1].kind) {
-                                case TokenKind::LParen:
-                                case TokenKind::LBracket:
-                                case TokenKind::Comma:
-                                case TokenKind::Assign:
-                                case TokenKind::PlusAssign:
-                                case TokenKind::MinusAssign:
-                                case TokenKind::StarAssign:
-                                case TokenKind::SlashAssign:
-                                case TokenKind::PercentAssign:
-                                case TokenKind::StarStarAssign:
-                                case TokenKind::AmpAssign:
-                                case TokenKind::PipeAssign:
-                                case TokenKind::CaretAssign:
-                                case TokenKind::LessLessAssign:
-                                case TokenKind::GreaterGreaterAssign:
-                                case TokenKind::GreaterGreaterGreaterAssign:
-                                case TokenKind::AmpAmpAssign:
-                                case TokenKind::PipePipeAssign:
-                                case TokenKind::QuestionQuestionAssign:
-                                case TokenKind::Plus:
-                                case TokenKind::Minus:
-                                case TokenKind::Star:
-                                case TokenKind::Slash:
-                                case TokenKind::Percent:
-                                case TokenKind::StarStar:
-                                case TokenKind::AmpAmp:
-                                case TokenKind::PipePipe:
-                                case TokenKind::QuestionQuestion:
-                                case TokenKind::EqualEqual:
-                                case TokenKind::EqualEqualEqual:
-                                case TokenKind::BangEqual:
-                                case TokenKind::BangEqualEqual:
-                                case TokenKind::Less:
-                                case TokenKind::LessEqual:
-                                case TokenKind::Greater:
-                                case TokenKind::GreaterEqual:
-                                case TokenKind::Amp:
-                                case TokenKind::Pipe:
-                                case TokenKind::Caret:
-                                case TokenKind::LessLess:
-                                case TokenKind::GreaterGreater:
-                                case TokenKind::GreaterGreaterGreater:
-                                case TokenKind::Question:
-                                case TokenKind::Colon:
-                                case TokenKind::Bang:
-                                case TokenKind::Tilde:
-                                case TokenKind::KwReturn:
-                                case TokenKind::KwThrow:
-                                case TokenKind::KwTypeof:
-                                case TokenKind::KwVoid:
-                                case TokenKind::KwDelete:
-                                case TokenKind::KwIn:
-                                case TokenKind::KwInstanceof:
-                                    return false;
-                                default:
-                                    break;
+                            if (operandFollows(tokens[i - 1].kind) || isFunctionExpressionBody(tokens, i)) {
+                                return false;
                             }
                         }
                         return true;

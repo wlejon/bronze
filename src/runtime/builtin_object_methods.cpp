@@ -26,11 +26,11 @@ namespace bronze::runtime {
 
 uint64_t objectGetOwnPropertySymbols(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
-    if (!args[0].isObject()) {
-        return rtThrowTypeError(
-                   "Object.getOwnPropertySymbols called on a value that is not an object")
-            .rawBits();
+    if (args[0].isUndefined() || args[0].isNull()) {
+        return rtThrowTypeError("Object.getOwnPropertySymbols called on null or undefined").rawBits();
     }
+    // The wrapper ToObject makes of a primitive holds no symbol of its own.
+    if (!args[0].isObject()) return bronze_create_array(0);
     if (rtIsModuleNamespace(args[0])) {
         Rooted<Value> out{Value(bronze_create_array(0))};
         Rooted<Value> tag{Value::fromSymbol(rtSymbolToStringTag())};

@@ -30,6 +30,7 @@
 #include "runtime/fn_source.h"
 #include "runtime/gc.h"
 #include "runtime/heap.h"
+#include "runtime/integrity.h"
 #include "runtime/profile.h"
 #include "runtime/proxy.h"
 #include "runtime/realm.h"
@@ -98,6 +99,12 @@ const NativeMethod kFunctionMethods[] = {
     {"toString", functionToString, 0, 0, "Function.toString"},
 };
 
+uint64_t throwTypeErrorBody(uint64_t, uint64_t, uint32_t, const uint64_t*) {
+    return rtThrowTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on "
+                            "strict mode functions or the arguments objects for calls to them")
+        .rawBits();
+}
+
 void ensureFunctionIntrinsics() {
     if (g_functionPrototype.isObject()) return;
 
@@ -144,6 +151,13 @@ void ensureFunctionIntrinsics() {
                                                 /*defineOwn=*/true, /*receiver=*/nullptr,
                                                 /*refused=*/nullptr, /*writable=*/false,
                                                 /*configurable=*/false);
+    // 10.2.4 AddRestrictedFunctionProperties.
+    Rooted<Value> thrower{rtThrowTypeErrorFunction()};
+    for (const char* name : {"caller", "arguments"}) {
+        Rooted<Value> key{rtMakeString(name)};
+        ObjectHeader::defineAccessor(rtHeap(), rtArena(), proto, key, thrower, thrower,
+                                     /*enumerable=*/false);
+    }
 }
 
 bool requireFunctionReceiver(Value self, const char* method) {
@@ -410,6 +424,15 @@ Value rtFunctionConstructorObject() {
 Value rtFunctionPrototypeObject() {
     ensureFunctionIntrinsics();
     return g_functionPrototype;
+}
+
+Value rtThrowTypeErrorFunction() {
+    Rooted<Value> fn{rtNativeFunction(throwTypeErrorBody, 0, "", 0)};
+    // 10.2.4.1: not extensible, its `name` and `length` fixed.
+    if (!rtIsHardened(fn.get()) && rtIntegrityLevel(fn.get()) != IntegrityLevel::Frozen) {
+        rtFreezeObject(fn.get());
+    }
+    return fn.get();
 }
 
 Value rtFunctionPrototypeIfBuilt() {

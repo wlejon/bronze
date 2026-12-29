@@ -19,10 +19,8 @@
 // or CLASSIFIED: a Map's internals would simply start appearing in an
 // enumeration, and every other case in this suite would still pass.
 //
-// It deliberately does NOT pin the full key list of an iterator. bronze's
-// iterators carry `next` as an own property where the language puts it on a
-// prototype, and pinning that divergence here would make this case about the
-// iterator's shape instead of about the leak.
+// It does not pin the full key list of an iterator, which would make this case
+// about the iterator's shape instead of about the leak.
 function leaks(o) {
   let bad = "";
   const own = Object.keys(o);

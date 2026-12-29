@@ -159,6 +159,16 @@ bool rtOrdinaryHasInstance(Value ctor, Value obj) {
                 rtThrowTypeError("Function has non-object prototype in instanceof check");
                 return false;
             }
+        } else if (const auto* fn = ctorRoot.get().asObject<FunctionHeader>();
+                   !fn->isNativeCode() && !fn->hasPrototypeProperty()) {
+            // An arrow function or a method, which has a `prototype` only if
+            // the program gave it one.
+            Rooted<Value> key{rtMakeString("prototype")};
+            protoRoot.set(Value(bronze_elem_get(ctorRoot.get().rawBits(), key.get().rawBits())));
+            if (!protoRoot.get().isObject()) {
+                rtThrowTypeError("Function has non-object prototype in instanceof check");
+                return false;
+            }
         } else {
             rtEnsureFunctionPrototype(ctorRoot);
             protoRoot.set(ctorRoot.get().asObject<FunctionHeader>()->prototype);

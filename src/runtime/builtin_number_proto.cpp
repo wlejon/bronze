@@ -94,6 +94,15 @@ bool findScaledDigits(double x, int digits, std::string& outDigits, int& outE) {
         std::string n = exactScaledDigits(x, digits - 1 - e);
         const int len = static_cast<int>(n.size());
         if (len == digits) {
+            // A power of ten can be the rounding of an x below it, whose digits
+            // one place down are as many and closer: 9.999999999999999e-22.
+            if (n[0] == '1' && n.find_first_not_of('0', 1) == std::string::npos) {
+                std::string below = exactScaledDigits(x, digits - e);
+                if (static_cast<int>(below.size()) == digits) {
+                    n = std::move(below);
+                    --e;
+                }
+            }
             outDigits = std::move(n);
             outE = e;
             return true;

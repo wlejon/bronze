@@ -1,12 +1,11 @@
 // `Promise.try(f, ...args)` (ES2025, ECMA-262 27.2.4.7) calls `f`
 // SYNCHRONOUSLY and wraps whatever it does in a promise: a return value
-// fulfils, a throw rejects, a returned promise is adopted. It exists because
+// fulfils, a throw rejects, a returned promise is the answer. It exists because
 // the idiom it replaces — `Promise.resolve().then(f)` — delays `f` by a tick,
 // and `new Promise(r => r(f()))` reads as if a synchronous throw could escape.
 //
 // That synchronous shape is why it is NewPromiseCapability over `this`, one
-// Call, and the same settle the executor form ends in (`staticTry`,
-// builtin_promise.cpp). `Promise.withResolvers`, its ES2024 neighbour, is
+// Call, and a settle (`staticTry`, builtin_promise.cpp). `Promise.withResolvers`, its ES2024 neighbour, is
 // pinned in cases/promise_with_resolvers.js.
 //
 // Every line of the expectation is a spec consequence rather than an
@@ -18,10 +17,8 @@
 //     non-callable first argument is the SAME path (Call throws TypeError, the
 //     completion captures it), which is why `Promise.try(5)` rejects instead of
 //     throwing.
-//   - Adoption costs two extra ticks: resolving with a thenable queues a
-//     NewPromiseResolveThenableJob, whose `then` call queues the reaction that
-//     finally settles the outer promise. So `adopt` prints LAST, after the
-//     `non-callable` line that was queued after it.
+//   - What `f` answers goes through PromiseResolve, so a promise of the same
+//     constructor is the answer itself, and costs no extra tick.
 const order = [];
 
 Promise.try(() => {
@@ -44,7 +41,7 @@ console.log('escaped', escaped);
 // Trailing arguments are forwarded to `f`.
 Promise.try((a, b) => a + b, 2, 3).then((v) => console.log('args', v));
 
-// A returned promise is adopted: the handler sees the inner value.
+// A returned promise is the answer: the handler sees its value.
 Promise.try(() => Promise.resolve('adopted')).then((v) => console.log('adopt', v));
 
 // Not callable: a rejection, not a throw.

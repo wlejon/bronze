@@ -80,11 +80,8 @@ uint64_t arrayIterNext(uint64_t, uint64_t thisBits, uint32_t, const uint64_t*) {
     return rtCreateIterResult(produced, !more).rawBits();
 }
 
-// 23.1.5.1 CreateArrayIterator. The `next` is an own property of the iterator
-// rather than a member of %ArrayIteratorPrototype% — the divergence
-// cases/collection_internal_slots.js records for every iterator kind — and
-// the `[Symbol.iterator]` self-hook is INHERITED from %IteratorPrototype%,
-// so the object has no own symbol-keyed property at all.
+// 23.1.5.1 CreateArrayIterator. Its `next` and the `[Symbol.iterator]`
+// self-hook are inherited, so the object has no own property at all.
 uint64_t makeArrayIterator(uint64_t thisBits, uint32_t kind, const char* method) {
     Rooted<Value> self{Value(thisBits)};
     // 23.1.3.34 step 1 is ToObject(this value): the method is GENERIC, and
@@ -98,28 +95,7 @@ uint64_t makeArrayIterator(uint64_t thisBits, uint32_t kind, const char* method)
                                 " called on null or undefined")
             .rawBits();
     }
-    Rooted<Value> nextFn{rtNativeFunction(arrayIterNext, 0, "next", 0)};
-    struct ArrayIterNextShape {
-        Shape* base = nullptr;
-        Shape* withNext = nullptr;
-        uint32_t nextSlot = 0;
-    };
-    constinit thread_local ArrayIterNextShape g_arrayIterShape;
-    Shape* baseShape = rtIteratorObjectShape(IteratorProto::Array);
-    if (g_arrayIterShape.base != baseShape) {
-        uint32_t slot = 0;
-        Shape* withNext = baseShape->addPropertyKey(
-            rtArena(), PropertyKey::forString(keyNext()), slot, /*is_enumerable=*/true,
-            /*is_accessor=*/false, /*is_writable=*/true, /*is_configurable=*/true,
-            SlotRepr::Boxed);
-        g_arrayIterShape = {baseShape, withNext, slot};
-    }
-    static_assert(ObjectHeader::kInlineSlots >= 1, "ArrayIterator's next property slot is inline");
-    ObjectHeader* obj = ObjectHeader::createWithInternalSlots(
-        rtHeap(), rtArena(), g_arrayIterShape.withNext, ArrayIteratorSlot::kCount);
-    obj->header.flags = BRONZE_ABI_OBJ_FLAGS_PLAIN;
-    obj->setSlot(g_arrayIterShape.nextSlot, nextFn.get());
-    Rooted<Value> it{Value::fromObject(obj)};
+    Rooted<Value> it{rtNewIteratorObject(IteratorProto::Array)};
     writeSlot(it, ArrayIteratorSlot::IteratedArrayLike, self.get());
     writeSlot(it, ArrayIteratorSlot::NextIndex, Value::fromDouble(0.0));
     writeSlot(it, ArrayIteratorSlot::Kind, Value::fromDouble(static_cast<double>(kind)));
@@ -130,17 +106,14 @@ uint64_t makeArrayIterator(uint64_t thisBits, uint32_t kind, const char* method)
 
 // 23.1.5.2.1 %ArrayIteratorPrototype%.next steps 4-15, without the result
 // object: what `for (const [i, v] of a.entries())` steps through once
-// `rtOpenIterator` has seen the object's own `next` is still `arrayIterNext`.
+// `rtOpenIterator` has seen the object's `next` is still `arrayIterNext`.
 // The brand check is the caller's.
 bool rtArrayIteratorStep(Rooted<Value>& self, Value& produced) {
     Rooted<Value> target{readSlot(self, ArrayIteratorSlot::IteratedArrayLike)};
-    // The prototype is shared with a typed array's iterator (23.2.5.2), so a
-    // detached `next` moved between the two kinds lands here with the other
-    // kind's target — exhausted, not crashed, exactly as taIterNext answers
-    // an array-backed receiver. A slot holding no object is the same answer.
-    if (!target.get().isObject() || target.get().asObject<HeapObjectHeader>()->flags ==
-                                        TypedArrayHeader::kFlags) {
-        return false;
+    // Exhausted (step 8.b.iv empties the slot).
+    if (!target.get().isObject()) return false;
+    if (target.get().asObject<HeapObjectHeader>()->flags == TypedArrayHeader::kFlags) {
+        return rtTypedArrayIteratorStep(self, produced);
     }
     const auto at = static_cast<uint32_t>(readSlot(self, ArrayIteratorSlot::NextIndex).asNumber());
     // 23.1.5.1 step b.ii: `LengthOfArrayLike(array)` on EVERY step — an
@@ -148,7 +121,10 @@ bool rtArrayIteratorStep(Rooted<Value>& self, Value& produced) {
     // proxy's `get` trap), which is what makes an array grown mid-walk
     // iterate its new tail and a trap see one `length` read per element.
     const uint32_t length = rtArrayLikeLength(target);
-    if (at >= length) return false;
+    if (at >= length) {
+        writeSlot(self, ArrayIteratorSlot::IteratedArrayLike, Value::fromUndefined());
+        return false;
+    }
     const auto kind = static_cast<uint32_t>(readSlot(self, ArrayIteratorSlot::Kind).asNumber());
 
     writeSlot(self, ArrayIteratorSlot::NextIndex, Value::fromDouble(static_cast<double>(at + 1)));

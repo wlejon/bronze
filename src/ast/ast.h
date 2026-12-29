@@ -299,10 +299,33 @@ struct IndexAccess final : Expr {
     void accept(Visitor& v) const override;
 };
 
+// What the text of an `eval` called by its name may write beside the names in
+// scope, by where the call is (parse/with_scope.h).
+struct EvalSite {
+    // `super.x`: a SuperMember's fields, or the text's own caller has it.
+    bool superMember = false;
+    bool callersSuper = false;
+    std::string superHome;
+    bool superFromStatic = false;
+    bool superFromObjectLiteral = false;
+    // `super()`: a SuperCall's binding, empty where the text's caller has it.
+    bool superCall = false;
+    std::string superCallHome;
+    // In a class field's initializer, where `arguments` may not be written.
+    bool argumentsBarred = false;
+    bool hasNewTarget = false;
+    bool newTargetUndefined = false;  // in a field's initializer or a static block
+    // The private names in scope, and for each the number the text's own
+    // caller knows it by, 0 when a class here declares it.
+    std::vector<std::pair<std::string, size_t>> privateNames;
+};
+
 struct Call final : Expr {
     ExprPtr callee;
     std::vector<ExprPtr> args;
     bool optional = false;
+    // Of a call of `eval` by its name.
+    std::shared_ptr<const EvalSite> evalSite;
     // The REST OBJECT of a destructuring (`const { a, ...rest } = src`), as a
     // bundler lowered it: a call of esbuild's `__objRest(src, ["a"])` helper,
     // which the module linker verified against the helper's text
@@ -455,6 +478,7 @@ using StmtPtr = std::unique_ptr<Stmt>;
 
 struct BlockStmt final : Stmt {
     std::vector<StmtPtr> stmts;
+    bool isWith = false;  // a `with` statement, as parse/with_scope.h spells it
     void accept(Visitor& v) const override;
 };
 

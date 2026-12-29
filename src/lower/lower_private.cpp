@@ -154,6 +154,8 @@ bool Lowerer::openClassScope(const std::string& className, const std::string& ho
         // evaluated with this record already in scope.
         const uint32_t slot = envScopes_[scopeIndex].slotOf.at(className);
         envScopes_[scopeIndex].slotIsLexical[slot] = true;
+        // CreateImmutableBinding(className, true), 15.7.14 step 3.a.
+        envScopes_[scopeIndex].slotImmutable[slot] = SlotImmutability::Throws;
         il::Instruction inst;
         inst.op = il::Op::EnvInitTdz;
         inst.type = il::Type::Void;

@@ -94,6 +94,7 @@ uint64_t sharedArrayBufferCtor(uint64_t, uint64_t thisBits, uint32_t argc, const
     if (!checkAllocatable(byteLength)) return Value::fromUndefined().rawBits();
 
     uint32_t maxByteLength = byteLength;
+    bool growable = false;
     if (args.count() > 1 && args[1].isObject()) {
         Rooted<Value> opts{args[1]};
         Rooted<Value> mblKey{rtMakeString("maxByteLength")};
@@ -107,13 +108,14 @@ uint64_t sharedArrayBufferCtor(uint64_t, uint64_t thisBits, uint32_t argc, const
                 return rtThrowRangeError("maxByteLength must be >= byteLength").rawBits();
             }
             if (!checkAllocatable(maxByteLength)) return Value::fromUndefined().rawBits();
+            growable = true;
         }
     }
     // Read AFTER every conversion above: each can allocate and move the
     // placeholder, and the shape is what carries NewTarget's answer.
     Shape* shape = receiver.get().asObject<ArrayBufferHeader>()->object.shape;
     return Value::fromObject(
-               ArrayBufferHeader::createShared(rtHeap(), shape, byteLength, maxByteLength))
+               ArrayBufferHeader::createShared(rtHeap(), shape, byteLength, maxByteLength, growable))
         .rawBits();
 }
 
@@ -358,17 +360,26 @@ bool validateAccess(const char* method, Rooted<Value>& view, Value indexVal, Ato
         rtThrowTypeError(std::string("Atomics.") + method + " does not accept a " + ta->kindName());
         return false;
     }
-    if (ta->buffer.isObject() && ta->buffer.asObject<ArrayBufferHeader>()->isDetached()) {
-        rtThrowTypeError("ArrayBuffer is detached");
-        return false;
-    }
+    if (!requireTypedArray(view.get(), method, "Atomics.")) return false;
+    // The index is measured against the view as it was before the conversion.
+    const uint32_t length = ta->length;
     Rooted<Value> indexRoot{indexVal};
     if (!toIndex(indexRoot.get(), "index", 1, index)) return false;
-    if (index >= view.get().asObject<TypedArrayHeader>()->length) {
+    if (index >= length) {
         rtThrowRangeError("Invalid atomic access index");
         return false;
     }
     return true;
+}
+
+// 25.4.3.4 RevalidateAtomicAccess, after the conversions of the index and the
+// operands have run user code: a view that is out of bounds by then is a
+// TypeError, and an index past what is left of it a RangeError.
+bool revalidateAccess(const char* method, Value view, uint32_t index) {
+    if (!requireTypedArray(view, method, "Atomics.")) return false;
+    if (index < view.asObject<TypedArrayHeader>()->length) return true;
+    rtThrowRangeError("Invalid atomic access index");
+    return false;
 }
 
 // The converted operand as raw element bytes. ToBigInt for the two 64-bit
@@ -379,9 +390,10 @@ bool validateAccess(const char* method, Rooted<Value>& view, Value indexVal, Ato
 bool operandRaw(Value value, const AtomicKind& kind, uint64_t& raw, Rooted<Value>& converted) {
     Rooted<Value> val{value};
     if (kind.isBigInt) {
-        if (!rtBigIntToRawBits64(val.get(), raw)) return false;
-        converted.set(val.get());
-        return true;
+        BigNum big;
+        if (!rtToBigInt(val.get(), big)) return false;
+        converted.set(rtMakeBigInt(big));
+        return rtBigIntToRawBits64(converted.get(), raw);
     }
     const double num = rtToNumber(val.get());
     const double integer = toInteger(num);
@@ -405,6 +417,7 @@ uint64_t atomicsLoad(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     if (!validateAccess("load", view, args[1], kind, index)) {
         return Value::fromUndefined().rawBits();
     }
+    if (!revalidateAccess("load", view.get(), index)) return Value::fromUndefined().rawBits();
     const uint64_t bits = readRaw(view.get().asObject<TypedArrayHeader>(), index, kind.width);
     return valueOfRaw(bits, kind).rawBits();
 }
@@ -421,7 +434,7 @@ uint64_t atomicsStore(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     Rooted<Value> converted{Value::fromUndefined()};
     if (!operandRaw(args[2], kind, raw, converted)) return Value::fromUndefined().rawBits();
     auto* live = view.get().asObject<TypedArrayHeader>();
-    if (index >= live->length) return converted.get().rawBits();
+    if (!revalidateAccess("store", view.get(), index)) return Value::fromUndefined().rawBits();
     writeRaw(live, index, kind.width, raw);
     // 25.4.3.11 returns `v`, the CONVERTED value rather than the stored bytes:
     // `Atomics.store(u8, 0, 300)` answers 300 and stores 44.
@@ -446,7 +459,9 @@ uint64_t atomicsRmw(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     Rooted<Value> converted{Value::fromUndefined()};
     if (!operandRaw(args[2], kind, operand, converted)) return Value::fromUndefined().rawBits();
     auto* live = view.get().asObject<TypedArrayHeader>();
-    if (index >= live->length) return Value::fromUndefined().rawBits();
+    if (!revalidateAccess(kNames[static_cast<size_t>(Op)], view.get(), index)) {
+        return Value::fromUndefined().rawBits();
+    }
     uint8_t* ptr = live->bytes() + static_cast<size_t>(index) * kind.width;
     const uint64_t oldBits = rtAtomicRmwBytes(ptr, kind.width, static_cast<int>(Op), operand);
     // The read and the write are both done: `valueOfRaw` can allocate a BigInt
@@ -471,7 +486,7 @@ uint64_t atomicsCompareExchange(uint64_t, uint64_t, uint32_t argc, const uint64_
     if (!operandRaw(args[2], kind, expected, converted)) return Value::fromUndefined().rawBits();
     if (!operandRaw(args[3], kind, replacement, converted)) return Value::fromUndefined().rawBits();
     auto* live = view.get().asObject<TypedArrayHeader>();
-    if (index >= live->length) return Value::fromUndefined().rawBits();
+    if (!revalidateAccess("compareExchange", view.get(), index)) return Value::fromUndefined().rawBits();
     uint8_t* ptr = live->bytes() + static_cast<size_t>(index) * kind.width;
     const uint64_t oldBits = rtAtomicCompareExchangeBytes(ptr, kind.width, expected, replacement);
     return valueOfRaw(oldBits, kind).rawBits();
@@ -619,7 +634,8 @@ Shape* rtSharedArrayBufferInstanceShape() {
 
 Value rtNewSharedArrayBuffer(uint32_t byteLength, uint32_t maxByteLength) {
     return Value::fromObject(ArrayBufferHeader::createShared(
-        rtHeap(), rtSharedArrayBufferInstanceShape(), byteLength, maxByteLength));
+        rtHeap(), rtSharedArrayBufferInstanceShape(), byteLength, maxByteLength,
+        /*growable=*/maxByteLength > byteLength));
 }
 
 const char* rtSharedArrayBufferConstructorName(Value fn) {
