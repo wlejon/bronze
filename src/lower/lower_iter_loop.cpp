@@ -257,21 +257,7 @@ bool Lowerer::lowerIteratorLoop(const ast::Stmt& loopStmt, Value iterVal,
                                            loopStmt.span, ilFn);
         if (!awaitResult) return false;
         // 14.7.5.6 step 6.c: what it resolved to must be an object.
-        const il::ValueId checkMode = ilFn.valueCount++;
-        il::Instruction checkConst;
-        checkConst.op = il::Op::ConstI32;
-        checkConst.type = il::Type::I32;
-        checkConst.result = checkMode;
-        checkConst.immI32 = BRONZE_ABI_DELEGATE_CHECK;
-        emitInst(ilFn, checkConst);
-        const Value boxedCheck = boxValueIfNeeded(Value{checkMode, il::Type::I32}, ilFn);
-        il::Instruction check;
-        check.op = il::Op::IterDelegate;
-        check.type = il::Type::Dynamic;
-        check.result = ilFn.valueCount++;
-        check.operands = {recVal, boxedCheck.id, awaitResult->id};
-        emitInst(ilFn, check);
-        asyncIterResult = Value{check.result, il::Type::Dynamic};
+        asyncIterResult = emitIterResultCheck(recVal, *awaitResult, loopStmt.span, ilFn);
 
         const uint32_t doneIdx = getKeyConstantIndex("done");
         il::ValueId doneVal = ilFn.valueCount++;

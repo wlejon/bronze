@@ -15,6 +15,7 @@
 //     bResult:   (async: %res = await %res, then iter.delegate %rec, check, %res)
 //                br truthy %res.done -> bDone, else -> bSuspend
 //     bSuspend:  %sent = coro.suspend delegate %res   (async: yield %res.value)
+//                (async: %sent = await %sent if %mode == return, throw if it rejects)
 //                jump bHead(coro.mode, %sent)
 //     bDone:     %v = %res.value; br %mode == return -> bFinish, else -> bAfter
 //     bFinish:   return %v           (5.c.viii: the inner return reported done)
@@ -130,21 +131,7 @@ std::optional<Lowerer::Value> Lowerer::lowerYieldStar(const ast::YieldExpr& yiel
         auto awaited = lowerAwaitValue(result, yield.span, ilFn);
         if (!awaited) return std::nullopt;
         // What it resolved to is only now known to be an object or not.
-        il::ValueId checkMode = ilFn.valueCount++;
-        il::Instruction checkConst;
-        checkConst.op = il::Op::ConstI32;
-        checkConst.type = il::Type::I32;
-        checkConst.result = checkMode;
-        checkConst.immI32 = BRONZE_ABI_DELEGATE_CHECK;
-        emitInst(ilFn, checkConst);
-        const Value boxedCheck = boxValueIfNeeded(Value{checkMode, il::Type::I32}, ilFn);
-        il::Instruction check;
-        check.op = il::Op::IterDelegate;
-        check.type = il::Type::Dynamic;
-        check.result = ilFn.valueCount++;
-        check.operands = {record, boxedCheck.id, awaited->id};
-        emitInst(ilFn, check);
-        result = Value{check.result, il::Type::Dynamic};
+        result = emitIterResultCheck(record, *awaited, yield.span, ilFn);
     }
     il::ValueId doneProp = ilFn.valueCount++;
     il::Instruction readDone;
@@ -177,12 +164,34 @@ std::optional<Lowerer::Value> Lowerer::lowerYieldStar(const ast::YieldExpr& yiel
         isAsync ? emitCoroSuspend(BRONZE_ABI_SUSPEND_YIELD, readValue(ilFn), ilFn)
                 : emitCoroSuspend(BRONZE_ABI_SUSPEND_DELEGATE, result, ilFn);
     const Value resumedMode = emitCoroMode(ilFn);
-    il::Instruction again;
-    again.op = il::Op::Jump;
-    again.type = il::Type::Void;
-    again.result = il::kNoValue;
-    again.target = il::BlockTarget{.block = bHead, .args = {resumedMode.id, sent.id}};
-    emitInst(ilFn, again);
+    const auto goRound = [&](Value how, Value with) {
+        il::Instruction again;
+        again.op = il::Op::Jump;
+        again.type = il::Type::Void;
+        again.result = il::kNoValue;
+        again.target = il::BlockTarget{.block = bHead, .args = {how.id, with.id}};
+        emitInst(ilFn, again);
+    };
+    if (isAsync) {
+        // 27.6.3.7 AsyncGeneratorUnwrapYieldResumption: the value of a `return`
+        // is awaited first, and a rejection is then a `throw` for the inner
+        // iterator, not one here.
+        const il::BlockId bUnwrap = createBlock(ilFn);
+        const il::BlockId bRefused = createBlock(ilFn);
+        const il::BlockId bUnwrapped = createBlock(ilFn);
+        const il::BlockId bAsItIs = createBlock(ilFn);
+        emitInst(ilFn, branchOn(emitModeIs(resumedMode, BRONZE_ABI_RESUME_RETURN, ilFn), bUnwrap, bAsItIs));
+        setCurrentBlock(bUnwrap);
+        const Value unwrapped = emitCoroSuspend(BRONZE_ABI_SUSPEND_AWAIT, sent, ilFn);
+        const Value settled = emitCoroMode(ilFn);
+        emitInst(ilFn, branchOn(emitModeIs(settled, BRONZE_ABI_RESUME_THROW, ilFn), bRefused, bUnwrapped));
+        setCurrentBlock(bRefused);
+        goRound(settled, unwrapped);
+        setCurrentBlock(bUnwrapped);
+        goRound(resumedMode, unwrapped);
+        setCurrentBlock(bAsItIs);
+    }
+    goRound(resumedMode, sent);
 
     // --- bDone: 7.4.5 IteratorValue, then which ending this is -------------
     setCurrentBlock(bDone);
@@ -190,9 +199,10 @@ std::optional<Lowerer::Value> Lowerer::lowerYieldStar(const ast::YieldExpr& yiel
     emitInst(ilFn, branchOn(isReturn, bFinishReturn, bAfter));
 
     // 5.c.viii: a `return` resumption whose inner `return` reported done ends
-    // the OUTER body too, carrying the inner result's value.
+    // the OUTER body too, carrying the inner result's value, which an async
+    // generator does not await again.
     setCurrentBlock(bFinishReturn);
-    if (!emitCoroutineReturn(finalValue, ilFn)) return std::nullopt;
+    if (!leaveFunction(Leaving{}, finalValue, ilFn)) return std::nullopt;
 
     // 5.c.iii: no `return` method on the inner iterator, so the return
     // completion passes straight through with the value it was given.

@@ -149,10 +149,31 @@ void Lowerer::emitIterClose(il::ValueId record, bool suppress, il::Function& ilF
     emitInst(ilFn, br);
 
     setCurrentBlock(bAwait);
-    (void)lowerAwaitValue(Value{closeRes, il::Type::Dynamic}, Span{}, ilFn);
+    const auto awaited = lowerAwaitValue(Value{closeRes, il::Type::Dynamic}, Span{}, ilFn);
+    // 7.4.13 step 7: what `return` came to must be an object, unless a throw is on its way.
+    if (awaited && !suppress) emitIterResultCheck(record, *awaited, Span{}, ilFn);
     emitInst(ilFn, jumpTo(bDone));
 
     setCurrentBlock(bDone);
+}
+
+// An awaited iterator result, or a TypeError where it is no object.
+Lowerer::Value Lowerer::emitIterResultCheck(il::ValueId record, Value result, Span span, il::Function& ilFn) {
+    il::Instruction mode;
+    mode.op = il::Op::ConstI32;
+    mode.type = il::Type::I32;
+    mode.result = ilFn.valueCount++;
+    mode.immI32 = BRONZE_ABI_DELEGATE_CHECK;
+    emitInst(ilFn, mode);
+    const Value boxed = boxValueIfNeeded(Value{mode.result, il::Type::I32}, ilFn);
+    il::Instruction check;
+    check.op = il::Op::IterDelegate;
+    check.type = il::Type::Dynamic;
+    check.result = ilFn.valueCount++;
+    check.operands = {record, boxed.id, result.id};
+    check.span = span;
+    emitInst(ilFn, check);
+    return Value{check.result, il::Type::Dynamic};
 }
 
 void Lowerer::openBlockUnderHandler(il::BlockId handler, il::Function& ilFn) {

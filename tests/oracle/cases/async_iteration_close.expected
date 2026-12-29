@@ -1,0 +1,203 @@
+nothing, break gives after
+nothing, throw throws body
+nothing, return gives body
+null, break gives after
+null, throw throws body
+null, return gives body
+an object, break gives after
+an object, throw throws body
+an object, return gives body
+a promise of an object, break gives after
+a promise of an object, throw throws body
+a promise of an object, return gives body
+a number, break throws TypeError
+a number, throw throws body
+a number, return throws TypeError
+a promise of a number, break throws TypeError
+a promise of a number, throw throws body
+a promise of a number, return throws TypeError
+a rejection, break throws closing
+a rejection, throw throws body
+a rejection, return throws closing
+a throw, break throws closing
+a throw, throw throws body
+a throw, return throws closing
+no function, break throws TypeError
+no function, throw throws body
+no function, return throws TypeError
+a getter that throws, break throws getting
+a getter that throws, throw throws body
+a getter that throws, return throws getting
+-- done, a value
+next undefined
+first v false
+return string given
+finally
+return end true
+after undefined true
+-- done, a promise
+next undefined
+first v false
+return string given
+finally
+return end true
+after undefined true
+-- done, a thenable
+next undefined
+first v false
+then
+return string resolved
+finally
+return end true
+after undefined true
+-- done, a rejection
+next undefined
+first v false
+throw refused
+finally
+return result thrown true
+after undefined true
+-- done, of a promise, a value
+next undefined
+first v false
+return string
+finally
+return [object Promise] true
+after undefined true
+-- done, of a promise, a promise
+next undefined
+first v false
+return string
+finally
+return [object Promise] true
+after undefined true
+-- done, of a promise, a thenable
+next undefined
+first v false
+then
+return string
+finally
+return [object Promise] true
+after undefined true
+-- done, of a promise, a rejection
+next undefined
+first v false
+throw refused
+finally
+return result thrown true
+after undefined true
+-- done, of a rejection, a value
+next undefined
+first v false
+return string
+finally
+return [object Promise] true
+after undefined true
+-- done, of a rejection, a promise
+next undefined
+first v false
+return string
+finally
+return [object Promise] true
+after undefined true
+-- done, of a rejection, a thenable
+next undefined
+first v false
+then
+return string
+finally
+return [object Promise] true
+after undefined true
+-- done, of a rejection, a rejection
+next undefined
+first v false
+throw refused
+finally
+return result thrown true
+after undefined true
+-- not done, a value
+next undefined
+first v false
+return string
+return more false
+next undefined
+after v false
+-- not done, a promise
+next undefined
+first v false
+return string
+return more false
+next undefined
+after v false
+-- not done, a thenable
+next undefined
+first v false
+then
+return string
+return more false
+next undefined
+after v false
+-- not done, a rejection
+next undefined
+first v false
+throw refused
+finally
+return result thrown true
+after undefined true
+-- none, a value
+next undefined
+first v false
+finally
+return given true
+after undefined true
+-- none, a promise
+next undefined
+first v false
+finally
+return given true
+after undefined true
+-- none, a thenable
+next undefined
+first v false
+then
+finally
+return resolved true
+after undefined true
+-- none, a rejection
+next undefined
+first v false
+throw refused
+finally
+return result thrown true
+after undefined true
+-- no object, a value
+next undefined
+first v false
+finally
+return rejects TypeError
+after undefined true
+-- no object, a promise
+next undefined
+first v false
+finally
+return rejects TypeError
+after undefined true
+-- no object, a thenable
+next undefined
+first v false
+then
+finally
+return rejects TypeError
+after undefined true
+-- no object, a rejection
+next undefined
+first v false
+throw refused
+finally
+return result thrown true
+after undefined true
+next undefined
+return string x
+finally
+t0 t1 t2 returned t3 t4 t5 t6 t7 t8 t9 t10 t11
+t0 t1 returned t2 t3 t4 t5 t6 t7

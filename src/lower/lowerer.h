@@ -577,6 +577,7 @@ private:
     // close (a for-of walking a plain array by index).
     void emitIterClose(il::ValueId record, bool suppress, il::Function& ilFn, bool isAsync = false,
                        il::ValueId noRecordIf = il::kNoValue);
+    Value emitIterResultCheck(il::ValueId record, Value result, Span span, il::Function& ilFn);
     bool lowerFinallyBody(const ast::TryStmt& stmt, il::Function& ilFn);
     void openBlockUnderHandler(il::BlockId handler, il::Function& ilFn);
 
