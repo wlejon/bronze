@@ -33,6 +33,8 @@ protected:
     struct Reference {
         Reg base = kNone;
         Reg key = kNone;
+        Reg receiver = kNone;     // of `super.x`: `this`, where `base` is where the search starts
+        std::string privateName;  // `#x`, where there is no key
     };
     virtual Reg value(const ast::Expr& e) = 0;
     virtual Reg named(const ast::Expr& e, const std::string& name) = 0;

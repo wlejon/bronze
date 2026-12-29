@@ -305,6 +305,7 @@ private:
         memo_[{x, y}] = z;
         Made m;
         m.function = mx->second.function;
+        m.of = mx->second.of;
         if ((mx->second.scope == kNoTerm) != (my->second.scope == kNoTerm)) throw None{};
         if (mx->second.scope != kNoTerm) m.scope = value(Term(mx->second.scope), Term(my->second.scope));
         const SharedCells ofX = mx->second.cells, ofY = my->second.cells;

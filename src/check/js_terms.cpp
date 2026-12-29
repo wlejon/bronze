@@ -67,13 +67,29 @@ Term Terms::same(Term a, Term b) {
     for (const auto& [x, y] : {std::pair{a, b}, std::pair{b, a}}) {
         if (kind(x) == Kind::Boolean && isTrue(y)) return x;
         if (kind(x) == Kind::Boolean && isFalse(y)) return negated(x);
-        if (isApply(x, "typeof") && isConstant(y) &&
-            !isAny(nodes_[y].text, {"undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function"})) {
-            return boolean(false);
+        if (isApply(x, "typeof") && isConstant(y)) {
+            const std::string& is = nodes_[y].text;
+            const Kind of = kind(nodes_[x].of[0]);
+            const bool mayBe = of == Kind::Object    ? isAny(is, {"object", "function"})
+                               : of == Kind::Numeric ? isAny(is, {"number", "bigint"})
+                                                     : isAny(is, {"undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function"});
+            if (!mayBe) return boolean(false);
         }
     }
     // It does not matter which is asked about which.
     return apply("===", {std::min(a, b), std::max(a, b)}, Kind::Boolean);
+}
+
+Term Terms::typeOf(Term v) {
+    switch (kind(v)) {
+        case Kind::Undefined: return string("undefined");
+        case Kind::Null: return string("object");
+        case Kind::Boolean: return string("boolean");
+        case Kind::Number: return string("number");
+        case Kind::String: return string("string");
+        case Kind::BigInt: return string("bigint");
+        default: return apply("typeof", {v}, Kind::String);
+    }
 }
 
 Term Terms::isNullish(Term v) {
@@ -122,7 +138,7 @@ Outcome Terms::perform(std::string_view name, const std::vector<Term>& given) {
     if (name == "not") return is(negated(in[0]));
     if (name == "===" || name == "strict equal") return is(same(in[0], in[1]));
     if (name == "!==") return is(negated(same(in[0], in[1])));
-    if (name == "typeof") return is(apply("typeof", in, Kind::String));
+    if (name == "typeof") return is(typeOf(in[0]));
     if (name == "power base") {
         if (isPrimitive(kind(in[0])) && kind(in[0]) != Kind::Numeric && kind(in[0]) != Kind::BigInt) return perform("to number", in);
         return happens(Kind::Number);
@@ -142,6 +158,12 @@ Outcome Terms::perform(std::string_view name, const std::vector<Term>& given) {
         return o;
     }
     if (isAny(name, {"<", ">", "<=", ">="})) {
+        // Two Strings are compared as such; of any others that hide no code, the numbers they are.
+        if (std::all_of(in.begin(), in.end(), certain) && !(kind(in[0]) == Kind::String && kind(in[1]) == Kind::String)) {
+            for (Term& t : in) {
+                if (converts(t)) t = perform("to number", {t}).value;
+            }
+        }
         if (!numbers()) return happens(Kind::Boolean);
         if (known()) {
             const double a = numberOf(in[0]), b = numberOf(in[1]);
@@ -239,7 +261,9 @@ Outcome Terms::perform(std::string_view name, const std::vector<Term>& given) {
         return happens(name == "closure" || name == "construct" ? Kind::Any : Kind::Object);
     }
     if (name == "join") return happens(Kind::String);
-    if (isAny(name, {"in", "instanceof", "iterator step", "still has"}) || name.starts_with("is ")) return happens(Kind::Boolean);
+    if (isAny(name, {"super call", "super call with each"})) return happens(Kind::Object);
+    if (name == "type error") return is(apply("TypeError", in, Kind::Object));
+    if (isAny(name, {"in", "instanceof", "iterator step", "still has", "has private"}) || name.starts_with("is ")) return happens(Kind::Boolean);
     if (isAny(name, {"iterator rest", "rest of", "regular expression"})) return happens(Kind::Object);
     return happens(Kind::Any);
 }

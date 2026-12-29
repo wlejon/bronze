@@ -1,4 +1,4 @@
-#include "check/js_steps_iterating.h"
+#include "check/js_steps_class.h"
 
 #include "ast/queries.h"
 
@@ -14,18 +14,23 @@ namespace {
 // of more is made empty and filled.
 constexpr size_t kMostAtOnce = 64;
 
-class Translation final : private Iterating {
+class Translation final : private Defining {
 public:
-    Translation(const Source& source, Steps& out) : Iterating(out), source_(source) {}
+    Translation(const Source& source, Steps& out) : Defining(out, source.classes), source_(source) { strict_ = source.strict; }
 
     void run() {
         out_.scope = reg();
         out_.self = reg();
+        out_.newTarget = reg();
         for (size_t i = 0; i < source_.params->size(); ++i) out_.arguments.push_back(reg());
         scope_ = out_.scope;
+        // The first step is the entry, and one a throw goes to may be made before any other.
+        Place start;
+        here(start);
         enter();
         statements(*source_.body);
-        if (open()) give(Do::Return, {literal(Literal::Undefined)});
+        if (open() && source_.constructs == Source::OfDerived) give2(Do::Return, {give(Do::Read, {scope_}, "this")});
+        else if (open()) give(Do::Return, {literal(Literal::Undefined)});
         for (Step& s : out_.steps) {
             if (s.what == Do::Jump && s.next == kNone) throw Unsupported{"a jump that goes nowhere"};
         }
@@ -33,7 +38,7 @@ public:
 
 private:
     // -- scopes ---------------------------------------------------------------------
-    Reg closure(const ast::Node& function, const std::string& name) {
+    Reg closure(const ast::Node& function, const std::string& name) override {
         Step s;
         s.what = Do::Closure;
         s.in = {scope_};
@@ -67,11 +72,11 @@ private:
                     name(v->name, v->isConst);
                 }
             } else if (const auto* f = dynamic_cast<const ast::FunctionDecl*>(s.get())) {
-                if (!ofFunction && !source_.strict) throw Unsupported{"a function declared in a block of sloppy code"};
+                if (!ofFunction && !strict_) throw Unsupported{"a function declared in a block of sloppy code"};
                 name(f->name, false);
                 functions.push_back(f);
-            } else if (dynamic_cast<const ast::ClassDecl*>(s.get())) {
-                throw Unsupported{"a class"};
+            } else if (const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get())) {
+                name(c->name, false);
             }
         }
         if (names.empty()) return;
@@ -100,8 +105,12 @@ private:
         const std::vector<std::string> params = names;
         // `this` is a binding of the function's scope (9.1.1.3), which an arrow has none of.
         if (!source_.isArrow) {
-            scope_ = record({"this"}, {true});
-            initialize("this", out_.self);
+            scope_ = record({"this", "new.target"}, {true, true});
+            initialize("new.target", out_.newTarget);
+            // A derived constructor's has no value until `super()` returns one.
+            if (source_.constructs != Source::OfDerived) initialize("this", out_.self);
+            // 10.2.2 step 6: before the parameters are bound.
+            if (source_.constructs == Source::OfBase) instanceElements(out_.self);
         }
         std::vector<std::string> vars = ast::getHoistedVarDeclarations(*source_.body);
         if (plain) {
@@ -164,6 +173,8 @@ private:
             if (s->expr) value(*s->expr);
         } else if (const auto* v = dynamic_cast<const ast::VarDecl*>(&stmt)) {
             variable(*v);
+        } else if (const auto* cls = dynamic_cast<const ast::ClassDecl*>(&stmt)) {
+            initialize(cls->name, defined(*cls, cls->name));
         } else if (dynamic_cast<const ast::FunctionDecl*>(&stmt) || dynamic_cast<const ast::DebuggerStmt*>(&stmt)) {
             // Made when its scope was entered.
         } else if (const auto* b = dynamic_cast<const ast::BlockStmt*>(&stmt)) {
@@ -183,7 +194,8 @@ private:
             const Reg result = r->value ? value(*r->value) : literal(Literal::Undefined);
             const Context was = context();
             leave(0);
-            if (open_) give2(Do::Return, {result});
+            if (open_ && source_.constructs == Source::OfDerived) returnFromDerived(result);
+            else if (open_) give2(Do::Return, {result});
             restore(was);
         } else if (const auto* t = dynamic_cast<const ast::ThrowStmt*>(&stmt)) {
             give2(Do::Throw, {value(*t->value)});
@@ -391,7 +403,7 @@ private:
     // 8.4.5: a function without a name of its own takes the binding's.
     Reg named(const ast::Expr& e, const std::string& name) override {
         if (const auto* f = dynamic_cast<const ast::FunctionExpr*>(&e); f && f->name.empty()) return closure(*f, name);
-        if (dynamic_cast<const ast::ClassExpr*>(&e)) throw Unsupported{"a class"};
+        if (isAnonymousClass(e)) return defined(e, name);
         return value(e);
     }
 
@@ -479,10 +491,11 @@ private:
             return v;
         }
         if (const auto* r = dynamic_cast<const ast::RegExpLit*>(&e)) return perform("regular expression", {string(r->pattern), string(r->flags)});
-        if (dynamic_cast<const ast::ClassExpr*>(&e)) throw Unsupported{"a class"};
-        if (dynamic_cast<const ast::SuperMember*>(&e) || dynamic_cast<const ast::SuperCall*>(&e)) throw Unsupported{"`super`"};
+        if (const auto* c = dynamic_cast<const ast::ClassExpr*>(&e)) return defined(*c, c->name);
+        if (dynamic_cast<const ast::SuperMember*>(&e)) return read(reference(e));
+        if (const auto* s = dynamic_cast<const ast::SuperCall*>(&e)) return superCall(*s);
         if (dynamic_cast<const ast::TaggedTemplate*>(&e)) throw Unsupported{"a tagged template"};
-        if (dynamic_cast<const ast::NewTargetExpr*>(&e)) throw Unsupported{"`new.target`"};
+        if (dynamic_cast<const ast::NewTargetExpr*>(&e)) return give(Do::Read, {scope_}, "new.target");
         if (dynamic_cast<const ast::YieldExpr*>(&e)) throw Unsupported{"`await` or `yield`"};
         throw Unsupported{"an expression of another kind"};
     }
@@ -542,9 +555,8 @@ private:
             }
             const Reg key = perform("to property key", {made, value(*p.keyExpr)});
             const auto* fn = dynamic_cast<const ast::FunctionExpr*>(p.value.get());
-            const Reg v = p.isMethod ? method(p, fn->name) : value(*p.value);
-            // 8.4.5: only now is there a name for it.
-            if (p.isMethod || (fn && fn->name.empty())) perform("name function", {v, key});
+            const Reg v = p.isMethod ? method(p, fn->name) : namedBy(*p.value, key);
+            if (p.isMethod) perform("name function", {v, key});
             perform("define", {made, key, v});
         }
         return made;
@@ -577,19 +589,35 @@ private:
     }
 
     static bool isProperty(const ast::Expr& e) {
-        return dynamic_cast<const ast::MemberAccess*>(&e) || dynamic_cast<const ast::IndexAccess*>(&e);
+        return dynamic_cast<const ast::MemberAccess*>(&e) || dynamic_cast<const ast::IndexAccess*>(&e) || dynamic_cast<const ast::SuperMember*>(&e);
     }
     Reference reference(const ast::Expr& e) override {
         if (const auto* m = dynamic_cast<const ast::MemberAccess*>(&e)) {
-            if (m->isPrivate || m->isFieldDefine) throw Unsupported{"a private name"};
             const Reg base = link(*m->object);
             if (m->optional) unlessNullish(base);
-            return {base, string(m->property)};
+            if (m->isPrivate) return {base, kNone, kNone, m->property};
+            return {base, string(m->property), kNone, {}};
+        }
+        if (const auto* s = dynamic_cast<const ast::SuperMember*>(&e)) {
+            // 13.3.7.1: `this`, the key, and where the search starts only then.
+            const Reg self = give(Do::Read, {scope_}, "this");
+            const Reg key = s->propertyExpr ? value(*s->propertyExpr) : string(s->property);
+            return {perform("prototype of home", {hidden(s->homeBinding)}), key, self, {}};
         }
         const auto& x = dynamic_cast<const ast::IndexAccess&>(e);
         const Reg base = link(*x.object);
         if (x.optional) unlessNullish(base);
-        return {base, value(*x.index)};
+        return {base, value(*x.index), kNone, {}};
+    }
+    // 13.3.7.1 SuperCall. The object is bound and only then gets its elements.
+    Reg superCall(const ast::SuperCall& c) {
+        if (source_.constructs != Source::OfDerived) throw Unsupported{"`super()` in an arrow"};
+        std::vector<Reg> in = {hidden(c.homeBinding)};
+        std::string calls = arguments(c.args, in, "super call");
+        const Reg made = perform(std::move(calls), std::move(in));
+        give2Text(Do::Bind, {scope_, made}, "this");
+        instanceElements(made);
+        return made;
     }
 
     // 13.3.9: a nullish value before a `?.` ends the whole chain it is in, with
@@ -617,8 +645,16 @@ private:
         go(*chainEnds_);
         otherwise(is);
     }
-    Reg read(const Reference& r) { return perform("get", {r.base, r.key}); }
-    void write(const Reference& r, Reg v) override { perform(source_.strict ? "set strict" : "set", {r.base, r.key, v}); }
+    Reg read(const Reference& r) {
+        if (!r.privateName.empty()) return readPrivate(r.privateName, r.base);
+        if (r.receiver != kNone) return perform("super get", {r.base, r.key, r.receiver});
+        return perform("get", {r.base, r.key});
+    }
+    void write(const Reference& r, Reg v) override {
+        if (!r.privateName.empty()) writePrivate(r.privateName, r.base, v);
+        else if (r.receiver != kNone) perform(strict_ ? "super set strict" : "super set", {r.base, r.key, r.receiver, v});
+        else perform(strict_ ? "set strict" : "set", {r.base, r.key, v});
+    }
 
     // Adds the arguments to `in`. Where one is a spread it is one array of them
     // all that is added, and the operation, whose name this gives, takes that.
@@ -660,7 +696,7 @@ private:
         }
         if (isProperty(*c.callee)) {
             const Reference r = reference(*c.callee);
-            in = {read(r), r.base};
+            in = {read(r), r.receiver != kNone ? r.receiver : r.base};
         } else {
             const Reg callee = link(*c.callee);
             in = {callee, literal(Literal::Undefined)};
@@ -672,15 +708,15 @@ private:
 
     // 13.5.1.2
     Reg deleted(const ast::Expr& e) {
+        if (dynamic_cast<const ast::SuperMember*>(&e)) throw Unsupported{"`delete` of `super`'s"};
         if (isProperty(e)) {
             const auto removes = [&] {
                 const Reference r = reference(e);
-                return perform(source_.strict ? "delete strict" : "delete", {r.base, r.key});
+                return perform(strict_ ? "delete strict" : "delete", {r.base, r.key});
             };
             return ast::containsOptionalLink(e) ? chained(Literal::True, removes) : removes();
         }
         if (dynamic_cast<const ast::Ident*>(&e)) throw Unsupported{"`delete` of a name"};
-        if (dynamic_cast<const ast::SuperMember*>(&e)) throw Unsupported{"`super`"};
         value(e);
         return literal(Literal::True);
     }
@@ -723,6 +759,7 @@ private:
     }
     // A key used twice is made a property key once (13.15.2, 13.4).
     Reference keyed(Reference r) {
+        if (!r.privateName.empty()) return r;
         r.key = perform("to property key", {r.base, r.key});
         return r;
     }
@@ -753,7 +790,10 @@ private:
             default: break;
         }
         if (!ast::isAssignOp(b.op)) {
-            if (const auto* n = dynamic_cast<const ast::Ident*>(b.lhs.get()); n && n->name.starts_with('#')) throw Unsupported{"a private name"};
+            if (const auto* n = dynamic_cast<const ast::Ident*>(b.lhs.get()); n && n->name.starts_with('#')) {
+                const Reg table = hidden(n->name);
+                return perform("has private", {table, value(*b.rhs)});
+            }
             const Reg left = value(*b.lhs);
             const Reg right = value(*b.rhs);
             return perform(ast::binaryOpName(b.op), {left, right});

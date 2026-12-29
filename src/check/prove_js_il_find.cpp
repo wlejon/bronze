@@ -20,6 +20,7 @@ public:
 
     std::vector<JsFunction> found;
     bool classConstructor = false;
+    std::unordered_set<const ast::Node*> classes;  // written there
 
     void mention(const std::string&) override {}
     bool cacheableIdentWalk() const noexcept override { return false; }
@@ -39,15 +40,20 @@ public:
         IdentVisitor::visit(f);
     }
     void visit(const ast::ClassDecl& c) override {
-        classConstructor |= at(c);
+        ofClass(c);
         IdentVisitor::visit(c);
     }
     void visit(const ast::ClassExpr& c) override {
-        classConstructor |= at(c);
+        ofClass(c);
         IdentVisitor::visit(c);
     }
 
 private:
+    void ofClass(const ast::Node& c) {
+        if (!at(c)) return;
+        classConstructor = true;
+        classes.insert(&c);
+    }
     bool at(const ast::Node& n) const { return n.span.file == file_ && n.span.begin == begin_ && n.span.end == end_; }
     uint32_t file_;
     uint32_t begin_;
@@ -123,7 +129,8 @@ JsFunction jsFunctionOf(const ast::FunctionDecl& decl) {
 }
 
 bool findJsFunction(const ast::Module& mod, const il::Function& ilFn,
-                    JsFunction& out, std::string& err) {
+                    JsFunction& out, std::string& err, const ast::Node** ofClass) {
+    if (ofClass) *ofClass = nullptr;
     const std::string& shown = ilFn.displayName.empty() ? ilFn.name : ilFn.displayName;
     if (ilFn.sourceEnd == 0) {
         err = "no source text recorded for '" + shown + "'";
@@ -137,7 +144,20 @@ bool findJsFunction(const ast::Module& mod, const il::Function& ilFn,
     for (const auto& stmt : mod.body) {
         if (stmt) stmt->accept(at);
     }
+    // A decorated class is made in an arrow of the class's own text.
+    if (at.classConstructor && (ilFn.descFlags & BRONZE_FN_DESC_CONSTRUCTOR) == 0) {
+        std::vector<JsFunction> others;
+        for (const JsFunction& f : at.found) {
+            const auto* e = dynamic_cast<const ast::FunctionExpr*>(f.node);
+            if (e && e->isArrow) others.push_back(f);
+        }
+        if (!others.empty()) {
+            at.found = std::move(others);
+            at.classConstructor = false;
+        }
+    }
     if (at.classConstructor) {
+        if (ofClass && at.classes.size() == 1) *ofClass = *at.classes.begin();
         err = "class constructor '" + shown + "' unsupported in JS->IL TV";
         return false;
     }

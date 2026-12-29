@@ -28,6 +28,7 @@ struct Use {
     bool fixed = false;        // it reads it once a run, so nothing may write it while it runs
     bool constant = false;     // a write of it throws
     bool assigned = false;     // it writes it and expects no throw
+    bool nullishIsNone = false;  // it takes undefined there for no value
     std::optional<double> number;  // it takes it for a `const` that is this number
     std::optional<uint32_t> function;  // it calls it as this function of the module
     void add(const Use& o) {
@@ -36,6 +37,7 @@ struct Use {
         fixed |= o.fixed;
         constant |= o.constant;
         assigned |= o.assigned;
+        nullishIsNone |= o.nullishIsNone;
         if (o.number) number = o.number;
         if (o.function) function = o.function;
     }
@@ -129,6 +131,7 @@ struct Made {
     uint32_t function = 0;
     Term scope = kNoTerm;
     SharedCells cells;
+    enum : uint8_t { NoClass, Class, Extending } of = NoClass;  // the constructor of a class, which may extend another
 };
 using MadeFunctions = std::map<Term, Made>;
 

@@ -146,6 +146,15 @@ std::optional<Stop> Comparison::sourceStep(State& s) {
             sourceGoesOn(s, step.next);
             return std::nullopt;
         }
+        case Do::Bind: {
+            Term r = in(s, step, 0);
+            while (s.source.contains(r) && !s.source.at(r).values.contains(step.text)) r = s.source.at(r).parent;
+            Term& held = s.source.at(r).values.at(step.text);
+            if (held != kNoTerm) return throws(referenceError(step.text));
+            held = in(s, step, 1);
+            sourceGoesOn(s, step.next);
+            return std::nullopt;
+        }
         case Do::Closure: {
             Stop stop;
             stop.what = Stop::Operation;
@@ -159,7 +168,7 @@ std::optional<Stop> Comparison::sourceStep(State& s) {
             std::vector<Term> args;
             for (size_t i = 0; i < step.in.size(); ++i) args.push_back(in(s, step, i));
             if (closesNothing(s, step.text, args)) return gives(terms_.undefined());
-            const Outcome o = perform(step.text, args);
+            const Outcome o = perform(s, step.text, args);
             if (!o.event) return gives(o.value);
             Stop stop;
             stop.what = Stop::Operation;
@@ -184,7 +193,7 @@ std::optional<Stop> Comparison::sourceStep(State& s) {
 // -- the compiled function --------------------------------------------------------------
 
 std::optional<Stop> Comparison::performs(State& s, const il::Instruction& i, std::string_view name, std::vector<Term> args) {
-    const Outcome o = perform(name, args);
+    const Outcome o = perform(s, name, args);
     if (!o.event) {
         if (i.result != il::kNoValue) s.values[i.result] = o.value;
         ++s.instruction;
@@ -280,11 +289,14 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
         case Op::LooseEq: return as("==");
         case Op::In: return as("in");
         case Op::InstanceOf: return as("instanceof");
-        case Op::IsNullish: return gives(terms_.isNullish(of[0]));
+        case Op::IsNullish:
+            // Of the `this` around an arrow, it asks whether `super()` has bound it.
+            if (unbound_.contains(i.operands[0]) && terms_.isApply(of[0], "outside")) return gives(hasValue(s, "this") ? terms_.boolean(false) : isEmpty(of[0]));
+            return gives(terms_.isNullish(of[0]));
         case Op::IsObject: return gives(terms_.isObject(of[0]));
         case Op::TypeOfIs: {
             static constexpr const char* kNames[] = {"undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function", "none of them"};
-            return gives(terms_.same(terms_.apply("typeof", of, Kind::String), terms_.string(kNames[i.immI32])));
+            return gives(terms_.same(terms_.typeOf(of[0]), terms_.string(kNames[i.immI32])));
         }
         case Op::PropGet: return performs(s, i, "get", {of[0], terms_.string(key(i.keyIndex))});
         case Op::ElemGet: return as("get");
@@ -295,9 +307,30 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
         case Op::ElemDelete: return as(i.immI32 != 0 ? "delete strict" : "delete");
         case Op::AccessorDef:
         case Op::AccessorDefComputed:
-            if (i.immI32 == 0) break;
             if (i.op == Op::AccessorDef) of.insert(of.begin() + 1, terms_.string(key(i.keyIndex)));
-            return as("define accessor enumerable");
+            return as(i.immI32 == 0 ? "define accessor" : "define accessor enumerable");
+        case Op::MethodDef: return performs(s, i, "define method", {of[0], terms_.string(key(i.keyIndex)), of[1]});
+        case Op::MethodDefComputed: return as("define method");
+        case Op::ClassExtend: return as("extend class");
+        case Op::PrivateNew: return as("object of a private name");
+        case Op::PrivateGet: return as("private get");
+        case Op::PrivateSet: return as("private set");
+        case Op::PrivateAdd: return as("private add");
+        case Op::PrivateHas: return as("has private");
+        case Op::PrivateMisuse: return throws(terms_.apply("TypeError", {terms_.string(key(i.keyIndex)), terms_.number(i.immI32)}, Kind::Object));
+        case Op::SuperGet: return performs(s, i, "super get", {of[0], terms_.string(key(i.keyIndex)), of[1]});
+        case Op::SuperSet: return performs(s, i, i.immI32 ? "super set strict" : "super set", {of[0], terms_.string(key(i.keyIndex)), of[1], of[2]});
+        case Op::SuperCall:
+        case Op::SuperCallSpread: {
+            // The new object, which the base may give another for, is nothing's before it gives one.
+            if (of[1] != self_) part(s, "calls super() on what is not the object `new` made");
+            const bool inPlace = i.op == Op::SuperCall || unpack(s, of);
+            of.erase(of.begin() + 1);
+            return as(inPlace ? "super call" : "super call with each");
+        }
+        case Op::GetNewTarget:
+            if (newTarget_ == kNoTerm) throw NotCovered{"`new.target` where there is none"};
+            return gives(newTarget_);
         case Op::IterOpen: return as("iterate");
         case Op::IterStep: return as("iterator step");
         case Op::IterValue: return as("iterator value");
@@ -336,7 +369,7 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
         case Op::MethodCallSpread: {
             // The property is read, and then what it is is called.
             if (s.phase == 0) {
-                const Outcome o = perform("get", {of[0], terms_.string(key(i.keyIndex))});
+                const Outcome o = perform(s, "get", {of[0], terms_.string(key(i.keyIndex))});
                 if (o.event) {
                     Stop stop;
                     stop.what = Stop::Operation;
@@ -364,6 +397,22 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
                 if (callee.name == "bronze_iter_skip") return as("iterator skip");
                 if (callee.name == "bronze_regexp_literal") return as("regular expression");
                 if (callee.name == "bronze_sloppy_this") return gives(terms_.apply("sloppy this", of, Kind::Object));
+                if (callee.name == "bronze_to_property_key") return performs(s, i, "to property key", {terms_.undefined(), of[0]});
+                if (callee.name == "bronze_get_prototype_of") return as("prototype of home");
+                if (callee.name == "bronze_super_elem_get") return as("super get");
+                if (callee.name == "bronze_super_elem_set") {
+                    const auto strict = known(s, of[4]);
+                    if (!strict) break;
+                    of.pop_back();
+                    return as(*strict ? "super set strict" : "super set");
+                }
+                if (callee.name == "bronze_this_unbound") return throws(referenceError("this"));
+                if (callee.name == "bronze_derived_return_error") return throws(terms_.apply("TypeError", {terms_.string("derived return")}, Kind::Object));
+                if (callee.name == kSuperAgain) {
+                    std::vector<Term> args{of[0], of[1]};
+                    const bool inPlace = unpack(s, args);
+                    return performs(s, i, inPlace ? "super call" : "super call with each", args);
+                }
                 throw NotCovered{"a call of the runtime's " + callee.name};
             }
             // A function of the module by its name; what it has no argument for is undefined.
@@ -478,8 +527,14 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
         }
         case Op::EnvGet:
         case Op::EnvGetTdz: {
+            if (key(i.keyIndex) == "%fields") throw NotCovered{"fields that are a function of their own"};
             const Found f = slot(s, i, of[0]);
             const bool asked = i.op == Op::EnvGetTdz;
+            if (f.record == kNoTerm && f.name == kSuperState) {
+                need(f.name, [&](Use& u) { u.nullishIsNone = true; });
+                return gives(outside(s, "this"));
+            }
+            if (asked && f.name == "this") throw NotCovered{"`this` asked for a value"};
             if (f.record != kNoTerm) {
                 const Term v = s.compiled.at(f.record).slots[f.slot];
                 if (v != kNoTerm) return gives(v);
@@ -487,7 +542,7 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
                 return throws(referenceError(key(i.keyIndex)));
             }
             need(f.name, [&](Use& u) {
-                u.initialized |= !asked;
+                u.initialized |= !asked && !hasValue(s, f.name);
                 u.fixed |= i.envImmutable;
             });
             const Term v = outsideCompiled(s, f);

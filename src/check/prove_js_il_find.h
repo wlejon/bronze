@@ -30,8 +30,10 @@ JsFunction jsFunctionOf(const ast::FunctionDecl& decl);
 /// may share one. Fails when there is no such function or more than one, for a
 /// class constructor (the value of its call is not what its body returns) and
 /// for the module's own top-level code.
+/// `ofClass`, if given, is set to the class a constructor is of, null for any
+/// other function and where there is more than one.
 bool findJsFunction(const ast::Module& mod, const il::Function& ilFn,
-                    JsFunction& out, std::string& err);
+                    JsFunction& out, std::string& err, const ast::Node** ofClass = nullptr);
 
 /// Every name bound anywhere below the module's top level, and whether the
 /// module mentions `eval`, which can bind any other. A name a nested function

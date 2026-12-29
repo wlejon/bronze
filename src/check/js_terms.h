@@ -71,6 +71,7 @@ public:
     Term negated(Term boolean);
     Term truth(Term value);
     Term same(Term a, Term b);  // `===`
+    Term typeOf(Term value);
     Term isNullish(Term value);
     Term isObject(Term value);
 

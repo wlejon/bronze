@@ -39,6 +39,7 @@ enum class Do : uint8_t {
     // uninitialized one throws, and so does a write.
     Read,         // out = its value
     Write,        // its value = in[1]
+    Bind,         // its value = in[1], which it has none of yet: throws if it has (9.1.1.3.1)
     // An operation of the standard, named by `text`, on `in`: whatever it runs
     // may write any binding a closure can reach. It gives `out`, or throws.
     Perform,
@@ -80,6 +81,7 @@ struct Steps {
     // What the function is entered with.
     Reg scope = kNone;  // the record it closes over
     Reg self = kNone;   // `this`
+    Reg newTarget = kNone;
     std::vector<Reg> arguments;
     bool rest = false;  // the last is an array of every argument from there on
 };
@@ -99,6 +101,10 @@ struct Source {
     bool mathKept = false;
     // Every name a scope of the program binds.
     const std::set<std::string>* bound = nullptr;
+    // The elements of the classes it is written in, the innermost last. A
+    // constructor is in its own class.
+    std::vector<const std::vector<ast::ClassMethod>*> classes;
+    enum { NoConstructor, OfBase, OfDerived } constructs = NoConstructor;
 };
 bool stepsOf(const Source& source, Steps& out, std::string& unsupported);
 

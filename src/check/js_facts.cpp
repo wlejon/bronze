@@ -67,6 +67,41 @@ private:
     std::map<std::string, double> last_;
 };
 
+// Which classes each function is in, for its private names. A class's heritage is outside of it.
+class Classes final : public ast::detail::IdentVisitor {
+public:
+    explicit Classes(SourceFacts& facts) : out_(facts.classes) {}
+    bool cacheableIdentWalk() const noexcept override { return false; }
+    void mention(const std::string&) override {}
+    using ast::detail::IdentVisitor::visit;
+    void visit(const ast::FunctionExpr& f) override {
+        out_[&f] = around_;
+        ast::detail::IdentVisitor::visit(f);
+    }
+    void visit(const ast::FunctionDecl& f) override {
+        out_[&f] = around_;
+        ast::detail::IdentVisitor::visit(f);
+    }
+    void visit(const ast::ClassDecl& c) override { in(c); }
+    void visit(const ast::ClassExpr& c) override { in(c); }
+
+private:
+    template <class Class>
+    void in(const Class& c) {
+        out_[&c] = around_;
+        if (c.superClass) c.superClass->accept(*this);
+        around_.push_back(&c.methods);
+        for (const ast::ClassMethod& m : c.methods) {
+            if (m.keyExpr) m.keyExpr->accept(*this);
+            if (m.fn) m.fn->accept(*this);
+            if (m.init) m.init->accept(*this);
+        }
+        around_.pop_back();
+    }
+    std::map<const ast::Node*, std::vector<const std::vector<ast::ClassMethod>*>>& out_;
+    std::vector<const std::vector<ast::ClassMethod>*> around_;
+};
+
 }  // namespace
 
 SourceFacts factsOf(const ast::Module& source) {
@@ -74,9 +109,11 @@ SourceFacts factsOf(const ast::Module& source) {
     const js_il_detail::InnerBindings inner = js_il_detail::innerBindings(source);
     f.bound.insert(inner.names.begin(), inner.names.end());
     Numbers numbers(f);
+    Classes classes(f);
     for (const ast::StmtPtr& s : source.body) {
         if (!s) continue;
         s->accept(numbers);
+        s->accept(classes);
         if (const auto* d = dynamic_cast<const ast::FunctionDecl*>(s.get())) f.bound.insert(d->name);
         if (const auto* d = dynamic_cast<const ast::ClassDecl*>(s.get())) f.bound.insert(d->name);
     }

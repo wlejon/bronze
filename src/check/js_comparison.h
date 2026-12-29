@@ -33,6 +33,13 @@ struct Parted {
 // What the walk took for granted is more than it began with: it begins again.
 struct Again {};
 
+constexpr const char* kPrototype = "prototype of the class";
+// The runtime's `super()` where one has given an object: it makes another, and throws after.
+constexpr const char* kSuperAgain = "bronze_super_rebind";
+// The slot of a derived constructor that has undefined until `super()`
+// returns, and then what `this` is: arrows in it ask there.
+constexpr const char* kSuperState = "%super";
+
 constexpr size_t kMostStates = 40000;
 constexpr size_t kMostSilent = 100000;  // of one side between two operations
 constexpr size_t kStatesApart = 4;      // at one point of both, before they are joined
@@ -90,8 +97,8 @@ private:
 class Comparison {
 public:
     Comparison(Program& program, const il::Module& module, const il::Function& fn, const Steps& steps, Needs& needs, bool joins,
-               JsFunctionCheck& result)
-        : program_(program), module_(module), fn_(fn), steps_(steps), needs_(needs), joins_(joins), result_(result), live_(steps, fn) {}
+               bool isArrow, JsFunctionCheck& result)
+        : program_(program), module_(module), fn_(fn), steps_(steps), needs_(needs), joins_(joins), isArrow_(isArrow), result_(result), live_(steps, fn) {}
 
     void run();
 
@@ -144,8 +151,64 @@ private:
         if (u.function && terms_.isApply(held, "outside")) return functionItself(*u.function);
         return u.number && terms_.isApply(held, "outside") ? terms_.number(*u.number) : held;
     }
+    // -- classes made here --------------------------------------------------------
+    // The class `t` is, or whose `prototype` it is, and whether it is the class itself; none made here.
+    std::optional<std::pair<Term, bool>> classOf(Term t) const {
+        const bool isPrototype = terms_.isApply(t, kPrototype);
+        const Term c = isPrototype ? terms_[t].of[0] : t;
+        const auto at = made_.find(c);
+        if (at == made_.end() || at->second.of == Made::NoClass) return std::nullopt;
+        return std::pair{c, !isPrototype};
+    }
+    Term isExtended(Term c) { return terms_.apply("extended", {c}, Kind::Boolean); }
+    Term isKey(Term t) { return terms_.apply("is a key", {t}, Kind::Boolean); }
+    // Whether making a property key of it runs no code.
+    bool isKeyAlready(const State& s, Term t) {
+        const Kind k = terms_.kind(t);
+        return (k != Kind::Any && k != Kind::Object) || s.facts.contains(isKey(t));
+    }
+    // What an operation on a class made here does, which no other code has a
+    // hold of until it is whole.
+    struct Effect {
+        bool throws = false;
+        bool runs = false;           // code, which may read and write anything out in the world
+        std::vector<Term> escapes;   // what it gives to the world
+    };
+    Effect effectOf(const State& s, const Stop& a) {
+        const auto of = a.args.empty() ? std::nullopt : classOf(a.args[0]);
+        const auto mayBePrototype = [&](Term key) {
+            return !terms_.isConstant(key) || terms_.kind(key) != Kind::String || terms_[key].text == "prototype";
+        };
+        if (of && (a.name == "define method" || a.name == "define accessor")) {
+            const bool runs = !isKeyAlready(s, a.args[1]);
+            return {runs || (of->second && mayBePrototype(a.args[1])), runs, {a.args[1]}};
+        }
+        if (of && a.name == "define" && isKeyAlready(s, a.args[1])) return {true, false, {a.args[2]}};
+        if (of && a.name == "extend class") {
+            // Of another class made here there is only its `prototype` to read, which is an object.
+            const auto base = classOf(a.args[1]);
+            const bool known = base && base->second && (made_.at(base->first).of == Made::Class || s.facts.contains(isExtended(base->first)));
+            return known ? Effect{} : Effect{true, true, {a.args[1]}};
+        }
+        if (a.name == "name function") return {};  // of a new function, whose `name` nothing has touched (10.2.9)
+        if (a.name == "private get" || a.name == "has private") return {true, false, {}};
+        if (a.name == "private set" || a.name == "private add") return {true, false, {a.args[2]}};
+        return {mayThrow(a.name), runsCode(a.name), onlyMakes(a.name) ? std::vector<Term>{} : a.args};
+    }
+
     // Math is frozen, and so is the binding: what it holds is always the same.
-    Outcome perform(std::string_view name, const std::vector<Term>& args) {
+    Outcome perform(const State& s, std::string_view name, const std::vector<Term>& args) {
+        // A class's `prototype` can be neither written nor deleted, once `extends` has made it.
+        if (name == "get" && terms_.isConstant(args[1]) && terms_.kind(args[1]) == Kind::String && terms_[args[1]].text == "prototype") {
+            if (const auto c = classOf(args[0]); c && c->second) {
+                if (made_.at(c->first).of == Made::Extending && !s.facts.contains(isExtended(c->first))) {
+                    throw NotCovered{"a class's `prototype` read before what it extends is known"};
+                }
+                Outcome o;
+                o.value = terms_.apply(kPrototype, {c->first}, Kind::Object);
+                return o;
+            }
+        }
         if (name == "get" && module_.mathPinned && args[0] == outsideValue(terms_, "Math", terms_.undefined())) {
             Outcome o;
             if (terms_.isConstant(args[1]) && terms_.kind(args[1]) == Kind::String) {
@@ -192,7 +255,7 @@ private:
         // A binding of a scope with a value keeps one. One of the global object can go.
         if (!holds && terms_.isApply(condition, "empty")) {
             const std::string name = terms_[terms_[terms_[condition].of[0]].of[0]].text;
-            if (program_.facts().bound.contains(name) && !resolved_.contains(name)) s.facts[terms_.apply("empty", {terms_.string(name)}, Kind::Boolean)] = false;
+            if ((name == "this" || program_.facts().bound.contains(name)) && !resolved_.contains(name)) s.facts[terms_.apply("empty", {terms_.string(name)}, Kind::Boolean)] = false;
         }
     }
     bool hasValue(const State& s, const std::string& name) {
@@ -306,7 +369,7 @@ private:
     bool same(Term a, Term b) const { return a == b; }
     static bool runsCode(const std::string& name) { return mayThrow(name) && name != "join"; }
     static bool onlyMakes(const std::string& name) { return name == "closure" || name.starts_with("array") || name.starts_with("object"); }
-    static bool onlyAsks(const std::string& name) { return name.starts_with("is ") || name == "iterator value"; }
+    static bool onlyAsks(const std::string& name) { return name.starts_with("is ") || name == "iterator value" || name == "prototype of home"; }
     static bool mayThrow(const std::string& name) { return !onlyMakes(name) && !onlyAsks(name) && !name.starts_with("print"); }
     // Known of an iterator once a step of it has thrown, or it was closed: closing it does nothing then.
     Term isDone(Term iterator) { return terms_.apply("done", {iterator}, Kind::Boolean); }
@@ -328,6 +391,11 @@ private:
     void goOn(State s);
     void walk(State s);
     void findLists();
+    // The binding of the standard's a slot is held to.
+    static const std::string& standsFor(const std::string& slot) {
+        static const std::string self = "this";
+        return slot == kSuperState ? self : slot;
+    }
     // Puts what the list at the end of `args` has there in its place. False if it is none.
     bool unpack(const State& s, std::vector<Term>& args) const {
         const auto list = s.lists.find(args.back());
@@ -350,6 +418,7 @@ private:
     const Steps& steps_;
     Needs& needs_;
     bool joins_;
+    bool isArrow_;
     JsFunctionCheck& result_;
     Terms terms_;
     Liveness live_;
@@ -367,8 +436,12 @@ private:
     // The arrays compiled code only passes arguments in: each is appended to,
     // one value at a time, and then given to a call that takes them out.
     std::set<il::ValueId> lists_;
+    // The reads of kSuperState.
+    std::set<il::ValueId> unbound_;
     Term scope_ = kNoTerm;
     const bool isTop_ = fn_.isEntryPoint;
+    Term self_ = kNoTerm;       // the receiver it is called with
+    Term newTarget_ = kNoTerm;
     Term closure_ = kNoTerm;
     Term moduleRecord_ = kNoTerm;
     std::map<Point, std::vector<State>> walked_;

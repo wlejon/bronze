@@ -9,6 +9,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace bronze::check::js_compare {
 
@@ -21,6 +22,8 @@ struct SourceFacts {
     // Each getter of an object literal that does nothing but read a property of
     // `this`, and that property.
     std::set<std::pair<std::string, std::string>> forwards;
+    // The elements of the classes each function and each class is written in, the innermost last.
+    std::map<const ast::Node*, std::vector<const std::vector<ast::ClassMethod>*>> classes;
     std::map<const ast::Node*, std::string> named; // the function each binding made with one is made with, and its name
 };
 
