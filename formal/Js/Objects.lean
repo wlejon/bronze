@@ -7,7 +7,7 @@ What is shown of a function holds for every host, so nothing shown rests on this
 one. It is here so that whole programs run, and the definition is held against
 test262.
 -/
-import Js.Eval
+import Js.Waiting
 import Std.Data.HashMap
 namespace Js
 
@@ -63,10 +63,15 @@ inductive Kind where
   | arguments (record : Nat) (map : List (Str × String))  -- 10.4.4; the elements that are still a parameter's
   | arrayIterator (of : Value) (at_ : Nat)             -- 23.1.5
   | keys (of : Value) (left : Option (List PropKey)) (seen : List Str)  -- what `for`-`in` goes through (14.7.5.10); no code sees it
+  | partly (name : String) (args : List Value)     -- a built-in function that has values of its own, which come before its arguments
+  | promise (state : PromiseState) (reactions : List Reaction)  -- 27.2.6
+  | coroutine (i : Nat)                              -- a generator or an async generator, by the place of its body
+  | fromSync (iterator next : Value)                 -- 27.1.6
+  | returning (v : Value)                            -- what a generator's body is made to return with is thrown in it as this; no code sees it
   deriving Repr, Inhabited
 
 def Kind.callable : Kind → Bool
-  | .closure .. | .native .. | .bound .. => true
+  | .closure .. | .native .. | .bound .. | .partly .. => true
   | _ => false
 
 /-- 6.2.10 A Private Element -/
@@ -101,6 +106,7 @@ structure Def where
   usesArguments : Bool
   length : Nat              -- 15.1.5 ExpectedArgumentCount
   simple : Bool             -- 15.1.3 IsSimpleParameterList
+  suspends : Option CoKind  -- a generator or an async function
   deriving Inhabited
 
 structure World where
@@ -108,6 +114,10 @@ structure World where
   symbols : Array (Option Str)
   code : Array (Array Def)          -- of each script
   templates : Std.HashMap String Value := {}   -- 13.2.8.4, the [[TemplateMap]]
+  promise : Value := .undef         -- %Promise%
+  coroutines : Array Coroutine := #[]
+  jobs : Array Job := #[]
+  printed : Array String := #[]
   /-- What the program needed that is not here: what it does then says nothing. -/
   missing : Option String := none
 
@@ -146,7 +156,15 @@ def throwTypeError := 17
 def iterator := 18
 def arrayIterator := 19
 def stringIterator := 20
-def count := 21
+def promise := 21
+def generator := 22
+def asyncIterator := 23
+def asyncGenerator := 24
+def asyncFromSync := 25
+def generatorFunction := 26
+def asyncGeneratorFunction := 27
+def asyncFunction := 28
+def count := 29
 end Id
 
 /-! The well-known Symbols (6.1.5.1), by their places -/
@@ -159,6 +177,8 @@ def hasInstance := 1
 def toPrimitive := 2
 def toStringTag := 3
 def isConcatSpreadable := 5
+def species := 6
+def asyncIterator := 7
 end Sym
 
 def fromWorld {α : Type} (f : World → α) : H α := fun s => some (.ok (f s.world), s)
@@ -312,11 +332,11 @@ def setPrototype (id : Nat) (proto : Value) : H Bool := do
 
 /-- What the standard's objects have and those here do not, by name: whoever looks for one of these and finds none has asked for more than there is. -/
 def notHere : Std.HashSet String := Std.HashSet.ofList [
-  "Proxy", "Reflect", "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry", "Promise", "Date", "RegExp", "JSON", "Atomics",
+  "Proxy", "Reflect", "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry", "Date", "RegExp", "JSON", "Atomics",
   "ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
   "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "AggregateError", "Iterator", "Intl",
-  "eval", "parseFloat", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent", "escape", "unescape", "$262", "$DONE", "Function",
-  "SuppressedError", "DisposableStack", "AsyncDisposableStack", "print", "setTimeout",
+  "eval", "parseFloat", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent", "escape", "unescape", "$262", "Function",
+  "SuppressedError", "DisposableStack", "AsyncDisposableStack", "setTimeout", "finally", "allSettled", "any", "race", "try", "withResolvers",
   "fromEntries", "groupBy", "hasOwn", "of", "from", "fromAsync", "raw", "fromCodePoint", "for", "keyFor",
   "every", "some", "filter", "reduce", "reduceRight", "sort", "splice", "unshift", "shift", "reverse", "fill", "find", "findIndex", "findLast",
   "findLastIndex", "includes", "lastIndexOf", "flat", "flatMap", "copyWithin", "entries", "keys", "at", "with", "toSorted", "toReversed", "toSpliced",
@@ -569,7 +589,9 @@ where
     | n + 1, v => do
       if !v.isCallable then return false
       match (← objectAt (idOf v)).kind with
-      | .closure i _ => return !((← fromWorld (·.definition i)).kind matches .arrow | .method)
+      | .closure i _ => 
+        let d ← fromWorld (·.definition i)
+        return !(d.kind matches .arrow | .method) && d.suspends.isNone
       | .native _ constructs => return constructs
       | .bound target _ _ => go n target
       | _ => return false
@@ -595,11 +617,20 @@ def functionName (k : PropKey) (pre : String) : H Str := do
 def newClosure (i : Nat) (env : Value) : H Value := do
   let d ← fromWorld (·.definition i)
   let scope ← if d.own then newRecord env [(.name d.name.shown, ⟨none, true⟩)] else pure env
-  let o : Obj := { kind := .closure i scope, proto := .obj Id.function true }
+  let proto := match d.suspends with
+    | none => Value.obj Id.function true
+    | some .generator => .obj Id.generatorFunction false
+    | some .async => .obj Id.asyncFunction false
+    | some .asyncGenerator => .obj Id.asyncGeneratorFunction false
+  let o : Obj := { kind := .closure i scope, proto }
   let o := o.put (key "length") ⟨.data (.num (Num.ofNat d.length)) false, false, true⟩
   let f ← allocate (o.put (key "name") ⟨.data (.str d.name) false, false, true⟩)
   if d.own then initBinding scope d.name.shown f
-  if d.kind = .normal then
+  if let some k := d.suspends then
+    if k != .async then
+      let p ← newObject (if k = .generator then Id.generator else Id.asyncGenerator)
+      changeObject (idOf f) (·.put (key "prototype") ⟨.data p true, false, false⟩)
+  else if d.kind = .normal then
     let p ← newObject
     changeObject (idOf p) (·.hidden (key "constructor") f)
     changeObject (idOf f) (·.put (key "prototype") ⟨.data p true, false, false⟩)
@@ -821,9 +852,6 @@ def performOther (name : String) (args : List Value) : H Value := do
   | "close", [it] =>
     iteratorClose c it
     return .undef
-  | "close after a throw", [it] =>
-    quietly (iteratorClose c it)
-    return .undef
   | "enumerate", [v] =>
     let of ← if isNullish v then pure .undef else toObject v
     allocate { kind := .keys of none [], proto := .null }
@@ -930,8 +958,6 @@ def performHost (op : HostOp) (args : List Value) : H Value := do
   | .closure i, [env] => newClosure i env
   | .other name, args => performOther c name args
   | _, _ => unknown "a step of an object's"
-
-def hostOf : Host (State World) := { conversions c with perform := performHost c }
 
 end
 end Js

@@ -94,14 +94,15 @@ public:
     }
 
 private:
-    // (define <mode> <kind> <name> <whether it has its name in a scope of its own>
+    // (define <mode> <kind> <plain, generator, async or async-generator> <name> <whether it has its name in a scope of its own>
     // (<parameter> ...) <the rest parameter> <whether it uses `arguments`> (<statement> ...))
     // and, where it is made, (function <which>).
     std::string made(const std::vector<ast::Param>& params, const std::vector<ast::StmtPtr>& body, bool strict, const char* kind, const std::string& called,
-                     bool named, bool stops) {
+                     bool named, bool isAsync, bool isGenerator) {
         if (!functions_) throw NotWritten{"a function in it"};
-        if (stops) throw NotWritten{"a generator or an async function"};
-        return defined(strict, kind, called, named, [&] {
+        const char* suspends = isAsync ? (isGenerator ? "async-generator " : "async ") : isGenerator ? "generator " : "plain ";
+        const Asynchronous around(inAsync_, isAsync);
+        return defined(strict, kind, called, named, suspends, [&] {
             // A parameter is `<name>`, or (param <target> <default>).
             std::string in = "(", rest = "none";
             for (const ast::Param& p : params) {
@@ -112,8 +113,19 @@ private:
             return std::pair{in + ") " + rest, list(body, true)};
         });
     }
+    // Whether a `yield` is one of an async generator's, for as long as this is.
+    struct Asynchronous {
+        Asynchronous(bool& at, bool is) : at_(at), was_(std::exchange(at, is)) {}
+        ~Asynchronous() { at_ = was_; }
+        Asynchronous(const Asynchronous&) = delete;
+        Asynchronous& operator=(const Asynchronous&) = delete;
+        bool& at_;
+        bool was_;
+    };
+
     // `write` gives the parameters and the body.
-    std::string defined(bool strict, const char* kind, const std::string& called, bool named, const std::function<std::pair<std::string, std::string>()>& write) {
+    std::string defined(bool strict, const char* kind, const std::string& called, bool named, const char* suspends,
+                        const std::function<std::pair<std::string, std::string>()>& write) {
         const size_t at = functions_->size();
         functions_->emplace_back();
         const bool isArrow = kind == std::string("arrow");
@@ -123,7 +135,7 @@ private:
         // An arrow's `arguments` are those of the function around it.
         usesArguments_ = isArrow ? used || uses : used;
         strict_ = wasStrict;
-        (*functions_)[at] = std::string(strict ? "(define strict " : "(define sloppy ") + kind + " " + text(called) + (named ? " own " : " none ") + in +
+        (*functions_)[at] = std::string(strict ? "(define strict " : "(define sloppy ") + kind + " " + suspends + text(called) + (named ? " own " : " none ") + in +
                             (uses && !isArrow ? " arguments " : " none ") + its + ")";
         return "(function " + std::to_string(at) + ")";
     }
@@ -170,11 +182,11 @@ private:
                 const bool isDefault = call && call->span.begin == m.fn->span.begin && call->span.end == m.fn->span.end;
                 // One that is not written hands on what it is given, with no iterator of an array's (15.7.14).
                 if (isDefault && base != "none") {
-                    ctor = defined(true, "derived", shown, false, [&] {
+                    ctor = defined(true, "derived", shown, false, "plain ", [&] {
                         return std::pair{"() " + text("%args"), "((expr (super-all " + text(ast::kClassCtorBinding + homeSuffix) + ")))"};
                     });
                 } else {
-                    ctor = made(m.fn->params, m.fn->body, true, base == "none" ? "class" : "derived", shown, false, false);
+                    ctor = made(m.fn->params, m.fn->body, true, base == "none" ? "class" : "derived", shown, false, false, false);
                 }
                 continue;
             }
@@ -198,7 +210,7 @@ private:
             bool any = false;
             for (const ast::ClassMethod& m : elements) any = any || (m.isStatic == isStatic && !m.isConstructor && (m.isField || m.isPrivate() || m.isStaticBlock));
             std::string& to = isStatic ? ofClass : its;
-            to = !any ? "none" : defined(true, "method", "", false, [&] {
+            to = !any ? "none" : defined(true, "method", "", false, "plain ", [&] {
                 std::string body = "(";
                 // The private methods come before any field (7.3.34); the class has their functions in bindings of its own.
                 std::set<std::string> added;
@@ -238,7 +250,7 @@ private:
     std::string made(const ast::FunctionExpr& f, const std::string& called) {
         const bool own = f.kind == ast::FunctionKind::Normal && !f.name.empty();
         const char* kind = f.isArrow ? "arrow" : f.kind == ast::FunctionKind::Normal ? "normal" : "method";
-        return made(f.params, f.body, f.strict, kind, own ? f.name : called, own, f.isAsync || f.isGenerator);
+        return made(f.params, f.body, f.strict, kind, own ? f.name : called, own, f.isAsync, f.isGenerator);
     }
     // A value something is named by, which gives a function without a name that (8.4.5).
     std::string named(const ast::Expr& e, const std::string& by) {
@@ -264,7 +276,7 @@ private:
                 continue;
             }
             if (functions_ && !isBody && !strict_) throw NotWritten{"a function in a block of code that is not strict"};
-            const std::string fn = made(f->params, f->body, f->strict, "normal", f->name, false, f->isAsync || f->isGenerator), x = name(f->name);
+            const std::string fn = made(f->params, f->body, f->strict, "normal", f->name, false, f->isAsync, f->isGenerator), x = name(f->name);
             first += isBody ? "(var " + x + " none) (expr (binary = (name " + x + ") " + fn + ")) " : "(let " + x + " " + fn + ") ";
         }
         return "(" + first + out + ")";
@@ -315,9 +327,8 @@ private:
         if (dynamic_cast<const ast::ClassDecl*>(&stmt)) throw NotWritten{"a class in it"};
         if (const auto* f = dynamic_cast<const ast::ForOfStmt*>(&stmt)) {
             if (!functions_) throw NotWritten{"`for` of"};
-            if (f->isAwait) throw NotWritten{"`for await`"};
             if (f->isUsing || f->isAwaitUsing) throw NotWritten{"`using`"};
-            return each("(for-of ", *f, *f->iterable);
+            return each(f->isAwait ? "(for-of await-" : "(for-of ", *f, *f->iterable);
         }
         if (const auto* f = dynamic_cast<const ast::ForInStmt*>(&stmt)) {
             if (!functions_) throw NotWritten{"`for` in"};
@@ -406,7 +417,7 @@ private:
     // An empty function has its place among them for its number, which is what tells it apart (13.2.8.4).
     std::string tagged(const ast::TaggedTemplate& t) {
         const ast::TemplateLit& l = *t.templateLit;
-        const std::string which = defined(false, "arrow", "", false, [] { return std::pair{std::string("() none"), std::string("()")}; });
+        const std::string which = defined(false, "arrow", "", false, "plain ", [] { return std::pair{std::string("() none"), std::string("()")}; });
         std::string cooked, raw, given;
         for (size_t i = 0; i < l.quasis.size(); ++i) {
             const bool none = std::find(l.uncooked.begin(), l.uncooked.end(), i) != l.uncooked.end();
@@ -492,7 +503,10 @@ private:
             }
             if (const auto* d = dynamic_cast<const ast::DestructuringAssign*>(&e)) return "(assign-pattern " + pattern(*d->pattern) + " " + value(*d->value) + ")";
             if (const auto* t = dynamic_cast<const ast::TaggedTemplate*>(&e)) return tagged(*t);
-            if (dynamic_cast<const ast::YieldExpr*>(&e)) throw NotWritten{"a generator or an async function"};
+            if (const auto* y = dynamic_cast<const ast::YieldExpr*>(&e)) {
+                const char* how = y->isAwait ? "(await " : y->delegate ? (inAsync_ ? "(async-yield-each " : "(yield-each ") : inAsync_ ? "(async-yield " : "(yield ";
+                return how + value(*y->argument) + ")";
+            }
         }
         if (const auto* o = dynamic_cast<const ast::ObjectLit*>(&e)) return object(*o);
         if (const auto* a = dynamic_cast<const ast::ArrayLit*>(&e)) return array(*a);
@@ -507,6 +521,7 @@ private:
     std::vector<std::string>* functions_ = nullptr;  // of a whole script
     bool strict_ = false;
     bool usesArguments_ = false;
+    bool inAsync_ = false;
 };
 
 std::string target(const il::BlockTarget& t) {

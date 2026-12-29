@@ -548,7 +548,12 @@ def methods : List (String × Nat × List (String × Nat)) := [
   ("%ArrayIteratorPrototype%.", Id.arrayIterator, [("next", 0)]),
   ("%StringIteratorPrototype%.", Id.stringIterator, [("next", 0)]),
   ("Math.", Id.math, [("abs", 1), ("ceil", 1), ("floor", 1), ("max", 2), ("min", 2), ("pow", 2), ("sign", 1), ("sqrt", 1), ("trunc", 1)]),
-  ("", Id.global, [("isNaN", 1), ("isFinite", 1), ("parseInt", 2)])]
+  ("Promise.prototype.", Id.promise, [("then", 2), ("catch", 1)]),
+  ("%GeneratorPrototype%.", Id.generator, [("next", 1), ("return", 1), ("throw", 1)]),
+  ("%AsyncGeneratorPrototype%.", Id.asyncGenerator, [("next", 1), ("return", 1), ("throw", 1)]),
+  ("%AsyncFromSyncIteratorPrototype%.", Id.asyncFromSync, [("next", 1), ("return", 1), ("throw", 1)]),
+  -- `print` is the host's, as test262 has it.
+  ("", Id.global, [("isNaN", 1), ("isFinite", 1), ("parseInt", 2), ("print", 1)])]
 
 /-- The constructors: the name, the `length`, the prototype's place, and the functions that are properties of it -/
 def constructors : List (String × Nat × Nat × List (String × Nat)) := [
@@ -562,7 +567,8 @@ def constructors : List (String × Nat × Nat × List (String × Nat)) := [
   ("Number", 1, Id.number, [("isNaN", 1), ("isFinite", 1)]),
   ("Boolean", 1, Id.boolean, []),
   ("Symbol", 0, Id.symbol, []),
-  ("BigInt", 1, Id.bigint, [])] ++ errorNames.map fun (name, proto) => (name, 1, proto, [])
+  ("BigInt", 1, Id.bigint, []),
+  ("Promise", 1, Id.promise, [("all", 1), ("reject", 1), ("resolve", 1)])] ++ errorNames.map fun (name, proto) => (name, 1, proto, [])
 
 namespace Realm
 
@@ -587,14 +593,16 @@ def tagged (w : World) (holder : Nat) (k : PropKey) (v : Value) : World := put w
 
 def make : World := Id.run do
   let object (kind : Kind) : Obj := { kind, proto := .obj Id.object false }
-  let error : Obj := { kind := .ordinary, proto := .obj Id.error false }
+  let ofKind (proto : Nat) : Obj := { kind := .ordinary, proto := .obj proto (proto == Id.function) }
+  let error : Obj := ofKind Id.error
   let mut w : World := { symbols := Sym.names.map fun s => some (Str.of s), code := #[], objects := #[
     object .ordinary, { kind := .ordinary, proto := .null }, described (object (.native "Function.prototype" false)) "" 0,
     (object .array).put (key "length") ⟨.data (nat 0) true, false, false⟩,
     (object (.prim (text ""))).put (key "length") ⟨.data (nat 0) false, false, false⟩, object (.prim (nat 0)), object (.prim (.bool false)),
     object .ordinary, object .ordinary, object .ordinary, error, error, error, error, error, error, object .ordinary,
     { described { kind := .native "%ThrowTypeError%" false, proto := .obj Id.function true } "" 0 with extensible := false },
-    object .ordinary, { kind := .ordinary, proto := .obj Id.iterator false }, { kind := .ordinary, proto := .obj Id.iterator false }] }
+    object .ordinary, ofKind Id.iterator, ofKind Id.iterator, object .ordinary, ofKind Id.iterator, object .ordinary, ofKind Id.asyncIterator,
+    ofKind Id.asyncIterator, ofKind Id.function, ofKind Id.function, ofKind Id.function] }
   -- 10.2.4.1
   for k in ["length", "name"] do
     w := put w Id.throwTypeError fun o => match o.props[key k]? with
@@ -619,9 +627,10 @@ def make : World := Id.run do
       for (k, v) in [("NaN", Num.nan), ("POSITIVE_INFINITY", Num.infinity), ("NEGATIVE_INFINITY", Num.negInfinity), ("MAX_VALUE", ⟨0x7FEFFFFFFFFFFFFF⟩),
           ("MIN_VALUE", ⟨1⟩), ("MAX_SAFE_INTEGER", Num.ofNat (2 ^ 53 - 1)), ("MIN_SAFE_INTEGER", Num.ofInt (1 - 2 ^ 53)), ("EPSILON", ⟨0x3CB0000000000000⟩)] do
         w := fixed w (idOf f) (key k) (.num v)
-    if name == "Array" then
-      let (g, w') := function w "get Array[Symbol.species]" "get [Symbol.species]" 0
-      w := put w' (idOf f) (·.put (.sym 6) ⟨.accessor g .undef, false, true⟩)
+    if name == "Array" || name == "Promise" then
+      let (g, w') := function w s!"get {name}[Symbol.species]" "get [Symbol.species]" 0
+      w := put w' (idOf f) (·.put (.sym Sym.species) ⟨.accessor g .undef, false, true⟩)
+    if name == "Promise" then w := { w with promise := f }
   for (name, proto) in errorNames do
     w := put w proto fun o => (o.hidden (key "name") (text name)).hidden (key "message") (text "")
   -- Those that are no plain methods
@@ -632,6 +641,19 @@ def make : World := Id.run do
   w := method w Id.string (.sym Sym.iterator) "String.prototype[Symbol.iterator]" "[Symbol.iterator]" 0
   w := tagged w Id.arrayIterator (.sym Sym.toStringTag) (text "Array Iterator")
   w := tagged w Id.stringIterator (.sym Sym.toStringTag) (text "String Iterator")
+  w := method w Id.asyncIterator (.sym Sym.asyncIterator) "%AsyncIteratorPrototype%[Symbol.asyncIterator]" "[Symbol.asyncIterator]" 0
+  w := tagged w Id.promise (.sym Sym.toStringTag) (text "Promise")
+  -- 27.3 - 27.7: the constructors are no properties of the global object.
+  for (name, holder, made) in [("Generator", Id.generatorFunction, some Id.generator), ("AsyncGenerator", Id.asyncGeneratorFunction, some Id.asyncGenerator),
+      ("Async", Id.asyncFunction, none)] do
+    let (f, w') := function w (name ++ "Function") (name ++ "Function") 1 true
+    w := tagged w' holder (key "constructor") f
+    w := fixed w (idOf f) (key "prototype") (.obj holder false)
+    w := tagged w holder (.sym Sym.toStringTag) (text (name ++ "Function"))
+    if let some made := made then
+      w := tagged w holder (key "prototype") (.obj made false)
+      w := tagged w made (key "constructor") (.obj holder false)
+      w := tagged w made (.sym Sym.toStringTag) (text name)
   w := tagged w Id.math (.sym Sym.toStringTag) (text "Math")
   w := tagged w Id.symbol (.sym Sym.toStringTag) (text "Symbol")
   w := tagged w Id.bigint (.sym Sym.toStringTag) (text "BigInt")

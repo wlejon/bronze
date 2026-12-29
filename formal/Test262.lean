@@ -75,7 +75,8 @@ structure Harness where
 def judge (harness : Harness) (slot : Nat) (m : Meta) (mode : String) (functions : List Sx) (body : Sx) : Outcome := Id.run do
   let raw := m.flags.contains "raw"
   let mut s := if raw then (List.range slot).foldl (fun s _ => withCode s #[]) start else harness.ready
-  if !raw then for name in m.includes do
+  let isAsync := m.flags.contains "async"
+  if !raw then for name in (if isAsync then ["doneprintHandle.js"] else []) ++ m.includes do
     if name == "assert.js" || name == "sta.js" || name == "" then continue
     let some script := harness.others[name]? | return .notCovered s!"the harness's {name}"
     match script.run s with
@@ -88,7 +89,14 @@ def judge (harness : Harness) (slot : Nat) (m : Meta) (mode : String) (functions
   let script ← match Read.script slot mode functions body with
     | .ok script => script
     | .error why => return .notCovered why
-  match script.run (withCode s script.code) with
+  -- A test that ends later says how by what it prints.
+  let run : H Unit := do
+    script.run
+    if isAsync then
+      runJobs (callsOf deepest) 100000 0
+      let printed ← fromWorld (·.printed)
+      if printed != #["Test262:AsyncTestComplete"] then raise .type ("it printed " ++ toString printed)
+  match run (withCode s script.code) with
   | none => return .notCovered "it goes on past the depth there is"
   | some (r, done) =>
     if let some x := done.world.missing then return .notCovered s!"needs {x}"
@@ -97,6 +105,18 @@ def judge (harness : Harness) (slot : Nat) (m : Meta) (mode : String) (functions
     | .ok _, some (_, name) => return .fail s!"ends without the {name} there should be"
     | .thr e, none => return .fail (shownError e done)
     | .thr e, some (_, name) => return if nameOf e done == name then .pass else .fail s!"throws {shownError e done}, not a {name}"
+
+/-- What is written in a file, read in a few parts at once: only a form that is in no other has its `(` at the start of a line. -/
+def readForms (bytes : ByteArray) : Except String (Array Sx) := do
+  let parts := 8
+  let mut ends := #[]
+  for i in List.range (parts - 1) do
+    let mut at_ := max (bytes.size * (i + 1) / parts) (ends.back?.getD 0)
+    while at_ < bytes.size && !(bytes[at_]! == 40 && at_ > 0 && bytes[at_ - 1]! == 10) do at_ := at_ + 1
+    ends := ends.push at_
+  let tasks := ((0 :: ends.toList).zip (ends.toList ++ [bytes.size])).map fun (start, stop) =>
+    Task.spawn fun _ => Sx.readAll (bytes.extract start stop)
+  return (← tasks.mapM (·.get)).foldl (· ++ ·) #[]
 
 def main (args : List String) : IO UInt32 := do
   let mut files := #[]
@@ -116,7 +136,7 @@ def main (args : List String) : IO UInt32 := do
   let mut notWritten := 0
   let mut reasons : Std.HashMap String Nat := {}
   for file in files do
-    let forms ← match Sx.readAll (← IO.FS.readBinFile file) with
+    let forms ← match readForms (← IO.FS.readBinFile file) with
       | .ok forms => pure forms
       | .error why => IO.eprintln s!"{file}: {why}"; return 1
     for form in forms do
@@ -159,7 +179,7 @@ def main (args : List String) : IO UInt32 := do
         let m := readMeta ((String.fromUTF8? bytes).getD "")
         metas := metas.insert path m
         pure m
-    if m.flags.contains "module" || m.flags.contains "async" then continue
+    if m.flags.contains "module" then continue
     -- A file that tests import, and a test of an extension outside the standard.
     if (path.splitOn "_FIXTURE").length > 1 || m.features.contains "caller" then continue
     if mode == "strict" && (m.flags.contains "noStrict" || m.flags.contains "raw") then continue

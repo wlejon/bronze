@@ -66,6 +66,49 @@ def inTurn : List Expr → Expr
 /-- `body`, where `x` is the value of `v` -/
 def holding (x : String) (v body : Expr) : Expr := .scope [(x, true)] (.seq (.init x v) body)
 
+/-- 27.6.3.8 AsyncGeneratorYield; 27.6.3.7: what it is made to return with is awaited. -/
+def asyncYield (e : Expr) : Expr :=
+  let given := .ident "%given"
+  .caught (other "yield" [e]) "%given" (.throw (.cond (other "is a return" [given])
+    (other "return of" [other "await" [other "value of return" [given]]]) given))
+
+/-- The iterator of `e`, and its `next`, handed to an operation -/
+def through (gets does_ : String) (e : Expr) : Expr :=
+  .scope [("%it", true), ("%next", true)] (inTurn [.init "%it" (other gets [e]), .init "%next" (getOf "next" (.ident "%it")),
+    other does_ [.ident "%it", .ident "%next"]])
+
+/-- 7.4.13 AsyncIteratorClose, of a completion that is no throw -/
+def asyncClose (it : Expr) : Expr :=
+  holding "%return" (other "method" [it, .lit (text "return")]) (.cond (.opr .isUndef [.ident "%return"]) undefined
+    (other "check iterator result" [other "await" [.opr (.host .call) [.ident "%return", it]]]))
+
+/-- 15.5.5, `yield*`: what is done with the iterator `it` until it is done -/
+def delegated (async : Bool) : List Stmt :=
+  let wait (e : Expr) : Expr := if async then other "await" [e] else e
+  let name (x : String) : Expr := .ident x
+  let how (is : String) : Expr := .opr (.bin .seq) [name "how", .lit (text is)]
+  let set (x : String) (e : Expr) : Stmt := .expr (.assign x e)
+  let method (k : String) : Stmt := .const "f" (other "method" [name "it", .lit (text k)])
+  let call (f : String) : Stmt := set "r" (wait (.opr (.host .call) [name f, name "it", name "got"]))
+  [.let "got" none, .let "how" (some (.lit (text "next"))),
+   .while (.lit (.bool true)) [
+    .let "r" none,
+    .ite (how "next") [call "next"] [.ite (how "throw")
+      [method "throw",
+       .ite (.opr .isUndef [name "f"])
+         [.expr (if async then asyncClose (name "it") else other "close" [name "it"]), .expr (.opr (.raise .type "The iterator does not provide a throw method") [])] [],
+       call "f"]
+      [method "return",
+       .ite (.opr .isUndef [name "f"]) [.throw (other "return of" [wait (name "got")])] [],
+       call "f"]],
+    .expr (other "check iterator result" [name "r"]),
+    .ite (getOf "done" (name "r"))
+      [.ite (how "return") [.throw (other "return of" [getOf "value" (name "r")])] [], .ret (some (getOf "value" (name "r")))] [],
+    .const "v" (if async then getOf "value" (name "r") else undefined),
+    .tryCatch [set "got" (if async then asyncYield (name "v") else other "yield whole" [name "r"]), set "how" (.lit (text "next"))] (some "e")
+      [.ite (other "is a return" [name "e"]) [set "how" (.lit (text "return")), set "got" (other "value of return" [name "e"])]
+        [set "how" (.lit (text "throw")), set "got" (name "e")]]]]
+
 /-- The steps of an expression, one after the other: `next` is what the value of the next one is called. -/
 structure Doing where
   steps : Array Step := #[]
@@ -405,6 +448,11 @@ partial def expr (strict : Bool) : Sx → R Expr
   | .list [.word "add-private-method", .text x, f] => return other "private add method" [.ident "this", .ident (← named x), ← expr strict f]
   | .list [.word "add-private-accessor", .text x, g, s] =>
     return other "private add accessor" [.ident "this", .ident (← named x), ← expr strict g, ← expr strict s]
+  | .list [.word "await", e] => return other "await" [← expr strict e]
+  | .list [.word "yield", e] => return other "yield" [← expr strict e]
+  | .list [.word "async-yield", e] => return asyncYield (other "await" [← expr strict e])      -- 27.5.3.7, 27.6.3.8
+  | .list [.word "yield-each", e] => return through "iterator" "yield each" (← expr strict e)
+  | .list [.word "async-yield-each", e] => return through "async iterator" "async yield each" (← expr strict e)
   | .list [.word "call-on", f, on_] => return .opr (.host .call) [← expr strict f, ← expr strict on_]
   | .list (.word k :: _) => .error s!"an expression `{k}`"
   | _ => .error "an expression of another kind"
@@ -549,7 +597,7 @@ partial def pattern (strict : Bool) (into : Into) (d : Nat) (from_ : String) : S
     return .scope [(it, true), (next, true), (done, false)] <| inTurn [
       .init it (other "iterator" [.ident from_]), .init next (getOf "next" (.ident it)), .init done (.lit (.bool false)),
       .caught (inTurn (all ++ [undefined])) "%error"
-        (.seq (.cond (.ident done) undefined (other "close after a throw" [.ident it])) (.throw (.ident "%error"))),
+        (.seq (.cond (.ident done) undefined (other "close after a throw" [.ident it, .ident "%error"])) (.throw (.ident "%error"))),
       .cond (.ident done) undefined (other "close" [.ident it])]
   | _ => .error "a pattern of another kind"
 
@@ -611,24 +659,28 @@ partial def stmt (strict : Bool) (labels : List String) : Sx → R (List Stmt)
     return [.for (← stmts strict init) (← optional strict c) (← optional strict u) (← stmts strict body)]
   -- 14.7.5.6, 14.7.5.7: the names of the head have no value yet where it says what the loop goes through.
   | .list [.word "for-of", .word kind, target, e, body] => do
-    let (vars, declares, bind) ← head strict kind target
+    let async := kind.startsWith "await-"                        -- `for await`
+    let (vars, declares, bind) ← head strict (if async then (kind.drop 6).toString else kind) target
     let around (e : Expr) : Expr := if declares.isEmpty then e else .scope (lexical declares) e
     let body := endsPass labels false (← stmts strict body)
-    let close (how : String) : Stmt := .expr (other how [.ident "%iterator"])
+    let it := Expr.ident "%iterator"
+    let close := if async then asyncClose it else other "close" [it]
+    let closeAfter := if async then .caught (asyncClose it) "%ignored" undefined else other "close after a throw" [it, .ident "%error"]
     let open_ (is : Bool) : Stmt := .expr (.assign "%open" (.lit (.bool is)))
     return vars ++ [.block [
-      .const "%iterator" (other "iterator" [around (← expr strict e)]),
-      .const "%next" (getOf "next" (.ident "%iterator")),
+      .const "%iterator" (other (if async then "async iterator" else "iterator") [around (← expr strict e)]),
+      .const "%next" (getOf "next" it),
       .while (.lit (.bool true)) [
-        .const "%result" (other "iterator next" [.ident "%iterator", .ident "%next"]),
+        .const "%result" (if async then other "check iterator result" [other "await" [.opr (.host .call) [.ident "%next", it]]]
+          else other "iterator next" [it, .ident "%next"]),
         .ite (getOf "done" (.ident "%result")) [.brk none] [],
         .const "%value" (getOf "value" (.ident "%result")),
         .let "%open" (some (.lit (.bool true))),
         .tryFinally [
           .tryCatch (declares ++ [.expr bind, .labeled (nextPass labels) (.block body)]) (some "%error")
-            [open_ false, close "close after a throw", .throw (.ident "%error")],
+            [open_ false, .expr closeAfter, .throw (.ident "%error")],
           open_ false]
-          [.ite (.ident "%open") [close "close"] []]]]]
+          [.ite (.ident "%open") [.expr close] []]]]]
   | .list [.word "for-in", .word kind, target, e, body] => do
     let (vars, declares, bind) ← head strict kind target
     let around (e : Expr) : Expr := if declares.isEmpty then e else .scope (lexical declares) e
@@ -706,6 +758,30 @@ partial def withoutVar : Stmt → Stmt
   | .tryCatch body x handler => .tryCatch (withoutVars body) x (withoutVars handler)
   | .tryFinally body final => .tryFinally (withoutVars body) (withoutVars final)
   | .switch e cases => .switch e (cases.map fun (t, body) => (t, withoutVars body))
+  | s => s
+end
+
+mutual
+/-- The body of a generator, which is made to return by a throw: no `catch` of the program's gets that. What an async generator returns is
+awaited (14.10.1). -/
+partial def ofGenerator (async : Bool) (body : List Stmt) : List Stmt := body.map (inGenerator async)
+partial def inGenerator (async : Bool) : Stmt → Stmt
+  | .ret (some e) => .ret (some (if async then other "await" [e] else e))
+  | .block body => .block (ofGenerator async body)
+  | .ite c a b => .ite c (ofGenerator async a) (ofGenerator async b)
+  | .while c body => .while c (ofGenerator async body)
+  | .doWhile body c => .doWhile (ofGenerator async body) c
+  | .for init c u body => .for init c u (ofGenerator async body)
+  | .labeled l s => .labeled l (inGenerator async s)
+  | .tryCatch body x handler =>
+    let thrown := .ident "%thrown"
+    let binds := match x with
+      | some x => [.let x (some thrown)]
+      | none => []
+    .tryCatch (ofGenerator async body) (some "%thrown")
+      [.ite (other "is a return" [thrown]) [.throw thrown] [], .block (binds ++ [.block (ofGenerator async handler)])]
+  | .tryFinally body final => .tryFinally (ofGenerator async body) (ofGenerator async final)
+  | .switch e cases => .switch e (cases.map fun (t, body) => (t, ofGenerator async body))
   | s => s
 end
 

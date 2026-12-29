@@ -2,7 +2,7 @@
 Whole programs: classic scripts that run one after the other in one realm
 (ECMA-262 16.1), with functions, whose calls are the definition's (Eval.lean).
 -/
-import Js.Builtins
+import Js.Coroutine
 import Js.Read
 namespace Js
 
@@ -25,19 +25,24 @@ def newArguments (f : Value) (d : Def) (record : Nat) (args : List Value) : H Va
   let thrower := Value.obj Id.throwTypeError true
   allocate (if mapped then o.hidden (key "callee") f else o.put (key "callee") ⟨.accessor thrower thrower, false, false⟩)
 
-/-- 10.2.1.4 OrdinaryCallEvaluateBody of a function of the program's, with 10.2.11 FunctionDeclarationInstantiation: what it returns, if it
-does, and the record of its parameters. `this` is none in a derived class's constructor, whose `super()` gives it one. -/
-def runClosure (c : Calls) (f : Value) (d : Def) (scope : Value) (this : Option Value) (args : List Value) (newTarget : Value) : H (Option Value × Value) := do
+/-- 10.2.11 FunctionDeclarationInstantiation: the record of a call. `this` is none in a derived class's constructor, whose `super()` gives it
+one. -/
+def enter (f : Value) (d : Def) (scope : Value) (this : Option Value) (args : List Value) (newTarget : Value) : H Value := do
   let cells := (entryCells d.fn .undef args).filter (fun (k, _) => k ≠ .name "this")
   let cells := if d.kind = .arrow then cells else (.name "this", ⟨this, true⟩) :: (.name "new.target", ⟨some newTarget, true⟩) :: cells
   let cells ← match d.rest with
     | some x => do pure ((.name x, ⟨some (← newArray (args.drop d.fn.params.length)), false⟩) :: cells)
     | none => pure cells
-  let ctx : Ctx World := ⟨hostOf c, d.fn.strict⟩
   let given := d.usesArguments && !d.fn.params.contains "arguments" && d.rest != some "arguments"
   let env ← newRecord scope (if given then (.name "arguments", ⟨none, false⟩) :: cells else cells)
   if given then
     if let .record a := env then initBinding env "arguments" (← newArguments f d a args)
+  return env
+
+/-- 10.2.1.4 OrdinaryCallEvaluateBody of a function of the program's: what it returns, if it does, and the record of the call -/
+def runClosure (c : Calls) (f : Value) (d : Def) (scope : Value) (this : Option Value) (args : List Value) (newTarget : Value) : H (Option Value × Value) := do
+  let env ← enter f d scope this args newTarget
+  let ctx : Ctx World := ⟨hostOf c, d.fn.strict⟩
   match ← evalBlock ctx env fuel d.fn.body with
   | .ret v => return (some v, env)
   | _ => return (none, env)
@@ -47,6 +52,7 @@ def callClosure (c : Calls) (f : Value) (code : Nat) (scope this : Value) (args 
   let d ← fromWorld (·.definition code)
   if d.kind matches .base | .derived then raise .type "Class constructor cannot be invoked without 'new'"
   let this ← if d.kind = .arrow || d.fn.strict then pure this else sloppyThis this
+  if let some kind := d.suspends then return ← startCoroutine c kind f (← enter f d scope (some this) args .undef) d.fn.strict d.fn.body
   return (← runClosure c f d scope (some this) args .undef).1.getD .undef
 
 /-- 10.2.2 [[Construct]] -/
@@ -74,13 +80,14 @@ def callsOf : Nat → Calls
     call f this args := do
       match (← objectAt (idOf f)).kind with
       | .closure code scope => callClosure (callsOf n) f code scope this args
-      | .native name _ => native (callsOf n) name this args none
+      | .native name _ => nativeOf (callsOf n) name this args none
+      | .partly name given => nativeOf (callsOf n) name this (given ++ args) none
       | .bound target this given => (callsOf n).call target this (given ++ args)
       | _ => raise .type "What is called is not a function"
     construct f args newTarget := do
       match (← objectAt (idOf f)).kind with
       | .closure code scope => constructClosure (callsOf n) f code scope args newTarget
-      | .native name _ => native (callsOf n) name .undef args (some newTarget)
+      | .native name _ => nativeOf (callsOf n) name .undef args (some newTarget)
       | .bound target _ given => (callsOf n).construct target (given ++ args) (if newTarget == f then target else newTarget)
       | _ => raise .type "What `new` is used on is not a constructor" }
 
@@ -123,7 +130,7 @@ partial def numbered (first : Nat) : Sx → Sx
   | x => x
 
 def definition : Sx → R Def
-  | .list [.word "define", .word mode, .word kind, .text name, own, .list params, rest, uses, body] => do
+  | .list [.word "define", .word mode, .word kind, .word suspends, .text name, own, .list params, rest, uses, body] => do
     let strict := mode = "strict"
     let kind ← match kind with
       | "normal" => pure .normal
@@ -133,8 +140,18 @@ def definition : Sx → R Def
       | "derived" => pure .derived
       | _ => .error "a function of another kind"
     let uses := uses matches .word "arguments"
-    let p ← withParams strict uses params rest (← stmts strict body)
-    return ⟨⟨p.names, p.body, strict⟩, kind, name, own matches .word "own", p.rest, uses, p.length, p.simple⟩
+    let suspends ← match suspends with
+      | "plain" => pure none
+      | "generator" => pure (some .generator)
+      | "async" => pure (some .async)
+      | "async-generator" => pure (some .asyncGenerator)
+      | _ => .error "a function of another kind"
+    let body ← stmts strict body
+    let body := match suspends with
+      | none | some .async => body
+      | some k => .expr (other "begin" []) :: ofGenerator (k = .asyncGenerator) body
+    let p ← withParams strict uses params rest body
+    return ⟨⟨p.names, p.body, strict⟩, kind, name, own matches .word "own", p.rest, uses, p.length, p.simple, suspends⟩
   | _ => .error "a function of another kind"
 
 /-- A script whose functions are the `slot`th array of the world's code -/
