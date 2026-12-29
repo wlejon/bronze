@@ -67,6 +67,10 @@ inductive Frame (V : Type) where
   | updStep (up isPrefix : Bool) (at_ : Option V) (x : String)
   | updPut (isPrefix : Bool) (at_ : Option V) (x : String) (old : V)
   | steps (vs : List V) (rest : List Step) (gives : Nat)   -- `vs` is the values of the steps before
+  | initName (x : String)
+  | initAt (x : String) (v : V)                            -- for the record that has `x`
+  | enterExpr (e : Expr)                                   -- for a record
+  | caught (env : V) (x : String) (handler : Expr)
   -- waiting for an expression of a statement
   | exprDone
   | decl (x : String)
@@ -177,6 +181,10 @@ def expr : Expr → Req V (J V)
   | .assignLogic k x e => resolve env K x (.logic k e)
   | .update up isPrefix x => resolve env K x (.update up isPrefix)
   | .steps ss g => .next ⟨.steps [] ss g, env, K⟩
+  | .scope names e => .alloc env (liftCells (blankCells names)) ⟨.val (lit .undef), env, .enterExpr e :: K⟩
+  | .init x e => .next ⟨.expr e, env, .initName x :: K⟩
+  | .throw e => .next ⟨.expr e, env, .throw :: K⟩
+  | .caught e x handler => .next ⟨.expr e, env, .caught env x handler :: K⟩
 
 /-- The steps that are left, after those whose values are `vs` -/
 def steps (vs : List V) (gives : Nat) : List Step → Req V (J V)
@@ -211,6 +219,11 @@ def value (v : V) : Frame V → Req V (J V)
   | .updStep up isPrefix ref x => .op (.step up) [v] ⟨.val (lit .undef), env, .updPut isPrefix ref x v :: K⟩
   | .updPut isPrefix ref x old => put strict env K ref x v (if isPrefix then v else old)
   | .steps vs rest g => .next ⟨.steps (vs ++ [v]) rest g, env, K⟩
+  | .initName x => .find env (.name x) ⟨.val (lit .undef), env, .initAt x v :: K⟩ ⟨.val v, env, K⟩
+  | .initAt x v' => .init v (.name x) v' ⟨.val v', env, K⟩
+  | .enterExpr e => .next ⟨.expr e, v, .leave env :: K⟩
+  | .leave env' => .next ⟨.val v, env', K⟩
+  | .caught _ _ _ => .next ⟨.val v, env, K⟩
   | .exprDone => .next ⟨.comp .normal, env, K⟩
   | .decl x => .init env (.name x) v ⟨.comp .normal, env, K⟩
   | .ite a b => .test (.truthy v) ⟨.block a, env, K⟩ ⟨.block b, env, K⟩
@@ -281,6 +294,7 @@ def thrown (v : V) : Frame V → Req V (J V)
   | .tryCatch env' x handler => match x with
     | some x => .alloc env' [(.name x, ⟨some v, false⟩)] ⟨.val (lit .undef), env', .enterCatch handler :: K⟩
     | none => .next ⟨.block handler, env', K⟩
+  | .caught env' x handler => .alloc env' [(.name x, ⟨some v, false⟩)] ⟨.val (lit .undef), env', .enterExpr handler :: K⟩
   | .tryFinally env' final => .next ⟨.block final, env', .finallyThrow v :: K⟩
   | _ => .next ⟨.thr v, env, K⟩
 
@@ -289,6 +303,7 @@ def stmt (labels : List String) : Stmt → Req V (J V)
   | .let x (some e) => .next ⟨.expr e, env, .decl x :: K⟩
   | .let x none => .next ⟨.val (lit .undef), env, .decl x :: K⟩
   | .const x e => .next ⟨.expr e, env, .decl x :: K⟩
+  | .declare _ _ => .next ⟨.comp .normal, env, K⟩
   | .var _ none => .next ⟨.comp .normal, env, K⟩
   | .var x (some e) => .next ⟨.expr (.assign x e), env, .exprDone :: K⟩
   | .block body => .next ⟨.block body, env, K⟩

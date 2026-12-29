@@ -62,22 +62,33 @@ inductive Kind where
   | bound (target this : Value) (args : List Value)    -- 10.4.1
   | arguments (record : Nat) (map : List (Str × String))  -- 10.4.4; the elements that are still a parameter's
   | arrayIterator (of : Value) (at_ : Nat)             -- 23.1.5
+  | keys (of : Value) (left : Option (List PropKey)) (seen : List Str)  -- what `for`-`in` goes through (14.7.5.10); no code sees it
   deriving Repr, Inhabited
 
 def Kind.callable : Kind → Bool
   | .closure .. | .native .. | .bound .. => true
   | _ => false
 
+/-- 6.2.10 A Private Element -/
+inductive Private where
+  | field (v : Value)
+  | method (f : Value)
+  | accessor (get set : Value)
+  deriving Repr, Inhabited
+
 structure Obj where
   kind : Kind
   proto : Value
   extensible : Bool := true
+  privates : List (Nat × Private) := []                -- by the Symbol that stands for the name (6.2.12)
+  elements : Option Value := none                      -- of a class: the function that gives an instance its private methods and fields
   props : Std.HashMap PropKey (Nat × Property) := {}   -- each with a number that tells which was made first
   next : Nat := 0
   deriving Inhabited
 
 inductive FnKind where
   | normal | arrow | method
+  | base | derived          -- the constructor of a class, without `extends` and with it
   deriving DecidableEq, Repr, Inhabited
 
 /-- A function of a program, as its syntax says it is made -/
@@ -88,12 +99,15 @@ structure Def where
   own : Bool                -- its name is bound in a scope of its own (15.2.5)
   rest : Option String
   usesArguments : Bool
+  length : Nat              -- 15.1.5 ExpectedArgumentCount
+  simple : Bool             -- 15.1.3 IsSimpleParameterList
   deriving Inhabited
 
 structure World where
   objects : Array Obj
   symbols : Array (Option Str)
   code : Array (Array Def)          -- of each script
+  templates : Std.HashMap String Value := {}   -- 13.2.8.4, the [[TemplateMap]]
   /-- What the program needed that is not here: what it does then says nothing. -/
   missing : Option String := none
 
@@ -131,7 +145,8 @@ def math := 16
 def throwTypeError := 17
 def iterator := 18
 def arrayIterator := 19
-def count := 20
+def stringIterator := 20
+def count := 21
 end Id
 
 /-! The well-known Symbols (6.1.5.1), by their places -/
@@ -329,7 +344,7 @@ where
         match (← objectAt id).proto with
         | .obj up _ => go n up past
         | _ =>
-          if let .str s := k then if past && notHere.contains s.shown then unknown s.shown
+          if let .str s := k then if (past || s.shown.startsWith "__") && notHere.contains s.shown then unknown s.shown
           return .undef
 
 /-- 10.1.7.1 OrdinaryHasProperty -/
@@ -554,7 +569,7 @@ where
     | n + 1, v => do
       if !v.isCallable then return false
       match (← objectAt (idOf v)).kind with
-      | .closure i _ => return (← fromWorld (·.definition i)).kind = .normal
+      | .closure i _ => return !((← fromWorld (·.definition i)).kind matches .arrow | .method)
       | .native _ constructs => return constructs
       | .bound target _ _ => go n target
       | _ => return false
@@ -581,7 +596,7 @@ def newClosure (i : Nat) (env : Value) : H Value := do
   let d ← fromWorld (·.definition i)
   let scope ← if d.own then newRecord env [(.name d.name.shown, ⟨none, true⟩)] else pure env
   let o : Obj := { kind := .closure i scope, proto := .obj Id.function true }
-  let o := o.put (key "length") ⟨.data (.num (Num.ofNat d.fn.params.length)) false, false, true⟩
+  let o := o.put (key "length") ⟨.data (.num (Num.ofNat d.length)) false, false, true⟩
   let f ← allocate (o.put (key "name") ⟨.data (.str d.name) false, false, true⟩)
   if d.own then initBinding scope d.name.shown f
   if d.kind = .normal then
@@ -590,24 +605,45 @@ def newClosure (i : Nat) (env : Value) : H Value := do
     changeObject (idOf f) (·.put (key "prototype") ⟨.data p true, false, false⟩)
   return f
 
-/-- 7.4: the values an iterable gives, each handed to `each` -/
-def iterate (iterable : Value) (each : Value → H Unit) : H Unit := do
+/-- 7.4.3 GetIterator, without its `next` -/
+def iteratorOf (iterable : Value) : H Value := do
   let method ← getMethod c iterable (.sym Sym.iterator)
   if method == .undef then raise .type "is not iterable"
   let it ← c.call method iterable []
   if !it.isObj then raise .type "Result of the Symbol.iterator method is not an object"
-  let next ← getV c it (key "next")
-  go it next 1000000
-where
-  go (it next : Value) : Nat → H Unit
-    | 0 => fun _ => none
-    | n + 1 => do
-      if !next.isCallable then raise .type "next is not a function"
-      let r ← c.call next it []
-      if !r.isObj then raise .type "Iterator result is not an object"
-      if toBoolean (← getV c r (key "done")) then return ()
-      each (← getV c r (key "value"))
-      go it next n
+  return it
+
+/-- 7.4.6 IteratorNext -/
+def iteratorNext (it next : Value) : H Value := do
+  if !next.isCallable then raise .type "next is not a function"
+  let r ← c.call next it []
+  if !r.isObj then raise .type "Iterator result is not an object"
+  return r
+
+/-- The values an iterator has left, each handed to `each` -/
+def iterateRest (it next : Value) (each : Value → H Unit) : Nat → H Unit
+  | 0 => fun _ => none
+  | n + 1 => do
+    let r ← iteratorNext c it next
+    if toBoolean (← getV c r (key "done")) then return ()
+    each (← getV c r (key "value"))
+    iterateRest it next each n
+
+/-- 7.4: the values an iterable gives, each handed to `each` -/
+def iterate (iterable : Value) (each : Value → H Unit) : H Unit := do
+  let it ← iteratorOf c iterable
+  iterateRest c it (← getV c it (key "next")) each 1000000
+
+/-- 7.4.11 IteratorClose, of a completion that is no throw -/
+def iteratorClose (it : Value) : H Unit := do
+  let f ← getMethod c it (key "return")
+  if f == .undef then return ()
+  if !(← c.call f it []).isObj then raise .type "The iterator's return method did not give an object"
+
+/-- What `m` throws is not thrown on. -/
+def quietly (m : H Unit) : H Unit := fun s => match m s with
+  | some (.thr _, s) => some (.ok (), s)
+  | r => r
 
 def lengthOf (o : Value) : H Nat := do
   let n ← toNumber (conversions c) (← getV c o (key "length"))
@@ -615,11 +651,16 @@ def lengthOf (o : Value) : H Nat := do
   if n.isInfinite then return if n.isNegative then 0 else 2 ^ 53 - 1
   return min n.truncated.toNat (2 ^ 53 - 1)
 
-/-- 7.3.26 CopyDataProperties, none left out -/
-def copyProperties (to source : Value) : H Unit := do
+/-- What an array no code of the program's has seen is of -/
+def itemsOf (a : Value) : H (List Value) := do
+  (List.range (← lengthOf c a)).mapM fun i => getV c a (indexKey i)
+
+/-- 7.3.26 CopyDataProperties -/
+def copyProperties (to source : Value) (without : List PropKey := []) : H Unit := do
   if isNullish source then return ()
   let from_ ← toObject source
   for k in ← ownKeys (idOf from_) do
+    if without.contains k then continue
     if let some p ← getOwn (idOf from_) k then
       if p.enumerable then createDataOrThrow c to k (← getV c from_ k)
 
@@ -638,8 +679,169 @@ partial def keysOf (s : List Char) : List String := match s with
     let (k, rest) := take n rest []
     if s.isEmpty then [] else String.ofList k :: keysOf rest
 
+/-- 14.7.5.10: the next key of `for`-`in`, or `undef`. One that is gone by then is not gone through, and one hides those of its name further up. -/
+partial def nextKey (id : Nat) : H Value := do
+  let .keys of left seen := (← objectAt id).kind | return .undef
+  if !of.isObj then return .undef
+  let state (of : Value) (left : Option (List PropKey)) (seen : List Str) : H Unit := changeObject id fun o => { o with kind := .keys of left seen }
+  match left with
+  | none =>
+    state of (some (← ownKeys (idOf of))) seen
+    nextKey id
+  | some [] =>
+    state (← objectAt (idOf of)).proto none seen
+    nextKey id
+  | some (.str s :: rest) =>
+    if seen.contains s then
+      state of (some rest) seen
+      return ← nextKey id
+    match ← getOwn (idOf of) (.str s) with
+    | some p =>
+      state of (some rest) (s :: seen)
+      if p.enumerable then return .str s else nextKey id
+    | none =>
+      state of (some rest) seen
+      nextKey id
+  | some (_ :: rest) =>
+    state of (some rest) seen
+    nextKey id
+
+/-! ### Classes and `super` -/
+
+/-- 15.7.14 from step 8 on: the function is the constructor of a class, whose instances have `protoParent`. -/
+def newClass (f protoParent : Value) : H Value := do
+  let p ← allocate { kind := .ordinary, proto := protoParent }
+  changeObject (idOf f) (·.put (key "prototype") ⟨.data p false, false, false⟩)
+  changeObject (idOf p) (·.hidden (key "constructor") f)
+  return f
+
+/-- 7.3.34 InitializeInstanceElements -/
+def initializeElements (o f : Value) : H Unit := do
+  if let some g := (← objectAt (idOf f)).elements then let _ ← c.call g o []
+
+def privateOf (o : Value) (x : Nat) : H (Option Private) := do
+  if !o.isObj then return none
+  return (← objectAt (idOf o)).privates.lookup x
+
+/-- 7.3.27 PrivateFieldAdd, 7.3.28 PrivateMethodOrAccessorAdd -/
+def addPrivate (o : Value) (x : Nat) (p : Private) : H Value := do
+  if (← privateOf o x).isSome then raise .type "Cannot initialize a private name twice on the same object"
+  if !(← objectAt (idOf o)).extensible then unknown "a private name on an object that is not extensible"
+  changeObject (idOf o) fun o => { o with privates := (x, p) :: o.privates }
+  return .undef
+
+def performClass (name : String) (args : List Value) : H Value := do
+  match name, args with
+  | "class", [f] => newClass f (.obj Id.object false)
+  | "class extending", [f, base] =>
+    if base == .null then return ← newClass f .null
+    if !(← isConstructor base) then raise .type "Class extends value is not a constructor or null"
+    let p ← getV c base (key "prototype")
+    if !p.isObj && p != .null then raise .type "Class extends value does not have a valid prototype property"
+    changeObject (idOf f) fun o => { o with proto := base }
+    newClass f p
+  | "class method", [o, k, f] =>
+    if !(← defineOwn c (idOf o) (← toPropKey c k) (.all f true false true)) then raise .type "Cannot redefine property"
+    return .undef
+  | "class get", [o, k, f] =>
+    if !(← defineOwn c (idOf o) (← toPropKey c k) { get := some f, enumerable := some false, configurable := some true }) then raise .type "Cannot redefine property"
+    return .undef
+  | "class set", [o, k, f] =>
+    if !(← defineOwn c (idOf o) (← toPropKey c k) { set := some f, enumerable := some false, configurable := some true }) then raise .type "Cannot redefine property"
+    return .undef
+  | "elements of", [f, g] =>
+    changeObject (idOf f) fun o => { o with elements := some g }
+    return .undef
+  | "initialize elements", [o, f] =>
+    initializeElements c o f
+    return .undef
+  | "private name", [.str s] =>
+    let i ← fromWorld (·.symbols.size)
+    change fun w => { w with symbols := w.symbols.push (some s) }
+    return .sym i
+  | "private add", [o, .sym x, v] => addPrivate o x (.field v)
+  | "private add method", [o, .sym x, f] => addPrivate o x (.method f)
+  | "private add accessor", [o, .sym x, g, s] => addPrivate o x (.accessor g s)
+  | "private in", [.sym x, o] =>
+    if !o.isObj then raise .type "Cannot use 'in' operator to search for a private name in what is not an object"
+    return .bool (← privateOf o x).isSome
+  | "private get", [o, .sym x] =>                                  -- 7.3.30
+    match ← privateOf o x with
+    | none => raise .type "Cannot read a private member of an object whose class did not declare it"
+    | some (.field v) | some (.method v) => return v
+    | some (.accessor g _) =>
+      if g == .undef then raise .type "A private accessor was defined without a getter"
+      c.call g o []
+  | "private set", [o, .sym x, v] =>                               -- 7.3.31
+    match ← privateOf o x with
+    | none => raise .type "Cannot write a private member to an object whose class did not declare it"
+    | some (.field _) =>
+      changeObject (idOf o) fun o => { o with privates := o.privates.map fun (y, p) => if y = x then (y, .field v) else (y, p) }
+    | some (.method _) => raise .type "A private method is not writable"
+    | some (.accessor _ s) =>
+      if s == .undef then raise .type "A private accessor was defined without a setter"
+      let _ ← c.call s o [v]
+    return v
+  | "super constructor", [f] => return (← objectAt (idOf f)).proto
+  | "construct", [f, args, newTarget] =>
+    if !(← isConstructor f) then raise .type "Super constructor is not a constructor"
+    c.construct f (← itemsOf c args) newTarget
+  | "super base", [home] => return (← objectAt (idOf home)).proto
+  | "super get", [base, this, k] =>
+    if isNullish base then raise .type "Cannot read a property of undefined or null"
+    getProp c (idOf base) (← toPropKey c k) this
+  | "super set", [base, this, k, v] | "super set strict", [base, this, k, v] =>
+    if isNullish base then raise .type "Cannot set a property of undefined or null"
+    let done ← setProp c (idOf base) (← toPropKey c k) v this
+    if !done && name == "super set strict" then raise .type "Cannot assign to read only property"
+    return v
+  | name, _ => unknown name
+
+/-- 13.2.8.4 GetTemplateObject, made once for each place in the source -/
+def templateObject (name : String) (texts : List Value) : H Value := do
+  if let some t ← fromWorld (·.templates[name]?) then return t
+  let n := texts.length / 2
+  let frozen (items : List Value) (more : Obj → Obj) : H Value := do
+    let o : Obj := { kind := .array, proto := .obj Id.array false, extensible := false }
+    let o := items.zipIdx.foldl (fun o (v, i) => o.put (indexKey i) ⟨.data v false, true, false⟩) o
+    allocate (more (o.put (key "length") ⟨.data (.num (Num.ofNat items.length)) false, false, false⟩))
+  let raw ← frozen (texts.drop n) id
+  let t ← frozen (texts.take n) (·.put (key "raw") ⟨.data raw false, false, false⟩)
+  change fun w => { w with templates := w.templates.insert name t }
+  return t
+
 def performOther (name : String) (args : List Value) : H Value := do
   match name, args with
+  | "iterator", [v] => iteratorOf c v
+  | "iterator next", [it, next] => iteratorNext c it next
+  | "iterator rest", [it, next] =>
+    let a ← newArray []
+    iterateRest c it next (fun x => do createDataOrThrow c a (indexKey (← lengthOf c a)) x) 1000000
+    return a
+  | "close", [it] =>
+    iteratorClose c it
+    return .undef
+  | "close after a throw", [it] =>
+    quietly (iteratorClose c it)
+    return .undef
+  | "enumerate", [v] =>
+    let of ← if isNullish v then pure .undef else toObject v
+    allocate { kind := .keys of none [], proto := .null }
+  | "next key", [ks] => nextKey (idOf ks)
+  | "check for a pattern", [v] =>
+    if isNullish v then raise .type "Cannot destructure undefined or null"
+    return .undef
+  | "rest of", [v, taken] =>
+    let o ← newObject
+    copyProperties c o v (← (← itemsOf c taken).mapM (toPropKey c))
+    return o
+  | "call with each", [f, this, all] =>
+    let all ← itemsOf c all
+    if !f.isCallable then raise .type "What is called is not a function"
+    c.call f this all
+  | "new with each", [f, all] =>
+    if !(← isConstructor f) then raise .type "What `new` is used on is not a constructor"
+    c.construct f (← itemsOf c all) f
   | "object", [] => newObject
   | "array", items => newArray items
   | "array of length", [.num n] =>
@@ -663,7 +865,10 @@ def performOther (name : String) (args : List Value) : H Value := do
     return .undef
   | "name", [f, k, .str pre] =>
     let name ← functionName (← toPropKey c k) pre.shown
-    changeObject (idOf f) (·.put (key "name") ⟨.data (.str name) false, false, true⟩)
+    -- A class may have a `name` of its own among its static elements.
+    changeObject (idOf f) fun o => match o.props[key "name"]? with
+      | some (_, ⟨.data _ false, _, _⟩) => o.put (key "name") ⟨.data (.str name) false, false, true⟩
+      | _ => o
     return .undef
   | "copy properties", [o, v] =>
     copyProperties c o v
@@ -681,7 +886,8 @@ def performOther (name : String) (args : List Value) : H Value := do
       let o ← newObject
       for (k, v) in (keysOf (name.toList.drop 7)).zip args do createDataOrThrow c o (key k) v
       return o
-    unknown name
+    if name.startsWith "template " then return ← templateObject name args
+    performClass c name args
 
 /-- 10.2.1.2 OrdinaryCallBindThis, of a function that is not in strict mode -/
 def sloppyThis (v : Value) : H Value := if isNullish v then pure (.obj Id.global false) else toObject v

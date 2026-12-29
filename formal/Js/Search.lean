@@ -38,6 +38,8 @@ def frameM : Frame T → m (Frame T)
   | .updStep u p r x => return .updStep u p (← r.mapM g) x
   | .updPut p r x old => return .updPut p (← r.mapM g) x (← g old)
   | .steps vs rest i => return .steps (← vs.mapM g) rest i
+  | .initAt x v => return .initAt x (← g v)
+  | .caught env x h => return .caught (← g env) x h
   | .caseTest v h a => return .caseTest (← g v) h a
   | .enterSwitch v cs => return .enterSwitch (← g v) cs
   | .leave env => return .leave (← g env)

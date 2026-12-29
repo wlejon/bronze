@@ -170,6 +170,7 @@ def main (args : List String) : IO UInt32 := do
     | .inr why =>
       notWritten := notWritten + 1
       reasons := reasons.insert why (reasons.getD why 0 + 1)
+      if all then IO.println s!"not covered {mode} {path}: {why}"
     | .inl (functions, body) => asked := asked.push (path, mode, Task.spawn fun _ => judge harness place m mode functions body)
   let mut passed := 0
   let mut failed := 0

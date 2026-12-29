@@ -8,11 +8,14 @@
 #include "support/diagnostics.h"
 #include "support/source.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace bronze::check {
@@ -98,24 +101,139 @@ private:
                      bool named, bool stops) {
         if (!functions_) throw NotWritten{"a function in it"};
         if (stops) throw NotWritten{"a generator or an async function"};
+        return defined(strict, kind, called, named, [&] {
+            // A parameter is `<name>`, or (param <target> <default>).
+            std::string in = "(", rest = "none";
+            for (const ast::Param& p : params) {
+                if (p.isRest) rest = p.pattern ? pattern(*p.pattern) : text(p.name);
+                else if (!p.pattern && !p.defaultValue) in += text(p.name) + " ";
+                else in += "(param " + (p.pattern ? pattern(*p.pattern) : "(name " + text(p.name) + ")") + " " + defaultOf(p.defaultValue, p.pattern ? "" : p.name) + ") ";
+            }
+            return std::pair{in + ") " + rest, list(body, true)};
+        });
+    }
+    // `write` gives the parameters and the body.
+    std::string defined(bool strict, const char* kind, const std::string& called, bool named, const std::function<std::pair<std::string, std::string>()>& write) {
         const size_t at = functions_->size();
         functions_->emplace_back();
-        std::string in = "(", rest = "none";
-        for (const ast::Param& p : params) {
-            if (p.pattern || p.defaultValue) throw NotWritten{"a parameter that is more than a name"};
-            if (p.isRest) rest = text(p.name);
-            else in += text(p.name) + " ";
-        }
         const bool isArrow = kind == std::string("arrow");
         const bool wasStrict = std::exchange(strict_, strict), used = std::exchange(usesArguments_, false);
-        const std::string its = list(body, true);
+        const auto [in, its] = write();
         const bool uses = usesArguments_;
         // An arrow's `arguments` are those of the function around it.
         usesArguments_ = isArrow ? used || uses : used;
         strict_ = wasStrict;
-        (*functions_)[at] = std::string(strict ? "(define strict " : "(define sloppy ") + kind + " " + text(called) + (named ? " own " : " none ") + in + ") " +
-                            rest + (uses && !isArrow ? " arguments " : " none ") + its + ")";
+        (*functions_)[at] = std::string(strict ? "(define strict " : "(define sloppy ") + kind + " " + text(called) + (named ? " own " : " none ") + in +
+                            (uses && !isArrow ? " arguments " : " none ") + its + ")";
         return "(function " + std::to_string(at) + ")";
+    }
+    // What fills in for undefined, or `none`.
+    std::string defaultOf(const ast::ExprPtr& e, const std::string& by) { return !e ? "none" : by.empty() ? value(*e) : named(*e, by); }
+
+    // (object-pattern (element <key> <target> <default>) ... ) and (array-pattern ...),
+    // whose elements have no key; a rest is (rest <target>), a hole `none`. A key is
+    // (string <text>) or (computed <expression>).
+    std::string pattern(const ast::BindingPattern& p) {
+        if (!functions_) throw NotWritten{"a pattern"};
+        std::string out = p.isObject ? "(object-pattern" : "(array-pattern";
+        for (const ast::PatternElement& e : p.elements) {
+            if (!e.pattern && !e.target && e.name.empty()) {
+                out += " none";
+                continue;
+            }
+            const auto key = [&] { return e.keyExpr ? "(computed " + value(*e.keyExpr) + ") " : "(string " + text(e.key) + ") "; };
+            const std::string its = e.isRest ? "(rest " : p.isObject ? "(element " + key() : "(element ";
+            const std::string to = e.pattern ? pattern(*e.pattern) : e.target ? value(*e.target) : "(name " + name(e.name) + ")";
+            out += " " + its + to + (e.isRest ? "" : " " + defaultOf(e.defaultValue, e.pattern || e.target ? "" : e.name)) + ")";
+        }
+        return out + ")";
+    }
+
+    // (class <name> <heritage> <suffix of its home bindings> <constructor> <elements of an
+    // instance> <static elements> (<element> ...)): the two in the middle are functions
+    // that are called on what gets the elements, or `none`.
+    std::string classOf(const std::string& name, const ast::Expr* superClass, const std::string& superName, const std::string& homeSuffix,
+                        const std::vector<ast::ClassMethod>& elements, const std::string& shown) {
+        if (!functions_) throw NotWritten{"a class in it"};
+        const bool wasStrict = std::exchange(strict_, true);
+        const std::string base = superClass ? value(*superClass) : superName.empty() ? "none" : "(name " + text(superName) + ")";
+        std::string ctor, its, ofClass, all;
+        std::set<std::string> privates;
+        const auto isText = [](const ast::ClassMethod& m) { return dynamic_cast<const ast::StringLit*>(m.keyExpr.get()); };
+        const auto keyName = [&](size_t at) { return "%key" + std::to_string(at) + homeSuffix; };
+        for (size_t at = 0; at < elements.size(); ++at) {
+            const ast::ClassMethod& m = elements[at];
+            if (m.isConstructor) {
+                // The parser wrote the call in one that the source has not, and all of it has the class's place.
+                const auto* only = m.fn->body.size() == 1 ? dynamic_cast<const ast::ExprStmt*>(m.fn->body[0].get()) : nullptr;
+                const auto* call = only ? dynamic_cast<const ast::SuperCall*>(only->expr.get()) : nullptr;
+                const bool isDefault = call && call->span.begin == m.fn->span.begin && call->span.end == m.fn->span.end;
+                // One that is not written hands on what it is given, with no iterator of an array's (15.7.14).
+                if (isDefault && base != "none") {
+                    ctor = defined(true, "derived", shown, false, [&] {
+                        return std::pair{"() " + text("%args"), "((expr (super-all " + text(ast::kClassCtorBinding + homeSuffix) + ")))"};
+                    });
+                } else {
+                    ctor = made(m.fn->params, m.fn->body, true, base == "none" ? "class" : "derived", shown, false, false);
+                }
+                continue;
+            }
+            if (m.isPrivate() && privates.insert(m.name).second) all += "(private-name " + text(m.name) + ") ";
+            if (m.isStaticBlock) continue;
+            if (m.isField) {
+                if (m.keyExpr && !isText(m)) all += "(field-key " + text(keyName(at)) + " " + value(*m.keyExpr) + ") ";
+                continue;
+            }
+            const char* how = m.accessor == ast::AccessorKind::None ? "method " : m.accessor == ast::AccessorKind::Getter ? "get " : "set ";
+            const std::string pre = m.accessor == ast::AccessorKind::None ? "" : how;
+            const std::string where = m.isStatic ? "static " : "instance ";
+            if (m.isPrivate()) all += "(private " + where + how + text(m.name) + " " + made(*m.fn, pre + m.name) + ") ";
+            else if (m.keyExpr && !isText(m)) all += "(" + std::string(how) + where + "computed " + value(*m.keyExpr) + " " + made(*m.fn, pre) + ") ";
+            else {
+                const std::string key = isText(m) ? isText(m)->value : m.name;
+                all += "(" + std::string(how) + where + "(string " + text(key) + ") " + made(*m.fn, pre + key) + ") ";
+            }
+        }
+        for (const bool isStatic : {false, true}) {
+            bool any = false;
+            for (const ast::ClassMethod& m : elements) any = any || (m.isStatic == isStatic && !m.isConstructor && (m.isField || m.isPrivate() || m.isStaticBlock));
+            std::string& to = isStatic ? ofClass : its;
+            to = !any ? "none" : defined(true, "method", "", false, [&] {
+                std::string body = "(";
+                // The private methods come before any field (7.3.34); the class has their functions in bindings of its own.
+                std::set<std::string> added;
+                for (const ast::ClassMethod& m : elements) {
+                    if (m.isStatic != isStatic || !m.isPrivate() || m.isField || !added.insert(m.name).second) continue;
+                    const auto has = [&](ast::AccessorKind kind) {
+                        return std::any_of(elements.begin(), elements.end(), [&](const ast::ClassMethod& o) { return o.name == m.name && o.accessor == kind; });
+                    };
+                    const auto kept = [&](ast::AccessorKind kind, const char* as) { return has(kind) ? "(name " + text(as + m.name) + ")" : std::string("undefined"); };
+                    if (m.accessor == ast::AccessorKind::None) body += "(expr (add-private-method " + text(m.name) + " " + kept(ast::AccessorKind::None, "%method") + ")) ";
+                    else body += "(expr (add-private-accessor " + text(m.name) + " " + kept(ast::AccessorKind::Getter, "%get") + " " + kept(ast::AccessorKind::Setter, "%set") + ")) ";
+                }
+                for (size_t at = 0; at < elements.size(); ++at) {
+                    const ast::ClassMethod& m = elements[at];
+                    if (m.isStatic != isStatic) continue;
+                    if (m.isStaticBlock) body += "(expr (call-on " + made(*m.fn, "") + " (name " + text("this") + "))) ";
+                    if (!m.isField) continue;
+                    const bool kept = m.keyExpr && !isText(m);
+                    const std::string key = isText(m) ? isText(m)->value : m.name;
+                    const std::string v = !m.init ? "undefined" : kept ? named(*m.init, "") : named(*m.init, key);
+                    if (m.isPrivate()) body += "(expr (add-private " + text(m.name) + " " + v + ")) ";
+                    else if (kept) body += "(expr (define-field (name " + text(keyName(at)) + ") " + (m.init && isUnnamed(*m.init) ? "named " : "as-is ") + v + ")) ";
+                    else body += "(expr (define-field (string " + text(key) + ") as-is " + v + ")) ";
+                }
+                return std::pair{std::string("() none"), body + ")"};
+            });
+        }
+        strict_ = wasStrict;
+        return "(class " + (name.empty() ? "none" : text(name)) + " " + base + " " + text(homeSuffix) + " " + ctor + " " + its + " " + ofClass + " (" + all + "))";
+    }
+    // 8.4.2 IsAnonymousFunctionDefinition
+    static bool isUnnamed(const ast::Expr& e) {
+        if (const auto* f = dynamic_cast<const ast::FunctionExpr*>(&e)) return f->name.empty();
+        const auto* c = dynamic_cast<const ast::ClassExpr*>(&e);
+        return c && c->name.empty();
     }
     std::string made(const ast::FunctionExpr& f, const std::string& called) {
         const bool own = f.kind == ast::FunctionKind::Normal && !f.name.empty();
@@ -124,8 +242,10 @@ private:
     }
     // A value something is named by, which gives a function without a name that (8.4.5).
     std::string named(const ast::Expr& e, const std::string& by) {
-        const auto* f = dynamic_cast<const ast::FunctionExpr*>(&e);
-        return f && f->name.empty() ? made(*f, by) : value(e);
+        if (!isUnnamed(e)) return value(e);
+        if (const auto* f = dynamic_cast<const ast::FunctionExpr*>(&e)) return made(*f, by);
+        const auto& c = dynamic_cast<const ast::ClassExpr&>(e);
+        return classOf(c.name, c.superClass.get(), c.superName, c.homeSuffix, c.methods, by);
     }
 
     // `isBody`: of a function or a script. There a function declared is a `var`,
@@ -136,7 +256,11 @@ private:
         for (const ast::StmtPtr& s : body) {
             const auto* f = dynamic_cast<const ast::FunctionDecl*>(s.get());
             if (!f) {
-                if (s) out += statement(*s) + " ";
+                if (const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get())) {
+                    out += "(let " + text(c->name) + " " + classOf(c->name, c->superClass.get(), c->superName, c->homeSuffix, c->methods, c->name) + ") ";
+                } else if (s) {
+                    out += statement(*s) + " ";
+                }
                 continue;
             }
             if (functions_ && !isBody && !strict_) throw NotWritten{"a function in a block of code that is not strict"};
@@ -151,8 +275,8 @@ private:
     std::string statement(const ast::Stmt& stmt) {
         if (const auto* s = dynamic_cast<const ast::ExprStmt*>(&stmt)) return s->expr ? "(expr " + value(*s->expr) + ")" : "(block ())";
         if (const auto* v = dynamic_cast<const ast::VarDecl*>(&stmt)) {
-            if (v->pattern) throw NotWritten{"a pattern"};
             if (v->isUsing || v->isAwaitUsing) throw NotWritten{"`using`"};
+            if (v->pattern) return std::string(v->isVar ? "(var-pattern " : v->isConst ? "(const-pattern " : "(let-pattern ") + pattern(*v->pattern) + " " + optional(v->init) + ")";
             return std::string(v->isVar ? "(var " : v->isConst ? "(const " : "(let ") + text(v->name) + " " + (v->init ? named(*v->init, v->name) : "none") + ")";
         }
         if (const auto* b = dynamic_cast<const ast::BlockStmt*>(&stmt)) {
@@ -173,8 +297,7 @@ private:
         if (const auto* t = dynamic_cast<const ast::ThrowStmt*>(&stmt)) return "(throw " + value(*t->value) + ")";
         if (const auto* l = dynamic_cast<const ast::LabeledStmt*>(&stmt)) return "(label " + text(l->label) + " " + statement(*l->body) + ")";
         if (const auto* t = dynamic_cast<const ast::TryStmt*>(&stmt)) {
-            if (t->catchPattern) throw NotWritten{"a pattern"};
-            const std::string caught = t->hasCatch ? "(" + (t->hasCatchParam ? text(t->catchName) : "none") + " " + list(t->catchBody) + ")" : "none";
+            const std::string caught = t->hasCatch ? "(" + (t->catchPattern ? pattern(*t->catchPattern) : t->hasCatchParam ? text(t->catchName) : "none") + " " + list(t->catchBody) + ")" : "none";
             return "(try " + list(t->body) + " " + caught + " " + (t->hasFinally ? "(" + list(t->finallyBody) + ")" : "none") + ")";
         }
         if (const auto* s = dynamic_cast<const ast::SwitchStmt*>(&stmt)) {
@@ -190,9 +313,23 @@ private:
         if (dynamic_cast<const ast::DebuggerStmt*>(&stmt)) return "(block ())";
         if (dynamic_cast<const ast::FunctionDecl*>(&stmt)) throw NotWritten{"a function in it"};
         if (dynamic_cast<const ast::ClassDecl*>(&stmt)) throw NotWritten{"a class in it"};
-        if (dynamic_cast<const ast::ForOfStmt*>(&stmt)) throw NotWritten{"`for` of"};
-        if (dynamic_cast<const ast::ForInStmt*>(&stmt)) throw NotWritten{"`for` in"};
+        if (const auto* f = dynamic_cast<const ast::ForOfStmt*>(&stmt)) {
+            if (!functions_) throw NotWritten{"`for` of"};
+            if (f->isAwait) throw NotWritten{"`for await`"};
+            if (f->isUsing || f->isAwaitUsing) throw NotWritten{"`using`"};
+            return each("(for-of ", *f, *f->iterable);
+        }
+        if (const auto* f = dynamic_cast<const ast::ForInStmt*>(&stmt)) {
+            if (!functions_) throw NotWritten{"`for` in"};
+            return each("(for-in ", *f, *f->object);
+        }
         throw NotWritten{"a statement of another kind"};
+    }
+    // (for-of <let, const, var or assign> <target> <what it goes through> (<statement> ...))
+    template <class Loop>
+    std::string each(const char* what, const Loop& f, const ast::Expr& of) {
+        const std::string to = f.pattern ? pattern(*f.pattern) : "(name " + name(f.name) + ")";
+        return what + std::string(f.isVar ? "var " : f.isConst ? "const " : f.isLet ? "let " : "assign ") + to + " " + value(of) + " " + list(f.body) + ")";
     }
 
     std::string name(const std::string& n) {
@@ -207,8 +344,9 @@ private:
     std::string values(const std::vector<ast::ExprPtr>& all) {
         std::string out = "(";
         for (const ast::ExprPtr& e : all) {
-            if (!e || dynamic_cast<const ast::SpreadElement*>(e.get())) throw NotWritten{"spread arguments"};
-            out += value(*e) + " ";
+            const auto* spread = dynamic_cast<const ast::SpreadElement*>(e.get());
+            if (!e || (spread && !functions_)) throw NotWritten{"spread arguments"};
+            out += (spread ? "(spread " + value(*spread->argument) + ")" : value(*e)) + " ";
         }
         return out + ")";
     }
@@ -219,8 +357,9 @@ private:
     }
 
     std::string object(const ast::ObjectLit& o) {
-        if (o.isModuleNamespace || !o.homeName.empty()) throw NotWritten{"an object literal of another kind"};
-        std::string out = "(object (";
+        if (o.isModuleNamespace || (!o.homeName.empty() && !functions_)) throw NotWritten{"an object literal of another kind"};
+        // With a binding for the object where a method in it has `super`.
+        std::string out = o.homeName.empty() ? "(object (" : "(object-home " + text(o.homeName) + " (";
         for (const ast::ObjectProp& p : o.props) {
             if (p.coverInitialized) throw NotWritten{"a pattern"};
             if (p.accessor != ast::AccessorKind::None || p.isMethod) {
@@ -241,10 +380,7 @@ private:
             if (!p.computed() && !p.shorthand && p.key == "__proto__") out += "(proto " + value(*p.value) + ") ";
             else if (!p.computed()) out += "(is " + text(p.key) + " " + named(*p.value, p.key) + ") ";
             else if (written) out += "(is " + text(written->value) + " " + named(*p.value, written->value) + ") ";
-            else {
-                const auto* f = dynamic_cast<const ast::FunctionExpr*>(p.value.get());
-                out += (f && f->name.empty() ? "(method computed " : "(computed ") + value(*p.keyExpr) + " " + value(*p.value) + ") ";
-            }
+            else out += (functions_ && isUnnamed(*p.value) ? "(method computed " : "(computed ") + value(*p.keyExpr) + " " + value(*p.value) + ") ";
         }
         return out + "))";
     }
@@ -264,6 +400,22 @@ private:
         if (spreads) return "(array-each " + out;
         if (whole && a.elements.size() <= 64) return "(array " + out;
         return "(array-of " + std::to_string(a.elements.size()) + " " + out;
+    }
+
+    // (tagged <function> <which it is> (<text or undefined> ...) (<raw text> ...) (<expression> ...)).
+    // An empty function has its place among them for its number, which is what tells it apart (13.2.8.4).
+    std::string tagged(const ast::TaggedTemplate& t) {
+        const ast::TemplateLit& l = *t.templateLit;
+        const std::string which = defined(false, "arrow", "", false, [] { return std::pair{std::string("() none"), std::string("()")}; });
+        std::string cooked, raw, given;
+        for (size_t i = 0; i < l.quasis.size(); ++i) {
+            const bool none = std::find(l.uncooked.begin(), l.uncooked.end(), i) != l.uncooked.end();
+            cooked += none ? "undefined " : "(string " + text(l.quasis[i]) + ") ";
+            raw += "(string " + text(l.rawQuasis[i]) + ") ";
+        }
+        const std::string tag = before(*t.tag);
+        for (const ast::ExprPtr& e : l.exprs) given += value(*e) + " ";
+        return "(tagged " + tag + " " + which + " (" + cooked + ") (" + raw + ") (" + given + "))";
     }
 
     std::string value(const ast::Expr& e) {
@@ -294,6 +446,7 @@ private:
         }
         if (const auto* b = dynamic_cast<const ast::Binary*>(&e)) {
             const auto* to = dynamic_cast<const ast::Ident*>(b->lhs.get());
+            if (functions_ && to && to->name.starts_with('#')) return "(private-in " + text(to->name) + " " + value(*b->rhs) + ")";
             const bool names = to && !to->parenthesized && (b->op == ast::BinaryOp::Assign || b->op == ast::BinaryOp::LogicalAndAssign ||
                                                              b->op == ast::BinaryOp::LogicalOrAssign || b->op == ast::BinaryOp::NullishAssign);
             const std::string left = value(*b->lhs);
@@ -303,6 +456,7 @@ private:
             return "(cond " + value(*t->condition) + " " + value(*t->thenExpr) + " " + value(*t->elseExpr) + ")";
         }
         if (const auto* m = dynamic_cast<const ast::MemberAccess*>(&e)) {
+            if (functions_ && m->isPrivate) return (m->optional ? "(maybe-private " : "(private ") + before(*m->object) + " " + text(m->property) + ")";
             if (m->isPrivate || m->isPrivateDefine || m->isFieldDefine) throw NotWritten{"a private name"};
             return (m->optional ? "(maybe-member " : "(member ") + before(*m->object) + " " + text(m->property) + ")";
         }
@@ -327,7 +481,19 @@ private:
         }
         if (const auto* r = dynamic_cast<const ast::RegExpLit*>(&e)) return "(regexp " + text(r->pattern) + " " + text(r->flags) + ")";
         if (const auto* f = dynamic_cast<const ast::FunctionExpr*>(&e)) return made(*f, {});
-        if (dynamic_cast<const ast::ClassExpr*>(&e)) throw NotWritten{"a class in it"};
+        if (const auto* c = dynamic_cast<const ast::ClassExpr*>(&e)) {
+            return classOf(c->name, c->superClass.get(), c->superName, c->homeSuffix, c->methods, c->name);
+        }
+        if (functions_) {
+            if (dynamic_cast<const ast::NewTargetExpr*>(&e)) return "(name " + text("new.target") + ")";
+            if (const auto* s = dynamic_cast<const ast::SuperCall*>(&e)) return "(super-call " + text(s->homeBinding) + " " + values(s->args) + ")";
+            if (const auto* s = dynamic_cast<const ast::SuperMember*>(&e)) {
+                return "(super " + text(s->homeBinding) + " " + (s->propertyExpr ? value(*s->propertyExpr) : "(string " + text(s->property) + ")") + ")";
+            }
+            if (const auto* d = dynamic_cast<const ast::DestructuringAssign*>(&e)) return "(assign-pattern " + pattern(*d->pattern) + " " + value(*d->value) + ")";
+            if (const auto* t = dynamic_cast<const ast::TaggedTemplate*>(&e)) return tagged(*t);
+            if (dynamic_cast<const ast::YieldExpr*>(&e)) throw NotWritten{"a generator or an async function"};
+        }
         if (const auto* o = dynamic_cast<const ast::ObjectLit*>(&e)) return object(*o);
         if (const auto* a = dynamic_cast<const ast::ArrayLit*>(&e)) return array(*a);
         if (dynamic_cast<const ast::DestructuringAssign*>(&e)) throw NotWritten{"a pattern"};

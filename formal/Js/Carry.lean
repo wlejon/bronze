@@ -56,6 +56,10 @@ def Frame.map (g : V → V') : Frame V → Frame V'
   | .updStep u p r x => .updStep u p (r.map g) x
   | .updPut p r x old => .updPut p (r.map g) x (g old)
   | .steps vs rest i => .steps (vs.map g) rest i
+  | .initName x => .initName x
+  | .initAt x v => .initAt x (g v)
+  | .enterExpr e => .enterExpr e
+  | .caught env x h => .caught (g env) x h
   | .exprDone => .exprDone
   | .decl x => .decl x
   | .ite a b => .ite a b
@@ -177,7 +181,7 @@ theorem step_map (strict : Bool) (s : J V) : step strict (s.map g) = (step stric
   | expr e =>
     cases e <;> first
       | exact resolveM _ _ _ _
-      | simp [step, expr, J.map, Ctl.map, Frame.map, Req.map, lits]
+      | simp [step, expr, J.map, Ctl.map, Frame.map, Req.map, lits, cells]
   | args op args => exact operands0 _ _ _ _
   | steps vs rest i =>
     have at_ : ∀ j, pick (vs.map g) j = g (pick vs j) := fun j => pick_map hg vs j
@@ -209,6 +213,7 @@ theorem step_map (strict : Bool) (s : J V) : step strict (s.map g) = (step stric
     | cons f K =>
       cases f <;> simp only [step, J.map, Ctl.map, List.map_cons, Frame.map, thrown]
       case tryCatch env' x h => cases x <;> simp [Req.map, J.map, Ctl.map, Frame.map, lits, mapCells, Cell.map]
+      case caught env' x h => simp [Req.map, J.map, Ctl.map, Frame.map, lits, mapCells, Cell.map]
       all_goals simp [Req.map, J.map, Ctl.map, Frame.map]
   | raise k m => simp [step, J.map, Ctl.map, Req.map, lits]
   | unbound u x => exact useM env K none x u

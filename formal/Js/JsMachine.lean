@@ -186,6 +186,42 @@ structure SameExpr (c : Ctx W) (n : Nat) : Prop where
     Does c n s w ((evalArgs c env n es >>= fun vs => perform c.host op (done.reverse ++ vs)) w) K (valAt env K)
   steps : ∀ ss vs g env K w, Does c n ⟨.steps vs ss g, env, K⟩ w (evalSteps c env n vs ss g w) K (valAt env K)
 
+theorem liftCells_value (cells : List (Key × Cell Value)) : (liftCells cells : List (Key × Cell Value)) = cells := by
+  unfold liftCells
+  rw [show (fun (x : Key × Cell Value) => match x with | (k, c) => (k, (⟨c.value.map lit, c.constant⟩ : Cell Value))) = id from ?_]
+  · simp
+  · funext ⟨k, ⟨v, b⟩⟩
+    cases v <;> rfl
+
+/-- A part whose end is taken on to another state, at no other cost -/
+theorem Does.via {K' : List (Frame Value)} {r : Option (Res α × State W)} {mid : α → J Value → Prop}
+    (g : Does c n s w r K' mid)
+    (f : ∀ v s (w : State W), thrAt K' v s → ∃ s', thrAt K v s' ∧ ∃ k, Goes (machine c.strict) c.host k s w s' w)
+    (rest : ∀ x s (w : State W), mid x s → ∃ s', post x s' ∧ ∃ k, Goes (machine c.strict) c.host k s w s' w) :
+    Does c n s w r K post := by
+  have g := Gives.falls g f
+  unfold Does Gives at *
+  split at g
+  · obtain ⟨s', q, k, g⟩ := g
+    obtain ⟨s₂, q, l, g₂⟩ := rest _ _ _ q
+    exact ⟨s₂, q, _, g.trans g₂⟩
+  · exact g
+  · exact g
+
+theorem Does.alloc {cells : List (Key × Cell Value)} {parent : Value} {x : Ctl Value} {b : Value → M (State W) α} {K' : List (Frame Value)}
+    (e : step c.strict s = .alloc parent (liftCells cells) ⟨x, env, K'⟩)
+    (rest : ∀ a w, Does c n ⟨.val a, env, K'⟩ w (b a w) K post) :
+    Does c (n + 1) s w ((newRecord parent cells >>= b) w) K post := by
+  refine Gives.on ?_ (rest (.record w.records.size) { w with records := w.records.push ⟨parent, cells⟩ })
+  simp only [Machine.run1, machine, e, liftCells_value]
+
+/-- An expression in a record that was just made, and out of it again -/
+theorem inScope (ih : SameExpr c n) (e : Expr) {inner : Value} {w : State W} :
+    Does c n ⟨.val inner, env, .enterExpr e :: K⟩ w (evalExpr c inner n e w) K (valAt env K) := by
+  refine Does.next' (by rfl) (Does.via (ih.expr e inner (.leave env :: K) w) (by falls) ?_)
+  rintro v _ w rfl
+  exact ⟨_, rfl, 1, .step (run1_next (by rfl)) .refl⟩
+
 theorem sameExpr (c : Ctx W) : ∀ n, SameExpr c n
   | 0 => ⟨fun _ _ _ _ => rfl, fun _ _ _ _ _ _ _ _ => rfl, fun _ _ _ _ _ _ => rfl⟩
   | n + 1 => by
@@ -253,6 +289,37 @@ theorem sameExpr (c : Ctx W) : ∀ n, SameExpr c n
         rintro v _ w rfl
         exact puts (by rfl)
       | steps ss g => exact Does.next (by rfl) (ih.steps ss [] g env K w)
+      | scope names e => exact Does.alloc (by rfl) fun inner w => inScope ih e
+      | init x e =>
+        refine Does.next (by rfl) (Does.bind (ih.expr e env _ w) (by falls) ?_)
+        rintro v _ w rfl
+        refine Gives.less (k := 1) (Gives.on (run1_find (by rfl)) ?_)
+        show Does c n _ w (M.bind (Js.resolve env x) _ w) K _
+        simp only [M.bind, Js.resolve]
+        cases w.resolve env x with
+        | none => exact okVal
+        | some a =>
+          refine Gives.less (k := 1) (Gives.on (s₁ := ⟨.val v, env, K⟩) (w₁ := w.put a (.name x) v) ?_ okVal)
+          simp only [Machine.run1, machine, step, value]
+      | throw e =>
+        refine Does.next (by rfl) (Does.bind (ih.expr e env _ w) (by falls) ?_)
+        rintro v _ w rfl
+        exact Does.next' (by rfl) (Gives.thr ⟨_, rfl⟩)
+      | caught e x handler =>
+        refine Does.next (by rfl) ?_
+        have g := ih.expr e env (.caught env x handler :: K) w
+        simp only [evalExpr]
+        unfold Does Gives at *
+        split at g
+        · next v w' q =>
+          obtain ⟨_, rfl, k, g⟩ := g
+          simp only [q]
+          exact ⟨_, rfl, _, g.trans (.step (run1_next (by rfl)) .refl)⟩
+        · next v w' q =>
+          obtain ⟨_, ⟨env', rfl⟩, k, g⟩ := g
+          simp only [q]
+          exact Gives.after g (Gives.less (k := 1) (Does.alloc (cells := [(.name x, ⟨some v, false⟩)]) (x := .val .undef) (by simp only [step, thrown, liftCells_value]; rfl) fun inner w => inScope ih handler))
+        · next q => simp only [q]; exact g
     · intro es op done env K s w e
       cases es with
       | nil =>
@@ -313,35 +380,6 @@ theorem leavesLabel_up (l : String) (r : Comp) : J.leavesLabel l r.up = (if r = 
     | none => simp [J.leavesLabel, Comp.up]
     | some l' => by_cases q : l' = l <;> simp [J.leavesLabel, Comp.up, q]
   | _ => simp [J.leavesLabel, Comp.up]
-
-theorem liftCells_value (cells : List (Key × Cell Value)) : (liftCells cells : List (Key × Cell Value)) = cells := by
-  unfold liftCells
-  rw [show (fun (x : Key × Cell Value) => match x with | (k, c) => (k, (⟨c.value.map lit, c.constant⟩ : Cell Value))) = id from ?_]
-  · simp
-  · funext ⟨k, ⟨v, b⟩⟩
-    cases v <;> rfl
-
-/-- A part whose end is taken on to another state, at no other cost -/
-theorem Does.via {K' : List (Frame Value)} {r : Option (Res α × State W)} {mid : α → J Value → Prop}
-    (g : Does c n s w r K' mid)
-    (f : ∀ v s (w : State W), thrAt K' v s → ∃ s', thrAt K v s' ∧ ∃ k, Goes (machine c.strict) c.host k s w s' w)
-    (rest : ∀ x s (w : State W), mid x s → ∃ s', post x s' ∧ ∃ k, Goes (machine c.strict) c.host k s w s' w) :
-    Does c n s w r K post := by
-  have g := Gives.falls g f
-  unfold Does Gives at *
-  split at g
-  · obtain ⟨s', q, k, g⟩ := g
-    obtain ⟨s₂, q, l, g₂⟩ := rest _ _ _ q
-    exact ⟨s₂, q, _, g.trans g₂⟩
-  · exact g
-  · exact g
-
-theorem Does.alloc {cells : List (Key × Cell Value)} {parent : Value} {x : Ctl Value} {b : Value → M (State W) α} {K' : List (Frame Value)}
-    (e : step c.strict s = .alloc parent (liftCells cells) ⟨x, env, K'⟩)
-    (rest : ∀ a w, Does c n ⟨.val a, env, K'⟩ w (b a w) K post) :
-    Does c (n + 1) s w ((newRecord parent cells >>= b) w) K post := by
-  refine Gives.on ?_ (rest (.record w.records.size) { w with records := w.records.push ⟨parent, cells⟩ })
-  simp only [Machine.run1, machine, e, liftCells_value]
 
 theorem Does.pass {lets : Bool} {f : Frame Value} {b : Value → M (State W) α} (e : step c.strict s = pass env K lets f)
     {K₂ : List (Frame Value)} (rest : ∀ a w, Does c n ⟨.val a, env, f :: K⟩ w (b a w) K₂ post) :
@@ -422,6 +460,7 @@ theorem sameStmt (c : Ctx W) : ∀ n, SameStmt c n
           | _ => w) ?_ ?_)
         · simp only [Machine.run1, machine, step, value]; cases env <;> rfl
         · cases env <;> exact okComp
+      | declare x constant => exact Does.next (by rfl) okComp
       | var x e =>
         cases e with
         | none => exact Does.next (by rfl) okComp

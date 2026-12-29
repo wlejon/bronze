@@ -21,7 +21,8 @@ cd formal && lake build        # checks every proof; needs elan (https://github.
 | `Js/Side.lean`, `Js/Lifted.lean`, `Js/Meets.lean` | a step over terms is a step of every run; two machines that keep meeting end alike |
 | `Js/Check.lean`, `Js/Accept.lean` | the checker, and what it means that it accepts a function |
 | `Js/Search.lean` | finds the table the checker is given; nothing in it needs to be right |
-| `Js/Text.lean`, `Js/Read.lean` | reads the functions bronze writes out, and says what each instruction of its IL is |
+| `Js/Source.lean` | reads source that bronze wrote out, and writes patterns, spread, `for`-`of` and `for`-`in`, default parameters, `super` and classes as the steps the standard has them do |
+| `Js/Text.lean`, `Js/Read.lean` | reads the compiled functions bronze writes out, and says what each instruction of its IL is |
 | `Js/Objects.lean` | objects as the standard has them, and the `Host` they make |
 | `Js/Builtins.lean` | a realm, with the built-ins test262's harness and its tests of the language use |
 | `Js/Program.lean` | functions with their scopes, and scripts that run one after the other |
@@ -46,7 +47,7 @@ formal/.lake/build/bin/test262 scripts.txt [--all] [--only <part of a path>] [--
 
 `test262` runs the tests by the definition itself: `Js/Eval.lean` evaluates each function, in the realm of `Js/Builtins.lean`, and no code of bronze's but its parser has a part in it. A test runs strict and not, as its flags say. Tests of modules, of what is no program, and those that end later than the script are left out. A test with syntax that is not written out, or that needs a built-in there is none of, is counted as not covered and never as passed.
 
-Of 26,317 runs of the tests of the language, 6,122 pass, 1 fails, and 20,194 are not covered, half of them for a class. Functions, methods, accessors, closures, rest parameters and `arguments` are covered here, beyond what `check` covers. The one that fails is `identifier-resolution/assign-to-global-undefined.js`: whether a name that no scope binds is there is asked when it is assigned to, where the standard asks before the value is evaluated. bronze does as the definition does.
+Of 26,317 runs of the tests of the language, 16,380 pass, 1 fails, and 9,936 are not covered: 7,271 for a generator or an async function, 1,392 for `eval`, 256 for `with`. Functions, methods, accessors, closures, `arguments`, parameters with patterns and defaults, destructuring, spread, `for`-`of` and `for`-`in`, tagged templates and classes, with their fields and private names, are covered here, beyond what `check` covers. The one that fails is `identifier-resolution/assign-to-global-undefined.js`: whether a name that no scope binds is there is asked when it is assigned to, where the standard asks before the value is evaluated. bronze does as the definition does.
 
 ## What is proved
 
@@ -57,12 +58,12 @@ No proof uses `sorry` or an axiom of its own; `#print axioms` names Lean's three
 
 ## What is trusted
 
-- That `Js/Number.lean`, `Js/Value.lean`, `Js/Operation.lean`, `Js/Syntax.lean` and `Js/Eval.lean` say what ECMA-262 does. test262, above, is the evidence for it.
+- That `Js/Number.lean`, `Js/Value.lean`, `Js/Operation.lean`, `Js/Syntax.lean` and `Js/Eval.lean` say what ECMA-262 does, and `Js/Source.lean` where it writes a form of the language as others. test262, above, is the evidence for it.
 - Objects, properties and calls are a `Host`: any functions of the world there may be. What is proved holds for all of them, and says nothing of what a property read or a call does.
 - That `Js/Il.lean` says what the IL's instructions do, and that a value the IL keeps unboxed is of the type its instruction asks for.
 - `+ - * /` and `**` of Numbers are Lean's `Float`, the processor's and the C library's.
-- bronze's parser, that a function is written out as it was parsed and lowered (`src/check/js_export.cpp`), and that `Js/Read.lean` reads it for what it is. A call of `console.log` where nothing can replace `console` is written out as one of printing.
+- bronze's parser, that a function is written out as it was parsed and lowered (`src/check/js_export.cpp`), and that `Js/Source.lean` and `Js/Read.lean` read it for what it is. A call of `console.log` where nothing can replace `console` is written out as one of printing.
 - What a function takes for granted of the scopes around it, which bronze's own comparison (`src/check/js_compare.cpp`) finds and writes out with it, and nothing in Lean checks: which name's binding each slot around it holds, that a name read without asking has a value by then, that one read once is not written while the function runs, and the number that one is always taken for. A name around the function is otherwise the host's, read and written by operations of its own.
 - That a function of the module that is called by its name, and has no `arguments`, is called as it would be through its binding.
-- That no code of the program's can tell an object or array made with what is in it from one made empty and then given each, once their values are there; nor, in a function that has no `this` in it, whether that was made an object. `Js/Read.lean` reads literals and `this` so.
+- That no code of the program's can tell an object or array made with what is in it from one made empty and then given each, once their values are there; nor, in a function that has no `this` in it, whether that was made an object. `Js/Source.lean` reads literals and `this` so.
 - Lean's kernel, and its compiler, since `check` is a compiled program.

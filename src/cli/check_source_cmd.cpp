@@ -15,8 +15,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -48,17 +50,35 @@ Checked checkOne(const std::string& path, bool write) {
     return {check::compareWithSource(*source, *lowered), {}, {}};
 }
 
+// `work` for each number under `count`, on a few threads.
+void atOnce(size_t count, const std::function<void(size_t)>& work) {
+    std::atomic<size_t> next{0};
+    const auto some = [&] {
+        for (size_t i; (i = next++) < count;) work(i);
+    };
+    std::vector<std::thread> others;
+    const size_t threads = std::min<size_t>({count, 8, std::max(1u, std::thread::hardware_concurrency() / 4)});
+    for (size_t t = 1; t < threads; ++t) others.emplace_back(some);
+    some();
+    for (std::thread& t : others) t.join();
+}
+
 // Each file as a classic script, as it is and in strict mode.
 int writeScripts(const std::vector<std::string>& paths, const std::string& to) {
+    std::vector<std::string> written(paths.size());
+    atOnce(paths.size(), [&](size_t i) {
+        std::ifstream in(paths[i], std::ios::binary);
+        std::ostringstream text;
+        text << in.rdbuf();
+        if (in) written[i] = check::exportScript(paths[i], text.str(), false) + check::exportScript(paths[i], text.str(), true);
+    });
     std::ofstream out(to, std::ios::binary);
-    for (const std::string& path : paths) {
-        std::ifstream in(path, std::ios::binary);
-        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        if (!in) {
-            std::fprintf(stderr, "error: cannot read '%s'\n", path.c_str());
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (written[i].empty()) {
+            std::fprintf(stderr, "error: cannot read '%s'\n", paths[i].c_str());
             return 1;
         }
-        out << check::exportScript(path, text, false) << check::exportScript(path, text, true);
+        out << written[i];
     }
     out.flush();
     if (!out) std::fprintf(stderr, "error: cannot write '%s' (--scripts needs --export <file>)\n", to.c_str());
@@ -108,15 +128,7 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
     std::sort(paths.begin(), paths.end());
     if (scripts) return writeScripts(paths, to);
     std::vector<Checked> checked(paths.size());
-    std::atomic<size_t> next{0};
-    const auto work = [&] {
-        for (size_t i; (i = next++) < paths.size();) checked[i] = checkOne(paths[i], !to.empty());
-    };
-    std::vector<std::thread> others;
-    const size_t threads = std::min<size_t>({paths.size(), 8, std::max(1u, std::thread::hardware_concurrency() / 4)});
-    for (size_t t = 1; t < threads; ++t) others.emplace_back(work);
-    work();
-    for (std::thread& t : others) t.join();
+    atOnce(paths.size(), [&](size_t i) { checked[i] = checkOne(paths[i], !to.empty()); });
 
     if (!to.empty()) {
         std::ofstream out(to, std::ios::binary);

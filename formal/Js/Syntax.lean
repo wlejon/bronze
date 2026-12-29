@@ -55,6 +55,11 @@ inductive Expr where
   | assignLogic (k : LogicOp) (x : String) (e : Expr)        -- `x ??= e`
   | update (up isPrefix : Bool) (x : String)                 -- `++x`, `x--`
   | steps (ss : List Step) (gives : Nat)                     -- the value of step `gives`, the first being 0
+  -- Four that no source has in it: the steps of a pattern, a class and the like are written with them.
+  | scope (names : List (String × Bool)) (e : Expr)          -- in a new record with these bindings, none with a value; whether each is constant
+  | init (x : String) (e : Expr)                             -- InitializeBinding (9.1.1.1.4), and the value
+  | throw (e : Expr)
+  | caught (e : Expr) (x : String) (handler : Expr)          -- `e`, or where it throws `handler`, with what was thrown as `x`
   deriving Repr, BEq
 /-- One step. Each has a value but `only`. -/
 inductive Step where
@@ -70,6 +75,7 @@ inductive Stmt where
   | «let» (x : String) (e : Option Expr)
   | const (x : String) (e : Expr)
   | var (x : String) (e : Option Expr)
+  | declare (x : String) (constant : Bool)                  -- a `let` or `const` that `init` gives its value, as those of a pattern
   | block (body : List Stmt)
   | ite (c : Expr) (a b : List Stmt)
   | while (c : Expr) (body : List Stmt)
@@ -90,6 +96,7 @@ def lexical : List Stmt → List (String × Bool)
   | [] => []
   | .let x _ :: rest => (x, false) :: lexical rest
   | .const x _ :: rest => (x, true) :: lexical rest
+  | .declare x constant :: rest => (x, constant) :: lexical rest
   | _ :: rest => lexical rest
 
 mutual

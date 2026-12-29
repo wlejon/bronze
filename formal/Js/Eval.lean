@@ -108,6 +108,9 @@ def putValue (c : Ctx W) (ref : Option Nat) (x : String) (v : Value) : M (State 
       if constant then fail c.host .type (constantMessage x) s else some (.ok (), s.put a (.name x) v)
     | _ => fail c.host .reference (uninitializedMessage x) s
 
+/-- Bindings that have no value yet; whether each is constant -/
+def blankCells (names : List (String × Bool)) : List (Key × Cell Value) := names.map fun (x, constant) => (.name x, ⟨none, constant⟩)
+
 /-- Whether the right operand of `&&`, `||` or `??` is evaluated (13.13) -/
 def goesOn (k : LogicOp) (v : Value) : Bool :=
   match k with
@@ -175,6 +178,26 @@ def evalExpr (c : Ctx W) (env : Value) : Nat → Expr → M (State W) Value
     putValue c ref x v
     pure (if isPrefix then v else old)
   | n + 1, .steps ss g => evalSteps c env n [] ss g
+  | n + 1, .scope names e => do
+    let inner ← newRecord env (blankCells names)
+    evalExpr c inner n e
+  | n + 1, .init x e => do
+    let v ← evalExpr c env n e
+    let ref ← resolve env x
+    match ref with
+    | some a => do
+      initBinding (.record a) x v
+      pure v
+    | none => pure v
+  | n + 1, .throw e => do
+    let v ← evalExpr c env n e
+    M.throw v
+  | n + 1, .caught e x handler => fun s =>
+    match evalExpr c env n e s with
+    | some (.thr v, s) => (do
+        let inner ← newRecord env [(.name x, ⟨some v, false⟩)]
+        evalExpr c inner n handler) s
+    | r => r
 
 /-- Each step in turn; `vs` is the values of those before. -/
 def evalSteps (c : Ctx W) (env : Value) : Nat → List Value → List Step → Nat → M (State W) Value
@@ -200,8 +223,7 @@ def evalArgs (c : Ctx W) (env : Value) : Nat → List Expr → M (State W) (List
 end
 
 /-- The bindings BlockDeclarationInstantiation makes (14.2.3): none has a value yet. -/
-def lexicalCells (body : List Stmt) : List (Key × Cell Value) :=
-  (lexical body).map fun (x, constant) => (.name x, ⟨none, constant⟩)
+def lexicalCells (body : List Stmt) : List (Key × Cell Value) := blankCells (lexical body)
 
 /-- 14.7.1.1 LoopContinues -/
 def loopContinues (labels : List String) : Comp → Bool
@@ -253,6 +275,7 @@ def evalStmt (c : Ctx W) (env : Value) : Nat → List String → Stmt → M (Sta
     let v ← evalExpr c env n e
     initBinding env x v
     pure .normal
+  | _ + 1, _, .declare .. => pure .normal
   | _ + 1, _, .var _ none => pure .normal                       -- 14.3.2.1
   | n + 1, _, .var x (some e) => do
     let ref ← resolve env x

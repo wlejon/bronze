@@ -107,9 +107,12 @@ def objectNative (name : String) (this : Value) (args : List Value) (newTarget :
     return a
   | "Object.getOwnPropertyDescriptor" =>
     let o ← toObject a
-    match ← getOwn (idOf o) (← toPropKey c b) with
+    let k ← toPropKey c b
+    match ← getOwn (idOf o) k with
     | some p => fromProperty c p
-    | none => return .undef
+    | none =>
+      if let .str s := k then if idOf o < Id.count && notHere.contains s.shown then unknown s.shown
+      return .undef
   | "Object.getOwnPropertyDescriptors" =>
     let o ← toObject a
     let out ← newObject
@@ -255,15 +258,24 @@ def arrayNative (name : String) (this : Value) (args : List Value) (newTarget : 
     return o
   | "Array.isArray" => return .bool (a.isObj && (← objectAt (idOf a)).kind matches .array)
   | "get Array[Symbol.species]" => return this
-  | "%ArrayIteratorPrototype%.next" =>
+  | "%ArrayIteratorPrototype%.next" | "%StringIteratorPrototype%.next" =>
     if !this.isObj then raise .type "next method called on incompatible receiver"
     let .arrayIterator of i := (← objectAt (idOf this)).kind | raise .type "next method called on incompatible receiver"
+    if (of.tag == .str) != (name == "%StringIteratorPrototype%.next") && of != .undef then raise .type "next method called on incompatible receiver"
     let result (v : Value) (done : Bool) : H Value := do
       let r ← newObject
       createDataOrThrow c r (key "value") v
       createDataOrThrow c r (key "done") (.bool done)
       return r
     if of == .undef then return ← result .undef true
+    if let .str s := of then                                       -- 22.1.5.1: a code point at a time (11.1.4)
+      let some u := s[i]? | do
+        changeObject (idOf this) fun o => { o with kind := .arrayIterator .undef 0 }
+        return ← result .undef true
+      let pair := 0xD800 ≤ u && u ≤ 0xDBFF && ((s[i + 1]?).any fun v => 0xDC00 ≤ v && v ≤ 0xDFFF)
+      let n := if pair then 2 else 1
+      changeObject (idOf this) fun o => { o with kind := .arrayIterator of (i + n) }
+      return ← result (.str (s.extract i (i + n))) false
     if i ≥ (← lengthOf c of) then
       changeObject (idOf this) fun o => { o with kind := .arrayIterator .undef 0 }
       return ← result .undef true
@@ -415,6 +427,7 @@ def primitiveNative (name : String) (this : Value) (args : List Value) (newTarge
     if isNullish this then raise .type "String.prototype method called on null or undefined"
     let s ← toStr h this
     match name with
+    | "String.prototype[Symbol.iterator]" => newObject Id.stringIterator (.arrayIterator (.str s) 0)
     | "String.prototype.charAt" | "String.prototype.charCodeAt" =>
       let n ← toNumber h a
       let i := n.truncated
@@ -533,6 +546,7 @@ def methods : List (String × Nat × List (String × Nat)) := [
   ("BigInt.prototype.", Id.bigint, [("toString", 0), ("valueOf", 0)]),
   ("Error.prototype.", Id.error, [("toString", 0)]),
   ("%ArrayIteratorPrototype%.", Id.arrayIterator, [("next", 0)]),
+  ("%StringIteratorPrototype%.", Id.stringIterator, [("next", 0)]),
   ("Math.", Id.math, [("abs", 1), ("ceil", 1), ("floor", 1), ("max", 2), ("min", 2), ("pow", 2), ("sign", 1), ("sqrt", 1), ("trunc", 1)]),
   ("", Id.global, [("isNaN", 1), ("isFinite", 1), ("parseInt", 2)])]
 
@@ -580,7 +594,7 @@ def make : World := Id.run do
     (object (.prim (text ""))).put (key "length") ⟨.data (nat 0) false, false, false⟩, object (.prim (nat 0)), object (.prim (.bool false)),
     object .ordinary, object .ordinary, object .ordinary, error, error, error, error, error, error, object .ordinary,
     { described { kind := .native "%ThrowTypeError%" false, proto := .obj Id.function true } "" 0 with extensible := false },
-    object .ordinary, { kind := .ordinary, proto := .obj Id.iterator false }] }
+    object .ordinary, { kind := .ordinary, proto := .obj Id.iterator false }, { kind := .ordinary, proto := .obj Id.iterator false }] }
   -- 10.2.4.1
   for k in ["length", "name"] do
     w := put w Id.throwTypeError fun o => match o.props[key k]? with
@@ -615,7 +629,9 @@ def make : World := Id.run do
     | some (_, p) => o.put (.sym Sym.iterator) p
     | none => o
   w := method w Id.iterator (.sym Sym.iterator) "%IteratorPrototype%[Symbol.iterator]" "[Symbol.iterator]" 0
+  w := method w Id.string (.sym Sym.iterator) "String.prototype[Symbol.iterator]" "[Symbol.iterator]" 0
   w := tagged w Id.arrayIterator (.sym Sym.toStringTag) (text "Array Iterator")
+  w := tagged w Id.stringIterator (.sym Sym.toStringTag) (text "String Iterator")
   w := tagged w Id.math (.sym Sym.toStringTag) (text "Math")
   w := tagged w Id.symbol (.sym Sym.toStringTag) (text "Symbol")
   w := tagged w Id.bigint (.sym Sym.toStringTag) (text "BigInt")

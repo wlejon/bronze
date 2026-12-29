@@ -1,0 +1,754 @@
+/-
+Source that bronze wrote out (src/check/js_export.cpp), in the terms of the
+definition. What Syntax.lean has no form for is written here as the steps the
+standard has it do: patterns (8.6.2, 13.15.5, 14.3.3), spread, `for`-`of` and
+`for`-`in` (14.7.5), default parameters (10.2.11), `super` (13.3.7) and classes
+(15.7.14). So this is a part of the definition, and test262 is run against both.
+
+A name that starts with `%` is one no source can have.
+-/
+import Js.Text
+import Js.Syntax
+namespace Js.Read
+
+abbrev R := Except String
+
+def named (s : Str) : R String :=
+  let x := s.shown
+  if Str.of x = s then .ok x else .error "a name that is no text"
+
+def binary? : String → Option BinOp
+  | "+" => some .add | "-" => some .sub | "*" => some .mul | "/" => some .div | "%" => some .mod | "**" => some .exp
+  | "&" => some .band | "|" => some .bor | "^" => some .bxor | "<<" => some .shl | ">>" => some .shr | ">>>" => some .ushr
+  | "<" => some .lt | ">" => some .gt | "<=" => some .le | ">=" => some .ge
+  | "==" => some .eq | "!=" => some .ne | "===" => some .seq | "!==" => some .sne
+  | "in" => some .«in» | "instanceof" => some .instanceOf
+  | _ => none
+
+def compound? : String → Option BinOp
+  | "+=" => some .add | "-=" => some .sub | "*=" => some .mul | "/=" => some .div | "%=" => some .mod | "**=" => some .exp
+  | "&=" => some .band | "|=" => some .bor | "^=" => some .bxor | "<<=" => some .shl | ">>=" => some .shr | ">>>=" => some .ushr
+  | _ => none
+
+def logic? : String → Option LogicOp
+  | "&&" => some .and | "||" => some .or | "??" => some .nullish
+  | _ => none
+
+def compoundLogic? : String → Option LogicOp
+  | "&&=" => some .and | "||=" => some .or | "??=" => some .nullish
+  | _ => none
+
+def unary? : String → Option UnOp
+  | "-" => some .neg | "+" => some .pos | "!" => some .not | "~" => some .bnot | "typeof" => some .typeOf | "void" => some .void
+  | _ => none
+
+def update? : String → Option (Bool × Bool)
+  | "++pre" => some (true, true) | "--pre" => some (false, true) | "++post" => some (true, false) | "--post" => some (false, false)
+  | _ => none
+
+/-! ## Expressions made of others -/
+
+/-- The pieces of a template joined, one after the other -/
+def joined : List Expr → Expr
+  | [] => .lit (text "")
+  | e :: rest => rest.foldl (fun a b => .opr .concat [a, b]) e
+
+def undefined : Expr := .lit .undef
+def other (name : String) (args : List Expr) : Expr := .opr (.host (.other name)) args
+def getOf (key : String) (e : Expr) : Expr := .opr (.host (.get (Str.of key))) [e]
+
+/-- One after the other; the value of the last -/
+def inTurn : List Expr → Expr
+  | [] => undefined
+  | [e] => e
+  | e :: rest => .seq e (inTurn rest)
+
+/-- `body`, where `x` is the value of `v` -/
+def holding (x : String) (v body : Expr) : Expr := .scope [(x, true)] (.seq (.init x v) body)
+
+/-- The steps of an expression, one after the other: `next` is what the value of the next one is called. -/
+structure Doing where
+  steps : Array Step := #[]
+  next : Nat := 0
+
+abbrev B := StateT Doing R
+
+def step (s : Step) : B Nat := modifyGet fun b => (b.next, ⟨b.steps.push s, b.next + 1⟩)
+def only (c : Cond Nat) (want : Bool) (gives : Nat) : B Unit := modify fun b => { b with steps := b.steps.push (.only c want gives) }
+def eval (e : Expr) : B Nat := step (.eval e)
+def host (o : HostOp) (args : List Nat) : B Nat := step (.op (.host o) args)
+def steps (b : B Nat) : R Expr := do
+  let (gives, b) ← b {}
+  return .steps b.steps.toList gives
+
+/-- Goes on where `x op= y` does more than read `x`, whose value is that of step `old`. -/
+def goesOn (k : LogicOp) (old : Nat) : B Unit := match k with
+  | .and => only (.truthy old) true old
+  | .or => only (.truthy old) false old
+  | .nullish => only (.nullish old) true old
+
+/-- 13.3.9: a nullish value before a `?.` ends the chain, which has the value of step `ended` then. -/
+def ends (ended : Option Nat) (v : Nat) : B Unit := match ended with
+  | some e => only (.nullish v) false e
+  | none => throw "a `?.` that ends nothing"
+
+/-- The name `this` is bound to in a function that is not in strict mode -/
+def sloppyThis : String := "%this"
+
+/-- 10.2.1.2: what is no object is made one. -/
+def bindsThis : R Expr := steps do
+  let given ← eval (.ident "this")
+  let is ← step (.op .isObject [given])
+  only (.truthy is) false given
+  host .thisOf [given]
+
+/-- 6.1.7: what an array's elements are found by -/
+def isIndex (s : Str) : Bool :=
+  s.size > 0 && s.all (fun u => 48 ≤ u && u ≤ 57) && (s.size = 1 || s[0]? != some 48) &&
+    s.size ≤ 10 && s.foldl (fun n u => n * 10 + (u.toNat - 48)) 0 < 2 ^ 32 - 1
+
+/-- As many elements or properties as bronze makes at once -/
+def mostAtOnce : Nat := 64
+
+/-- An object made with its properties: the operation is one that no code of the program's can tell from making it empty and then giving it
+each, once their values are there. -/
+def objectOf (keys : List String) : String := keys.foldl (fun s k => s!"{s} {k.utf8ByteSize}:{k}") "object"
+
+/-- Whether an expression has a `?.` that ends it (13.3.9) -/
+partial def isChain : Sx → Bool
+  | .list (.word "maybe-member" :: _) | .list (.word "maybe-index" :: _) | .list (.word "maybe-call" :: _) | .list (.word "maybe-private" :: _) => true
+  | .list [.word "member", o, _] | .list [.word "index", o, _] | .list [.word "call", o, _] | .list [.word "private", o, _] => isChain o
+  | _ => false
+
+def isSpread : Sx → Bool
+  | .list [.word "spread", _] => true
+  | _ => false
+
+/-- What a reference to a property is of, by the steps that gave it (13.3.2.1) -/
+inductive Ref where
+  | prop (o : Nat) (key : Str)
+  | at_ (o key : Nat)
+  | hidden (o name : Nat)              -- a private name's (6.2.12)
+  | above (base this key : Nat)        -- `super.x`: found from `base`, and of `this` (13.3.7.3)
+
+/-- What a pattern's names are: bindings that have no value yet, or whatever the name finds -/
+inductive Into where
+  | new | assigned
+  deriving DecidableEq
+
+/-- The names a pattern or a name binds (8.2.1) -/
+partial def bound : Sx → R (List String)
+  | .list [.word "name", .text x] => return [← named x]
+  | .list (.word "object-pattern" :: es) | .list (.word "array-pattern" :: es) => return (← es.mapM bound).flatten
+  | .list [.word "element", _, target, _] | .list [.word "element", target, _] | .list [.word "rest", target] => bound target
+  | _ => return []
+
+mutual
+/-- `none` where that has no `?.` around it that could end it -/
+partial def place (strict : Bool) (undef : Option Nat) : Sx → B (Option Ref)
+  | .list [.word "member", o, .text key] => return some (.prop (← link strict undef o) key)
+  | .list [.word "index", o, k] => do
+    let o ← link strict undef o
+    return some (.at_ o (← eval (← expr strict k)))
+  | .list [.word "maybe-member", o, .text key] => do
+    let o ← link strict undef o
+    ends undef o
+    return some (.prop o key)
+  | .list [.word "maybe-index", o, k] => do
+    let o ← link strict undef o
+    ends undef o
+    return some (.at_ o (← eval (← expr strict k)))
+  | .list [.word "private", o, .text x] => do
+    let o ← link strict undef o
+    return some (.hidden o (← eval (.ident (← named x))))
+  | .list [.word "maybe-private", o, .text x] => do
+    let o ← link strict undef o
+    ends undef o
+    return some (.hidden o (← eval (.ident (← named x))))
+  | .list [.word "super", .text home, key] => do
+    let this ← eval (.ident "this")
+    let key ← eval (← expr strict key)
+    return some (.above (← host (.other "super base") [← eval (.ident (← named home))]) this key)
+  | _ => return none
+
+partial def readAt : Ref → B Nat
+  | .prop o key => host (.get key) [o]
+  | .at_ o key => host .getAt [o, key]
+  | .hidden o name => host (.other "private get") [o, name]
+  | .above base this key => host (.other "super get") [base, this, key]
+
+partial def writeAt (strict : Bool) (v : Nat) : Ref → B Nat
+  | .prop o key => host (.set key strict) [o, v]
+  | .at_ o key => host (.setAt strict) [o, key, v]
+  | .hidden o name => host (.other "private set") [o, name, v]
+  | .above base this key => host (.other (if strict then "super set strict" else "super set")) [base, this, key, v]
+
+/-- Of a place that is used twice, whose key is made a property key once (13.15.2, 13.4) -/
+partial def keyed : Ref → B Ref
+  | .at_ o key => return .at_ o (← step (.op .toKey [o, key]))
+  | .above base this key => return .above base this (← step (.op .toKey [key]))
+  | p => return p
+
+/-- What is called, and what it is called on (13.3.6.1) -/
+partial def called (strict : Bool) (undef : Option Nat) (f : Sx) : B (Nat × Nat) := do
+  if let some p ← place strict undef f then
+    let f ← readAt p
+    return (f, match p with
+      | .prop o _ | .at_ o _ | .hidden o _ => o
+      | .above _ this _ => this)
+  let f ← link strict undef f
+  return (f, ← eval (.lit .undef))
+
+/-- 13.3.8.1 of arguments with a spread among them, as an array no code of the program's sees -/
+partial def argumentArray (strict : Bool) (args : List Sx) : B Nat := do
+  let all ← host (.other "array") []
+  for x in args do
+    let _ ← match x with
+      | .list [.word "spread", x] => do host (.other "append each") [all, ← eval (← expr strict x)]
+      | x => do host (.other "append") [all, ← eval (← expr strict x)]
+  return all
+
+partial def callWith (strict : Bool) (f on_ : Nat) (args : List Sx) : B Nat := do
+  if args.any isSpread then host (.other "call with each") [f, on_, ← argumentArray strict args]
+  else host .call (f :: on_ :: (← args.mapM fun a => do eval (← expr strict a)))
+
+/-- A link of a chain; `undef` is the step whose value it has where a `?.` ends it. -/
+partial def link (strict : Bool) (undef : Option Nat) (e : Sx) : B Nat := do
+  if undef.isNone || !isChain e then return ← eval (← expr strict e)
+  match e with
+  | .list [.word "call", f, .list given] =>
+    let (f, on_) ← called strict undef f
+    callWith strict f on_ given
+  | .list [.word "maybe-call", f, .list given] =>
+    let (f, on_) ← called strict undef f
+    ends undef f
+    callWith strict f on_ given
+  | e => match ← place strict undef e with
+    | some p => readAt p
+    | none => eval (← expr strict e)
+
+partial def expr (strict : Bool) : Sx → R Expr
+  | .num n => .ok (.lit (.num n))
+  | .word "true" => .ok (.lit (.bool true))
+  | .word "false" => .ok (.lit (.bool false))
+  | .word "null" => .ok (.lit .null)
+  | .word "undefined" => .ok (.lit .undef)
+  | .list [.word "string", .text s] => .ok (.lit (.str s))
+  | .list [.word "bigint", .text s] => match stringToBigInt s with
+    | some i => .ok (.lit (.big i))
+    | none => .error "a BigInt that is none"
+  | .list [.word "name", .text x] => return .ident (← named x)
+  | .list (.word "template" :: parts) => do
+    let pieces ← parts.filterMapM fun
+      | .list [.word "string", .text s] => return if s.isEmpty then none else some (.lit (.str s))
+      | e => return some (.opr .toStr [← expr strict e])
+    return joined pieces
+  | .list [.word "unary", .word "typeof", .list [.word "name", .text x]] => return .typeofName (← named x)
+  -- Of a name that some scope binds: a binding without a value is no `undefined` then (13.5.3.1).
+  | .list [.word "typeof-bound", .text x] => return .opr (.un .typeOf) [.ident (← named x)]
+  | .list [.word "unary", .word "delete", a] => match a with
+    | .list [.word "name", _] => .error "`delete` of a name"
+    | a => steps do
+      -- 13.5.1.2; a `?.` that ends it gives true.
+      let ended ← if isChain a then some <$> eval (.lit (.bool true)) else pure none
+      let how := if strict then "delete strict" else "delete"
+      -- A Number written as the key is its text.
+      let a := match a with
+        | .list [.word how, o, .num n] => .list [.word how, o, .list [.word "string", .text (Str.of n.toText)]]
+        | a => a
+      match ← place strict ended a with
+      | some (.prop o key) => host (.other how) [o, ← eval (.lit (.str key))]
+      | some (.at_ o key) => host (.other how) [o, key]
+      | some (.above ..) => step (.op (.raise .reference "Unsupported reference to 'super'") [])
+      | some (.hidden ..) => throw "`delete` of a private name"
+      | none =>
+        let _ ← eval (← expr strict a)
+        eval (.lit (.bool true))
+  | .list [.word "unary", .word op, a] => match unary? op, update? op with
+    | some op, _ => return .opr (.un op) [← expr strict a]
+    | _, some (up, isPrefix) => match a with
+      | .list [.word "name", .text x] => return .update up isPrefix (← named x)
+      | a => steps do
+        let some p ← place strict none a | throw s!"`{op}` of this"
+        let p ← keyed p
+        let old ← step (.op .toNumeric [← readAt p])
+        let now ← step (.op (.step up) [old])
+        let _ ← writeAt strict now p
+        return if isPrefix then now else old
+    | _, _ => .error s!"`{op}`"
+  | .list [.word "binary", .word op, a, b] => do
+    if op = "," then return .seq (← expr strict a) (← expr strict b)
+    if let some op := binary? op then return .opr (.bin op) [← expr strict a, ← expr strict b]
+    if let some k := logic? op then return .logic k (← expr strict a) (← expr strict b)
+    match a with
+    | .list [.word "name", .text x] =>
+      let x ← named x
+      if op = "=" then return .assign x (← expr strict b)
+      if let some op := compound? op then return .assignOp op x (← expr strict b)
+      if let some k := compoundLogic? op then return .assignLogic k x (← expr strict b)
+      .error s!"`{op}`"
+    | a => steps do
+      let some p ← place strict none a | throw s!"`{op}` of this"
+      if op = "=" then return ← writeAt strict (← eval (← expr strict b)) p
+      let p ← keyed p
+      let old ← readAt p
+      if let some op := compound? op then
+        return ← writeAt strict (← step (.op (.bin op) [old, ← eval (← expr strict b)])) p
+      if let some k := compoundLogic? op then
+        goesOn k old
+        return ← writeAt strict (← eval (← expr strict b)) p
+      throw s!"`{op}`"
+  | .list [.word "cond", c, a, b] => return .cond (← expr strict c) (← expr strict a) (← expr strict b)
+  | .word "this" => return .ident (if strict then "this" else sloppyThis)
+  -- What parentheses are around is no link of a chain that goes on after them, but `a` is what `(a?.b)()` is called on.
+  | .list [.word "parenthesized", e] => expr strict e
+  | .list [.word "call", .list [.word "parenthesized", f], .list args] =>
+    if isChain f then .error "a call of a chain in parentheses" else expr strict (.list [.word "call", f, .list args])
+  | .list [.word "array", .list items] => return .opr (.host (.other "array")) (← items.mapM (expr strict))
+  | .list [.word "array-each", .list items] => steps (argumentArray strict items)
+  | .list [.word "array-of", .nat n, .list items] => steps do
+    let made ← host (.other "array of length") [← eval (.lit (.num (Num.ofNat n)))]
+    for (x, i) in items.zipIdx do
+      if let .word "none" := x then continue
+      let _ ← host (.other "define") [made, ← eval (.lit (text (toString i))), ← eval (← expr strict x)]
+    return made
+  | .list [.word "object", .list items] => do
+    let plain ← items.mapM fun
+      | .list [.word "is", .text key, v] => return some (key, v)
+      | _ => .ok none
+    if plain.all Option.isSome then
+      let plain := plain.filterMap id
+      let keys := plain.map (·.1)
+      if plain.length ≤ mostAtOnce && keys.eraseDups.length = keys.length && keys.all (fun k => !isIndex k && k ≠ Str.of "__proto__") then
+        return .opr (.host (.other (objectOf (← keys.mapM named)))) (← plain.mapM fun p => expr strict p.2)
+      return ← steps do
+        let vs ← plain.mapM fun p => do eval (← expr strict p.2)
+        let made ← host (.other "object") []
+        for (k, v) in keys.zip vs do
+          let _ ← host (.other "define") [made, ← eval (.lit (.str k)), v]
+        return made
+    steps do
+      let made ← host (.other "object") []
+      properties strict made items
+      return made
+  -- One whose methods have `super`: they find the object by a binding of its own.
+  | .list [.word "object-home", .text home, .list items] => do
+    let home ← named home
+    let given ← steps do
+      let made ← eval (.ident home)
+      properties strict made items
+      return made
+    return holding home (other "object" []) given
+  | .list [.word "function", .nat i] => .ok (.func i)
+  | .list [.word "regexp", .text p, .text f] => return .opr (.host (.other "regular expression")) [.lit (.str p), .lit (.str f)]
+  | .list [.word "member", o, .text key] => do
+    if isChain o then return ← chain (.list [.word "member", o, .text key])
+    return .opr (.host (.get key)) [← expr strict o]
+  | .list [.word "index", o, k] => do
+    if isChain o then return ← chain (.list [.word "index", o, k])
+    return .opr (.host .getAt) [← expr strict o, ← expr strict k]
+  | .list [.word "private", o, x] => do
+    if isChain o then return ← chain (.list [.word "private", o, x])
+    readPlace (.list [.word "private", o, x])
+  | .list [.word "super", home, key] => readPlace (.list [.word "super", home, key])
+  | .list [.word "private-in", .text x, o] => return other "private in" [.ident (← named x), ← expr strict o]
+  | .list [.word "call", f, .list args] => do
+    if isChain f then return ← chain (.list [.word "call", f, .list args])
+    match f with
+    | .list (.word "member" :: _) | .list (.word "index" :: _) | .list (.word "private" :: _) | .list (.word "super" :: _) => steps do
+      let (f, on_) ← called strict none f
+      callWith strict f on_ args
+    | f =>
+      if args.any isSpread then return ← steps do
+        let (f, on_) ← called strict none f
+        callWith strict f on_ args
+      return .opr (.host .call) ((← expr strict f) :: .lit .undef :: (← args.mapM (expr strict)))
+  | .list [.word "new", f, .list args] => do
+    if args.any isSpread then return ← steps do
+      let f ← eval (← expr strict f)
+      host (.other "new with each") [f, ← argumentArray strict args]
+    return .opr (.host .new) ((← expr strict f) :: (← args.mapM (expr strict)))
+  -- 13.3.11
+  | .list [.word "tagged", f, .list [.word "function", .nat which], .list cooked, .list raw, .list args] => steps do
+    let (f, on_) ← called strict none f
+    let texts ← (cooked ++ raw).mapM fun s => do eval (← expr strict s)
+    let t ← host (.other s!"template {which}") texts
+    host .call (f :: on_ :: t :: (← args.mapM fun a => do eval (← expr strict a)))
+  | .list [.word "print", .list args] => return .opr (.un .void) [.opr (.host (.other "print")) (← args.mapM (expr strict))]
+  | .list [.word "printerr", .list args] => return .opr (.un .void) [.opr (.host (.other "print error")) (← args.mapM (expr strict))]
+  | e@(.list (.word "maybe-member" :: _)) | e@(.list (.word "maybe-index" :: _)) | e@(.list (.word "maybe-call" :: _))
+  | e@(.list (.word "maybe-private" :: _)) => chain e
+  -- 13.15.5.2
+  | .list [.word "assign-pattern", p, e] => return holding "%from" (← expr strict e) (.seq (← pattern strict .assigned 0 "%from" p) (.ident "%from"))
+  -- 13.3.7.1: SuperCall
+  | .list [.word "super-call", .text home, .list args] => do
+    let home ← named home
+    superCall home (← steps do
+      let f ← host (.other "super constructor") [← eval (.ident home)]
+      let args ← argumentArray strict args
+      host (.other "construct") [f, args, ← eval (.ident "new.target")])
+  -- What a constructor that is not written does (15.7.14, 14.a)
+  | .list [.word "super-all", .text home] => do
+    let home ← named home
+    superCall home (← steps do
+      let f ← host (.other "super constructor") [← eval (.ident home)]
+      host (.other "construct") [f, ← eval (.ident "%args"), ← eval (.ident "new.target")])
+  | .list [.word "class", name, base, .text suffix, ctor, its, ofClass, .list elements] => classOf name base suffix ctor its ofClass elements
+  -- 7.3.33 DefineField, 7.3.28 PrivateMethodOrAccessorAdd, 7.3.27 PrivateFieldAdd: on what the function they are in is called on
+  | .list [.word "define-field", key, .word how, v] => steps do
+    let this ← eval (.ident "this")
+    let key ← eval (← expr strict key)
+    let v ← eval (← expr strict v)
+    if how = "named" then let _ ← host (.other "name") [v, key, ← eval (.lit (text ""))]
+    host (.other "define") [this, key, v]
+  | .list [.word "add-private", .text x, v] => return other "private add" [.ident "this", .ident (← named x), ← expr strict v]
+  | .list [.word "add-private-method", .text x, f] => return other "private add method" [.ident "this", .ident (← named x), ← expr strict f]
+  | .list [.word "add-private-accessor", .text x, g, s] =>
+    return other "private add accessor" [.ident "this", .ident (← named x), ← expr strict g, ← expr strict s]
+  | .list [.word "call-on", f, on_] => return .opr (.host .call) [← expr strict f, ← expr strict on_]
+  | .list (.word k :: _) => .error s!"an expression `{k}`"
+  | _ => .error "an expression of another kind"
+where
+  chain (e : Sx) : R Expr := steps do
+    let undef ← eval (.lit .undef)
+    link strict (some undef) e
+  readPlace (e : Sx) : R Expr := steps do
+    let some p ← place strict none e | throw "a place that is none"
+    readAt p
+  /-- 13.3.7.1 from step 7 on: `this` is bound, which may be done once, and the object gets the elements of the class. -/
+  superCall (home : String) (made : Expr) : R Expr :=
+    return holding "%made" made <| inTurn [
+      .cond (.caught (.seq (.ident "this") (.lit (.bool true))) "%error" (.lit (.bool false)))
+        (.opr (.raise .reference "Super constructor may only be called once") []) undefined,
+      .init "this" (.ident "%made"),
+      other "initialize elements" [.ident "%made", .ident home],
+      .ident "%made"]
+
+/-- 13.2.5.5 PropertyDefinitionEvaluation of each -/
+partial def properties (strict : Bool) (made : Nat) (items : List Sx) : B Unit := do
+  for x in items do
+    let _ ← match x with
+      | .list [.word "is", .text key, v] => do host (.other "define") [made, ← eval (.lit (.str key)), ← eval (← expr strict v)]
+      | .list [.word "computed", k, v] => do
+        let k ← step (.op .toKey [← eval (← expr strict k)])
+        host (.other "define") [made, k, ← eval (← expr strict v)]
+      | .list [.word how, .list [.word "string", .text key], f] => do      -- 15.4.5
+        host (.other (defines how)) [made, ← eval (.lit (.str key)), ← eval (← expr strict f)]
+      | .list [.word how, .word "computed", k, f] => computed strict (defines how) how made k f
+      | .list [.word "spread", v] => do host (.other "copy properties") [made, ← eval (← expr strict v)]
+      | .list [.word "proto", v] => do host (.other "set prototype") [made, ← eval (← expr strict v)]
+      | _ => throw "a property of another kind"
+where
+  defines (how : String) : String := if how = "get" then "getter" else if how = "set" then "setter" else "define"
+
+/-- A function that has its name from a key there is only now -/
+partial def computed (strict : Bool) (defines how : String) (on_ : Nat) (k f : Sx) : B Nat := do
+  let k ← step (.op .toKey [← eval (← expr strict k)])
+  let f ← eval (← expr strict f)
+  let _ ← host (.other "name") [f, k, ← eval (.lit (text (if how = "method" then "" else how)))]
+  host (.other defines) [on_, k, f]
+
+/-- 15.7.14 ClassDefinitionEvaluation -/
+partial def classOf (name base : Sx) (suffix : Str) (ctor its ofClass : Sx) (elements : List Sx) : R Expr := do
+  let suffix ← named suffix
+  let ctorName := "%class.ctor" ++ suffix
+  let protoName := "%class.proto" ++ suffix
+  let hidden ← elements.filterMapM fun
+    | .list [.word "private-name", .text x] | .list [.word "field-key", .text x, _] => return some (← named x)
+    | .list [.word "private", _, .word how, .text x, _] => return some s!"%{how}{← named x}"
+    | _ => return none
+  let home (where_ : String) : Expr := .ident (if where_ = "static" then ctorName else protoName)
+  let defined ← elements.filterMapM fun
+    | .list [.word "private-name", _] => return none
+    | .list [.word "field-key", .text x, k] => return some (.init (← named x) (.opr .toKey [← expr true k]))
+    | .list [.word "private", _, .word how, .text x, f] => return some (.init s!"%{how}{← named x}" (← expr true f))
+    | .list [.word how, .word where_, .list [.word "string", .text key], f] =>
+      return some (other s!"class {how}" [home where_, .lit (.str key), ← expr true f])
+    | .list [.word how, .word where_, .word "computed", k, f] => return some (← steps do computed true s!"class {how}" how (← eval (home where_)) k f)
+    | _ => .error "an element of a class of another kind"
+  let names ← elements.filterMapM fun
+    | .list [.word "private-name", .text x] => return some (.init (← named x) (other "private name" [.lit (.str x)]))
+    | _ => return none
+  let name ← match name with
+    | .text x => some <$> named x
+    | _ => .ok none
+  let made ← match base with
+    | .word "none" => pure (other "class" [← expr true ctor])
+    | _ => pure (other "class extending" [← expr true ctor, .ident "%base"])
+  let init : List Expr := match name with
+    | some x => [.init x (.ident ctorName)]
+    | none => []
+  let fields ← match its with
+    | .word "none" => pure []
+    | f => pure [other "elements of" [.ident ctorName, ← expr true f]]
+  let statics ← match ofClass with
+    | .word "none" => pure []
+    | f => pure [.opr (.host .call) [← expr true f, .ident ctorName]]
+  let inner : Expr := .scope ((ctorName :: protoName :: hidden).map (·, true)) <| inTurn <|
+    names ++ [.init ctorName made, .init protoName (getOf "prototype" (.ident ctorName))] ++ defined ++ init ++ fields ++ statics ++ [.ident ctorName]
+  let whole ← match base with
+    | .word "none" => pure inner
+    | b => pure (holding "%base" (← expr true b) inner)
+  return match name with
+    | some x => .scope [(x, true)] whole
+    | none => whole
+
+/-- 8.6.2 and 13.15.5.6: a value, or what fills in for undefined, to where it goes. `d` tells the names of patterns inside each other apart. -/
+partial def goesTo (strict : Bool) (into : Into) (d : Nat) (target : Sx) (v : Expr) (filler : Sx) : R Expr := do
+  let v ← match filler with
+    | .word "none" => pure v
+    | e => do
+      let given := s!"%given{d}"
+      pure (holding given v (.cond (.opr .isUndef [.ident given]) (← expr strict e) (.ident given)))
+  match target with
+  | .list [.word "name", .text x] => do
+    let x ← named x
+    return if into = .new then .init x v else .assign x v
+  | .list (.word "object-pattern" :: _) | .list (.word "array-pattern" :: _) =>
+    let of := s!"%of{d}"
+    return holding of v (← pattern strict into (d + 1) of target)
+  | target => steps do          -- What it is a property of comes before the value (13.15.5.5, 13.15.5.6).
+    let some p ← place strict none target | throw "a pattern with a target of another kind"
+    writeAt strict (← eval v) p
+
+/-- 8.6.2 BindingInitialization and 13.15.5.2 DestructuringAssignmentEvaluation, of the value of `from_` -/
+partial def pattern (strict : Bool) (into : Into) (d : Nat) (from_ : String) : Sx → R Expr
+  | .list (.word "object-pattern" :: elements) => do
+    let hasRest := elements.any fun
+      | .list [.word "rest", _] => true
+      | _ => false
+    let taken := s!"%taken{d}"
+    let take (k : Expr) : List Expr := if hasRest then [other "append" [.ident taken, k]] else []
+    let all ← elements.mapM fun
+      | .list [.word "element", .list [.word "string", .text key], target, filler] => do
+        return inTurn (take (.lit (.str key)) ++ [← goesTo strict into d target (.opr (.host (.get key)) [.ident from_]) filler])
+      | .list [.word "element", .list [.word "computed", k], target, filler] => do
+        let key := s!"%key{d}"
+        return holding key (.opr .toKey [← expr strict k]) (inTurn (take (.ident key) ++
+          [← goesTo strict into d target (.opr (.host .getAt) [.ident from_, .ident key]) filler]))
+      | .list [.word "rest", target] => goesTo strict into d target (other "rest of" [.ident from_, .ident taken]) (.word "none")
+      | _ => .error "an element of a pattern of another kind"
+    let all := inTurn (other "check for a pattern" [.ident from_] :: all)
+    return if hasRest then holding taken (other "array" []) all else all
+  | .list (.word "array-pattern" :: elements) => do
+    let it := s!"%iterator{d}"
+    let next := s!"%next{d}"
+    let done := s!"%done{d}"
+    let r := s!"%result{d}"
+    let v := s!"%value{d}"
+    -- 7.4.8 IteratorStepValue: it is done where it throws, and then is not closed.
+    let stepped : Expr := .cond (.ident done) undefined <| .seq (.assign done (.lit (.bool true))) <|
+      holding r (other "iterator next" [.ident it, .ident next]) <| .cond (getOf "done" (.ident r)) undefined <|
+        holding v (getOf "value" (.ident r)) (.seq (.assign done (.lit (.bool false))) (.ident v))
+    let all ← elements.mapM fun
+      | .word "none" => .ok stepped
+      | .list [.word "element", target, filler] => goesTo strict into d target stepped filler
+      | .list [.word "rest", target] => goesTo strict into d target
+          (.cond (.ident done) (other "array" []) (.seq (.assign done (.lit (.bool true))) (other "iterator rest" [.ident it, .ident next]))) (.word "none")
+      | _ => .error "an element of a pattern of another kind"
+    return .scope [(it, true), (next, true), (done, false)] <| inTurn [
+      .init it (other "iterator" [.ident from_]), .init next (getOf "next" (.ident it)), .init done (.lit (.bool false)),
+      .caught (inTurn (all ++ [undefined])) "%error"
+        (.seq (.cond (.ident done) undefined (other "close after a throw" [.ident it])) (.throw (.ident "%error"))),
+      .cond (.ident done) undefined (other "close" [.ident it])]
+  | _ => .error "a pattern of another kind"
+
+partial def optional (strict : Bool) : Sx → R (Option Expr)
+  | .word "none" => .ok none
+  | e => some <$> expr strict e
+end
+
+/-! ## Statements -/
+
+def label : Sx → R (Option String)
+  | .word "none" => .ok none
+  | .text l => some <$> named l
+  | _ => .error "a label that is none"
+
+/-- Where a pass of a `for`-`of` ends. Only a loop with a label is gone on with from inside another one, so the label tells it from that one. -/
+def nextPass (labels : List String) : String := "%next pass " ++ labels.headD ""
+
+mutual
+/-- The statements of a loop's body, whose `continue`s of that loop end the pass. `inside` is whether another loop is around them. -/
+partial def endsPass (labels : List String) (inside : Bool) (body : List Stmt) : List Stmt := body.map (endPass labels inside)
+partial def endPass (labels : List String) (inside : Bool) : Stmt → Stmt
+  | .cont none => if inside then .cont none else .brk (some (nextPass labels))
+  | .cont (some l) => if labels.contains l then .brk (some (nextPass labels)) else .cont (some l)
+  | .block body => .block (endsPass labels inside body)
+  | .ite c a b => .ite c (endsPass labels inside a) (endsPass labels inside b)
+  | .while c body => .while c (endsPass labels true body)
+  | .doWhile body c => .doWhile (endsPass labels true body) c
+  | .for init c u body => .for init c u (endsPass labels true body)
+  | .labeled l s => .labeled l (endPass labels inside s)
+  | .tryCatch body x handler => .tryCatch (endsPass labels inside body) x (endsPass labels inside handler)
+  | .tryFinally body final => .tryFinally (endsPass labels inside body) (endsPass labels inside final)
+  | .switch e cases => .switch e (cases.map fun (t, body) => (t, endsPass labels inside body))
+  | s => s
+end
+
+/-- What the head of a `for`-`of` or `for`-`in` binds in each pass: the declarations, and what gives them the value of `%value` -/
+def head (strict : Bool) (kind : String) (target : Sx) : R (List Stmt × List Stmt × Expr) := do
+  let names ← bound target
+  let declares := kind = "let" || kind = "const"
+  return (if kind = "var" then names.map (.var · none) else [], if declares then names.map (.declare · (kind = "const")) else [],
+    ← goesTo strict (if declares then .new else .assigned) 0 target (.ident "%value") (.word "none"))
+
+mutual
+/-- A statement; `labels` are those right before it. A declaration with a pattern is more than one. -/
+partial def stmt (strict : Bool) (labels : List String) : Sx → R (List Stmt)
+  | .list [.word "expr", e] => return [.expr (← expr strict e)]
+  | .list [.word "let", .text x, e] => return [.let (← named x) (← optional strict e)]
+  | .list [.word "var", .text x, e] => return [.var (← named x) (← optional strict e)]
+  | .list [.word "const", .text x, e] => return [.const (← named x) (← expr strict e)]
+  | .list [.word "let-pattern", p, e] => return (← bound p).map (.declare · false) ++ [.expr (← declared .new p e)]
+  | .list [.word "const-pattern", p, e] => return (← bound p).map (.declare · true) ++ [.expr (← declared .new p e)]
+  | .list [.word "var-pattern", p, e] => return (← bound p).map (.var · none) ++ [.expr (← declared .assigned p e)]
+  | .list [.word "block", body] => return [.block (← stmts strict body)]
+  | .list [.word "if", c, a, b] => return [.ite (← expr strict c) (← stmts strict a) (← stmts strict b)]
+  | .list [.word "while", c, body] => return [.while (← expr strict c) (← stmts strict body)]
+  | .list [.word "do", body, c] => return [.doWhile (← stmts strict body) (← expr strict c)]
+  | .list [.word "for", init, c, u, body] =>
+    return [.for (← stmts strict init) (← optional strict c) (← optional strict u) (← stmts strict body)]
+  -- 14.7.5.6, 14.7.5.7: the names of the head have no value yet where it says what the loop goes through.
+  | .list [.word "for-of", .word kind, target, e, body] => do
+    let (vars, declares, bind) ← head strict kind target
+    let around (e : Expr) : Expr := if declares.isEmpty then e else .scope (lexical declares) e
+    let body := endsPass labels false (← stmts strict body)
+    let close (how : String) : Stmt := .expr (other how [.ident "%iterator"])
+    let open_ (is : Bool) : Stmt := .expr (.assign "%open" (.lit (.bool is)))
+    return vars ++ [.block [
+      .const "%iterator" (other "iterator" [around (← expr strict e)]),
+      .const "%next" (getOf "next" (.ident "%iterator")),
+      .while (.lit (.bool true)) [
+        .const "%result" (other "iterator next" [.ident "%iterator", .ident "%next"]),
+        .ite (getOf "done" (.ident "%result")) [.brk none] [],
+        .const "%value" (getOf "value" (.ident "%result")),
+        .let "%open" (some (.lit (.bool true))),
+        .tryFinally [
+          .tryCatch (declares ++ [.expr bind, .labeled (nextPass labels) (.block body)]) (some "%error")
+            [open_ false, close "close after a throw", .throw (.ident "%error")],
+          open_ false]
+          [.ite (.ident "%open") [close "close"] []]]]]
+  | .list [.word "for-in", .word kind, target, e, body] => do
+    let (vars, declares, bind) ← head strict kind target
+    let around (e : Expr) : Expr := if declares.isEmpty then e else .scope (lexical declares) e
+    let body := endsPass labels false (← stmts strict body)
+    return vars ++ [.block [
+      .const "%keys" (other "enumerate" [around (← expr strict e)]),
+      .while (.lit (.bool true)) [
+        .const "%value" (other "next key" [.ident "%keys"]),
+        .ite (.opr .isUndef [.ident "%value"]) [.brk none] [],
+        .block (declares ++ [.expr bind, .labeled (nextPass labels) (.block body)])]]]
+  | .list [.word "break", l] => return [.brk (← label l)]
+  | .list [.word "continue", l] => return [.cont (← label l)]
+  | .list [.word "return", e] => return [.ret (← optional strict e)]
+  | .list [.word "throw", e] => return [.throw (← expr strict e)]
+  | .list [.word "label", .text l, s] => do
+    let l ← named l
+    match ← stmt strict (l :: labels) s with
+    | [s] => return [.labeled l s]
+    -- A `var` before the statement it was written in is no part of what the label is of.
+    | many => return many.dropLast ++ [.labeled l (many.getLastD (.block []))]
+  | .list [.word "try", body, caught, final] => do
+    let body ← stmts strict body
+    let inner ← match caught with
+      | .list [p@(.list _), handler] => do
+        let bind ← pattern strict .new 0 "%caught" p
+        pure (some (Stmt.tryCatch body (some "%caught") ((← bound p).map (.declare · false) ++ [.expr bind, .block (← stmts strict handler)])))
+      | .list [x, handler] => pure (some (Stmt.tryCatch body (← label x) (← stmts strict handler)))
+      | _ => pure none
+    match final, inner with
+    | .list [final], some inner => return [.tryFinally [inner] (← stmts strict final)]
+    | .list [final], none => return [.tryFinally body (← stmts strict final)]
+    | _, some inner => return [inner]
+    | _, none => .error "a `try` without either"
+  | .list [.word "switch", e, .list cases] => do
+    let cases ← cases.mapM fun
+      | .list [test, body] => return (← optional strict test, ← stmts strict body)
+      | _ => .error "a case of another kind"
+    return [.switch (← expr strict e) cases]
+  | .list (.word k :: _) => .error s!"a statement `{k}`"
+  | _ => .error "a statement of another kind"
+where
+  declared (into : Into) (p e : Sx) : R Expr := return holding "%from" (← expr strict e) (← pattern strict into 0 "%from" p)
+
+partial def stmts (strict : Bool) : Sx → R (List Stmt)
+  | .list body => return (← body.mapM (stmt strict [])).flatten
+  | _ => .error "a list of statements that is none"
+end
+
+/-! ## Functions -/
+
+/-- A function; `usesThis` is whether `this` is in it, which it is bound to only then where it is not in strict mode, as nothing can tell. -/
+def function : Sx → R Fn
+  | .list [.word mode, .word usesThis, .list params, body] => do
+    let strict := mode = "strict"
+    let params ← params.mapM fun
+      | .text x => named x
+      | _ => .error "a parameter that is no name"
+    let body ← stmts strict body
+    let this ← bindsThis
+    return ⟨params, if usesThis = "this" && !strict then .const sloppyThis this :: body else body, strict⟩
+  | _ => .error "a function of another kind"
+
+mutual
+/-- Statements whose `var`s are bound already -/
+partial def withoutVars (body : List Stmt) : List Stmt := body.map withoutVar
+partial def withoutVar : Stmt → Stmt
+  | .var _ none => .block []
+  | .var x (some e) => .expr (.assign x e)
+  | .block body => .block (withoutVars body)
+  | .ite c a b => .ite c (withoutVars a) (withoutVars b)
+  | .while c body => .while c (withoutVars body)
+  | .doWhile body c => .doWhile (withoutVars body) c
+  | .for init c u body => .for (withoutVars init) c u (withoutVars body)
+  | .labeled l s => .labeled l (withoutVar s)
+  | .tryCatch body x handler => .tryCatch (withoutVars body) x (withoutVars handler)
+  | .tryFinally body final => .tryFinally (withoutVars body) (withoutVars final)
+  | .switch e cases => .switch e (cases.map fun (t, body) => (t, withoutVars body))
+  | s => s
+end
+
+structure Params where
+  names : List String
+  rest : Option String
+  body : List Stmt
+  length : Nat              -- how many a call is expected to give (15.1.5)
+  simple : Bool             -- 15.1.3 IsSimpleParameterList
+
+/-- The parameters and the body of a function (10.2.11). Where a parameter is more than a name, the arguments have names of their own, the
+parameters are bindings that get their values one after the other, and the body's `var`s are a scope inside that. -/
+def withParams (strict usesArguments : Bool) (params : List Sx) (rest : Sx) (body : List Stmt) : R Params := do
+  let plain (p : Sx) : Bool := match p with
+    | .text _ => true
+    | _ => false
+  let names ← params.filterMapM fun
+    | .text x => some <$> named x
+    | _ => .ok none
+  if params.all plain && !(rest matches .list _) then
+    let rest ← label rest
+    return ⟨names, rest, body, params.length, rest.isNone⟩
+  let given (i : Nat) : String := s!"%argument{i}"
+  let targets ← params.mapM fun
+    | .text x => return (.list [.word "name", .text x], .word "none")
+    | .list [.word "param", target, filler] => return (target, filler)
+    | _ => .error "a parameter of another kind"
+  let binds ← targets.zipIdx.mapM fun ((target, filler), i) => return Stmt.expr (← goesTo strict .new 0 target (.ident (given i)) filler)
+  let last ← match rest with
+    | .word "none" => pure none
+    | .text x => pure (some (Sx.list [.word "name", .text x]))
+    | p => pure (some p)
+  let bindLast ← match last with
+    | some target => pure [Stmt.expr (← goesTo strict .new 0 target (.ident "%rest") (.word "none"))]
+    | none => pure []
+  let all := (← (targets.map (·.1) ++ last.toList).mapM bound).flatten
+  let known := if usesArguments then "arguments" :: all else all
+  let vars := (varsOf body).eraseDups
+  let kept (x : String) : String := "%parameter " ++ x
+  let inner : List Stmt :=
+    (vars.filter known.contains).map (fun x => .const (kept x) (.ident x)) ++
+    [.block (vars.map (fun x => .let x (if known.contains x then some (.ident (kept x)) else none)) ++ [.block (withoutVars body)])]
+  let length := (targets.takeWhile fun (_, filler) => filler matches .word "none").length
+  return ⟨(List.range params.length).map given, last.map fun _ => "%rest", all.map (.declare · false) ++ binds ++ bindLast ++ inner, length, false⟩
+
+end Js.Read

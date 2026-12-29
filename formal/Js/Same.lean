@@ -20,6 +20,10 @@ def Expr.same : Expr → Expr → Bool
   | .assignLogic k x e, .assignLogic k' x' e' => k = k' && x = x' && e.same e'
   | .update u p x, .update u' p' x' => u = u' && p = p' && x = x'
   | .steps ss g, .steps ss' g' => sameSteps ss ss' && g = g'
+  | .scope xs e, .scope xs' e' => xs = xs' && e.same e'
+  | .init x e, .init x' e' => x = x' && e.same e'
+  | .throw e, .throw e' => e.same e'
+  | .caught e x h, .caught e' x' h' => e.same e' && x = x' && h.same h'
   | _, _ => false
 def Step.same : Step → Step → Bool
   | .eval e, .eval e' => e.same e'
@@ -64,6 +68,7 @@ def Stmt.same: Stmt → Stmt → Bool
   | .let x e, .let x' e' => x = x' && e = e'
   | .const x e, .const x' e' => x = x' && e = e'
   | .var x e, .var x' e' => x = x' && e = e'
+  | .declare x k, .declare x' k' => x = x' && k = k'
   | .block b, .block b' => sameStmts b b'
   | .ite c a b, .ite c' a' b' => c = c' && sameStmts a a' && sameStmts b b'
   | .while c b, .while c' b' => c = c' && sameStmts b b'

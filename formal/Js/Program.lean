@@ -11,7 +11,7 @@ def fuel : Nat := 1000000
 
 /-- 10.4.4.6 CreateUnmappedArgumentsObject, 10.4.4.7 CreateMappedArgumentsObject -/
 def newArguments (f : Value) (d : Def) (record : Nat) (args : List Value) : H Value := do
-  let mapped := !d.fn.strict && d.rest.isNone
+  let mapped := !d.fn.strict && d.simple
   let map := if !mapped then [] else (d.fn.params.zipIdx.filter fun (x, i) =>
     i < args.length && !(d.fn.params.drop (i + 1)).contains x).map fun (x, i) => (Str.of (toString i), x)
   let o : Obj := { kind := .arguments record map, proto := .obj Id.object false }
@@ -25,12 +25,11 @@ def newArguments (f : Value) (d : Def) (record : Nat) (args : List Value) : H Va
   let thrower := Value.obj Id.throwTypeError true
   allocate (if mapped then o.hidden (key "callee") f else o.put (key "callee") ⟨.accessor thrower thrower, false, false⟩)
 
-/-- 10.2.1 [[Call]] of a function of the program's, 10.2.11 FunctionDeclarationInstantiation -/
-def callClosure (c : Calls) (f : Value) (code : Nat) (scope this : Value) (args : List Value) : H Value := do
-  let d ← fromWorld (·.definition code)
-  let this ← if d.kind = .arrow || d.fn.strict then pure this else sloppyThis this
-  let cells := entryCells d.fn this args
-  let cells := if d.kind = .arrow then cells.filter (fun (k, _) => k ≠ .name "this") else cells
+/-- 10.2.1.4 OrdinaryCallEvaluateBody of a function of the program's, with 10.2.11 FunctionDeclarationInstantiation: what it returns, if it
+does, and the record of its parameters. `this` is none in a derived class's constructor, whose `super()` gives it one. -/
+def runClosure (c : Calls) (f : Value) (d : Def) (scope : Value) (this : Option Value) (args : List Value) (newTarget : Value) : H (Option Value × Value) := do
+  let cells := (entryCells d.fn .undef args).filter (fun (k, _) => k ≠ .name "this")
+  let cells := if d.kind = .arrow then cells else (.name "this", ⟨this, true⟩) :: (.name "new.target", ⟨some newTarget, true⟩) :: cells
   let cells ← match d.rest with
     | some x => do pure ((.name x, ⟨some (← newArray (args.drop d.fn.params.length)), false⟩) :: cells)
     | none => pure cells
@@ -40,8 +39,33 @@ def callClosure (c : Calls) (f : Value) (code : Nat) (scope this : Value) (args 
   if given then
     if let .record a := env then initBinding env "arguments" (← newArguments f d a args)
   match ← evalBlock ctx env fuel d.fn.body with
-  | .ret v => return v
-  | _ => return .undef
+  | .ret v => return (some v, env)
+  | _ => return (none, env)
+
+/-- 10.2.1 [[Call]] -/
+def callClosure (c : Calls) (f : Value) (code : Nat) (scope this : Value) (args : List Value) : H Value := do
+  let d ← fromWorld (·.definition code)
+  if d.kind matches .base | .derived then raise .type "Class constructor cannot be invoked without 'new'"
+  let this ← if d.kind = .arrow || d.fn.strict then pure this else sloppyThis this
+  return (← runClosure c f d scope (some this) args .undef).1.getD .undef
+
+/-- 10.2.2 [[Construct]] -/
+def constructClosure (c : Calls) (f : Value) (code : Nat) (scope : Value) (args : List Value) (newTarget : Value) : H Value := do
+  let d ← fromWorld (·.definition code)
+  if d.kind = .derived then
+    let (r, env) ← runClosure c f d scope none args newTarget
+    let r := r.getD .undef
+    if r.isObj then return r
+    if r != .undef then raise .type "Derived constructors may only return object or undefined"
+    return ← getValue ⟨hostOf c, true⟩ (match env with
+      | .record a => some a
+      | _ => none) "this"
+  let p ← getV c newTarget (key "prototype")
+  let this ← allocate { kind := .ordinary, proto := if p.isObj then p else .obj Id.object false }
+  initializeElements c this f
+  let (r, _) ← runClosure c f d scope (some this) args newTarget
+  let r := r.getD .undef
+  return if r.isObj then r else this
 
 /-- Calls that go at most so deep -/
 def callsOf : Nat → Calls
@@ -55,11 +79,7 @@ def callsOf : Nat → Calls
       | _ => raise .type "What is called is not a function"
     construct f args newTarget := do
       match (← objectAt (idOf f)).kind with
-      | .closure code scope => do                                -- 10.2.2
-        let p ← getV (callsOf n) newTarget (key "prototype")
-        let this ← allocate { kind := .ordinary, proto := if p.isObj then p else .obj Id.object false }
-        let r ← callClosure (callsOf n) f code scope this args
-        return if r.isObj then r else this
+      | .closure code scope => constructClosure (callsOf n) f code scope args newTarget
       | .native name _ => native (callsOf n) name .undef args (some newTarget)
       | .bound target _ given => (callsOf n).construct target (given ++ args) (if newTarget == f then target else newTarget)
       | _ => raise .type "What `new` is used on is not a constructor" }
@@ -105,16 +125,16 @@ partial def numbered (first : Nat) : Sx → Sx
 def definition : Sx → R Def
   | .list [.word "define", .word mode, .word kind, .text name, own, .list params, rest, uses, body] => do
     let strict := mode = "strict"
-    let params ← params.mapM fun
-      | .text x => named x
-      | _ => .error "a parameter that is no name"
-    let rest ← label rest
     let kind ← match kind with
       | "normal" => pure .normal
       | "arrow" => pure .arrow
       | "method" => pure .method
+      | "class" => pure .base
+      | "derived" => pure .derived
       | _ => .error "a function of another kind"
-    return ⟨⟨params, ← stmts strict body, strict⟩, kind, name, own matches .word "own", rest, uses matches .word "arguments"⟩
+    let uses := uses matches .word "arguments"
+    let p ← withParams strict uses params rest (← stmts strict body)
+    return ⟨⟨p.names, p.body, strict⟩, kind, name, own matches .word "own", p.rest, uses, p.length, p.simple⟩
   | _ => .error "a function of another kind"
 
 /-- A script whose functions are the `slot`th array of the world's code -/
