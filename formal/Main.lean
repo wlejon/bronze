@@ -6,10 +6,12 @@ n-th function, if it is accepted, and those that are accepted still are shown.
 -/
 import Js.Search
 import Js.Scopes
+import Js.Rearranged
 open Js
 
 inductive Verdict where
-  | same | notCovered (why : String) | notShown (why : String)
+  | same (rules : List String)   -- and by which rules it is read otherwise than an instruction at a time (Rearranged.lean)
+  | notCovered (why : String) | notShown (why : String)
   | spoiled (tried : Nat) (accepted : List String)
 
 /-! ## Compiled code that is wrong -/
@@ -60,7 +62,7 @@ def judged (spoil : Bool) (p : Read.Program) (spec : Std.HashMap Nat Around) (i 
     if p.unknown i f then .notCovered "a name of a scope around it" else
     match Search.shownSame (spec[·]?) f il s with
     | .ok () =>
-      if !spoil then .same else
+      if !spoil then .same (p.rules i closing exact) else
       let ways := (spoilt il).take 40
       .spoiled ways.length (ways.filterMap fun (what, il) => match Search.shownSame (spec[·]?) f il s with
         | .ok () => some what
@@ -138,10 +140,17 @@ def main (args : List String) : IO UInt32 := do
   let mut notShown := 0
   let mut tried := 0
   let mut passed := 0
+  let mut asIs := 0
+  let mut rearranged : Std.HashSet Nat := {}
+  let mut byRule : Std.HashMap String (Nat × Nat) := {}
   for a in asked do
     match a.verdict.get with
-    | .same =>
+    | .same rules =>
       same := same + 1
+      if rules.isEmpty then asIs := asIs + 1 else rearranged := rearranged.insert a.program
+      for rule in rules do
+        let (n, alone) := byRule.getD rule (0, 0)
+        byRule := byRule.insert rule (n + 1, if rules.length = 1 then alone + 1 else alone)
       if all then IO.println s!"{a.name}: same"
     | .notCovered why =>
       notCovered := notCovered + 1
@@ -159,6 +168,10 @@ def main (args : List String) : IO UInt32 := do
       for what in accepted do IO.println s!"{a.name}: accepted with {what}"
   for (why, n) in reasons.toArray.qsort (fun a b => a.2 > b.2) |>.toList.take 30 do
     IO.println s!"{n} not covered: {why}"
+  if !spoil then
+    for (rule, n, alone) in byRule.toArray.qsort (fun a b => a.2.1 > b.2.1) do
+      IO.println s!"{n} read otherwise, {alone} by this alone: {rule}"
+    IO.println s!"{asIs} of those proved are read an instruction at a time, with {seen - (rearranged.union broken).size} whole programs"
   IO.println s!"{asked.size} functions: {same} proved the same as the source, {notCovered} not covered, {notShown} not shown"
   if only.isNone && !spoil then IO.println s!"{seen} programs: {seen - broken.size} the same as a whole"
   if spoil then IO.println s!"of {tried} compiled functions with one thing changed, {passed} are accepted"

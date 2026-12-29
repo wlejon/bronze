@@ -25,6 +25,7 @@ cd formal && lake build        # checks every proof; needs elan (https://github.
 | `Js/Search.lean`, `Js/Scopes.lean` | find the table the checker is given, and what is said of the scopes around each function; nothing in them needs to be right |
 | `Js/Source.lean`, `Js/Forms.lean`, `Js/Functions.lean` | read source that bronze wrote out, and write patterns, spread, `for`-`of` and `for`-`in`, default parameters, `super`, classes and `yield*` as the steps the standard has them do |
 | `Js/Text.lean`, `Js/Read.lean` | reads the compiled functions bronze writes out, and says what each instruction of its IL is |
+| `Js/Rearranged.lean` | which functions `Js/Read.lean` reads otherwise than one instruction after the other, and by which rules |
 | `Js/Objects.lean` | objects as the standard has them, and the `Host` they make |
 | `Js/Builtins.lean` | a realm, with the built-ins test262's harness and its tests of the language use |
 | `Js/Waiting.lean`, `Js/Coroutine.lean` | promises and their jobs, generators, async functions, async generators and async iteration |
@@ -42,6 +43,8 @@ formal/.lake/build/bin/check functions.txt [--all] [--fn <name>] [--at-least <n>
 Covered: literals, those of objects and arrays too, names, `this`, all operators, assignments, calls and property accesses, optional chains, `delete` of properties, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. Functions may make functions, which use names of the scopes around them, and arrows the `this` around them. Patterns, defaults, rest parameters and spread, `for`-`of` and `for`-`in`, and classes, with fields, private names, accessors and `super`. A function's `arguments`. Generators, async functions and async generators, with `yield*` and `for await`: each is two functions, one that a call runs, which starts the other, its body. Not covered: `eval`, `with`, `using`, tagged templates, private accessors, `super()` and `new.target` in arrows, and calls of the parts of the library that bronze has written in JavaScript.
 
 Of the 17,677 functions of `tests/oracle/cases`, 16,775 are proved the same as their source, 432 have something in them that is not covered, and 470 are not shown to be the same, for many small reasons. Of 1,367 programs 970 are the same as a whole.
+
+Of the 16,775, 13,192 are read one instruction after the other, each for what it does itself. The other 3,583 are read by a rule that says more than that, and which is trusted: `check` prints how many are read by each rule, and how many by that one alone. The most used are that a function called by its name is one that was made (1,984), that a method of a built-in object is looked up when the object is (1,270), and that something new is made after the method it is for is looked up (950). Of the 970 whole programs, 83 have no function that is read by such a rule.
 
 ## test262 against the definition
 

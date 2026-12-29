@@ -1,0 +1,45 @@
+/-
+Which functions Read.lean reads otherwise than one instruction after the other,
+each for what it does itself, and by which of its rules. Every rule says that
+nothing can tell the difference, and no proof here is of that: so these are
+the functions of which more is trusted than what an instruction does.
+-/
+import Js.Read
+namespace Js.Read
+
+/-- The rules by which the function `i` is read -/
+def Program.rules (p : Program) (i : Nat) (closing exact : Bool) : List String := Id.run do
+  let some o := p.ones[i]? | return []
+  let .ok c := o.code | return []
+  let w : With := { exact, program := p, self := i, one := o, code := c, env := 0, given := 0, own := 0, free := 0, free' := 0, held := 0 }
+  let all := c.all
+  let has (op : String) : Bool := all.any (·.op = op)
+  let rec inTurn (f : Raw → List Raw → Bool) : List Raw → Bool
+    | [] => false
+    | r :: rest => f r rest || inTurn f rest
+  let anywhere (f : Raw → List Raw → Bool) : Bool := c.blocks.any fun b => inTurn f b.code
+  let looksEarly (r : Raw) (rest : List Raw) : Bool := match early r rest c with
+    | .ok (some _) => true
+    | _ => false
+  return [
+    ("a function called by its name is one that was made", has "call.direct" || has "func.ref"),
+    ("a function that compiled code has no object of is made", !o.unmade.isEmpty),
+    ("a function declared is made later", !o.later.isEmpty),
+    ("something new is made after the method it is for is looked up", anywhere waits),
+    ("a method of a built-in object is looked up when that is", anywhere looksEarly),
+    ("what a class extends is looked at before its function is made", has "class.extend"),
+    ("the prototype of a class is read once", all.any fun r => r.op = "prop.get" && r.key = some (Str.of "prototype") &&
+      all.any fun q => w.isClass q && q.result = r.args.head?),
+    ("the key of a method is made one before the function", has "method.def.computed" || has "accessor.def.computed"),
+    ("undefined arguments at the end are not passed", !exact && all.any fun r => r.op = "call.direct" && r.args.getLast?.any w.isBlank),
+    ("an array of the rest is what is in it", all.any fun r => r.result.any fun d => (w.restOf d).isSome),
+    ("a function is named by an operation", all.any (·.namesFunctions)),
+    ("a generator is given its prototype as it starts", all.any (·.adopts)),
+    ("what is only asked its type is `typeof` of a name", all.any fun r => r.op = "global.get" && match all.filter fun q => r.result.any q.args.contains with
+      | [q] => q.op = "typeof" || q.op = "typeof.is"
+      | _ => false),
+    ("arguments are listed where they are applied", has "apply.args"),
+    ("a pattern says that it closes an iterator that threw", closing)
+  ].filterMap fun (rule, is) => if is then some rule else none
+
+end Js.Read
