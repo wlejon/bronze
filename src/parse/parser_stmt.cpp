@@ -2,6 +2,7 @@
 // production. Expressions are parser_expr.cpp.
 
 #include <unordered_set>
+#include <utility>
 
 #include "ast/assigned.h"
 #include "ast/ast.h"

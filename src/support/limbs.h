@@ -356,7 +356,7 @@ void barrettGuess(W& w, const typename W::Limb* a, size_t an, const typename W::
     multiply(w, a + (k - 1), qn, mu, k + 1, product);
     const Limb* q = product + (k + 1);
     // q * b and then a - q * b, without what is over B^(k+1).
-    Limb low[5];
+    Limb low[5] = {w.of(0), w.of(0), w.of(0), w.of(0), w.of(0)};
     for (size_t i = 0; i < qn; ++i) {
         Limb carry = w.of(0);
         for (size_t j = 0; j < k && i + j <= k; ++j) {

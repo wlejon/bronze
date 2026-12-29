@@ -5,6 +5,7 @@
 #include "abi/bronze_abi.h"
 
 #include <cmath>
+#include <utility>
 
 namespace bronze::check::js_compare {
 

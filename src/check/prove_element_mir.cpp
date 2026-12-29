@@ -175,7 +175,7 @@ private:
             if (held == 0) continue;
             if (a == number && k == kPastNumbers) return true;
             // No Number is a heap value or a boolean, whose tests these are.
-            for (const uint64_t bits : {kObjectTag, kStringTag, kSymbolTag, BRONZE_ABI_FALSE_BITS}) {
+            for (const uint64_t bits : {kObjectTag, kStringTag, kSymbolTag, uint64_t{BRONZE_ABI_FALSE_BITS}}) {
                 if (a != flipped(number, bits) || k > uint64_t{1} << kAddressBits) continue;
                 never(all(held, below(a, k)), "a Number is something else");
                 return false;
