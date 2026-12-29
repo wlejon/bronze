@@ -1,5 +1,5 @@
 name = "formal"
-defaultTargets = ["Js", "check"]
+defaultTargets = ["Js", "check", "test262"]
 
 [[lean_lib]]
 name = "Js"

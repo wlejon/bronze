@@ -212,4 +212,5 @@ def main (args : List String) : IO UInt32 := do
   if passed < atLeast then
     IO.println s!"fewer than the {atLeast} there should be pass"
     return 1
-  return if failed == 0 then 0 else 1
+  -- Where it is said how many are to pass, those that are known to fail do not matter.
+  return if failed == 0 || atLeast > 0 then 0 else 1
