@@ -419,6 +419,7 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
       | true, false => return [.const free (.str (← text)), .op d (.host (if r.integer = 0 then .plain "class set" else .other "setter")) [o, free, s]]
       | _, _ => no
     | _ => no
+  | "super.base" => plain "super constructor"
   | "call.super" => match r.args with
     | f :: this :: args => if this = (if w.code.scope then 1 else 0) then return [.op d (.host (.other "super call")) (f :: args)] else no
     | _ => no
@@ -506,6 +507,17 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
   | "method.call.spread" => match r.args with
     | [o, all] => return [.op free (.host (.get (← text))) [o], .op d (.host (.other "call with each")) [free, o, all]]
     | _ => no
+  -- With as many of the parameters as there are arguments: the list is made as where `arguments` is anything else (Functions.lean).
+  | "apply.args" => match r.args, r.result with
+    | o :: this :: count :: values, some d =>
+      let list := w.free'
+      let make : List Il.Ins := if values.isEmpty then [.op list (.host (.plain "array")) []]
+        else [.const d (.num (Num.ofNat values.length)), .op list (.host (.other "array of length")) [d]]
+      let fill := (values.zipIdx.map fun (v, i) =>
+        ([.const d (.str (Str.of (toString i))), .op d (.host (.other "define")) [list, d, v]] : List Il.Ins)).flatten
+      return [.op free (.host (.get (← text))) [o]] ++ make ++ fill ++
+        [.op d (.host (.set (Str.of "length") false)) [list, count], .op d (.host .call) [free, o, this, list]]
+    | _, _ => no
   | "call.dynamic" => match r.args with
     | f :: _ :: args =>
       if !w.code.all.any (fun q => q.namesFunctions && q.result = some f) then return [.op d (.host .call) r.args]

@@ -389,10 +389,12 @@ enum class Op : uint8_t {
     DynamicCallSpread,  // a = call.dynamic.spread callee, thisArg, args
     MethodCall,         // a = method.call thisArg, <key_const_index>, <ic_site_index>, args...
     MethodCallSpread,   // a = method.call.spread thisArg, <key_const_index>, <ic_site_index>, argsArr
-    // `super(...)`: `activeFn` is the derived constructor; the base is its
-    // [[Prototype]] when the call runs (13.3.7.2 GetSuperConstructor).
-    SuperCall,          // a = call.super activeFn, thisArg, args...
-    SuperCallSpread,    // a = call.super.spread activeFn, thisArg, args
+    // `super(...)`: the base is the [[Prototype]] `activeFn`, the derived
+    // constructor, has before the arguments are evaluated (13.3.7.1 step 3,
+    // 13.3.7.2 GetSuperConstructor); undefined for a function never linked.
+    SuperBase,          // a = super.base activeFn
+    SuperCall,          // a = call.super base, thisArg, args...
+    SuperCallSpread,    // a = call.super.spread base, thisArg, args
     // 13.2.8.4 GetTemplateObject. The pair is a CACHE, not one instruction
     // split in two: the specification keeps a template object per SITE, so
     // `f()===f()` holds for a tag called twice from one `` t`x` ``, and the

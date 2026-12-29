@@ -401,10 +401,10 @@ partial def expr (strict : Bool) : Sx → R Expr
   | .list [.word "private-on", .text x, v] => return other "private add" [.ident sloppyThis, .ident (← named x), ← expr strict v]
   | .list [.word "super-made", .text home, .list args, .list its] => do
     let home := Expr.ident (← named home)
-    let made ← if args.any isSpread then steps do
-        let home ← eval home
-        host (.other "super call with each") [home, ← argumentArray strict args]
-      else do pure (other "super call" (home :: (← args.mapM (expr strict))))
+    let made ← steps do
+      let base ← host (.plain "super constructor") [← eval home]
+      if args.any isSpread then host (.other "super call with each") [base, ← argumentArray strict args]
+      else host (.other "super call") (base :: (← args.mapM fun a => do eval (← expr strict a)))
     return bindsMade (.ident isBound) sloppyThis made (.assign isBound (.lit (.bool true)) :: (← its.mapM (expr strict)))
   | .list [.word "class-made", name, base, .text suffix, ctor, .list tables, .list elements, .list its] =>
     classMade name base suffix ctor tables elements its

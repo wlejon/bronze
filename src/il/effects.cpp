@@ -286,6 +286,9 @@ Effects rawEffects(const Instruction& inst) {
         // Reads NewTargetScope::current(); refuses outside a constructor scope.
         case Op::GetNewTarget:
             return throwing(Loc::Heap, LocSet::none());
+        // One load of a function object's [[Prototype]].
+        case Op::SuperBase:
+            return reading(Loc::Slots | Loc::Shapes | Loc::Heap);
         // One aligned load from the module's template-slot table.
         case Op::TemplateCached:
             return reading(Loc::Heap);

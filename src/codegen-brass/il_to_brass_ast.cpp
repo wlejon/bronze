@@ -347,6 +347,7 @@ il2mir::BronzeInstruction lowerInstruction(const il::Instruction& inst, const Lo
             out.index = inst.keyIndex;
             out.string_literal = ctx.keyString(inst.keyIndex);
             break;
+        case il::Op::SuperBase: out.op = il2mir::BronzeOp::SuperBase; break;
         case il::Op::SuperCall:
             out.op = il2mir::BronzeOp::SuperCall;
             out.param_count = inst.operands.size() >= 2 ? static_cast<uint32_t>(inst.operands.size() - 2) : 0;

@@ -19,6 +19,7 @@ bool is_call_il_op(BronzeOp op) {
         case BronzeOp::MethodCall:
         case BronzeOp::MethodCallSpread:
         case BronzeOp::ApplyArgs:
+        case BronzeOp::SuperBase:
         case BronzeOp::SuperCall:
         case BronzeOp::SuperCallSpread:
         case BronzeOp::SuperGet:
@@ -146,20 +147,28 @@ bool lower_call_instruction(
             break;
         }
 
-        case BronzeOp::SuperCall: {
+        case BronzeOp::SuperBase: {
+            // The class constructor's own binding: always a function object.
             Value* active_fn = ensure_type(get_opd(0), Type::i64());
+            Value* ptr = b.build_xor(active_fn, b.build_iconst_i64(static_cast<int64_t>(uint64_t{BRONZE_ABI_TAG_OBJECT} << 48)));
+            res_val = b.build_load(Type::i64(), ptr, BRONZE_ABI_FN_PARENT_OFFSET);
+            break;
+        }
+
+        case BronzeOp::SuperCall: {
+            Value* base = ensure_type(get_opd(0), Type::i64());
             Value* this_val = ensure_type(get_opd(1), Type::i64());
             std::vector<Value*> args;
             for (size_t a = 0; a < inst_ast.param_count; ++a) args.push_back(get_opd(2 + a));
-            res_val = lower_super_call_inline(lowering, b, active_fn, this_val, args);
+            res_val = lower_super_call_inline(lowering, b, base, this_val, args);
             break;
         }
 
         case BronzeOp::SuperCallSpread: {
-            Value* active_fn = ensure_type(get_opd(0), Type::i64());
+            Value* base = ensure_type(get_opd(0), Type::i64());
             Value* this_val = ensure_type(get_opd(1), Type::i64());
             Value* args = ensure_type(get_opd(2), Type::i64());
-            res_val = b.build_call("bronze_super_call_spread", Type::i64(), {active_fn, this_val, args});
+            res_val = b.build_call("bronze_super_call_spread", Type::i64(), {base, this_val, args});
             break;
         }
 

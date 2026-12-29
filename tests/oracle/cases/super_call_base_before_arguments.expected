@@ -1,0 +1,7 @@
+A1 C1
+A2 C2
+A1 C1
+A2 C1 A2
+A0 ReferenceError C0
+TypeError 1
+A1 C1

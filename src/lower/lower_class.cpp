@@ -795,12 +795,19 @@ std::optional<Lowerer::Value> Lowerer::lowerSuperCall(const ast::SuperCall* sc,
     auto thisVal = lowerThisValue(sc->span, ilFn);
     if (!thisVal) return std::nullopt;
 
-    // The active function; the runtime asks it for its [[Prototype]]
-    // (13.3.7.2 GetSuperConstructor), so the base is whatever that is when the
-    // call runs and the heritage expression is never evaluated again.
+    // The base is the [[Prototype]] the active function has here, before the
+    // arguments are evaluated (13.3.7.1 step 3, 13.3.7.2 GetSuperConstructor);
+    // the heritage expression is never evaluated again.
     auto activeFn = readHomeBinding(sc->homeBinding, sc->span, ilFn);
     if (!activeFn) return std::nullopt;
-    const Value baseVal = *activeFn;
+    il::Instruction readBase;
+    readBase.op = il::Op::SuperBase;
+    readBase.type = il::Type::Dynamic;
+    readBase.result = ilFn.valueCount++;
+    readBase.operands = {boxValueIfNeeded(*activeFn, ilFn).id};
+    readBase.span = sc->span;
+    const Value baseVal{readBase.result, il::Type::Dynamic};
+    emitInst(ilFn, std::move(readBase));
 
     il::ValueId res = il::kNoValue;
     if (derivedPlan_ != nullptr && derivedPlan_->isChecked(sc)) {

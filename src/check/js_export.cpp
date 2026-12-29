@@ -75,7 +75,7 @@ public:
     using Which = std::function<Made(const ast::Node*, const std::string&)>;
     // `consoleKept`: `console` is what it is at the start, and no name of the program's.
     // `bound`: what any scope of the program binds; `around`: what those around the function do, of what is in it.
-    Source(bool consoleKept, const std::set<std::string>& bound, std::set<std::string> around, bool givenCount = false)
+    Source(bool consoleKept, const std::set<std::string>& bound, std::set<std::string> around, std::optional<size_t> givenCount = std::nullopt)
         : consoleKept_(consoleKept), bound_(bound), around_(std::move(around)), givenCount_(givenCount) {}
     // `which`: the number of the compiled function that one made in it is, told its node and the name it has in itself.
     // (<mode> <`this`, `none`, or `derived` of the constructor of a class that extends another> (<parameter> ...) <the rest parameter>
@@ -119,8 +119,8 @@ private:
         const std::string its = list(body, true);
         const std::string out = std::string(strict ? "(strict " : "(sloppy ") + (constructs_ ? "derived " : usesThis_ && !isArrow_ ? "this " : "none ") + in + " " + its + " " + first + "))";
         if (!usesArguments_ || isArrow_) return out;
-        // (with-arguments <`count` if it may be given how many there are instead, else `list`> <function>)
-        return std::string("(with-arguments ") + (givenCount_ ? "count " : "list ") + out + ")";
+        // (with-arguments <how many of them it is given in parameters, if it may be given how many there are instead of them, else `list`> <function>)
+        return "(with-arguments " + (givenCount_ ? std::to_string(*givenCount_) : "list") + " " + out + ")";
     }
     // (<parameter> ...) <the rest parameter>, where a parameter is `<name>`, or (param <target> <default>).
     std::string parameters(const std::vector<ast::Param>& params) {
@@ -673,7 +673,8 @@ private:
     const std::vector<ast::ClassMethod>* constructs_ = nullptr;  // the class it is the constructor of, if that extends another
     bool strict_ = false;
     bool usesArguments_ = false;
-    const bool givenCount_;  // it is compiled to one that may be given how many `arguments` there are instead of them
+    // It is compiled to one that may be given how many `arguments` there are instead of them, and has this many parameters for them.
+    const std::optional<size_t> givenCount_;
     bool inAsync_ = false;
 };
 
@@ -868,8 +869,9 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
         const std::optional<uint32_t> body = fn.isEntryPoint ? std::nullopt : startedBy(fn);
         const std::string ofBody = body ? std::to_string(*body) + " " + std::to_string(index) + " plain " + text((fn.displayName.empty() ? fn.name : fn.displayName) + ", its body") : "";
         try {
-            const bool counts = body ? lowered.functions.at(*body).argumentsIsCount : fn.argumentsIsCount;
-            Source writes(facts.consoleKept && !facts.bound.contains("console"), facts.bound, {}, counts);
+            const il::Function& its_ = body ? lowered.functions.at(*body) : fn;
+            const std::optional<size_t> counted = its_.argumentsIsCount ? std::optional(its_.params.size() - its_.firstSourceParam()) : std::nullopt;
+            Source writes(facts.consoleKept && !facts.bound.contains("console"), facts.bound, {}, counted);
             std::string its;
             js_il_detail::JsFunction js;
             const std::vector<ast::Param> none;
@@ -897,7 +899,7 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
             if (js.isAsync || js.isGenerator) {
                 if (!body) throw NotWritten{"a generator or an async function without a body of its own"};
                 const std::string of = !js.isGenerator ? "async " : js.isAsync ? "async-generator " : "generator ";
-                const std::string starts = "\n (starts " + of + (writes.givenThis() ? "this " : "none ") + std::to_string(js.params->size() + (writes.givenArguments() ? 1 : 0)) + " " + std::to_string(*body) +
+                const std::string starts = "\n (starts " + of + (writes.givenThis() ? "this " : "none ") + std::to_string(writes.givenArguments() ? 1 + counted.value_or(js.params->size()) : js.params->size()) + " " + std::to_string(*body) +
                                            ")\n " + compiled(lowered, fn) + "\n " + outside(*needs[index]) + "\n ())\n";
                 const std::string runs = "\n (coroutine " + of + its + ")\n " + compiled(lowered, lowered.functions.at(*body)) + tail;
                 out += "(function " + head + starts + "(function " + ofBody + runs;

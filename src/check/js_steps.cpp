@@ -632,7 +632,7 @@ private:
     // 13.3.7.1 SuperCall. The object is bound and only then gets its elements.
     Reg superCall(const ast::SuperCall& c) {
         if (source_.constructs != Source::OfDerived) throw Unsupported{"`super()` in an arrow"};
-        std::vector<Reg> in = {hidden(c.homeBinding)};
+        std::vector<Reg> in = {perform("super constructor", {hidden(c.homeBinding)})};
         std::string calls = arguments(c.args, in, "super call");
         const Reg made = perform(std::move(calls), std::move(in));
         give2Text(Do::Bind, {scope_, made}, "this");

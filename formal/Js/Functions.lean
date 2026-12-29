@@ -167,12 +167,16 @@ partial def functionOf (kind : String) : Sx → R Fn
     let this := if usesThis = "this" then ["this"] else []
     .ok ⟨given, [.ret (some (other ("start " ++ kind) (.func body :: (this ++ given).map .ident)))], true⟩
   | .list [.word "coroutine", .word kind, f] => functionOf kind f
-  -- Its `arguments` come before its parameters.
-  | .list [.word "with-arguments", .word how, f] => do
+  -- Its `arguments` come before its parameters. Where they may be how many there are, it has `n` parameters for what it is given, more than the
+  -- source has names for.
+  | .list [.word "with-arguments", .word "list", f] => do
     let f ← functionOf (kind ++ "+") f
-    if how = "list" then return { f with params := "arguments" :: f.params }
+    return { f with params := "arguments" :: f.params }
+  | .list [.word "with-arguments", .nat n, f] => do
+    let f ← functionOf (kind ++ "+") f
+    if n < f.params.length then throw "a function with fewer parameters than its source"
+    let f := { f with params := f.params ++ (List.range (n - f.params.length)).map fun i => s!"%more {i}" }
     let came (i : Nat) : String := s!"%came {i}"
-    let n := f.params.length
     let array := if n = 0 then plain "array" [] else other "array of length" [.lit (.num (Num.ofNat n))]
     let list := holding "%list" array (inTurn ((List.range n).map (fun i =>
         other "define" [.ident "%list", .lit (.str (Str.of (toString i))), .ident (came i)]) ++

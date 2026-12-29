@@ -505,7 +505,7 @@ private:
                       il::Function& ilFn);
     bool emitThisBindingCheck(const void* site, Span span, il::Function& ilFn);
     bool emitThisUnboundTest(Span span, il::Function& ilFn);
-    std::optional<Value> lowerCheckedSuperCall(const ast::SuperCall& sc, Value activeFn, Value receiver,
+    std::optional<Value> lowerCheckedSuperCall(const ast::SuperCall& sc, Value base, Value receiver,
                                                il::Function& ilFn);
     bool markSuperCalled(Value bound, Span span, il::Function& ilFn);
     Value lowerNewTargetValue(il::Function& ilFn);

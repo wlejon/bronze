@@ -101,6 +101,7 @@ const char* opName(Op op) {
         case Op::DefineOwnAttr: return "define.own.attr";
         case Op::GetNewTarget: return "get.new_target";
         case Op::ImportMeta: return "import.meta";
+        case Op::SuperBase: return "super.base";
         case Op::SuperCall: return "call.super";
         case Op::SuperCallSpread: return "call.super.spread";
         case Op::TemplateCached: return "template.cached";

@@ -131,6 +131,7 @@ enum class BronzeOp {
     GetNewTarget,
     ImportMeta,
     SuperCallSpread,
+    SuperBase,
     TemplateCached,
     TemplateObject,
     PropDelete,

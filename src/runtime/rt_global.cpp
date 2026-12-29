@@ -306,12 +306,12 @@ extern "C" uint64_t bronze_call_dynamic_n(uint64_t callee, uint64_t thisVal, uin
     return bronze_dynamic_call(callee, thisVal, argv ? argc : 0, argv);
 }
 
-extern "C" uint64_t bronze_super_call(uint64_t activeBits, uint64_t thisBits, uint32_t argc, const uint64_t* argvBits);
+extern "C" uint64_t bronze_super_call(uint64_t baseBits, uint64_t thisBits, uint32_t argc, const uint64_t* argvBits);
 
 // super() the inline path did not enter (il_call_entry.cpp lower_super_call_inline);
 // argv is the caller's rooted argv block.
-extern "C" uint64_t bronze_super_call_n(uint64_t active, uint64_t thisVal, uint32_t argc, const uint64_t* argv) {
-    return bronze_super_call(active, thisVal, argv ? argc : 0, argv);
+extern "C" uint64_t bronze_super_call_n(uint64_t base, uint64_t thisVal, uint32_t argc, const uint64_t* argv) {
+    return bronze_super_call(base, thisVal, argv ? argc : 0, argv);
 }
 
 extern "C" void bronze_register_key_manifest(const uint8_t* data, uint32_t* key_map) {

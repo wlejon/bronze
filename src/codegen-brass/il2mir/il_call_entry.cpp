@@ -546,7 +546,7 @@ Value* lower_construct_inline(IlLowering* lowering, Builder& b, Value* ctor, con
 }
 
 // `super(...args)` in a derived constructor: 13.3.7.1, the base (the active
-// function's [[Prototype]], FunctionHeader::parent) constructed on the
+// function's [[Prototype]], which super.base read) constructed on the
 // receiver this construction already allocated. A base whose flags word says
 // compiled code may enter it (the direct-call bit: its body never reads the
 // new.target scope; not native, so neither bound, a wrapper nor a native
@@ -558,13 +558,13 @@ Value* lower_construct_inline(IlLowering* lowering, Builder& b, Value* ctor, con
 // Anything else (a proxy, a bound or native base, %Function.prototype% of a
 // `class extends null`, a base that reads new.target or calls super itself)
 // is bronze_super_call_n's.
-Value* lower_super_call_inline(IlLowering* lowering, Builder& b, Value* active, Value* this_val,
+Value* lower_super_call_inline(IlLowering* lowering, Builder& b, Value* base, Value* this_val,
                                const std::vector<Value*>& args) {
     const uint32_t argc = static_cast<uint32_t>(args.size());
     Value* argv = lowering->stage_argv(b, args);
     Value* n = b.build_iconst_i32(static_cast<int32_t>(argc));
     if (lowering->prop_lowering().cold_code()) {
-        return b.build_call("bronze_super_call_n", Type::i64(), {active, this_val, n, argv});
+        return b.build_call("bronze_super_call_n", Type::i64(), {base, this_val, n, argv});
     }
     constexpr uint64_t kSuperMask = kRealmMask | BRONZE_ABI_FN_FLAG_DIRECT_CALL | BRONZE_ABI_FN_FLAG_NATIVE |
                                     BRONZE_ABI_FN_FLAG_CONSTRUCT;
@@ -577,10 +577,6 @@ Value* lower_super_call_inline(IlLowering* lowering, Builder& b, Value* active, 
     slow->set_cold();
 
     b.position_at_end(cur);
-    // The active function is the class constructor's own binding: always a
-    // function object (superConstructorOf).
-    Value* active_ptr = b.build_xor(active, imm(b, static_cast<int64_t>(kObjectTagBits)));
-    Value* base = b.build_load(Type::i64(), active_ptr, BRONZE_ABI_FN_PARENT_OFFSET);
     Value* fn = function_entry_test(b, base, kSuperMask, kSuperBits, slow);
     // The receiver is held tagged across the call, which may collect.
     Value* self_tagged = lowering->ensure_type(this_val, Type::tagged(), b);
@@ -592,7 +588,7 @@ Value* lower_super_call_inline(IlLowering* lowering, Builder& b, Value* active, 
     b.build_br(merge, {b.build_select(ret_is_obj, ret, self)});
 
     b.position_at_end(slow);
-    b.build_br(merge, {b.build_call("bronze_super_call_n", Type::i64(), {active, this_val, n, argv})});
+    b.build_br(merge, {b.build_call("bronze_super_call_n", Type::i64(), {base, this_val, n, argv})});
     b.position_at_end(merge);
     return result;
 }

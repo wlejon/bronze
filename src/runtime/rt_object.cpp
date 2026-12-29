@@ -316,18 +316,16 @@ void rtForgetShapeKeyLists() noexcept {
 
 namespace {
 
-// 13.3.7.2 GetSuperConstructor: the ACTIVE FUNCTION's [[Prototype]]. That is
-// the heritage `class.extend` linked (fn->parent), or whatever a program put
-// there since with `Object.setPrototypeOf` — never the heritage expression
-// evaluated again. A function that was never linked has %Function.prototype%,
-// which is no constructor: `class extends null` constructs through here.
-Value superConstructorOf(uint64_t activeBits) {
-    const Value active(activeBits);
-    if (!active.isObject() || active.asObject<HeapObjectHeader>()->flags != HeapKind::Function) {
-        fatal("internal: super() whose active function is not a function");
-    }
-    const Value parent = active.asObject<FunctionHeader>()->parent;
-    return parent.isUndefined() ? rtFunctionPrototypeObject() : parent;
+// 13.3.7.2 GetSuperConstructor: the ACTIVE FUNCTION's [[Prototype]], which
+// compiled code reads before the arguments (il_op.h super.base). That is the
+// heritage `class.extend` linked (fn->parent), or whatever a program put there
+// since with `Object.setPrototypeOf` — never the heritage expression evaluated
+// again. A function that was never linked has undefined there, and
+// %Function.prototype%, which is no constructor: `class extends null`
+// constructs through here.
+Value superConstructorOf(uint64_t baseBits) {
+    const Value base(baseBits);
+    return base.isUndefined() ? rtFunctionPrototypeObject() : base;
 }
 
 uint64_t throwSuperNotConstructor(Value base) {
@@ -913,19 +911,19 @@ uint64_t bronze_get_new_target() {
 
 // `super(...)`. Lowering stores the result into the derived constructor's
 // `this` binding, so what leaves here is the whole of the rebinding.
-uint64_t bronze_super_call(uint64_t activeBits, uint64_t thisBits, uint32_t argc,
+uint64_t bronze_super_call(uint64_t baseBits, uint64_t thisBits, uint32_t argc,
                            const uint64_t* argvBits) {
     recordHelperCall("bronze_super_call");
-    Rooted<Value> base{superConstructorOf(activeBits)};
+    Rooted<Value> base{superConstructorOf(baseBits)};
     // Rooted, because it is handed back AFTER the call — which allocates —
     // and the caller's own copy is the one the collector forwarded, not this.
     Rooted<Value> self{Value(thisBits)};
     return superConstruct(base, self, argc, argvBits);
 }
 
-uint64_t bronze_super_call_spread(uint64_t activeBits, uint64_t thisBits, uint64_t argsBits) {
+uint64_t bronze_super_call_spread(uint64_t baseBits, uint64_t thisBits, uint64_t argsBits) {
     recordHelperCall("bronze_super_call_spread");
-    Rooted<Value> base{superConstructorOf(activeBits)};
+    Rooted<Value> base{superConstructorOf(baseBits)};
     Rooted<Value> self{Value(thisBits)};
     const Value argsVal(argsBits);
     if (!argsVal.isObject() || argsVal.asObject<HeapObjectHeader>()->flags != HeapKind::Array) {
@@ -968,9 +966,9 @@ uint64_t bronze_this_unbound() {
 // only BindThisValue (step 7) throws. The instance this constructor already
 // has is never handed to the base a second time. The new.target comes from
 // the lowering, because a `super()` in an arrow runs under the arrow call's.
-uint64_t bronze_super_rebind(uint64_t activeBits, uint64_t argsBits, uint64_t newTargetBits) {
+uint64_t bronze_super_rebind(uint64_t baseBits, uint64_t argsBits, uint64_t newTargetBits) {
     recordHelperCall("bronze_super_rebind");
-    Rooted<Value> base{superConstructorOf(activeBits)};
+    Rooted<Value> base{superConstructorOf(baseBits)};
     Rooted<Value> args{Value(argsBits)};
     Rooted<Value> newTarget{Value(newTargetBits)};
     if (!base.get().isObject() ||
@@ -995,11 +993,11 @@ uint64_t bronze_super_rebind(uint64_t activeBits, uint64_t argsBits, uint64_t ne
 // base is called on the receiver exactly as `bronze_super_call_spread` calls
 // it, with the constructor's new.target current again for the call: the
 // arrow was entered as an ordinary call, which made it undefined.
-uint64_t bronze_super_call_lexical(uint64_t activeBits, uint64_t thisBits, uint64_t argsBits,
+uint64_t bronze_super_call_lexical(uint64_t baseBits, uint64_t thisBits, uint64_t argsBits,
                                    uint64_t newTargetBits) {
     recordHelperCall("bronze_super_call_lexical");
     NewTargetScope scope{Value(newTargetBits)};
-    return bronze_super_call_spread(activeBits, thisBits, argsBits);
+    return bronze_super_call_spread(baseBits, thisBits, argsBits);
 }
 
 // 10.2.2 [[Construct]] step 10.c: a derived constructor's `return` of a value

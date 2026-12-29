@@ -422,6 +422,7 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
         case Op::PrivateMisuse: return throws(terms_.apply("TypeError", {terms_.string(key(i.keyIndex)), terms_.number(i.immI32)}, Kind::Object));
         case Op::SuperGet: return performs(s, i, "super get", {of[0], terms_.string(key(i.keyIndex)), of[1]});
         case Op::SuperSet: return performs(s, i, i.immI32 ? "super set strict" : "super set", {of[0], terms_.string(key(i.keyIndex)), of[1], of[2]});
+        case Op::SuperBase: return as("super constructor");
         case Op::SuperCall:
         case Op::SuperCallSpread: {
             // The new object, which the base may give another for, is nothing's before it gives one.
