@@ -35,6 +35,7 @@ enum class Do : uint8_t {
     Test,         // goes to `next` if in[0] is true, a Boolean, and else to `other`
     IsUndefined,  // out = whether in[0] is undefined
     IsNullish,    // out = whether in[0] is undefined or null
+    Template,     // out = the template object `text` (placeOfTemplate, pieceOfTemplate)
     // A binding `text`, looked for from the record in[0] outwards. A read of an
     // uninitialized one throws, and so does a write.
     Read,         // out = its value
@@ -48,6 +49,14 @@ enum class Do : uint8_t {
     Throw,        // in[0], to `handler` or out of the function
     Jump,         // to `next`
 };
+
+// A template object is told from others by where in the source it is, and said
+// to have these strings: the cooked ones, none where an escape has no meaning,
+// `raw `, and the raw ones.
+inline std::string placeOfTemplate(Span at) {
+    return std::to_string(at.file) + ":" + std::to_string(at.begin) + "-" + std::to_string(at.end) + " ";
+}
+inline std::string pieceOfTemplate(const std::string* s) { return s ? std::to_string(s->size()) + ":" + *s + " " : "undefined "; }
 
 enum class Literal : uint8_t { Undefined, Null, True, False, Number, String, BigInt };
 
@@ -70,6 +79,7 @@ struct Step {
     // The first step of a loop's pass: every way round the loop goes through one.
     bool loops = false;
     bool ofTypeOf = false;  // a Read `typeof` makes: a name nothing binds is undefined
+    bool strict = false;
     Span span;
 };
 

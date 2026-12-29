@@ -65,6 +65,7 @@ std::optional<Stop> Comparison::sourceStep(State& s) {
             }
             break;
         case Do::Move: return gives(in(s, step, 0));
+        case Do::Template: return gives(terms_.apply("template", {terms_.string(step.text)}, Kind::Object));
         case Do::NewRecord: {
             SourceRecord r;
             r.parent = in(s, step, 0);
@@ -112,6 +113,15 @@ std::optional<Stop> Comparison::sourceStep(State& s) {
                 held = in(s, step, 1);
                 sourceGoesOn(s, step.next);
                 return std::nullopt;
+            }
+            // 6.2.5.6 steps 4 and 5: a name no scope of the program binds is a property of the global object.
+            // (`arguments` is bound by every function, with nothing in the source that says so.)
+            if (!reads && name != "eval" && name != "arguments" && !program_.facts().bound.contains(name)) {
+                Stop stop;
+                stop.what = Stop::Operation;
+                stop.name = step.strict ? "set global strict" : "set global";
+                stop.args = {terms_.string(name), in(s, step, 1)};
+                return stop;
             }
             if (name == "undefined" || name == "NaN" || name == "Infinity") {
                 if (!reads) throw NotCovered{"a write of `" + name + "`"};
@@ -241,6 +251,54 @@ size_t Comparison::listMadeAt(const State& s) const {
     return puts(all[last], "length") && value(s, all[last].operands[1]) == count_ ? last + 1 : 0;
 }
 
+// The template object that is asked for here, and made in a block of its own if
+// it is not there yet: the block makes two arrays of strings, the object of
+// them for the same site, and goes on where one that is there does.
+std::optional<std::string> Comparison::templateAt(const State& s) const {
+    using il::Op;
+    const std::vector<il::Instruction>& here = fn_.blocks[s.block].instructions;
+    const il::Instruction& cached = here[s.instruction];
+    if (s.instruction + 2 >= here.size() || !program_.isOnlyTemplate(cached)) return std::nullopt;
+    const il::Instruction &asks = here[s.instruction + 1], &goes = here.back();  // reads may be moved to between
+    if (asks.op != Op::IsNullish || asks.operands != std::vector<il::ValueId>{cached.result}) return std::nullopt;
+    if (goes.op != Op::Branch || goes.operands != std::vector<il::ValueId>{asks.result} || !goes.target.args.empty()) return std::nullopt;
+    if (goes.elseTarget.args != std::vector<il::ValueId>{cached.result}) return std::nullopt;
+    std::map<il::ValueId, std::string> strings;
+    std::map<il::ValueId, std::pair<size_t, std::string>> arrays;  // how many are there, and which
+    std::map<il::ValueId, size_t> lengths;
+    std::optional<std::string> content;
+    il::ValueId made = il::kNoValue;
+    for (const il::Instruction& i : fn_.blocks[goes.target.block].instructions) {
+        if (i.op == Op::CreateArray && !content) {
+            lengths[i.result] = static_cast<size_t>(i.immI32);
+            arrays[i.result] = {};
+        } else if (i.op == Op::Box && i.operands.empty()) {
+            strings[i.result] = js_steps::pieceOfTemplate(&key(i.keyIndex));
+        } else if (i.op == Op::ConstUndefined) {
+            strings[i.result] = js_steps::pieceOfTemplate(nullptr);
+        } else if (i.op == Op::PropSet && i.immI32 == il::kWriteLiteralElement && !content) {
+            const auto to = arrays.find(i.operands[0]);
+            const auto what = strings.find(i.operands[1]);
+            if (to == arrays.end() || what == strings.end() || key(i.keyIndex) != std::to_string(to->second.first)) return std::nullopt;
+            ++to->second.first;
+            to->second.second += what->second;
+        } else if (i.op == Op::TemplateObject && !content && i.immI32 == cached.immI32) {
+            const auto cooked = arrays.find(i.operands[0]), raw = arrays.find(i.operands[1]);
+            if (cooked == arrays.end() || raw == arrays.end() || cooked == raw) return std::nullopt;
+            for (const auto& a : {cooked, raw}) {
+                if (a->second.first != lengths[a->first]) return std::nullopt;
+            }
+            content = js_steps::placeOfTemplate(cached.span) + cooked->second.second + "raw " + raw->second.second;
+            made = i.result;
+        } else if (i.op == Op::Jump && content && i.target.block == goes.elseTarget.block && i.target.args == std::vector<il::ValueId>{made}) {
+            return content;
+        } else {
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<Stop> Comparison::compiledStep(State& s) {
     if (s.instruction == 0 && s.phase == 0 && live_.isLoopHead(s.block) && !s.compiledPasses) return Stop{};
     const il::Instruction& i = fn_.blocks[s.block].instructions.at(s.instruction);
@@ -277,6 +335,8 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
         case Op::Unbox:
             if (i.type == il::Type::F64) return as("to number");
             if (i.type == il::Type::Bool) return as("to boolean");
+            // Of the number of a way out of a loop (opt/core/outline_loops.h).
+            if (i.type == il::Type::I32 && terms_.isConstant(of[0]) && terms_.kind(of[0]) == Kind::Number) return gives(of[0]);
             break;
         case Op::NumTruthy: return as("to boolean");
         case Op::Add: return as("+");
@@ -468,6 +528,11 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
                     of.pop_back();
                     return as(*strict ? "super set strict" : "super set");
                 }
+                if (callee.name == "bronze_put_unresolved") {
+                    const auto strict = known(s, of[2]);
+                    if (!strict) break;
+                    return performs(s, i, *strict ? "set global strict" : "set global", {of[0], of[1]});
+                }
                 if (callee.name == "bronze_this_unbound") return throws(referenceError("this"));
                 if (callee.name == "bronze_derived_return_error") return throws(terms_.apply("TypeError", {terms_.string("derived return")}, Kind::Object));
                 if (callee.name == kSuperAgain) {
@@ -484,13 +549,11 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
             if (!program_.nodeOf(i.calleeIndex)) throw NotCovered{"a call of a function that is not one of the source's"};
             if (callee.needsThis && of[callee.needsEnv ? 1 : 0] != terms_.undefined()) throw NotCovered{"a direct call with a receiver"};
             Term scope = kNoTerm;
+            uint32_t up = 0;
             if (callee.needsEnv) {
                 scope = of[0];
-                for (uint32_t up = i.callEnvHops == il::Instruction::kNoEnvHops ? 0 : i.callEnvHops; up > 0; --up) {
-                    const auto r = s.compiled.find(scope);
-                    if (r == s.compiled.end()) throw NotCovered{"a call of a function of a scope around it by itself"};
-                    scope = r->second.parent;
-                }
+                up = i.callEnvHops == il::Instruction::kNoEnvHops ? 0 : i.callEnvHops;
+                for (; up > 0 && s.compiled.contains(scope); --up) scope = s.compiled.at(scope).parent;
             }
             Term called;
             if (program_.isTopLevel(i.calleeIndex) && !isTop_) {
@@ -505,6 +568,7 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
             Stop stop = *performs(s, i, "call", args);
             stop.function = i.calleeIndex;
             stop.scope = scope;
+            stop.scopeUp = up;
             return stop;
         }
         case Op::FunctionRef: {
@@ -553,6 +617,12 @@ std::optional<Stop> Comparison::compiledStep(State& s) {
             return as(name);
         }
         case Op::CreateObject: return as("object");
+        case Op::TemplateCached: {
+            const auto made = templateAt(s);
+            if (!made) throw NotCovered{"a template object made in another way"};
+            // There is one from the first time on, and what makes it cannot be told from that.
+            return gives(terms_.apply("template", {terms_.string(*made)}, Kind::Object));
+        }
         case Op::ArrayLiteral: return as("array");
         case Op::CreateArray:
             if (const size_t past = listMadeAt(s); past != 0) {

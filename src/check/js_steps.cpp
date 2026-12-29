@@ -511,7 +511,7 @@ private:
         if (const auto* c = dynamic_cast<const ast::ClassExpr*>(&e)) return defined(*c, c->name);
         if (dynamic_cast<const ast::SuperMember*>(&e)) return read(reference(e));
         if (const auto* s = dynamic_cast<const ast::SuperCall*>(&e)) return superCall(*s);
-        if (dynamic_cast<const ast::TaggedTemplate*>(&e)) throw Unsupported{"a tagged template"};
+        if (const auto* t = dynamic_cast<const ast::TaggedTemplate*>(&e)) return tagged(*t);
         if (dynamic_cast<const ast::NewTargetExpr*>(&e)) return give(Do::Read, {scope_}, "new.target");
         if (const auto* y = dynamic_cast<const ast::YieldExpr*>(&e)) return suspension(*y);
         throw Unsupported{"an expression of another kind"};
@@ -691,28 +691,50 @@ private:
         if (source_.bound && source_.bound->contains(name)) throw Unsupported{"`" + name + "` where the program binds the name too"};
         return true;
     }
-    Reg call(const ast::Call& c) {
-        if (c.evalSite || c.isObjectRest) throw Unsupported{"a call of another kind"};
-        std::vector<Reg> in;
-        if (c.callee->parenthesized && ast::containsOptionalLink(*c.callee)) {
+    // What a call calls, and on what (13.3.6.1).
+    std::vector<Reg> called(const ast::Expr& e, bool endsChain) {
+        if (endsChain && ast::containsOptionalLink(e)) {
             // `(a?.b)()`: the chain ends in the parentheses, and `a` is still what `b` is called on.
             const Reg on = reg();
             moveTo(on, literal(Literal::Undefined));
             const Reg callee = chained(Literal::Undefined, [&] {
-                if (!isProperty(*c.callee)) {
+                if (!isProperty(e)) {
                     inChain_ = true;
-                    return valueOf(*c.callee);
+                    return valueOf(e);
                 }
-                const Reference r = reference(*c.callee);
+                const Reference r = reference(e);
                 const Reg found = read(r);
                 moveTo(on, r.receiver != kNone ? r.receiver : r.base);
                 return found;
             });
-            in = {callee, on};
-            if (c.optional) unlessNullish(in[0]);
-            std::string calls = arguments(c.args, in, "call");
-            return perform(std::move(calls), std::move(in));
+            return {callee, on};
         }
+        if (isProperty(e)) {
+            const Reference r = reference(e);
+            const Reg found = read(r);
+            return {found, r.receiver != kNone ? r.receiver : r.base};
+        }
+        const Reg callee = link(e);
+        return {callee, literal(Literal::Undefined)};
+    }
+    // 13.3.11.1. Each place in the source has one template object (13.2.8.4), so it is the place's name.
+    Reg tagged(const ast::TaggedTemplate& t) {
+        const ast::TemplateLit& l = *t.templateLit;
+        std::vector<Reg> in = called(*t.tag, true);
+        std::string content;
+        for (size_t i = 0; i < l.quasis.size(); ++i) {
+            const bool isCooked = std::find(l.uncooked.begin(), l.uncooked.end(), i) == l.uncooked.end();
+            content += pieceOfTemplate(isCooked ? &l.quasis[i] : nullptr);
+        }
+        content += "raw ";
+        for (const std::string& raw : l.rawQuasis) content += pieceOfTemplate(&raw);
+        in.push_back(give(Do::Template, {}, placeOfTemplate(t.span) + content));
+        for (const ast::ExprPtr& x : l.exprs) in.push_back(value(*x));
+        return perform("call", std::move(in));
+    }
+    Reg call(const ast::Call& c) {
+        if (c.evalSite || c.isObjectRest) throw Unsupported{"a call of another kind"};
+        std::vector<Reg> in;
         if (const auto* m = dynamic_cast<const ast::MemberAccess*>(c.callee.get()); m && !m->isPrivate) {
             const auto* of = dynamic_cast<const ast::Ident*>(m->object.get());
             if (of && of->name == "console" && ast::consoleStreamOf("console." + m->property) != ast::ConsoleStream::None && isGlobal("console") && source_.consoleKept) {
@@ -741,13 +763,7 @@ private:
                 return most;
             }
         }
-        if (isProperty(*c.callee)) {
-            const Reference r = reference(*c.callee);
-            in = {read(r), r.receiver != kNone ? r.receiver : r.base};
-        } else {
-            const Reg callee = link(*c.callee);
-            in = {callee, literal(Literal::Undefined)};
-        }
+        in = called(*c.callee, c.callee->parenthesized);
         if (c.optional) unlessNullish(in[0]);
         std::string calls = arguments(c.args, in, "call");
         return perform(std::move(calls), std::move(in));

@@ -1,0 +1,7 @@
+true 2
+true
+true false
+tag 1 2 true a|\n|\u{zz} 1,2 true undefined \u{zz} true true
+ReferenceError
+TypeError evaluated
+true p 1

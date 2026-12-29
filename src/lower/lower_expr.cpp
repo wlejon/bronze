@@ -376,6 +376,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
         cachedInst.type = il::Type::Dynamic;
         cachedInst.result = cachedId;
         cachedInst.immI32 = templateSite;
+        cachedInst.span = tagged->span;
         emitInst(ilFn, cachedInst);
 
         il::ValueId coldId = ilFn.valueCount++;

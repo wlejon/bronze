@@ -54,6 +54,7 @@ bronze_add_module(check
         js_compare.cpp
         js_compare_steps.cpp
         js_facts.cpp
+        js_loops_back.cpp
         js_state.cpp
         js_steps.cpp
         js_terms.cpp

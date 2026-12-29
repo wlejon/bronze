@@ -27,6 +27,8 @@ protected:
     explicit Building(Steps& out) : out_(out) {}
     ~Building() = default;
 
+    bool strict_ = false;  // the code being translated
+
     // The statements of a block, in a scope of its own.
     virtual void block(const std::vector<ast::StmtPtr>& list) = 0;
     virtual void closeAsync(Reg iterator, bool quietly) = 0;
@@ -41,6 +43,7 @@ protected:
         s.handler = handler_;
         s.thrown = thrown_;
         s.span = span_;
+        s.strict = strict_;
         if (open_) {
             for (const auto& [from, second] : loose_) (second ? out_.steps[from].other : out_.steps[from].next) = at;
         }
@@ -57,7 +60,7 @@ protected:
         s.in = std::move(in);
         s.text = std::move(text);
         const bool gives = what == Do::Move || what == Do::NewRecord || what == Do::CopyRecord || what == Do::Closure ||
-                           what == Do::IsUndefined || what == Do::IsNullish || what == Do::Read || what == Do::Perform;
+                           what == Do::IsUndefined || what == Do::IsNullish || what == Do::Read || what == Do::Perform || what == Do::Template;
         if (gives) s.out = reg();
         const Reg out = s.out;
         add(std::move(s));

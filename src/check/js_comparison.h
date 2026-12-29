@@ -63,7 +63,8 @@ struct Stop {
     Term value = kNoTerm;                // returned or thrown
     uint32_t function = UINT32_MAX;      // of a closure, compiled
     const ast::Node* node = nullptr;     // of a closure, in the source
-    Term scope = kNoTerm;                // of a closure
+    Term scope = kNoTerm;                // of a closure, or of a function called by itself
+    uint32_t scopeUp = 0;                // or the one so many links up from it, out of here
 };
 
 // The functions of a module, each compared once, those inside before the one they are made in.
@@ -94,6 +95,8 @@ public:
     std::optional<uint32_t> functionOf(const ast::Node* node);
     const ast::Node* nodeOf(uint32_t function);
     bool isTopLevel(uint32_t function);
+    // Whether nothing else in the program asks for the same template object, or for one of the same place.
+    bool isOnlyTemplate(const il::Instruction& cached);
 
 private:
     Done compare(uint32_t index);
@@ -106,6 +109,8 @@ private:
     std::set<uint32_t> running_;  // those being compared, each made in the one before
     const SourceFacts facts_;
     std::vector<std::optional<const ast::Node*>> nodes_;
+    std::map<int32_t, size_t> templateSites_;  // how often each is asked for
+    std::map<std::string, size_t> templatePlaces_;
 };
 
 class Comparison {
@@ -263,6 +268,7 @@ private:
     }
     bool areParameters(const il::Instruction& i, size_t from) const;
     size_t listMadeAt(const State& s) const;
+    std::optional<std::string> templateAt(const State& s) const;
     Term referenceError(const std::string& name) { return terms_.apply("ReferenceError", {terms_.string(name)}, Kind::Object); }
     Term immutableError(const std::string& name) { return terms_.apply("TypeError", {terms_.string(name)}, Kind::Object); }
 
@@ -419,6 +425,7 @@ private:
     void makeEarly(State& s, const Stop& b);
     bool neverMade(State& s, const Stop& a);
     void holds(Term object, const std::vector<Term>& with);
+    std::string shown(const Stop& x);  // an operation
     void operation(State s, const Stop& a, const Stop& b);
     void ends(State& s, const Stop& a, const Stop& b);
     void goOn(State s);

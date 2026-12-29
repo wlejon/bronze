@@ -1,4 +1,5 @@
 #include "check/js_comparison.h"
+#include "check/js_loops_back.h"
 
 #include "abi/bronze_abi.h"
 #include "check/prove_js_il_find.h"
@@ -51,6 +52,13 @@ void Comparison::sharedAgree(State& s, const char* when) {
     escapeAll(s);
     for (const auto& [cell, use] : s.shared) {
         const Term a = s.source.at(cell.source).values.at(cell.name);
+        if (cell.slot == SharedCell::kMadeOver) {
+            const auto made = made_.find(a);
+            if (a != kNoTerm && (made == made_.end() || made->second.scope != cell.compiled)) {
+                part(s, "a function made here calls `" + cell.name + "` with the scope of another");
+            }
+            continue;
+        }
         const Term b = cell.compiled == kNoTerm ? a : s.compiled.at(cell.compiled).slots.at(cell.slot);
         if (a != kNoTerm && use.function) {
             const auto made = made_.find(a);
@@ -106,7 +114,7 @@ void Comparison::codeRan(State& s) {
         if (a->second != compiled || b->second != source) part(s, "`" + cell.name + "` is one binding on one side and two on the other");
         if (!one && !other) continue;
         for (const auto& [reads, how] : s.shared) {
-            if (reads.compiled == kNoTerm) continue;
+            if (reads.compiled == kNoTerm || reads.slot == SharedCell::kMadeOver) continue;
             const bool sameSource = reads.source == cell.source && reads.name == cell.name;
             const bool sameCompiled = reads.compiled == cell.compiled && reads.slot == cell.slot;
             if (sameSource != sameCompiled) part(s, "`" + cell.name + "` is one binding on one side and two on the other");
@@ -146,9 +154,27 @@ void Comparison::closureMade(State& s, const Stop& a, uint32_t function, Term sc
     const auto wholly = [&](const std::string& name, const Use& u) {
         need(name, [&](Use& mine) { mine.add(u); });
     };
+    // The records it gives to functions around it that it calls.
+    for (const auto& [name, u] : inner.needs.uses) {
+        for (uint32_t up : u.over) {
+            Term source = a.scope, record = scope;
+            while (s.source.contains(source) && !s.source.at(source).values.contains(name)) source = s.source.at(source).parent;
+            for (; up > 0 && s.compiled.contains(record); --up) record = s.compiled.at(record).parent;
+            const bool isHere = s.compiled.contains(record);
+            if (!isHere && record != closure_) part(s, "a function made here gives `" + name + "` no record");
+            if (s.source.contains(source)) {
+                if (up > 0) throw NotCovered{"a function made here gives one of here a scope from around it"};
+                made.cells[{source, name, record, SharedCell::kMadeOver}].function = u.function;
+            } else {
+                if (isHere) part(s, "a function made here gives `" + name + "`, of a scope around, a scope of here");
+                need(name, [&](Use& mine) { mine.over.insert(up); });
+            }
+        }
+    }
     std::set<std::string> placed;
     for (const auto& [at, name] : inner.needs.places) {
-        const Use& u = inner.needs.uses.at(name);
+        Use u = inner.needs.uses.at(name);
+        u.over.clear();
         placed.insert(name);
         const std::string& stands = standsFor(name);
         Term source = a.scope;
@@ -195,8 +221,10 @@ void Comparison::closureMade(State& s, const Stop& a, uint32_t function, Term sc
     }
     // What it has no place for itself (a number it has in its stead, a name it
     // takes for granted and never comes to) is still asked of the scopes here.
-    for (const auto& [name, u] : inner.needs.uses) {
+    for (const auto& [name, all] : inner.needs.uses) {
         if (placed.contains(name)) continue;
+        Use u = all;
+        u.over.clear();
         Term source = a.scope;
         while (s.source.contains(source) && !s.source.at(source).values.contains(name)) source = s.source.at(source).parent;
         if (!s.source.contains(source)) {
@@ -265,12 +293,13 @@ bool Comparison::madeEarly(State& s, const Stop& a) {
 
 // -- both --------------------------------------------------------------------------------------
 
+std::string Comparison::shown(const Stop& x) {
+    std::string t = x.name + "(";
+    for (size_t i = 0; i < x.args.size(); ++i) t += (i ? ", " : "") + terms_.shown(x.args[i]);
+    return t + ")";
+}
+
 void Comparison::operation(State s, const Stop& a, const Stop& b) {
-    const auto shown = [&](const Stop& x) {
-        std::string t = x.name + "(";
-        for (size_t i = 0; i < x.args.size(); ++i) t += (i ? ", " : "") + terms_.shown(x.args[i]);
-        return t + ")";
-    };
     std::vector<Term> wanted = a.args;
     // A direct call gives every parameter a value, and passes no more.
     const bool direct = b.name == "call" && b.function != UINT32_MAX;
@@ -278,10 +307,13 @@ void Comparison::operation(State s, const Stop& a, const Stop& b) {
         // The function a scope here binds, or one around.
         const auto made = made_.find(wanted[0]);
         if (made != made_.end() && made->second.function == b.function) {
-            if (b.scope != kNoTerm && b.scope != made->second.scope) part(s, "calls a function with the scope of another");
+            if (b.scope != kNoTerm && (b.scope != made->second.scope || b.scopeUp != 0)) part(s, "calls a function with the scope of another");
             wanted[0] = b.args[0];
         } else if (b.scope != kNoTerm) {
-            throw NotCovered{"a call of a function of a scope around it by itself"};
+            // One around: whoever makes this one sees whether it is that function, over that record.
+            const auto named = std::find_if(calls_.begin(), calls_.end(), [&](const auto& c) { return c.second == b.function; });
+            if (b.scope != closure_ || named == calls_.end()) throw NotCovered{"a call of a function of a scope around it by itself"};
+            need(named->first, [&](Use& u) { u.over.insert(b.scopeUp); });
         }
     }
     if (direct && a.name == "call") {
@@ -451,7 +483,7 @@ void Comparison::walk(State s) {
         if (aLoops || bLoops) continue;
         if (a.what == Stop::Operation && b.what == Stop::Operation) return operation(std::move(s), a, b);
         if (a.what == Stop::Operation) {
-            part(s, std::string(b.what == Stop::Returns ? "returns " : "throws ") + terms_.shown(b.value) + " where the source has " + a.name);
+            part(s, std::string(b.what == Stop::Returns ? "returns " : "throws ") + terms_.shown(b.value) + " where the source has " + shown(a));
         }
         if (b.what == Stop::Operation) part(s, "does " + b.name + " where the source ends");
         return ends(s, a, b);
@@ -598,9 +630,11 @@ bool Program::find(const il::Function& fn, js_il_detail::JsFunction& js, std::st
     std::vector<js_il_detail::JsFunction> several;
     if (js_il_detail::findJsFunction(source_, fn, js, why, ofClass, &several)) return true;
     const std::string& name = fn.displayName.empty() ? fn.name : fn.displayName;
+    const bool isAnonymous = name.starts_with("__anon_fn") || name == "<anonymous>";
     std::erase_if(several, [&](const js_il_detail::JsFunction& f) {
         const auto named = facts_.named.find(f.node);
-        return (named != facts_.named.end() ? named->second : f.name) != name;
+        const std::string& its = named != facts_.named.end() ? named->second : f.name;
+        return isAnonymous ? !its.empty() : its != name;
     });
     if (several.size() != 1) return false;
     js = several[0];
@@ -635,6 +669,21 @@ std::optional<uint32_t> Program::functionOf(const ast::Node* node) {
 bool Program::isTopLevel(uint32_t function) {
     const auto* node = dynamic_cast<const ast::FunctionDecl*>(nodeOf(function));
     return node && std::any_of(source_.body.begin(), source_.body.end(), [&](const ast::StmtPtr& s) { return s.get() == node; });
+}
+
+bool Program::isOnlyTemplate(const il::Instruction& cached) {
+    if (templateSites_.empty()) {
+        for (const il::Function& f : module_.functions) {
+            for (const il::Block& b : f.blocks) {
+                for (const il::Instruction& i : b.instructions) {
+                    if (i.op != il::Op::TemplateCached) continue;
+                    ++templateSites_[i.immI32];
+                    ++templatePlaces_[js_steps::placeOfTemplate(i.span)];
+                }
+            }
+        }
+    }
+    return templateSites_[cached.immI32] == 1 && templatePlaces_[js_steps::placeOfTemplate(cached.span)] == 1;
 }
 
 // A function that can stop is compiled as two: the one its callers know starts
@@ -777,7 +826,9 @@ Program::Done Program::compare(uint32_t index) {
 
 namespace bronze::check {
 
-JsProgramCheck compareWithSource(const ast::Module& source, const il::Module& lowered) {
+JsProgramCheck compareWithSource(const ast::Module& source, const il::Module& compiled) {
+    const std::optional<il::Module> back = withLoopsBack(compiled);
+    const il::Module& lowered = back ? *back : compiled;
     js_compare::Program program(source, lowered);
     JsProgramCheck all;
     for (uint32_t i = 0; i < lowered.functions.size(); ++i) {

@@ -272,7 +272,6 @@ private:
     std::vector<const Elements*> classes_;
 
 protected:
-    bool strict_ = false;
     // What a function is made with that gets its name with its key.
     static inline const std::string kUnnamed = "?";
 };

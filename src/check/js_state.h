@@ -31,6 +31,9 @@ struct Use {
     bool nullishIsNone = false;  // it takes undefined there for no value
     std::optional<double> number;  // it takes it for a `const` that is this number
     std::optional<uint32_t> function;  // it calls it as this function of the module
+    // And gives it the record so many links up from the one it closes over
+    // itself. Where that record is made it is a cell (SharedCell::kMadeOver).
+    std::set<uint32_t> over;
     void add(const Use& o) {
         written |= o.written;
         initialized |= o.initialized;
@@ -40,6 +43,7 @@ struct Use {
         nullishIsNone |= o.nullishIsNone;
         if (o.number) number = o.number;
         if (o.function) function = o.function;
+        over.insert(o.over.begin(), o.over.end());
     }
     bool operator==(const Use&) const = default;
 };
@@ -60,6 +64,8 @@ struct SharedCell {
     std::string name;
     Term compiled;  // the compiled record, and the slot; kNoTerm: it is not read there, only taken for granted
     uint32_t slot;
+    // In place of a slot: the function in the binding closes over `compiled`.
+    static constexpr uint32_t kMadeOver = UINT32_MAX;
     auto operator<=>(const SharedCell&) const = default;
 };
 using SharedCells = std::map<SharedCell, Use>;

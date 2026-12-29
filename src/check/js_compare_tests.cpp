@@ -3,6 +3,7 @@
 
 #include <doctest/doctest.h>
 
+#include "abi/bronze_abi.h"
 #include "check/js_compare.h"
 #include "il/effects.h"
 #include "il/il.h"
@@ -145,6 +146,21 @@ hands(count, 1); handsLate({ g: count }, {}); gives(0); mapped(1, 2); defines({}
 above(1); picks(2, count); within(count, 1); ends({ a: { b: count }, x: count, f: () => count }, 'x');
 )JS";
 
+// Loops that are functions of their own, calls of functions of a scope around,
+// writes of names nothing declares, and tagged templates.
+constexpr const char* kApart = R"JS(
+async function sums(all, p) { let s = 0, n = 0; for (const x of all) { s += x; n++; } await p; return s / n; }
+async function finds(all, x, p) { await p; for (let i = 0; i < all.length; i++) { if (all[i] === x) return i; if (all[i] < 0) break; } await p; return x; }
+async function fails(all, p) { let n = 0; try { for (let i = 0; i < all.length; i++) { n = i; all[i].f(); } } catch (e) { await p; return [n, e]; } return n; }
+function* powers(n) { for (let r = 1; ; r++) { let s = 1; for (let i = 0; i < n; i++) s = s * r; yield s; } }
+function counts(n) { let c = 0; function up(k) { c += k; return c; } function twice(k) { return up(k) + up(k + 1); } const far = () => { let own = n; const f = () => own + twice(n); return f(); }; return twice(n) + far(); }
+function even(n) { function is(k) { if (k === 0) return true; return isNot(k - 1); } function isNot(k) { if (k === 0) return false; return is(k - 1); } return is(n); }
+function leaks(v) { leaked = v; return leaked; }
+function leaksNot(v) { 'use strict'; leaked = v; }
+function tags(t, a) { return t`x${a}\n` === t.of`${a}\u{zz}${1}`; }
+sums([1], 1); finds([1], 1, 1); fails([1], 1); powers(2); counts(1); even(3); leaks(1); leaksNot(2); tags((s) => s, 1);
+)JS";
+
 // Every function of the program is shown to be its source's.
 void allTheirOwn(const char* program, size_t least) {
     const Compiled c = compile(program);
@@ -177,6 +193,10 @@ TEST_CASE("compared with the source: functions with `arguments`, definitions and
     allTheirOwn(kDefines, 20);
 }
 
+TEST_CASE("compared with the source: loops and functions called apart, global names and tagged templates are shown to be the source's") {
+    allTheirOwn(kApart, 15);
+}
+
 TEST_CASE("compared with the source: a number a function has for a constant is the constant's") {
     Compiled c = compile("const LIMIT = 40;\nfunction below(x) { return x < LIMIT; }\nbelow(1);\n");
     const auto same = [&] {
@@ -198,9 +218,9 @@ TEST_CASE("compared with the source: a number a function has for a constant is t
 
 TEST_CASE("compared with the source: what it does not walk is said to be not covered") {
     const Compiled c = compile(
-        "function kept(a) { return a`x`; }\n"
+        "function kept(a) { return eval(a); }\n"
         "function twice(f) { f.g.apply(f.x, arguments); return arguments.length; }\n"  // what `apply` is may have changed them
-        "kept([]); twice({});\n");
+        "kept(''); twice({});\n");
     int seen = 0;
     for (const JsFunctionCheck& f : check::compareWithSource(*c.source, c.lowered).functions) {
         if (f.name != "kept" && f.name != "twice") continue;
@@ -270,6 +290,32 @@ TEST_CASE("compared with the source: a definition or a use of `arguments` change
                       {"ends: jump of block 4 arguments turned", 1}});
 }
 
+TEST_CASE("compared with the source: a loop or a function called apart that is changed is not taken for its own") {
+    noneTakenChanged(kApart, 340,
+                     {// Both sums start at 0.
+                      {"sums: jump of block 5 arguments turned", 1},
+                      {"sums: call of block 8 operands turned", 1},
+                      {"sums.body.loop0: jump of block 0 arguments turned", 1},
+                      // The functions in these slots are called by themselves, and nothing reads them there.
+                      {"counts: env.set of block 0 left out", 2},
+                      {"counts: env.set of block 0 another slot", 1},
+                      {"even: env.set of block 0 left out", 1},
+                      {"even: env.set of block 0 another slot", 1},
+                      // The directive, which is a value for nothing.
+                      {"leaksNot: box of block 0 another string", 1},
+                      // Where the loop's index is not read after it, or not on this way out.
+                      {"finds: env.get of block 3 another slot", 1},
+                      {"finds.body.loop0: env.set of block 9 left out", 2},
+                      {"finds.body.loop0: env.set of block 9 another slot", 1},
+                      {"finds.body.loop0: env.set of block 10 left out", 1},
+                      {"finds.body.loop0: env.set of block 10 another slot", 1},
+                      {"finds.body.loop0: env.set of block 11 left out", 2},
+                      {"finds.body.loop0: env.set of block 11 another slot", 1},
+                      {"powers.body.loop0: env.set of block 4 left out", 1},
+                      // Every way out but the first is the second.
+                      {"finds.body.loop0: const.i32 of block 10 one more", 1}});
+}
+
 // Each instruction of each function made another in one way at a time.
 static void noneTakenChanged(const char* program, size_t least, std::map<std::string, int> noChange) {
     const Compiled c = compile(program);
@@ -281,6 +327,9 @@ static void noneTakenChanged(const char* program, size_t least, std::map<std::st
         all.emplace_back(f.function, f.name);
         const il::Instruction& first = c.lowered.functions[f.function].blocks.at(0).instructions.at(0);
         if (first.op == il::Op::CoroStart) all.emplace_back(first.calleeIndex, f.name);
+    }
+    for (uint32_t f = 0; f < c.lowered.functions.size(); ++f) {
+        if ((c.lowered.functions[f].descFlags & BRONZE_FN_DESC_PART) != 0) all.emplace_back(f, c.lowered.functions[f].name);
     }
     size_t changed = 0, taken = 0;
     const auto compareChanged = [&](const std::string& name, const std::string& what, const il::Module& m) {
@@ -338,6 +387,18 @@ static void noneTakenChanged(const char* program, size_t least, std::map<std::st
                         }
                     }
                 }
+                if (was.op == Op::Call && c.lowered.functions[was.calleeIndex].needsEnv) {
+                    with("with the scope around", [](il::Block&, il::Instruction& x) { x.callEnvHops = x.callEnvHops == il::Instruction::kNoEnvHops ? 1 : x.callEnvHops + 1; });
+                }
+                if (was.op == Op::Call && c.lowered.functions[was.calleeIndex].name == "bronze_put_unresolved") {
+                    with("in other code", [&](il::Block& all, il::Instruction& x) {
+                        for (il::Instruction& strict : all.instructions) {
+                            if (strict.result == x.operands[2]) strict.immI32 ^= 1;
+                        }
+                    });
+                }
+                if (was.op == Op::TemplateCached) with("of another place", [](il::Block&, il::Instruction& x) { x.immI32 ^= 1; });
+                if (was.op == Op::Box && was.operands.empty()) with("another string", [](il::Block&, il::Instruction& x) { x.keyIndex = x.keyIndex == 0 ? 1 : 0; });
                 if (was.op == Op::ApplyArgs) {
                     with("of another number", [](il::Block&, il::Instruction& x) { x.operands[2] = x.operands[1]; });
                     if (was.operands.size() > 3) with("of one less", [](il::Block&, il::Instruction& x) { x.operands.pop_back(); });

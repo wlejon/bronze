@@ -218,6 +218,7 @@ public:
                 }
                 const auto compiled = to.find(p.compiled);
                 if (source == to.end() && compiled == to.end()) {
+                    if (p.slot == SharedCell::kMadeOver) continue;  // as above
                     if (s.source.at(p.source).values.at(p.name) != s.compiled.at(p.compiled).slots.at(p.slot)) throw None{};
                     continue;
                 }
