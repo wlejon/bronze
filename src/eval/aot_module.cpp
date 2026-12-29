@@ -30,6 +30,7 @@
 #include "runtime/exception.h"
 #include "runtime/gc.h"
 #include "runtime/host_fast_registry.h"
+#include "runtime/rt_state.h"
 #include "runtime/sampler.h"
 #include "support/diagnostics.h"
 #include "support/source.h"
@@ -351,6 +352,9 @@ embed::CallResult runModule(const LoadedModule& module, const EvalOptions& optio
     if (options.moduleHandleOut) {
         epoch = embed::beginModuleLoad();
         *options.moduleHandleOut = epoch;
+    } else if (options.moduleHandle) {
+        epoch = options.moduleHandle;
+        runtime::rtResumeModuleEpoch(epoch);
     }
     // Held across the drain, which may collect: a module with top-level await
     // returns its promise, and the drain runs the rest of that module.
@@ -364,8 +368,8 @@ embed::CallResult runModule(const LoadedModule& module, const EvalOptions& optio
     if (!threw && embed::isPromise(entryVal.get())) {
         entryVal.set(detail::endOfAsyncProgram(entryVal.get(), module.resName, options));
     }
-    embed::drainMicrotasks();
-    if (options.moduleHandleOut) embed::endModuleLoad(epoch);
+    if (!options.madeByImport) embed::drainMicrotasks();
+    if (epoch != 0) embed::endModuleLoad(epoch);
 
     if (threw) return embed::CallResult{entryVal.get(), /*thrown=*/true};
     if (entryVal.get().isObject() && embed::isPromise(entryVal.get())) {

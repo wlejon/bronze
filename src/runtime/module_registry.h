@@ -84,6 +84,9 @@ bool rtModuleRegistryInvalidate(const std::string& path);
 // an edited module's new exports read as undefined, a deleted one keeps
 // answering. Clearing also stops the registry keeping the old graph alive.
 void rtModuleRegistryClear();
+// Another number for each realm, and for each time its registry is cleared: what
+// was being loaded into it is told by that to stop.
+uint64_t rtModuleRegistryGeneration();
 
 // Every published path in the current realm, in publication order. This is
 // what a compiler consults to decide which specifiers resolve to an instance

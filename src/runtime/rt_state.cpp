@@ -268,11 +268,14 @@ static void eraseLastEpoch(std::vector<uint64_t>& epochs, uint64_t epoch) {
 }
 
 uint64_t rtBeginModuleEpoch() {
-    ThreadModuleState& s = threadModules();
-    const uint64_t epoch = ++s.moduleEpochCounter;
-    s.activeModuleEpochs.push_back(epoch);
-    t_stackModuleEpochs.push_back(epoch);
+    const uint64_t epoch = ++threadModules().moduleEpochCounter;
+    rtResumeModuleEpoch(epoch);
     return epoch;
+}
+
+void rtResumeModuleEpoch(uint64_t epoch) {
+    threadModules().activeModuleEpochs.push_back(epoch);
+    t_stackModuleEpochs.push_back(epoch);
 }
 
 void rtEndModuleEpoch(uint64_t epoch) {

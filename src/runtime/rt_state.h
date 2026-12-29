@@ -195,6 +195,9 @@ void rtRememberGlobalWrite(Value name);
 // permanent (or resolved to their owning dynamic module) rather than tagged
 // with a module they do not belong to.
 uint64_t rtBeginModuleEpoch();
+// Another entry of the same module, which goes with the first: rtEndModuleEpoch
+// ends it too.
+void rtResumeModuleEpoch(uint64_t epoch);
 void rtEndModuleEpoch(uint64_t epoch);
 // Empties every accessor and method cell that names a shape
 // (accessor_cell.cpp): at a prototype-epoch bump, and before the memory a

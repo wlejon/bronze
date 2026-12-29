@@ -234,7 +234,6 @@ void applyModuleRegistry(const EvalOptions& options, modules::ModuleOptions& mod
     modOpts.publishEntry = options.publishEntry;  // a page's module FILE entry
     modOpts.importsAtRun = options.importsAtRun;
     modOpts.madeByImport = options.madeByImport;
-    modOpts.plan = options.plan;
     modOpts.part = options.part;
     if (!options.externalModules.empty() || options.externalModulesCaptured) {
         modOpts.externalModules = options.externalModules;

@@ -65,6 +65,9 @@ public:
     // The programs that wait at a top-level `await`, and the promise of each
     // one's end: a module it comes to later is waited for as one before is.
     std::vector<std::pair<std::string, Value>>& waitingUnits() noexcept { return waitingUnits_; }
+    // rtModuleRegistryGeneration; 0 until it is asked for.
+    uint64_t moduleGeneration() const noexcept { return moduleGeneration_; }
+    void setModuleGeneration(uint64_t generation) noexcept { moduleGeneration_ = generation; }
 
     // The top-level `let`, `const` and `class` bindings of this realm's
     // classic scripts, by name (runtime/script_scope.h).
@@ -183,6 +186,7 @@ private:
     Value globalEnv_{Value::fromUndefined()};
     std::vector<runtime::ModuleInstance> moduleRegistry_;
     std::vector<std::pair<std::string, Value>> waitingUnits_;
+    uint64_t moduleGeneration_ = 0;
     std::unordered_map<std::string, runtime::ScriptBinding> scriptScope_;
     std::vector<std::pair<std::string, Value>> hostGlobals_;
     std::vector<std::pair<std::string, std::function<void()>>> lazyHostGlobals_;

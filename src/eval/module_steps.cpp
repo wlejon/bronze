@@ -8,7 +8,6 @@
 // meanwhile waits for this program's instance of a module and makes none.
 
 #include <algorithm>
-#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -58,16 +57,19 @@ struct Step {
 
 struct Evaluation : std::enable_shared_from_this<Evaluation> {
     EvalOptions options;
-    StepRunner run;
+    CompiledScript script;
     Settled done;
     std::string entryPath;
-    std::map<std::string, std::vector<std::string>> imports;
     std::vector<Step> steps;
+    embed::ModuleHandle handle = 0;
+    uint64_t registry = runtime::rtModuleRegistryGeneration();
 
     void begin() {
-        static thread_local uint64_t made = 0;
         for (Step& step : steps) {
-            step.unit = options.filename + " step " + std::to_string(++made);
+            // The same name in every run, which the code cache keys it by, and
+            // no other's: a module is evaluated in one step.
+            step.unit = options.filename + " step " +
+                        (step.what.modules.empty() ? std::to_string(&step - steps.data() + 1) : step.what.modules[0]);
             step.end.set(runtime::rtNewPromise());
             runtime::rtMarkPromiseHandled(step.end.get());
             for (const std::string& path : step.what.modules) runtime::rtModuleClaim(path, step.unit, step.end.get());
@@ -109,9 +111,12 @@ struct Evaluation : std::enable_shared_from_this<Evaluation> {
     void start(size_t k) {
         Step& step = steps[k];
         step.state = Step::State::Running;
+        // The host has let go of the page this was loading.
+        if (registry != runtime::rtModuleRegistryGeneration()) return;
         EvalOptions one = options;
-        one.plan = nullptr;
         one.madeByImport = true;  // no jobs are run in between
+        one.moduleHandle = handle;
+        one.livesForProcess |= handle != 0;  // as a program with a handle does
         one.publishEntry = !entryPath.empty();
         one.part = modules::EvaluationPart{step.what.modules, step.what.entry, step.unit};
         one.part->modules.insert(one.part->modules.end(), step.what.data.begin(), step.what.data.end());
@@ -124,7 +129,11 @@ struct Evaluation : std::enable_shared_from_this<Evaluation> {
         one.externalModules = others(runtime::rtModuleRegistryPaths());
         one.runningModules = others(runtime::rtModuleRegistryRunning());
         one.externalModulesCaptured = true;
-        const embed::CallResult result = run(one);
+        const auto compile = [&] { return script.compileStep(one); };
+        auto compiled = options.compilesSteps ? options.compilesSteps(compile) : compile();
+        // Or has done so while it waited for the compile.
+        if (registry != runtime::rtModuleRegistryGeneration()) return;
+        const embed::CallResult result = runCompiledScript(std::move(compiled), one);
         if (result.thrown) {
             failed(k, result.value);
         } else if (embed::isPromise(result.value)) {
@@ -152,7 +161,7 @@ struct Evaluation : std::enable_shared_from_this<Evaluation> {
     void failImporters() {
         for (bool more = true; more;) {
             more = false;
-            for (const auto& [path, imported] : imports) {
+            for (const auto& [path, imported] : script.plan.imports) {
                 for (const std::string& from : imported) {
                     Value error;
                     if (runtime::rtModuleError(from, error) && runtime::rtModuleClaimFailed(path, error)) more = true;
@@ -187,26 +196,32 @@ void whenSettled(Value promise, Settled then) {
     runtime::rtPerformPromiseThen(held, onFulfilled, onRejected, none);
 }
 
-void evaluateInSteps(const EvalOptions& options, modules::EvaluationPlan plan, StepRunner run, Settled done) {
+void evaluateInSteps(const EvalOptions& options, CompiledScript script, Settled done) {
     const auto evaluation = std::make_shared<Evaluation>();
     evaluation->options = options;
-    evaluation->run = std::move(run);
+    if (options.moduleHandleOut) {
+        // One for all of the steps, which go together. The caller's variable
+        // may be gone when a later one runs.
+        evaluation->handle = *options.moduleHandleOut = embed::beginModuleLoad();
+        embed::endModuleLoad(evaluation->handle);
+        evaluation->options.moduleHandleOut = nullptr;
+    }
     evaluation->done = std::move(done);
-    evaluation->entryPath = std::move(plan.entryPath);
-    evaluation->imports = std::move(plan.imports);
-    evaluation->steps.resize(plan.steps.size());
-    for (size_t k = 0; k < plan.steps.size(); ++k) evaluation->steps[k].what = std::move(plan.steps[k]);
+    evaluation->entryPath = script.plan.entryPath;
+    evaluation->steps.resize(script.plan.steps.size());
+    for (size_t k = 0; k < evaluation->steps.size(); ++k) evaluation->steps[k].what = std::move(script.plan.steps[k]);
+    evaluation->script = std::move(script);
     evaluation->begin();
 }
 
-embed::CallResult evaluateInSteps(const EvalOptions& options, modules::EvaluationPlan plan, StepRunner run) {
+embed::CallResult evaluateInSteps(const EvalOptions& options, CompiledScript script) {
     struct Outcome {
         embed::Persistent value;
         embed::Persistent promise;  // once it is waited for
         bool settled = false, rejected = false;
     };
     const auto outcome = std::make_shared<Outcome>();
-    evaluateInSteps(options, std::move(plan), std::move(run), [outcome](Value value, bool rejected) {
+    evaluateInSteps(options, std::move(script), [outcome](Value value, bool rejected) {
         outcome->settled = true;
         outcome->rejected = rejected;
         outcome->value.set(value);
@@ -216,7 +231,7 @@ embed::CallResult evaluateInSteps(const EvalOptions& options, modules::Evaluatio
         else runtime::rtResolvePromise(promise, held);
     });
     if (!outcome->settled) outcome->promise.set(runtime::rtNewPromise());
-    embed::drainMicrotasks();
+    if (!options.madeByImport) embed::drainMicrotasks();
     if (outcome->promise.get().isObject()) return {outcome->promise.get(), false};
     return {outcome->value.get(), outcome->rejected};
 }

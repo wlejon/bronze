@@ -111,11 +111,17 @@ struct EvalOptions {
     // installDefaultDynamicHooks installs, which `madeByImport` is for.
     bool importsAtRun = false;
     bool madeByImport = false;
-    // Where the program's modules wait for each other: the steps to evaluate
-    // them in, and one of those (modules::ModuleOptions). evalFile and
-    // `import()` set them.
-    modules::EvaluationPlan* plan = nullptr;
+    // With moduleRegistry, a program in which a module awaits at its top level
+    // before others are evaluated runs in steps (CompiledScript::plan), some of
+    // them after runCompiledScript has returned. runCompiledScript sets these
+    // for each: the step, and the handle of the program where it has one.
     std::optional<modules::EvaluationPart> part = {};
+    embed::ModuleHandle moduleHandle = 0;
+    // How a host has a step compiled: calls `compile`, on any thread, and gives
+    // what it does. Empty: it is called where the step runs.
+    std::function<std::unique_ptr<struct CompiledScript>(
+        const std::function<std::unique_ptr<struct CompiledScript>()>& compile)>
+        compilesSteps = {};
     // Compile once for every thread that runs the same program. A tiered
     // program's writable module data is per thread (bronze_module_instance),
     // so one compiled program can run on any number of threads, each run
@@ -213,6 +219,10 @@ struct CompiledScript {
     // the same `(thread, realm)` runs this key twice without unloadModule.
     std::shared_ptr<struct LoadedModule> nativeModule;
     std::string nativeFallbackEntryText;
+    // Steps: the program is not one but these, each compiled by `compileStep`
+    // when its turn comes.
+    modules::EvaluationPlan plan;
+    std::function<std::unique_ptr<CompiledScript>(const EvalOptions&)> compileStep;
 };
 
 // Everything a compile reads from the CALLING thread's runtime state — its

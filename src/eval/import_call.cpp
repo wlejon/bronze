@@ -112,14 +112,10 @@ void load(const std::shared_ptr<Import>& import) {
     options.filename = import->referrer + " import() " + std::to_string(++g_made);
     const std::string with = import->type.empty() ? "" : " with { type: " + jsText(import->type) + " }";
     const std::string source = "import * as ns from " + jsText(specifier) + with + ";\nns\n";
-    modules::EvaluationPlan plan;
-    options.plan = &plan;
     auto script = compileScript(source, options);
-    options.plan = nullptr;
     const Settled done = [import](Value value, bool rejected) { settle(*import, value, rejected); };
-    if (!plan.steps.empty()) {
-        const auto run = [source](const EvalOptions& step) { return evalScript(source, step); };
-        evaluateInSteps(options, std::move(plan), run, done);
+    if (!script->plan.steps.empty()) {
+        evaluateInSteps(options, std::move(*script), done);
         return;
     }
     const embed::CallResult result = runCompiledScript(std::move(script), options);

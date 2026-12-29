@@ -214,10 +214,19 @@ void rtModuleRegistryClear() {
     if (realm) {
         realm->moduleRegistry().clear();
         realm->waitingUnits().clear();
+        realm->setModuleGeneration(0);
     }
     // The old page's scripts go with its modules: the new one declares the
     // same names again.
     rtScriptScopeClear();
+}
+
+uint64_t rtModuleRegistryGeneration() {
+    static thread_local uint64_t last = 0;
+    Realm* realm = rtCurrentRealm();
+    if (!realm) return 0;
+    if (realm->moduleGeneration() == 0) realm->setModuleGeneration(++last);
+    return realm->moduleGeneration();
 }
 
 std::vector<std::string> rtModuleRegistryPaths() {

@@ -459,7 +459,7 @@ embed::CallResult runProgramAndCollectResult(
     // that runs it (BrassTieredProgram::entersDirectly), so it is retained
     // whatever the caller handed in.
     const bool hostManaged =
-        (moduleHandleOut != nullptr) || programPtr->perThreadData() || programPtr->entersDirectly();
+        moduleHandleOut || options.moduleHandle || programPtr->perThreadData() || programPtr->entersDirectly();
     const bool escapable = programPtr->hasEscapableCode();
 
     const auto leave = [](void* owner, Heap& heap) { static_cast<BrassTieredProgram*>(owner)->leaveHeap(heap); };
@@ -478,6 +478,10 @@ embed::CallResult runProgramAndCollectResult(
     if (moduleHandleOut) {
         epoch = embed::beginModuleLoad();
         *moduleHandleOut = epoch;
+        retainProgram(std::move(program));
+    } else if (options.moduleHandle) {
+        epoch = options.moduleHandle;
+        runtime::rtResumeModuleEpoch(epoch);
         retainProgram(std::move(program));
     } else if (freedWithThreads && programPtr->perThreadData()) {
         // Kept by its threads alone (above). Its functions may be entered
@@ -502,11 +506,7 @@ embed::CallResult runProgramAndCollectResult(
     // A top-level throw is caught here and handed back after the checkpoint:
     // jobs the top level queued before it threw still run.
     auto endEpoch = [&]() {
-        if (moduleHandleOut) {
-            embed::endModuleLoad(epoch);
-        } else if (epoch != 0) {
-            runtime::rtEndModuleEpoch(epoch);
-        }
+        if (epoch != 0) runtime::rtEndModuleEpoch(epoch);
     };
     auto cleanupUnescaping = [&]() {
         if (!hostManaged && !escapable && epoch != 0) {
@@ -577,7 +577,7 @@ std::unique_ptr<CompiledScript> newScript(const EvalOptions& /*options*/) {
 }
 
 void finishScript(CompiledScript& res, DiagnosticSink& diags, const SourceSet& sources) {
-    res.success = res.program != nullptr;
+    res.success = res.program != nullptr || !res.plan.steps.empty();
     if (!res.success) res.errorMessage = diags.render(sources);
 }
 
@@ -710,6 +710,12 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
     // apart (codeCacheKey), and what it stores is IL only, so a hit is armed
     // and counted by the compile that follows exactly as a miss is.
     const bool evidence = !options.harvestOutPath.empty();
+    if (options.moduleRegistry && !options.part && !evidence && !options.classicScript && !options.evalCode) {
+        modOpts.plan = &res->plan;
+        res->compileStep = [text = std::string(fromFile ? "" : entryText), fromFile, path](const EvalOptions& step) {
+            return fromFile ? compileFile(path, step) : compileScript(text, step);
+        };
+    }
     const bool persistentForNative =
         !evidence && allowNativeCache &&
         (options.livesForProcess || options.moduleHandleOut != nullptr || options.shareAcrossThreads ||
@@ -843,6 +849,11 @@ embed::CallResult runCompiled(std::unique_ptr<CompiledScript> script, const Eval
 }
 
 embed::CallResult runCompiledScript(std::unique_ptr<CompiledScript> script, const EvalOptions& options) {
+    bronze::ShadowStackFrame rootFrame;
+    if (script && !script->plan.steps.empty()) {
+        answerModuleResolve(options);
+        return detail::evaluateInSteps(options, std::move(*script));
+    }
     embed::CallResult result = runCompiled(std::move(script), options);
     if (result.thrown && options.moduleRegistry) runtime::rtModuleUnitFailed(detail::unitOf(options), result.value);
     return result;
@@ -851,7 +862,6 @@ embed::CallResult runCompiledScript(std::unique_ptr<CompiledScript> script, cons
 namespace {
 
 embed::CallResult runCompiled(std::unique_ptr<CompiledScript> script, const EvalOptions& options) {
-    bronze::ShadowStackFrame rootFrame;
     answerModuleResolve(options);
     if (!script) {
         return embed::CallResult{embed::undefined(), false};
@@ -917,15 +927,6 @@ embed::CallResult evalScript(std::string_view source, const EvalOptions& options
 }
 
 embed::CallResult evalFile(const std::string& filePath, const EvalOptions& options) {
-    if (options.importsAtRun && options.moduleRegistry && !options.part && !options.plan) {
-        modules::EvaluationPlan plan;
-        EvalOptions planning = options;
-        planning.plan = &plan;
-        auto script = compileFile(filePath, planning);
-        if (plan.steps.empty()) return runCompiledScript(std::move(script), options);
-        return detail::evaluateInSteps(options, std::move(plan),
-                                       [filePath](const EvalOptions& step) { return evalFile(filePath, step); });
-    }
     auto script = compileFile(filePath, options);
     return runCompiledScript(std::move(script), options);
 }

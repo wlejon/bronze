@@ -115,13 +115,11 @@ void noteImportingProgram(const EvalOptions& options);
 using Settled = std::function<void(Value, bool rejected)>;
 void whenSettled(Value promise, Settled then);
 
-// Evaluates a program in the steps of `plan` (module_steps.cpp). `run` compiles
-// and runs the program with the options of one step; `done` is called once,
-// before this returns where nothing waits, with the program's value or what it
-// threw. The other is the program's result as evalFile gives it.
-using StepRunner = std::function<embed::CallResult(const EvalOptions&)>;
-void evaluateInSteps(const EvalOptions& options, modules::EvaluationPlan plan, StepRunner run, Settled done);
-embed::CallResult evaluateInSteps(const EvalOptions& options, modules::EvaluationPlan plan, StepRunner run);
+// Runs a program that is steps (CompiledScript::plan; module_steps.cpp). `done`
+// is called once, before this returns where nothing waits, with the program's
+// value or what it threw. The other is the result as runCompiledScript gives it.
+void evaluateInSteps(const EvalOptions& options, CompiledScript script, Settled done);
+embed::CallResult evaluateInSteps(const EvalOptions& options, CompiledScript script);
 
 // What the realm's module registry knows the program by.
 inline const std::string& unitOf(const EvalOptions& options) { return options.part ? options.part->unit : options.filename; }
