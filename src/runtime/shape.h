@@ -377,6 +377,8 @@ public:
     //
     // Arena-only, like `withSlotBoxed`: the object does not move.
     static void markObjectAsPrototype(NonMovingArena& arena, struct ObjectHeader* obj);
+    // The step of it for an object on the transition tree (shape_upkeep.h).
+    static void moveToMarkedNodes(NonMovingArena& arena, struct ObjectHeader* obj);
 
     // Mark `shape` and every node below it in its transition tree watched
     // (`watched` above). Stops at a watched node, whose subtree already is, so

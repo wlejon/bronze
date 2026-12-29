@@ -11,6 +11,7 @@
 #include "runtime/rt_convert.h"
 #include "runtime/rt_state.h"
 #include "runtime/value.h"
+#include "support/number_world.h"
 
 namespace bronze::runtime {
 
@@ -42,8 +43,8 @@ struct ArithmeticWorld {
         else if constexpr (Op == ArithOp::Sub) return a - b;
         else if constexpr (Op == ArithOp::Mul) return a * b;
         else if constexpr (Op == ArithOp::Div) return a / b;
-        // Number::remainder is C's fmod: the result takes the DIVIDEND's sign.
-        else if constexpr (Op == ArithOp::Mod) return std::fmod(a, b);
+        // The result takes the DIVIDEND's sign.
+        else if constexpr (Op == ArithOp::Mod) return numberRemainder(a, b);
         // The one exponentiation algorithm, shared with `Math.pow`: C's pow
         // disagrees with the language at `pow(1, NaN)` and `pow(-1, inf)`.
         else if constexpr (Op == ArithOp::Pow) return rtExponentiate(a, b);

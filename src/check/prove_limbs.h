@@ -7,7 +7,7 @@
 
 #include "check/limb_world.h"
 
-// That the algorithms of runtime/limbs.h, by which BigInts are added,
+// That the algorithms of support/limbs.h, by which BigInts are added,
 // subtracted, multiplied and divided, answer what arithmetic says: each is run
 // over limbs that may be anything (limb_world.h), and what it leaves, read as
 // one number, is shown to be the sum, the difference, the product, or the
@@ -28,6 +28,7 @@ struct LimbAlgorithms {
     std::function<int(Integers&, ConstLimbArray, size_t, ConstLimbArray, size_t)> compare;
     std::function<size_t(Integers&, ConstLimbArray, size_t)> trimmed;
     std::function<void(Integers&, ConstLimbArray, size_t, ConstLimbArray, size_t, LimbArray)> add, subtract, multiply;
+    std::function<Integers::Limb(Integers&, LimbArray, size_t, const Integers::Limb&, const Integers::Limb&)> multiplyAdd;
     std::function<Integers::Limb(Integers&, LimbArray, Integers::Limb, ConstLimbArray, size_t)> subtractProduct;
     std::function<void(Integers&, LimbArray, ConstLimbArray, size_t)> addBack;
     std::function<Integers::Limb(Integers&, LimbArray, ConstLimbArray, size_t)> quotientDigit;
@@ -58,6 +59,7 @@ LimbProof proveTrimmed(const LimbAlgorithms& run, size_t most);
 LimbProof proveAdd(const LimbAlgorithms& run, size_t most);
 LimbProof proveSubtract(const LimbAlgorithms& run, size_t most);
 LimbProof proveMultiply(const LimbAlgorithms& run, size_t most);
+LimbProof proveMultiplyAdd(const LimbAlgorithms& run, size_t most);
 LimbProof proveSubtractProduct(const LimbAlgorithms& run, size_t most);
 LimbProof proveAddBack(const LimbAlgorithms& run, size_t most);
 // Given what is proven of those two.

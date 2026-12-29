@@ -62,7 +62,8 @@ const Accessors kAccessors[kCount] = {
 };
 
 // The data property becomes the accessor pair, in place (a dictionary entry
-// keeps its position and its attributes), and the holder takes a fresh shape.
+// keeps its position and its attributes): its table is frozen, so the holder takes
+// a copy of it and a fresh shape (shape_upkeep.h).
 void convert(size_t w) {
     Entry& e = t_entries[w];
     const Accessors& a = kAccessors[w];
@@ -72,7 +73,6 @@ void convert(size_t w) {
     Rooted<Value> setter{rtNativeFunction(a.set, 1, a.setName, 1)};
     ObjectHeader::defineAccessor(rtHeap(), rtArena(), holder, key, getter, setter,
                                  a.enumerable, /*configurable=*/false);
-    ObjectHeader::reshapeDictionary(holder);
     e.holder = holder.get();
     e.converted = true;
 }

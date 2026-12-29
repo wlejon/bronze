@@ -156,6 +156,8 @@ if(BRONZE_BUILD_TESTS)
         property_proof_tests.cpp
         element_proof_tests.cpp
         super_proof_tests.cpp
+        upkeep_proof_tests.cpp
+        conversion_proof_tests.cpp
         method_proof_tests.cpp
         to_primitive_proof_tests.cpp
         typed_array_tv_tests.cpp

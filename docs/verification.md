@@ -109,25 +109,34 @@ Taken as given:
 - What a conversion, a comparison of contents or an operation on BigInts answers. These proofs treat each as a function of its operands, the same one on both sides, so they show that the right one is asked at the right time. That its answer is right is the next section's.
 - `+ - * /` of two Numbers neither of which is a constant, which are the processor's; the text that two joined make; `**` of Numbers where the exact answer is no Number, which the standard leaves to the implementation. A processor makes no NaN but the canonical one, of either sign, and hands on those it is given.
 - That an exception raised in a call comes out at the landing pad its `invoke` names. The machine code's unwind tables say so; brass tests them, through compiled frames, the runtime's and a host's, in both directions (`test_exception_dispatch`, `test_exception_native_boundary`, `test_jit_unwind`).
-- Two strings of one text have one length and one hash, and are one string if both are interned; the first units of two strings order them where they differ, and their lengths where one string is a single unit; the sign and the limb count of a BigInt say how it stands to 0; BigInts longer than 4 limbs are ordered by the loop that orders the shorter ones; heap addresses are multiples of 8; no hole reaches an operator; the garbage collector moves nothing the roots do not follow.
+- Two strings of one text are one string if both are interned; the first units of two strings order them where they differ, and their lengths where one string is a single unit; the sign and the limb count of a BigInt say how it stands to 0; BigInts longer than 4 limbs are ordered by the loop that orders the shorter ones; heap addresses are multiples of 8; no hole reaches an operator; the garbage collector moves nothing the roots do not follow.
 - The transcription of the standard, the C++ compiler, and the machine code brass makes of the IR (which has proofs of its own).
 
 ## The Arithmetic of BigInts, and the Conversions
 
-**Proven.** `runtime/limbs.h` and `runtime/signed_limbs.h` hold the algorithms by which BigInts are added, subtracted, multiplied, divided, shifted and combined bit by bit, as templates over the world that supplies the limbs. The runtime runs them over machine words. `prove_limbs.h` runs the same source over integers known only by what each operation promises (`limb_world.h`: `addCarry(a, b, carry)` is a limb and a carry whose sum is `a + b + carry`), and shows for every value of every limb that what comes out, read as one number, is the sum, the difference, the product, the quotient and a remainder less than the divisor, `floor(a / 2^s)`, or the number whose two's complement the operator's bits make. Every way through an algorithm is taken: a question that what is known does not settle is answered each way, one run for each.
+**Proven.** `support/limbs.h` and `runtime/signed_limbs.h` hold the algorithms by which BigInts are added, subtracted, multiplied, divided, shifted and combined bit by bit, as templates over the world that supplies the limbs. The runtime runs them over machine words. `prove_limbs.h` runs the same source over integers known only by what each operation promises (`limb_world.h`: `addCarry(a, b, carry)` is a limb and a carry whose sum is `a + b + carry`), and shows for every value of every limb that what comes out, read as one number, is the sum, the difference, the product, the quotient and a remainder less than the divisor, `floor(a / 2^s)`, or the number whose two's complement the operator's bits make. Every way through an algorithm is taken: a question that what is known does not settle is answered each way, one run for each.
 
 - An equality holds where two polynomials in the limbs and B = 2^64 are the same. An inequality holds where its opposite cannot be true together with what is known (`integer_facts.h`): a sum of those facts, each times a whole number that is not negative, comes to a negative constant. The factors are searched for in floating point, and the sum is then worked out in integers, so a wrong guess proves nothing.
 - The sizes are up to 17 limbs (1,088 bits) for the magnitudes, and up to 5 for sums with a sign and shifts, 4 for the bitwise operators. A loop does the same for each limb, and longer numbers run the same loops.
 - Division is Knuth's, one digit proven apart from the loop that uses it. The remainders with ways of their own are proven too: by one limb, by Barrett's inverse for divisors of 2 to 4 limbs, and by 2^256 - c and 2^255 - c.
 - `limb_proof_tests.cpp` also gives the proofs wrong algorithms, which they refuse, and compares each operation of a machine word with digits of 16 bits worked out by hand.
 
-**Checked.** The rest is held to its definition, worked out exactly in integers by the arithmetic above, over every exponent and the patterns of bits where rounding, carrying and signs change (`runtime/conversion_tests.cpp`, `runtime/numeric_text_tests.cpp`):
+The conversions are proven in the same ways, each template run by the runtime and by a proof, with wrong versions of each refuted (`conversion_proof_tests.cpp`):
 
-- a Number's BigInt, a BigInt's nearest Number with ties to even, and how a BigInt stands to a Number;
-- the text of a BigInt in every radix, and back; which text is a number (proven, for text of any length), which Number it is, and that a Number's text has the fewest digits that read back as it, and of those the closest;
-- the signs of `*`, `/` and `%` of BigInts, `**` of BigInts, `BigInt.asIntN` and `BigInt.asUintN`;
-- `%` of Numbers, and `**` of Numbers in each case the standard names and where the power is a Number;
-- two strings equal, one before the other, and equal ones of one hash, whether they are held in bytes or in units of 16 bits.
+- **Numbers by their bits** (`support/number_bits.h`, `prove_numbers.h`), by the solver, for any mantissa and the exponents case by case. Proven are: the integer a Number is, or that it is none; ToInt32 of 2^52 and more; the Number nearest to an integer times a power of two, ties to even, down to the subnormal ones and up to Infinity; the digits of text in a radix that is a power of two; how a BigInt stands to a Number; `%`; and the cases of `**` that the standard names, with the sign of every other power.
+- **Powers, digits and wrapping of BigInts** (`runtime/bigint_steps.h`, `prove_bigint_steps.h`), by polynomials: `**` for exponents up to 40, text read in any radix up to 14 digits, text written in any radix up to 3 limbs of digits, `BigInt.asIntN` and `BigInt.asUintN`. That products, quotients and differences are right is what the proofs above show.
+- **Decimal digits** (`support/decimal_steps.h`, `prove_decimal.h`), also by polynomials. A decimal text and a Number's shortest digits are worked out from the first 128 bits of a power of ten. Proven is that the bounds this gives do enclose the exact value, that a comparison which the missing bits could turn is reported as undecided, and that the integer chosen to be printed reads back as the Number, that no integer with fewer digits does, and that none is closer. Where the bounds do not settle it, the same is worked out in whole numbers.
+- **Texts** (`runtime/text_units.h`, `prove_text.h`): whether two strings are equal, which is first by its units, and that equal ones have one hash, whichever of the two ways (bytes or 16-bit units) each is held in, for every two texts of up to 5 units each, and up to 17 for the hash. A longer text runs the same loops.
+
+Taken as given here: that the processor converts between integers and doubles, and multiplies and divides two doubles, as IEEE 754 says; and what surrounds the templates, which the checks below cover.
+
+**Checked.** Against the definition, worked out exactly in integers by the arithmetic above, over every exponent and the patterns of bits where rounding, carrying and signs change (`runtime/conversion_tests.cpp`, `runtime/numeric_text_tests.cpp`, `runtime/decimal_tests.cpp`):
+
+- every one of the 667 powers of ten the decimal conversions hold, to its last bit, and the unit that the Numbers of every exponent are printed in;
+- that the bounds and the whole numbers give the same digits and the same Number;
+- the conversions as a program sees them, from end to end;
+- the signs of `*`, `/` and `%` of BigInts;
+- `**` of Numbers where the power is a Number.
 
 A BigInt has at most 2^24 bits; what would be longer is a RangeError.
 
@@ -140,7 +149,7 @@ A BigInt has at most 2^24 bits; what would be longer is a RangeError.
 
 Taken as given, beyond what the operators' proofs are:
 
-- The upkeep of the caches: a shape that is no dictionary's, or is sealed or frozen, says the same for good, and a dictionary read through a cache says the same while an object is at it; an object made a prototype is marked, or is a dictionary; a change to a marked shape moves the epoch; a typed array or String wrapper made a prototype sets the flag that stops caching. Random programs that change chains between reads test this (`tests/oracle/cases/property_random_chains.js` is one of them).
+- The upkeep of the caches, which has a section of its own below; and that a typed array or String wrapper made a prototype sets the flag that stops caching. Random programs that change chains between reads test both (`tests/oracle/cases/property_random_chains.js` is one of them).
 - Chains of two links stand for longer ones in the first step: each link is the same code. A chain ends.
 - An Array's and a String's `length` is in its header, and is never an entry's; the typed arrays' latch says their prototypes are untouched.
 - What a getter entered directly does is what the runtime's call of it does.
@@ -199,12 +208,29 @@ Tested and not proven: the order itself and the split on a built-in's name (`tes
 
 Definitions (`{x: v}`, class fields, `Object.defineProperty`) have a path of their own, which is not proven.
 
+## The Upkeep of the Caches
+
+An entry of a cache names a shape and trusts what it says. `runtime/shape_upkeep.h` lists what is trusted and holds what an object goes through before it changes: before a name is added, removed, made an accessor or a value, or made read-only, before the object is sealed or frozen, gets another prototype or becomes one, and before a slot is overwritten. The runtime runs these templates over its heap (`upkeep_world.h`).
+
+`prove_shape_upkeep.h` proves by induction that what is trusted stays true. The objects and shapes are any for which it holds; one of them changes, through the same templates; then it holds again for any object, any shape and any name:
+
+- a node of the transition tree, and a sealed or frozen table, says the same for good;
+- a table named by a read's entry says the same to every object still at it;
+- while the epoch stands, a prototype says the same, and the functions in its slots are the same;
+- an entry for a store never names a prototype's shape;
+- while a table's generation stands, the names in it are where they were;
+- a table that is not shared has one object, and the shape of a prototype is marked.
+
+Sixteen wrong versions are refuted, each by the change it gets wrong.
+
+Taken as given: that each step does to the heap what its name says (copying a table, taking a fresh shape, marking), and that every place in the runtime that changes an object goes through these functions. `tests/oracle/cases/cache_upkeep.js` and `cache_upkeep_orders.js` change objects of every kind in many orders between reads, writes and calls whose caches are warm.
+
 The proofs run in `bronze_il_mir_tv_tests` (`-tc="operator proof*"`), with wrong versions of the operators and altered machine IR that must be refuted.
 
 ## Text Read as a Number
 
 ToNumber of a string, StringToBigInt and `parseFloat` read text through one finite state machine (`runtime/numeric_text.h`). `numeric_text_tests.cpp` writes out the standard's productions (StringNumericLiteral, StringIntegerLiteral, StrDecimalLiteral) and walks them beside the machine, over every pair of states the two reach and every UTF-16 unit. The three languages are therefore the standard's for text of every length, with no solver involved.
 
-What number a text is, is tested, not proven: each answer is checked in exact integer arithmetic to be the nearest Number, ties to even, over random texts, texts exactly between two Numbers and beside one, and the ends of the range. That covers decimals (a division of two exact doubles up to 15 digits, the C library's `strtod` past them), `0x`, `0o` and `0b` text, and `parseInt` in every radix. `parseInt` is exact in the radices where the standard allows an approximation too.
+What number a text is, is the subject of "The Arithmetic of BigInts, and the Conversions" above, and is checked from end to end as well: each answer is, in exact integer arithmetic, the nearest Number, ties to even, over random texts, texts exactly between two Numbers and beside one, and the ends of the range. That covers decimals (one operation on two exact doubles where the digits are at most 2^53 and the power of ten at most 22, `support/decimal.h`'s bounds or whole numbers past them), `0x`, `0o` and `0b` text, and `parseInt` in every radix. `parseInt` is exact in the radices where the standard allows an approximation too.
 
 The other way, the digits `String(x)` prints are checked the same way: they read back as `x`, no shorter ones do, and none of the same length are closer.

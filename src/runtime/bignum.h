@@ -188,6 +188,8 @@ public:
     // third answer IsLessThan has and `==` folds to false.
     static constexpr int kUnordered = 2;
     static int compareWithDouble(const BigNum& a, double d) noexcept;
+    // Of the BigInt of these limbs, the lowest first and the top one not 0.
+    static int compareWithDouble(const uint64_t* limbs, size_t count, bool negative, double d) noexcept;
 
     // 6.1.6.2's ℝ -> Number: round to nearest, ties to even, and an infinity
     // for a magnitude past the double range. What `Number(bigint)` is.
@@ -257,8 +259,9 @@ private:
     // floor(a / 2^bits).
     static BigNum shiftRightBits(const BigNum& a, uint64_t bits);
     static BigNum bitwise(limbs::BitOp op, const BigNum& a, const BigNum& b);
-    // What is left of `a` by 2^bits, at least 0.
-    static BigNum modPowerOfTwo(const BigNum& a, uint64_t bits);
+    // What is left of the magnitude of `a` by 2^bits.
+    static BigNum magnitudeBelow(const BigNum& a, uint64_t bits);
+    static BigNum powerOfTwo(uint64_t bits);
 
     bool negative_ = false;
     BigLimbs mag_;

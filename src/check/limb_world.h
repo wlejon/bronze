@@ -11,7 +11,7 @@
 #include "check/integer_facts.h"
 #include "runtime/signed_limbs.h"
 
-// The world of runtime/limbs.h over integers that are only partly known: a limb
+// The world of support/limbs.h over integers that are only partly known: a limb
 // is a polynomial, what an operation answers is a new unknown bound by what the
 // operation promises, and a question that what is known does not settle is
 // answered in every way there is, one run for each.

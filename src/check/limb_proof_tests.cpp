@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "check/prove_limbs.h"
-#include "runtime/limbs.h"
+#include "support/limbs.h"
 
 namespace {
 
@@ -42,6 +42,7 @@ TEST_CASE("limb proof: BigInt arithmetic is arithmetic") {
     shown("add", proveAdd(run, kMost));
     shown("subtract", proveSubtract(run, kMost));
     shown("multiply", proveMultiply(run, kMost));
+    shown("multiplyAdd", proveMultiplyAdd(run, kMost));
     shown("subtractProduct", proveSubtractProduct(run, kMost));
     shown("addBack", proveAddBack(run, kMost));
     shown("divideByLimb", proveDivideByLimb(run, kMost));

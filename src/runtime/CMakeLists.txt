@@ -266,6 +266,7 @@ bronze_add_module(runtime
         regex
     TEST_SOURCES
         conversion_tests.cpp
+        decimal_tests.cpp
         numeric_text_tests.cpp
         text_segments_tests.cpp
 )

@@ -25,31 +25,16 @@
 #include "runtime/slot_repr.h"
 #include "runtime/string.h"
 #include "runtime/value.h"
+#include "support/decimal.h"
 
 namespace bronze::runtime {
 
 namespace {
 
-// A number's whole text [p, end) as a double, false where it is not one.
-// libc++ reads floating point in from_chars from LLVM 20 on: the older one
-// Xcode ships resolves the call to its deleted bool overload, and there the
-// caller's strtod reads every number.
-bool decimalFromChars(const char* p, const char* end, double& d) {
-#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000
-    (void)p;
-    (void)end;
-    (void)d;
-    return false;
-#else
-    auto [ptr, ec] = std::from_chars(p, end, d);
-    return ec == std::errc{} && ptr == end;
-#endif
-}
-
 // Direct zero-AST streaming JSON parser over raw Latin-1 (`uint8_t`) or
 // UTF-16 (`uint16_t`) code units. Preserves exact RFC 8259 / ECMA-262 25.5.1
 // grammar and error handling while constructing Bronze JS values directly,
-// using fast integer / `std::from_chars` number parsing and a per-parse
+// using fast integer / decimal parsing and a per-parse
 // `(Shape*, keyHash) -> Shape*` transition cache to skip key allocations and
 // shape lookups on repeated JSON object schemas.
 template <typename CharT>
@@ -363,28 +348,16 @@ private:
             out = Value::fromDouble(d);
             return true;
         }
-        const size_t len = pos_ - start;
+        const size_t from = start + (neg ? 1 : 0), len = pos_ - from;
         double d = 0.0;
         if constexpr (sizeof(CharT) == 1) {
-            const char* p = reinterpret_cast<const char*>(data_ + start);
-            if (!decimalFromChars(p, p + len, d)) {
-                std::string tmp(p, len);
-                d = std::strtod(tmp.c_str(), nullptr);
-            }
+            d = decimalToNumber(reinterpret_cast<const char*>(data_ + from), len);
         } else {
-            char stackBuf[128] = {};
-            std::string heapBuf;
-            char* buf = stackBuf;
-            if (len >= sizeof(stackBuf)) {
-                heapBuf.resize(len);
-                buf = heapBuf.data();
-            }
-            for (size_t i = 0; i < len; ++i) buf[i] = static_cast<char>(data_[start + i]);
-            if (!decimalFromChars(buf, buf + len, d)) {
-                if (len < sizeof(stackBuf)) buf[len] = '\0';
-                d = std::strtod(len < sizeof(stackBuf) ? stackBuf : heapBuf.c_str(), nullptr);
-            }
+            std::string digits(len, '0');
+            for (size_t i = 0; i < len; ++i) digits[i] = static_cast<char>(data_[from + i]);
+            d = decimalToNumber(digits.data(), len);
         }
+        if (neg) d = -d;
         out = Value::fromDouble(d);
         return true;
     }

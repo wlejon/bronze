@@ -18,6 +18,7 @@
 // (20.1.2.4 raises, 28.1.3 returns false). `throwOnRefusal` chooses which of
 // the two a call is; the errors of the DECODE are raised by the decode.
 #include "runtime/builtin_object.h"
+#include "runtime/upkeep_world.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -241,7 +242,7 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
                         // object diverges into dictionary mode instead, the
                         // same escape `delete` takes.
                         Rooted<Value> keyRoot{name.toValue()};
-                        ObjectHeader::toDictionary(rtArena(), target);
+                        rtReadyTable(target.get().asObject<ObjectHeader>(), TableChange::Refuse);
                         entryOf(target.get(), PropertyKey::fromValue(keyRoot.get()))->writable = false;
                     }
                     return true;
@@ -346,11 +347,11 @@ static bool applyDecodedDescriptor(Rooted<Value>& target, PropertyKey name,
         if (existing != nullptr && hasValue) live->notePrototypeSlotOverwrite(slot);
         live->setSlot(slot, hasValue ? value.get() : keptValue.get());
     }
-    DictEntry* entry = entryOf(target.get(), liveKey());
     // A cached add of this name below here was one because nothing refused it.
-    if (entry->writable && !writable && target.get().asObject<ObjectHeader>()->shape->used_as_prototype) {
-        bumpProtoMutationEpoch();
+    if (!writable && entryOf(target.get(), liveKey())->writable) {
+        rtReadyTable(target.get().asObject<ObjectHeader>(), TableChange::Refuse);
     }
+    DictEntry* entry = entryOf(target.get(), liveKey());
     entry->writable = writable;
     entry->configurable = configurable;
     return true;

@@ -13,6 +13,7 @@
 // throw — which is why both are written over rooted operands and why the `==`
 // restart the spec spells as recursion is a loop over two root slots here.
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -50,6 +51,7 @@
 #include "runtime/symbol.h"
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
+#include "support/number_world.h"
 
 namespace bronze::runtime {
 namespace {
@@ -62,19 +64,12 @@ namespace {
 int32_t toInt32(double d) {
     // Below 2^63 in magnitude the truncation fits an int64_t, whose low 32
     // bits are the modulo-2^32 reduction: every double a program's integer
-    // arithmetic makes, without fmod.
+    // arithmetic makes.
     if (std::fabs(d) < 9223372036854775808.0) {
         return static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(d)));
     }
-    if (!std::isfinite(d)) return 0;
-    const double truncated = std::trunc(d);
-    // std::fmod keeps the sign of the dividend, so the residue is in
-    // (-2^32, 2^32); the cast to uint32_t is the modulo-2^32 reduction and
-    // the cast back is the signed reinterpretation. Going through uint32_t
-    // matters: a direct (int32_t) cast of an out-of-range double is UB.
-    const double residue = std::fmod(truncated, 4294967296.0);
-    return static_cast<int32_t>(static_cast<uint32_t>(
-        static_cast<int64_t>(residue < 0 ? residue + 4294967296.0 : residue)));
+    MachineNumbers w;
+    return static_cast<int32_t>(static_cast<uint32_t>(toInt32Far(w, std::bit_cast<uint64_t>(d))));
 }
 
 // The strings `typeof` can produce, made once and rooted for the life of the
@@ -158,11 +153,8 @@ struct OperatorWorld {
 }  // namespace
 
 double rtExponentiate(double base, double exponent) {
-    // ECMA-262 Number::exponentiate is not C's pow. std::pow(1, NaN) is 1
-    // and std::pow(-1, inf) is 1; the language says both are NaN, and a
-    // program that branches on `x ** y` being NaN can tell the difference.
-    if (std::isnan(exponent)) return std::numeric_limits<double>::quiet_NaN();
-    if (std::abs(base) == 1.0 && std::isinf(exponent)) {
+    MachineNumbers w;
+    if (powerIsNaN(w, std::bit_cast<uint64_t>(base), std::bit_cast<uint64_t>(exponent))) {
         return std::numeric_limits<double>::quiet_NaN();
     }
     // brass's pow, node's bits: the platform's differs from one platform to the

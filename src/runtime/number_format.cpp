@@ -1,32 +1,13 @@
 #include "runtime/number_format.h"
 
+#include "support/decimal.h"
+
 #include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 
 namespace bronze {
-
-void jsShortestDigits(double x, char* digits, int& count, int& exp10) {
-    // Shortest round-trip digits via scientific form: "d[.ddd...]e±EE".
-    char sci[40];
-    auto res = std::to_chars(sci, sci + sizeof(sci), x, std::chars_format::scientific);
-    int k = 0;
-    const char* p = sci;
-    if (*p == '-') ++p;
-    digits[k++] = *p++;
-    if (*p == '.') {
-        ++p;
-        while (*p != 'e') digits[k++] = *p++;
-    }
-    ++p;  // 'e'
-    const bool expNeg = (*p == '-');
-    if (*p == '+' || *p == '-') ++p;
-    int e = 0;
-    while (p < res.ptr) e = e * 10 + (*p++ - '0');
-    count = k;
-    exp10 = expNeg ? -e : e;
-}
 
 size_t formatJsNumber(double x, char* out) {
     if (std::isnan(x)) {
@@ -61,7 +42,7 @@ size_t formatJsNumber(double x, char* out) {
     char digits[20];
     int k = 0;
     int exp10 = 0;
-    jsShortestDigits(x, digits, k, exp10);
+    shortestDigits(x, digits, k, exp10);
 
     // ECMA-262 Number::toString: s = digits (k of them), n = exp10 + 1,
     // value = s * 10^(n-k).

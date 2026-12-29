@@ -4,18 +4,13 @@
 // live here with them.
 
 #include <algorithm>
-#include <cerrno>
 #include <charconv>
 #include <cstdlib>
 #include <string>
-#include <clocale>
-#include <locale.h>
-#if defined(__APPLE__) || defined(__FreeBSD__)
-#include <xlocale.h>
-#endif
 
 #include "parse/parser.h"
 #include "regex/regex.h"
+#include "support/decimal.h"
 #include "support/power_radix.h"
 
 namespace bronze {
@@ -400,34 +395,19 @@ bool Parser::decodeNumericLiteral(std::string_view raw, Span span, double& out) 
         return true;
     }
 
-    // Decimal: the separators are the only thing between this text and
-    // something `from_chars` reads. A leading `.` is normalized because the
-    // literal `.5` is a DecimalLiteral and `from_chars` is not required to
-    // accept one.
+    // Decimal: the separators are the only thing between this text and one
+    // `decimalToNumber` reads.
     std::string text;
-    text.reserve(raw.size() + 1);
-    if (raw[0] == '.') text.push_back('0');
+    text.reserve(raw.size());
     for (char c : raw) {
         if (c != '_') text.push_back(c);
     }
 
-    double value = 0;
-    char* endptr = nullptr;
-    errno = 0;
-#if defined(_WIN32)
-    static _locale_t c_loc = _create_locale(LC_ALL, "C");
-    value = _strtod_l(text.c_str(), &endptr, c_loc);
-#elif defined(__APPLE__)
-    value = strtod_l(text.c_str(), &endptr, NULL);
-#else
-    static locale_t c_loc = newlocale(LC_ALL_MASK, "C", nullptr);
-    value = strtod_l(text.c_str(), &endptr, c_loc);
-#endif
-    if (endptr != text.c_str() + text.size()) {
+    if (text.empty() || (text.back() != '.' && (text.back() < '0' || text.back() > '9'))) {
         diags_.error(span, "malformed numeric literal '" + std::string(raw) + "'");
         return false;
     }
-    out = value;
+    out = decimalToNumber(text.data(), text.size());
     return true;
 }
 

@@ -6,6 +6,7 @@
 // object.cpp's.
 
 #include "runtime/dictionary.h"
+#include "runtime/upkeep_world.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -160,7 +161,7 @@ DictEntry* Dictionary::findLatin1(const char* bytes, uint32_t length, uint32_t h
             if (bytesEqual(s->latin1Data(), bytes, length)) return &e;
             continue;
         }
-        // A two-byte spelling of a one-byte key (string.cpp hashWide).
+        // A two-byte spelling of a one-byte key (text_units.h).
         const uint16_t* u = s->utf16Data();
         uint32_t k = 0;
         while (k < length && u[k] == static_cast<unsigned char>(bytes[k])) ++k;
@@ -435,6 +436,7 @@ void ObjectHeader::detachCachedDictShape(ObjectHeader* obj) {
 }
 
 bool ObjectHeader::deleteProperty(NonMovingArena& arena, PropertyKey name) {
+    (void)arena;
     if (!shape) return true;
     if (runtime::rtMaybeGlobalObjectShape(shape)) runtime::rtNoteGlobalObjectWrite(this, name);
     if (shape->isDictionary()) {
@@ -449,13 +451,14 @@ bool ObjectHeader::deleteProperty(NonMovingArena& arena, PropertyKey name) {
             return true;
         }
         if (!e->configurable) return false;
-        if (shape->used_as_prototype) bumpProtoMutationEpoch();
+        // The table stays the one `e` is in: a sealed one has no property that
+        // can go.
+        runtime::rtReadyTable(this, runtime::TableChange::Remove);
         const uint32_t slot = e->slot;
         const bool accessor = e->accessor;
         shape->dict->removeEntry(e);
         setSlot(slot, Value::fromUndefined());
         if (accessor) setSlot(slot + 1, Value::fromUndefined());
-        if (shape->dict->was_read_cached) detachCachedDictShape(this);
         return true;
     }
     PropertyInfo info;
@@ -470,25 +473,14 @@ bool ObjectHeader::deleteProperty(NonMovingArena& arena, PropertyKey name) {
     // line is retired rather than merely qualified.
     if (!info.configurable) return false;
 
-    // If deleting a property from an object used as a prototype, any inline
-    // cache that resolved through or to this object must be invalidated.
-    if (shape->used_as_prototype) bumpProtoMutationEpoch();
-
-    ObjectHeader* live = this;
-    if (!shape->isDictionary()) {
-        // Nothing below allocates on the heap, so the root is a formality —
-        // but toDictionary takes one because the object it edits must be
-        // reachable if that ever changes.
-        Rooted<Value> self{Value::fromObject(this)};
+    {
         runtime::ShapeLeaveReason why(ShapeLeave::Delete);
-        toDictionary(arena, self);
-        live = self.get().asObject<ObjectHeader>();
+        runtime::rtReadyTable(this, runtime::TableChange::Remove);
     }
-    const bool removed = live->shape->dict->remove(name);
+    const bool removed = shape->dict->remove(name);
     if (removed) {
-        live->setSlot(info.slot, Value::fromUndefined());
-        if (info.accessor) live->setSlot(info.slot + 1, Value::fromUndefined());
-        if (live->shape->dict->was_read_cached) detachCachedDictShape(live);
+        setSlot(info.slot, Value::fromUndefined());
+        if (info.accessor) setSlot(info.slot + 1, Value::fromUndefined());
     }
     return removed;
 }
@@ -526,6 +518,18 @@ PropertyKey ObjectHeader::dictKeyToStore(Heap& heap, NonMovingArena& arena, Prop
     return PropertyKey::forString(copy);
 }
 
+// An index on a prototype is one an array's hole may find.
+static void noteTableKeyAdded(const ObjectHeader* obj, PropertyKey stored) {
+    if (obj->shape->used_as_prototype && keyCouldBeArrayIndex(stored)) {
+        const uint64_t objBits = Value::fromObject(const_cast<ObjectHeader*>(obj)).rawBits();
+        if (objBits == runtime::rtArrayPrototypeObjectIfBuilt().rawBits() ||
+            objBits == runtime::rtObjectPrototypeIfBuilt().rawBits()) {
+            tripBareArrayIndexHazard("index key added to an intrinsic");
+        }
+    }
+    noteKeyAddedToPrototype(obj->shape->used_as_prototype, stored);
+}
+
 ObjectHeader* ObjectHeader::dictDefine(Heap& heap, NonMovingArena& arena, Rooted<Value>& self,
                                        PropertyKey name, bool enumerable, bool accessor,
                                        uint32_t& out_slot, bool configurable) {
@@ -534,11 +538,10 @@ ObjectHeader* ObjectHeader::dictDefine(Heap& heap, NonMovingArena& arena, Rooted
     if (!obj->shape || !obj->shape->isDictionary()) {
         fatal("internal: a dictionary definition on an object that is not in dictionary mode");
     }
-    if (obj->shape->dict->shared) {
-        reshapeDictionary(self);
-        obj = self.get().asObject<ObjectHeader>();
-        name = nameRoot.get();
-    }
+    const DictEntry* const there = obj->shape->dict->find(name);
+    runtime::rtReadyTable(obj, !there                        ? runtime::TableChange::Add
+                               : there->accessor != accessor ? runtime::TableChange::Move
+                                                             : runtime::TableChange::Attributes);
     Dictionary& d = *obj->shape->dict;
 
     if (DictEntry* existing = d.find(name)) {
@@ -554,41 +557,18 @@ ObjectHeader* ObjectHeader::dictDefine(Heap& heap, NonMovingArena& arena, Rooted
         if (!existing->accessor) d.freeSlots.push_back(existing->slot);
         existing->accessor = accessor;
         existing->slot = d.allocateSlots(accessor ? 2u : 1u);
-        d.retireAnswers();
         out_slot = existing->slot;
-        bumpProtoMutationEpoch();
-        if (d.was_read_cached) detachCachedDictShape(obj);
     } else {
         // The key the entry keeps (dictKeyToStore): never a young string,
         // which the next minor collection would move under it. Storing may
         // allocate, so the object is re-read from its root afterwards; the
         // table itself is off the heap and does not move.
-        if (d.was_read_cached) detachCachedDictShape(obj);
         PropertyKey stored = dictKeyToStore(heap, arena, name);
         obj = self.get().asObject<ObjectHeader>();
         Dictionary& liveDict = *obj->shape->dict;
         out_slot = liveDict.allocateSlots(accessor ? 2u : 1u);
         liveDict.add(stored, out_slot, enumerable, accessor, /*writable=*/true, configurable);
-        // A depth > 0 entry can never be walking THROUGH this object — a
-        // dictionary anywhere on the path is what `cachedProtoHolder` refuses
-        // — and a negative entry never speaks for a chain with one on it
-        // (`chainIsCacheable`). The bump is therefore owed only where the
-        // transition path owes it: an object that is somebody's prototype.
-        // It used to be unconditional, which was harmless while only a delete
-        // put an object here; a MAP filled by the key lands here too now, and
-        // an epoch bump per insert would retire every proto-hit cache in the
-        // program once per `cache[id] = v`.
-        if (obj->shape->used_as_prototype) {
-            bumpProtoMutationEpoch();
-            if (keyCouldBeArrayIndex(stored)) {
-                const uint64_t objBits = Value::fromObject(obj).rawBits();
-                if (objBits == runtime::rtArrayPrototypeObjectIfBuilt().rawBits() ||
-                    objBits == runtime::rtObjectPrototypeIfBuilt().rawBits()) {
-                    tripBareArrayIndexHazard("index key added to an intrinsic");
-                }
-            }
-        }
-        noteKeyAddedToPrototype(obj->shape->used_as_prototype, stored);
+        noteTableKeyAdded(obj, stored);
     }
 
     const uint32_t needed = d.nextSlot;
@@ -610,21 +590,11 @@ ObjectHeader* ObjectHeader::dictAddAbsent(Heap& heap, NonMovingArena& arena, Roo
     if (!obj->shape || !obj->shape->isDictionary()) {
         fatal("internal: a dictionary insert on an object that is not in dictionary mode");
     }
-    if (obj->shape->dict->was_read_cached) detachCachedDictShape(obj);
+    runtime::rtReadyTable(obj, runtime::TableChange::Add);
     Dictionary& d = *obj->shape->dict;
     out_slot = d.allocateSlots(1u);
     d.add(stored, out_slot, enumerable, /*accessor=*/false, writable, configurable);
-    if (obj->shape->used_as_prototype) {
-        bumpProtoMutationEpoch();
-        if (keyCouldBeArrayIndex(stored)) {
-            const uint64_t objBits = Value::fromObject(obj).rawBits();
-            if (objBits == runtime::rtArrayPrototypeObjectIfBuilt().rawBits() ||
-                objBits == runtime::rtObjectPrototypeIfBuilt().rawBits()) {
-                tripBareArrayIndexHazard("index key added to an intrinsic");
-            }
-        }
-    }
-    noteKeyAddedToPrototype(obj->shape->used_as_prototype, stored);
+    noteTableKeyAdded(obj, stored);
     return ensureSlots(heap, self, d.nextSlot);
 }
 

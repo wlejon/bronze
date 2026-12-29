@@ -32,6 +32,7 @@
 #include "runtime/locale_hooks.h"
 #include "runtime/native_fast.h"
 #include "runtime/number_format.h"
+#include "support/decimal.h"
 #include "runtime/rt_builtins.h"
 #include "runtime/rt_convert.h"
 #include "runtime/rt_property.h"
@@ -178,7 +179,7 @@ uint64_t numberToExponential(uint64_t, uint64_t thisBits, uint32_t argc, const u
         char digits[24];
         int count = 0;
         int exp10 = 0;
-        jsShortestDigits(x, digits, count, exp10);
+        shortestDigits(x, digits, count, exp10);
         m.assign(digits, static_cast<size_t>(count));
         e = exp10;
         f = count - 1;

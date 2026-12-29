@@ -48,6 +48,7 @@
 #include "runtime/string.h"
 #include "runtime/tls_block.h"
 #include "runtime/value.h"
+#include "runtime/upkeep_world.h"
 
 namespace bronze::runtime {
 
@@ -151,8 +152,7 @@ BRONZE_NOINLINE bool rtIdKeyedWriteAddString(Value objVal, StringHeader* s, bool
     if (askChainString(obj->shape, s, isIndex, holder, inherited) == ChainAnswer::Unknown) {
         return false;
     }
-    // A named read may have cached that the key is absent.
-    if (d.was_read_cached) ObjectHeader::detachCachedDictShape(obj);
+    rtReadyTable(obj, TableChange::Add);
     Heap& heap = rtHeap();
     Rooted<Value> self{objVal};
     Rooted<Value> valRoot{val};
@@ -177,7 +177,7 @@ BRONZE_NOINLINE bool rtIdKeyedWriteLargeInt(Value objVal, uint32_t n, Value val)
         return true;
     }
     if (!d.extensible || rtTls()->array_index_hazard != 0) return false;
-    if (d.was_read_cached) ObjectHeader::detachCachedDictShape(obj);
+    rtReadyTable(obj, TableChange::Add);
     Heap& heap = rtHeap();
     Rooted<Value> self{objVal};
     Rooted<Value> valRoot{val};
@@ -202,11 +202,11 @@ BRONZE_NOINLINE bool rtIdKeyedDeleteLargeInt(ObjectHeader* obj, uint32_t n) {
     if (!e->configurable) return false;
     const uint32_t slot = e->slot;
     const bool accessor = e->accessor;
+    // A sealed table has no entry that can go, so `e` stays where it is.
+    rtReadyTable(obj, TableChange::Remove);
     d.removeEntry(e);
     obj->rawSetSlot(slot, Value::fromUndefined());
     if (accessor) obj->rawSetSlot(slot + 1, Value::fromUndefined());
-    // A named read may have cached the slot, which the next key added takes.
-    if (d.was_read_cached) ObjectHeader::detachCachedDictShape(obj);
     return true;
 }
 
@@ -267,11 +267,11 @@ bool rtIdKeyedDelete(Value objVal, Value key) {
     if (!e->configurable) return false;
     const uint32_t slot = e->slot;
     const bool accessor = e->accessor;
+    // A sealed table has no entry that can go, so `e` stays where it is.
+    rtReadyTable(obj, TableChange::Remove);
     d.removeEntry(e);
     obj->rawSetSlot(slot, Value::fromUndefined());
     if (accessor) obj->rawSetSlot(slot + 1, Value::fromUndefined());
-    // A named read may have cached the slot, which the next key added takes.
-    if (d.was_read_cached) ObjectHeader::detachCachedDictShape(obj);
     return true;
 }
 

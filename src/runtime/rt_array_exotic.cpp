@@ -50,6 +50,7 @@
 #include "runtime/shape_leave.h"
 #include "runtime/string.h"
 #include "runtime/value.h"
+#include "runtime/upkeep_world.h"
 
 namespace bronze::runtime {
 
@@ -134,8 +135,9 @@ bool rtArrayExoticDelete(Value arr, uint32_t index) {
     if (!e->configurable) return false;
     const uint32_t slot = e->slot;
     const bool accessor = e->accessor;
-    d->removeEntry(e);
     ObjectHeader* obj = arr.asObject<ArrayHeader>()->object();
+    rtReadyTable(obj, TableChange::Remove);
+    d->removeEntry(e);
     obj->setSlot(slot, Value::fromUndefined());
     if (accessor) obj->setSlot(slot + 1, Value::fromUndefined());
     return true;

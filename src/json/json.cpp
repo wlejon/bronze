@@ -1,4 +1,5 @@
 #include "json/json.h"
+#include "support/decimal.h"
 
 #include <charconv>
 #include <cstdlib>
@@ -298,7 +299,7 @@ private:
     // optional fraction with at least one digit, an optional exponent with at
     // least one digit. Every one of those "at least one" clauses is a place
     // JavaScript is more permissive, so each is checked rather than left to
-    // strtod, which would happily accept `1.` and `.5`.
+    // `decimalToNumber`, which reads `1.` and `.5` too.
     ValuePtr parseNumber() {
         const size_t start = pos_;
         if (peek() == u'-') ++pos_;
@@ -334,15 +335,16 @@ private:
         }
 
         // The grammar above admits only ASCII, so narrowing the accepted span
-        // loses nothing — and the VALUE is then ordinary strtod, because
-        // 25.5.1 defines it as MV of the StrNumericLiteral, which is the same
-        // correctly-rounded decimal-to-double conversion.
+        // loses nothing, and the value is that of a literal of the language
+        // (25.5.1), negated after a `-`.
+        const bool negative = text_[start] == u'-';
         std::string ascii;
         ascii.reserve(pos_ - start);
-        for (size_t i = start; i < pos_; ++i) ascii.push_back(static_cast<char>(text_[i]));
+        for (size_t i = start + (negative ? 1 : 0); i < pos_; ++i) ascii.push_back(static_cast<char>(text_[i]));
         auto v = std::make_unique<Value>();
         v->kind = Value::Kind::Number;
-        v->number = std::strtod(ascii.c_str(), nullptr);
+        v->number = decimalToNumber(ascii.data(), ascii.size());
+        if (negative) v->number = -v->number;
         return v;
     }
 };

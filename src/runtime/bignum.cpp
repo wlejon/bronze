@@ -1,5 +1,7 @@
 #include "runtime/bignum.h"
+#include "runtime/bigint_steps.h"
 #include "runtime/signed_limbs.h"
+#include "support/number_world.h"
 
 #include <algorithm>
 #include <bit>
@@ -30,8 +32,8 @@ int digitValue(char c) noexcept {
 
 // magnitude = magnitude * multiplier + addend, in place.
 void mulAddSmall(BigLimbs& mag, uint64_t multiplier, uint64_t addend) {
-    uint64_t carry = addend;
-    for (uint64_t& limb : mag) limb = Machine::mulAdd(limb, multiplier, carry, 0, carry);
+    Machine w;
+    const uint64_t carry = limbs::multiplyAdd(w, mag.data(), mag.size(), multiplier, addend);
     if (carry) mag.push_back(carry);
 }
 
@@ -60,6 +62,32 @@ RadixChunk radixChunk(int radix) noexcept {
     }
     return chunk;
 }
+
+// What bigint_steps.h runs over here.
+struct BigIntSteps {
+    using Integer = BigLimbs;
+    using Small = uint64_t;
+    static Integer nothing() { return {}; }
+    static Small noSmall() noexcept { return 0; }
+    static bool isZero(const Integer& a) noexcept { return a.empty(); }
+    static bool isNothing(Small s) noexcept { return s == 0; }
+    static Small quotient(Integer& a, Small d) { return divModSmall(a, d); }
+    static void timesPlus(Integer& a, Small m, Small s) { mulAddSmall(a, m, s); }
+    static Small smallTimes(Small s, Small r, Small d) noexcept { return s * r + d; }
+    static Small smallRest(Small& s, Small r) noexcept {
+        const Small rest = s % r;
+        s /= r;
+        return rest;
+    }
+};
+
+struct SignedSteps {
+    using Integer = BigNum;
+    static bool isZero(const BigNum& a) noexcept { return a.isZero(); }
+    static bool isLess(const BigNum& a, const BigNum& b) noexcept { return BigNum::compare(a, b) < 0; }
+    static BigNum product(const BigNum& a, const BigNum& b) { return BigNum::mul(a, b); }
+    static BigNum difference(const BigNum& a, const BigNum& b) { return BigNum::sub(a, b); }
+};
 
 }  // namespace
 
@@ -96,27 +124,16 @@ BigNum BigNum::fromLimbs(const uint64_t* data, size_t count, bool negative) {
 }
 
 bool BigNum::fromDoubleExact(double d, BigNum& out) {
-    if (!std::isfinite(d)) return false;
-    if (d != std::trunc(d)) return false;
-    const bool negative = std::signbit(d) && d != 0.0;
-    double magnitude = std::fabs(d);
+    MachineNumbers w;
+    const uint64_t bits = std::bit_cast<uint64_t>(d), magnitude = bits & ~kNumberSign;
+    if (magnitude >= kNumberInfinity) return false;
     out = BigNum();
-    if (magnitude == 0.0) return true;
-    // d = mantissa * 2^exponent with the mantissa an exact 53-bit integer, so
-    // the value is a shift of a uint64 and no digit is ever approximated.
-    int exponent = 0;
-    const double fraction = std::frexp(magnitude, &exponent);
-    const uint64_t mantissa = static_cast<uint64_t>(std::ldexp(fraction, 53));
-    const int shift = exponent - 53;
-    out = fromUint64(mantissa);
-    if (shift > 0) {
-        out.mag_ = shiftLeftBits(out.mag_, static_cast<uint64_t>(shift));
-    } else if (shift < 0) {
-        // `d` is an integer, so what is shifted out is 0.
-        out = shiftRightBits(out, static_cast<uint64_t>(-shift));
-    }
-    out.negative_ = negative;
-    out.trim();
+    if (magnitude == 0) return true;
+    // The value is a shift of a uint64, and no digit is ever approximated.
+    const WholeNumber<MachineNumbers> n = wholeOf(w, magnitude);
+    if (!n.whole) return false;
+    out.mag_ = shiftLeftBits(fromUint64(n.mantissa).mag_, static_cast<uint64_t>(n.shift));
+    out.negative_ = (bits & kNumberSign) != 0;
     return true;
 }
 
@@ -257,14 +274,8 @@ BigNum BigNum::pow(const BigNum& base, const BigNum& exponent, BigNumError& err)
         return out;
     }
 
-    BigNum result = fromUint64(1);
-    BigNum square = base;
-    while (e > 0) {
-        if (e & 1ULL) result = mul(result, square);
-        e >>= 1;
-        if (e > 0) square = mul(square, square);
-    }
-    return result;
+    SignedSteps w;
+    return wholePower(w, base, e);
 }
 
 BigLimbs BigNum::shiftLeftBits(const BigLimbs& a, uint64_t bits) {
@@ -334,17 +345,20 @@ BigNum BigNum::bitXor(const BigNum& a, const BigNum& b) { return bitwise(limbs::
 
 BigNum BigNum::bitNot(const BigNum& a) { return sub(fromInt64(-1), a); }
 
-BigNum BigNum::modPowerOfTwo(const BigNum& a, uint64_t bits) {
+BigNum BigNum::magnitudeBelow(const BigNum& a, uint64_t bits) {
     BigNum low;
     const size_t limbs = static_cast<size_t>((bits + 63) / 64);
     low.mag_ = a.mag_;
     if (limbs < low.mag_.size()) low.mag_.resize(limbs);
     if (bits % 64 != 0 && low.mag_.size() == limbs) low.mag_.back() &= (uint64_t{1} << (bits % 64)) - 1;
     low.trim();
-    if (!a.negative_ || low.isZero()) return low;
-    BigNum whole;
-    whole.mag_ = shiftLeftBits(fromUint64(1).mag_, bits);
-    return sub(whole, low);
+    return low;
+}
+
+BigNum BigNum::powerOfTwo(uint64_t bits) {
+    BigNum power;
+    power.mag_ = shiftLeftBits(fromUint64(1).mag_, bits);
+    return power;
 }
 
 BigNum BigNum::asUintN(uint64_t bits, const BigNum& a, BigNumError& err) {
@@ -356,17 +370,17 @@ BigNum BigNum::asUintN(uint64_t bits, const BigNum& a, BigNumError& err) {
         err = BigNumError::TooLarge;
         return BigNum();
     }
-    return modPowerOfTwo(a, bits);
+    SignedSteps w;
+    return wrapUnsigned(w, a.negative_, magnitudeBelow(a, bits), powerOfTwo(bits));
 }
 
 BigNum BigNum::asIntN(uint64_t bits, const BigNum& a) {
     if (a.bitLength() < bits) return a;
-    // At 2^(bits - 1) and above the answer is 2^bits less.
-    BigNum low = modPowerOfTwo(a, bits);
-    if (bits == 0 || low.bitLength() < bits) return low;
-    BigNum whole;
-    whole.mag_ = shiftLeftBits(fromUint64(1).mag_, bits);
-    return sub(low, whole);
+    if (bits == 0) return BigNum();
+    SignedSteps w;
+    bool below = false;
+    const BigNum wrapped = wrapSigned(w, a.negative_, magnitudeBelow(a, bits), powerOfTwo(bits - 1), powerOfTwo(bits), below);
+    return below ? negate(wrapped) : wrapped;
 }
 
 bool BigNum::magnitudeToUint64(uint64_t& out) const noexcept {
@@ -376,60 +390,33 @@ bool BigNum::magnitudeToUint64(uint64_t& out) const noexcept {
 }
 
 int BigNum::compareWithDouble(const BigNum& a, double d) noexcept {
-    if (std::isnan(d)) return kUnordered;
-    if (std::isinf(d)) return d > 0 ? -1 : 1;
-    // The sign decides whenever the two differ, and it decides BEFORE any
-    // magnitude is built — which is also what makes `0n == -0` true, since
-    // both sides then have sign 0.
-    const int aSign = a.sign();
-    const int dSign = d > 0 ? 1 : (d < 0 ? -1 : 0);
-    if (aSign != dSign) return aSign < dSign ? -1 : 1;
-    if (aSign == 0) return 0;
+    return compareWithDouble(a.mag_.data(), a.mag_.size(), a.negative_, d);
+}
 
-    // Same sign, so the answer is the magnitude comparison with the sign
-    // applied. The double's integer part is exact and its fraction is the tie
-    // break: equal integer parts with a nonzero fraction means the double is
-    // the larger magnitude.
-    const double magnitude = std::fabs(d);
-    double integral = 0.0;
-    const double fraction = std::modf(magnitude, &integral);
-    BigNum truncated;
-    if (!fromDoubleExact(integral, truncated)) return kUnordered;
-    int order = compareMagnitude(a.mag_, truncated.mag_);
-    if (order == 0 && fraction != 0.0) order = -1;
-    return aSign < 0 ? -order : order;
+int BigNum::compareWithDouble(const uint64_t* limbs, size_t count, bool negative, double d) noexcept {
+    MachineNumbers w;
+    return orderWithNumber(w, static_cast<uint32_t>(count), count ? limbs[0] : 0, negative, std::bit_cast<uint64_t>(d), [&] {
+        BigNum number;
+        fromDoubleExact(std::fabs(d), number);
+        return compareMagnitude(fromLimbs(limbs, count, false).mag_, number.mag_);
+    });
 }
 
 double BigNum::toDouble() const noexcept {
     if (mag_.empty()) return 0.0;
-    const uint64_t bits = bitLength();
-    double magnitude = 0.0;
-    if (bits <= 53) {
-        uint64_t value = 0;
-        magnitudeToUint64(value);
-        magnitude = static_cast<double>(value);
-    } else {
-        // Round to nearest, ties to even, over the exact bits: take the top 54,
-        // let the 54th be the round bit, and let any bit below it be sticky.
-        const uint64_t drop = bits - 54;
-        BigNum magnitudeOnly = *this;
-        magnitudeOnly.negative_ = false;
-        const BigNum top = shiftRightBits(magnitudeOnly, drop);
-        uint64_t value = top.mag_[0];
-        const bool sticky = compareMagnitude(shiftLeftBits(top.mag_, drop), mag_) != 0;
-        const bool roundBit = (value & 1ULL) != 0;
-        value >>= 1;
-        int exponent = static_cast<int>(bits) - 53;
-        if (roundBit && (sticky || (value & 1ULL) != 0)) {
-            ++value;
-            if (value == (1ULL << 53)) {
-                value >>= 1;
-                ++exponent;
-            }
-        }
-        magnitude = std::ldexp(static_cast<double>(value), exponent);
+    // The top 64 bits, and whether anything is below them.
+    const uint64_t bits = bitLength(), drop = bits > 64 ? bits - 64 : 0;
+    uint64_t top = mag_[0];
+    bool more = false;
+    if (drop > 0) {
+        BigNum magnitude = *this;
+        magnitude.negative_ = false;
+        magnitude = shiftRightBits(magnitude, drop);
+        top = magnitude.mag_[0];
+        more = compareMagnitude(shiftLeftBits(magnitude.mag_, drop), mag_) != 0;
     }
-    return negative_ ? -magnitude : magnitude;
+    const double nearest = nearestDouble(top, more, static_cast<int64_t>(drop));
+    return negative_ ? -nearest : nearest;
 }
 
 bool BigNum::parse(std::string_view digits, int radix, bool allowSign, BigNum& out) {
@@ -442,25 +429,13 @@ bool BigNum::parse(std::string_view digits, int radix, bool allowSign, BigNum& o
         ++at;
     }
     if (at >= digits.size()) return false;
-    BigLimbs mag;
-    const RadixChunk chunk = radixChunk(radix);
-    uint64_t pending = 0;
-    uint32_t pendingDigits = 0;
-    uint64_t pendingScale = 1;
-    for (; at < digits.size(); ++at) {
-        const int value = digitValue(digits[at]);
+    for (size_t i = at; i < digits.size(); ++i) {
+        const int value = digitValue(digits[i]);
         if (value < 0 || value >= radix) return false;
-        pending = pending * static_cast<uint64_t>(radix) + static_cast<uint64_t>(value);
-        pendingScale *= static_cast<uint64_t>(radix);
-        if (++pendingDigits == chunk.digits) {
-            mulAddSmall(mag, chunk.power, pending);
-            pending = 0;
-            pendingDigits = 0;
-            pendingScale = 1;
-        }
     }
-    if (pendingDigits != 0) mulAddSmall(mag, pendingScale, pending);
-    out.mag_ = std::move(mag);
+    BigIntSteps w;
+    out.mag_ = readDigits(w, [&](size_t i) { return static_cast<uint64_t>(digitValue(digits[at + i])); },
+                          digits.size() - at, static_cast<uint64_t>(radix), radixChunk(radix).digits);
     out.negative_ = negative;
     out.trim();
     return true;
@@ -471,20 +446,10 @@ std::string BigNum::toString(int radix) const {
     if (mag_.empty()) return "0";
     static const char kDigits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
     const RadixChunk chunk = radixChunk(radix);
-    BigLimbs work = mag_;
     std::string reversed;
-    while (!work.empty()) {
-        uint64_t remainder = divModSmall(work, chunk.power);
-        const bool last = work.empty();
-        for (uint32_t i = 0; i < chunk.digits; ++i) {
-            reversed.push_back(kDigits[remainder % static_cast<uint64_t>(radix)]);
-            remainder /= static_cast<uint64_t>(radix);
-            // The final chunk stops as soon as it runs out of value, so the
-            // number has no leading zeros; every earlier chunk emits all of its
-            // digits, because an interior zero is significant.
-            if (last && remainder == 0) break;
-        }
-    }
+    BigIntSteps w;
+    writeDigits(w, mag_, static_cast<uint64_t>(radix), chunk.power, chunk.digits,
+                [&](uint64_t digit) { reversed.push_back(kDigits[digit]); });
     std::string out;
     if (negative_) out.push_back('-');
     out.append(reversed.rbegin(), reversed.rend());

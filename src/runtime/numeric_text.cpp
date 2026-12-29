@@ -1,15 +1,10 @@
 #include "runtime/numeric_text.h"
 
-#include <clocale>
-#include <cstdlib>
 #include <limits>
-#include <locale.h>
 #include <string>
-#if defined(__APPLE__)
-#include <xlocale.h>
-#endif
 
 #include "runtime/bignum.h"
+#include "support/decimal.h"
 #include "support/power_radix.h"
 
 namespace bronze::runtime {
@@ -34,17 +29,14 @@ std::string narrow(const Unit* text, size_t begin, size_t end) {
     return s;
 }
 
-// A StrDecimalLiteral of digits, whatever the program's locale is.
-double decimalValue(const std::string& s) {
-#if defined(_WIN32)
-    static const _locale_t c = _create_locale(LC_ALL, "C");
-    return _strtod_l(s.c_str(), nullptr, c);
-#elif defined(__APPLE__)
-    return strtod_l(s.c_str(), nullptr, nullptr);
-#else
-    static const locale_t c = newlocale(LC_ALL_MASK, "C", nullptr);
-    return strtod_l(s.c_str(), nullptr, c);
-#endif
+template <class Unit>
+double unsignedDecimal(const Unit* text, size_t begin, size_t end) {
+    if constexpr (sizeof(Unit) == 1) {
+        return decimalToNumber(reinterpret_cast<const char*>(text + begin), end - begin);
+    } else {
+        const std::string digits = narrow(text, begin, end);
+        return decimalToNumber(digits.data(), digits.size());
+    }
 }
 
 // The StrDecimalLiteral [r.begin, end).
@@ -53,7 +45,7 @@ double decimalValue(const Unit* text, const NumericScan& r, size_t end) {
     const bool negative = text[r.begin] == '-';
     const size_t first = r.begin + (negative || text[r.begin] == '+' ? 1 : 0);
     if (text[first] == 'I') return negative ? -kInfinity : kInfinity;
-    const double v = decimalValue(narrow(text, first, end));
+    const double v = unsignedDecimal(text, first, end);
     return negative ? -v : v;
 }
 
@@ -123,7 +115,7 @@ double integerPrefixValue(const Unit* text, size_t length, int32_t radix) {
         if ((base & (base - 1)) == 0) {
             value = powerRadixValue(text, begin, i, bitsOfRadix(base));
         } else if (base == 10) {
-            value = decimalValue(narrow(text, begin, i));
+            value = unsignedDecimal(text, begin, i);
         } else {
             BigNum n;
             BigNum::parse(narrow(text, begin, i), radix, /*allowSign=*/false, n);

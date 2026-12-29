@@ -1,5 +1,6 @@
 #include "runtime/spread_plain.h"
 #include "runtime/shape.h"
+#include "runtime/upkeep_world.h"
 
 #include <algorithm>
 #include <atomic>
@@ -98,25 +99,17 @@ static std::vector<Shape*> chainOf(Shape* shape) {
     return chain;
 }
 
-void Shape::markObjectAsPrototype(NonMovingArena& arena, ObjectHeader* obj) {
-    Shape* protoShape = obj ? obj->shape : nullptr;
-    if (!protoShape || protoShape->used_as_prototype) return;
+void Shape::markObjectAsPrototype(NonMovingArena& /*arena*/, ObjectHeader* obj) {
+    if (!obj || !obj->shape || obj->shape->used_as_prototype) return;
     // From here every add to the object trips the hazard itself, so what it
     // holds already is what has to be asked about now.
     noteObjectBecomingPrototype(obj);
-    // A dictionary shape is already private to the object, and no set-site
-    // entry is ever filled with one: marking it in place is the private copy.
-    // Not so the shape that sealed or frozen objects of one layout share, which
-    // a set site may have cached (sealedWriteCacheable): the object leaves it.
-    if (protoShape->isDictionary()) {
-        if (protoShape->dict->shared) {
-            Rooted<Value> self{Value::fromObject(obj)};
-            ObjectHeader::reshapeDictionary(self);
-        }
-        obj->shape->used_as_prototype = true;
-        return;
-    }
+    runtime::HeapUpkeep world{obj};
+    runtime::becomePrototype(world);
+}
 
+void Shape::moveToMarkedNodes(NonMovingArena& arena, ObjectHeader* obj) {
+    Shape* const protoShape = obj->shape;
     const std::vector<Shape*> chain = chainOf(protoShape);
     if (!chain.empty()) {
         // The same root, so the prototype, any brand a root carries (a Date's)

@@ -32,6 +32,7 @@
 #include "runtime/string.h"
 #include "runtime/symbol.h"
 #include "runtime/value.h"
+#include "support/decimal.h"
 
 namespace bronze::runtime {
 
@@ -100,7 +101,8 @@ double numericPrefix(const std::string& text, bool integer) {
     size_t i = text.find_first_not_of(" \t\r\n\v\f");
     if (i == std::string::npos) return std::nan("");
     std::string digits;
-    if (text[i] == '-' || text[i] == '+') digits.push_back(text[i++]);
+    const bool negative = text[i] == '-';
+    if (text[i] == '-' || text[i] == '+') ++i;
     const auto takeDigits = [&] {
         const size_t from = i;
         while (i < text.size() && text[i] >= '0' && text[i] <= '9') digits.push_back(text[i++]);
@@ -119,7 +121,9 @@ double numericPrefix(const std::string& text, bool integer) {
             if (!takeDigits()) digits = mantissa;
         }
     }
-    return any ? std::strtod(digits.c_str(), nullptr) : std::nan("");
+    if (!any) return std::nan("");
+    const double value = decimalToNumber(digits.data(), digits.size());
+    return negative ? -value : value;
 }
 
 }  // namespace

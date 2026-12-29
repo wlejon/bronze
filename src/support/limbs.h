@@ -197,6 +197,14 @@ void subtract(W& w, const typename W::Limb* a, size_t an, const typename W::Limb
     for (size_t i = bn; i < an; ++i) out[i] = w.subBorrow(a[i], w.of(0), borrow);
 }
 
+// a = a * m + s, and the limb that goes past its top.
+template <class W>
+typename W::Limb multiplyAdd(W& w, typename W::Limb* a, size_t n, const typename W::Limb& m, const typename W::Limb& s) {
+    typename W::Limb carry = s;
+    for (size_t i = 0; i < n; ++i) a[i] = w.mulAdd(a[i], m, carry, w.of(0), carry);
+    return carry;
+}
+
 // out[0..an + bn) = a * b, where neither is empty. `out` is neither.
 template <class W>
 void multiply(W& w, const typename W::Limb* a, size_t an, const typename W::Limb* b, size_t bn,

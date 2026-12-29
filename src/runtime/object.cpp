@@ -1,6 +1,7 @@
 #include "runtime/object.h"
 #include "runtime/intrinsic_additions.h"
 #include "runtime/tls_block.h"
+#include "runtime/upkeep_world.h"
 
 #include "runtime/accessor.h"
 #include "runtime/exception.h"
@@ -360,19 +361,16 @@ bool ObjectHeader::chainIsCacheable(bool allowStableReceiverDict) const noexcept
 }
 
 void ObjectHeader::notePrototypeSlotOverwrite(uint32_t slot) const noexcept {
-    if (!shape || !shape->used_as_prototype) return;
-    const Value old = getSlot(slot);
-    if (old.isObject() && old.asObject<HeapObjectHeader>()->flags == HeapKind::Function) {
-        bumpProtoMutationEpoch();
-    }
+    if (!shape) return;
+    runtime::HeapUpkeep world{const_cast<ObjectHeader*>(this)};
+    runtime::readyOverwrite(world, slot);
 }
 
-void ObjectHeader::setPrototype(NonMovingArena& arena, Rooted<Value>& self, Shape* newRoot) {
+void ObjectHeader::setPrototype(NonMovingArena& /*arena*/, Rooted<Value>& self, Shape* newRoot) {
     // The most direct form of "the chain an entry was filled against is not
     // the chain any more". Dictionary mode below already makes every walk
     // crossing this object miss; the bump says so in the mechanism that owns
     // the question rather than leaving it to a side effect.
-    bumpProtoMutationEpoch();
     const uint64_t selfBits = self.get().rawBits();
     if (selfBits == runtime::rtArrayPrototypeObjectIfBuilt().rawBits() ||
         selfBits == runtime::rtObjectPrototypeIfBuilt().rawBits()) {
@@ -380,11 +378,8 @@ void ObjectHeader::setPrototype(NonMovingArena& arena, Rooted<Value>& self, Shap
     }
     {
         runtime::ShapeLeaveReason why(ShapeLeave::SetPrototype);
-        toDictionary(arena, self);
-    }
-    if (auto* live = self.get().asObject<ObjectHeader>(); live->shape && live->shape->dict &&
-                                                          live->shape->dict->was_read_cached) {
-        detachCachedDictShape(live);
+        runtime::HeapUpkeep world{self.get().asObject<ObjectHeader>()};
+        runtime::readyPrototypeChange(world);
     }
     // Only the root of a transition tree carries a prototype, and a dictionary
     // shape belongs to exactly one object — so repointing its root moves this
@@ -637,7 +632,7 @@ struct SetWorld : runtime::NamedWriteWorld {
     [[noreturn]] void tooDeep() const { runtime::rtThrowTypeError("prototype chain too deep (a cycle?)"); }
 
     Done addAs(Object, Shape next, uint32_t slot) {
-        noteAdd(start->shape, next);
+        noteAdd(start, next);
         noteHarvestBirth(next, val.get(), true);
         Rooted<Value> self{Value::fromObject(start)};
         ObjectHeader* live = ObjectHeader::ensureSlots(heap, self, slot + 1);
@@ -660,12 +655,10 @@ private:
     // untouched: those entries have to miss. One load and a not-taken branch
     // for every other add, which keeps `new Point(x, y)` in a loop from
     // retiring the whole program's prototype caches.
-    static void noteAdd(Shape before, Shape next) {
-        if (before->used_as_prototype) {
-            bumpProtoMutationEpoch();
-            runtime::rtNoteGlobalShapeChange(before);
-        }
-        runtime::noteShapeLeave(before, next, ShapeLeave::Add);
+    static void noteAdd(ObjectHeader* object, Shape next) {
+        runtime::HeapUpkeep world{object};
+        runtime::readyNodeAdd(world);
+        runtime::noteShapeLeave(object->shape, next, ShapeLeave::Add);
     }
 };
 
@@ -698,15 +691,11 @@ ObjectHeader* SetWorld::add(Object) {
     if (shape->isDictionary()) {
         live = ObjectHeader::dictAddAbsent(heap, arena, self, name, enumerable, writable, configurable, new_slot);
     } else {
-        if (shape->used_as_prototype) {
-            bumpProtoMutationEpoch();
-            runtime::rtNoteGlobalShapeChange(shape);
-        }
         Shape next = shape->addProperty(arena, heap, key, new_slot, enumerable, /*is_accessor=*/false, writable,
                                         configurable,
                                         desiredSlotRepr(name, val.get(), enumerable, /*accessor=*/false, writable,
                                                         configurable));
-        runtime::noteShapeLeave(shape, next, ShapeLeave::Add);
+        noteAdd(self.get().asObject<ObjectHeader>(), next);
         noteHarvestBirth(next, val.get(), enumerable && writable && configurable);
         live = ObjectHeader::ensureSlots(heap, self, new_slot + 1);
         live->shape = next;

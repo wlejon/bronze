@@ -38,6 +38,7 @@
 #include "runtime/value.h"
 #include "runtime/wasm_hooks.h"
 #include "runtime/weak_ref.h"
+#include "support/number_world.h"
 #include "runtime/eval_scope.h"
 #include "runtime/with_scope.h"
 
@@ -341,7 +342,7 @@ extern "C" void bronze_register_key_manifest(const uint8_t* data, uint32_t* key_
 }
 
 extern "C" double bronze_f64_mod(double a, double b) {
-    return std::fmod(a, b);
+    return numberRemainder(a, b);
 }
 
 }  // namespace bronze::runtime

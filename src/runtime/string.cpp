@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include "runtime/text_units.h"
+
 namespace bronze {
 
 namespace {
@@ -278,155 +280,113 @@ uint16_t StringHeader::charCodeAt(uint32_t index) const noexcept {
     }
 }
 
-bool StringHeader::equals(const StringHeader& other) const noexcept {
-    if (this == &other) {
-        return true;
+namespace {
+
+// What runtime/text_units.h runs over here: units in memory.
+struct StringUnits {
+    struct Text {
+        const unsigned char* bytes;  // none for a string of 16-bit units
+        const uint16_t* units;
+        uint32_t count;
+        const StringHeader* string;
+    };
+    using Unit = uint16_t;
+    using Word = uint64_t;
+
+    static BRONZE_ALWAYS_INLINE Text of(const StringHeader& s) noexcept {
+        const bool narrow = s.isLatin1();
+        return {narrow ? reinterpret_cast<const unsigned char*>(s.latin1Data()) : nullptr,
+                narrow ? nullptr : s.utf16Data(), s.length, &s};
     }
-    if (length != other.length) {
-        return false;
+
+    static bool sameObject(const Text& a, const Text& b) noexcept { return a.string == b.string; }
+    static uint32_t length(const Text& t) noexcept { return t.count; }
+    static bool narrow(const Text& t) noexcept { return t.bytes != nullptr; }
+    static Unit unit(const Text& t, uint32_t i) noexcept { return t.bytes ? t.bytes[i] : t.units[i]; }
+    static bool sameUnit(Unit u, Unit v) noexcept { return u == v; }
+    static bool unitBefore(Unit u, Unit v) noexcept { return u < v; }
+    static Unit unitOr(Unit u, Unit v) noexcept { return static_cast<Unit>(u | v); }
+    static Unit noUnit() noexcept { return 0; }
+    static bool fitsByte(Unit u) noexcept { return u < 0x100; }
+    static bool sameStorage(const Text& a, const Text& b) noexcept {
+        return a.bytes ? std::memcmp(a.bytes, b.bytes, a.count) == 0
+                       : std::memcmp(a.units, b.units, a.count * sizeof(uint16_t)) == 0;
     }
-    if ((flags & kHasHashFlag) != 0 && (other.flags & kHasHashFlag) != 0 &&
-        (flags & 0xFFFFFFFCU) != (other.flags & 0xFFFFFFFCU)) {
-        return false;
+    static bool hashKnown(const Text& t) noexcept { return (t.string->flags & StringHeader::kHasHashFlag) != 0; }
+    static uint32_t knownHash(const Text& t) noexcept { return t.string->flags & 0xFFFFFFFCU; }
+    static bool sameHash(uint32_t g, uint32_t h) noexcept { return g == h; }
+
+    static Word seed(uint32_t perWord, uint32_t length) noexcept {
+        return (perWord == 8 ? 0x243F6A8885A308D3ULL : 0x13198A2E03707344ULL) ^ length;
     }
-    if (isLatin1() && other.isLatin1()) {
-        return std::memcmp(latin1Data(), other.latin1Data(), length) == 0;
+    static BRONZE_ALWAYS_INLINE Word step(Word h, Word word) noexcept {
+        h = (h ^ word) * 0x9E3779B97F4A7C15ULL;
+        return h ^ (h >> 29);
     }
-    if (isUTF16() && other.isUTF16()) {
-        return std::memcmp(utf16Data(), other.utf16Data(), length * sizeof(uint16_t)) == 0;
-    }
-    for (uint32_t i = 0; i < length; ++i) {
-        if (charCodeAt(i) != other.charCodeAt(i)) {
-            return false;
+    // The low two bits of the cached word are the flags, so the hash a table
+    // masks comes from the well-mixed top half.
+    static uint32_t top(Word h) noexcept { return static_cast<uint32_t>(h >> 32) & 0xFFFFFFFCU; }
+    static Word noWord() noexcept { return 0; }
+    static Word withUnit(Word word, Unit u, uint32_t up) noexcept { return word | static_cast<Word>(u) << up; }
+    // A key built by concatenation is hashed once per string object, so a long
+    // cache key pays this every time it is rebuilt: eight bytes a load, and
+    // what is left in up to three.
+    static BRONZE_ALWAYS_INLINE Word bytesWord(const Text& t, uint32_t at, uint32_t n) noexcept {
+        const unsigned char* from = t.bytes + at;
+        Word word = 0;
+        if (n == 8) {
+            std::memcpy(&word, from, 8);  // a load, for a length known here
+            return word;
         }
+        if constexpr (std::endian::native != std::endian::little) {
+            std::memcpy(&word, from, n);
+            return word;
+        }
+        uint32_t taken = 0;
+        if (n >= 4) {
+            uint32_t four;
+            std::memcpy(&four, from, 4);
+            word = four;
+            taken = 4;
+        }
+        if (n - taken >= 2) {
+            uint16_t two;
+            std::memcpy(&two, from + taken, 2);
+            word |= static_cast<Word>(two) << (8 * taken);
+            taken += 2;
+        }
+        if (taken < n) word |= static_cast<Word>(from[taken]) << (8 * taken);
+        return word;
     }
-    return true;
+};
+
+}  // namespace
+
+bool StringHeader::equals(const StringHeader& other) const noexcept {
+    StringUnits w;
+    return runtime::sameText(w, StringUnits::of(*this), StringUnits::of(other));
 }
 
 bool StringHeader::lessThan(const StringHeader& other) const noexcept {
-    // charCodeAt on both sides rather than a memcmp on the latin1 pair: a
-    // latin1 byte at or above 0x80 is a code unit above 0x7F, and `char` is
-    // signed on this target, so memcmp would order "é" below "a".
-    const uint32_t shared = length < other.length ? length : other.length;
-    for (uint32_t i = 0; i < shared; ++i) {
-        const uint16_t a = charCodeAt(i);
-        const uint16_t b = other.charCodeAt(i);
-        if (a != b) return a < b;
-    }
-    // 7.2.13 step 3: a prefix is less than what extends it, and equal strings
-    // are not less than each other — which is what makes `<=` differ from `<`.
-    return length < other.length;
+    StringUnits w;
+    return runtime::textBefore(w, StringUnits::of(*this), StringUnits::of(other));
 }
-
-namespace {
-
-// One step of the content hash: a word of the string folded into the state.
-inline uint64_t hashStep(uint64_t h, uint64_t word) noexcept {
-    h = (h ^ word) * 0x9E3779B97F4A7C15ULL;
-    return h ^ (h >> 29);
-}
-
-// The hash of a string whose every unit fits a byte, eight units a step. A
-// key built by concatenation is hashed once per string object, so a long
-// cache key pays this every time it is rebuilt; a unit at a time was most of
-// such a lookup.
-uint64_t hashNarrow(const uint8_t* bytes, uint32_t length) noexcept {
-    uint64_t h = 0x243F6A8885A308D3ULL ^ length;
-    while (length >= 8) {
-        uint64_t word;
-        std::memcpy(&word, bytes, 8);
-        h = hashStep(h, word);
-        bytes += 8;
-        length -= 8;
-    }
-    if (length != 0) {
-        uint64_t word = 0;
-        if constexpr (std::endian::native == std::endian::little) {
-            if (length >= 4) {
-                uint32_t lo = 0;
-                std::memcpy(&lo, bytes, 4);
-                word = lo;
-                bytes += 4;
-                length -= 4;
-                uint32_t hi = 0;
-                if (length >= 2) {
-                    uint16_t h16 = 0;
-                    std::memcpy(&h16, bytes, 2);
-                    hi = h16;
-                    if (length == 3) hi |= static_cast<uint32_t>(bytes[2]) << 16;
-                } else if (length == 1) {
-                    hi = bytes[0];
-                }
-                word |= static_cast<uint64_t>(hi) << 32;
-            } else if (length >= 2) {
-                uint16_t lo16 = 0;
-                std::memcpy(&lo16, bytes, 2);
-                word = lo16;
-                if (length == 3) word |= static_cast<uint64_t>(bytes[2]) << 16;
-            } else {
-                word = bytes[0];
-            }
-        } else {
-            std::memcpy(&word, bytes, length);
-        }
-        h = hashStep(h, word);
-    }
-    return h;
-}
-
-// A two-byte string hashes as the one-byte string of the same content would
-// when it could have been one, so the two spellings of one key are one key;
-// a string with a wider unit equals no one-byte string and hashes its units
-// as they lie.
-uint64_t hashWide(const uint16_t* units, uint32_t length) noexcept {
-    uint16_t any = 0;
-    for (uint32_t i = 0; i < length; ++i) any |= units[i];
-    if (any < 0x100) {
-        uint64_t h = 0x243F6A8885A308D3ULL ^ length;
-        uint32_t i = 0;
-        while (i < length) {
-            uint64_t word = 0;
-            const uint32_t take = length - i < 8 ? length - i : 8;
-            for (uint32_t k = 0; k < take; ++k) word |= static_cast<uint64_t>(units[i + k]) << (8 * k);
-            h = hashStep(h, word);
-            i += take;
-        }
-        return h;
-    }
-    uint64_t h = 0x13198A2E03707344ULL ^ length;
-    uint32_t i = 0;
-    while (i < length) {
-        uint64_t word = 0;
-        const uint32_t take = length - i < 4 ? length - i : 4;
-        for (uint32_t k = 0; k < take; ++k) word |= static_cast<uint64_t>(units[i + k]) << (16 * k);
-        h = hashStep(h, word);
-        i += take;
-    }
-    return h;
-}
-
-}  // namespace
 
 uint32_t StringHeader::computeHash() const noexcept {
     if ((flags & kHasHashFlag) != 0) {
         return flags & 0xFFFFFFFCU;
     }
-
-    const uint64_t wide = isLatin1()
-                              ? hashNarrow(reinterpret_cast<const uint8_t*>(latin1Data()), length)
-                              : hashWide(utf16Data(), length);
-    // The low two bits of the cached word are the flags, so the hash a table
-    // masks comes from the well-mixed top half.
-    const auto h = static_cast<uint32_t>(wide >> 32);
-
-    uint32_t cached_hash = h & 0xFFFFFFFCU;
+    StringUnits w;
+    const uint32_t cached_hash = runtime::textHash(w, StringUnits::of(*this));
     flags = cached_hash | kHasHashFlag | (flags & kUTF16Flag);
     return cached_hash;
 }
 
 uint32_t StringHeader::hashLatin1(const char* bytes, uint32_t length) noexcept {
-    const uint64_t wide = hashNarrow(reinterpret_cast<const uint8_t*>(bytes), length);
-    return static_cast<uint32_t>(wide >> 32) & 0xFFFFFFFCU;
+    StringUnits w;
+    // `bytes` may be null for none.
+    const auto* from = reinterpret_cast<const unsigned char*>(length ? bytes : "");
+    return runtime::textHash(w, StringUnits::Text{from, nullptr, length, nullptr});
 }
 
 static void copyUnitsInto(StringHeader* dst, uint32_t at, const StringHeader* src);

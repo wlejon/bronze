@@ -12,6 +12,7 @@ LimbAlgorithms LimbAlgorithms::runtime() {
     run.add = [](auto& w, auto... a) { l::add(w, a...); };
     run.subtract = [](auto& w, auto... a) { l::subtract(w, a...); };
     run.multiply = [](auto& w, auto... a) { l::multiply(w, a...); };
+    run.multiplyAdd = [](auto& w, auto... a) { return l::multiplyAdd(w, a...); };
     run.subtractProduct = [](auto& w, auto... a) { return l::subtractProduct(w, a...); };
     run.addBack = [](auto& w, auto... a) { l::addBack(w, a...); };
     run.quotientDigit = [](auto& w, auto... a) { return l::quotientDigit(w, a...); };
@@ -107,6 +108,20 @@ LimbProof proveMultiply(const LimbAlgorithms& run, size_t most) {
                     w.claimEqual(w.value(out, 0, an + bn), w.value(a, 0, an) * w.value(b, 0, bn), "the product");
                 });
             }
+        }
+    });
+}
+
+LimbProof proveMultiplyAdd(const LimbAlgorithms& run, size_t most) {
+    return prove([&](LimbProof& proof) {
+        for (size_t n = 0; n <= most; ++n) {
+            theCase(proof, std::to_string(n) + " limbs", [&](Integers& w) {
+                Limbs a = w.number(n);
+                const Limbs by = w.number(2);
+                const Poly answer = w.value(a, 0, n) * by[0].p + by[1].p;
+                const Limb top = run.multiplyAdd(w, a.data(), n, by[0], by[1]);
+                w.claimEqual(w.value(a, 0, n) + top.p * w.power(n), answer, "the product and the sum");
+            });
         }
     });
 }

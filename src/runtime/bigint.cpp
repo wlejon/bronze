@@ -263,26 +263,8 @@ bool rtStringToBigInt(std::string_view text, BigNum& out) {
 }
 
 int rtCompareBigIntWithNumber(Value bigintVal, double number) noexcept {
-    if (std::isnan(number)) return BigNum::kUnordered;
-    if (std::isinf(number)) return number > 0.0 ? -1 : 1;
     const auto* big = bigintVal.asBigInt<BigIntHeader>();
-    const uint32_t n = big->limbCount;
-    if (n == 0) return number == 0.0 ? 0 : (number > 0.0 ? -1 : 1);
-    if (number == 0.0) return big->negative ? -1 : 1;
-    const bool neg = big->negative != 0;
-    if (neg != (number < 0.0)) return neg ? -1 : 1;
-    const double absNum = std::abs(number);
-    constexpr double kTwoPow64 = 18446744073709551616.0;
-    if (absNum < kTwoPow64) {
-        if (n >= 2) return neg ? -1 : 1;
-        const uint64_t limb = big->limbs()[0];
-        const uint64_t trunc = static_cast<uint64_t>(absNum);
-        int order = 0;
-        if (limb != trunc) order = limb < trunc ? -1 : 1;
-        else if (absNum > static_cast<double>(trunc)) order = -1;
-        return neg ? -order : order;
-    }
-    return BigNum::compareWithDouble(rtBigIntValue(bigintVal), number);
+    return BigNum::compareWithDouble(big->limbs(), big->limbCount, big->negative != 0, number);
 }
 
 namespace {

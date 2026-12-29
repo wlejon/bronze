@@ -35,7 +35,12 @@ bronze_add_module(check
         prove_property_read.cpp
         prove_property_write.cpp
         prove_property_write_mir.cpp
+        prove_shape_upkeep.cpp
         prove_super_mir.cpp
+        prove_text.cpp
+        prove_numbers.cpp
+        prove_bigint_steps.cpp
+        prove_decimal.cpp
         prove_method_mir.cpp
         question_form.cpp
         integer_facts.cpp

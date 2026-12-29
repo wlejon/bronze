@@ -3,6 +3,7 @@
 // object.cpp's property path, which is the only thing that knows a receiver.
 
 #include "runtime/accessor.h"
+#include "runtime/upkeep_world.h"
 
 #include <string>
 
@@ -120,10 +121,8 @@ void ObjectHeader::defineAccessor(Heap& heap, NonMovingArena& arena, Rooted<Valu
         // An add on a shape-chain object, exactly like `setProp`'s: if this
         // object is somebody's prototype, the pair just defined shadows what
         // every depth > 0 entry below it points at.
-        if (obj->shape->used_as_prototype) {
-            bumpProtoMutationEpoch();
-            runtime::rtNoteGlobalShapeChange(obj->shape);
-        }
+        runtime::HeapUpkeep world{obj};
+        runtime::readyNodeAdd(world);
         Shape* next = obj->shape->addProperty(arena, heap, key, slot, enumerable,
                                               /*is_accessor=*/true, /*is_writable=*/true,
                                               configurable);

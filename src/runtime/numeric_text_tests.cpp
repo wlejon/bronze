@@ -22,6 +22,7 @@
 
 #include "runtime/bignum.h"
 #include "runtime/number_format.h"
+#include "support/decimal.h"
 #include "support/power_radix.h"
 
 using namespace bronze::runtime;
@@ -420,7 +421,7 @@ TEST_CASE("numeric text: a Number's digits are the fewest that read back as it, 
         char digits[32];
         int count = 0;
         int exp10 = 0;
-        bronze::jsShortestDigits(x, digits, count, exp10);
+        bronze::shortestDigits(x, digits, count, exp10);
         BigNum s;
         BigNum::parse(std::string(digits, static_cast<size_t>(count)), 10, false, s);
         const int64_t e = int64_t{exp10} - count + 1;

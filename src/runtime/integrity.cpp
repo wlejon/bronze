@@ -39,6 +39,7 @@
 #include "runtime/typed_array.h"
 #include "runtime/value.h"
 #include "runtime/shape_leave.h"
+#include "runtime/upkeep_world.h"
 
 namespace bronze::runtime {
 
@@ -242,8 +243,9 @@ uint64_t setIntegrity(Value receiver, IntegrityLevel want, const char* operation
             obj->shape->dict->level == IntegrityLevel::Frozen) {
             return receiver.rawBits();
         }
+        HeapUpkeep upkeep{obj};
         if (receiver.asObject<HeapObjectHeader>()->flags == BRONZE_ABI_OBJ_FLAGS_PLAIN &&
-            obj->shape != nullptr && !obj->shape->isDictionary() && !obj->shape->used_as_prototype &&
+            obj->shape != nullptr && maySealShared(upkeep) &&
             !rtMaybeGlobalObjectShape(obj->shape)) {
             Shape* prev = obj->shape;
             Shape* shared = rtSharedFrozenShape(rtArena(), prev);
@@ -260,8 +262,9 @@ uint64_t setIntegrity(Value receiver, IntegrityLevel want, const char* operation
              obj->shape->dict->level == IntegrityLevel::Frozen)) {
             return receiver.rawBits();
         }
+        HeapUpkeep upkeep{obj};
         if (receiver.asObject<HeapObjectHeader>()->flags == BRONZE_ABI_OBJ_FLAGS_PLAIN &&
-            obj->shape != nullptr && !obj->shape->isDictionary() && !obj->shape->used_as_prototype &&
+            obj->shape != nullptr && maySealShared(upkeep) &&
             !rtMaybeGlobalObjectShape(obj->shape)) {
             Shape* prev = obj->shape;
             Shape* shared = rtSharedSealedShape(rtArena(), prev);
@@ -274,10 +277,9 @@ uint64_t setIntegrity(Value receiver, IntegrityLevel want, const char* operation
     Rooted<Value> self{receiver};
     ObjectHeader* owner = integrityTableOwner(self, target);
     if (!owner) return Value::fromUndefined().rawBits();
-    if (owner->shape->dict->shared) {
-        ObjectHeader::reshapeDictionary(self);
-        owner = self.get().asObject<ObjectHeader>();
-    }
+    // Frozen, its names are read-only from here on, which a cached add of one
+    // of them to an object below was not made knowing.
+    rtReadyTable(owner, want == IntegrityLevel::Frozen ? TableChange::Refuse : TableChange::Attributes);
     Dictionary& d = *owner->shape->dict;
     // `preventExtensions` is [[PreventExtensions]] alone: 7.3.14's steps 4 and
     // 5 belong to `seal` and `freeze`, and running them here would take
@@ -285,9 +287,6 @@ uint64_t setIntegrity(Value receiver, IntegrityLevel want, const char* operation
     // difference `cases/object_prototype_statics` pins by deleting one
     // afterwards.
     if (want != IntegrityLevel::Open) stampEntries(d, want == IntegrityLevel::Frozen);
-    // Its names are read-only from here on, which a cached add of one of them to
-    // an object below was not made knowing.
-    if (want == IntegrityLevel::Frozen && owner->shape->used_as_prototype) bumpProtoMutationEpoch();
     // A frozen or sealed dictionary is read-cacheable (Shape::readCacheable):
     // inline caches, the element cache and the for-in cache may name its shape
     // and keep its keys by address from here on, for as long as they like. So
@@ -441,7 +440,7 @@ bool rtArrayLengthWritable(Value arrVal) {
 
 void rtArrayFixLength(Rooted<Value>& arr) {
     ObjectHeader::toDictionary(rtArena(), arr);
-    if (arr.get().asObject<ObjectHeader>()->shape->dict->shared) ObjectHeader::reshapeDictionary(arr);
+    rtReadyTable(arr.get().asObject<ObjectHeader>(), TableChange::Attributes);
     arr.get().asObject<ObjectHeader>()->shape->dict->array_length_fixed = true;
 }
 
@@ -523,7 +522,8 @@ uint64_t rtObjectSeal(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
                      obj->shape->dict->level == IntegrityLevel::Frozen)) {
                     return recv.rawBits();
                 }
-                if (!obj->shape->isDictionary() && !obj->shape->used_as_prototype &&
+                HeapUpkeep upkeep{obj};
+                if (maySealShared(upkeep) &&
                     !rtMaybeGlobalObjectShape(obj->shape)) {
                     rtIntrinsicAdditionsClose(recv);
                     Shape* prev = obj->shape;
