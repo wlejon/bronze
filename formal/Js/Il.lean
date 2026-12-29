@@ -43,8 +43,8 @@ structure Block where
 
 structure Func where
   this : Bool := false    -- whether its first parameter is what it is called on
-  params : Nat
-  values : Nat            -- how many values it has; the parameters are the first
+  params : List Nat       -- the values that are its parameters
+  values : Nat            -- how many values it has
   blocks : Array Block
   deriving Inhabited
 
@@ -143,7 +143,7 @@ def machine : Machine V (I V) where
 def start (args : List V) : I V where
   ctl := .run 0
   block := 0
-  vals := setAll (List.replicate f.values (lit .undef)) (List.range f.params) ((List.range f.params).map fun i => args.getD i (lit .undef))
+  vals := setAll (List.replicate f.values (lit .undef)) f.params ((List.range f.params.length).map fun i => args.getD i (lit .undef))
   exc := lit .undef
 
 /-- What a call of the function gives its parameters -/

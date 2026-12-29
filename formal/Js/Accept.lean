@@ -49,7 +49,7 @@ def beginning (f : Fn) (il : Il.Func) : Conf where
   b := ⟨Il.start il (Il.passed il (.sym f.params.length) ((List.range f.params.length).map .sym)), []⟩
 
 def accept (f : Fn) (il : Il.Func) (tab : Array Conf) (policy : Policy) (fuel : Nat) : Bool :=
-  il.params = (if il.this then f.params.length + 1 else f.params.length) &&
+  il.params.length = (if il.this then f.params.length + 1 else f.params.length) &&
   (match tab[0]? with
     | some e => e.covers ((Array.range (f.params.length + 1)).map .sym) (beginning f il)
     | none => false) &&
@@ -78,7 +78,7 @@ theorem store_nil (ρ : Valuation) (recs : Array Rec) : StoreOk ρ [] recs :=
   ⟨(fun _ m => nomatch m), (fun _ m => nomatch m)⟩
 
 /-- A compiled function takes no more arguments than it has parameters for. -/
-theorem start_given (il : Il.Func) (n : Nat) (p : il.params = if il.this then n + 1 else n) (this : Value) (args : List Value) :
+theorem start_given (il : Il.Func) (n : Nat) (p : il.params.length = if il.this then n + 1 else n) (this : Value) (args : List Value) :
     Il.start il (Il.passed il this (given n args)) = Il.start il (Il.passed il this args) := by
   simp only [Il.start]
   congr 2
@@ -103,7 +103,7 @@ theorem start_given (il : Il.Func) (n : Nat) (p : il.params = if il.this then n 
       rw [given_get _ _ (by omega), Option.getD_some, List.getD_eq_getElem?_getD]
       rfl
 
-theorem beginning_ok (f : Fn) (il : Il.Func) (p : il.params = if il.this then f.params.length + 1 else f.params.length) (this : Value)
+theorem beginning_ok (f : Fn) (il : Il.Func) (p : il.params.length = if il.this then f.params.length + 1 else f.params.length) (this : Value)
     (args : List Value) (r₁ r₂ : Array Rec) :
     ∃ ρ, ConfOk ρ (beginning f il) (J.start f .undef (entryCells f this args)) r₁ (Il.start il (Il.passed il this args)) r₂ := by
   refine ⟨fun i => if i < f.params.length then args.getD i .undef else this, ?_, ?_, ?_, ?_⟩

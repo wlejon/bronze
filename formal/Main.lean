@@ -51,23 +51,19 @@ def spoilt (f : Il.Func) : List (String × Il.Func) :=
       | .br c yes no => [(s!"block {b}: the ways changed about", on { block with last := .br c no yes })]
       | _ => []
 
-def judge (spoil : Bool) (bound : Std.HashSet String) (source compiled : Sx) : Verdict :=
-  match Read.function source with
+def judge (spoil : Bool) (bound : Std.HashSet String) (source compiled : Sx) (outers : List Sx) : Verdict :=
+  match Read.pair bound.contains source compiled outers with
   | .error why => .notCovered why
-  | .ok f => match (Read.freeNames f).find? bound.contains with
-    | some _ => .notCovered "a name of a scope around it"
-    | none => match Read.compiled compiled with
-      | .error why => .notCovered why
-      | .ok il =>
-        if il.params ≠ f.params.length + (if il.this then 1 else 0) then .notCovered "a compiled function with other parameters" else
-        match Search.shownSame f il with
-        | .ok () =>
-          if !spoil then .same else
-          let ways := (spoilt il).take 40
-          .spoiled ways.length (ways.filterMap fun (what, il) => match Search.shownSame f il with
-            | .ok () => some what
-            | .error _ => none)
-        | .error why => .notShown why
+  | .ok (f, il) =>
+    if il.params.length ≠ f.params.length + (if il.this then 1 else 0) then .notCovered "a compiled function with other parameters" else
+    match Search.shownSame f il with
+    | .ok () =>
+      if !spoil then .same else
+      let ways := (spoilt il).take 40
+      .spoiled ways.length (ways.filterMap fun (what, il) => match Search.shownSame f il with
+        | .ok () => some what
+        | .error _ => none)
+    | .error why => .notShown why
 
 structure Judged where
   file : String
@@ -102,12 +98,12 @@ def main (args : List String) : IO UInt32 := do
       match form with
       | .list (.word "bound" :: names) =>
         bound := names.foldl (fun s x => match x with | .text x => s.insert x.shown | _ => s) {}
-      | .list [.word "function", .text name, source, compiled] =>
+      | .list [.word "function", .text name, source, compiled, .list outers] =>
         count := count + 1
         if (only.isNone || only = some name.shown) && count % every = 0 then
           let b := bound
           let s := spoil
-          asked := asked.push ⟨file, name.shown, Task.spawn fun _ => judge s b source compiled⟩
+          asked := asked.push ⟨file, name.shown, Task.spawn fun _ => judge s b source compiled outers⟩
       | .list [.word "skipped", .text name, .text why] =>
         if only.isNone || only = some name.shown then
           asked := asked.push ⟨file, name.shown, Task.pure (.notCovered why.shown)⟩

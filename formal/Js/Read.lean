@@ -7,6 +7,7 @@ A form there is no meaning for here is not covered, and is never guessed at.
 -/
 import Js.Text
 import Js.Il
+import Std.Data.HashSet
 namespace Js.Read
 
 abbrev R := Except String
@@ -174,6 +175,8 @@ partial def expr (strict : Bool) : Sx → R Expr
       | e => return some (.opr .toStr [← expr strict e])
     return joined pieces
   | .list [.word "unary", .word "typeof", .list [.word "name", .text x]] => return .typeofName (← named x)
+  -- Of a name that some scope binds: a binding without a value is no `undefined` then (13.5.3.1).
+  | .list [.word "typeof-bound", .text x] => return .opr (.un .typeOf) [.ident (← named x)]
   | .list [.word "unary", .word "delete", a] => match a with
     | .list [.word "name", _] => .error "`delete` of a name"
     | a => steps do
@@ -265,7 +268,7 @@ partial def expr (strict : Bool) : Sx → R Expr
         let _ ← match x with
           | .list [.word "is", .text key, v] => do host (.other "define") [made, ← eval (.lit (.str key)), ← eval (← expr strict v)]
           | .list [.word "computed", k, v] => do
-            let k ← host (.other "to property key") [← eval (← expr strict k)]
+            let k ← step (.op .toKey [← eval (← expr strict k)])
             host (.other "define") [made, k, ← eval (← expr strict v)]
           | .list [.word "spread", v] => do host (.other "copy properties") [made, ← eval (← expr strict v)]
           | .list [.word "proto", v] => do host (.other "set prototype") [made, ← eval (← expr strict v)]
@@ -400,6 +403,31 @@ where
   out (xs : List String) : List String := xs.filter (!own.contains ·)
 end
 
+mutual
+/-- The names that something is assigned to, wherever they are bound -/
+partial def writtenIn : Expr → List String
+  | .update _ _ x => [x]
+  | .opr _ args => args.flatMap writtenIn
+  | .logic _ a b | .seq a b => writtenIn a ++ writtenIn b
+  | .cond c a b => writtenIn c ++ writtenIn a ++ writtenIn b
+  | .assign x e | .assignOp _ x e | .assignLogic _ x e => x :: writtenIn e
+  | .steps ss _ => ss.flatMap fun
+    | .eval e => writtenIn e
+    | _ => []
+  | _ => []
+partial def writtenOf (body : List Stmt) : List String := body.flatMap fun
+  | .expr e | .throw e | .ret (some e) | .let _ (some e) | .const _ e | .var _ (some e) => writtenIn e
+  | .block body => writtenOf body
+  | .ite c a b => writtenIn c ++ writtenOf a ++ writtenOf b
+  | .while c body | .doWhile body c => writtenIn c ++ writtenOf body
+  | .for init c u body => writtenOf init ++ (c.toList ++ u.toList).flatMap writtenIn ++ writtenOf body
+  | .labeled _ s => writtenOf [s]
+  | .tryCatch body _ handler => writtenOf body ++ writtenOf handler
+  | .tryFinally body final => writtenOf body ++ writtenOf final
+  | .switch e cases => writtenIn e ++ cases.flatMap fun (t, body) => t.toList.flatMap writtenIn ++ writtenOf body
+  | _ => []
+end
+
 /-- The names a function has from around it -/
 def freeNames (f : Fn) : List String := freeOf (f.params ++ varsOf f.body) f.body
 
@@ -456,8 +484,65 @@ def operator? : String → Option BinOp
   | "concat.begin" | "concat.append" => some .add
   | _ => none
 
-/-- An instruction, as those of the machine; `free` is a value the function does not have -/
-def ins (free : Nat) (r : Raw) : R (List Il.Ins) := do
+/-! ### The scopes around the function -/
+
+/-- Where compiled code has a binding from around the function: a slot of a record so many up from the one it is given, or from the module's;
+or, of a function of the module, that function. -/
+inductive Place where
+  | closure (up slot : Nat)
+  | module (up slot : Nat)
+  | function (which : Nat)
+  deriving DecidableEq, Repr
+
+/-- A name of a scope around the function, and what is taken for granted of it: whether it has a value whenever the function runs
+(`initialized`) and is not written while it does (`fixed`), and the number it always is, if it is one. -/
+structure Outer where
+  name : String
+  initialized : Bool
+  fixed : Bool
+  number : Option Num
+  places : List Place
+
+def outer : Sx → R Outer
+  | .list [.text x, .word asks, .word moves, number, .list places] => do
+    let number ← match number with
+      | .num n => .ok (some n)
+      | .word "none" => .ok none
+      | _ => .error "a number of another kind"
+    let places ← places.filterMapM fun
+      | .list [.word "closure", .nat up, .nat slot] => .ok (some (.closure up slot))
+      | .list [.word "module", .nat up, .nat slot] => .ok (some (.module up slot))
+      | .list [.word "function", .nat which] => .ok (some (.function which))
+      | .list [.word "global"] => .ok none
+      | _ => .error "a place of another kind"
+    return ⟨← named x, asks = "unasked", moves = "fixed", number, places⟩
+  | _ => .error "a name of a scope around it of another kind"
+
+/-- What the compiled function's instructions are read with -/
+structure Around where
+  strict : Bool
+  outer : List Outer
+  params : List (String × Nat)            -- the names that are given as parameters, and the values they are
+  scopes : List (Nat × Bool × Nat)        -- of a value that is a record: whether it is from the module's, and how many of its own are before that
+  free : Nat                              -- two values the function does not have
+  free' : Nat
+
+/-- The binding at a place, read. One that never changes is a value there is from the start. -/
+def Around.read (a : Around) (d : Nat) (p : Place) : R (List Il.Ins) := match a.outer.find? (·.places.contains p) with
+  | none => .error "a place of a scope around it that no name is known for"
+  | some o => match o.number, a.params.lookup o.name with
+    | some n, _ => .ok [.const d (.num n)]
+    | none, some i => .ok [.move d i]
+    | none, none => .ok [.op d (.host (.global o.name)) []]
+
+/-- Where a record's slot is: in a record of the function's own (`none`), or around it -/
+def Around.placeOf (a : Around) (record up slot : Nat) : Option Place := match a.scopes.lookup record with
+  | none => none
+  | some (ofModule, own) => if up < own then none else some (if ofModule then .module (up - own) slot else .closure (up - own) slot)
+
+/-- An instruction, as those of the machine -/
+def ins (around : Around) (r : Raw) : R (List Il.Ins) := do
+  let free := around.free
   let d := r.result.getD free
   let no {α : Type} : R α := .error s!"the instruction {r.op} {r.type}"
   let text : R Str := match r.key with
@@ -547,7 +632,7 @@ def ins (free : Nat) (r : Raw) : R (List Il.Ins) := do
   | "array.spread" => other "append each"
   | "call.external" => match ← key with
     | "bronze_sloppy_this" => return [.op d (.host .thisOf) r.args]
-    | "bronze_to_property_key" => other "to property key"
+    | "bronze_to_property_key" => one .toKey
     | "bronze_regexp_literal" => other "regular expression"
     | name => .error s!"a call of {name}"
   | "name.resolve" => do
@@ -567,13 +652,34 @@ def ins (free : Nat) (r : Raw) : R (List Il.Ins) := do
     | [p] => return [.envCreate d p r.integer.toNat]
     | _ => no
   | "env.get" => match r.args with
-    | [e] => return [.envGet d e r.depth r.slot none]
+    | [e] => match around.placeOf e r.depth r.slot with
+      | some p => around.read d p
+      | none => return [.envGet d e r.depth r.slot none]
     | _ => no
   | "env.get.tdz" => match r.args with
-    | [e] => return [.envGet d e r.depth r.slot (some (← key))]
+    | [e] => match around.placeOf e r.depth r.slot with
+      | some p => around.read d p
+      | none => return [.envGet d e r.depth r.slot (some (← key))]
     | _ => no
+  | "module.env.get" => return []         -- its slots are places
+  | "to.int32" => match r.args with
+    | [a] => return [.const free (.num (Num.ofInt 0)), .op d (.bin .bor) [a, free]]
+    | _ => no
+  | "func.ref" => around.read d (.function r.slot)
+  -- A call of a function of the module by its name: the binding is read, and that is called.
+  | "call.direct" => do
+    let scope := if r.depth % 2 = 1 then 1 else 0
+    if r.depth ≥ 4 then .error "a direct call of a function with `arguments`"
+    let args := r.args.drop scope
+    let f ← around.read free (.function r.slot)
+    if r.depth ≥ 2 then return f ++ [.op d (.host .call) (free :: args)]
+    return f ++ [.const around.free' .undef, .op d (.host .call) (free :: around.free' :: args)]
   | "env.set" => match r.args with
-    | [e, a] => return [.envSet e r.depth r.slot a]
+    | [e, a] => match around.placeOf e r.depth r.slot with
+      | some p => match around.outer.find? (·.places.contains p) with
+        | some o => return [.op free (.host (.setGlobal o.name around.strict)) [a]]
+        | none => .error "a place of a scope around it that no name is known for"
+      | none => return [.envSet e r.depth r.slot a]
     | _ => no
   | "env.init.tdz" => match r.args with
     | [e] => return [.envBlank e r.depth r.slot]
@@ -592,7 +698,13 @@ def last (undef : Nat) (r : Raw) : R (Option (List Il.Ins × Il.Last)) :=
   | "jump", _, _, _ | "br", _, _, _ | "ret", _, _, _ | "throw", _, _, _ => .error "a way on of another kind"
   | _, _, _, _ => .ok none
 
-def block (free : Nat) : Sx → R Il.Block
+/-- Whether an instruction only asks whether the binding that the next one writes has a value, as a write of one (6.2.5.6) does itself -/
+def asksOnly (around : Around) (used : Std.HashSet Nat) (r : Raw) : Option Raw → Bool
+  | some w => r.op = "env.get.tdz" && w.op = "env.set" && r.args = w.args.take 1 && r.depth = w.depth && r.slot = w.slot &&
+    (r.args.head?.bind fun e => around.placeOf e r.depth r.slot).isSome && r.result.all fun d => !used.contains d
+  | none => false
+
+def block (around : Around) (used : Std.HashSet Nat) : Sx → R Il.Block
   | .list [handler, .list params, .list code] => do
     let handler ← match handler with
       | .word "none" => .ok none
@@ -602,19 +714,51 @@ def block (free : Nat) : Sx → R Il.Block
       | [] => .ok (out, .none)
       | x :: rest => do
         let r ← raw x
-        match ← last free r with
+        if asksOnly around used r (← rest.head?.mapM raw) then return ← go out rest
+        match ← last around.free r with
         | some (more, l) => match rest with
           | [] => return (out ++ more.toArray, l)
           | _ => .error "a block that goes on after its end"
-        | none => go (out ++ (← ins free r).toArray) rest
+        | none => go (out ++ (← ins around r).toArray) rest
     let (body, last) ← go #[] code
     return ⟨params, body, last, handler⟩
   | _ => .error "a block of another kind"
 
-def compiled : Sx → R Il.Func
-  | .list [.word given, .nat params, .nat values, .list blocks] => do
-    let blocks ← blocks.mapM (block values)
-    return ⟨given = "this", params, values + 1, blocks.toArray⟩
+/-- The records of the function that are known to be in one from around it, `scope` being the value it is given that is -/
+def scopesOf (scope : Option Nat) (code : List Raw) : List (Nat × Bool × Nat) :=
+  code.foldl (init := (scope.map fun s => (s, false, 0)).toList) fun known r => match r.op, r.result, r.args with
+    | "module.env.get", some d, _ => (d, true, 0) :: known
+    | "env.create", some d, [p] => match known.lookup p with
+      | some (ofModule, own) => (d, ofModule, own + 1) :: known
+      | none => known
+    | _, _, _ => known
+
+/-- A function and what it was compiled to, with what is taken for granted of the scopes around it: a name that always is one number is a
+`const` of that in the function, and one that never changes is a parameter more. -/
+def pair (bound : String → Bool) (source compiled : Sx) (outers : List Sx) : R (Fn × Il.Func) := do
+  let f ← function source
+  let outers ← outers.mapM outer
+  let names := (freeNames f).eraseDups.filter bound
+  if names.any fun x => !outers.any (·.name = x) then throw "a name of a scope around it"
+  let outers := outers.filter fun o => bound o.name
+  let written := writtenOf f.body
+  let numbers := outers.filterMap fun o => o.number.map fun n => (o.name, n)
+  let fixed := (outers.filter fun o => o.number.isNone && o.initialized && o.fixed && !written.contains o.name).map (·.name)
+  let f := { f with params := f.params ++ fixed, body := numbers.map (fun (x, n) => .const x (.lit (.num n))) ++ f.body }
+  match compiled with
+  | .list [.word scope, .word this, .nat params, .nat values, .list blocks] => do
+    let code ← blocks.flatMapM fun
+      | .list [_, _, .list code] => code.mapM raw
+      | _ => .error "a block of another kind"
+    let hasScope := scope = "scope"
+    let around : Around := {
+      strict := f.strict, outer := outers, params := fixed.zipIdx (values + 2), free := values, free' := values + 1
+      scopes := scopesOf (if hasScope then some 0 else none) code }
+    let used : Std.HashSet Nat := code.foldl (init := {}) fun s r =>
+      (r.args ++ (r.yes.toList ++ r.no.toList).flatMap (·.args)).foldl (·.insert ·) s
+    let blocks ← blocks.mapM (block around used)
+    let own := (List.range params).drop (if hasScope then 1 else 0)
+    return (f, ⟨this = "this", own ++ around.params.map (·.2), values + 2 + fixed.length, blocks.toArray⟩)
   | _ => .error "a compiled function of another kind"
 
 end Js.Read

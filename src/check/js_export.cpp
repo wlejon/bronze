@@ -1,6 +1,7 @@
 #include "check/js_export.h"
 
-#include "check/js_facts.h"
+#include "check/js_comparison.h"
+#include "check/js_loops_back.h"
 #include "check/prove_js_il_find.h"
 
 #include <bit>
@@ -58,7 +59,9 @@ std::string bits(double d) { return "#" + std::to_string(std::bit_cast<uint64_t>
 class Source {
 public:
     // `consoleKept`: `console` is what it is at the start, and no name of the program's.
-    Source(bool consoleKept, const std::set<std::string>& bound) : consoleKept_(consoleKept), bound_(bound) {}
+    // `bound`: what any scope of the program binds; `around`: what those around the function do, of what is in it.
+    Source(bool consoleKept, const std::set<std::string>& bound, std::set<std::string> around)
+        : consoleKept_(consoleKept), bound_(bound), around_(std::move(around)) {}
     std::string function(const js_il_detail::JsFunction& js, bool strict, bool isArrow) {
         if (js.isAsync || js.isGenerator) throw NotWritten{"a generator or an async function"};
         const std::string body = list(*js.body);
@@ -201,6 +204,8 @@ private:
             return out + ")";
         }
         if (const auto* u = dynamic_cast<const ast::Unary*>(&e)) {
+            const auto* of = dynamic_cast<const ast::Ident*>(u->operand.get());
+            if (of && u->op == ast::UnaryOp::TypeOf && around_.contains(of->name)) return "(typeof-bound " + name(of->name) + ")";
             return "(unary " + std::string(ast::unaryOpName(u->op)) + " " + value(*u->operand) + ")";
         }
         if (const auto* b = dynamic_cast<const ast::Binary*>(&e)) {
@@ -244,6 +249,7 @@ private:
 
     bool consoleKept_;
     const std::set<std::string>& bound_;
+    const std::set<std::string> around_;
     bool usesThis_ = false;
 };
 
@@ -260,7 +266,7 @@ std::string instruction(const il::Module& module, const il::Instruction& i) {
     std::string says = i.keyIndex < module.keyConstants.size() ? text(module.keyConstants[i.keyIndex]) : "none";
     if (i.op == il::Op::Call) {
         const il::Function& callee = module.functions.at(i.calleeIndex);
-        if (callee.isExternal) op = "call.external";
+        op = callee.isExternal ? "call.external" : "call.direct";
         says = text(callee.name);
     } else if (i.op == il::Op::ObjectLiteral) {
         std::string made = "object";
@@ -270,9 +276,16 @@ std::string instruction(const il::Module& module, const il::Instruction& i) {
         }
         says = text(made);
     }
+    // Of a function by its name, which it is, and which of its operands are no arguments (1 its scope, 2 its `this`).
+    uint32_t depth = i.envDepth, slot = i.envIndex;
+    if (op == "call.direct" || i.op == il::Op::FunctionRef) {
+        const il::Function& callee = module.functions.at(i.calleeIndex);
+        depth = (callee.needsEnv ? 1u : 0u) + (callee.needsThis ? 2u : 0u) + (callee.needsArguments || callee.hasRestParam ? 4u : 0u);
+        slot = i.calleeIndex;
+    }
     std::string out = "(" + op + " " + il::typeName(i.type) + " " + il::typeName(i.boxType) + " " +
                       (i.result == il::kNoValue ? "none" : std::to_string(i.result)) + " " + bits(i.immF64) + " " +
-                      std::to_string(i.immI32) + " " + std::to_string(i.envDepth) + " " + std::to_string(i.envIndex) + " " + says + " (";
+                      std::to_string(i.immI32) + " " + std::to_string(depth) + " " + std::to_string(slot) + " " + says + " (";
     for (il::ValueId v : i.operands) out += std::to_string(v) + " ";
     out += ")";
     if (i.op == il::Op::Jump) out += " " + target(i.target) + " none";
@@ -281,12 +294,11 @@ std::string instruction(const il::Module& module, const il::Instruction& i) {
     return out + ")";
 }
 
-// (<`this` if that is its first parameter, else `none`> <how many parameters> <how many values> (<block> ...)),
+// (<`scope` if its first parameter is that, else `none`> <`this` if the next is that, else `none`> <how many parameters> <how many values> (<block> ...)),
 // a block (<handler> (<parameters>) (<instruction> ...))
 std::string compiled(const il::Module& module, const il::Function& fn) {
-    if (fn.needsEnv) throw NotWritten{"a compiled function given its scope"};
     if (fn.needsArguments) throw NotWritten{"a compiled function given its `arguments`"};
-    std::string out = std::string(fn.needsThis ? "(this " : "(none ") + std::to_string(fn.params.size()) + " " + std::to_string(fn.valueCount) + " (";
+    std::string out = std::string(fn.needsEnv ? "(scope " : "(none ") + (fn.needsThis ? "this " : "none ") + std::to_string(fn.params.size()) + " " + std::to_string(fn.valueCount) + " (";
     for (size_t b = 0; b < fn.blocks.size(); ++b) {
         const il::Block& block = fn.blocks[b];
         if (block.id != b) throw NotWritten{"blocks out of order"};
@@ -299,16 +311,41 @@ std::string compiled(const il::Module& module, const il::Function& fn) {
     return out + "))";
 }
 
+// What the function takes for granted of the scopes around it, a line for each
+// name: (<name> <`unasked` if it is read without asking whether it has a value>
+// <`fixed` if nothing may write it while the function runs> <the number it is taken for, or `none`> (<place> ...)), and a place
+// (<`closure` or `module`> <how many records up> <slot>) or (function <which>).
+std::string outside(const js_compare::Needs& needs) {
+    std::map<std::string, std::string> places;
+    for (const auto& [at, name] : needs.places) {
+        using js_compare::Place;
+        if (at.of == Place::Function) places[name] += "(function " + std::to_string(at.slot) + ")";
+        else if (at.of == Place::Closure || at.of == Place::Module) {
+            places[name] += std::string(at.of == Place::Closure ? "(closure " : "(module ") + std::to_string(at.up) + " " + std::to_string(at.slot) + ")";
+        } else {
+            places[name] += "(global)";
+        }
+    }
+    std::string out = "(";
+    for (const auto& [name, use] : needs.uses) {
+        out += "\n  (" + text(name) + (use.initialized ? " unasked " : " asked ") + (use.fixed ? "fixed " : "moves ") + (use.number ? bits(*use.number) : "none") + " (" + places[name] + "))";
+    }
+    return out + ")";
+}
+
 }  // namespace
 
 std::string exportFunctions(const ast::Module& source, const il::Module& lowered) {
+    const std::optional<il::Module> back = withLoopsBack(lowered);
+    js_compare::Program program(source, back ? *back : lowered);
     // Every name that some scope of the program binds; the reader sees to it
     // that a function reads none that is not its own.
     const js_compare::SourceFacts facts = js_compare::factsOf(source);
     std::string out = "(bound";
     for (const std::string& n : facts.bound) out += " " + text(n);
     out += ")\n";
-    for (const il::Function& fn : lowered.functions) {
+    for (uint32_t index = 0; index < lowered.functions.size(); ++index) {
+        const il::Function& fn = lowered.functions[index];
         if (fn.isExternal || fn.isCoroutineBody() || fn.isEntryPoint || fn.sourceEnd == 0) continue;
         const std::string called = text(fn.displayName.empty() ? fn.name : fn.displayName);
         try {
@@ -320,9 +357,14 @@ std::string exportFunctions(const ast::Module& source, const il::Module& lowered
             const auto* declared = dynamic_cast<const ast::FunctionDecl*>(js.node);
             const auto* made = dynamic_cast<const ast::FunctionExpr*>(js.node);
             if (!declared && !made) throw NotWritten{"no function of the source"};
-            const std::string its = Source(facts.consoleKept && !facts.bound.contains("console"), facts.bound)
+            const js_compare::Needs& needs = program.of(index).needs;
+            std::set<std::string> around;
+            for (const auto& [at, name] : needs.places) {
+                if (at.of != js_compare::Place::Global && at.of != js_compare::Place::Fixed) around.insert(name);
+            }
+            const std::string its = Source(facts.consoleKept && !facts.bound.contains("console"), facts.bound, std::move(around))
                                         .function(js, declared ? declared->strict : made->strict, made && made->isArrow);
-            out += "(function " + called + "\n " + its + "\n " + compiled(lowered, fn) + ")\n";
+            out += "(function " + called + "\n " + its + "\n " + compiled(lowered, fn) + "\n " + outside(needs) + ")\n";
         } catch (const NotWritten& n) {
             out += "(skipped " + called + " " + text(n.why) + ")\n";
         }

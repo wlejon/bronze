@@ -139,6 +139,9 @@ theorem lifts_perform (o : Op) (args : List Value) : Lifts (perform h.lift o arg
   · split
     · exact fun _ _ => rfl
     · exact .pure _
+  · split
+    · exact fun _ _ => rfl
+    · exact .pure _
   · exact Lifts.bind (m := h.perform _ _) (fun _ _ => rfl) fun _ => .pure _
   · exact .pure _
 

@@ -31,12 +31,12 @@ formal/.lake/build/bin/check functions.txt [--all] [--fn <name>] [--at-least <n>
 
 `check` runs the proved checker on every function that was written out. It says of each that it is the same as its source, that something in it is not covered, or that it could not be shown to be the same. `--spoil <n>` changes the compiled code of every n-th function in one place at a time, and shows which changes are accepted: those that make no difference to any call.
 
-Covered: literals, those of objects and arrays too, names, `this`, all operators, assignments, calls and property accesses, optional chains, `delete` of properties, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. A function's parameters are names. Not covered: functions inside functions, names of a scope around the function, destructuring, spread arguments, `for`-`of` and `for`-`in`, classes, generators and async functions.
+Covered: literals, those of objects and arrays too, names, `this`, all operators, assignments, calls and property accesses, optional chains, `delete` of properties, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. A function's parameters are names. A function may use names of the scopes around it. Not covered: functions inside functions, destructuring, spread arguments, `for`-`of` and `for`-`in`, classes, generators and async functions.
 
 ## What is proved
 
 - `J.machine_eval`: for every function of this syntax, host, arguments and state of the world, the machine ends with a result exactly when the definition does, and with the same one, in the same state. So where the definition goes on for ever, so does the machine.
-- `accepted`: if the checker (`accept`) accepts a source function and a compiled one, then for every host, `this`, arguments and state of the world, the call as ECMA-262 has it evaluated comes to a result and a state of the world exactly when the compiled function comes to them. The checker is given a table of pairs of states and advice on what to look at next; the theorem holds whatever those are. It is of functions that no scope of the program is around.
+- `accepted`: if the checker (`accept`) accepts a source function and a compiled one, then for every host, `this`, arguments and state of the world, the call as ECMA-262 has it evaluated comes to a result and a state of the world exactly when the compiled function comes to them. The checker is given a table of pairs of states and advice on what to look at next; the theorem holds whatever those are. The function in it is one that no scope of the program is around: one that has some is read (`Js/Read.lean`) as one that has not, whose host has those names.
 
 No proof uses `sorry` or an axiom of its own; `#print axioms` names Lean's three (`propext`, `Classical.choice`, `Quot.sound`).
 
@@ -47,5 +47,7 @@ No proof uses `sorry` or an axiom of its own; `#print axioms` names Lean's three
 - That `Js/Il.lean` says what the IL's instructions do, and that a value the IL keeps unboxed is of the type its instruction asks for.
 - `+ - * /` and `**` of Numbers are Lean's `Float`, the processor's and the C library's.
 - bronze's parser, that a function is written out as it was parsed and lowered (`src/check/js_export.cpp`), and that `Js/Read.lean` reads it for what it is. A call of `console.log` where nothing can replace `console` is written out as one of printing.
+- What a function takes for granted of the scopes around it, which bronze's own comparison (`src/check/js_compare.cpp`) finds and writes out with it, and nothing in Lean checks: which name's binding each slot around it holds, that a name read without asking has a value by then, that one read once is not written while the function runs, and the number that one is always taken for. A name around the function is otherwise the host's, read and written by operations of its own.
+- That a function of the module that is called by its name, and has no `arguments`, is called as it would be through its binding.
 - That no code of the program's can tell an object or array made with what is in it from one made empty and then given each, once their values are there; nor, in a function that has no `this` in it, whether that was made an object. `Js/Read.lean` reads literals and `this` so.
 - Lean's kernel, and its compiler, since `check` is a compiled program.

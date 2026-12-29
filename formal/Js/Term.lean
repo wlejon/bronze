@@ -52,7 +52,7 @@ def isQuiet : Op → List Tags → Bool
   | .truthy, [_] | .nullish, [_] | .isUndef, [_] | .isObject, [_] | .step _, [_] => true
   | .toNumeric, [a] | .toStr, [a] => within a bigTags
   | .concat, [_, _] => true
-  | .toKey, [_, k] => within k keyTags
+  | .toKey, [k] | .toKey, [_, k] => within k keyTags
   | _, _ => false
 
 /-- The operands are of the types -/
@@ -215,6 +215,9 @@ theorem settled {o : Op} {ts : List Tags} {args : List Value} (q : isQuiet o ts 
     | un op => exact unary_settled op q x
     | truthy => exact ⟨_, fun _ => rfl⟩
     | nullish => exact ⟨_, fun _ => rfl⟩
+    | toKey =>
+      have p : v.tag ≠ .obj := fun e => absurd (within_mem q x) (by rw [e]; decide)
+      exact ⟨v, fun h => by simp only [perform, p, ite_false, pure_eq]⟩
     | isUndef => exact ⟨_, fun _ => rfl⟩
     | isObject => exact ⟨_, fun _ => rfl⟩
     | step => exact ⟨_, fun _ => rfl⟩

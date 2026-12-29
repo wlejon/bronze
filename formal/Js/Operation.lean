@@ -57,7 +57,7 @@ inductive HostOp where
   | getAt                                 -- of a value and a key: GetValue of `a[k]`
   | set (key : Str) (strict : Bool)       -- of a value and a value: PutValue to `a.key` (6.2.5.6)
   | setAt (strict : Bool)
-  | toKey                                 -- of a value and a key that is an object: ToPropertyKey (7.1.19) for `a[k]`
+  | toKey                                 -- of an object: ToPropertyKey (7.1.19); of a value too before it: for `a[k]`, `a` being the value
   | thisOf                                -- of what a function not in strict mode is called on: its `this` (10.2.1.2)
   | call                                  -- of a function, `this` and the arguments (7.3.14, 13.3.6.2)
   | new                                   -- of a constructor and the arguments (13.3.5.1.1)
@@ -323,7 +323,7 @@ inductive Op where
   | isObject
   | toNumeric
   | step (up : Bool)                       -- of what ToNumeric gave
-  | toKey                                  -- of a value and a key: what the key is, for more than one use of it
+  | toKey                                  -- of a key, or a value and a key of it: what the key is, for more than one use of it
   | toStr                                  -- a substitution of a template (13.2.8.6)
   | concat                                 -- of two Strings
   | raise (k : ErrorKind) (message : String)
@@ -372,6 +372,7 @@ def perform (h : Host W) : Op → List Value → M W Value
     pure (.str s)
   | .concat, [.str a, .str b] => pure (.str (a ++ b))
   | .raise k message, _ => fail h k message
+  | .toKey, [k] => if k.tag = .obj then h.perform .toKey [k] else pure k
   | .toKey, [a, k] => if k.tag = .obj then h.perform .toKey [a, k] else pure k
   | .host op, args => do
     let (op, args) := op.named keyText args

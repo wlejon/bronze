@@ -90,6 +90,7 @@ def mk1 (K : Kinds) (o : Op) (a : T) : T :=
     | .step up => if within (a.tags K) [.num] then .app2 (.bin (if up then .add else .sub)) a one else .app1 o a
     | .un .void => .val .undef
     | .toStr => if within (a.tags K) [.str] then a else .app1 o a
+    | .toKey => if within (a.tags K) keyTags then a else .app1 o a
     | o => .app1 o a
 
 /-- `a == b`: with `undefined` or `null`, whether the other is one of them -/
@@ -159,6 +160,11 @@ theorem eval_mk1 {K : Kinds} {ρ : Valuation} (h : Fits K ρ) (o : Op) (a : T) :
     · rfl
     · split
       · next q => obtain ⟨s, e⟩ := tag_str (within_mem q m); rw [e]; rfl
+      · rfl
+    · split
+      · next q =>
+        have p : (a.eval ρ).tag ≠ .obj := fun e => absurd (within_mem q m) (by rw [e]; decide)
+        simp only [quiet, perform, p, ite_false]; rfl
       · rfl
     · rfl
 
