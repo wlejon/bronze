@@ -9,6 +9,7 @@
 // home objects `super` starts from) is in bindings here, of the scope of the
 // class and with names no source can spell.
 
+#include "check/js_private_names.h"
 #include "check/js_steps_iterating.h"
 
 #include <string>
@@ -82,6 +83,7 @@ protected:
     }
 
     // -- private names (6.2.12) ------------------------------------------------------
+    using Private = js_private::Name;
     Reg hidden(const std::string& name) { return give(Do::Read, {scope_}, name); }
     Reg readPrivate(const std::string& name, Reg of) {
         const Private p = privateNamed(name);
@@ -96,50 +98,18 @@ protected:
             perform("private set", {hidden(name), of, v});
             return;
         }
-        const Reg got = perform("private get", {hidden(p.kind == Private::Method ? name : setterOf(name)), of});
+        const Reg got = perform("private get", {hidden(p.kind == Private::Method ? name : js_private::setterOf(name)), of});
         if (p.kind == Private::Method) misuse(name, 0);
         else if (!p.setter) misuse(name, 2);
         else perform("call", {got, of, v});
     }
 
 private:
-    struct Private {
-        enum { Field, Method, Accessor } kind = Field;
-        bool isStatic = false, getter = false, setter = false;
-        std::string name;
-    };
-    // The private names a class declares, each once, in the order they come.
-    static std::vector<Private> privatesOf(const Elements& elements) {
-        std::vector<Private> all;
-        for (const ast::ClassMethod& m : elements) {
-            if (!m.isPrivate()) continue;
-            auto at = std::find_if(all.begin(), all.end(), [&](const Private& p) { return p.name == m.name; });
-            if (at == all.end()) {
-                all.push_back({});
-                at = std::prev(all.end());
-                at->name = m.name;
-            }
-            at->isStatic = m.isStatic;
-            at->kind = m.isField ? Private::Field : m.accessor == ast::AccessorKind::None ? Private::Method : Private::Accessor;
-            at->getter |= m.accessor == ast::AccessorKind::Getter;
-            at->setter |= m.accessor == ast::AccessorKind::Setter;
-        }
-        return all;
-    }
     // The one a name is here: of the innermost class that declares it.
     Private privateNamed(const std::string& name) const {
-        for (size_t i = classes_.size(); i-- > 0;) {
-            for (Private& p : privatesOf(*classes_[i])) {
-                if (p.name == name) return std::move(p);
-            }
-        }
+        if (const auto p = js_private::find(classes_, name)) return *p;
         throw Unsupported{"a private name no class around declares"};
     }
-    // An accessor is two elements here, one for each half, and an object has both
-    // whichever the class has: that is what tells whether it has the name.
-    static std::string setterOf(const std::string& name) { return name + "\x01set"; }
-    static std::string functionOf(const std::string& name) { return name + "\x01" "fn"; }
-    static std::string setterFunctionOf(const std::string& name) { return name + "\x01setfn"; }
     Reg misuse(const std::string& name, double how) {
         give2(Do::Throw, {perform("type error", {string(name), literal(Literal::Number, {}, how)})});
         return literal(Literal::Undefined);
@@ -155,13 +125,13 @@ private:
 
     // The private methods and accessors come before any field (7.3.34 step 1).
     void brands(const Elements& elements, Reg to, bool ofClass) {
-        for (const Private& p : privatesOf(elements)) {
+        for (const Private& p : js_private::namesOf(elements)) {
             if (p.isStatic != ofClass || p.kind == Private::Field) continue;
             const auto add = [&](const std::string& name, bool has, const std::string& function) {
                 perform("private add", {hidden(name), to, has ? hidden(function) : literal(Literal::Undefined)});
             };
-            add(p.name, p.kind == Private::Method || p.getter, functionOf(p.name));
-            if (p.kind == Private::Accessor) add(setterOf(p.name), p.setter, setterFunctionOf(p.name));
+            add(p.name, p.kind == Private::Method || p.getter, js_private::functionOf(p.name));
+            if (p.kind == Private::Accessor) add(js_private::setterOf(p.name), p.setter, js_private::setterFunctionOf(p.name));
         }
     }
 
@@ -205,11 +175,11 @@ private:
             names.push_back(ast::kClassProtoBinding + homeSuffix);
         }
         std::vector<std::string> tables;
-        for (const Private& p : privatesOf(elements)) {
+        for (const Private& p : js_private::namesOf(elements)) {
             tables.push_back(p.name);
-            if (p.kind == Private::Accessor) tables.push_back(setterOf(p.name));
-            if (p.kind == Private::Method || p.getter) names.push_back(functionOf(p.name));
-            if (p.setter) names.push_back(setterFunctionOf(p.name));
+            if (p.kind == Private::Accessor) tables.push_back(js_private::setterOf(p.name));
+            if (p.kind == Private::Method || p.getter) names.push_back(js_private::functionOf(p.name));
+            if (p.setter) names.push_back(js_private::setterFunctionOf(p.name));
         }
         if (!names.empty() || !tables.empty()) {
             std::vector<std::string> all = names;
@@ -238,7 +208,7 @@ private:
             if (m.isConstructor || m.isField || m.isStaticBlock) continue;
             if (m.isPrivate()) {
                 // No code can ask such a function for its name.
-                initialize(m.accessor == ast::AccessorKind::Setter ? setterFunctionOf(m.name) : functionOf(m.name), closure(*m.fn, m.name));
+                initialize(js_private::functionOf(m), closure(*m.fn, m.name));
                 continue;
             }
             const Reg home = m.isStatic ? made : prototype;

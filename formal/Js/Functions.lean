@@ -39,14 +39,14 @@ def withoutVars : List Stmt → List Stmt := allOver fun
 
 /-- The body of a constructor of a class that extends another (10.2.2, 10 to 13): what it returns is looked at outside of all of it, and is
 `this` if there is nothing. -/
-def ofDerived (body : List Stmt) : List Stmt :=
+def ofDerived (this : Expr) (body : List Stmt) : List Stmt :=
   let returned := "%returned"
   let body := allOver (fun
     | .ret e => some (.block (e.toList.map (fun e => .expr (.assign returned e)) ++ [.brk (some "%body")]))
     | _ => none) body
   [.let returned none, .labeled "%body" (.block body),
     .ite (.opr .isObject [.ident returned]) [.ret (some (.ident returned))] [
-      .ite (.opr .isUndef [.ident returned]) [.ret (some (.ident sloppyThis))]
+      .ite (.opr .isUndef [.ident returned]) [.ret (some this)]
         [.expr (.opr (.raise .type "Derived constructors may only return object or undefined") [])]]]
 
 /-- The body of a generator, which is made to return by a throw: no `catch` of the program's gets that. What an async generator returns is
@@ -198,13 +198,18 @@ partial def functionOf (kind : String) : Sx → R Fn
     -- What an arrow in it reads as its `new.target`
     let isTarget : Sx → Bool | .list [.word "bind-new-target"] => true | _ => false
     let target : List Stmt := if first.any isTarget then [.const "new.target" (other "new target" [])] else []
-    let first ← (first.filter (!isTarget ·)).mapM fun e => return Stmt.expr (← expr strict e)
+    -- What a `super()` that may run after another asks
+    let isAllocated : Sx → Bool | .list [.word "bind-allocated"] => true | _ => false
+    let target := target ++ if first.any isAllocated then [.const allocated (.ident "this"), .let isGiven (some (.lit (.bool false)))] else []
+    let isFlagged : Sx → Bool | .list [.word "bind-flagged"] => true | _ => false
+    let flagged := first.any isFlagged
+    let first ← (first.filter fun e => !isTarget e && !isAllocated e && !isFlagged e).mapM fun e => return Stmt.expr (← expr strict e)
     let sloppy ← bindsThis
     let this : List Stmt := match usesThis with
       | "none" => if first.isEmpty then [] else [.const sloppyThis (.ident "this")]
-      | "derived" => [.declare sloppyThis true, .let isBound (some (.lit (.bool false)))]
+      | "derived" => [if flagged then .let sloppyThis (some undefined) else .declare sloppyThis true, .let isBound (some (.lit (.bool false)))]
       | _ => [.const sloppyThis (if strict then .ident "this" else sloppy)]
-    return ⟨p.names ++ p.rest.toList, this ++ target ++ first ++ (if usesThis = "derived" then ofDerived p.body else p.body), strict⟩
+    return ⟨p.names ++ p.rest.toList, this ++ target ++ first ++ (if usesThis = "derived" then ofDerived (if flagged then flaggedThis else .ident sloppyThis) p.body else p.body), strict⟩
   | _ => .error "a function of another kind"
 def function : Sx → R Fn := functionOf ""
 

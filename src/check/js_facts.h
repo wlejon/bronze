@@ -24,6 +24,9 @@ struct SourceFacts {
     std::set<std::pair<std::string, std::string>> forwards;
     // The elements of the classes each function and each class is written in, the innermost last.
     std::map<const ast::Node*, std::vector<const std::vector<ast::ClassMethod>*>> classes;
+    // The elements of the class whose constructor each arrow is written in, and those of every class that has a `super()` in one.
+    std::map<const ast::Node*, const std::vector<ast::ClassMethod>*> constructs;
+    std::set<const std::vector<ast::ClassMethod>*> constructedInArrows;
     std::map<const ast::Node*, std::string> named; // the function each binding made with one is made with, and its name
 };
 

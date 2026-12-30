@@ -949,25 +949,13 @@ uint64_t bronze_super_call_spread(uint64_t baseBits, uint64_t thisBits, uint64_t
     return superConstruct(base, self, count, block.data());
 }
 
-// 9.1.1.3.4 GetThisBinding on a derived constructor's environment before
-// `super()` has returned. The message is V8's, which is what a program that
-// prints one compares against.
-uint64_t bronze_this_unbound() {
-    recordHelperCall("bronze_this_unbound");
-    return rtThrowReferenceError(
-               "Must call super constructor in derived class before accessing 'this' or "
-               "returning from derived constructor")
-        .rawBits();
-}
-
-// A `super()` after the receiver is bound. 13.3.7.1 constructs through the
-// base first (step 6) — a NEW object, with the new.target of this
-// construction, whose side effects are the base constructor's to have — and
-// only BindThisValue (step 7) throws. The instance this constructor already
-// has is never handed to the base a second time. The new.target comes from
-// the lowering, because a `super()` in an arrow runs under the arrow call's.
-uint64_t bronze_super_rebind(uint64_t baseBits, uint64_t argsBits, uint64_t newTargetBits) {
-    recordHelperCall("bronze_super_rebind");
+// A `super()` after another, whether that returned or threw. 13.3.7.1
+// constructs through the base (step 6) — a NEW object, with the new.target of
+// this construction. The instance this constructor already has is never handed
+// to the base a second time. The new.target comes from the lowering, because a
+// `super()` in an arrow runs under the arrow call's.
+uint64_t bronze_super_construct(uint64_t baseBits, uint64_t argsBits, uint64_t newTargetBits) {
+    recordHelperCall("bronze_super_construct");
     Rooted<Value> base{superConstructorOf(baseBits)};
     Rooted<Value> args{Value(argsBits)};
     Rooted<Value> newTarget{Value(newTargetBits)};
@@ -985,7 +973,14 @@ uint64_t bronze_super_rebind(uint64_t baseBits, uint64_t argsBits, uint64_t newT
     for (uint32_t i = 0; i < count; ++i) {
         block.set(i, args.get().asObject<ArrayHeader>()->getElem(i));
     }
-    rtConstructWithNewTarget(base, count, block.data(), newTarget);
+    return rtConstructWithNewTarget(base, count, block.data(), newTarget);
+}
+
+// One after the receiver is bound: the base's side effects are its
+// constructor's to have, and only then BindThisValue (step 7) throws.
+uint64_t bronze_super_rebind(uint64_t baseBits, uint64_t argsBits, uint64_t newTargetBits) {
+    recordHelperCall("bronze_super_rebind");
+    bronze_super_construct(baseBits, argsBits, newTargetBits);
     return rtThrowReferenceError("Super constructor may only be called once").rawBits();
 }
 
@@ -999,22 +994,6 @@ uint64_t bronze_super_call_lexical(uint64_t baseBits, uint64_t thisBits, uint64_
     NewTargetScope scope{Value(newTargetBits)};
     return bronze_super_call_spread(baseBits, thisBits, argsBits);
 }
-
-// 10.2.2 [[Construct]] step 10.c: a derived constructor's `return` of a value
-// that is neither an object nor undefined.
-uint64_t bronze_derived_return_error() {
-    recordHelperCall("bronze_derived_return_error");
-    return rtThrowTypeError("Derived constructors may only return object or undefined").rawBits();
-}
-
-uint64_t bronze_raise(int32_t kind, uint64_t messageBits) {
-    recordHelperCall("bronze_raise");
-    static constexpr ErrorKind kKinds[] = {ErrorKind::TypeError, ErrorKind::ReferenceError, ErrorKind::RangeError, ErrorKind::SyntaxError};
-    return rtThrowError(kKinds[kind & 3], rtUtf8Chars(Value(messageBits).asString<StringHeader>())).rawBits();
-}
-
-// Derived constructor validation returns above. `bronze_template_object` lives in
-// `rt_concat.cpp` to keep both files well under 1,000 lines.
 
 }  // extern "C"
 

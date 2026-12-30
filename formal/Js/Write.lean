@@ -18,7 +18,8 @@ structure Known where
   parents : Std.HashMap Nat Nat := {}             -- of a record made here: the one around it
   slots : Std.HashMap (Nat × Nat) Nat := {}       -- the class in a slot of a record
   classes : Std.HashMap Nat Nat := {}             -- of a value that is a class made here: the value it was when it was made
-  late : Bool := false                            -- whether the next instruction makes a key that only the definition of a method has, which converts it itself
+  names : Std.HashMap Nat Str := {}               -- the name of the binding that a value was read from, for what an error says
+  late : Bool := false                          -- whether the next instruction makes a key that only the definition of a method has, which converts it itself
   waiting : Std.HashMap Nat (Nat × Nat) := {}     -- the register of a class that extends another, until that is known: its function, and the scope
 
 structure W where
@@ -94,6 +95,9 @@ def Known.text (k : Known) (a : Nat) : Option Str := match k.consts[a]? with
   | some (.str s) => some s
   | _ => none
 
+/-- The private name that is in a binding: what comes before the mark of the binding of its setter -/
+def Known.hidden (k : Known) (a : Nat) : Option Str := k.names[a]?.map fun x => x.takeWhile (· ≠ 1)
+
 def Known.count (k : Known) (a : Nat) : Except String Int := match k.consts[a]? with
   | some (.num n) => match (List.range 100000).find? fun i => Num.ofNat i = n with
     | some i => .ok i
@@ -130,7 +134,6 @@ def simple : String → Option (String × String × Int)
   | "delegate to iterator" => some ("iter.delegate", "dynamic", 0)
   | "async iterate" => some ("async_iter.open", "dynamic", 0) | "async iterator next" => some ("async_iter.next", "dynamic", 0)
   | "async iterator close quietly" => some ("async_iter.close", "dynamic", 1) | "async iterator close" => some ("async_iter.close", "dynamic", 0)
-  | "private in" => some ("private.has", "bool", 0)
   | _ => none
 
 /-- A call of one of the runtime's -/
@@ -180,6 +183,8 @@ def other (this : Option Nat) (name : String) (args : List Nat) : M (Option Nat)
     let some this := this | throw "a call of a super constructor without `this`"
     return some (← gives "dynamic" "call.super.spread" [f, this, all])
   | "super base", [_] => helper "bronze_get_prototype_of" args
+  | "construct", [_, _, _] => helper "bronze_super_construct" args
+  | "super call of", [_, _, _, _] => helper "bronze_super_call_lexical" args
   | "super get", [o, this, k] => match known.text k with
     | some key => return some (← gives "dynamic" "super.get" [o, this] { key })
     | none => helper "bronze_super_elem_get" [o, k, this]
@@ -188,8 +193,9 @@ def other (this : Option Nat) (name : String) (args : List Nat) : M (Option Nat)
     match known.text k with
     | some key => does "super.set" [o, this, v] { key, integer := if strict then 1 else 0 }; return none
     | none => helper "bronze_super_elem_set" [o, k, this, v, ← gives "bool" "const.bool" [] { integer := if strict then 1 else 0 }] "void"
-  | "private get", [o, x] => return some (← gives "dynamic" "private.get" [x, o])
-  | "private set", o :: x :: rest => does "private.set" (x :: o :: rest); return none
+  | "private in", [x, _] => return some (← boxes "bool" "private.has" args { key := known.hidden x })
+  | "private get", [o, x] => return some (← gives "dynamic" "private.get" [x, o] { key := known.hidden x })
+  | "private set", o :: x :: rest => does "private.set" (x :: o :: rest) { key := known.hidden x }; return none
   | "private add", o :: x :: rest => does "private.add" (x :: o :: rest); return none
   | "regular expression", _ => helper "bronze_regexp_literal" args
   | "iterator skip", _ => helper "bronze_iter_skip" args
@@ -326,6 +332,7 @@ def ins (extends_ : Nat → Bool) (this : Option Nat) (x : Il.Ins) : M Unit := d
     let r ← match name with
       | none => gives "dynamic" "env.get" [e] { depth, slot }
       | some x => gives "dynamic" "env.get.tdz" [e] { depth, slot, key := some (Str.of x) }
+    if let some x := name then know fun k => { k with names := k.names.insert r (Str.of x) }
     is d r
     know fun k => match k.record e depth with
       | (e, 0) => match k.slots[(e, slot)]? with

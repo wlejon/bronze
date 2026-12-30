@@ -117,9 +117,11 @@
      * constructs through the base all the same before it throws (13.3.7.1\
      * steps 6 and 7), so it takes the base and the argument array — and a\
      * `return` of something that is neither an object nor undefined. Each\
-     * raises and returns the exception sentinel. */ \
+     * raises and returns the exception sentinel. The construction by itself,\
+     * for a lowering that tests the binding after it, is `super_construct`. */ \
     X(bronze_this_unbound,        BRONZE_ABI_U64,  (BRONZE_ABI_NOARGS)) \
     X(bronze_super_rebind,        BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
+    X(bronze_super_construct,     BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_super_call_lexical,  BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_derived_return_error, BRONZE_ABI_U64, (BRONZE_ABI_NOARGS)) \
     /* An error the language raises where the source asks for nothing that does\

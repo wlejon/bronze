@@ -72,7 +72,9 @@ def Host.lift (h : Host W) : Host (State W) where
   has a b s := (h.has a b s.world).map fun (r, w) => (r, { s with world := w })
   perform op args s := (h.perform op args s.world).map fun (r, w) => (r, { s with world := w })
 
-def uninitializedMessage (x : String) : String := "Cannot access '" ++ x ++ "' before initialization"
+def uninitializedMessage (x : String) : String :=
+  if x = "%this" then "Must call super constructor in derived class before accessing 'this' or returning from derived constructor"
+  else "Cannot access '" ++ x ++ "' before initialization"
 def constantMessage (_ : String) : String := "Assignment to constant variable."
 
 /-- What a statement completes with (6.2.4), a throw apart. -/

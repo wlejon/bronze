@@ -70,6 +70,8 @@ uint64_t bronze_env_get_tdz(uint64_t envBits, uint32_t depth, uint32_t index,
     // with no dot is already it. The message says what the source says;
     // `mod3.aLate` names a compilation strategy the programmer did not choose.
     const std::string& key = rtKeyString(keyIndex);
+    // The receiver of a derived constructor, where that is a binding (formal/).
+    if (key == "%this") return bronze_this_unbound();
     const size_t dot = key.rfind('.');
     const std::string shown = dot == std::string::npos ? key : key.substr(dot + 1);
     return rtThrowReferenceError("Cannot access '" + shown + "' before initialization").rawBits();

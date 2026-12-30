@@ -70,17 +70,31 @@ private:
 // Which classes each function is in, for its private names. A class's heritage is outside of it.
 class Classes final : public ast::detail::IdentVisitor {
 public:
-    explicit Classes(SourceFacts& facts) : out_(facts.classes) {}
+    explicit Classes(SourceFacts& facts) : facts_(facts), out_(facts.classes) {}
     bool cacheableIdentWalk() const noexcept override { return false; }
     void mention(const std::string&) override {}
     using ast::detail::IdentVisitor::visit;
     void visit(const ast::FunctionExpr& f) override {
         out_[&f] = around_;
+        const auto* const constructed = f.isArrow ? constructed_ : std::exchange(next_, nullptr);
+        const auto* const was = std::exchange(constructed_, constructed);
+        const auto* const wasIn = std::exchange(arrow_, f.isArrow ? &f : nullptr);
+        if (arrow_ && constructed_) facts_.constructs[arrow_] = constructed_;
         ast::detail::IdentVisitor::visit(f);
+        constructed_ = was;
+        arrow_ = wasIn;
     }
     void visit(const ast::FunctionDecl& f) override {
         out_[&f] = around_;
+        const auto* const was = std::exchange(constructed_, nullptr);
+        const auto* const wasIn = std::exchange(arrow_, nullptr);
         ast::detail::IdentVisitor::visit(f);
+        constructed_ = was;
+        arrow_ = wasIn;
+    }
+    void visit(const ast::SuperCall& c) override {
+        if (arrow_ && constructed_) facts_.constructedInArrows.insert(constructed_);
+        ast::detail::IdentVisitor::visit(c);
     }
     void visit(const ast::ClassDecl& c) override { in(c); }
     void visit(const ast::ClassExpr& c) override { in(c); }
@@ -93,11 +107,19 @@ private:
         around_.push_back(&c.methods);
         for (const ast::ClassMethod& m : c.methods) {
             if (m.keyExpr) m.keyExpr->accept(*this);
+            next_ = m.isConstructor ? &c.methods : nullptr;
             if (m.fn) m.fn->accept(*this);
+            next_ = nullptr;
+            const auto* const was = std::exchange(constructed_, nullptr);
             if (m.init) m.init->accept(*this);
+            constructed_ = was;
         }
         around_.pop_back();
     }
+    SourceFacts& facts_;
+    const std::vector<ast::ClassMethod>* constructed_ = nullptr;  // the class whose constructor, or an arrow in that, this is in
+    const std::vector<ast::ClassMethod>* next_ = nullptr;         // and that of the function that is visited next
+    const ast::Node* arrow_ = nullptr;                            // the innermost function this is in, if that is an arrow
     std::map<const ast::Node*, std::vector<const std::vector<ast::ClassMethod>*>>& out_;
     std::vector<const std::vector<ast::ClassMethod>*> around_;
 };

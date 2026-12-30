@@ -4,6 +4,7 @@
 #include "check/js_comparison.h"
 #include "check/js_later.h"
 #include "check/js_loops_back.h"
+#include "check/js_private_names.h"
 #include "check/js_steps_descriptors.h"
 #include "ast/assigned.h"
 #include "check/prove_js_il_find.h"
@@ -89,6 +90,15 @@ public:
         inAsync_ = js.isAsync;
         return functionWith(*js.params, *js.body, strict, "(");
     }
+    // The elements of the classes that the function, or the class it constructs, is written in, the innermost last.
+    void within(std::vector<const std::vector<ast::ClassMethod>*> classes) { in_ = std::move(classes); }
+    // A `super()` of the constructor may run after another.
+    void superAsks() { superAsks_ = true; }
+    // And one is in an arrow: if it is this one, then of the class with these elements.
+    void superInArrow(const std::vector<ast::ClassMethod>* ofArrow = nullptr) {
+        superAsks_ = thisAsks_ = true;
+        constructs_ = ofArrow;
+    }
     // The function is given its `arguments`, which may be used by an arrow in it alone.
     void takesArguments() { usesArguments_ = true; }
     // Of the function that was written last: whether it is given a `this`.
@@ -97,6 +107,7 @@ public:
     std::string constructor(const std::vector<ast::ClassMethod>& elements, bool extends, Which which) {
         which_ = std::move(which);
         strict_ = true;
+        in_.push_back(&elements);
         if (extends) constructs_ = &elements;
         const std::string first = "(" + (extends ? "" : added(elements, false));
         for (const ast::ClassMethod& m : elements) {
@@ -123,8 +134,8 @@ private:
         rebound_ = ast::getDeeplyReboundNames(body);
         const std::string in = parameters(params);
         const std::string its = list(body, true);
-        const std::string out = std::string(strict ? "(strict " : "(sloppy ") + (constructs_ ? "derived " : usesThis_ && !isArrow_ ? "this " : "none ") + in + " " + its + " " + first +
-                                (givesNewTarget_ && !isArrow_ ? "(bind-new-target) " : "") + "))";
+        const std::string out = std::string(strict ? "(strict " : "(sloppy ") + (constructs_ && !isArrow_ ? "derived " :usesThis_ && !isArrow_ ? "this " : "none ") + in + " " + its + " " + first +
+                                ((givesNewTarget_ || superAsks_) && !isArrow_ ? "(bind-new-target) " : "") + (superAsks_ && !isArrow_ ? "(bind-allocated) " : "") + (thisAsks_ && !isArrow_ ? "(bind-flagged) " : "") + "))";
         if (!usesArguments_ || isArrow_) return out;
         // (with-arguments <how many of them it is given in parameters, if it may be given how many there are instead of them, else `list`> <function>)
         return "(with-arguments " + (givenCount_ ? std::to_string(*givenCount_) : "list") + " " + out + ")";
@@ -204,14 +215,22 @@ private:
         return out + ")";
     }
 
+    // `this` in a compiled function
+    std::string self() const { return thisAsks_ ? "(this-flagged)" : "(name " + text(kThis) + ")"; }
+
     // What `to`, the object `new` makes or the class itself, gets of a class (7.3.34), an expression for each:
     // (define-on <key> <value>), (private-on <name> <value>) or (call-on <function> <object>).
     std::string added(const std::vector<ast::ClassMethod>& elements, bool ofClass) {
         const std::string self = "(name " + text(kThis) + ")";
         std::string out;
-        for (const ast::ClassMethod& m : elements) {
-            if (m.isPrivate() && m.accessor != ast::AccessorKind::None) throw NotWritten{"a private accessor"};
-            if (m.isPrivate() && !m.isField && m.isStatic == ofClass) out += "(private-on " + text(m.name) + " (name " + text(functionOf(m.name)) + ")) ";
+        for (const js_private::Name& p : js_private::namesOf(elements)) {
+            if (p.kind == js_private::Name::Field || p.isStatic != ofClass) continue;
+            const auto on = [&](const std::string& name, bool has, const std::string& function) {
+                out += "(private-on " + text(name) + " " + (has ? "(name " + text(function) + ")" : "undefined") + ") ";
+            };
+            const bool isAccessor = p.kind == js_private::Name::Accessor;
+            on(p.name, !isAccessor || p.getter, js_private::functionOf(p.name));
+            if (isAccessor) on(js_private::setterOf(p.name), p.setter, js_private::setterFunctionOf(p.name));
         }
         for (size_t at = 0; at < elements.size(); ++at) {
             const ast::ClassMethod& m = elements[at];
@@ -228,7 +247,6 @@ private:
         return out;
     }
     // The bindings a class has of its own, as js_steps_class.h names them.
-    static std::string functionOf(const std::string& name) { return name + "\x01" "fn"; }
     static std::string keyOf(const std::vector<ast::ClassMethod>& elements, size_t at) {
         const ast::ClassMethod& m = elements[at];
         if (!m.isField || m.isPrivate() || !m.keyExpr) return {};
@@ -246,14 +264,17 @@ private:
         const std::string base = superClass ? value(*superClass) : superName.empty() ? "none" : "(name " + text(superName) + ")";
         const std::string ctor = "(function " + std::to_string(which_(&cls, {}).function) + ")";
         std::string tables, all;
-        std::set<std::string> privates;
+        for (const js_private::Name& p : js_private::namesOf(elements)) {
+            tables += text(p.name) + " ";
+            if (p.kind == js_private::Name::Accessor) tables += text(js_private::setterOf(p.name)) + " ";
+        }
+        in_.push_back(&elements);
         for (size_t at = 0; at < elements.size(); ++at) {
             const ast::ClassMethod& m = elements[at];
-            if (m.isPrivate() && privates.insert(m.name).second) tables += text(m.name) + " ";
             if (const std::string key = keyOf(elements, at); !key.empty()) all += "(key " + text(key) + " " + value(*m.keyExpr) + ") ";
             if (m.isConstructor || m.isField || m.isStaticBlock) continue;
             if (m.isPrivate()) {
-                all += "(function-of " + text(functionOf(m.name)) + " " + made(*m.fn, {}) + ") ";
+                all += "(function-of " + text(js_private::functionOf(m)) + " " + made(*m.fn, {}) + ") ";
                 continue;
             }
             const auto* written = dynamic_cast<const ast::StringLit*>(m.keyExpr.get());
@@ -264,6 +285,7 @@ private:
         // `this` in there is the class.
         const bool used = usesThis_;
         const std::string its = added(elements, true);
+        in_.pop_back();
         usesThis_ = used;
         strict_ = wasStrict;
         return "(class-made " + (name.empty() ? "none" : text(name)) + " " + base + " " + text(homeSuffix) + " " + ctor + " (" + tables + ") (" + all + ") (" + its + "))";
@@ -629,6 +651,12 @@ private:
                 usesArguments_ = true;
                 return "(arguments-length)";
             }
+            // In a compiled function it is said what a name is that is no field: (private-kept <object> <name> <`method`, `get`, `set` or `both`>).
+            if (const auto p = js_private::find(in_, m->property); m->isPrivate && !functions_ && !(p && p->kind == js_private::Name::Field)) {
+                if (!p) throw NotWritten{"a private name no class around declares"};
+                return (m->optional ? "(maybe-private-kept " : "(private-kept ") + before(*m->object) + " " + text(m->property) +
+                       (p->kind == js_private::Name::Method ? " method)" : !p->setter ? " get)" : !p->getter ? " set)" : " both)");
+            }
             if (m->isPrivate) return (m->optional ? "(maybe-private " : "(private ") + before(*m->object) + " " + text(m->property) + ")";
             if (const auto* of = dynamic_cast<const ast::Ident*>(m->object.get()); of && !m->optional && m->property == "prototype" && classes_.contains(of->name)) {
                 return "(prototype-of " + text(of->name) + ")";
@@ -661,7 +689,7 @@ private:
         if (const auto* n = dynamic_cast<const ast::NewExpr*>(&e)) return "(new " + value(*n->callee) + " " + values(n->args) + ")";
         if (dynamic_cast<const ast::ThisExpr*>(&e)) {
             usesThis_ = true;
-            return "(name " + text(functions_ ? "this" : kThis) + ")";
+            return functions_ ? "(name " + text("this") + ")" : self();
         }
         if (const auto* r = dynamic_cast<const ast::RegExpLit*>(&e)) return "(regexp " + text(r->pattern) + " " + text(r->flags) + ")";
         if (const auto* f = dynamic_cast<const ast::FunctionExpr*>(&e)) return made(*f, {});
@@ -679,13 +707,14 @@ private:
             }
             // (super-made <home> (<argument> ...) (<what the object gets of the class> ...)) and (super-of <this> <home> <key>)
             if (const auto* s = dynamic_cast<const ast::SuperCall*>(&e)) {
-                if (!constructs_) throw NotWritten{"`super()` in an arrow"};
+                if (!constructs_) throw NotWritten{"a `super()` of no constructor"};
                 const std::string args = values(s->args);
-                return "(super-made " + text(s->homeBinding) + " " + args + " (" + added(*constructs_, false) + "))";
+                // One that is not the first of its constructor for certain is (super-asked ...), which asks.
+                return std::string(thisAsks_ ? "(super-asked flagged " : superAsks_ ? "(super-asked bound " : "(super-made ") + text(s->homeBinding) + " " + args + " (" + added(*constructs_, false) + "))";
             }
             if (const auto* s = dynamic_cast<const ast::SuperMember*>(&e)) {
                 usesThis_ = true;
-                return "(super-of " + text(kThis) + " " + text(s->homeBinding) + " " + (s->propertyExpr ? value(*s->propertyExpr) : "(string " + text(s->property) + ")") + ")";
+                return "(super-of " + self() + " " + text(s->homeBinding) + " " + (s->propertyExpr ? value(*s->propertyExpr) : "(string " + text(s->property) + ")") + ")";
             }
         }
         if (functions_) {
@@ -712,7 +741,10 @@ private:
     std::vector<std::string>* functions_ = nullptr;  // of a whole script
     Which which_;                                    // of one that is compiled
     bool isArrow_ = false;
-    const std::vector<ast::ClassMethod>* constructs_ = nullptr;  // the class it is the constructor of, if that extends another
+    std::vector<const std::vector<ast::ClassMethod>*> in_;       // the elements of the classes it is written in, the innermost last
+    const std::vector<ast::ClassMethod>* constructs_ = nullptr;  // the class it, or what the arrow is in, is the constructor of, if that extends another
+    bool superAsks_ = false;                         // and whether a `super()` of that may run after another,
+    bool thisAsks_ = false;                          // or is in an arrow: then `this` is a variable, and another says whether it has a value
     bool strict_ = false;                            // what is written now
     bool functionStrict_ = false;                    // and the function that it is in, if that is compiled
     bool usesArguments_ = false;
@@ -867,7 +899,17 @@ static std::optional<uint32_t> startedBy(const il::Function& fn) {
     return std::nullopt;
 }
 
-std::string exportFunctions(const ast::Module& source, const il::Module& compiledModule) {
+// Whether a function calls one of the runtime's.
+static bool calls(const il::Module& module, const il::Function& fn, const char* name) {
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& i : b.instructions) {
+            if (i.op == il::Op::Call && module.functions.at(i.calleeIndex).name == name) return true;
+        }
+    }
+    return false;
+}
+
+std::string exportFunctions(const ast::Module& source,const il::Module& compiledModule) {
     const std::optional<il::Module> back = withLoopsBack(compiledModule);
     const il::Module& lowered = back ? *back : compiledModule;
     js_compare::Program program(source, lowered);
@@ -934,6 +976,7 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
             const size_t countedVal = hasCounted ? (its_.params.size() - its_.firstSourceParam()) : 0;
             Source writes(facts.consoleKept && !facts.bound.contains("console"), facts.bound, {}, hasCounted ? std::optional<size_t>(countedVal) : std::nullopt);
             if (fn.needsArguments || its_.needsArguments) writes.takesArguments();
+            if (const auto at = facts.classes.find(node); at != facts.classes.end()) writes.within(at->second);
             std::string its;
             js_il_detail::JsFunction js;
             const std::vector<ast::Param> none;
@@ -945,11 +988,15 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
                 its = writes.function(js, source.strict, false, which);
             } else if (extends) {
                 const auto* declared = dynamic_cast<const ast::ClassDecl*>(node);
-                its = writes.constructor(declared ? declared->methods : dynamic_cast<const ast::ClassExpr*>(node)->methods, *extends, which);
+                const auto& elements = declared ? declared->methods : dynamic_cast<const ast::ClassExpr*>(node)->methods;
+                if (facts.constructedInArrows.contains(&elements)) writes.superInArrow();
+                else if (calls(lowered, fn, js_compare::kSuperAgain)) writes.superAsks();
+                its = writes.constructor(elements, *extends, which);
             } else {
                 const auto* declared = dynamic_cast<const ast::FunctionDecl*>(node);
                 const auto* made = dynamic_cast<const ast::FunctionExpr*>(node);
                 if (!declared && !made) throw NotWritten{"no one function of the source"};
+                if (const auto at = facts.constructs.find(node); at != facts.constructs.end() && facts.constructedInArrows.contains(at->second)) writes.superInArrow(at->second);
                 js.params = declared ? &declared->params : &made->params;
                 js.body = declared ? &declared->body : &made->body;
                 js.isAsync = declared ? declared->isAsync : made->isAsync;

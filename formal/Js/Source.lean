@@ -7,6 +7,7 @@ standard has it do: patterns (8.6.2, 13.15.5, 14.3.3), spread, `for`-`of` and
 
 A name that starts with `%` is one no source can have.
 -/
+import Js.Eval
 import Js.Forms
 namespace Js.Read
 
@@ -75,6 +76,11 @@ def ends (ended : Option Nat) (v : Nat) : B Unit := match ended with
 def sloppyThis : String := "%this"
 /-- Whether that is bound yet, in a constructor that `super()` binds it in -/
 def isBound : String := "%this is bound"
+/-- The object that `new` made for a constructor whose `super()` may run more than once, and whether a base has been given that -/
+def allocated : String := "%allocated"
+def isGiven : String := "%allocated is given"
+/-- `this` where a `super()` is in an arrow: a variable, which has its value once `isBound` says so (9.1.1.3.4) -/
+def flaggedThis : Expr := .cond (.ident isBound) (.ident sloppyThis) (.opr (.raise .reference (uninitializedMessage sloppyThis)) [])
 
 /-- What has the `prototype` of the class `x`. That is neither writable nor configurable (15.7.14, step 16), so it is what it was at first,
 and a compiled function reads it once. -/
@@ -101,8 +107,10 @@ def objectOf (keys : List String) : String := keys.foldl (fun s k => s!"{s} {k.u
 
 /-- Whether an expression has a `?.` that ends it (13.3.9) -/
 partial def isChain : Sx → Bool
-  | .list (.word "maybe-member" :: _) | .list (.word "maybe-index" :: _) | .list (.word "maybe-call" :: _) | .list (.word "maybe-private" :: _) => true
-  | .list [.word "member", o, _] | .list [.word "index", o, _] | .list [.word "call", o, _] | .list [.word "private", o, _] => isChain o
+  | .list (.word "maybe-member" :: _) | .list (.word "maybe-index" :: _) | .list (.word "maybe-call" :: _) | .list (.word "maybe-private" :: _)
+  | .list (.word "maybe-private-kept" :: _) => true
+  | .list [.word "member", o, _] | .list [.word "index", o, _] | .list [.word "call", o, _] | .list [.word "private", o, _]
+  | .list [.word "private-kept", o, _, _] => isChain o
   | _ => false
 
 def isSpread : Sx → Bool
@@ -114,6 +122,7 @@ inductive Ref where
   | prop (o : Nat) (key : Str)
   | at_ (o key : Nat)
   | hidden (o name : Nat)              -- a private name's (6.2.12)
+  | kept (o : Nat) (x how : String)    -- the same in a compiled function, of a `method`, or of an accessor with a `get`, a `set` or `both`
   | above (base this key : Nat)        -- `super.x`: found from `base`, and of `this` (13.3.7.3)
 
 /-- What a pattern's names are: bindings that have no value yet, or whatever the name finds -/
@@ -152,12 +161,19 @@ partial def place (strict : Bool) (undef : Option Nat) : Sx → B (Option Ref)
     let o ← link strict undef o
     ends undef o
     return some (.hidden o (← eval (.ident (← named x))))
+  | .list [.word "private-kept", o, .text x, .word how] => do
+    let o ← link strict undef o
+    return some (.kept o (← named x) how)
+  | .list [.word "maybe-private-kept", o, .text x, .word how] => do
+    let o ← link strict undef o
+    ends undef o
+    return some (.kept o (← named x) how)
   | .list [.word "super", .text home, key] => do
     let this ← eval (.ident "this")
     let key ← eval (← expr strict key)
     return some (.above (← host (.other "super base") [← eval (.ident (← named home))]) this key)
-  | .list [.word "super-of", .text self, .text home, key] => do
-    let this ← eval (.ident (← named self))
+  | .list [.word "super-of", self, .text home, key] => do
+    let this ← eval (← expr strict self)
     let key ← eval (← expr strict key)
     return some (.above (← host (.other "super base") [← eval (.ident (← named home))]) this key)
   | _ => return none
@@ -166,13 +182,32 @@ partial def readAt : Ref → B Nat
   | .prop o key => host (.get key) [o]
   | .at_ o key => host .getAt [o, key]
   | .hidden o name => host (.other "private get") [o, name]
+  -- An accessor is two private names there, whose values are its functions: an object has both, whichever the class has (6.2.10).
+  | .kept o x how => do
+    let f ← host (.other "private get") [o, ← eval (.ident x)]
+    match how with
+    | "method" => return f
+    | "set" => step (.op (.raise .type s!"'{x}' was defined without a getter") [])
+    | _ => host .call [f, o]
   | .above base this key => host (.other "super get") [base, this, key]
 
 partial def writeAt (strict : Bool) (v : Nat) : Ref → B Nat
   | .prop o key => host (.set key strict) [o, v]
   | .at_ o key => host (.setAt strict) [o, key, v]
-  | .hidden o name => host (.other "private set") [o, name, v]
-  | .above base this key => host (.other (if strict then "super set strict" else "super set")) [base, this, key, v]
+  | .hidden o name => do
+    let _ ← host (.other "private set") [o, name, v]
+    return v
+  | .kept o x how => do
+    let f ← host (.other "private get") [o, ← eval (.ident (if how = "method" then x else x ++ "\x01set"))]
+    match how with
+    | "method" => step (.op (.raise .type s!"Cannot write to private method {x}") [])
+    | "get" => step (.op (.raise .type s!"'{x}' was defined without a setter") [])
+    | _ =>
+      let _ ← host .call [f, o, v]
+      return v
+  | .above base this key => do
+    let _ ← host (.other (if strict then "super set strict" else "super set")) [base, this, key, v]
+    return v
 
 /-- Of a place that is used twice, whose key is made a property key once (13.15.2, 13.4) -/
 partial def keyed : Ref → B Ref
@@ -185,7 +220,7 @@ partial def called (strict : Bool) (undef : Option Nat) (f : Sx) : B (Nat × Nat
   if let some p ← place strict undef f then
     let f ← readAt p
     return (f, match p with
-      | .prop o _ | .at_ o _ | .hidden o _ => o
+      | .prop o _ | .at_ o _ | .hidden o _ | .kept o _ _ => o
       | .above _ this _ => this)
   let f ← link strict undef f
   return (f, ← eval (.lit .undef))
@@ -251,7 +286,7 @@ partial def expr (strict : Bool) : Sx → R Expr
       | some (.prop o key) => host (.other how) [o, ← eval (.lit (.str key))]
       | some (.at_ o key) => host (.other how) [o, key]
       | some (.above ..) => step (.op (.raise .reference "Unsupported reference to 'super'") [])
-      | some (.hidden ..) => throw "`delete` of a private name"
+      | some (.hidden ..) | some (.kept ..) => throw "`delete` of a private name"
       | none =>
         let _ ← eval (← expr strict a)
         eval (.lit (.bool true))
@@ -345,6 +380,9 @@ partial def expr (strict : Bool) : Sx → R Expr
   | .list [.word "private", o, x] => do
     if isChain o then return ← chain (.list [.word "private", o, x])
     readPlace (.list [.word "private", o, x])
+  | .list [.word "private-kept", o, x, how] => do
+    if isChain o then return ← chain (.list [.word "private-kept", o, x, how])
+    readPlace (.list [.word "private-kept", o, x, how])
   | .list [.word "super", home, key] => readPlace (.list [.word "super", home, key])
   | .list [.word "super-of", self, home, key] => readPlace (.list [.word "super-of", self, home, key])
   | .list [.word "private-in", .text x, o] => return other "private in" [.ident (← named x), ← expr strict o]
@@ -352,7 +390,7 @@ partial def expr (strict : Bool) : Sx → R Expr
     if isChain f then return ← chain (.list [.word "call", f, .list args])
     match f with
     | .list (.word "member" :: _) | .list (.word "index" :: _) | .list (.word "private" :: _) | .list (.word "super" :: _)
-    | .list (.word "super-of" :: _) => steps do
+    | .list (.word "private-kept" :: _) | .list (.word "super-of" :: _) => steps do
       let (f, on_) ← called strict none f
       callWith strict f on_ args
     | f =>
@@ -374,7 +412,7 @@ partial def expr (strict : Bool) : Sx → R Expr
   | .list [.word "print", .list args] => return .opr (.un .void) [.opr (.host (.other "print")) (← args.mapM (expr strict))]
   | .list [.word "printerr", .list args] => return .opr (.un .void) [.opr (.host (.other "print error")) (← args.mapM (expr strict))]
   | e@(.list (.word "maybe-member" :: _)) | e@(.list (.word "maybe-index" :: _)) | e@(.list (.word "maybe-call" :: _))
-  | e@(.list (.word "maybe-private" :: _)) => chain e
+  | e@(.list (.word "maybe-private" :: _)) | e@(.list (.word "maybe-private-kept" :: _)) => chain e
   -- 13.15.5.2
   | .list [.word "assign-pattern", p, e] => return holding "%from" (← expr strict e) (.seq (← pattern strict .assigned 0 "%from" p) (.ident "%from"))
   -- 13.3.7.1: SuperCall
@@ -416,6 +454,21 @@ partial def expr (strict : Bool) : Sx → R Expr
       if args.any isSpread then host (.other "super call with each") [base, ← argumentArray strict args]
       else host (.other "super call") (base :: (← args.mapM fun a => do eval (← expr strict a)))
     return bindsMade (.ident isBound) sloppyThis made (.assign isBound (.lit (.bool true)) :: (← its.mapM (expr strict)))
+  -- The same where it may run after another, which may have thrown, or in an arrow. Compiled code gives the first base the object there is; any
+  -- other makes a new one.
+  | .list [.word "this-flagged"] => return flaggedThis
+  | .list [.word "super-asked", .word how, .text home, .list args, .list its] => do
+    let base := plain "super constructor" [.ident (← named home)]
+    let args ← steps (argumentArray strict args)
+    let made := holding "%super base" base <| holding "%super args" args <| .cond (.ident isGiven)
+      (other "construct" [.ident "%super base", .ident "%super args", .ident "new.target"])
+      (.seq (.assign isGiven (.lit (.bool true)))
+        (other "super call of" [.ident "%super base", .ident allocated, .ident "%super args", .ident "new.target"]))
+    let its := .assign isBound (.lit (.bool true)) :: (← its.mapM (expr strict))
+    if how = "bound" then return bindsMade (.ident isBound) sloppyThis made its
+    return holding "%made" made <| inTurn <|
+      [.cond (.ident isBound) (.opr (.raise .reference "Super constructor may only be called once") []) undefined,
+        .assign sloppyThis (.ident "%made")] ++ its ++ [.ident "%made"]
   | .list [.word "class-made", name, base, .text suffix, ctor, .list tables, .list elements, .list its] =>
     classMade none name base suffix ctor tables elements its
   | .list [.word "prototype-of", .text x] => return .seq (.ident (← named x)) (.ident (prototypeName (← named x)))

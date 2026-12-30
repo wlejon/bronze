@@ -536,6 +536,13 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
   | "private.set" => second "private set"
   | "private.add" => second "private add"
   | "private.has" => other "private in"
+  | "private.misuse" =>
+    let x ← key
+    let message := match r.integer with
+      | 0 => s!"Cannot write to private method {x}"
+      | 1 => s!"'{x}' was defined without a getter"
+      | _ => s!"'{x}' was defined without a setter"
+    return [.op d (.raise .type message) []]
   | "iter.open" => other "iterate"
   | "iter.step" => other "iterator step"
   | "iter.value" => other "iterator value"
@@ -571,6 +578,8 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     | "bronze_regexp_literal" => other "regular expression"
     | "bronze_iter_skip" => other "iterator skip"
     | "bronze_get_prototype_of" => other "super base"
+    | "bronze_super_construct" => other "construct"
+    | "bronze_super_call_lexical" => other "super call of"
     | "bronze_super_elem_get" => match r.args with
       | [o, k, this] => return [.op d (.host (.other "super get")) [o, this, k]]
       | _ => no
