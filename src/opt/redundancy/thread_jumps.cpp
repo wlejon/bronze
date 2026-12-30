@@ -179,19 +179,20 @@ bool isExit(const il::Block& blk) {
 
 bool threadOneRound(JobContext& ctx) {
     il::Function& fn = ctx.fn;
+    const size_t blockCount = fn.blocks.size();
     const Cfg cfg(fn);
     const DomTree dom(cfg);
     const DefUse defs(fn);
 
-    std::vector<uint8_t> isHandler(fn.blocks.size(), 0);
+    std::vector<uint8_t> isHandler(blockCount, 0);
     for (const il::Block& blk : fn.blocks) {
         if (blk.handler != kNoBlock && blk.handler < isHandler.size()) isHandler[blk.handler] = 1;
     }
-    std::vector<uint8_t> editedPred(fn.blocks.size(), 0);
-    std::vector<uint8_t> threadedThrough(fn.blocks.size(), 0);
+    std::vector<uint8_t> editedPred(blockCount, 0);
+    std::vector<uint8_t> threadedThrough(blockCount, 0);
     bool roundChanged = false;
 
-    for (BlockId m = 1; m < fn.blocks.size(); ++m) {
+    for (BlockId m = 1; m < blockCount; ++m) {
         if (!cfg.reachable(m) || isHandler[m] || editedPred[m]) continue;
         BranchJoin join;
         if (!matchBranchJoin(fn.blocks[m], join)) continue;
@@ -212,7 +213,7 @@ bool threadOneRound(JobContext& ctx) {
             for (const UseSite& u : defs.uses(p.id)) {
                 if (u.block != m) {
                     if (!paramsUsedOutsideM) {
-                        outsideUseBlocks.assign(fn.blocks.size(), 0);
+                        outsideUseBlocks.assign(blockCount, 0);
                         paramsUsedOutsideM = true;
                     }
                     outsideUseBlocks[u.block] = 1;
