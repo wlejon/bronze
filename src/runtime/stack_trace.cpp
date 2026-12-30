@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <unwind.h>
 #if defined(__APPLE__)
+#include <mach-o/dyld.h>
 #include <sys/resource.h>
 #endif
 #endif
@@ -451,6 +452,44 @@ struct StackFrameInfo {
     const char* file = nullptr;  // the position's file (CodeSite::file)
 };
 
+#if defined(__APPLE__) && defined(BRASS_NATIVE_UNWIND)
+static std::atomic<uint64_t> g_appleImageGen{1};
+
+static void appleImageChanged(const struct mach_header*, intptr_t) {
+    g_appleImageGen.fetch_add(1, std::memory_order_release);
+}
+
+static const char* appleNativeDisplayName(const void* call_pc) {
+    static std::once_flag registered;
+    std::call_once(registered, [] {
+        _dyld_register_func_for_add_image(&appleImageChanged);
+        _dyld_register_func_for_remove_image(&appleImageChanged);
+    });
+    struct Entry {
+        const void* pc = nullptr;
+        uint64_t imageGen = 0;
+        uint64_t nameGen = 0;
+        const char* name = nullptr;
+    };
+    constexpr size_t kSlots = 256;
+    thread_local Entry cache[kSlots]{};
+    const uint64_t imageGen = g_appleImageGen.load(std::memory_order_acquire);
+    const uint64_t nameGen = rtNativeDisplayNameGen();
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(call_pc);
+    Entry& e = cache[((addr >> 2) * 11400714819323198485ull) >> 56];
+    if (e.pc == call_pc && e.imageGen == imageGen && e.nameGen == nameGen) {
+        return e.name;
+    }
+    const char* name = nullptr;
+    Dl_info dlinfo;
+    if (dladdr(call_pc, &dlinfo) && dlinfo.dli_saddr) {
+        name = rtGetNativeDisplayName(dlinfo.dli_saddr);
+    }
+    e = {call_pc, imageGen, nameGen, name};
+    return name;
+}
+#endif
+
 // The calling thread's JS frames, innermost first, up to `cap` of them.
 std::vector<StackFrameInfo> collectFrames(size_t cap) {
     uintptr_t stack_low = 0, stack_high = 0;
@@ -597,14 +636,8 @@ std::vector<StackFrameInfo> collectFrames(size_t cap) {
             pushCompiled(site);
             if (done()) break;
 #if defined(__APPLE__)
-        } else {
-            Dl_info dlinfo;
-            if (dladdr(call_pc, &dlinfo) && dlinfo.dli_saddr) {
-                const char* builtinName = rtGetNativeDisplayName(dlinfo.dli_saddr);
-                if (builtinName) {
-                    frames.push_back({nullptr, 0, 0, nullptr, builtinName});
-                }
-            }
+        } else if (const char* builtinName = appleNativeDisplayName(call_pc)) {
+            frames.push_back({nullptr, 0, 0, nullptr, builtinName});
         }
 #else
         } else if (void* fnBegin = reinterpret_cast<void*>(

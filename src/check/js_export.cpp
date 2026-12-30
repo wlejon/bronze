@@ -930,10 +930,11 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
             // (starts <kind> <`this` if it gives that on, else `none`> <how many parameters> <the body's function>)
             if (js.isAsync || js.isGenerator) {
                 if (!body) throw NotWritten{"a generator or an async function without a body of its own"};
+                const uint32_t bodyIndex = body.value_or(0);
                 const std::string of = !js.isGenerator ? "async " : js.isAsync ? "async-generator " : "generator ";
-                const std::string starts = "\n (starts " + of + (writes.givenThis() ? "this " : "none ") + std::to_string(writes.givenArguments() ? 1 + counted.value_or(js.params->size()) : js.params->size()) + " " + std::to_string(*body) +
+                const std::string starts = "\n (starts " + of + (writes.givenThis() ? "this " : "none ") + std::to_string(writes.givenArguments() ? 1 + counted.value_or(js.params->size()) : js.params->size()) + " " + std::to_string(bodyIndex) +
                                            ")\n " + compiled(lowered, fn) + "\n " + outside(*needs[index]) + "\n () ())\n";
-                const std::string runs = "\n (coroutine " + of + its + ")\n " + compiled(lowered, lowered.functions.at(*body)) + tail;
+                const std::string runs = "\n (coroutine " + of + its + ")\n " + compiled(lowered, lowered.functions.at(bodyIndex)) + tail;
                 out += "(function " + head + starts + "(function " + ofBody + runs;
                 continue;
             }

@@ -46,6 +46,7 @@ namespace bronze::runtime {
 
 static std::mutex g_nativeDisplayNamesMu;
 static std::unordered_map<const void*, std::string> g_nativeDisplayNames;
+static std::atomic<uint64_t> g_nativeDisplayNameGen{1};
 
 static const void* resolveJumpThunk(const void* p) {
     if (!p) return nullptr;
@@ -62,11 +63,18 @@ static const void* resolveJumpThunk(const void* p) {
 void rtRegisterNativeDisplayName(const void* code, const char* displayName) {
     if (!code || !displayName) return;
     std::lock_guard<std::mutex> lock(g_nativeDisplayNamesMu);
-    g_nativeDisplayNames[code] = displayName;
+    bool inserted = g_nativeDisplayNames.try_emplace(code, displayName).second;
     const void* target = resolveJumpThunk(code);
     if (target && target != code) {
-        g_nativeDisplayNames[target] = displayName;
+        inserted |= g_nativeDisplayNames.try_emplace(target, displayName).second;
     }
+    if (inserted) {
+        g_nativeDisplayNameGen.fetch_add(1, std::memory_order_release);
+    }
+}
+
+uint64_t rtNativeDisplayNameGen() noexcept {
+    return g_nativeDisplayNameGen.load(std::memory_order_acquire);
 }
 
 const char* rtGetNativeDisplayName(const void* code) {

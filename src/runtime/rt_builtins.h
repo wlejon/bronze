@@ -130,6 +130,7 @@ void rtSetFunctionNameAndLength(struct FunctionHeader* fn, uint32_t nameKey, uin
 // creates first, or list the canonical spelling first.
 void rtRegisterNativeDisplayName(const void* code, const char* displayName);
 const char* rtGetNativeDisplayName(const void* code);
+uint64_t rtNativeDisplayNameGen() noexcept;
 
 inline Value rtNativeFunction(bronze_fn_code code, uint32_t arity, const char* name,
                               uint32_t length, const char* qualifiedName = nullptr) {
